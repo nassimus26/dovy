@@ -22,11 +22,15 @@
 // the next (`curr[j] = .. curr[j - 1] ..`, a dynamic-programming row) is
 // carried in a local from turn to turn instead of read from memory, so
 // the loop does not wait on its own store (27.4).
+//
+// `Simd.load(xs, i)` and `xs.store(i, v)` (27.5) are such accesses too, of
+// as many elements as the vector has lanes, in a loop that also goes on by
+// several at a time: `while i + 4 <= n { ..; i += 4 }`.
 
 import check.children
 import check.{Body}
-import check.{E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_RETURN, E_BREAK, E_CONTINUE, E_LIFT, E_NON_NULL, E_IS_NULL, E_CAST, E_ELVIS}
-import check.{S_LET, S_EXPR, S_USE, S_ASSIGN, S_COMPOUND, B_ADD, B_SUB, B_MUL, B_LT, L_INT}
+import check.{E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_NEW, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_RETURN, E_BREAK, E_CONTINUE, E_LIFT, E_NON_NULL, E_IS_NULL, E_CAST, E_ELVIS}
+import check.{S_LET, S_EXPR, S_USE, S_ASSIGN, S_COMPOUND, B_ADD, B_SUB, B_MUL, B_LT, B_LE, L_INT}
 import hir.{AdtKind, FuncKind, SOURCE_NONE}
 import mir.{BinOp, Callee, Const, MTy, Num, Operand, Place, Rvalue, Stmt, Terminator}
 import types.{Type, TypeKind, INT}
@@ -120,8 +124,8 @@ fun shiftSame(x: Lin, y: Lin): Bool = x.hasVar == y.hasVar and sameOrNone(x.time
 
 // What a helper's parameter is where the loop calls it: an `Int` (`lin`),
 // or a value, or a list, the loop does not change: a variable and the
-// fields that lead to it.
-internal class Arg(pub param: Int, pub lin: Lin?, pub root: Int, pub path: List<Int>)
+// fields that lead to it; or a list the loop writes in place (`written`).
+internal class Arg(pub param: Int, pub lin: Lin?, pub root: Int, pub path: List<Int>, pub written: Bool = false)
 
 // The code an expression is read in: the loop's function (no `args`), or
 // a helper the loop calls, with what its parameters are there.
@@ -144,6 +148,9 @@ internal class Access(pub call: Int, pub list: Int, pub receiver: Int, pub shift
     // `list` (none for a variable a helper is given).
     pub var hasPath: Bool = false
     pub var path: List<Int> = []
+    // Of `Simd.load` and `store`: how many elements from the index on; 0
+    // for one element.
+    pub var lanes: Int = 0
     // For `rows[e][index]`: `e`, which the loop does not change, and
     // whether the loop writes rows of that list.
     pub var row: Int = -1
@@ -172,9 +179,8 @@ internal class Parts {
 // An access whose index the test before the loop has proven in range:
 // the list's block and its element type, what to multiply the loop's
 // variable by and what to add to it, if anything, whether the index is
-// `base` alone, and whether it is a read whose call is not `list[index]`
-// itself, so that nothing of the call is evaluated.
-internal class Proven(pub call: Int, pub block: Operand, pub elem: Type, pub at: ShiftAt, pub v: Place, pub helper: Bool) {
+// `base` alone, and whether it writes, a vector when `lanes`.
+internal class Proven(pub call: Int, pub block: Operand, pub elem: Type, pub at: ShiftAt, pub v: Place, pub write: Bool, pub lanes: Bool) {
     pub var lets: List<Int> = []
     // The local that carries the element from turn to turn, and whether
     // this is the write that stores it.
@@ -204,7 +210,18 @@ internal class Helper(pub body: Body, pub args: List<Arg>)
 internal class Exact(pub v: Operand, pub f: Operand)
 internal class OkCell(pub var op: Operand)
 internal class Begun(pub ok: Operand, pub proven: List<Proven>)
-internal class Counted(pub j: Int, pub end: Int, pub plan: List<Access>)
+
+// `while j < end { ..; j += 1 }`, or `while j + width <= end { ..;
+// j += step }` (`width` is 0 in the first form), whose accesses can be
+// proven in range before it.
+internal class Counted(pub j: Int, pub end: Int, pub width: Int, pub step: Int, pub plan: List<Access>)
+
+// What a call does to an element of a list: the list and the index,
+// whether it writes it, and for a vector how many it takes from there.
+internal class ElementUse(pub list: Int, pub index: Int, pub write: Bool, pub lanes: Int)
+
+// The largest width and step of a counted `while`.
+const WIDEST: Int = 1048576
 
 // At most this many accesses are tested before a loop.
 const MOST: Int = 24
@@ -214,7 +231,7 @@ const EXACT_LIMIT: String = "4841369599423283200"
 const EXACT_LOW: String = "14064741636278059008"
 
 // The one expression the body of a function gives back, or -1.
-fun single(body: Body): Int {
+internal fun single(body: Body): Int {
     var e = body.root
     while e >= 0 {
         let x = body.exprs[e]
@@ -253,19 +270,19 @@ extend FnLower {
     // range before the loop; empty when the loop is not an innermost one
     // of plain code. `counted`: the loop is `while v < end { ..; v += 1 }`
     // (see `countedWhile`), whose `v` is a `var` that only its last
-    // statement changes. `start` is -1 for such a loop. `inclusive`: `end`
+    // statement changes, by so much; 0 for a `for`. `start` is -1 for such a loop. `inclusive`: `end`
     // is the last value of `v`, not the first past it.
-    internal fun affinePlan(v: Int, start: Int, end: Int, loopBody0: Int, counted: Bool, inclusive: Bool): List<Access> {
+    internal fun affinePlan(v: Int, start: Int, end: Int, loopBody0: Int, counted: Int, inclusive: Bool): List<Access> {
         let none: List<Access> = []
         let def = body.locals[v]
-        if (def.mutable and not counted) or def.boxed or cells[v] or locals[v] < 0 {
+        if (def.mutable and counted == 0) or def.boxed or cells[v] or locals[v] < 0 {
             return none
         }
         let parts = Parts()
         if not plainBody(loopBody0, parts) {
             return none
         }
-        if counted {
+        if counted != 0 {
             // A `continue` would skip the step, and the bound is read once.
             let ex = body.exprs[end]
             if parts.continues or parts.assigned.contains(v) or (ex.kind == E_LOCAL and parts.assigned.contains(ex.a)) {
@@ -280,12 +297,19 @@ extend FnLower {
         parts.assigned = []
         loopLets = parts.inits
         through = []
+        // Nor may the list whose count is the bound change.
+        if counted != 0 and listMemberName(body, end) == "count" {
+            let r = body.exprs[body.exprs[end].b]
+            if r.kind != E_LOCAL or not (unchanged(r.a, v, parts.lets) or steadyList(r.a, loopBody0)) {
+                return none
+            }
+        }
         var found: List<Access> = []
         var rows: List<RowsOf> = []
         let here = View(body, null)
         for call in parts.calls {
-            let name = listMemberName(body, call)
-            if name == "" {
+            let of = elementUse(body, call, true)
+            if of == null {
                 // `m.get(i, j)`, with a body that reads a list.
                 let a = helperAccess(call, v, parts.lets)
                 let lets = through
@@ -296,22 +320,16 @@ extend FnLower {
                 }
                 continue
             }
-            if name != "get" and name != "set" {
-                continue
-            }
-            let index = argAt(body, call, 0)
-            if index < 0 {
-                continue
-            }
-            let shifted = lin(here, index, v, parts.lets, 0)
+            let shifted = lin(here, of.index, v, parts.lets, 0)
             let lets = through
             through = []
             let sh = shifted ?? continue
-            let write = name == "set"
-            let r = body.exprs[call].b
+            let write = of.write
+            let r = of.list
             if body.exprs[r].kind == E_LOCAL {
                 let a = Access(call, body.exprs[r].a, r, sh, write)
                 a.lets = lets
+                a.lanes = of.lanes
                 found.add(a)
                 continue
             }
@@ -321,6 +339,7 @@ extend FnLower {
                 if vp != null and plainList(vp.ty) {
                     let a = Access(call, vp.root, r, sh, write)
                     a.lets = lets
+                    a.lanes = of.lanes
                     a.hasPath = true
                     a.path = vp.path
                     found.add(a)
@@ -353,6 +372,7 @@ extend FnLower {
             if state > 0 {
                 let a = Access(call, list, outer, sh, write)
                 a.lets = lets
+                a.lanes = of.lanes
                 a.row = e
                 a.rowWritten = state == 2
                 found.add(a)
@@ -402,7 +422,7 @@ extend FnLower {
         if not needed or kept.count > MOST {
             return none
         }
-        if not parts.continues {
+        if not parts.continues and counted <= 1 {
             carryPlan(loopBody0, kept)
         }
         return kept
@@ -425,7 +445,7 @@ extend FnLower {
         while w < found.count {
             let a = found[w]
             w += 1
-            if not a.write or a.row >= 0 or a.hasPath {
+            if not a.write or a.lanes > 0 or a.row >= 0 or a.hasPath {
                 continue
             }
             var writes = 0
@@ -470,7 +490,7 @@ extend FnLower {
             var reads: List<Access> = []
             var all = 0
             for b in found {
-                if b.list == a.list and not b.write and b.row < 0 and not b.hasPath and shiftOffset(b.shift) == want {
+                if b.list == a.list and not b.write and b.lanes == 0 and b.row < 0 and not b.hasPath and shiftOffset(b.shift) == want {
                     all += 1
                     var inside = false
                     for x in before {
@@ -508,7 +528,7 @@ extend FnLower {
     }
 
     // The name of the member `call` of `b` calls, when that is `get`,
-    // `set` or `count` of `List` with a body the compiler provides; ""
+    // `set`, `count` or `store` of `List` with a body the compiler provides; ""
     // otherwise. Its receiver is the call's.
     fun listMemberName(b: Body, call: Int): String {
         let x = b.exprs[call]
@@ -520,7 +540,38 @@ extend FnLower {
             return ""
         }
         let name = lastName(f.name)
-        return if name == "get" or name == "set" or name == "count" then name else ""
+        return if name == "get" or name == "set" or name == "count" or name == "store" then name else ""
+    }
+
+    // The element, or the vector, that the call `call` of `b` reads or
+    // writes; null for any other call. `here`: `b` is the loop's function,
+    // not a helper, which has no type parameters.
+    fun elementUse(b: Body, call: Int, here: Bool): ElementUse? {
+        let x = b.exprs[call]
+        if x.kind != E_CALL {
+            return null
+        }
+        let first = argAt(b, call, 0)
+        let second = argAt(b, call, 1)
+        let name = listMemberName(b, call)
+        if name == "count" or first < 0 {
+            return null
+        }
+        if name == "store" {
+            if second < 0 {
+                return null
+            }
+            let n = l.arrayLen(if here then ty(second) else b.exprs[second].ty)
+            return if n < 0 then null else ElementUse(x.b, first, true, n)
+        }
+        if name != "" {
+            return ElementUse(x.b, first, name == "set", 0)
+        }
+        if x.b >= 0 or second < 0 or not self.isLoad(x.a) {
+            return null
+        }
+        let n = l.arrayLen(if here then ty(call) else x.ty)
+        return if n < 0 then null else ElementUse(first, second, false, n)
     }
 
     // Whether the rows of the list of lists `y` hold for the loop whose
@@ -649,7 +700,7 @@ extend FnLower {
         if k == E_IF {
             return plainBody(x.a, parts) and plainBody(x.b, parts) and (x.c < 0 or plainBody(x.c, parts))
         }
-        if k == E_BUILTIN {
+        if k == E_BUILTIN or k == E_NEW {
             for a in x.items {
                 if not plainBody(a, parts) {
                     return false
@@ -745,7 +796,8 @@ extend FnLower {
     }
 
     // For `while j < end { ..; j += 1 }` with accesses that `affinePlan`
-    // can prove in range: `j`, `end` and the plan. `j` is an `Int`
+    // can prove in range, or `while j + 4 <= end { ..; j += 4 }`, where
+    // `end` may also be a list's `count`. `j` is an `Int`
     // variable that only the last statement changes and `end` a literal
     // or a variable the body does not change, so the loop is
     // `for j in j..<end` on the variable itself: after it, and at a
@@ -755,17 +807,36 @@ extend FnLower {
             return null
         }
         let cx = body.exprs[cond]
-        if cx.kind != E_BINARY or cx.c != B_LT or body.exprs[cx.a].kind != E_LOCAL {
+        if cx.kind != E_BINARY {
             return null
         }
-        let j = body.exprs[cx.a].a
-        if not (ty(cx.a) == INT) or not self.plainLocal(j) {
+        var a = cx.a
+        var width = 0
+        if cx.c == B_LE {
+            let sum = body.exprs[cx.a]
+            if sum.kind != E_BINARY or sum.c != B_ADD {
+                return null
+            }
+            width = smallLit(sum.b)
+            if width == 0 {
+                return null
+            }
+            a = sum.a
+        } else if cx.c != B_LT {
+            return null
+        }
+        if body.exprs[a].kind != E_LOCAL {
+            return null
+        }
+        let j = body.exprs[a].a
+        if not (ty(a) == INT) or not self.plainLocal(j) {
             return null
         }
         let end = body.exprs[cx.b]
         let literal = end.kind == E_LIT and end.lit.kind == L_INT
         let variable = end.kind == E_LOCAL and end.a != j and ty(cx.b) == INT and self.plainLocal(end.a)
-        if not (literal or variable) {
+        let count = width > 0 and listMemberName(body, cx.b) == "count"
+        if not (literal or variable or count) {
             return null
         }
         let b = body.exprs[loopBody0]
@@ -776,17 +847,24 @@ extend FnLower {
         if last.kind != S_COMPOUND or last.c != B_ADD or body.exprs[last.a].kind != E_LOCAL or body.exprs[last.a].a != j {
             return null
         }
-        let one = body.exprs[last.b]
-        if one.kind != E_LIT or one.lit.kind != L_INT or one.lit.int != 1 or one.lit.text != "" {
+        let step = smallLit(last.b)
+        if step == 0 or (width == 0 and step != 1) {
             return null
         }
         skipLast = loopBody0
-        let plan = affinePlan(j, -1, cx.b, loopBody0, true, false)
+        let plan = affinePlan(j, -1, cx.b, loopBody0, step, false)
         skipLast = -1
         if plan.isEmpty {
             return null
         }
-        return Counted(j, cx.b, plan)
+        return Counted(j, cx.b, width, step, plan)
+    }
+
+    // The literal `e` when it is from 1 to `WIDEST`; 0 otherwise.
+    fun smallLit(e: Int): Int {
+        let x = body.exprs[e]
+        let known = x.kind == E_LIT and x.lit.kind == L_INT and x.lit.text == ""
+        return if known and x.lit.int >= 1 and x.lit.int <= WIDEST then x.lit.int else 0
     }
 
     // The `Int` expression `e` as the loop's variable, once, some steady
@@ -919,7 +997,7 @@ extend FnLower {
             if args != null {
                 for a in args {
                     if a.param == x.a {
-                        if a.lin != null {
+                        if a.lin != null or a.written {
                             return null
                         }
                         return VPath(a.root, a.path, pathTy(a.root, a.path))
@@ -1040,8 +1118,15 @@ extend FnLower {
                 let lin = lin(view, a, v, lets, depth) ?? return null
                 given.add(Arg(b.params[at], lin, -1, []))
             } else {
-                let vp = valuePath(view, a, v, lets) ?? return null
-                given.add(Arg(b.params[at], null, vp.root, vp.path))
+                let vp = valuePath(view, a, v, lets)
+                let ax = view.body.exprs[a]
+                if vp != null {
+                    given.add(Arg(b.params[at], null, vp.root, vp.path))
+                } else if ax.kind == E_LOCAL and view.args == null and self.inPlaceBlock(ax.a) != null {
+                    given.add(Arg(b.params[at], null, ax.a, [], true))
+                } else {
+                    return null
+                }
             }
             i += 1
         }
@@ -1054,19 +1139,30 @@ extend FnLower {
         let h = helper(View(body, null), call, v, lets, 0) ?? return null
         let inner = View(h.body, h.args)
         let get = single(h.body)
-        if get < 0 or listMemberName(h.body, get) != "get" {
+        if get < 0 {
             return null
         }
-        let index = argAt(h.body, get, 0)
-        if index < 0 {
+        let of = elementUse(h.body, get, false) ?? return null
+        if of.write {
             return null
         }
-        let sh = lin(inner, index, v, lets, 1) ?? return null
-        let vp = valuePath(inner, h.body.exprs[get].b, v, lets) ?? return null
+        let sh = lin(inner, of.index, v, lets, 1) ?? return null
+        let r = h.body.exprs[of.list]
+        if r.kind == E_LOCAL and of.lanes > 0 {
+            for a in h.args {
+                if a.written and a.param == r.a and plainList(localTys[a.root]) {
+                    let made = Access(call, a.root, call, sh, false)
+                    made.lanes = of.lanes
+                    return made
+                }
+            }
+        }
+        let vp = valuePath(inner, of.list, v, lets) ?? return null
         if not plainList(vp.ty) {
             return null
         }
         let a = Access(call, vp.root, call, sh, false)
+        a.lanes = of.lanes
         a.hasPath = true
         a.path = vp.path
         return a
@@ -1298,10 +1394,15 @@ extend FnLower {
                 atShift = shifts.count - 1
             }
             let block = lists[atList].block
-            let count = lists[atList].count
+            var count = lists[atList].count
             let base = shifts[atShift].base
             let ends = shifts[atShift].ends
-            let key = atList * 1000 + atShift
+            let key = (atList * 1000 + atShift) * WIDEST + a.lanes
+            if a.lanes > 0 and not tested.contains(key) {
+                // A vector's first element is as far from the end as it is
+                // long.
+                count = compute(MTy.I64, Rvalue.Bin(BinOp.SubWrap, int, count, intOp(a.lanes - 1, MTy.I64), st))
+            }
             if not tested.contains(key) and not ends.isEmpty {
                 // Every index is between the first and the last, a sum of
                 // two values below 2^52 either way.
@@ -1335,7 +1436,7 @@ extend FnLower {
             if a.row >= 0 {
                 elem = l.listElem(elem) ?? elem
             }
-            let pr = Proven(a.call, block, elem, shifts[atShift], v, a.receiver == a.call)
+            let pr = Proven(a.call, block, elem, shifts[atShift], v, a.write, a.lanes > 0)
             pr.lets = a.lets
             if a.carry >= 0 {
                 while carries.count <= a.carry {
@@ -1442,7 +1543,7 @@ extend FnLower {
             provenValue = at(t)
             return true
         }
-        let value = if p.helper then -1 else argAt(body, e, 1)
+        let value = if p.write then argAt(body, e, 1) else -1
         // The value first, as `set` takes its arguments.
         var given = Val.None
         if value >= 0 {
@@ -1459,6 +1560,10 @@ extend FnLower {
             index = if p.at.shift.hasVar then compute(MTy.I64, Rvalue.Bin(BinOp.AddWrap, int, base, index, l.noSite())) else base
         }
         let place = self.elemPlace(p.block, index, p.elem) ?? return false
+        if p.lanes {
+            provenValue = self.wholeVector(place, ty(if value >= 0 then value else e), if value >= 0 then given else null)
+            return true
+        }
         if value >= 0 {
             if carry != null {
                 let cv = op(given, carry.ty)
@@ -1480,7 +1585,9 @@ extend FnLower {
 
     // `while j < end { ..; j += 1 }` whose indices `plan` proves in
     // range (`countedWhile`): the loop over `j..<end` on `j` itself,
-    // written twice as `forRange` writes a `for`.
+    // written twice as `forRange` writes a `for`. `while j + width <= end
+    // { ..; j += step }` is the loop while `j` is below
+    // `end - (width - 1)`, when neither is near the ends of `Int`.
     internal fun countedLoop(c: Counted, cond: Int, loopBody0: Int) {
         let num = Num.Int(64, true)
         let i = varPlace(c.j) ?? return
@@ -1488,24 +1595,41 @@ extend FnLower {
         let restore = self.beginInPlace([loopBody0], [])
         let e = op(ev, MTy.I64)
         let last = temp(MTy.I64)
-        assign(last, Rvalue.Use(e))
+        let wide = c.width > 0
+        let inside = OkCell(intOp(1, MTy.I8))
+        if wide {
+            assign(last, Rvalue.Bin(BinOp.SubWrap, num, e, intOp(c.width - 1, MTy.I64), l.noSite()))
+            small(e, inside)
+            small(Operand.Copy(i), inside)
+        } else {
+            assign(last, Rvalue.Use(e))
+        }
         let st = site(cond)
         let begun = affineBegin(c.plan, i, last, false)
+        var ok = begun.ok
+        if wide {
+            ok = compute(MTy.I8, Rvalue.Bin(BinOp.And, Num.Int(8, false), ok, inside.op, l.noSite()))
+        }
         let fast = newBlock()
         let slow = newBlock()
         let done = newBlock()
-        termTo(Terminator.Branch(begun.ok, fast, slow), fast)
+        termTo(Terminator.Branch(ok, fast, slow), fast)
         let outerSkip = skipLast
         skipLast = loopBody0
         let outer = proven
         proven = begun.proven
         carryStart()
-        self.rangeLoop(i, last, num, st, false, loopBody0)
+        self.rangeLoop(i, last, num, st, false, if wide then c.step else 1, loopBody0)
         proven = outer
         termTo(Terminator.Goto(done), slow)
-        self.rangeLoop(i, last, num, st, false, loopBody0)
+        if wide {
+            skipLast = outerSkip
+            self.plainWhile(cond, loopBody0)
+        } else {
+            self.rangeLoop(i, last, num, st, false, 1, loopBody0)
+            skipLast = outerSkip
+        }
         termTo(Terminator.Goto(done), done)
-        skipLast = outerSkip
         self.endInPlace(restore)
     }
 }

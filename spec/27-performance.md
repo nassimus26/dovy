@@ -63,6 +63,7 @@ Safety is not traded for speed. The compiler removes the cost instead, and repor
 - **Indices that move with the loop.** In an innermost loop, an index such as `j`, `e + j` or `i * n + j` (with `e`, `i`, `n` unchanged by the loop) is in range on every turn exactly when it is in range on the first and last. The compiler tests that once before the loop and runs a copy without index or overflow checks, which the optimizer can vectorize; when the test fails, the loop runs as written, so a failure happens at the same turn with the same effects. This covers:
   - lists of lists, such as `grid[i][j]` in a stencil (a list the loop writes must be named only as `rows[e][..]`, so no other list can share a row);
   - `while j < n { ...; j += 1 }` loops, treated as `for j in j..<n`;
+  - vectors: `Simd.load(xs, i)` and `xs.store(i, v)`, also in `while i + 4 <= n { ...; i += 4 }`, with another width or step, or `xs.count` for `n` (`run/simd_loops_proved.dovy`);
   - a multiple of the variable, such as `i * width + c` down a column, `k * step` or `n - 1 - j`, whose first and last value are both tested;
   - an index that a `let` of the body names, `let a = start + k` and then `xs[a]`;
   - a list passed `inout`, which no other code reaches while the function runs (`run/loops_by_multiples.dovy`);

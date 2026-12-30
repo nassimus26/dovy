@@ -2845,8 +2845,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     // No turn is ever made.
                 } else if let Some(plan) = self.small_loop(*cond, *body) {
                     self.small_while(&plan, *cond, *body);
-                } else if let Some((j, end, plan)) = self.counted_while(*cond, *body) {
-                    self.counted_loop(j, end, &plan, *cond, *body);
+                } else if let Some(counted) = self.counted_while(*cond, *body) {
+                    self.counted_loop(&counted, *cond, *body);
                 } else {
                     self.plain_while(*cond, *body);
                 }
@@ -5083,9 +5083,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.assign(last, Rvalue::Use(e));
         self.close_temps();
         let site = self.site(start);
-        let plan = self.affine_plan(var, Some(start), end, body, false, inclusive);
+        let plan = self.affine_plan(var, Some(start), end, body, None, inclusive);
         if plan.is_empty() {
-            self.range_loop(i, last, num, site, inclusive, body);
+            self.range_loop(i, last, num, site, inclusive, 1, body);
         } else {
             // The loop twice: without the index checks a test before it
             // proves, and as written for when the test does not hold.
@@ -5094,10 +5094,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
             self.term_to(Terminator::Branch { cond: ok, then: fast, els: slow }, fast);
             let outer = std::mem::replace(&mut self.proven, proven);
             self.carry_start();
-            self.range_loop(i, last, num, site, inclusive, body);
+            self.range_loop(i, last, num, site, inclusive, 1, body);
             self.proven = outer;
             self.term_to(Terminator::Goto(done), slow);
-            self.range_loop(i, last, num, site, inclusive, body);
+            self.range_loop(i, last, num, site, inclusive, 1, body);
             self.term_to(Terminator::Goto(done), done);
         }
         self.end_in_place(restore);
@@ -5105,34 +5105,57 @@ impl<'l, 'a> FnLower<'l, 'a> {
 
     /// `while j < end { ..; j += 1 }` whose indices `plan` proves in range
     /// (`affine::counted_while`): the loop over `j..<end` on `j` itself,
-    /// written twice as [`Self::for_range`] writes a `for`.
-    fn counted_loop(&mut self, j: hir::LocalId, end: ExprId, plan: &[affine::Access], cond: ExprId, body: ExprId) {
+    /// written twice as [`Self::for_range`] writes a `for`. `while
+    /// j + width <= end { ..; j += step }` is the loop while `j` is below
+    /// `end - (width - 1)`, when neither is near the ends of `Int`.
+    fn counted_loop(&mut self, counted: &affine::Counted, cond: ExprId, body: ExprId) {
+        let affine::Counted { var, end, wide, ref plan } = *counted;
         let num = Num::Int { bits: 64, signed: true };
-        let Some(i) = self.var_place(j) else { unreachable!("checked by `counted_while`") };
+        let Some(i) = self.var_place(var) else { unreachable!("checked by `counted_while`") };
         let e = self.expr(end);
         let restore = self.begin_in_place(&[body], &[]);
         let e = self.op(e, MTy::I64);
         let last = self.temp(MTy::I64);
-        self.assign(last, Rvalue::Use(e));
+        let mut inside = self.int(1, MTy::I8);
+        if let Some((width, _)) = wide {
+            let site = self.l.program.add_data(Vec::new());
+            let less = self.int(width - 1, MTy::I64);
+            self.assign(last, Rvalue::Bin(BinOp::SubWrap, num, e, less, site));
+            self.small(e, &mut inside);
+            self.small(Operand::Copy(i), &mut inside);
+        } else {
+            self.assign(last, Rvalue::Use(e));
+        }
         let site = self.site(cond);
-        let (ok, proven) = self.affine_begin(plan, i, last, false);
+        let (mut ok, proven) = self.affine_begin(plan, i, last, false);
+        if wide.is_some() {
+            let byte = Num::Int { bits: 8, signed: false };
+            let site = self.l.program.add_data(Vec::new());
+            ok = self.compute(MTy::I8, Rvalue::Bin(BinOp::And, byte, ok, inside, site));
+        }
         let (fast, slow, done) = (self.new_block(), self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: ok, then: fast, els: slow }, fast);
         let outer_skip = self.skip_last.replace(body);
         let outer = std::mem::replace(&mut self.proven, proven);
         self.carry_start();
-        self.range_loop(i, last, num, site, false, body);
+        self.range_loop(i, last, num, site, false, wide.map_or(1, |w| w.1), body);
         self.proven = outer;
         self.term_to(Terminator::Goto(done), slow);
-        self.range_loop(i, last, num, site, false, body);
+        if wide.is_some() {
+            self.skip_last = outer_skip;
+            self.plain_while(cond, body);
+        } else {
+            self.range_loop(i, last, num, site, false, 1, body);
+            self.skip_last = outer_skip;
+        }
         self.term_to(Terminator::Goto(done), done);
-        self.skip_last = outer_skip;
         self.end_in_place(restore);
     }
 
     /// The loop of `for i in ..`, with `i` at its first value and `last`
-    /// its bound; ends in the block after the loop.
-    fn range_loop(&mut self, i: Place, last: Place, num: Num, site: Site, inclusive: bool, body: ExprId) {
+    /// its bound, which goes on by `by`; ends in the block after the loop.
+    #[allow(clippy::too_many_arguments)]
+    fn range_loop(&mut self, i: Place, last: Place, num: Num, site: Site, inclusive: bool, by: i64, body: ExprId) {
         let mty = num.mty();
         let (cond, body_b, latch, step, exit) =
             (self.new_block(), self.new_block(), self.new_block(), self.new_block(), self.new_block());
@@ -5150,10 +5173,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
         } else {
             self.term_to(Terminator::Goto(step), step);
         }
-        let one = self.int(1, mty);
+        let one = self.int(by, mty);
         // Past the test above, `i < last` in an inclusive range, so the
         // step cannot overflow (the loop's variable is a `let`).
-        let add = if inclusive { BinOp::AddWrap } else { BinOp::Add };
+        let add = if inclusive || by != 1 { BinOp::AddWrap } else { BinOp::Add };
         self.assign(i, Rvalue::Bin(add, num, Operand::Copy(i), one, site));
         // And `i <= last` holds after it: the next turn needs no test.
         self.term_to(Terminator::Goto(if inclusive { body_b } else { cond }), exit);

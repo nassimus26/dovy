@@ -13,6 +13,7 @@
 // made here, and the runtime grows and copies blocks.
 
 import check.{E_LIT, E_LOCAL, E_LAMBDA, E_SIZE_PARAM, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_WHILE, E_RETURN, E_BREAK, E_CONTINUE, E_INTERP, E_NEW, E_LIFT, E_NON_NULL, E_IS_NULL, E_UPCAST, E_VARIANT, E_FOR_EACH, E_FOR_RANGE, E_LIST_LIT, E_DOWNCAST, E_TRY, E_CAST, E_ELVIS}
+import check.{Body}
 import check.{S_LET, S_EXPR, S_USE}
 import hir.{AdtKind, FuncKind, FuncDef}
 import types.{Type, TypeKind}
@@ -412,10 +413,46 @@ extend FnLower {
 
     // Whether `e` uses the variable `x` only as allowed: each call with
     // `x` as its receiver must be `get`, `set` or `count` of a list
-    // (`members`; none otherwise), `x` is never assigned or given to an
-    // `inout` parameter, and never used as a value either. `wrote` is set
+    // (`members`; none otherwise), or `store`, `x` is never assigned or given
+    // to an `inout` parameter, and never used as a value either, but as the
+    // list of a `Simd.load`. `wrote` is set
     // when a `set` is met. (`uses::only` of crates/dovy_hir/src/uses.rs.)
-    internal fun usesOnly(e: Int, x: Int, members: Bool, wrote: Flag): Bool {
+    internal fun usesOnly(e: Int, x: Int, members: Bool, wrote: Flag): Bool = usesIn(body, e, x, members, wrote)
+
+    // Whether `f` is `Simd.load` with a body the compiler provides.
+    internal fun isLoad(f: Int): Bool = l.hir.funcs[f].name == "Simd.load" and l.isIntrinsicFn(f)
+
+    // Whether the parameter `p` of `f`, a list, is only read during the
+    // call: the list of `Simd.load(list, start)`, or a parameter that a
+    // function whose body is such a load hands on to it.
+    fun onlyLoads(f: Int, p: Int): Bool {
+        let def = l.hir.funcs[f]
+        if def.name == "Simd.load" {
+            return p == 0 and l.isIntrinsicFn(f)
+        }
+        if def.kind != FuncKind.Free {
+            return false
+        }
+        let b = l.bodyOf(f) ?? return false
+        let e = single(b)
+        if e < 0 or b.exprs[e].kind != E_CALL or def.params.count != b.params.count or p >= b.params.count or not isLoad(b.exprs[e].a) {
+            return false
+        }
+        let call = b.exprs[e]
+        let x = b.params[p]
+        var i = 0
+        while i < call.items.count {
+            let a = b.exprs[call.items[i]]
+            let whole = call.places[i] == 0 and a.kind == E_LOCAL and a.a == x
+            if not whole and not usesIn(b, call.items[i], x, false, Flag(false)) {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+
+    fun usesIn(body: Body, e: Int, x: Int, members: Bool, wrote: Flag): Bool {
         if e < 0 {
             return true
         }
@@ -428,7 +465,7 @@ extend FnLower {
             return true
         }
         if k == E_FIELD or k == E_UNARY or k == E_LIFT or k == E_NON_NULL or k == E_UPCAST or k == E_DOWNCAST or k == E_TRY or k == E_CAST or k == E_IS_NULL {
-            return usesOnly(ex.a, x, members, wrote)
+            return usesIn(body, ex.a, x, members, wrote)
         }
         if k == E_CALL {
             let def = l.hir.funcs[ex.a]
@@ -440,19 +477,19 @@ extend FnLower {
                 let name = lastName(def.name)
                 let onList = def.owner == l.list and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod)
                 let ours = l.isIntrinsicFn(ex.a)
-                if onList and name == "set" and ours {
+                if onList and (name == "set" or name == "store") and ours {
                     wrote.set = true
                 }
-                if not (onList and ours and (name == "get" or name == "set" or name == "count")) {
+                if not (onList and ours and (name == "get" or name == "set" or name == "count" or name == "store")) {
                     return false
                 }
             } else if ex.b >= 0 {
                 // A `mut fun` on an element of `x`, `x[i].add(v)`, changes
                 // what `x` holds.
-                if (def.kind == FuncKind.MutMethod or def.kind == FuncKind.Member) and elementOf(ex.b, x) {
+                if (def.kind == FuncKind.MutMethod or def.kind == FuncKind.Member) and elementOf(body, ex.b, x) {
                     return false
                 }
-                if not usesOnly(ex.b, x, members, wrote) {
+                if not usesIn(body, ex.b, x, members, wrote) {
                     return false
                 }
             }
@@ -462,10 +499,11 @@ extend FnLower {
                 let a = ex.items[i]
                 let p = ex.places[i]
                 let isInout = p < def.params.count and def.params[p].isInout
-                if isInout and body.exprs[a].kind == E_LOCAL and body.exprs[a].a == x {
+                let isX = body.exprs[a].kind == E_LOCAL and body.exprs[a].a == x
+                if isInout and isX {
                     return false
                 }
-                if not usesOnly(a, x, members, wrote) {
+                if not (isX and members and onlyLoads(ex.a, p)) and not usesIn(body, a, x, members, wrote) {
                     return false
                 }
                 i += 1
@@ -474,36 +512,36 @@ extend FnLower {
         }
         if k == E_BUILTIN or k == E_LIST_LIT or k == E_NEW or k == E_VARIANT or k == E_INTERP {
             for a in ex.items {
-                if not usesOnly(a, x, members, wrote) {
+                if not usesIn(body, a, x, members, wrote) {
                     return false
                 }
             }
             return true
         }
         if k == E_BINARY or k == E_LOGIC or k == E_ELVIS or k == E_WHILE {
-            return usesOnly(ex.a, x, members, wrote) and usesOnly(ex.b, x, members, wrote)
+            return usesIn(body, ex.a, x, members, wrote) and usesIn(body, ex.b, x, members, wrote)
         }
         if k == E_IF {
-            return usesOnly(ex.a, x, members, wrote) and usesOnly(ex.b, x, members, wrote) and usesOnly(ex.c, x, members, wrote)
+            return usesIn(body, ex.a, x, members, wrote) and usesIn(body, ex.b, x, members, wrote) and usesIn(body, ex.c, x, members, wrote)
         }
         if k == E_FOR_RANGE {
-            return ex.c != x and usesOnly(ex.a, x, members, wrote) and usesOnly(ex.b, x, members, wrote) and usesOnly(ex.d, x, members, wrote)
+            return ex.c != x and usesIn(body, ex.a, x, members, wrote) and usesIn(body, ex.b, x, members, wrote) and usesIn(body, ex.d, x, members, wrote)
         }
         if k == E_FOR_EACH {
-            return ex.c != x and usesOnly(ex.a, x, members, wrote) and usesOnly(ex.b, x, members, wrote)
+            return ex.c != x and usesIn(body, ex.a, x, members, wrote) and usesIn(body, ex.b, x, members, wrote)
         }
         if k == E_RETURN {
-            return usesOnly(ex.a, x, members, wrote)
+            return usesIn(body, ex.a, x, members, wrote)
         }
         if k == E_BLOCK {
             for s in ex.stmts {
                 if s.kind == S_LET {
                     // Declared here: not the variable of the code around.
-                    if s.a == x or not usesOnly(s.b, x, members, wrote) {
+                    if s.a == x or not usesIn(body, s.b, x, members, wrote) {
                         return false
                     }
                 } else if s.kind == S_EXPR {
-                    if not usesOnly(s.a, x, members, wrote) {
+                    if not usesIn(body, s.a, x, members, wrote) {
                         return false
                     }
                 } else if s.kind == S_USE {
@@ -513,25 +551,25 @@ extend FnLower {
                     if target.kind == E_LOCAL and target.a == x {
                         return false
                     }
-                    if not usesOnly(s.a, x, members, wrote) or not usesOnly(s.b, x, members, wrote) {
+                    if not usesIn(body, s.a, x, members, wrote) or not usesIn(body, s.b, x, members, wrote) {
                         return false
                     }
                 }
             }
-            return usesOnly(ex.a, x, members, wrote)
+            return usesIn(body, ex.a, x, members, wrote)
         }
         return false
     }
 
     // Whether `e` is reached from the variable `x` through calls on it:
     // `x[i]`, `x[i][j]`.
-    fun elementOf(e: Int, x: Int): Bool {
+    fun elementOf(body: Body, e: Int, x: Int): Bool {
         let ex = body.exprs[e]
         if ex.kind != E_CALL or ex.b < 0 {
             return false
         }
         let r = body.exprs[ex.b]
-        return (r.kind == E_LOCAL and r.a == x) or elementOf(ex.b, x)
+        return (r.kind == E_LOCAL and r.a == x) or elementOf(body, ex.b, x)
     }
 
     // ------------------------------------------------------------ in place
@@ -644,7 +682,8 @@ extend FnLower {
         let y = body.exprs[x.b].a
         let block = inPlaceBlock(y) ?? return false
         let def = l.hir.funcs[x.a]
-        if lastName(def.name) != "set" or x.items.count != 2 {
+        let name = lastName(def.name)
+        if (name != "set" and name != "store") or x.items.count != 2 {
             return false
         }
         let n = listCounts[y] ?? return false
@@ -663,6 +702,10 @@ extend FnLower {
         }
         if indexE < 0 or valueE < 0 {
             return false
+        }
+        if name == "store" {
+            self.storeInPlace(block, n, indexE, valueE)
+            return true
         }
         let iv = expr(indexE)
         let io = op(iv, MTy.I64)

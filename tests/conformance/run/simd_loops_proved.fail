@@ -1,0 +1,3 @@
+failure: index out of range
+  at tooFar  simd_loops_proved.dovy:91
+  at main    simd_loops_proved.dovy:141

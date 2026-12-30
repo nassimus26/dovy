@@ -707,6 +707,44 @@ impl FnLower<'_, '_> {
         }
     }
 
+    /// The vector of type `ty` at the element `first`: `value` stored
+    /// there, or read from there.
+    pub(super) fn whole_vector(&mut self, first: Place, ty: Ty, value: Option<Val>) -> Val {
+        let lanes = self.lanes_of(ty);
+        let mty = self.l.mty(ty).expect("a vector takes space");
+        if let Some(v) = value {
+            let v = self.mem(v, mty);
+            self.store_to(first, v, lanes);
+            return Val::None;
+        }
+        let out = self.temp(mty);
+        self.load_from(out, lanes, first);
+        Val::Mem(out)
+    }
+
+    /// `y.store(start, v)` for a list a loop writes in place, whose block
+    /// and count are known (chapter 14.5).
+    pub(super) fn store_in_place(
+        &mut self,
+        block: Operand,
+        count: Operand,
+        start: hir::ExprId,
+        value: hir::ExprId,
+    ) -> Val {
+        let start = self.expr(start);
+        let start = self.op(start, MTy::I64);
+        let start = self.compute(MTy::I64, Rvalue::Use(start));
+        let ty = self.ty(value);
+        let v = self.expr(value);
+        let lanes = self.lanes_of(ty);
+        let ok = self.lanes_inside(count, start, lanes.n);
+        self.trap_unless(ok);
+        match self.elem_place(block, start, lanes.elem) {
+            Some(first) => self.whole_vector(first, ty, Some(v)),
+            None => Val::None,
+        }
+    }
+
     fn trap_unless(&mut self, ok: Operand) {
         let (good, bad) = (self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: ok, then: good, els: bad }, bad);
