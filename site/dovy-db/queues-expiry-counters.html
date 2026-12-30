@@ -263,6 +263,9 @@ db.keepOn(COUNTER_KEYS.bytes(), after(COUNTER_KEYS.bytes()), "side")?   // every
 <tr><td>One counter raised by 64 clients, a second</td><td>28,037</td><td>3,201</td><td>19,739</td></tr>
 </table></div>
 <p>The same machine does not run both tables: compare the columns, not this table with the figures above.</p>
+<p>The counter's lead belongs to <code>counter_add</code>.</p>
+<p>The same counter kept as a row, <code>update counters set n = n + 1 where name = 'hits'</code> from 64 clients, does about 1,600 increments a second in Dovy-DB and 3,500 in PostgreSQL: each waits for the one before it to be on disk.</p>
+<p>Use <code>counter_add</code> for a row that many clients raise.</p>
 </details>
 <h2 id="licence">Licence</h2>
 <p>This documentation is licensed under <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">CC BY-NC-ND 4.0</a>, like Dovy's specification and documentation.</p>
