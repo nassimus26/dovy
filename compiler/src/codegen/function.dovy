@@ -17,6 +17,41 @@ const HASH_KEYS = "dovy_rt_hash_keys"
 
 const INT_MIN = -9223372036854775807 - 1
 
+// Which pointer locals of `func` hold an address computed once from a list
+// and an index, or are parameters with the address of the caller's value.
+// A number read or written through one, past the head of the list, is never
+// a list's count of users, length or room, nor a variable that holds a
+// list, so a store to it leaves those in registers.
+fun intoValues(func: Function): List<Bool> {
+    var out: List<Bool> = []
+    var seen: List<Bool> = []
+    for _ in func.locals {
+        out.add(false)
+        seen.add(false)
+    }
+    for p in func.params {
+        seen[p] = true
+    }
+    for b in func.blocks {
+        for s in b.stmts {
+            let (dst, address) = match s.kind {
+                Stmt.Assign(d, Rvalue.Offset(_, _, _)) -> (d, true)
+                Stmt.Assign(d, _)                      -> (d, false)
+                Stmt.Copy(d, _)                        -> (d, false)
+                Stmt.Call(d, _, _)                     -> (d ?? continue, false)
+            }
+            if not dst.deref {
+                out[dst.local] = address and not seen[dst.local]
+                seen[dst.local] = true
+            }
+        }
+    }
+    for b in func.byRef {
+        out[b.local] = true
+    }
+    return out
+}
+
 // Which `Int` locals of `func` are never negative: every value they are
 // given is a constant that is not negative, a list's count, another such
 // local, or the checked sum, product, quotient or remainder of two such
@@ -227,6 +262,10 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     // Those slots, and where they go in `out`: after the locals'.
     var spare: List<String> = []
     var slotsEnd: Int = 0
+    // Pointers into a value that lies in a list, and the parameters that
+    // are the address of the caller's value.
+    let inValues: List<Bool> = intoValues(func)
+    var byRef: Set<Int> = Set()
     // The function's maps, by local.
     var fields: Map<Int, Bool> = Map()
     var fieldAt: Map<Int, Int> = Map()
@@ -277,6 +316,9 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         }
         for l in func.listBlocks {
             lists.add(l)
+        }
+        for b in func.byRef {
+            byRef.add(b.local)
         }
         for r in func.elemRanges {
             ranges[r.local] = (r.low, r.high)
@@ -725,6 +767,10 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         emit("store $t ${v.text}, ptr $at$align$tag")
     }
 
+    // Whether an access at `offset` from what `l` holds is inside a value
+    // (`intoValues`): past the head of the list, for an element.
+    fun insideValue(l: Int, offset: Int): Bool = inValues[l] and (byRef.contains(l) or offset >= LIST_ELEMS)
+
     // The alias tag of an access to a class field: `let` and `var` fields
     // never overlap. The parts of a list have tags of their own. Every
     // other access carries no tag.
@@ -738,7 +784,8 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             if p.offset == LIST_LEN and isI64(p.ty) and lists.contains(p.local) {
                 return ", !tbaa !${m.lengthTag}"
             }
-            if p.offset == LIST_ELEMS and not isPtr(p.ty) and not isAgg(p.ty) and not isVec(p.ty) {
+            let inside = p.offset == LIST_ELEMS or insideValue(p.local, p.offset)
+            if inside and not isPtr(p.ty) and not isAgg(p.ty) and not isVec(p.ty) {
                 return ", !tbaa !${m.numberTag}"
             }
             return ""
