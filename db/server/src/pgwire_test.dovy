@@ -195,6 +195,34 @@ test "row locks hold between connections" {
     db.close()
 }
 
+test "a client that says no more loses its transaction and its locks" {
+    let (db, server) = serverFor("idle-in-transaction")
+    let a = client(server)
+    _ = run(a, "create table t (id int primary key, n int)")
+    _ = run(a, "insert into t values (1, 0)")
+    let gone = client(server)
+    _ = run(gone, "begin")
+    _ = run(gone, "set local idle_in_transaction_session_timeout = '200ms'")
+    _ = run(gone, "update t set n = 5 where id = 1")
+    // It waits for the row, which the silent client had.
+    assert run(a, "update t set n = n + 1 where id = 1") == 1
+    assert rowsOf(a, "select n from t") == ["i1"]
+    assert refused(gone, "select 1") != ""
+    // For that transaction only, and only between statements.
+    let b = client(server)
+    _ = run(b, "begin")
+    _ = run(b, "set local idle_in_transaction_session_timeout = '50ms'")
+    _ = run(b, "commit")
+    _ = run(b, "begin")
+    sleep(150ms)
+    _ = run(b, "update t set n = 7 where id = 1")
+    _ = run(b, "commit")
+    assert refused(b, "set idle_in_transaction_session_timeout = 'soon'") != ""
+    assert rowsOf(b, "show idle_in_transaction_session_timeout") == ["s0"]
+    server.close()
+    db.close()
+}
+
 // The simple query protocol, as `psql` speaks it: a start-up message, then
 // `Q` with two statements, read back message by message.
 test "the simple query protocol" {

@@ -994,7 +994,8 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         if not p.eatSym("=") {
             p.expectWord("to")?
         }
-        return Ok(Statement.SetParameter(name, parameterValue(p)))
+        let mine = local and name == IDLE
+        return Ok(Statement.SetParameter(if mine { "local $name" } else { name }, parameterValue(p)))
     }
     if p.eatWord("reset") {
         if p.eatWord("all") {
