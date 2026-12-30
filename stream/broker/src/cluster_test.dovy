@@ -9,6 +9,7 @@
 import dovydb.{Database}
 import fs
 import fs.{SimDisk, DiskFaults}
+import net.{TcpStream}
 import cluster
 import cluster.{Cluster, ClusterConfig, Node, MemberChange}
 import cluster.consensus.{RaftPeer, RaftConfig, Committed}
@@ -156,6 +157,79 @@ test "a topic replicated on three brokers serves producers and a consumer group"
     assert seen.count == 30
     c.close()
     producer.close()
+    for i in 0..<3 {
+        stopNode(r, i)
+    }
+}
+
+// A request frame of version 9, as a client sends it.
+fun requestFrame(api: Int, version: Int, correlation: Int, body: Bytes): Bytes {
+    let w = Writer()
+    w.int32(body.count + 11)
+    w.int16(api)
+    w.int16(version)
+    w.int32(correlation)
+    w.int16(-1)
+    w.noTags()
+    w.raw(body)
+    return w.toBytes()
+}
+
+test "requests sent without waiting are answered in order, and their records keep that order" {
+    let r = ring("pipelined")
+    let admin = mustOk(Admin.open(base(r)))
+    mustOk(admin.createTopic("pipe", 1, replication = 3))
+    admin.close()
+    assert soon({ r.servers.any({ it.leads("pipe", 0) }) })
+    let leader = r.servers.find({ it.leads("pipe", 0) }) ?? fail("no leader")
+    // 60 produces in one write: every seventh asks for no answer, and a
+    // request for the metadata stands after every tenth.
+    var wire = ByteBuffer()
+    var answered = List<(Int, Int)>()
+    for i in 0..<60 {
+        let batch = buildBatch(0, 1000 + i, -1, -1, -1, 0, [(null, "record $i".bytes())])
+        let silent = i % 7 == 3
+        let w = Writer()
+        writeProduceRequest(w, 9, ProduceRequest(acks = if silent { 0 } else { -1 }, timeoutMs = 5000, topicData = [
+            ProduceRequestTopicProduceData(name = "pipe", partitionData = [ProduceRequestPartitionProduceData(0, batch)]),
+        ]))
+        wire.addBytes(requestFrame(API_PRODUCE, 9, i, w.toBytes()))
+        if not silent {
+            answered.add((i, i))
+        }
+        if i % 10 == 9 {
+            let ask = Writer()
+            writeMetadataRequest(ask, 9, MetadataRequest(topics = null))
+            wire.addBytes(requestFrame(API_METADATA, 9, 1000 + i, ask.toBytes()))
+            answered.add((1000 + i, -1))
+        }
+    }
+    let port = leader.bootstrap.split(":").last?.toInt() ?? fail("no port")
+    let tcp = TcpStream.connect("127.0.0.1", port).ok() ?? fail("no connection")
+    let conn = Conn(tcp)
+    assert tcp.write(wire.toBytes()).ok() != null
+    for (correlation, offset) in answered {
+        let answer = Reader(conn.request(1048576) ?? fail("no answer to $correlation"))
+        assert answer.int32() == correlation
+        answer.taggedFields()
+        if offset >= 0 {
+            let part = readProduceResponse(answer, 9).responses.first?.partitionResponses?.first ?? fail("no partition")
+            assert part.errorCode == ERR_NONE
+            assert part.baseOffset == offset
+        }
+    }
+    let stored = simReadAll(leader, "pipe", 0) ?? fail("not read")
+    assert stored.count == 60
+    for (offset, text) in stored {
+        assert text == "record $offset"
+    }
+    // A client that goes without reading the answers: what it sent before
+    // is stored, and the broker goes on.
+    let gone = TcpStream.connect("127.0.0.1", port).ok() ?? fail("no connection")
+    assert gone.write(wire.toBytes()).ok() != null
+    gone.close()
+    assert simProduce(leader, "pipe", 0, "after") >= 60
+    tcp.close()
     for i in 0..<3 {
         stopNode(r, i)
     }

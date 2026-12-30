@@ -65,7 +65,8 @@ internal fun maybeSnapshot(b: Broker, link: Replication, c: Committed) {
     // Right after a segment is recorded the snapshot is small, and the
     // Raft log gives back what the segment copied.
     // So is a partition asked to settle.
-    let now = match binary.decode<PartCommand>(c.data).ok() {
+    // An append (0), the one with much data, is told by its first byte.
+    let now = c.data.count > 0 and c.data[0] != u8(0) and match binary.decode<PartCommand>(c.data).ok() {
         Tier(_) -> true
         Settle -> true
         else -> false
@@ -490,8 +491,21 @@ internal fun keepBatches(b: Broker, job: Install, topic: String, index: Int, wan
 // budget. A partition that stopped getting writes would otherwise hold its
 // log until its next write, and a node with many such partitions stays
 // over budget for good.
+//
+// A partition whose log holds the same for `SETTLE_QUIET` seconds is
+// snapshotted whatever the budget: its few entries would otherwise be
+// written again each time the node's Raft log file is.
 internal fun settleLogs(b: Broker, link: Replication) {
     let budget = b.options.raftLogBudget
+    var asked = 0
+    for t in b.topics.list() {
+        for p in t.partitions {
+            if p.quietSeconds() >= SETTLE_QUIET and p.heldLogBytes >= SETTLE_MIN_BYTES and link.leads(p.group) and asked < SETTLE_AT_ONCE {
+                asked += 1
+                _ = link.submit(p.group, binary.encode(PartCommand.Settle), 10s)
+            }
+        }
+    }
     var total = b.raftLogBytes.load()
     if total <= budget {
         return
@@ -519,3 +533,8 @@ internal fun settleLogs(b: Broker, link: Replication) {
 // The least Raft log a partition must hold for `settleLogs` to ask for
 // its snapshot.
 const SETTLE_MIN_BYTES: Int = 65536
+
+// After how many seconds without a write a partition is settled, and how
+// many are at most in one second.
+const SETTLE_QUIET: Int = 5
+const SETTLE_AT_ONCE: Int = 64

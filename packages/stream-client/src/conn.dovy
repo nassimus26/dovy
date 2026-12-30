@@ -4,6 +4,8 @@
 import net.{TcpStream}
 import net.tls.{TlsStream}
 
+const LARGE_REQUEST: Int = 65536
+
 // The bytes of one connection, read a request at a time, over TLS when
 // `tls` is set.
 //
@@ -14,12 +16,12 @@ pub class Conn(pub tcp: TcpStream, pub tls: TlsStream? = null) {
     var buffer = ByteBuffer()
     var at = 0
 
-    fun readSome(): Bytes? {
+    fun readSome(most: Int = 65536): Bytes? {
         let t = tls
         if t != null {
-            return t.read(65536).ok()
+            return t.read(most).ok()
         }
-        return tcp.read(65536).ok()
+        return tcp.read(most).ok()
     }
 
     fun fill(count: Int): Bool {
@@ -58,12 +60,35 @@ pub class Conn(pub tcp: TcpStream, pub tls: TlsStream? = null) {
             return null
         }
         let size = sizeAt()
-        if size < least or size > max or not fill(4 + size) {
+        if size < least or size > max {
+            return null
+        }
+        if size >= LARGE_REQUEST and buffer.count - at < 4 + size {
+            return largeRequest(size)
+        }
+        if not fill(4 + size) {
             return null
         }
         let body = bytesAt(at + 4, at + 4 + size)
         at += 4 + size
         return body
+    }
+
+    // A large request, read into a buffer of its own that becomes the
+    // request: it is not copied out of the buffer of what arrived.
+    fun largeRequest(size: Int): Bytes? {
+        let body = ByteBuffer(capacity = min(size, 4194304))
+        body.addBytes(bytesAt(at + 4, buffer.count))
+        buffer.clear()
+        at = 0
+        while body.count < size {
+            let got = readSome(min(size - body.count, 65536)) ?? return null
+            if got.count == 0 {
+                return null
+            }
+            body.addBytes(got)
+        }
+        return body.toBytes()
     }
 
     // A bare frame: its size and the bytes (SASL after a v0 handshake).
@@ -79,17 +104,23 @@ pub class Conn(pub tcp: TcpStream, pub tls: TlsStream? = null) {
     }
 
     pub fun send(correlation: Int, flexibleHeader: Bool, body: Bytes): Bool {
-        let w = Writer()
-        w.int32(body.count + 4 + (if flexibleHeader { 1 } else { 0 }))
-        w.int32(correlation)
-        if flexibleHeader {
-            w.noTags()
-        }
-        w.raw(body)
+        let frame = responseFrame(correlation, flexibleHeader, body)
         let t = tls
         if t != null {
-            return t.write(w.toBytes()).ok() != null
+            return t.write(frame).ok() != null
         }
-        return tcp.write(w.toBytes()).ok() != null
+        return tcp.write(frame).ok() != null
     }
+}
+
+// An answer as it goes on the connection: its size, its header, its body.
+pub fun responseFrame(correlation: Int, flexibleHeader: Bool, body: Bytes): Bytes {
+    let w = Writer()
+    w.int32(body.count + 4 + (if flexibleHeader { 1 } else { 0 }))
+    w.int32(correlation)
+    if flexibleHeader {
+        w.noTags()
+    }
+    w.raw(body)
+    return w.toBytes()
 }

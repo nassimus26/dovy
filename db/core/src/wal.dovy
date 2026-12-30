@@ -234,8 +234,8 @@ internal class Wal(internal file: File, internal number: Int, internal ring: Key
             return Ok(Unit)
         }
         writeOut()?
-        held.addBytes(bytes)
-        let done = writeOut()
+        // Nothing is held now: the record is written as it is.
+        let done = writeCut(cutOf(bytes))
         if done.ok() == null {
             // The record is not in the log: the next one takes its place.
             held = ByteBuffer()
@@ -267,6 +267,10 @@ internal class Wal(internal file: File, internal number: Int, internal ring: Key
         }
         let bytes = held.toBytes()
         held = ByteBuffer()
+        return cutOf(bytes)
+    }
+
+    internal fun cutOf(bytes: Bytes): LogWrite {
         if handed.count > 1 {
             _ = handed.removeAt(0)
         }
@@ -304,7 +308,10 @@ internal class Wal(internal file: File, internal number: Int, internal ring: Key
 
     // Write the held records here and now; they stay held when it fails.
     internal fun writeOut(): Result<Unit, IoError> {
-        let w = cut() ?? return Ok(Unit)
+        return writeCut(cut() ?? return Ok(Unit))
+    }
+
+    internal fun writeCut(w: LogWrite): Result<Unit, IoError> {
         let done = file.writeBytesAt(w.offset, w.bytes)
         if done.ok() == null {
             uncut()
