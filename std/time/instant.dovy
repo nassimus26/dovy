@@ -65,7 +65,10 @@ pub value Instant(pub nanos: Int) : Add<Duration, Instant>, Sub<Duration, Instan
     pub fun elapsed(): Duration = Instant.now() - self
 
     // ISO 8601 in UTC: `2026-12-09T10:15:30.25Z`.
-    pub fun iso(): String = "${toDateTime().iso()}Z"
+    pub fun iso(): String = isoText {
+        toDateTime().isoInto(it)
+        it.add(u8(90))
+    }
 
     pub fun show(): String = iso()
 }
@@ -95,6 +98,18 @@ internal fun digitsAt(text: String, start: Int, end: Int): Int? {
         i += 1
     }
     return value
+}
+
+// What `write` puts into a buffer with room for a date and a time.
+internal fun isoText(write: (ByteBuffer) -> Unit): String {
+    let out = ByteBuffer(40)
+    write(out)
+    return out.toBytes().decodeUtf8() ?? ""
+}
+
+// The two digits of `n`, 0 to 99.
+internal fun twoDigits(out: ByteBuffer, n: Int) {
+    out.add(u8(48 + n / 10)).add(u8(48 + n % 10))
 }
 
 // `n` with leading zeros to `width` digits.

@@ -10092,14 +10092,15 @@ pub value Bytes(internal data: List<u8>) : Add, Ord {
     }
 
     // The unsigned integer of `size` bytes at `at`, little-endian unless
-    // `bigEndian`; fails past the end. Inlined: a check and one runtime
-    // read, called once per value by decoders.
+    // `bigEndian`; fails past the end. Inlined: a check and one load,
+    // called once per value by decoders.
     @Inline
     fun unsigned(at: Int, size: Int, bigEndian: Bool): Int {
         if at < 0 or at + size > data.count {
             fail("$size bytes at $at of $count bytes")
         }
-        return data.__readBytes(at, if bigEndian { -size } else { size })
+        let signed = if bigEndian { -size } else { size }
+        return data.__readBytes(at, signed)
     }
 
     pub fun readU8(at: Int): Int = unsigned(at, 1, false)
@@ -10400,7 +10401,8 @@ pub class ByteBuffer(capacity: Int = 0) {
 
     fun addInt(v: Int, size: Int, bigEndian: Bool): ByteBuffer {
         ready(size)
-        data.__addBytes(v, if bigEndian { -size } else { size })
+        let signed = if bigEndian { -size } else { size }
+        data.__addBytes(v, signed)
         return self
     }
 

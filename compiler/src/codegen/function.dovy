@@ -1372,7 +1372,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             emit("call void $helper($text)")
             return
         }
-        let call = "call ${r ?? "void"} ${sym(symbol)}($text)"
+        let call = "call ${r ?? "void"} ${m.inBytes(symbol) ?? sym(symbol)}($text)"
         if r != null and dest != null {
             let v = ins(call)
             store(dest, V(v, r))
