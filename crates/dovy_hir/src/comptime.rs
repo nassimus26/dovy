@@ -658,6 +658,27 @@ impl<'h> Interp<'h> {
                     Rc::make_mut(list).extend(s.bytes().map(|b| V::Int(i128::from(b), IntTy::U8)));
                     V::Unit
                 }
+                "__appendQuoted" => {
+                    let Some(V::Str(s)) = arg1 else { return self.fail(at, "appending something else than text") };
+                    let plain = s.bytes().take_while(|b| *b >= b' ' && *b != b'"' && *b != b'\\').count();
+                    let l = Rc::make_mut(list);
+                    let before = l.len();
+                    let byte = |b: u8| V::Int(i128::from(b), IntTy::U8);
+                    l.push(byte(b'"'));
+                    l.extend(s.bytes().take(plain).map(byte));
+                    if plain == s.len() {
+                        l.push(byte(b'"'));
+                    }
+                    V::Int((l.len() - before) as i128, IntTy::I64)
+                }
+                "__appendInt" => {
+                    let digits = match &arg1 {
+                        Some(V::Int(v, _)) => v.to_string(),
+                        _ => String::new(),
+                    };
+                    Rc::make_mut(list).extend(digits.bytes().map(|b| V::Int(i128::from(b), IntTy::U8)));
+                    V::Int(digits.len() as i128, IntTy::I64)
+                }
                 "__appendStringPart" => {
                     let Some(V::Str(s)) = arg1 else { return self.fail(at, "appending something else than text") };
                     let from = arg2.as_ref().map_or(0, index).max(0) as usize;

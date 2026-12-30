@@ -1506,7 +1506,9 @@ mod imp {
             let part: [usize; 2] = [p as usize, count];
             // SAFETY: guaranteed by the caller; `part` is a `struct iovec`.
             // The offset's upper half is not looked at on 64-bit systems.
-            unsafe { syscall(PREADV2, fd as c_long, part.as_ptr(), 1 as c_long, offset, 0 as c_long, RWF_NOWAIT) as isize }
+            unsafe {
+                syscall(PREADV2, fd as c_long, part.as_ptr(), 1 as c_long, offset, 0 as c_long, RWF_NOWAIT) as isize
+            }
         }
         #[cfg(not(all(
             target_os = "linux",

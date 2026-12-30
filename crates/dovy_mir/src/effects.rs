@@ -1731,7 +1731,7 @@ fn runtime(rt: RuntimeFn, effect: Effect) -> Option<&'static str> {
             | DedicatedEnter | DedicatedLeave | CRelease | CallbackEnter | CallbackLeave | CallbackFailed
             | F16ToF32 | Bf16ToF32 | F32ToF16 | F32ToBf16 | F64ToF16 | F64ToBf16 | StrEq | StrCmp | StrCount
             | StrFind | StrAsciiState | SortStrs | CompareBytes | AppendWords | AddBytes | Crc32c | Prefetch
-            | OrderStrs | StrCuts | StrHasAt | SplitInto | Rehash | StrToFloat | CopyBytes | TurnBytes | RemF64 | RemF32 | Retain
+            | OrderStrs | StrCuts | StrHasAt | SplitInto | Rehash | StrToFloat | CopyBytes | TurnBytes | QuoteBytes | IntBytes | RemF64 | RemF32 | Retain
             | Release | ReleaseInto | ReleaseExact | RetainStr | ReleaseStr | RetainDyn | ReleaseDyn | HashMix
             | HashStr | HashF64 | HashSeed | HashFinish | WeakRelease | WeakLoad | WeakPeek | CatchEnter
             | CatchLeave | TasksFailing | Shield | MonitorEnter | MonitorExit | MonitorEnterPair | MonitorEnterOrder | MonitorExitPair

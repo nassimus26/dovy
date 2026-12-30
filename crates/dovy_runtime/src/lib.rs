@@ -2902,6 +2902,108 @@ pub unsafe extern "C" fn dovy_rt_copy_bytes(to: *mut u8, from: *const u8, count:
     }
 }
 
+/// Whether a byte of the word `w` is one a JSON string escapes: `"`, `\`
+/// or below a space. The lowest byte marked is the first such one.
+#[inline(always)]
+fn escaped_bytes(w: u64) -> u64 {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    let (quote, slash) = (w ^ (ONES * 0x22), w ^ (ONES * 0x5C));
+    let zero = |x: u64| x.wrapping_sub(ONES) & !x;
+    (zero(quote) | zero(slash) | (w.wrapping_sub(ONES * 0x20) & !w)) & (ONES * 0x80)
+}
+
+/// The bytes of a word after which `quote_bytes` stops, copied: how many
+/// come before the first one that is escaped.
+///
+/// # Safety
+/// `from` has `n` readable bytes and `to` `n` writable ones, apart.
+#[inline(always)]
+unsafe fn copy_plain(to: *mut u8, from: *const u8, n: usize) -> usize {
+    let mut at = 0;
+    // SAFETY: each read and write stays within the `n` bytes.
+    unsafe {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        while at + 16 <= n {
+            use core::arch::x86_64::{
+                _mm_cmpeq_epi8, _mm_loadu_si128, _mm_min_epu8, _mm_movemask_epi8, _mm_or_si128, _mm_set1_epi8,
+                _mm_storeu_si128,
+            };
+            let v = _mm_loadu_si128(from.add(at).cast());
+            _mm_storeu_si128(to.add(at).cast(), v);
+            let quote = _mm_cmpeq_epi8(v, _mm_set1_epi8(0x22));
+            let slash = _mm_cmpeq_epi8(v, _mm_set1_epi8(0x5C));
+            let low = _mm_cmpeq_epi8(_mm_min_epu8(v, _mm_set1_epi8(0x1F)), v);
+            let marks = _mm_movemask_epi8(_mm_or_si128(_mm_or_si128(quote, slash), low));
+            if marks != 0 {
+                return at + marks.trailing_zeros() as usize;
+            }
+            at += 16;
+        }
+        while at + 8 <= n {
+            let w = from.add(at).cast::<u64>().read_unaligned();
+            to.add(at).cast::<u64>().write_unaligned(w);
+            let marks = escaped_bytes(u64::from_le(w));
+            if marks != 0 {
+                return at + marks.trailing_zeros() as usize / 8;
+            }
+            at += 8;
+        }
+        let left = n - at;
+        if left == 0 {
+            return n;
+        }
+        // Fewer than eight, in one word above spaces.
+        copy_short(to.add(at), from.add(at), left);
+        let rest = from.add(at);
+        let w = if left >= 4 {
+            let (a, b) = (rest.cast::<u32>().read_unaligned(), rest.add(left - 4).cast::<u32>().read_unaligned());
+            u64::from(u32::from_le(a)) | u64::from(u32::from_le(b)) << ((left - 4) * 8)
+        } else {
+            u64::from(*rest)
+                | u64::from(*rest.add(left / 2)) << (left / 2 * 8)
+                | u64::from(*rest.add(left - 1)) << ((left - 1) * 8)
+        };
+        let marks = escaped_bytes(w | 0x2020_2020_2020_2020 << (left * 8));
+        if marks != 0 { at + marks.trailing_zeros() as usize / 8 } else { n }
+    }
+}
+
+/// A `"` at `to`, then the `count` bytes at `from` before the first one a
+/// JSON string escapes, and a `"` after them when there is none: how many
+/// bytes that is, `count + 2` when none is escaped.
+///
+/// # Safety
+/// `from` must point to `count` readable bytes and `to` to `count + 2`
+/// writable ones, apart.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_quote_bytes(to: *mut u8, from: *const u8, count: i64) -> i64 {
+    let n = count.max(0) as usize;
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        *to = b'"';
+        let plain = copy_plain(to.add(1), from, n);
+        if plain < n {
+            return plain as i64 + 1;
+        }
+        *to.add(n + 1) = b'"';
+    }
+    count + 2
+}
+
+/// The decimal digits of `v` at `to`, and how many bytes they are.
+///
+/// # Safety
+/// `to` must point to 20 writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_int_bytes(to: *mut u8, v: i64) -> i64 {
+    let mut buf = [0u8; 21];
+    let at = decimal(v.unsigned_abs(), v < 0, &mut buf);
+    let len = buf.len() - at;
+    // SAFETY: guaranteed by the caller: 19 digits and a sign at most.
+    unsafe { copy_short(to, buf.as_ptr().add(at), len) };
+    len as i64
+}
+
 /// Turn `count` bytes round by `by`: the last ones go to the start, or the
 /// first ones to the end where `by` is below 0 (`List.insert`,
 /// `List.removeAt`).

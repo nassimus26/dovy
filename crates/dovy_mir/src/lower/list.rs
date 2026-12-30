@@ -525,6 +525,36 @@ impl FnLower<'_, '_> {
                 self.assign(len, Rvalue::Bin(BinOp::Add, Num::Int { bits: 64, signed: false }, old, slen, site));
                 Val::None
             }
+            // `bytes.__appendQuoted(s)`: a `"`, the bytes of `s` before the
+            // first one a JSON string escapes, and a `"` when there is
+            // none. `bytes.__appendInt(n)`: the digits of `n`. Both give
+            // how many bytes they added.
+            "__appendQuoted" | "__appendInt" => {
+                let num = Num::Int { bits: 64, signed: false };
+                let site = self.l.program.add_data(Vec::new());
+                let (function, mut args, room) = if name.ends_with("Quoted") {
+                    let s = param(self, 0);
+                    let (sptr, slen) = self.str_parts(s);
+                    let two = self.int(2, MTy::I64);
+                    let room = self.compute(MTy::I64, Rvalue::Bin(BinOp::Add, num, slen, two, site));
+                    (RuntimeFn::QuoteBytes, vec![sptr, slen], room)
+                } else {
+                    (RuntimeFn::IntBytes, vec![Operand::Copy(param(self, 0))], self.int(20, MTy::I64))
+                };
+                self.reserve_op(slot, lt, room);
+                let p = current(self);
+                let block = self.ptr_local(p);
+                let len = Place { base: Base::Deref(block), offset: LIST_LEN, ty: MTy::I64 };
+                let old = self.compute(MTy::I64, Rvalue::Use(Operand::Copy(len)));
+                let list = Operand::Copy(Place::local(block, MTy::Ptr));
+                let added = self.temp(MTy::I64);
+                if let Some(dst) = self.elem_place(list, old, elem) {
+                    args.insert(0, Operand::Addr(dst));
+                    self.push(Stmt::Call { dest: Some(added), callee: Callee::Runtime(function), args });
+                }
+                self.assign(len, Rvalue::Bin(BinOp::Add, num, old, Operand::Copy(added), site));
+                at(added)
+            }
             "store" | "storePartial" => {
                 let start = Operand::Copy(param(self, 0));
                 let v = param(self, 1);

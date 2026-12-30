@@ -598,6 +598,34 @@ pub extern "C" fn dovy_rt_str_join(out: W, block: W, separator: W) {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_quote_bytes(to: W, from: W, count: i64) -> i64 {
+    let (to, from, n) = (to as usize as *mut u8, from as usize as *const u8, count.max(0) as usize);
+    // SAFETY: compiled code passes `count` bytes, and room for two more.
+    unsafe {
+        *to = b'"';
+        for i in 0..n {
+            let b = *from.add(i);
+            if b < b' ' || b == b'"' || b == b'\\' {
+                return i as i64 + 1;
+            }
+            *to.add(i + 1) = b;
+        }
+        *to.add(n + 1) = b'"';
+    }
+    count + 2
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_int_bytes(to: W, v: i64) -> i64 {
+    let mut buf = [0u8; 21];
+    let at = text::decimal(v.unsigned_abs(), v < 0, &mut buf);
+    let len = buf.len() - at;
+    // SAFETY: compiled code passes room for 20 bytes.
+    unsafe { copy_short(to as usize as *mut u8, buf.as_ptr().add(at), len) };
+    len as i64
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_turn_bytes(at: W, count: i64, by: i64) {
     if count > 0 {
         // SAFETY: compiled code passes `count` bytes.

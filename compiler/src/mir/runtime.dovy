@@ -71,6 +71,8 @@ pub enum RuntimeFn {
     StrToFloat
     CopyBytes
     TurnBytes
+    QuoteBytes
+    IntBytes
     Alloc
     RemF64
     RemF32
@@ -237,6 +239,8 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.StrToFloat -> "dovy_rt_str_to_f64"
     RuntimeFn.CopyBytes -> "dovy_rt_copy_bytes"
     RuntimeFn.TurnBytes -> "dovy_rt_turn_bytes"
+    RuntimeFn.QuoteBytes -> "dovy_rt_quote_bytes"
+    RuntimeFn.IntBytes -> "dovy_rt_int_bytes"
     RuntimeFn.Alloc -> "dovy_rt_alloc"
     RuntimeFn.RemF64 -> "dovy_rt_rem_f64"
     RuntimeFn.RemF32 -> "dovy_rt_rem_f32"
@@ -401,6 +405,8 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_str_to_f64"] = RuntimeFn.StrToFloat
     out["dovy_rt_copy_bytes"] = RuntimeFn.CopyBytes
     out["dovy_rt_turn_bytes"] = RuntimeFn.TurnBytes
+    out["dovy_rt_quote_bytes"] = RuntimeFn.QuoteBytes
+    out["dovy_rt_int_bytes"] = RuntimeFn.IntBytes
     out["dovy_rt_alloc"] = RuntimeFn.Alloc
     out["dovy_rt_rem_f64"] = RuntimeFn.RemF64
     out["dovy_rt_rem_f32"] = RuntimeFn.RemF32
@@ -574,6 +580,8 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_str_to_f64"] = signature([MTy.Ptr], MTy.F64)
     out["dovy_rt_copy_bytes"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64], null)
     out["dovy_rt_turn_bytes"] = signature([MTy.Ptr, MTy.I64, MTy.I64], null)
+    out["dovy_rt_quote_bytes"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64], MTy.I64)
+    out["dovy_rt_int_bytes"] = signature([MTy.Ptr, MTy.I64], MTy.I64)
     out["dovy_rt_alloc"] = signature([MTy.Ptr, MTy.Ptr], MTy.Ptr)
     out["dovy_rt_rem_f64"] = signature([MTy.F64, MTy.F64], MTy.F64)
     out["dovy_rt_rem_f32"] = signature([MTy.F32, MTy.F32], MTy.F32)

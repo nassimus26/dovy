@@ -173,6 +173,8 @@ fn runtime(r: RuntimeFn) -> Option<i32> {
         R::StrHasAt => 101,
         R::TurnBytes => 102,
         R::StrJoin => 103,
+        R::QuoteBytes => 104,
+        R::IntBytes => 105,
         _ => return None,
     })
 }

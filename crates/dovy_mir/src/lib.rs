@@ -1133,6 +1133,13 @@ pub enum RuntimeFn {
     /// the last ones to the start, or the first ones to the end where `by`
     /// is below 0.
     TurnBytes,
+    /// `(to, from, count) -> i64`: a `"`, then the bytes before the first
+    /// one a JSON string escapes, and a `"` after them when there is none
+    /// (then the result is `count + 2`). `to` has room for that.
+    QuoteBytes,
+    /// `(to, v: i64) -> i64`: the decimal digits of `v`, at most 20 bytes,
+    /// and how many they are.
+    IntBytes,
     /// `(size, align) -> pointer`
     Alloc,
     /// `(a: f64, b: f64) -> f64`: the remainder, with the sign of `a`.
@@ -1473,6 +1480,8 @@ impl RuntimeFn {
             RuntimeFn::Rehash => "dovy_rt_rehash",
             RuntimeFn::CopyBytes => "dovy_rt_copy_bytes",
             RuntimeFn::TurnBytes => "dovy_rt_turn_bytes",
+            RuntimeFn::QuoteBytes => "dovy_rt_quote_bytes",
+            RuntimeFn::IntBytes => "dovy_rt_int_bytes",
             RuntimeFn::Alloc => "dovy_rt_alloc",
             RuntimeFn::RemF64 => "dovy_rt_rem_f64",
             RuntimeFn::RemF32 => "dovy_rt_rem_f32",
@@ -1630,6 +1639,8 @@ impl RuntimeFn {
             RuntimeFn::Rehash => (&[Ptr, Ptr], None),
             RuntimeFn::CopyBytes => (&[Ptr, Ptr, I64], None),
             RuntimeFn::TurnBytes => (&[Ptr, I64, I64], None),
+            RuntimeFn::QuoteBytes => (&[Ptr, Ptr, I64], Some(I64)),
+            RuntimeFn::IntBytes => (&[Ptr, I64], Some(I64)),
             RuntimeFn::Alloc => (&[Ptr, Ptr], Some(Ptr)),
             RuntimeFn::RemF64 => (&[F64, F64], Some(F64)),
             RuntimeFn::RemF32 => (&[F32, F32], Some(F32)),

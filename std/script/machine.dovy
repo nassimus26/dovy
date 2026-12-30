@@ -816,6 +816,28 @@ internal class Machine(
         }
     }
 
+    // A `"` at `to`, the bytes of the `n` at `from` before the first one a
+    // JSON string escapes, and a `"` when there is none: how many bytes.
+    fun quoted(to: Int, from: Int, n: Int): Int {
+        if not holds(to, n.wrappingAdd(2)) or (n > 0 and not holds(from, n)) {
+            return 1
+        }
+        unsafe {
+            mem.offset(to).write(u8(34))
+            var i = 0
+            while i < n {
+                let b = mem.offset(from + i).read()
+                if b < u8(32) or b == u8(34) or b == u8(92) {
+                    return i + 1
+                }
+                mem.offset(to + 1 + i).write(b)
+                i += 1
+            }
+            mem.offset(to + 1 + n).write(u8(34))
+        }
+        return n + 2
+    }
+
     // The `n` bytes at `at` turned round by `by`: the last ones to the
     // start, or the first ones to the end where `by` is below 0.
     fun turn(at: Int, n: Int, by: Int) {
@@ -3074,6 +3096,18 @@ internal class Machine(
             101  -> return hasAt(ptr(ld(ptr(a))), len(ptr(a) + 8), ptr(ld(ptr(b))), len(ptr(b) + 8), c)
             102  -> turn(ptr(a), b, c)
             103  -> joinTexts(ptr(a), ptr(b), ptr(c))
+            104  -> return quoted(ptr(a), ptr(b), c)
+            105  -> {
+                let digits = "$b"
+                if holds(ptr(a), digits.byteCount) {
+                    for i in 0..<digits.byteCount {
+                        unsafe {
+                            mem.offset(ptr(a) + i).write(u8(digits.__byte(i)))
+                        }
+                    }
+                }
+                return digits.byteCount
+            }
             else -> {
                 if id >= HOSTED_AT {
                     let k = id - HOSTED_AT
