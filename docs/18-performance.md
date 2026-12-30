@@ -280,7 +280,7 @@ Large matrix products of `f32` tensors run on Dovy's own kernels. On a Mac with 
 
 ## Memory
 
-A block of 2 MiB or more (a large tensor, a long list) asks Linux for 2 MiB pages, so first touching 16 MiB is 8 page faults rather than 4096; the system gives them where transparent huge pages are `madvise` or `always` and ignores the request elsewhere. `DOVY_LARGE_PAGES=0` runs a program without asking, for a host where finding large pages stalls.
+A block of 2 MiB or more (a large tensor, a long list) asks Linux for 2 MiB pages, so first touching 16 MiB is 8 page faults rather than 4096, and so does the memory that small objects are taken from, once a program holds more than 8 MiB of it; the system gives them where transparent huge pages are `madvise` or `always` and ignores the request elsewhere. `DOVY_LARGE_PAGES=0` runs a program without asking, for a host where finding large pages stalls.
 
 Freed blocks of 1 MiB or more are kept for the next request of their size, so a loop that takes the same arrays again (a training step) does not ask the system for them each time. A program holds at most its peak of live large blocks and as much again and an eighth. `DOVY_KEEP_PERCENT=n` lowers that bound to `n` percent of the peak, live and kept blocks together (150 keeps half the peak at most beside it, 100 keeps a freed block only while less than the peak is live): less memory at the price of page faults, for a program near the limit of its machine. `memory.release()` gives all of it back at once, with the free top of the heap: call it between two phases (after an update of a model, before the next), and what the program holds between them falls to what is live, at the price of the next phase's page faults.
 

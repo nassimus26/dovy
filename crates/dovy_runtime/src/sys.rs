@@ -2128,6 +2128,21 @@ mod pool_slot {
         ".text",
     );
 
+    #[inline(always)]
+    pub fn get() -> *mut u8 {
+        let p: *mut u8;
+        // SAFETY: reads this thread's slot only.
+        unsafe {
+            core::arch::asm!(
+                "mov {p}, qword ptr [rip + dovy_rt_pool_slot@GOTTPOFF]",
+                "mov {p}, qword ptr fs:[{p}]",
+                p = out(reg) p,
+                options(nostack, preserves_flags, readonly),
+            );
+        }
+        p
+    }
+
     pub fn set(p: *mut u8) {
         // SAFETY: writes this thread's slot only, as `worker_slot::set`.
         unsafe {
@@ -2144,10 +2159,15 @@ mod pool_slot {
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 mod pool_slot {
+    #[inline(always)]
+    pub fn get() -> *mut u8 {
+        core::ptr::null_mut()
+    }
+
     pub fn set(_: *mut u8) {}
 }
 
-pub use pool_slot::set as pool_slot_set;
+pub use pool_slot::{get as pool_slot_get, set as pool_slot_set};
 
 /// What the system says of this process (chapter 20.10): times in
 /// nanoseconds, sizes in bytes; 0 where the system does not say.

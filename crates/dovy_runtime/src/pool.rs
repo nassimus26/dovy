@@ -417,38 +417,97 @@ pub(crate) fn alloc_class(class: usize) -> *mut u8 {
     }
 }
 
+/// A block of at least `size` bytes, where this thread's pool is at hand
+/// for generated code and has one: a dozen steps, without a call. Null
+/// otherwise, and always where generated code does not do so (`alloc`
+/// makes the block then). Such a block is not counted for the leak check
+/// and not shown to the profiler: the pool is not at hand while they want
+/// to see it.
+#[inline(always)]
+pub(crate) fn alloc_at_hand(size: usize) -> *mut u8 {
+    let pool = crate::sys::pool_slot_get().cast::<Pool>();
+    if pool.is_null() || size > LARGEST {
+        return core::ptr::null_mut();
+    }
+    let class = size.max(1).div_ceil(STEP);
+    // SAFETY: this thread's own pool; its lists and `next..end` are as in
+    // `take`.
+    unsafe {
+        let mut p = (*pool).heads[class];
+        if !p.is_null() {
+            (*pool).heads[class] = p.cast::<*mut u8>().read();
+        } else {
+            p = (*pool).next[class];
+            if p >= (*pool).end[class] {
+                return core::ptr::null_mut();
+            }
+            (*pool).next[class] = p.add(class * STEP);
+        }
+        bump(&(*pool).allocs[class]);
+        p
+    }
+}
+
+/// Give back the block `p` as `alloc_at_hand` hands one out. Whether it
+/// was done; if not, `dealloc` does it.
+///
+/// # Safety
+/// As for `dealloc`.
+#[inline(always)]
+pub(crate) unsafe fn dealloc_at_hand(p: *mut u8) -> bool {
+    let pool = crate::sys::pool_slot_get().cast::<Pool>();
+    if pool.is_null() {
+        return false;
+    }
+    let Some(class) = class_of(p) else {
+        return false;
+    };
+    // SAFETY: `p` is a free block of `class`, at least a word long, and the
+    // pool is this thread's own.
+    unsafe {
+        p.cast::<*mut u8>().write((*pool).heads[class]);
+        (*pool).heads[class] = p;
+        bump(&(*pool).frees[class]);
+        spill_sometimes(pool);
+    }
+    true
+}
+
 /// A block of at least `size` bytes; null if no memory could be had.
 #[inline]
 pub(crate) fn alloc(size: usize) -> *mut u8 {
-    if size <= LARGEST {
-        alloc_class(size.div_ceil(STEP).max(1))
+    if size <= LARGEST { alloc_class(size.div_ceil(STEP).max(1)) } else { alloc_large(size) }
+}
+
+/// `alloc` past `LARGEST`. Out of line, as `free_large` is: the way of a
+/// small block needs no stack frame.
+#[inline(never)]
+fn alloc_large(size: usize) -> *mut u8 {
+    crate::fiber::charge(size);
+    let kept = if size >= HUGE_FROM {
+        huge_take(size)
+    } else if size >= KEEP_FROM {
+        kept_take(size)
     } else {
-        crate::fiber::charge(size);
-        let kept = if size >= HUGE_FROM {
-            huge_take(size)
-        } else if size >= KEEP_FROM {
-            kept_take(size)
-        } else {
-            core::ptr::null_mut()
-        };
-        let p = if kept.is_null() { big_alloc(size) } else { kept };
-        if !p.is_null() && size >= KEEP_FROM {
-            let live = BIG_LIVE.fetch_add(size, Ordering::Relaxed) + size;
-            if live > BIG_PEAK.load(Ordering::Relaxed) {
-                BIG_PEAK.fetch_max(live, Ordering::Relaxed);
-            }
-            if kept.is_null() && size >= HUGE_FROM {
-                // A new block beside the kept ones: they make way for it.
-                huge_fit(live);
-            }
+        core::ptr::null_mut()
+    };
+    let p = if kept.is_null() { big_alloc(size) } else { kept };
+    if !p.is_null() && size >= KEEP_FROM {
+        let live = BIG_LIVE.fetch_add(size, Ordering::Relaxed) + size;
+        if live > BIG_PEAK.load(Ordering::Relaxed) {
+            BIG_PEAK.fetch_max(live, Ordering::Relaxed);
         }
-        if !p.is_null() {
-            counters::count(C::LargeAllocs);
-            // SAFETY: a live block from `big_alloc`.
-            counters::add(C::LargeAllocBytes, unsafe { big_extent(p).1 } as u64);
+        if kept.is_null() && size >= HUGE_FROM {
+            // A new block beside the kept ones: they make way for it.
+            huge_fit(live);
         }
-        p
     }
+    if !p.is_null() {
+        counters::count(C::LargeAllocs);
+        // SAFETY: a live block from `big_alloc`.
+        counters::add(C::LargeAllocBytes, unsafe { big_extent(p).1 } as u64);
+    }
+    p
 }
 
 /// How far past a multiple of 64 a large block starts: a list's head is
@@ -631,15 +690,38 @@ unsafe fn free_shared(p: *mut u8, class: usize) {
 #[inline]
 pub(crate) unsafe fn dealloc(p: *mut u8) {
     if crate::watch::heap_on() {
-        crate::watch::freed(p);
+        // SAFETY: guaranteed by the caller.
+        return unsafe { dealloc_seen(p) };
     }
+    // SAFETY: guaranteed by the caller.
+    unsafe { dealloc_unseen(p) }
+}
+
+/// `dealloc` while the profiler records allocations.
+///
+/// # Safety
+/// As for `dealloc`.
+#[cold]
+#[inline(never)]
+unsafe fn dealloc_seen(p: *mut u8) {
+    crate::watch::freed(p);
+    // SAFETY: guaranteed by the caller.
+    unsafe { dealloc_unseen(p) }
+}
+
+/// The work of `dealloc`. What it calls, it calls last: it needs no stack
+/// frame.
+///
+/// # Safety
+/// As for `dealloc`.
+#[inline(always)]
+unsafe fn dealloc_unseen(p: *mut u8) {
     // Looked up here, never passed in: a caller that kept it over a park
     // could be on another carrier by now.
     let pool = crate::fiber::pool();
     let Some(class) = class_of(p) else {
         // SAFETY: a block not carved from a chunk came from `big_alloc`.
-        unsafe { free_large(p) };
-        return;
+        return unsafe { free_large(p) };
     };
     // SAFETY: `p` is a free block of `class`, at least a word long.
     unsafe {

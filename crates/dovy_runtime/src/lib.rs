@@ -631,12 +631,13 @@ unsafe fn destroy(block: *mut u8) {
     };
     // SAFETY: the current fiber's own list and flag, used by it alone.
     unsafe {
-        let from = (*list).len;
-        (*list).push(block);
         if *busy {
+            (*list).push(block);
             return;
         }
+        let from = (*list).len;
         *busy = true;
+        destroy_one(block, Some((list, busy, closing)));
         // What is before `from` waits for the end of the `close()` this
         // destruction is part of.
         while (*list).len > from
@@ -711,9 +712,28 @@ unsafe fn destroy_one(block: *mut u8, work: Option<(*mut cycles::Blocks, *mut bo
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_release(block: *mut u8) {
     // SAFETY: guaranteed by the caller.
+    unsafe { release_soon(block, core::ptr::null_mut()) }
+}
+
+/// The two common ends of a release, without a stack frame: the only
+/// reference to a block with nothing inside, such as a string or a list of
+/// numbers, and one of several. `release_rest` does all others.
+///
+/// # Safety
+/// As for `dovy_rt_release_into`.
+#[inline(always)]
+unsafe fn release_soon(block: *mut u8, list: *mut cycles::Blocks) {
+    let h = block.cast::<Header>();
+    if h.is_null() {
+        return;
+    }
+    // SAFETY: guaranteed by the caller; as in `release`.
     unsafe {
-        if !block.is_null() && !gave_one_up(block.cast()) {
-            release_rest(block);
+        if load(h) & (STRONG | WEAK | IMMORTAL) == 1 && (*h).info.is_null() {
+            return free_alone(block);
+        }
+        if !gave_one_up(h) {
+            release_rest(block, list);
         }
     }
 }
@@ -749,15 +769,15 @@ unsafe fn gave_one_up(h: *mut Header) -> bool {
     true
 }
 
-/// The rest of `dovy_rt_release`, apart so that the part above saves no
+/// The rest of `release_soon`, apart so that the part above saves no
 /// register.
 ///
 /// # Safety
-/// As for `dovy_rt_release`.
+/// As for `dovy_rt_release_into`.
 #[inline(never)]
-unsafe extern "C" fn release_rest(block: *mut u8) {
+unsafe extern "C" fn release_rest(block: *mut u8, list: *mut cycles::Blocks) {
     // SAFETY: guaranteed by the caller.
-    unsafe { release(block, core::ptr::null_mut()) }
+    unsafe { release(block, list) }
 }
 
 /// `dovy_rt_release` from a type's drop function: `list` is the work list
@@ -771,7 +791,7 @@ unsafe extern "C" fn release_rest(block: *mut u8) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_release_into(block: *mut u8, list: *mut u8) {
     // SAFETY: guaranteed by the caller.
-    unsafe { release(block, list.cast()) }
+    unsafe { release_soon(block, list.cast()) }
 }
 
 /// `dovy_rt_release_into` for a field whose class is known exactly, from
@@ -995,21 +1015,10 @@ unsafe fn weak_release(block: *mut u8) {
         unsafe { (*h).count = c - WEAK_ONE };
         (c - WEAK_ONE) & (STRONG | WEAK) == 0
     };
-    if gone {
-        if record::on() {
-            // The number it had in a recorded run goes with its memory.
-            record::forget(block);
-        }
-        if COUNT_LIVE.load(Ordering::Relaxed) {
-            LIVE.fetch_sub(1, Ordering::Relaxed);
-            if leaks::listing() {
-                leaks::remove(block);
-            }
-            // SAFETY: no reference to the block is left.
-            return unsafe { free_later(block) };
-        }
-        // SAFETY: no reference to the block is left.
-        unsafe { pool::dealloc(block) };
+    // SAFETY: no reference to the block is left.
+    if gone && (record::on() || !unsafe { pool::dealloc_at_hand(block) }) {
+        // SAFETY: as above.
+        unsafe { dovy_rt_free_dead(block) };
     }
 }
 
@@ -1110,7 +1119,7 @@ pub unsafe extern "C" fn dovy_rt_release_str(bytes: *const u8) {
             free_alone(block);
         } else if c & IMMORTAL == 0 && (!atomic(c) || give_up(h, c)) {
             // Not a count of a string, or the last of several.
-            if atomic(c) { let_go(block) } else { release_rest(block) }
+            if atomic(c) { let_go(block) } else { release_rest(block, core::ptr::null_mut()) }
         }
     }
 }
@@ -1135,6 +1144,21 @@ unsafe fn let_go(block: *mut u8) {
 /// caller's is its only reference of any kind.
 #[inline(never)]
 unsafe fn free_alone(block: *mut u8) {
+    // SAFETY: no reference to the block is left.
+    unsafe {
+        if EXITING.load(Ordering::Relaxed) || record::on() || !pool::dealloc_at_hand(block) {
+            free_alone_seen(block);
+        }
+    }
+}
+
+/// `free_alone` for a large block, on a thread without a pool, and in a
+/// program that ends, is recorded or counts its blocks.
+///
+/// # Safety
+/// As for `free_alone`.
+#[inline(never)]
+unsafe fn free_alone_seen(block: *mut u8) {
     if left_to_exit() {
         return;
     }
@@ -1212,17 +1236,38 @@ pub unsafe extern "C" fn dovy_rt_list_reserve(
     retain: ElemFn,
     info: *const TypeInfo,
 ) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let old = (*slot).cast::<ListHead>();
+        // The empty list a constant holds needs no release.
+        let fresh = old.is_null() || (extra > 0 && (*old).len == 0 && load(old.cast()) & IMMORTAL != 0);
+        if !fresh {
+            reserve_more(slot, size, extra, retain, info);
+        } else if extra > 0 {
+            let info = if old.is_null() || (*old).header.info.is_null() { info } else { (*old).header.info };
+            let atomic = if size >> (usize::BITS - 1) != 0 { ATOMIC } else { 0 };
+            *slot = new_list(size & (usize::MAX >> 1), extra.max(4), info, atomic);
+        }
+    }
+}
+
+/// `dovy_rt_list_reserve` for a list that has a block.
+///
+/// # Safety
+/// As for `dovy_rt_list_reserve`; `*slot` is not null.
+#[inline(never)]
+unsafe extern "C" fn reserve_more(
+    slot: *mut *mut u8,
+    size: usize,
+    extra: usize,
+    retain: ElemFn,
+    info: *const TypeInfo,
+) {
     let atomic = if size >> (usize::BITS - 1) != 0 { ATOMIC } else { 0 };
     let size = size & (usize::MAX >> 1);
     // SAFETY: guaranteed by the caller.
     unsafe {
         let old = *slot;
-        if old.is_null() {
-            if extra > 0 {
-                *slot = new_list(size, extra.max(4), info, atomic);
-            }
-            return;
-        }
         let head = old.cast::<ListHead>();
         let (len, cap) = ((*head).len, (*head).cap);
         let need = len + extra;
@@ -1729,6 +1774,14 @@ pub extern "C" fn dovy_rt_alloc_class(class: usize) -> *mut u8 {
 /// header included. The caller writes the header.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_alloc(size: usize, _align: usize) -> *mut u8 {
+    let p = pool::alloc_at_hand(size);
+    if !p.is_null() { p } else { alloc_seen(size) }
+}
+
+/// `dovy_rt_alloc` for a large block, on a thread without a pool, and in a
+/// program whose allocations are recorded or counted.
+#[cfg_attr(all(target_os = "linux", target_arch = "x86_64"), inline(never))]
+fn alloc_seen(size: usize) -> *mut u8 {
     let p = pool::alloc(size);
     if p.is_null() {
         out_of_memory();
