@@ -31,6 +31,8 @@ A commit that asks for no sync is visible at once when nothing is hidden. Otherw
 
 The fiber runs on a thread of its own, where the write and the sync are made in place. Each database of a program has such a thread. A sync that other threads must start and report costs two hand-offs, which is more than a fast disk takes.
 
+**Room ahead.** A sync of a file that has grown makes the disk write twice: the bytes, then the file's new size. So a small write that goes past the end of the file adds 256 KB of zeros behind its records, and the writes that follow fall on bytes that are there already. Recovery takes zeros after the last record for the end of the log, as it does with `directLog`. A write of 64 KB or more adds none, and neither does one for which the disk has no space. A segment may so be up to 256 KB larger than its records.
+
 ## What each reader sees
 
 | Reader | Sees | Waits for a sync |
@@ -85,6 +87,7 @@ When a database opens, it writes the log it found over itself and syncs it befor
 - a flush, a rotation and a backup while a sync runs;
 - a sync that waits for the one that runs: it starts by itself, and is taken back when the first one fails;
 - a sync that fails, and one whose flush fails too;
+- a log written past the end of its room, with a power cut before the last sync;
 - a write that fails, with and without `directLog`, while the archive needs the records;
 - a simulated disk that loses its power at 16 different moments, beside writers, steps and readers: every value that a commit or a read told is there after the crash.
 

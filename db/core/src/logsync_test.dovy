@@ -651,3 +651,42 @@ test "backups, flushes and rotations beside writers hold every commit answered b
     }
     again.close()
 }
+
+test "a log with room for the records to come holds every record told, and nothing after a torn one" {
+    for seed in 1..12 {
+        let direct = seed % 3 == 0
+        let disk = SimDisk(DiskFaults(tornWrites = true, seed = seed))
+        disk.run<Unit> {
+            _ = fs.createDir("room", parents = true)
+            let wal = Wal.create("room", 1, null, direct).ok() ?? fail("no segment")
+            let room = LogRoom()
+            var x = 7919 * seed
+            var synced = 0
+            var n = 0
+            // Past the end of the room more than once, with writes too large
+            // to make any.
+            while wal.size < 1200000 {
+                for _ in 0..x % 5 {
+                    x = (x * 1103 + 12347) % 1000003
+                    let size = if x % 11 == 0 { 70000 } else { x % 9000 + 1 }
+                    assert wal.append(k("$n:" + "v".repeat(size)), hold = true).ok() != null
+                    n += 1
+                }
+                let end = writeAndSync(wal.file, wal.cut(), room)
+                assert end.problem == null
+                synced = n
+                assert room.end == 0 or room.end <= fs.size(wal.file.path).ok() ?? 0
+            }
+            // One more write, whose sync the power cut comes before.
+            assert wal.append(k("$n:" + "w".repeat(20000)), hold = true).ok() != null
+            let last = wal.cut() ?? fail("nothing to write")
+            _ = wal.file.writeBytesAt(last.offset, last.bytes)
+            disk.crash()
+            let scan = scanSegment(segmentName("room", 1)).ok() ?? fail("cannot read the segment")
+            assert scan.records.count == synced or scan.records.count == synced + 1, "seed $seed: ${scan.records.count} of $synced"
+            for (i, r) in scan.records.indexed() {
+                assert str(r).startsWith("$i:")
+            }
+        }
+    }
+}
