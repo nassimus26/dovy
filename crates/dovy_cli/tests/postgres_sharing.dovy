@@ -6,7 +6,6 @@
 // or loses its connection without a mark on the others.
 
 import postgres
-import sync.{Atomic}
 import postgres.{Config, Pool}
 import sql.{DbError, Rows, SqlValue, Statement}
 import sync.{Atomic}
