@@ -1,0 +1,23 @@
+two to a
+a true 2 [one to a] 4 0 start 2 [x3: 4, x5: 6]
+b false 1 [three to b] -1 5 started a 0 [:]
+[copy, y] [changed, y]
+a false 0 [x] -1 0 start 0 [:]
+a false 0 [x] -1 0 start 0 [:]
+a false 5 [changed, y] -1 0 start 0 [:]
+b false 0 [x, y, z] -1 0 start 0 [:]
+[2, 3] [changed, y, a, b]
+3 0 2 3
+3 0 hi
+3 10 12 4
+still there
+end of p
+gone
+end of q
+integer overflow
+index out of range
+division by zero
+division by zero
+division by zero
+index out of range
+a false 0 [] -1 0 start 0 [:] 2147483600 1

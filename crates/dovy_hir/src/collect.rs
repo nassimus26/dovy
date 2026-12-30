@@ -2482,6 +2482,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
             }
             cx.diags.truncate(diags);
             cx.lambda_classes.push(b);
+            cx.hir.lambda_classes_unused.insert(b);
             cx.view_ats.insert(b, at);
             adts.push(AdtSyntax { id: b, file: *file, node });
         }

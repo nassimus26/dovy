@@ -8,9 +8,12 @@
 //!
 //! It is worth its second copy where LLVM will compute several turns of a
 //! loop at once and the loop runs often: a loop inside another one, whose
-//! turn computes floats and stores them, and calls nothing.
+//! turn computes floats and stores them, and calls nothing. So is a loop
+//! that works on `Simd` values of 32 bytes or more or adds products with
+//! one rounding (27.5), which takes a call for each number without FMA,
+//! and an innermost loop with products of 32 bits.
 
-use dovy_mir::{Base, BinOp, Function, MTy, Num, Rvalue, Stmt, Terminator};
+use dovy_mir::{Base, BinOp, Callee, FuncId, Function, Inline, MTy, Num, Operand, Rvalue, Stmt, Terminator};
 
 /// Whether the processor has AVX2, FMA and BMI, set before `main`.
 pub const FLAG: &str = "dovy_rt_wide";
@@ -18,17 +21,81 @@ pub const FLAG: &str = "dovy_rt_wide";
 /// The features of the second copy.
 pub const FEATURES: &str = "+avx,+avx2,+bmi,+bmi2,+fma,+lzcnt,+popcnt,+sse3,+sse4.1,+sse4.2,+ssse3";
 
-/// Whether `func` has a loop worth compiling twice.
-pub fn worth(func: &Function) -> bool {
+/// The most statements of a function that LLVM surely compiles where it is
+/// called.
+const SHORT: usize = 8;
+
+/// Whether the assignment `dst = rv` computes 32 bytes or more at once, or
+/// a product and a sum with one rounding.
+fn gains(dst: MTy, rv: &Rvalue) -> bool {
+    matches!(rv, Rvalue::Fma(..)) || matches!(dst, MTy::Vec(lane, n) if lane.size() * u32::from(n) >= 32)
+}
+
+/// Whether `rv` is a product of two variables in 32 bits that wraps: every
+/// x86-64 processor takes it for two lanes at a time, one with AVX2 for
+/// eight.
+fn product(rv: &Rvalue) -> bool {
+    let varies = |o: &Operand| !matches!(o, Operand::Const(_));
+    matches!(rv, Rvalue::Bin(BinOp::MulWrap, Num::Int { bits: 32, .. }, a, b, _) if varies(a) && varies(b))
+}
+
+/// What a function does where a loop calls it.
+#[derive(Default)]
+pub struct Called {
+    /// It computes 32 bytes or more at once.
+    pub vectors: bool,
+    /// It has a product of 32 bits.
+    pub products: bool,
+    /// It is compiled where it is called, and calls nothing itself.
+    pub part: bool,
+}
+
+/// Whether `func` is compiled where it is called: it must be, or it is so
+/// short that LLVM does it, such as `wrappingMul`.
+pub fn placed(func: &Function) -> bool {
+    let stmts = || func.blocks.iter().flat_map(|b| &b.stmts);
+    match func.inline {
+        Inline::Always => true,
+        Inline::Default => stmts().count() <= SHORT && !stmts().any(|s| matches!(s.kind, Stmt::Call { .. })),
+        _ => false,
+    }
+}
+
+/// What `func`, which is compiled where it is called, does there.
+pub fn called(func: &Function) -> Called {
+    let mut found = Called { part: true, ..Called::default() };
+    for s in func.blocks.iter().flat_map(|b| &b.stmts) {
+        match &s.kind {
+            Stmt::Assign(dst, rv) => {
+                found.vectors |= gains(dst.ty, rv);
+                found.products |= product(rv);
+            }
+            Stmt::Copy { .. } => {}
+            Stmt::Call { .. } => found.part = false,
+        }
+    }
+    found
+}
+
+/// Whether `func` has a loop worth compiling twice; `does` says what the
+/// functions it calls do.
+pub fn worth(func: &Function, does: impl Fn(FuncId) -> Called) -> bool {
     let float = |t: MTy| matches!(t, MTy::F32 | MTy::F64);
-    // What each block has: arithmetic on floats, a float stored, a call.
+    // What each block has: arithmetic on floats, a float stored, a call,
+    // vectors, products of 32 bits.
     let mut computes = vec![false; func.blocks.len()];
     let mut stores = vec![false; func.blocks.len()];
     let mut calls = vec![false; func.blocks.len()];
+    // A call that stays one.
+    let mut leaves = vec![false; func.blocks.len()];
+    let mut adds = vec![false; func.blocks.len()];
+    let mut products = vec![false; func.blocks.len()];
     for (i, b) in func.blocks.iter().enumerate() {
         for s in &b.stmts {
             match &s.kind {
                 Stmt::Assign(dst, rv) => {
+                    adds[i] |= gains(dst.ty, rv);
+                    products[i] |= product(rv);
                     stores[i] |= matches!(dst.base, Base::Deref(_)) && float(dst.ty);
                     computes[i] |= matches!(
                         rv,
@@ -36,23 +103,34 @@ pub fn worth(func: &Function) -> bool {
                     );
                 }
                 Stmt::Copy { .. } => {}
-                Stmt::Call { .. } => calls[i] = true,
+                Stmt::Call { callee, .. } => {
+                    let of = match callee {
+                        Callee::Func(f) => does(*f),
+                        _ => Called::default(),
+                    };
+                    calls[i] = true;
+                    leaves[i] |= !of.part;
+                    adds[i] |= of.vectors;
+                    products[i] |= of.products;
+                }
             }
         }
     }
-    if !computes.contains(&true) || !stores.contains(&true) {
+    let vectors = adds.contains(&true);
+    if !vectors && !products.contains(&true) && (!computes.contains(&true) || !stores.contains(&true)) {
         return false;
     }
     let loops = loops(func);
+    if vectors && loops.iter().any(|(_, own)| own.iter().zip(&adds).any(|(o, a)| *o && *a)) {
+        return true;
+    }
     loops.iter().enumerate().any(|(i, (_, own))| {
         let has = |what: &[bool]| own.iter().zip(what).any(|(o, w)| *o && *w);
         let inside = |(j, (head, _)): (usize, &(usize, Vec<bool>))| j != i && own[*head];
         let around = |(j, (_, of)): (usize, &(usize, Vec<bool>))| j != i && of[loops[i].0];
-        has(&computes)
-            && has(&stores)
-            && !has(&calls)
-            && !loops.iter().enumerate().any(inside)
-            && loops.iter().enumerate().any(around)
+        let integers = has(&products) && !has(&leaves);
+        let floats = has(&computes) && has(&stores) && !has(&calls) && loops.iter().enumerate().any(around);
+        (integers || floats) && !loops.iter().enumerate().any(inside)
     })
 }
 

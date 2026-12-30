@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dotAccumulate` (27.5) in a loop, which a release build for x86-64
+// compiles twice (27.4), gives what the products added one by one give:
+// with both ends of `i8` in the lists, at every width a register or two
+// hold, and with sums that come near the ends of `i32`.
+
+fun dot4(a: List<i8>, b: List<i8>, from: i32): Int {
+    var acc: Simd<i32, 4> = Simd.splat(from)
+    var i = 0
+    while i + 16 <= a.count {
+        let x: Simd<i8, 16> = Simd.load(a, i)
+        let y: Simd<i8, 16> = Simd.load(b, i)
+        acc = acc.dotAccumulate(x, y)
+        i += 16
+    }
+    var total = 0
+    let lanes = acc.toArray()
+    for k in 0..<4 { total += Int(lanes[k]) }
+    return total
+}
+
+fun dot8(a: List<i8>, b: List<i8>, from: i32): Int {
+    var acc: Simd<i32, 8> = Simd.splat(from)
+    for block in 0..<a.count / 32 {
+        let x: Simd<i8, 32> = Simd.load(a, block * 32)
+        let y: Simd<i8, 32> = Simd.load(b, block * 32)
+        acc = acc.dotAccumulate(x, y)
+    }
+    var total = 0
+    let lanes = acc.toArray()
+    for k in 0..<8 { total += Int(lanes[k]) }
+    return total
+}
+
+fun dot16(a: List<i8>, b: List<i8>, from: i32): Int {
+    var acc: Simd<i32, 16> = Simd.splat(from)
+    var i = 0
+    while i + 64 <= a.count {
+        let x: Simd<i8, 64> = Simd.load(a, i)
+        let y: Simd<i8, 64> = Simd.load(b, i)
+        acc = acc.dotAccumulate(x, y)
+        i += 64
+    }
+    var total = 0
+    let lanes = acc.toArray()
+    for k in 0..<16 { total += Int(lanes[k]) }
+    return total
+}
+
+fun plain(a: List<i8>, b: List<i8>): Int {
+    var total = 0
+    for i in 0..<a.count { total += Int(a[i]) * Int(b[i]) }
+    return total
+}
+
+fun check(name: String, a: List<i8>, b: List<i8>, from: i32) {
+    let want = plain(a, b)
+    let same =
+        dot4(a, b, from) == want + 4 * Int(from) and dot8(a, b, from) == want + 8 * Int(from) and dot16(a, b, from) == want + 16 * Int(from)
+    print("$name $want $same")
+}
+
+fun filled(n: Int, f: (Int) -> Int): List<i8> {
+    var out: List<i8> = []
+    for i in 0..<n { out.add(i8(f(i))) }
+    return out
+}
+
+fun main() {
+    let lowest = filled(1024) { -128 }
+    let highest = filled(1024) { 127 }
+    let mixed = filled(1024) { it * 7919 % 256 - 128 }
+    let other = filled(1024) { (it * it + 31) % 256 - 128 }
+    check("lowest", lowest, lowest, 0)
+    check("ends", lowest, highest, 0)
+    check("highest", highest, highest, 0)
+    check("mixed", mixed, other, 0)
+    // Close enough to an end of `i32` to be added lane by lane.
+    check("up", mixed, other, 2147483647 - 5000000)
+    check("near the top", mixed, filled(1024) { if it % 2 == 0 { 1 } else { -1 } }, 2147483647 - 40000)
+    check("near the bottom", mixed, filled(1024) { if it % 2 == 0 { 1 } else { -1 } }, -2147483647 + 40000)
+    // One sum too many: it fails, as it would one by one.
+    print(dot16(lowest, lowest, 2147483647 - 100000))
+}

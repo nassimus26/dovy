@@ -1,0 +1,22 @@
+a ran
+  a ends
+  c ends
+b ran
+  b ends
+sum 14
+new
+older 0
+top! 4
+empty
+one!, then one!
+dropped two!, then two!
+none
+p0 p1 p2 p3 p4
+true p0 p1 p2 p4
+true p0 p1 p4
+true p0 p4
+false p0 p4
+  cut before p4
+  cut before z
+p0
+p0

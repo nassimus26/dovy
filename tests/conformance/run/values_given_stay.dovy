@@ -1,0 +1,94 @@
+// A value given to a function is what it was at the call (2.8), whatever
+// the function or what it calls changes meanwhile.
+
+value Box(a: Int, b: Int, c: Int, name: String)
+
+class Holder(pub var box: Box, pub var list: List<Box>) {
+    pub fun replace(old: Box): String {
+        box = Box(9, 9, 9, "new")
+        list[0] = Box(8, 8, 8, "newer")
+        return shown(old)
+    }
+}
+
+trait Reader {
+    fun read(b: Box, h: Holder): Int
+}
+
+class First(let by: Int): Reader {
+    fun read(b: Box, h: Holder): Int {
+        h.box = Box(by, by, by, "read")
+        return b.a + b.b
+    }
+}
+
+class Second(let by: Int): Reader {
+    fun read(b: Box, h: Holder): Int {
+        h.box = Box(by, 0, by, "again")
+        return b.b + b.c
+    }
+}
+
+fun shown(b: Box): String = "${b.name} ${b.a} ${b.b} ${b.c}"
+
+@NoInline
+fun change(b: Box, all: inout List<Box>): Int {
+    all[0] = Box(0, 0, 0, "gone")
+    all.add(b)
+    return b.a * 100 + b.b * 10 + b.c
+}
+
+@NoInline
+fun turned(b: Box, depth: Int): Box {
+    if depth == 0 {
+        return Box(b.c, b.a, b.b, b.name)
+    }
+    let inner = turned(b, depth - 1)
+    return Box(inner.a + b.a, inner.b + b.b, inner.c + b.c, b.name)
+}
+
+@NoInline
+fun apply(b: Box, f: () -> Unit): Int {
+    f()
+    return b.a
+}
+
+@NoInline
+fun counted(b: Box, times: Int): Int {
+    var own = b
+    for i in 0..<times {
+        own.a += b.b
+    }
+    return own.a + b.a
+}
+
+fun main() {
+    var all = [Box(1, 2, 3, "one"), Box(4, 5, 6, "two")]
+    print(change(all[0], &all))
+    print(shown(all[0]))
+    print(shown(all[2]))
+
+    let holder = Holder(Box(1, 2, 3, "held"), all)
+    print(holder.replace(holder.box))
+    print(holder.replace(holder.list[1]))
+    print(shown(holder.box))
+
+    var x = Box(1, 2, 3, "x")
+    x = turned(x, 2)
+    print(shown(x))
+    let before = apply(x) { x = Box(0, 0, 0, "zero") }
+    print("$before ${x.a}")
+    x.a = 5
+    print(counted(x, 3))
+    x.b = 7
+    print(counted(x, 3))
+
+    let readers: List<any Reader> = [First(20), Second(30)]
+    for r in readers {
+        print(r.read(holder.box, holder))
+    }
+    let now = x
+    let task = async { counted(now, 1000) }
+    x.b = 1
+    print(await task)
+}

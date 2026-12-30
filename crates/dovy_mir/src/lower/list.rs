@@ -10,6 +10,8 @@
 //! prelude declares `List`; the members whose body is `intrinsic()` are
 //! made here, and the runtime grows and copies blocks.
 
+use std::collections::HashSet;
+
 use dovy_hir as hir;
 use dovy_hir::{ExprId, ExprKind, FuncKind, Ty};
 
@@ -53,6 +55,89 @@ impl FnLower<'_, '_> {
             self.assign(Place { base: Base::Deref(block), offset: LIST_LEN, ty: MTy::I64 }, Rvalue::Use(n));
         }
         self.own(Val::Op(Operand::Copy(slot)), ty)
+    }
+
+    /// `[1, 2, 4]`, a list of numbers, `Bool`s or `Char`s written there: a
+    /// constant block that is never counted, which the first change copies.
+    /// Nothing is made each time it is read.
+    pub(super) fn fixed_list(&mut self, body: &hir::Body, elems: &[ExprId], ty: Ty) -> Option<Val> {
+        let elem = self.l.list_elem(ty)?;
+        let emty = self.l.mty(elem)?;
+        if self.l.program.ptr_bytes != 8 || elems.is_empty() || emty.is_agg() || emty == MTy::Ptr {
+            return None;
+        }
+        let size = self.l.program.size_of(emty) as usize;
+        let mut data = crate::IMMORTAL.to_le_bytes().to_vec();
+        data.extend_from_slice(&[0; 8]);
+        data.extend_from_slice(&(elems.len() as i64).to_le_bytes());
+        data.extend_from_slice(&(elems.len() as i64).to_le_bytes());
+        for e in elems {
+            let ExprKind::Lit(lit) = &body.expr(*e).kind else { return None };
+            if matches!(lit, hir::Lit::Str(_) | hir::Lit::Unit | hir::Lit::Null) {
+                return None;
+            }
+            let bits = match self.lit(lit, elem) {
+                Val::Op(Operand::Const(Const::Int(v, _))) => v.to_le_bytes(),
+                Val::Op(Operand::Const(Const::F32(v))) => u64::from(v.to_bits()).to_le_bytes(),
+                Val::Op(Operand::Const(Const::F64(v))) => v.to_bits().to_le_bytes(),
+                _ => return None,
+            };
+            data.extend_from_slice(&bits[..size]);
+        }
+        let slot = self.temp(MTy::Ptr);
+        let block = Operand::Const(Const::DataAt(self.l.program.add_data(data), 0));
+        self.assign(slot, Rvalue::Use(block));
+        self.literals.insert(self.local_of(slot));
+        Some(Val::Op(Operand::Copy(slot)))
+    }
+
+    /// Whether the list written at `e` is only read where it stands: the
+    /// value of a `let`, or what a function that makes no object is called
+    /// with. One that a `var`, a field or another list holds is most likely
+    /// changed there, and is made as a block of its own.
+    pub(super) fn read_only_list(&mut self, e: ExprId) -> bool {
+        if self.read_only.is_none() {
+            let mut found = HashSet::new();
+            for x in &self.body.exprs {
+                match &x.kind {
+                    ExprKind::Block { stmts, .. } => {
+                        for s in stmts {
+                            if let hir::Stmt::Let { local, init: Some(e) } = s
+                                && !self.body.local(*local).mutable
+                            {
+                                found.insert(*e);
+                            }
+                        }
+                    }
+                    ExprKind::Call { func, receiver, args, .. }
+                        if !matches!(self.l.hir.func(*func).kind, FuncKind::Ctor { .. }) =>
+                    {
+                        found.extend(receiver.iter().chain(args.iter().map(|(_, a)| a)));
+                    }
+                    _ => {}
+                }
+            }
+            self.read_only = Some(found);
+        }
+        self.read_only.as_ref().is_some_and(|f| f.contains(&e))
+    }
+
+    /// The list a call of `func`, a constant such as `const T: List<Int> =
+    /// [3, 1, 4]`, gives: its own block, without the call.
+    pub(super) fn constant_list(&mut self, e: ExprId, ty: Ty) -> Option<Val> {
+        let ExprKind::Call { func, receiver: None, ref args, ref targs, .. } = self.body.expr(e).kind else {
+            return None;
+        };
+        let def = self.l.hir.func(func);
+        if !args.is_empty() || !targs.is_empty() || !def.params.is_empty() || !matches!(def.kind, FuncKind::Free) {
+            return None;
+        }
+        let body = def.body.as_ref()?;
+        let ExprKind::ListLit(ref elems) = body.expr(body.root?).kind else { return None };
+        if self.l.array_of(ty).is_some() {
+            return None;
+        }
+        self.fixed_list(body, elems, ty)
     }
 
     /// A new empty list: one constant block that is never counted, with no
@@ -310,15 +395,23 @@ impl FnLower<'_, '_> {
     /// field of one or such a row itself, and an index that only
     /// computes: a list read only to read one of its own elements next.
     fn row(&self, e: ExprId) -> bool {
-        let Some((r, idx)) = self.list_get(e) else { return false };
-        let Some(elem) = self.l.list_elem(self.ty(r)) else { return false };
-        if self.l.list_elem(elem).is_none() || !self.quiet_index(idx) {
-            return false;
-        }
-        self.row(r) || self.row_holder(r)
+        self.l.list_elem(self.ty(e)).is_some() && self.quiet_get(e)
     }
 
-    fn row_holder(&self, e: ExprId) -> bool {
+    /// Whether `e` is an element of a variable, of a field of one or of a
+    /// row, with an index that only computes: finding it runs no code.
+    fn quiet_get(&self, e: ExprId) -> bool {
+        let Some((r, idx)) = self.list_get(e) else { return false };
+        self.quiet_index(idx) && (self.row(r) || self.row_holder(r))
+    }
+
+    /// Whether `e` is such an element, of a type that is counted, or a call
+    /// of a function that lends one, which [`Self::glance`] can lend.
+    pub(super) fn glances(&mut self, e: ExprId) -> bool {
+        (self.quiet_get(e) && self.l.managed(self.ty(e))) || self.quiet_lent(e)
+    }
+
+    pub(super) fn row_holder(&self, e: ExprId) -> bool {
         match self.body.expr(e).kind {
             hir::ExprKind::Local(_) => true,
             hir::ExprKind::Field { base, .. } => self.row_holder(base),
@@ -354,7 +447,29 @@ impl FnLower<'_, '_> {
     /// between this reading and the reading of its element, so the row
     /// needs no reference of its own (chapter 10.4).
     pub(super) fn lend_row(&mut self, e: ExprId) -> Option<Operand> {
-        let (r, idx) = self.list_get(e)?;
+        let row = self.glance(e)?;
+        Some(self.op(row, MTy::Ptr))
+    }
+
+    /// The sides of a comparison of texts such as `names[i] == name`, the
+    /// elements read where they are: neither side runs code that could let
+    /// go of one, nor does the comparison.
+    pub(super) fn texts_in_place(&mut self, op: hir::BinOp, a: ExprId, b: ExprId) -> Option<Vec<Val>> {
+        if !matches!(op, hir::BinOp::Eq | hir::BinOp::Ne) || self.ty(a) != Ty::Str {
+            return None;
+        }
+        let sides = [a, b].map(|e| (e, self.glances(e)));
+        let quiet = |e: ExprId| matches!(self.body.expr(e).kind, hir::ExprKind::Lit(_) | hir::ExprKind::Local(_));
+        if !sides.iter().any(|s| s.1) || !sides.iter().all(|s| s.1 || quiet(s.0)) {
+            return None;
+        }
+        sides.into_iter().map(|(e, peeked)| if peeked { self.glance(e) } else { Some(self.expr(e)) }).collect()
+    }
+
+    /// The element `e` of [`Self::glances`], checked and lent, for a use
+    /// before any code runs that could let go of it.
+    pub(super) fn glance(&mut self, e: ExprId) -> Option<Val> {
+        let Some((r, idx)) = self.list_get(e) else { return Some(self.lent_call(e)) };
         let elem = self.l.list_elem(self.ty(r))?;
         let list = if self.row(r) {
             self.lend_row(r)?
@@ -368,9 +483,9 @@ impl FnLower<'_, '_> {
             self.check_index(list, index);
         }
         let place = self.elem_place(list, index, elem)?;
-        let t = self.temp(MTy::Ptr);
+        let t = self.temp(place.ty);
         self.store(t, at(place));
-        Some(Operand::Copy(t))
+        Some(at(t))
     }
 
     /// `rows[i][j]` of [`Self::row_element`]: the row is lent, and the
@@ -1073,6 +1188,38 @@ impl FnLower<'_, '_> {
     pub(super) fn check_index(&mut self, p: Operand, index: Operand) {
         let n = self.list_len(p);
         self.check_index_against(n, index);
+    }
+
+    /// What `m.update(key) { old -> value }` calls in place of `func`:
+    /// `Map.__updateAlone` when `value` only computes with numbers, so that
+    /// nothing can change the map between the search for the key and the
+    /// store.
+    pub(super) fn update_alone(&self, func: hir::FuncId, args: &[(usize, ExprId)]) -> hir::FuncId {
+        let hir = self.l.hir;
+        let def = hir.func(func);
+        if def.name != "Map.update" || def.span.file != hir.prelude_file || args.len() != 2 {
+            return func;
+        }
+        let ExprKind::Lambda { body, .. } = self.body.expr(args[1].1).kind else { return func };
+        if !self.only_numbers(body) {
+            return func;
+        }
+        let alone = |f: &hir::FuncDef| f.name == "Map.__updateAlone" && f.span.file == hir.prelude_file;
+        hir.funcs.iter().position(alone).map_or(func, |at| hir::FuncId(at as u32))
+    }
+
+    /// Whether `e` is made of literals, variables and operators on numbers.
+    fn only_numbers(&self, e: ExprId) -> bool {
+        let ty = self.ty(e);
+        match self.body.expr(e).kind {
+            ExprKind::Local(_) => self.l.tys.inner(ty).unwrap_or(ty).is_numeric(),
+            ExprKind::Lit(_) => ty.is_numeric(),
+            ExprKind::Unary(_, a) => ty.is_numeric() && self.only_numbers(a),
+            ExprKind::Binary(_, a, b) | ExprKind::Elvis { value: a, default: b } => {
+                ty.is_numeric() && self.only_numbers(a) && self.only_numbers(b)
+            }
+            _ => false,
+        }
     }
 
     /// What a proved `xs[i]` or `xs[i] = v` calls in place of `func`:

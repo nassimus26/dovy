@@ -508,7 +508,7 @@ extend Lower {
         let named = naming(f, targs)
         let body = recognisedBody(f) ?? bodyOf(f)
         if body == null {
-            return stub(named.name, named.symbol + shimSuffix(makingQuiet, makingGiven, makingRecv, makingRet != null), ck.unported[f] ?? "no body")
+            return stub(named.name, named.symbol + shimSuffix(makingQuiet, makingGiven, makingLent, makingRecv, makingRet != null), ck.unported[f] ?? "no body")
         }
         let file = funcFile(f)
         gap = ""
@@ -534,7 +534,7 @@ extend Lower {
             fl.cells.add(x.boxed)
         }
         fl.retTy = tys.subst(def.ret, fl.subst)
-        let func = Function(hexOf(named.name), hexOf(named.symbol + shimSuffix(makingQuiet, makingGiven, makingRecv, makingRet != null)))
+        let func = Function(hexOf(named.name), hexOf(named.symbol + shimSuffix(makingQuiet, makingGiven, makingLent, makingRecv, makingRet != null)))
         let shimRet = makingRet
         func.ret = mty(shimRet ?? fl.retTy)
         func.blocks.add(Block(null, Loc(0, 0, 0)))
@@ -576,6 +576,8 @@ extend Lower {
             if makingQuiet {
                 // Null comes back: no reference for the caller to give up.
                 fl.quiet = true
+            } else if makingLent {
+                fl.lentResult = true
             } else {
                 for slot in refsOf(shimRet ?? fl.retTy) {
                     func.retRefs.add(slot)
@@ -647,7 +649,7 @@ extend Lower {
             fl.why = gap
         }
         if fl.why != "" {
-            return stub(named.name, named.symbol + shimSuffix(makingQuiet, makingGiven, makingRecv, makingRet != null), fl.why)
+            return stub(named.name, named.symbol + shimSuffix(makingQuiet, makingGiven, makingLent, makingRecv, makingRet != null), fl.why)
         }
         fl.finish()
         return func
@@ -656,8 +658,8 @@ extend Lower {
 
 // What follows the symbol of a version of a function made for a table
 // or for a call that drops the result.
-internal fun shimSuffix(quiet: Bool, given: Bool, recv: Bool, ret: Bool): String =
-    if recv and ret then "\$boxed\$dyn" else if recv then "\$boxed" else if ret then "\$dyn" else if quiet then "\$quiet" else if given then "\$given" else ""
+internal fun shimSuffix(quiet: Bool, given: Bool, lent: Bool, recv: Bool, ret: Bool): String =
+    if recv and ret then "\$boxed\$dyn" else if recv then "\$boxed" else if ret then "\$dyn" else if quiet then "\$quiet" else if given then "\$given" else if lent then "\$lent" else ""
 
 internal value Target2(pub name: String, pub symbol: String)
 
@@ -713,7 +715,7 @@ extend FnLower {
         }
         counters = boundedCounters()
         closeOnce()
-        let v = expr(body.root)
+        let v = if lentResult then self.borrowValue(body.root) else expr(body.root)
         // The implicit return stops at the end of the body.
         let root = body.exprs[body.root]
         let place = writtenAt(root.start, root.end)
@@ -1151,18 +1153,20 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
             var made: List<Function> = []
             l.makingQuiet = work.quiet
             l.makingGiven = work.given
+            l.makingLent = work.lent
             l.makingRecv = work.recv
             l.makingRet = work.ret
             let failed = catchFailure { made.add(l.lowerFn(work.func, work.targs)) }
             l.makingQuiet = false
             l.makingGiven = false
+            l.makingLent = false
             l.makingRecv = false
             l.makingRet = null
             match failed {
                 Ok(_)        -> l.program.functions.add(made[0])
                 Err(failure) -> {
                     let named = l.naming(work.func, work.targs)
-                    l.program.functions.add(Function(hexOf("!unported ${named.name}: failed, ${failure.message}"), hexOf(named.symbol + shimSuffix(work.quiet, work.given, work.recv, work.ret != null))))
+                    l.program.functions.add(Function(hexOf("!unported ${named.name}: failed, ${failure.message}"), hexOf(named.symbol + shimSuffix(work.quiet, work.given, work.lent, work.recv, work.ret != null))))
                 }
             }
         } else if work.kind == WORK_LAMBDA {

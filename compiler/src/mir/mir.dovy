@@ -553,6 +553,17 @@ pub fun hexOf(text: String): String {
     return out.build()
 }
 
+// The lowest `size` bytes of `v` in hex, the lowest first.
+pub fun littleHex(v: Int, size: Int): String {
+    var out = StringBuilder()
+    for i in 0..<size {
+        let b = (v >> (8 * i)) & 255
+        out.append("0123456789abcdef".__slice(b / 16, b / 16 + 1))
+        out.append("0123456789abcdef".__slice(b % 16, b % 16 + 1))
+    }
+    return out.build()
+}
+
 // The text a hex word of the text form stands for.
 pub fun textOf(word: String): String {
     var bytes: List<u8> = []

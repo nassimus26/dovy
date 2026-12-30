@@ -1,0 +1,197 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An object read from a field or a list stays alive while it is used,
+// whatever a call through a trait or an open class does to the place it was
+// read from. Where nothing the call may run writes that place, the compiler
+// counts no reference; where something does, it must. Each object prints
+// when it ends, so an early or a late end shows.
+
+class Part(pub let name: String) : Closeable {
+    fun close() {
+        print("  $name ends")
+    }
+}
+
+class Plain(pub let name: String, pub var link: Plain?)
+
+trait Step {
+    fun run(m: Machine): Int
+}
+
+class Job(pub let step: any Step, pub let part: Part)
+
+class Machine {
+    pub var jobs: List<Job> = []
+    pub var plain: List<Plain> = []
+    pub var first: Plain? = null
+    pub var at: Int = 0
+
+    pub fun go(): Int {
+        var sum = 0
+        while at < jobs.count {
+            let job = jobs[at]
+            at += 1
+            sum += job.step.run(self)
+            print("${job.part.name} ran")
+        }
+        return sum
+    }
+
+    pub fun names(helper: any Step): String {
+        let p = plain[0]
+        let n = helper.run(self)
+        return "${p.name} $n"
+    }
+}
+
+class Quiet(let n: Int) : Step {
+    fun run(m: Machine): Int = n + m.at
+}
+
+// Lets go of every job, its own included, while one of them runs.
+class Clearing(let n: Int) : Step {
+    var seen: Int = 0
+
+    fun run(m: Machine): Int {
+        m.jobs = []
+        m.plain = [Plain("new", null)]
+        seen += n
+        return seen + m.at
+    }
+}
+
+class Helper : Step {
+    fun run(m: Machine): Int {
+        m.plain.clear()
+        return m.plain.count
+    }
+}
+
+// A lambda may stand for a `Sink`: what it runs is not known.
+trait Sink {
+    fun take(p: Plain): Int
+}
+
+class Shelf {
+    pub var top: Plain? = null
+
+    pub fun give(to: any Sink): String {
+        let p = top ?? return "empty"
+        let n = to.take(p)
+        return "${p.name} $n"
+    }
+}
+
+open class Base {
+    pub var next: Plain? = null
+
+    pub open fun step(p: Plain): String = p.name
+}
+
+class Drops : Base() {
+    pub override fun step(p: Plain): String {
+        next = null
+        return "dropped ${p.name}"
+    }
+}
+
+fun through(b: Base): String {
+    let p = b.next ?? return "none"
+    let s = b.step(p)
+    return "$s, then ${p.name}"
+}
+
+// The first write comes before the walk, the last after it.
+fun append(item: Plain, queue: Plain?): Plain {
+    item.link = null
+    let head = queue ?? return item
+    var last = head
+    while true {
+        last = last.link ?? break
+    }
+    last.link = item
+    return head
+}
+
+// The write in the middle takes away what `last` was read from.
+fun cut(head: Plain): String {
+    let name = head.name
+    var last: Plain? = null
+    var at: Plain? = head
+    while true {
+        let p = at ?? break
+        last = p.link
+        p.link = null
+        at = last
+        if last != null {
+            print("  cut before ${last?.name ?? ""}")
+        }
+    }
+    return name
+}
+
+// Removes the last but one: `before` starts as null.
+fun removeSecondLast(head: Plain): Bool {
+    var before: Plain? = null
+    var at = head
+    while true {
+        let next = at.link ?? return false
+        if next.link == null {
+            let b = before ?? return false
+            b.link = next
+            return true
+        }
+        before = at
+        at = next
+    }
+    return false
+}
+
+fun show(head: Plain): String {
+    var out = head.name
+    var at = head
+    while true {
+        at = at.link ?? break
+        out += " " + at.name
+    }
+    return out
+}
+
+fun main() {
+    let m = Machine()
+    m.jobs = [Job(Quiet(1), Part("a")), Job(Clearing(10), Part("b")), Job(Quiet(100), Part("c"))]
+    print("sum ${m.go()}")
+    print(m.plain[0].name)
+    m.plain = [Plain("old" + "er", null)]
+    print(m.names(Helper()))
+
+    let shelf = Shelf()
+    shelf.top = Plain("top" + "!", null)
+    print(shelf.give({ p ->
+        shelf.top = null
+        p.name.byteCount
+    }))
+    print(shelf.give({ p -> 0 }))
+
+    let b = Base()
+    b.next = Plain("one" + "!", null)
+    print(through(b))
+    let d: Base = Drops()
+    d.next = Plain("two" + "!", null)
+    print(through(d))
+    print(through(d))
+
+    var q: Plain? = null
+    for i in 0..<5 {
+        q = append(Plain("p$i", Plain("lost$i", null)), q)
+    }
+    let head = q ?? return
+    print(show(head))
+    print("${removeSecondLast(head)} ${show(head)}")
+    print("${removeSecondLast(head)} ${show(head)}")
+    print("${removeSecondLast(head)} ${show(head)}")
+    print("${removeSecondLast(head)} ${show(head)}")
+    print(cut(append(Plain("z", null), head)))
+    print(show(head))
+}

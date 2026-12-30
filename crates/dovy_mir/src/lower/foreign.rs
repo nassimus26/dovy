@@ -402,6 +402,13 @@ impl Lower<'_> {
         (id, thunk, layout)
     }
 
+    /// Whether `f` is a function of the C math library, which the prelude
+    /// declares for the methods of `f64` and `f32`: `__f64Sin`.
+    fn math(&self, f: hir::FuncId) -> bool {
+        let def = self.hir.func(f);
+        def.span.file == self.hir.prelude_file && (def.name.starts_with("__f64") || def.name.starts_with("__f32"))
+    }
+
     /// The thunk of the C function `f`: `(slots: *u8)`, of the C calling
     /// convention, which the runtime runs on the carrier's stack.
     pub(super) fn ffi_thunk(&mut self, f: hir::FuncId, package: &[&str]) -> Function {
@@ -659,9 +666,10 @@ impl FnLower<'_, '_> {
         }
         let _ = ty;
         // A leaf of a Rust bridge calls nothing and keeps nothing on the
-        // stack: it needs no other than the fiber's, so no thunk either.
+        // stack, and a mathematical function of the prelude very little:
+        // they need no other than the fiber's, so no thunk either.
         // A recorded run (33.4) sees every call.
-        if c.symbol.starts_with("dovyrs_leaf_") && !crate::recorded_build() {
+        if (c.symbol.starts_with("dovyrs_leaf_") || self.l.math(func)) && !crate::recorded_build() {
             let args = ops.into_iter().flatten().map(|(op, _)| op).collect();
             let dest = c.ret.map(|(ty, _)| self.temp(ty));
             self.push(Stmt::Call { dest, callee: Callee::Foreign(id), args });

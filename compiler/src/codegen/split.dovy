@@ -47,7 +47,7 @@ fun buildPartsIn(program: Program, irs: List<String>, triple: String, moduleName
     let limit = (os.env("DOVY_DIRECT_IR") ?? "").toInt(10) ?? DIRECT_IR
     // LLVM's C API when it is at hand and no processor is named: each
     // part optimized and compiled in the compiler, on its own context.
-    let llvm = if cpu == null then llvmC(clang) else null
+    let llvm = if cpu == null then llvmC(clang, true) else null
     let cpuName = defaultCpu(triple)
     // Round one: optimize each part and compile it to a first object.
     var tasks: List<Task<Result<String, String>>> = []
@@ -83,6 +83,7 @@ fun buildPartsIn(program: Program, irs: List<String>, triple: String, moduleName
         var optimize = ["-target", triple, "-x", "ir", "-S", "-O3"]
         optimize.addAll(wholeFunctions(triple))
         optimize.addAll(movesKept(triple))
+        optimize.addAll(inlined())
         optimize.addAll(cpuFlags)
         var second: List<String> = []
         if direct {

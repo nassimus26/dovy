@@ -728,16 +728,28 @@ unsafe fn gave_one_up(h: *mut Header) -> bool {
     if c & IMMORTAL != 0 {
         return true;
     }
+    if c & STRONG == 1 || atomic(c) {
+        return false;
+    }
+    // A block that can be in a cycle has to wait for the collector, which
+    // it often does already.
+    let waits = c & BUFFERED != 0 && c & COLOR != cycles::GARBAGE;
     // SAFETY: guaranteed by the caller; only this thread uses the block.
     unsafe {
-        if c & STRONG == 1 || atomic(c) || !(*h).info.is_null() {
+        if (*h).info.is_null() {
+            (*h).count = c - 1;
+        } else if waits {
+            (*h).count = (c - 1) | cycles::CANDIDATE;
+        } else {
             return false;
         }
-        (*h).count = c - 1;
     }
     true
 }
 
+/// The rest of `dovy_rt_release`, apart so that the part above saves no
+/// register.
+///
 /// # Safety
 /// As for `dovy_rt_release`.
 #[inline(never)]

@@ -98,6 +98,8 @@ internal class Work(pub kind: Int, pub func: Int, pub targs: List<Type>) {
     pub var quiet: Bool = false
     // The version that owns what it is given (`givenTo`).
     pub var given: Bool = false
+    // The version that lends its result (`lentBy`).
+    pub var lent: Bool = false
     // The version a method table holds: the receiver read from a box,
     // the result boxed as this trait type.
     pub var recv: Bool = false
@@ -156,8 +158,10 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var nullables: Map<String, NullableLayout> = [:]
     internal var funcs: Map<String, Int> = [:]
     internal var quietFuncs: Map<String, Int> = [:]
+    internal var lentFuncs: Map<String, Int> = [:]
     internal var givenFuncs: Map<String, Int> = [:]
     internal var makingQuiet: Bool = false
+    internal var makingLent: Bool = false
     internal var makingGiven: Bool = false
     internal var makingRecv: Bool = false
     internal var makingRet: Type? = null
@@ -222,6 +226,8 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     // A function is `@NoCount`, or `--counts` is asked for: what is counted is named (`Function.kept`).
     internal let namesKept: Bool = cx.costsCounts or cx.program.annotations.any { u -> cx.program.annotationDefs[u.ann].builtin and cx.program.annotationDefs[u.ann].name == "NoCount" }
     internal var selfReturning: Map<Int, Bool> = [:]
+    // What `lentBy` found, by function instance.
+    internal var lending: Map<String, LentFrom> = [:]
     // `List.getUnchecked` and `List.__setUnchecked`, once a proved index
     // has asked for them.
     internal var uncheckedGet = -1
@@ -529,11 +535,19 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     }
 
     // `Map.find`, which says where the entry of a key is.
-    internal lazy let mapFind: Int = findInMap()
+    internal lazy let mapFind: Int = findInMap("Map.find")
 
-    fun findInMap(): Int {
+    // `Map.__updateAlone`, an `update` nothing can change the map in.
+    internal lazy let mapUpdateAlone: Int = findInMap("Map.__updateAlone")
+
+    // `Map.__lift` and `Map.__lower`: a value moved out of its entry, and
+    // one put back.
+    internal lazy let mapLift: Int = findInMap("Map.__lift")
+    internal lazy let mapLower: Int = findInMap("Map.__lower")
+
+    fun findInMap(name: String): Int {
         for (i, def) in hir.funcs.indexed() {
-            if def.name == "Map.find" and cx.source(i).file == preludeFile {
+            if def.name == name and cx.source(i).file == preludeFile {
                 return i
             }
         }

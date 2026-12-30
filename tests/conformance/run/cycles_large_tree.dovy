@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A large tree whose links change all the time, and cycles dropped
+// meanwhile (chapter 10.5): the collector looks at the tree less often the
+// less it finds, and still frees and closes every cycle, once.
+
+class Node(pub let key: Int) {
+    pub var left: Node? = null
+    pub var right: Node? = null
+}
+
+// A tree with `key` in it: every link on the way is written again.
+fun put(node: Node?, key: Int): Node {
+    if node == null {
+        return Node(key)
+    }
+    if key < node.key {
+        node.left = put(node.left, key)
+    } else if key > node.key {
+        node.right = put(node.right, key)
+    }
+    return node
+}
+
+fun count(node: Node?): Int = if node == null then 0 else count(node.left) + 1 + count(node.right)
+
+class Ring(let seen: Counter) : Closeable {
+    pub var me: Ring? = null
+
+    pub fun close() {
+        seen.closed += 1
+    }
+}
+
+class Counter {
+    pub var closed: Int = 0
+}
+
+fun fill(size: Int, seen: Counter): Int {
+    var root: Node? = null
+    var key = 1
+    for i in 0..<size {
+        key = key * 48271 % 2147483647
+        root = put(root, key)
+        if i % 10 == 0 {
+            // A cycle of plain objects, and one that holds an object to
+            // close.
+            let a = Node(i)
+            let b = Node(i)
+            a.left = b
+            b.right = a
+            let r = Ring(seen)
+            r.me = r
+        }
+    }
+    return count(root)
+}
+
+fun main() {
+    let seen = Counter()
+    print("tree ${fill(20000, seen)}")
+    print("tree ${fill(5000, seen)}")
+    // Those that no collection found yet are closed at the end.
+    print("closed ${seen.closed > 0 and seen.closed <= 2500}")
+}

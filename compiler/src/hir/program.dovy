@@ -430,6 +430,8 @@ pub class Program {
     pub var lambdaImpls: Map<Int, Int> = [:]
     // Every such class, kept when its trait's types do not resolve.
     pub var lambdaClasses: List<Int> = []
+    // Those of which some lambda makes an instance.
+    pub var lambdaClassesUsed: Set<Int> = []
     // The same as text, each with the type it is for.
     pub var written: List<Written> = []
     // Each member an annotation's `apply` generated with `quote` (13.9),

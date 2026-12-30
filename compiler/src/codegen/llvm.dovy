@@ -44,7 +44,7 @@ pub const LIST_HEAD: Int = 32
 // What the target's processor has for dot products of bytes, which
 // `dotAccumulate` uses (`asm::dot_features`, which asks clang), and whether
 // `--cpu` names that processor.
-pub value DotFeatures(pub vnni512: Bool, pub vnni256: Bool, pub sdot: Bool, pub named: Bool = false)
+pub value DotFeatures(pub vnni512: Bool, pub vnni256: Bool, pub sdot: Bool, pub named: Bool = false, pub avx2: Bool = false)
 
 // The thread's pool of small blocks, read from its thread-local slot on
 // x86-64 Linux. Assembly, as in the runtime, marked `sideeffect` so that
@@ -173,6 +173,8 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
     pub var lengthTag: Int = 0
     pub var roomTag: Int = 0
     pub var numberTag: Int = 0
+    // The parameters read where the caller has them (`lentParams`).
+    pub var lent: List<List<Bool>> = []
     // The lambdas and functions the program makes values of, by the types
     // of what they take, their captures first, and of what they give.
     pub var values: Map<String, List<Int>> = [:]
@@ -417,8 +419,41 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
             Inline.Default | Inline.Lambda -> true
             else                           -> false
         }
-        return plain and triple.startsWith("x86_64") and not dot.named and not quick and func.abi == Abi.Dovy and not func.dotAccumulate and isExport(index) == null and holds(index) and worthTwice(func)
+        return plain and triple.startsWith("x86_64") and not dot.named and not quick and func.abi == Abi.Dovy and not func.dotAccumulate and isExport(index) == null and holds(index) and worthTwice(func) { doneBy(program.functions[it]) }
     }
+
+    // What `func` does where a loop calls it.
+    fun doneBy(func: Function): Called {
+        if dotWide(func) {
+            return Called(true, false, false)
+        }
+        return if placed(func) then called(func) else Called(false, false, false)
+    }
+
+    // The bytes `dotAccumulate` (27.5) takes at once when `func` is it, -1
+    // when it is not. In memory, the lanes are side by side: three
+    // parameters and a result of the same size, four bytes a lane.
+    internal fun dotBytes(func: Function): Int {
+        if not func.dotAccumulate or func.abi != Abi.Dovy or func.params.count != 3 {
+            return -1
+        }
+        let r = func.ret
+        if r == null or not isAgg(r) {
+            return -1
+        }
+        let bytes = program.sizeOf(r)
+        for p in func.params {
+            let t = func.locals[p]
+            if not isAgg(t) or program.sizeOf(t) != bytes {
+                return -1
+            }
+        }
+        return if (bytes & (bytes - 1)) == 0 and bytes >= 4 and bytes <= 256 then bytes else -1
+    }
+
+    // Whether `func` is `dotAccumulate` with a second form for AVX2, which
+    // the second code of a function compiled twice calls.
+    internal fun dotWide(func: Function): Bool = func.dotAccumulate and triple.startsWith("x86_64") and not dot.named and not quick and dotBytes(func) >= 32
 
     pub fun isExport(index: Int): Export? {
         for e in program.exports {
@@ -690,7 +725,12 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         out.append("attributes #6 = { cold noinline $base }\n")
         out.append("attributes #7 = { noreturn }\n")
         // The second code of a function compiled twice.
-        out.append("attributes #10 = { noinline $base \"target-features\"=\"$WIDE_FEATURES\" }\n\n")
+        out.append("attributes #10 = { noinline $base \"target-features\"=\"$WIDE_FEATURES\" }\n")
+        // What it calls that has a form for the same processor.
+        out.append("attributes #11 = { $base \"target-features\"=\"$WIDE_FEATURES\" }\n")
+        // A call of the C math library (`mathCall`).
+        out.append("attributes #12 = { nounwind readnone willreturn }\n")
+        out.append("attributes #13 = { nobuiltin nounwind readnone willreturn }\n\n")
         out.append("!llvm.dbg.cu = !{!$unit}\n")
         let dwarf = if darwin then 4 else 5
         let flags = meta.count
@@ -781,6 +821,10 @@ pub fun emitPart(program: Program, triple: String, dot: DotFeatures, part: Split
     // Not in a part the build cache keeps, whose IR is of its own functions.
     if dataNames == null {
         m.values = functionValues(program)
+        // Another backend's functions copy what they are given.
+        if part == null or part.allRelease {
+            m.lent = lentParams(program)
+        }
     }
     m.start()
     m.globals()

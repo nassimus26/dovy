@@ -1,0 +1,86 @@
+// Counting and adding in maps whose keys are 0, 1, 2 and on, which need no
+// index, in maps that removed entries, and in maps that grow (chapter 27.4).
+fun count(m: inout Map<Int, Int>, key: Int, by: Int) {
+    m[key] = (m[key] ?? 0) + by
+}
+
+fun show(name: String, m: Map<Int, Int>) {
+    var parts: List<String> = []
+    for (k, v) in m {
+        parts.add("$k:$v")
+    }
+    print("$name ${m.count} ${parts.join(" ")}")
+}
+
+fun main() {
+    // The keys come in their order: every entry is found without an index.
+    var ordered: Map<Int, Int> = [:]
+    for round in 1..3 {
+        for k in 0..<10 {
+            count(&ordered, k, round * (k + 1))
+        }
+    }
+    show("ordered", ordered)
+
+    // A key out of the order gives the map its index.
+    count(&ordered, 50, 7)
+    count(&ordered, 3, 100)
+    count(&ordered, 50, 1)
+    show("indexed", ordered)
+
+    // Entries added after others were removed.
+    _ = ordered.remove(4)
+    _ = ordered.remove(0)
+    count(&ordered, 4, 9)
+    count(&ordered, 60, 5)
+    count(&ordered, 4, 1)
+    count(&ordered, 60, 1)
+    show("removed", ordered)
+    print("${ordered[0]} ${ordered[4]} ${ordered[60]} ${ordered[9]}")
+
+    // Removed from a map in order, which then counts again.
+    var short: Map<Int, Int> = [0: 1, 1: 2, 2: 3]
+    _ = short.remove(1)
+    count(&short, 1, 10)
+    count(&short, 2, 10)
+    count(&short, 3, 10)
+    show("short", short)
+
+    // It grows, and loses entries while it does.
+    var grows: Map<Int, Int> = [:]
+    for i in 0..<5000 {
+        count(&grows, (i * 37) % 1009, i)
+        if i % 3 == 0 {
+            _ = grows.remove((i * 11) % 1009)
+        }
+    }
+    var sum = 0
+    var keys = 0
+    for (k, v) in grows {
+        sum += v * (k + 1)
+        keys += 1
+        if grows[k] != v {
+            print("$k is lost")
+        }
+    }
+    print("grows ${grows.count == keys} $keys $sum")
+
+    // Lists, sets and texts that such maps hold.
+    var lists: Map<Int, List<Int>> = [:]
+    var texts: Map<Int, String> = [:]
+    for i in 0..<40 {
+        lists.update(i % 10) { l ->
+            var held = l ?? []
+            held.add(i)
+            held
+        }
+        texts[i % 10] = (texts[i % 10] ?? "") + "$i,"
+        if i == 25 {
+            _ = lists.remove(2)
+            _ = texts.remove(2)
+        }
+    }
+    for k in 0..<10 {
+        print("$k ${lists[k]} ${texts[k]}")
+    }
+}

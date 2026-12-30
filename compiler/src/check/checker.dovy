@@ -6039,6 +6039,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             i += 1
         }
         let fnTy = types.subst(program.funcs[ctor].params[0].ty, binds)
+        program.lambdaClassesUsed.add(adt)
         let f = lambda(node, want(fnTy))
         let c = alloc(E_CALL, types.app(adt, args), tree.starts[node], tree.ends[node])
         c.a = ctor

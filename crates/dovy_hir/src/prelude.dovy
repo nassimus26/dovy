@@ -1907,7 +1907,14 @@ pub fun __setEquals<T: Hash>(a: Set<T>, b: Set<T>): Bool {
 }
 
 /// Whether an element equals `element`.
-pub fun List<T>.contains<T: Eq>(element: T): Bool = any { it == element }
+pub fun List<T>.contains<T: Eq>(element: T): Bool {
+    for e in self {
+        if e == element {
+            return true
+        }
+    }
+    return false
+}
 
 /// The position of the first element equal to `element`, or null.
 pub fun List<T>.indexOf<T: Eq>(element: T): Int? {
@@ -2871,11 +2878,12 @@ pub value Map<K: Hash, V>(
     /// compiler writes `map[k] = ... map[k] ...` as this call when nothing
     /// else in the expression mentions `map` (chapter 27.4).
     ///
-    /// The map holds the value while `change` runs, so a list changed
-    /// there is copied first. To add to a list a map holds, leave another
-    /// in its place: `var l = m[k] ?? []`, `m[k] = []`, `l.add(x)`,
-    /// `m[k] = l`. When `change` changes this map itself, through the
-    /// object that holds it, the result is stored in the map as it is then.
+    /// To add to a list, a set, a map or a text that a map holds:
+    /// `groups.update(k) { var l = it ?? []; l.add(x); l }` changes the list
+    /// where it is, without a copy (chapter 27.4). A `change` that does more
+    /// than add works on a copy, since the map holds the value meanwhile.
+    /// When `change` changes this map itself, through the object that holds
+    /// it, the result is stored in the map as it is then.
     pub mut fun update(key: K, change: (V?) -> V) {
         if slots.count == 0 {
             if __sameType<K, Int>() {
@@ -2941,6 +2949,56 @@ pub value Map<K: Hash, V>(
             while slots.__masked(i) < 0 {
                 i = (i + 1) & 4611686018427387903
             }
+        }
+        slots.__setMasked(i, (liveTag << 32) | pairs.count)
+        pairs.add((key, value))
+        if entryLive.count > 0 {
+            entryLive.add(true)
+        }
+        live += 1
+    }
+
+    // The value of the entry at `at`, moved out of it. `__lower` puts one
+    // back before anything else reads the map: both compilers write
+    // `update` so when `change` only adds to a collection or a text.
+    mut fun __lift(at: Int): V = __secondOf<K, V>(&pairs, at)
+
+    // `value` for `key`, whose entry is at `at`, or which has none yet.
+    mut fun __lower(at: Int, key: K, value: V) {
+        if at >= 0 {
+            pairs.__setSecond(at, value)
+        } else {
+            set(key, value)
+        }
+    }
+
+    // `update` with a `change` that only computes with numbers, which both
+    // compilers call instead: nothing can change this map before the value
+    // is stored, so the entry is looked for once.
+    mut fun __updateAlone(key: K, change: (V?) -> V) {
+        if slots.count == 0 {
+            update(key, change)
+            return
+        }
+        let liveTag = mapTag(key.hash())
+        var i = mapStart(liveTag)
+        while true {
+            let slotValue = slots.__masked(i)
+            if slotValue >> 32 == liveTag {
+                let at = slotValue & 4294967295
+                if pairs[at].0 == key {
+                    pairs.__setSecond(at, change(pairs[at].1))
+                    return
+                }
+            } else if slotValue == 0 {
+                break
+            }
+            i = (i + 1) & 4611686018427387903
+        }
+        let value = change(null)
+        if (pairs.count + 1) * 4 > slots.count * 3 or key != key {
+            _ = put(key, value, true)
+            return
         }
         slots.__setMasked(i, (liveTag << 32) | pairs.count)
         pairs.add((key, value))
@@ -11834,6 +11892,7 @@ value __RegexProgram(
     ops: List<Int>,
     first: List<Int>,
     second: List<Int>,
+    packed: List<Int>,
     ascii: List<Int>,
     firsts: List<Int>,
     leaps: Bool,
@@ -11847,6 +11906,7 @@ fun __regexCodeOf(p: __RegexProgram): __RegexCode {
     code.ops = p.ops
     code.first = p.first
     code.second = p.second
+    code.packed = p.packed
     code.ascii = p.ascii
     code.firsts = p.firsts
     code.leaps = p.leaps
@@ -11865,6 +11925,9 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
     internal var ops = List<Int>()
     internal var first = List<Int>()
     internal var second = List<Int>()
+    // Each instruction and its first number in one: the instruction in the
+    // low 4 bits, 9 for a split that `runs`.
+    internal var packed = List<Int>()
 
     // Per class, whether each of the 128 ASCII characters is in it.
     internal var ascii = List<Int>()
@@ -11890,6 +11953,7 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
         var k = 0
         while k < ops.count {
             seen.add(0)
+            packed.add((if runs(k) { 9 } else { ops[k] }) | (first[k] << 4))
             k += 1
         }
         k = 0
@@ -11921,7 +11985,49 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
         for sub in looks {
             subs.add(sub.program())
         }
-        return __RegexProgram(classes, slots, names, nameGroups, ops, first, second, ascii, firsts, leaps, subs, lookWidths)
+        return __RegexProgram(classes, slots, names, nameGroups, ops, first, second, packed, ascii, firsts, leaps, subs, lookWidths)
+    }
+
+    // Whether the split at `pc` repeats a class of characters, as many as
+    // there are, and what follows cannot begin with one of them: then only
+    // where the characters end is worth going on from.
+    internal fun runs(pc: Int): Bool {
+        if ops[pc] != 3 or first[pc] != pc + 1 or pc + 2 >= ops.count {
+            return false
+        }
+        return ops[pc + 1] == 2 and ops[pc + 2] == 4 and first[pc + 2] == pc and apart(second[pc], first[pc + 1], 0)
+    }
+
+    // Whether the code at `pc` cannot read an ASCII character of class
+    // `index` first, or ends without reading one.
+    internal fun apart(pc: Int, index: Int, depth: Int): Bool {
+        if depth > 16 {
+            return false
+        }
+        let op = ops[pc]
+        if op == 5 {
+            return apart(pc + 1, index, depth + 1)
+        }
+        if op == 4 {
+            return apart(first[pc], index, depth + 1)
+        }
+        if op == 3 {
+            return apart(first[pc], index, depth + 1) and apart(second[pc], index, depth + 1)
+        }
+        if op == 0 {
+            return first[pc] >= 128 or ascii[index * 128 + first[pc]] == 0
+        }
+        if op == 2 {
+            var c = 0
+            while c < 128 {
+                if ascii[index * 128 + c] == 1 and ascii[first[pc] * 128 + c] == 1 {
+                    return false
+                }
+                c += 1
+            }
+            return true
+        }
+        return op == 6
     }
 
     // Marks the bytes the code at `pc` can read first; false when it can
@@ -12103,6 +12209,38 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
     // test of the sign.
     internal fun coded(id: Int): Int = if id == 0 { -2 } else if ends[id] == 1 { -(id * 256) - 3 } else { id * 256 }
 
+    // Reads `text` on from `start` in the state at `state` of `row`, for
+    // threads that began at `begun`, while every next state is built and no
+    // match may end in it: the place reached, its state and where its
+    // threads began. It changes nothing, so it holds both lists as they are.
+    internal fun usual(text: String, start: Int, state: Int, begun: Int): (Int, Int, Int) {
+        let n = text.byteCount
+        let row = self.row
+        let firsts = self.firsts
+        var pos = start
+        var at = state
+        var from = begun
+        while pos < n {
+            let next = row[at + text.__byte(pos)]
+            if next >= 0 {
+                at = next
+                pos += 1
+            } else if next == -2 {
+                // With nothing under way, a byte no match begins with
+                // changes nothing.
+                pos += 1
+                while pos < n and firsts[text.__byte(pos)] == 0 {
+                    pos += 1
+                }
+                from = pos
+                at = 0
+            } else {
+                break
+            }
+        }
+        return (pos, at, from)
+    }
+
     // Where a search of `text` from `start` must begin to find the first
     // match: no match begins before that place. -1 when there is none.
     // `until` is then the first place after it with no thread under way:
@@ -12121,34 +12259,29 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
         var at = 0
         var ending = false
         until = -1
-        while pos < n {
+        while true {
+            let (reached, state, begun) = usual(text, pos, at, from)
+            pos = reached
+            at = state
+            from = begun
+            if pos >= n {
+                break
+            }
             let b = text.__byte(pos)
             var next = row[at + b]
-            if next < 0 {
+            if next == -1 {
+                next = step(at / 256, b)
                 if next == -1 {
-                    next = step(at / 256, b)
-                    if next == -1 {
-                        return from
-                    }
-                }
-                if next == -2 {
-                    pos += 1
-                    while pos < n and firsts[text.__byte(pos)] == 0 {
-                        pos += 1
-                    }
-                    from = pos
-                    at = 0
-                    continue
-                }
-                if next < 0 {
-                    pos += 1
-                    at = -(next + 3)
-                    ending = true
-                    break
+                    return from
                 }
             }
-            pos += 1
-            at = next
+            // A state built now is read again from `row`.
+            if next < -2 {
+                pos += 1
+                at = -(next + 3)
+                ending = true
+                break
+            }
         }
         if not ending {
             return -1
@@ -12505,21 +12638,28 @@ class __RegexVM(code: __RegexCode, text: String) {
 
     // A search by steps, for a short stretch of text: from each place in
     // `from` to `last` in turn the code is followed one thread at a time,
-    // the preferred way first, and a place in the code is tried once for
-    // a place in the text (`tried`, numbered by `trial`). True when a
-    // match was found: `cur` then holds its marks.
+    // the preferred way first, and a choice in the code is made once for
+    // a place in the text (`tried`, numbered by `trial`): between two
+    // choices there is one way to go. True when a match was found: `cur`
+    // then holds its marks.
     internal fun steps(from: Int, last: Int, n: Int): Bool {
-        let span = last - from + 1
-        let cells = code.ops.count * span
+        let text = self.text
+        let packed = code.packed
+        let ascii = code.ascii
+        let firsts = code.firsts
+        let count = packed.count
+        let cells = count * (last - from + 1)
         while tried.count < cells {
             tried.add(0)
         }
         trial += 1
         let width = code.slots
+        // No character is read from here on.
+        let stop = if last < n { last + 1 } else { n }
         var begin = from
         while begin <= last and begin < n {
             let lead = text.__byte(begin)
-            if code.firsts[lead] == 0 or (lead >= 0x80 and lead < 0xC0) {
+            if firsts[lead] == 0 or (lead >= 0x80 and lead < 0xC0) {
                 begin += 1
                 continue
             }
@@ -12548,16 +12688,11 @@ class __RegexVM(code: __RegexCode, text: String) {
                     pos = jobs[top + 1]
                     going = true
                 }
-                let cell = pc * span + pos - from
-                if pos > last or tried[cell] == trial {
-                    going = false
-                    continue
-                }
-                tried[cell] = trial
-                let op = code.ops[pc]
-                let a = code.first[pc]
+                let word = packed[pc]
+                let op = word & 15
+                let a = word >> 4
                 if op <= 2 {
-                    if pos >= n {
+                    if pos >= stop {
                         going = false
                         continue
                     }
@@ -12572,7 +12707,7 @@ class __RegexVM(code: __RegexCode, text: String) {
                     } else if op == 1 {
                         a == 1 or c != 0x0A
                     } else if c < 128 {
-                        code.ascii[a * 128 + c] == 1
+                        ascii[a * 128 + c] == 1
                     } else {
                         code.inClass(a, c)
                     }
@@ -12582,9 +12717,34 @@ class __RegexVM(code: __RegexCode, text: String) {
                     } else {
                         going = false
                     }
+                } else if pos > last {
+                    going = false
                 } else if op == 4 {
                     pc = a
-                } else if op == 3 {
+                } else if op == 3 or op == 9 {
+                    let cell = (pos - from) * count + pc
+                    if tried[cell] == trial {
+                        going = false
+                        continue
+                    }
+                    tried[cell] = trial
+                    if op == 9 {
+                        // Every character of the class at once, and on from
+                        // the first that is not in it.
+                        let table = (packed[a] >> 4) * 128
+                        var b = 0
+                        while pos < stop {
+                            b = text.__byte(pos)
+                            if b >= 0x80 or ascii[table + b] == 0 {
+                                break
+                            }
+                            pos += 1
+                        }
+                        if pos >= stop or b < 0x80 {
+                            pc = code.second[pc]
+                            continue
+                        }
+                    }
                     if top + 2 > jobs.count {
                         jobs.add(0)
                         jobs.add(0)
@@ -12594,13 +12754,17 @@ class __RegexVM(code: __RegexCode, text: String) {
                     top += 2
                     pc = a
                 } else if op == 5 {
-                    if top + 2 > jobs.count {
-                        jobs.add(0)
-                        jobs.add(0)
+                    // With no choice left open there is no way back that
+                    // would need the mark there was.
+                    if top > 0 {
+                        if top + 2 > jobs.count {
+                            jobs.add(0)
+                            jobs.add(0)
+                        }
+                        jobs[top] = -a - 1
+                        jobs[top + 1] = cur[a]
+                        top += 2
                     }
-                    jobs[top] = -a - 1
-                    jobs[top + 1] = cur[a]
-                    top += 2
                     cur[a] = pos
                     pc += 1
                 } else if op == 7 {

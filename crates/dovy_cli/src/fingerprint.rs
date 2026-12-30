@@ -8,7 +8,7 @@
 //! skip checking, lowering, code generation and linking.
 //!
 //! What it covers: the `dovy` executable itself (whose standard library
-//! is embedded), the build's options and target, every `DOVY_*`
+//! is embedded), the `clang` of a release build, the build's options and target, every `DOVY_*`
 //! environment variable but those only the running program reads
 //! ([`of_the_run`]), the text of every source file of the unit (its
 //! dependencies, the standard packages it imports and the bindings of
@@ -85,9 +85,25 @@ pub fn of(args: &BuildArgs, unit: &Unit, exe: &Path) -> Option<Stamp> {
     {
         return None;
     }
-    let digest = dovy_pkg::hex_digest(&content(args, unit, &exe.display().to_string())?);
+    let mut content = content(args, unit, &exe.display().to_string())?;
+    if args.release {
+        content.extend(clang().as_bytes());
+    }
+    let digest = dovy_pkg::hex_digest(&content);
     let name = dovy_pkg::hex_digest(exe.display().to_string().as_bytes());
     Some(Stamp { path: unit.out_dir.join("fingerprints").join(&name[..32]), digest })
+}
+
+/// The `clang` that a release build runs: the file it is, and its size
+/// and time, so that a program is built again with another one.
+fn clang() -> String {
+    let asked = std::env::var_os("DOVY_CLANG").map_or_else(|| PathBuf::from("clang"), PathBuf::from);
+    let paths = std::env::var_os("PATH").unwrap_or_default();
+    let named = asked.components().count() > 1;
+    let places = std::env::split_paths(&paths).map(|dir| dir.join(&asked)).filter(|_| !named).chain([asked.clone()]);
+    let found = places.flat_map(|p| [p.with_extension("exe"), p]).find(|p| p.is_file());
+    let Some(file) = found.map(|p| p.canonicalize().unwrap_or(p)) else { return String::new() };
+    format!("clang {} {}\n", file.display(), describe(&file).unwrap_or_default())
 }
 
 /// What names a build in a recording (33.4): the fingerprint without the
