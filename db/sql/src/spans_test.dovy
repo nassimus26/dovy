@@ -6,6 +6,7 @@
 // key or index gives.
 
 import dovydb.*
+import fs
 
 // The same rows in `k`, kept by key and with indexes, and in `p`, plain.
 fun inBoth(s: Session, sql: String) {
@@ -101,4 +102,90 @@ test "a read of the last rows is refused when another transaction added one" {
     ok(a, "commit")
     assert code(b, "commit") == "40001"
     db.close()
+}
+
+// The same statements on a database that leaves values in its log and keeps
+// rows by key, and on one that has every value in its tables. After each
+// round their tables are written, so most reads go to the disk.
+fun together(on: Session, off: Session, sql: String) {
+    let a = q(on, sql)
+    let b = q(off, sql)
+    if a != b or (a.count == 1 and a[0].startsWith("error")) {
+        fail("$sql: ${a.take(5)} (${a.count} rows), and with the values in the tables ${b.take(5)} (${b.count} rows)")
+    }
+}
+
+fun logFiles(dir: String): Int = (fs.list(dir).ok() ?? []).countWhere { it.startsWith("wal-") }
+
+test "values that stay in the log read the same through keys, indexes and spans" {
+    let dir = ".dovy-build/sql-test-logvalues-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let options = Options(tablesByKey = true, maxTables = 3)
+    var a = Database.open("$dir/on", options.copy(logValues = 24)).orFail("open")
+    let b = Database.open("$dir/off", options).orFail("open")
+    var on = Session(a)
+    let off = Session(b)
+    let make = [
+        "create table t (id bigint primary key, g int, v bigint, w text)", "create index t_g on t (g)", "create index t_v on t (v)", "create index t_w on t (w)",
+        "create table h (id text, g int, v bigint, w text)", "create index h_v on h (v)",
+    ]
+    for sql in make {
+        ok(on, sql)
+        ok(off, sql)
+    }
+    var x = 5
+    for round in 0..<6 {
+        var writes = List<String>()
+        var rows = List<String>()
+        var named = List<String>()
+        for i in 0..<200 {
+            let id = i * 6 + round
+            // Short ones that stay in the tables, and long ones that don't.
+            let w = "w${i % 13}" + "x".repeat(if i % 3 == 0 { 0 } else { 150 + i })
+            let rest = "${i % 5}, ${if i % 9 == 0 { "null" } else { "${id * 3 - 40}" }}, '$w'"
+            rows.add("($id, $rest)")
+            named.add("('k$id', $rest)")
+        }
+        writes.add("insert into t values ${rows.join(", ")}")
+        writes.add("insert into h values ${named.join(", ")}")
+        writes.add("update t set v = v + 7, w = w || 'and a longer end of the text' where g = ${round % 5}")
+        writes.add("delete from t where id > ${round * 150} and id < ${round * 150 + 60}")
+        for sql in writes {
+            ok(on, sql)
+            ok(off, sql)
+        }
+        for db in [a, b] {
+            match db.flush() {
+                Ok(_) -> {}
+                Err(e) -> fail(e.message)
+            }
+        }
+        // The first one really has values in its log: files of it stay that
+        // the other no longer needs.
+        assert logFiles("$dir/on") > logFiles("$dir/off") or fail("round $round")
+        if round == 3 {
+            a.close()
+            a = Database.open("$dir/on", options.copy(logValues = 24)).orFail("open again")
+            on = Session(a)
+        }
+        for t in ["t", "h"] {
+            together(on, off, "select count(*), count(v), sum(v), min(v), max(w), avg(g) from $t")
+            together(on, off, "select g, count(*), sum(v), max(w) from $t group by g order by g")
+            together(on, off, "select * from $t order by v, id limit 40")
+            together(on, off, "select * from $t order by v desc, id limit 40")
+        }
+        for _ in 0..<12 {
+            x = (x * 48271 + 11) % 2147483647
+            let lo = x % 1300
+            let hi = lo + x / 700 % 90
+            for c in ["id >= $lo and id < $hi", "id = $lo", "id in ($lo, $hi, 3)", "v > ${lo * 3} and v < ${hi * 3}", "w >= 'w${x % 12}' and w < 'w${x % 12}y'", "g = ${x % 5} and v > $lo"] {
+                together(on, off, "select * from t where $c order by id")
+                together(on, off, "select * from t where $c order by id desc limit ${x % 9}")
+                together(on, off, "select count(*), sum(v), min(id), max(w) from t where $c")
+            }
+            together(on, off, "select * from h where v > ${lo * 3} and v < ${hi * 3} order by v")
+        }
+    }
+    a.close()
+    b.close()
 }
