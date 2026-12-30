@@ -1014,7 +1014,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
                 let chase = call.chase
                 keepSpan(t, reader, call.key, call.high, call.value)
                 if chase != null and chase.next == null {
-                    valuesOf(t, call, chase.lone)
+                    valuesOf(t, reader, call, chase.lone)
                 } else if chase == null { rowsOf(t, call.key, call.high ?? Bytes.empty(), call.value, call.point, call.op == Op.PartBack) } else { pairsOf(t, reader, call, chase) }
             } else {
                 keepSpan(t, reader, call.key, call.high, null)
@@ -1124,13 +1124,15 @@ class Rows(named: NamedIds) {
 
 // The rows that a part of a span names, without their keys
 // (`Kv.kvValuesNamed`): `number` is 1 when they are not sure.
-fun valuesOf(t: Txn, call: Call, quick: Bool): Answer {
+fun valuesOf(t: Txn, reader: Txn, call: Call, quick: Bool): Answer {
     let low = call.key
     let high = call.high ?? Bytes.empty()
     let base = call.value
     let back = call.op == Op.PartBack
     if base.isEmpty {
-        return rowsIn(t, low, high, call.point, back)
+        let a = rowsIn(t, low, high, call.point, back)
+        keepRun(t, reader, low, high, a, back)
+        return a
     }
     if quick {
         let reached = match t.db.reach(low, high, if call.point < 0 { -call.point } else { call.point }, back) {
@@ -1213,22 +1215,71 @@ fun pairsOf(t: Txn, reader: Txn, call: Call, chase: Chase): Answer {
     return Answer(rows = pairs)
 }
 
+// The ids that rows with a key in `low..<high` may have, from the first to
+// before the second, when that is a span of keys of one table with ids from
+// zero on; `ENDLESS` for a span up to the greatest id and with it.
+fun idsOf(low: Bytes, high: Bytes): (Int, Int)? {
+    let n = low.count - 8
+    if n <= 0 or high.count <= n or high.count > low.count or low.slice(0, n) != high.slice(0, n) {
+        return null
+    }
+    // `after` drops what follows the byte it counts up.
+    var end = 0
+    for i in n..<low.count {
+        end = (end << 8) | (if i < high.count { Int(high[i]) } else { 0 })
+    }
+    let from = low.readI64(n, bigEndian = true)
+    if Int(high[n]) == 128 and end << 1 == 0 {
+        end = ENDLESS
+    }
+    return if from >= 0 and end > from { (from, end) } else { null }
+}
+
+// Hold the few rows of `a`, the answer to a read of `low..<high`, and the
+// ids between them that have none, when rows near them are asked for again.
+fun keepRun(t: Txn, reader: Txn, low: Bytes, high: Bytes, a: Answer, back: Bool) {
+    let db = t.db
+    let rows = db.rows
+    if t !== reader or rows == null or db.doubt != null or a.error != null or a.rows.isEmpty or a.rows.count > RUN_ROWS {
+        return
+    }
+    let (from, end) = idsOf(low, high) ?? return
+    // Where the part that was read begins and ends.
+    let value = a.value ?? return
+    let n = low.count - 8
+    var first = from
+    var last = end
+    if back and value != low {
+        first = value.readI64(n, bigEndian = true)
+    } else if not back and value != high {
+        // It ends before this key, or right after it.
+        last = value.readI64(n, bigEndian = true) + value.count - low.count
+    }
+    if last == ENDLESS or last - first > 2 * RUN_ROWS {
+        return
+    }
+    let base = low.slice(0, low.count - 8)
+    if not db.asked.again(base.add(beKey(first / 16 * 16))) {
+        return
+    }
+    for id in first..<last {
+        let key = base.add(beKey(id))
+        if rows.get(key) == null and readNow(db, t, key).err() != null {
+            return
+        }
+    }
+}
+
 // The rows of `low..<high` themselves, without their keys: at most `point`,
 // or all of `-point`.
 fun rowsIn(t: Txn, low: Bytes, high: Bytes, point: Int, back: Bool): Answer {
     // Rows that lie in memory without a gap are found by their numbers.
     let n = low.count - 8
-    var top = high
-    while top.count < low.count {
-        // The same end: `after` drops what follows the byte it counts up.
-        top = top.add(Bytes([u8(0)]))
-    }
-    if n > 0 and top.count == low.count and low.slice(0, n) == top.slice(0, n) {
-        let base = low.slice(0, n)
-        let from = low.readI64(n, bigEndian = true)
-        let end = top.readI64(n, bigEndian = true)
-        // `end` less than `from` would mean ids on both sides of zero.
-        if from >= 0 and end > from {
+    let ids = idsOf(low, high)
+    if ids != null {
+        let (from, end) = ids
+        if not back or end != ENDLESS {
+            let base = low.slice(0, n)
             let some = min(end - from, if point < 0 { -point } else { point })
             if point > 0 or some == end - from {
                 let first = if back { end - some } else { from }
@@ -1405,6 +1456,9 @@ fun throughNow(db: Db, reader: Txn, key: Bytes, base: Bytes): Result<(Bytes, Byt
 // The value of the key of each of `asked`, in order.
 // Reads of up to so many keys at once keep what they find for the next ones.
 const FEW_READ: Int = 64
+// Spans of up to so many rows are answered from the rows held.
+const RUN_ROWS: Int = 32
+const ENDLESS: Int = 9223372036854775807
 
 fun getAll(asked: List<Change>, read: (Bytes) -> Result<Bytes?, DbError>): Answer {
     var found = List<Change>()
@@ -2292,6 +2346,41 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
         return out
     }
 
+    // The rows of `low..<high`, a span of their own keys, when they are few
+    // and all held, with every id between them that has none.
+    fun heldRun(low: Bytes, high: Bytes, n: Int, back: Bool, whole: Bool): NamedValues? {
+        let (from, end) = idsOf(low, high) ?? return null
+        if (if whole { end - from } else { n }) > RUN_ROWS {
+            return null
+        }
+        let base = low.slice(0, low.count - 8)
+        let now = __wallNanos()
+        var rows = List<(Bytes, Bytes)>()
+        var id = if back { end - 1 } else { from }
+        var tried = 0
+        while id >= from and id < end and (whole or rows.count < n) {
+            tried += 1
+            if tried > 2 * RUN_ROWS {
+                return null
+            }
+            let row = db.rows.get(base.add(beKey(id))) ?? return null
+            let stored = row.stored
+            let shown = if stored == null { null } else { visibleAt(stored, now) }
+            if shown != null {
+                rows.add((Bytes.empty(), shown))
+            }
+            id += if back { -1 } else { 1 }
+        }
+        if end == ENDLESS and (back or id >= end) {
+            return null
+        }
+        // As far as it was read: to the end, or to the last row it wanted.
+        let reached = if back {
+            if id < from { low } else { base.add(beKey(id + 1)) }
+        } else if id >= end { high } else { base.add(beKey(id)) }
+        return NamedValues(if back { rows.reversed() } else { rows }, reached, true)
+    }
+
     // What `pairsOf` finds in the engine, null when it is not all held.
     fun heldPairs(low: Bytes, high: Bytes, base: Bytes, most: Int, chase: Chase): List<(Bytes, Bytes)>? {
         let next = chase.next ?? return null
@@ -2340,7 +2429,13 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     pub override fun kvValuesNamed(low: Bytes, high: Bytes, base: Bytes, n: Int, back: Bool, whole: Bool, quick: Bool): Result<NamedValues, DbError>? {
         let turn = turnNow()
         if turn >= 0 {
-            let rows = heldRows(low, high, base, __wallNanos())
+            if base.isEmpty {
+                let run = heldRun(low, high, n, back, whole)
+                if run != null and db.rows.now() == turn {
+                    return Ok(run)
+                }
+            }
+            let rows = if base.isEmpty { null } else { heldRows(low, high, base, __wallNanos()) }
             if rows != null and rows.count <= n and db.rows.now() == turn {
                 return Ok(NamedValues(rows, if back { low } else { high }, true))
             }

@@ -255,9 +255,14 @@ test "a span of keys is read right with gaps, deleted rows and rows on disk" {
                 "select id, name from t where id >= $a order by id limit 7",
                 "select id, name from t where id <= $b order by id desc limit 7",
                 "select id, name from t order by id desc limit 9",
+                "select id, name from t where id > $a order by id limit 30",
+                "select id, name from t where id between $a and $b order by id desc",
             ] {
-                let answer = s.runForm(text) ?? continue
-                assert told(answer) == told(ran(plain, text)), "$why: $text"
+                // The later times the rows may be held.
+                for _ in 0..<3 {
+                    let answer = s.runForm(text) ?? continue
+                    assert told(answer) == told(ran(plain, text)), "$why: $text"
+                }
             }
         }
     }
