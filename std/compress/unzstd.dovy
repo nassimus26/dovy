@@ -1,0 +1,1105 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Reading Zstandard frames (RFC 8878): raw, RLE and compressed blocks, with
+// Huffman-coded literals (one or four streams, tables described directly or
+// by FSE) and sequences in predefined, RLE, FSE-described or repeated
+// tables. Skippable frames are skipped. Frames that need a dictionary are
+// refused; a frame's content checksum, when it has one, is checked.
+//
+// The coded streams are read from their last bit to their first. `pos` says
+// how many bits of the whole input lie before the ones not read yet, and
+// `upper` gives the bits below it at the top of a word, 57 or more, in one
+// read of memory. So a stream needs no state but `pos`, and one that reads
+// past its start shows it by a `pos` below its first bit.
+
+// The most bytes one block gives (RFC 8878, 3.1.1.2.4).
+internal const BLOCK_MOST: Int = 131072
+
+// How far past its end a copy may write.
+internal const SPARE: Int = 64
+
+// The literals by the next eleven bits: the bits of the code in the low
+// byte, the literal in the high one.
+type Letters = List<u16> where it.count == 2048
+
+// The steps of an FSE table by its state:
+//   bits 0 to 31    the least the number can be, or the symbol
+//   bits 32 to 37   how many extra bits the number has
+//   bits 40 to 43   how many bits the next state takes
+//   bits 48 to 57   the least the next state can be
+type Numbers = List<u64> where it.count == 512
+
+// The next bits of a stream, the first one highest, 57 or more of them;
+// zeros before the start of the input.
+@Inline
+fun upper(input: List<u8>, pos: Int): u64 {
+    let at = (pos + 7) / 8 - 8
+    if pos > 56 and at >= 0 and at + 8 <= input.count {
+        return word(input, at) << (u64.wrapping(0 - pos) % 8)
+    }
+    return upperSlowly(input, pos)
+}
+
+fun upperSlowly(input: List<u8>, pos: Int): u64 {
+    var bits: u64 = 0
+    var at = pos - 1
+    for _ in 0..<64 {
+        bits = bits << 1
+        if at >= 0 and at / 8 < input.count {
+            bits = bits | u64((Int(input[at / 8]) >> (at % 8)) & 1)
+        }
+        at -= 1
+    }
+    return bits
+}
+
+// The number that the highest `n` bits are, `n` being below 64.
+@Inline
+fun first(bits: u64, n: u64): u64 = (bits >> 1) >> ((n ^ 63) % 64)
+
+@Inline
+fun extraIn(step: u64): u64
+    ensures result < 64
+{
+    return (step >> 32) % 64
+}
+
+@Inline
+fun nextBits(step: u64): u64
+    ensures result < 16
+{
+    return (step >> 40) % 16
+}
+
+// The state after a step.
+@Inline
+fun leading(step: u64, bits: u64): Int
+    ensures 0 <= result and result < 512
+{
+    return Int((step >> 48).wrappingAdd(first(bits, nextBits(step))) % 512)
+}
+
+// An FSE table and how many bits its first state takes, or -1 while no
+// block has given it.
+class Coded {
+    internal var steps: Numbers = NO_NUMBERS
+    internal var log: Int = -1
+}
+
+fun noNumbers(): Numbers {
+    var out: List<u64> = []
+    out.__addCopies(u64(0), 512)
+    return out
+}
+
+fun noLetters(): Letters {
+    var out: List<u16> = []
+    out.__addCopies(u16(0), 2048)
+    return out
+}
+
+// What the blocks of a frame share.
+class Reader(internal input: List<u8>) {
+    internal var letters: Letters = NO_LETTERS
+    internal var hasLetters: Bool = false
+    internal var literals = Coded()
+    internal var offsets = Coded()
+    internal var matches = Coded()
+    // The last three offsets.
+    internal var last1: Int = 1
+    internal var last2: Int = 4
+    internal var last3: Int = 8
+    // The literals of the block, and how many they are.
+    internal var lits: List<u8> = []
+    internal var count: Int = 0
+    // Where the frame starts in the output, and where the next byte goes.
+    internal var from: Int = 0
+    internal var to: Int = 0
+    // Whether the frame gives more than the limit.
+    internal var over: Bool = false
+
+    internal fun start() {
+        hasLetters = false
+        literals.log = -1
+        offsets.log = -1
+        matches.log = -1
+        last1 = 1
+        last2 = 4
+        last3 = 8
+        from = to
+    }
+}
+
+// The data of the Zstandard frames in `data`, one after the other; `limit`
+// bytes at most when given.
+pub fun unzstd(data: Bytes, limit: Int? = null): Result<Bytes, CompressError> {
+    let input = data.toList()
+    let r = Reader(input)
+    var out: List<u8> = []
+    var at = 0
+    let most = limit ?? UNLIMITED
+    if input.count == 0 {
+        return Err(CompressError("not Zstandard data"))
+    }
+    while at < input.count {
+        if input.count - at < 4 {
+            return Err(CompressError("not Zstandard data"))
+        }
+        let magic = little(input, at, 4)
+        if (magic & 0xFFFFFFF0) == 0x184D2A50 {
+            if input.count - at < 8 {
+                return Err(CompressError("a skippable frame is cut short"))
+            }
+            at += 8 + little(input, at + 4, 4)
+            if at > input.count {
+                return Err(CompressError("a skippable frame is cut short"))
+            }
+        } else if magic != 0xFD2FB528 {
+            return Err(CompressError("not Zstandard data"))
+        } else {
+            r.start()
+            at = match frame(input, at + 4, r, &out, most) {
+                Ok(end) -> end
+                Err(e)  -> return Err(if r.over { tooLong(most) } else { e })
+            }
+        }
+    }
+    if out.count - r.to > 1024 {
+        return Ok(Bytes.of(out).slice(0, r.to))
+    }
+    while out.count > r.to {
+        let _ = out.removeLast()
+    }
+    return Ok(Bytes.of(out))
+}
+
+// The number in the `n` bytes at `at`, the lowest first.
+fun little(input: List<u8>, at: Int, n: Int): Int {
+    var v = 0
+    for k in 0..<n {
+        v = v | (Int(input[at + k]) << (8 * k))
+    }
+    return v
+}
+
+// Makes room for `n` more bytes and the spare ones.
+fun makeRoom(out: inout List<u8>, r: Reader, n: Int) {
+    let need = r.to + n + SPARE
+    if need > out.count {
+        let more = max(need, out.count * 2) - out.count
+        out.__addUnset(more, u8(0))
+    }
+}
+
+// Reads one frame after its magic number to the end of `out`; gives where
+// it ends.
+fun frame(
+    input: List<u8>,
+    start: Int,
+    r: Reader,
+    out: inout List<u8>,
+    limit: Int,
+): Result<Int, CompressError> {
+    var at = start
+    if at >= input.count {
+        return Err(CompressError("a frame header is cut short"))
+    }
+    let descriptor = Int(input[at])
+    at += 1
+    let sizeFlag = descriptor >> 6
+    let single = (descriptor & 32) != 0
+    let checksum = (descriptor & 4) != 0
+    if (descriptor & 8) != 0 {
+        return Err(CompressError("a frame header sets a reserved bit"))
+    }
+    if not single {
+        at += 1
+    }
+    let dictFlag = descriptor & 3
+    let dictBytes = if dictFlag == 3 { 4 } else { dictFlag }
+    let sizeBytes = if sizeFlag > 0 { 1 << sizeFlag } else if single { 1 } else { 0 }
+    if at + dictBytes > input.count {
+        return Err(CompressError("a frame header is cut short"))
+    }
+    let dictId = little(input, at, dictBytes)
+    if dictId != 0 {
+        return Err(CompressError("frames that need dictionary $dictId are not read"))
+    }
+    at += dictBytes
+    if at + sizeBytes + 3 > input.count {
+        return Err(CompressError("a block header is cut short"))
+    }
+    var size = -1
+    if sizeBytes > 0 {
+        if sizeBytes == 8 and input[at + 7] >= 128 {
+            return Err(CompressError("a frame that says it is larger than any"))
+        }
+        size = little(input, at, sizeBytes) + (if sizeBytes == 2 { 256 } else { 0 })
+        // Room for all of it, but not more than the frame can be believed
+        // to hold.
+        makeRoom(&out, r, min(size, min(limit - r.to, (input.count - at) * 16 + 64)))
+    }
+    at += sizeBytes
+    var last = false
+    while not last {
+        if at + 3 > input.count {
+            return Err(CompressError("a block header is cut short"))
+        }
+        let header = little(input, at, 3)
+        at += 3
+        last = (header & 1) == 1
+        let kind = (header >> 1) & 3
+        let n = header >> 3
+        if n > BLOCK_MOST {
+            return Err(CompressError("a block of $n bytes, more than a block holds"))
+        }
+        if kind == 0 {
+            if at + n > input.count {
+                return Err(CompressError("a raw block is cut short"))
+            }
+            if n <= limit - r.to {
+                makeRoom(&out, r, n)
+                out.__setRun(r.to, input, at, n)
+            }
+            r.to += n
+            at += n
+        } else if kind == 1 {
+            if n > limit - r.to {
+                r.over = true
+                return Err(tooLong(limit))
+            }
+            if at >= input.count {
+                return Err(CompressError("an RLE block is cut short"))
+            }
+            makeRoom(&out, r, n)
+            fillRun(&out, r.to, n, input[at])
+            r.to += n
+            at += 1
+        } else if kind == 2 {
+            if at + n > input.count {
+                return Err(CompressError("a compressed block is cut short"))
+            }
+            block(input, at, at + n, r, &out)?
+            at += n
+        } else {
+            return Err(CompressError("a block of reserved type 3"))
+        }
+        if r.to > limit {
+            r.over = true
+            return Err(tooLong(limit))
+        }
+    }
+    if size >= 0 and r.to - r.from != size {
+        return Err(CompressError("a frame of $size bytes gives ${r.to - r.from}"))
+    }
+    if checksum {
+        if at + 4 > input.count {
+            return Err(CompressError("a frame's checksum is cut short"))
+        }
+        if Int(xxhOf(out, r.from, r.to, 0) % 4294967296) != little(input, at, 4) {
+            return Err(CompressError("a frame's content does not match its checksum"))
+        }
+        at += 4
+    }
+    return Ok(at)
+}
+
+// `n` times the byte `b` from `at`, and up to 31 bytes more.
+fun fillRun(out: inout List<u8>, at: Int, n: Int, b: u8) {
+    let v: Simd<u8, 32> = Simd.splat(b)
+    var k = at
+    while k < at + n {
+        out.store(k, v)
+        k += 32
+    }
+}
+
+// ---------------------------------------------------------------------
+// Tables
+
+// The bits of a table's description, read forward from the bit `at`; zeros
+// past `end`, a byte.
+class Forward(internal input: List<u8>, internal var at: Int, internal end: Int) {
+    internal fun peek(n: Int): Int {
+        var v = 0
+        let byte = at / 8
+        for k in 0..<4 {
+            if byte + k < end {
+                v = v | (Int(input[byte + k]) << (8 * k))
+            }
+        }
+        return (v >> (at % 8)) & ((1 << n) - 1)
+    }
+
+    internal fun take(n: Int): Int {
+        let v = peek(n)
+        at += n
+        return v
+    }
+}
+
+// The position of the highest bit of `v`, which is above 0 and below 2^32.
+internal fun topBit(v: Int): Int {
+    var high = 0
+    var rest = v
+    if rest >= 65536 {
+        high = 16
+        rest = rest >> 16
+    }
+    if rest >= 256 {
+        high += 8
+        rest = rest >> 8
+    }
+    if rest >= 16 {
+        high += 4
+        rest = rest >> 4
+    }
+    if rest >= 4 {
+        high += 2
+        rest = rest >> 2
+    }
+    return if rest >= 2 { high + 1 } else { high }
+}
+
+// Sets `t` to the table of a normalized distribution (-1: "less than one").
+// The symbol `s` stands for the number `least[s]` and `extra[s]` bits more.
+fun setCoded(
+    t: Coded,
+    probs: List<Int>,
+    log: Int,
+    least: List<Int>,
+    extra: List<Int>,
+): Result<Unit, CompressError> {
+    let size = 1 << log
+    let mask = size - 1
+    var steps: Numbers = t.steps
+    t.steps = NO_NUMBERS
+    // The next state of each symbol, and how many bits its first state
+    // takes; from the next power of two on it is one less.
+    var next = probs
+    var bits: List<Int> = []
+    var high = size - 1
+    for s in 0..<probs.count {
+        if probs[s] == -1 {
+            steps[high] = u64(s)
+            high -= 1
+            next[s] = 1
+        }
+        bits.add(if next[s] == 0 { 0 } else { log - topBit(next[s]) })
+    }
+    let step = (size >> 1) + (size >> 3) + 3
+    var position = 0
+    for s in 0..<probs.count {
+        var n = probs[s]
+        while n > 0 {
+            steps[position] = u64(s)
+            position = (position + step) & mask
+            while position > high {
+                position = (position + step) & mask
+            }
+            n -= 1
+        }
+    }
+    if position != 0 {
+        return Err(CompressError("an FSE distribution does not fill its table"))
+    }
+    for i in 0..<size {
+        let s = Int(steps[i])
+        let state = next[s]
+        next[s] = state + 1
+        let n = bits[s] - (state >> (log + 1 - bits[s]))
+        steps[i] = u64(least[s]) | (u64(extra[s]) << 32) | (u64(n) << 40)
+            | (u64((state << n) - size) << 48)
+    }
+    t.steps = steps
+    t.log = log
+    return Ok(Unit)
+}
+
+lazy let NO_NUMBERS: Numbers = noNumbers()
+
+// Reads a table's description; at most `mostLog` bits of accuracy, and as
+// many symbols as `least` has.
+fun readCoded(
+    t: Coded,
+    r: Forward,
+    mostLog: Int,
+    least: List<Int>,
+    extra: List<Int>,
+): Result<Unit, CompressError> {
+    let log = r.take(4) + 5
+    if log > mostLog {
+        return Err(CompressError("an FSE accuracy of $log bits"))
+    }
+    var remaining = (1 << log) + 1
+    var threshold = 1 << log
+    var n = log + 1
+    var probs: List<Int> = []
+    while remaining > 1 and probs.count < least.count {
+        let short = (2 * threshold - 1) - remaining
+        var value = r.peek(n)
+        if (value & (threshold - 1)) < short {
+            value = value & (threshold - 1)
+            r.at += n - 1
+        } else {
+            r.at += n
+            if value >= threshold {
+                value -= short
+            }
+        }
+        let count = value - 1
+        remaining -= if count < 0 { -count } else { count }
+        probs.add(count)
+        if count == 0 {
+            while true {
+                let repeat = r.take(2)
+                for _ in 0..<repeat {
+                    probs.add(0)
+                }
+                if repeat != 3 {
+                    break
+                }
+            }
+        }
+        while remaining < threshold and n > 1 {
+            n -= 1
+            threshold = threshold >> 1
+        }
+    }
+    if remaining != 1 or probs.count > least.count {
+        return Err(CompressError("an FSE distribution that does not add up"))
+    }
+    r.at = (r.at + 7) / 8 * 8
+    return setCoded(t, probs, log, least, extra)
+}
+
+// Where the bits of the stream in `begin..<end` end: below the highest bit
+// set of its last byte. -1 when there is none.
+fun streamEnd(input: List<u8>, begin: Int, end: Int): Int {
+    if begin >= end or input[end - 1] == 0 {
+        return -1
+    }
+    return (end - 1) * 8 + topBit(Int(input[end - 1]))
+}
+
+// The literals' table from their weights.
+fun setLetters(r: Reader, given: List<Int>): Result<Unit, CompressError> {
+    var total = 0
+    for w in given {
+        if w > 11 {
+            return Err(CompressError("a Huffman weight of $w"))
+        }
+        if w > 0 {
+            total += 1 << (w - 1)
+        }
+    }
+    if total == 0 {
+        return Err(CompressError("Huffman weights that are all zero"))
+    }
+    var longest = 0
+    while (1 << longest) <= total {
+        longest += 1
+    }
+    let left = (1 << longest) - total
+    var lastWeight = 0
+    while (1 << lastWeight) < left {
+        lastWeight += 1
+    }
+    if (1 << lastWeight) != left {
+        return Err(CompressError("Huffman weights that do not add up to a power of two"))
+    }
+    if longest > 11 {
+        return Err(CompressError("Huffman codes of $longest bits"))
+    }
+    var weights = given
+    weights.add(lastWeight + 1)
+    // Where the symbols of each weight start: the lightest come first.
+    var places = Array<Int, 16>.filled(0)
+    for w in weights {
+        if w > 0 {
+            places[w % 16] += 1 << (w - 1)
+        }
+    }
+    var at = 0
+    for w in 0..<16 {
+        let n = places[w]
+        places[w] = at << (11 - longest)
+        at += n
+    }
+    if weights.count > 256 or at != 1 << longest {
+        return Err(CompressError("a Huffman table that does not fill"))
+    }
+    var letters: Letters = r.letters
+    r.letters = NO_LETTERS
+    for s in 0..<weights.count {
+        let w = weights[s]
+        if w == 0 {
+            continue
+        }
+        let entry = u16((s << 8) | (longest + 1 - w))
+        let from = places[w % 16]
+        let to = from + (1 << (w - 1 + 11 - longest))
+        var k = from
+        if to - from >= 16 {
+            let v: Simd<u16, 16> = Simd.splat(entry)
+            while k < to {
+                letters.store(k, v)
+                k += 16
+            }
+        } else {
+            while k < to {
+                letters[k] = entry
+                k += 1
+            }
+        }
+        places[w % 16] = to
+    }
+    r.letters = letters
+    r.hasLetters = true
+    return Ok(Unit)
+}
+
+lazy let NO_LETTERS: Letters = noLetters()
+
+lazy let PLAIN: List<Int> = List.generate(256) { it }
+lazy let NO_EXTRA: List<Int> = List.generate(256) { 0 }
+
+// Reads the description of the literals' table at `at`; gives where it
+// ends.
+fun readLetters(input: List<u8>, at: Int, blockEnd: Int, r: Reader): Result<Int, CompressError> {
+    if at >= blockEnd {
+        return Err(CompressError("a Huffman description is cut short"))
+    }
+    let h = Int(input[at])
+    var weights: List<Int> = []
+    let begin = at + 1
+    if h >= 128 {
+        let n = h - 127
+        let end = begin + (n + 1) / 2
+        if end > blockEnd {
+            return Err(CompressError("Huffman weights are cut short"))
+        }
+        for k in 0..<n {
+            let b = Int(input[begin + k / 2])
+            weights.add(if k % 2 == 0 { b >> 4 } else { b & 15 })
+        }
+        setLetters(r, weights)?
+        return Ok(end)
+    }
+    let end = begin + h
+    if end > blockEnd {
+        return Err(CompressError("Huffman weights are cut short"))
+    }
+    let bits = Forward(input, begin * 8, end)
+    let t = Coded()
+    readCoded(t, bits, 6, PLAIN, NO_EXTRA)?
+    let floor = bits.at
+    var pos = streamEnd(input, floor / 8, end)
+    if pos < 0 {
+        return Err(CompressError("a weight stream without its end mark"))
+    }
+    let steps = t.steps
+    let log = u64(t.log)
+    var one = Int(first(upper(input, pos), log) % 512)
+    pos -= t.log
+    var two = Int(first(upper(input, pos), log) % 512)
+    pos -= t.log
+    while weights.count < 255 {
+        let s = steps[one]
+        weights.add(Int(s % 256))
+        one = leading(s, upper(input, pos))
+        pos -= Int(nextBits(s))
+        // The two states take turns.
+        let other = one
+        one = two
+        two = other
+        if pos < floor {
+            weights.add(Int(steps[one] % 256))
+            break
+        }
+    }
+    setLetters(r, weights)?
+    return Ok(end)
+}
+
+// ---------------------------------------------------------------------
+// Literals
+
+// Makes room for `n` literals and the spare ones.
+fun litRoom(r: Reader, n: Int): Result<Unit, CompressError> {
+    if n > BLOCK_MOST {
+        return Err(CompressError("a block gives more than $BLOCK_MOST bytes"))
+    }
+    if n + SPARE > r.lits.count {
+        let more = max(n + SPARE, min(r.lits.count * 2, BLOCK_MOST + SPARE)) - r.lits.count
+        r.lits.__addUnset(more, u8(0))
+    }
+    r.count = n
+    return Ok(Unit)
+}
+
+// Reads the literals of the block at `start` into `r.lits`; gives where
+// their section ends.
+fun readLiterals(
+    input: List<u8>,
+    start: Int,
+    blockEnd: Int,
+    r: Reader,
+): Result<Int, CompressError> {
+    if start >= blockEnd {
+        return Err(CompressError("a block without literals"))
+    }
+    let b0 = Int(input[start])
+    let kind = b0 & 3
+    let format = (b0 >> 2) & 3
+    if kind < 2 {
+        let header = if format == 1 { 2 } else if format == 3 { 3 } else { 1 }
+        let at = start + header
+        if at > blockEnd {
+            return Err(CompressError("a literals header is cut short"))
+        }
+        let size = little(input, start, header) >> (if header == 1 { 3 } else { 4 })
+        if kind == 0 {
+            if at + size > blockEnd {
+                return Err(CompressError("raw literals are cut short"))
+            }
+            litRoom(r, size)?
+            r.lits.__setRun(0, input, at, size)
+            return Ok(at + size)
+        }
+        if at >= blockEnd {
+            return Err(CompressError("RLE literals are cut short"))
+        }
+        litRoom(r, size)?
+        fillRun(&r.lits, 0, size, input[at])
+        return Ok(at + 1)
+    }
+    let header = if format <= 1 { 3 } else { format + 2 }
+    let sizeBits = if format <= 1 { 10 } else { 4 * format + 6 }
+    if start + header > blockEnd {
+        return Err(CompressError("a literals header is cut short"))
+    }
+    let v = little(input, start, header)
+    let size = (v >> 4) & ((1 << sizeBits) - 1)
+    let packed = (v >> (4 + sizeBits)) & ((1 << sizeBits) - 1)
+    var at = start + header
+    let end = at + packed
+    if end > blockEnd {
+        return Err(CompressError("compressed literals are cut short"))
+    }
+    if kind == 2 {
+        at = readLetters(input, at, end, r)?
+    } else if not r.hasLetters {
+        return Err(CompressError("literals repeat a Huffman table that was never given"))
+    }
+    litRoom(r, size)?
+    // The streams' first bytes, their ends, and how many literals each has.
+    var begin2 = end
+    var begin3 = end
+    var begin4 = end
+    var each = size
+    if format != 0 {
+        if at + 6 > end {
+            return Err(CompressError("a jump table is cut short"))
+        }
+        if size < 6 {
+            return Err(CompressError("four literal streams for $size bytes"))
+        }
+        begin2 = at + 6 + little(input, at, 2)
+        begin3 = begin2 + little(input, at + 2, 2)
+        begin4 = begin3 + little(input, at + 4, 2)
+        at += 6
+        if begin4 > end {
+            return Err(CompressError("literal streams longer than their section"))
+        }
+        each = (size + 3) / 4
+    }
+    let p1 = streamEnd(input, at, begin2)
+    if p1 < 0 {
+        return Err(CompressError("a literal stream without its end mark"))
+    }
+    var right = true
+    if format == 0 {
+        right = letters(input, r.letters, &r.lits, 0, size, p1) == at * 8
+    } else {
+        let p2 = streamEnd(input, begin2, begin3)
+        let p3 = streamEnd(input, begin3, begin4)
+        let p4 = streamEnd(input, begin4, end)
+        if p2 < 0 or p3 < 0 or p4 < 0 {
+            return Err(CompressError("a literal stream without its end mark"))
+        }
+        var ends = Streams(p1, p2, p3, p4)
+        let done = fourStreams(input, r.letters, &r.lits, each, size, &ends)
+        right = letters(input, r.letters, &r.lits, done, each, ends.one) == at * 8
+            and letters(input, r.letters, &r.lits, each + done, 2 * each, ends.two) == begin2 * 8
+            and letters(
+                input,
+                r.letters,
+                &r.lits,
+                2 * each + done,
+                3 * each,
+                ends.three,
+            ) == begin3 * 8
+            and letters(input, r.letters, &r.lits, 3 * each + done, size, ends.four) == begin4 * 8
+    }
+    if not right {
+        return Err(CompressError("a literal stream does not end where its literals do"))
+    }
+    return Ok(end)
+}
+
+value Streams(one: Int, two: Int, three: Int, four: Int)
+
+// The literals `from..<to` out of one stream; gives where its bits end.
+fun letters(
+    input: List<u8>,
+    table: Letters,
+    lits: inout List<u8>,
+    from: Int,
+    to: Int,
+    start: Int,
+): Int {
+    var pos = start
+    var k = from
+    while k < to {
+        var w = upper(input, pos)
+        var n = 0
+        while n < 5 and k < to {
+            let e = u64(table[Int(w >> 53)])
+            lits[k] = u8(e >> 8)
+            w = w << (e % 64)
+            pos -= Int(e % 64)
+            k += 1
+            n += 1
+        }
+    }
+    return pos
+}
+
+// Reads four streams side by side while each has five literals or more to
+// come, and says how many of each it read.
+fun fourStreams(
+    input: List<u8>,
+    table: Letters,
+    lits: inout List<u8>,
+    each: Int,
+    size: Int,
+    ends: inout Streams,
+): Int {
+    var p1 = ends.one
+    var p2 = ends.two
+    var p3 = ends.three
+    var p4 = ends.four
+    let last = size - 3 * each - 5
+    let to2 = each
+    let to3 = 2 * each
+    let to4 = 3 * each
+    var k = 0
+    if each < 0 or each > BLOCK_MOST or last > each or size > lits.count or to4 + last + 5 > lits.count {
+        return 0
+    }
+    while k <= last {
+        // The low byte of `n` counts the bits read.
+        var w1 = upper(input, p1)
+        var w2 = upper(input, p2)
+        var w3 = upper(input, p3)
+        var w4 = upper(input, p4)
+        var n1: u64 = 0
+        var n2: u64 = 0
+        var n3: u64 = 0
+        var n4: u64 = 0
+        var i = 0
+        while i < 5 {
+            let e1 = u64(table[Int(w1 >> 53)])
+            let e2 = u64(table[Int(w2 >> 53)])
+            let e3 = u64(table[Int(w3 >> 53)])
+            let e4 = u64(table[Int(w4 >> 53)])
+            lits[k + i] = u8(e1 >> 8)
+            lits[to2 + k + i] = u8(e2 >> 8)
+            lits[to3 + k + i] = u8(e3 >> 8)
+            lits[to4 + k + i] = u8(e4 >> 8)
+            w1 = w1 << (e1 % 64)
+            w2 = w2 << (e2 % 64)
+            w3 = w3 << (e3 % 64)
+            w4 = w4 << (e4 % 64)
+            n1 = n1.wrappingAdd(e1)
+            n2 = n2.wrappingAdd(e2)
+            n3 = n3.wrappingAdd(e3)
+            n4 = n4.wrappingAdd(e4)
+            i += 1
+        }
+        p1 -= Int(n1 % 256)
+        p2 -= Int(n2 % 256)
+        p3 -= Int(n3 % 256)
+        p4 -= Int(n4 % 256)
+        k += 5
+    }
+    ends = Streams(p1, p2, p3, p4)
+    return k
+}
+
+// ---------------------------------------------------------------------
+// Sequences
+
+internal const LL_LEAST: List<Int> = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28, 32, 40, 48, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536]
+internal const LL_EXTRA: List<Int> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+internal const ML_LEAST: List<Int> = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 37, 39, 41, 43, 47, 51, 59, 67, 83, 99, 131, 259, 515, 1027, 2051, 4099, 8195, 16387, 32771, 65539]
+internal const ML_EXTRA: List<Int> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+lazy let OF_LEAST: List<Int> = List.generate(32) { 1 << it }
+
+internal const LL_USUAL: List<Int> = [4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1, -1, -1, -1, -1]
+internal const ML_USUAL: List<Int> = [1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1]
+internal const OF_USUAL: List<Int> = [1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1]
+
+lazy let LL_TABLE: Numbers = usual(LL_USUAL, 6, LL_LEAST, LL_EXTRA)
+lazy let ML_TABLE: Numbers = usual(ML_USUAL, 6, ML_LEAST, ML_EXTRA)
+lazy let OF_TABLE: Numbers = usual(OF_USUAL, 5, OF_LEAST, PLAIN)
+
+fun usual(probs: List<Int>, log: Int, least: List<Int>, extra: List<Int>): Numbers {
+    let t = Coded()
+    let _ = setCoded(t, probs, log, least, extra)
+    return t.steps
+}
+
+// Sets `t`, the table of one kind of number, by its mode in this block;
+// gives where its description ends.
+fun readTable(
+    t: Coded,
+    mode: Int,
+    input: List<u8>,
+    at: Int,
+    blockEnd: Int,
+    usual: Numbers,
+    usualLog: Int,
+    mostLog: Int,
+    least: List<Int>,
+    extra: List<Int>,
+): Result<Int, CompressError> {
+    if mode == 0 {
+        t.steps = usual
+        t.log = usualLog
+        return Ok(at)
+    }
+    if mode == 1 {
+        if at >= blockEnd {
+            return Err(CompressError("an RLE table is cut short"))
+        }
+        let s = Int(input[at])
+        if s >= least.count {
+            return Err(CompressError("a sequence code out of range"))
+        }
+        t.steps[0] = u64(least[s]) | (u64(extra[s]) << 32)
+        t.log = 0
+        return Ok(at + 1)
+    }
+    if mode == 2 {
+        let bits = Forward(input, at * 8, blockEnd)
+        readCoded(t, bits, mostLog, least, extra)?
+        return Ok(bits.at / 8)
+    }
+    if t.log < 0 {
+        return Err(CompressError("sequences repeat a table that was never given"))
+    }
+    return Ok(at)
+}
+
+fun block(input: List<u8>, start: Int, end: Int, r: Reader, out: inout List<u8>): Result<Unit, CompressError> {
+    var at = readLiterals(input, start, end, r)?
+    if at >= end {
+        return Err(CompressError("a block has no sequences section"))
+    }
+    let b0 = Int(input[at])
+    let countBytes = if b0 < 128 { 1 } else if b0 < 255 { 2 } else { 3 }
+    if at + countBytes > end {
+        return Err(CompressError("a block's sequence count is cut short"))
+    }
+    let count = match countBytes {
+        1    -> b0
+        2    -> ((b0 - 128) << 8) + Int(input[at + 1])
+        else -> little(input, at + 1, 2) + 0x7F00
+    }
+    at += countBytes
+    if count == 0 {
+        makeRoom(&out, r, r.count)
+        out.__setRun(r.to, r.lits, 0, r.count)
+        r.to += r.count
+        return Ok(Unit)
+    }
+    if at >= end {
+        return Err(CompressError("a block's sequence modes are cut short"))
+    }
+    let modes = Int(input[at])
+    at = readTable(r.literals, modes >> 6, input, at + 1, end, LL_TABLE, 6, 9, LL_LEAST, LL_EXTRA)?
+    at = readTable(r.offsets, (modes >> 4) & 3, input, at, end, OF_TABLE, 5, 8, OF_LEAST, PLAIN)?
+    at = readTable(r.matches, (modes >> 2) & 3, input, at, end, ML_TABLE, 6, 9, ML_LEAST, ML_EXTRA)?
+    let pos = streamEnd(input, at, end)
+    if pos < 0 {
+        return Err(CompressError("a sequence stream without its end mark"))
+    }
+    makeRoom(&out, r, r.count)
+    var done = sequences(input, at * 8, pos, count, r, &out)
+    if done == Done.Room {
+        // Once more, with room for the largest block.
+        makeRoom(&out, r, BLOCK_MOST)
+        done = sequences(input, at * 8, pos, count, r, &out)
+    }
+    return match done {
+        Done.All      -> Ok(Unit)
+        Done.Room     -> Err(CompressError("a block gives more than $BLOCK_MOST bytes"))
+        Done.Literals -> Err(CompressError("sequences use more literals than the block has"))
+        Done.Offset   -> Err(CompressError("a match reaches before the start"))
+        Done.Stream   -> Err(CompressError("a sequence stream does not end where its sequences do"))
+    }
+}
+
+enum Done { All, Room, Literals, Offset, Stream }
+
+// Writes the block whose sequences are the `count` ones between the bits
+// `floor` and `start`. `r` keeps what it had unless all of them are right.
+fun sequences(input: List<u8>, floor: Int, start: Int, count: Int, r: Reader, out: inout List<u8>): Done {
+    let lits = r.lits
+    let litCount = r.count
+    let llSteps = r.literals.steps
+    let ofSteps = r.offsets.steps
+    let mlSteps = r.matches.steps
+    let from = r.from
+    var to = r.to
+    let most = min(to + BLOCK_MOST, out.count - SPARE)
+    var last1 = r.last1
+    var last2 = r.last2
+    var last3 = r.last3
+    var pos = start
+    var ll = Int(first(upper(input, pos), u64(r.literals.log)) % 512)
+    pos -= r.literals.log
+    var of = Int(first(upper(input, pos), u64(r.offsets.log)) % 512)
+    pos -= r.offsets.log
+    var ml = Int(first(upper(input, pos), u64(r.matches.log)) % 512)
+    pos -= r.matches.log
+    var litAt = 0
+    var left = count
+    var spent = 0
+    if from < 0 or to < from or most > (1 << 60) or litCount + SPARE > lits.count {
+        return Done.Room
+    }
+    while left > 0 {
+        let llStep = llSteps[ll]
+        let ofStep = ofSteps[of]
+        let mlStep = mlSteps[ml]
+        let ofBits = extraIn(ofStep)
+        let mlBits = extraIn(mlStep)
+        let llBits = extraIn(llStep)
+        var w = upper(input, pos)
+        var offset = Int((ofStep % 4294967296).wrappingAdd(first(w, ofBits)) % 8589934592)
+        var length = Int(mlStep % 4294967296)
+        var run = Int(llStep % 4294967296)
+        let bits = ofBits + mlBits + llBits
+        pos -= Int(bits)
+        if bits <= 30 {
+            w = w << ofBits
+            length += Int(first(w, mlBits) % 65536)
+            w = w << mlBits
+            run += Int(first(w, llBits) % 65536)
+            w = w << llBits
+        } else {
+            // One word may not have them all.
+            w = upper(input, pos + Int(mlBits + llBits))
+            length += Int(first(w, mlBits) % 65536)
+            run += Int(first(w << mlBits, llBits) % 65536)
+            w = upper(input, pos)
+        }
+        // The next states. After the last sequence there are none: what
+        // they read here is given back below.
+        ll = leading(llStep, w)
+        w = w << nextBits(llStep)
+        ml = leading(mlStep, w)
+        w = w << nextBits(mlStep)
+        of = leading(ofStep, w)
+        spent = Int(nextBits(llStep) + nextBits(mlStep) + nextBits(ofStep))
+        pos -= spent
+        left -= 1
+        if offset > 3 {
+            offset -= 3
+            last3 = last2
+            last2 = last1
+            last1 = offset
+        } else {
+            if run == 0 {
+                offset += 1
+            }
+            if offset == 1 {
+                offset = last1
+            } else {
+                if offset == 2 {
+                    offset = last2
+                } else {
+                    offset = if offset == 3 { last3 } else { last1 - 1 }
+                    last3 = last2
+                }
+                last2 = last1
+                last1 = offset
+            }
+        }
+        if run > litCount - litAt {
+            return Done.Literals
+        }
+        let middle = to + run
+        let end = middle + length
+        if end > most {
+            return Done.Room
+        }
+        let v: Simd<u8, 32> = Simd.load(lits, litAt)
+        out.store(to, v)
+        if run > 32 {
+            var k = 32
+            while k < run {
+                let more: Simd<u8, 32> = Simd.load(lits, litAt + k)
+                out.store(to + k, more)
+                k += 32
+            }
+        }
+        litAt += run
+        let source = middle - offset
+        if offset <= 0 or source < from {
+            return Done.Offset
+        }
+        if offset >= 32 {
+            let first32: Simd<u8, 32> = Simd.load(out, source)
+            out.store(middle, first32)
+            if length > 32 {
+                var k = 32
+                while k < length {
+                    let more: Simd<u8, 32> = Simd.load(out, source + k)
+                    out.store(middle + k, more)
+                    k += 32
+                }
+            }
+        } else {
+            // Each copy doubles what there is of the pattern.
+            var k = 0
+            var ahead = offset
+            while k >= 0 and k < length {
+                let more: Simd<u8, 32> = Simd.load(out, source)
+                out.store(middle + k, more)
+                k += min(ahead, 32)
+                if ahead <= 16 {
+                    ahead += ahead
+                }
+            }
+        }
+        to = end
+    }
+    if pos + spent != floor {
+        return Done.Stream
+    }
+    let rest = litCount - litAt
+    if rest > most - to {
+        return Done.Room
+    }
+    out.__setRun(to, lits, litAt, rest)
+    r.to = to + rest
+    r.last1 = last1
+    r.last2 = last2
+    r.last3 = last3
+    return Done.All
+}

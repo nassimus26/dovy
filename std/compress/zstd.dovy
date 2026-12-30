@@ -1,1205 +1,754 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Zstandard frames (RFC 8878), written (`zstd`) and read (`unzstd`).
-// Read: raw, RLE and compressed blocks, with
-// Huffman-coded literals (one or four streams, tables described directly
-// or by FSE) and sequences in predefined, RLE, FSE-described or repeated
-// tables. Skippable frames are skipped. Frames that need a dictionary are
-// refused; a frame's content checksum, when it has one, is checked.
+// Writing Zstandard frames (RFC 8878); unzstd.dovy reads them.
+//
+// `search` cuts a block into sequences, each a run of literals and a match.
+// Two tables say where the next eight and the next five bytes came last.
+// `writeBody` then writes the literals with a Huffman code and the sequences
+// with FSE tables: new ones, the ones of the block before or the predefined
+// ones, whichever make the block smallest.
+//
+// The two tables of hashes and the order of the tries follow the outline of
+// libzstd's "double fast" search (BSD).
 
-// The most bytes one block gives (RFC 8878, 3.1.1.2.4).
-const BLOCK_MOST: Int = 131072
+// How far back a match may be. A reader needs as much memory for a frame,
+// and web browsers refuse frames that need more than 8 MiB.
+const WINDOW: Int = 1 << 22
 
-// The data of the Zstandard frames in `data`, one after the other; `limit`
-// bytes at most when given.
-pub fun unzstd(data: Bytes, limit: Int? = null): Result<Bytes, CompressError> {
-    var out = List<u8>()
-    var at = 0
-    var frames = 0
-    let most = limit ?? UNLIMITED
-    while at < data.count {
-        if data.count - at < 4 {
-            return Err(CompressError("not Zstandard data"))
-        }
-        let magic = data.readU32(at)
-        if (magic & 0xFFFFFFF0) == 0x184D2A50 {
-            if data.count - at < 8 {
-                return Err(CompressError("a skippable frame is cut short"))
-            }
-            at += 8 + data.readU32(at + 4)
-            if at > data.count {
-                return Err(CompressError("a skippable frame is cut short"))
-            }
-        } else if magic != 0xFD2FB528 {
-            return Err(CompressError("not Zstandard data"))
-        } else {
-            let st = FrameState()
-            st.most = most - out.count
-            at = match frame(data, at + 4, st) {
-                Ok(end) -> end
-                Err(e)  -> return Err(if st.over { tooLong(most) } else { e })
-            }
-            out.addAll(st.out)
-            frames += 1
-        }
-    }
-    if frames == 0 and data.count == 0 {
-        return Err(CompressError("not Zstandard data"))
-    }
-    return Ok(Bytes.of(out))
+// What the blocks of a frame share.
+class Packer {
+    // How many literals and sequences the block has.
+    internal var litCount: Int = 0
+    internal var seqCount: Int = 0
+    internal var known: Known = Known()
+    // Where the block's bytes end.
+    internal var to: Int = 0
 }
 
-// The tables a frame's blocks may repeat.
-class FrameState {
-    internal var huffman: HuffmanTable? = null
-    internal var ll: FseTable? = null
-    internal var of: FseTable? = null
-    internal var ml: FseTable? = null
-    internal var reps: List<Int> = [1, 4, 8]
-    internal var out = List<u8>()
-    // The most bytes the frame may give, and whether it went past.
-    internal var most = UNLIMITED
-    internal var over = false
+// What the reader knows from the blocks before: the last two offsets and
+// the tables.
+value Known(
+    last1: Int = 1,
+    last2: Int = 4,
+    letters: Written? = null,
+    literals: Chosen? = null,
+    offsets: Chosen? = null,
+    matches: Chosen? = null,
+)
+
+// Places for hashes of as many bits as data of `size` bytes needs.
+fun noPlaces(size: Int): List<u32> {
+    var out: List<u32> = []
+    out.__addCopies(u32(0), 131072 >> Int(spare(size)))
+    return out
 }
 
-// Reads one frame after its magic number into `st.out`; gives where it
-// ends.
-fun frame(data: Bytes, start: Int, st: FrameState): Result<Int, CompressError> {
-    var at = start
-    if at >= data.count {
-        return Err(CompressError("a frame header is cut short"))
+// How many bits less than 17 will do for the hashes of `size` bytes.
+fun spare(size: Int): u64 {
+    var n = 0
+    while n < 9 and size <= 65536 >> n {
+        n += 1
     }
-    let descriptor = data.readU8(at)
-    at += 1
-    let fcsFlag = descriptor >> 6
-    let single = (descriptor & 32) != 0
-    let checksum = (descriptor & 4) != 0
-    let dictFlag = descriptor & 3
-    if (descriptor & 8) != 0 {
-        return Err(CompressError("a frame header sets a reserved bit"))
-    }
-    if not single {
-        at += 1
-    }
-    let dictBytes = [0, 1, 2, 4][dictFlag]
-    if at + dictBytes > data.count {
-        return Err(CompressError("a frame header is cut short"))
-    }
-    var dictId = 0
-    var k = 0
-    while k < dictBytes {
-        dictId = dictId | (data.readU8(at + k) << (8 * k))
-        k += 1
-    }
-    if dictId != 0 {
-        return Err(CompressError("frames that need dictionary $dictId are not read"))
-    }
-    at += dictBytes
-    let fcsBytes = if fcsFlag == 0 { if single { 1 } else { 0 } } else { [0, 2, 4, 8][fcsFlag] }
-    at += fcsBytes
-    while true {
-        if at + 3 > data.count {
-            return Err(CompressError("a block header is cut short"))
-        }
-        let header = data.readU8(at) | (data.readU8(at + 1) << 8) | (data.readU8(at + 2) << 16)
-        at += 3
-        let last = (header & 1) == 1
-        let kind = (header >> 1) & 3
-        let size = header >> 3
-        if size > BLOCK_MOST {
-            return Err(CompressError("a block of $size bytes, more than a block holds"))
-        }
-        let before = st.out.count
-        if kind == 1 and size > st.most - before {
-            st.over = true
-            return Err(tooLong(st.most))
-        }
-        if kind == 0 {
-            if at + size > data.count {
-                return Err(CompressError("a raw block is cut short"))
-            }
-            st.out.addAll(data.slice(at, at + size).toList())
-            at += size
-        } else if kind == 1 {
-            if at >= data.count {
-                return Err(CompressError("an RLE block is cut short"))
-            }
-            let b = u8(data.readU8(at))
-            var n = 0
-            while n < size {
-                st.out.add(b)
-                n += 1
-            }
-            at += 1
-        } else if kind == 2 {
-            if at + size > data.count {
-                return Err(CompressError("a compressed block is cut short"))
-            }
-            block(data.slice(at, at + size), st)?
-            at += size
-        } else {
-            return Err(CompressError("a block of reserved type 3"))
-        }
-        if st.out.count > st.most {
-            st.over = true
-            return Err(tooLong(st.most))
-        }
-        if last {
-            break
-        }
-    }
-    if checksum {
-        if at + 4 > data.count {
-            return Err(CompressError("a frame's checksum is cut short"))
-        }
-        let sum = xxh64(Bytes.of(st.out)) & 0xFFFFFFFF
-        if sum != u64(data.readU32(at)) {
-            return Err(CompressError("a frame's content does not match its checksum"))
-        }
-        at += 4
-    }
-    return Ok(at)
+    return u64(n)
 }
 
-// ---------------------------------------------------------------------
-// Bits
-
-// A forward bit reader, lowest bit first (FSE table descriptions).
-class Bits(internal data: Bytes, start: Int) {
-    internal var bit: Int = start * 8
-
-    internal fun peek(n: Int): Int {
-        var v = 0
-        var k = 0
-        while k < n {
-            let i = bit + k
-            let byte = if i / 8 < data.count { data.readU8(i / 8) } else { 0 }
-            v = v | (((byte >> (i % 8)) & 1) << k)
-            k += 1
-        }
-        return v
-    }
-
-    internal fun take(n: Int): Int {
-        let v = peek(n)
-        bit += n
-        return v
-    }
-
-    internal fun byteEnd(): Int = (bit + 7) / 8
-}
-
-// A backward bit stream: written forward, read from its last bit; the
-// highest set bit of the last byte marks where it starts.
-class BackBits(internal data: Bytes) {
-    internal var pos: Int = 0
-
-    init {
-        if data.count > 0 {
-            let last = data.readU8(data.count - 1)
-            var high = 7
-            while high >= 0 and ((last >> high) & 1) == 0 {
-                high -= 1
-            }
-            pos = (data.count - 1) * 8 + high
-        }
-    }
-
-    internal fun valid(): Bool = data.count > 0 and data.readU8(data.count - 1) != 0
-
-    // The `n` bits below the read position, the first read the highest;
-    // bits before the start read as zeros.
-    internal fun peek(n: Int): Int {
-        var v = 0
-        var k = n - 1
-        while k >= 0 {
-            let i = pos - n + k
-            let b = if i >= 0 { (data.readU8(i / 8) >> (i % 8)) & 1 } else { 0 }
-            v = (v << 1) | b
-            k -= 1
-        }
-        return v
-    }
-
-    internal fun take(n: Int): Int {
-        let v = peek(n)
-        pos -= n
-        return v
-    }
-}
-
-// ---------------------------------------------------------------------
-// FSE
-
-class FseTable(internal log: Int) {
-    internal var symbols = List<Int>()
-    internal var bits = List<Int>()
-    internal var bases = List<Int>()
-}
-
-// The decoding table of a normalized distribution (-1: "less than one").
-fun fseTable(probs: List<Int>, log: Int): Result<FseTable, CompressError> {
-    let size = 1 << log
-    let t = FseTable(log)
-    var k = 0
-    while k < size {
-        t.symbols.add(0)
-        t.bits.add(0)
-        t.bases.add(0)
-        k += 1
-    }
-    var next: List<Int> = []
-    var high = size - 1
-    var s = 0
-    while s < probs.count {
-        if probs[s] == -1 {
-            t.symbols[high] = s
-            high -= 1
-            next.add(1)
-        } else {
-            next.add(probs[s])
-        }
-        s += 1
-    }
-    let step = (size >> 1) + (size >> 3) + 3
-    var position = 0
-    s = 0
-    while s < probs.count {
-        var p = 0
-        while p < probs[s] {
-            t.symbols[position] = s
-            position = (position + step) & (size - 1)
-            while position > high {
-                position = (position + step) & (size - 1)
-            }
-            p += 1
-        }
-        s += 1
-    }
-    if position != 0 {
-        return Err(CompressError("an FSE distribution does not fill its table"))
-    }
-    var i = 0
-    while i < size {
-        let sym = t.symbols[i]
-        let state = next[sym]
-        next[sym] = state + 1
-        var hb = 0
-        while (1 << (hb + 1)) <= state {
-            hb += 1
-        }
-        let nb = log - hb
-        t.bits[i] = nb
-        t.bases[i] = (state << nb) - size
-        i += 1
-    }
-    return Ok(t)
-}
-
-// An FSE table description read from `r`; at most `maxLog` bits of
-// accuracy and `maxSymbol` + 1 symbols.
-fun readFse(r: Bits, maxLog: Int, maxSymbol: Int): Result<FseTable, CompressError> {
-    let log = r.take(4) + 5
-    if log > maxLog {
-        return Err(CompressError("an FSE accuracy of $log bits"))
-    }
-    var remaining = (1 << log) + 1
-    var threshold = 1 << log
-    var nb = log + 1
-    var probs: List<Int> = []
-    while remaining > 1 and probs.count <= maxSymbol {
-        let max = (2 * threshold - 1) - remaining
-        var value = r.peek(nb)
-        if (value & (threshold - 1)) < max {
-            value = value & (threshold - 1)
-            r.bit += nb - 1
-        } else {
-            r.bit += nb
-            if value >= threshold {
-                value -= max
-            }
-        }
-        let count = value - 1
-        remaining -= if count < 0 { -count } else { count }
-        probs.add(count)
-        if count == 0 {
-            while true {
-                let repeat = r.take(2)
-                var z = 0
-                while z < repeat {
-                    probs.add(0)
-                    z += 1
-                }
-                if repeat != 3 {
-                    break
-                }
-            }
-        }
-        while remaining < threshold and nb > 1 {
-            nb -= 1
-            threshold = threshold >> 1
-        }
-    }
-    if remaining != 1 or probs.count > maxSymbol + 1 {
-        return Err(CompressError("an FSE distribution that does not add up"))
-    }
-    r.bit = r.byteEnd() * 8
-    return fseTable(probs, log)
-}
-
-class FseState(internal table: FseTable) {
-    internal var state: Int = 0
-
-    internal fun start(b: BackBits) {
-        state = b.take(table.log)
-    }
-
-    internal fun symbol(): Int = table.symbols[state]
-
-    internal fun update(b: BackBits) {
-        state = table.bases[state] + b.take(table.bits[state])
-    }
-}
-
-// ---------------------------------------------------------------------
-// Literals
-
-class HuffmanTable(internal maxBits: Int) {
-    internal var symbols = List<Int>()
-    internal var lengths = List<Int>()
-}
-
-fun huffmanFromWeights(weights: List<Int>): Result<HuffmanTable, CompressError> {
-    // The weight of the last letter is not written; letters are bytes.
-    if weights.count > 255 {
-        return Err(CompressError("Huffman weights of more than 256 letters"))
-    }
-    var total = 0
-    for w in weights {
-        if w > 11 {
-            return Err(CompressError("a Huffman weight of $w"))
-        }
-        if w > 0 {
-            total += 1 << (w - 1)
-        }
-    }
-    if total == 0 {
-        return Err(CompressError("Huffman weights that are all zero"))
-    }
-    var maxBits = 0
-    while (1 << maxBits) <= total {
-        maxBits += 1
-    }
-    let left = (1 << maxBits) - total
-    var lastWeight = 0
-    while (1 << lastWeight) < left {
-        lastWeight += 1
-    }
-    if (1 << lastWeight) != left {
-        return Err(CompressError("Huffman weights that do not add up to a power of two"))
-    }
-    var all = weights
-    all.add(lastWeight + 1)
-    if maxBits > 11 {
-        return Err(CompressError("Huffman codes of $maxBits bits"))
-    }
-    let t = HuffmanTable(maxBits)
-    let size = 1 << maxBits
-    var w = 1
-    while w <= maxBits {
-        var s = 0
-        while s < all.count {
-            if all[s] == w {
-                var n = 0
-                while n < (1 << (w - 1)) {
-                    t.symbols.add(s)
-                    t.lengths.add(maxBits + 1 - w)
-                    n += 1
-                }
-            }
-            s += 1
-        }
-        w += 1
-    }
-    if t.symbols.count != size {
-        return Err(CompressError("a Huffman table that does not fill"))
-    }
-    return Ok(t)
-}
-
-// A Huffman tree description at `at` of `data`; gives the table and how
-// many bytes it took.
-fun readHuffman(data: Bytes, at: Int): Result<(HuffmanTable, Int), CompressError> {
-    if at >= data.count {
-        return Err(CompressError("a Huffman description is cut short"))
-    }
-    let h = data.readU8(at)
-    var weights: List<Int> = []
-    if h >= 128 {
-        let n = h - 127
-        let bytes = (n + 1) / 2
-        if at + 1 + bytes > data.count {
-            return Err(CompressError("Huffman weights are cut short"))
-        }
-        var k = 0
-        while k < n {
-            let b = data.readU8(at + 1 + k / 2)
-            weights.add(if k % 2 == 0 { b >> 4 } else { b & 15 })
-            k += 1
-        }
-        return Ok((huffmanFromWeights(weights)?, 1 + bytes))
-    }
-    if at + 1 + h > data.count {
-        return Err(CompressError("Huffman weights are cut short"))
-    }
-    let part = data.slice(at + 1, at + 1 + h)
-    let r = Bits(part, 0)
-    let table = readFse(r, 6, 255)?
-    let stream = BackBits(part.drop(r.byteEnd()))
-    if not stream.valid() {
-        return Err(CompressError("a weight stream without its end mark"))
-    }
-    let s1 = FseState(table)
-    let s2 = FseState(table)
-    s1.start(stream)
-    s2.start(stream)
-    while weights.count < 255 {
-        weights.add(s1.symbol())
-        s1.update(stream)
-        if stream.pos < 0 {
-            weights.add(s2.symbol())
-            break
-        }
-        weights.add(s2.symbol())
-        s2.update(stream)
-        if stream.pos < 0 {
-            weights.add(s1.symbol())
-            break
-        }
-    }
-    return Ok((huffmanFromWeights(weights)?, 1 + h))
-}
-
-fun huffmanStream(stream: Bytes, t: HuffmanTable, n: Int, out: List<u8>): Result<List<u8>, CompressError> {
-    var into = out
-    let b = BackBits(stream)
-    if not b.valid() {
-        return Err(CompressError("a literal stream without its end mark"))
-    }
-    var k = 0
-    while k < n {
-        let i = b.peek(t.maxBits)
-        into.add(u8(t.symbols[i]))
-        b.pos -= t.lengths[i]
-        k += 1
-    }
-    if b.pos != 0 {
-        return Err(CompressError("a literal stream does not end where its literals do"))
-    }
-    return Ok(into)
-}
-
-// The literals section at the start of a block; gives the literals and
-// where the section ends.
-fun literals(data: Bytes, st: FrameState): Result<(List<u8>, Int), CompressError> {
-    if data.count == 0 {
-        return Err(CompressError("a block without literals"))
-    }
-    let b0 = data.readU8(0)
-    let kind = b0 & 3
-    let format = (b0 >> 2) & 3
-    if kind == 0 or kind == 1 {
-        var size = 0
-        var header = 1
-        if format == 0 or format == 2 {
-            size = b0 >> 3
-        } else if format == 1 {
-            header = 2
-            size = (b0 >> 4) + (byteAt(data, 1) << 4)
-        } else {
-            header = 3
-            size = (b0 >> 4) + (byteAt(data, 1) << 4) + (byteAt(data, 2) << 12)
-        }
-        var out = List<u8>()
-        if kind == 0 {
-            if header + size > data.count {
-                return Err(CompressError("raw literals are cut short"))
-            }
-            out.addAll(data.slice(header, header + size).toList())
-            return Ok((out, header + size))
-        }
-        if header >= data.count {
-            return Err(CompressError("RLE literals are cut short"))
-        }
-        let v = u8(data.readU8(header))
-        var k = 0
-        while k < size {
-            out.add(v)
-            k += 1
-        }
-        return Ok((out, header + 1))
-    }
-    let header = if format <= 1 { 3 } else if format == 2 { 4 } else { 5 }
-    let bitsEach = if format <= 1 { 10 } else if format == 2 { 14 } else { 18 }
-    if header > data.count {
-        return Err(CompressError("a literals header is cut short"))
-    }
-    var v = 0
-    var k = 0
-    while k < header {
-        v = v | (data.readU8(k) << (8 * k))
-        k += 1
-    }
-    let regen = (v >> 4) & ((1 << bitsEach) - 1)
-    let compressed = (v >> (4 + bitsEach)) & ((1 << bitsEach) - 1)
-    if header + compressed > data.count {
-        return Err(CompressError("compressed literals are cut short"))
-    }
-    var at = header
-    var table: HuffmanTable? = null
-    if kind == 2 {
-        let (t, used) = readHuffman(data, at)?
-        table = t
-        st.huffman = t
-        at += used
-    } else {
-        table = st.huffman
-    }
-    let t = table ?? return Err(CompressError("literals repeat a Huffman table that was never given"))
-    let end = header + compressed
-    var out = List<u8>()
-    if format == 0 {
-        out = huffmanStream(data.slice(at, end), t, regen, out)?
-    } else {
-        if at + 6 > end {
-            return Err(CompressError("a jump table is cut short"))
-        }
-        let s1 = data.readU16(at)
-        let s2 = data.readU16(at + 2)
-        let s3 = data.readU16(at + 4)
-        let p1 = at + 6
-        let p2 = p1 + s1
-        let p3 = p2 + s2
-        let p4 = p3 + s3
-        if p4 > end {
-            return Err(CompressError("literal streams longer than their section"))
-        }
-        let each = (regen + 3) / 4
-        out = huffmanStream(data.slice(p1, p2), t, each, out)?
-        out = huffmanStream(data.slice(p2, p3), t, each, out)?
-        out = huffmanStream(data.slice(p3, p4), t, each, out)?
-        out = huffmanStream(data.slice(p4, end), t, regen - 3 * each, out)?
-    }
-    return Ok((out, end))
-}
-
-fun byteAt(data: Bytes, i: Int): Int = if i < data.count { data.readU8(i) } else { 0 }
-
-// ---------------------------------------------------------------------
-// Sequences
-
-fun llBase(): List<Int> = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28, 32, 40, 48, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536]
-
-fun llBits(): List<Int> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
-
-fun mlBase(): List<Int> = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 37, 39, 41, 43, 47, 51, 59, 67, 83, 99, 131, 259, 515, 1027, 2051, 4099, 8195, 16387, 32771, 65539]
-
-fun mlBits(): List<Int> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
-
-fun llDefault(): List<Int> = [4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1, -1, -1, -1, -1]
-
-fun mlDefault(): List<Int> = [1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1]
-
-fun ofDefault(): List<Int> = [1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1]
-
-// The table of one kind of symbol for this block, by its mode.
-fun seqTable(mode: Int, data: Bytes, at: Int, defaults: List<Int>, defaultLog: Int, maxLog: Int, maxSymbol: Int, previous: FseTable?): Result<(FseTable, Int), CompressError> {
-    if mode == 0 {
-        return Ok((fseTable(defaults, defaultLog)?, 0))
-    }
-    if mode == 1 {
-        if at >= data.count {
-            return Err(CompressError("an RLE table is cut short"))
-        }
-        let t = FseTable(0)
-        t.symbols.add(data.readU8(at))
-        t.bits.add(0)
-        t.bases.add(0)
-        return Ok((t, 1))
-    }
-    if mode == 2 {
-        let r = Bits(data, at)
-        let t = readFse(r, maxLog, maxSymbol)?
-        return Ok((t, r.byteEnd() - at))
-    }
-    let t = previous ?? return Err(CompressError("sequences repeat a table that was never given"))
-    return Ok((t, 0))
-}
-
-fun block(data: Bytes, st: FrameState): Result<Unit, CompressError> {
-    let (lits, after) = literals(data, st)?
-    let room = st.out.count + BLOCK_MOST
-    if lits.count > BLOCK_MOST {
-        return Err(CompressError("a block gives more than $BLOCK_MOST bytes"))
-    }
-    var at = after
-    if at >= data.count {
-        return Err(CompressError("a block has no sequences section"))
-    }
-    let b0 = data.readU8(at)
-    var count = 0
-    if b0 < 128 {
-        count = b0
-        at += 1
-    } else if b0 < 255 {
-        count = ((b0 - 128) << 8) + byteAt(data, at + 1)
-        at += 2
-    } else {
-        count = byteAt(data, at + 1) + (byteAt(data, at + 2) << 8) + 0x7F00
-        at += 3
-    }
-    if count == 0 {
-        st.out.addAll(lits)
-        return Ok(Unit)
-    }
-    if at >= data.count {
-        return Err(CompressError("a block's sequence modes are cut short"))
-    }
-    let modes = data.readU8(at)
-    at += 1
-    let (llT, n1) = seqTable(modes >> 6, data, at, llDefault(), 6, 9, 35, st.ll)?
-    at += n1
-    let (ofT, n2) = seqTable((modes >> 4) & 3, data, at, ofDefault(), 5, 8, 31, st.of)?
-    at += n2
-    let (mlT, n3) = seqTable((modes >> 2) & 3, data, at, mlDefault(), 6, 9, 52, st.ml)?
-    at += n3
-    st.ll = llT
-    st.of = ofT
-    st.ml = mlT
-    let b = BackBits(data.drop(at))
-    if not b.valid() {
-        return Err(CompressError("a sequence stream without its end mark"))
-    }
-    let ll = FseState(llT)
-    let of = FseState(ofT)
-    let ml = FseState(mlT)
-    ll.start(b)
-    of.start(b)
-    ml.start(b)
-    let lb = llBase()
-    let lbits = llBits()
-    let mb = mlBase()
-    let mbits = mlBits()
-    var litAt = 0
-    var reps = st.reps
-    var i = 0
-    while i < count {
-        let ofCode = of.symbol()
-        let llCode = ll.symbol()
-        let mlCode = ml.symbol()
-        if ofCode > 31 or llCode > 35 or mlCode > 52 {
-            return Err(CompressError("a sequence code out of range"))
-        }
-        var offsetValue = (1 << ofCode) + b.take(ofCode)
-        let matchLength = mb[mlCode] + b.take(mbits[mlCode])
-        let literalLength = lb[llCode] + b.take(lbits[llCode])
-        if i < count - 1 {
-            ll.update(b)
-            ml.update(b)
-            of.update(b)
-        }
-        var offset = 0
-        if offsetValue > 3 {
-            offset = offsetValue - 3
-            reps = [offset, reps[0], reps[1]]
-        } else {
-            if literalLength == 0 {
-                offsetValue += 1
-            }
-            if offsetValue == 1 {
-                offset = reps[0]
-            } else if offsetValue == 2 {
-                offset = reps[1]
-                reps = [reps[1], reps[0], reps[2]]
-            } else if offsetValue == 3 {
-                offset = reps[2]
-                reps = [reps[2], reps[0], reps[1]]
-            } else {
-                offset = reps[0] - 1
-                reps = [offset, reps[0], reps[1]]
-            }
-        }
-        if litAt + literalLength > lits.count {
-            return Err(CompressError("sequences use more literals than the block has"))
-        }
-        var k = 0
-        while k < literalLength {
-            st.out.add(lits[litAt + k])
-            k += 1
-        }
-        litAt += literalLength
-        if offset <= 0 or offset > st.out.count {
-            return Err(CompressError("a match $offset bytes back reaches before the start"))
-        }
-        if matchLength > room - st.out.count {
-            return Err(CompressError("a block gives more than $BLOCK_MOST bytes"))
-        }
-        let from = st.out.count - offset
-        k = 0
-        while k < matchLength {
-            st.out.add(st.out[from + k])
-            k += 1
-        }
-        i += 1
-    }
-    if b.pos != 0 {
-        return Err(CompressError("a sequence stream does not end where its sequences do"))
-    }
-    while litAt < lits.count {
-        st.out.add(lits[litAt])
-        litAt += 1
-    }
-    st.reps = reps
-    return Ok(Unit)
-}
-
-// ---------------------------------------------------------------------
-// Writing
-
-// A Zstandard frame of `data`: blocks of at most 128 KiB, each with the
-// matches found through chains of a hash of four bytes (and the last
-// offset again), coded with the predefined tables, one code (RLE) or
-// tables described for the block, whichever is smallest, and literals
-// Huffman-coded (stored as they are when that does not pay or a byte
-// above 128 occurs); a block that would not get smaller is stored raw.
-// The frame gives its content size and, with `checksum`, ends with the
-// low 32 bits of the content's XXH64.
+// A Zstandard frame of `data`: blocks of at most 128 KiB; one that would not
+// get smaller is stored as it is, one of a single byte as that byte. The
+// frame gives its content size and, with `checksum`, ends with the low 32
+// bits of the content's XXH64.
 pub fun zstd(data: Bytes, checksum: Bool = true): Bytes {
-    let out = ByteBuffer()
-    out.addU32(0xFD2FB528)
-    let n = data.count
+    let input = data.toList()
+    let n = input.count
+    var out: List<u8> = []
+    out.reserve(min(n, n / 3 + 64) + 32)
+    addLittle(&out, 0xFD2FB528, 4)
     let sumFlag = if checksum { 4 } else { 0 }
+    // Up to the size of the window, the content is the window.
     if n < 256 {
         out.add(u8(0x20 | sumFlag))
         out.add(u8(n))
     } else if n < 65536 + 256 {
         out.add(u8(0x60 | sumFlag))
-        out.add(u8((n - 256) & 255))
-        out.add(u8((n - 256) >> 8))
-    } else if n < 0x100000000 {
+        addLittle(&out, n - 256, 2)
+    } else if n <= WINDOW {
         out.add(u8(0xA0 | sumFlag))
-        out.addU32(n)
+        addLittle(&out, n, 4)
     } else {
-        out.add(u8(0xE0 | sumFlag))
-        out.addI64(n)
+        let large = n >= 0x100000000
+        out.add(u8((if large { 0xC0 } else { 0x80 }) | sumFlag))
+        out.add(u8((topBit(WINDOW) - 10) << 3))
+        addLittle(&out, n, if large { 8 } else { 4 })
     }
-    let m = Matcher(data)
-    let enc = SeqEncoder()
+    if n == 0 {
+        addLittle(&out, 1, 3)
+    }
+    let p = Packer()
+    let most = min(n, BLOCK_MOST)
+    var longs = noPlaces(n)
+    var shorts = noPlaces(n)
+    // The literals of a block, and its sequences: the length of the run, the
+    // match's length from bit 20, and from bit 40 its offset plus 3, or 1
+    // for the offset that comes first among the last ones.
+    var lits: List<u8> = []
+    var seqs: List<u64> = []
+    // The bytes of the block.
+    var body: List<u8> = []
+    lits.__addUnset(most + SPARE, u8(0))
+    seqs.__addUnset(most / 4 + 1, u64(0))
+    body.__addUnset(3 * most + 2048, u8(0))
     var start = 0
-    while start < n or start == 0 {
-        let end = if start + BLOCK_MAX < n { start + BLOCK_MAX } else { n }
-        let last = end == n
-        let reps = enc.reps
-        let body = compressedBlock(data, start, end, m, enc)
-        if body.count > 0 and body.count < end - start {
-            blockHeader(out, last, 2, body.count)
-            out.addBytes(body)
+    while start < n {
+        let end = min(start + BLOCK_MOST, n)
+        let last = if end == n { 1 } else { 0 }
+        let size = end - start
+        if size > 8 and matching(input, start + 1, start, end) == size - 1 {
+            addLittle(&out, last | 2 | (size << 3), 3)
+            out.add(input[start])
         } else {
-            enc.reps = reps
-            blockHeader(out, last, 0, end - start)
-            out.addBytes(data.slice(start, end))
+            let before = p.known
+            search(input, start, end, p, &longs, &shorts, &lits, &seqs)
+            p.to = 0
+            writeLiterals(p, lits, &body)
+            writeSequences(p, seqs, &body)
+            if p.to < size {
+                addLittle(&out, last | 4 | (p.to << 3), 3)
+                out.reserve(p.to)
+                out.__appendBytes(body, 0, p.to)
+            } else {
+                // The reader learns nothing from a block that is stored.
+                p.known = before
+                addLittle(&out, last | (size << 3), 3)
+                out.reserve(size)
+                out.__appendBytes(input, start, end)
+            }
         }
         start = end
-        if n == 0 {
-            break
-        }
     }
     if checksum {
-        out.addU32(Int(xxh64(data) & 0xFFFFFFFF))
+        addLittle(&out, Int(xxhOf(input, 0, n, 0) % 4294967296), 4)
     }
-    return out.toBytes()
+    return Bytes.of(out)
 }
 
-const BLOCK_MAX: Int = 131072
-const HASH_BITS: Int = 16
-const MIN_MATCH: Int = 4
-const CHAIN_MASK: Int = 65535
-const CHAIN_DEPTH: Int = 16
-const WINDOW: Int = 1 << 22
-
-fun blockHeader(out: ByteBuffer, last: Bool, kind: Int, size: Int) {
-    let h = (if last { 1 } else { 0 }) | (kind << 1) | (size << 3)
-    out.add(u8(h & 255))
-    out.add(u8((h >> 8) & 255))
-    out.add(u8((h >> 16) & 255))
-}
-
-// The last position of each hash of four bytes.
-class Matcher(internal data: Bytes) {
-    internal var heads = List<Int>()
-    // The position before each position (by its low bits) of the same hash.
-    internal var chain = List<Int>()
-
-    internal fun insert(i: Int) {
-        let h = hashAt(i)
-        chain[i & CHAIN_MASK] = heads[h]
-        heads[h] = i
+// Adds the `size` lowest bytes of `n`, the lowest first.
+fun addLittle(out: inout List<u8>, n: Int, size: Int) {
+    for k in 0..<size {
+        out.add(u8.wrapping(n >> (8 * k)))
     }
-
-    internal fun hashAt(i: Int): Int = ((data.readU32(i) * 0x2C1B3C6D) >> 20) & ((1 << HASH_BITS) - 1)
 }
 
-// A block's sequences: literals before a match, the match's offset code
-// (3 more than the offset, or 1 for the last offset again) and length; the literals after the last match follow the sequences.
-class SeqEncoder {
-    // The offsets the reader repeats, as it keeps them.
-    internal var reps: List<Int> = [1, 4, 8]
-    internal var lits = List<Int>()
-    internal var offsets = List<Int>()
-    internal var lengths = List<Int>()
+// ---------------------------------------------------------------------
+// Searching
+
+@Inline
+fun placeOf8(w: u64, spare: u64): Int
+    ensures 0 <= result and result < 131072
+{
+    return Int((w.wrappingMul(0xCF1BBCDCB7A56463) / 140737488355328) >> (spare % 64)) % 131072
 }
 
-// The body of a compressed block of `data[start..<end]`, or empty when
-// it cannot be written as one.
-fun compressedBlock(data: Bytes, start: Int, end: Int, m: Matcher, enc: SeqEncoder): Bytes {
-    if m.heads.count == 0 {
-        var k = 0
-        while k < (1 << HASH_BITS) {
-            m.heads.add(-1)
-            k += 1
+// The place of the lowest five bytes.
+@Inline
+fun placeOf5(w: u64, spare: u64): Int
+    ensures 0 <= result and result < 131072
+{
+    return Int(((w << 24).wrappingMul(0xCF1BBCDCBB) / 140737488355328) >> (spare % 64)) % 131072
+}
+
+// How many bytes from `a` and from `b` on are the same, up to `end`.
+@Inline
+fun matching(data: List<u8>, a: Int, b: Int, end: Int): Int {
+    let from = min(a, b)
+    var near = max(a, b)
+    let back = near - from
+    let start = near
+    if from < 0 or end > data.count or back < 0 {
+        return 0
+    }
+    while near + 8 <= end {
+        let x = word(data, near) ^ word(data, near - back)
+        if x != 0 {
+            return near - start + zeroBytes(x)
         }
-        k = 0
-        while k <= CHAIN_MASK {
-            m.chain.add(-1)
-            k += 1
-        }
+        near += 8
     }
-    enc.lits = []
-    enc.offsets = []
-    enc.lengths = []
-    var literalsFrom = start
+    while near < end and data[near] == data[near - back] {
+        near += 1
+    }
+    return near - start
+}
+
+@Inline
+fun sequenceOf(run: Int, length: Int, offset: Int): u64 =
+    u64.wrapping(run) | (u64.wrapping(length) << 20) | (u64.wrapping(offset) << 40)
+
+// Cuts `start..<end` into sequences and the literals after the last one.
+fun search(
+    data: List<u8>,
+    start: Int,
+    end: Int,
+    p: Packer,
+    longs: inout List<u32>,
+    shorts: inout List<u32>,
+    lits: inout List<u8>,
+    seqs: inout List<u64>,
+) {
+    let fewer = spare(data.count)
+    var last1 = p.known.last1
+    var last2 = p.known.last2
+    // The literals not written yet start at `from`.
+    var from = start
     var i = start
-    let literals = ByteBuffer()
-    while i + MIN_MATCH <= end {
-        let back = enc.reps[0]
-        if i > literalsFrom and i - back >= 0 and data.readU32(i - back) == data.readU32(i) {
-            var length = MIN_MATCH
-            while i + length < end and data.readU8(i - back + length) == data.readU8(i + length) and length < 65536 {
+    var count = 0
+    var litCount = 0
+    let stop = end - 8
+    if start < 0 or end > data.count or last1 < 1 or last2 < 1 or lits.count < end - start + SPARE {
+        fail("zstd: a block out of range")
+    }
+    while i >= 0 and i < stop {
+        let w = word(data, i)
+        let now = u32.wrapping(i)
+        let h8 = placeOf8(w, fewer)
+        let h5 = placeOf5(w, fewer)
+        let far8 = Int(now.wrappingSub(longs[h8]))
+        let far5 = Int(now.wrappingSub(shorts[h5]))
+        longs[h8] = now
+        shorts[h5] = now
+        var at = i + 1
+        var offset = 0
+        var length = 0
+        let again = at - last1
+        if again >= 0 and half(data, again) == half(data, at) {
+            length = 4 + matching(data, again + 4, at + 4, end)
+        } else {
+            let c8 = i - far8
+            let c5 = i - far5
+            at = i
+            if far8 >= 1 and far8 <= WINDOW and c8 >= 0 and word(data, c8) == w {
+                offset = far8
+                length = 8 + matching(data, c8 + 8, i + 8, end)
+                if length < 40 {
+                    let next = word(data, i + 1)
+                    let h = placeOf8(next, fewer)
+                    let far = Int(now.wrappingSub(longs[h])) + 1
+                    let c = i + 1 - far
+                    longs[h] = now.wrappingAdd(1)
+                    if far >= 1 and far <= WINDOW and c >= 0 and word(data, c) == next {
+                        let n = 8 + matching(data, c + 8, i + 9, end)
+                        if n > length + 1 {
+                            length = n
+                            offset = far
+                            at = i + 1
+                        }
+                    }
+                }
+            } else if far5 >= 1 and far5 <= WINDOW and c5 >= 0 and half(
+                data,
+                c5,
+            ) == w % 4294967296 {
+                offset = far5
+                length = 4 + matching(data, c5 + 4, i + 4, end)
+                // A long match one byte later is better.
+                let next = word(data, i + 1)
+                let h = placeOf8(next, fewer)
+                let far = Int(now.wrappingSub(longs[h])) + 1
+                let c = i + 1 - far
+                longs[h] = now.wrappingAdd(1)
+                if far >= 1 and far <= WINDOW and c >= 0 and word(data, c) == next {
+                    let n = 8 + matching(data, c + 8, i + 9, end)
+                    if n > length {
+                        length = n
+                        offset = far
+                        at = i + 1
+                    }
+                }
+            } else {
+                i += 1 + (i - from) / 256
+                continue
+            }
+            while at > from and at - offset > 0 and data[at - 1] == data[at - offset - 1] {
+                at -= 1
                 length += 1
             }
-            literals.addBytes(data.slice(literalsFrom, i))
-            enc.lits.add(i - literalsFrom)
-            enc.offsets.add(1)
-            enc.lengths.add(length)
-            var j = i
-            i += length
-            while j < i and j + MIN_MATCH <= end {
-                m.insert(j)
-                j += 1
-            }
-            literalsFrom = i
-            continue
         }
-        let first = data.readU32(i)
-        var candidate = m.heads[m.hashAt(i)]
-        var best = -1
-        var length = 0
-        var depth = 0
-        while candidate >= 0 and i - candidate < WINDOW and i - candidate <= CHAIN_MASK and depth < CHAIN_DEPTH {
-            if data.readU32(candidate) == first {
-                var n = MIN_MATCH
-                while i + n < end and data.readU8(candidate + n) == data.readU8(i + n) and n < 65536 {
-                    n += 1
-                }
-                if n > length {
-                    length = n
-                    best = candidate
-                }
+        // The literals before the match.
+        let run = at - from
+        var k = 0
+        while k < run {
+            if from + k + 32 <= data.count {
+                let v: Simd<u8, 32> = Simd.load(data, from + k)
+                lits.store(litCount + k, v)
+                k += 32
+            } else {
+                lits[litCount + k] = data[from + k]
+                k += 1
             }
-            let next = m.chain[candidate & CHAIN_MASK]
-            if next >= candidate {
-                break
-            }
-            candidate = next
-            depth += 1
         }
-        m.insert(i)
-        if best >= 0 {
-            let candidate = best
-            literals.addBytes(data.slice(literalsFrom, i))
-            enc.lits.add(i - literalsFrom)
-            enc.offsets.add(i - candidate + 3)
-            enc.reps = [i - candidate, enc.reps[0], enc.reps[1]]
-            enc.lengths.add(length)
-            var j = i + 1
-            i += length
-            while j < i and j + MIN_MATCH <= end {
-                m.insert(j)
-                j += 1
-            }
-            literalsFrom = i
+        litCount += run
+        if offset > 0 {
+            seqs[count] = sequenceOf(run, length, offset + 3)
+            last2 = last1
+            last1 = offset
         } else {
-            i += 1
+            seqs[count] = sequenceOf(run, length, 1)
+        }
+        count += 1
+        let before = i
+        i = at + length
+        from = i
+        if i < stop {
+            // Two places inside the match, and the one before its end.
+            let w2 = word(data, before + 2)
+            longs[placeOf8(w2, fewer)] = u32.wrapping(before + 2)
+            shorts[placeOf5(w2, fewer)] = u32.wrapping(before + 2)
+            let w3 = word(data, i - 2)
+            longs[placeOf8(w3, fewer)] = u32.wrapping(i - 2)
+            shorts[placeOf5(word(data, i - 1), fewer)] = u32.wrapping(i - 1)
+            var q = before + 3
+            while q < i - 2 {
+                let wq = word(data, q)
+                longs[placeOf8(wq, fewer)] = u32.wrapping(q)
+                shorts[placeOf5(wq, fewer)] = u32.wrapping(q)
+                q += 2
+            }
+            // The offset before the last one, right after the match.
+            while i < stop and i - last2 >= 0 and half(data, i - last2) == half(data, i) {
+                let n = 4 + matching(data, i - last2 + 4, i + 4, end)
+                let other = last2
+                last2 = last1
+                last1 = other
+                seqs[count] = sequenceOf(0, n, 1)
+                count += 1
+                let w4 = word(data, i)
+                longs[placeOf8(w4, fewer)] = u32.wrapping(i)
+                shorts[placeOf5(w4, fewer)] = u32.wrapping(i)
+                i += n
+                from = i
+            }
         }
     }
-    literals.addBytes(data.slice(literalsFrom, end))
-    let out = ByteBuffer()
-    let lits = literals.toBytes()
-    let coded = huffmanLiterals(lits)
-    if coded.count > 0 {
-        out.addBytes(coded)
-    } else {
-        let size = lits.count
-        if size < 32 {
-            out.add(u8(size << 3))
-        } else if size < 4096 {
-            out.add(u8(4 | ((size & 15) << 4)))
-            out.add(u8(size >> 4))
-        } else {
-            out.add(u8(12 | ((size & 15) << 4)))
-            out.add(u8((size >> 4) & 255))
-            out.add(u8(size >> 12))
-        }
-        out.addBytes(lits)
-    }
-    let count = enc.lits.count
-    if count < 128 {
-        out.add(u8(count))
-    } else if count < 0x7F00 {
-        out.add(u8((count >> 8) + 128))
-        out.add(u8(count & 255))
-    } else {
-        out.add(u8(255))
-        out.add(u8((count - 0x7F00) & 255))
-        out.add(u8((count - 0x7F00) >> 8))
-    }
-    if count == 0 {
-        return out.toBytes()
-    }
-    out.addBytes(sequenceStream(enc))
-    return out.toBytes()
+    let rest = end - from
+    lits.__setRun(litCount, data, from, rest)
+    p.litCount = litCount + rest
+    p.seqCount = count
+    p.known.last1 = last1
+    p.known.last2 = last2
 }
 
-// The code of `value` in a table of bases: the last base not above it.
-fun codeOf(bases: List<Int>, value: Int): Int {
-    var lo = 0
-    var hi = bases.count - 1
-    while lo < hi {
-        let mid = (lo + hi + 1) / 2
-        if bases[mid] <= value {
-            lo = mid
-        } else {
-            hi = mid - 1
+// ---------------------------------------------------------------------
+// Literals
+
+// A Huffman code: for each byte its code from bit 8 and its number of bits
+// in the lowest byte.
+type Words = List<u64> where it.count == 256
+value Written(words: Words, sizes: List<u8>)
+
+// The bits of a stream that is read from its end: `bits` holds the `held`
+// ones not written yet.
+class Stream(internal var to: Int) {
+    internal var bits: u64 = 0
+    internal var held: u64 = 0
+}
+
+// Adds the `n` lowest bits of `value`, 32 at most.
+fun put(out: inout List<u8>, s: Stream, value: Int, n: Int) {
+    s.bits = s.bits | ((u64.wrapping(value) & ((u64(1) << u64(n)) - 1)) << s.held)
+    s.held += u64(n)
+    while s.held >= 8 {
+        out[s.to] = u8.wrapping(s.bits)
+        s.to += 1
+        s.bits = s.bits >> 8
+        s.held -= 8
+    }
+}
+
+// Fills the last byte.
+fun close(out: inout List<u8>, s: Stream) {
+    if s.held > 0 {
+        put(&out, s, 0, 8 - Int(s.held))
+    }
+}
+
+fun putLittle(out: inout List<u8>, at: Int, n: Int, size: Int) {
+    for k in 0..<size {
+        out[at + k] = u8.wrapping(n >> (8 * k))
+    }
+}
+
+// How often each byte comes in the first `n`.
+fun frequencies(lits: List<u8>, n: Int): List<Int> {
+    // Four counts, so that the same byte again need not wait for the last.
+    var some: List<u32> = []
+    some.__addCopies(u32(0), 1024)
+    var i = 0
+    while i + 4 <= n {
+        let w = Int(half(lits, i))
+        some[w % 256] = some[w % 256].wrappingAdd(1)
+        some[256 + w / 256 % 256] = some[256 + w / 256 % 256].wrappingAdd(1)
+        some[512 + w / 65536 % 256] = some[512 + w / 65536 % 256].wrappingAdd(1)
+        some[768 + w / 16777216 % 256] = some[768 + w / 16777216 % 256].wrappingAdd(1)
+        i += 4
+    }
+    while i < n {
+        some[Int(lits[i])] += 1
+        i += 1
+    }
+    return List.generate(256) { Int(some[it]) + Int(
+        some[256 + it],
+    ) + Int(some[512 + it]) + Int(some[768 + it]) }
+}
+
+// How many bits the bytes take, or a huge number when one has no code.
+fun bitsWith(counts: List<Int>, sizes: List<u8>): Int {
+    var bits = 0
+    for s in 0..<256 {
+        if counts[s] > 0 and sizes[s] == 0 {
+            return 1 << 60
         }
+        bits += counts[s] * Int(sizes[s])
     }
-    return lo
+    return bits
 }
 
-fun highBit(v: Int): Int {
-    var b = 0
-    while (1 << (b + 1)) <= v {
-        b += 1
+// The code of `sizes`, as the reader lays out its table: the longest codes
+// first, then by symbol.
+fun wordsOf(sizes: List<u8>, longest: Int): Words {
+    var places = Array<Int, 16>.filled(0)
+    for s in 0..<256 {
+        places[Int(sizes[s]) % 16] += 1
     }
-    return b
+    var code = 0
+    var size = longest
+    while size > 0 {
+        let n = places[size % 16]
+        places[size % 16] = code
+        code = (code + n) / 2
+        size -= 1
+    }
+    var out: List<u64> = []
+    for s in 0..<256 {
+        let size = Int(sizes[s])
+        out.add(if size == 0 { 0 } else { u64((places[size % 16] << 8) | size) })
+        places[size % 16] += 1
+    }
+    return out as Words
 }
 
-// Bits written from the lowest, read back from the end.
-class BackWriter {
-    internal let out = ByteBuffer()
-    internal var acc: Int = 0
-    internal var used: Int = 0
-
-    internal fun add(value: Int, bits: Int) {
-        if bits == 0 {
+// Writes the literals section to the front of `out`.
+fun writeLiterals(p: Packer, lits: List<u8>, out: inout List<u8>) {
+    let n = p.litCount
+    let plain = n + (if n < 32 { 1 } else if n < 4096 { 2 } else { 3 })
+    if n >= 32 {
+        let counts = frequencies(lits, n)
+        let most = counts.max() ?? 0
+        if most == n {
+            let header = literalsHeader(&out, 1, n)
+            out[header] = lits[0]
+            p.to = header + 1
             return
         }
-        acc = acc | ((value & ((1 << bits) - 1)) << used)
-        used += bits
-        while used >= 8 {
-            out.add(u8(acc & 255))
-            acc = acc >> 8
-            used -= 8
+        // Bytes that come about as often as each other stay as they are.
+        if most > n / 128 + 4 and packLiterals(p, lits, counts, plain, &out) {
+            return
         }
     }
-
-    // The bits so far, the last byte filled with zeros.
-    internal fun bytes(): Bytes {
-        if used > 0 {
-            out.add(u8(acc & 255))
-            acc = 0
-            used = 0
-        }
-        return out.toBytes()
-    }
-
-    internal fun close(): Bytes {
-        add(1, 1)
-        if used > 0 {
-            out.add(u8(acc & 255))
-        }
-        return out.toBytes()
-    }
+    let header = literalsHeader(&out, 0, n)
+    out.__setRun(header, lits, 0, n)
+    p.to = header + n
 }
 
-// The encoding side of an FSE table: states by symbol, and per symbol
-// the numbers that pick how many bits a state gives up.
-class FseCoder(internal log: Int) {
-    internal var states = List<Int>()
-    internal var deltaBits = List<Int>()
-    internal var deltaFind = List<Int>()
+// The header of literals that are not coded; gives its size.
+fun literalsHeader(out: inout List<u8>, kind: Int, n: Int): Int {
+    if n < 32 {
+        out[0] = u8(kind | (n << 3))
+        return 1
+    }
+    let size = if n < 4096 { 2 } else { 3 }
+    putLittle(&out, 0, kind | (if size == 2 { 4 } else { 12 }) | (n << 4), size)
+    return size
 }
 
-fun fseCoder(probs: List<Int>, log: Int): FseCoder {
+// Writes the literals with a Huffman code. False when that takes `plain`
+// bytes or more.
+fun packLiterals(
+    p: Packer,
+    lits: List<u8>,
+    counts: List<Int>,
+    plain: Int,
+    out: inout List<u8>,
+): Bool {
+    let n = p.litCount
+    var sizes: List<u8> = []
+    var words: List<Int> = []
+    sizes.__addCopies(u8(0), 256)
+    words.__addCopies(0, 256)
+    makeCode(counts, 256, 11, &sizes, &words)
+    let format = if n < 256 { 0 } else if n < 1024 { 1 } else if n < 16384 { 2 } else { 3 }
+    let header = if format < 2 { 3 } else { format + 2 }
+    let sizeBits = if format < 2 { 10 } else { 4 * format + 6 }
+    // The new code with its description after the header, or the last one.
+    var at = writeWeights(&out, header, sizes)
+    let fresh = if at < 0 { 1 << 60 } else { bitsWith(counts, sizes) + (at - header) * 8 }
+    var kind = 2
+    var code: Written? = null
+    let before = p.known.letters
+    if before != null {
+        if bitsWith(counts, before.sizes) <= fresh {
+            kind = 3
+            code = before
+            at = header
+        }
+    }
+    if at < 0 {
+        return false
+    }
+    let used = code ?? Written(wordsOf(sizes, Int(sizes.max() ?? u8(0))), sizes)
+    if min(fresh, bitsWith(counts, used.sizes)) / 8 + header >= plain - n / 64 {
+        return false
+    }
+    if format == 0 {
+        at = writeLetters(lits, 0, n, used.words, &out, at)
+    } else {
+        let each = (n + 3) / 4
+        let jumps = at
+        at += 6
+        for k in 0..<4 {
+            let from = at
+            at = writeLetters(lits, k * each, min((k + 1) * each, n), used.words, &out, at)
+            if k < 3 {
+                putLittle(&out, jumps + 2 * k, at - from, 2)
+            }
+        }
+    }
+    let packed = at - header
+    if at >= plain or packed >= 1 << sizeBits {
+        return false
+    }
+    putLittle(&out, 0, kind | (format << 2) | (n << 4) | (packed << (4 + sizeBits)), header)
+    p.to = at
+    p.known.letters = used
+    return true
+}
+
+// Writes the literals `from..<to`, the last one first, so that the reader,
+// who goes backwards, meets the first one first; gives where they end.
+fun writeLetters(
+    lits: List<u8>,
+    from: Int,
+    to: Int,
+    words: Words,
+    out: inout List<u8>,
+    at: Int,
+): Int {
+    var i = to
+    var bits: u64 = 0
+    var held: u64 = 0
+    var at = at
+    let lastOut = out.count - 8
+    if from < 0 or to > lits.count or at < 0 {
+        return 0
+    }
+    while i - 5 >= from {
+        let a = words[Int(lits[i - 1])]
+        let b = words[Int(lits[i - 2])]
+        let c = words[Int(lits[i - 3])]
+        let d = words[Int(lits[i - 4])]
+        let e = words[Int(lits[i - 5])]
+        bits = bits | ((a >> 8) << (held % 64))
+        held = held.wrappingAdd(a % 256)
+        bits = bits | ((b >> 8) << (held % 64))
+        held = held.wrappingAdd(b % 256)
+        bits = bits | ((c >> 8) << (held % 64))
+        held = held.wrappingAdd(c % 256)
+        bits = bits | ((d >> 8) << (held % 64))
+        held = held.wrappingAdd(d % 256)
+        bits = bits | ((e >> 8) << (held % 64))
+        held = held.wrappingAdd(e % 256)
+        require(at <= lastOut, "no room")
+        out.store(at, bytesOf(bits))
+        at += Int(held % 64 / 8)
+        bits = bits >> (held & 56)
+        held = held % 8
+        i -= 5
+    }
+    let s = Stream(at)
+    s.bits = bits
+    s.held = held
+    while i > from {
+        i -= 1
+        let w = Int(words[Int(lits[i])])
+        put(&out, s, w >> 8, w % 256)
+    }
+    put(&out, s, 1, 1)
+    close(&out, s)
+    return s.to
+}
+
+// Writes the description of a Huffman code at `at`: the weights of all
+// symbols but the last, coded with FSE or four bits each. Gives where it
+// ends, or -1 when neither will do.
+fun writeWeights(out: inout List<u8>, at: Int, sizes: List<u8>): Int {
+    let longest = Int(sizes.max() ?? u8(0))
+    var last = 255
+    while last > 0 and sizes[last] == 0 {
+        last -= 1
+    }
+    var weights: List<u8> = []
+    for s in 0..<last {
+        let size = Int(sizes[s])
+        weights.add(if size == 0 { 0 } else { u8(longest + 1 - size) })
+    }
+    let end = codeWeights(&out, at + 1, weights)
+    let plain = (last + 1) / 2
+    if end > 0 and end - at - 1 < 128 and (end - at - 1 < plain or last > 128) {
+        out[at] = u8(end - at - 1)
+        return end
+    }
+    if last > 128 {
+        return -1
+    }
+    out[at] = u8(127 + last)
+    for k in 0..<plain {
+        let low = if 2 * k + 1 < last { Int(weights[2 * k + 1]) } else { 0 }
+        out[at + 1 + k] = u8((Int(weights[2 * k]) << 4) | low)
+    }
+    return at + 1 + plain
+}
+
+// Writes weights with FSE: two states take turns. Gives where they end, or
+// 0 when they are too few or all the same.
+fun codeWeights(out: inout List<u8>, at: Int, weights: List<u8>): Int {
+    let n = weights.count
+    if n < 3 {
+        return 0
+    }
+    var counts: List<Int> = []
+    counts.__addCopies(0, 64)
+    for w in weights {
+        counts[Int(w)] += 1
+    }
+    if (counts.max() ?? 0) >= n - 1 {
+        return 0
+    }
+    let log = clamp(topBit(n - 1) - 1, 5, 6)
+    let norm = normalized(counts, n, log)
+    let coder = coderOf(norm, log)
+    let s = Stream(at)
+    describe(&out, s, norm, log)
+    var one = coder.start(Int(weights[n - 1]))
+    var two = coder.start(Int(weights[n - 2]))
+    var k = n - 3
+    while k >= 0 {
+        let symbol = Int(weights[k])
+        let bits = coder.bitsAt(one, symbol)
+        put(&out, s, one, bits)
+        let next = coder.next(one, symbol, bits)
+        one = two
+        two = next
+        k -= 1
+    }
+    // The state of the first weight is written last.
+    put(&out, s, one, log)
+    put(&out, s, two, log)
+    put(&out, s, 1, 1)
+    close(&out, s)
+    return s.to
+}
+
+// ---------------------------------------------------------------------
+// FSE
+
+type States = List<u16> where it.count == 512
+type Moves = List<Int> where it.count == 64
+
+// The writer's side of an FSE table: the states in the order of their
+// symbols, and for each symbol the two numbers that give how many bits a
+// state gives up and where the next one is.
+value Coder(log: Int, states: States, bits: Moves, places: Moves) {
+    // The first state, for the last symbol: one that takes bits to leave.
+    internal fun start(symbol: Int): Int {
+        let n = (bits[symbol] + 32768) >> 16
+        return next((n << 16) - bits[symbol], symbol, n)
+    }
+
+    internal fun bitsAt(state: Int, symbol: Int): Int = (state + bits[symbol]) >> 16
+
+    internal fun next(state: Int, symbol: Int, n: Int): Int =
+        Int(states[(state >> n) + places[symbol]])
+}
+
+// What `state` gives up for a symbol with the number `bits`: how many of
+// its lowest bits.
+@Inline
+fun given(state: u64, bits: Int): u64 = state.wrappingAdd(u64.wrapping(bits)) / 65536 % 64
+
+// Where the state after `state` is among the states.
+@Inline
+fun nextPlace(state: u64, n: u64, place: Int): Int
+    ensures 0 <= result and result < 512
+{
+    return Int((state >> n).wrappingAdd(u64.wrapping(place)) % 512)
+}
+
+fun coderOf(probs: List<Int>, log: Int): Coder {
     let size = 1 << log
-    let c = FseCoder(log)
+    let mask = size - 1
     var symbols: List<Int> = []
-    var k = 0
-    while k < size {
-        symbols.add(0)
-        c.states.add(0)
-        k += 1
-    }
+    symbols.__addCopies(0, size)
     var high = size - 1
-    var s = 0
-    while s < probs.count {
+    for s in 0..<probs.count {
         if probs[s] == -1 {
             symbols[high] = s
             high -= 1
         }
-        s += 1
     }
     let step = (size >> 1) + (size >> 3) + 3
     var position = 0
-    s = 0
-    while s < probs.count {
-        var p = 0
-        while p < probs[s] {
+    for s in 0..<probs.count {
+        for _ in 0..<probs[s] {
             symbols[position] = s
-            position = (position + step) & (size - 1)
+            position = (position + step) & mask
             while position > high {
-                position = (position + step) & (size - 1)
+                position = (position + step) & mask
             }
-            p += 1
         }
-        s += 1
     }
-    var cumul: List<Int> = [0]
-    s = 0
-    while s < probs.count {
-        cumul.add(cumul[s] + (if probs[s] == -1 { 1 } else { probs[s] }))
-        s += 1
-    }
-    var u = 0
-    while u < size {
-        let sym = symbols[u]
-        c.states[cumul[sym]] = size + u
-        cumul[sym] = cumul[sym] + 1
-        u += 1
-    }
+    var bits: List<Int> = []
+    var places: List<Int> = []
+    var firsts: List<Int> = []
     var total = 0
-    s = 0
-    while s < probs.count {
-        let p = probs[s]
+    for p in probs {
+        firsts.add(total)
         if p == 0 {
-            c.deltaBits.add(((log + 1) << 16) - size)
-            c.deltaFind.add(0)
+            bits.add(((log + 1) << 16) - size)
+            places.add(0)
         } else if p == -1 or p == 1 {
-            c.deltaBits.add((log << 16) - size)
-            c.deltaFind.add(total - 1)
+            bits.add((log << 16) - size)
+            places.add(total - 1)
             total += 1
         } else {
-            let maxBitsOut = log - highBit(p - 1)
-            let minStatePlus = p << maxBitsOut
-            c.deltaBits.add((maxBitsOut << 16) - minStatePlus)
-            c.deltaFind.add(total - p)
+            let most = log - topBit(p - 1)
+            bits.add((most << 16) - (p << most))
+            places.add(total - p)
             total += p
         }
-        s += 1
     }
-    return c
-}
-
-class FseEncState(internal coder: FseCoder) {
-    internal var state: Int = 0
-
-    internal fun start(symbol: Int) {
-        let nbBitsOut = (coder.deltaBits[symbol] + (1 << 15)) >> 16
-        let value = (nbBitsOut << 16) - coder.deltaBits[symbol]
-        state = coder.states[(value >> nbBitsOut) + coder.deltaFind[symbol]]
+    bits.__addCopies(0, 64 - bits.count)
+    places.__addCopies(0, 64 - places.count)
+    var states: List<u16> = []
+    states.__addCopies(u16(0), 512)
+    for u in 0..<size {
+        let s = symbols[u]
+        states[firsts[s]] = u16(size + u)
+        firsts[s] += 1
     }
-
-    internal fun encode(w: BackWriter, symbol: Int) {
-        let nbBitsOut = (state + coder.deltaBits[symbol]) >> 16
-        w.add(state, nbBitsOut)
-        state = coder.states[(state >> nbBitsOut) + coder.deltaFind[symbol]]
-    }
-
-    internal fun flush(w: BackWriter) {
-        w.add(state, coder.log)
-    }
-}
-
-// A table for a kind of code: predefined, one symbol (RLE) or described
-// (FSE), whichever costs the fewest bits; its mode, description and coder.
-value SeqTable(mode: Int, description: Bytes, coder: FseCoder)
-
-fun chooseTable(codes: List<Int>, symbols: Int, defaults: List<Int>, defaultLog: Int, maxLog: Int): SeqTable {
-    var counts: List<Int> = []
-    var k = 0
-    while k < symbols {
-        counts.add(0)
-        k += 1
-    }
-    for c in codes {
-        counts[c] = counts[c] + 1
-    }
-    var distinct = 0
-    var only = 0
-    k = 0
-    while k < symbols {
-        if counts[k] > 0 {
-            distinct += 1
-            only = k
-        }
-        k += 1
-    }
-    if distinct == 1 and codes.count > 2 {
-        var probs: List<Int> = []
-        k = 0
-        while k <= only {
-            probs.add(if k == only { 1 } else { 0 })
-            k += 1
-        }
-        return SeqTable(1, Bytes.of([u8(only)]), fseCoder(probs, 0))
-    }
-    let predefinedCost = tableCost(counts, defaults, defaultLog)
-    if codes.count < 16 {
-        return SeqTable(0, Bytes.empty(), fseCoder(defaults, defaultLog))
-    }
-    var log = highBit(codes.count - 1) + 1
-    let least = highBit(distinct) + 2
-    if log < least {
-        log = least
-    }
-    if log < 5 {
-        log = 5
-    }
-    if log > maxLog {
-        log = maxLog
-    }
-    let norm = normalized(counts, codes.count, log)
-    let description = describeFse(norm, log)
-    let cost = tableCost(counts, norm, log) + description.count * 8 * 256
-    if cost < predefinedCost {
-        return SeqTable(2, description, fseCoder(norm, log))
-    }
-    return SeqTable(0, Bytes.empty(), fseCoder(defaults, defaultLog))
+    return Coder(log, states as States, bits as Moves, places as Moves)
 }
 
 // About log2(x) times 256.
 fun log256(x: Int): Int {
-    let hb = highBit(x)
+    let hb = topBit(x)
     return hb * 256 + ((x << 8) >> hb) - 256
 }
 
@@ -1267,10 +816,9 @@ fun normalized(counts: List<Int>, total: Int, log: Int): List<Int> {
     return out
 }
 
-// The description of an FSE table as the reader takes it.
-fun describeFse(norm: List<Int>, log: Int): Bytes {
-    let w = BackWriter()
-    w.add(log - 5, 4)
+// Writes the description of an FSE table as the reader takes it.
+fun describe(out: inout List<u8>, w: Stream, norm: List<Int>, log: Int) {
+    put(&out, w, log - 5, 4)
     let size = 1 << log
     var remaining = size + 1
     var threshold = size
@@ -1283,15 +831,11 @@ fun describeFse(norm: List<Int>, log: Int): Bytes {
             while symbol < norm.count and norm[symbol] == 0 {
                 symbol += 1
             }
-            while symbol >= start + 24 {
-                start += 24
-                w.add(0xFFFF, 16)
-            }
             while symbol >= start + 3 {
                 start += 3
-                w.add(3, 2)
+                put(&out, w, 3, 2)
             }
-            w.add(symbol - start, 2)
+            put(&out, w, symbol - start, 2)
         }
         var count = norm[symbol]
         symbol += 1
@@ -1301,283 +845,250 @@ fun describeFse(norm: List<Int>, log: Int): Bytes {
         if count >= threshold {
             count += max
         }
-        w.add(count, if count < max { nbBits - 1 } else { nbBits })
+        put(&out, w, count, if count < max { nbBits - 1 } else { nbBits })
         previousZero = count == 1
         while remaining < threshold {
             nbBits -= 1
             threshold = threshold >> 1
         }
     }
-    return w.bytes()
+    close(&out, w)
 }
 
-// The sequences of a block: the table modes, their descriptions and the
-// stream, last sequence first.
-fun sequenceStream(enc: SeqEncoder): Bytes {
-    let lb = llBase()
-    let lbits = llBits()
-    let mb = mlBase()
-    let mbits = mlBits()
-    let n = enc.lits.count
-    var llCodes: List<Int> = []
-    var mlCodes: List<Int> = []
-    var ofCodes: List<Int> = []
-    var k = 0
-    while k < n {
-        llCodes.add(codeOf(lb, enc.lits[k]))
-        mlCodes.add(codeOf(mb, enc.lengths[k]))
-        ofCodes.add(highBit(enc.offsets[k]))
-        k += 1
+// ---------------------------------------------------------------------
+// Sequences
+
+// A table for one kind of code, with how often it takes each symbol to come.
+value Chosen(probs: List<Int>, coder: Coder)
+
+lazy let LL_CODER: Chosen = Chosen(LL_USUAL, coderOf(LL_USUAL, 6))
+lazy let ML_CODER: Chosen = Chosen(ML_USUAL, coderOf(ML_USUAL, 6))
+lazy let OF_CODER: Chosen = Chosen(OF_USUAL, coderOf(OF_USUAL, 5))
+
+// The codes of the runs below 64 and of the matches below 128 + 3.
+lazy let LL_CODES: List<u8> = List.generate(64) { codeOf(LL_LEAST, it) }
+lazy let ML_CODES: List<u8> = List.generate(128) { codeOf(ML_LEAST, it + 3) }
+
+// The code of `value`: the last one whose least number is not above it.
+fun codeOf(least: List<Int>, value: Int): u8 {
+    var s = least.count - 1
+    while least[s] > value {
+        s -= 1
     }
-    let llTable = chooseTable(llCodes, 36, llDefault(), 6, 9)
-    let ofTable = chooseTable(ofCodes, 32, ofDefault(), 5, 8)
-    let mlTable = chooseTable(mlCodes, 53, mlDefault(), 6, 9)
-    let head = ByteBuffer()
-    head.add(u8((llTable.mode << 6) | (ofTable.mode << 4) | (mlTable.mode << 2)))
-    head.addBytes(llTable.description)
-    head.addBytes(ofTable.description)
-    head.addBytes(mlTable.description)
-    let w = BackWriter()
-    let ml = FseEncState(mlTable.coder)
-    let of = FseEncState(ofTable.coder)
-    let ll = FseEncState(llTable.coder)
-    let lastAt = n - 1
-    ml.start(mlCodes[lastAt])
-    of.start(ofCodes[lastAt])
-    ll.start(llCodes[lastAt])
-    w.add(enc.lits[lastAt] - lb[llCodes[lastAt]], lbits[llCodes[lastAt]])
-    w.add(enc.lengths[lastAt] - mb[mlCodes[lastAt]], mbits[mlCodes[lastAt]])
-    w.add(enc.offsets[lastAt], ofCodes[lastAt])
-    var i = n - 2
-    while i >= 0 {
-        of.encode(w, ofCodes[i])
-        ml.encode(w, mlCodes[i])
-        ll.encode(w, llCodes[i])
-        w.add(enc.lits[i] - lb[llCodes[i]], lbits[llCodes[i]])
-        w.add(enc.lengths[i] - mb[mlCodes[i]], mbits[mlCodes[i]])
-        w.add(enc.offsets[i], ofCodes[i])
-        i -= 1
-    }
-    ml.flush(w)
-    of.flush(w)
-    ll.flush(w)
-    head.addBytes(w.close())
-    return head.toBytes()
+    return u8(s)
 }
 
-// The literals section of `lits` Huffman-coded with weights described
-// directly, or empty when raw literals are as small or it cannot be.
-fun huffmanLiterals(lits: Bytes): Bytes {
-    let n = lits.count
-    if n < 64 {
-        return Bytes.empty()
-    }
-    var counts: List<Int> = []
-    var k = 0
-    while k < 129 {
-        counts.add(0)
-        k += 1
-    }
-    var i = 0
-    while i < n {
-        let b = lits.readU8(i)
-        if b > 128 {
-            return Bytes.empty()
+// The table for codes that come `counts` times, `total` in all: the one of
+// the block before, the usual one, a single code or a new one, whichever
+// takes the fewest bits. Writes its description at `p.to`; gives the table
+// and its mode.
+fun choose(
+    p: Packer,
+    out: inout List<u8>,
+    counts: List<Int>,
+    total: Int,
+    usual: Chosen,
+    before: Chosen?,
+    mostLog: Int,
+): (Chosen, Int) {
+    var mode = 0
+    var best = usual
+    var cost = tableCost(counts, usual.probs, usual.coder.log)
+    if before != null {
+        let c = tableCost(counts, before.probs, before.coder.log)
+        if c < cost {
+            best = before
+            cost = c
+            mode = 3
         }
-        counts[b] = counts[b] + 1
-        i += 1
     }
-    var maxSymbol = 128
-    while counts[maxSymbol] == 0 {
-        maxSymbol -= 1
+    var only = 0
+    while counts[only] == 0 {
+        only += 1
+    }
+    if counts[only] == total {
+        if total <= 2 or cost <= 8 * 256 {
+            return (best, mode)
+        }
+        out[p.to] = u8(only)
+        p.to += 1
+        var probs: List<Int> = []
+        probs.__addCopies(0, only)
+        probs.add(1)
+        return (Chosen(probs, coderOf(probs, 0)), 1)
+    }
+    if total < 16 {
+        return (best, mode)
     }
     var distinct = 0
     for c in counts {
-        if c > 0 {
-            distinct += 1
-        }
+        distinct += if c > 0 { 1 } else { 0 }
     }
-    if distinct < 2 {
-        return Bytes.empty()
+    let log = clamp(topBit(total - 1) + 1, max(5, topBit(distinct) + 2), mostLog)
+    let norm = normalized(counts, total, log)
+    let s = Stream(p.to)
+    describe(&out, s, norm, log)
+    if tableCost(counts, norm, log) + (s.to - p.to) * 8 * 256 < cost {
+        p.to = s.to
+        return (Chosen(norm, coderOf(norm, log)), 2)
     }
-    let lengths = huffmanLengths(counts, 11)
-    var maxBits = 0
-    for l in lengths {
-        if l > maxBits {
-            maxBits = l
-        }
-    }
-    // Codes as the reader lays out its table: by weight, then by symbol.
-    var codes: List<Int> = []
-    for _ in lengths {
-        codes.add(0)
-    }
-    var at = 0
-    var w = 1
-    while w <= maxBits {
-        var sym = 0
-        while sym <= maxSymbol {
-            if lengths[sym] > 0 and maxBits + 1 - lengths[sym] == w {
-                codes[sym] = at >> (w - 1)
-                at += 1 << (w - 1)
-            }
-            sym += 1
-        }
-        w += 1
-    }
-    let tree = ByteBuffer()
-    tree.add(u8(127 + maxSymbol))
-    var s = 0
-    while s < maxSymbol {
-        let hi = weightOf(lengths[s], maxBits)
-        let lo = if s + 1 < maxSymbol { weightOf(lengths[s + 1], maxBits) } else { 0 }
-        tree.add(u8((hi << 4) | lo))
-        s += 2
-    }
-    let body = ByteBuffer()
-    body.addBytes(tree.toBytes())
-    let single = n <= 1023
-    if single {
-        body.addBytes(huffmanWrite(lits, 0, n, lengths, codes))
-    } else {
-        let each = (n + 3) / 4
-        let s1 = huffmanWrite(lits, 0, each, lengths, codes)
-        let s2 = huffmanWrite(lits, each, 2 * each, lengths, codes)
-        let s3 = huffmanWrite(lits, 2 * each, 3 * each, lengths, codes)
-        let s4 = huffmanWrite(lits, 3 * each, n, lengths, codes)
-        if s1.count > 65535 or s2.count > 65535 or s3.count > 65535 {
-            return Bytes.empty()
-        }
-        body.add(u8(s1.count & 255))
-        body.add(u8(s1.count >> 8))
-        body.add(u8(s2.count & 255))
-        body.add(u8(s2.count >> 8))
-        body.add(u8(s3.count & 255))
-        body.add(u8(s3.count >> 8))
-        body.addBytes(s1)
-        body.addBytes(s2)
-        body.addBytes(s3)
-        body.addBytes(s4)
-    }
-    let compressed = body.count
-    let format = if single and compressed <= 1023 { 0 } else if n <= 1023 and compressed <= 1023 { 1 } else if n < 16384 and compressed < 16384 { 2 } else { 3 }
-    if single and format != 0 {
-        return Bytes.empty()
-    }
-    let bitsEach = if format <= 1 { 10 } else if format == 2 { 14 } else { 18 }
-    let header = if format <= 1 { 3 } else if format == 2 { 4 } else { 5 }
-    if compressed + header >= n + (if n < 32 { 1 } else if n < 4096 { 2 } else { 3 }) {
-        return Bytes.empty()
-    }
-    let v = 2 | (format << 2) | (n << 4) | (compressed << (4 + bitsEach))
-    let out = ByteBuffer()
-    var b = 0
-    while b < header {
-        out.add(u8((v >> (8 * b)) & 255))
-        b += 1
-    }
-    out.addBytes(body.toBytes())
-    return out.toBytes()
+    return (best, mode)
 }
 
-fun weightOf(length: Int, maxBits: Int): Int = if length == 0 { 0 } else { maxBits + 1 - length }
+// Writes the sequences of the block after its literals.
+fun writeSequences(p: Packer, seqs: List<u64>, out: inout List<u8>) {
+    let n = p.seqCount
+    if n < 128 {
+        out[p.to] = u8(n)
+        p.to += 1
+    } else if n < 0x7F00 {
+        out[p.to] = u8((n >> 8) + 128)
+        out[p.to + 1] = u8(n & 255)
+        p.to += 2
+    } else {
+        out[p.to] = 255
+        putLittle(&out, p.to + 1, n - 0x7F00, 2)
+        p.to += 3
+    }
+    if n == 0 {
+        return
+    }
+    let runCodes = LL_CODES
+    let lengthCodes = ML_CODES
+    // The three codes of each sequence, in one number.
+    var codes: List<u32> = []
+    codes.__addUnset(n, u32(0))
+    var lls: List<Int> = []
+    var mls: List<Int> = []
+    var ofs: List<Int> = []
+    lls.__addCopies(0, 64)
+    mls.__addCopies(0, 64)
+    ofs.__addCopies(0, 64)
+    for i in 0..<n {
+        let q = seqs[i]
+        let run = Int(q % 1048576)
+        let length = Int(q / 1048576 % 1048576) - 3
+        let ll = if run < 64 { Int(runCodes[run]) } else { topBit(run) + 19 }
+        let ml = if length < 128 { Int(lengthCodes[length]) } else { topBit(length) + 36 }
+        let of = topBit(Int(q >> 40))
+        lls[ll % 64] += 1
+        mls[ml % 64] += 1
+        ofs[of % 64] += 1
+        codes[i] = u32.wrapping(ll | (ml << 8) | (of << 16))
+    }
+    let modes = p.to
+    p.to += 1
+    let (llTable, llMode) = choose(p, &out, lls, n, LL_CODER, p.known.literals, 9)
+    let (ofTable, ofMode) = choose(p, &out, ofs, n, OF_CODER, p.known.offsets, 8)
+    let (mlTable, mlMode) = choose(p, &out, mls, n, ML_CODER, p.known.matches, 9)
+    out[modes] = u8((llMode << 6) | (ofMode << 4) | (mlMode << 2))
+    p.known.literals = llTable
+    p.known.offsets = ofTable
+    p.known.matches = mlTable
+    p.to = putSequences(seqs, codes, n, llTable.coder, ofTable.coder, mlTable.coder, &out, p.to)
+}
 
-// Huffman codes of `lits[from..<until]`, the last written first, so that
-// the reader, going backwards, meets the first first.
-fun huffmanWrite(lits: Bytes, from: Int, until: Int, lengths: List<Int>, codes: List<Int>): Bytes {
-    let w = BackWriter()
-    var i = until - 1
-    while i >= from {
-        let b = lits.readU8(i)
-        w.add(codes[b], lengths[b])
+type Kinds = List<u64> where it.count == 64
+
+// For each code its number of bits, and from bit 8 its least number.
+lazy let LL_KINDS: Kinds = kindBits(LL_LEAST, LL_EXTRA)
+lazy let ML_KINDS: Kinds = kindBits(ML_LEAST, ML_EXTRA)
+
+fun kindBits(least: List<Int>, extra: List<Int>): Kinds {
+    var out: List<u64> = []
+    for s in 0..<least.count {
+        out.add(u64((least[s] << 8) | extra[s]))
+    }
+    out.__addCopies(u64(0), 64 - out.count)
+    return out as Kinds
+}
+
+// Writes the stream of the sequences, the last one first; gives where it
+// ends.
+fun putSequences(
+    seqs: List<u64>,
+    codes: List<u32>,
+    n: Int,
+    lls: Coder,
+    ofs: Coder,
+    mls: Coder,
+    out: inout List<u8>,
+    start: Int,
+): Int {
+    // What the bits of a run and of a match's length are, by their codes:
+    // how many there are, and the least number.
+    let llKinds = LL_KINDS
+    let mlKinds = ML_KINDS
+    let llStates = lls.states
+    let mlStates = mls.states
+    let ofStates = ofs.states
+    let llBits = lls.bits
+    let mlBits = mls.bits
+    let ofBits = ofs.bits
+    let llPlaces = lls.places
+    let mlPlaces = mls.places
+    let ofPlaces = ofs.places
+    let lastOut = out.count - 8
+    var at = start
+    var bits: u64 = 0
+    var held: u64 = 0
+    let last = Int(codes[n - 1])
+    var ll = u64(lls.start(last % 64))
+    var ml = u64(mls.start(last / 256 % 64))
+    var of = u64(ofs.start(last / 65536 % 64))
+    var i = n - 1
+    require(at >= 0)
+    while i >= 0 {
+        let q = seqs[i]
+        let c = Int(codes[i])
+        let llCode = c % 64
+        let mlCode = c / 256 % 64
+        let ofCode = c / 65536 % 64
+        if i < n - 1 {
+            let n1 = given(of, ofBits[ofCode])
+            bits = bits | (lowest(of, n1) << (held % 64))
+            held = held.wrappingAdd(n1)
+            of = u64(ofStates[nextPlace(of, n1, ofPlaces[ofCode])])
+            let n2 = given(ml, mlBits[mlCode])
+            bits = bits | (lowest(ml, n2) << (held % 64))
+            held = held.wrappingAdd(n2)
+            ml = u64(mlStates[nextPlace(ml, n2, mlPlaces[mlCode])])
+            let n3 = given(ll, llBits[llCode])
+            bits = bits | (lowest(ll, n3) << (held % 64))
+            held = held.wrappingAdd(n3)
+            ll = u64(llStates[nextPlace(ll, n3, llPlaces[llCode])])
+        }
+        let run = llKinds[llCode]
+        bits = bits | ((q % 1048576).wrappingSub(run / 256) << (held % 64))
+        held = held.wrappingAdd(run % 64)
+        require(at <= lastOut, "no room")
+        out.store(at, bytesOf(bits))
+        at += Int(held % 64 / 8)
+        bits = bits >> (held & 56)
+        held = held % 8
+        let length = mlKinds[mlCode]
+        bits = bits | ((q / 1048576 % 1048576).wrappingSub(length / 256) << held)
+        held = held.wrappingAdd(length % 64)
+        bits = bits | (lowest(q >> 40, u64(ofCode)) << (held % 64))
+        held = held.wrappingAdd(u64(ofCode))
+        require(at <= lastOut, "no room")
+        out.store(at, bytesOf(bits))
+        at += Int(held % 64 / 8)
+        bits = bits >> (held & 56)
+        held = held % 8
         i -= 1
     }
-    return w.close()
+    let s = Stream(at)
+    s.bits = bits
+    s.held = held
+    put(&out, s, Int(ml), mls.log)
+    put(&out, s, Int(of), ofs.log)
+    put(&out, s, Int(ll), lls.log)
+    put(&out, s, 1, 1)
+    close(&out, s)
+    return s.to
 }
 
-// Code lengths of a Huffman code for `counts` of at most `limit` bits;
-// zero for symbols that do not occur. Counts are halved until the code
-// fits.
-fun huffmanLengths(counts: List<Int>, limit: Int): List<Int> {
-    var weights = counts
-    while true {
-        let lengths = huffmanTree(weights)
-        var max = 0
-        for l in lengths {
-            if l > max {
-                max = l
-            }
-        }
-        if max <= limit {
-            return lengths
-        }
-        var k = 0
-        while k < weights.count {
-            if weights[k] > 0 {
-                weights[k] = (weights[k] + 1) / 2
-            }
-            k += 1
-        }
-    }
-    return []
-}
-
-fun huffmanTree(counts: List<Int>): List<Int> {
-    // Nodes: leaves first, then the joined ones; each with its parent.
-    var weight: List<Int> = []
-    var parent: List<Int> = []
-    var live: List<Int> = []
-    var k = 0
-    while k < counts.count {
-        weight.add(counts[k])
-        parent.add(-1)
-        if counts[k] > 0 {
-            live.add(k)
-        }
-        k += 1
-    }
-    while live.count > 1 {
-        var a = 0
-        var b = 1
-        if weight[live[b]] < weight[live[a]] {
-            a = 1
-            b = 0
-        }
-        var j = 2
-        while j < live.count {
-            let wj = weight[live[j]]
-            if wj < weight[live[a]] {
-                b = a
-                a = j
-            } else if wj < weight[live[b]] {
-                b = j
-            }
-            j += 1
-        }
-        let node = weight.count
-        weight.add(weight[live[a]] + weight[live[b]])
-        parent.add(-1)
-        parent[live[a]] = node
-        parent[live[b]] = node
-        let hi = if a > b { a } else { b }
-        let lo = if a > b { b } else { a }
-        _ = live.removeAt(hi)
-        _ = live.removeAt(lo)
-        live.add(node)
-    }
-    var lengths: List<Int> = []
-    k = 0
-    while k < counts.count {
-        var depth = 0
-        if counts[k] > 0 {
-            var p = parent[k]
-            while p >= 0 {
-                depth += 1
-                p = parent[p]
-            }
-        }
-        lengths.add(depth)
-        k += 1
-    }
-    return lengths
-}
+// The lowest `n` bits of `x`, `n` being below 64.
+@Inline
+fun lowest(x: u64, n: u64): u64 = x & (u64(1) << (n % 64)).wrappingSub(1)

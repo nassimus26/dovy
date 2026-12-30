@@ -23,6 +23,14 @@ internal fun zeroBytes(x: u64): Int
     return Int(zeroBits(x) / 8 % 32)
 }
 
+// The same for `compress.brotli`.
+@Inline
+pub fun __zeroBytes(x: u64): Int
+    ensures 0 <= result and result <= 31
+{
+    return zeroBytes(x)
+}
+
 // The codes of a block's symbols: for the symbol `s`, `words[s]` is its
 // code, the first bit lowest, and `sizes[s]` its number of bits.
 //
@@ -36,7 +44,7 @@ internal fun makeCode(
     sizes: inout List<u8>,
     words: inout List<Int>,
 ) {
-    // The symbols that come, the rarest first: 512 times how often, and the
+    // The symbols that come, the rarest first: 1024 times how often, and the
     // symbol.
     var leaves: List<Int> = []
     leaves.__addUnset(count, 0)
@@ -46,7 +54,7 @@ internal fun makeCode(
         sizes[s] = 0
         words[s] = 0
         let f = freqs[s]
-        leaves[n] = f * 512 + s
+        leaves[n] = f * 1024 + s
         highest = max(highest, f)
         n += if f > 0 then 1 else 0
     }
@@ -54,7 +62,7 @@ internal fun makeCode(
         return
     }
     if n == 1 {
-        sizes[leaves[0] % 512] = 1
+        sizes[leaves[0] % 1024] = 1
         return
     }
     leaves = sorted(leaves, n, highest)
@@ -73,8 +81,8 @@ internal fun makeCode(
     for k in 0..<n - 1 {
         var weight = 0
         for _ in 0..<2 {
-            if leaf < n and (node >= k or leaves[leaf] / 512 <= weights[node]) {
-                weight += leaves[leaf] / 512
+            if leaf < n and (node >= k or leaves[leaf] / 1024 <= weights[node]) {
+                weight += leaves[leaf] / 1024
                 leaf += 1
                 kids[k] += 1
             } else {
@@ -134,7 +142,7 @@ internal fun makeCode(
     var d = most
     while d > 0 {
         for _ in 0..<counts[d] {
-            sizes[leaves[i] % 512] = u8(d)
+            sizes[leaves[i] % 1024] = u8(d)
             i += 1
         }
         d -= 1
@@ -155,6 +163,17 @@ internal fun makeCode(
     }
 }
 
+// The same for `compress.brotli`.
+pub fun __makeCode(
+    freqs: List<Int>,
+    count: Int,
+    most: Int,
+    sizes: inout List<u8>,
+    words: inout List<Int>,
+) {
+    makeCode(freqs, count, most, &sizes, &words)
+}
+
 // The lowest `n` bits of `x` the other way round, for `n` up to 16.
 internal fun reversed(x: Int, n: Int): Int {
     var v = x
@@ -172,8 +191,8 @@ fun sorted(leaves: List<Int>, n: Int, highest: Int): List<Int> {
     var from = leaves
     var to: List<Int> = []
     to.__addUnset(leaves.count, 0)
-    var shift = 9
-    while highest >> (shift - 9) > 0 {
+    var shift = 10
+    while highest >> (shift - 10) > 0 {
         var places = Array<Int, 256>.filled(0)
         for i in 0..<n {
             places[(from[i] >> shift) % 256] += 1

@@ -588,7 +588,7 @@ internal class Writer() {
 
 // The eight bytes of `bits`, the lowest first.
 @Inline
-fun bytesOf(bits: u64): Simd<u8, 8> = Simd.of([
+internal fun bytesOf(bits: u64): Simd<u8, 8> = Simd.of([
     u8.wrapping(bits >> 0),
     u8.wrapping(bits >> 8),
     u8.wrapping(bits >> 16),

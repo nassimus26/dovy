@@ -1,0 +1,11 @@
+page: true 8%
+page, noise, page: true 54%
+noise: true 100%
+one byte: true 0%
+large: true 7%
+0 wrong of 1800
+0 cut streams accepted
+06: read 0
+3b: read 0
+7b: compress: Brotli padding bits are not zero
+true
