@@ -1435,7 +1435,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             let kept = if call == 1 then self.keptElement(e, exprs) else -1
             // Nothing a closed callee runs lets go of an element.
             let peeked = kept < 0 and closed and call == 1 and self.glances(e)
-            var v = if kept >= 0 then self.lendElement(kept, body.exprs[e].items[0], isProved(e)) else if peeked then self.glance(e) else if call == 2 then argumentApart(e) else expr(e)
+            var v = if kept >= 0 then self.lendElement(kept, body.exprs[e].items[0], isProved(e)) else if peeked then self.glance(e) else if call == 2 and not called.contains(e) then argumentApart(e) else expr(e)
             // A `let` or a parameter nothing can reassign keeps its value
             // whatever the later expressions do.
             var laterWrites = false

@@ -1,0 +1,9 @@
+the only name 2, long enoughmore of 2, long enough
+the only name 9, long enoughmore of 9, long enough
+Bag(items=[Full(name=the name of number 5 in a long text!1, more=[part one of 5, long enough, b])])
+Bag(items=[Full(name=the name of number 3 in a long textFull(name=the name of number 5 in a long text!1, more=[part one of 5, long enough, b]), more=[the name of number 3 in a long text])])
+[key number 0 which is long: [key number 0 which is long, value 0 which is long too], key number 1 which is long: [key number 1 which is long, value 1 which is long too], key number 2 which is long: [key number 2 which is long, value 2 which is long too], key number 9 which is long: [key number 9 which is long, value 9 which is long too], key number 5 which is long: [key number 5 which is long, value 5 which is long too], key number 3 which is long: [key number 3 which is long, value 3 which is long too]]
+Bag(items=[a long text to be read latera long text to be read lateranother long text, later, another long text, latera long text to be read lateranother long text, later])
+Bag(items=[another long text, latera long text to be read lateranother long text, later1])
+Bag(items=[(a pair with a long text1, [and a list with one])])
+Bag(items=[(a pair with a long text11, [and a list with one])])

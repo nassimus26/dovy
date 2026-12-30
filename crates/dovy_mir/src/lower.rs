@@ -2646,7 +2646,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             let v = match kept {
                 Some((r, index)) => self.lend_element(r, index, self.proved(e)).expect("elements take space"),
                 None if peeked => self.glance(e).expect("elements take space"),
-                None if call == Some(true) => self.argument_apart(e),
+                // What a lambda in this frame reads stays as long as the call.
+                None if call == Some(true) && !self.called.contains(&e) => self.argument_apart(e),
                 None => self.expr(e),
             };
             // A `let` or a parameter nothing can reassign keeps its value
