@@ -1,0 +1,16 @@
+$ dovy check vectors.dovy --facts
+vectors.dovy
+  doubled
+     9  checked  i + 4               needs i <= 9223372036854775803; known: 0 <= i (line 8)
+    10  proved   Simd.load(xs, i)    0 <= i (line 8), i + 4 <= xs.count (line 9)
+    11  proved   xs.store(i, v + v)  0 <= i (line 8), i + 4 <= xs.count (line 9)
+    12  proved   i                   0 <= i (line 8), xs.count <= 9223372036854775807 (line 11), i + 4 <= xs.count (line 11)
+  at
+    16  checked  Simd.load(xs, i)    needs 0 <= i and i + 4 <= xs.count
+  put
+    21  proved   xs.store(i, v)      0 <= i (line 19), i + 4 <= xs.count (line 19)
+    22  checked  xs.store(i + 1, v)  needs -1 <= i and i + 5 <= xs.count; known: 0 <= i (line 19), 0 <= xs.count (line 21), xs.count <= 9223372036854775807 (line 21), i + 4 <= xs.count (line 21)
+    22  proved   i + 1               0 <= i (line 19), xs.count <= 9223372036854775807 (line 21), i + 4 <= xs.count (line 21)
+  main
+    29  checked  put(&xs, 0, v)      needs 0 <= i and i + 4 <= xs.count
+1 file: 9 conditions, 5 proved, 4 checked

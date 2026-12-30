@@ -1,0 +1,94 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The levels of `compress` (17.13) on data longer than what a match can reach
+// back over, a stored block can hold and the first block takes: see
+// `compress_levels.dovy`.
+
+import compress
+
+// Numbers that repeat from a seed.
+class Dice(var state: u64) {
+    internal fun next(below: Int): Int {
+        state = state ^ (state << 13)
+        state = state ^ (state >> 7)
+        state = state ^ (state << 17)
+        return Int(state % u64(below))
+    }
+}
+
+fun main() {
+    kinds()
+    lengths()
+}
+
+// Data of one kind: words, noise, repeats from near and far, runs, or zeros.
+fun made(kind: Int, n: Int, d: Dice): Bytes {
+    var out: List<u8> = []
+    out.reserve(n + 400)
+    while out.count < n {
+        match kind {
+            0    -> out.addAll(
+                ["tea ", "cake ", "jam ", "and ", "a spoon, "][d.next(5)].bytes().toList(),
+            )
+            1    -> out.add(u8(d.next(256)))
+            2    -> {
+                if out.count > 0 and d.next(5) > 1 {
+                    let back = d.next(min(out.count, 1 << d.next(17))) + 1
+                    for _ in 0..<3 + d.next(300) {
+                        out.add(out[out.count - back])
+                    }
+                } else {
+                    for _ in 0..<1 + d.next(40) {
+                        out.add(u8(d.next(256)))
+                    }
+                }
+            }
+            3    -> {
+                let c = u8(d.next(3))
+                for _ in 0..<1 + d.next(700) {
+                    out.add(c)
+                }
+            }
+            else -> out.add(0)
+        }
+    }
+    return Bytes.of(out.take(n))
+}
+
+fun back(data: Bytes, level: Int): Int {
+    let z = compress.deflate(data, level)
+    assert compress.inflate(z).orFail("level $level, ${data.count} bytes") == data
+    // Data that does not compress is stored.
+    assert z.count <= data.count + 5 + 5 * (data.count / 65535)
+    return z.count
+}
+
+fun kinds() {
+    let d = Dice(88172645463325252)
+    for kind in 0..4 {
+        let data = made(kind, 150000, d)
+        let first = back(data, 1)
+        for level in 2..9 {
+            assert back(data, level) <= first + first / 16 + 8, "kind $kind, level $level"
+        }
+        back(data, 0)
+        for level in [-3, 0, 6, 9, 40] {
+            assert compress.gunzip(compress.gzip(data, level)).orFail("gzip") == data
+            assert compress.unzlib(compress.zlib(data, level)).orFail("zlib") == data
+        }
+    }
+    print("kinds")
+}
+
+fun lengths() {
+    let d = Dice(1)
+    let whole = made(2, 140000, d)
+    for n in [32767, 32768, 32769, 32777, 65535, 65536, 65537, 131070, 131071] {
+        for level in [0, 1, 3, 5, 8] {
+            back(whole.slice(0, n), level)
+            back(Bytes.zeros(n), level)
+        }
+    }
+    print("lengths")
+}

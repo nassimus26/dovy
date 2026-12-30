@@ -743,6 +743,7 @@ fn can_fail(ck: &BodyCk) -> bool {
     ck.body.exprs.iter().any(|e| match e.kind {
         ExprKind::Call { func, receiver, .. } => {
             receiver.is_some() && matches!(ck.cx.hir.funcs[func.0 as usize].name.as_str(), "List.get" | "List.set")
+                || is_vector(ck, func)
                 || callers::asks_callers(ck.cx, func)
         }
         ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem, ..)
@@ -751,6 +752,13 @@ fn can_fail(ck: &BodyCk) -> bool {
         ExprKind::Block { ref stmts, .. } => stmts.iter().any(|s| matches!(s, Stmt::CompoundAssign { .. })),
         _ => false,
     })
+}
+
+/// Whether `func` reads or writes a whole vector of a list's elements:
+/// `Simd.load(xs, i)`, `xs.store(i, v)`.
+fn is_vector(ck: &BodyCk, func: FuncId) -> bool {
+    let f = &ck.cx.hir.funcs[func.0 as usize];
+    f.name == "List.store" || f.name == "Simd.load"
 }
 
 fn has_loop(ck: &BodyCk) -> bool {
@@ -1699,7 +1707,17 @@ impl Flow<'_, '_> {
         }
         self.constructed(e, func, args, &v[parts.len() - args.len()..]);
         if on_list && matches!(self.member(func), "get" | "set") && parts.len() > 1 {
-            self.index(e, v[0].clone(), v[1].clone());
+            self.index(e, v[0].clone(), v[1].clone(), 1);
+        }
+        if parts.len() == 3 - usize::from(!on_list) && is_vector(self.ck, func) {
+            let vector = if on_list { self.ck.ty(parts[2]) } else { ty };
+            let list = if on_list { parts[0] } else { self.arg(args, 0) };
+            let at = if on_list { v[1].clone() } else { args.iter().position(|a| a.0 == 1).and_then(|i| v[i].clone()) };
+            let count = self.count_at(list);
+            match self.ck.cx.hir.lanes(vector) {
+                Some(n) => self.index(e, count, at, n),
+                None => self.index(e, None, None, 1),
+            }
         }
         self.called(e, func, args, &v[parts.len() - args.len()..]);
         let olds = if ensures { self.before(func, &all, &mut v) } else { Vec::new() };
@@ -1736,6 +1754,11 @@ impl Flow<'_, '_> {
         }
         let counted = receiver.is_some_and(|r| self.is_counted(self.ck.ty(r)));
         (counted && args.is_empty() && self.member(func) == "count").then(|| v.swap_remove(0))?
+    }
+
+    /// The argument given to the parameter `at`.
+    fn arg(&self, args: &[(usize, ExprId)], at: usize) -> ExprId {
+        args.iter().find(|a| a.0 == at).map_or(args[0].1, |a| a.1)
     }
 
     /// What `a op b` gives, written at `e`, and whether it is proved not
@@ -1842,10 +1865,11 @@ impl Flow<'_, '_> {
     }
 
     /// `xs[i]`, read or written: once it ran, `i` is an index of the list.
-    fn index(&mut self, e: ExprId, count: Option<Linear>, at: Option<Linear>) {
-        let within = count
-            .zip(at)
-            .and_then(|(n, i)| Some(Form::All(vec![Linear::default().at_most(&i, 0)?, i.at_most(&n, -1)?])));
+    /// So are the `n` from `i` on of a vector read or written there.
+    fn index(&mut self, e: ExprId, count: Option<Linear>, at: Option<Linear>, n: u32) {
+        let within = count.zip(at).and_then(|(c, i)| {
+            Some(Form::All(vec![Linear::default().at_most(&i, 0)?, i.at_most(&c, -i128::from(n))?]))
+        });
         self.here(self.ck.body.expr(e).span);
         self.needed(e, "index", within.clone(), "an index of the list");
         if let Some(f) = within {

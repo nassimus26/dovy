@@ -782,7 +782,7 @@ extend FnLower {
             return false
         }
         if name == "store" {
-            self.storeInPlace(block, n, indexE, valueE)
+            self.storeInPlace(e, block, n, indexE, valueE)
             return true
         }
         let iv = expr(indexE)
@@ -799,6 +799,27 @@ extend FnLower {
             replace(p, v, elem)
         }
         return true
+    }
+
+    // `Simd.load(y, i)` for a list a loop writes in place: the range checked
+    // against the count read before the loop, then one read. Null when `e`
+    // is not one.
+    internal fun loadInPlace(e: Int): Val? {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b >= 0 or x.items.count != 2 or not isLoad(x.a) {
+            return null
+        }
+        let first = if x.places[0] == 0 then 0 else 1
+        let list = body.exprs[x.items[first]]
+        if list.kind != E_LOCAL {
+            return null
+        }
+        let block = inPlaceBlock(list.a) ?? return null
+        let n = listCounts[list.a] ?? return null
+        let sv = expr(x.items[1 - first])
+        let so = op(sv, MTy.I64)
+        let start = compute(MTy.I64, Rvalue.Use(so))
+        return self.vectorInPlace(e, block, n, start)
     }
 
     // --------------------------------------------------------------- loops

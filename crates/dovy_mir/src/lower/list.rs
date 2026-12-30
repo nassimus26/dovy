@@ -1223,16 +1223,18 @@ impl FnLower<'_, '_> {
     }
 
     /// What a proved `xs[i]` or `xs[i] = v` calls in place of `func`:
-    /// `List.getUnchecked` or `List.__setUnchecked`.
+    /// `List.getUnchecked` or `List.__setUnchecked`; and `Simd.loadUnchecked`
+    /// for a proved `Simd.load(xs, i)`.
     pub(super) fn without_check(&mut self, func: hir::FuncId) -> hir::FuncId {
         let hir = self.l.hir;
         let place = match hir.func(func).name.as_str() {
             "List.get" => 0,
             "List.set" => 1,
+            "Simd.load" => 2,
             _ => return func,
         };
         let found = self.l.unchecked.get_or_insert_with(|| {
-            ["List.getUnchecked", "List.__setUnchecked"].map(|name| {
+            ["List.getUnchecked", "List.__setUnchecked", "Simd.loadUnchecked"].map(|name| {
                 let at = hir.funcs.iter().position(|f| f.name == name).expect("a member of the prelude");
                 hir::FuncId(at as u32)
             })

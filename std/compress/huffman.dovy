@@ -1,0 +1,155 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The Huffman codes a DEFLATE block is written with.
+
+// How many of the lowest bytes of `x`, which is not 0, are 0: the bits
+// below the lowest one that is set, one of them for each whole byte, added
+// up in the highest byte.
+@Inline
+internal fun zeroBytes(x: u64): Int
+    ensures 0 <= result and result <= 31
+{
+    let below = x.wrappingSub(1) & (x ^ 0xFFFFFFFFFFFFFFFF)
+    let each = below >> 7 & 0x0101010101010101
+    return Int(each.wrappingMul(0x0101010101010101) / 72057594037927936 % 32)
+}
+
+// The codes of a block's symbols: for the symbol `s`, `words[s]` is its
+// code, the first bit lowest, and `sizes[s]` its number of bits.
+//
+// `freqs[s]` says how often each of the `count` symbols comes. No
+// code is longer than `most` bits. The lengths are those of Huffman's tree,
+// but for the few that would be longer than `most`.
+internal fun makeCode(
+    freqs: List<Int>,
+    count: Int,
+    most: Int,
+    sizes: inout List<u8>,
+    words: inout List<Int>,
+) {
+    // The symbols that come, the rarest first: 512 times how often, and the
+    // symbol.
+    var leaves: List<Int> = []
+    for s in 0..<count {
+        sizes[s] = 0
+        words[s] = 0
+        if freqs[s] > 0 {
+            leaves.add(freqs[s] * 512 + s)
+        }
+    }
+    let n = leaves.count
+    if n == 0 {
+        return
+    }
+    if n == 1 {
+        sizes[leaves[0] % 512] = 1
+        return
+    }
+    leaves.sort()
+    // The tree: the two rarest of the leaves and the nodes become one node,
+    // again and again. The nodes come out in order, so both are queues.
+    var weights: List<Int> = []
+    var parents: List<Int> = []
+    weights.__addCopies(0, n - 1)
+    parents.__addCopies(0, n - 1)
+    // Whose child each leaf is does not matter, only how many leaves there
+    // are at each depth: `kids[k]` counts the leaves right below the node k.
+    var kids: List<Int> = []
+    kids.__addCopies(0, n - 1)
+    var leaf = 0
+    var node = 0
+    for k in 0..<n - 1 {
+        var weight = 0
+        for _ in 0..<2 {
+            if leaf < n and (node >= k or leaves[leaf] / 512 <= weights[node]) {
+                weight += leaves[leaf] / 512
+                leaf += 1
+                kids[k] += 1
+            } else {
+                weight += weights[node]
+                parents[node] = k
+                node += 1
+            }
+        }
+        weights[k] = weight
+    }
+    var counts = Array<Int, 64>.filled(0)
+    // From the root down, `weights` becomes the depth of each node.
+    weights[n - 2] = 0
+    counts[1] = kids[n - 2]
+    var k = n - 3
+    while k >= 0 {
+        let depth = min(weights[parents[k]] + 1, 62)
+        weights[k] = depth
+        counts[depth + 1] += kids[k]
+        k -= 1
+    }
+    // Codes that are too long get `most` bits. That overfills the code:
+    // `over` counts by how many codes of `most` bits. Each time, the longest
+    // shorter one moves down one bit, which gives room for others.
+    var total = 0
+    for d in 1..63 {
+        if d > most {
+            counts[most] += counts[d]
+            counts[d] = 0
+        }
+    }
+    for d in 1..most {
+        total += counts[d] << (most - d)
+    }
+    var over = total - (1 << most)
+    while over > 0 {
+        var d = most - 1
+        while counts[d] == 0 {
+            d -= 1
+        }
+        counts[d] -= 1
+        counts[d + 1] += 1
+        over -= 1 << (most - d - 1)
+    }
+    // Room left over by the last move goes to the longest codes.
+    while over < 0 {
+        var d = most
+        while counts[d] == 0 or (1 << (most - d)) > -over {
+            d -= 1
+        }
+        counts[d] -= 1
+        counts[d - 1] += 1
+        over += 1 << (most - d)
+    }
+    // The rarest symbols get the longest codes.
+    var i = 0
+    var d = most
+    while d > 0 {
+        for _ in 0..<counts[d] {
+            sizes[leaves[i] % 512] = u8(d)
+            i += 1
+        }
+        d -= 1
+    }
+    // The codes in order: by length, then by symbol.
+    var next = Array<Int, 17>.filled(0)
+    var code = 0
+    for d in 1..most {
+        next[d] = code
+        code = (code + counts[d]) * 2
+    }
+    for s in 0..<count {
+        let d = Int(sizes[s])
+        if d > 0 {
+            words[s] = reversed(next[d], d)
+            next[d] += 1
+        }
+    }
+}
+
+// The lowest `n` bits of `x` the other way round, for `n` up to 16.
+internal fun reversed(x: Int, n: Int): Int {
+    var v = x
+    v = ((v & 0x5555) << 1) | ((v >> 1) & 0x5555)
+    v = ((v & 0x3333) << 2) | ((v >> 2) & 0x3333)
+    v = ((v & 0x0F0F) << 4) | ((v >> 4) & 0x0F0F)
+    v = ((v & 0x00FF) << 8) | ((v >> 8) & 0x00FF)
+    return v >> (16 - n)
+}

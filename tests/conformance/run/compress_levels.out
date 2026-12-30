@@ -1,0 +1,8 @@
+kinds
+lengths
+fixed 525 655334703 2943370098
+dynamic 2100 3470075740 121572820
+literals 525 655334703 2943370098
+runs 1007 3361863178 1637121446
+compress: the data unpacks to more than 9999 bytes
+true
