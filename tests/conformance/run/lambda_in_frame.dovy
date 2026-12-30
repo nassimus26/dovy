@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a lambda captured lies in its writer's frame when the function it
+// is given to only calls it, and on the heap when it is kept; what it
+// reads stays alive in both cases, whatever the call changes (10.4).
+
+class Node(pub var name: String, pub var next: Node? = null)
+value Order(id: Int, customer: String, items: List<String>, price: Int)
+
+fun apply<T, R>(x: T, f: (T) -> R): R = f(x)
+fun twice(f: () -> Unit) {
+    apply(1) { n -> f() }
+    f()
+}
+fun keep(f: () -> String): List<() -> String> = [f, f]
+fun keep2(f: () -> String): List<() -> String> {
+    let g = f
+    return keep(g)
+}
+fun later(f: () -> Int): Int {
+    let t = async { 5 }
+    return f() + await t
+}
+fun deep(n: Int, s: String, f: (String) -> Int): Int {
+    if n == 0 {
+        return f(s)
+    }
+    return deep(n - 1, s + "x") { t -> f(t) + s.byteCount }
+}
+fun both(f: () -> String, g: () -> String): String = f() + g()
+fun numbers(k: Int, f: shared (Int) -> Int): Seq<Int> = seq {
+    for i in 0..<k {
+        yield(f(i))
+    }
+}
+class Holder(f: () -> String) {
+    pub fun run(): String = f()
+}
+
+fun main() {
+    var orders: List<Order> = []
+    for i in 0..<200 {
+        orders.add(Order(i, "customer number ${i % 7}", ["item $i", "b"], i))
+    }
+    var totals: Map<String, Int> = [:]
+    var lists: Map<String, List<Order>> = [:]
+    for o in orders {
+        let name = o.customer
+        totals.update(name) { n -> (n ?? 0) + o.price }
+        lists.update(name) { xs ->
+            var ys = xs ?? []
+            ys.add(o)
+            ys
+        }
+    }
+    print(totals)
+    print(lists.count)
+    // Changes to the collection the values come from, while they run.
+    var words = ["alpha beta gamma", "delta epsilon zeta"]
+    let w = words[0]
+    apply(1) { n ->
+        words[0] = "replaced by something long"
+        words = []
+        print("$w $n")
+    }
+    for x in ["one long word here", "two long words here"] {
+        apply(x) { y ->
+            words.add(y + x)
+        }
+    }
+    print(words)
+    var node: Node? = Node("first node of the list", Node("second node of the list"))
+    let first = node ?? Node("none")
+    apply(2) { n ->
+        node = null
+        print(first.name + " " + (first.next?.name ?? "") + "$n")
+    }
+    var count = 0
+    twice { count += w.byteCount }
+    print(count)
+    for f in keep({ w + "!" }) {
+        print(f())
+    }
+    for f in keep2({ w + "?" }) {
+        print(f())
+    }
+    print(later { w.byteCount })
+    print(deep(20, "start of a text") { t -> t.byteCount })
+    print(both({ w + "1" }, { w + "2" }))
+    print(numbers(4) { i -> i + w.byteCount }.toList())
+    print(Holder({ w + " held" }).run())
+    var text = "a text that changes"
+    text += " more"
+    let r = catchFailure { apply(3) { n -> if n == 3 then fail("stop $w $text") else n } }
+    match r {
+        Ok(v)  -> print(v)
+        Err(e) -> print("failed: ${e.message}")
+    }
+    print(orders.map { o -> o.price + w.byteCount }.sum())
+    var sorted = orders
+    sorted.sortWith { a, b -> b.price * w.byteCount - a.price * w.byteCount }
+    print(sorted[0].customer)
+}
