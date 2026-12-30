@@ -315,7 +315,8 @@ fun signatureOf(tree: Tree, n: Int): String {
         }
         c = tree.next(c)
     }
-    return parts.join(" ")
+    // A comma after the last parameter says nothing to a caller.
+    return parts.join(" ").replace(" , )", " )")
 }
 
 // The words of a node, without comments.
