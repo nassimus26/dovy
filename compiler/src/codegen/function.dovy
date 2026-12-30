@@ -288,7 +288,19 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
                 out.add(func.params[i])
             }
         }
+        if out.any({ isShort(it) }) {
+            let read = looped(func)
+            out = out.filter { not isShort(it) or not read[it] }
+        }
         return out
+    }
+
+    fun isShort(p: Int): Bool = match func.locals[p] {
+        MTy.Agg(l) -> {
+            let layout = m.program.layouts[l]
+            layout.size <= SHORT_VALUE and layout.refs.isEmpty
+        }
+        else       -> false
     }
 
     // The parameters as the function is defined with them: what it reads

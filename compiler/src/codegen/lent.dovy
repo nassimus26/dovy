@@ -135,6 +135,47 @@ fun onlyRead(program: Program, func: Function): List<Bool> {
     return kept
 }
 
+// The bytes of a parameter without references, such as a point, that is
+// copied when its function starts, if a loop reads it: its parts then stay in registers, where the loop would
+// load them at each turn, two at once from where the caller has just
+// stored them one by one, which the processor waits for.
+internal const SHORT_VALUE: Int = 32
+
+// The locals that a loop of `func` reads, or gives to a function by
+// address.
+internal fun looped(func: Function): List<Bool> {
+    var out: List<Bool> = func.locals.map { false }
+    let all = loops(func)
+    for (b, block) in func.blocks.indexed() {
+        if not all.any({ it.own[b] }) {
+            continue
+        }
+        for s in block.stmts {
+            let used: List<Operand> = match s.kind {
+                Stmt.Assign(_, rv)    -> operandsOf(rv)
+                Stmt.Copy(_, src)     -> [Operand.Copy(src)]
+                Stmt.Call(_, _, args) -> args
+            }
+            for o in used {
+                match o {
+                    Operand.Copy(p) -> {
+                        if not p.deref {
+                            out[p.local] = true
+                        }
+                    }
+                    Operand.Addr(p) -> {
+                        if not p.deref {
+                            out[p.local] = true
+                        }
+                    }
+                    else            -> {}
+                }
+            }
+        }
+    }
+    return out
+}
+
 // The runtime functions that make, join, compare or write texts, or give a
 // list room, and keep no address they are given.
 const FORGETS: List<String> = [

@@ -15,26 +15,29 @@ use dovy_mir::{Abi, Base, Callee, Const, FuncId, Function, Operand, Place, Progr
 /// the call and their number.
 fn each_operand(func: &Function, mut f: impl FnMut(&Operand, Option<(&Callee, usize)>)) {
     for s in func.blocks.iter().flat_map(|b| &b.stmts) {
-        match &s.kind {
-            Stmt::Assign(_, rv) => match rv {
-                Rvalue::Use(a) | Rvalue::Splat(a) | Rvalue::Un(_, _, a, _) | Rvalue::Cast { value: a, .. } => {
-                    f(a, None)
-                }
-                Rvalue::Bin(_, _, a, b, _) | Rvalue::Offset(a, b, _) => {
-                    f(a, None);
-                    f(b, None);
-                }
-                Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c) => {
-                    f(a, None);
-                    f(b, None);
-                    f(c, None);
-                }
-            },
-            Stmt::Copy { .. } => {}
-            Stmt::Call { callee, args, .. } => {
-                for (i, a) in args.iter().enumerate() {
-                    f(a, Some((callee, i)));
-                }
+        operands(&s.kind, &mut f);
+    }
+}
+
+/// [`each_operand`] of one statement.
+fn operands(stmt: &Stmt, mut f: impl FnMut(&Operand, Option<(&Callee, usize)>)) {
+    match stmt {
+        Stmt::Assign(_, rv) => match rv {
+            Rvalue::Use(a) | Rvalue::Splat(a) | Rvalue::Un(_, _, a, _) | Rvalue::Cast { value: a, .. } => f(a, None),
+            Rvalue::Bin(_, _, a, b, _) | Rvalue::Offset(a, b, _) => {
+                f(a, None);
+                f(b, None);
+            }
+            Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c) => {
+                f(a, None);
+                f(b, None);
+                f(c, None);
+            }
+        },
+        Stmt::Copy { .. } => {}
+        Stmt::Call { callee, args, .. } => {
+            for (i, a) in args.iter().enumerate() {
+                f(a, Some((callee, i)));
             }
         }
     }
@@ -105,6 +108,35 @@ fn only_read(program: &Program, func: &Function) -> Vec<bool> {
         }
     });
     kept
+}
+
+/// The bytes of a parameter without references, such as a point, that is
+/// copied when its function starts, if a loop reads it: its parts then stay in registers, where the loop would
+/// load them at each turn, two at once from where the caller has just
+/// stored them one by one, which the processor waits for.
+pub const SHORT: u32 = 32;
+
+/// The locals that a loop of `func` reads, or gives to a function by
+/// address.
+pub fn looped(func: &Function) -> Vec<bool> {
+    let mut out = vec![false; func.locals.len()];
+    let loops = super::wide::loops(func);
+    let mut read = |o: &Operand| {
+        if let Operand::Copy(p) | Operand::Addr(p) = o
+            && let Base::Local(l) = p.base
+        {
+            out[l.0 as usize] = true;
+        }
+    };
+    for (_, b) in func.blocks.iter().enumerate().filter(|(i, _)| loops.iter().any(|(_, own)| own[*i])) {
+        for s in &b.stmts {
+            match &s.kind {
+                Stmt::Copy { src, .. } => read(&Operand::Copy(*src)),
+                _ => operands(&s.kind, |o, _| read(o)),
+            }
+        }
+    }
+    out
 }
 
 /// Whether the runtime function `rt`, which makes, joins, compares or

@@ -190,7 +190,7 @@ pub fn seldom(func: &Function, once: bool) -> Vec<bool> {
 
 /// The loops of `func`: the block each starts at, and which blocks are in
 /// it.
-fn loops(func: &Function) -> Vec<(usize, Vec<bool>)> {
+pub fn loops(func: &Function) -> Vec<(usize, Vec<bool>)> {
     let n = func.blocks.len();
     let next = |b: usize| -> [Option<usize>; 2] {
         match func.blocks[b].term {

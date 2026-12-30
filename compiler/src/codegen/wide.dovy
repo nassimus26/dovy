@@ -27,7 +27,7 @@ internal const WIDE_FEATURES =
 internal enum Form { Only, Base, Wide }
 
 // A loop: the block it starts at, and which blocks are in it.
-class Loop(pub head: Int, pub own: List<Bool>)
+internal class Loop(pub head: Int, pub own: List<Bool>)
 
 // Whether the assignment `dst = rv` computes 32 bytes or more at once, or
 // a product and a sum with one rounding.
@@ -282,7 +282,7 @@ internal fun seldom(func: Function, once: Bool): List<Bool> {
     return out
 }
 
-fun loops(func: Function): List<Loop> {
+internal fun loops(func: Function): List<Loop> {
     var before: List<List<Int>> = []
     // 1: on the way from the entry; 2: done.
     var state: List<Int> = []

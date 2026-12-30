@@ -1325,7 +1325,17 @@ impl<'p> Module<'p> {
         if !read.is_empty() {
             return read;
         }
-        func.params.iter().zip(&self.lent[index as usize]).filter(|(_, lent)| **lent).map(|(p, _)| *p).collect()
+        let lent = func.params.iter().zip(&self.lent[index as usize]).filter(|(_, lent)| **lent).map(|(p, _)| *p);
+        let short = |p: &dovy_mir::LocalId| match func.locals[p.0 as usize] {
+            MTy::Agg(l) => self.program.layout(l).size <= lent::SHORT && self.program.layout(l).refs.is_empty(),
+            _ => false,
+        };
+        let mut lent: Vec<_> = lent.collect();
+        if lent.iter().any(short) {
+            let looped = lent::looped(func);
+            lent.retain(|p| !short(p) || !looped[p.0 as usize]);
+        }
+        lent
     }
 
     /// Whether this object defines the shared data, and with what linkage.
