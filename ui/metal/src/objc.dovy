@@ -195,9 +195,9 @@ pub class Objc(
 
     /// Runs `body` inside an autorelease pool, so what the frame's calls
     /// autoreleased goes when it ends, also when `body` fails. The pools
-    /// of a thread nest, so the task keeps its thread to itself meanwhile:
-    /// `body` should not wait (for a file, a lock or another task), or
-    /// another task may open a pool above this one.
+    /// of a thread nest, so the task keeps its thread to itself meanwhile,
+    /// also while it waits (for a file, a lock or another task): other tasks
+    /// then run on other threads.
     pub fun pool<T>(body: () -> T): T {
         use open = OpenPool(self)
         return body()
