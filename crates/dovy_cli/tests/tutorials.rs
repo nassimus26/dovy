@@ -1627,7 +1627,6 @@ const PRODUCTS: &[Product] = &[
             (
                 "Guides",
                 &[
-                    "jobs",
                     "queues-expiry-counters",
                     "reactive",
                     "history",
@@ -1655,7 +1654,7 @@ const PRODUCTS: &[Product] = &[
         groups: &[
             ("Start here", &["overview", "getting-started"]),
             ("Concepts", &["data-types", "expiry-and-eviction", "transactions-and-scripts"]),
-            ("Guides", &["clusters", "persistence", "caching-in-services", "jobs"]),
+            ("Guides", &["clusters", "persistence", "caching-in-services"]),
             ("Reference", &["commands", "api-reference", "status"]),
         ],
     },
@@ -1713,6 +1712,19 @@ const PRODUCTS: &[Product] = &[
             ("Start here", &["overview", "getting-started"]),
             ("Concepts", &["components-and-state", "focus-and-keyboard", "layout", "styling-and-animation"]),
             ("Guides", &["coming-from-flutter", "rendering", "platforms", "the-web", "testing-and-tools"]),
+            ("Reference", &["api-reference", "status"]),
+        ],
+    },
+    Product {
+        slug: "dovy-flow",
+        dir: "packages/flow/docs",
+        name: "Dovy-Flow",
+        tagline: "Background and scheduled jobs, kept in Dovy-DB or Dovy-Cache and run by workers on any number of machines.",
+        intro: "Dovy-Flow runs the work a program wants done later or regularly. A job is saved with your data, a worker on any machine \
+                takes it, and it runs again when it fails or when its worker dies. There is no server to install for it.",
+        groups: &[
+            ("Start here", &["overview", "getting-started"]),
+            ("Guides", &["jobs", "on-dovy-cache"]),
             ("Reference", &["api-reference", "status"]),
         ],
     },
@@ -1953,6 +1965,14 @@ const SECTION_PAGES: &[SectionPage] = &[
         title: "Dovy-UI: one native UI toolkit for desktop, web and mobile",
         description: "Dovy-UI is a reactive UI toolkit written in Dovy that draws the same responsive interface on macOS, Windows, Linux, the web, iOS and Android, on its own GPU renderer, with each platform's accessibility.",
         product: Some("dovy-ui"),
+    },
+    SectionPage {
+        file: "dovy-flow.html",
+        source: "ecosystem.html",
+        id: "flow",
+        title: "Dovy-Flow: background and scheduled jobs for Dovy programs",
+        description: "Dovy-Flow runs background and scheduled jobs written in Dovy: saved in your transaction, kept in Dovy-DB or Dovy-Cache, tried again when they fail and taken over when a worker dies, on any number of machines.",
+        product: Some("dovy-flow"),
     },
     SectionPage {
         file: "cross-platform.html",
