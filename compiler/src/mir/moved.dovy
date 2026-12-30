@@ -669,6 +669,16 @@ fun partAt(program: Program, f: Function, held: List<HeldRef>, named: Int, from:
         let dynamic = countsTrait(stmts[end].kind)
         let h = held.find { it.place.offset == p.offset + from.offset and (it.table != null) == dynamic } ?? return null
         gone.add(h)
+        // It may also be an object looked for in a trait value (`x as? T`)
+        // that another variant holds there: its table then goes with it.
+        let whole = if dynamic { null } else { held.find { it.place.offset == p.offset + from.offset and it.table != null } }
+        if whole != null {
+            let table = whole.table?.offset
+            if held.any { it.place.offset == table } {
+                return null
+            }
+            gone.add(whole)
+        }
         offsets.add(p.offset)
         end += 1
     }

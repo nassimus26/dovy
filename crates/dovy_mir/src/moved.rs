@@ -518,6 +518,14 @@ fn part<'a>(
         // Another variant may hold something else at the same place.
         let dynamic = matches!(&stmts[end].kind, Stmt::Call { callee: Callee::Runtime(RuntimeFn::RetainDyn), .. });
         gone.push(held.iter().find(|h| h.at.offset == owner.offset && h.table.is_some() == dynamic)?);
+        // It may also be an object looked for in a trait value (`x as? T`)
+        // that another variant holds there: its table then goes with it.
+        if !dynamic && let Some(h) = held.iter().find(|h| h.at.offset == owner.offset && h.table.is_some()) {
+            if held.iter().any(|o| Some(o.at.offset) == h.table.map(|t| t.offset)) {
+                return None;
+            }
+            gone.push(h);
+        }
         offsets.push(p.offset);
         end += 1;
     }
