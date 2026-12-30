@@ -285,7 +285,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 27.1 The rule | none |
 | 27.2 Targets | none |
 | 27.3 The release backend | run/int_sum_blocks.dovy |
-| 27.4 Checks that cost nothing in hot loops | run/bounded_counters.dovy, run/carried_elements.dovy, run/counted_while.dovy, run/generic_for.dovy, run/index_helpers.dovy, run/list_add_moves.dovy, run/list_element_ranges.dovy, run/loop_index_proven.dovy, run/map_update.dovy, run/small_loops.dovy, run/string_append.dovy, run/sum_blocks.dovy, run/swap_moves.dovy |
+| 27.4 Checks that cost nothing in hot loops | run/bounded_counters.dovy, run/bytes_ends.dovy, run/bytes_in_loops.dovy, run/carried_elements.dovy, run/counted_while.dovy, run/generic_for.dovy, run/index_helpers.dovy, run/known_values.dovy, run/least_of_three.dovy, run/list_add_moves.dovy, run/list_element_ranges.dovy, run/loop_index_proven.dovy, run/loops_by_multiples.dovy, run/loops_compiled_twice.dovy, run/map_update.dovy, run/match_kept.dovy, run/match_lets_go.dovy, run/rows_walked.dovy, run/small_loops.dovy, run/string_append.dovy, run/sum_blocks.dovy, run/swap_moves.dovy |
 | 27.5 SIMD: portable vectors, first class from the first release | run/edit_distance_recognised.dovy, run/extend_traits.dovy, run/simd.dovy, run/simd_auto.dovy, run/simd_bits.dovy, run/simd_choose.dovy, run/simd_compare.dovy, run/simd_convert_lossy.dovy, run/simd_dot_exact.dovy, run/simd_dot_width.dovy, run/simd_fma.dovy, run/simd_gather.dovy, run/simd_gather_outside.dovy, run/simd_lanes.dovy, run/simd_live_lanes.dovy, run/simd_scalar.dovy, run/simd_shuffle_outside.dovy, run/tensor_gemm.dovy, run/tensor_shared_parts.dovy, run/wavefront.dovy, errors/simd.dovy |
 | 27.6 Tensors | run/fused_kernels.dovy, errors/fused.dovy |
 | 27.7 GPU programming | run/gpu_devices.dovy, run/gpu_kernel_variants.dovy, run/gpu_kernels.dovy, run/gpu_math.dovy, run/gpu_ops.dovy, run/gpu_shared.dovy, run/gpu_tape.dovy, run/gpu_tensor.dovy, run/gpu_two_devices.dovy, errors/gpu_kernel_variants.dovy, errors/gpu_kernels.dovy, errors/gpu_ops.dovy |
@@ -293,7 +293,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 27.9 Benchmark gates | none |
 | 27.10 Web and I/O | none |
 | 27.11 What is written where | none |
-| 28.1 Principles | run/for_maps_allocate_nothing.dovy |
+| 28.1 Principles | run/for_indexed.dovy, run/for_maps_allocate_nothing.dovy |
 | 28.2 Traits | run/array_traits.dovy, run/collection_build.dovy, run/collection_traits.dovy, run/growable_insert.dovy, run/list_search.dovy, errors/collection_traits.dovy |
 | 28.3 The collections | run/bytes.dovy, run/changed_inside.dovy, run/collection_build.dovy, run/collection_conversions.dovy, run/collection_literals.dovy, run/collections_cache_pressure.dovy, run/collections_close_whole.dovy, run/collections_keyed.dovy, run/collections_linked.dovy, run/collections_persistent.dovy, run/collections_persistent_split.dovy, run/collections_pool.dovy, run/collections_queues.dovy, run/collections_sorted.dovy, run/collections_sorted_views.dovy, run/collections_special.dovy, run/collections_stopped.dovy, run/collections_trie_views.dovy, run/collections_weak_cache.dovy, run/linked_list_cleared.dovy, run/list_prefetch.dovy, run/lists.dovy, run/map_hash_fails.dovy, run/map_queue.dovy, run/map_slots.dovy, run/map_update.dovy, run/map_update_changed.dovy, run/maps.dovy |
 | 28.4 Thread-safe collections | run/end_closes_replaced.dovy, run/epoch_preempt.dovy, run/map_failing_functions.dovy, run/sync_close_waits.dovy, run/sync_close_waits_inside.dovy, run/sync_collections.dovy, run/sync_concurrent_map_growth.dovy, run/sync_lockfree.dovy, run/sync_map_grows_twice.dovy, run/sync_sorted_order.dovy |
@@ -386,4 +386,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-198 of 379 sections named; 210 programs name no section.
+198 of 379 sections named; 213 programs name no section.

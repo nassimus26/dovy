@@ -644,7 +644,6 @@ struct Rest {
     later: crate::cycles::Blocks,
 }
 
-
 /// How many sites an error return trace keeps.
 pub(crate) const ERR_SITES: usize = 16;
 

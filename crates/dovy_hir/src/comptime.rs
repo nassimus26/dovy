@@ -668,7 +668,10 @@ impl<'h> Interp<'h> {
                     V::Int((l.len() - before) as i128, IntTy::I64)
                 }
                 "__appendInt" => {
-                    let digits = match &arg1 { Some(V::Int(v, _)) => v.to_string(), _ => String::new() };
+                    let digits = match &arg1 {
+                        Some(V::Int(v, _)) => v.to_string(),
+                        _ => String::new(),
+                    };
                     Rc::make_mut(list).extend(digits.bytes().map(|b| V::Int(i128::from(b), IntTy::U8)));
                     V::Int(digits.len() as i128, IntTy::I64)
                 }
