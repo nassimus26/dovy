@@ -83,3 +83,200 @@ test "readers of two keys never see half of a commit, and a reader sees what it 
     assert wrong.load() == 0
     db.close()
 }
+
+test "the rows an index names are held, and follow every commit" {
+    let db = Database.open(spot("span")).must()
+    let low = "I/x/7".bytes()
+    let high = after(low)
+    let base = "R/t/".bytes()
+    db.transact { t ->
+        for i in 1..3 {
+            t.put(low.add(beKey(i)), Bytes.empty())?
+            t.put(base.add(beKey(i)), "row $i".bytes())?
+        }
+        Ok(Unit)
+    }.must()
+    fun now(): List<String?> {
+        let r = db.beginTxn(Isolation.ReadCommitted)
+        let v = r.kvValuesNamed(low, high, base, 100, false, true, false)?.must()
+        let n = r.kvScanPart(low, high, 100, false)?.must()
+        r.txnRollback()
+        assert n?.0?.count == v?.rows?.count
+        assert v?.reached == high
+        return (v?.rows ?? []).map({ it.1.decodeUtf8() })
+    }
+    let all: List<String?> = ["row 1", "row 2", "row 3"]
+    assert now() == all
+    assert now() == all
+    let calls = db.engineCalls()
+    assert now() == all
+    // Asking for the count is a call itself.
+    assert db.engineCalls() - calls == 1
+    db.transact { t -> t.put(base.add(beKey(2)), "two".bytes()) }.must()
+    let two: List<String?> = ["row 1", "two", "row 3"]
+    assert now() == two
+    db.transact { t ->
+        t.put(low.add(beKey(4)), Bytes.empty())?
+        t.put(base.add(beKey(4)), "row 4".bytes())
+    }.must()
+    let four: List<String?> = ["row 1", "two", "row 3", "row 4"]
+    assert now() == four
+    assert now() == four
+    let open = db.beginTxn(Isolation.ReadCommitted)
+    open.kvPut(low.add(beKey(5)), Bytes.empty()).must()
+    open.kvPut(base.add(beKey(5)), "row 5".bytes()).must()
+    assert open.kvValuesNamed(low, high, base, 100, false, true, false)?.must()?.rows?.count == 5
+    assert now() == four
+    open.txnRollback()
+    db.transact { t ->
+        for i in 1..4 {
+            t.delete(low.add(beKey(i)))?
+            t.delete(base.add(beKey(i)))?
+        }
+        Ok(Unit)
+    }.must()
+    assert now() == List<String?>()
+    assert now() == List<String?>()
+    db.close()
+}
+
+test "the rows with the greatest numbers of a unique column are held, and follow every commit" {
+    let db = Database.open(spot("last")).must()
+    let base = "R/1/".bytes()
+    let low = "U/1/id/".bytes()
+    let high = after(low)
+    fun entry(i: Int): Bytes = low.add(Bytes([u8(0), u8(0), u8(0), u8(9), u8(2)])).add(beKey(i ^ (1 << 63)))
+    fun row(i: Int): Bytes = base.add(beKey(1000 + i % 1000000))
+    fun put(ids: List<Int>) {
+        db.transact { t ->
+            for i in ids {
+                t.put(row(i), "row $i".bytes())?
+                t.put(entry(i), beKey(1000 + i % 1000000))?
+            }
+            Ok(Unit)
+        }.must()
+    }
+    fun last(): List<String?> {
+        let r = db.beginTxn(Isolation.ReadCommitted)
+        // Deleted rows may count among the ones asked for.
+        let v = r.kvValuesNamed(low, high, base, 12, true, false, true)?.must()
+        r.txnRollback()
+        let all = (v?.rows ?? []).map({ it.1.decodeUtf8() })
+        return all.slice(max(0, all.count - 3), all.count)
+    }
+    fun rows(ids: List<Int>): List<String?> = ids.map({ i -> "row $i" })
+    put((1..40).toList())
+    for _ in 0..<3 {
+        assert last() == rows([38, 39, 40])
+    }
+    let calls = db.engineCalls()
+    assert last() == rows([38, 39, 40])
+    // Asking for the count is a call itself.
+    assert db.engineCalls() - calls == 1
+    // The next id is held as it is written.
+    put([41])
+    let since = db.engineCalls()
+    assert last() == rows([39, 40, 41])
+    assert db.engineCalls() - since == 1
+    // Ids left out, far away, and in the wrong order.
+    put([44, 43])
+    for _ in 0..<3 {
+        assert last() == rows([41, 43, 44])
+    }
+    put([5000])
+    for _ in 0..<3 {
+        assert last() == rows([43, 44, 5000])
+    }
+    db.transact { t ->
+        t.delete(entry(5000))?
+        t.delete(row(5000))?
+        t.delete(entry(43))?
+        t.delete(row(43))
+    }.must()
+    for _ in 0..<3 {
+        assert last() == rows([40, 41, 44])
+    }
+    // Not before it is committed, and not when it never is.
+    let open = db.beginTxn(Isolation.ReadCommitted)
+    open.kvPut(row(45), "row 45".bytes()).must()
+    open.kvPut(entry(45), beKey(1045)).must()
+    assert last() == rows([40, 41, 44])
+    open.txnRollback()
+    assert last() == rows([40, 41, 44])
+    // The greatest id there is.
+    put([9223372036854775806])
+    for _ in 0..<3 {
+        assert last() == rows([41, 44, 9223372036854775806])
+    }
+    put([9223372036854775807])
+    for _ in 0..<3 {
+        assert last() == rows([44, 9223372036854775806, 9223372036854775807])
+    }
+    // From a number on, and up to one, with those below zero.
+    put((-40..<0).toList())
+    fun part(from: Int, to: Int, n: Int, back: Bool): List<String?> {
+        let r = db.beginTxn(Isolation.ReadCommitted)
+        let v = r.kvValuesNamed(entry(from), after(entry(to)), base, n, back, false, true)?.must()
+        r.txnRollback()
+        return (v?.rows ?? []).map({ it.1.decodeUtf8() })
+    }
+    for _ in 0..<4 {
+        assert part(-3, 9223372036854775807, 6, false) == rows([-3, -2, -1, 1, 2, 3])
+        assert part(-9223372036854775807, 1, 4, true) == rows([-3, -2, -1, 1])
+        assert part(10, 12, 9, false) == rows([10, 11, 12])
+    }
+    let before = db.engineCalls()
+    assert part(-3, 9223372036854775807, 6, false) == rows([-3, -2, -1, 1, 2, 3])
+    assert part(-9223372036854775807, 1, 4, true) == rows([-3, -2, -1, 1])
+    assert db.engineCalls() - before == 1
+    put([0])
+    assert part(-3, 9223372036854775807, 6, false) == rows([-3, -2, -1, 0, 1, 2])
+    db.close()
+}
+
+fun writeTwo(t: any Kv, low: Bytes, base: Bytes, n: Int): Result<Unit, DbError> {
+    for i in [n, n + 1] {
+        t.kvPut(low.add(beKey(i)), Bytes.empty())?
+        t.kvPut(base.add(beKey(i)), "$n".bytes())?
+    }
+    return Ok(Unit)
+}
+
+test "a reader of an index never sees half of a commit" {
+    let db = Database.open(spot("spanrace")).must()
+    let low = "I/x/7".bytes()
+    let high = after(low)
+    let base = "R/t/".bytes()
+    let wrong = Atomic<Int>(0)
+    let stop = Atomic<Bool>(false)
+    // Two rows that always hold the same, under ids that move.
+    db.runStep({ kv -> writeTwo(kv, low, base, 0) }).must()
+    let tasks = TaskScope()
+    for _ in 0..<4 {
+        tasks.spawn {
+            while not stop.load() {
+                let r = db.beginTxn(Isolation.ReadCommitted)
+                let read = r.kvValuesNamed(low, high, base, 100000, false, true, false)?.must()
+                let rows = read?.rows ?? List<(Bytes, Bytes)>()
+                r.txnRollback()
+                if rows.count != 2 or rows[0].1 != rows[1].1 {
+                    _ = wrong.update({ it + 1 })
+                }
+            }
+        }
+    }
+    for n in 1..500 {
+        db.runStep({ kv ->
+            for i in [2 * n - 2, 2 * n - 1] {
+                kv.kvDelete(low.add(beKey(i)))?
+                kv.kvDelete(base.add(beKey(i)))?
+            }
+            writeTwo(kv, low, base, 2 * n)
+        }).must()
+    }
+    stop.store(true)
+    tasks.join()
+    tasks.close()
+    assert wrong.load() == 0
+    db.close()
+}

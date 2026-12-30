@@ -60,6 +60,83 @@ internal fun inOrder(keys: List<MemKey>): List<MemKey> {
     return all.map { keys[it.at] }
 }
 
+// Keys that end in a number that grows need no hash: at most so many kinds.
+const MOST_RUNS: Int = 32
+
+// So far a new id may lie beyond the last one and still be in its run.
+const RUN_GAP: Int = 256
+
+// The places of the rows of one table, or of the entries of a unique whole
+// number, by their ids from `first` on; -1 for an id that has none here.
+internal class RowRun(internal prefix: Bytes, internal first: Int) {
+    internal var places = List<Int>()
+    // The prefix, and zeros to read past its end.
+    let padded: Bytes = prefix.add(beKey(0))
+
+    // The place of the row `id`, or -1.
+    internal fun placeOf(id: Int): Int {
+        // As a difference, a distant id would overflow.
+        return if id >= first and id < first + places.count { places[id - first] } else { -1 }
+    }
+
+    // Whether `id` could be given its place here.
+    internal fun reaches(id: Int): Bool = id >= first and id < first + places.count + RUN_GAP
+
+    internal fun put(id: Int, place: Int) {
+        while first + places.count <= id {
+            places.add(-1)
+        }
+        places[id - first] = place
+    }
+
+    // Whether `key` is of a row of this table.
+    internal fun owns(key: Bytes): Bool {
+        let n = prefix.count
+        if key.count != n + 8 {
+            return false
+        }
+        var i = 0
+        while i + 8 <= n {
+            if key.readI64(i) != padded.readI64(i) {
+                return false
+            }
+            i += 8
+        }
+        return i == n or (key.readI64(i) ^ padded.readI64(i)) << (8 * (i + 8 - n)) == 0
+    }
+}
+
+// Whether `key` is as those of the rows of a table: `R/`, a name, `/` and
+// eight bytes; or as the entries of a unique whole number: `U/`, names, `/`,
+// the length and the kind of the value, and eight bytes.
+internal fun isOfRow(key: Bytes): Bool {
+    let n = key.count
+    if n < 12 or Int(key[1]) != 47 {
+        return false
+    }
+    if Int(key[0]) == 82 {
+        return Int(key[n - 9]) == 47
+    }
+    return n > 16 and Int(key[0]) == 85 and Int(key[n - 9]) == 2 and Int(key[n - 10]) == 9 and Int(key[n - 14]) == 47
+}
+
+// The number at the end of such a key.
+internal fun idOf(key: Bytes): Int {
+    let n = key.readI64(key.count - 8, bigEndian = true)
+    return if Int(key[0]) == 82 { n } else { n ^ (-9223372036854775807 - 1) }
+}
+
+// Whether `prefix` holds names alone, and no value of another column.
+fun isNamed(prefix: Bytes): Bool {
+    let names = if Int(prefix[0]) == 82 { prefix.count } else { prefix.count - 5 }
+    for i in 0..<names {
+        if Int(prefix[i]) == 0 {
+            return false
+        }
+    }
+    return true
+}
+
 internal class MemTable() {
     // By place: the key, and its newest version. A place without a version
     // (`NOTHING`) had its key removed.
@@ -68,7 +145,12 @@ internal class MemTable() {
     internal var values = List<Bytes?>()
     // The next older version, in the lists below, or -1.
     internal var older = List<Int>()
-    internal var placeOf = Map<Bytes, Int>()
+    // Where a key is: in the run of its table, or in `elsewhere`.
+    var elsewhere = Map<Bytes, Int>()
+    var runs = List<RowRun>()
+    // The run used last.
+    var recent = 0
+    var living = 0
     internal var pastStamps = List<Int>()
     internal var pastValues = List<Bytes?>()
     internal var pastOlder = List<Int>()
@@ -76,15 +158,108 @@ internal class MemTable() {
     // in `gone` still to take out.
     internal var chunks = List<MemChunk>()
     internal var settled = 0
+    // Whether a key may have ended: a deletion was written.
+    internal var mayEnd = false
     internal var gone = List<Int>()
+    // The key sought last and where it would be: a read of a span looks for
+    // its beginning several times. No chunk (-1) once the order changed.
+    var sought = Bytes.empty()
+    var soughtChunk = -1
+    var soughtAt = 0
 
-    internal get isEmpty: Bool = placeOf.isEmpty
+    internal get isEmpty: Bool = living == 0
+
+    // The run of the rows whose keys begin with `prefix`.
+    internal fun runOf(prefix: Bytes): RowRun? {
+        for r in runs {
+            if r.prefix == prefix {
+                return r
+            }
+        }
+        return null
+    }
+
+    // The run `key`, which is as a row's, belongs to.
+    fun runFor(key: Bytes): RowRun? {
+        if recent < runs.count and runs[recent].owns(key) {
+            return runs[recent]
+        }
+        for (i, r) in runs.indexed() {
+            if r.owns(key) {
+                recent = i
+                return r
+            }
+        }
+        return null
+    }
+
+    // The place of `key`, or -1.
+    fun placeOf(key: Bytes): Int {
+        if isOfRow(key) {
+            let r = runFor(key)
+            if r != null {
+                let at = r.placeOf(idOf(key))
+                if at >= 0 {
+                    return at
+                }
+            }
+        }
+        return elsewhere[key] ?? -1
+    }
+
+    internal fun has(key: Bytes): Bool = placeOf(key) >= 0
+
+    // Give `key`, which has none, its place.
+    fun place(key: Bytes, at: Int) {
+        living += 1
+        if isOfRow(key) {
+            let id = idOf(key)
+            let r = runFor(key)
+            if r != null {
+                if r.reaches(id) {
+                    r.put(id, at)
+                    return
+                }
+            } else if runs.count < MOST_RUNS and id >= 0 and id < 1 << 62 {
+                let prefix = key.slice(0, key.count - 8)
+                if isNamed(prefix) {
+                    let fresh = RowRun(prefix, id)
+                    fresh.put(id, at)
+                    runs.add(fresh)
+                    return
+                }
+            }
+        }
+        elsewhere[key] = at
+    }
+
+    // Take the place of `key` away; -1 when it had none.
+    fun unplace(key: Bytes): Int {
+        let had = placeOf(key)
+        if had < 0 {
+            return -1
+        }
+        living -= 1
+        let r = if isOfRow(key) { runFor(key) } else { null }
+        if r != null {
+            let id = idOf(key)
+            if r.placeOf(id) >= 0 {
+                r.put(id, -1)
+                return had
+            }
+        }
+        _ = elsewhere.remove(key)
+        return had
+    }
 
     // Add the version of `key` written at `ts`.
     internal fun set(key: Bytes, ts: Int, value: Bytes?) {
-        let had = placeOf[key]
-        if had == null {
-            placeOf[key] = keys.count
+        if value == null {
+            mayEnd = true
+        }
+        let had = placeOf(key)
+        if had < 0 {
+            place(key, keys.count)
             keys.add(key)
             stamps.add(ts)
             values.add(value)
@@ -127,8 +302,11 @@ internal class MemTable() {
 
     // Make the version written at `ts` the only one of `key`.
     internal fun replace(key: Bytes, ts: Int, value: Bytes?) {
-        let had = placeOf[key]
-        if had == null {
+        if value == null {
+            mayEnd = true
+        }
+        let had = placeOf(key)
+        if had < 0 {
             set(key, ts, value)
             return
         }
@@ -138,7 +316,10 @@ internal class MemTable() {
     }
 
     internal fun remove(key: Bytes) {
-        let had = placeOf.remove(key) ?? return
+        let had = unplace(key)
+        if had < 0 {
+            return
+        }
         stamps[had] = NOTHING
         values[had] = null
         older[had] = -1
@@ -149,14 +330,20 @@ internal class MemTable() {
 
     // Whether the newest version of `key` is a deletion, written at `ts`.
     internal fun endsWith(key: Bytes, ts: Int): Bool {
-        let at = placeOf[key] ?? return false
+        let at = placeOf(key)
+        if at < 0 {
+            return false
+        }
         return stamps[at] == ts and values[at] == null
     }
 
     // Forget the versions of `key` that no snapshot from `floor` on reads:
     // those behind the newest one at or before it. Whether there were any.
     internal fun forgetPast(key: Bytes, floor: Int): Bool {
-        let at = placeOf[key] ?? return false
+        let at = placeOf(key)
+        if at < 0 {
+            return false
+        }
         if stamps[at] <= floor {
             let had = older[at] >= 0
             older[at] = -1
@@ -174,9 +361,52 @@ internal class MemTable() {
         return false
     }
 
+    // The newest versions of the rows `ids` whose keys begin with `prefix`, null
+    // for each that is not here, was written after `ts` or bears a stamp.
+    internal fun valuesNear(prefix: Bytes, ids: List<Int>, ts: Int): List<Bytes?>? {
+        let run = runOf(prefix) ?? return null
+        var found = List<Bytes?>()
+        found.reserve(ids.count)
+        for id in ids {
+            let at = run.placeOf(id)
+            if at < 0 or stamps[at] > ts {
+                found.add(null)
+                continue
+            }
+            let v = values[at]
+            found.add(if v != null and (v.isEmpty or Int(v[0]) != 255) { v } else { null })
+        }
+        return found
+    }
+
+    // The newest versions of the rows `from..to` whose keys begin with
+    // `prefix`, without keys; null when one is not here, was written after
+    // `ts` or bears a stamp.
+    internal fun valuesAlong(prefix: Bytes, from: Int, to: Int, ts: Int): List<(Bytes, Bytes)>? {
+        let run = runOf(prefix) ?? return null
+        let none = Bytes.empty()
+        var found = List<(Bytes, Bytes)>()
+        found.reserve(to - from + 1)
+        for id in from..to {
+            let at = run.placeOf(id)
+            if at < 0 or stamps[at] > ts {
+                return null
+            }
+            let v = values[at] ?? return null
+            if not v.isEmpty and Int(v[0]) == 255 {
+                return null
+            }
+            found.add((none, v))
+        }
+        return found
+    }
+
     // The newest version of `key` at or before `ts`.
     internal fun find(key: Bytes, ts: Int): Slot? {
-        let at = placeOf[key] ?? return null
+        let at = placeOf(key)
+        if at < 0 {
+            return null
+        }
         if stamps[at] <= ts {
             return Slot(values[at])
         }
@@ -193,6 +423,7 @@ internal class MemTable() {
     // Put the keys that came, and went, since the last time in order.
     internal fun settle() {
         if not gone.isEmpty {
+            soughtChunk = -1
             for place in gone {
                 takeOut(place)
             }
@@ -211,6 +442,7 @@ internal class MemTable() {
                 fresh.add(MemKey(keys[i], i))
             }
         }
+        soughtChunk = -1
         let had = settled
         settled = keys.count
         if fresh.isEmpty {
@@ -258,6 +490,17 @@ internal class MemTable() {
         if not next.keys.isEmpty {
             chunks.add(next)
         }
+    }
+
+    // Find where the first key at or after `key` is, for `soughtChunk` and
+    // `soughtAt`; the keys are in order.
+    fun seek(key: Bytes) {
+        if soughtChunk >= 0 and sought == key {
+            return
+        }
+        sought = key
+        soughtChunk = chunkOf(key)
+        soughtAt = if soughtChunk < chunks.count { within(chunks[soughtChunk], key) } else { 0 }
     }
 
     // The first chunk that has a key at or after `key`.
@@ -367,11 +610,12 @@ internal class MemTable() {
     // The `n`th key from `low` on, null when fewer lie in `low..<high`.
     internal fun ahead(low: Bytes, high: Bytes, n: Int): Bytes? {
         settle()
-        var i = chunkOf(low)
+        seek(low)
+        var i = soughtChunk
         if i >= chunks.count {
             return null
         }
-        var at = within(chunks[i], low) + n - 1
+        var at = soughtAt + n - 1
         while at >= chunks[i].keys.count {
             at -= chunks[i].keys.count
             i += 1
@@ -399,13 +643,58 @@ internal class MemTable() {
         return out
     }
 
+    // How many keys in `low..<high` have a value, with the first and the last
+    // of them and their values; null for none, or when one was written after
+    // `ts`.
+    internal fun ends(low: Bytes, high: Bytes, ts: Int): Ends? {
+        settle()
+        seek(low)
+        var i = soughtChunk
+        var at = soughtAt
+        var count = 0
+        var first = -1
+        var last = -1
+        while i < chunks.count {
+            let c = chunks[i]
+            var end = c.keys.count
+            if end > 0 and compareBytes(c.keys[end - 1], high) >= 0 {
+                end = within(c, high)
+            }
+            let places = c.places
+            while at < end {
+                let place = places[at]
+                at += 1
+                if stamps[place] > ts {
+                    return null
+                }
+                if not mayEnd or values[place] != null {
+                    if first < 0 {
+                        first = place
+                    }
+                    last = place
+                    count += 1
+                }
+            }
+            if end < c.keys.count {
+                break
+            }
+            i += 1
+            at = 0
+        }
+        if count == 0 {
+            return null
+        }
+        return Ends((keys[first], values[first] ?? Bytes.empty()), (keys[last], values[last] ?? Bytes.empty()), count)
+    }
+
     // What a reader at `ts` sees of the keys in `low..<high`, one after
     // another, until `visit` gives false: without an entry made for each.
     // `now` is the time values expire by (-1: they are given as stored).
     internal fun each(low: Bytes, high: Bytes?, ts: Int, now: Int, visit: (Bytes, Bytes) -> Bool) {
         settle()
-        var i = chunkOf(low)
-        var at = if i < chunks.count { within(chunks[i], low) } else { 0 }
+        seek(low)
+        var i = soughtChunk
+        var at = soughtAt
         while i < chunks.count {
             let c = chunks[i]
             let names = c.keys
@@ -425,9 +714,13 @@ internal class MemTable() {
                         past = pastOlder[past]
                     }
                 }
-                let v = (if past == -2 { values[place] } else if past >= 0 { pastValues[past] } else { null }) ?? continue
-                let shown = (if now < 0 { v } else { visibleAt(v, now) }) ?? continue
-                if not visit(key, shown) {
+                if past == -1 {
+                    continue
+                }
+                let v = (if past == -2 { values[place] } else { pastValues[past] }) ?? continue
+                // Few values carry a time.
+                let goesOn = if now < 0 or v.count < STAMP_BYTES or v[0] != u8(255) { visit(key, v) } else { visit(key, visibleAt(v, now) ?? continue) }
+                if not goesOn {
                     return
                 }
             }
@@ -444,11 +737,108 @@ internal class MemTable() {
         if isEmpty {
             return false
         }
-        let e = from(IKey(low, NEWEST)).peek() ?? return false
-        return high == null or compareBytes(e.ikey.key, high) < 0
+        settle()
+        seek(low)
+        if soughtChunk >= chunks.count {
+            return false
+        }
+        return high == null or chunks[soughtChunk].keys[soughtAt].compare(high) < 0
     }
 
     internal get entries: List<Entry> = range(Bytes.empty(), null)
+
+    // The places with a version that is a deletion, or a value that expired
+    // by `gone`.
+    internal fun ending(gone: Int): List<Int> {
+        var out = List<Int>()
+        for i in 0..<keys.count {
+            if stamps[i] == NOTHING {
+                continue
+            }
+            var ends = endsBy(values[i], gone)
+            var next = older[i]
+            while not ends and next >= 0 {
+                ends = endsBy(pastValues[next], gone)
+                next = pastOlder[next]
+            }
+            if ends {
+                out.add(i)
+            }
+        }
+        return out
+    }
+}
+
+internal fun endsBy(v: Bytes?, gone: Int): Bool = v == null or visibleAt(v, gone) == null
+
+// What a memtable holds, for the fiber that writes its table: the lists are
+// as they were when it was put aside, whatever its cursors do to it since.
+// `bare` holds the places whose oldest versions go while they are deletions,
+// since no table holds their key.
+internal value MemVersions(
+    internal keys: List<Bytes>,
+    internal stamps: List<Int>,
+    internal values: List<Bytes?>,
+    internal older: List<Int>,
+    internal pastStamps: List<Int>,
+    internal pastValues: List<Bytes?>,
+    internal pastOlder: List<Int>,
+    internal bare: Set<Int>,
+    internal floor: Int,
+    internal gone: Int,
+    internal kept: List<Bytes>,
+) {
+    // What the table must hold, in order: of each key the versions an open
+    // transaction may still read.
+    internal fun entries(): List<Entry> {
+        var order = List<MemKey>()
+        order.reserve(keys.count)
+        var sorted = true
+        for i in 0..<keys.count {
+            if stamps[i] != NOTHING {
+                if sorted and not order.isEmpty and keys[i].compare(order[order.count - 1].key) < 0 {
+                    sorted = false
+                }
+                order.add(MemKey(keys[i], i))
+            }
+        }
+        if not sorted {
+            order = inOrder(order)
+        }
+        var out = List<Entry>()
+        out.reserve(order.count)
+        for m in order {
+            let start = out.count
+            let every = not kept.isEmpty and keptUnder(kept, m.key)
+            let newest = newestOnly(m.key)
+            var ts = stamps[m.place]
+            var v = values[m.place]
+            var next = older[m.place]
+            while true {
+                if (ts <= floor or newest) and not every {
+                    // The newest version at or below every snapshot: the
+                    // last one anyone can read (every version of a kept key
+                    // stays). Expired, it is as if it had been deleted.
+                    let had = v
+                    out.add(Entry(IKey(m.key, ts), if had != null and visibleAt(had, gone) == null { null } else { had }))
+                    break
+                }
+                out.add(Entry(IKey(m.key, ts), v))
+                if next < 0 {
+                    break
+                }
+                ts = pastStamps[next]
+                v = pastValues[next]
+                next = pastOlder[next]
+            }
+            if bare.contains(m.place) {
+                while out.count > start and out[out.count - 1].value == null {
+                    out.removeLast()
+                }
+            }
+        }
+        return out
+    }
 }
 
 // The stamp of a place whose key was removed.
@@ -554,13 +944,19 @@ internal value WriteSet(
         }
     }
 
-    // The writes by key.
-    internal get entries: List<(Bytes, Slot)> {
+    // The writes, in the order their keys came.
+    internal get asCame: List<(Bytes, Slot)> {
         var out = List<(Bytes, Slot)>()
         out.reserve(keys.count)
         for i in 0..<keys.count {
             out.add((keys[i], slots[i]))
         }
+        return out
+    }
+
+    // The writes by key.
+    internal get entries: List<(Bytes, Slot)> {
+        var out = asCame
         if not ascending {
             out.sortWith { a, b -> compareBytes(a.0, b.0) }
         }

@@ -22,7 +22,9 @@ import json
 import json.{JsonValue}
 import time.{Instant}
 
-pub value ResultSet(pub columns: List<String>, pub types: List<ColumnType>, pub rows: List<List<Datum>>, pub tag: String)
+// `stored` holds the rows in place of `rows` for a caller that asked for
+// them so (`Ready.takesStored`).
+pub value ResultSet(pub columns: List<String>, pub types: List<ColumnType>, pub rows: List<List<Datum>>, pub tag: String, pub stored: StoredRows? = null)
 
 // The index model of the catalog.
 pub shared class Indexes() : DataModel {
@@ -970,6 +972,8 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     internal var changing = Map<String, Changing>()
     // The same for an insert (insertion.dovy).
     internal var inserting = Map<String, Inserting>()
+    // Statements by their text without its values (forms.dovy).
+    internal var forms = Map<String, Form>()
     // A transaction that only looked, for the next read by key (point.dovy).
     internal var looker: (any StoreTxn)? = null
     // Whether a table's rows never expire, and at which commit of the
@@ -1369,8 +1373,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 }
             }
             Statement.Insert(name, columns, rows, conflict, returning) -> {
-                if ready != null {
-                    let done = self.writeByKey(ready, statement, params)
+                let kept = ready ?? if conflict != null and rows.count > 1 { Ready() } else { null }
+                if kept != null {
+                    let done = self.writeByKey(kept, statement, params)
                     if done != null {
                         return done
                     }
@@ -2474,6 +2479,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         for i in 0..<exprs.count {
             let v = match exprs[i] {
                 Expr.Lit(given) -> given
+                Expr.Param(n) if n >= 1 and n <= params.count -> params[n - 1]
                 else            -> evalPacked(bind(t, binder.expression(exprs[i])?, params)?, [], empty, params)?
             }
             values[positions[i]] = stored(checked, tbl.columns[positions[i]], v)?
@@ -3097,7 +3103,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         let ranges = exactRanges(s.filter, tbl, s.alias, params) ?? return Ok(null)
         // Few rows that an index names are not worth a scan.
         let given = s.filter
-        var within: List<(Bytes, Bytes)>? = null
+        var within = List<(Bytes, Bytes)>()
         if given != null and tbl.storage == Storage.Rows {
             var conjuncts = List<Expr>()
             flatten(given, &conjuncts)
@@ -3105,7 +3111,11 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 return Ok(null)
             }
             if db.oneDatabase() != null and tbl.key < 0 and tbl.spread == 1 and tbl.columns.all({ it.sealing == Sealing.Plain }) {
-                within = self.rowsWithin(t, tbl, from, s.alias, conjuncts, params)?
+                for ix in allOf(spanKeys(t, from, tbl)?, indexesOf(t, from)?) {
+                    if ix.blind == null and ix.spread == 1 {
+                        within.add(indexSpan(ix, tbl, s.alias, conjuncts, params) ?? continue)
+                    }
+                }
             }
         }
         var specs = List<AggSpec>()
@@ -3128,8 +3138,11 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             }
         }
         let query = AggQuery(groupBy, specs)
-        let read = within
-        return Ok(AggPlan(query, calls, averages, lift(if read == null { tbl.aggregate(t, query, ranges) } else { tbl.aggregateOf(read, query, ranges) })?))
+        for (low, high) in within {
+            let groups = lift(tbl.aggregateNamed(t, query, ranges, low, high))? ?? continue
+            return Ok(AggPlan(query, calls, averages, groups))
+        }
+        return Ok(AggPlan(query, calls, averages, lift(tbl.aggregate(t, query, ranges))?))
     }
 
     internal fun query(t: any StoreTxn, s: Select, params: List<Datum>): Result<ResultSet, SqlError> {
@@ -5447,24 +5460,27 @@ internal fun equality(e: Expr, tbl: Table, alias: String, params: List<Datum>): 
                 value = constant(args[0], params)
             }
             let c = col ?? return null
-            let v = value ?? return null
-            // Keys and indexes hold values of the column's own type.
-            let type = tbl.columns[c].type
-            let typed = match v {
-                Datum.I(i) -> if type == ColumnType.Float { Datum.F(f64(i)) } else { v }
-                Datum.F(f) -> if type == ColumnType.Integer and f == f.floor() and f.abs() < 9e15 { Datum.I(Int(f)) } else { v }
-                Datum.S(_) -> if type == ColumnType.Text { v } else { castTo(v, columnTypeName(type)).ok() ?? v }
-                else -> v
-            }
-            // A zero of either sign equals both, and not-a-number has many forms.
-            let plain = match typed {
-                Datum.F(f) -> f != 0.0 and f == f
-                else -> true
-            }
-            return if sameType(type, typed) and plain { (c, typed) } else { null }
+            return (c, asKept(value ?? return null, tbl.columns[c].type) ?? return null)
         }
         else -> return null
     }
+}
+
+// `v` as keys and indexes hold a value of `type` that equals it, null when
+// they may not hold it as one.
+internal fun asKept(v: Datum, type: ColumnType): Datum? {
+    let typed = match v {
+        Datum.I(i) -> if type == ColumnType.Float { Datum.F(f64(i)) } else { v }
+        Datum.F(f) -> if type == ColumnType.Integer and f == f.floor() and f.abs() < 9e15 { Datum.I(Int(f)) } else { v }
+        Datum.S(_) -> if type == ColumnType.Text { v } else { castTo(v, columnTypeName(type)).ok() ?? v }
+        else -> v
+    }
+    // A zero of either sign equals both, and not-a-number has many forms.
+    let plain = match typed {
+        Datum.F(f) -> f != 0.0 and f == f
+        else -> true
+    }
+    return if sameType(type, typed) and plain { typed } else { null }
 }
 
 // A range on one column, for skipping chunks: `c = v`, `c < v`, `c >= v`,
