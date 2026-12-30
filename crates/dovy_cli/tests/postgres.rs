@@ -173,3 +173,23 @@ fn md5_passwords_and_binary_formats() {
     let row = "[[1, -2, 9007199254740993, 1.5, -2.25, true, 'text', 12.5, inf, 26, null]]\n";
     assert_eq!(stdout, row.repeat(2));
 }
+
+/// Statements of many fibers over few connections (`Pool(pipelining = ...)`).
+#[test]
+fn statements_of_many_fibers_share_connections() {
+    let Ok(url) = std::env::var("DOVY_POSTGRES_URL") else {
+        eprintln!("DOVY_POSTGRES_URL is not set: no PostgreSQL server to test against");
+        return;
+    };
+    let tmp = project(&include_str!("postgres_sharing.dovy").replace("URL", &url));
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["run"])
+        .current_dir(tmp.path())
+        .env("NO_COLOR", "1")
+        .env("DOVY_CHECK_LEAKS", "1")
+        .output()
+        .expect("dovy runs");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    assert!(out.status.success(), "{}{}", stdout, String::from_utf8_lossy(&out.stderr));
+    assert_eq!(stdout, include_str!("postgres_sharing.out"));
+}
