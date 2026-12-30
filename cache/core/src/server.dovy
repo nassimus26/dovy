@@ -281,7 +281,7 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
                         }
                         h.dropClient(id)
                         clients.remove(id)
-                        st.monitorFeed.active.store(clients.monitorCount())
+                        clients.removeMonitor(id, st.monitorFeed)
                         st.clientGone()
                         tcp.close()
                     }
@@ -348,13 +348,21 @@ internal shared class Clients() {
     var monitors: Map<Int, Wire> = Map()
     var closed = false
 
-    // MONITOR: the connections that watch every command; how many now.
-    internal fun addMonitor(id: Int, w: Wire): Int {
+    // The writes to the connections that monitor, one after the other.
+    internal let monitorWrites: MonitorWrites = MonitorWrites()
+
+    // MONITOR: the connections that watch every command. The feed's count
+    // is set under the same lock, so it is that of the last change.
+    internal fun addMonitor(id: Int, w: Wire, feed: MonitorFeed) {
         monitors[id] = w
-        return monitors.count
+        feed.active.store(monitors.count)
     }
 
-    internal fun monitorCount(): Int = monitors.count
+    internal fun removeMonitor(id: Int, feed: MonitorFeed) {
+        if monitors.remove(id) != null {
+            feed.active.store(monitors.count)
+        }
+    }
 
     internal fun monitorWires(): List<Wire> = monitors.values
 
@@ -372,7 +380,6 @@ internal shared class Clients() {
         _ = infos.remove(id)
         _ = protos.remove(id)
         _ = sinks.remove(id)
-        _ = monitors.remove(id)
     }
 
     internal fun setSink(id: Int, s: Sink) {
@@ -498,18 +505,42 @@ internal fun publishNotices(store: Store, hub: Hub) {
 
 // Sends the lines of the commands run to the connections that monitor.
 internal fun deliverMonitor(store: Store, clients: Clients) {
-    let feed = store.monitorFeed
-    if feed.waiting.load() == 0 {
-        return
+    if store.monitorFeed.waiting.load() > 0 {
+        clients.monitorWrites.deliver(store.monitorFeed, clients)
     }
-    let lines = feed.take()
-    let all = ByteBuffer()
-    for l in lines {
-        _ = all.addBytes(l)
+}
+
+// Writes to the connections that monitor. Its lock keeps the lines in the
+// order the commands ran, and MONITOR's OK before the first of them.
+internal shared class MonitorWrites() {
+    var writes = 0
+
+    @ParksLocked
+    internal fun deliver(feed: MonitorFeed, clients: Clients) {
+        let lines = feed.take()
+        if lines.isEmpty {
+            return
+        }
+        writes += 1
+        let all = ByteBuffer()
+        for l in lines {
+            _ = all.addBytes(l)
+        }
+        let data = all.toBytes()
+        for w in clients.monitorWires() {
+            _ = w.write(data)
+        }
     }
-    let data = all.toBytes()
-    for w in clients.monitorWires() {
-        _ = w.write(data)
+
+    // A command that runs once `ok` is out must be shown: the connection is
+    // added first, and what is shown to it waits for the lock.
+    @ParksLocked
+    internal fun begin(id: Int, wire: Wire, feed: MonitorFeed, clients: Clients, ok: Bytes) {
+        writes += 1
+        clients.addMonitor(id, wire, feed)
+        if ok.count > 0 {
+            _ = wire.write(ok)
+        }
     }
 }
 
@@ -1044,11 +1075,14 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 if inMulti {
                     return err("MONITOR not allowed in transactions")
                 }
-                reply(OK)
                 _ = flush()
-                store.monitorFeed.active.store(clients.addMonitor(id, wire))
-                // The OK went out before the first line; this one does not.
-                replyMode = 2
+                let ok = ByteBuffer()
+                if replyMode == 0 {
+                    encode(ok, OK, proto)
+                    // This OK goes out before the first line, and not again.
+                    replyMode = 2
+                }
+                clients.monitorWrites.begin(id, wire, store.monitorFeed, clients, ok.toBytes())
                 OK
             }
             "select" -> {
@@ -1282,6 +1316,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         userName = "default"
         aclVersion = -1
         stopTracking()
+        clients.removeMonitor(id, store.monitorFeed)
         authenticated = defaultOpen()
         return Reply.Simple("RESET")
     }
