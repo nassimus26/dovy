@@ -212,6 +212,11 @@
 <p><code>s.chars()</code> is a value, not an object: the cursor of <code>for c in s.chars()</code> lives in the function's own variables, and a one-byte character takes the short way.</p>
 <p>Appending two million list elements to a <code>StringBuilder</code> and walking the ten million characters built went from 3.9 to 2.7 times the instructions of C's <code>memcpy</code> and byte loop.</p>
 </details></li>
+<li><strong>Lambdas lent to a call.</strong> <code>totals.update(key) { n -&gt; (n ?? 0) + item.price }</code> makes a function value at each turn of a loop.<details class="more"><summary>Read more</summary>
+<p>When the function called only calls that parameter, or gives it to functions that only call it, nothing refers to the value once the call returns: what the lambda captured then lies in the frame of the function that wrote it, up to 256 bytes, with no block allocated.</p>
+<p>A captured variable that nothing reassigns is not counted for it either, since the frame, the caller or the list of the loop holds it until then.</p>
+<p>A function that stores the parameter, returns it, runs it in a task or passes it to a method that a subclass or a trait may replace gets a block, as before; so does a lambda followed by an argument that is not a lambda.</p>
+</details></li>
 <li><strong>Rows lent.</strong> In <code>grid[i][j]</code> and <code>grid[i].count</code> the row <code>grid[i]</code> is read only to read from it at once: when the index <code>j</code> only computes (variables, literals, arithmetic), nothing can run between the two readings, so the row is not counted. A grid kept as a list of lists is read at the cost of its two index checks.</li>
 </ul>
 <p>Objects are freed at a known point: when the last reference goes. There is no collector that stops the program; the cost of freeing is paid where the last reference goes, so releasing a large structure takes time in proportion to its size.</p>
