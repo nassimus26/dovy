@@ -109,7 +109,7 @@ internal class RowRun(internal prefix: Bytes, internal first: Int) {
 // Whether `key` is as those of the rows of a table: `R/`, a name, `/` and
 // eight bytes; or as the entries of a unique whole number: `U/`, names, `/`,
 // the length and the kind of the value, and eight bytes.
-fun isOfRow(key: Bytes): Bool {
+internal fun isOfRow(key: Bytes): Bool {
     let n = key.count
     if n < 12 or Int(key[1]) != 47 {
         return false
@@ -121,7 +121,7 @@ fun isOfRow(key: Bytes): Bool {
 }
 
 // The number at the end of such a key.
-fun idOf(key: Bytes): Int {
+internal fun idOf(key: Bytes): Int {
     let n = key.readI64(key.count - 8, bigEndian = true)
     return if Int(key[0]) == 82 { n } else { n ^ (-9223372036854775807 - 1) }
 }
