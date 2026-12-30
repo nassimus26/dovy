@@ -57,7 +57,7 @@ fun made(kind: Int, n: Int, d: Dice): Bytes {
 }
 
 fun back(data: Bytes, level: Int): Int {
-    let z = compress.deflate(data, level)
+    let z = compress.deflateAt(data, level)
     assert compress.inflate(z).orFail("level $level, ${data.count} bytes") == data
     // Data that does not compress is stored.
     assert z.count <= data.count + 5 + 5 * (data.count / 65535)
@@ -74,8 +74,8 @@ fun kinds() {
         }
         back(data, 0)
         for level in [-3, 0, 6, 9, 40] {
-            assert compress.gunzip(compress.gzip(data, level)).orFail("gzip") == data
-            assert compress.unzlib(compress.zlib(data, level)).orFail("zlib") == data
+            assert compress.gunzip(compress.gzipAt(data, level)).orFail("gzip") == data
+            assert compress.unzlib(compress.zlibAt(data, level)).orFail("zlib") == data
         }
     }
     print("kinds")

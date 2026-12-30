@@ -815,8 +815,10 @@ compress/brotli/decode	pub fun decode ( data : Bytes , limit : Int ? = null ) : 
 compress/brotli/encode	pub fun encode ( data : Bytes ) : Bytes
 compress/crc32	pub fun crc32 ( data : Bytes , seed : Int = 0 ) : Int
 compress/deflate	pub fun deflate ( data : Bytes ) : Bytes
+compress/deflateAt	pub fun deflateAt ( data : Bytes , level : Int ) : Bytes
 compress/gunzip	pub fun gunzip ( file : Bytes , limit : Int ? = null ) : Result < Bytes , CompressError >
 compress/gzip	pub fun gzip ( data : Bytes ) : Bytes
+compress/gzipAt	pub fun gzipAt ( data : Bytes , level : Int ) : Bytes
 compress/inflate	pub fun inflate ( stream : Bytes , limit : Int ? = null ) : Result < Bytes , CompressError >
 compress/unzlib	pub fun unzlib ( stream : Bytes , limit : Int ? = null ) : Result < Bytes , CompressError >
 compress/unzstd	pub fun unzstd ( data : Bytes , limit : Int ? = null ) : Result < Bytes , CompressError >
@@ -832,6 +834,7 @@ compress/zip/unpackZip	pub fun unpackZip ( bytes : Bytes , dest : String , strip
 compress/zip/unzip	pub fun unzip ( bytes : Bytes , limit : Int ? = null ) : Result < Map < String , Bytes > , CompressError >
 compress/zip/writeZip	pub fun writeZip ( files : List < ( String , Bytes ) > , modified : Int = 315532800 ) : Bytes
 compress/zlib	pub fun zlib ( data : Bytes ) : Bytes
+compress/zlibAt	pub fun zlibAt ( data : Bytes , level : Int ) : Bytes
 compress/zstd	pub fun zstd ( data : Bytes , checksum : Bool = true ) : Bytes
 config/ConfigError	pub value ConfigError ( pub problems : List < String > ) : Error
 config/ConfigError.message	pub get message : String

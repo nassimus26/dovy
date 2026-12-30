@@ -10,9 +10,9 @@
 //
 // Reading takes every kind of block (inflate.dovy). Writing takes a level
 // from 0, which only stores, to 9, which takes the longest and gives the
-// fewest bytes (pack.dovy, plan.dovy):
+// fewest bytes (pack.dovy, plan.dovy); without one it is 6:
 //
-//     let small = compress.gzip(data, level = 9)
+//     let small = compress.gzipAt(data, level = 9)
 //
 // A few bytes may unpack to a thousand times as many. Give `limit` for data
 // from outside: more than that many bytes is an error, found before they
@@ -26,7 +26,10 @@ pub value CompressError(pub detail: String) : Error {
 }
 
 // The DEFLATE stream of `data`.
-pub fun deflate(data: Bytes, level: Int = 6): Bytes = Bytes.of(pack(data.toList(), level, []))
+pub fun deflate(data: Bytes): Bytes = deflateAt(data, 6)
+
+// The same at `level`, from 0 to 9.
+pub fun deflateAt(data: Bytes, level: Int): Bytes = Bytes.of(pack(data.toList(), level, []))
 
 // The limit when none is given.
 internal const UNLIMITED: Int = 0x7FFFFFFFFFFFFFFF
@@ -64,7 +67,10 @@ fun inflateAt(
 }
 
 // A gzip file of one member holding `data`.
-pub fun gzip(data: Bytes, level: Int = 6): Bytes {
+pub fun gzip(data: Bytes): Bytes = gzipAt(data, 6)
+
+// The same at `level`, from 0 to 9.
+pub fun gzipAt(data: Bytes, level: Int): Bytes {
     let hint: u8 = if level >= 9 { 2 } else if level == 1 { 4 } else { 0 }
     var out = pack(data.toList(), level, [0x1F, 0x8B, 8, 0, 0, 0, 0, 0, hint, 255])
     addNumber(&out, crc32(data))
@@ -150,7 +156,10 @@ pub fun gunzip(file: Bytes, limit: Int? = null): Result<Bytes, CompressError> {
 }
 
 // A zlib stream holding `data`.
-pub fun zlib(data: Bytes, level: Int = 6): Bytes {
+pub fun zlib(data: Bytes): Bytes = zlibAt(data, 6)
+
+// The same at `level`, from 0 to 9.
+pub fun zlibAt(data: Bytes, level: Int): Bytes {
     // The second byte says how hard the writer looked, and makes the two a
     // multiple of 31.
     let second: u8 =

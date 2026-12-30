@@ -39,7 +39,7 @@ fun main(args: List<String>): Result<Unit> {
 
 fun code(data: Bytes, packs: Bool, zlib: Bool, level: Int, size: Int): Result<Bytes> {
     return if packs {
-        Ok(if zlib { compress.zlib(data, level) } else { compress.deflate(data, level) })
+        Ok(if zlib { compress.zlibAt(data, level) } else { compress.deflateAt(data, level) })
     } else if zlib {
         Ok(compress.unzlib(data, limit = size)?)
     } else {

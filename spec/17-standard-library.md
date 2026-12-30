@@ -767,15 +767,15 @@ Not yet: `os.run` giving bytes instead of text, resource limits, pipes on the po
 
 `archive` reads and writes tar archives itself: no `tar` program is needed, so the same code works on every target. With `compress.gunzip` it covers `.tar.gz`.
 
-`compress.gzip`, `deflate` and `zlib` take a `level`, from 0 to 9, and give what every other program reads:
+`compress.gzipAt`, `deflateAt` and `zlibAt` take a `level`, from 0 to 9. Every other program reads what they write:
 
 ```kotlin dovy
 import compress
 
 fun main(): Result<Unit> {
     let page = "<li>tea</li>\n".repeat(1000).bytes()
-    let quick = compress.gzip(page, level = 1)
-    let small = compress.gzip(page, level = 9)
+    let quick = compress.gzipAt(page, level = 1)
+    let small = compress.gzipAt(page, level = 9)
     print("${page.count} bytes, ${quick.count}, ${small.count}")
     print(compress.gunzip(small)? == page)
     return Ok(())
@@ -786,7 +786,7 @@ fun main(): Result<Unit> {
 |---|---|
 | 0 | Nothing is packed: only the format and its checksum |
 | 1 | The fastest |
-| 6 | The default |
+| 6 | What `gzip`, `deflate` and `zlib` use |
 | 9 | The fewest bytes, and the most time |
 
 A few bytes may unpack to thousands of times as many. `compress.gunzip`, `inflate`, `unzlib`, `unzstd`, `brotli.decode`, `zip.unzip` and `zip.unpackZip` take a `limit`, the most bytes they may give: `compress.gunzip(body, limit = 10_000_000)?` is an error past it, before the memory is taken. Give it for data that comes from outside. `zip`, `parquet` and the PNG reader pass the size the file states.
