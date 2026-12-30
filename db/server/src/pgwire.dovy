@@ -403,6 +403,8 @@ internal class Prepared(internal statement: Statement?, internal given: List<Col
     // Which catalog, and whose, it was made from (`Session.standsAt`).
     internal var mark: (Int, String)? = null
     internal let ready = readyHere()
+    // Set when it is a `deallocate` or a `discard`.
+    internal var drops: DropCommand? = null
     // Its row description as sent last, and the formats it was asked in.
     var shape: (List<Int>, Bytes)? = null
 
@@ -805,6 +807,20 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                     }
                 }
             }
+            let drops = dropCommand(piece)
+            if drops != null {
+                match drops.andThen({ drop(it, pieces.count == 1 and not implicit) }) {
+                    Ok(tag) -> {
+                        complete(tag)
+                        continue
+                    }
+                    Err(e) -> {
+                        fail(e)
+                        failed = true
+                        break
+                    }
+                }
+            }
             let statement = match parse(piece) {
                 Ok(s) -> s
                 Err(e) -> {
@@ -847,6 +863,11 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                     break
                 }
             }
+        }
+        if failed and not implicit {
+            // Also after an error that no statement of the session met, such
+            // as one of the syntax.
+            session.abortBlock()
         }
         settle(failed)
         ready()
@@ -1059,6 +1080,47 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
         complete(c.verb.upper())
     }
 
+    // Run a `deallocate` or a `discard`; its tag. `alone`: no other
+    // statement stands beside it.
+    internal fun drop(c: DropCommand, alone: Bool): Result<String, SqlError> {
+        if session.status == "E" {
+            return Err(SqlError("current transaction is aborted, commands ignored until end of transaction block", "25P02"))
+        }
+        if c.verb == "deallocate" {
+            let name = c.name
+            if name != null {
+                if statements[name] == null or name == "" {
+                    return Err(SqlError("prepared statement \"$name\" does not exist", "26000"))
+                }
+                statements.remove(name)
+                return Ok("DEALLOCATE")
+            }
+            forgetStatements()
+            return Ok("DEALLOCATE ALL")
+        }
+        if c.what == "ALL" {
+            if session.status != "I" or not alone {
+                return Err(SqlError("DISCARD ALL cannot run inside a transaction block", "25001"))
+            }
+            session.startAfresh(true)?
+            forgetStatements()
+            portals = Map()
+            notifier.unlistenAll(id)
+        } else if c.what == "SEQUENCES" {
+            session.startAfresh(false)?
+        }
+        return Ok("DISCARD ${c.what}")
+    }
+
+    // Every statement with a name; the one without stays, as in PostgreSQL.
+    fun forgetStatements() {
+        let last = statements[""]
+        statements = Map()
+        if last != null {
+            statements[""] = last
+        }
+    }
+
     // The next message of the client, null once it has left.
     internal fun next(): (Int, Bytes)? {
         let limit = session.idleLimit()
@@ -1167,6 +1229,14 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                 wire.send(49, Bytes.empty())
                 return Ok(Unit)
             }
+            let drops = if pieces.isEmpty { null } else { dropCommand(pieces[0]) }
+            if drops != null {
+                let made = Prepared(null, given)
+                made.drops = drops?
+                statements[name] = made
+                wire.send(49, Bytes.empty())
+                return Ok(Unit)
+            }
             let statement: Statement? = if pieces.isEmpty { null } else { parse(pieces[0])? }
             let made = Prepared(statement, given)
             statements[name] = made
@@ -1271,6 +1341,11 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
             let portal = portals[name] ?? return Err(SqlError("portal \"$name\" does not exist", "34000"))
             if portal.prepared.canned {
                 sendRows(portalAnswer(portal)?, portal.formats)
+                return Ok(Unit)
+            }
+            let drops = portal.prepared.drops
+            if drops != null {
+                complete(drop(drops, not implicit)?)
                 return Ok(Unit)
             }
             let statement = portal.prepared.statement
@@ -1785,6 +1860,59 @@ internal fun noticeCommand(text: String): Result<NoticeCommand, SqlError>? {
     }
     let payload = literal.drop(1).take(literal.charCount() - 2).replace("''", "'")
     return Ok(NoticeCommand(verb, channel, payload))
+}
+
+// `verb` is `deallocate`, with the statement's name or null for all, or
+// `discard`, with what in capitals.
+internal value DropCommand(verb: String, name: String?, what: String = "")
+
+// `DEALLOCATE [PREPARE] {name | ALL}` or `DISCARD {ALL | PLANS | SEQUENCES |
+// TEMP}`; null for any other statement.
+internal fun dropCommand(text: String): Result<DropCommand, SqlError>? {
+    if not startsWithWord(text, "deallocate") and not startsWithWord(text, "discard") {
+        return null
+    }
+    let t = text.trim()
+    let (verb, first) = wordOf(t)
+    if verb != "deallocate" and verb != "discard" {
+        return null
+    }
+    var rest = first
+    if verb == "discard" {
+        let what = rest.upper()
+        return match what {
+            "ALL" | "PLANS" | "SEQUENCES" | "TEMP" -> Ok(DropCommand(verb, null, what))
+            "TEMPORARY" -> Ok(DropCommand(verb, null, "TEMP"))
+            else -> Err(SqlError("syntax error at `$rest`", "42601"))
+        }
+    }
+    let (word, after) = wordOf(rest)
+    if word == "prepare" and after != "" {
+        rest = after
+    }
+    if rest.startsWith("\"") and rest.endsWith("\"") and rest.byteCount > 2 {
+        let name = rest.drop(1).take(rest.charCount() - 2)
+        if name.replace("\"\"", "").contains("\"") {
+            return Err(SqlError("syntax error at `$rest`", "42601"))
+        }
+        return Ok(DropCommand(verb, name.replace("\"\"", "\"")))
+    }
+    let (name, more) = wordOf(rest)
+    if name == "" or more != "" or name.bytes()[0] >= 48 and name.bytes()[0] <= 57 {
+        return Err(SqlError("syntax error at `$rest`", "42601"))
+    }
+    return Ok(DropCommand(verb, if name == "all" { null } else { name }))
+}
+
+// The word `text` starts with, in small letters, and what follows the
+// spaces after it.
+fun wordOf(text: String): (String, String) {
+    let b = text.bytes()
+    var i = 0
+    while i < b.count and (b[i] >= 128 or b[i] == 95 or b[i] == 36 or b[i] >= 48 and b[i] <= 57 or b[i] | 32 >= 97 and b[i] | 32 <= 122) {
+        i += 1
+    }
+    return (text.slice(StrIndex(0), StrIndex(i)).lower(), text.slice(StrIndex(i)).trim())
 }
 
 // ------------------------------------------------------------ SUBSCRIBE

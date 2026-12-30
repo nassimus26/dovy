@@ -1099,6 +1099,19 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         return t
     }
 
+    // `discard`: the last values of sequences are forgotten, and with
+    // `all` the parameters and the role are as in a new session, which is
+    // for outside a transaction.
+    pub fun startAfresh(all: Bool): Result<Unit, SqlError> {
+        currvals = Map()
+        if all {
+            self.setRole("default", false)?
+            parameters = Map()
+            isolation = Isolation.ReadCommitted
+        }
+        return Ok(Unit)
+    }
+
     // How long a client may leave its transaction open without a word, as
     // `idle_in_transaction_session_timeout` says: one whose machine is gone
     // would keep its locks for good. Null outside a transaction, and for no

@@ -217,6 +217,8 @@ copy t [(c, ...)] from stdin [with (format text | csv, delimiter 'c', null 's', 
 <p><code>set synchronous_commit = off</code> makes the session's commits answer before they are on disk: a crash may lose those of the last 200 ms, never part of one (on a cluster it changes nothing).</p>
 <p>Other parameters (<code>application_name</code>, <code>extra_float_digits</code>, <code>search_path</code>, ...) are kept for <code>show</code> and change nothing else.</p>
 <p><code>show</code> also answers <code>server_version</code>, <code>server_encoding</code>, <code>client_encoding</code>, <code>standard_conforming_strings</code>, <code>datestyle</code>, <code>timezone</code> and <code>integer_datetimes</code>, as PostgreSQL 16 does; an unknown name is 42704.</p>
+<p><code>deallocate name</code> and <code>deallocate all</code> drop statements that the connection prepared (26000 for a name it does not have), and <code>discard all</code>, which poolers send, makes the connection as new: its prepared statements, parameters, role, channels and last sequence values are forgotten.</p>
+<p>It is refused in a transaction (25001).</p>
 <p><code>copy ... from stdin</code> takes the rows the client sends after it (the wire protocol's CopyData), in PostgreSQL's text format (tab-separated, <code>\N</code> for null, backslash escapes) or CSV (<code>"</code> quoting, an empty unquoted field is null), and inserts them in the statement's transaction: a bad row or a duplicate key loads none of them.</p>
 <p><code>copy ... to</code> and binary copies are not supported yet. <code>pgbench -i</code> loads its tables this way.</p>
 </details>
