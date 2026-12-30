@@ -4,18 +4,18 @@
 
 // file: shop/src/main.dovy
 import dovydb.{Database}
-import dovydb_jobs
-import jobs
+import dovydb_flow
+import dovyflow
 
 internal lazy let db: Database = match Database.open(".data") {
     Ok(opened) -> opened
     Err(e) -> fail(e.message)
 }
 
-lazy let queue: jobs.Backend = dovydb_jobs.backend(db)
+lazy let queue: dovyflow.Backend = dovydb_flow.backend(db)
 
 // The queues that the `@Job` functions of this program name.
-fun queues(): Set<String> = jobs.all().map { job -> job.queue }.toSet()
+fun queues(): Set<String> = dovyflow.all().map { job -> job.queue }.toSet()
 
 fun status(): Result<Unit> {
     for name in queues() {
@@ -40,7 +40,7 @@ fun pending(): Result<Bool> {
 }
 
 fun work(): Result<Unit> {
-    let workers = jobs.Workers(queue, concurrency = 1)
+    let workers = dovyflow.Workers(queue, concurrency = 1)
     let running = async { workers.run() }
     while pending()? {
         sleep(20ms)

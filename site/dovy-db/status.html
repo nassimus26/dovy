@@ -91,7 +91,6 @@
 </ul>
 <p class="side-group">Guides</p>
 <ul>
-<li><a href="jobs.html">Background jobs</a></li>
 <li><a href="queues-expiry-counters.html">Queues, expiry and counters</a></li>
 <li><a href="reactive.html">Reactive API</a></li>
 <li><a href="history.html">History</a></li>
@@ -123,6 +122,7 @@
 <li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
 <li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
@@ -151,7 +151,7 @@
 <tr><td>Clusters</td><td>Ranges with a Raft group each, automatic splits by size and load, rebalancing as nodes join or are lost, gateway nodes, distributed joins and aggregates</td><td><a href="clusters.html">Clusters</a></td></tr>
 <tr><td>Backups</td><td>Hot, incremental and scheduled backups, point-in-time recovery, one object restored, backups in S3, cluster backups consistent at one point</td><td><a href="backup-and-restore.html">Backup and restore</a></td></tr>
 <tr><td>History</td><td>Every version of a row table's rows kept by the engine through flushes and merges, with each commit's time and writer; <code>for system_time all</code> and <code>as of</code>; <code>@History</code> in the ORM reads it</td><td><a href="history.html">History</a></td></tr>
-<tr><td>Queues, expiry, counters</td><td>Rows that expire, waits woken by a commit, queues that keep nothing of a finished job, counters without a hot row, and nodes set apart for them in a cluster; the <code>jobs</code> package on top</td><td><a href="jobs.html">Background jobs</a>, <a href="queues-expiry-counters.html">Queues, expiry and counters</a></td></tr>
+<tr><td>Queues, expiry, counters</td><td>Rows that expire, waits woken by a commit, queues that keep nothing of a finished job, counters without a hot row, and nodes set apart for them in a cluster; the <code>dovyflow</code> package on top</td><td><a href="../dovy-flow/jobs.html">Background jobs</a>, <a href="queues-expiry-counters.html">Queues, expiry and counters</a></td></tr>
 <tr><td>Users and rights</td><td>Roles and groups, <code>grant</code> and <code>revoke</code> on tables, views, sequences, queues and counters, owners; checked on every way to read or change data</td><td><a href="user-rights.html">Users and their rights</a></td></tr>
 <tr><td>Encryption at rest</td><td>Per database, per table or collection, per column or field; key rotation, blind indexes, crypto-erase</td><td><a href="security.html">Security</a></td></tr>
 <tr><td>Reactive</td><td>Key, row, graph and vector watches; live SQL, live documents, live aggregates, live top-n, live geo regions and time-series windows, on one database and over a cluster; <code>LISTEN</code>/<code>NOTIFY</code> and <code>SUBSCRIBE</code> over the wire protocol</td><td><a href="reactive.html">Reactive API</a></td></tr>

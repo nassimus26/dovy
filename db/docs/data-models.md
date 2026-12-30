@@ -97,7 +97,7 @@ A missing property fails with `23502`, a node of the wrong label at an edge's en
 
 `append` or `appendAll` points `(ts, value)` to a named series. Points are kept in a head, then sealed into compressed chunks of 1,024 points. `range(t, series, from, to)` returns `[from, to)`. `aggregate(..., bucket, Aggregate.Avg)` (also `Min Max Sum Count First Last`), `downsample` into another series, and `dropBefore(t, ts)` for retention.
 
-A store can keep this policy itself: `createTimeSeries(catalog, t, "metrics", retention = 90d, rollups = [Rollup(1h, Aggregate.Avg, keep = 365d)])`. `maintain(t, now)` then makes each rollup, a series of its own such as `cpu@1h.avg`, from the buckets that are over, and drops the points past their time. Nothing calls it for you: run it from a [scheduled job](jobs.md). A point that comes late is counted while its whole bucket is still kept.
+A store can keep this policy itself: `createTimeSeries(catalog, t, "metrics", retention = 90d, rollups = [Rollup(1h, Aggregate.Avg, keep = 365d)])`. `maintain(t, now)` then makes each rollup, a series of its own such as `cpu@1h.avg`, from the buckets that are over, and drops the points past their time. Nothing calls it for you: run it from a [scheduled job](../../packages/flow/docs/jobs.md). A point that comes late is counted while its whole bucket is still kept.
 
 ## Changing a schema
 

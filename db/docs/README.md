@@ -24,7 +24,7 @@ The documentation of the database written in Dovy, the first product of the Dovy
 | Reactive API | Watches of keys and rows, live queries and live SQL: changes pushed to readers as they commit | [Written](reactive.md); aggregates, the other models and the wire protocol planned |
 | Topics | Messages sent and read in the same transactions as rows and documents, served by stream nodes, and what a commit waits for | [Guide](topics.md) |
 | Other products in a transaction | PostgreSQL, MySQL, Dovy-Broker or your own product saved in the same transaction as Dovy-DB | [Guide](join-guide.md), [protocol](join-protocol.md) |
-| Background jobs | Work done later, once: added in a transaction, held by a lease, retried, scheduled | [Guide](jobs.md) |
+| Background jobs, with Dovy-Flow | Work done later, once: added in a transaction, held by a lease, retried, scheduled | [Guide](../../packages/flow/docs/jobs.md) |
 | Queues, expiry and counters | What the engine does for job queues, caches, sessions and counters, and what each costs | [Guide](queues-expiry-counters.md) |
 | Clusters | Nodes, ranges, replication, rebalancing, failures, rolling upgrades | [Written](clusters.md) |
 | Operations | Configuration, monitoring, metrics and traces, capacity | [Written](operations.md); metrics and traces export planned |

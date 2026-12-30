@@ -91,7 +91,6 @@
 </ul>
 <p class="side-group">Guides</p>
 <ul>
-<li><a href="jobs.html">Background jobs</a></li>
 <li><a href="queues-expiry-counters.html">Queues, expiry and counters</a></li>
 <li><a href="reactive.html">Reactive API</a></li>
 <li><a href="history.html">History</a></li>
@@ -123,6 +122,7 @@
 <li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
 <li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
@@ -199,7 +199,7 @@ reset name | all
 show name | all | transaction isolation level
 
 copy t [(c, ...)] from stdin [with (format text | csv, delimiter 'c', null 's', header)]</code></pre></div>
-<p><code>from</code> and <code>join</code> also take a table function: <code>from vector_search('v', '[1, 0]', 5) v</code>. The functions are listed in <a href="data-models.html#mixing-models-in-sql">Data models</a>; those of job queues, <code>queue_add</code>, <code>queue_claim</code> and the others, in <a href="jobs.html#from-sql">Background jobs</a>. <code>counter_add</code>, <code>counter_get</code> and <code>counters</code> are in <a href="queues-expiry-counters.html#counters">Counters</a>. <code>alter table t set node_group = 'g'</code> keeps a table on a group of a cluster's nodes (<a href="queues-expiry-counters.html#on-nodes-of-their-own">On nodes of their own</a>).</p>
+<p><code>from</code> and <code>join</code> also take a table function: <code>from vector_search('v', '[1, 0]', 5) v</code>. The functions are listed in <a href="data-models.html#mixing-models-in-sql">Data models</a>; those of job queues, <code>queue_add</code>, <code>queue_claim</code> and the others, in <a href="../dovy-flow/jobs.html#from-sql">Background jobs</a>. <code>counter_add</code>, <code>counter_get</code> and <code>counters</code> are in <a href="queues-expiry-counters.html#counters">Counters</a>. <code>alter table t set node_group = 'g'</code> keeps a table on a group of a cluster's nodes (<a href="queues-expiry-counters.html#on-nodes-of-their-own">On nodes of their own</a>).</p>
 <p>Outside <code>begin ... commit</code>, each statement (over the wire, each <code>Sync</code>) runs in its own transaction.</p>
 <details class="deep"><summary>Read more</summary>
 <p>A filter that sets every column of a primary key or unique constraint equal to a value reads that one row through the key, whatever else the filter holds; a filter <code>column = value</code> on a column with an index reads through the index.</p>

@@ -18,6 +18,10 @@ for page in (eco, home):
 assert "Does &lt;things&gt;." in eco and "1.2.3" in eco and "dovy add migrate" in eco
 assert "postgres" not in eco, "a package that is not published is listed"
 
+both = {"packages": [entry("jobs"), entry("dovyflow")]}
+assert "dovy add dovyflow" in P.ecosystem(both) and "dovy add jobs" not in P.ecosystem(both)
+assert "dovy add jobs" in P.ecosystem({"packages": [entry("jobs")]})
+
 # Every link of the home page has its entry, and every guide exists.
 ids = set(re.findall(r'id="([^"]+)"', eco))
 assert set(re.findall(r'ecosystem\.html#([^"]+)"', home)) <= ids

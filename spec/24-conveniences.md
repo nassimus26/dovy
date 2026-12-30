@@ -1577,13 +1577,13 @@ Each annotation is also a function in the `resilience`, `cache` and `schedule` m
 
 ### Background jobs
 
-A job is work a service wants done later, once, whatever crashes. The `jobs` package runs such work from a queue kept where the data is, so a service needs no second system for it:
+A job is work a service wants done later, once, whatever crashes. Dovy-Flow, the `dovyflow` package, runs such work from a queue kept where the data is, so a service needs no second system for it:
 
 ```kotlin dovy
 import dovydb.{Database, DbError}
-import dovydb_jobs
-import jobs
-import jobs.{Job}
+import dovydb_flow
+import dovyflow
+import dovyflow.{Job}
 
 @Derive(Json)
 value Mail(to: String, subject: String)
@@ -1593,23 +1593,23 @@ fun sendMail(mail: Mail): Result<Unit> = smtp.send(mail)
 
 fun placeOrder(db: Database, order: Order): Result<Unit, DbError> = db.transact { tx ->
     orders.insert(tx, order)?
-    dovydb_jobs.enqueue(tx, Mail(order.email, "Your order"), sendMail)?
+    dovydb_flow.enqueue(tx, Mail(order.email, "Your order"), sendMail)?
     Ok(Unit)
 }
 
 fun main() {
-    jobs.Workers(dovydb_jobs.backend(db), concurrency = 64).run()
+    dovyflow.Workers(dovydb_flow.backend(db), concurrency = 64).run()
 }
 ```
 
 - **A library, not a language feature.** `@Job` is an annotation of the package, written with a `Registry` and `target.reference` (13.6). It records the function under its qualified name; its arguments travel as JSON, so a program in another language can add a job too. A `@Job` function takes one argument and returns `Result<Unit>`: anything else does not compile.
 - **One API, two kinds of queue.** The backend is a value. With Dovy-DB a job is added in the caller's transaction and exists only if it commits. With Dovy-Cache it does not depend on the database, and is as durable as the cache is. Workers and handlers do not change.
-- **At least once, never twice at a time.** A worker holds a job by a lease it renews while the handler runs. A worker that dies stops renewing, and the job goes to another. Each claim has a fence, larger than the one before: the end of a job is refused under an older one, and so are the writes a handler makes under `jobs.fence()` (`fencing`, 29.4). The lease says how fast a dead process is noticed, not how long a job may take; `limit` does that.
+- **At least once, never twice at a time.** A worker holds a job by a lease it renews while the handler runs. A worker that dies stops renewing, and the job goes to another. Each claim has a fence, larger than the one before: the end of a job is refused under an older one, and so are the writes a handler makes under `dovyflow.fence()` (`fencing`, 29.4). The lease says how fast a dead process is noticed, not how long a job may take; `limit` does that.
 - **Failures.** A failed job runs again after a delay that doubles, with jitter; after `attempts` tries it is kept as a dead job, with its last error, until someone retries or removes it.
 - **Later and regularly.** `after` and `at` delay a job; a job that also has a schedule (`every`, `cron` on `Workers`) is added once per tick, however many processes run.
 - **Fibers, not connections.** One fiber per queue claims jobs in batches and hands them to worker fibers in the process; none holds a connection or a transaction while a handler runs.
 
-**Status:** written in Dovy, in `packages/jobs`, with its backends `db/jobs` (one database and a cluster) and `cache/jobs` (Dovy-Cache, one node and a cluster).
+**Status:** written in Dovy, in `packages/flow`, with its backends `db/flow` (one database and a cluster) and `cache/flow` (Dovy-Cache, one node and a cluster). In 0.5 they were named `jobs`, `dovydb_jobs` and `dovycache_jobs`; these names go on and give the same types.
 
 The engine features under it are Dovy-DB's own: rows that expire, waits woken by a commit, queue storage without bloat, and counters without a hot row ([Queues, expiry and counters](../db/docs/queues-expiry-counters.md)).
 

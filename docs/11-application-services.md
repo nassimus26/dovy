@@ -1816,7 +1816,7 @@ s.every(5min, name = "refresh") { refreshRates() }
 s.after(10s, name = "warm-up") { warmCaches() }
 ```
 
-A `Scheduler` runs in each process and forgets what it was doing when the process stops. For work that must happen once whatever crashes (an email, an invoice), use [background jobs](../db/docs/jobs.md): the `jobs` package keeps them in Dovy-DB, added in your transaction, retried, and scheduled once however many processes run.
+A `Scheduler` runs in each process and forgets what it was doing when the process stops. For work that must happen once whatever crashes (an email, an invoice), use [background jobs](../packages/flow/docs/jobs.md): Dovy-Flow, the `dovyflow` package, keeps them in Dovy-DB, added in your transaction, retried, and scheduled once however many processes run.
 
 Cron expressions with ranges, steps, lists and names, their next times across a daylight-saving change, and jobs run at a fixed rate, once after a delay and on a cron line, with failures counted, an overlapping run skipped and a job stopping the scheduler from inside:
 
@@ -1992,7 +1992,7 @@ db.transaction {
 outbox.Relay(relayDb, send = { m -> broker.send(m.topic, m.key, m.payload) }).run()
 ```
 
-A message can arrive twice, after a crash, with the same `m.id`: have the receiver ignore an id it has seen. Messages of one topic and key arrive in the order they were added. For work your own program does later, use [background jobs](../db/docs/jobs.md) instead.
+A message can arrive twice, after a crash, with the same `m.id`: have the receiver ignore an id it has seen. Messages of one topic and key arrive in the order they were added. For work your own program does later, use [background jobs](../packages/flow/docs/jobs.md) instead.
 
 ### Keys and values in your database
 
