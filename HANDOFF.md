@@ -5538,8 +5538,9 @@ review, and two of its findings were withdrawn). State:
     exchange with zlib in both directions and by broken streams. The
     comparison and its figures: `bench/zlib/README.md`. Results:
     `bench/results/2026-12-30-zlib-linux-x64.md`. Left: levels 1 to 4 and
-    files of 4 kB against libdeflate, and why a profile (`--pgo`) slows
-    levels 5 to 9 by a third.
+    files of 4 kB against libdeflate, and a profile (`--pgo`) slows
+    levels 5 to 9 by a third with Clang 23, whose `select-optimize` pass
+    makes branches of them (`-mllvm -disable-select-optimize` undoes it).
 
 ## Deploying dovy.cc
 
