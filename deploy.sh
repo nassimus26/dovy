@@ -74,6 +74,11 @@ cd "$root"
 # site is published without them (its host has no room).
 elsewhere="site/videos/presentation-mobile.mp4 videos/Dovy-Broker.mp4"
 
+# Videos whose new version waits for a step by hand on the hosts, which have no
+# room for two of them: until then neither host gets them, and the site keeps
+# the versions it plays. Empty when nothing waits.
+held="site/videos/presentation.mp4 site/videos/presentation-mobile.mp4"
+
 # Sends the video to its host (see above), from the folder deployed from: the
 # one of the settings, or the one named, when there are settings.
 send_video() (
@@ -202,7 +207,9 @@ if [ -n "$from_main" ]; then
     set -e
     if [ -z "$local_only" ]; then
         send_video
-        for f in $elsewhere; do send_video "$f"; done
+        for f in $elsewhere; do
+            case " $held " in *" $f "*) echo "$f waits, and is not sent (see \`held\` in deploy.sh)" ;; *) send_video "$f" ;; esac
+        done
     fi
     exit $status
 fi
@@ -216,7 +223,7 @@ stage="${DOVY_DEPLOY_STAGE:-$root/target/site}"
 rm -rf "$stage"
 mkdir -p "$stage/img" "$stage/data"
 cp -R site/. "$stage/"
-for f in $elsewhere; do rm -f "$stage/${f#site/}"; done
+for f in $elsewhere $held; do rm -f "$stage/${f#site/}"; done
 python3 tools/site/search_index.py "$stage" >/dev/null || echo "warning: search index not written" >&2
 for f in dovy-logo-light.svg dovy-logo-dark.svg dovy-app-icon.svg dovy-favicon.svg \
          dovy-favicon-32.png dovy-app-icon-gradient-512.png; do
