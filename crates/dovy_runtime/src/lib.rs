@@ -2004,12 +2004,114 @@ fn crc32c_hw_available() -> bool {
     }
 }
 
-// CRC-32C of `bytes` from the inverted state `c`, eight bytes per
-// instruction.
+/// Tables that move a CRC-32C state on over `N` bytes of zeros, a power of
+/// two: the state after them is `t[0][c & 255] ^ t[1][c >> 8 & 255] ^ ...`.
+#[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "crc")))]
+const fn crc32c_over_zeros(n: usize) -> [[u32; 256]; 4] {
+    // The step is linear in the state: what it makes of each bit, for one
+    // byte first, then for twice as many each time.
+    const fn apply(m: &[u32; 32], v: u32) -> u32 {
+        let (mut out, mut bit) = (0, 0);
+        while bit < 32 {
+            if v >> bit & 1 != 0 {
+                out ^= m[bit];
+            }
+            bit += 1;
+        }
+        out
+    }
+    let mut m = [0u32; 32];
+    let mut bit = 0;
+    while bit < 32 {
+        let c = 1u32 << bit;
+        m[bit] = CRC32C[0][(c & 0xFF) as usize] ^ (c >> 8);
+        bit += 1;
+    }
+    let mut over = 1;
+    while over < n {
+        let mut twice = [0u32; 32];
+        let mut bit = 0;
+        while bit < 32 {
+            twice[bit] = apply(&m, m[bit]);
+            bit += 1;
+        }
+        m = twice;
+        over *= 2;
+    }
+    let mut t = [[0u32; 256]; 4];
+    let mut k = 0;
+    while k < 4 {
+        let mut i = 0;
+        while i < 256 {
+            t[k][i] = apply(&m, (i as u32) << (8 * k));
+            i += 1;
+        }
+        k += 1;
+    }
+    t
+}
+
+/// The bytes of each of the three parts [`crc32c_parts`] reads side by side,
+/// for long data and for what is left of it.
+#[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "crc")))]
+const CRC_LONG: usize = 2048;
+#[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "crc")))]
+const CRC_SHORT: usize = 256;
+#[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "crc")))]
+static CRC_OVER_LONG: [[u32; 256]; 4] = crc32c_over_zeros(CRC_LONG);
+#[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "crc")))]
+static CRC_OVER_SHORT: [[u32; 256]; 4] = crc32c_over_zeros(CRC_SHORT);
+
+/// CRC-32C of `bytes` from the inverted state `c`, eight bytes per `step`,
+/// the processor's instruction. It answers after three cycles and can start
+/// anew each cycle, so three parts of `N` bytes are read side by side, and
+/// their states joined: a third of the time on data of some kilobytes.
+#[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "crc")))]
+#[inline(always)]
+fn crc32c_parts<const N: usize>(
+    mut c: u32,
+    bytes: &mut &[u8],
+    over: &[[u32; 256]; 4],
+    step: impl Fn(u32, u64) -> u32,
+) -> u32 {
+    let word = |b: &[u8], i: usize| {
+        u64::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3], b[i + 4], b[i + 5], b[i + 6], b[i + 7]])
+    };
+    let skip = |c: u32| {
+        over[0][(c & 0xFF) as usize]
+            ^ over[1][(c >> 8 & 0xFF) as usize]
+            ^ over[2][(c >> 16 & 0xFF) as usize]
+            ^ over[3][(c >> 24) as usize]
+    };
+    while bytes.len() >= 3 * N {
+        let (now, rest) = bytes.split_at(3 * N);
+        let (first, others) = now.split_at(N);
+        let (second, third) = others.split_at(N);
+        let (mut d, mut e) = (0u32, 0u32);
+        let mut i = 0;
+        while i + 8 <= N {
+            c = step(c, word(first, i));
+            d = step(d, word(second, i));
+            e = step(e, word(third, i));
+            i += 8;
+        }
+        c = skip(skip(c) ^ d) ^ e;
+        *bytes = rest;
+    }
+    c
+}
+
+/// CRC-32C of `bytes` from the inverted state `c` with SSE 4.2's `crc32`.
+///
+/// # Safety
+/// The processor must have SSE 4.2.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "sse4.2")]
 unsafe fn crc32c_sse42(c: u32, bytes: &[u8]) -> u32 {
     use core::arch::x86_64::{_mm_crc32_u8, _mm_crc32_u64};
+    let mut bytes = bytes;
+    let c = crc32c_parts::<CRC_LONG>(c, &mut bytes, &CRC_OVER_LONG, |c, w| _mm_crc32_u64(c as u64, w) as u32);
+    let c = crc32c_parts::<CRC_SHORT>(c, &mut bytes, &CRC_OVER_SHORT, |c, w| _mm_crc32_u64(c as u64, w) as u32);
     let mut c = c as u64;
     let mut chunks = bytes.chunks_exact(8);
     for w in &mut chunks {
@@ -2022,16 +2124,25 @@ unsafe fn crc32c_sse42(c: u32, bytes: &[u8]) -> u32 {
     c
 }
 
+/// CRC-32C of `bytes` from the inverted state `c` with ARM's `crc32c`.
+///
+/// # Safety
+/// The processor must have the CRC instructions.
 #[cfg(all(target_arch = "aarch64", target_feature = "crc"))]
 unsafe fn crc32c_arm(c: u32, bytes: &[u8]) -> u32 {
     use core::arch::aarch64::{__crc32cb, __crc32cd};
-    let mut c = c;
+    let mut bytes = bytes;
+    // SAFETY: the target has the CRC instructions.
+    let step = |c, w| unsafe { __crc32cd(c, w) };
+    let c = crc32c_parts::<CRC_LONG>(c, &mut bytes, &CRC_OVER_LONG, step);
+    let mut c = crc32c_parts::<CRC_SHORT>(c, &mut bytes, &CRC_OVER_SHORT, step);
     let mut chunks = bytes.chunks_exact(8);
     for w in &mut chunks {
-        c = __crc32cd(c, u64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]]));
+        c = step(c, u64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]]));
     }
     for &b in chunks.remainder() {
-        c = __crc32cb(c, b);
+        // SAFETY: as above.
+        c = unsafe { __crc32cb(c, b) };
     }
     c
 }
