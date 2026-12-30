@@ -4,7 +4,7 @@
 """Common statements, one at a time, against a server that speaks
 PostgreSQL's protocol: Dovy-DB or PostgreSQL.
 
-    python3 bench/statements/run.py PORT [--clients 16] [--seconds 4]
+    python3 bench/statements/run.py PORT [--clients 16] [--seconds 4] [--prepared]
 
 It makes two tables (60,000 rows with an index, and 20,000 rows), then runs
 each statement from several connections with `pgbench`, and prints how many a
@@ -44,6 +44,7 @@ def main():
     p.add_argument("port", type=int)
     p.add_argument("--clients", type=int, default=16)
     p.add_argument("--seconds", type=int, default=4)
+    p.add_argument("--prepared", action="store_true", help="prepared statements, as most drivers send them")
     a = p.parse_args()
     server = ["-h", "127.0.0.1", "-p", str(a.port), "-U", "postgres"]
 
@@ -65,7 +66,7 @@ def main():
         with tempfile.NamedTemporaryFile("w", suffix=".sql") as script:
             script.write("\\set r random(0, 1000000000)\n" + sql.replace("$R", ":r") + ";\n")
             script.flush()
-            command = ["pgbench", *server, "-n", "-c", str(a.clients), "-j", "2", "-T", str(a.seconds), "-f", script.name, "postgres"]
+            command = ["pgbench", *server, "-n", "-M", "prepared" if a.prepared else "simple", "-c", str(a.clients), "-j", "2", "-T", str(a.seconds), "-f", script.name, "postgres"]
             done = subprocess.run(command, capture_output=True, text=True)
         rate, wait = re.search(r"tps = ([\d.]+)", done.stdout), re.search(r"latency average = ([\d.]+)", done.stdout)
         if done.returncode or not rate:

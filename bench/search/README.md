@@ -35,7 +35,7 @@ xychart-beta horizontal
 
 ## Loading since then
 
-The table is of 24 December. Dovy-DB 0.5.7, on another machine (4 cores of a cloud server, 2 for each side, PostgreSQL tuned), loads the same posts at 7,565 a second with the `gin` index, 0.5.6 at 2,060 and PostgreSQL at 6,684. [Every number, also where PostgreSQL leads](../results/2026-12-30-dovy-db-0.5.7-vs-postgres-linux-x64.md).
+The table is of 24 December. Dovy-DB 0.5.7, on another machine (4 cores of a cloud server, 2 for each side, PostgreSQL tuned), loads the same posts at 8,023 a second with the `gin` index, 0.5.6 at 2,060 and PostgreSQL at 5,912. [Every number, also where PostgreSQL leads](../results/2026-12-30-dovy-db-0.5.7-vs-postgres-linux-x64.md).
 
 ## Where Dovy-DB loses
 
