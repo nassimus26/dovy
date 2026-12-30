@@ -7,25 +7,25 @@ PostgreSQL's protocol: Dovy-DB or PostgreSQL.
     python3 bench/statements/run.py PORT [--clients 16] [--seconds 4]
 
 It makes two tables (60,000 rows with an index, and 20,000 rows), then runs
-each statement from several connections and prints how many a second were
-answered, as JSON lines. The database must be empty. It needs nothing but
-the standard library; README.md says how the servers are started.
+each statement from several connections with `pgbench`, and prints how many a
+second were answered, as JSON lines. PostgreSQL's `psql` and `pgbench` must
+be on the path. The database must be empty. README.md says how the servers
+are started.
 """
 
 import argparse
-import importlib.util
 import json
-import pathlib
-import random
-import threading
+import re
+import subprocess
+import tempfile
 import time
 
 ROWS, USERS = 60000, 20000
 
 # `$R` is a number at random, another one for each statement.
 STATEMENTS = [
-    ("a row by its key", "select * from g where id = $R % 60000 + 1"),
-    ("100 rows by a span of keys", "select id, v from g where id between $R % 59000 and $R % 59000 + 100"),
+    ("a row by its key", "select id, v from g where id = $R % 60000 + 1"),
+    ("100 rows by a span of keys", "select id, v from g where id between $R % 59000 and $R % 59000 + 99"),
     ("a count over 1,000 keys", "select count(*), max(v) from g where id between $R % 59000 and $R % 59000 + 1000"),
     ("a page of 20 after a key", "select id, v from g where id > $R % 59000 order by id limit 20"),
     ("the last 20 rows", "select id, v from g order by id desc limit 20"),
@@ -39,29 +39,18 @@ STATEMENTS = [
 ]
 
 
-def client():
-    """The small client of the cluster's benchmark."""
-    path = pathlib.Path(__file__).resolve().parent.parent / "cluster" / "run.py"
-    spec = importlib.util.spec_from_file_location("cluster_bench", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.Pg
-
-
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("port", type=int)
     p.add_argument("--clients", type=int, default=16)
-    p.add_argument("--seconds", type=float, default=4)
+    p.add_argument("--seconds", type=int, default=4)
     a = p.parse_args()
-    Pg = client()
-    one = Pg(a.port)
+    server = ["-h", "127.0.0.1", "-p", str(a.port), "-U", "postgres"]
 
     def ask(sql):
-        rows, error = one.query(sql)
-        if error:
-            raise SystemExit(f"{sql[:80]}: {error}")
-        return rows
+        done = subprocess.run(["psql", *server, "-q", "-v", "ON_ERROR_STOP=1"], input=sql + ";", capture_output=True, text=True)
+        if done.returncode:
+            raise SystemExit(f"{sql[:80]}: {done.stderr}")
 
     ask("create table g (id bigserial primary key, who bigint, v text)")
     ask("create index g_who on g (who)")
@@ -73,27 +62,15 @@ def main():
     ask("analyze")
     time.sleep(2)
     for name, sql in STATEMENTS:
-        times, errors = [], []
-
-        def run():
-            c, until, mine = Pg(a.port), time.monotonic() + a.seconds, []
-            while (start := time.monotonic()) < until:
-                _, error = c.query(sql.replace("$R", str(random.getrandbits(62))))
-                mine.append(time.monotonic() - start)
-                if error:
-                    errors.append(error)
-                    break
-            times.extend(mine)
-
-        threads = [threading.Thread(target=run) for _ in range(a.clients)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        if errors:
-            raise SystemExit(f"{name}: {errors[0]}")
-        times.sort()
-        print(json.dumps({"name": name, "value": round(len(times) / a.seconds), "unit": "/s", "p50_ms": round(times[len(times) // 2] * 1000, 2), "p99_ms": round(times[len(times) * 99 // 100] * 1000, 2)}), flush=True)
+        with tempfile.NamedTemporaryFile("w", suffix=".sql") as script:
+            script.write("\\set r random(0, 1000000000)\n" + sql.replace("$R", ":r") + ";\n")
+            script.flush()
+            command = ["pgbench", *server, "-n", "-c", str(a.clients), "-j", "2", "-T", str(a.seconds), "-f", script.name, "postgres"]
+            done = subprocess.run(command, capture_output=True, text=True)
+        rate, wait = re.search(r"tps = ([\d.]+)", done.stdout), re.search(r"latency average = ([\d.]+)", done.stdout)
+        if done.returncode or not rate:
+            raise SystemExit(f"{name}: {done.stderr or done.stdout}")
+        print(json.dumps({"name": name, "value": round(float(rate[1])), "unit": "/s", "mean_ms": float(wait[1])}), flush=True)
 
 
 if __name__ == "__main__":
