@@ -581,6 +581,33 @@ fun query(tcp: TcpStream, text: String) {
     sendMessage(tcp, 81, ByteBuffer().addBytes(text.bytes()).add(u8(0)).toBytes())
 }
 
+test "DEALLOCATE takes prepared statements out, in either protocol" {
+    let (db, server) = serverFor("deallocate")
+    let tcp = rawClient(server)
+    let prepare = { name: String, text: String -> sendMessage(tcp, 80, ByteBuffer().addBytes(name.bytes()).add(u8(0)).addBytes(text.bytes()).add(u8(0)).addU16(0, true).toBytes()) }
+    let run = { name: String ->
+        sendMessage(tcp, 66, ByteBuffer().add(u8(0)).addBytes(name.bytes()).add(u8(0)).addU16(0, true).addU16(0, true).addU16(0, true).toBytes())
+        sendMessage(tcp, 69, ByteBuffer().add(u8(0)).addU32(0, true).toBytes())
+        sendMessage(tcp, 83, Bytes.empty())
+        readKinds(tcp, 90)
+    }
+    for name in ["a", "b", "C"] {
+        prepare(name, "select 1")
+        assert run(name) == "12DCZ"
+    }
+    assert simpleQuery(tcp, "deallocate a") == "CZ"
+    assert run("a") == "EZ" and run("b") == "2DCZ"
+    assert simpleQuery(tcp, "DEALLOCATE PREPARE \"C\"") == "CZ" and run("C") == "EZ"
+    assert simpleQuery(tcp, "deallocate a") == "EZ"
+    assert simpleQuery(tcp, "deallocate") == "EZ"
+    // As drivers send it after a transaction that was refused.
+    prepare("", "DEALLOCATE ALL")
+    assert run("") == "12CZ" and run("b") == "EZ"
+    tcp.close()
+    server.close()
+    db.close()
+}
+
 test "COPY FROM STDIN loads rows in the text and CSV formats, and a failed copy loads nothing" {
     let (db, server) = serverFor("copy")
     let tcp = match TcpStream.connect("127.0.0.1", server.port) {

@@ -1537,7 +1537,9 @@ pub shared class ClusterDatabase(
     internal fun proposeHere(range: Int, entry: RangeEntry, term: Int): VoteReply {
         let proposed = writeEntry(entry)
         let p = service.propose(range, proposed, term = term, limit = limit)
-        if p.unknown {
+        // A node that stops leaves the entry to the others, and may be asked
+        // again elsewhere: a range knows the transactions it has seen.
+        if p.unknown and p.error != "the service stopped" {
             return VoteReply(id, true, false, p.error ?? "", unknown = true)
         }
         if p.error != null {

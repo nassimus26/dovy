@@ -466,6 +466,8 @@ internal value WriteSet(
     slots: List<Slot> = [],
     at: Map<Bytes, Int> = [:],
     ascending: Bool = true,
+    // The places of the first `order.count` keys, by key.
+    order: List<Int> = [],
 ) {
     internal get count: Int = keys.count
 
@@ -521,15 +523,41 @@ internal value WriteSet(
         return out
     }
 
-    // Those in `low..<high` (no upper bound when null), by key.
-    internal fun within(low: Bytes, high: Bytes?): List<(Bytes, Slot)> {
+    // Those in `low..<high` (no upper bound when null), by key. A
+    // transaction with many writes scans many times, so only the last few
+    // that came are looked through; the others are kept in order.
+    internal mut fun within(low: Bytes, high: Bytes?): List<(Bytes, Slot)> {
         var out = List<(Bytes, Slot)>()
-        for i in 0..<keys.count {
+        if not ascending and keys.count - order.count > 16 + order.count / 4 {
+            order = List.generate(keys.count) { it }
+            let all = keys
+            order.sortWith { a, b -> compareBytes(all[a], all[b]) }
+        }
+        let sorted = if ascending { keys.count } else { order.count }
+        var from = 0
+        var to = sorted
+        while from < to {
+            let mid = (from + to) / 2
+            if compareBytes(keys[if ascending { mid } else { order[mid] }], low) < 0 {
+                from = mid + 1
+            } else {
+                to = mid
+            }
+        }
+        for n in from..<sorted {
+            let i = if ascending { n } else { order[n] }
+            if high != null and compareBytes(keys[i], high) >= 0 {
+                break
+            }
+            out.add((keys[i], slots[i]))
+        }
+        let first = out.count
+        for i in sorted..<keys.count {
             if compareBytes(keys[i], low) >= 0 and (high == null or compareBytes(keys[i], high) < 0) {
                 out.add((keys[i], slots[i]))
             }
         }
-        if not ascending {
+        if out.count > first {
             out.sortWith { a, b -> compareBytes(a.0, b.0) }
         }
         return out

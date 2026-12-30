@@ -266,6 +266,10 @@ pub trait Kv {
             Err(e)   -> Err(e)
         }
     }
+    // The highest number that follows `base` in a key, in eight big-endian
+    // bytes; -1 when there is none. Found by a few looks (`kvPeek`), so no
+    // commit checks it: for a counter that goes on above it.
+    fun kvHighest(base: Bytes): Result<Int, DbError> = highestAfter(self, base)
 
     // When the value of `key` expires, in wall-clock nanoseconds; 0 for
     // one that does not (expiry.dovy).
@@ -1740,14 +1744,10 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
             return Ok(Unit)
         }
         if storage == Storage.Rows {
-            for (k, _) in kv.kvScan(prefix(""), after(prefix("")))? {
-                seen(kv, fixedAt(k, k.count - 8, 8))
-            }
+            seen(kv, kv.kvHighest(prefix(""))?)
             return Ok(Unit)
         }
-        for (k, _) in kv.kvScan(prefix("d/"), after(prefix("d/")))? {
-            seen(kv, fixedAt(k, k.count - 8, 8))
-        }
+        seen(kv, kv.kvHighest(prefix("d/"))?)
         for (_, m) in kv.kvScan(prefix("m/"), after(prefix("m/")))? {
             seen(kv, ChunkMeta.decode(m).maxRow)
         }
@@ -2579,6 +2579,34 @@ shared class RowIds() {
             next = id + 1
         }
     }
+}
+
+// `Kv.kvHighest`, from looks alone: steps that double while there is a key
+// further on, then halve.
+pub fun highestAfter(kv: any Kv, base: Bytes): Result<Int, DbError> {
+    let end = after(base)
+    var highest = -1
+    var step = 1
+    var grows = true
+    while step > 0 {
+        // None is past the largest number there is.
+        let next = if highest > 9223372036854775807 - step { -1 } else { numberFrom(kv, base, highest + step, end)? }
+        if next >= 0 {
+            highest = next
+        } else {
+            grows = false
+        }
+        step = if not grows { step / 2 } else if step < 1 << 61 { step * 2 } else { step }
+    }
+    return Ok(highest)
+}
+
+fun numberFrom(kv: any Kv, base: Bytes, from: Int, end: Bytes): Result<Int, DbError> {
+    let low = ByteBuffer(capacity = base.count + 8)
+    low.addBytes(base)
+    putFixed(low, from, 8)
+    let found = kv.kvPeek(low.toBytes(), end, 1)?
+    return Ok(if found.isEmpty { -1 } else { fixedAt(found[0].0, base.count, 8) })
 }
 
 // The first key after every key that starts with `p`.

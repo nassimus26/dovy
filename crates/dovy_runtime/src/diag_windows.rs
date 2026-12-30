@@ -24,6 +24,7 @@ unsafe extern "system" {
     fn WSASocketW(af: c_int, kind: c_int, protocol: c_int, info: *const c_void, group: u32, flags: u32) -> usize;
     fn bind(s: usize, addr: *const u8, len: c_int) -> c_int;
     fn listen(s: usize, backlog: c_int) -> c_int;
+    fn connect(s: usize, addr: *const u8, len: c_int) -> c_int;
     fn accept(s: usize, addr: *mut c_void, len: *mut c_int) -> usize;
     fn closesocket(s: usize) -> c_int;
     fn recv(s: usize, buf: *mut u8, len: c_int, flags: c_int) -> c_int;
@@ -212,10 +213,36 @@ fn start_thread() {
     }
 }
 
-/// A request of the program itself (`perf.profile`, 19.14): nothing wakes
-/// the thread for one here yet, and the block runs without a recording.
-pub fn ask(_: &[u8], _: &mut Text) -> bool {
-    false
+/// Have the thread answer `line` into `out`, as a tool's request
+/// (`perf.profile`, 19.14); false when the program has no such thread.
+pub fn ask(line: &[u8], out: &mut Text) -> bool {
+    start();
+    let until = sys::now() + 1_000_000_000;
+    while STATE.load(Ordering::SeqCst) != 2 {
+        if STATE.load(Ordering::SeqCst) == 0 || sys::now() > until {
+            return false;
+        }
+        sys::pause(20_000);
+    }
+    super::line::ask(line, out, wake);
+    true
+}
+
+/// End the wait of the thread: a tool comes to its socket and leaves. One
+/// that has no socket yet looks by itself soon.
+fn wake() {
+    if !OPENED.load(Ordering::SeqCst) {
+        return;
+    }
+    let Some(addr) = address() else { return };
+    // SAFETY: an address of the length given; the socket is used no more.
+    unsafe {
+        let s = WSASocketW(1, 1, 0, core::ptr::null(), 0, 0x81);
+        if s != NONE {
+            connect(s, addr.as_ptr(), addr.len() as c_int);
+            closesocket(s);
+        }
+    }
 }
 
 /// Have the thread listen now: the program asked. `out` gets the path of the
@@ -321,20 +348,23 @@ pub fn closed() {
     }
 }
 
+/// The `sockaddr_un` of the program's socket: the family in two bytes, then
+/// the path.
+fn address() -> Option<[u8; 110]> {
+    let mut name = [0; NAME];
+    let n = socket_name(&mut name);
+    let mut addr = [0u8; 110];
+    addr[0] = 1;
+    addr[2..2 + n].copy_from_slice(&name[..n]);
+    (n != 0).then_some(addr)
+}
+
 /// Listen on the program's socket: its number, or [`NONE`].
 fn open_socket() -> usize {
     make_directory();
     let mut wide = [0; PATH];
     path(b".sock", &mut wide);
-    // `sockaddr_un`: the family in two bytes, then the path.
-    let mut name = [0; NAME];
-    let n = socket_name(&mut name);
-    if n == 0 {
-        return NONE;
-    }
-    let mut addr = [0u8; 110];
-    addr[0] = 1;
-    addr[2..2 + n].copy_from_slice(&name[..n]);
+    let Some(addr) = address() else { return NONE };
     crate::net::startup();
     // SAFETY: a path with its zero, and an address of the length given. The
     // socket is no child process's (WSA_FLAG_OVERLAPPED, and
@@ -377,6 +407,7 @@ extern "system" fn serve(_: *mut c_void) -> u32 {
             // out.
             unsafe { WSAPoll(fds.as_mut_ptr(), fds.len() as u32, wait) };
         }
+        super::line::answer_ask();
         crate::sampler::tick();
         if !tried && (WANTED.load(Ordering::SeqCst) || sys::now() - BEGAN.load(Ordering::Relaxed) >= LISTENS_AFTER) {
             tried = true;

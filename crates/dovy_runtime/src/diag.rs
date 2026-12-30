@@ -348,15 +348,6 @@ mod os {
         }
     }
 
-    /// A request of the program itself (`perf.profile`, 19.14).
-    struct Ask {
-        line: *const [u8],
-        out: *mut Text,
-        done: AtomicBool,
-    }
-
-    static ASK: core::sync::atomic::AtomicPtr<Ask> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
-
     /// Have the thread answer `line` into `out`, as a tool's request; false
     /// when the program has no such thread.
     pub fn ask(line: &[u8], out: &mut Text) -> bool {
@@ -368,32 +359,8 @@ mod os {
             }
             sys::pause(20_000);
         }
-        let mut ask = Ask { line, out, done: AtomicBool::new(false) };
-        let none = core::ptr::null_mut();
-        // Another fiber's request goes first.
-        while ASK.compare_exchange(none, &mut ask, Ordering::AcqRel, Ordering::Relaxed).is_err() {
-            sys::pause(20_000);
-        }
-        wake();
-        while !ask.done.load(Ordering::Acquire) {
-            sys::pause(20_000);
-        }
+        super::line::ask(line, out, wake);
         true
-    }
-
-    /// Called by the thread: answer the program's request, if there is one.
-    fn answer_ask() {
-        let ask = ASK.load(Ordering::Acquire);
-        if ask.is_null() {
-            return;
-        }
-        // SAFETY: `ask` waits until it is told that this is done, and
-        // nothing else uses what it points at meanwhile.
-        unsafe {
-            super::line::request(&*(*ask).line, super::line::PROGRAM, &mut *(*ask).out);
-            ASK.store(core::ptr::null_mut(), Ordering::Release);
-            (*ask).done.store(true, Ordering::Release);
-        }
     }
 
     /// Have the thread listen, with no tool's word for it: the program
@@ -582,7 +549,7 @@ mod os {
                 // SAFETY: `bytes` is writable; the pipe does not wait.
                 while unsafe { read(fds[0].fd, bytes.as_mut_ptr().cast(), bytes.len()) } > 0 {}
             }
-            answer_ask();
+            super::line::answer_ask();
             if ATTACH.swap(false, Ordering::SeqCst) {
                 let asked = attach_asked() | LISTEN.swap(false, Ordering::SeqCst);
                 if asked && fds[1].fd < 0 {
@@ -760,7 +727,8 @@ mod os {
 mod line {
     use super::Text;
     use super::os::{Client, receive, send};
-    use core::sync::atomic::{AtomicU64, Ordering};
+    use crate::sys;
+    use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 
     /// The number of the last connection.
     static LAST: AtomicU64 = AtomicU64::new(0);
@@ -772,6 +740,45 @@ mod line {
     /// In `RECORDS`, the program itself (`perf.profile`), which no tool's
     /// leaving stops.
     pub const PROGRAM: u64 = u64::MAX;
+
+    /// A request of the program itself (`perf.profile`, 19.14).
+    struct Ask {
+        line: *const [u8],
+        out: *mut Text,
+        done: AtomicBool,
+    }
+
+    static ASK: AtomicPtr<Ask> = AtomicPtr::new(core::ptr::null_mut());
+
+    /// Have the thread that runs answer `line` into `out`, as a tool's
+    /// request; `wake` ends its wait.
+    pub fn ask(line: &[u8], out: &mut Text, wake: fn()) {
+        let mut ask = Ask { line, out, done: AtomicBool::new(false) };
+        let none = core::ptr::null_mut();
+        // Another fiber's request goes first.
+        while ASK.compare_exchange(none, &mut ask, Ordering::AcqRel, Ordering::Relaxed).is_err() {
+            sys::pause(20_000);
+        }
+        wake();
+        while !ask.done.load(Ordering::Acquire) {
+            sys::pause(20_000);
+        }
+    }
+
+    /// Called by the thread: answer the program's request, if there is one.
+    pub fn answer_ask() {
+        let ask = ASK.load(Ordering::Acquire);
+        if ask.is_null() {
+            return;
+        }
+        // SAFETY: `ask` waits until it is told that this is done, and
+        // nothing else uses what it points at meanwhile.
+        unsafe {
+            request(&*(*ask).line, PROGRAM, &mut *(*ask).out);
+            ASK.store(core::ptr::null_mut(), Ordering::Release);
+            (*ask).done.store(true, Ordering::Release);
+        }
+    }
 
     /// Answer `request` of `who`. A recording that it starts is its own: until
     /// it ends, nobody else stops it or starts it anew, and neither does
