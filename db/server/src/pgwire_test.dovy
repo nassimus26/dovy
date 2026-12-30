@@ -195,8 +195,6 @@ test "row locks hold between connections" {
     db.close()
 }
 
-// The simple query protocol, as `psql` speaks it: a start-up message, then
-// `Q` with two statements, read back message by message.
 test "a client that says no more loses its transaction and its locks" {
     let (db, server) = serverFor("idle-in-transaction")
     let a = client(server)
@@ -225,6 +223,8 @@ test "a client that says no more loses its transaction and its locks" {
     db.close()
 }
 
+// The simple query protocol, as `psql` speaks it: a start-up message, then
+// `Q` with two statements, read back message by message.
 test "the simple query protocol" {
     let (db, server) = serverFor("simple")
     let tcp = match TcpStream.connect("127.0.0.1", server.port) {

@@ -1,0 +1,197 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `tasks[i].waiting = true`, on elements that are values, writes the field in
+// the list (chapter 27.4). What a program sees stays the same as if the
+// element had been taken out, changed and stored again.
+
+class Packet(let name: String) : Closeable {
+    fun close() {
+        print("end of $name")
+    }
+}
+
+class Node(pub let id: Int)
+
+value Place(x: Int, label: String)
+
+value Task(
+    name: String,
+    waiting: Bool = false,
+    sent: Int = 0,
+    small: i32 = 2147483600,
+    queue: List<String> = [],
+    next: Node? = null,
+    packet: Packet? = null,
+    at: Place = Place(0, "start"),
+    seen: Set<Int> = [],
+    counts: Map<String, Int> = [:],
+)
+
+class Kernel {
+    internal var tasks: List<Task> = []
+
+    internal fun send(i: Int, text: String) {
+        var t = tasks[i]
+        t.queue.add("$text to ${tasks[i].name}")
+        tasks[i] = t
+        tasks[i].sent += 1
+        tasks[i].waiting = tasks[i].sent > 1
+    }
+
+    internal fun take(i: Int): String? {
+        var t = tasks[i]
+        let last = t.queue.removeLast()
+        tasks[i] = t
+        return last
+    }
+}
+
+value Holder(kept: List<Task>, name: String)
+
+value Tree(id: Int, children: List<Tree>)
+
+fun show(t: Task): String =
+    "${t.name} ${t.waiting} ${t.sent} ${t.queue} ${t.next?.id ?? -1} ${t.at.x} ${t.at.label} ${t.seen.count} ${t.counts}"
+
+fun push(tasks: inout List<Task>, i: Int, text: String) {
+    var t = tasks[i]
+    t.queue.add(text)
+    tasks[i] = t
+}
+
+fun fields() {
+    let k = Kernel()
+    k.tasks.add(Task("a"))
+    k.tasks.add(Task("b"))
+    k.send(0, "one")
+    k.send(0, "two")
+    k.send(1, "three")
+    print(k.take(0) ?? "none")
+    k.tasks[1].at.x = 7
+    k.tasks[1].at.x -= 2
+    k.tasks[1].at.label += "ed ${k.tasks[0].name}"
+    k.tasks[1].next = Node(4)
+    k.tasks[0].next = k.tasks[1].next
+    k.tasks[1].next = null
+    for n in [3, 3, 5] {
+        var t = k.tasks[0]
+        t.seen.add(n)
+        k.tasks[0] = t
+        var u = k.tasks[0]
+        u.counts["x$n"] = k.tasks[0].counts.count + n
+        k.tasks[0] = u
+    }
+    for t in k.tasks {
+        print(show(t))
+    }
+}
+
+// Another name for the list, or a copy of an element, keeps what it had.
+fun copies() {
+    var tasks = [Task("a", queue = ["x"]), Task("b")]
+    let before = tasks
+    let first = tasks[0]
+    push(&tasks, 0, "y")
+    tasks[0].sent = 5
+    tasks[1].queue = tasks[0].queue
+    push(&tasks, 1, "z")
+    var t = tasks[0]
+    t.queue[0] = "changed"
+    tasks[0] = t
+    // `t` is read again: it stays a copy.
+    t.queue[0] = "copy"
+    print("${t.queue} ${tasks[0].queue}")
+    print(show(before[0]))
+    print(show(first))
+    for t in tasks {
+        print(show(t))
+    }
+    var again: List<String> = []
+    for t in tasks {
+        push(&tasks, 0, t.name)
+        again.add("${t.queue.count}")
+    }
+    print("$again ${tasks[0].queue}")
+}
+
+// The element is given the list it is in, or one of its own parts.
+fun itself() {
+    var holders = [Holder([Task("k")], "h"), Holder([], "i")]
+    var trees = [Tree(1, []), Tree(2, [])]
+    trees[0].children = trees
+    var t = trees[0]
+    t.children.add(trees[1])
+    trees[0] = t
+    var u = trees[1]
+    u.children.addAll(trees)
+    trees[1] = u
+    print("${trees[0].children.count} ${trees[0].children[0].children.count} ${trees[1].children.count} ${trees[1].children[0].children.count}")
+    push(&holders[0].kept, 0, "k")
+    holders[1].kept = holders[0].kept
+    var h = holders[0]
+    h.kept[0].sent += 3
+    holders[0] = h
+    holders[1].name = holders[0].name + holders[1].name
+    print("${holders[0].kept[0].sent} ${holders[1].kept[0].sent} ${holders[1].name}")
+}
+
+class Counter(internal var asked: Int = 0) {
+    internal fun next(): Int {
+        asked += 1
+        return asked - 1
+    }
+}
+
+// The index is computed once, and before the value.
+fun order() {
+    var tasks = [Task("a"), Task("b"), Task("c")]
+    let counter = Counter()
+    var i = 0
+    tasks[counter.next()].sent += 10
+    tasks[counter.next()].sent = counter.next()
+    tasks[i + 1].sent += tasks[i].sent
+    i += 2
+    tasks[i].sent = i * 2
+    print("${counter.asked} ${tasks[0].sent} ${tasks[1].sent} ${tasks[2].sent}")
+}
+
+// An object that ends when its field is written runs its `close()`.
+fun ends() {
+    var tasks = [Task("a", packet = Packet("p")), Task("b")]
+    tasks[1].packet = tasks[0].packet
+    tasks[0].packet = null
+    print("still there")
+    tasks[1].packet = Packet("q")
+    print("gone")
+}
+
+fun change(k: Kernel, text: String) {
+    var t = k.tasks[0]
+    t.queue[3] = text
+    k.tasks[0] = t
+}
+
+// A change that fails leaves the list as it was.
+fun failures() {
+    let k = Kernel()
+    k.tasks.add(Task("a"))
+    let before = k.tasks
+    let zero = k.tasks[0].sent
+    print(assertFails { k.tasks[0].small += 100 }.message)
+    print(assertFails { k.tasks[k.tasks.count].sent += 1 }.message)
+    print(assertFails { push(&k.tasks, -1, "${1 / zero}") }.message)
+    print(assertFails { k.tasks[0].sent = 1 / zero }.message)
+    print(assertFails { change(k, "${1 / zero}") }.message)
+    print(assertFails { change(k, "x") }.message)
+    print("${show(k.tasks[0])} ${k.tasks[0].small} ${before.count}")
+}
+
+fun main() {
+    fields()
+    copies()
+    itself()
+    order()
+    ends()
+    failures()
+}

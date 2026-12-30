@@ -538,10 +538,13 @@ fun first(trees: List&lt;Tree&gt;): Tree = trees[0]</code></pre></div>
 </details></li>
 <li><strong>Exchanging two elements</strong> (<code>xs.swap(i, j)</code>) counts neither.</li>
 <li><strong>Keeping what is lent needs a count.</strong> A function that must keep an argument cannot be <code>@NoCount</code>; the caller makes the object where it is kept, or calls a function that is not marked.</li>
-<li><strong>Reading needs none.</strong> An argument is lent to a call.<details class="more"><summary>Read more</summary>
+<li><strong>Reading needs none.</strong> An argument is lent to a call, and so is what is read from a <code>let</code> field of a local that is not reassigned, <code>job</code> in <code>job.step.run()</code>.<details class="more"><summary>Read more</summary>
 <p>A local that is only given what is lent borrows it, a <code>var</code> that walks a list or a tree included, as long as what it was read from cannot be replaced meanwhile: the way there starts at a parameter that is not reassigned, and goes through <code>let</code> fields, and through <code>var</code> fields that neither the function nor anything it calls assigns.</p>
+<p>A call through <code>any Trait</code> or an <code>open</code> class is taken for a call of every implementation in the program; one through a function value may assign any field.</p>
+<p>The function's own assignment of such a field does no harm before the local has a value, or once nothing reads the local again: a walk that ends by linking a new node counts none of those it passed.</p>
 <p>A <code>var</code> field of a <code>shared class</code> is always counted, since another fiber may assign it.</p>
 </details></li>
+<li><strong>An element of a list</strong> compared with null or as a text needs none, <code>slots[i] == null</code> and <code>names[i] == name</code>, when the list is a local, a field or an element itself and the index only computes: <code>run/elements_compared_in_place.dovy</code>.</li>
 <li><strong>A <code>weak</code> field</strong> is read as a counted reference, which keeps the object while it is used.<details class="more"><summary>Read more</summary>
 <p>Two reads need none, when the object is of a class that is not <code>shared</code>, so that no other fiber can let go of it: a comparison with null (<code>n.up == null</code>), and one field read through it (<code>n.up?.v</code>) whose value holds no reference.</p>
 <p>So does a method called on it, by the rule below.</p>

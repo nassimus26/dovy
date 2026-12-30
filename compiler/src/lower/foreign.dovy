@@ -329,6 +329,13 @@ extend Lower {
         return out
     }
 
+    // Whether `f` is a function of the C math library, which the prelude
+    // declares for the methods of `f64` and `f32`: `__f64Sin`.
+    internal fun isMath(f: Int): Bool {
+        let name = hir.funcs[f].name
+        return funcFile(f) == preludeFile and (name.startsWith("__f64") or name.startsWith("__f32"))
+    }
+
     // The C function `f`, its thunk and the layout of its slots.
     internal fun ffi(f: Int): Ffi {
         let known = ffis[f]
@@ -721,9 +728,10 @@ extend FnLower {
             k += 1
         }
         // A leaf of a Rust bridge calls nothing and keeps nothing on the
-        // stack: it needs no other than the fiber's, so no thunk either.
+        // stack, and a mathematical function of the prelude very little:
+        // they need no other than the fiber's, so no thunk either.
         // A recorded run (33.4) sees every call.
-        if c.symbol.startsWith(hexOf("dovyrs_leaf_")) and not l.cx.recorded {
+        if (c.symbol.startsWith(hexOf("dovyrs_leaf_")) or l.isMath(func0)) and not l.cx.recorded {
             var given: List<Operand> = []
             for o in ops {
                 if o != null {

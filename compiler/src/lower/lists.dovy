@@ -12,12 +12,13 @@
 // prelude declares `List`; the members whose body is `intrinsic()` are
 // made here, and the runtime grows and copies blocks.
 
-import check.{E_LIT, E_LOCAL, E_SIZE_PARAM, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_WHILE, E_RETURN, E_BREAK, E_CONTINUE, E_INTERP, E_NEW, E_LIFT, E_NON_NULL, E_IS_NULL, E_UPCAST, E_VARIANT, E_FOR_EACH, E_FOR_RANGE, E_LIST_LIT, E_DOWNCAST, E_TRY, E_CAST, E_ELVIS}
+import check.{E_LIT, E_LOCAL, E_LAMBDA, E_SIZE_PARAM, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_WHILE, E_RETURN, E_BREAK, E_CONTINUE, E_INTERP, E_NEW, E_LIFT, E_NON_NULL, E_IS_NULL, E_UPCAST, E_VARIANT, E_FOR_EACH, E_FOR_RANGE, E_LIST_LIT, E_DOWNCAST, E_TRY, E_CAST, E_ELVIS}
+import check.{Body, Expr, L_STR, L_UNIT, L_NULL}
 import check.{S_LET, S_EXPR, S_USE}
 import hir.{AdtKind, FuncKind, FuncDef}
 import types.{Type, TypeKind}
 import mir.{BinOp, Callee, Const, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind}
-import mir.{localPlace, runtimeSymbol, hexOf, LIST_LEN, LIST_ELEMS}
+import mir.{localPlace, runtimeSymbol, hexOf, littleHex, LIST_LEN, LIST_ELEMS}
 
 // The bits of a block's count that say how many hold it.
 const LIST_UNIQUE_MASK: Int = -4035225266123964417
@@ -197,6 +198,40 @@ extend Lower {
 extend FnLower {
     // ------------------------------------------------------------ helpers
 
+    // What `m.update(key) { old -> value }` calls in place of `f`:
+    // `Map.__updateAlone` when `value` only computes with numbers, so that
+    // nothing can change the map between the search for the key and the
+    // store.
+    internal fun updateAlone(f: Int, args: List<Int>): Int {
+        if args.count != 2 or l.hir.funcs[f].name != "Map.update" or l.cx.source(f).file != l.preludeFile {
+            return f
+        }
+        let change = args[1]
+        if body.exprs[change].kind != E_LAMBDA or not onlyNumbers(body.exprs[change].a) {
+            return f
+        }
+        return if l.mapUpdateAlone >= 0 then l.mapUpdateAlone else f
+    }
+
+    // Whether `e` is made of literals, variables and operators on numbers.
+    fun onlyNumbers(e: Int): Bool {
+        let t = ty(e)
+        let k = body.exprs[e].kind
+        if k == E_LOCAL {
+            return (l.tys.inner(t) ?? t).isNumeric
+        }
+        if not t.isNumeric {
+            return false
+        }
+        if k == E_UNARY {
+            return onlyNumbers(body.exprs[e].a)
+        }
+        if k == E_BINARY or k == E_ELVIS {
+            return onlyNumbers(body.exprs[e].a) and onlyNumbers(body.exprs[e].b)
+        }
+        return k == E_LIT
+    }
+
     // A pointer in a local of its own, to address through.
     internal fun ptrLocal(p: Operand): Int {
         // Only a temporary that is itself a pointer: offset 0 of an
@@ -356,6 +391,83 @@ extend FnLower {
         return own(Val.Op(Operand.Copy(slot)), t)
     }
 
+    // `[1, 2, 4]`, a list of numbers, `Bool`s or `Char`s written there: a
+    // constant block that is never counted, which the first change copies.
+    // Nothing is made each time it is read.
+    internal fun fixedList(from: Body, elems: List<Int>, t: Type): Val? {
+        let elem = l.listElem(t) ?? return null
+        let emty = l.mty(elem) ?? return null
+        if l.program.ptrBytes != 8 or elems.count == 0 or isAgg(emty) or emty == MTy.Ptr {
+            return null
+        }
+        let size = l.program.sizeOf(emty)
+        var data = StringBuilder()
+        data.append("x00000000000000800000000000000000")
+        data.append(littleHex(elems.count, 8))
+        data.append(littleHex(elems.count, 8))
+        for e in elems {
+            let x = from.exprs[e]
+            if x.kind != E_LIT or x.lit.kind == L_STR or x.lit.kind == L_UNIT or x.lit.kind == L_NULL {
+                return null
+            }
+            let bits = match self.lit(x, elem) {
+                Val.Op(Operand.Const(Const.Int(v, _))) -> v
+                Val.Op(Operand.Const(Const.F32(b)))    -> lowBits(b)
+                Val.Op(Operand.Const(Const.F64(b)))    -> lowBits(b)
+                else                                   -> return null
+            }
+            data.append(littleHex(bits, size))
+        }
+        let slot = temp(MTy.Ptr)
+        assign(slot, Rvalue.Use(Operand.Const(Const.DataAt(l.addData(data.build()), 0))))
+        literals.add(slot.local)
+        return Val.Op(Operand.Copy(slot))
+    }
+
+    // Whether the list written at `e` is only read where it stands: the
+    // value of a `let`, or what a function that makes no object is called
+    // with. One that a `var`, a field or another list holds is most likely
+    // changed there, and is made as a block of its own.
+    internal fun readOnlyList(e: Int): Bool {
+        let known = readOnly
+        if known != null {
+            return known.contains(e)
+        }
+        var found: Set<Int> = Set()
+        for x in body.exprs {
+            if x.kind == E_BLOCK {
+                for s in x.stmts {
+                    if s.kind == S_LET and s.b >= 0 and not body.locals[s.a].mutable {
+                        found.add(s.b)
+                    }
+                }
+            } else if x.kind == E_CALL and l.hir.funcs[x.a].kind != FuncKind.Ctor {
+                if x.b >= 0 {
+                    found.add(x.b)
+                }
+                for a in x.items {
+                    found.add(a)
+                }
+            }
+        }
+        readOnly = found
+        return found.contains(e)
+    }
+
+    // The list a call of a function, a constant such as `const T: List<Int>
+    // = [3, 1, 4]`, gives: its own block, without the call.
+    internal fun constantList(x: Expr, t: Type): Val? {
+        let def = l.hir.funcs[x.a]
+        if x.b >= 0 or x.items.count > 0 or x.tys.count > 0 or def.params.count > 0 or def.kind != FuncKind.Free {
+            return null
+        }
+        let b = l.bodyOf(x.a) ?? return null
+        if b.root < 0 or b.exprs[b.root].kind != E_LIST_LIT or l.arrayLen(t) >= 0 {
+            return null
+        }
+        return fixedList(b, b.exprs[b.root].items, t)
+    }
+
     // A new empty list: one constant block that is never counted, with no
     // element and no room, which the first change copies. It is empty as
     // null is, but a loop that adds to the list then has no null to look
@@ -378,10 +490,46 @@ extend FnLower {
 
     // Whether `e` uses the variable `x` only as allowed: each call with
     // `x` as its receiver must be `get`, `set` or `count` of a list
-    // (`members`; none otherwise), `x` is never assigned or given to an
-    // `inout` parameter, and never used as a value either. `wrote` is set
+    // (`members`; none otherwise), or `store`, `x` is never assigned or given
+    // to an `inout` parameter, and never used as a value either, but as the
+    // list of a `Simd.load`. `wrote` is set
     // when a `set` is met. (`uses::only` of crates/dovy_hir/src/uses.rs.)
-    internal fun usesOnly(e: Int, x: Int, members: Bool, wrote: Flag): Bool {
+    internal fun usesOnly(e: Int, x: Int, members: Bool, wrote: Flag): Bool = usesIn(body, e, x, members, wrote)
+
+    // Whether `f` is `Simd.load` with a body the compiler provides.
+    internal fun isLoad(f: Int): Bool = l.hir.funcs[f].name == "Simd.load" and l.isIntrinsicFn(f)
+
+    // Whether the parameter `p` of `f`, a list, is only read during the
+    // call: the list of `Simd.load(list, start)`, or a parameter that a
+    // function whose body is such a load hands on to it.
+    fun onlyLoads(f: Int, p: Int): Bool {
+        let def = l.hir.funcs[f]
+        if def.name == "Simd.load" {
+            return p == 0 and l.isIntrinsicFn(f)
+        }
+        if def.kind != FuncKind.Free {
+            return false
+        }
+        let b = l.bodyOf(f) ?? return false
+        let e = single(b)
+        if e < 0 or b.exprs[e].kind != E_CALL or def.params.count != b.params.count or p >= b.params.count or not isLoad(b.exprs[e].a) {
+            return false
+        }
+        let call = b.exprs[e]
+        let x = b.params[p]
+        var i = 0
+        while i < call.items.count {
+            let a = b.exprs[call.items[i]]
+            let whole = call.places[i] == 0 and a.kind == E_LOCAL and a.a == x
+            if not whole and not usesIn(b, call.items[i], x, false, Flag(false)) {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+
+    fun usesIn(body: Body, e: Int, x: Int, members: Bool, wrote: Flag): Bool {
         if e < 0 {
             return true
         }
@@ -394,7 +542,7 @@ extend FnLower {
             return true
         }
         if k == E_FIELD or k == E_UNARY or k == E_LIFT or k == E_NON_NULL or k == E_UPCAST or k == E_DOWNCAST or k == E_TRY or k == E_CAST or k == E_IS_NULL {
-            return usesOnly(ex.a, x, members, wrote)
+            return usesIn(body, ex.a, x, members, wrote)
         }
         if k == E_CALL {
             let def = l.hir.funcs[ex.a]
@@ -406,19 +554,20 @@ extend FnLower {
                 let name = lastName(def.name)
                 let onList = def.owner == l.list and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod)
                 let ours = l.isIntrinsicFn(ex.a)
-                if onList and name == "set" and ours {
+                if onList and (name == "set" or name == "store") and ours {
                     wrote.set = true
                 }
-                if not (onList and ours and (name == "get" or name == "set" or name == "count")) {
+                if not (onList and ours and (name == "get" or name == "set" or name == "count" or name == "store"
+                    or name == "__prefetch")) {
                     return false
                 }
             } else if ex.b >= 0 {
                 // A `mut fun` on an element of `x`, `x[i].add(v)`, changes
                 // what `x` holds.
-                if (def.kind == FuncKind.MutMethod or def.kind == FuncKind.Member) and elementOf(ex.b, x) {
+                if (def.kind == FuncKind.MutMethod or def.kind == FuncKind.Member) and elementOf(body, ex.b, x) {
                     return false
                 }
-                if not usesOnly(ex.b, x, members, wrote) {
+                if not usesIn(body, ex.b, x, members, wrote) {
                     return false
                 }
             }
@@ -428,10 +577,11 @@ extend FnLower {
                 let a = ex.items[i]
                 let p = ex.places[i]
                 let isInout = p < def.params.count and def.params[p].isInout
-                if isInout and body.exprs[a].kind == E_LOCAL and body.exprs[a].a == x {
+                let isX = body.exprs[a].kind == E_LOCAL and body.exprs[a].a == x
+                if isInout and isX {
                     return false
                 }
-                if not usesOnly(a, x, members, wrote) {
+                if not (isX and members and onlyLoads(ex.a, p)) and not usesIn(body, a, x, members, wrote) {
                     return false
                 }
                 i += 1
@@ -440,36 +590,36 @@ extend FnLower {
         }
         if k == E_BUILTIN or k == E_LIST_LIT or k == E_NEW or k == E_VARIANT or k == E_INTERP {
             for a in ex.items {
-                if not usesOnly(a, x, members, wrote) {
+                if not usesIn(body, a, x, members, wrote) {
                     return false
                 }
             }
             return true
         }
         if k == E_BINARY or k == E_LOGIC or k == E_ELVIS or k == E_WHILE {
-            return usesOnly(ex.a, x, members, wrote) and usesOnly(ex.b, x, members, wrote)
+            return usesIn(body, ex.a, x, members, wrote) and usesIn(body, ex.b, x, members, wrote)
         }
         if k == E_IF {
-            return usesOnly(ex.a, x, members, wrote) and usesOnly(ex.b, x, members, wrote) and usesOnly(ex.c, x, members, wrote)
+            return usesIn(body, ex.a, x, members, wrote) and usesIn(body, ex.b, x, members, wrote) and usesIn(body, ex.c, x, members, wrote)
         }
         if k == E_FOR_RANGE {
-            return ex.c != x and usesOnly(ex.a, x, members, wrote) and usesOnly(ex.b, x, members, wrote) and usesOnly(ex.d, x, members, wrote)
+            return ex.c != x and usesIn(body, ex.a, x, members, wrote) and usesIn(body, ex.b, x, members, wrote) and usesIn(body, ex.d, x, members, wrote)
         }
         if k == E_FOR_EACH {
-            return ex.c != x and usesOnly(ex.a, x, members, wrote) and usesOnly(ex.b, x, members, wrote)
+            return ex.c != x and usesIn(body, ex.a, x, members, wrote) and usesIn(body, ex.b, x, members, wrote)
         }
         if k == E_RETURN {
-            return usesOnly(ex.a, x, members, wrote)
+            return usesIn(body, ex.a, x, members, wrote)
         }
         if k == E_BLOCK {
             for s in ex.stmts {
                 if s.kind == S_LET {
                     // Declared here: not the variable of the code around.
-                    if s.a == x or not usesOnly(s.b, x, members, wrote) {
+                    if s.a == x or not usesIn(body, s.b, x, members, wrote) {
                         return false
                     }
                 } else if s.kind == S_EXPR {
-                    if not usesOnly(s.a, x, members, wrote) {
+                    if not usesIn(body, s.a, x, members, wrote) {
                         return false
                     }
                 } else if s.kind == S_USE {
@@ -479,25 +629,25 @@ extend FnLower {
                     if target.kind == E_LOCAL and target.a == x {
                         return false
                     }
-                    if not usesOnly(s.a, x, members, wrote) or not usesOnly(s.b, x, members, wrote) {
+                    if not usesIn(body, s.a, x, members, wrote) or not usesIn(body, s.b, x, members, wrote) {
                         return false
                     }
                 }
             }
-            return usesOnly(ex.a, x, members, wrote)
+            return usesIn(body, ex.a, x, members, wrote)
         }
         return false
     }
 
     // Whether `e` is reached from the variable `x` through calls on it:
     // `x[i]`, `x[i][j]`.
-    fun elementOf(e: Int, x: Int): Bool {
+    fun elementOf(body: Body, e: Int, x: Int): Bool {
         let ex = body.exprs[e]
         if ex.kind != E_CALL or ex.b < 0 {
             return false
         }
         let r = body.exprs[ex.b]
-        return (r.kind == E_LOCAL and r.a == x) or elementOf(ex.b, x)
+        return (r.kind == E_LOCAL and r.a == x) or elementOf(body, ex.b, x)
     }
 
     // ------------------------------------------------------------ in place
@@ -610,7 +760,8 @@ extend FnLower {
         let y = body.exprs[x.b].a
         let block = inPlaceBlock(y) ?? return false
         let def = l.hir.funcs[x.a]
-        if lastName(def.name) != "set" or x.items.count != 2 {
+        let name = lastName(def.name)
+        if (name != "set" and name != "store") or x.items.count != 2 {
             return false
         }
         let n = listCounts[y] ?? return false
@@ -630,6 +781,10 @@ extend FnLower {
         if indexE < 0 or valueE < 0 {
             return false
         }
+        if name == "store" {
+            self.storeInPlace(e, block, n, indexE, valueE)
+            return true
+        }
         let iv = expr(indexE)
         let io = op(iv, MTy.I64)
         let index = compute(MTy.I64, Rvalue.Use(io))
@@ -644,6 +799,27 @@ extend FnLower {
             replace(p, v, elem)
         }
         return true
+    }
+
+    // `Simd.load(y, i)` for a list a loop writes in place: the range checked
+    // against the count read before the loop, then one read. Null when `e`
+    // is not one.
+    internal fun loadInPlace(e: Int): Val? {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b >= 0 or x.items.count != 2 or not isLoad(x.a) {
+            return null
+        }
+        let first = if x.places[0] == 0 then 0 else 1
+        let list = body.exprs[x.items[first]]
+        if list.kind != E_LOCAL {
+            return null
+        }
+        let block = inPlaceBlock(list.a) ?? return null
+        let n = listCounts[list.a] ?? return null
+        let sv = expr(x.items[1 - first])
+        let so = op(sv, MTy.I64)
+        let start = compute(MTy.I64, Rvalue.Use(so))
+        return self.vectorInPlace(e, block, n, start)
     }
 
     // --------------------------------------------------------------- loops
@@ -899,19 +1075,20 @@ extend FnLower {
     // Whether `e` is a row of rows, `rows[i]` with `rows` a variable, a
     // field of one or such a row itself, and an index that only
     // computes: a list read only to read one of its own elements next.
-    fun row(e: Int): Bool {
+    fun row(e: Int): Bool = l.isList(ty(e)) and quietGet(e)
+
+    // Whether `e` is an element of a variable, of a field of one or of a
+    // row, with an index that only computes: finding it runs no code.
+    fun quietGet(e: Int): Bool {
         let r = listGet(e)
-        if r < 0 {
-            return false
-        }
-        let elem = l.listElem(ty(r)) ?? return false
-        if not l.isList(elem) or not quietIndex(body.exprs[e].items[0]) {
-            return false
-        }
-        return row(r) or rowHolder(r)
+        return r >= 0 and quietIndex(body.exprs[e].items[0]) and (row(r) or rowHolder(r))
     }
 
-    fun rowHolder(e: Int): Bool {
+    // Whether `e` is such an element, of a type that is counted, or a call
+    // of a function that lends one, which `glance` can lend.
+    internal fun glances(e: Int): Bool = (quietGet(e) and l.managed(ty(e))) or self.quietLent(e)
+
+    internal fun rowHolder(e: Int): Bool {
         let x = body.exprs[e]
         if x.kind == E_LOCAL {
             return true
@@ -940,11 +1117,35 @@ extend FnLower {
     // and the reading of its element, so the row needs no reference of
     // its own (chapter 10.4).
     fun lendRow(e: Int): Operand? {
+        let rowVal = glance(e)
+        return if isNone(rowVal) then null else op(rowVal, MTy.Ptr)
+    }
+
+    // Whether `a` and `b` are the sides of a comparison of texts such as
+    // `names[i] == name`, whose elements are read where they are: neither
+    // side runs code that could let go of one, nor does the comparison.
+    internal fun textsInPlace(a: Int, b: Int): Bool {
+        if ty(a).kind != TypeKind.Str {
+            return false
+        }
+        let first = glances(a)
+        let second = glances(b)
+        return (first or second) and (first or quietSide(a)) and (second or quietSide(b))
+    }
+
+    fun quietSide(e: Int): Bool = body.exprs[e].kind == E_LIT or body.exprs[e].kind == E_LOCAL
+
+    // `e`, read where it is when it is such an element.
+    internal fun lentSide(e: Int): Val = if glances(e) then glance(e) else expr(e)
+
+    // The element `e` that `glances`, checked and lent, for a use before any
+    // code runs that could let go of it.
+    internal fun glance(e: Int): Val {
         let r = listGet(e)
         if r < 0 {
-            return null
+            return self.lentCall(e)
         }
-        let elem = l.listElem(ty(r)) ?? return null
+        let elem = l.listElem(ty(r)) ?? return Val.None
         var list: Operand? = null
         if row(r) {
             list = lendRow(r)
@@ -952,16 +1153,16 @@ extend FnLower {
             let lv = expr(r)
             list = op(lv, MTy.Ptr)
         }
-        let block = list ?? return null
+        let block = list ?? return Val.None
         let iv = expr(body.exprs[e].items[0])
         let index = op(iv, MTy.I64)
         if not isProved(e) {
             checkIndex(block, index)
         }
-        let place = elemPlace(block, index, elem) ?? return null
-        let t = temp(MTy.Ptr)
+        let place = elemPlace(block, index, elem) ?? return Val.None
+        let t = temp(place.ty)
         store(t, at(place))
-        return Operand.Copy(t)
+        return at(t)
     }
 
     // `rows[i].count`: the row is lent for the reading.
@@ -1180,6 +1381,7 @@ extend FnLower {
         if place != null and locals[local] >= 0 {
             let id = locals[local]
             store(localPlace(id, func.locals[id]), at(place))
+            self.startText(local)
         }
     }
 
@@ -1532,34 +1734,15 @@ extend FnLower {
             push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.OrderStrs)), [current, Operand.Copy(params[0])]))
         } else if name == "__splitInto" {
             reserve(slot, lt, 0)
-            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.SplitInto)), [current, Operand.Addr(params[0]), Operand.Addr(params[1])]))
+            let out = temp(MTy.I64)
+            push(Stmt.Call(out, Callee.Runtime(runtimeSymbol(RuntimeFn.SplitInto)), [current, Operand.Addr(params[0]), Operand.Addr(params[1])]))
+            result = Val.Op(Operand.Copy(out))
         } else if name == "__appendString" or name == "__appendStringPart" {
-            // The string's bytes, with one reservation and one copy; with
-            // `Part`, the bytes `from..<until` alone, which the caller
-            // checked (`StringBuilder.append(s.slice(...))`, 17.4).
-            let str = params[0]
-            let pb = l.program.ptrBytes
-            var sptr = strData(str)
-            var slen = Operand.Copy(str.field(pb, MTy.I64))
-            if name == "__appendStringPart" {
-                let from = Operand.Copy(params[1])
-                let until = Operand.Copy(params[2])
-                sptr = compute(MTy.Ptr, Rvalue.Offset(sptr, from, 1))
-                slen = compute(MTy.I64, Rvalue.Bin(BinOp.Sub, Num.Int(64, false), until, from, l.noSite()))
-            }
-            // One more than needed, so that an empty list gets storage
-            // even for an empty string, which it then dereferences.
-            let s = l.noSite()
-            let room = compute(MTy.I64, Rvalue.Bin(BinOp.Add, Num.Int(64, false), slen, intOp(1, MTy.I64), s))
-            reserveOp(slot, lt, room)
-            let block = ptrLocal(current)
-            let len = Place(true, block, LIST_LEN, MTy.I64)
-            let old = compute(MTy.I64, Rvalue.Use(Operand.Copy(len)))
-            let dst = elemPlace(Operand.Copy(localPlace(block, MTy.Ptr)), old, elem)
-            if dst != null {
-                push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.CopyBytes)), [Operand.Addr(dst), sptr, slen]))
-            }
-            assign(len, Rvalue.Bin(BinOp.Add, Num.Int(64, false), old, slen, s))
+            let text = params[0]
+            let part = name == "__appendStringPart"
+            let from = if part then Operand.Copy(params[1]) else intOp(0, MTy.I64)
+            let until = Operand.Copy(if part then params[2] else text.field(l.program.ptrBytes, MTy.I64))
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.AppendText)), [slot, Operand.Addr(text), from, until]))
         } else if name == "__appendQuoted" or name == "__appendInt" {
             // A `"`, the bytes of the string before the first one a JSON
             // string escapes, and a `"` when there is none; or the digits

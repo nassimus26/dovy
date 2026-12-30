@@ -257,6 +257,10 @@ pub shared class TcpStream(internal handle: Int, pub address: String) : Closeabl
         return Ok(data.bytes())
     }
 
+    /// What `read` gives, before it is copied into `Bytes`: bytes, that need
+    /// not be UTF-8.
+    pub fun __readRaw(max: Int = CHUNK): Result<String, NetError> = call(READ, "$max")
+
     /// What arrives, chunk by chunk, until the peer closes its side, as a
     /// sequence (chapter 28.10). Closing the sequence leaves the stream open.
     @Live
@@ -299,6 +303,13 @@ pub shared class TcpStream(internal handle: Int, pub address: String) : Closeabl
     @Live
     pub fun write(data: Bytes): Result<Unit, NetError> {
         answered(__fsLent(WRITE, "$handle", data.toList(), 0, data.count), address)?
+        return Ok(Unit)
+    }
+
+    /// `write` of an answer to a client: the answers that other fibers have
+    /// ready, or will in a moment, leave together with it.
+    pub fun __answer(data: Bytes): Result<Unit, NetError> {
+        answered(__fsLent(WRITE + 16000, "$handle", data.toList(), 0, data.count), address)?
         return Ok(Unit)
     }
 

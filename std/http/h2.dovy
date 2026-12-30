@@ -172,7 +172,7 @@ const MAX_LEARNING: Int = 8
 const LEARNING_NANOS: Int = 100000000
 
 // One side of an HTTP/2 connection.
-internal class H2Conn(internal conn: Connection, internal wire: Wire, internal isServer: Bool, internal limit: Int, served: OpenConnections? = null, id: Int = 0) {
+internal class H2Conn(internal conn: Connection, internal wire: Wire, internal isServer: Bool, internal limit: Int, served: Watch? = null) {
     var decoder = HpackDecoder()
     internal var streams = Map<Int, H2Stream>()
     // Streams whose request (or response) is complete, in order.
@@ -726,7 +726,7 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
         while at < body.count {
             let s = streams.get(stream)
             if s == null {
-                served?.wrote(-id)
+                served?.windowOpened()
                 return if end { Ok(Unit) } else { Err(H2Failure(-1, "the client reset the stream")) }
             }
             var n = body.count - at
@@ -743,7 +743,7 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
                 // The client has its time to open the window.
                 if not waits {
                     waits = true
-                    served?.writing(-id)
+                    served?.waitsForWindow()
                 }
                 if not step()? {
                     return Err(H2Failure(-1, "the connection ended while a body was sent"))
@@ -752,7 +752,7 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             }
             if waits {
                 waits = false
-                served?.wrote(-id)
+                served?.windowOpened()
             }
             let last = at + n >= body.count
             send(DATA, if last and end { END_STREAM } else { 0 }, stream, body.slice(at, at + n))?
@@ -800,9 +800,8 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
         var running = 0
         // The client's time runs while nothing of its is being answered.
         var idle = true
-        served?.awaiting(id)
+        served?.awaiting()
         wire.watch = served
-        wire.watched = id
         while true {
             if opened.count + ready.count > MAX_WAITING {
                 return Err(H2Failure(ENHANCE_YOUR_CALM, "more than $MAX_WAITING requests waiting"))
@@ -832,7 +831,7 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
                     release(d.stream)?
                 }
                 // What it is sent may take its time: that is not idling.
-                served?.rest(id)
+                served?.rest()
                 idle = false
                 sendPart(d)?
                 if d.part == PART_WHOLE {
@@ -850,9 +849,9 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             if idle != (running == 0) {
                 idle = running == 0
                 if idle {
-                    served?.awaiting(id)
+                    served?.awaiting()
                 } else {
-                    served?.rest(id)
+                    served?.rest()
                 }
             }
             if running > 0 {

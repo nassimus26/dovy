@@ -231,6 +231,13 @@ const MAX_FRAMES: usize = 64;
 const ERR_SITES: usize = 16;
 const THRESHOLD: usize = 10_000;
 
+/// How many candidates start the next collection, after one that started at
+/// `limit` looked at `marked` blocks and freed `freed` of them: as in the
+/// runtime (`cycles.rs`).
+fn next_limit(limit: usize, marked: usize, freed: usize) -> usize {
+    if freed >= marked / 8 { THRESHOLD } else { (2 * limit).min(marked - freed).max(THRESHOLD) }
+}
+
 // The count word of a block, as the runtime lays it out.
 const STRONG: u64 = 0xFFFF_FFFF;
 const WEAK_ONE: u64 = 1 << 32;
@@ -933,8 +940,9 @@ impl<'p> Machine<'p> {
                 self.weak_release(b)?;
             }
         }
+        let mut marked = 0;
         for &c in &candidates {
-            self.mark_gray(c)?;
+            marked += self.mark_gray(c)?;
         }
         for &c in &candidates {
             self.scan(c)?;
@@ -974,7 +982,10 @@ impl<'p> Machine<'p> {
                 self.weak_release(b)?;
             }
         }
-        self.cycles.limit = if self.cycles.waiting { THRESHOLD.max(2 * self.cycles.roots.len()) } else { THRESHOLD };
+        self.cycles.limit = next_limit(self.cycles.limit, marked, white.len());
+        if self.cycles.waiting {
+            self.cycles.limit = self.cycles.limit.max(2 * self.cycles.roots.len());
+        }
         let nanos = begun.elapsed().as_nanos() as u64;
         self.counted.cycle_runs += 1;
         self.counted.cycles_examined += candidates.len() as u64;
@@ -1010,20 +1021,22 @@ impl<'p> Machine<'p> {
         Ok(found)
     }
 
-    fn mark_gray(&mut self, root: u64) -> Result<(), Raise> {
+    fn mark_gray(&mut self, root: u64) -> Result<usize, Raise> {
+        let mut marked = 0;
         let mut stack = vec![root];
         while let Some(b) = stack.pop() {
             if self.color(b)? == GRAY {
                 continue;
             }
             self.set_color(b, GRAY)?;
+            marked += 1;
             let kids = self.children(b)?;
             for &k in &kids {
                 self.adjust(k, -1)?;
             }
             stack.extend(kids);
         }
-        Ok(())
+        Ok(marked)
     }
 
     fn scan(&mut self, root: u64) -> Result<(), Raise> {
@@ -1762,19 +1775,20 @@ impl<'p> Machine<'p> {
             R::SplitInto => {
                 let block = arg(0)?;
                 let (hay, needle) = (self.str_bytes(arg(1)?)?, self.str_bytes(arg(2)?)?);
+                let mut found = 0;
                 if block != 0 {
                     let mut n = self.load(block + 16, MTy::I64)?;
                     let room = self.load(block + 24, MTy::I64)?;
                     for (a, b) in pieces(&hay, &needle) {
-                        if n >= room {
-                            return fault("split into a list without room".to_string());
+                        if found == n && n < room {
+                            self.new_str(block + 32 + 16 * n, &hay[a..b])?;
+                            n += 1;
                         }
-                        self.new_str(block + 32 + 16 * n, &hay[a..b])?;
-                        n += 1;
+                        found += 1;
                     }
                     self.store(block + 16, MTy::I64, n)?;
                 }
-                None
+                Some(found)
             }
             R::OrderStrs => {
                 let (order, keys) = (arg(0)?, arg(1)?);
@@ -1854,6 +1868,22 @@ impl<'p> Machine<'p> {
                         self.store(out + 32 + len + k, MTy::I8, b)?;
                     }
                     self.store(out + 16, MTy::I64, len + (until - from))?;
+                }
+                None
+            }
+            R::AppendText => {
+                let (slot, from, until) = (arg(0)?, arg(2)?, arg(3)?);
+                let bytes = self.str_bytes(arg(1)?)?;
+                let part = bytes.get(from as usize..until as usize).map(<[u8]>::to_vec);
+                let Some(part) = part else { return fault("a part beyond its text".to_string()) };
+                self.list_reserve(slot, 1 << 63 | 1, part.len() as u64, 0, 0)?;
+                let out = self.load(slot, MTy::Ptr)?;
+                if out != 0 {
+                    let len = self.load(out + 16, MTy::I64)?;
+                    for (k, b) in part.iter().enumerate() {
+                        self.store(out + 32 + len + k as u64, MTy::I8, u64::from(*b))?;
+                    }
+                    self.store(out + 16, MTy::I64, len + part.len() as u64)?;
                 }
                 None
             }
@@ -1958,6 +1988,8 @@ impl<'p> Machine<'p> {
                 self.release(arg(0)?)?;
                 None
             }
+            // It frees a block when its drop function returns.
+            R::FreeEarly => None,
             R::RetainStr => {
                 let p = arg(0)?;
                 if p != 0 {

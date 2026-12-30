@@ -430,6 +430,12 @@ impl Near {
                     // It says one thing itself, once it is done.
                     self.operation(ck, e, &[*r, args[0].1], (0, matches!(ck.kind(*r), ExprKind::ListLit(_))), own);
                 }
+                ExprKind::Call { func, receiver, args, .. } if super::is_vector(ck, *func) && args.len() == 2 => {
+                    let at = usize::from(receiver.is_none());
+                    let list = receiver.unwrap_or(args.iter().find(|a| a.0 == 0).map_or(args[0].1, |a| a.1));
+                    let at = args.iter().find(|a| a.0 == at).map_or(args[0].1, |a| a.1);
+                    self.operation(ck, e, &[list, at], (0, false), own);
+                }
                 ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, a, b) if int => {
                     self.operation(ck, e, &[*a, *b], (1, small(ck, *a) || small(ck, *b)), own);
                 }

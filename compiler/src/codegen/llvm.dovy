@@ -44,7 +44,7 @@ pub const LIST_HEAD: Int = 32
 // What the target's processor has for dot products of bytes, which
 // `dotAccumulate` uses (`asm::dot_features`, which asks clang), and whether
 // `--cpu` names that processor.
-pub value DotFeatures(pub vnni512: Bool, pub vnni256: Bool, pub sdot: Bool, pub named: Bool = false)
+pub value DotFeatures(pub vnni512: Bool, pub vnni256: Bool, pub sdot: Bool, pub named: Bool = false, pub avx2: Bool = false)
 
 // The thread's pool of small blocks, read from its thread-local slot on
 // x86-64 Linux. Assembly, as in the runtime, marked `sideeffect` so that
@@ -173,6 +173,8 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
     pub var lengthTag: Int = 0
     pub var roomTag: Int = 0
     pub var numberTag: Int = 0
+    // The parameters read where the caller has them (`lentParams`).
+    pub var lent: List<List<Bool>> = []
     // The lambdas and functions the program makes values of, by the types
     // of what they take, their captures first, and of what they give.
     pub var values: Map<String, List<Int>> = [:]
@@ -303,14 +305,23 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
             declare(name, "define internal void $name(ptr %data, ptr %table) #3 {\nentry:\n  %none = icmp eq ptr %table, null\n  br i1 %none, label %done, label %go\ndone:\n  ret void\ngo:\n  %op = getelementptr i8, ptr %table, i64 8\n  %off = load i64, ptr %op, align 8\n  %neg = sub i64 0, %off\n  %p = getelementptr i8, ptr %data, i64 %neg\n  call void $inner(ptr %p)\n  ret void\n}")
             return name
         }
+        // The memory of a block whose drop function was called by another
+        // one, before its fields are released.
+        if rt == "dovy_rt_free_early" {
+            runtime("dovy_rt_free_class", ["ptr", "i64"], null, false)
+            let name = "@\"dovy.rc.free_early\""
+            let push = pushDead()
+            declare(name, "define internal void $name(ptr %p, i64 %depth, i64 %class) #3 {\nentry:\n  %top = icmp eq i64 %depth, 0\n  br i1 %top, label %done, label %free\ndone:\n  ret void\nfree:\n$push  call void @\"dovy_rt_free_class\"(ptr %p, i64 %class)\n  ret void\n}")
+            return name
+        }
         if rt == "dovy_rt_release_exact" {
             runtime("dovy_rt_release_into", ["ptr", "ptr"], null, false)
             runtime("dovy_rt_free_dead", ["ptr"], null, false)
             runtime("dovy_rt_free_class", ["ptr", "i64"], null, false)
             let inner = counting("dovy_rt_release_into") ?? fail("a counting helper")
             let name = "@\"dovy.rc.release_exact\""
-            let push = if poolSlot and not program.recorded then "  %h = $POOL_SLOT\n  %noh = icmp eq ptr %h, null\n  br i1 %noh, label %call, label %push\npush:\n  %slot = getelementptr inbounds ptr, ptr %h, i64 %class\n  %head = load ptr, ptr %slot, align 8\n  store ptr %head, ptr %p, align 8\n  store ptr %p, ptr %slot, align 8\n  %fi = add i64 %class, 68\n  %fc = getelementptr inbounds i64, ptr %h, i64 %fi\n  %fn = load i64, ptr %fc, align 8\n  %fn1 = add i64 %fn, 1\n  store i64 %fn1, ptr %fc, align 8\n  ret void\ncall:\n" else ""
-            declare(name, "define internal void $name(ptr %p, ptr %list, i64 %depth, ptr %drop, i64 %class) #3 {\nentry:\n  %null = icmp eq ptr %p, null\n  br i1 %null, label %done, label %load\ndone:\n  ret void\nload:\n  %c = load i64, ptr %p, align 8\n  %one = icmp eq i64 %c, 1\n  %shallow = icmp ult i64 %depth, 48\n  %ok = and i1 %one, %shallow\n  br i1 %ok, label %direct, label %generic\ndirect:\n  %none = icmp eq ptr %drop, null\n  br i1 %none, label %free, label %fields\nfields:\n  %d = add i64 %depth, 1\n  call void %drop(ptr %p, ptr %list, i64 %d)\n  br label %free\nfree:\n  %sized = icmp ne i64 %class, 0\n  br i1 %sized, label %pooled, label %any\npooled:\n$push  call void @\"dovy_rt_free_class\"(ptr %p, i64 %class)\n  ret void\nany:\n  call void @\"dovy_rt_free_dead\"(ptr %p)\n  ret void\ngeneric:\n  call void $inner(ptr %p, ptr %list)\n  ret void\n}")
+            let push = pushDead()
+            declare(name, "define internal void $name(ptr %p, ptr %list, i64 %depth, ptr %drop, i64 %class) #3 {\nentry:\n  %null = icmp eq ptr %p, null\n  br i1 %null, label %done, label %load\ndone:\n  ret void\nload:\n  %c = load i64, ptr %p, align 8\n  %one = icmp eq i64 %c, 1\n  %shallow = icmp ult i64 %depth, 48\n  %ok = and i1 %one, %shallow\n  br i1 %ok, label %direct, label %generic\ndirect:\n  %none = icmp eq ptr %drop, null\n  br i1 %none, label %free, label %fields\nfields:\n  %d = add i64 %depth, 1\n  call void %drop(ptr %p, ptr %list, i64 %d)\n  %gone = icmp slt i64 %class, 0\n  br i1 %gone, label %done, label %free\nfree:\n  %sized = icmp ne i64 %class, 0\n  br i1 %sized, label %pooled, label %any\npooled:\n$push  call void @\"dovy_rt_free_class\"(ptr %p, i64 %class)\n  ret void\nany:\n  call void @\"dovy_rt_free_dead\"(ptr %p)\n  ret void\ngeneric:\n  call void $inner(ptr %p, ptr %list)\n  ret void\n}")
             return name
         }
         var name = ""
@@ -330,9 +341,47 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         return name
     }
 
+    // Where the thread's pool is at hand: the dead block `%p` of the size
+    // class `%class` put back on its free list, and the function left. What
+    // follows is for a thread that has none.
+    fun pushDead(): String = if poolSlot and not program.recorded then "  %h = $POOL_SLOT\n  %noh = icmp eq ptr %h, null\n  br i1 %noh, label %call, label %push\npush:\n  %slot = getelementptr inbounds ptr, ptr %h, i64 %class\n  %head = load ptr, ptr %slot, align 8\n  store ptr %head, ptr %p, align 8\n  store ptr %p, ptr %slot, align 8\n  %fi = add i64 %class, 68\n  %fc = getelementptr inbounds i64, ptr %h, i64 %fi\n  %fn = load i64, ptr %fc, align 8\n  %fn1 = add i64 %fn, 1\n  store i64 %fn1, ptr %fc, align 8\n  ret void\ncall:\n" else ""
+
     fun listTag(what: String, lists: Int): Int {
         let node = md("!{!\"list $what\", !$lists, i64 0}")
         return md("!{!$node, !$node, i64 0}")
+    }
+
+    // `AppendText` with the list's block given and taken back: a list
+    // variable whose own address goes nowhere stays in a register.
+    pub fun appending(rt: String): String? {
+        if rt != "dovy_rt_append_text" or program.recorded {
+            return null
+        }
+        runtime("dovy_rt_append_text_to", ["ptr", "ptr", "i64", "i64"], "ptr", false)
+        let name = "@\"dovy.list.append_text\""
+        declare(name, "define internal void $name(ptr %slot, ptr %s, i64 %from, i64 %until) #3 {\nentry:\n  %old = load ptr, ptr %slot, align 8, !tbaa !$slotTag\n  %new = call ptr @\"dovy_rt_append_text_to\"(ptr %old, ptr %s, i64 %from, i64 %until)\n  store ptr %new, ptr %slot, align 8, !tbaa !$slotTag\n  ret void\n}")
+        return name
+    }
+
+    // `ReadBytes` and `AddBytes`, where the block is read and written: a
+    // size known here, as nearly every one is, leaves one load or store.
+    pub fun inBytes(rt: String): String? {
+        if rt != "dovy_rt_read_bytes" and rt != "dovy_rt_add_bytes" {
+            return null
+        }
+        for t in ["i16", "i32", "i64"] {
+            declare("@llvm.bswap.$t", "declare $t @llvm.bswap.$t($t)")
+        }
+        if rt == "dovy_rt_read_bytes" {
+            runtime(rt, ["ptr", "i64", "i64"], "i64", false)
+            let name = "@\"dovy.list.read_bytes\""
+            declare(name, "define internal i64 $name(ptr %block, i64 %at, i64 %size) #3 {\nentry:\n  %data = getelementptr i8, ptr %block, i64 32\n  %p = getelementptr i8, ptr %data, i64 %at\n  switch i64 %size, label %other [ i64 1, label %one i64 -1, label %one i64 2, label %two i64 -2, label %two.big i64 4, label %four i64 -4, label %four.big i64 8, label %eight i64 -8, label %eight.big ]\none:\n  %v1 = load i8, ptr %p, align 1\n  %w1 = zext i8 %v1 to i64\n  ret i64 %w1\ntwo:\n  %v2 = load i16, ptr %p, align 1\n  %w2 = zext i16 %v2 to i64\n  ret i64 %w2\ntwo.big:\n  %b2 = load i16, ptr %p, align 1\n  %s2 = call i16 @llvm.bswap.i16(i16 %b2)\n  %x2 = zext i16 %s2 to i64\n  ret i64 %x2\nfour:\n  %v4 = load i32, ptr %p, align 1\n  %w4 = zext i32 %v4 to i64\n  ret i64 %w4\nfour.big:\n  %b4 = load i32, ptr %p, align 1\n  %s4 = call i32 @llvm.bswap.i32(i32 %b4)\n  %x4 = zext i32 %s4 to i64\n  ret i64 %x4\neight:\n  %v8 = load i64, ptr %p, align 1\n  ret i64 %v8\neight.big:\n  %b8 = load i64, ptr %p, align 1\n  %s8 = call i64 @llvm.bswap.i64(i64 %b8)\n  ret i64 %s8\nother:\n  %r = call i64 @\"dovy_rt_read_bytes\"(ptr %block, i64 %at, i64 %size)\n  ret i64 %r\n}")
+            return name
+        }
+        runtime(rt, ["ptr", "i64", "i64"], null, false)
+        let name = "@\"dovy.list.add_bytes\""
+        declare(name, "define internal void $name(ptr %block, i64 %v, i64 %size) #3 {\nentry:\n  %lp = getelementptr i8, ptr %block, i64 16\n  %n = load i64, ptr %lp, align 8, !tbaa !$lengthTag\n  %data = getelementptr i8, ptr %block, i64 32\n  %p = getelementptr i8, ptr %data, i64 %n\n  switch i64 %size, label %other [ i64 1, label %one i64 -1, label %one i64 2, label %two i64 -2, label %two.big i64 4, label %four i64 -4, label %four.big i64 8, label %eight i64 -8, label %eight.big ]\none:\n  %v1 = trunc i64 %v to i8\n  store i8 %v1, ptr %p, align 1\n  br label %done\ntwo:\n  %v2 = trunc i64 %v to i16\n  store i16 %v2, ptr %p, align 1\n  br label %done\ntwo.big:\n  %b2 = trunc i64 %v to i16\n  %s2 = call i16 @llvm.bswap.i16(i16 %b2)\n  store i16 %s2, ptr %p, align 1\n  br label %done\nfour:\n  %v4 = trunc i64 %v to i32\n  store i32 %v4, ptr %p, align 1\n  br label %done\nfour.big:\n  %b4 = trunc i64 %v to i32\n  %s4 = call i32 @llvm.bswap.i32(i32 %b4)\n  store i32 %s4, ptr %p, align 1\n  br label %done\neight:\n  store i64 %v, ptr %p, align 1\n  br label %done\neight.big:\n  %s8 = call i64 @llvm.bswap.i64(i64 %v)\n  store i64 %s8, ptr %p, align 1\n  br label %done\ndone:\n  %k = phi i64 [ 1, %one ], [ 2, %two ], [ 2, %two.big ], [ 4, %four ], [ 4, %four.big ], [ 8, %eight ], [ 8, %eight.big ]\n  %m = add i64 %n, %k\n  store i64 %m, ptr %lp, align 8, !tbaa !$lengthTag\n  ret void\nother:\n  call void @\"dovy_rt_add_bytes\"(ptr %block, i64 %v, i64 %size)\n  ret void\n}")
+        return name
     }
 
     // The inline fast path of `ListReserve`: a list held only by its
@@ -417,8 +466,41 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
             Inline.Default | Inline.Lambda -> true
             else                           -> false
         }
-        return plain and triple.startsWith("x86_64") and not dot.named and not quick and func.abi == Abi.Dovy and not func.dotAccumulate and isExport(index) == null and holds(index) and worthTwice(func)
+        return plain and triple.startsWith("x86_64") and not dot.named and not quick and func.abi == Abi.Dovy and not func.dotAccumulate and isExport(index) == null and holds(index) and worthTwice(func) { doneBy(program.functions[it]) }
     }
+
+    // What `func` does where a loop calls it.
+    fun doneBy(func: Function): Called {
+        if dotWide(func) {
+            return Called(true, false, false)
+        }
+        return if placed(func) then called(func) else Called(false, false, false)
+    }
+
+    // The bytes `dotAccumulate` (27.5) takes at once when `func` is it, -1
+    // when it is not. In memory, the lanes are side by side: three
+    // parameters and a result of the same size, four bytes a lane.
+    internal fun dotBytes(func: Function): Int {
+        if not func.dotAccumulate or func.abi != Abi.Dovy or func.params.count != 3 {
+            return -1
+        }
+        let r = func.ret
+        if r == null or not isAgg(r) {
+            return -1
+        }
+        let bytes = program.sizeOf(r)
+        for p in func.params {
+            let t = func.locals[p]
+            if not isAgg(t) or program.sizeOf(t) != bytes {
+                return -1
+            }
+        }
+        return if (bytes & (bytes - 1)) == 0 and bytes >= 4 and bytes <= 256 then bytes else -1
+    }
+
+    // Whether `func` is `dotAccumulate` with a second form for AVX2, which
+    // the second code of a function compiled twice calls.
+    internal fun dotWide(func: Function): Bool = func.dotAccumulate and triple.startsWith("x86_64") and not dot.named and not quick and dotBytes(func) >= 32
 
     pub fun isExport(index: Int): Export? {
         for e in program.exports {
@@ -690,7 +772,12 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         out.append("attributes #6 = { cold noinline $base }\n")
         out.append("attributes #7 = { noreturn }\n")
         // The second code of a function compiled twice.
-        out.append("attributes #10 = { noinline $base \"target-features\"=\"$WIDE_FEATURES\" }\n\n")
+        out.append("attributes #10 = { noinline $base \"target-features\"=\"$WIDE_FEATURES\" }\n")
+        // What it calls that has a form for the same processor.
+        out.append("attributes #11 = { $base \"target-features\"=\"$WIDE_FEATURES\" }\n")
+        // A call of the C math library (`mathCall`).
+        out.append("attributes #12 = { nounwind readnone willreturn }\n")
+        out.append("attributes #13 = { nobuiltin nounwind readnone willreturn }\n\n")
         out.append("!llvm.dbg.cu = !{!$unit}\n")
         let dwarf = if darwin then 4 else 5
         let flags = meta.count
@@ -781,6 +868,10 @@ pub fun emitPart(program: Program, triple: String, dot: DotFeatures, part: Split
     // Not in a part the build cache keeps, whose IR is of its own functions.
     if dataNames == null {
         m.values = functionValues(program)
+        // Another backend's functions copy what they are given.
+        if part == null or part.allRelease {
+            m.lent = lentParams(program)
+        }
     }
     m.start()
     m.globals()

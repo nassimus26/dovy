@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An element of a list read only to reach one of its fields, or lent to a
+// call that lets go of nothing, is not counted. Where the statement goes on
+// to replace the element, or to empty the list, what was read before must
+// still be there.
+
+class Item(pub var name: String, pub var next: Item?) : Closeable {
+    pub var tags: List<String> = []
+
+    fun close() {
+        print("  $name ends")
+    }
+}
+
+class Shelf {
+    pub var items: List<Item> = []
+    pub var rows: List<List<String>> = []
+
+    fun clear(): String {
+        items = []
+        rows = []
+        return "cleared"
+    }
+
+    // The name was read before the call that empties the list.
+    pub fun nameThenClear(): String = items[0].name + " " + clear()
+
+    pub fun joined(): String = join(items[0].name, clear())
+
+    pub fun rowThenClear(): String = "${count(rows[0], clear())} left"
+
+    pub fun has(at: Int, name: String): Bool = rows[at].contains(name)
+
+    pub fun replaceNext(at: Int) {
+        items[at].next = make(self, at)
+    }
+
+    pub fun rename(at: Int) {
+        items[at].name = clear() + "!"
+    }
+
+    pub fun tag(at: Int, text: String) {
+        items[at].tags.add(text)
+        items[at].tags.add(text + text)
+    }
+}
+
+// Gives a new item, and takes away the one that will hold it.
+fun make(shelf: Shelf, at: Int): Item {
+    shelf.items = [Item("other", null)]
+    return Item("made", null)
+}
+
+fun join(a: String, b: String): String = "$a, $b"
+
+fun count(row: List<String>, what: String): Int = row.count + what.byteCount
+
+fun shelf(n: Int): Shelf {
+    let s = Shelf()
+    for i in 0..<n {
+        s.items.add(Item("item$i", Item("under$i", null)))
+        s.rows.add(["a$i", "b$i"])
+    }
+    return s
+}
+
+fun main() {
+    print(shelf(2).nameThenClear())
+    print(shelf(1).joined())
+    print(shelf(1).rowThenClear())
+    let s = shelf(3)
+    print("${s.has(1, "b1")} ${s.has(2, "b1")}")
+    s.tag(1, "x")
+    print(s.items[1].tags)
+    print(s.items[2].next?.name ?? "none")
+    s.replaceNext(2)
+    print(s.items[0].name)
+    let t = shelf(1)
+    t.rename(0)
+    print(t.items.count)
+    print("end")
+}

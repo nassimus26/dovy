@@ -194,6 +194,7 @@ internal fun fetch(b: Broker, h: Header, r: Reader): Bytes {
     } else {
         answered = results.0
     }
+    readOn(b, results.0, committed)
     // Group the partitions by topic, in the order asked.
     var order = List<String>()
     var byTopic: Map<String, List<FetchResponsePartitionData>> = Map()
@@ -218,7 +219,8 @@ internal fun fetch(b: Broker, h: Header, r: Reader): Bytes {
     for name in order {
         topics.add(FetchResponseFetchableTopicResponse(topic = name, partitions = byTopic[name] ?? []))
     }
-    let w = Writer()
+    // Room for it all at once: the records, and what goes round them.
+    let w = Writer(capacity = answered.sumOf { it.2.count + 128 + it.0.topic.byteCount } + 256)
     writeFetchResponse(w, v, FetchResponse(sessionId = s?.id ?? 0, responses = topics))
     return w.toBytes()
 }
@@ -262,7 +264,7 @@ internal fun readParts(b: Broker, h: Header, wanted: List<FetchPart>, maxBytes: 
         if plan.error != ERR_NONE {
             errors = true
         }
-        let data = if plan.remote != null { readRemote(b, f.topic, f.index, plan) } else { readPlan(b.db, plan) }
+        let data = if plan.remote != null { readRemote(b, f.topic, f.index, plan) } else { readLocal(b, part, plan) }
         total += data.count
         out.add((f, plan, data))
     }

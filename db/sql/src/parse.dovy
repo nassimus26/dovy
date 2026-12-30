@@ -74,19 +74,35 @@ internal fun lexAt(sql: String): Result<(List<Tok>, List<Int>), SqlError> {
         last = i
         if (c >= 48 and c <= 57) or (c == 46 and i + 1 < b.count and Int(b[i + 1]) >= 48 and Int(b[i + 1]) <= 57) {
             var j = i
-            while j < b.count and ((Int(b[j]) >= 48 and Int(b[j]) <= 57) or Int(b[j]) == 46 or Int(b[j]) == 101 or Int(b[j]) == 69 or signsExponent(b, j) or parts(b, j)) {
+            var split = false
+            while j < b.count {
+                let d = Int(b[j])
+                if d < 48 or d > 57 {
+                    if d == 95 and parts(b, j) {
+                        split = true
+                    } else if d != 46 and d != 101 and d != 69 and not signsExponent(b, j) {
+                        break
+                    }
+                }
                 j += 1
             }
-            out.add(Tok.Num((b.slice(i, j).decodeUtf8() ?? "").replace("_", "")))
+            let digits = sql.__slice(i, j)
+            out.add(Tok.Num(if split { digits.replace("_", "") } else { digits }))
             i = j
             continue
         }
         if isWordByte(c) {
             var j = i
+            var small = true
             while j < b.count and isWordByte(Int(b[j])) {
+                let d = Int(b[j])
+                if d >= 128 or d >= 65 and d <= 90 {
+                    small = false
+                }
                 j += 1
             }
-            out.add(Tok.Word((b.slice(i, j).decodeUtf8() ?? "").lower()))
+            let word = sql.__slice(i, j)
+            out.add(Tok.Word(if small { word } else { word.lower() }))
             i = j
             continue
         }
@@ -125,6 +141,11 @@ internal fun lexAt(sql: String): Result<(List<Tok>, List<Int>), SqlError> {
         // Signs that never start a longer one.
         if c == 40 or c == 41 or c == 44 {
             out.add(Tok.Sym(if c == 40 { "(" } else if c == 41 { ")" } else { "," }))
+            i += 1
+            continue
+        }
+        if c == 42 or c == 43 or c == 46 or c == 59 or c == 61 {
+            out.add(Tok.Sym(sql.__slice(i, i + 1)))
             i += 1
             continue
         }
@@ -440,6 +461,19 @@ internal class Parser(internal toks: List<Tok>, internal var at: Int = 0, intern
             at += 1
         }
         return t
+    }
+
+    // Whether the token `n` on ends an operand whatever comes before it.
+    internal fun closes(n: Int = 0): Bool = match peekAt(n) {
+        Tok.Sym(s) -> s == "," or s == ")"
+        Tok.End    -> true
+        else       -> false
+    }
+
+    // Whether one value alone comes next, as in long lists of them.
+    internal fun isLone(): Bool = match peek() {
+        Tok.Num(_) | Tok.Str(_) | Tok.Param(_) -> closes(1)
+        else                                   -> false
     }
 
     internal fun isWord(w: String): Bool = match peek() {
@@ -994,10 +1028,8 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         if not p.eatSym("=") {
             p.expectWord("to")?
         }
-        // The one setting whose `local` is kept apart: it lasts as long as
-        // the transaction, for a client that may go away.
-        let own = local and name == "idle_in_transaction_session_timeout"
-        return Ok(Statement.SetParameter(if own { "local $name" } else { name }, parameterValue(p)))
+        let mine = local and name == IDLE
+        return Ok(Statement.SetParameter(if mine { "local $name" } else { name }, parameterValue(p)))
     }
     if p.eatWord("reset") {
         if p.eatWord("all") {
@@ -1651,7 +1683,7 @@ fun given(p: Parser): Result<Expr, SqlError> {
 
 internal fun expr(p: Parser): Result<Expr, SqlError> {
     p.entered()?
-    let e = orExpr(p)?
+    let e = if p.isLone() { primary(p)? } else { orExpr(p)? }
     p.deep -= 1
     return Ok(e)
 }
@@ -1711,6 +1743,9 @@ internal const EXTENSION_OPERATORS: List<String> = ["@@", "&&", "@>", "<@", "<->
 internal fun operand(p: Parser): Result<Expr, SqlError> {
     var left = additive(p)?
     while true {
+        if p.closes() {
+            return Ok(left)
+        }
         let op = match p.peek() {
             Tok.Sym(s) -> if EXTENSION_OPERATORS.contains(s) { s } else { "" }
             else -> ""
@@ -1728,6 +1763,9 @@ internal fun operand(p: Parser): Result<Expr, SqlError> {
 
 internal fun comparison(p: Parser): Result<Expr, SqlError> {
     let left = operand(p)?
+    if p.closes() {
+        return Ok(left)
+    }
     for op in ["=", "<>", "!=", "<=", ">=", "<", ">"] {
         if p.eatSym(op) {
             let before = p.tall
@@ -1776,6 +1814,9 @@ internal fun comparison(p: Parser): Result<Expr, SqlError> {
 internal fun additive(p: Parser): Result<Expr, SqlError> {
     var left = multiplicative(p)?
     while true {
+        if p.closes() {
+            return Ok(left)
+        }
         if p.eatSym("+") {
             let before = p.tall
             left = Expr.Op("+", [left, multiplicative(p)?])
@@ -1798,6 +1839,9 @@ internal fun additive(p: Parser): Result<Expr, SqlError> {
 internal fun multiplicative(p: Parser): Result<Expr, SqlError> {
     var left = unary(p)?
     while true {
+        if p.closes() {
+            return Ok(left)
+        }
         if p.eatSym("*") {
             let before = p.tall
             left = Expr.Op("*", [left, unary(p)?])
@@ -1838,6 +1882,9 @@ internal fun unary(p: Parser): Result<Expr, SqlError> {
 internal fun postfix(p: Parser): Result<Expr, SqlError> {
     var e = primary(p)?
     while true {
+        if p.closes() {
+            return Ok(e)
+        }
         if p.eatSym("->>") {
             let before = p.tall
             e = Expr.Op("->>", [e, primary(p)?])

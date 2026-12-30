@@ -84,27 +84,49 @@ internal fun tableMode(m: TableLock): Int = match m {
 }
 
 // One lock a transaction holds.
-internal value Grant(internal txn: Int, internal resource: String, internal kind: Int, internal mode: Int)
+internal value Grant(internal txn: Int, internal resource: Bytes, internal kind: Int, internal mode: Int)
 
 // Whether nobody else may read the table while `g` is held.
 fun shuts(g: Grant): Bool = g.kind == TABLE_KIND and g.mode == 7
 
+// The resource that the row `key` of `table` is.
+fun rowName(table: String, key: Bytes): Bytes {
+    let out = ByteBuffer(capacity = 6 + table.byteCount + key.count)
+    out.addText("r:")
+    out.addU32(table.byteCount)
+    out.addText(table)
+    out.addBytes(key)
+    return out.toBytes()
+}
+
+// A resource as people read it: `r:table:key` for a row.
+fun shown(resource: Bytes): String {
+    if resource[0] != u8(114) {
+        return resource.decodeUtf8() ?? resource.hex()
+    }
+    let at = 6 + resource.readU32(2)
+    return "r:${resource.slice(6, at).decodeUtf8() ?? ""}:${resource.drop(at).hex()}"
+}
+
 // What a waiting transaction asked for.
-internal value Request(internal resource: String, internal kind: Int, internal mode: Int)
+internal value Request(internal resource: Bytes, internal kind: Int, internal mode: Int)
 
 // The lock table of one database, shared by the fibers of its
 // transactions. It holds no lock across a wait.
 pub shared class Locks() {
     // The grants on each resource, and each transaction's grants in the
     // order they were granted, so a savepoint can release the newer.
-    var byResource: Map<String, List<Grant>> = Map()
+    var byResource: Map<Bytes, List<Grant>> = Map()
     var byTxn: Map<Int, List<Grant>> = Map()
     var waiting: Map<Int, Request> = Map()
     // The transactions waiting for each resource, first come first: a
     // request waits behind earlier waiters it conflicts with, as in
     // PostgreSQL, so a steady stream of newcomers never starves a waiter.
-    var queues: Map<String, List<Int>> = Map()
+    var queues: Map<Bytes, List<Int>> = Map()
     var victims: Set<Int> = Set()
+    // Transactions whose one step is written, and which only wait to hear
+    // that it is on disk (`settles`).
+    var settling: Set<Int> = Set()
     var deadlocks = 0
     // How many tables are locked against every reader now.
     internal let shut = Atomic<Int>(0)
@@ -112,7 +134,7 @@ pub shared class Locks() {
     // Lock the row `key` of `table` for transaction `txn`: true when it
     // is held, false when `SkipLocked` skipped it.
     pub fun lockRow(txn: Int, table: String, key: Bytes, mode: RowLock, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Bool, LockError> =
-        acquire(txn, "r:$table:${key.hex()}", ROW_KIND, rowMode(mode), wait, limit)
+        acquire(txn, rowName(table, key), ROW_KIND, rowMode(mode), wait, limit)
 
     // Lock the rows `keys`, which no table names, for `txn` in one call: all
     // of them, or none when another transaction holds or awaits one.
@@ -120,7 +142,7 @@ pub shared class Locks() {
         let before = mark(txn)
         let m = rowMode(mode)
         for key in keys {
-            let resource = "r::${key.hex()}"
+            let resource = rowName("", key)
             if not free(txn, resource, ROW_KIND, m) {
                 releaseSince(txn, before)
                 return false
@@ -130,21 +152,51 @@ pub shared class Locks() {
         return true
     }
 
+    // `txn` is done but for the answer: nothing it holds changes any more.
+    internal fun settles(txn: Int) {
+        settling.add(txn)
+    }
+
+    // Lock a row for a step of `txn` that commits at once: also beside
+    // holders that settle, whose changes it sees, and which are on disk when
+    // its own are. Behind a transaction that waits, it takes its turn.
+    internal fun lockRowInStep(txn: Int, table: String, key: Bytes, mode: RowLock): Bool {
+        let resource = rowName(table, key)
+        let m = rowMode(mode)
+        let g = Grant(txn, resource, ROW_KIND, m)
+        if not byResource.containsKey(resource) and queues.isEmpty {
+            // Most rows are held by nobody.
+            byResource[resource] = [g]
+            holds(g)
+            return true
+        }
+        for g in grantsOn(resource) {
+            if g.txn != txn and conflicts(ROW_KIND, g.mode, m) and not settling.contains(g.txn) {
+                return false
+            }
+        }
+        if not aheadOf(txn, resource, ROW_KIND, m).isEmpty {
+            return false
+        }
+        grant(g)
+        return true
+    }
+
     // Whether a transaction holds a lock on the row that a writer of it
     // would wait for.
     pub fun rowIsLocked(table: String, key: Bytes): Bool {
-        let held = byResource["r:$table:${key.hex()}"] ?? return false
+        let held = byResource[rowName(table, key)] ?? return false
         return not held.isEmpty
     }
 
     pub fun lockTable(txn: Int, table: String, mode: TableLock, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Bool, LockError> =
-        acquire(txn, "t:$table", TABLE_KIND, tableMode(mode), wait, limit)
+        acquire(txn, "t:$table".bytes(), TABLE_KIND, tableMode(mode), wait, limit)
 
     // `pg_advisory_xact_lock` and `pg_advisory_xact_lock_shared`.
     pub fun lockAdvisory(txn: Int, id: Int, shared: Bool = false, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Bool, LockError> =
-        acquire(txn, "a:$id", TABLE_KIND, if shared { 4 } else { 6 }, wait, limit)
+        acquire(txn, "a:$id".bytes(), TABLE_KIND, if shared { 4 } else { 6 }, wait, limit)
 
-    internal fun acquire(txn: Int, resource: String, kind: Int, mode: Int, wait: LockWait, limit: Duration?): Result<Bool, LockError> {
+    internal fun acquire(txn: Int, resource: Bytes, kind: Int, mode: Int, wait: LockWait, limit: Duration?): Result<Bool, LockError> {
         let first = tryGrant(txn, resource, kind, mode, wait)
         match first {
             Ok(granted) -> {
@@ -161,7 +213,7 @@ pub shared class Locks() {
         let got = timeout(limit) { awaitGrant(txn) }
         if got == null {
             abandon(txn)
-            return Err(LockError(LockErrorKind.Timeout, "$resource after $limit"))
+            return Err(LockError(LockErrorKind.Timeout, "${shown(resource)} after $limit"))
         }
         return got
     }
@@ -169,13 +221,13 @@ pub shared class Locks() {
     // Grant at once when nothing conflicts; otherwise refuse, skip, or
     // register the wait, choosing a deadlock victim if the wait closes a
     // cycle. Ok(false) with `Block` means: wait.
-    internal fun tryGrant(txn: Int, resource: String, kind: Int, mode: Int, wait: LockWait): Result<Bool, LockError> {
+    internal fun tryGrant(txn: Int, resource: Bytes, kind: Int, mode: Int, wait: LockWait): Result<Bool, LockError> {
         if free(txn, resource, kind, mode) {
             grant(Grant(txn, resource, kind, mode))
             return Ok(true)
         }
         if wait == LockWait.NoWait {
-            return Err(LockError(LockErrorKind.NotAvailable, resource))
+            return Err(LockError(LockErrorKind.NotAvailable, shown(resource)))
         }
         if wait == LockWait.SkipLocked {
             return Ok(false)
@@ -201,7 +253,7 @@ pub shared class Locks() {
                 deadlocks += 1
                 waiting.remove(txn)
                 dequeue(txn, resource)
-                return Err(LockError(LockErrorKind.Deadlock, "transaction $txn waits for $resource in a cycle of ${cycle.count}"))
+                return Err(LockError(LockErrorKind.Deadlock, "transaction $txn waits for ${shown(resource)} in a cycle of ${cycle.count}"))
             }
             victims.add(victim)
         }
@@ -239,12 +291,17 @@ pub shared class Locks() {
         if shuts(g) {
             _ = shut.update({ it + 1 })
         }
+        holds(g)
+    }
+
+    // Note `g` among those of its transaction.
+    fun holds(g: Grant) {
         var mine = byTxn.remove(g.txn) ?? []
         mine.add(g)
         byTxn[g.txn] = mine
     }
 
-    internal fun grantsOn(resource: String): List<Grant> = byResource[resource] ?? []
+    internal fun grantsOn(resource: Bytes): List<Grant> = byResource[resource] ?? []
 
     internal fun abandon(txn: Int) {
         let r = waiting[txn]
@@ -255,13 +312,13 @@ pub shared class Locks() {
         victims.remove(txn)
     }
 
-    internal fun enqueue(txn: Int, resource: String) {
+    internal fun enqueue(txn: Int, resource: Bytes) {
         var q = queues[resource] ?? []
         q.add(txn)
         queues[resource] = q
     }
 
-    internal fun dequeue(txn: Int, resource: String) {
+    internal fun dequeue(txn: Int, resource: Bytes) {
         let q = queues[resource] ?? return
         let rest = q.filter { it != txn }
         if rest.isEmpty {
@@ -273,7 +330,7 @@ pub shared class Locks() {
 
     // The waiters ahead of `txn` on `resource` whose requests conflict
     // with `mode`: all the conflicting waiters when `txn` is not queued.
-    internal fun aheadOf(txn: Int, resource: String, kind: Int, mode: Int): List<Int> {
+    internal fun aheadOf(txn: Int, resource: Bytes, kind: Int, mode: Int): List<Int> {
         var out = List<Int>()
         for w in queues[resource] ?? [] {
             if w == txn {
@@ -291,7 +348,7 @@ pub shared class Locks() {
     // conflicts, and no earlier waiter does, unless `txn` already holds
     // the resource (strengthening a lock goes first, as in PostgreSQL,
     // since waiting behind a waiter that waits for it would deadlock).
-    internal fun free(txn: Int, resource: String, kind: Int, mode: Int): Bool {
+    internal fun free(txn: Int, resource: Bytes, kind: Int, mode: Int): Bool {
         var holds = false
         for g in grantsOn(resource) {
             if g.txn == txn {
@@ -395,21 +452,22 @@ pub shared class Locks() {
     pub fun releaseAll(txn: Int) {
         releaseSince(txn, 0)
         abandon(txn)
+        settling.remove(txn)
     }
 
     // The locks `txn` holds, as `kind:resource:mode` text, for tests and
     // for `pg_locks`.
-    pub fun held(txn: Int): List<String> = (byTxn[txn] ?? []).map { "${it.resource}/${it.mode}" }
+    pub fun held(txn: Int): List<String> = (byTxn[txn] ?? []).map { "${shown(it.resource)}/${it.mode}" }
 
     // The waits and grants as text, one per line: what a hang is
     // diagnosed from (`pg_locks` in PostgreSQL).
     pub fun describe(): String {
         var lines = List<String>()
         for (txn, r) in waiting {
-            lines.add("T$txn waits for ${r.resource} mode ${r.mode}${if victims.contains(txn) { " (victim)" } else { "" }}, blocked by ${blockers(txn)}")
+            lines.add("T$txn waits for ${shown(r.resource)} mode ${r.mode}${if victims.contains(txn) { " (victim)" } else { "" }}, blocked by ${blockers(txn)}")
         }
         for (resource, grants) in byResource {
-            lines.add("$resource: ${grants.map { "T${it.txn}/${it.mode}" }.join(" ")}")
+            lines.add("${shown(resource)}: ${grants.map { "T${it.txn}/${it.mode}" }.join(" ")}")
         }
         return lines.join("\n")
     }

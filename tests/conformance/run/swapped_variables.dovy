@@ -1,0 +1,117 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spec: 10.15 27.4
+// `let t = a; a = b; b = t` moves two references: whatever the variables
+// are, each object is let go of once, when the last variable ends.
+
+class Named(pub let name: String) : Closeable {
+    pub fun close() { print("closed $name") }
+}
+
+class Pair(var left: Named, var right: Named) {
+    pub fun turn() {
+        let t = left
+        left = right
+        right = t
+    }
+
+    pub fun show(): String = "${left.name} ${right.name}"
+}
+
+fun trade(a: inout List<Int>, b: inout List<Int>) {
+    let t = a
+    a = b
+    b = t
+}
+
+// A row and the next one, swapped in a loop, each written in place.
+fun rows(n: Int): Int {
+    var prev: List<Int> = List.generate(8) { it }
+    var curr: List<Int> = List.generate(8) { 0 }
+    let kept = prev
+    for i in 0..<n {
+        for j in 1..<8 {
+            curr[j] = prev[j - 1] + i
+        }
+        let t = prev
+        prev = curr
+        curr = t
+    }
+    return prev[7] * 1000 + kept[7]
+}
+
+// The third variable is read again, so it holds a reference of its own.
+fun readAgain(): String {
+    var a = [1, 2]
+    var b = [3]
+    let t = a
+    a = b
+    b = t
+    b.add(9)
+    return "${a.count} ${b.count} ${t.count}"
+}
+
+fun captured(): Int {
+    var a = [1, 2, 3]
+    var b = [4]
+    let t = a
+    a = b
+    b = t
+    let f = { x: Int -> t.count + x }
+    b.add(5)
+    return f(10) + a.count * 100 + b.count * 1000
+}
+
+fun objects() {
+    var a = Named("a")
+    var b = Named("b")
+    for _ in 0..<3 {
+        let t = a
+        a = b
+        b = t
+    }
+    print("a is ${a.name}, b is ${b.name}")
+    a = Named("c")
+    print("a is ${a.name}")
+}
+
+fun maybe() {
+    var a: Named? = Named("one")
+    var b: Named? = null
+    let t = a
+    a = b
+    b = t
+    print("${a == null} ${b?.name ?? "none"}")
+}
+
+fun texts(): String {
+    var a = "x"
+    var b = "y"
+    for i in 0..<5 {
+        a += "$i"
+        let t = a
+        a = b
+        b = t
+    }
+    return "$a $b"
+}
+
+fun main() {
+    var x = [1, 2, 3]
+    var y = [4]
+    let same = x
+    trade(&x, &y)
+    x.add(5)
+    y.add(6)
+    print("$x $y $same")
+    print(rows(5))
+    print(readAgain())
+    print(captured())
+    objects()
+    maybe()
+    print(texts())
+    let p = Pair(Named("l"), Named("r"))
+    p.turn()
+    print(p.show())
+}

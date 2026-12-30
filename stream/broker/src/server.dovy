@@ -132,6 +132,7 @@ internal shared class Broker(
     internal raftLogBytes: Atomic<Int> = Atomic(0),
     internal metrics: BrokerMetrics = BrokerMetrics(),
     internal disk: DiskState = DiskState(),
+    internal ahead: ReadsAhead = ReadsAhead(),
 ) {
     internal fun link(): Replication? = links.get()
 
@@ -383,6 +384,7 @@ pub shared class StreamServer(internal listener: TcpListener?, internal broker: 
         scope.spawn { me.keepTransactions() }
         scope.spawn { me.keepCompacted() }
         scope.spawn { me.keepLogsSettled() }
+        scope.spawn { readAheads(me.broker) }
         if broker.options.tier != null {
             scope.spawn { me.keepTiered() }
         }
@@ -529,6 +531,7 @@ pub shared class StreamServer(internal listener: TcpListener?, internal broker: 
                 return
             }
             let now = monotonicMs()
+            broker.ahead.expire(now)
             let coordinating = broker.coordinates()
             for g in broker.groups.list() {
                 g.tick(now)
@@ -768,8 +771,16 @@ internal class Conn(internal tcp: TcpStream, internal tls: TlsStream? = null) {
     }
 
     internal fun send(correlation: Int, flexibleHeader: Bool, body: Bytes): Bool {
-        let frame = responseFrame(correlation, flexibleHeader, body)
         let t = tls
+        if t == null and body.count >= LARGE_ANSWER {
+            // A write more costs less than copying the records behind the
+            // few bytes before them.
+            if tcp.write(responseHead(correlation, flexibleHeader, body.count)).ok() == null {
+                return false
+            }
+            return tcp.write(body).ok() != null
+        }
+        let frame = responseFrame(correlation, flexibleHeader, body)
         if t != null {
             return t.write(frame).ok() != null
         }
@@ -779,13 +790,23 @@ internal class Conn(internal tcp: TcpStream, internal tls: TlsStream? = null) {
 
 // An answer as it goes on the connection: its size, its header, its body.
 internal fun responseFrame(correlation: Int, flexibleHeader: Bool, body: Bytes): Bytes {
-    let w = Writer()
-    w.int32(body.count + 4 + (if flexibleHeader { 1 } else { 0 }))
+    let w = Writer(capacity = body.count + 9)
+    w.raw(responseHead(correlation, flexibleHeader, body.count))
+    w.raw(body)
+    return w.toBytes()
+}
+
+// An answer this large is sent in two writes, its head and its body.
+const LARGE_ANSWER: Int = 65536
+
+// What goes before an answer's body of `count` bytes.
+fun responseHead(correlation: Int, flexibleHeader: Bool, count: Int): Bytes {
+    let w = Writer(capacity = 9)
+    w.int32(count + 4 + (if flexibleHeader { 1 } else { 0 }))
     w.int32(correlation)
     if flexibleHeader {
         w.noTags()
     }
-    w.raw(body)
     return w.toBytes()
 }
 

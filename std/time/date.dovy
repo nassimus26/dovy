@@ -159,7 +159,18 @@ pub value Date(pub year: Int, pub month: Int, pub day: Int) : Add<Period, Date>,
     pub fun atTime(time: Time): DateTime = DateTime(self, time)
 
     // ISO 8601: `2026-12-09`; years past 9999 or before 0 take a sign.
-    pub fun iso(): String {
+    pub fun iso(): String = isoText { isoInto(it) }
+
+    internal fun isoInto(out: ByteBuffer) {
+        if year >= 0 and year <= 9999 and month >= 0 and month < 100 and day >= 0 and day < 100 {
+            twoDigits(out, year / 100)
+            twoDigits(out, year % 100)
+            out.add(u8(45))
+            twoDigits(out, month)
+            out.add(u8(45))
+            twoDigits(out, day)
+            return
+        }
         let y = if year >= 0 and year <= 9999 {
             padded(year, 4)
         } else if year < 0 {
@@ -167,7 +178,7 @@ pub value Date(pub year: Int, pub month: Int, pub day: Int) : Add<Period, Date>,
         } else {
             "+$year"
         }
-        return "$y-${padded(month, 2)}-${padded(day, 2)}"
+        out.addText("$y-${padded(month, 2)}-${padded(day, 2)}")
     }
 
     // Written with `pattern` (see format.dovy): `date.format("dd MMM yyyy", locale = fr)`.
@@ -238,16 +249,26 @@ pub value Time(pub hour: Int, pub minute: Int, pub second: Int = 0, pub nano: In
     override fun compare(other: Time): Int = nanoOfDay().compare(other.nanoOfDay())
 
     // ISO 8601: `10:15:30`, with the fraction only when there is one.
-    pub fun iso(): String {
-        let base = "${padded(hour, 2)}:${padded(minute, 2)}:${padded(second, 2)}"
+    pub fun iso(): String = isoText { isoInto(it) }
+
+    internal fun isoInto(out: ByteBuffer) {
+        if isValid {
+            twoDigits(out, hour)
+            out.add(u8(58))
+            twoDigits(out, minute)
+            out.add(u8(58))
+            twoDigits(out, second)
+        } else {
+            out.addText("${padded(hour, 2)}:${padded(minute, 2)}:${padded(second, 2)}")
+        }
         if nano == 0 {
-            return base
+            return
         }
         var digits = padded(nano, 9)
         while digits.endsWith("0") {
             digits = digits.dropLast(1)
         }
-        return "$base.$digits"
+        out.add(u8(46)).addText(digits)
     }
 
     // Written with `pattern` (see format.dovy): `time.format("h:mm a")`.
@@ -318,7 +339,13 @@ pub value DateTime(pub date: Date, pub time: Time) : Add<Duration, DateTime>, Su
     pub fun __compareToNow(): Int = compare(Instant.now().inZone(TimeZone.system()).dateTime)
     pub fun __since(other: DateTime): Duration = atUtc() - other.atUtc()
 
-    pub fun iso(): String = "${date.iso()}T${time.iso()}"
+    pub fun iso(): String = isoText { isoInto(it) }
+
+    internal fun isoInto(out: ByteBuffer) {
+        date.isoInto(out)
+        out.add(u8(84))
+        time.isoInto(out)
+    }
 
     // Written with `pattern` (see format.dovy): `dt.format("yyyy-MM-dd HH:mm")`.
     pub fun format(pattern: String, locale: Locale = en): String =

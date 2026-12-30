@@ -37,6 +37,12 @@ fn moves_kept(target: &str) -> &'static [&'static str] {
     if target.starts_with("x86_64") { &["-mllvm", "-x86-cmov-converter=false"] } else { &[] }
 }
 
+/// A function is written into its callers up to a size of 450, where LLVM
+/// stops at 250: LLVM counts the code of each check's failure, which never
+/// runs in a program that works, as much as the rest, and a check is a third
+/// of the size of a small function of Dovy. Cold functions keep LLVM's limit.
+const INLINED: [&str; 4] = ["-mllvm", "-inline-threshold=450", "-mllvm", "-inlinecold-threshold=45"];
+
 /// The `clang` the backend runs: `DOVY_CLANG`, or `clang` on the `PATH`,
 /// version 15 or later (opaque pointers).
 pub fn find_clang() -> Result<PathBuf, Error> {
@@ -107,6 +113,8 @@ pub struct DotFeatures {
     pub vnni256: bool,
     /// Arm `sdot`.
     pub sdot: bool,
+    /// x86 integer arithmetic on 256-bit vectors.
+    pub avx2: bool,
 }
 
 /// What clang defines for the target and `--cpu`; nothing if clang cannot
@@ -124,6 +132,7 @@ pub fn dot_features(cpu: Option<&str>, triple: &Triple) -> DotFeatures {
         vnni512: vnni,
         vnni256: (vnni && has("__AVX512VL__")) || has("__AVXVNNI__"),
         sdot: has("__ARM_FEATURE_DOTPROD"),
+        avx2: has("__AVX2__"),
     }
 }
 
@@ -271,6 +280,9 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
         optimize.args(["-target", &target, "-x", "ir", "-S", if release { "-O3" } else { "-O1" }]);
         optimize.args(whole_functions(&target));
         optimize.args(moves_kept(&target));
+        if release {
+            optimize.args(INLINED);
+        }
         optimize.args(&cpu);
         match &options.profile {
             dovy_codegen::Profile::None => {}

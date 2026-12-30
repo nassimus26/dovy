@@ -410,7 +410,8 @@ fn the_dovy_compiler_lowers_functions_as_the_rust_compiler_does() {
 /// Programs that import packages, lowered with what they import: C calls
 /// and callbacks, handlers registered by an annotation, a wrapped method,
 /// a parser of the standard library, the launchers of `@Kernel` functions.
-const WITH_IMPORTS: [&str; 6] = ["c_callbacks", "c_structs", "events_on", "gpu_kernels", "json", "transactional"];
+const WITH_IMPORTS: [&str; 7] =
+    ["c_callbacks", "c_structs", "compress_levels", "events_on", "gpu_kernels", "json", "transactional"];
 
 /// The functions of the programs of [`WITH_IMPORTS`] that `dovyc` does not
 /// lower yet, at most. A count of those lowered identically would not do:

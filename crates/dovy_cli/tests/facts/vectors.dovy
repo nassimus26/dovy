@@ -1,0 +1,30 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Simd.load` and `store` ask for a place that leaves room for the whole
+// vector (chapter 32.9).
+
+pub fun doubled(xs: inout List<f64>) {
+    var i = 0
+    while i + 4 <= xs.count {
+        let v: Simd<f64, 4> = Simd.load(xs, i)
+        xs.store(i, v + v)
+        i += 4
+    }
+}
+
+pub fun at(xs: List<f64>, i: Int): Simd<f64, 4> = Simd.load(xs, i)
+
+pub fun put(xs: inout List<f64>, i: Int, v: Simd<f64, 4>)
+    requires 0 <= i and i + 4 <= xs.count
+{
+    xs.store(i, v)
+    xs.store(i + 1, v)
+}
+
+fun main() {
+    var xs = [1.0, 2.0, 3.0, 4.0, 5.0]
+    doubled(&xs)
+    let v = at(xs, 1)
+    put(&xs, 0, v)
+}

@@ -1,0 +1,141 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What reads and writes bytes and texts by the piece, on random input: CSV
+// with quotes anywhere, UUIDs with a wrong digit, dates that don't exist,
+// archives cut short, and numbers at any place of a buffer. The sums are
+// those of the first, plain form of these functions.
+
+import compress
+import crypto
+import csv
+import time.{Instant, Date, Time, DateTime}
+import uuid.{Uuid}
+
+class Gen {
+    pub var x: Int = 98765
+
+    pub fun next(n: Int): Int {
+        x = (x * 1103515245 + 12345) % 2147483648
+        return (x >> 12) % n
+    }
+}
+
+fun mix(h: Int, t: String): Int {
+    var k = h
+    for i in 0..<t.byteCount { k = (k * 31 + Int(t.bytes()[i])) % 1000000007 }
+    return (k * 31 + 1) % 1000000007
+}
+
+fun main() {
+    let g = Gen()
+    let parts = [
+        "a",
+        "bc",
+        ",",
+        ",",
+        ";",
+        "\"",
+        "\"\"",
+        "\r\n",
+        "\n",
+        "\r",
+        "é",
+        " ",
+        "日本",
+        "\"x,y\"",
+        "12",
+    ]
+    var h = 7
+    for r in 0..<5000 {
+        let sb = StringBuilder()
+        for _ in 0..<g.next(12) { sb.append(parts[g.next(parts.count)]) }
+        let sep = if r % 3 == 0 { ';' } else { ',' }
+        match csv.parse(sb.build(), sep) {
+            Ok(rows) -> {
+                h = (h * 31 + rows.count) % 1000000007
+                for row in rows {
+                    h = (h * 31 + row.count) % 1000000007
+                    for c in row { h = mix(h, c) }
+                }
+                h = mix(h, csv.write(rows, sep))
+            }
+            Err(e)   -> { h = mix(h, e.message) }
+        }
+    }
+    print("csv $h")
+    let marks = ["-", "a", "F", "0", "9", "g", "é", "{", "}", "--"]
+    var good = 0
+    for r in 0..<5000 {
+        let u =
+            Uuid((g.x >> 1) * 4294967296 + g.next(100000), g.next(100000) * 1000003 * (g.x >> 9))
+        var t = "$u"
+        if r % 5 == 0 { t = t.upper() }
+        if r % 7 == 0 { t = "{" + t + "}" }
+        if r % 11 == 0 { t = "urn:uuid:" + t }
+        if r % 2 == 0 {
+            let at = g.next(30)
+            t = t.take(at) + marks[g.next(marks.count)] + t.drop(at + 1)
+        }
+        let back = Uuid.parse(t)
+        if back != null { good += 1 }
+        h = mix(h, "$t $back")
+        if r % 2 == 1 and r % 7 != 0 and back != u { print("WRONG $t $u") }
+    }
+    print("uuid $good $h")
+    for r in 0..<5000 {
+        let d = Date(g.next(12000) - 1000, g.next(20) - 2, g.next(120) - 5)
+        h = mix(h, d.iso())
+        let t = Time(
+            g.next(26) - 1,
+            g.next(62) - 1,
+            g.next(62) - 1,
+            if r % 3 == 0 { 0 } else { g.next(1000) * 1000000 + g.next(3) * 7 },
+        )
+        h = mix(h, t.iso())
+        h = mix(h, DateTime(d, t).iso())
+        h = mix(h, Instant((g.x - 1000000000) * 1000000000 + g.next(1000000)).iso())
+    }
+    print("dates $h")
+    for r in 0..<12 {
+        let b = ByteBuffer()
+        let kinds = 1 + g.next(255)
+        for _ in 0..<g.next(20000) { b.add(u8(g.next(kinds))) }
+        let data = b.toBytes()
+        for z in [compress.gzip(data), compress.zlib(data), compress.zstd(data)] {
+            h = mix(h, crypto.sha256(z).hex())
+            for got in [compress.gunzip(z), compress.unzlib(z), compress.unzstd(z)] {
+                h = mix(h, match got {
+                    Ok(v)  -> (if v == data { "same" } else { "WRONG" })
+                    Err(e) -> e.message
+                })
+            }
+            if z.count > 4 {
+                let cut = z.slice(0, g.next(z.count))
+                h = mix(h, match compress.gunzip(cut) {
+                    Ok(v)  -> "$v"
+                    Err(e) -> e.message
+                })
+                h = mix(h, match compress.unzstd(cut) {
+                    Ok(v)  -> "$v"
+                    Err(e) -> e.message
+                })
+            }
+        }
+    }
+    print("archives $h")
+    let w = ByteBuffer()
+    for _ in 0..<3000 {
+        let v = (g.x >> 1) * 4294967296 + g.next(100000)
+        w.addU16(v & 0xFFFF).addU16(v & 0xFFFF, true).addU32(v & 0xFFFFFFFF).addU32(v & 0xFFFFFFFF, true).addI64(v).addI64(-v, true).add(u8(3))
+    }
+    let all = w.toBytes()
+    for _ in 0..<5000 {
+        let at = g.next(all.count - 8)
+        let big = g.next(2) == 0
+        for v in [all.readU8(at), all.readI8(at), all.readU16(at, big), all.readI16(at, big), all.readU32(at, big), all.readI32(at, big), all.readI64(at, big)] {
+            h = (h * 31 + v % 1000003 + 1000003) % 1000000007
+        }
+    }
+    print("bytes $h ${crypto.sha256(all).hex()}")
+}

@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `sortedBy` with keys of every width, from one bit to all 64, negative
+// ones among them, in lists around the sizes where it changes how it sorts
+// (chapter 17.3): each against a merge sort by the same keys, which is
+// stable too.
+
+class Item(pub let key: Int, pub let at: Int)
+
+fun main() {
+    var x = 1
+    var lists = 0
+    for n in [2, 255, 256, 257, 511, 512, 513, 1024, 1025, 4097] {
+        for bits in [1, 2, 10, 11, 12, 22, 23, 32, 33, 42, 43, 44, 45, 52, 53, 54, 63, 64] {
+            for low in [0, 7] {
+                var items: List<Item> = []
+                for i in 0..<n {
+                    var key = 0
+                    for _ in 0..<3 {
+                        x = x * 48271 % 2147483647
+                        key = key.wrappingMul(1 << 30) ^ x
+                    }
+                    key = if bits + low >= 62 {
+                        key & -(1 << low)
+                    } else {
+                        ((key & ((1 << bits) - 1)) - (1 << (bits - 1))) * (1 << low)
+                    }
+                    items.add(Item(key, i))
+                }
+                let sorted = items.sortedBy { it.key }
+                let slow =
+                    items.sortedWith { a, b -> if a.key < b.key { -1 } else if a.key > b.key { 1 } else { 0 } }
+                for i in 0..<n {
+                    require(sorted[i].at == slow[i].at, "$n keys of $bits bits, place $i")
+                }
+                let numbers = items.map { it.key }.sortedBy { it }
+                require(numbers == slow.map { it.key }, "$n numbers of $bits bits")
+                lists += 1
+            }
+        }
+    }
+    print("$lists lists")
+}

@@ -621,19 +621,22 @@ pub extern "C" fn dovy_rt_str_cuts(s: W, needle: W) -> i64 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dovy_rt_split_into(block: W, s: W, needle: W) {
+pub extern "C" fn dovy_rt_split_into(block: W, s: W, needle: W) -> i64 {
     if block == 0 {
-        return;
+        return 0;
     }
     let list = list(block);
     let hay = Str::at(s).bytes();
+    let mut pieces = 0;
     text::each_piece(hay, Str::at(needle).bytes(), |start, end| {
-        if list.len < list.cap {
+        if list.len == pieces && list.len < list.cap {
             let at = block + LIST_HEAD as W + list.len * 16;
             dovy_rt_str_from_bytes(at, hay.as_ptr() as usize as W + start as W, (end - start) as i64);
             list.len += 1;
         }
+        pieces += 1;
     });
+    pieces as i64
 }
 
 #[unsafe(no_mangle)]
@@ -762,6 +765,22 @@ pub extern "C" fn dovy_rt_list_reserve(at: W, size: W, extra: W, retain: W, info
     };
     // SAFETY: as above.
     unsafe { *at = new };
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_append_text(at: W, s: W, from: i64, until: i64) {
+    let part = &Str::at(s).bytes()[from as usize..until as usize];
+    if part.is_empty() {
+        return;
+    }
+    dovy_rt_list_reserve(at, 1 << 63 | 1, part.len() as u64, 0, 0);
+    // SAFETY: the list's variable, whose block has the room.
+    unsafe {
+        let l = list(*(at as usize as *const W));
+        let to = core::ptr::from_mut(l) as usize + LIST_HEAD + l.len as usize;
+        core::ptr::copy_nonoverlapping(part.as_ptr(), to as *mut u8, part.len());
+        l.len += part.len() as u64;
+    }
 }
 
 #[unsafe(no_mangle)]

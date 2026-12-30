@@ -327,6 +327,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // The `var` fields this function, or one it calls, may assign, once
     // asked for (`keepsField`).
     internal var written: Written? = null
+    // While `findBorrowers` runs: the assignments that take nothing from
+    // some locals, which `written` leaves out, and the local it decides on.
+    internal var lastWrites: List<Last> = []
+    internal var deciding: Int = -1
     // What the checker proved of this body is not taken (`othersChange`).
     internal var doubted: Bool = false
     // Temporaries that hold a string literal, which is never counted.
@@ -371,6 +375,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // before the loop, are not computed again.
     pub var stageExprs: List<Int> = []
     pub var stageVals: List<Val> = []
+    // The variable that stands for an element of a list, changed where it
+    // is: its local has the element's address (element.dovy); -1 for none.
+    pub var viewed: Int = -1
     pub var fusedValue: Val = Val.None
     // For a sum of a chain of lambdas by blocks: the lambdas, where
     // each leaves its value, and the site of the checked sum.
@@ -380,11 +387,18 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     pub var elemRanges: List<Rg?> = []
     pub var counters: Map<Int, Bool> = [:]
     pub var quiet: Bool = false
+    // This is the version that lends its result (`Lower.lentBy`).
+    pub var lentResult: Bool = false
+    // The call evaluated next is to lend its result.
+    pub var asksLent: Bool = false
     // The trait type the result is boxed as, in a version made for a
     // method table.
     pub var retDyn: Type? = null
     pub var dropped: Int = -1
     pub var growing: Int = -1
+    // The lists written in the body that it only reads, once one is asked
+    // for (`readOnlyList`).
+    internal var readOnly: Set<Int>? = null
     pub var grow: Bool = false
     // The text of an integer that the call being lowered only copies, so
     // that it may stay in this function's memory.
@@ -421,7 +435,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // `self` in a `mut fun` on a value, or an `inout` parameter.
     internal fun byRef(l: Int): Bool {
         let def = body.locals[l]
-        return def.isInout or (def.isSelf and selfByRef)
+        return def.isInout or (def.isSelf and selfByRef) or viewed == l
     }
 
     internal fun newLocal(t: MTy): Int {
@@ -1206,6 +1220,13 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             }
             return false
         }
+        if k == E_IF and x.c >= 0 {
+            // `if big { -size } else { size }`, a number either way.
+            return l.managed(ty(e)) or mayWrite(x.a) or mayWrite(x.b) or mayWrite(x.c)
+        }
+        if k == E_BLOCK and x.stmts.isEmpty and x.a >= 0 {
+            return mayWrite(x.a)
+        }
         if k == E_CALL {
             // A call of a `closed` function, such as a getter or a method
             // that only computes, changes no variable of the caller.
@@ -1362,7 +1383,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         while i < exprs.count {
             let e = exprs[i]
             let kept = if call == 1 then self.keptElement(e, exprs) else -1
-            var v = if kept >= 0 then self.lendElement(kept, body.exprs[e].items[0], isProved(e)) else expr(e)
+            // Nothing a closed callee runs lets go of an element.
+            let peeked = kept < 0 and closed and call == 1 and self.glances(e)
+            var v = if kept >= 0 then self.lendElement(kept, body.exprs[e].items[0], isProved(e)) else if peeked then self.glance(e) else expr(e)
             // A `let` or a parameter nothing can reassign keeps its value
             // whatever the later expressions do.
             var laterWrites = false
@@ -1379,9 +1402,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 // keep alive until this function returns: lending it on
                 // needs no reference of its own.
                 let x = body.exprs[e]
-                let isLent = (unchangingLocal(e) and (isParam(x.a) or lent.contains(x.a))) or self.lentPath(e) or self.fixedElement(e) >= 0 or kept >= 0
+                let held = self.lentPath(e) or self.heldField(e, exprs)
+                let isLent = held or (unchangingLocal(e) and (isParam(x.a) or lent.contains(x.a))) or self.fixedElement(e) >= 0 or kept >= 0 or peeked
                 let pinned = call > 0 and not isLent and (call == 2 or (inHeap(v) and not closed))
-                if laterWrites and self.lentPath(e) {
+                if laterWrites and held {
                     v = snapshot(v)
                 } else if pinned or laterWrites {
                     v = pin(v, t)
@@ -1467,7 +1491,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return unary(e, x)
         }
         if k == E_BINARY {
-            let vals = evalArgs([x.a, x.b], 0, false)
+            let texts = (x.c == B_EQ or x.c == B_NE) and self.textsInPlace(x.a, x.b)
+            let vals = if texts then [self.lentSide(x.a), self.lentSide(x.b)] else evalArgs([x.a, x.b], 0, false)
             let s = siteOf(e, e)
             grow = growing == e
             let r = binary(s, x.c, ty(x.a), vals[0], vals[1])
@@ -1530,6 +1555,12 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             if l.arrayLen(t) >= 0 {
                 return self.newInstance(l.array, t, x.items)
             }
+            if self.readOnlyList(e) {
+                let fixed = self.fixedList(body, x.items, t)
+                if fixed != null {
+                    return fixed
+                }
+            }
             return self.listLit(x.items, t)
         }
         if k == E_FOR_EACH {
@@ -1560,7 +1591,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 }
             } else if x.a >= 0 {
                 let t = ty(x.a)
-                let v = expr(x.a)
+                let v = if lentResult then self.borrowValue(x.a) else expr(x.a)
                 if taskVars(0).count == 0 {
                     storeRet(v)
                 } else {
@@ -1607,7 +1638,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         if k == E_IS_NULL {
             let vt = ty(x.a)
-            let v = self.peek(x.a) ?? expr(x.a)
+            let v = self.peek(x.a) ?? self.lentSide(x.a)
             if vt.kind == TypeKind.Null {
                 return Val.Op(intOp(if x.flag then 0 else 1, MTy.I8))
             }
@@ -1860,7 +1891,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 return null
             }
             if l.hir.adts[adt].kind == AdtKind.Class {
-                var v = expr(x.a)
+                // An element read only to reach its field.
+                var v = if how == Holding.No and self.glances(x.a) then self.glance(x.a) else expr(x.a)
                 if how != Holding.No and loose(v, x.a, how == Holding.Everything) {
                     v = hold(v, x.a)
                 }
@@ -1968,6 +2000,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if count != null {
             return Val.Op(count)
         }
+        let table = self.constantList(x, retTy)
+        if table != null {
+            return table
+        }
         let byte = self.readText(e)
         if byte != null {
             return Val.Op(byte)
@@ -1996,6 +2032,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if self.setInPlace(e) {
             return Val.None
         }
+        let vector = self.loadInPlace(e)
+        if vector != null {
+            return vector
+        }
         let known = self.knownGet(e)
         if known != null {
             return self.getKnown(e, known)
@@ -2017,12 +2057,23 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if self.seqFused(e) {
             return fusedValue
         }
+        let update = self.updateLambda(e)
+        if update != null {
+            self.giveLambdaLocals(update.change)
+            openScope()
+            openTemps()
+            self.moveUpdate(update)
+            closeTemps()
+            return closeScope(Val.None, retTy)
+        }
         let direct = body.direct.contains(e)
-        let callee = if isProved(e) then l.withoutCheck(x.a) else x.a
+        let callee = if isProved(e) then l.withoutCheck(x.a) else self.updateAlone(x.a, x.items)
         return callWith(callee, substAll(x.tys), x.b, x.items, x.places, x.more, retTy, direct)
     }
 
     internal fun callWith(func0: Int, targs0: List<Type>, receiver: Int, args: List<Int>, params: List<Int>, defaults: List<Int>, retTy0: Type, direct: Bool): Val {
+        let lent = asksLent
+        asksLent = false
         // Whether this is the call a statement is made of.
         let isDropped = receiver >= 0 and dropped == receiver
         if isDropped {
@@ -2309,10 +2360,13 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if slot != null {
             push(Stmt.Call(dest, Callee.Indirect(slot), operands))
         } else {
-            push(Stmt.Call(dest, Callee.Func(if owned.isEmpty then l.funcId(f, targs) else l.givenId(f, targs)), operands))
+            push(Stmt.Call(dest, Callee.Func(if lent then l.lentId(f, targs) else if owned.isEmpty then l.funcId(f, targs) else l.givenId(f, targs)), operands))
         }
         if join >= 0 {
             termTo(Terminator.Goto(join), join)
+        }
+        if lent {
+            return resultOf(dest)
         }
         let v = own(resultOf(dest), retTy)
         let wanted = boxedAs
@@ -2328,7 +2382,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         let t = func.ret
         if r != null and t != null {
             let d = retDyn
-            if d != null {
+            if lentResult {
+                // Its list or its object keeps it.
+                store(localPlace(r, t), v)
+            } else if d != null {
                 let b = self.boxVal(v, retTy, d)
                 store(localPlace(r, t), take(b, d))
             } else {
@@ -2743,8 +2800,31 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         let count = if skipLast == e then x.stmts.count - 1 else x.stmts.count
         var i = 0
         while i < count {
-            stmt(x.stmts[i])
-            i += 1
+            if swaps(x.stmts, i, count) {
+                for k in 0..<3 {
+                    swapStep(x.stmts[i + k])
+                }
+                i += 3
+                continue
+            }
+            let update = self.updateSteps(x.stmts, i, count)
+            if update != null {
+                openTemps()
+                self.moveUpdate(update)
+                closeTemps()
+                i += update.steps.count + 2
+                continue
+            }
+            let change = self.elementChange(x.stmts, i, count, x.a)
+            if change != null {
+                openTemps()
+                self.changeElement(change)
+                closeTemps()
+                i += 3
+            } else {
+                stmt(x.stmts[i])
+                i += 1
+            }
         }
         var v = Val.None
         if x.a >= 0 {
@@ -2760,7 +2840,60 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
 
     // ------------------------------------------------------------ statements
 
-    fun stmt(s: HStmt) {
+    // Whether the statements from `at` on are `let t = a; a = b; b = t`,
+    // two variables that trade what they refer to: each reference then
+    // only moves, and none is counted. Nothing else reads `t`.
+    fun swaps(stmts: List<HStmt>, at: Int, count: Int): Bool {
+        if at + 3 > count or stmts[at].kind != S_LET or stmts[at + 1].kind != S_ASSIGN or stmts[at + 2].kind != S_ASSIGN {
+            return false
+        }
+        let t = stmts[at].a
+        let x = localAt(stmts[at + 1].a)
+        let y = localAt(stmts[at + 2].a)
+        if x < 0 or y < 0 or x == y or localAt(stmts[at].b) != x or localAt(stmts[at + 1].b) != y or localAt(stmts[at + 2].b) != t {
+            return false
+        }
+        let kind = localTys[t]
+        for v in [t, x, y] {
+            if not (localTys[v] == kind) or body.locals[v].boxed or cells[v] or self.borrows(v) or locals[v] < 0 {
+                return false
+            }
+        }
+        if not l.managed(kind) or l.mty(kind) != MTy.Ptr {
+            return false
+        }
+        var read = 0
+        for e in body.exprs {
+            if e.kind == E_LOCAL and e.a == t {
+                read += 1
+            } else if e.kind == E_LAMBDA and e.places.contains(t) {
+                return false
+            }
+        }
+        return read == 1
+    }
+
+    // The variable `e` names, or -1.
+    fun localAt(e: Int): Int = if e >= 0 and body.exprs[e].kind == E_LOCAL then body.exprs[e].a else -1
+
+    // One of the three statements of a swap (`swaps`).
+    fun swapStep(s: HStmt) {
+        let outer = loc
+        loc = locOf(if s.kind == S_LET then s.b else s.a)
+        if s.kind == S_LET {
+            store(localPlace(locals[s.a], MTy.Ptr), expr(s.b))
+            self.startText(s.a)
+        } else {
+            let to = place(s.a)
+            let v = expr(s.b)
+            if to != null {
+                store(to, v)
+            }
+        }
+        loc = outer
+    }
+
+    internal fun stmt(s: HStmt) {
         // The whole statement, its final store included, is at the
         // position of its first expression.
         let first = if s.kind == S_LET or s.kind == S_USE then s.b else s.a
@@ -2774,7 +2907,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         loc = outer
     }
 
-    fun stmtInner(s: HStmt) {
+    internal fun stmtInner(s: HStmt) {
         if s.kind == S_LET {
             if s.b >= 0 and self.elementLent(s.a, s.b) {
                 // An element of a list the function borrows: the list's

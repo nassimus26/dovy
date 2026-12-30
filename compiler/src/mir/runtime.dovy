@@ -58,6 +58,7 @@ pub enum RuntimeFn {
     SortStrs
     CompareBytes
     AppendBytes
+    AppendText
     AppendWords
     ReadBytes
     AddBytes
@@ -80,6 +81,7 @@ pub enum RuntimeFn {
     Release
     ReleaseInto
     ReleaseExact
+    FreeEarly
     RetainStr
     ReleaseStr
     RetainDyn
@@ -226,6 +228,7 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.SortStrs -> "dovy_rt_sort_strs"
     RuntimeFn.CompareBytes -> "dovy_rt_compare_bytes"
     RuntimeFn.AppendBytes -> "dovy_rt_append_bytes"
+    RuntimeFn.AppendText -> "dovy_rt_append_text"
     RuntimeFn.AppendWords -> "dovy_rt_append_words"
     RuntimeFn.ReadBytes -> "dovy_rt_read_bytes"
     RuntimeFn.AddBytes -> "dovy_rt_add_bytes"
@@ -248,6 +251,7 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.Release -> "dovy_rt_release"
     RuntimeFn.ReleaseInto -> "dovy_rt_release_into"
     RuntimeFn.ReleaseExact -> "dovy_rt_release_exact"
+    RuntimeFn.FreeEarly -> "dovy_rt_free_early"
     RuntimeFn.RetainStr -> "dovy_rt_retain_str"
     RuntimeFn.ReleaseStr -> "dovy_rt_release_str"
     RuntimeFn.RetainDyn -> "dovy_rt_retain_dyn"
@@ -392,6 +396,7 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_sort_strs"] = RuntimeFn.SortStrs
     out["dovy_rt_compare_bytes"] = RuntimeFn.CompareBytes
     out["dovy_rt_append_bytes"] = RuntimeFn.AppendBytes
+    out["dovy_rt_append_text"] = RuntimeFn.AppendText
     out["dovy_rt_append_words"] = RuntimeFn.AppendWords
     out["dovy_rt_read_bytes"] = RuntimeFn.ReadBytes
     out["dovy_rt_add_bytes"] = RuntimeFn.AddBytes
@@ -414,6 +419,7 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_release"] = RuntimeFn.Release
     out["dovy_rt_release_into"] = RuntimeFn.ReleaseInto
     out["dovy_rt_release_exact"] = RuntimeFn.ReleaseExact
+    out["dovy_rt_free_early"] = RuntimeFn.FreeEarly
     out["dovy_rt_retain_str"] = RuntimeFn.RetainStr
     out["dovy_rt_release_str"] = RuntimeFn.ReleaseStr
     out["dovy_rt_retain_dyn"] = RuntimeFn.RetainDyn
@@ -567,6 +573,7 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_sort_strs"] = signature([MTy.Ptr], null)
     out["dovy_rt_compare_bytes"] = signature([MTy.Ptr, MTy.Ptr], MTy.I64)
     out["dovy_rt_append_bytes"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64, MTy.I64], null)
+    out["dovy_rt_append_text"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64, MTy.I64], null)
     out["dovy_rt_append_words"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64, MTy.I64], null)
     out["dovy_rt_read_bytes"] = signature([MTy.Ptr, MTy.I64, MTy.I64], MTy.I64)
     out["dovy_rt_add_bytes"] = signature([MTy.Ptr, MTy.I64, MTy.I64], null)
@@ -575,7 +582,7 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_str_cuts"] = signature([MTy.Ptr, MTy.Ptr], MTy.I64)
     out["dovy_rt_str_has_at"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64], MTy.I64)
     out["dovy_rt_str_join"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
-    out["dovy_rt_split_into"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_split_into"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr], MTy.I64)
     out["dovy_rt_rehash"] = signature([MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_str_to_f64"] = signature([MTy.Ptr], MTy.F64)
     out["dovy_rt_copy_bytes"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64], null)
@@ -589,6 +596,7 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_release"] = signature([MTy.Ptr], null)
     out["dovy_rt_release_into"] = signature([MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_release_exact"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64, MTy.Ptr, MTy.I64], null)
+    out["dovy_rt_free_early"] = signature([MTy.Ptr, MTy.I64, MTy.I64], null)
     out["dovy_rt_retain_str"] = signature([MTy.Ptr], null)
     out["dovy_rt_release_str"] = signature([MTy.Ptr], null)
     out["dovy_rt_retain_dyn"] = signature([MTy.Ptr, MTy.Ptr], null)

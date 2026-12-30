@@ -301,7 +301,7 @@
 <li><strong>Hashing.</strong> <code>Hash</code> is derived by <code>@Derive</code> or <code>@Data</code>. The default hasher is fast and keyed with a random seed per process, so maps resist hash-flooding attacks from untrusted keys.<details class="more"><summary>Read more</summary>
 <p>A program built for a microcontroller has no source of random numbers, so its seed is the same at each start and its maps do not have this protection (<a href="23-targets-and-execution.html#238-embedded-and-freestanding-programs">23.8</a>). <code>Map(hasher = h)</code> accepts another <code>Hasher</code>.</p>
 </details></li>
-<li><strong>Capacity.</strong> <code>List(capacity = n)</code>, <code>Map(capacity = n)</code>, <code>reserve(n)</code> and <code>shrinkToFit()</code> control allocation where the size is known.</li>
+<li><strong>Capacity.</strong> <code>List.withCapacity(n)</code>, <code>Map.withCapacity(n)</code> and <code>Set.withCapacity(n)</code> make an empty collection with room for <code>n</code>, and <code>reserve(n)</code> makes room for <code>n</code> more, where the size is known: adding that many allocates nothing, and a map builds its index once.</li>
 <li><strong>Building and converting.</strong> A type has one constructor (4.2), so the other ways to build one are named…<details class="more"><summary>Read more</summary>
 <p>…<code>List.generate(n) { i -&gt; ... }</code> makes <code>n</code> elements in order, <code>Set.of(list)</code> and <code>list.toSet()</code> keep the distinct elements in the order they first appear, and <code>set.toList()</code> gives them back in insertion order.</p>
 </details></li>

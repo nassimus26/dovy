@@ -417,7 +417,7 @@ collections/PersistentSet.iterator	pub fun iterator ( ) : ListCursor < T >
 collections/PersistentSet.of	pub static fun of ( list : List < T > ) : PersistentSet < T >
 collections/PersistentSet.remove	pub mut fun remove ( element : T ) : Bool
 collections/PersistentSet.show	pub fun show ( ) : String
-collections/Pool	pub value Pool < T > ( items : List < T ? > = [ ] , gens : List < Int > = [ ] , nexts : List < Int > = [ ] , free : Int = - 1 , size : Int = 0 , ) : Buildable < T >
+collections/Pool	pub value Pool < T > ( slots : List < PoolSlot < T > > = [ ] , free : List < Int > = [ ] , ) : Buildable < T >
 collections/Pool.capacity	pub get capacity : Int
 collections/Pool.clear	pub mut fun clear ( )
 collections/Pool.contains	pub fun contains ( at : Handle < T > ) : Bool
@@ -435,7 +435,7 @@ collections/Pool.remove	pub mut fun remove ( at : Handle < T > ) : T
 collections/Pool.set	pub mut fun set ( at : Handle < T > , element : T )
 collections/Pool.show	pub fun show ( ) : String
 collections/Pool.toList	pub fun toList ( ) : List < T >
-collections/PoolCursor	pub value PoolCursor < T > ( items : List < T ? > , at : Int ) : Iterator < T >
+collections/PoolCursor	pub value PoolCursor < T > ( slots : List < PoolSlot < T > > , at : Int ) : Iterator < T >
 collections/PoolCursor.next	pub mut fun next ( ) : T ?
 collections/PriorityQueue	pub value PriorityQueue < T > ( order : ( ( T , T ) -> Int ) ? = null , heap : List < T > = [ ] ) : Queue < T > , Buildable < T >
 collections/PriorityQueue.add	pub mut fun add ( element : T )
@@ -815,8 +815,10 @@ compress/brotli/decode	pub fun decode ( data : Bytes , limit : Int ? = null ) : 
 compress/brotli/encode	pub fun encode ( data : Bytes ) : Bytes
 compress/crc32	pub fun crc32 ( data : Bytes , seed : Int = 0 ) : Int
 compress/deflate	pub fun deflate ( data : Bytes ) : Bytes
+compress/deflateAt	pub fun deflateAt ( data : Bytes , level : Int ) : Bytes
 compress/gunzip	pub fun gunzip ( file : Bytes , limit : Int ? = null ) : Result < Bytes , CompressError >
 compress/gzip	pub fun gzip ( data : Bytes ) : Bytes
+compress/gzipAt	pub fun gzipAt ( data : Bytes , level : Int ) : Bytes
 compress/inflate	pub fun inflate ( stream : Bytes , limit : Int ? = null ) : Result < Bytes , CompressError >
 compress/unzlib	pub fun unzlib ( stream : Bytes , limit : Int ? = null ) : Result < Bytes , CompressError >
 compress/unzstd	pub fun unzstd ( data : Bytes , limit : Int ? = null ) : Result < Bytes , CompressError >
@@ -832,6 +834,7 @@ compress/zip/unpackZip	pub fun unpackZip ( bytes : Bytes , dest : String , strip
 compress/zip/unzip	pub fun unzip ( bytes : Bytes , limit : Int ? = null ) : Result < Map < String , Bytes > , CompressError >
 compress/zip/writeZip	pub fun writeZip ( files : List < ( String , Bytes ) > , modified : Int = 315532800 ) : Bytes
 compress/zlib	pub fun zlib ( data : Bytes ) : Bytes
+compress/zlibAt	pub fun zlibAt ( data : Bytes , level : Int ) : Bytes
 compress/zstd	pub fun zstd ( data : Bytes , checksum : Bool = true ) : Bytes
 config/ConfigError	pub value ConfigError ( pub problems : List < String > ) : Error
 config/ConfigError.message	pub get message : String
@@ -1255,6 +1258,7 @@ core/List.sumOf	pub fun sumOf ( selector : ( T ) -> Int ) : Int
 core/List.swap	pub mut fun swap ( i : Int , j : Int )
 core/List.take	pub fun take ( n : Int ) : List < T >
 core/List.takeWhile	pub fun takeWhile ( predicate : ( T ) -> Bool ) : List < T >
+core/List.withCapacity	pub static fun withCapacity ( count : Int ) : List < T >
 core/List.zip	pub fun zip < U > ( other : List < U > ) : List < ( T , U ) >
 core/List<u8>.decodeUtf8	pub fun decodeUtf8 ( ) : String ?
 core/ListIterator	pub value ListIterator < T > ( items : List < T > , at : Int ) : Iterator < T >
@@ -1277,10 +1281,12 @@ core/Map.isEmpty	pub get isEmpty : Bool
 core/Map.iterator	pub fun iterator ( ) : MapIterator < K , V >
 core/Map.keys	pub get keys : List < K >
 core/Map.remove	pub mut fun remove ( key : K ) : V ?
+core/Map.reserve	pub mut fun reserve ( extra : Int )
 core/Map.set	pub mut fun set ( key : K , value : V )
 core/Map.show	pub fun show ( ) : String
 core/Map.update	pub mut fun update ( key : K , change : ( V ? ) -> V )
 core/Map.values	pub get values : List < V >
+core/Map.withCapacity	pub static fun withCapacity ( count : Int ) : Map < K , V >
 core/MapIterator	pub value MapIterator < K , V > ( pairs : List < ( K , V ) > , entryLive : List < Bool > , at : Int ) : Iterator < ( K , V ) >
 core/MapIterator.next	pub mut fun next ( ) : ( K , V ) ?
 core/Mapper	pub annotation Mapper ( strict : Bool = false ) on Type
@@ -1473,8 +1479,10 @@ core/Set.isEmpty	pub get isEmpty : Bool
 core/Set.iterator	pub fun iterator ( ) : SetIterator < T >
 core/Set.of	pub static fun of ( elements : List < T > ) : Set < T >
 core/Set.remove	pub mut fun remove ( element : T ) : Bool
+core/Set.reserve	pub mut fun reserve ( extra : Int )
 core/Set.show	pub fun show ( ) : String
 core/Set.toList	pub fun toList ( ) : List < T >
+core/Set.withCapacity	pub static fun withCapacity ( count : Int ) : Set < T >
 core/SetIterator	pub value SetIterator < T > ( entries : MapIterator < T , __Member > ) : Iterator < T >
 core/SetIterator.next	pub mut fun next ( ) : T ?
 core/Shl	pub trait Shl < Rhs = Int , Out = Self >
@@ -2794,7 +2802,7 @@ http/Response.notFound	pub static fun notFound ( message : String = " not found 
 http/Response.redirect	pub static fun redirect ( location : String , status : Int = 302 ) : Response
 http/Response.text	pub static fun text ( text : String , status : Int = 200 ) : Response
 http/Response.withHeader	pub fun withHeader ( name : String , value : String ) : Response
-http/Route	pub value Route ( pub method : String , pub pattern : String , internal segments : List < String > , internal handler : shared ( Request ) -> Response , @ Hidden internal socket : ( shared ( WebSocket ) -> Unit ) ? = null , @ Hidden internal events : ( shared ( EventSink ) -> Unit ) ? = null , @ Hidden internal streaming : ( shared ( Exchange ) -> Unit ) ? = null , @ Hidden internal protocols : List < String > = [ ] , pub rule : String = " " , @ Hidden internal gate : ( shared ( Request ) -> Response ? ) ? = null )
+http/Route	pub value Route ( pub method : String , pub pattern : String , internal segments : List < String > , internal handler : shared ( Request ) -> Response , @ Hidden internal socket : ( shared ( WebSocket ) -> Unit ) ? = null , @ Hidden internal events : ( shared ( EventSink ) -> Unit ) ? = null , @ Hidden internal streaming : ( shared ( Exchange ) -> Unit ) ? = null , @ Hidden internal protocols : List < String > = [ ] , pub rule : String = " " , @ Hidden internal gate : ( shared ( Request ) -> Response ? ) ? = null , @ Hidden internal isPlain : Bool = false )
 http/Router	pub value Router ( internal routes : List < Route > = [ ] , internal middleware : List < shared ( Request , shared ( Request ) -> Response ) -> Response > = [ ] , internal isProtected : Bool = false )
 http/Router.allRoutes	pub get allRoutes : List < Route >
 http/Router.delete	pub fun delete ( pattern : String , handler : shared ( Request ) -> Response ) : Router

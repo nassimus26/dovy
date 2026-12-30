@@ -1016,6 +1016,24 @@ fun main(): Result&lt;Unit, ConfigError&gt; {
 <p><code>archive</code> reads and writes tar files, and <code>compress</code> handles gzip, zstd, brotli and zip. For a file from outside, give a <code>limit</code>: a small archive can unpack to something huge.</p>
 <details class="deep"><summary>Read more</summary>
 <p><code>archive</code> reads and writes tar archives itself: no <code>tar</code> program is needed, so the same code works on every target. With <code>compress.gunzip</code> it covers <code>.tar.gz</code>.</p>
+<p><code>compress.gzipAt</code>, <code>deflateAt</code> and <code>zlibAt</code> take a <code>level</code>, from 0 to 9. Every other program reads what they write:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import compress
+
+fun main(): Result&lt;Unit&gt; {
+    let page = "&lt;li&gt;tea&lt;/li&gt;\n".repeat(1000).bytes()
+    let quick = compress.gzipAt(page, level = 1)
+    let small = compress.gzipAt(page, level = 9)
+    print("${page.count} bytes, ${quick.count}, ${small.count}")
+    print(compress.gunzip(small)? == page)
+    return Ok(())
+}</code></pre></div>
+<div class="table"><table>
+<tr><th><code>level</code></th><th>For</th></tr>
+<tr><td>0</td><td>Nothing is packed: only the format and its checksum</td></tr>
+<tr><td>1</td><td>The fastest</td></tr>
+<tr><td>6</td><td>What <code>gzip</code>, <code>deflate</code> and <code>zlib</code> use</td></tr>
+<tr><td>9</td><td>The fewest bytes, and the most time</td></tr>
+</table></div>
 <p>A few bytes may unpack to thousands of times as many.</p>
 <p><code>compress.gunzip</code>, <code>inflate</code>, <code>unzlib</code>, <code>unzstd</code>, <code>brotli.decode</code>, <code>zip.unzip</code> and <code>zip.unpackZip</code> take a <code>limit</code>, the most bytes they may give: <code>compress.gunzip(body, limit = 10_000_000)?</code> is an error past it, before the memory is taken.</p>
 <p>Give it for data that comes from outside. <code>zip</code>, <code>parquet</code> and the PNG reader pass the size the file states.</p>

@@ -1,0 +1,126 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Reading ahead (ahead.dovy): what a reader that catches up gets is what is
+// in the log, whether it was read ahead or not.
+
+import dovydb.{Database}
+import fs
+
+fun aheadServer(name: String): (Database, StreamServer) {
+    let dir = ".dovy-build/stream-ahead-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let db = Database.open("$dir/db").ok() ?? fail("db")
+    let s = StreamServer.start(db, StreamOptions(port = 0)).ok() ?? fail("server")
+    return (db, s)
+}
+
+// Batch `n` of a log written by `who`: about 20,000 bytes.
+fun aheadValue(who: String, n: Int): String = "$who $n " + "x".repeat(20000 + n)
+
+fun aheadWrite(s: StreamServer, topic: String, who: String, count: Int) {
+    for n in 0..<count {
+        let batch = buildBatch(0, monotonicMs(), -1, -1, -1, 0, [(null, aheadValue(who, n).bytes())])
+        let w = Writer()
+        writeProduceRequest(w, 9, ProduceRequest(acks = -1, timeoutMs = 5000, topicData = [
+            ProduceRequestTopicProduceData(name = topic, partitionData = [ProduceRequestPartitionProduceData(0, batch)]),
+        ]))
+        let resp = readProduceResponse(Reader(s.call(API_PRODUCE, 9, w.toBytes()) ?? fail("no answer"), 0), 9)
+        assert (resp.responses.first?.partitionResponses?.first?.errorCode ?? -1) == ERR_NONE
+    }
+}
+
+// One fetch of at most `most` bytes: the offsets and values it gave.
+fun aheadFetch(s: StreamServer, topic: String, offset: Int, most: Int): List<(Int, String)> {
+    let w = Writer()
+    writeFetchRequest(w, 12, FetchRequest(replicaId = -1, maxWaitMs = 0, minBytes = 1, maxBytes = 50000000, sessionId = 0, sessionEpoch = -1, topics = [
+        FetchRequestFetchTopic(topic = topic, partitions = [FetchRequestFetchPartition(partition = 0, fetchOffset = offset, partitionMaxBytes = most)]),
+    ]))
+    let resp = readFetchResponse(Reader(s.call(API_FETCH, 12, w.toBytes()) ?? fail("no answer"), 0), 12)
+    let part = resp.responses.first?.partitions?.first ?? fail("no partition")
+    assert part.errorCode == ERR_NONE
+    var out = List<(Int, String)>()
+    for (_, raw) in splitBatches(part.records ?? Bytes.empty()).ok() ?? fail("batches") {
+        for r in recordsOf(raw) ?? fail("records") {
+            out.add((r.offset, r.value?.decodeUtf8() ?? ""))
+        }
+    }
+    return out
+}
+
+fun aheadReadAll(s: StreamServer, topic: String, who: String, count: Int, most: Int) {
+    var at = 0
+    while at < count {
+        let got = aheadFetch(s, topic, at, most)
+        assert not got.isEmpty
+        for (offset, value) in got {
+            assert offset == at
+            assert value == aheadValue(who, at)
+            at += 1
+        }
+        // The client takes its answer meanwhile.
+        sleep(2ms)
+    }
+}
+
+test "a reader that catches up finds its next part ready, and never another topic's" {
+    let (db, s) = aheadServer("next")
+    assert s.createTopic("t", 1).ok() != null
+    aheadWrite(s, "t", "first", 40)
+    aheadReadAll(s, "t", "first", 40, 100000)
+    // 4 batches a fetch: all but the first and the end were read ahead.
+    let ready = s.broker.ahead.state().1
+    assert ready >= 6
+    // Two readers with parts of other sizes, one after the other's steps.
+    var a = 0
+    var b = 0
+    while a < 40 or b < 40 {
+        if a < 40 {
+            a += aheadFetch(s, "t", a, 70000).count
+        }
+        if b < 40 {
+            b += aheadFetch(s, "t", b, 150000).count
+        }
+    }
+    assert a == 40
+    assert b == 40
+    // Parts wait to be read when the topic goes; one of the same name, with
+    // the same offsets, does not get them.
+    _ = aheadFetch(s, "t", 0, 100000)
+    assert s.broker.ahead.state().0 > 0
+    assert deleteTopic(s.broker, "t") == ERR_NONE
+    assert s.createTopic("t", 1).ok() != null
+    aheadWrite(s, "t", "other", 40)
+    aheadReadAll(s, "t", "other", 40, 100000)
+    s.close()
+    db.close()
+}
+
+test "parts read ahead stay within their room, and go when nobody comes" {
+    let room = ReadsAhead(most = 1000, keepMs = 50)
+    fun plan(n: Int, size: Int): ReadPlan = ReadPlan(ERR_NONE, 9, 0, 9, "a$n".bytes(), "b$n".bytes(), size = size, after = 9)
+    room.want(1, plan(1, 600), 0)
+    room.want(1, plan(1, 600), 0)
+    assert room.state().0 == 600
+    room.want(1, plan(2, 600), 10)
+    assert room.state().0 == 600
+    // Another partition's part with the same keys is not taken.
+    assert room.take(2, "a1".bytes(), "b1".bytes()) == null
+    assert room.take(1, "a1".bytes(), "b2".bytes()) == null
+    room.want(1, plan(2, 600), 51)
+    assert room.state().0 == 600
+    assert room.take(1, "a1".bytes(), "b1".bytes()) == null
+    assert room.begin(2)
+    assert room.take(1, "a2".bytes(), "b2".bytes()) != null
+    assert not room.begin(2)
+    assert room.state().0 == 0
+    assert room.state().1 == 1
+    // One whose turn has not come is not waited for.
+    room.want(1, plan(4, 5), 0)
+    assert room.take(1, "a4".bytes(), "b4".bytes()) == null
+    assert not room.begin(3)
+    assert room.state() == (0, 1)
+    room.want(1, plan(3, 5), 0)
+    room.expire(1000)
+    assert room.state().0 == 0
+}

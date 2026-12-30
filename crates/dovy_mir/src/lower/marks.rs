@@ -113,7 +113,7 @@ impl Lower<'_> {
             (
                 None,
                 "__mergeSort" | "__mergeSortOrd" | "__mergeSortCompare" | "__mergePass" | "__mergePassOrd"
-                | "__radixBy" | "__radixPlace" | "__gather",
+                | "__radixBy" | "__radixPacked" | "__radixPlace" | "__radixPlacePacked" | "__gather",
             )
             | (
                 Some("List"),

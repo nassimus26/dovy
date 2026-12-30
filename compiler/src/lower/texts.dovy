@@ -12,9 +12,9 @@
 
 import check.children
 import check.{E_LOCAL, E_CALL, E_BLOCK, E_WHILE, E_FOR_EACH, E_FOR_RANGE, S_LET}
-import types.{TypeKind}
 import mir.{BinOp, MTy, Num, Operand, Place, Rvalue, TrapKind}
 import mir.{localPlace, STRING_LAYOUT}
+import types.{TypeKind}
 
 extend FnLower {
     // Find the strings to read this way: the parameters and `let`s with a
@@ -64,14 +64,18 @@ extend FnLower {
         }
     }
 
-    // The variable `s` of `s.byteAt(index)`, a String; -1 otherwise.
+    // The variable `s` of `s.byteAt(index)`, a String, or of
+    // `s.__byte(index)`, the same byte as an `Int`; -1 otherwise.
     fun textByte(e: Int): Int {
         let x = body.exprs[e]
         if x.kind != E_CALL or x.b < 0 or x.items.count != 1 or body.exprs[x.b].kind != E_LOCAL {
             return -1
         }
         let s = body.exprs[x.b].a
-        return if localTys[s].kind == TypeKind.Str and l.hir.funcs[x.a].name == "String.byteAt" then s else -1
+        let name = l.hir.funcs[x.a].name
+        return if localTys[s].kind == TypeKind.Str and (
+            name == "String.byteAt" or name == "String.__byte"
+        ) then s else -1
     }
 
     // Finds the bytes of `x`, which has just got its value.
@@ -91,10 +95,19 @@ extend FnLower {
         let data = textData.get(s) ?? return null
         let iv = expr(body.exprs[e].items[0])
         let index = op(iv, MTy.I64)
-        let len = Operand.Copy(localPlace(locals[s], MTy.Agg(STRING_LAYOUT)).field(l.program.ptrBytes, MTy.I64))
-        let ok = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, Num.Int(64, false), index, len, l.noSite()))
+        let len = Operand.Copy(
+            localPlace(locals[s], MTy.Agg(STRING_LAYOUT)).field(l.program.ptrBytes, MTy.I64),
+        )
+        let st = l.noSite()
+        let ok = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, Num.Int(64, false), index, len, st))
         self.failUnless(ok, TrapKind.IndexOutOfRange)
-        let at = self.ptrLocal(compute(MTy.Ptr, Rvalue.Offset(Operand.Copy(localPlace(data, MTy.Ptr)), index, 1)))
-        return compute(MTy.I8, Rvalue.Use(Operand.Copy(Place(true, at, 0, MTy.I8))))
+        let at = self.ptrLocal(
+            compute(MTy.Ptr, Rvalue.Offset(Operand.Copy(localPlace(data, MTy.Ptr)), index, 1)),
+        )
+        let byte = Operand.Copy(Place(true, at, 0, MTy.I8))
+        if l.hir.funcs[body.exprs[e].a].name == "String.__byte" {
+            return compute(MTy.I64, Rvalue.Cast(Num.Int(8, false), Num.Int(64, true), byte, st))
+        }
+        return compute(MTy.I8, Rvalue.Use(byte))
     }
 }

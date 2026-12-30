@@ -1239,6 +1239,7 @@ internal class Interp(internal ck: Checker) {
                 }
             }
             changed = true
+            result = vInt(list.count, I64)
         } else if short == "__sortStrings" {
             var texts: List<String> = []
             var all = true

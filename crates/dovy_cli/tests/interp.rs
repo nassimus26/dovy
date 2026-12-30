@@ -19,8 +19,10 @@ const AT_LEAST: usize = 78;
 const SEEDS: u64 = 4;
 /// Programs too long for the interpreter, with the reason; compiled, they
 /// run in the conformance suite.
-const TOO_LONG: [(&str, &str); 1] =
-    [("compress_limit.dovy", "unpacks 3 MB some fifteen times, a byte at a time: over 30 minutes")];
+const TOO_LONG: [(&str, &str); 2] = [
+    ("compress_limit.dovy", "unpacks 3 MB some fifteen times: over 30 minutes"),
+    ("compress_long.dovy", "packs 150 kB at ten levels, five times over; compress_levels.dovy is the short one"),
+];
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).replace("\r\n", "\n")

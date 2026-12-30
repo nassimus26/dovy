@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Lists of numbers written in the program are constant data (27.4): reading
+// one allocates nothing, and a change copies it first, so that the constant
+// keeps its value.
+
+import perf.assertNoAllocation
+
+const WEIGHTS: List<Int> = [3, -1, 4, 1, 5, 9, 2, 6]
+const HALVES: List<f64> = [0.5, -0.0, 1.5, 1e300]
+const SMALL: List<f32> = [0.25, -2.5]
+const BYTES: List<u8> = [0, 127, 128, 255]
+const SHORTS: List<i16> = [-32768, -1, 32767]
+const WIDE: List<u64> = [18446744073709551615, 1]
+const FLAGS: List<Bool> = [true, false, true]
+const LETTERS: List<Char> = ['a', 'é', '🙂']
+
+class Table(pub var cells: List<Int>)
+
+fun weighted(n: Int): Int {
+    var sum = 0
+    for i in 0..<n {
+        sum += WEIGHTS[i & 7] * i
+    }
+    return sum
+}
+
+fun changed(from: List<Int>): List<Int> {
+    var own = from
+    own[0] = 100
+    own.add(7)
+    return own
+}
+
+fun fresh(): List<Int> {
+    return [1, 2, 3]
+}
+
+fun largest(xs: List<Int>): Int = xs.max() ?? 0
+
+fun main() {
+    print(weighted(1000))
+    print("$WEIGHTS $HALVES $SMALL")
+    print("$BYTES $SHORTS $WIDE $FLAGS $LETTERS")
+
+    // A change never reaches the constant.
+    print(changed(WEIGHTS))
+    var mine = WEIGHTS
+    mine[1] = 50
+    mine.removeLast()
+    print("$mine $WEIGHTS")
+    let table = Table(WEIGHTS)
+    table.cells[2] = 0
+    table.cells.sort()
+    print("${table.cells} $WEIGHTS")
+    var shared = fresh()
+    shared[1] = 20
+    print("$shared ${fresh()}")
+
+    // Each turn starts from the list as written.
+    var total = 0
+    for turn in 0..<3 {
+        var row = [1, 2, 3]
+        row[turn] += 10
+        total += row.count * row[turn]
+        let steady = [4, 5, 6]
+        total += steady[turn]
+        row = [turn, turn]
+        row.add(1)
+        total += row.count
+    }
+    print(total)
+
+    // Nested, given to a function, and in another task.
+    let rows = [[1, 2], [3, 4]]
+    print(
+        "${rows[1][0]} ${largest([4, 9, 2])} ${[1, 2, 3].contains(2)} ${[5, 6, 7].map { it * 2 }}",
+    )
+    let there = async { WEIGHTS.sum() + BYTES.count }
+    print(await there)
+    let words = ["n": WEIGHTS, "m": [8, 8]]
+    print("${words["n"]?.count ?? 0} ${words["m"]?.count ?? 0}")
+
+    var read = 0
+    assertNoAllocation {
+        read = weighted(100) + largest(WEIGHTS) + WEIGHTS.count
+    }
+    print(read)
+}

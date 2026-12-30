@@ -239,8 +239,8 @@ internal class Reader(internal body: Bytes, internal var at: Int = 0) {
 }
 
 // Writing a response body.
-internal class Writer() {
-    internal let out = ByteBuffer()
+internal class Writer(capacity: Int = 0) {
+    internal let out = ByteBuffer(capacity = capacity)
 
     internal get count: Int = out.count
 

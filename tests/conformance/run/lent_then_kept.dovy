@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An object that a function lends is counted when a list keeps it (chapter
+// 27.4).
+class Node(pub let id: Int, pub var name: String)
+class Pool(pub var nodes: List<Node>, pub var tasks: List<Node> = []) {
+    pub fun task(i: Int): Node = tasks[i % tasks.count]
+    pub fun fill() {
+        let n = task(1)
+        nodes.add(n)
+    }
+}
+fun work(p: Pool, k: Int) {
+    let n = p.task(k)
+    p.nodes.add(n)
+}
+fun two(p: Pool, k: Int) {
+    let n = p.task(k)
+    let m = n
+    p.nodes.add(m)
+}
+fun direct(p: Pool, k: Int) {
+    p.nodes.add(p.task(k))
+}
+fun main() {
+    let p = Pool([Node(1, "one")], [Node(2, "two"), Node(3, "three")])
+    for i in 0..<3 {
+        work(p, i)
+        two(p, i)
+        direct(p, i)
+        p.fill()
+    }
+    print("${p.nodes.count} ${p.nodes.last?.id}")
+}

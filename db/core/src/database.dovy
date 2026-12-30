@@ -39,6 +39,8 @@ internal value Call(
     internal tableScan: TableScanCall? = null,
     // A short transaction run whole in the engine (`Op.Step`).
     internal step: Step? = null,
+    // The rows a part's rows lead on to (`Op.Part`).
+    internal chase: Chase? = null,
     internal reply: Channel<Answer>
 ) {
     // It writes to the log, with the others of its group.
@@ -540,7 +542,7 @@ class StepKv(internal t: Txn, internal locks: Locks, internal owner: Int) : Kv {
         if owner == 0 {
             return Ok(false)
         }
-        return Ok(locks.lockRow(owner, table, key, RowLock.Update, LockWait.SkipLocked).ok() ?? false)
+        return Ok(locks.lockRowInStep(owner, table, key, RowLock.Update))
     }
 }
 
@@ -693,6 +695,9 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
                         c.reply.send(a)
                     } else {
                         now.parked.add(Parked(at, durable, c, a))
+                        if c.op == Op.Step and c.txn != 0 {
+                            locks.settles(c.txn)
+                        }
                         if durable {
                             db.wanted = true
                         }
@@ -893,9 +898,17 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
             }
             Op.TableAggregate -> {
                 let req = call.tableScan ?? fail("a table aggregate call without its scan")
-                match req.table.aggregate(t, req.query ?? fail("a table aggregate call without its query"), req.ranges) {
-                    Ok(groups) -> Answer(groups = groups)
-                    Err(e) -> Answer(error = e)
+                let high = call.high
+                if high != null {
+                    match req.table.foldNamed(t, req.query ?? fail("a table aggregate call without its query"), req.ranges, call.key, high) {
+                        Ok(groups) -> Answer(groups = groups ?? [], flag = groups == null)
+                        Err(e) -> Answer(error = e)
+                    }
+                } else {
+                    match req.table.aggregate(t, req.query ?? fail("a table aggregate call without its query"), req.ranges) {
+                        Ok(groups) -> Answer(groups = groups)
+                        Err(e) -> Answer(error = e)
+                    }
                 }
             }
             Op.Versions -> match t.versions(call.key, call.high) {
@@ -911,14 +924,21 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
                 Ok(at) -> Answer(value = at)
                 Err(e) -> Answer(error = e)
             }
-            Op.Part | Op.PartBack -> match t.kvScanPart(call.key, call.high ?? Bytes.empty(), if call.point < 0 { -call.point } else { call.point }, call.op == Op.PartBack) {
-                Ok(part) -> if call.value.isEmpty {
-                    Answer(value = part.1, rows = part.0)
-                } else {
-                    rowsOf(t, call, part.0, part.1)
+            Op.Part | Op.PartBack -> if not call.value.isEmpty {
+                let chase = call.chase
+                keepSpan(t, reader, call.key, call.high, call.value)
+                if chase != null and chase.next == null {
+                    let a = valuesOf(t, call, chase.lone)
+                    keepRun(t, reader, call, a)
+                    a
+                } else if chase == null { rowsOf(t, call.key, call.high ?? Bytes.empty(), call.value, call.point, call.op == Op.PartBack) } else { pairsOf(t, reader, call, chase) }
+            } else {
+                keepSpan(t, reader, call.key, call.high, null)
+                match t.kvScanPart(call.key, call.high ?? Bytes.empty(), call.point, call.op == Op.PartBack) {
+                    Ok(part) -> Answer(value = part.1, rows = part.0)
+                    Err(e) -> Answer(error = e)
+                    null -> Answer(error = DbError(DbErrorKind.Schema, "no part to scan", "XX000"))
                 }
-                Err(e) -> Answer(error = e)
-                null -> Answer(error = DbError(DbErrorKind.Schema, "no part to scan", "XX000"))
             }
             Op.Scan -> match if call.point == 2 { t.scanStored(call.key, call.high) } else { t.scan(call.key, call.high) } {
                 Ok(rows) -> Answer(rows = rows)
@@ -980,15 +1000,175 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
     }
 }
 
-// The rows under `call.value` that `entries` name (`Kv.kvScanRows`).
-fun rowsOf(t: Txn, call: Call, entries: List<(Bytes, Bytes)>, reached: Bytes): Answer {
-    let all = if call.op == Op.PartBack { reached.compare(call.key) <= 0 } else { reached.compare(call.high ?? Bytes.empty()) >= 0 }
-    if call.point < 0 and not all {
+// Rows at the place of their id among those from the least.
+class Rows(named: NamedIds) {
+    // Those met, in the order they lie in; `at` is the next id wanted while
+    // the ids ascend, and else each row is put at its id's place.
+    var rows = List<(Bytes, Bytes)>()
+    var places = List<(Bytes, Bytes)?>()
+    var at = 0
+
+    internal fun meet(k: Bytes, v: Bytes) {
+        let id = k.readI64(k.count - 8, bigEndian = true)
+        if named.ascends {
+            while named.ids[at] < id {
+                at += 1
+            }
+            if named.ids[at] == id {
+                rows.add((k, v))
+            }
+            return
+        }
+        if places.isEmpty {
+            for _ in named.least..named.greatest {
+                places.add(null)
+            }
+        }
+        places[id - named.least] = (k, v)
+    }
+
+    // The rows found, in the order of the ids.
+    internal fun inOrder(): List<(Bytes, Bytes)> {
+        if not places.isEmpty {
+            for id in named.ids {
+                rows.add(places[id - named.least] ?? continue)
+            }
+        }
+        return rows
+    }
+}
+
+// The rows that a part of a span names, without their keys
+// (`Kv.kvValuesNamed`): `number` is 1 when they are not sure.
+fun valuesOf(t: Txn, call: Call, quick: Bool): Answer {
+    let low = call.key
+    let high = call.high ?? Bytes.empty()
+    let base = call.value
+    let back = call.op == Op.PartBack
+    if quick {
+        let reached = match t.db.reach(low, high, if call.point < 0 { -call.point } else { call.point }, back) {
+            Ok(v)  -> v
+            Err(e) -> return Answer(error = e)
+        }
+        let all = if back { reached.compare(low) <= 0 } else { reached.compare(high) >= 0 }
+        if call.point < 0 and not all {
+            return Answer(value = reached)
+        }
+        let ends = t.kvEnds(if back { reached } else { low }, if back { high } else { reached })
+        if ends != null and ends.count > 1 {
+            let ids = NamedIds()
+            _ = ids.add(ends.first.0, ends.first.1)
+            _ = ids.add(ends.last.0, ends.last.1)
+            let (from, to) = (ids.ids[0], ids.ids[1])
+            if from >= 0 and to >= from and to - from == ends.count - 1 {
+                let along = t.rowsAlong(base, from, to)
+                if along != null {
+                    return Answer(value = reached, rows = along, number = 1)
+                }
+                let found = Values()
+                found.rows.reserve(ends.count)
+                let failed = t.scanEach(base.add(beKey(from)), after(base.add(beKey(to)))) { _, v ->
+                    found.rows.add((Bytes.empty(), v))
+                    true
+                }.err()
+                if failed != null {
+                    return Answer(error = failed)
+                }
+                if found.rows.count == ends.count {
+                    return Answer(value = reached, rows = found.rows, number = 1)
+                }
+            }
+        }
+    }
+    return rowsOf(t, low, high, base, call.point, back, bare = true)
+}
+
+class Values {
+    internal var rows = List<(Bytes, Bytes)>()
+}
+
+// The rows of a span and those each leads on to (`Kv.kvScanPairs`), `flag` when
+// there are too many.
+fun pairsOf(t: Txn, reader: Txn, call: Call, chase: Chase): Answer {
+    let next = chase.next ?? return Answer(flag = true)
+    let high = call.high ?? Bytes.empty()
+    let first = rowsOf(t, call.key, high, call.value, -call.point, false, bare = true)
+    if first.error != null {
+        return first
+    }
+    if (first.value ?? high).compare(high) < 0 {
+        return Answer(flag = true)
+    }
+    var pairs = List<(Bytes, Bytes)>()
+    for (_, row) in first.rows {
+        let before = pairs.count
+        let span = next(row)
+        if span != null {
+            keepSpan(t, reader, span.0, span.1, chase.base)
+            let there = rowsOf(t, span.0, span.1, chase.base, -call.point, false, bare = true)
+            if there.error != null {
+                return there
+            }
+            if (there.value ?? span.1).compare(span.1) < 0 {
+                return Answer(flag = true)
+            }
+            for (_, other) in there.rows {
+                pairs.add((row, other))
+            }
+        }
+        if chase.lone and pairs.count == before {
+            pairs.add((row, Bytes.empty()))
+        }
+        if pairs.count > call.point {
+            return Answer(flag = true)
+        }
+    }
+    return Answer(rows = pairs)
+}
+
+// With `bare`, the keys are left out where that is cheaper.
+// The rows under `base` that the entries of a part of
+// `low..<high` name (`Kv.kvScanRows`): at most `point`, or all of `-point`.
+fun rowsOf(t: Txn, low: Bytes, high: Bytes, base: Bytes, point: Int, back: Bool, bare: Bool = false): Answer {
+    let reached = match t.db.reach(low, high, if point < 0 { -point } else { point }, back) {
+        Ok(v)  -> v
+        Err(e) -> return Answer(error = e)
+    }
+    let all = if back { reached.compare(low) <= 0 } else { reached.compare(high) >= 0 }
+    if point < 0 and not all {
         return Answer(value = reached)
     }
+    let named = NamedIds()
+    let failed = t.scanEach(if back { reached } else { low }, if back { high } else { reached }) { k, v ->
+        _ = named.add(k, v)
+        true
+    }.err()
+    if failed != null {
+        return Answer(error = failed)
+    }
+    let near = if bare { t.rowsNear(base, named.ids) } else { null }
+    if named.isDense and named.ids.count >= 8 and not (near?.all({ it != null }) ?? false) {
+        // Rows that lie together are read by one scan.
+        let found = Rows(named)
+        let failed = t.scanEach(base.add(beKey(named.least)), after(base.add(beKey(named.greatest)))) { k, v ->
+            found.meet(k, v)
+            true
+        }.err()
+        if failed != null {
+            return Answer(error = failed)
+        }
+        return Answer(value = reached, rows = found.inOrder())
+    }
     var rows = List<(Bytes, Bytes)>()
-    for (k, v) in entries {
-        let key = call.value.add(if v.isEmpty { k.slice(k.count - 8, k.count) } else { v })
+    for (i, id) in named.ids.indexed() {
+        if near != null {
+            let v = near[i]
+            if v != null {
+                rows.add((Bytes.empty(), v))
+                continue
+            }
+        }
+        let key = base.add(beKey(id))
         match t.get(key) {
             Ok(raw) -> {
                 if raw != null {
@@ -1009,6 +1189,161 @@ fun readNow(db: Db, reader: Txn, key: Bytes): Result<Bytes?, DbError> {
         db.rows?.keep(key, stored)
     }
     return reader.shownNow(key, stored)
+}
+
+// Hold the entries of one value in an index, `low..<high`, and the rows under
+// `base` that they name, when they are asked for again, are few, and are
+// what is committed now.
+fun keepSpan(t: Txn, reader: Txn, low: Bytes, high: Bytes?, base: Bytes?) {
+    let db = t.db
+    let rows = db.rows
+    if t !== reader or rows == null or db.doubt != null or low.isEmpty or not db.asked.again(low) {
+        return
+    }
+    if high == null or after(low) != high {
+        db.asked.never(low)
+        return
+    }
+    if not inIndex(low) {
+        // The entry of a key that is unique, or nothing to hold.
+        let id = readNow(db, t, low).ok() ?? null
+        if id == null or id.count != 8 {
+            db.asked.never(low)
+        } else if base != null {
+            _ = readNow(db, t, base.add(id))
+        }
+        return
+    }
+    var ids = List<Int>()
+    var fits = true
+    let failed = t.scanEach(low, high) { k, v ->
+        // The value of an entry of a key that is unique is the row's id.
+        if k.count != low.count + 8 or not v.isEmpty or ids.count >= HELD_IDS {
+            fits = false
+        } else {
+            ids.add(k.readI64(k.count - 8, bigEndian = true))
+        }
+        fits
+    }.err()
+    if not fits {
+        db.asked.never(low)
+        return
+    }
+    // What an empty span would end at may be the entries of longer values.
+    if failed != null or ids.isEmpty or db.owed > db.visible or not db.objectKeys.entries.isEmpty {
+        return
+    }
+    if base != null {
+        for id in ids {
+            let key = base.add(beKey(id))
+            if rows.get(key) == null and readNow(db, t, key).err() != null {
+                return
+            }
+        }
+    }
+    if db.owed <= db.visible {
+        rows.keepSpan(low, HeldSpan(high, ids))
+    }
+}
+
+// The entries of a unique whole number in `low..<high`: what their keys begin
+// with, their first value, and the one that ends them; `ENDLESS` for a span
+// up to the greatest value and with it.
+internal value EntrySpan(internal head: Bytes, internal from: Int, internal end: Int)
+
+fun numbersOf(low: Bytes, high: Bytes): EntrySpan? {
+    if low.count < 3 or Int(low[0]) != 85 or Int(low[1]) != 47 {
+        return null
+    }
+    if not isOfRow(low) {
+        // All of them: the length and the kind of a whole number follow.
+        return if Int(low[low.count - 1]) == 47 and after(low) == high { EntrySpan(low.add(Bytes([u8(0), u8(0), u8(0), u8(9), u8(2)])), LEAST_ID, ENDLESS) } else { null }
+    }
+    let n = low.count - 8
+    let head = low.slice(0, n)
+    let from = idOf(low)
+    if high.count > n and high.count <= low.count and high.slice(0, n) == head {
+        // `after` drops what follows the byte it counts up.
+        var end = 0
+        for i in n..<low.count {
+            end = (end << 8) | (if i < high.count { Int(high[i]) } else { 0 })
+        }
+        end = end ^ (1 << 63)
+        // Up to the greatest value but without it is not `ENDLESS`.
+        return if end > from and end != ENDLESS { EntrySpan(head, from, end) } else { null }
+    }
+    return if after(head) == high { EntrySpan(head, from, ENDLESS) } else { null }
+}
+
+fun numberKey(head: Bytes, n: Int): Bytes = head.add(beKey(n ^ (1 << 63)))
+
+// Hold the few rows of `a`, the answer to a read of a span of a unique whole
+// number, with the entries that name them and the numbers between that have
+// none, when rows near them are asked for again.
+fun keepRun(t: Txn, reader: Txn, call: Call, a: Answer) {
+    let db = t.db
+    let rows = db.rows
+    if t !== reader or rows == null or db.doubt != null or a.error != null or a.rows.isEmpty or a.rows.count > RUN_ROWS {
+        return
+    }
+    let high = call.high ?? return
+    let span = numbersOf(call.key, high) ?? return
+    // Where the part that was read begins and ends.
+    let reached = a.value ?? return
+    let n = span.head.count
+    let back = call.op == Op.PartBack
+    var first = span.from
+    var last = span.end
+    if reached != (if back { call.key } else { high }) {
+        if reached.count < n + 8 or not isOfRow(reached.slice(0, n + 8)) or reached.slice(0, n) != span.head {
+            return
+        }
+        let at = idOf(reached.slice(0, n + 8))
+        if back {
+            first = at
+        } else if at == ENDLESS {
+            return
+        } else {
+            // It ends before this key, or right after it.
+            last = at + reached.count - n - 8
+        }
+    }
+    if first < -FAR_ID or first > FAR_ID {
+        return
+    }
+    if last == ENDLESS {
+        // The greatest values: which one is the last is held too.
+        if not back or db.owed > db.visible or not db.asked.again(span.head) {
+            return
+        }
+        let greatest = db.reach(call.key, high, 1, true).ok() ?? return
+        if greatest.count != n + 8 or not isOfRow(greatest) or greatest.slice(0, n) != span.head or idOf(greatest) > FAR_ID {
+            return
+        }
+        last = idOf(greatest) + 1
+        if last - first > 2 * RUN_ROWS {
+            return
+        }
+        rows.keepTop(span.head, last)
+    } else if last > FAR_ID or last - first > 2 * RUN_ROWS or not db.asked.again(numberKey(span.head, first & -16)) {
+        return
+    }
+    var row = -1
+    for v in first..<last {
+        let id = readNow(db, t, numberKey(span.head, v)).ok() ?? null
+        if id == null {
+            continue
+        }
+        let key = call.value.add(id)
+        if id.count != 8 or (rows.get(key) == null and readNow(db, t, key).err() != null) {
+            return
+        }
+        row = max(row, id.readI64(0, bigEndian = true))
+    }
+    if span.end == ENDLESS and back and row >= 0 and row < FAR_ID {
+        // The rows that come after these are held as they are written.
+        rows.keepTop(call.value, row + 1)
+    }
 }
 
 fun throughNow(db: Db, reader: Txn, key: Bytes, base: Bytes): Result<(Bytes, Bytes)?, DbError> {
@@ -1221,6 +1556,12 @@ shared class Commits() {
 
 // How many puts a transaction gathers before sending them to the engine.
 internal const PENDING_PUTS: Int = 256
+// Short spans of so many rows are answered from memory.
+const RUN_ROWS: Int = 32
+internal const ENDLESS: Int = 9223372036854775807
+const LEAST_ID: Int = -9223372036854775807
+// Numbers beyond it are read by the engine alone.
+const FAR_ID: Int = 1 << 61
 
 // How long a transaction's statements wait for a lock, null for no limit.
 shared class LockLimit() {
@@ -1731,7 +2072,142 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
         return if e != null { Err(e) } else { Ok(a.value ?? low) }
     }
 
+    // The entries of `low..<high`, an index's, when they are held. The entry
+    // of a key that is unique is `low` itself, and its value the row's id.
+    fun heldEntries(low: Bytes, high: Bytes): List<(Bytes, Bytes)>? {
+        if not inIndex(low) {
+            let id = heldId(low, high) ?? return null
+            return [(low, id)]
+        }
+        let span = db.rows.span(low) ?? return null
+        return if span.high == high { span.ids.map({ (low.add(beKey(it)), Bytes.empty()) }) } else { null }
+    }
+
+    fun heldId(low: Bytes, high: Bytes): Bytes? {
+        let id = db.rows.get(low)?.stored ?? return null
+        return if id.count == 8 and after(low) == high { id } else { null }
+    }
+
+    // The rows of them under `base`; the caller looks whether `turn` moved.
+    fun heldRows(low: Bytes, high: Bytes, base: Bytes, now: Int): List<(Bytes, Bytes)>? {
+        var out = List<(Bytes, Bytes)>()
+        if not inIndex(low) {
+            let id = heldId(low, high) ?? return null
+            let row = db.rows.get(base.add(id)) ?? return null
+            let shown = visibleAt(row.stored ?? return out, now) ?? return out
+            out.add((Bytes.empty(), shown))
+            return out
+        }
+        let span = db.rows.span(low) ?? return null
+        if span.high != high {
+            return null
+        }
+        out.reserve(span.ids.count)
+        for id in span.ids {
+            let row = db.rows.get(base.add(beKey(id))) ?? return null
+            let stored = row.stored ?? continue
+            let shown = visibleAt(stored, now) ?? continue
+            out.add((Bytes.empty(), shown))
+        }
+        return out
+    }
+
+    // The rows under `base` of a part of the span `low..<high` of a unique
+    // whole number, when they are few and all held, with every number between
+    // them that has none.
+    fun heldRun(low: Bytes, high: Bytes, base: Bytes, n: Int, back: Bool, whole: Bool): NamedValues? {
+        let span = numbersOf(low, high) ?? return null
+        let from = span.from
+        var end = span.end
+        if end == ENDLESS and back {
+            end = db.rows.top(span.head) ?? return null
+        }
+        if whole {
+            if from < 0 or end - from > RUN_ROWS {
+                return null
+            }
+        } else if n > RUN_ROWS or (if back { end < -FAR_ID } else { from > FAR_ID }) {
+            return null
+        }
+        let now = __wallNanos()
+        var rows = List<(Bytes, Bytes)>()
+        var v = if back { end - 1 } else { from }
+        var tried = 0
+        var entries = List<HeldRow?>()
+        var held = List<HeldRow?>()
+        var at = 0
+        var block = 0
+        while v >= from and v < end and (whole or rows.count < n) {
+            if tried == 0 or v & -BLOCK_IDS != at {
+                at = v & -BLOCK_IDS
+                entries = (db.rows.block(span.head, at ^ (1 << 63)) ?? return null).rows
+            }
+            tried += 1
+            if tried > 2 * RUN_ROWS {
+                return null
+            }
+            let id = (entries[v & (BLOCK_IDS - 1)] ?? return null).stored
+            if id != null {
+                if id.count != 8 {
+                    return null
+                }
+                let place = id.readI64(0, bigEndian = true)
+                if held.isEmpty or place & -BLOCK_IDS != block {
+                    block = place & -BLOCK_IDS
+                    held = (db.rows.block(base, block) ?? return null).rows
+                }
+                let stored = (held[place & (BLOCK_IDS - 1)] ?? return null).stored
+                let shown = if stored == null { null } else { visibleAt(stored, now) }
+                if shown != null {
+                    rows.add((Bytes.empty(), shown))
+                }
+            }
+            v += if back { -1 } else { 1 }
+        }
+        if end == ENDLESS and v >= end {
+            return null
+        }
+        // As far as it was read: to the end, or to the last row it wanted.
+        let reached = if back {
+            if v < from { low } else { numberKey(span.head, v + 1) }
+        } else if v >= end { high } else { numberKey(span.head, v) }
+        return NamedValues(if back { rows.reversed() } else { rows }, reached, true)
+    }
+
+    // What `pairsOf` finds in the engine, null when it is not all held.
+    fun heldPairs(low: Bytes, high: Bytes, base: Bytes, most: Int, chase: Chase): List<(Bytes, Bytes)>? {
+        let next = chase.next ?? return null
+        let now = __wallNanos()
+        var pairs = List<(Bytes, Bytes)>()
+        for (_, row) in heldRows(low, high, base, now) ?? return null {
+            let before = pairs.count
+            let span = next(row)
+            if span != null {
+                for (_, other) in heldRows(span.0, span.1, chase.base, now) ?? return null {
+                    pairs.add((row, other))
+                }
+            }
+            if chase.lone and pairs.count == before {
+                pairs.add((row, Bytes.empty()))
+            }
+        }
+        return if pairs.count > most { null } else { pairs }
+    }
+
+    // A turn in which the rows held may be read, or -1.
+    fun turnNow(): Int {
+        let turn = db.rows.now()
+        return if turn & 1 == 0 and plain() { turn } else { -1 }
+    }
+
     pub override fun kvScanPart(low: Bytes, high: Bytes, n: Int, back: Bool): Result<(List<(Bytes, Bytes)>, Bytes), DbError>? {
+        let turn = turnNow()
+        if turn >= 0 {
+            let found = heldEntries(low, high)
+            if found != null and found.count <= n and db.rows.now() == turn {
+                return Ok((found, if back { low } else { high }))
+            }
+        }
         let a = call(if back { Op.PartBack } else { Op.Part }, low, high, point = n)
         let e = a.error
         return if e != null { Err(e) } else { Ok((a.rows, a.value ?? low)) }
@@ -1741,6 +2217,36 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
         let a = call(if back { Op.PartBack } else { Op.Part }, low, high, base, if whole { -n } else { n })
         let e = a.error
         return if e != null { Err(e) } else { Ok((a.rows, a.value ?? low)) }
+    }
+
+    pub override fun kvValuesNamed(low: Bytes, high: Bytes, base: Bytes, n: Int, back: Bool, whole: Bool, quick: Bool): Result<NamedValues, DbError>? {
+        let turn = turnNow()
+        if turn >= 0 {
+            let run = heldRun(low, high, base, n, back, whole)
+            if run != null and db.rows.now() == turn {
+                return Ok(run)
+            }
+            let rows = heldRows(low, high, base, __wallNanos())
+            if rows != null and rows.count <= n and db.rows.now() == turn {
+                return Ok(NamedValues(rows, if back { low } else { high }, true))
+            }
+        }
+        let a = ask(Call(if back { Op.PartBack } else { Op.Part }, id, isolation, low, high, base, if whole { -n } else { n }, chase = Chase(base, quick, null), reply = Channel<Answer>(capacity = 1)))
+        let e = a.error
+        return if e != null { Err(e) } else { Ok(NamedValues(a.rows, a.value ?? low, a.number == 0)) }
+    }
+
+    pub override fun kvScanPairs(low: Bytes, high: Bytes, base: Bytes, most: Int, chase: Chase): Result<List<(Bytes, Bytes)>?, DbError>? {
+        let turn = turnNow()
+        if turn >= 0 {
+            let pairs = heldPairs(low, high, base, most, chase)
+            if pairs != null and db.rows.now() == turn {
+                return Ok(pairs)
+            }
+        }
+        let a = ask(Call(Op.Part, id, isolation, low, high, base, most, chase = chase, reply = Channel<Answer>(capacity = 1)))
+        let e = a.error
+        return if e != null { Err(e) } else { Ok(if a.flag { null } else { a.rows }) }
     }
 
     pub override fun kvLock(key: Bytes): Result<Unit, DbError> = writable(key, RowLock.Update, LockWait.Block, null)
@@ -1777,6 +2283,15 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
             return Err(e)
         }
         return Ok(a.groups)
+    }
+
+    pub override fun kvAggregateNamed(table: Table, query: AggQuery, ranges: List<Range>, low: Bytes, high: Bytes): Result<List<AggGroup>?, DbError>? {
+        let a = ask(Call(Op.TableAggregate, id, isolation, low, high, tableScan = TableScanCall(table, null, ranges, query), reply = Channel<Answer>(capacity = 1)))
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(if a.flag { null } else { a.groups })
     }
 
     // A table scan runs in the engine in one call, which streams the rows

@@ -5,9 +5,10 @@
 //!
 //! `y[i] = a * x[i] + y[i]` calls `set`, which makes the list its block's
 //! only user before each write, a call the optimizer cannot move out of
-//! the loop. When a loop uses a list variable only through `get`, `set`
-//! and `count`, nothing in the loop can share or resize the list: it is
-//! made unique and its count read once, before the loop, and each `set`
+//! the loop. When a loop uses a list variable only through `get`, `set`,
+//! `store` and `count`, and as the list of a `Simd.load`, nothing in the
+//! loop can share or resize the list: it is made unique and its count read
+//! once, before the loop, and each `set` or `store`
 //! inside is a checked store.
 
 use dovy_hir as hir;
@@ -40,10 +41,11 @@ impl FnLower<'_, '_> {
             let ok = |f: &hir::FuncDef, _: &[(usize, ExprId)]| {
                 let list = matches!(f.kind, FuncKind::Method { adt, .. } if Some(adt) == self.l.hir.list);
                 let name = f.name.rsplit('.').next().unwrap_or("");
-                if list && name == "set" && is_intrinsic(f) {
+                if list && matches!(name, "set" | "store") && is_intrinsic(f) {
                     wrote.set(true);
                 }
-                list && matches!(name, "get" | "set" | "count") && is_intrinsic(f)
+                (list && matches!(name, "get" | "set" | "count" | "store" | "__prefetch") || f.name == "Simd.load")
+                    && is_intrinsic(f)
             };
             let used = parts.iter().all(|p| hir::uses::only(self.l.hir, self.body, *p, y, false, &ok));
             let none = |f: &hir::FuncDef, _: &[(usize, ExprId)]| {
@@ -98,12 +100,16 @@ impl FnLower<'_, '_> {
         let ExprKind::Local(y) = self.body.expr(r).kind else { return None };
         let block = self.in_place_block(y)?;
         let f = self.l.hir.func(func);
-        if f.name.rsplit('.').next() != Some("set") || args.len() != 2 {
+        let vector = f.name.rsplit('.').next() == Some("store");
+        if !(vector || f.name.rsplit('.').next() == Some("set")) || args.len() != 2 {
             return None;
         }
         let n = self.list_counts.get(&y).cloned()?;
         let elem = self.l.list_elem(self.ty(r))?;
         let (index, value) = (args.iter().find(|a| a.0 == 0)?.1, args.iter().find(|a| a.0 == 1)?.1);
+        if vector {
+            return Some(self.store_in_place(e, block, n, index, value));
+        }
         let index = self.expr(index);
         let index = self.op(index, MTy::I64);
         let index = self.compute(MTy::I64, crate::Rvalue::Use(index));
@@ -121,6 +127,24 @@ impl FnLower<'_, '_> {
 }
 
 impl FnLower<'_, '_> {
+    /// `Simd.load(y, i)` for a list a loop writes in place: the range
+    /// checked against the count read before the loop, then one read.
+    pub(super) fn load_in_place(&mut self, e: ExprId) -> Option<Val> {
+        let ExprKind::Call { func, receiver: None, ref args, .. } = self.body.expr(e).kind else { return None };
+        let f = self.l.hir.func(func);
+        if args.len() != 2 || f.name != "Simd.load" {
+            return None;
+        }
+        let (list, start) = (args.iter().find(|a| a.0 == 0)?.1, args.iter().find(|a| a.0 == 1)?.1);
+        let ExprKind::Local(y) = self.body.expr(list).kind else { return None };
+        let block = self.in_place_block(y)?;
+        let n = self.list_counts.get(&y).cloned()?;
+        let start = self.expr(start);
+        let start = self.op(start, MTy::I64);
+        let start = self.compute(MTy::I64, crate::Rvalue::Use(start));
+        self.vector_in_place(e, block, n, start)
+    }
+
     /// The block of a list a loop writes in place, read before the loop.
     pub(super) fn in_place_block(&self, y: hir::LocalId) -> Option<Operand> {
         self.in_place.iter().rev().find(|l| l.0 == y).map(|l| l.1)

@@ -306,20 +306,47 @@ internal fun checkedOf(table: String, meta: TableMeta, columns: List<Column>, bl
 // The key of `values` under the unique constraint `key` of `table`; null
 // when one of them is null, as nulls never clash.
 internal fun uniqueKeyOf(table: String, key: String, values: List<Datum>, blind: FieldKey? = null, spread: Int = 1): Bytes? {
+    if blind == null and spread == 1 {
+        // The way of nearly every row: one buffer for the whole key.
+        let out = ByteBuffer(capacity = 48)
+        out.addBytes("U/constraints:".bytes())
+        out.addBytes(table.bytes())
+        out.add(u8(47))
+        out.addBytes(key.bytes())
+        out.add(u8(47))
+        return if putKeyValues(out, values) { out.toBytes() } else { null }
+    }
     let plain = ByteBuffer()
-    for v in values {
-        if v.isNull {
-            return null
-        }
-        let b = indexBytes(v)
-        plain.addBytes(beKey(b.count, 4))
-        plain.addBytes(b)
+    if not putKeyValues(plain, values) {
+        return null
     }
     let prefix = "U/${constraintsName(table)}/$key/".bytes()
     if blind == null {
         return prefix.add(spreadKey(plain.toBytes(), spread))
     }
     return prefix.add(spreadKey(blind.token(plain.toBytes(), "unique $table $key".bytes()), spread))
+}
+
+const NUMBER_HEAD: Bytes = Bytes([u8(0), u8(0), u8(0), u8(9), u8(2)])
+
+// The values of a unique key, each behind its length; false when one is null.
+fun putKeyValues(out: ByteBuffer, values: List<Datum>): Bool {
+    for v in values {
+        match v {
+            Datum.Null -> return false
+            Datum.I(n) -> {
+                // As `indexBytes` writes it: nine bytes.
+                out.addBytes(NUMBER_HEAD)
+                out.addI64(n ^ (-9223372036854775807 - 1), bigEndian = true)
+            }
+            else -> {
+                let b = indexBytes(v)
+                out.addBytes(beKey(b.count, 4))
+                out.addBytes(b)
+            }
+        }
+    }
+    return true
 }
 
 internal fun pick(values: List<Datum>, at: List<Int>): List<Datum> {

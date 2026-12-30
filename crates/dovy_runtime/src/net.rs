@@ -72,6 +72,9 @@ pub fn run(job: &mut Job) {
 }
 
 #[cfg(any(unix, windows))]
+pub(crate) use imp::{read_small, send_small};
+
+#[cfg(any(unix, windows))]
 mod imp {
     use super::*;
     use core::ffi::c_int;
@@ -776,6 +779,64 @@ mod imp {
         }
     }
 
+    /// `READ` with room for no more than `SMALL` bytes, as a server reads
+    /// requests: into memory of the carrier, then a string as long as what
+    /// came. Its status and that string, or `None` when more is asked for.
+    pub fn read_small(a: &[u8]) -> Option<(i64, crate::Str)> {
+        const EMPTY: crate::Str = crate::Str { ptr: core::ptr::null(), len: 0 };
+        let mut w = words(a);
+        let handle = number(w.next());
+        let max = number(w.next());
+        if !(1..=crate::fiber::SMALL as i64).contains(&max) {
+            return None;
+        }
+        let Some((fd, mut waits)) = crate::fiber::fd_of(handle) else { return Some((CLOSED_STATUS, EMPTY)) };
+        // Nothing came since the last read took all there was.
+        let mut waiting = waits.dry;
+        loop {
+            if waiting {
+                match crate::fiber::wait_fd(&mut waits, false) {
+                    crate::fiber::FdReady::Ready => {}
+                    crate::fiber::FdReady::Cancelled => return Some((CANCELLED * 10000, EMPTY)),
+                    crate::fiber::FdReady::Closed => return Some((CLOSED_STATUS, EMPTY)),
+                }
+            }
+            let room = crate::fiber::scratch();
+            // SAFETY: `room` has space for `max` bytes, and this fiber keeps
+            // its carrier until they are copied.
+            let n = unsafe { recv(fd as Sock, room.cast(), max as usize, 0) };
+            if n >= 0 {
+                #[cfg(any(target_os = "linux", target_os = "android"))]
+                if n > 0 && (n as i64) < max {
+                    crate::fiber::read_all(&waits);
+                }
+                // SAFETY: as above; `n` bytes were written.
+                let bytes = unsafe { core::slice::from_raw_parts(room, n as usize) };
+                return Some((0, crate::new_str(bytes.len(), |dst| dst.copy_from_slice(bytes))));
+            }
+            let e = errno();
+            waiting = e == c::EAGAIN;
+            if !waiting && e != c::EINTR {
+                return Some((status(e), EMPTY));
+            }
+        }
+    }
+
+    /// Send `b` to the socket named by `a` in one step: the status, and how
+    /// much of `b` left. When it is not all of it the rest takes the usual
+    /// way, which waits.
+    pub fn send_small(a: &[u8], b: &[u8]) -> (i64, usize) {
+        let Some((fd, waits)) = crate::fiber::fd_of(number(Some(a))) else { return (CLOSED_STATUS, 0) };
+        // SAFETY: `b` holds that many bytes.
+        let n = unsafe { send(fd as Sock, b.as_ptr().cast(), b.len(), c::MSG_NOSIGNAL) };
+        let e = if n < 0 { errno() } else { 0 };
+        drop(waits);
+        if n < 0 && e != c::EAGAIN && e != c::EINTR {
+            return (status(e), 0);
+        }
+        (0, n.max(0) as usize)
+    }
+
     pub fn run(job: &mut Job) {
         // SAFETY: `a` is NUL-terminated.
         let a = unsafe { core::slice::from_raw_parts(job.a, strlen(job.a.cast())) };
@@ -927,6 +988,10 @@ mod imp {
             READ | RECEIVE_FROM => {
                 let Some((fd, mut waits)) = socket_of(job, &mut w) else { return };
                 let max = number(w.next()).clamp(1, 16 << 20) as usize;
+                // Nothing came since the last read took all there was.
+                if waits.dry && !wait(job, &mut waits, false) {
+                    return;
+                }
                 job.reserve(max + 64);
                 loop {
                     let mut addr = Addr::empty();
@@ -942,6 +1007,10 @@ mod imp {
                     if n >= 0 {
                         if job.op == READ {
                             job.len = n as usize;
+                            #[cfg(any(target_os = "linux", target_os = "android"))]
+                            if n > 0 && job.len < max {
+                                crate::fiber::read_all(&waits);
+                            }
                         } else {
                             // The sender, a line, then the bytes.
                             let bytes = n as usize;
@@ -975,6 +1044,10 @@ mod imp {
                 }
             }
             WRITE | SEND_TO => {
+                // Before the descriptor is in use: a close waits for that.
+                if job.together {
+                    crate::fiber::let_ready_go_first();
+                }
                 let Some((fd, mut waits)) = socket_of(job, &mut w) else { return };
                 let to = if job.op == SEND_TO {
                     let rest = a.iter().position(|b| *b == b' ').map_or(&a[a.len()..], |i| &a[i + 1..]);
@@ -1254,7 +1327,9 @@ pub mod poll {
                 let e = events[i];
                 let (bits, fd) = (e.events, e.data);
                 let both = bits & (EPOLLERR | EPOLLHUP) != 0;
-                out[i] = (fd as usize, bits & (EPOLLIN | EPOLLRDHUP) != 0 || both, bits & EPOLLOUT != 0 || both);
+                let ended = if both || bits & EPOLLRDHUP != 0 { crate::fiber::ENDED } else { 0 };
+                out[i] =
+                    (fd as usize | ended, bits & (EPOLLIN | EPOLLRDHUP) != 0 || both, bits & EPOLLOUT != 0 || both);
             }
             n
         }

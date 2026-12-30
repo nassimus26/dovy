@@ -1,0 +1,127 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A function that gives an object which a list or a field keeps lends it to
+// a caller that only looks at it (chapter 27.4): no reference is counted.
+// Where the list changes while the object is in use, the caller has a
+// reference of its own.
+
+import collections.*
+
+class Node(pub var key: Int, pub let name: String) : Closeable {
+    pub var next: Handle<Node>? = null
+
+    pub fun close() {
+        print("close $name")
+    }
+}
+
+class Graph {
+    var nodes: List<Node> = []
+    var first: Node? = null
+
+    pub fun add(n: Node) {
+        nodes.add(n)
+        first = first ?? n
+    }
+
+    fun at(i: Int): Node = nodes[i]
+
+    // Through another function, and one of two.
+    fun last(): Node = at(nodes.count - 1)
+
+    fun of(key: Int): Node? {
+        for i in 0..<nodes.count {
+            if nodes[i].key == key {
+                return nodes[i]
+            }
+        }
+        return null
+    }
+
+    fun either(ahead: Bool): Node? {
+        if ahead {
+            return first
+        }
+        return if nodes.isEmpty then null else nodes[nodes.count - 1]
+    }
+
+    pub fun sum(): Int {
+        var total = 0
+        for i in 0..<nodes.count {
+            let n = at(i)
+            total += n.key + last().key
+        }
+        return total
+    }
+
+    // `kept` outlives its place in the list.
+    pub fun replaced(): String {
+        let kept = at(0)
+        nodes[0] = Node(100, "new")
+        first = null
+        return "${kept.name} ${at(0).name}"
+    }
+
+    pub fun shown(): String {
+        at(1).key += 5
+        let none = of(-1) == null
+        return "${of(2)?.name} $none ${either(true)?.name} ${either(false)?.name} ${at(1).key}"
+    }
+
+    pub fun taken(): Node {
+        let n = last()
+        nodes.clear()
+        return n
+    }
+}
+
+fun pick(a: Node, b: Node, first: Bool): Node = if first then a else b
+
+fun chain(nodes: Pool<Node>, start: Handle<Node>): String {
+    var out = ""
+    var at: Handle<Node>? = start
+    while true {
+        let node = nodes[at ?? break]
+        out += node.name
+        at = node.next
+    }
+    return out
+}
+
+fun main() {
+    let g = Graph()
+    for i in 0..<4 {
+        g.add(Node(i, "n$i"))
+    }
+    print(g.sum())
+    print(g.shown())
+    print(g.replaced())
+    let t = g.taken()
+    print("taken ${t.name}")
+
+    let (a, b) = (Node(1, "a"), Node(2, "b"))
+    print("${pick(a, b, true).name}${pick(a, b, false).name}")
+
+    // From a list that ends with the statement, the object is kept.
+    let one = pick(Node(3, "c"), b, true)
+    print(one.name)
+
+    var pool: Pool<Node> = Pool()
+    var hs: List<Handle<Node>> = []
+    for i in 0..<3 {
+        hs.add(pool.insert(Node(i, "p$i")))
+    }
+    pool[hs[0]].next = hs[2]
+    pool[hs[2]].next = hs[1]
+    print(chain(pool, hs[0]))
+    let held = pool[hs[1]]
+    _ = pool.remove(hs[1])
+    print("${held.name} ${pool.count}")
+    let gone = catchFailure { pool[hs[1]].key }
+    match gone {
+        Ok(v) -> print("gave $v")
+        Err(e) -> print("refused: ${e.message}")
+    }
+    print("end")
+}

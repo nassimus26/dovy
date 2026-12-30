@@ -204,6 +204,9 @@
 <p>Implemented for calls through a trait type: when the method tables of that trait type in the program name at most four functions for the member, the release build compares the table's address with each and calls the match directly, where it is inlined; any other address goes through the table.</p>
 <p>A value of a function type is called the same way when the program makes at most two functions of that type, such as the order given to a <code>PriorityQueue</code>: <code>run/known_values.dovy</code>.</p>
 </details></li>
+<li><strong>Inlining.</strong> A release build writes a small function into its callers, so that its checks and copies are optimized with the code around the call.<details class="more"><summary>Read more</summary>
+<p>To leave room for the code of failed checks, a function is taken up to nearly twice the size LLVM allows by default. <code>--explain</code> names each call that was not inlined, and why; <code>@NoInline</code> keeps a function apart.</p>
+</details></li>
 <li><strong>Checks proven away.</strong> Integer arithmetic is checked for overflow (chapter 2), and a release build removes each check it can prove never fails.<details class="more"><summary>Read more</summary>
 <p>It gives the optimizer what the language guarantees and machine code does not show: a list's count is between 0 and 2^56, and a local that only ever receives values that are not negative (a loop counter, a count, checked sums and products of such) is not negative.</p>
 <p>Sums of loop indices then need no check.</p>
@@ -233,14 +236,16 @@
 <li><strong>Indices that move with the loop.</strong> In an innermost loop, an index such as <code>j</code>, <code>e + j</code> or <code>i * n + j</code> (with <code>e</code>, <code>i</code>, <code>n</code> unchanged by the loop) is in range on every turn exactly when it is in range on the first and last.<details class="more"><summary>Read more</summary>
 <p>The compiler tests that once before the loop and runs a copy without index or overflow checks, which the optimizer can vectorize; when the test fails, the loop runs as written, so a failure happens at the same turn with the same effects. This covers:</p>
 </details><details class="more"><summary>Read more</summary>
-<ul><li>lists of lists, such as <code>grid[i][j]</code> in a stencil (a list the loop writes must be named only as <code>rows[e][..]</code>, so no other list can share a row);</li><li><code>while j &lt; n { ...; j += 1 }</code> loops, treated as <code>for j in j..&lt;n</code>;</li><li>a multiple of the variable, such as <code>i * width + c</code> down a column, <code>k * step</code> or <code>n - 1 - j</code>, whose first and last value are both tested;</li><li>an index that a <code>let</code> of the body names, <code>let a = start + k</code> and then <code>xs[a]</code>;</li><li>a list passed <code>inout</code>, which no other code reaches while the function runs;</li><li>indices and reads hidden behind small helpers, such as <code>fun at(i: Int, j: Int): Int = i * n + j</code> or a <code>get(i, j)</code> method, looked through up to three calls deep.</li></ul></details></li>
+<ul><li>lists of lists, such as <code>grid[i][j]</code> in a stencil (a list the loop writes must be named only as <code>rows[e][..]</code>, so no other list can share a row);</li><li><code>while j &lt; n { ...; j += 1 }</code> loops, treated as <code>for j in j..&lt;n</code>;</li><li>vectors: <code>Simd.load(xs, i)</code> and <code>xs.store(i, v)</code>, also in <code>while i + 4 &lt;= n { ...; i += 4 }</code>, with another width or step, or <code>xs.count</code> for <code>n</code>, and in <code>while i &lt; n</code> and <code>while i &lt;= n</code> with any step;</li><li>a multiple of the variable, such as <code>i * width + c</code> down a column, <code>k * step</code> or <code>n - 1 - j</code>, whose first and last value are both tested;</li><li>an index that a <code>let</code> of the body names, <code>let a = start + k</code> and then <code>xs[a]</code>;</li><li>a list passed <code>inout</code>, which no other code reaches while the function runs;</li><li>indices and reads hidden behind small helpers, such as <code>fun at(i: Int, j: Int): Int = i * n + j</code> or a <code>get(i, j)</code> method, looked through up to three calls deep.</li></ul></details></li>
 </ul>
 <p>A 300 by 300 matrix product runs at C's speed, as does one written through such helpers.</p>
 <ul>
 <li><strong>Wide vectors where the processor has them.</strong> A release build for x86-64 without <code>--cpu</code> runs on every such processor, whose vectors hold two <code>f64</code>.<details class="more"><summary>Read more</summary>
 <p>A function with a loop inside another one that computes floats and stores them, and calls nothing in that inner loop, is compiled a second time for processors with AVX2, whose vectors hold four.</p>
 <p>The program asks the processor once, when it starts, and each call goes to the code that fits. The results are the same bit for bit, since the two do the same operations, and a failure has the same stack trace.</p>
-<p>A 500 by 500 matrix product takes 0.75 of the time it took. With <code>--cpu</code>, everything is compiled once, for the processor named. <code>DOVY_VECTORS=base</code> in the program's environment takes the copy for every processor, to compare the two.</p>
+<p>A 500 by 500 matrix product takes 0.75 of the time it took.</p>
+<p>Three more kinds of loop make a function be compiled twice: a loop that computes <code>Simd</code> values of 32 bytes or more or uses <code>fma</code>, a loop that calls <code>dotAccumulate</code> on 32 bytes or more, and an innermost loop with wrapping products of <code>i32</code> or <code>u32</code>, such as the sum of products of a quantized model.</p>
+<p>With <code>--cpu</code>, everything is compiled once, for the processor named. <code>DOVY_VECTORS=base</code> in the program's environment takes the copy for every processor, to compare the two.</p>
 </details></li>
 <li><strong><code>for</code> in generic code.</strong> In <code>fun total&lt;C: Iterable&lt;Int&gt;&gt;(xs: C): Int</code>, <code>for x in xs</code> is written with the cursor that <code>iterator()</code> gives, a call of <code>next()</code> for each element (<a href="28-collections-and-streams.html">28.2</a>).<details class="more"><summary>Read more</summary>
 <p>Functions are made for each type they are used with, and in the one made for a <code>List</code> that loop is the loop over the list itself: the same elements in the same order, those of the list as it was when the loop started, with no cursor and no call.</p>
@@ -262,6 +267,12 @@
 <li><strong>Reference counting</strong> never touches value types that hold no class references, so loops over <code>List&lt;f64&gt;</code>, <code>List&lt;Point&gt;</code> or a <code>Tensor</code> do no counting at all.<details class="more"><summary>Read more</summary>
 <p>For classes, borrow inference makes parameters and loop variables borrowed, increments and decrements of the same object cancel, and an object confined to one fiber uses a non-atomic count. Atomic counts are used only for objects shared across fibers.</p>
 </details></li>
+<li><strong>Walking a tree or a linked list.</strong> <code>var node = tree.root</code> and then <code>node = node.left</code> in a loop counts none of the nodes it passes, also when the function then links a new node to the last one, <code>node.left = added</code>…<details class="more"><summary>Read more</summary>
+<p>…that assignment comes after the last use of what <code>node</code> was read from. <code>let t = a; a = b; b = t</code> moves the two references without counting them.</p>
+</details></li>
+<li><strong>Lists of numbers written in the program.</strong> <code>const T: List&lt;Int&gt; = [3, 1, 4]</code>, or such a list in a <code>let</code> or as the argument of a function, is part of the program's constant data: reading it makes nothing, so <code>T[i]</code> in a loop costs one load.<details class="more"><summary>Read more</summary>
+<p>The first change of a variable that holds it makes a copy, as for any shared list.</p>
+</details></li>
 <li><strong>A row of a list of lists.</strong> <code>for e in rows[i]</code> counts no reference to the row while <code>rows</code> is a variable of the function that no lambda captures and the loop only reads elements or counts of it, or a parameter that nothing reassigns: the list keeps the row until the loop ends.<details class="more"><summary>Read more</summary>
 <p>A loop that changes <code>rows</code> walks the row as it was when it started, as any <code>for</code> does.</p>
 </details></li>
@@ -271,6 +282,26 @@
 </details></li>
 <li><strong>Bytes of a text read in a loop.</strong> Where the bytes of a <code>String</code> are depends on its length (<a href="02-types.html">2.3</a>), and <code>s.byteAt(i)</code> finds that out. For a parameter or a <code>let</code> that a loop reads this way, it is found once, before the loop; each read is then the check of the index and one load.</li>
 <li><strong>Numbers read from bytes.</strong> <code>bytes.readI64(at)</code>, <code>buffer.addU32(n)</code> and the others of a fixed size are one test of the range and one load or store of the whole number, with one instruction more for the other byte order.</li>
+<li><strong>Values given to a function.</strong> A value that fits in no register is given by its address.<details class="more"><summary>Read more</summary>
+<p>A function that only reads it reads it where it is: the caller copies it first only where something else could change it before the function returns, such as an element of a list or a field of an object.</p>
+</details></li>
+<li><strong>Mathematical functions.</strong> <code>x.floor()</code>, <code>x.sin()</code>, <code>x.exp()</code> and the others of <code>f64</code> and <code>f32</code> are direct calls of the C library's, and a loop computes one that does not change once.</li>
+<li><strong>Results of two words.</strong> A function that gives a <code>String</code>, or a value of the same size such as a point of two <code>f64</code>, writes it with one store of 16 bytes.<details class="more"><summary>Read more</summary>
+<p>The code that keeps it in a field or a list reads it whole without waiting for two smaller stores, which takes half the time.</p>
+</details></li>
+<li><strong>Counting in a map.</strong> <code>counts[k] = (counts[k] ?? 0) + 1</code>, and <code>counts.update(k) { ... }</code> whose function only computes with numbers, look for the key once, also when it is new. A function that calls others may change the map, so its result is stored after another look.</li>
+<li><strong>Adding to what a map holds.</strong> <code>groups.update(k) { var l = it ?? []; l.add(x); l }</code> adds to the list of <code>k</code> where it is.<details class="more"><summary>Read more</summary>
+<p>The map holds the list too, so the change would copy it; since the function only takes the value, adds to it and gives it back, the list leaves its entry for that time and goes back to it.</p>
+<p>The same holds for a set, a map or a text, and for the three statements <code>var l = groups[k] ?? []</code>, <code>l.add(x)</code>, <code>groups[k] = l</code>. The values added are computed first, so a failure leaves the map as it was.</p>
+<p>A function that does anything else with the value works on a copy.</p>
+</details></li>
+<li><strong>One field of an element.</strong> <code>tasks[i].waiting = true</code> and <code>tasks[i].sent += 1</code>, on a list whose elements are values, write that field in the list; the rest of the element is neither copied nor counted.<details class="more"><summary>Read more</summary>
+<p>So does the longer form that calls a method of a collection in the element, <code>var t = tasks[i]</code>, <code>t.queue.add(x)</code>, <code>tasks[i] = t</code>, when <code>t</code> is not used after it: the queue grows where it is.</p>
+<p>A list that something else holds too is copied first, as for any change, and a change that fails leaves the element as it was.</p>
+</details></li>
+<li><strong>Functions that give what they find.</strong> <code>fun get(at: Int): Node = nodes[at]</code>, a method that only finds an object that <code>self</code> or an argument keeps, counts no reference to it when the caller reads it at once, or keeps it in a variable while the list and the fields it was found through stay as they are.<details class="more"><summary>Read more</summary>
+<p>A walk through such calls, <code>node = nodes.get(node.left)</code>, counts none of the nodes it passes.</p>
+</details></li>
 <li><strong>The least of several, from one turn to the next.</strong> In a loop such as an edit distance's, <code>row[j] = min(min(above[j] + 1, row[j - 1] + 1), above[j - 1] + cost)</code>, the number written in the turn before is compared last, so a turn waits for one comparison of it.<details class="more"><summary>Read more</summary>
 <p>The parts are still computed in the order they are written, and a sum that does not fit fails in the same place.</p>
 </details></li>
@@ -361,7 +392,7 @@ fun clampAll(xs: inout List&lt;f32&gt;, lo: f32, hi: f32) {
 <li>scalars on either side (<code>v * 2.0</code>, <code>2.0 * v</code>);</li>
 <li><code>list.lanes(like)</code> iteration;</li>
 <li><code>N = auto</code> (16, 32 or 64 bytes depending on <code>--cpu</code>);</li>
-<li>and <code>dotAccumulate</code> for quantized dot products, compiled to VNNI or <code>sdot</code> where the processor has them.</li>
+<li>and <code>dotAccumulate</code> for quantized dot products, compiled to VNNI or <code>sdot</code> where the build names a processor that has them, and else on x86-64 to <code>pmaddwd</code>, 16 bytes at once, or 32 where the processor has AVX2.</li>
 </ul>
 </details></li>
 <li><strong>Vector registers:</strong> release builds keep a <code>Simd</code> in a vector register across loops; integer lanes stay checked for overflow lane by lane.</li>

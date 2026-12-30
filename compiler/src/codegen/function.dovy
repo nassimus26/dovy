@@ -6,7 +6,7 @@
 // (LLVM promotes the scalars to registers), every check MIR asks for, and
 // each failure passed to the handler MIR names or out of the function.
 
-import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, VTABLE_HEADER_WORDS, PROVED, localPlace, textOf, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
+import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, VTABLE_HEADER_WORDS, PROVED, localPlace, hexOf, textOf, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
 
 // A value: its text and its LLVM type.
 internal value V(pub text: String, pub ty: String)
@@ -222,6 +222,8 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     // While a call that no function known here answers is written: what it
     // is given in memory, and its result, are copies in slots of their own.
     var apart: Bool = false
+    // The locals nothing else changes.
+    var own: List<Bool> = ownLocals(func)
     // Those slots, and where they go in `out`: after the locals'.
     var spare: List<String> = []
     var slotsEnd: Int = 0
@@ -231,6 +233,40 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     var lists: Set<Int> = Set()
     var ranges: Map<Int, (Int, Int)> = Map()
     var vcalls: Map<Int, Int> = Map()
+
+    // The parameters that the function reads where the caller has them.
+    fun inPlaceParams(): List<Int> {
+        let read = readInPlace(func)
+        if not read.isEmpty or index >= m.lent.count {
+            return read
+        }
+        var out: List<Int> = []
+        for (i, lent) in m.lent[index].indexed() {
+            if lent {
+                out.add(func.params[i])
+            }
+        }
+        return out
+    }
+
+    // The parameters as the function is defined with them: what it reads
+    // where the caller has it, nothing changes meanwhile.
+    fun paramText(params: List<String>): List<String> {
+        var out = params
+        if index >= m.lent.count or not readInPlace(func).isEmpty {
+            return out
+        }
+        let r = func.ret
+        let first = if r != null and isAgg(r) then 1 else 0
+        for (i, lent) in m.lent[index].indexed() {
+            if lent {
+                let size = max(m.program.sizeOf(func.locals[func.params[i]]), 1)
+                let name = params[first + i]
+                out[first + i] = "ptr noalias readonly dereferenceable($size)${name.__slice(3, name.byteCount)}"
+            }
+        }
+        return out
+    }
 
     pub fun prepare() {
         for x in func.fields {
@@ -336,15 +372,8 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     // gets. None when the function is not it or has not the shape
     // expected.
     fun dotAccumulate(linkage: String, retText: String): String? {
-        if not func.dotAccumulate or func.abi != Abi.Dovy or cPlan != null {
-            return null
-        }
-        if func.params.count != 3 {
-            return null
-        }
-        let bytes = aggSize(func.locals[func.params[0]])
-        let r = func.ret
-        if bytes < 0 or aggSize(func.locals[func.params[1]]) != bytes or aggSize(func.locals[func.params[2]]) != bytes or r == null or aggSize(r) != bytes or retText != "ptr" or (bytes & (bytes - 1)) != 0 or bytes < 4 or bytes > 256 {
+        let bytes = if cPlan == null and retText == "ptr" then m.dotBytes(func) else -1
+        if bytes < 0 {
             return null
         }
         let n = bytes / 4
@@ -357,17 +386,25 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             lanes.add(b)
         }
         let body = symBytes(lanes)
-        let made = wrapper(symHex(func.symbol), body, linkage, n, way, m.likely)
-        for (name, line) in made.1 {
-            m.declare(name, line)
+        var forms = [(symHex(func.symbol), 0, way)]
+        if m.dotWide(func) {
+            forms.add((formName("wide"), 11, Way.Pairs32))
         }
-        out.append(made.0)
+        for (symbol, attrs, how) in forms {
+            let made = wrapper(symbol, attrs, body, linkage, n, how, m.likely)
+            for (name, line) in made.1 {
+                m.declare(name, line)
+            }
+            out.append(made.0)
+        }
         return body
     }
 
     // The name of one of the two codes of a function compiled twice.
-    fun formName(form: String): String {
-        var name = bytesOfHex(func.symbol)
+    fun formName(form: String): String = nameWith(form, func)
+
+    fun nameWith(form: String, of: Function): String {
+        var name = bytesOfHex(of.symbol)
         name.addAll(bytesOfText(".$form"))
         return symBytes(name)
     }
@@ -382,8 +419,6 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         }
         out.append("}\n\n")
     }
-
-    fun aggSize(t: MTy): Int = if isAgg(t) then m.program.sizeOf(t) else -1
 
     pub fun body(): Result<Unit, String> {
         let export = m.isExport(index)
@@ -437,6 +472,9 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         if not held {
             // Another part of the build compiles it.
             out.append("declare $retText ${symHex(func.symbol)}(${joined(params, ", ")}) #0\n\n")
+            if m.dotWide(func) {
+                out.append("declare $retText ${formName("wide")}(${joined(params, ", ")}) #11\n\n")
+            }
             return Ok(())
         }
         // A function the backend computes its own way keeps its body under
@@ -457,11 +495,16 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             Inline.Never                   -> 5
             Inline.Cold                    -> 6
         }
-        out.append("define $link$retText $symbol(${joined(params, ", ")}) #$attr !dbg !$sp {\n")
+        out.append("define $link$retText $symbol(${joined(paramText(params), ", ")}) #$attr !dbg !$sp {\n")
         start("entry")
         let program = m.program
+        let inPlace = if cPlan == null { inPlaceParams() } else { [] }
         var i = 0
         while i < func.locals.count {
+            if inPlace.contains(i) {
+                i += 1
+                continue
+            }
             let t = func.locals[i]
             var size = program.sizeOf(t)
             if size < 1 {
@@ -575,7 +618,9 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
                 at += 1
                 let t = func.locals[p]
                 let dst = local(p)
-                if isAgg(t) {
+                if inPlace.contains(p) {
+                    emit("$dst = getelementptr i8, ptr ${v.text}, i64 0")
+                } else if isAgg(t) {
                     copy(dst, v.text, t)
                 } else {
                     emit("store ${v.ty} ${v.text}, ptr $dst")
@@ -683,7 +728,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             if p.offset == LIST_LEN and isI64(p.ty) and lists.contains(p.local) {
                 return ", !tbaa !${m.lengthTag}"
             }
-            if p.offset == LIST_ELEMS and not isPtr(p.ty) and not isAgg(p.ty) and not isVec(p.ty) {
+            if p.offset == LIST_ELEMS and not isPtr(p.ty) and not isAgg(p.ty) {
                 return ", !tbaa !${m.numberTag}"
             }
             return ""
@@ -725,6 +770,23 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         if size > 0 {
             emit("call void @llvm.memmove.p0.p0.i64(ptr $dst, ptr $src, i64 $size, i1 false)")
         }
+    }
+
+    // `copy` of a result to where the caller asked for it. One of two
+    // words, such as a `String`, is stored whole: a caller that loads it
+    // whole would wait until two stores of a word have left the store
+    // buffer.
+    fun give(dst: String, src: String, t: MTy) {
+        if m.program.sizeOf(t) != 16 {
+            copy(dst, src, t)
+            return
+        }
+        let first = ins("load i64, ptr $src, align 8")
+        let next = ins("getelementptr inbounds i8, ptr $src, i64 8")
+        let second = ins("load i64, ptr $next, align 8")
+        let half = ins("insertelement <2 x i64> poison, i64 $first, i32 0")
+        let whole = ins("insertelement <2 x i64> $half, i64 $second, i32 1")
+        emit("store <2 x i64> $whole, ptr $dst, align 8")
     }
 
     // A stack slot for a C struct, at least 16 bytes and a multiple of 8.
@@ -1078,7 +1140,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
                 for l in c.params {
                     ps.add(ty(c.locals[l]))
                 }
-                target = symHex(c.symbol)
+                target = if form == Form.Wide and m.dotWide(c) then nameWith("wide", c) else symHex(c.symbol)
                 params = ps
                 ret = c.ret
             }
@@ -1116,6 +1178,27 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
                     else                -> {}
                 }
             }
+        }
+        match callee {
+            // The function reads it where it is, so there it stays.
+            Callee.Func(f) -> {
+                if not apart and f < m.lent.count and readInPlace(p.functions[f]).isEmpty {
+                    for (k, lent) in m.lent[f].indexed() {
+                        if not lent or k >= args.count or still(p, own, f, dest, args, k) {
+                            continue
+                        }
+                        match args[k] {
+                            Operand.Addr(place) -> {
+                                let slot = spareSlot(place.ty)
+                                copy(slot, vals[k].text, place.ty)
+                                vals[k] = V(slot, "ptr")
+                            }
+                            else                -> {}
+                        }
+                    }
+                }
+            }
+            else           -> {}
         }
         var i = 0
         while i < vals.count {
@@ -1284,12 +1367,12 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             }
             return
         }
-        let helper = m.counting(symbol) ?? m.reserving(symbol)
+        let helper = m.counting(symbol) ?? m.reserving(symbol) ?? m.appending(symbol)
         if helper != null {
             emit("call void $helper($text)")
             return
         }
-        let call = "call ${r ?? "void"} ${sym(symbol)}($text)"
+        let call = "call ${r ?? "void"} ${m.inBytes(symbol) ?? sym(symbol)}($text)"
         if r != null and dest != null {
             let v = ins(call)
             store(dest, V(v, r))
@@ -1418,7 +1501,12 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
                 target = symHex(c.symbol)
             }
         }
-        let call = "call $fnTy $target(${joined(values, ", ")})"
+        let cCall = if func.abi == Abi.Dovy and not c.symbol.startsWith(hexOf("dovyrs_leaf_")) {
+            mathCall(plainOfHex(c.symbol))
+        } else {
+            ""
+        }
+        let call = "call $fnTy $target(${joined(values, ", ")})$cCall"
         if retTy == "void" {
             emit(call)
             return Ok(())
@@ -1871,7 +1959,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             if r != null and rl != null {
                 if isAgg(r) {
                     let dst = sret ?? fail("a hidden result parameter")
-                    copy(dst, local(rl), r)
+                    give(dst, local(rl), r)
                     termLine("ret ptr null")
                 } else {
                     let v = coerce(load(localPlace(rl, r)), ty(r))
@@ -1984,4 +2072,49 @@ internal fun trapCode(kind: TrapKind): Int = match kind {
     TrapKind.Requirement      -> 6
     TrapKind.Assertion        -> 7
     TrapKind.IndexOutOfRange  -> 8
+}
+
+// The attributes of a call that a Dovy function makes to `symbol` of the C
+// math library: its result depends on its arguments alone. LLVM may compute
+// what is exact by itself, and leaves the others to the library, so that
+// every build gives the same digits.
+fun mathCall(symbol: String): String {
+    let base = if symbol.endsWith("f") then symbol.__slice(0, symbol.byteCount - 1) else symbol
+    return if EXACT_MATH.contains(symbol) or EXACT_MATH.contains(base) then " #12" else " #13"
+}
+
+const EXACT_MATH: List<String> = ["floor", "ceil", "round", "trunc", "fabs", "fma"]
+
+// The aggregates a function is given by address and reads where the caller
+// has them, without a copy of its own: it writes nothing but its own
+// locals, and never those, and calls nothing that could change the
+// caller's. So reading one element of an `Array` reads only that.
+fun readInPlace(func: Function): List<Int> {
+    if func.abi != Abi.Dovy {
+        return []
+    }
+    var kept: List<Int> = []
+    for p in func.params {
+        if isAgg(func.locals[p]) {
+            kept.add(p)
+        }
+    }
+    if kept.isEmpty {
+        return []
+    }
+    for block in func.blocks {
+        for s in block.stmts {
+            let dst = match s.kind {
+                Stmt.Assign(dst, _)                                  -> dst
+                Stmt.Copy(dst, _)                                    -> dst
+                Stmt.Call(null, Callee.Runtime("dovy_rt_retain"), _) -> continue
+                Stmt.Call(_, _, _)                                   -> return []
+            }
+            if dst.deref {
+                return []
+            }
+            kept = kept.filter { it != dst.local }
+        }
+    }
+    return kept
 }

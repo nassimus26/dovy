@@ -1,0 +1,179 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Joins that indexes answer: `select ... from a join b on b.x = a.y where
+// a.z = value`, with an index or a key on the column given and on the column
+// it is joined by. The rows given and the rows they lead on to are read by one
+// call to the engine, without a look at the rest of either table.
+
+import dovydb.*
+
+// One table of such a join.
+internal class PairSide(
+    internal let from: String,
+    internal let alias: String,
+    internal let table: Table,
+    // The entries that lead to its rows.
+    internal let ix: IndexDef,
+    internal let shown: PickedColumns,
+)
+
+internal class PairPlan(
+    // The table whose rows are given by `only`, and the one they lead to.
+    internal let one: PairSide,
+    internal let other: PairSide,
+    internal let only: Expr,
+    // The column of `one` that is looked for in `other`.
+    internal let by: PickedColumns,
+    // A row of `one` is shown also when it leads to none.
+    internal let lone: Bool,
+    // Each value shown: whether it is of `one`, and its place there.
+    internal let places: List<(Bool, Int)>,
+    internal let names: List<String>,
+    internal let types: List<ColumnType>,
+)
+
+// Whether `s` may be such a join.
+internal fun mayBePairs(s: Select): Bool = s.joins.count == 1 and s.from != null and s.filter != null and s.fromArgs == null and not s.distinct and s.groupBy.isEmpty and s.having == null and s.orderBy.isEmpty and s.limit == null and s.offset == null and s.lock == null
+
+extend Session {
+    internal fun pairPlan(t: any StoreTxn, s: Select): Result<PairPlan?, SqlError> {
+        let from = s.from ?? return Ok(null)
+        let filter = s.filter ?? return Ok(null)
+        let j = s.joins[0]
+        if j.args != null or j.alias == s.alias {
+            return Ok(null)
+        }
+        let left = self.plainly(t, from)? ?? return Ok(null)
+        let right = self.plainly(t, j.table)? ?? return Ok(null)
+        // A name that both tables have is refused the ordinary way.
+        let shared = left.columns.filter({ l -> right.columns.any({ it.name == l.name }) }).map({ it.name })
+        let sides = match j.on {
+            Expr.Op("=", args) -> args
+            else               -> return Ok(null)
+        }
+        if namesOne(filter, shared) or sides.any({ namesOne(it, shared) }) or s.items.any({ namesOne(it.expr, shared) }) {
+            return Ok(null)
+        }
+        let (l, r) = (columnOf(sides[0], left, s.alias), columnOf(sides[1], right, j.alias))
+        let leftBy = l ?? columnOf(sides[1], left, s.alias) ?? return Ok(null)
+        let rightBy = (if l != null { r } else { columnOf(sides[0], right, j.alias) }) ?? return Ok(null)
+        if left.columns[leftBy].type != right.columns[rightBy].type {
+            return Ok(null)
+        }
+        let ofLeft = givenTo(filter, left, s.alias)
+        let (column, only) = ofLeft ?? givenTo(filter, right, j.alias) ?? return Ok(null)
+        let isLeft = ofLeft != null
+        let oneIx = self.entriesOf(t, if isLeft { from } else { j.table }, if isLeft { left } else { right }, column)? ?? return Ok(null)
+        let otherIx = self.entriesOf(t, if isLeft { j.table } else { from }, if isLeft { right } else { left }, if isLeft { rightBy } else { leftBy })? ?? return Ok(null)
+        var ofOne = List<Int>()
+        var ofOther = List<Int>()
+        var places = List<(Bool, Int)>()
+        var names = List<String>()
+        var types = List<ColumnType>()
+        for item in s.items {
+            var wanted = List<(Bool, Int, String)>()
+            let star = item.star
+            if star != null {
+                if star != "" and star != s.alias and star != j.alias {
+                    return Ok(null)
+                }
+                if star != j.alias {
+                    for (i, c) in left.columns.indexed() {
+                        wanted.add((true, i, c.name))
+                    }
+                }
+                if star != s.alias {
+                    for (i, c) in right.columns.indexed() {
+                        wanted.add((false, i, c.name))
+                    }
+                }
+            } else {
+                let e = item.expr ?? return Ok(null)
+                let c = columnOf(e, left, s.alias)
+                wanted.add((c != null, c ?? columnOf(e, right, j.alias) ?? return Ok(null), label(item)))
+            }
+            for (onLeft, c, name) in wanted {
+                let isOne = onLeft == isLeft
+                places.add((isOne, if isOne { ofOne.count } else { ofOther.count }))
+                if isOne {
+                    ofOne.add(c)
+                } else {
+                    ofOther.add(c)
+                }
+                names.add(name)
+                types.add((if onLeft { left } else { right }).columns[c].type)
+            }
+        }
+        for (name, tbl, used, joined) in [(from, left, if isLeft { ofOne } else { ofOther }, leftBy), (j.table, right, if isLeft { ofOther } else { ofOne }, rightBy)] {
+            let checked = checkedFor(t, name, tbl)? ?? continue
+            // A column of an extension's type is shown its own way, and
+            // compared so.
+            if used.any({ checked.declared(tbl.columns[it].name) != null }) or checked.declared(tbl.columns[joined].name) != null {
+                return Ok(null)
+            }
+        }
+        let (a, b) = (PairSide(from, s.alias, left, if isLeft { oneIx } else { otherIx }, PickedColumns(left.columns, if isLeft { ofOne } else { ofOther })), PairSide(j.table, j.alias, right, if isLeft { otherIx } else { oneIx }, PickedColumns(right.columns, if isLeft { ofOther } else { ofOne })))
+        let by = if isLeft { PickedColumns(left.columns, [leftBy]) } else { PickedColumns(right.columns, [rightBy]) }
+        // The rows of the right table that a filter gives are never filled up.
+        return Ok(PairPlan(if isLeft { a } else { b }, if isLeft { b } else { a }, only, by, j.left and isLeft, places, names, types))
+    }
+
+    // The table `name` when its rows are kept one by one and as they are.
+    fun plainly(t: any StoreTxn, name: String): Result<Table?, SqlError> {
+        let entry = lift(catalog.find(t, name))? ?? return Ok(null)
+        if entry.model != "table" {
+            return Ok(null)
+        }
+        let tbl = tableNamed(t, name)?
+        return Ok(if tbl.storage != Storage.Rows or tbl.spread != 1 or tbl.key >= 0 or tbl.columns.any({ it.sealing != Sealing.Plain }) { null } else { tbl })
+    }
+
+    // The index or the key that leads from a value of `column` to rows.
+    fun entriesOf(t: any StoreTxn, name: String, tbl: Table, column: Int): Result<IndexDef?, SqlError> {
+        let type = tbl.columns[column].type
+        if type != ColumnType.Integer and type != ColumnType.Text {
+            return Ok(null)
+        }
+        return Ok((spanKeys(t, name, tbl)?).find({ it.column == column }) ?? (indexesOf(t, name)?).find({ it.column == column and it.blind == null and it.spread == 1 }))
+    }
+
+    // The rows of the join, null when it must be read another way.
+    internal fun readPairs(t: any StoreTxn, p: PairPlan, params: List<Datum>): Result<ResultSet?, SqlError> {
+        let one = p.one
+        let v = asKept(givenNow(p.only, params) ?? return Ok(null), one.table.columns[one.ix.column].type) ?? return Ok(null)
+        let low = one.ix.prefix(v)
+        let ix = p.other.ix
+        let by = p.by
+        let found = lift(one.table.rowsPaired(t, low, after(low), SPAN_ROWS, p.other.table, p.lone) { row ->
+            let to = by.read(row)[0]
+            if to.isNull {
+                null
+            } else {
+                let first = ix.prefix(to)
+                (first, after(first))
+            }
+        } ?? return Ok(null))? ?? return Ok(null)
+        var rows = List<List<Datum>>()
+        rows.reserve(found.count)
+        for (a, b) in found {
+            let mine = one.shown.read(a)
+            let theirs = if b.isEmpty { [] } else { p.other.shown.read(b) }
+            var row = List<Datum>()
+            row.reserve(p.places.count)
+            for (isOne, i) in p.places {
+                row.add(if isOne { mine[i] } else if theirs.isEmpty { Datum.Null } else { theirs[i] })
+            }
+            rows.add(row)
+        }
+        return Ok(ResultSet(p.names, p.types, rows, "SELECT ${rows.count}"))
+    }
+}
+
+// Whether `e` is a column named without its table, and its name is one of
+// `names`.
+fun namesOne(e: Expr?, names: List<String>): Bool = match e {
+    Expr.Col("", n) -> names.contains(n)
+    Expr.Op(_, args) -> args.any({ namesOne(it, names) })
+    else -> false
+}

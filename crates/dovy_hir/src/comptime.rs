@@ -597,7 +597,7 @@ impl<'h> Interp<'h> {
                         let pieces = text.split(&**separator).map(|piece| V::Str(piece.into()));
                         Rc::make_mut(list).extend(pieces);
                     }
-                    V::Unit
+                    V::Int(list.len() as i128, IntTy::I64)
                 }
                 "__sortStrings" => {
                     Rc::make_mut(list).sort_by(|a, b| match (a, b) {

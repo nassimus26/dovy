@@ -1,0 +1,205 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The levels of `compress` (17.13): what each writes comes back whole, for
+// data of every kind and of the lengths around the limits of the format, and
+// a higher level gives no more bytes than level 1, or hardly. Streams that zlib
+// wrote are read (fixed and dynamic codes, literals alone, runs), a `limit`
+// is exact at every level, and a broken stream is an error, never a failure.
+
+import compress
+
+// Numbers that repeat from a seed.
+class Dice(var state: u64) {
+    internal fun next(below: Int): Int {
+        state = state ^ (state << 13)
+        state = state ^ (state >> 7)
+        state = state ^ (state << 17)
+        return Int(state % u64(below))
+    }
+}
+
+fun main() {
+    kinds()
+    lengths()
+    fromZlib()
+    limits()
+    broken()
+}
+
+// Data of one kind: words, noise, repeats from near and far, runs, or zeros.
+fun made(kind: Int, n: Int, d: Dice): Bytes {
+    var out: List<u8> = []
+    out.reserve(n + 400)
+    while out.count < n {
+        match kind {
+            0    -> out.addAll(
+                ["tea ", "cake ", "jam ", "and ", "a spoon, "][d.next(5)].bytes().toList(),
+            )
+            1    -> out.add(u8(d.next(256)))
+            2    -> {
+                if out.count > 0 and d.next(5) > 1 {
+                    let back = d.next(min(out.count, 1 << d.next(17))) + 1
+                    for _ in 0..<3 + d.next(300) {
+                        out.add(out[out.count - back])
+                    }
+                } else {
+                    for _ in 0..<1 + d.next(40) {
+                        out.add(u8(d.next(256)))
+                    }
+                }
+            }
+            3    -> {
+                let c = u8(d.next(3))
+                for _ in 0..<1 + d.next(700) {
+                    out.add(c)
+                }
+            }
+            else -> out.add(0)
+        }
+    }
+    return Bytes.of(out.take(n))
+}
+
+fun back(data: Bytes, level: Int): Int {
+    let z = compress.deflateAt(data, level)
+    assert compress.inflate(z).orFail("level $level, ${data.count} bytes") == data
+    // Data that does not compress is stored.
+    assert z.count <= data.count + 5 + 5 * (data.count / 65535)
+    return z.count
+}
+
+fun kinds() {
+    let d = Dice(88172645463325252)
+    for kind in 0..4 {
+        let data = made(kind, 9000, d)
+        let first = back(data, 1)
+        for level in 2..9 {
+            assert back(data, level) <= first + first / 16 + 8, "kind $kind, level $level"
+        }
+        back(data, 0)
+        for level in [-3, 0, 6, 9, 40] {
+            assert compress.gunzip(compress.gzipAt(data, level)).orFail("gzip") == data
+            assert compress.unzlib(compress.zlibAt(data, level)).orFail("zlib") == data
+        }
+    }
+    print("kinds")
+}
+
+fun lengths() {
+    let d = Dice(1)
+    let whole = made(2, 4113, d)
+    for n in [
+        0,
+        1,
+        2,
+        3,
+        4,
+        7,
+        8,
+        9,
+        10,
+        16,
+        17,
+        18,
+        63,
+        64,
+        65,
+        72,
+        73,
+        257,
+        258,
+        259,
+        4095,
+        4096,
+        4097,
+        4104,
+        4105,
+        4113,
+    ] {
+        for level in [0, 1, 3, 5, 8] {
+            back(whole.slice(0, n), level)
+            back(Bytes.zeros(n), level)
+        }
+    }
+    print("lengths")
+}
+
+fun fromZlib() {
+    for (name, hex) in ZLIB {
+        let data = compress.inflate(Bytes.fromHex(hex) ?? fail("not hex")).orFail(name)
+        print("$name ${data.count} ${compress.crc32(data)} ${compress.adler32(data)}")
+    }
+}
+
+fun limits() {
+    let d = Dice(7)
+    for n in [1, 40, 1000, 5000] {
+        let data = made(2, n, d)
+        for level in [0, 1, 6] {
+            let z = compress.deflateAt(data, level)
+            assert compress.inflate(z, limit = n).orFail("exact") == data
+            assert compress.inflate(z, limit = n + 1).orFail("more") == data
+            assert compress.inflate(z, limit = n - 1).ok() == null
+        }
+    }
+    match compress.inflate(compress.deflate(Bytes.zeros(10000)), limit = 9999) {
+        Ok(_)  -> print("read?")
+        Err(e) -> print(e.message)
+    }
+}
+
+// Every beginning of a stream, and streams with a bit or a byte changed.
+fun broken() {
+    let d = Dice(3)
+    var refused = 0
+    var read = 0
+    for (_, hex) in ZLIB {
+        let z = Bytes.fromHex(hex) ?? fail("not hex")
+        for n in 0..<z.count {
+            assert compress.inflate(z.take(n)).ok() == null, "$n bytes"
+        }
+        for _ in 0..<100 {
+            var bytes = z.toList()
+            for _ in 0..d.next(3) {
+                let at = d.next(bytes.count)
+                bytes[at] = if d.next(2) == 0 { bytes[at] ^ (
+                    u8(1) << u8(d.next(8))
+                ) } else { u8(d.next(256)) }
+            }
+            if compress.inflate(Bytes.of(bytes), limit = 100000).ok() == null {
+                refused += 1
+            } else {
+                read += 1
+            }
+        }
+    }
+    print(refused > 50 and read > 0)
+}
+
+// What zlib 1.3 wrote.
+const ZLIB: List<(String, String)> = [
+    (
+        "fixed",
+        "2bc94855282ccd4cce56482aca2fcf5348cbaf50c82acd2d2856c82f4b2d5228014ae72456552aa4e4a75b8379b4516c6068" +
+            "646c626a666e61496d16c328201a0000",
+    ),
+    (
+        "dynamic",
+        "edd4370e84401403508ef28f400ee234e4cc908674fad516ae465fa260b5cdbcca925ddb30344dfb277a9bc9b37836cfe1b9" +
+            "3c8fe7f3025ec88b7831249042063914bc122aa8150db4d0410f038c201e98608645b1c2a6908a1d0e38e1821bb6baa05936" +
+            "5947e9228e914a71522b876925b1170b7deb3eb92fca4515d3efc6a6653baee70761f476d22ff4dc07",
+    ),
+    (
+        "literals",
+        "05c1871582401400b08cf247a097e7341614eb29826d7a93791ce2b11cb7e7d84ce97d8b7dfac469b9de9f915ec314f338c4" +
+            "65fdfbc62e1d56318f433c96e3f61c9b29bd6fb14f9f382dd7fb33d26b98621e87b8ac7fdfd8a5c32ae67188c772dc9e6333" +
+            "a5f72df6e913a7e57a7f467a0d53cce31097f5ef1bbb74584596176555376dd76779515675d3767d96176555376dd7677951" +
+            "5675d3767d96176555376dd76779515675d3767d96176555376dd76779515675d3767d96176555376dd70300000000000000" +
+            "0000000000000000000000000000000000000000000000000000000000c01f",
+    ),
+    (
+        "runs",
+        "4b1c05a360140c7b90040100",
+    ),
+]

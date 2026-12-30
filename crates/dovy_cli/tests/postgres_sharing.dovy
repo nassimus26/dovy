@@ -1,0 +1,223 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Statements of many fibers that share the connections of a pool
+// (`Pool(pipelining = 16)`), against a real server: each fails, is cancelled
+// or loses its connection without a mark on the others.
+
+import postgres
+import sync.{Atomic}
+import postgres.{Config, Pool}
+import sql.{DbError, Rows, SqlValue, Statement}
+
+fun int(n: Int): SqlValue = SqlValue.Integer(n)
+
+fun show(r: Result<Rows, DbError>): String = match r {
+    Ok(x)  -> x.rows.map { it.map { it.show() }.join(",") }.join(";")
+    Err(e) -> "ERR ${e.message}"
+}
+
+fun say(text: String) {
+    print(text)
+}
+
+// Errors of some fibers never reach the others, whatever shares a write.
+fun mixed(pool: Pool) {
+    let bad = Atomic(0)
+    let errors = Atomic(0)
+    {
+        var s: List<Task<Unit>> = []
+        for w in 0..<64 {
+            s.add(async {
+                let db = pool.database()
+                for i in 0..<300 {
+                    let k = w * 1000 + i
+                    match (w + i) % 7 {
+                        0 -> {
+                            match db.query("select 1 / ?::int", [int(0)]) {
+                                Err(e) -> { errors.update { it + 1 } }
+                                _      -> { bad.update { it + 1 } }
+                            }
+                        }
+                        1 -> {
+                            match db.query("select nothing from nowhere", []) {
+                                Err(e) -> { errors.update { it + 1 } }
+                                _      -> { bad.update { it + 1 } }
+                            }
+                        }
+                        2 -> {
+                            // A new text each time.
+                            if show(
+                                db.query("select ?::int + $k", [int(1)]),
+                            ) != "${k + 1}" { bad.update { it + 1 } }
+                        }
+                        3 -> {
+                            let r = db.pipeline(
+                                [
+                                    Statement("select ?::int, 'a'", [int(k)]),
+                                    Statement("select ?::text, null", [SqlValue.Text("é$k")]),
+                                ],
+                            )
+                            match r {
+                                Ok(d)  -> {
+                                    if d[0].rows.rows[0][0].show() != "$k" or d[1].rows.rows[0][0].show() != "'é$k'" { bad.update { it + 1 } }
+                                }
+                                Err(e) -> { bad.update { it + 1 } }
+                            }
+                        }
+                        4 -> {
+                            match db.pipeline([Statement("insert into sharing_t values (?, 'x')", [int(k)]), Statement("insert into sharing_t values (?, 'x')", [int(k)])]) {
+                                Err(e) -> { errors.update { it + 1 } }
+                                _      -> { bad.update { it + 1 } }
+                            }
+                        }
+                        5 -> {
+                            let done = db.transaction<Int> {
+                                db.execute("insert into sharing_tx values (?)", [int(k)])?
+                                let n = show(db.query("select count(*)::int from sharing_tx where id = ?", [int(k)]))
+                                if n != "1" { bad.update { it + 1 } }
+                                if k % 2 == 0 { db.execute("insert into sharing_tx values (?)", [int(k)])? }
+                                Ok(k)
+                            }
+                            if (done.ok() == null) != (k % 2 == 0) { bad.update { it + 1 } }
+                        }
+                        _ -> {
+                            if show(db.query("select x, x % 2 = 0, x::float8 / 2, x::text from generate_series(?::int, ?::int) x", [int(k), int(k + 1)])).split(";").count != 2 { bad.update { it + 1 } }
+                        }
+                    }
+                }
+            })
+        }
+    }
+    say("mixed: ${bad.load()} bad, ${errors.load()} errors; t ${show(pool.database().query("select count(*)::int from sharing_t", []))}; tx odd only ${show(pool.database().query("select bool_and(id % 2 = 1) from sharing_tx", []))}")
+}
+
+fun cancelled(pool: Pool) {
+    let db = pool.database()
+    let r = timeout(100ms) { show(db.query("select pg_sleep(1)", [])) }
+    say("cancelled: ${r ?? "null"}")
+    // One whose turn does not come before it is cancelled is not run.
+    {
+        var s: List<Task<Unit>> = []
+        for i in 0..<(pool.size * 2) {
+            s.add(async { _ = pool.database().query("select pg_sleep(0.4)", []) })
+        }
+        sleep(100ms)
+        let late = timeout(50ms) { show(pool.database().query("insert into sharing_late values (1) returning id", [])) }
+        say("late: ${late ?? "null"}")
+    }
+    say("late rows: ${show(db.query("select count(*)::int from sharing_late", []))}")
+    // Transactions still get a connection under constant load.
+    {
+        var s: List<Task<Unit>> = []
+        let on = Atomic(true)
+        for i in 0..<40 {
+            s.add(async { while on.load() { _ = pool.database().query("select pg_sleep(0.001)", []) } })
+        }
+        sleep(50ms)
+        let got = timeout(3s) { pool.database().transaction<Int> { Ok(1) }.ok() }
+        say("transaction under load: ${got ?? 0}")
+        on.store(false)
+    }
+}
+
+fun lost(pool: Pool) {
+    let good = Atomic(0)
+    let failed = Atomic(0)
+    let wrong = Atomic(0)
+    let on = Atomic(true)
+    {
+        var s: List<Task<Unit>> = []
+        for w in 0..<32 {
+            s.add(async {
+                var i = 0
+                while on.load() {
+                    i += 1
+                    match pool.database().query("select ?::int", [int(i)]) {
+                        Ok(r)  -> { if r.rows[0][0].show() == "$i" { good.update { it + 1 } } else { wrong.update { it + 1 } } }
+                        Err(e) -> { failed.update { it + 1 } }
+                    }
+                }
+            })
+        }
+        let killer = postgres.connect(pool.config).ok() ?? fail("no connection")
+        for _ in 0..<10 {
+            sleep(60ms)
+            _ = killer.query("select count(pg_terminate_backend(pid)) from pg_stat_activity where pid <> pg_backend_pid() and application_name = 'sharing'", [])
+        }
+        on.store(false)
+    }
+    say("lost: some good ${good.load() > 100}, wrong ${wrong.load()}, failed at most 32 a time ${failed.load() <= 330}, open ${pool.open <= pool.size}, idle = open ${pool.idle == pool.open}")
+    say("after: ${show(pool.database().query("select 7", []))}")
+}
+
+fun large(pool: Pool) {
+    let db = pool.database()
+    var many: List<Statement> = []
+    for i in 0..<60000 {
+        many.add(Statement("select ?::int, repeat('x', 1000)", [int(i)]))
+    }
+    let r = timeout(60s) { db.pipeline(many) }
+    match r {
+        null   -> say("large: stuck")
+        Ok(d)  -> say("large: ${d.count} ${d[59999].rows.rows[0][0].show()}")
+        Err(e) -> say("large: ${e.message}")
+    }
+    // The error undoes the rounds before it.
+    var some = List.generate(3000) { Statement("insert into sharing_big values (?)", [int(it)]) }
+    some.add(Statement("select 1 / ?::int", [int(0)]))
+    some.addAll(List.generate(3000) { Statement("insert into sharing_big values (?)", [int(it + 5000)]) })
+    match db.pipeline(some) {
+        Ok(_)  -> say("no error")
+        Err(e) -> say("large: ${e.message}")
+    }
+    say("big: ${show(db.query("select count(*)::int from sharing_big", []))}")
+    let text = "y".repeat(3000000)
+    say("one text: ${show(db.query("select length(?)", [SqlValue.Text(text)]))}")
+    match db.query("select ?::text", [SqlValue.Text(text)]) {
+        Ok(x)  -> say("back: ${x.rows[0][0].show().byteCount}")
+        Err(e) -> say(e.message)
+    }
+}
+
+fun changed(pool: Pool) {
+    let db = pool.database()
+    _ = db.execute("create table sharing_shape (a int)", [])
+    _ = db.execute("insert into sharing_shape values (1)", [])
+    var seen: List<String> = []
+    for _ in 0..<8 { seen.add(show(db.query("select * from sharing_shape", []))) }
+    _ = db.execute("alter table sharing_shape add column b text default 'q'", [])
+    var wrong = 0
+    for _ in 0..<40 { if show(db.query("select * from sharing_shape", [])) != "1,'q'" { wrong += 1 } }
+    say("changed columns: at most one error a connection ${wrong <= pool.size}; now ${show(db.query("select * from sharing_shape", []))}")
+    say(show(db.query("select * from sharing_shape where a in (?)", [SqlValue.Many([int(1), int(2)])])))
+    say(show(db.query("select * from sharing_shape where a in (?)", [SqlValue.Many([])])))
+    say(show(db.query("select ?::int, '?', ?::bool, ?::int8", [int(5), SqlValue.Boolean(true), SqlValue.Null])))
+    say(show(db.query("select ?::int, '?', ?::bool, ?::int8", [int(5), SqlValue.Boolean(false), int(9000000000)])))
+    say(show(db.query("select ?::int2, ?::oid, ?::numeric, 1.5::real, 'nan'::float8", [int(-5), int(4000000000), SqlValue.Real(2.25)])))
+    say(show(db.query("select ?::int4", [int(9000000000)])))
+    say(show(db.query("select ?::int, ?::int", [int(1)])))
+    say(show(db.query("", [])))
+    match db.pipeline([]) { Ok(d) -> say("none: ${d.count}")
+        Err(e) -> say(e.message) }
+    match db.pipeline([Statement("update sharing_shape set a = a + 1", []), Statement("insert into sharing_shape values (4, 'r')", []), Statement("delete from sharing_shape where a > ?", [int(100)])]) {
+        Ok(d)  -> say("counts: ${d.map { it.changed }.join(",")}")
+        Err(e) -> say(e.message)
+    }
+    say(show(db.query("  ( select 3 )", [])))
+    say(show(db.query("show search_path", [])))
+}
+
+fun main() {
+    let config = (Config.url("URL").ok() ?? fail("a bad address")).copy(applicationName = "sharing")
+    let c = postgres.connect(config).ok() ?? fail("no connection")
+    for t in ["t", "tx", "late", "big", "shape"] { _ = c.execute("drop table if exists sharing_$t", []) }
+    for t in ["sharing_t (id int primary key, x text)", "sharing_tx (id int primary key)", "sharing_late (id int)", "sharing_big (id int)"] { _ = c.execute("create table $t", []) }
+    let pool = Pool(config, size = 4, pipelining = 16)
+    mixed(pool)
+    cancelled(pool)
+    lost(pool)
+    large(pool)
+    changed(pool)
+    pool.close()
+}

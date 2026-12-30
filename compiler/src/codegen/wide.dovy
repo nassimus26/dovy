@@ -9,9 +9,11 @@
 //
 // It is worth its second copy where LLVM will compute several turns of a
 // loop at once and the loop runs often: a loop inside another one, whose
-// turn computes floats and stores them, and calls nothing.
+// turn computes floats and stores them, and calls nothing. So is a loop
+// that works on `Simd` values of 32 bytes or more or adds products with
+// one rounding (27.5), which takes a call for each number without FMA.
 
-import mir.{BinOp, Function, MTy, Num, Rvalue, Stmt, Terminator}
+import mir.{BinOp, Callee, Function, Inline, MTy, Num, Operand, Rvalue, Stmt, Terminator, laneSize}
 
 // Whether the processor has AVX2, FMA and BMI, set before `main`.
 internal const WIDE_FLAG = "dovy_rt_wide"
@@ -27,37 +29,127 @@ internal enum Form { Only, Base, Wide }
 // A loop: the block it starts at, and which blocks are in it.
 class Loop(pub head: Int, pub own: List<Bool>)
 
-// Whether `func` has a loop worth compiling twice.
-internal fun worthTwice(func: Function): Bool {
-    // What each block has: arithmetic on floats, a float stored, a call.
-    var computes: List<Bool> = []
-    var stores: List<Bool> = []
-    var calls: List<Bool> = []
+// Whether the assignment `dst = rv` computes 32 bytes or more at once, or
+// a product and a sum with one rounding.
+fun gains(dst: MTy, rv: Rvalue): Bool {
+    let fused = match rv {
+        Rvalue.Fma(_, _, _, _) -> true
+        else                   -> false
+    }
+    return fused or match dst {
+        MTy.Vec(lane, n) -> laneSize(lane) * n >= 32
+        else             -> false
+    }
+}
+
+// Whether `rv` is a product of two variables in 32 bits that wraps: every
+// x86-64 processor takes it for two lanes at a time, one with AVX2 for
+// eight.
+fun product(rv: Rvalue): Bool = match rv {
+    Rvalue.Bin(BinOp.MulWrap, Num.Int(32, _), a, b, _) -> varies(a) and varies(b)
+    else                                               -> false
+}
+
+fun varies(o: Operand): Bool = match o {
+    Operand.Const(_) -> false
+    else             -> true
+}
+
+// What a function does where a loop calls it: whether it computes 32 bytes
+// or more at once, whether it has a product of 32 bits, and whether it is a
+// `part` of the loop, compiled where it is called and calling nothing
+// itself.
+internal value Called(vectors: Bool, products: Bool, part: Bool)
+
+// The most statements of a function that LLVM surely compiles where it is
+// called.
+const SHORT = 8
+
+// Whether `func` is compiled where it is called: it must be, or it is so
+// short that LLVM does it, such as `wrappingMul`.
+internal fun placed(func: Function): Bool = match func.inline {
+    Inline.Always  -> true
+    Inline.Default -> func.blocks.sumOf { it.stmts.count } <= SHORT and called(func).part
+    else           -> false
+}
+
+// What `func`, which is compiled where it is called, does there.
+internal fun called(func: Function): Called {
+    var (wide, times, part) = (false, false, true)
     for b in func.blocks {
-        var (some, kept, called) = (false, false, false)
         for s in b.stmts {
             match s.kind {
                 Stmt.Assign(dst, rv) -> {
+                    wide = wide or gains(dst.ty, rv)
+                    times = times or product(rv)
+                }
+                Stmt.Copy(_, _)      -> {}
+                Stmt.Call(_, _, _)   -> { part = false }
+            }
+        }
+    }
+    return Called(wide, times, part)
+}
+
+// Whether `func` has a loop worth compiling twice; `does` says what the
+// functions it calls do.
+internal fun worthTwice(func: Function, does: (Int) -> Called): Bool {
+    // What each block has: arithmetic on floats, a float stored, a call,
+    // vectors, products of 32 bits.
+    var computes: List<Bool> = []
+    var stores: List<Bool> = []
+    var calls: List<Bool> = []
+    // A call that stays one.
+    var leaves: List<Bool> = []
+    var adds: List<Bool> = []
+    var products: List<Bool> = []
+    for b in func.blocks {
+        var (some, kept, called, left) = (false, false, false, false)
+        var sums = false
+        var times = false
+        for s in b.stmts {
+            match s.kind {
+                Stmt.Assign(dst, rv)    -> {
+                    sums = sums or gains(dst.ty, rv)
+                    times = times or product(rv)
                     some = some or onFloats(rv)
                     kept = kept or (dst.deref and oneFloat(dst.ty))
                 }
-                Stmt.Copy(_, _)      -> {}
-                Stmt.Call(_, _, _)   -> {
+                Stmt.Copy(_, _)         -> {}
+                Stmt.Call(_, callee, _) -> {
+                    let of = match callee {
+                        Callee.Func(f) -> does(f)
+                        else           -> Called(false, false, false)
+                    }
                     called = true
+                    left = left or not of.part
+                    sums = sums or of.vectors
+                    times = times or of.products
                 }
             }
         }
         computes.add(some)
         stores.add(kept)
         calls.add(called)
+        leaves.add(left)
+        adds.add(sums)
+        products.add(times)
     }
-    if not computes.contains(true) or not stores.contains(true) {
+    let some = adds.contains(true)
+    if not some and not products.contains(true) and (
+        not computes.contains(true) or not stores.contains(true)
+    ) {
         return false
     }
     let all = loops(func)
+    if some and (all.any { both(it.own, adds) }) {
+        return true
+    }
     for i in 0..<all.count {
         let one = all[i]
-        if not both(one.own, computes) or not both(one.own, stores) or both(one.own, calls) {
+        let integers = both(one.own, products) and not both(one.own, leaves)
+        let floats = both(one.own, computes) and both(one.own, stores) and not both(one.own, calls)
+        if not integers and not floats {
             continue
         }
         var inside = false
@@ -67,7 +159,7 @@ internal fun worthTwice(func: Function): Bool {
             inside = inside or (j != i and one.own[other.head])
             around = around or (j != i and other.own[one.head])
         }
-        if around and not inside {
+        if (integers or around) and not inside {
             return true
         }
     }

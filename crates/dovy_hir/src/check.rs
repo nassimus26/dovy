@@ -5880,6 +5880,7 @@ impl<'a> BodyCk<'a> {
         let fn_ty = self.cx.hir.funcs[ctor.0 as usize].params.first()?.ty;
         let bindings: Vec<_> = generics.into_iter().zip(tr.args.iter().copied()).collect();
         let fn_ty = self.cx.hir.subst(fn_ty, &bindings);
+        self.cx.hir.lambda_classes_unused.remove(&adt);
         let f = self.lambda(node, Expect::Ty(fn_ty));
         let ty = self.cx.hir.app(adt, tr.args.clone());
         let call =

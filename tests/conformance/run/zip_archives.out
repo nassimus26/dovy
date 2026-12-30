@@ -17,7 +17,7 @@ z64/big.txt file 340/24 method 8 mode 384 at 315532800
 Err(CompressError(detail=zip: stored.txt fails its CRC-32))
 Err(CompressError(detail=zip: not a zip archive (no end of central directory)))
 top/ dir 0/0 method 0 mode 493 at 1700000000
-top/long.txt file 600/24 method 8 mode 420 at 1700000000
+top/long.txt file 600/23 method 8 mode 420 at 1700000000
 raw.bin file 3/3 method 0 mode 420 at 1700000000
 true
 3

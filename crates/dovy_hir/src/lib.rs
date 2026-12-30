@@ -608,6 +608,9 @@ pub struct Hir {
     /// The generated equality of each class that derives `Eq` (with
     /// `@Data` or `@Derive(Eq, Hash)`): `__eq(other)`, and its `hash()`.
     pub eq_methods: std::collections::HashMap<AdtId, (FuncId, FuncId)>,
+    /// The hidden classes of traits a lambda can implement (chapter 5.3),
+    /// without those of which some lambda makes an instance.
+    pub lambda_classes_unused: std::collections::HashSet<AdtId>,
     /// The generated `compare(other)` of each type with `@Derive(Ord)`.
     pub ord_methods: std::collections::HashMap<AdtId, FuncId>,
     /// The expansions of the reflective members a call finds through a
@@ -1429,6 +1432,17 @@ impl Hir {
         }
     }
 
+    /// How many lanes the vector type `ty` has.
+    pub fn lanes(&self, ty: Ty) -> Option<u32> {
+        match self.adt_of(ty) {
+            Some((id, args)) if Some(id) == self.simd => match args[1] {
+                Ty::Size(n) => Some(n),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub fn derives_eq(&mut self, ty: Ty) -> bool {
         self.derives_eq_in(ty, &mut Vec::new())
     }
@@ -1785,6 +1799,23 @@ pub struct Known {
 impl Body {
     pub fn expr(&self, id: ExprId) -> &Expr {
         &self.exprs[id.0 as usize]
+    }
+
+    /// The one expression the body of a function gives back, if it is one.
+    pub fn single(&self) -> Option<ExprId> {
+        let mut e = self.root?;
+        loop {
+            match &self.expr(e).kind {
+                ExprKind::Block { stmts, tail: Some(t) } if stmts.is_empty() => e = *t,
+                ExprKind::Block { stmts, tail: None } => match &stmts[..] {
+                    [Stmt::Expr(x)] => e = *x,
+                    _ => return None,
+                },
+                ExprKind::Block { .. } => return None,
+                ExprKind::Return(Some(v)) => e = *v,
+                _ => return Some(e),
+            }
+        }
     }
 
     pub fn local(&self, id: LocalId) -> &LocalDef {

@@ -41,7 +41,7 @@ impl FnLower<'_, '_> {
         depths: &mut HashMap<hir::LocalId, usize>,
         found: &mut HashSet<hir::LocalId>,
     ) {
-        if let Some((l, _)) = self.text_byte(e)
+        if let Some((l, ..)) = self.text_byte(e)
             && depth > depths.get(&l).copied().unwrap_or(0)
         {
             found.insert(l);
@@ -66,13 +66,15 @@ impl FnLower<'_, '_> {
         }
     }
 
-    /// The variable and the index of `s.byteAt(index)`, `s` a String.
-    fn text_byte(&self, e: ExprId) -> Option<(hir::LocalId, ExprId)> {
+    /// The variable and the index of `s.byteAt(index)`, `s` a String, or of
+    /// `s.__byte(index)`, the same byte as an `Int` (true).
+    fn text_byte(&self, e: ExprId) -> Option<(hir::LocalId, ExprId, bool)> {
         let ExprKind::Call { func, receiver: Some(r), ref args, .. } = self.body.expr(e).kind else { return None };
         let ExprKind::Local(l) = self.body.expr(r).kind else { return None };
         let [(_, index)] = args.as_slice() else { return None };
-        (self.local_tys[l.0 as usize] == Ty::Str && self.l.hir.func(func).name == "String.byteAt")
-            .then_some((l, *index))
+        let name = self.l.hir.func(func).name.as_str();
+        let whole = name == "String.__byte";
+        (self.local_tys[l.0 as usize] == Ty::Str && (whole || name == "String.byteAt")).then_some((l, *index, whole))
     }
 
     /// Finds the bytes of `l`, which has just got its value.
@@ -88,7 +90,7 @@ impl FnLower<'_, '_> {
 
     /// `s.byteAt(i)` for a string whose bytes are found already.
     pub(super) fn read_text(&mut self, e: ExprId) -> Option<Val> {
-        let (l, index) = self.text_byte(e)?;
+        let (l, index, whole) = self.text_byte(e)?;
         let data = *self.text_data.get(&l)?;
         let slot = self.locals[l.0 as usize]?;
         let index = self.expr(index);
@@ -101,6 +103,10 @@ impl FnLower<'_, '_> {
         let at = self.compute(MTy::Ptr, Rvalue::Offset(Operand::Copy(Place::local(data, MTy::Ptr)), index, 1));
         let at = self.ptr_local(at);
         let byte = Operand::Copy(Place { base: Base::Deref(at), offset: 0, ty: MTy::I8 });
+        if whole {
+            let (from, to) = (Num::Int { bits: 8, signed: false }, Num::Int { bits: 64, signed: true });
+            return Some(Val::Op(self.compute(MTy::I64, Rvalue::Cast { from, to, value: byte, site })));
+        }
         Some(Val::Op(self.compute(MTy::I8, Rvalue::Use(byte))))
     }
 }

@@ -116,6 +116,9 @@ const BINARY: i64 = 1;
 const DIRECT: i64 = 2;
 const SECRET: i64 = 4;
 const LENT: i64 = 8;
+/// On what is sent: it may leave with what the other ready fibers send
+/// ([`fiber::let_ready_go_first`]).
+const TOGETHER: i64 = 16;
 const DIRECT_ALIGN: usize = 4096;
 
 /// `IoErrorKind` in the package, counted from 1.
@@ -147,6 +150,8 @@ pub(crate) struct Job {
     direct: bool,
     /// `b` is the program's own bytes: no NUL after them, and not to free.
     lent: bool,
+    /// Whether what is sent may leave with what other fibers send.
+    pub(crate) together: bool,
     /// The block of the string `out` is in, or null when `out` is a buffer
     /// ([`Job::string_room`]).
     string: *mut u8,
@@ -171,6 +176,7 @@ impl Job {
             binary: true,
             direct: false,
             lent: false,
+            together: false,
             string: core::ptr::null_mut(),
             kept_only: false,
         }
@@ -412,6 +418,7 @@ pub(crate) fn own_file(op: i64, path: &[u8], data: &[u8], result: &mut dyn FnMut
         binary: true,
         direct: false,
         lent: false,
+        together: false,
         string: core::ptr::null_mut(),
         kept_only: false,
     };
@@ -593,6 +600,33 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
             Recorded::Computed => {}
         }
     }
+    // The two steps of every small request to a server, without the memory
+    // that other operations keep their arguments and results in.
+    let (mut b, mut flags) = (b, flags);
+    if op == crate::net::READ_OP && noted.is_none() && !crate::record::on() {
+        if let Some((status, text)) = crate::net::read_small(a) {
+            count_io(op, text.len, 0);
+            // SAFETY: `out` is writable.
+            unsafe { out.write(text) };
+            fiber::set_fs_status(status);
+            return;
+        }
+    } else if op == crate::net::WRITE_OP && !b.is_empty() && noted.is_none() && !crate::record::on() {
+        if flags & TOGETHER != 0 {
+            fiber::let_ready_go_first();
+            flags -= TOGETHER;
+        }
+        let (status, sent) = crate::net::send_small(a, b);
+        if status != 0 || sent == b.len() {
+            count_io(op, 0, sent);
+            // SAFETY: `out` is writable.
+            unsafe { out.write(Str { ptr: core::ptr::null(), len: 0 }) };
+            fiber::set_fs_status(status);
+            return;
+        }
+        count_io(op, 0, sent);
+        b = &b[sent..];
+    }
     let mut job = Job {
         op,
         a: c_copy(a),
@@ -605,6 +639,7 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
         binary: flags & BINARY != 0 || crate::net::binary(op) || crate::crypto::owns(op),
         direct: flags & DIRECT != 0,
         lent: flags & LENT != 0,
+        together: flags & TOGETHER != 0,
         string: core::ptr::null_mut(),
         kept_only: false,
     };
@@ -1436,17 +1471,49 @@ mod imp {
     /// and back. Pipes, sockets and terminals may wait for a reader, so
     /// they still go to an I/O thread. False when the write was not run.
     pub fn write_inline(job: &mut Job) -> bool {
-        let Some((_, _, _, mode, mode_n, _, _)) = STAT_LAYOUT else { return false };
         let [fd, _] = numbers::<2>(job.a);
         let Ok(fd) = c_int::try_from(fd) else { return false };
-        let mut buf = [0u8; 256];
-        // SAFETY: `buf` is larger than any `struct stat` of STAT_LAYOUT.
-        if unsafe { fstat(fd, buf.as_mut_ptr()) } != 0 || field(&buf, mode, mode_n) & 0o170000 != 0o100000 {
+        if kind_of(fd) != Some(0o100000) {
             return false;
         }
         // SAFETY: `fd` is a descriptor the package opened.
         unsafe { on_fd(job) };
         true
+    }
+
+    /// The kind of file `fd` is (`S_IFMT` of its mode), `None` when the system
+    /// does not say.
+    ///
+    /// Linux is asked for the kind alone. Since 6.13 a question about a
+    /// file's times makes the next write give it a new one, which the next
+    /// `fdatasync` then writes to disk beside the data: a log that was asked
+    /// before each write took two writes for each sync, not one.
+    fn kind_of(fd: c_int) -> Option<u64> {
+        #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")))]
+        {
+            use core::ffi::c_long;
+            unsafe extern "C" {
+                fn syscall(number: c_long, ...) -> c_long;
+            }
+            const STATX: c_long = if cfg!(target_arch = "x86_64") { 332 } else { 291 };
+            const AT_EMPTY_PATH: c_long = 0x1000;
+            const STATX_TYPE: c_long = 1;
+            // `struct statx` has 256 bytes, its mode two at 28.
+            let mut buf = [0u64; 32];
+            // SAFETY: `buf` is a `struct statx`, and the path is empty.
+            let done =
+                unsafe { syscall(STATX, fd as c_long, c"".as_ptr(), AT_EMPTY_PATH, STATX_TYPE, buf.as_mut_ptr()) };
+            if done == 0 {
+                return Some(((buf[3] >> 32) & 0o170000) as u64);
+            }
+        }
+        let (_, _, _, mode, mode_n, _, _) = STAT_LAYOUT?;
+        let mut buf = [0u8; 256];
+        // SAFETY: `buf` is larger than any `struct stat` of STAT_LAYOUT.
+        if unsafe { fstat(fd, buf.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        Some((field(&buf, mode, mode_n) & 0o170000) as u64)
     }
 
     /// Run the read `job` (`READ_FD` or `READ_AT`) on the calling carrier as
