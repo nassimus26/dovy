@@ -1503,6 +1503,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             // Whatever ends this fiber, who waits for its answer gets none.
             use over = SyncOver(done)
             var open: File? = null
+            let room = LogRoom()
             var ready: SyncJob? = null
             while true {
                 let job = ready ?? jobs.receive() ?? break
@@ -1510,6 +1511,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 if open?.path != job.path {
                     open?.close()
                     open = null
+                    room.end = 0
                 }
                 if job.path == "" {
                     done.send(SyncEnd(null))
@@ -1524,7 +1526,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                     }
                 }
                 open = file
-                let end = writeAndSync(file, job.write)
+                let end = writeAndSync(file, job.write, room)
                 // The disk goes on at once; the engine hears of it beside.
                 ready = if end.problem == null { next.take() } else { null }
                 done.send(end)
@@ -2770,11 +2772,41 @@ internal value SyncJob(internal path: String, internal direct: Bool, internal wr
 // everything was written.
 internal value SyncEnd(internal problem: IoError?, internal unwritten: Bool = false)
 
-internal fun writeAndSync(file: File, write: LogWrite?): SyncEnd {
+// Up to where the segment being written holds zeros for the records to
+// come, written and synced.
+internal class LogRoom() {
+    internal var end = 0
+}
+
+// So many zeros are written behind a small write that goes past them. A
+// sync of a file that grew writes its new size after its bytes, which are
+// two writes of the disk, one after the other; a sync of bytes that are
+// there already is one. Recovery takes zeros for the end of the log.
+internal const ROOM_BYTES: Int = 262144
+// A write of so much makes no room: two writes of the disk cost it little,
+// and the zeros would.
+internal const ROOM_MOST: Int = 65536
+
+internal fun writeAndSync(file: File, write: LogWrite?, room: LogRoom): SyncEnd {
     if write != null {
-        match file.writeBytesAt(write.offset, write.bytes) {
-            Ok(_) -> {}
-            Err(e) -> return SyncEnd(e, unwritten = true)
+        let end = write.offset + write.bytes.count
+        var written = false
+        if end > room.end and write.bytes.count < ROOM_MOST {
+            let all = ByteBuffer(capacity = write.bytes.count + ROOM_BYTES)
+            all.addBytes(write.bytes)
+            all.addBytes(Bytes.zeros(ROOM_BYTES))
+            // When there is no space for the zeros there may be for the
+            // records.
+            written = file.writeBytesAt(write.offset, all.toBytes()).ok() != null
+            if written {
+                room.end = end + ROOM_BYTES
+            }
+        }
+        if not written {
+            match file.writeBytesAt(write.offset, write.bytes) {
+                Ok(_) -> {}
+                Err(e) -> return SyncEnd(e, unwritten = true)
+            }
         }
     }
     return SyncEnd(match file.syncData() { Ok(_) -> null, Err(e) -> e })
