@@ -5530,10 +5530,7 @@ review, and two of its findings were withdrawn). State:
     pack,plan,sums}.dovy`, `bench/zlib`). DEFLATE, zlib and gzip written
     again, with levels 0 to 9 and no `unsafe`. Both compilers prove the
     places of `Simd.load` and `store` (32.9) and make a list unique once
-    before a loop that only reads and writes it. An aggregate parameter that
-    a function only reads is read where the caller has it (`read_in_place` in
-    both code generators): an element of an `Array` cost a copy of the whole
-    array before. Proved: the accesses of the
+    before a loop that only reads and writes it. Proved: the accesses of the
     hot loops are in range. Tested only: that the format is right, by
     exchange with zlib in both directions and by broken streams. The
     comparison and its figures: `bench/zlib/README.md`. Results:
