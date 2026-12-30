@@ -542,9 +542,9 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         while true {
             p.expectSym("(")?
             var row = List<Expr>()
-            row.add(expr(p)?)
+            row.add(given(p)?)
             while p.eatSym(",") {
-                row.add(expr(p)?)
+                row.add(given(p)?)
             }
             p.expectSym(")")?
             rows.add(row)
@@ -1620,6 +1620,30 @@ internal fun tableAlias(p: Parser, table: String): String {
         else -> {}
     }
     return table
+}
+
+// A value of a row of `insert`, most often a constant alone.
+fun given(p: Parser): Result<Expr, SqlError> {
+    match p.peekAt(1) {
+        Tok.Sym(s) if s == "," or s == ")" -> match p.peek() {
+            Tok.Str(s) -> {
+                _ = p.next()
+                p.tall = 0
+                return Ok(Expr.Lit(Datum.S(s)))
+            }
+            Tok.Num(n) -> {
+                let whole = n.toInt()
+                if whole != null {
+                    _ = p.next()
+                    p.tall = 0
+                    return Ok(Expr.Lit(Datum.I(whole)))
+                }
+            }
+            else       -> {}
+        }
+        else -> {}
+    }
+    return expr(p)
 }
 
 internal fun expr(p: Parser): Result<Expr, SqlError> {

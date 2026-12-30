@@ -178,14 +178,16 @@ internal class Wire(internal tcp: TcpStream) {
     // client has gone.
     internal fun fill(count: Int): Bool {
         while buffer.count - at < count {
+            // More at once for a long message.
+            let size = min(max(count - (buffer.count - at), 65536), 262144)
             let s = secure
             let got = if s != null {
-                match s.read(65536) {
+                match s.read(size) {
                     Ok(b) -> b
                     Err(_) -> return false
                 }
             } else {
-                match tcp.read(65536) {
+                match tcp.read(size) {
                     Ok(b) -> b
                     Err(_) -> return false
                 }
@@ -527,7 +529,8 @@ pub fun splitStatements(text: String): List<String> {
         }
         i += 1
     }
-    let last = b.slice(start, b.count).decodeUtf8() ?? ""
+    // Most often one statement, whose text needs no copy.
+    let last = if start == 0 { text } else { b.slice(start, b.count).decodeUtf8() ?? "" }
     if last.trim() != "" {
         out.add(last)
     }
