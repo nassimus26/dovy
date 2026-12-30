@@ -146,10 +146,11 @@ pub fn counts(rt: RuntimeFn) -> bool {
 
 /// The blocks of `func` that call the runtime to count a reference, where
 /// others change the count in place: a failure's way out, and what a long
-/// function does outside its loops. A count written in place is many times
+/// function, or the one the program starts with (`once`), does outside its
+/// loops. A count written in place is many times
 /// the code of a call: with all of them in place, a server took half as
 /// long again to optimize, and its machine code was 8 MB instead of 5.
-pub fn seldom(func: &Function) -> Vec<bool> {
+pub fn seldom(func: &Function, once: bool) -> Vec<bool> {
     let n = func.blocks.len();
     let mut out = vec![true; n];
     let mut left = vec![0];
@@ -163,7 +164,7 @@ pub fn seldom(func: &Function) -> Vec<bool> {
             _ => {}
         }
     }
-    if func.blocks.iter().map(|b| b.stmts.len()).sum::<usize>() > LONG {
+    if once || func.blocks.iter().map(|b| b.stmts.len()).sum::<usize>() > LONG {
         let loops = loops(func);
         for (b, called) in out.iter_mut().enumerate() {
             *called |= !loops.iter().any(|(_, own)| own[b]);

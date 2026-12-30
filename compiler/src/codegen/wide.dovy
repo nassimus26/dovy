@@ -214,10 +214,11 @@ internal fun counts(rt: String): Bool = match rt {
 
 // The blocks of `func` that call the runtime to count a reference, where
 // others change the count in place: a failure's way out, and what a long
-// function does outside its loops. A count written in place is many times
+// function, or the one the program starts with (`once`), does outside its
+// loops. A count written in place is many times
 // the code of a call: with all of them in place, a server took half as
 // long again to optimize, and its machine code was 8 MB instead of 5.
-internal fun seldom(func: Function): List<Bool> {
+internal fun seldom(func: Function, once: Bool): List<Bool> {
     var out: List<Bool> = []
     var statements = 0
     for b in func.blocks {
@@ -239,7 +240,7 @@ internal fun seldom(func: Function): List<Bool> {
             }
         }
     }
-    if statements > LONG {
+    if once or statements > LONG {
         let all = loops(func)
         for b in 0..<out.count {
             if not all.any({ it.own[b] }) {

@@ -2278,7 +2278,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
             }
         }
         self.term_line("br label %b0".into());
-        let seldom = wide::seldom(func);
+        let seldom = wide::seldom(func, self.m.program.entry == Some(dovy_mir::FuncId(self.index)));
         for (i, block) in func.blocks.iter().enumerate() {
             self.start(&format!("b{i}"));
             self.counts_called = seldom[i];
