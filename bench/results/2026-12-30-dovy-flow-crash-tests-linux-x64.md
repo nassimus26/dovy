@@ -54,12 +54,16 @@ Repaired before these figures, in 5 rounds before them and earlier ones:
 - On MySQL, a limit of 5 let 6 steps run at once for a moment.
 - A step whose program died three times in a row failed as if it had failed by itself.
 
+## Again, with the last changes of 0.5.7
+
+The same tests with the seeds 4 and 5, after Dovy-DB's reads through an index became faster on a cluster: 561 programs killed, 29 cut off, 78 databases killed. All pass. The two rounds in which a cluster loses its nodes took 72 and 145 s, against 226 to 341 s in four rounds before.
+
 ## What was not tried
 
 - Several real machines: the "machines" are network namespaces of one, so the network between them is fast.
 - macOS and Windows.
 - The switch of PostgreSQL to its standby is done by the test, not by a tool for it. MySQL with a standby was not tried.
-- A flow on a Dovy-DB cluster is slow here, about 5 steps a second, with three database nodes and three programs on 4 cores.
+- Speed on a Dovy-DB cluster with a processor for each node. Here three nodes and three programs share 4 cores, and do about 8 steps a second.
 
 ## Run it
 
