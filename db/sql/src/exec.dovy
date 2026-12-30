@@ -643,10 +643,10 @@ internal fun castTo(v: Datum, type: String): Result<Datum, SqlError> {
     }
 }
 
-// The time functions, which read the clock: PostgreSQL's text for them,
-// in UTC.
 const IDLE: String = "idle_in_transaction_session_timeout"
 
+// The time functions, which read the clock: PostgreSQL's text for them,
+// in UTC.
 internal fun isClock(name: String): Bool = name == "now" or name == "current_timestamp" or name == "localtimestamp" or name == "current_date" or name == "current_time" or name == "localtime" or name == "clock_timestamp" or name == "statement_timestamp" or name == "transaction_timestamp"
 
 internal fun clockCall(name: String, at: Instant? = null): Datum? {
@@ -1087,7 +1087,6 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     // limit.
     pub fun idleLimit(): Duration? {
         if txn == null {
-            idleHere = null
             return null
         }
         let set = spanOf(idleHere ?? (parameters[IDLE] ?? return null)) ?? return null
@@ -1467,6 +1466,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 level = requested ?? isolation
                 fresh = true
                 txn = begun(level)
+                idleHere = null
                 failed = false
                 savepoints = []
                 endDeferred()
