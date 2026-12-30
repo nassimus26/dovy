@@ -75,81 +75,101 @@ Already using Kafka clients? Keep them.
 Change the address, and your code stays the same.
 
 20
-00:01:06,699 --> 00:01:11,147
-When the broker says yes, your message is already on disk, on most of its copies.
+00:01:06,699 --> 00:01:10,109
+Too many messages for one reader? Start more copies of your service,
 
 21
-00:01:11,444 --> 00:01:14,110
-So a power cut takes nothing that was confirmed.
+00:01:10,109 --> 00:01:11,461
+and they share the work.
 
 22
-00:01:15,662 --> 00:01:20,374
-A machine dies. Another one takes over, and every confirmed message is still there.
+00:01:11,759 --> 00:01:14,388
+One of them stops? The others take over its part,
 
 23
-00:01:20,672 --> 00:01:24,579
-If the machine does not come back, its copies are made again on the others.
+00:01:14,388 --> 00:01:16,415
+from the last message it confirmed.
 
 24
-00:01:26,210 --> 00:01:30,269
-Need more room? Add a machine. It takes its share of the copies by itself,
+00:01:17,943 --> 00:01:22,391
+When the broker says yes, your message is already on disk, on most of its copies.
 
 25
-00:01:30,269 --> 00:01:32,666
-while everyone keeps reading and writing.
+00:01:22,688 --> 00:01:25,354
+So a power cut takes nothing that was confirmed.
 
 26
-00:01:34,213 --> 00:01:37,360
-A service crashes in the middle of its work, and starts again.
+00:01:26,905 --> 00:01:31,617
+A machine dies. Another one takes over, and every confirmed message is still there.
 
 27
-00:01:37,658 --> 00:01:41,333
-With transactions, every message counts, and counts only once.
+00:01:31,915 --> 00:01:35,822
+If the machine does not come back, its copies are made again on the others.
 
 28
-00:01:42,976 --> 00:01:47,197
-You choose how long messages are kept: seven days, a year, or forever.
+00:01:37,453 --> 00:01:41,512
+Need more room? Add a machine. It takes its share of the copies by itself,
 
 29
-00:01:47,495 --> 00:01:50,257
-A new service can start from the oldest message kept.
+00:01:41,512 --> 00:01:43,909
+while everyone keeps reading and writing.
 
 30
-00:01:50,555 --> 00:01:53,222
-And old messages can move to cheap storage,
+00:01:45,456 --> 00:01:48,603
+A service crashes in the middle of its work, and starts again.
 
 31
-00:01:53,222 --> 00:01:56,224
-such as S3. Your services read them as before.
+00:01:48,901 --> 00:01:52,576
+With transactions, every message counts, and counts only once.
 
 32
-00:01:57,758 --> 00:02:01,345
-One program to run on each machine, with nothing else beside it.
+00:01:54,219 --> 00:01:58,440
+You choose how long messages are kept: seven days, a year, or forever.
 
 33
-00:02:01,643 --> 00:02:04,350
-Use it alone, or together with Dovy-DB.
+00:01:58,738 --> 00:02:01,500
+A new service can start from the oldest message kept.
 
 34
-00:02:05,992 --> 00:02:10,902
-Dovy-Broker is one block of a whole ecosystem, all built on the Dovy language.
+00:02:01,798 --> 00:02:04,465
+And old messages can move to cheap storage,
 
 35
-00:02:11,199 --> 00:02:15,883
-Dovy-DB keeps every kind of data, and Dovy-Cache answers Redis clients.
+00:02:04,465 --> 00:02:07,467
+such as S3. Your services read them as before.
 
 36
-00:02:16,181 --> 00:02:20,144
-Dovy-AI trains the models, and Dovy-UI draws the screens.
+00:02:09,001 --> 00:02:12,588
+One program to run on each machine, with nothing else beside it.
 
 37
-00:02:20,491 --> 00:02:23,682
-One single language, from the screen all the way to the data.
+00:02:12,886 --> 00:02:15,593
+Use it alone, or together with Dovy-DB.
 
 38
-00:02:25,404 --> 00:02:28,170
-Dovy-Broker. Your messages, safe and in order.
+00:02:17,235 --> 00:02:22,145
+Dovy-Broker is one block of a whole ecosystem, all built on the Dovy language.
 
 39
-00:02:28,418 --> 00:02:30,608
+00:02:22,442 --> 00:02:27,126
+Dovy-DB keeps every kind of data, and Dovy-Cache answers Redis clients.
+
+40
+00:02:27,424 --> 00:02:30,539
+Dovy-Flow runs your background and scheduled jobs.
+
+41
+00:02:30,836 --> 00:02:34,799
+Dovy-AI trains the models, and Dovy-UI draws the screens.
+
+42
+00:02:35,146 --> 00:02:38,336
+One single language, from the screen all the way to the data.
+
+43
+00:02:40,086 --> 00:02:42,852
+Dovy-Broker. Your messages, safe and in order.
+
+44
+00:02:43,100 --> 00:02:45,291
 Try it today, at dovy.cc.
