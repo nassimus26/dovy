@@ -1907,7 +1907,14 @@ pub fun __setEquals<T: Hash>(a: Set<T>, b: Set<T>): Bool {
 }
 
 /// Whether an element equals `element`.
-pub fun List<T>.contains<T: Eq>(element: T): Bool = any { it == element }
+pub fun List<T>.contains<T: Eq>(element: T): Bool {
+    for e in self {
+        if e == element {
+            return true
+        }
+    }
+    return false
+}
 
 /// The position of the first element equal to `element`, or null.
 pub fun List<T>.indexOf<T: Eq>(element: T): Int? {

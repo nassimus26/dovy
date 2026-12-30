@@ -116,6 +116,7 @@ fun append(item: Plain, queue: Plain?): Plain {
 
 // The write in the middle takes away what `last` was read from.
 fun cut(head: Plain): String {
+    let name = head.name
     var last: Plain? = null
     var at: Plain? = head
     while true {
@@ -127,7 +128,7 @@ fun cut(head: Plain): String {
             print("  cut before ${last?.name ?? ""}")
         }
     }
-    return head.name
+    return name
 }
 
 // Removes the last but one: `before` starts as null.
