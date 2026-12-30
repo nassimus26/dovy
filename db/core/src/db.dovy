@@ -350,6 +350,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     internal var owed = 0
     // What readers find without asking (rows.dovy), when there are some.
     internal var rows: RowCache? = null
+    internal let asked = SpansAsked()
     // The catalog as readers hold it.
     internal var catalogs: CatalogCache? = null
     // Records were written that no sync, ended or running, covers.
@@ -1760,6 +1761,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             // Before a row of a changed table can be read: who reads one
             // without a lock asks afterwards whether the catalog changed.
             catalogs?.changed(-1)
+            rows?.dropSpans()
         }
         if not h.changes.isEmpty {
             rows?.changed(h.changes, objectKeys.entries.isEmpty)

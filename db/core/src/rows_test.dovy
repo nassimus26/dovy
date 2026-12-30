@@ -83,3 +83,106 @@ test "readers of two keys never see half of a commit, and a reader sees what it 
     assert wrong.load() == 0
     db.close()
 }
+
+test "the rows an index names are held, and follow every commit" {
+    let db = Database.open(spot("span")).must()
+    let low = "I/x/7".bytes()
+    let high = after(low)
+    let base = "R/t/".bytes()
+    db.transact { t ->
+        for i in 1..3 {
+            t.put(low.add(beKey(i)), Bytes.empty())?
+            t.put(base.add(beKey(i)), "row $i".bytes())?
+        }
+        Ok(Unit)
+    }.must()
+    fun now(): List<String?> {
+        let r = db.beginTxn(Isolation.ReadCommitted)
+        let v = r.kvValuesNamed(low, high, base, 100, false, true, false)?.must()
+        let n = r.kvScanPart(low, high, 100, false)?.must()
+        r.txnRollback()
+        assert n?.0?.count == v?.rows?.count
+        assert v?.reached == high
+        return (v?.rows ?? []).map({ it.1.decodeUtf8() })
+    }
+    let all: List<String?> = ["row 1", "row 2", "row 3"]
+    assert now() == all
+    assert now() == all
+    let calls = db.engineCalls()
+    assert now() == all
+    // Asking for the count is a call itself.
+    assert db.engineCalls() - calls == 1
+    db.transact { t -> t.put(base.add(beKey(2)), "two".bytes()) }.must()
+    let two: List<String?> = ["row 1", "two", "row 3"]
+    assert now() == two
+    db.transact { t ->
+        t.put(low.add(beKey(4)), Bytes.empty())?
+        t.put(base.add(beKey(4)), "row 4".bytes())
+    }.must()
+    let four: List<String?> = ["row 1", "two", "row 3", "row 4"]
+    assert now() == four
+    assert now() == four
+    let open = db.beginTxn(Isolation.ReadCommitted)
+    open.kvPut(low.add(beKey(5)), Bytes.empty()).must()
+    open.kvPut(base.add(beKey(5)), "row 5".bytes()).must()
+    assert open.kvValuesNamed(low, high, base, 100, false, true, false)?.must()?.rows?.count == 5
+    assert now() == four
+    open.txnRollback()
+    db.transact { t ->
+        for i in 1..4 {
+            t.delete(low.add(beKey(i)))?
+            t.delete(base.add(beKey(i)))?
+        }
+        Ok(Unit)
+    }.must()
+    assert now() == List<String?>()
+    assert now() == List<String?>()
+    db.close()
+}
+
+fun writeTwo(t: any Kv, low: Bytes, base: Bytes, n: Int): Result<Unit, DbError> {
+    for i in [n, n + 1] {
+        t.kvPut(low.add(beKey(i)), Bytes.empty())?
+        t.kvPut(base.add(beKey(i)), "$n".bytes())?
+    }
+    return Ok(Unit)
+}
+
+test "a reader of an index never sees half of a commit" {
+    let db = Database.open(spot("spanrace")).must()
+    let low = "I/x/7".bytes()
+    let high = after(low)
+    let base = "R/t/".bytes()
+    let wrong = Atomic<Int>(0)
+    let stop = Atomic<Bool>(false)
+    // Two rows that always hold the same, under ids that move.
+    db.runStep({ kv -> writeTwo(kv, low, base, 0) }).must()
+    let tasks = TaskScope()
+    for _ in 0..<4 {
+        tasks.spawn {
+            while not stop.load() {
+                let r = db.beginTxn(Isolation.ReadCommitted)
+                let read = r.kvValuesNamed(low, high, base, 100000, false, true, false)?.must()
+                let rows = read?.rows ?? List<(Bytes, Bytes)>()
+                r.txnRollback()
+                if rows.count != 2 or rows[0].1 != rows[1].1 {
+                    _ = wrong.update({ it + 1 })
+                }
+            }
+        }
+    }
+    for n in 1..500 {
+        db.runStep({ kv ->
+            for i in [2 * n - 2, 2 * n - 1] {
+                kv.kvDelete(low.add(beKey(i)))?
+                kv.kvDelete(base.add(beKey(i)))?
+            }
+            writeTwo(kv, low, base, 2 * n)
+        }).must()
+    }
+    stop.store(true)
+    tasks.join()
+    tasks.close()
+    assert wrong.load() == 0
+    db.close()
+}
