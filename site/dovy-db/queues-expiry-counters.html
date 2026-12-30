@@ -252,7 +252,17 @@ db.keepOn(COUNTER_KEYS.bytes(), after(COUNTER_KEYS.bytes()), "side")?   // every
 <p><img src="../img/jobs/cache.svg" alt="Cache operations a second: Dovy-DB over SQL 10,375 and in the program 66,130, PostgreSQL 190,739, Redis 189,742, Dovy-Cache 166,702" loading="lazy"></p>
 <p>PostgreSQL's queue is three times faster than Dovy-DB's, and its cache in an unlogged table 18 times faster than an expiring table over SQL. These runs came before the log got <a href="log-sync.html">a fiber of its own</a>: until then reads waited for each sync.</p>
 <p>That change <a href="https://github.com/nassimus26/dovy/blob/main/bench/results/2026-12-24-log-sync-before-after-linux-arm64.md">doubled the cache over SQL</a> and made the queue no faster. The next day a <code>select</code> by key came down to <a href="statement-cost.html">one round trip to the engine</a>, which <a href="https://github.com/nassimus26/dovy/blob/main/bench/results/2026-12-25-statement-cost-before-after-linux-arm64.md">doubled the cache over SQL again</a>, in runs of before and after.</p>
-<p>Ten thousand jobs or cache operations a second are enough for most services. For a busier cache, use Dovy-Cache, or Dovy-DB inside the program.</p>
+<p><strong>Since 0.5.7</strong> both are close to PostgreSQL. On another machine, 2 cores a server, PostgreSQL 17 tuned (<a href="https://github.com/nassimus26/dovy/blob/main/bench/results/2026-12-30-dovy-db-0.5.7-vs-postgres-linux-x64.md">every number</a>):</p>
+<div class="table"><table>
+<tr><th></th><th>Dovy-DB 0.5.7</th><th>PostgreSQL</th><th>Dovy-DB 0.5.6</th></tr>
+<tr><td>Jobs taken and ended a second</td><td>16,139</td><td>17,062</td><td>10,448</td></tr>
+<tr><td>Jobs added a second</td><td>27,141</td><td>30,038</td><td>19,013</td></tr>
+<tr><td>From an added job to its worker, median</td><td>1.3 ms</td><td>1.1 ms</td><td>1.5 ms</td></tr>
+<tr><td>Cache operations a second, each write on disk</td><td>51,986</td><td>49,427</td><td>14,398</td></tr>
+<tr><td>Cache operations a second, not waiting for the disk</td><td>54,122</td><td>51,622</td><td>17,348</td></tr>
+<tr><td>One counter raised by 64 clients, a second</td><td>28,037</td><td>3,201</td><td>19,739</td></tr>
+</table></div>
+<p>The same machine does not run both tables: compare the columns, not this table with the figures above.</p>
 </details>
 <h2 id="licence">Licence</h2>
 <p>This documentation is licensed under <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">CC BY-NC-ND 4.0</a>, like Dovy's specification and documentation.</p>

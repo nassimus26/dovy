@@ -130,13 +130,14 @@
 <h2 id="what-a-short-statement-asks">What a short statement asks</h2>
 <div class="table"><table>
 <tr><th>Statement</th><th>Round trips</th></tr>
-<tr><td><code>select</code> by primary key or unique key, in its own transaction</td><td>1</td></tr>
-<tr><td>The same in an open <code>ReadCommitted</code> transaction</td><td>1</td></tr>
-<tr><td><code>insert ... on conflict (key) do update</code> of a row that is there</td><td>6 at most</td></tr>
-<tr><td><code>insert</code> of a new row with one unique key</td><td>3 at most</td></tr>
+<tr><td><code>select</code> by primary key or unique key, of a row read lately</td><td>0</td></tr>
+<tr><td>The same of another row</td><td>1</td></tr>
+<tr><td><code>insert</code>, with or without <code>on conflict (key)</code>, of one row into a table with one key, prepared</td><td>1</td></tr>
+<tr><td><code>insert ... on conflict (key) do update</code> in any other table, of a row that is there</td><td>6 at most</td></tr>
+<tr><td><code>insert</code> in any other table, of a new row with one unique key</td><td>3 at most</td></tr>
 </table></div>
 <p>Tests hold the server to these figures. <code>Database.engineCalls()</code> counts the calls, so you can measure any other statement the same way.</p>
-<p>Three things keep the numbers low.</p>
+<p>These things keep the numbers low.</p>
 <h2 id="the-catalog-is-held-in-memory">The catalog is held in memory</h2>
 <p>To run a statement, the SQL layer must know the table, its constraints and its indexes, and whether the name is a view or a collection. It asks the catalog (<code>Catalog.find</code> and <code>Catalog.list</code>) several times for each statement. A database keeps what the catalog answered (<code>CatalogCache</code>), for all its sessions, with a version: the newest visible commit that changed the catalog.</p>
 <ul>
@@ -158,8 +159,40 @@
 <p><code>Database.begin</code> starts every transaction at once, because it gives its snapshot.</p>
 <h2 id="a-row-is-found-by-its-key-in-one-call">A row is found by its key in one call</h2>
 <p>The entry of a primary key or unique key holds the id of the row, and the row is under that id. <code>Kv.kvThrough</code> reads both in one call. The engine only copies the bytes: the session decodes the row, evaluates the statement and writes the answer, so sessions do that work at the same time.</p>
+<h2 id="a-row-read-lately-is-found-without-a-call">A row read lately is found without a call</h2>
+<p>The engine keeps the values it was asked for in a map that sessions read themselves (<code>RowCache</code>, 64 MiB by default). A <code>ReadCommitted</code> transaction that has written nothing and holds no lock looks there first.</p>
+<ul>
+<li><strong>Only the engine writes it.</strong> It keeps a value when that is what is committed now. When it shows a commit to readers, it first puts the commit's values in place of the old ones. So a session finds what the engine would have answered.</li>
+<li><strong>A commit of several rows is not seen by halves.</strong> A counter is odd while values change. A session that reads two keys, a unique key's entry and its row, checks that the counter did not move in between, and asks the engine if it did.</li>
+<li><strong>When the last commits are in doubt</strong>, nothing is held.</li>
+</ul>
+<h2 id="how-a-read-by-key-is-done-is-worked-out-once">How a read by key is done is worked out once</h2>
+<p>A prepared <code>select</code> with <code>=</code> on all the columns of a primary key or unique constraint, and nothing else in its condition, keeps its plan: the table, the key, the columns it gives. The next runs make the key from the parameters and read.</p>
+<details class="more"><summary>Read more</summary>
+<p>Outside a transaction such a read asks for no table lock: it reads the row, then looks whether the catalog changed meanwhile, and goes the ordinary way when it did. It asks for the lock as soon as any table is locked against readers.</p>
+<p>The plan is dropped when the catalog changes. A value of another type than its column's goes the ordinary way.</p>
+</details>
+<h2 id="an-insert-by-key-is-one-step-of-the-engine">An insert by key is one step of the engine</h2>
+<p>A prepared <code>insert</code> of one row that is a transaction of its own, alone or with <code>on conflict (key)</code>, keeps its plan too. The session makes the values, takes the locks any insert takes, and hands the engine a step: look the key up, write the row or change the one that is there, commit. The next commit cannot come between the look and the write.</p>
+<ul>
+<li><strong>For which tables</strong>: rows with one primary key or unique constraint and nothing else to keep in step, so no other index, no <code>check</code>, no foreign key either way, no generated or encrypted column.</li>
+<li><strong>For which changes</strong>: <code>do nothing</code>, or <code>do update set</code> with constants, parameters, <code>excluded.column</code>, and <code>t.column + n</code> for a counter.</li>
+<li><strong>A row that another transaction holds</strong> is not waited for in the engine, which serves everyone. The step gives up and the statement goes the ordinary way, which waits.</li>
+</ul>
+<p>An <code>update</code> that leaves a key as it was takes no lock on the key, only on the row.</p>
+<h2 id="any-other-plain-insert-is-one-step-too">Any other plain insert is one step too</h2>
+<p>An <code>insert</code> without <code>on conflict</code> that is a transaction of its own makes the values of its rows first: serial numbers, defaults, generated columns, <code>check</code> conditions, and what <code>returning</code> shows.</p>
+<details class="more"><summary>Read more</summary>
+<p>Then one step of the engine looks its unique keys up, writes the rows with their keys and index entries, and commits. What it needs to know of the table is kept in the session until the catalog changes, so it need not be a prepared statement.</p>
+</details>
+<ul>
+<li><strong>For which inserts</strong>: at most 1,000 rows of constants, parameters and sums of them, into a table without foreign keys, encrypted columns or an extension's index.</li>
+<li><strong>Its keys are locked in one call before the step</strong>, and until its answer: a transaction that waits for a key looks it up once the rows are visible. If another transaction holds one of the keys, the insert goes the ordinary way, which waits.</li>
+</ul>
+<h2 id="the-rows-of-any-other-insert-travel-together">The rows of any other insert travel together</h2>
+<p>An <code>insert</code> of many rows that goes the ordinary way makes all their values, then locks and looks up their unique keys in one call, then sends the rows to the engine without waiting for the answer while it prepares the next ones. An error is given by the next call, or by the commit.</p>
 <h2 id="what-is-left">What is left</h2>
-<p>The commits of a server that writes wait for the disk, not for the engine: a write takes as long as the sync it shares. For reads, the one round trip and the two messages on the socket are most of the time. The <a href="https://github.com/nassimus26/dovy/blob/main/bench/results/2026-12-25-statement-cost-before-after-linux-arm64.md">runs before and after</a> have the figures.</p>
+<p>The commits of a server that writes wait for the disk, not for the engine: a write takes as long as the sync it shares. For reads, the two messages on the socket are most of the time. The <a href="https://github.com/nassimus26/dovy/blob/main/bench/results/2026-12-25-statement-cost-before-after-linux-arm64.md">runs before and after</a> have the figures.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -172,6 +205,11 @@
 <li><a href="#the-catalog-is-held-in-memory">The catalog is held in memory</a></li>
 <li><a href="#a-transaction-that-only-reads-is-not-started-in-the-engine">A transaction that only reads is not started in the engine</a></li>
 <li><a href="#a-row-is-found-by-its-key-in-one-call">A row is found by its key in one call</a></li>
+<li><a href="#a-row-read-lately-is-found-without-a-call">A row read lately is found without a call</a></li>
+<li><a href="#how-a-read-by-key-is-done-is-worked-out-once">How a read by key is done is worked out once</a></li>
+<li><a href="#an-insert-by-key-is-one-step-of-the-engine">An insert by key is one step of the engine</a></li>
+<li><a href="#any-other-plain-insert-is-one-step-too">Any other plain insert is one step too</a></li>
+<li><a href="#the-rows-of-any-other-insert-travel-together">The rows of any other insert travel together</a></li>
 <li><a href="#what-is-left">What is left</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>

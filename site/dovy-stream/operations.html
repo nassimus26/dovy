@@ -297,6 +297,7 @@ kafka-acls.sh --bootstrap-server localhost:9092 --command-config admin.propertie
 <p>A newer node may propose a command an older one does not know yet, so features that need one (a new kind of metadata) are used once every node runs the new release; a release that changes a stored format says so in its notes.</p>
 <p>Downgrading is upgrading to the older release the same way, as long as no feature of the newer one was used.</p>
 </details>
+<p>The nodes of a cluster may start in any order, and all at once: each keeps asking its <code>--seeds</code> until it has met them. Give every node the same list, itself included.</p>
 <h3 id="adding-a-node">Adding a node</h3>
 <p>Start it with <code>--join</code> once every node of the cluster runs the same release, one node after the other. It takes replicas from the busiest nodes, one at a time.</p>
 <details class="more"><summary>Read more</summary>
