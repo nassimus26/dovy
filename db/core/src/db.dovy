@@ -2927,11 +2927,20 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
     // each that takes a read of its own (`get`): one that is not in memory,
     // was changed after this snapshot, or expires. Null when none can be told.
     internal fun rowsNear(base: Bytes, ids: List<Int>): List<Bytes?>? {
-        if newest or writes.count != 0 or isolation == Isolation.Serializable or db.doubt != null or not db.objectKeys.entries.isEmpty {
-            return null
-        }
-        return db.memtable.valuesNear(base, ids, if isolation == Isolation.ReadCommitted { db.visible } else { readTs })
+        return if isPlain { db.memtable.valuesNear(base, ids, plainAt) } else { null }
     }
+
+    // The stored values of the rows `from..to`, null unless all are told so.
+    internal fun rowsAlong(base: Bytes, from: Int, to: Int): List<(Bytes, Bytes)>? {
+        return if isPlain { db.memtable.valuesAlong(base, from, to, plainAt) } else { null }
+    }
+
+    // Whether the newest version of a row, as it lies in memory and written by
+    // `plainAt`, is what this transaction sees, with nothing to note about it.
+    get isPlain: Bool =
+        not newest and writes.count == 0 and isolation != Isolation.Serializable and db.doubt == null and db.objectKeys.entries.isEmpty
+
+    get plainAt: Int = if isolation == Isolation.ReadCommitted { db.visible } else { readTs }
 
     // The clock expired rows are told by: read committed looks at it each
     // time; the others keep the time they began, so that a row does not

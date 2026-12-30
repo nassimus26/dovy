@@ -333,11 +333,46 @@ internal fun isReckoned(e: Expr): Bool = match e {
 
 // The value of such an expression, null when it has none or fails.
 internal fun givenNow(e: Expr, params: List<Datum>): Datum? = match e {
-    Expr.Op(_, _) -> match eval(e, [], Scope([]), params) {
-        Ok(v)  -> if v.isNull { null } else { v }
-        Err(_) -> null
+    Expr.Op(_, _) -> {
+        let n = small(e, params)
+        if n != null {
+            Datum.I(n)
+        } else {
+            match eval(e, [], Scope([]), params) {
+                Ok(v)  -> if v.isNull { null } else { v }
+                Err(_) -> null
+            }
+        }
     }
     else          -> constant(e, params)
+}
+
+// What sums and products of small whole numbers give, reckoned here; null
+// for all others, among them those that could overflow.
+fun small(e: Expr, params: List<Datum>): Int? {
+    match e {
+        Expr.Op(op, args) -> {
+            if args.count != 2 {
+                return null
+            }
+            let a = small(args[0], params) ?? return null
+            let b = small(args[1], params) ?? return null
+            if a < 0 or b < 0 or a >= 1 << 31 or b >= 1 << 31 {
+                return null
+            }
+            if op == "+" {
+                return a + b
+            }
+            if op == "*" {
+                return a * b
+            }
+            return if op == "%" and b > 0 { a % b } else { null }
+        }
+        else              -> return match constant(e, params) {
+            Datum.I(n) -> n
+            else       -> null
+        }
+    }
 }
 
 fun wholeNow(e: Expr, params: List<Datum>): Int? = match givenNow(e, params) {

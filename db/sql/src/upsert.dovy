@@ -36,7 +36,21 @@ internal class WritePlan(
     internal let indexes: List<IndexDef>,
     // No row carries a time, so an entry that stays need not be written.
     internal let steady: Bool,
-)
+) {
+    // Whether a change gives every column but those of the key, which then
+    // equal the ones given: the row that was there need not be read.
+    internal let whole: Bool =
+        indexes.isEmpty and
+        sets != null and
+        sets.all({ isPlain(it.1) }) and
+        table.columns.count == sets.count + keyed.count and
+        keyed.all({ table.columns[it].type == ColumnType.Integer })
+}
+
+fun isPlain(s: Source): Bool = match s {
+    Source.Added(_, _, _) -> false
+    else                  -> true
+}
 
 // A row to write, its key, and what changes when the key has one.
 internal value Saved(internal key: HeldKey, internal row: List<Datum>, internal changes: List<Change1>)
@@ -85,10 +99,18 @@ extend Session {
         let table = p.table
         var all = List<Saved>()
         var taken = Set<Bytes>()
+        // Whether the keys so far only grew, so that none came twice.
+        var grows = true
         for given in p.rows {
             let one = self.savedOf(p, given, params) ?? return null
-            if p.rows.count > 1 {
-                // A row is not changed twice by one statement.
+            // A row is not changed twice by one statement.
+            if grows and not all.isEmpty and one.key.key.compare(all[all.count - 1].key.key) <= 0 {
+                grows = false
+                for earlier in all {
+                    taken.add(earlier.key.key)
+                }
+            }
+            if not grows {
                 if taken.contains(one.key.key) and p.sets?.isEmpty != true {
                     return null
                 }
@@ -108,12 +130,14 @@ extend Session {
         let onConflict = p.sets != null
         let indexes = p.indexes
         let steady = p.steady
+        let whole = p.whole
+        let lockName = "t:${table.name}"
         // How many rows were written; -1 when it is left to the ordinary way.
         let out = Found<Int>(-1)
         let done = self.stepSoon(t) { kv ->
             var written = 0
             for one in asked {
-                let n = upsert(kv, table, one, onConflict, indexes, steady)?
+                let n = upsert(kv, table, one, onConflict, indexes, steady, whole, lockName)?
                 if n < 0 {
                     // Those before it are taken back.
                     return Err(DbError(DbErrorKind.Locked, "left to the ordinary way"))
@@ -279,14 +303,18 @@ fun upsert(
     onConflict: Bool,
     indexes: List<IndexDef>,
     steady: Bool,
+    whole: Bool,
+    lockName: String,
 ): Result<Int, DbError> {
     let key = one.key
-    // One value of a key is given by one transaction at a time.
-    if not kv.kvHoldRow("", key.lock)? {
-        return Err(DbError(DbErrorKind.Locked, "a transaction holds the key"))
-    }
     let at = kv.kvGet(key.key)?
     if at == null {
+        // One value of a key is given by one transaction at a time. Where a
+        // row has it, the locks of the row are enough: who takes the value
+        // away holds those too.
+        if not kv.kvHoldRow("", key.lock)? {
+            return Err(DbError(DbErrorKind.Locked, "a transaction holds the key"))
+        }
         let w = table.writer(kv, one.row)?
         let id = table.insertWith(w, one.row, held = true)?
         if not key.isRow {
@@ -304,12 +332,25 @@ fun upsert(
         return Ok(0)
     }
     let id = key.holder(at)
-    if not kv.kvHoldRow("t:${table.name}", beKey(id))? or not kv.kvHoldRow("", table.rowKey(id))? {
+    if not kv.kvHoldRow(lockName, beKey(id))? or not kv.kvHoldRow("", table.rowKey(id))? {
         return Err(DbError(DbErrorKind.Locked, "a transaction holds the row"))
+    }
+    if whole {
+        // The columns of the key are those of `one.row`.
+        let next = changed(one.row, one.changes) ?? return Ok(-1)
+        let w = if steady { kv } else { table.writer(kv, next)? }
+        // The entry of a key goes with its row, unless one of the two expired.
+        if table.updateWith(w, id, next, there = steady)? == null {
+            return Ok(-1)
+        }
+        if not steady and not key.isRow {
+            w.kvPut(key.key, at)?
+        }
+        return Ok(1)
     }
     let current = if key.isRow { table.storedRow(kv, at)? } else { table.get(kv, id)? ?? return Ok(-1) }
     let next = changed(current, one.changes) ?? return Ok(-1)
-    let w = table.writer(kv, next)?
+    let w = if steady { kv } else { table.writer(kv, next)? }
     if table.updateWith(w, id, next)? == null {
         return Ok(-1)
     }

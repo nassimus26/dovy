@@ -2311,10 +2311,11 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
     // delete and an insert under a new id, which is returned.
     pub fun update(kv: any Kv, id: Int, values: List<Datum>): Result<Int?, DbError> = updateWith(writer(kv, values)?, id, values)
 
-    pub fun updateWith(kv: any Kv, id: Int, values: List<Datum>): Result<Int?, DbError> {
+    // `there` says that the caller holds the row and that it is stored.
+    pub fun updateWith(kv: any Kv, id: Int, values: List<Datum>, there: Bool = false): Result<Int?, DbError> {
         if storage == Storage.Rows {
             let at = keyOf("", id)
-            if kv.kvGet(at)? == null {
+            if not there and kv.kvGet(at)? == null {
                 return Ok(null)
             }
             let row = encodeRow(sealRow(kv, values)?)

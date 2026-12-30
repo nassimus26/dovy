@@ -474,6 +474,19 @@ internal class Parser(internal toks: List<Tok>, internal var at: Int = 0, intern
         return t
     }
 
+    // Whether the token `n` on ends an operand whatever comes before it.
+    internal fun closes(n: Int = 0): Bool = match peekAt(n) {
+        Tok.Sym(s) -> s == "," or s == ")"
+        Tok.End    -> true
+        else       -> false
+    }
+
+    // Whether one value alone comes next, as in long lists of them.
+    internal fun isLone(): Bool = match peek() {
+        Tok.Num(_) | Tok.Str(_) | Tok.Param(_) -> closes(1)
+        else                                   -> false
+    }
+
     internal fun isWord(w: String): Bool = match peek() {
         Tok.Word(t) -> t == w
         else -> false
@@ -1707,7 +1720,7 @@ fun given(p: Parser): Result<Expr, SqlError> {
 
 internal fun expr(p: Parser): Result<Expr, SqlError> {
     p.entered()?
-    let e = orExpr(p)?
+    let e = if p.isLone() { primary(p)? } else { orExpr(p)? }
     p.deep -= 1
     return Ok(e)
 }
@@ -1767,6 +1780,9 @@ internal const EXTENSION_OPERATORS: List<String> = ["@@", "&&", "@>", "<@", "<->
 internal fun operand(p: Parser): Result<Expr, SqlError> {
     var left = additive(p)?
     while true {
+        if p.closes() {
+            return Ok(left)
+        }
         let op = match p.peek() {
             Tok.Sym(s) -> if EXTENSION_OPERATORS.contains(s) { s } else { "" }
             else -> ""
@@ -1784,6 +1800,9 @@ internal fun operand(p: Parser): Result<Expr, SqlError> {
 
 internal fun comparison(p: Parser): Result<Expr, SqlError> {
     let left = operand(p)?
+    if p.closes() {
+        return Ok(left)
+    }
     for op in ["=", "<>", "!=", "<=", ">=", "<", ">"] {
         if p.eatSym(op) {
             let before = p.tall
@@ -1832,6 +1851,9 @@ internal fun comparison(p: Parser): Result<Expr, SqlError> {
 internal fun additive(p: Parser): Result<Expr, SqlError> {
     var left = multiplicative(p)?
     while true {
+        if p.closes() {
+            return Ok(left)
+        }
         if p.eatSym("+") {
             let before = p.tall
             left = Expr.Op("+", [left, multiplicative(p)?])
@@ -1854,6 +1876,9 @@ internal fun additive(p: Parser): Result<Expr, SqlError> {
 internal fun multiplicative(p: Parser): Result<Expr, SqlError> {
     var left = unary(p)?
     while true {
+        if p.closes() {
+            return Ok(left)
+        }
         if p.eatSym("*") {
             let before = p.tall
             left = Expr.Op("*", [left, unary(p)?])
@@ -1894,6 +1919,9 @@ internal fun unary(p: Parser): Result<Expr, SqlError> {
 internal fun postfix(p: Parser): Result<Expr, SqlError> {
     var e = primary(p)?
     while true {
+        if p.closes() {
+            return Ok(e)
+        }
         if p.eatSym("->>") {
             let before = p.tall
             e = Expr.Op("->>", [e, primary(p)?])
