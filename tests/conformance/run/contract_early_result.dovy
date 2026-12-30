@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a function ensures of its result holds where a `?` ends it: the null
+// or the `Err` that the `?` gives back is the result there.
+class Box(pub n: Int, pub s: String)
+
+value Wrong(n: Int) : Error {
+    get message = "wrong $n"
+}
+
+fun may(n: Int): Box? = if n == 0 then null else Box(n, "b")
+
+fun tried(n: Int): Result<Int, Wrong> = if n == 0 then Err(Wrong(n)) else Ok(n)
+
+fun box(n: Int): Box?
+    ensures result != null
+{
+    let a = may(n)?
+    return a
+}
+
+// Null is allowed where `n` is 0.
+fun boxOf(n: Int): Box?
+    ensures result != null or n == 0
+{
+    let a = may(n)?
+    return a
+}
+
+fun need(v: Box?): String
+    requires v != null
+= v.s
+
+fun number(n: Int): Result<Int, Wrong>
+    ensures result is Ok
+= Ok(tried(n)? + 1)
+
+fun boxed(n: Int): Result<String, any Error>
+    ensures result is Ok
+{
+    let i = tried(n)?
+    return Ok("n$i")
+}
+
+fun either(n: Int): Result<Int, Wrong>
+    ensures result is Ok or n == 0
+= Ok(tried(n)? + 1)
+
+fun held(r: Result<Int, Wrong>): Bool = match r {
+    Ok(n)  -> n > 0
+    Err(e) -> e.n > 0
+}
+
+fun judged(n: Int): Result<Int, Wrong>
+    ensures held(result)
+= Ok(tried(n)? + 1)
+
+fun main() {
+    let zero = "0".toInt() ?? 1
+    print(catchFailure { need(box(zero)) }.mapErr { it.message })
+    print(need(box(zero + 2)))
+    print(catchFailure { boxOf(zero) == null })
+    print(catchFailure { number(zero) }.mapErr { it.message })
+    print(number(zero + 2))
+    print(catchFailure { boxed(zero) }.mapErr { it.message })
+    print(boxed(zero + 2).ok())
+    print(either(zero))
+    print(catchFailure { judged(zero) }.mapErr { it.message })
+    print(judged(zero + 3))
+}

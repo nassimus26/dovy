@@ -485,21 +485,46 @@ impl BodyCk<'_> {
 
     /// Checks the clauses where the `?` at `e` ends the function: what it
     /// tests is computed first, and they are checked when it is an `Err`
-    /// or null.
+    /// or null, which is then the function's result.
     pub(super) fn check_early(&mut self, e: ExprId, clauses: &[Clause]) {
         let ExprKind::Try(value) = *self.kind(e) else { return };
         let (ty, range) = (self.ty(value), self.range(e));
         let local = self.temp(ty);
         let read = self.alloc(ExprKind::Local(local), ty, range);
+        // The clauses that ask of the result are given it.
+        let asked = clauses.iter().any(|c| c.named.iter().any(|n| n.param.is_none()) || !c.calls.is_empty());
+        let ret = self.cx.hir.funcs[self.func.0 as usize].ret;
+        let mut stmts = Vec::new();
+        let mut tmp = None;
         let cond = match (self.cx.hir.result_of(ty), self.cx.hir.result) {
-            (Some(_), Some(adt)) => {
-                let pat = self.alloc_pat(PatKind::Variant { adt, variant: 1, fields: Vec::new() }, ty, range);
+            (Some((_, err)), Some(adt)) => {
+                let mut fields = Vec::new();
+                if asked && let Some((_, kept)) = self.cx.hir.result_of(ret) {
+                    let bound = self.temp(err);
+                    fields.push((0, self.alloc_pat(PatKind::Bind(bound), err, range)));
+                    let error = self.alloc(ExprKind::Local(bound), err, range);
+                    self.coerce(error, kept);
+                    tmp = Some(self.alloc(ExprKind::Variant { adt, variant: 1, fields: vec![(0, error)] }, ret, range));
+                }
+                let pat = self.alloc_pat(PatKind::Variant { adt, variant: 1, fields }, ty, range);
                 ExprKind::Matches { value: read, pat }
             }
-            _ => ExprKind::IsNull { value: read, negated: false },
+            _ => {
+                if asked && matches!(ret, Ty::Nullable(_)) {
+                    tmp = Some(self.alloc(ExprKind::Lit(Lit::Null), ret, range));
+                }
+                ExprKind::IsNull { value: read, negated: false }
+            }
         };
+        let tmp = tmp.map(|given| {
+            let local = self.temp(ret);
+            let secret = self.secret(value);
+            self.keep_secret(local, secret);
+            stmts.push(Stmt::Let { local, init: Some(given) });
+            local
+        });
         let cond = self.alloc(cond, Ty::Bool, range);
-        let stmts = self.own_checks(clauses, None, range);
+        stmts.extend(self.own_checks(clauses, tmp, range));
         let then = self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, range);
         let test = self.alloc(ExprKind::If { cond, then, els: None }, Ty::Unit, range);
         let again = self.alloc(ExprKind::Local(local), ty, range);
