@@ -1737,6 +1737,9 @@ struct FnLower<'l, 'a> {
     /// Temporaries holding references not stored anywhere yet, which the
     /// statement making them releases (see `rc`).
     owned: Vec<(Place, Ty)>,
+    /// Those of them that are one more reference to what something else
+    /// holds too (`pin`).
+    pins: HashSet<LocalId>,
     /// Where each open temporary scope starts in `owned`.
     temp_scopes: Vec<usize>,
     /// The variables owning references, per block.
@@ -1986,6 +1989,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             self_by_ref,
             loops: Vec::new(),
             owned: Vec::new(),
+            pins: HashSet::new(),
             temp_scopes: Vec::new(),
             scopes: vec![Vec::new()],
             temps: HashSet::new(),
@@ -2584,6 +2588,41 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.eval_args_to(exprs, call, false)
     }
 
+    /// The argument `e` of a call that changes its receiver or an `inout`
+    /// argument: what else its value was computed from is released before
+    /// the call, which would otherwise copy a collection that a method
+    /// called in `e` still holds (chapter 25.5). An object made in `e` whose
+    /// `close()` runs with it stays until the end of the statement.
+    fn argument_apart(&mut self, e: ExprId) -> Val {
+        self.open_temps();
+        let v = self.expr(e);
+        let start = self.temp_scopes.pop().expect("an open scope");
+        let made: Vec<(Place, Ty)> = self.owned[start..].to_vec();
+        let mut goes = Vec::new();
+        for (p, ty) in made {
+            let held = matches!(p.base, Base::Local(l) if self.pins.contains(&l));
+            let quiet = held || {
+                let ends = self.l.ends_of(ty);
+                !ends.unknown && ends.calls.is_empty()
+            };
+            if quiet && rc::place_of(v) != Some(p) {
+                goes.push(p);
+            }
+        }
+        if goes.is_empty() {
+            return v;
+        }
+        let ty = self.ty(e);
+        let v = if self.l.managed(ty) { self.pin(v, ty) } else { self.snapshot(v) };
+        for p in goes.into_iter().rev() {
+            if let Some(i) = self.owned.iter().rposition(|(q, _)| *q == p) {
+                let (p, ty) = self.owned.remove(i);
+                self.release(at(p), ty);
+            }
+        }
+        v
+    }
+
     /// [`Self::eval_args`] for a call of a `closed` callee, which cannot
     /// replace what an argument borrowed from the heap points to.
     fn eval_args_to(&mut self, exprs: &[ExprId], call: Option<bool>, closed: bool) -> Vec<Val> {
@@ -2595,6 +2634,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             let v = match kept {
                 Some((r, index)) => self.lend_element(r, index, self.proved(e)).expect("elements take space"),
                 None if peeked => self.glance(e).expect("elements take space"),
+                None if call == Some(true) => self.argument_apart(e),
                 None => self.expr(e),
             };
             // A `let` or a parameter nothing can reassign keeps its value

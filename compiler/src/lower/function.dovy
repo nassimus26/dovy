@@ -310,6 +310,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     pub var selfByRef: Bool = false
     pub var loops: List<Loop> = []
     pub var owned: List<Owned> = []
+    // Those of them that are one more reference to what something else
+    // holds too (`pin`).
+    pub var pins: Set<Int> = Set()
     // Where each open temporary scope starts in `owned`.
     pub var tempScopes: List<Int> = []
     // The variables owning references, and where each open block's start.
@@ -694,6 +697,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         retain(v, t)
         let tmp = temp(p.ty)
         store(tmp, v)
+        pins.add(tmp.local)
         return own(at(tmp), t)
     }
 
@@ -1374,6 +1378,47 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
     }
 
+    // The argument `e` of a call that changes its receiver or an `inout`
+    // argument: what else its value was computed from is released before
+    // the call, which would otherwise copy a collection that a method
+    // called in `e` still holds (chapter 25.5). An object made in `e` whose
+    // `close()` runs with it stays until the end of the statement.
+    fun argumentApart(e: Int): Val {
+        openTemps()
+        let v = expr(e)
+        let start = tempScopes.removeLast() ?? fail("lowering: no open scope")
+        let own = placeOf(v)
+        var goes: List<Place> = []
+        for i in start..<owned.count {
+            let o = owned[i]
+            var quiet = not o.place.deref and pins.contains(o.place.local)
+            if not quiet {
+                let ends = l.endsOf(o.ty)
+                quiet = not ends.unknown and ends.calls.isEmpty
+            }
+            if quiet and (own == null or not samePlace(own, o.place)) {
+                goes.add(o.place)
+            }
+        }
+        if goes.isEmpty {
+            return v
+        }
+        let t = ty(e)
+        let kept = if l.managed(t) then pin(v, t) else snapshot(v)
+        while true {
+            let p = goes.removeLast() ?? break
+            var i = owned.count - 1
+            while i >= 0 and not samePlace(owned[i].place, p) {
+                i -= 1
+            }
+            if i >= 0 {
+                let o = owned.removeAt(i)
+                release(at(o.place), o.ty)
+            }
+        }
+        return kept
+    }
+
     // Evaluate in order; a reference that a later expression could
     // release gets a reference of its own. `call` is 0 when the
     // expressions are not a call's arguments, 1 when they are borrowed
@@ -1387,7 +1432,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             let kept = if call == 1 then self.keptElement(e, exprs) else -1
             // Nothing a closed callee runs lets go of an element.
             let peeked = kept < 0 and closed and call == 1 and self.glances(e)
-            var v = if kept >= 0 then self.lendElement(kept, body.exprs[e].items[0], isProved(e)) else if peeked then self.glance(e) else expr(e)
+            var v = if kept >= 0 then self.lendElement(kept, body.exprs[e].items[0], isProved(e)) else if peeked then self.glance(e) else if call == 2 then argumentApart(e) else expr(e)
             // A `let` or a parameter nothing can reassign keeps its value
             // whatever the later expressions do.
             var laterWrites = false

@@ -983,6 +983,9 @@ impl FnLower<'_, '_> {
         self.retain(v, ty);
         let t = self.temp(p.ty);
         self.store(t, v);
+        if let Base::Local(l) = t.base {
+            self.pins.insert(l);
+        }
         self.own(at(t), ty)
     }
 

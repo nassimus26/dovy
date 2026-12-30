@@ -306,6 +306,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             self_by_ref: false,
             loops: Vec::new(),
             owned: Vec::new(),
+            pins: Default::default(),
             temp_scopes: Vec::new(),
             scopes: vec![Vec::new()],
             temps: HashSet::new(),
