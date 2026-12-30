@@ -900,9 +900,11 @@ pub value Router(
     internal fun adding(r: Route): Router {
         let isPlain = isPlainPath(r.pattern) and r.pattern.__find("{", 0) < 0
         var known = direct
-        let isTaken = known.get(r.pattern) != null or routes.any({ it.takes(r.segments) })
-        if isPlain and not isTaken {
-            known[r.pattern] = routes.count
+        if isPlain and known.get(r.pattern) == null {
+            let isTaken = routes.any { it.takes(r.segments) }
+            if not isTaken {
+                known[r.pattern] = routes.count
+            }
         }
         var out = routes
         out.add(r.copy(isPlain = isPlain))
