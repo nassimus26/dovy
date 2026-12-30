@@ -28,6 +28,9 @@ pub fun unzstd(data: Bytes, limit: Int? = null): Result<Bytes, CompressError> {
                 return Err(CompressError("a skippable frame is cut short"))
             }
             at += 8 + data.readU32(at + 4)
+            if at > data.count {
+                return Err(CompressError("a skippable frame is cut short"))
+            }
         } else if magic != 0xFD2FB528 {
             return Err(CompressError("not Zstandard data"))
         } else {
@@ -368,6 +371,10 @@ class HuffmanTable(internal maxBits: Int) {
 }
 
 fun huffmanFromWeights(weights: List<Int>): Result<HuffmanTable, CompressError> {
+    // The weight of the last letter is not written; letters are bytes.
+    if weights.count > 255 {
+        return Err(CompressError("Huffman weights of more than 256 letters"))
+    }
     var total = 0
     for w in weights {
         if w > 11 {

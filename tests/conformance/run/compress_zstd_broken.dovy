@@ -1,0 +1,25 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `compress.unzstd` (17.2) gives an error, and never stops the program, for
+// a frame whose Huffman weights name more letters than a byte has values,
+// and for a skippable frame longer than the data.
+
+import compress
+
+fun main() {
+    tell(
+        "28b52ffd20ff5d0200f2cf1106e007603f982a83b347df38a049a8304ef5727d923a0304c523e125967dd72d01b79429262ab164aaa7b13e01d308881592afa7f9839de93d379fb3062eb0454d119102fa757100",
+    )
+    let z = compress.zstd("hello".bytes()).hex()
+    tell(z)
+    tell(z + "502a4d180400000061626364")
+    tell(z + "502a4d180900000061626364")
+}
+
+fun tell(hex: String) {
+    match compress.unzstd(Bytes.fromHex(hex) ?? fail("not hex")) {
+        Ok(b)  -> print("read ${b.count}")
+        Err(e) -> print("refused: ${e.message.byteCount > 0}")
+    }
+}
