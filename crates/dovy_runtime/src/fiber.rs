@@ -104,6 +104,97 @@ static mut SLAB_NEXT: *mut u8 = null_mut();
 static mut SLAB_LEFT: usize = 0;
 static mut SLAB_USED: usize = 0;
 
+/// A carrier keeps up to this many stacks of finished fibers to itself, and
+/// gives or takes half of them at a time: with one list for all, carriers
+/// that ran short tasks spent a fifth of their time waiting for `KEPT_LOCK`.
+const OWN_STACKS: usize = 32;
+
+/// The word of a stack that no fiber uses which holds the next one kept.
+///
+/// # Safety
+/// `stack` must be a stack of `STACK_SIZE` bytes that nothing runs on.
+unsafe fn kept_next(stack: *mut u8) -> *mut *mut u8 {
+    // SAFETY: guaranteed by the caller; the last word of the stack.
+    unsafe { stack.add(STACK_SIZE - core::mem::size_of::<*mut u8>()).cast() }
+}
+
+/// The carrier whose own stacks this thread may use: a carrier of the pool,
+/// or null.
+fn stack_keeper() -> *mut Worker {
+    let w = worker();
+    // SAFETY: this thread's worker, if it is one; only its thread writes the
+    // two fields.
+    if !CHECKED || w.is_null() || unsafe { (*w).pinned || (*w).spare } { null_mut() } else { w }
+}
+
+/// A stack this carrier kept to itself, or half of [`OWN_STACKS`] from the
+/// stacks kept for all when it has none; null when there is none either.
+///
+/// # Safety
+/// `w` is this thread's worker ([`stack_keeper`]).
+unsafe fn own_take(w: *mut Worker) -> *mut u8 {
+    // SAFETY: only this thread touches its worker's stacks; the others are
+    // guarded by `KEPT_LOCK`, and a kept stack is no one's.
+    unsafe {
+        if (*w).stacks.is_null() {
+            if core::ptr::read_volatile(&raw const KEPT_TOP).is_null() {
+                return null_mut();
+            }
+            kept_lock();
+            let first = KEPT_TOP;
+            let (mut last, mut n) = (first, 0);
+            if !first.is_null() {
+                n = 1;
+                while n < OWN_STACKS / 2 && !kept_next(last).read().is_null() {
+                    last = kept_next(last).read();
+                    n += 1;
+                }
+                KEPT_TOP = kept_next(last).read();
+                KEPT_COUNT -= n;
+                KEPT_LOW = KEPT_LOW.min(KEPT_COUNT);
+                kept_next(last).write(null_mut());
+            }
+            KEPT_LOCK.store(false, Ordering::Release);
+            (*w).stacks = first;
+            (*w).stacks_kept = n;
+        }
+        let top = (*w).stacks;
+        if !top.is_null() {
+            (*w).stacks = kept_next(top).read();
+            (*w).stacks_kept -= 1;
+        }
+        top
+    }
+}
+
+/// Keep `stack` for this carrier's next fiber; with [`OWN_STACKS`] of them,
+/// half go to all carriers first.
+///
+/// # Safety
+/// As for [`own_take`]; `stack` as for [`stack_give`].
+unsafe fn own_give(w: *mut Worker, stack: *mut u8) {
+    // SAFETY: as in `own_take`.
+    unsafe {
+        if (*w).stacks_kept >= OWN_STACKS {
+            let first = (*w).stacks;
+            let mut last = first;
+            for _ in 1..OWN_STACKS / 2 {
+                last = kept_next(last).read();
+            }
+            (*w).stacks = kept_next(last).read();
+            (*w).stacks_kept -= OWN_STACKS / 2;
+            kept_lock();
+            kept_next(last).write(KEPT_TOP);
+            KEPT_TOP = first;
+            KEPT_COUNT += OWN_STACKS / 2;
+            KEPT_LOCK.store(false, Ordering::Release);
+        }
+        kept_next(stack).write((*w).stacks);
+        (*w).stacks = stack;
+        (*w).stacks_kept += 1;
+    }
+}
+
 fn kept_lock() {
     while KEPT_LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
         core::hint::spin_loop();
@@ -115,13 +206,21 @@ fn kept_lock() {
 /// one. A service that starts a fiber for each request reuses the same
 /// few stacks, whose pages are already there.
 fn stack_take() -> *mut u8 {
+    let w = stack_keeper();
+    if !w.is_null() {
+        // SAFETY: this thread's worker.
+        let own = unsafe { own_take(w) };
+        if !own.is_null() {
+            return own;
+        }
+    }
     kept_lock();
     // SAFETY: `KEPT_LOCK` is held; a kept stack is one that nothing else
     // uses, with the next one's address in its last word.
     let kept = unsafe {
         let top = KEPT_TOP;
         if !top.is_null() {
-            KEPT_TOP = top.add(STACK_SIZE - core::mem::size_of::<*mut u8>()).cast::<*mut u8>().read();
+            KEPT_TOP = kept_next(top).read();
             KEPT_COUNT -= 1;
         }
         KEPT_LOW = KEPT_LOW.min(KEPT_COUNT);
@@ -201,6 +300,12 @@ pub(crate) fn stack_forever() -> *mut u8 {
 /// `stack` must come from `stack_take`, and nothing may run on it or
 /// point into it any more.
 unsafe fn stack_give(stack: *mut u8) {
+    let w = stack_keeper();
+    if !w.is_null() {
+        // SAFETY: this thread's worker; the stack is the caller's alone.
+        unsafe { own_give(w, stack) };
+        return;
+    }
     kept_lock();
     // SAFETY: `KEPT_LOCK` is held, and the stack is the caller's alone.
     let keep = unsafe {
@@ -209,7 +314,7 @@ unsafe fn stack_give(stack: *mut u8) {
         #[cfg(windows)]
         let keep = keep && arch::limit_of(stack, stack.add(STACK_SIZE)) >= stack as usize + STACK_SIZE - KEPT_DEPTH;
         if keep {
-            stack.add(STACK_SIZE - core::mem::size_of::<*mut u8>()).cast::<*mut u8>().write(KEPT_TOP);
+            kept_next(stack).write(KEPT_TOP);
             KEPT_TOP = stack;
             KEPT_COUNT += 1;
         }
@@ -290,7 +395,7 @@ fn stacks_trim(most: usize) {
                 null_mut()
             } else {
                 let top = KEPT_TOP;
-                KEPT_TOP = top.add(STACK_SIZE - core::mem::size_of::<*mut u8>()).cast::<*mut u8>().read();
+                KEPT_TOP = kept_next(top).read();
                 KEPT_COUNT -= 1;
                 KEPT_LOW = KEPT_LOW.min(KEPT_COUNT);
                 top
@@ -942,6 +1047,10 @@ pub struct Worker {
     /// A thread the runtime started, parked for good in `worker_main`:
     /// what is left of its own stack is free for C calls.
     own_stack: bool,
+    /// The stacks of finished fibers it keeps to itself, linked as those of
+    /// `KEPT_TOP`, and how many ([`own_take`]).
+    stacks: *mut u8,
+    stacks_kept: usize,
     /// The small blocks this thread keeps for reuse.
     pool: crate::pool::Pool,
     /// Outside the pool (the dedicated thread, a simulation): never
@@ -1411,6 +1520,8 @@ unsafe fn new_worker(w: *mut Worker) {
             thread: AtomicUsize::new(0),
             sample: crate::sampler::Sample::new(),
             own_stack: false,
+            stacks: null_mut(),
+            stacks_kept: 0,
             pool: crate::pool::Pool::new(),
             pinned: false,
             sim: null_mut(),
@@ -5900,9 +6011,11 @@ pub unsafe extern "C" fn dovy_rt_monitor_exit_pair(a: *mut u8, b: *mut u8) {
     }
 }
 
-/// How many times a fiber looks again at a lock another fiber holds
-/// before it queues for it.
+/// How many turns of the processor's pause a fiber waits for a lock another
+/// fiber holds before it queues for it.
 const LOCK_SPINS: usize = 100;
+/// The most turns of the processor's pause between two such looks.
+const LOCK_PAUSE: usize = 16;
 
 /// Wait a moment for the lock `m`, which another fiber holds, without
 /// parking: true when `me` took it. Most methods of a `shared class` hold
@@ -5920,8 +6033,16 @@ unsafe fn spin_take(m: *mut Monitor, me: *mut Fiber) -> bool {
     if unsafe { core::ptr::read_volatile(&raw const STARTED) } <= 1 {
         return false;
     }
-    for _ in 0..LOCK_SPINS {
-        core::hint::spin_loop();
+    // Each look takes the cache line from the fiber that holds the lock, so
+    // the looks are further and further apart: that fiber is done sooner, and
+    // its carrier often takes the lock again before another asks.
+    let (mut waited, mut pause) = (0, 1);
+    while waited < LOCK_SPINS {
+        for _ in 0..pause {
+            core::hint::spin_loop();
+        }
+        waited += pause;
+        pause = (pause * 2).min(LOCK_PAUSE);
         // SAFETY: guaranteed by the caller.
         unsafe {
             if owner(m).load(Ordering::Relaxed).is_null() && try_take(m, me) {
@@ -5949,7 +6070,7 @@ pub unsafe extern "C" fn dovy_rt_monitor_enter(obj: *mut u8) {
         (*me).held += 1;
         if crate::record::on() {
             enter_recorded(obj, m, me);
-        } else if try_take(m, me) {
+        } else if owner(m).load(Ordering::Relaxed).is_null() && try_take(m, me) {
             (*m).depth = 1;
         } else if spin_take(m, me) {
             (*m).depth = 1;
