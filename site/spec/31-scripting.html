@@ -319,9 +319,10 @@ let price = host.eval("base * (1.0 + margin) - discount", [
 <tr><td><code>output</code></td><td>The bytes a script may print or log; past it, <code>Limit(Output)</code></td></tr>
 </table></div>
 <p>When a limit is reached, the call's tasks are cancelled and their cleanups run, its memory is released, and the host gets the failure. The script stays loaded and the next call starts afresh.</p>
-<p><strong>Isolation.</strong> (Not built as an API: <code>std.script</code> has no <code>Isolation</code> type and <code>ScriptHost</code> no <code>isolation</code> parameter. Today the engine decides: stage 1 runs in the host's process, the full engine in a confined worker process; see the status under stage 2.)</p>
-<p>By default a script runs in the host's process (<code>Isolation.InProcess</code>). The interpreter never gives a script an address, so it cannot read memory it was not given.</p>
-<p>For scripts from people the host does not trust at all (customers of a hosted service, code downloaded from the internet), <code>Isolation.Process</code> runs the interpreter in a child process confined by the operating system (seccomp on Linux, the sandbox profile on macOS, an AppContainer on Windows) and passes calls through a pipe, at the cost of a copy of each argument and result.</p>
+<p><strong>Isolation.</strong> By default a script runs in the host's process. The interpreter never gives a script an address, so it cannot read memory it was not given.</p>
+<p>For scripts from people the host does not trust at all (customers of a hosted service, code downloaded from the internet), <code>ScriptHost(inProcess = false)</code> keeps every script out of the host's process: the full engine runs them all, small ones included, in a worker process, and calls go through a pipe, at the cost of a copy of each argument and result.</p>
+<p>The operating system confines that process: seccomp and Landlock on Linux, a sandbox profile on macOS. On Windows it is a process of its own with the limits and the sandbox of the language, and nothing of the system's.</p>
+<p>What can only run in the host's process is an error when it is loaded: a script with inputs, one for <code>Engine.Compact</code>, a built script and a WebAssembly component (31.8). Test: <code>tests/conformance/run/script_isolation.dovy</code>.</p>
 </details>
 <h2 id="316-hot-reload">31.6 Hot reload</h2>
 <p>Save the file, and the new version is used at the next call. If it has a mistake, the previous version stays:</p>
@@ -419,16 +420,15 @@ rules.call("onDeal", [ScriptValue.text("a")])?</code></pre></div>
 <tr><td>Size added to a binary that imports <code>script</code></td><td>Under 4 MB (the compiler's front end and the interpreter)</td></tr>
 </table></div>
 <p>Measured on 29 December 2026 on a 4-core Linux x86-64 machine.</p>
-<p>Met: loading in the compact engine (1 ms), a call each way (0.7 µs, and 0.17 µs more than a direct call), and the speed of CPython on every program (0.1 to 0.6 of its time on loops, calls and lists, about the same on maps).</p>
-<p>Against Lua 5.5, loops take 0.5 to 0.9 of its time, recursive calls 1.1 to 1.4x and lists about the same (0.9 to 1.3x); a map with the keys 0, 1, 2 and on takes 6 times as long, since Lua keeps those in an array. Missed:</p>
+<p>Met: loading in the compact engine (1 ms), a call each way (0.7 µs, and 0.17 µs more than a direct call), the size added (4.1 MB, for the two interpreters and their packages, without the compiler's front end), and the speed of CPython on every program (0.1 to 0.6 of its time on loops, calls and lists, about the same on maps).</p>
+<p>Against Lua 5.5, loops take 0.5 to 0.8 of its time, and recursive calls and lists the same time (0.9 to 1.05x). A map takes 1.2 to 1.3 times as long, and 6 times when its keys are 0, 1, 2 and on, since Lua keeps those in an array. Missed:</p>
 <ul>
 <li>A script of the full engine loads in about 50 ms the first time when it is small and its functions take and give plain values (35 ms for the next one), and in 150 ms when it has 200 lines and types that read JSON.<details class="more"><summary>Read more</summary>
 <p>What is left is mostly reading the declarations of the prelude, for every script again. The 20 ms are a goal of version 0.7: they need a prelude that is checked when Dovy is built and loaded as it is.</p>
 <p>A script checked before loads from the disk cache or built ahead of time (31.8) in 0.3 ms when it is small, and in 1.5 ms when it has 200 lines and types that read JSON.</p>
 </details></li>
-<li>The size added is 7.1 MB, for the two interpreters and their packages, without the compiler's front end.</li>
 </ul>
-<p>The front end written in Dovy does not reach these two targets from inside the host's process: it is about 16 MB of code, and checks the same script in 190 ms.</p>
+<p>The front end written in Dovy does not reach this target from inside the host's process: it is about 16 MB of code, and checks the same script in 190 ms.</p>
 </details>
 <h2 id="3110-how-it-is-built">31.10 How it is built</h2>
 <p>Two engines run scripts. The first is light and is inside your program. The second runs the whole language, in a separate process.</p>
@@ -488,7 +488,7 @@ rules.call("onDeal", [ScriptValue.text("a")])?</code></pre></div>
 <p>A file of the host's root is imported by path as in stage 1 (<code>import "lib/shop.dovy"</code>, 31.11): the host joins the text of every imported file to the script's before the worker checks it, refuses statements outside a declaration in it, and gives each message and frame its own file and line; <code>Script.files</code> lists them, and such a script is not kept by source alone.</p>
 <p><code>text</code>, <code>math</code>, <code>time</code> and <code>fs</code> are those stage 1 has, with the same grants, when the script names only what they hold there: <code>math</code> and simple tests run in the worker, the rest is a call the host answers.</p>
 <p>Tests: <code>tests/conformance/run/script_files.dovy</code>. Its sandbox refuses foreign imports, <code>unsafe</code>, the packages that reach the machine (<code>os</code>, <code>fs</code>, <code>net</code>, <code>http</code>, <code>sql</code>, <code>log</code> and the like) whatever <code>Allow</code> lists, and every other package <code>Allow</code> does not list.</p>
-<p>Its limits are <code>time</code> (checked every 1,024 MIR statements and at every block, so an empty loop stops), <code>memory</code> (the heap the run holds, counted at each allocation, with 4 MB more for the wrapper's JSON), <code>tasks</code> (running at once), <code>depth</code> and <code>output</code>, failing with the compact engine's messages; a failure gives its message and the script's frames. It is what <code>Isolation.Process</code> describes, though no <code>Isolation</code> type or <code>ScriptHost(isolation = ...)</code> parameter exists yet to choose it (the engine chooses), with the operating system's confinement:</p>
+<p>Its limits are <code>time</code> (checked every 1,024 MIR statements and at every block, so an empty loop stops), <code>memory</code> (the heap the run holds, counted at each allocation, with 4 MB more for the wrapper's JSON), <code>tasks</code> (running at once), <code>depth</code> and <code>output</code>, failing with the compact engine's messages; a failure gives its message and the script's frames. <code>ScriptHost(inProcess = false)</code> sends every script to it (31.5), and the operating system confines it:</p>
 <ul>
 <li>once it has its folder the worker installs, on Linux, a seccomp filter that refuses starting programs, sockets, tracing, mounts, namespaces and kernel modules, and a Landlock ruleset (where the kernel has one) that lets it write only inside its folder;</li>
 <li>on macOS, a sandbox profile that denies the network, starting programs and writing outside the folder;</li>
@@ -516,8 +516,7 @@ rules.call("onDeal", [ScriptValue.text("a")])?</code></pre></div>
 <p><code>ScriptHost(inProcess = false)</code> keeps every call in the worker, <code>script.runsInProcess(name)</code> tells which way a call goes.</p>
 <p>Measured on 29 December 2026 against CPython 3.13 (<code>bench/script</code>): <code>loop</code> and <code>while</code> 0.1x its time, <code>calls</code> 0.5x, <code>lists</code> 0.6x, <code>maps</code> 1.0x (31.9 has the other targets).</p>
 <p>Tests: <code>tests/conformance/run/script_fast.dovy</code> <code>script_machine.dovy</code> and <code>script_crossing.dovy</code>, which run each call both ways.</p>
-<p>Left of stage 2: the <code>Isolation</code> type and <code>ScriptHost(isolation = ...)</code>, so a host picks in-process or confined-process runs itself; and loading in under 20 ms the first time, a goal of version 0.7 (31.9).</p>
-<p><code>@ScriptApi</code> traits (31.3) and network grants (31.5) work in both engines. Test: <code>tests/conformance/run/script_full.dovy</code>.</p>
+<p>Left of stage 2: loading in under 20 ms the first time, a goal of version 0.7 (31.9). <code>@ScriptApi</code> traits (31.3) and network grants (31.5) work in both engines. Test: <code>tests/conformance/run/script_full.dovy</code>.</p>
 <ul>
 <li><strong>Targets.</strong> Scripting works on every native tier-1 target and on <code>wasm32-wasi</code> and <code>wasm32-web</code>. It is not available in the <code>embedded</code> and <code>freestanding</code> profiles (<a href="23-targets-and-execution.html#238-embedded-and-freestanding-programs">23.8</a>).</li>
 <li><strong>Tests.</strong> <code>tests/conformance/run/script_language.dovy</code> runs the language of stage 1, <code>script_host.dovy</code> the host API, the checks, the sandbox, each limit, formulas and reload.<details class="more"><summary>Read more</summary>

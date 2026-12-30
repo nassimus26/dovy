@@ -618,7 +618,7 @@ pub type Port = Int where it in 1..65535</code></pre></div>
 <p>Its constructor and its other members are out of reach, and a private type that only appears as a parameter is the package's own affair. Four things are read of each:</p>
 <ul>
 <li><strong>Its signature</strong>, types and nullability included. A declaration removed or with another signature is breaking.</li>
-<li><strong>The annotations that promise or ask something</strong>, by the table below. Another annotation that differs is a changed signature. <code>@Deprecated</code> and <code>@Suppress</code> are always compatible.</li>
+<li><strong>The annotations that promise or ask something</strong>, by the table below. Another annotation that differs is a changed signature. <code>@Deprecated</code> and <code>@Suppress</code> are always compatible, and so are <code>@Cold</code>, <code>@Inline</code> and <code>@NoInline</code>, which only say how a function is compiled.</li>
 <li><strong>What its body may do</strong> (<a href="11-concurrency.html#116-shared-class">11.6</a>): park, take a lock, allocate, fail, copy a buffer that <code>@NoCopy</code> would refuse, or do one of these as a parameter does.<details class="more"><summary>Read more</summary>
 <p>Both versions are checked for it from their source; the old one is written to a temporary directory, and the repository is left as it is. Locks of the standard prelude are left out, since none is held while a program's code runs.</p>
 </details></li>

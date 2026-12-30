@@ -156,7 +156,7 @@ fn annotated(old: &Surface, new: &Surface, path: &str, rest: &str, annotation: &
     }
     match (name, added) {
         ("Deprecated", true) => verdict(Compatible, "its callers get a warning".into()),
-        ("Deprecated", false) | ("Suppress", _) => verdict(Compatible, String::new()),
+        ("Deprecated", false) | ("Suppress" | "Cold" | "Inline" | "NoInline", _) => verdict(Compatible, String::new()),
         ("Live", true) => verdict(Breaking, "a call after the object was closed is now refused".into()),
         ("Live", false) | ("MustConsume", false) => verdict(Compatible, "nothing that compiled is refused".into()),
         ("MustConsume", true) => verdict(Breaking, "a caller that drops one stops compiling".into()),
@@ -1174,6 +1174,7 @@ mod tests {
         assert_eq!(told(g, &format!("@NoAlloc\n{g}")), ["compatible json/g: is now `@NoAlloc`"]);
         let old = format!("@Deprecated(\"use g\")\n{f}");
         assert_eq!(told(f, &old), ["compatible json/f: is now `@Deprecated(...)`"]);
+        assert_eq!(told(f, &format!("@Cold\n{f}")), ["compatible json/f: is now `@Cold`"]);
 
         let tx = |on: &str, end: &str, live: &str| {
             format!("{on}pub class Tx {{\n    {live}pub fun q() {{}}\n    {end}pub fun end() {{}}\n}}\n")
@@ -1190,8 +1191,8 @@ mod tests {
         assert_eq!(told(&tx(must, ends, live), &tx(must, ends, "")), ["compatible json/Tx.q: is no longer `@Live`"]);
         // One whose meaning is not known here is a changed signature.
         assert_eq!(
-            told(f, &format!("@Inline\n{f}")),
-            ["breaking json/f: `pub fun f ( n : Int ) : Int` is now `@ Inline pub fun f ( n : Int ) : Int`"]
+            told(f, &format!("@Timed\n{f}")),
+            ["breaking json/f: `pub fun f ( n : Int ) : Int` is now `@ Timed pub fun f ( n : Int ) : Int`"]
         );
     }
 

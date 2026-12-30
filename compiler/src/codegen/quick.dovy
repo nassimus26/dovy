@@ -430,6 +430,7 @@ fun buildOptimized(program: Program, triple: String, dot: DotFeatures, moduleNam
     options.release = true
     options.split = true
     options.partIndex = index
+    options.functions = functions
     options.partCount = index + 1
     // `--cpu` is for what is optimized: the rest of a dev build runs on
     // any processor of the target.

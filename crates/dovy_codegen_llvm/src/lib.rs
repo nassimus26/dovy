@@ -350,6 +350,12 @@ struct Module<'p> {
     /// Whether to copy small functions of other parts for the inliner
     /// (a release build split across cores).
     copy_small: bool,
+    /// The functions the program rarely runs, compiled for size (chapter
+    /// 13.2): what counts references and takes memory is called there
+    /// instead of written at each place.
+    rares: Vec<bool>,
+    /// Whether the function being written is one of them.
+    rare: bool,
 }
 
 /// The thread's pool of small blocks, read from its thread-local slot on
@@ -465,11 +471,11 @@ impl<'p> Module<'p> {
         if !self.pool_slot {
             return "@\"dovy_rt_alloc_class\"";
         }
-        let name = "@\"dovy.pool.alloc\"";
+        let (name, attrs) = if self.rare { ("@\"dovy.pool.alloc.called\"", 9) } else { ("@\"dovy.pool.alloc\"", 3) };
         self.declare(
             name,
             format!(
-                "define internal ptr {name}(i64 %class) #3 {{\n\
+                "define internal ptr {name}(i64 %class) #{attrs} {{\n\
                  entry:\n\
                  \x20 %h = {POOL_SLOT}\n\
                  \x20 %none = icmp eq ptr %h, null\n\
@@ -550,6 +556,8 @@ impl<'p> Module<'p> {
             list_tags: ListTags::default(),
             part: options.part.as_ref().map(|p| (p.functions.clone(), p.index == 0)),
             copy_small: options.part.as_ref().is_some_and(|p| p.all_release),
+            rares: dovy_mir::reach::rare(program),
+            rare: false,
         };
         m.no_file = m.md("!DIFile(filename: \"<generated>\", directory: \"\")".into());
         for f in &program.files {
@@ -668,11 +676,16 @@ impl<'p> Module<'p> {
             let plain = if retain { RuntimeFn::Retain } else { RuntimeFn::Release };
             self.runtime(plain.symbol(), &["ptr"], None, false);
             let inner = self.counting(plain)?;
-            let name = if retain { "@\"dovy.rc.retain_dyn\"" } else { "@\"dovy.rc.release_dyn\"" };
+            let (name, attrs) = match (retain, self.rare) {
+                (true, false) => ("@\"dovy.rc.retain_dyn\"", 3),
+                (false, false) => ("@\"dovy.rc.release_dyn\"", 3),
+                (true, true) => ("@\"dovy.rc.retain_dyn.called\"", 9),
+                (false, true) => ("@\"dovy.rc.release_dyn.called\"", 9),
+            };
             self.declare(
                 name,
                 format!(
-                    "define internal void {name}(ptr %data, ptr %table) #3 {{\n\
+                    "define internal void {name}(ptr %data, ptr %table) #{attrs} {{\n\
                      entry:\n\
                      \x20 %none = icmp eq ptr %table, null\n\
                      \x20 br i1 %none, label %done, label %go\n\
@@ -699,7 +712,12 @@ impl<'p> Module<'p> {
             self.runtime("dovy_rt_release_into", &["ptr", "ptr"], None, false);
             self.runtime("dovy_rt_free_dead", &["ptr"], None, false);
             self.runtime("dovy_rt_free_class", &["ptr", "i64"], None, false);
-            let inner = self.counting(RuntimeFn::ReleaseInto)?;
+            // Written at each place in every function: it calls a drop
+            // function, whose failures name their callers.
+            let rare = std::mem::take(&mut self.rare);
+            let inner = self.counting(RuntimeFn::ReleaseInto);
+            self.rare = rare;
+            let inner = inner?;
             let name = "@\"dovy.rc.release_exact\"";
             // Where the thread's pool is at hand, the block goes back on
             // its free list here.
@@ -765,7 +783,7 @@ impl<'p> Module<'p> {
         }
         let (name, body) = match rt {
             RuntimeFn::Retain => (
-                "@\"dovy.rc.retain\"",
+                if self.rare { "@\"dovy.rc.retain.called\"" } else { "@\"dovy.rc.retain\"" },
                 "  %c = load atomic i64, ptr %p monotonic, align 8\n\
                  \x20 %hi = lshr i64 %c, 59\n\
                  \x20 %s = and i64 %c, 4294967295\n\
@@ -782,7 +800,12 @@ impl<'p> Module<'p> {
                  \x20 ret void\n",
             ),
             RuntimeFn::Release | RuntimeFn::ReleaseInto => (
-                if rt == RuntimeFn::Release { "@\"dovy.rc.release\"" } else { "@\"dovy.rc.release_into\"" },
+                match (rt == RuntimeFn::Release, self.rare) {
+                    (true, false) => "@\"dovy.rc.release\"",
+                    (false, false) => "@\"dovy.rc.release_into\"",
+                    (true, true) => "@\"dovy.rc.release.called\"",
+                    (false, true) => "@\"dovy.rc.release_into.called\"",
+                },
                 "  %c = load atomic i64, ptr %p monotonic, align 8\n\
                  \x20 %hi = lshr i64 %c, 59\n\
                  \x20 %s = and i64 %c, 4294967295\n\
@@ -816,10 +839,11 @@ impl<'p> Module<'p> {
         } else {
             ("ptr %p", "call void @\"dovy_rt_release\"(ptr %p)")
         };
+        let attrs = if self.rare { 9 } else { 3 };
         self.declare(
             name,
             format!(
-                "define internal void {name}({params}) #3 {{\n\
+                "define internal void {name}({params}) #{attrs} {{\n\
                  entry:\n\
                  \x20 %null = icmp eq ptr %p, null\n\
                  \x20 br i1 %null, label %done, label %load\n\
@@ -844,7 +868,8 @@ impl<'p> Module<'p> {
         if rt != RuntimeFn::ListReserve || dovy_codegen::recorded_build() {
             return None;
         }
-        let name = "@\"dovy.list.reserve\"";
+        let (name, attrs) =
+            if self.rare { ("@\"dovy.list.reserve.called\"", 9) } else { ("@\"dovy.list.reserve\"", 3) };
         let ListTags { slot, count, len, room, .. } = self.list_tags;
         self.declare("@llvm.assume", "declare void @llvm.assume(i1 noundef)".to_string());
         // STRONG | WEAK | IMMORTAL | BUFFERED of the runtime's count word.
@@ -852,7 +877,7 @@ impl<'p> Module<'p> {
         self.declare(
             name,
             format!(
-                "define internal void {name}(ptr %slot, ptr %size, ptr %extra, ptr %retain, ptr %info) #3 {{\n\
+                "define internal void {name}(ptr %slot, ptr %size, ptr %extra, ptr %retain, ptr %info) #{attrs} {{\n\
                  entry:\n\
                  \x20 %own = alloca ptr, align 8\n\
                  \x20 %old = load ptr, ptr %slot, align 8, !tbaa !{slot}\n\
@@ -1221,8 +1246,12 @@ impl<'p> Module<'p> {
         // `@Inline`, `@NoInline` and `@Cold` (chapter 13.4), with #0's.
         let _ = writeln!(out, "attributes #4 = {{ alwaysinline {base} }}");
         let _ = writeln!(out, "attributes #5 = {{ noinline {base} }}");
-        let _ = writeln!(out, "attributes #6 = {{ cold noinline {base} }}");
-        out += "attributes #7 = { noreturn }\n\n";
+        // What a program rarely runs is compiled for size, `@Cold` first.
+        let size = if self.small { "" } else { "optsize " };
+        let _ = writeln!(out, "attributes #6 = {{ cold noinline {size}{base} }}");
+        out += "attributes #7 = { noreturn }\n";
+        let _ = writeln!(out, "attributes #8 = {{ {size}{base} }}");
+        let _ = writeln!(out, "attributes #9 = {{ noinline {base} }}\n");
         let _ = writeln!(out, "!llvm.dbg.cu = !{{!{}}}", self.unit);
         let dwarf = if self.darwin { 4 } else { 5 };
         let flags = self.meta.len();
@@ -1556,6 +1585,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
     fn aligned(&self, cold: bool) -> bool {
         !cold
             && self.func.inline != dovy_mir::Inline::Cold
+            && !self.m.rare
             && !self.m.small
             && self.m.triple.architecture == target_lexicon::Architecture::X86_64
     }
@@ -1563,6 +1593,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
     fn body(&mut self) -> Result<(), Error> {
         let func = self.func;
         let program = self.m.program;
+        self.m.rare = self.m.rares[self.index as usize];
         let export = self.m.is_export(self.index as usize).copied();
         let copy = self.m.copies(func, self.index);
         let held = copy || self.m.part.as_ref().is_none_or(|(fs, _)| fs[self.index as usize]);
@@ -1642,6 +1673,8 @@ impl<'m, 'p> FnGen<'m, 'p> {
             params.join(", "),
             match (func.inline, own_way.is_some()) {
                 (_, true) => 6,
+                (dovy_mir::Inline::Never, _) if self.m.rare => 6,
+                (dovy_mir::Inline::Default | dovy_mir::Inline::Lambda, _) if self.m.rare => 8,
                 (dovy_mir::Inline::Default | dovy_mir::Inline::Lambda, _) => 0,
                 (dovy_mir::Inline::Always, _) => 4,
                 (dovy_mir::Inline::Never, _) => 5,

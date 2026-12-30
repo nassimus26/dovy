@@ -1,0 +1,171 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The table the runtime reads to print the stack trace of a failure
+// (chapter 20.4): the same bytes as crates/dovy_codegen/src/table.rs
+// writes, which describes the layout.
+
+import mir.{Abi, Program, textOf}
+
+const HEADER: Int = 32
+const CODE: Int = 24
+const NAMED: Int = 8
+const FILE: Int = 8
+
+// The index of a named function that is none of the program's.
+const NO_FUNCTION: Int = 4294967295
+
+// Where the address of code entry `i` goes in the table.
+internal fun addressAt(i: Int): Int = HEADER + i * CODE
+
+// The table's bytes, with zero for each address, and for each code entry
+// the symbol its address is of and whether it is written as the distance
+// from its place in the table.
+internal value TraceTable(pub bytes: ByteBuffer, pub symbols: List<(String, Bool)>)
+
+// `holds` says which functions the object holds, and `near` whether a
+// function's address is written as a distance.
+internal fun tableOf(program: Program, info: DebugInfo, holds: (Int) -> Bool, near: (Int) -> Bool, built: Int): TraceTable {
+    var bySymbol: Map<String, Int> = [:]
+    var names: List<String> = []
+    // Glue the runtime calls has no name, so traces leave it out; a drop
+    // function's tells the runtime which type it is of.
+    var used: List<Bool> = []
+    var f = 0
+    for func in program.functions {
+        let name = textOf(func.name)
+        let named = func.abi != Abi.C or name.startsWith("drop ")
+        bySymbol[textOf(func.symbol)] = f
+        names.add(if named then name else "")
+        used.add(holds(f))
+        f += 1
+    }
+    // A clone LLVM made (`f.constprop.0`) or a part it split off as cold
+    // (`f.cold.1`) is named as `f`; code with no function of the program
+    // (`dovy_entry`) has no name, but the calls inlined in it are shown.
+    var functions: List<Int> = []
+    for c in info.codes {
+        let of = bySymbol[c.symbol] ?? bySymbol[c.symbol.split(".")[0]] ?? -1
+        functions.add(of)
+        if of >= 0 {
+            used[of] = true
+        }
+    }
+    for inl in info.inlined {
+        let of = inl.function
+        if of != null {
+            used[of] = true
+        }
+    }
+    var text = ByteBuffer()
+    var named = ByteBuffer()
+    named.addU32(NO_FUNCTION)
+    named.addU32(0)
+    var placeOf: List<Int> = []
+    var count = 1
+    f = 0
+    while f < used.count {
+        if used[f] and names[f] != "" {
+            placeOf.add(count)
+            named.addU32(f)
+            named.addU32(text.count)
+            text.addText(names[f])
+            count += 1
+        } else {
+            placeOf.add(0)
+        }
+        f += 1
+    }
+    named.addU32(NO_FUNCTION)
+    named.addU32(text.count)
+
+    var frames = ByteBuffer()
+    var frameAt: List<Int> = []
+    for inl in info.inlined {
+        let at = frames.count
+        let of = inl.function
+        number(&frames, if of != null then placeOf[of] else 0)
+        number(&frames, inl.file)
+        number(&frames, inl.line)
+        number(&frames, if inl.parent == 0 then 0 else at - frameAt[inl.parent - 1])
+        frameAt.add(at)
+    }
+    var rows = ByteBuffer()
+    var codes = ByteBuffer()
+    var symbols: List<(String, Bool)> = []
+    var i = 0
+    for c in info.codes {
+        let of = functions[i]
+        let distance = of >= 0 and near(of)
+        symbols.add((c.symbol, distance))
+        codes.addI64(0)
+        codes.addU32(c.size)
+        let place = if of >= 0 then placeOf[of] else 0
+        codes.addU32(place * 4 + (if distance then 2 else 0) + (if c.symbol.contains(".cold.") then 1 else 0))
+        codes.addU32(rows.count)
+        codes.addU32(c.rows.count)
+        var offset = 0
+        var file = 0
+        var line = 0
+        var frame = 0
+        for r in c.rows {
+            let here = if r.frame == 0 then 0 else frameAt[r.frame - 1] + 1
+            let moved = r.file != file or here != frame
+            number(&rows, (r.offset - offset) * 2 + (if moved then 1 else 0))
+            signed(&rows, r.line - line)
+            if moved {
+                signed(&rows, r.file - file)
+                signed(&rows, here - frame)
+            }
+            offset = r.offset
+            file = r.file
+            line = r.line
+            frame = here
+        }
+        i += 1
+    }
+
+    var files = ByteBuffer()
+    var fileCount = 0
+    for file in program.files {
+        let display = textOf(file.display)
+        files.addU32(text.count)
+        files.addU32(display.byteCount)
+        text.addText(display)
+        fileCount += 1
+    }
+    for h in program.hidden {
+        files.addU32(text.count)
+        files.addU32(h.byteCount + 8)
+        text.addText("<hidden>$h")
+        fileCount += 1
+    }
+    let filesOff = HEADER + codes.count + named.count
+    let rowsOff = filesOff + files.count
+    let framesOff = rowsOff + rows.count
+    let namesOff = framesOff + frames.count
+    var out = ByteBuffer()
+    for v in [info.codes.count, fileCount, filesOff, rowsOff, namesOff, count, framesOff, built + program.recorder * 256] {
+        out.addU32(v)
+    }
+    for part in [codes, named, files, rows, frames, text] {
+        out.addBytes(part.toBytes())
+    }
+    return TraceTable(out, symbols)
+}
+
+// A number of 7 bits a byte, the low bits first, with the high bit on all
+// bytes but the last.
+fun number(out: inout ByteBuffer, v: Int) {
+    var left = v
+    while left > 127 {
+        out.add(u8(left % 128 + 128))
+        left /= 128
+    }
+    out.add(u8(left))
+}
+
+// A signed number, its sign in the low bit.
+fun signed(out: inout ByteBuffer, v: Int) {
+    number(&out, if v < 0 then -2 * v - 1 else 2 * v)
+}

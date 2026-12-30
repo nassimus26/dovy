@@ -85,7 +85,7 @@ Every scenario, and which of the five properties it checks (✓). A scenario che
 | A failing disk: random `EIO` on reads and writes, a full disk (`ENOSPC`), torn unsynced writes at each power loss |  | ✓ | ✓ | ✓ |  | `disk` |
 | A slow disk (every call delayed) under the same faults |  | ✓ | ✓ | ✓ |  | `disk --latency-us 2000` |
 | A database written by an earlier build opened, read whole and written by this one |  | ✓ | ✓ |  |  | `db/stress` upgrade test |
-| Transactions over PostgreSQL, MySQL, Dovy-Stream and Dovy-DB, on one server or three: kills, freezes, cuts, power losses and full disks, 205 runs with 2,056 faults | ✓ | ✓ | ✓ | ✓ |  | `join_chaos.py` |
+| Transactions over PostgreSQL, MySQL, Dovy-Stream and Dovy-DB, on one server or three: kills, freezes, cuts, power losses and full disks, 220 runs with 2,023 faults | ✓ | ✓ | ✓ | ✓ |  | `join_chaos.py` |
 | ORM service layer: `@Transactional` transfers, rollbacks half way, `Nested` savepoints, `@Version` conflicts, vanishing clients | ✓ | ✓ | ✓ | ✓ | ✓ | `orm` |
 | ORM service layer through kill -9 of the server |  | ✓ | ✓ |  |  | `orm-crash` |
 | ORM service clients on a churning cluster | ✓ | ✓ | ✓ | ✓ |  | `chaos --orm-clients N` |

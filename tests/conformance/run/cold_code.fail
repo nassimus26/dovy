@@ -1,0 +1,5 @@
+failure: index out of range
+  at third   cold_code.dovy:63
+  at second  cold_code.dovy:67
+  at first   cold_code.dovy:71
+  at main    cold_code.dovy:76

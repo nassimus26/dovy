@@ -13,7 +13,7 @@
 // (`explain.dovy`, `residue.dovy`).
 
 import fs
-import mir.{Abi, Program, textOf}
+import mir.{Program, textOf}
 import os
 
 pub const TRACE_TABLE_SYMBOL: String = "dovy_trace_table"
@@ -32,6 +32,8 @@ pub class BuildOptions(pub moduleName: String) {
     pub var partIndex = 0
     pub var partCount = 1
     pub var split = false
+    // The functions of the part; null for a whole build.
+    pub var functions: List<Bool>? = null
     pub var cpu: String? = null
     pub var profileRecord: String? = null
     pub var profileUse: String? = null
@@ -355,7 +357,7 @@ fun buildIn(program: Program, irText: String, triple: String, options: BuildOpti
         k += 1
     }
     let coff = triple.__find("windows", 0) >= 0
-    let table = traceTable(program, info, darwin, coff, tableSymbol(options.partIndex), if options.primary then tables else null, builtAs(BUILT_LLVM, release))
+    let table = traceTable(program, info, darwin, coff, tableSymbol(options.partIndex), if options.primary then tables else null, options.functions, builtAs(BUILT_LLVM, release))
     // The table in an object of its own, joined to the code's: the code is
     // compiled once, not again with the table (split.dovy `joinedTable`).
     if joinedTable(clang, triple, firstObject, info, dir, table, obj) {
@@ -471,10 +473,6 @@ internal fun quotedSymbol(symbol: String, darwin: Bool): String {
     return out.build()
 }
 
-// An entry of the table: its name (offset and length in the names), and
-// its code, if any.
-internal value TraceEntry(pub nameOff: Int, pub nameLen: Int, pub code: Code?)
-
 // How an object was built, in the last word of its trace table's header,
 // for `runtime.stats()` (chapter 20.10): the backend (1 Cranelift, 2 LLVM,
 // 3 the native code generator), and 16 more in a release build. The
@@ -485,144 +483,28 @@ internal const BUILT_NATIVE: Int = 3
 
 internal fun builtAs(backend: Int, release: Bool): Int = backend + (if release then 16 else 0)
 
-// The trace table, as assembly.
-pub fun traceTable(program: Program, info: DebugInfo, darwin: Bool, coff: Bool, symbol: String, list: List<String>?, built: Int): String {
+// The trace table of an object LLVM wrote, as assembly. `functions` marks
+// those a part of a split build holds.
+pub fun traceTable(program: Program, info: DebugInfo, darwin: Bool, coff: Bool, symbol: String, list: List<String>?, functions: List<Bool>?, built: Int): String {
     var out = TableSink(false, darwin, coff)
-    writeTraceTable(program, info, &out, symbol, list, built)
+    // Every function is of this object, and the linker knows how far; not
+    // so for one another program may put its own in the place of.
+    var exported: Set<Int> = []
+    for e in program.exports {
+        exported.add(e.func)
+    }
+    let holds = { f: Int -> functions == null or functions[f] }
+    let near = { f: Int -> not darwin and not coff and not exported.contains(f) }
+    out.table(tableOf(program, info, holds, near, built), symbol, list)
     return out.text.build()
 }
 
-// The trace table, written to `out`: as assembly, or as bytes for the
-// object the quick code generator writes itself.
+// The trace table of an object of a dev build, written to `out`: as
+// assembly, or as bytes for the object the quick code generator writes
+// itself. Nothing is inlined there, so its code is every function it
+// holds.
 internal fun writeTraceTable(program: Program, info: DebugInfo, out: inout TableSink, symbol: String, list: List<String>?, built: Int) {
-    let HEADER = 32
-    let FUNCTION = 40
-    let FILE = 8
-    let ROW = 16
-    let INLINE = 16
-    var names = StringBuilder()
-    // Glue the runtime calls has no name, so traces leave it out; a drop
-    // function's tells the runtime which type it is of.
-    var funcNames: List<(Int, Int)> = []
-    for f in program.functions {
-        let name = textOf(f.name)
-        if f.abi == Abi.C and not name.startsWith("drop ") {
-            funcNames.add((0, 0))
-        } else {
-            funcNames.add((names.byteCount, name.byteCount))
-            names.append(name)
-        }
-    }
-    var fileNames: List<(Int, Int)> = []
-    for f in program.files {
-        let display = textOf(f.display)
-        fileNames.add((names.byteCount, display.byteCount))
-        names.append(display)
-    }
-    for h in program.hidden {
-        fileNames.add((names.byteCount, h.byteCount + 8))
-        names.append("<hidden>$h")
-    }
-    var bySymbol: Map<String, Int> = [:]
-    var i = 0
-    for f in program.functions {
-        bySymbol[textOf(f.symbol)] = i
-        i += 1
-    }
-    // One entry per MIR function, in order; then one without a name, for
-    // inlined functions the debug information does not name; then one per
-    // other piece of code: a clone LLVM made (`f.constprop.0`, named as
-    // `f`), or code with no MIR function (`dovy_entry`).
-    let nMir = program.functions.count
-    let nameless = nMir
-    var entries: List<TraceEntry> = []
-    for (off, len) in funcNames {
-        entries.add(TraceEntry(off, len, null))
-    }
-    entries.add(TraceEntry(0, 0, null))
-    for c in info.codes {
-        let f = bySymbol[c.symbol]
-        if f != null and entries[f].code == null {
-            entries[f] = TraceEntry(entries[f].nameOff, entries[f].nameLen, c)
-        } else {
-            let base = c.symbol.split(".")[0]
-            let g = bySymbol[base]
-            if g != null {
-                entries.add(TraceEntry(funcNames[g].0, funcNames[g].1, c))
-            } else {
-                entries.add(TraceEntry(0, 0, c))
-            }
-        }
-    }
-    let n = entries.count
-    let filesOff = HEADER + n * FUNCTION
-    let rowsOff = filesOff + fileNames.count * FILE
-    var totalRows = 0
-    for e in entries {
-        totalRows += e.code?.rows?.count ?? 0
-    }
-    let inlinesOff = rowsOff + totalRows * ROW
-    let handlersOff = inlinesOff + info.inlined.count * INLINE
-    let namesOff = handlersOff
-
-    out.section()
-    out.label(symbol)
-    for v in [n, fileNames.count, filesOff, rowsOff, namesOff, handlersOff, inlinesOff, built + program.recorder * 256] {
-        out.long(v)
-    }
-    var firstRow = 0
-    for e in entries {
-        let c = e.code
-        if c != null {
-            out.quadSymbol(c.symbol)
-            // A part LLVM split off as cold (`f.cold.1`) runs in a frame
-            // of its own, called from its function: traces fold the two.
-            let cold = if c.symbol.contains(".cold.") then 1 else 0
-            for v in [c.size, e.nameOff, e.nameLen, firstRow, c.rows.count, cold, 0, 0] {
-                out.long(v)
-            }
-            firstRow += c.rows.count
-        } else {
-            out.quadZero()
-            for v in [0, e.nameOff, e.nameLen, firstRow, 0, 0, 0, 0] {
-                out.long(v)
-            }
-        }
-    }
-    for (off, len) in fileNames {
-        out.long(off)
-        out.long(len)
-    }
-    for e in entries {
-        let c = e.code
-        if c != null {
-            for r in c.rows {
-                out.long(r.offset)
-                out.long(r.file)
-                out.long(r.line)
-                out.long(r.frame)
-            }
-        }
-    }
-    for inl in info.inlined {
-        let function = inl.function ?? nameless
-        out.long(function)
-        out.long(inl.file)
-        out.long(inl.line)
-        out.long(inl.parent)
-    }
-    let text = names.build()
-    if text.byteCount > 0 {
-        out.ascii(text)
-    }
-    if list != null {
-        // The list the runtime reads: each part's table, then null.
-        out.label(TRACE_TABLES_SYMBOL)
-        for t in list {
-            out.quadSymbol(t)
-        }
-        out.quadZero()
-    }
+    out.table(tableOf(program, info, { _ -> false }, { _ -> false }, built), symbol, list)
 }
 
 // Where a trace table is written: assembly text, or the bytes of its
@@ -661,6 +543,52 @@ internal class TableSink(binary: Bool, darwin: Bool, coff: Bool) {
         text.append("\t.p2align\t3\n\t.globl\t$sym\n$sym:\n")
     }
 
+    // The table `t` as `symbol`; with `list`, also the list of every
+    // part's table, which the runtime reads.
+    internal fun table(t: TraceTable, symbol: String, list: List<String>?) {
+        section()
+        label(symbol)
+        let bytes = t.bytes.toBytes()
+        var at = 0
+        var i = 0
+        for (code, near) in t.symbols {
+            let address = addressAt(i)
+            raw(bytes.slice(at, address))
+            if near {
+                text.append("\t.quad\t${quotedSymbol(code, darwin)} - .\n")
+            } else {
+                quadSymbol(code)
+            }
+            at = address + 8
+            i += 1
+        }
+        raw(bytes.slice(at, bytes.count))
+        if list != null {
+            // Each part's table, then null.
+            label(TRACE_TABLES_SYMBOL)
+            for name in list {
+                quadSymbol(name)
+            }
+            quadZero()
+        }
+    }
+
+    fun raw(bytes: Bytes) {
+        if binary {
+            data.addBytes(bytes)
+            return
+        }
+        var i = 0
+        for b in bytes {
+            text.append(if i % 32 == 0 then "\t.byte\t" else ",")
+            text.append("$b")
+            i += 1
+            if i % 32 == 0 or i == bytes.count {
+                text.append("\n")
+            }
+        }
+    }
+
     internal fun long(v: Int) {
         if binary {
             data.addU32(v & 4294967295)
@@ -685,35 +613,12 @@ internal class TableSink(binary: Bool, darwin: Bool, coff: Bool) {
             text.append("\t.quad\t${quotedSymbol(symbol, darwin)}\n")
         }
     }
-
-    internal fun ascii(s: String) {
-        if binary {
-            data.addText(s)
-            return
-        }
-        text.append("\t.ascii\t\"")
-        let plain = " .,_-<>()[]\$:/"
-        var k = 0
-        while k < s.byteCount {
-            let b = s.__byte(k)
-            let alnum = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
-            if alnum or (b < 128 and plain.__find(s.__slice(k, k + 1), 0) >= 0) {
-                text.append(s.__slice(k, k + 1))
-            } else {
-                text.append("\\${octal3(b)}")
-            }
-            k += 1
-        }
-        text.append("\"\n")
-    }
 }
-
-fun octal3(b: Int): String = "${b / 64}${(b / 8) % 8}${b % 8}"
 
 // The trace table of an object clang wrote for `program`, as a whole
 // build's (`dovyc trace-table`).
 pub fun objectTraceTable(program: Program, bytes: Bytes, triple: String): Result<String, String> {
     let obj = readObject(bytes)?
     let info = readDebugInfo(program, obj)?
-    return Ok(traceTable(program, info, isDarwin(triple), triple.__find("windows", 0) >= 0, TRACE_TABLE_SYMBOL, [TRACE_TABLE_SYMBOL], builtAs(BUILT_LLVM, true)))
+    return Ok(traceTable(program, info, isDarwin(triple), triple.__find("windows", 0) >= 0, TRACE_TABLE_SYMBOL, [TRACE_TABLE_SYMBOL], null, builtAs(BUILT_LLVM, true)))
 }

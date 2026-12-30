@@ -111,6 +111,12 @@
 <li><a href="testing.html" aria-current="page">Testing</a></li>
 <li><a href="status.html">Status</a></li>
 </ul>
+<p class="side-group">More</p>
+<ul>
+<li><a href="join-guide.html">Make your product join a transaction</a></li>
+<li><a href="join-protocol.html">The Dovy join protocol, version 1</a></li>
+<li><a href="topics.html">Topics: messages in your transactions</a></li>
+</ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
@@ -186,6 +192,10 @@
 <li><strong>Kills during flushes and compactions</strong> (<code>crash --small</code>): the same kill -9 loop on a server with a 16 KiB memtable, so most kills land in a flush or a compaction.</li>
 <li><strong>Hot backups under load</strong> (<code>backup</code>): full and incremental backups taken while transfers run, each restored at once. The restored accounts add up, and a row committed just before the backup began is in it.</li>
 <li><strong>Schema changes under load</strong> (<code>ddl</code>): indexes created and dropped, constraints added and dropped, tables created and dropped, and both tables converted between row and column storage, while the bank runs over the wire. Every acknowledged transfer is still there.</li>
+<li><strong>Transactions over several products</strong> (<code>join_chaos.py</code>)…<details class="more"><summary>Read more</summary>
+<p>…clients write the same id in Dovy-DB, PostgreSQL, MySQL, Dovy-Stream and the example of the <a href="join-guide.html">join guide</a>, or in some of them, while servers and adapters are killed, frozen, cut off, lose power, or run out of disk space, also at the exact step between <code>ready</code> and the commit.</p>
+<p>At the end each id is in all of its products once, or in none, no part is left prepared, and the counters that all clients share add up.</p>
+</details></li>
 <li><strong>Lost nodes</strong>: when a node is lost for good, its ranges must be copied back to three replicas on the others within the grace period plus a minute.</li>
 </ul>
 <p>The unit tests add a crash at every byte offset of the write-ahead log, a power loss while commits wait for a sync (nothing a commit or a read told may be missing after it) and damaged files on one node, and the simulations of <code>db/replica</code> and <code>db/cluster</code> add lost, delayed and duplicated messages and slow disks, replayable from a seed.</p>
@@ -244,6 +254,7 @@
 <tr><td>A failing disk: random <code>EIO</code> on reads and writes, a full disk (<code>ENOSPC</code>), torn unsynced writes at each power loss</td><td></td><td>✓</td><td>✓</td><td>✓</td><td></td><td><code>disk</code></td></tr>
 <tr><td>A slow disk (every call delayed) under the same faults</td><td></td><td>✓</td><td>✓</td><td>✓</td><td></td><td><code>disk --latency-us 2000</code></td></tr>
 <tr><td>A database written by an earlier build opened, read whole and written by this one</td><td></td><td>✓</td><td>✓</td><td></td><td></td><td><code>db/stress</code> upgrade test</td></tr>
+<tr><td>Transactions over PostgreSQL, MySQL, Dovy-Stream and Dovy-DB, on one server or three: kills, freezes, cuts, power losses and full disks, 220 runs with 2,023 faults</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td></td><td><code>join_chaos.py</code></td></tr>
 <tr><td>ORM service layer: <code>@Transactional</code> transfers, rollbacks half way, <code>Nested</code> savepoints, <code>@Version</code> conflicts, vanishing clients</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td><code>orm</code></td></tr>
 <tr><td>ORM service layer through kill -9 of the server</td><td></td><td>✓</td><td>✓</td><td></td><td></td><td><code>orm-crash</code></td></tr>
 <tr><td>ORM service clients on a churning cluster</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td></td><td><code>chaos --orm-clients N</code></td></tr>

@@ -45,6 +45,11 @@ fun main(args: List<String>) {
     let built = ScriptHost(api = crm(), allow = allow, limits = limits, sources = false, dovy = "/no/such/program", wasm = wasm.scripts(args[1]))
     let a = source.compile("deals.dovy", fs.readText("rules/deals.dovy").orFail("it is there")).orFail("the source loads")
     let b = built.load(args[0]).orFail("the component loads")
+    // Filling the memory takes a development build up to a second.
+    let longer = limits.copy(time = 60s)
+    let slowSource = ScriptHost(api = crm(), allow = allow, limits = longer, engine = Engine.Full, root = "rules")
+    let slowA = slowSource.compile("deals.dovy", fs.readText("rules/deals.dovy").orFail("it is there")).orFail("the source loads")
+    let slowB = built.copy(limits = longer).load(args[0]).orFail("the component loads")
     print("${b.name} ${b.engine} ${b.version} ${b.hash == a.hash} ${b.functions == a.functions} ${b.runsInProcess("squares")}")
     let text = { t: String -> ScriptValue.text(t) }
     let int = { n: Int -> ScriptValue.int(n) }
@@ -75,14 +80,15 @@ fun main(args: List<String>) {
         ("nothing", []),
     ]
     for (name, given) in calls {
-        let x = shown(a, name, given)
-        let y = shown(b, name, given)
+        let x = shown(if name == "greedy" then slowA else a, name, given)
+        let y = shown(if name == "greedy" then slowB else b, name, given)
         print("${if name == "" { "top level" } else { name }}: $y")
         if x != y {
             print("  from source: $x")
         }
     }
     source.close()
+    slowSource.close()
 
     // A component that is not what it says.
     let c = built.load(args[2]).orFail("the hostile component loads")

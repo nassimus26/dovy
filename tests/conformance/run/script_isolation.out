@@ -1,0 +1,14 @@
+-- in the program's process
+Compact Ok(25)
+-- in the worker
+Full false Ok(25)
+Ok(41)
+Ok(Welcome to Tea & Co)
+typo.dovy:1: error: expected `Int`, found `String`
+-- a kept script does not come back into the process
+Full false
+-- what runs only here
+built.dovys: error: a built script runs in the program's own process, which `inProcess = false` forbids
+rules.dovy: error: a script of `Engine.Compact` runs in the program's own process, which `inProcess = false` forbids
+sum.dovy: error: a script with inputs runs in the program's own process, which `inProcess = false` forbids
+rules.wasm: error: a WebAssembly component runs in the program's own process, which `inProcess = false` forbids

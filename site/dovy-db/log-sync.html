@@ -111,6 +111,12 @@
 <li><a href="testing.html">Testing</a></li>
 <li><a href="status.html">Status</a></li>
 </ul>
+<p class="side-group">More</p>
+<ul>
+<li><a href="join-guide.html">Make your product join a transaction</a></li>
+<li><a href="join-protocol.html">The Dovy join protocol, version 1</a></li>
+<li><a href="topics.html">Topics: messages in your transactions</a></li>
+</ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
@@ -196,7 +202,7 @@
 <p>When the fiber cannot write the records, nothing is lost: the engine still has them, and writes them again at the same place.</p>
 <p>When the sync fails, it is different. After a failed sync, Linux may mark the lost pages as clean, and the next sync then succeeds without having written them. So the engine never syncs that segment again to save its commits. It writes the memtable, which has all of them, as a table, and starts a new segment. If that works, the commits are durable and are answered as usual.</p>
 <details class="deep"><summary>Read more</summary>
-<p>If it does not work, the commits not yet durable are <em>in doubt</em>. Their clients get the error, and the outcome is unknown, as when a connection breaks during a commit. Until a flush succeeds:</p>
+<p>If it does not work, the commits not yet durable are <em>in doubt</em>. Their clients get the error <code>08007</code>: the outcome is unknown, as when a connection breaks during a commit. Until a flush succeeds:</p>
 <ul>
 <li>snapshots still work, and stop before the commits in doubt;</li>
 <li>a <code>ReadCommitted</code> transaction reads the commits before them too, but cannot commit writes (<code>40001</code>), because it may hold the lock of a row that one of them wrote;</li>

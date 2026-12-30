@@ -39,10 +39,6 @@ pub struct Compiled {
     pub rows: Vec<(u32, Loc)>,
     /// Per variable of `Function::vars`: its offset from the frame pointer.
     pub var_offsets: Vec<Option<i32>>,
-    /// Per call with a failure handler: the code offset it returns to, the
-    /// handler's code offset, and how far below the frame pointer the
-    /// stack pointer is there.
-    pub handlers: Vec<(u32, u32, u32)>,
     unwind: Option<UnwindInfo>,
 }
 
@@ -74,18 +70,7 @@ impl Compiled {
             })
             .collect();
         let unwind = code.create_unwind_info(isa).ok().flatten();
-        let handlers = code
-            .buffer
-            .call_sites()
-            .filter_map(|site| {
-                let handler = site.exception_handlers.iter().find_map(|h| match h {
-                    cranelift_codegen::MachExceptionHandler::Default(at) => Some(at.as_offset()),
-                    _ => None,
-                })?;
-                Some((site.ret_addr, handler, site.frame_offset.expect("calls with handlers know their frame")))
-            })
-            .collect();
-        Compiled { size, rows, var_offsets, handlers, unwind }
+        Compiled { size, rows, var_offsets, unwind }
     }
 }
 

@@ -2,56 +2,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The table the runtime reads to print the stack trace of a failure
-//! (chapter 20.4).
-//!
-//! A failure passes the runtime the frame pointer of the failing function
-//! and that function's index. The runtime walks the chain of frame
-//! pointers from there; each return address names a function and a line
-//! through this table. The walk stops at the first address outside Dovy
-//! code, so it never reads a frame the compiler did not lay out.
-//!
-//! Layout, little-endian on every native target, offsets from the start
-//! of the table:
-//!
-//! ```text
-//! header   u32 function count, u32 file count,
-//!          u32 files offset, u32 rows offset, u32 names offset,
-//!          u32 handlers offset, u32 inlined frames offset, u32 how the
-//!          object was built (`dovy_codegen::built`)
-//!                                                              (32 bytes)
-//! function u64 address, u32 code size, u32 name offset, u32 name length,
-//!          u32 first row, u32 row count, u32 first handler,
-//!          u32 handler count, u32 0                            (40 bytes)
-//! file     u32 name offset, u32 name length
-//! row      u32 code offset, u32 file, u32 line, u32 inlined frame
-//!                                                              (16 bytes)
-//! handler  u32 return offset, u32 handler offset, u32 stack pointer
-//!          below the frame pointer                             (12 bytes)
-//! inlined  u32 function, u32 file, u32 line, u32 caller      (16 bytes)
-//! names    UTF-8 bytes
-//! ```
-//!
-//! The inlined frames are for code an optimizer inlined (the LLVM
-//! backend): a row's inlined frame (1 for the first, 0 for none) says
-//! which function its code comes from; that frame's file and line are
-//! where its caller called it, and its caller is the inlined frame
-//! `caller`, or with 0 the function the code is part of. Cranelift
-//! inlines nothing, so its rows name none.
-//!
-//! The handler fields are kept in the layout but empty: failures are
-//! returned, not unwound (chapter 21.8).
+//! (chapter 20.4), as a Cranelift object holds it: `dovy_codegen::table`
+//! has its layout.
 
 use cranelift_module::{DataDescription, FuncId as ClFuncId, Linkage, Module};
 use dovy_mir::Program;
 
 use crate::Error;
 use crate::debug::Compiled;
-
-const HEADER: usize = 32;
-const FUNCTION: usize = 40;
-const FILE: usize = 8;
-const ROW: usize = 16;
-const HANDLER: usize = 12;
+use dovy_codegen::table::{self, Code, Row};
 
 /// Define this object's table as `symbol`; `compiled` has `None` for the
 /// functions another object of a mixed build holds. With `tables`, also
@@ -67,74 +26,29 @@ pub fn define_table(
     spare: usize,
     built: usize,
 ) -> Result<(), Error> {
-    let mut names: Vec<u8> = Vec::new();
-    let mut name = |s: &str| {
-        let off = names.len() as u32;
-        names.extend_from_slice(s.as_bytes());
-        (off, s.len() as u32)
-    };
-    // Glue the runtime calls has no name, so traces leave it out; a drop
-    // function's tells the runtime which type it is of.
-    let func_names: Vec<(u32, u32)> = program
-        .functions
+    // Failures are returned, not unwound (chapter 21.8): a handler is a
+    // branch of its function, and the table says nothing of it.
+    let held: Vec<(usize, &Compiled)> =
+        compiled.iter().enumerate().filter_map(|(i, c)| Some((i, c.as_ref()?))).collect();
+    let rows: Vec<Vec<Row>> = held
         .iter()
-        .map(|f| if f.abi == dovy_mir::Abi::C && !f.name.starts_with("drop ") { (0, 0) } else { name(&f.name) })
+        .map(|(_, c)| {
+            c.rows.iter().map(|(offset, l)| Row { offset: *offset, file: l.file, line: l.line, inlined: 0 }).collect()
+        })
         .collect();
-    let file_names: Vec<(u32, u32)> = program.table_files().iter().map(|f| name(f)).collect();
-
-    let n = program.functions.len();
-    let files_off = HEADER + n * FUNCTION;
-    let rows_off = files_off + file_names.len() * FILE;
-    let total_rows: usize = compiled.iter().flatten().map(|c| c.rows.len()).sum();
-    let handlers_off = rows_off + total_rows * ROW;
-    let total_handlers: usize = compiled.iter().flatten().map(|c| c.handlers.len()).sum();
-    let names_off = handlers_off + total_handlers * HANDLER;
-
-    let mut bytes = Vec::with_capacity(names_off + names.len());
-    let u32 = |bytes: &mut Vec<u8>, v: usize| bytes.extend_from_slice(&(v as u32).to_le_bytes());
-    let inlines_off = names_off;
-    for v in [n, file_names.len(), files_off, rows_off, names_off, handlers_off, inlines_off, built] {
-        u32(&mut bytes, v);
-    }
-    let (mut first_row, mut first_handler) = (0, 0);
-    for (c, (name_off, name_len)) in compiled.iter().zip(&func_names) {
-        bytes.extend_from_slice(&0u64.to_le_bytes());
-        let (size, rows, handlers) =
-            c.as_ref().map_or((0, 0, 0), |c| (c.size as usize, c.rows.len(), c.handlers.len()));
-        for v in [size, *name_off as usize, *name_len as usize, first_row, rows, first_handler, handlers, 0] {
-            u32(&mut bytes, v);
-        }
-        first_row += rows;
-        first_handler += handlers;
-    }
-    for (off, len) in &file_names {
-        u32(&mut bytes, *off as usize);
-        u32(&mut bytes, *len as usize);
-    }
-    for c in compiled.iter().flatten() {
-        for (offset, loc) in &c.rows {
-            for v in [*offset as usize, loc.file as usize, loc.line as usize, 0] {
-                u32(&mut bytes, v);
-            }
-        }
-    }
-    for c in compiled.iter().flatten() {
-        for (ret, handler, below) in &c.handlers {
-            for v in [*ret, *handler, *below] {
-                u32(&mut bytes, v as usize);
-            }
-        }
-    }
-    bytes.extend_from_slice(&names);
+    let codes: Vec<Code> = held
+        .iter()
+        .zip(&rows)
+        .map(|((i, c), rows)| Code { function: Some(*i), size: c.size, cold: false, near: false, rows })
+        .collect();
+    let bytes = table::bytes(program, &codes, &[], &|f| compiled[f].is_some(), built);
 
     let mut desc = DataDescription::new();
     desc.define(bytes.into_boxed_slice());
     desc.set_align(8);
-    for (i, id) in funcs.iter().enumerate() {
-        if compiled[i].is_some() {
-            let f = module.declare_func_in_data(*id, &mut desc);
-            desc.write_function_addr((HEADER + i * FUNCTION) as u32, f);
-        }
+    for (at, (i, _)) in held.iter().enumerate() {
+        let f = module.declare_func_in_data(funcs[*i], &mut desc);
+        desc.write_function_addr(table::address_at(at) as u32, f);
     }
     let id = module
         .declare_data(symbol, Linkage::Export, false, false)

@@ -5,8 +5,7 @@
 //!
 //! `clang` optimizes the IR and writes assembly. Before the assembly is
 //! assembled, this module adds the table the runtime reads to print the
-//! stack trace of a failure (the layout is the Cranelift backend's, see
-//! its `trace` module): each function's address and size, its rows, which
+//! stack trace of a failure (`dovy_codegen::table`): each function's address and size, its rows, which
 //! say from which address on the code comes from which line and which
 //! inlined call, and the inlined calls themselves. The rows and inlined
 //! calls come from the DWARF LLVM writes (the `dwarf` module). Release
@@ -18,8 +17,8 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::Command;
 
-use dovy_codegen::{Error, Options, TRACE_TABLES_SYMBOL, Triple};
-use dovy_mir::{Abi, Program};
+use dovy_codegen::{Error, Options, TRACE_TABLES_SYMBOL, Triple, table};
+use dovy_mir::Program;
 
 /// Apple's clang moves cold code, such as a failure's, to functions of its
 /// own (`NAME.cold.1`): the function it left then goes missing from stack
@@ -372,7 +371,7 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
         let list = options.primary().then_some(&tables[..]);
         let coff = triple.operating_system == target_lexicon::OperatingSystem::Windows;
         let built = dovy_codegen::built(dovy_codegen::BUILT_LLVM, options.opt);
-        let table = table(program, &info, darwin, coff, &options.table_symbol(), list, built);
+        let table = trace_table(program, &info, darwin, coff, &options.table_symbol(), list, options, built);
         // The table in an object of its own, joined to the code's: the
         // code is compiled once, not again with the table.
         if let Some(bytes) = joined(&clang, &target, &first, &bytes, &table, &info, &dir, triple) {
@@ -528,65 +527,51 @@ fn quoted(symbol: &str, darwin: bool) -> String {
     out
 }
 
+/// Bytes as assembly.
+fn byte_lines(out: &mut String, bytes: &[u8]) {
+    for line in bytes.chunks(32) {
+        for (i, b) in line.iter().enumerate() {
+            let _ = write!(out, "{}{b}", if i == 0 { "\t.byte\t" } else { "," });
+        }
+        out.push('\n');
+    }
+}
+
 /// The trace table, as assembly.
-fn table(
+fn trace_table(
     program: &Program,
     info: &super::dwarf::Info,
     darwin: bool,
     coff: bool,
     symbol: &str,
     list: Option<&[String]>,
+    options: &Options,
     built: usize,
 ) -> String {
-    const HEADER: usize = 32;
-    const FUNCTION: usize = 40;
-    const FILE: usize = 8;
-    const ROW: usize = 16;
-    const INLINE: usize = 16;
-    let mut names: Vec<u8> = Vec::new();
-    let mut name = |s: &str| {
-        let off = names.len();
-        names.extend_from_slice(s.as_bytes());
-        (off, s.len())
-    };
-    // Glue the runtime calls has no name, so traces leave it out; a drop
-    // function's tells the runtime which type it is of.
-    let func_names: Vec<(usize, usize)> = program
-        .functions
-        .iter()
-        .map(|f| if f.abi == Abi::C && !f.name.starts_with("drop ") { (0, 0) } else { name(&f.name) })
-        .collect();
-    let file_names: Vec<(usize, usize)> = program.table_files().iter().map(|f| name(f)).collect();
     let by_symbol: HashMap<&str, usize> =
         program.functions.iter().enumerate().map(|(i, f)| (f.symbol.as_str(), i)).collect();
-
-    // One entry per MIR function, in order; then one without a name, for
-    // inlined functions the debug information does not name; then one per
-    // other piece of code: a clone LLVM made (`f.constprop.0`, named as
-    // `f`), or code with no MIR function (`dovy_entry`, whose name traces
-    // leave out but whose inlined calls they show).
-    let n_mir = program.functions.len();
-    let nameless = n_mir;
-    let mut entries: Vec<((usize, usize), Option<&super::dwarf::Code>)> =
-        func_names.iter().map(|n| (*n, None)).collect();
-    entries.push(((0, 0), None));
-    for c in &info.codes {
-        match by_symbol.get(c.symbol.as_str()) {
-            Some(&f) if entries[f].1.is_none() => entries[f].1 = Some(c),
-            _ => {
-                let base = c.symbol.split('.').next().unwrap_or(&c.symbol);
-                let n = by_symbol.get(base).map_or((0, 0), |&f| func_names[f]);
-                entries.push((n, Some(c)));
-            }
-        }
-    }
-    let n = entries.len();
-    let files_off = HEADER + n * FUNCTION;
-    let rows_off = files_off + file_names.len() * FILE;
-    let total_rows: usize = entries.iter().filter_map(|e| e.1).map(|c| c.rows.len()).sum();
-    let inlines_off = rows_off + total_rows * ROW;
-    let handlers_off = inlines_off + info.inlined.len() * INLINE;
-    let names_off = handlers_off;
+    // A clone LLVM made (`f.constprop.0`) or a part it split off as cold
+    // (`f.cold.1`) is named as `f`; code with no function of the program
+    // (`dovy_entry`) has no name, but the calls inlined in it are shown.
+    let function = |symbol: &str| {
+        let whole = by_symbol.get(symbol);
+        whole.or_else(|| by_symbol.get(symbol.split('.').next().unwrap_or(symbol))).copied()
+    };
+    // Every function is of this object, and the linker knows how far; not
+    // so for one another program may put its own in the place of.
+    let seen: std::collections::HashSet<usize> = program.exports.iter().map(|e| e.func.0 as usize).collect();
+    let fixed = !darwin && !coff && options.hot == dovy_codegen::Hot::Off;
+    let near = |f: Option<usize>| fixed && f.is_some_and(|f| !seen.contains(&f));
+    let codes: Vec<table::Code> = info
+        .codes
+        .iter()
+        .map(|c| {
+            let function = function(&c.symbol);
+            let (cold, near) = (c.symbol.contains(".cold."), near(function));
+            table::Code { function, size: c.size as u32, cold, near, rows: &c.rows }
+        })
+        .collect();
+    let bytes = table::bytes(program, &codes, &info.inlined, &|f| options.holds(f), built);
 
     let mut out = String::new();
     if darwin {
@@ -598,53 +583,15 @@ fn table(
     }
     let sym = quoted(symbol, darwin);
     let _ = writeln!(out, "\t.p2align\t3\n\t.globl\t{sym}\n{sym}:");
-    for v in [n, file_names.len(), files_off, rows_off, names_off, handlers_off, inlines_off, built] {
-        let _ = writeln!(out, "\t.long\t{v}");
+    let mut at = 0;
+    for (i, c) in info.codes.iter().enumerate() {
+        let address = table::address_at(i);
+        byte_lines(&mut out, &bytes[at..address]);
+        let from = if codes[i].near { " - ." } else { "" };
+        let _ = writeln!(out, "\t.quad\t{}{from}", quoted(&c.symbol, darwin));
+        at = address + 8;
     }
-    let mut first_row = 0;
-    for ((name_off, name_len), code) in &entries {
-        match code {
-            Some(c) => {
-                let _ = writeln!(out, "\t.quad\t{}", quoted(&c.symbol, darwin));
-                // A part LLVM split off as cold (`f.cold.1`) runs in a frame
-                // of its own, called from its function: traces fold the two.
-                let cold = usize::from(c.symbol.contains(".cold."));
-                for v in [c.size as usize, *name_off, *name_len, first_row, c.rows.len(), cold, 0, 0] {
-                    let _ = writeln!(out, "\t.long\t{v}");
-                }
-                first_row += c.rows.len();
-            }
-            None => {
-                let _ = writeln!(out, "\t.quad\t0");
-                for v in [0, *name_off, *name_len, first_row, 0, 0, 0, 0] {
-                    let _ = writeln!(out, "\t.long\t{v}");
-                }
-            }
-        }
-    }
-    for (off, len) in &file_names {
-        let _ = writeln!(out, "\t.long\t{off}\n\t.long\t{len}");
-    }
-    for c in entries.iter().filter_map(|e| e.1) {
-        for (offset, file, line, inline) in &c.rows {
-            let _ = writeln!(out, "\t.long\t{offset}\n\t.long\t{file}\n\t.long\t{line}\n\t.long\t{inline}");
-        }
-    }
-    for i in &info.inlined {
-        let function = i.function.unwrap_or(nameless);
-        let _ = writeln!(out, "\t.long\t{function}\n\t.long\t{}\n\t.long\t{}\n\t.long\t{}", i.file, i.line, i.parent);
-    }
-    if !names.is_empty() {
-        out += "\t.ascii\t\"";
-        for b in &names {
-            if b.is_ascii_alphanumeric() || b" .,_-<>()[]$:/".contains(b) {
-                out.push(*b as char);
-            } else {
-                let _ = write!(out, "\\{b:03o}");
-            }
-        }
-        out += "\"\n";
-    }
+    byte_lines(&mut out, &bytes[at..]);
     if let Some(list) = list {
         // The list the runtime reads: each part's table, then null.
         let sym = quoted(TRACE_TABLES_SYMBOL, darwin);
