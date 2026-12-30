@@ -644,7 +644,25 @@ mod imp {
     /// Enough for a `pthread_mutex_t` or `pthread_cond_t` on every target.
     const SYNC_BYTES: usize = 64;
 
+    /// The cores this process may run on: those of the machine, or the fewer
+    /// ones it was given (`taskset`, `docker --cpuset-cpus`). More threads
+    /// than that only take turns.
     pub fn cpu_count() -> usize {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            unsafe extern "C" {
+                fn sched_getaffinity(pid: c_int, size: usize, mask: *mut u64) -> c_int;
+            }
+            // Room for 8,192 cores; the call fails on a machine with more.
+            let mut mask = [0u64; 128];
+            // SAFETY: `mask` is writable and as large as said.
+            if unsafe { sched_getaffinity(0, core::mem::size_of_val(&mask), mask.as_mut_ptr()) } == 0 {
+                let given: u32 = mask.iter().map(|w| w.count_ones()).sum();
+                if given > 0 {
+                    return given as usize;
+                }
+            }
+        }
         // SAFETY: always safe to call.
         (unsafe { sysconf(SC_NPROCESSORS_ONLN) }).max(1) as usize
     }
