@@ -73,5 +73,17 @@ fun main() {
             }
         }
     }
+    // Many separators, close together and far apart.
+    for n in [30, 31, 32, 33, 247, 248, 249, 250, 495, 496, 497, 5000] {
+        for word in ["", "a", "abcdefg", "abcdefghijklm"] {
+            let text = "$word,".repeat(n)
+            let got = text.split(",")
+            require(
+                got.count == n + 1 and got[0] == word and got[n - 1] == word and got[n] == "",
+                "$n of `$word`",
+            )
+            splits += 1
+        }
+    }
     print("$splits splits")
 }

@@ -2889,11 +2889,41 @@ pub unsafe extern "C" fn dovy_rt_str_cuts(s: *const Str, needle: *const Str) -> 
     cuts(hay, needle) as i64
 }
 
+/// How many bytes of `hay` are `byte`.
+fn count_byte(hay: &[u8], byte: u8) -> usize {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    let pattern = ONES * u64::from(byte);
+    let n = hay.len();
+    let mut total = 0;
+    let mut i = 0;
+    while i < n {
+        // Eight counters of a byte each, summed into one before that one
+        // could pass 255: after 31 words.
+        let mut counts = 0u64;
+        let until = n.min(i + 31 * 8);
+        while i + 8 <= until {
+            // SAFETY: eight bytes from `i` are within `hay`.
+            let w = unsafe { hay.as_ptr().add(i).cast::<u64>().read_unaligned() };
+            counts += equal_bytes(w, pattern) >> 7;
+            i += 8;
+        }
+        if i < until {
+            let mut last = [!byte; 8];
+            // SAFETY: the bytes left are fewer than eight.
+            unsafe { copy_short(last.as_mut_ptr(), hay.as_ptr().add(i), until - i) };
+            counts += equal_bytes(u64::from_ne_bytes(last), pattern) >> 7;
+            i = until;
+        }
+        total += (counts.wrapping_mul(ONES) >> 56) as usize;
+    }
+    total
+}
+
 /// How many times `hay` holds `needle`, which is not empty.
 #[inline]
 fn cuts(hay: &[u8], needle: &[u8]) -> usize {
     if let [byte] = *needle {
-        return hay.iter().filter(|b| **b == byte).count();
+        return count_byte(hay, byte);
     }
     let mut pieces = 0;
     each_piece(hay, needle, |_, _| {
