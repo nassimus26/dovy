@@ -40,6 +40,9 @@ const CLASSES: usize = LARGEST / STEP + 1;
 const CHUNK_SHIFT: u32 = 22;
 /// The memory a worker takes at once, aligned to its size.
 const CHUNK: usize = 1 << CHUNK_SHIFT;
+/// After how many chunks new ones ask for large pages: a small program
+/// holds no memory that it does not use.
+const LARGE_FROM: u64 = 2;
 const PAGE_SHIFT: u32 = 16;
 const PAGE: usize = 1 << PAGE_SHIFT;
 const PAGES: usize = CHUNK / PAGE;
@@ -316,6 +319,13 @@ unsafe fn refill(pool: *mut Pool, class: usize) -> *mut u8 {
             let chunk = sys::alloc_aligned(CHUNK, CHUNK);
             if chunk.is_null() {
                 return core::ptr::null_mut();
+            }
+            // A pool that has filled a chunk, in a program of some size,
+            // soon fills this one too: large pages spare it a thousand
+            // page faults, and what walks its blocks most of the misses of
+            // the address cache.
+            if !(*pool).chunk.is_null() && CHUNKS.load(Ordering::Relaxed) >= LARGE_FROM && large_pages() {
+                sys::advise_large(chunk, CHUNK);
             }
             // Pages are handed out from the second on: the first holds
             // the head.
