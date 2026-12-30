@@ -2555,8 +2555,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let mut out = Vec::with_capacity(exprs.len());
         for (i, &e) in exprs.iter().enumerate() {
             let kept = if call == Some(false) { self.kept_element(e, exprs) } else { None };
+            // Nothing a closed callee runs lets go of an element.
+            let peeked = kept.is_none() && closed && call == Some(false) && self.glances(e);
             let v = match kept {
                 Some((r, index)) => self.lend_element(r, index, self.proved(e)).expect("elements take space"),
+                None if peeked => self.glance(e).expect("elements take space"),
                 None => self.expr(e),
             };
             // A `let` or a parameter nothing can reassign keeps its value
@@ -2570,17 +2573,19 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 // needs no reference of its own.
                 // So is the variable of a loop over a list, kept alive by
                 // the block the loop holds.
-                let lent = (self.unchanging_local(e)
-                    && matches!(self.body.expr(e).kind, ExprKind::Local(root)
+                let held = self.lent_path(e) || self.held_field(e, exprs);
+                let lent = held
+                    || (self.unchanging_local(e)
+                        && matches!(self.body.expr(e).kind, ExprKind::Local(root)
                         if self.params.contains(&root) || self.lent.contains(&root)))
-                    || self.lent_path(e)
                     || self.fixed_element(e).is_some()
-                    || kept.is_some();
+                    || kept.is_some()
+                    || peeked;
                 let pin = match call {
                     Some(all) => !lent && (all || (in_heap && !closed)),
                     None => false,
                 };
-                if later_writes && self.lent_path(e) {
+                if later_writes && held {
                     self.snapshot(v)
                 } else if pin || later_writes {
                     self.pin(v, ty)
@@ -2595,6 +2600,22 @@ impl<'l, 'a> FnLower<'l, 'a> {
             out.push(v);
         }
         out
+    }
+
+    /// Whether `e` reads a `let` field, on a path of such fields from a
+    /// variable that nothing reassigns: the variable holds what is there
+    /// until the call returns. None of the other `exprs` names it, so no
+    /// reference of it goes with one of them.
+    fn held_field(&mut self, e: ExprId, exprs: &[ExprId]) -> bool {
+        let mut root = e;
+        while let ExprKind::Field { base, .. } = self.body.expr(root).kind {
+            root = base;
+        }
+        let ExprKind::Local(root) = self.body.expr(root).kind else { return false };
+        !matches!(self.body.expr(e).kind, ExprKind::Local(_))
+            && !self.by_ref(root)
+            && self.stays(e)
+            && exprs.iter().all(|&x| x == e || hir::uses::only(self.l.hir, self.body, x, root, false, &|_, _| false))
     }
 
     /// Whether `r` is a variable of this function that no lambda captures
@@ -3292,7 +3313,12 @@ impl<'l, 'a> FnLower<'l, 'a> {
                         Some(bp.field(off, mty))
                     }
                     AdtKind::Class => {
-                        let v = self.expr(base);
+                        // An element read only to reach its field.
+                        let peeked = if holding.is_none() && self.glances(base) { self.glance(base) } else { None };
+                        let v = match peeked {
+                            Some(v) => v,
+                            None => self.expr(base),
+                        };
                         let v = match holding {
                             Some(locals) if self.loose(v, base, locals) => self.hold(v, base),
                             _ => v,

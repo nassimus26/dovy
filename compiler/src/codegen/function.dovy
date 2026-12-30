@@ -462,8 +462,13 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         out.append("define $link$retText $symbol(${joined(params, ", ")}) #$attr !dbg !$sp {\n")
         start("entry")
         let program = m.program
+        let inPlace = if cPlan == null { readInPlace(func) } else { [] }
         var i = 0
         while i < func.locals.count {
+            if inPlace.contains(i) {
+                i += 1
+                continue
+            }
             let t = func.locals[i]
             var size = program.sizeOf(t)
             if size < 1 {
@@ -577,7 +582,9 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
                 at += 1
                 let t = func.locals[p]
                 let dst = local(p)
-                if isAgg(t) {
+                if inPlace.contains(p) {
+                    emit("$dst = getelementptr i8, ptr ${v.text}, i64 0")
+                } else if isAgg(t) {
                     copy(dst, v.text, t)
                 } else {
                     emit("store ${v.ty} ${v.text}, ptr $dst")
@@ -2003,4 +2010,38 @@ internal fun trapCode(kind: TrapKind): Int = match kind {
     TrapKind.Requirement      -> 6
     TrapKind.Assertion        -> 7
     TrapKind.IndexOutOfRange  -> 8
+}
+
+// The aggregates a function is given by address and reads where the caller
+// has them, without a copy of its own: it writes nothing but its own
+// locals, and never those, and calls nothing that could change the
+// caller's. So reading one element of an `Array` reads only that.
+fun readInPlace(func: Function): List<Int> {
+    if func.abi != Abi.Dovy {
+        return []
+    }
+    var kept: List<Int> = []
+    for p in func.params {
+        if isAgg(func.locals[p]) {
+            kept.add(p)
+        }
+    }
+    if kept.isEmpty {
+        return []
+    }
+    for block in func.blocks {
+        for s in block.stmts {
+            let dst = match s.kind {
+                Stmt.Assign(dst, _)                                  -> dst
+                Stmt.Copy(dst, _)                                    -> dst
+                Stmt.Call(null, Callee.Runtime("dovy_rt_retain"), _) -> continue
+                Stmt.Call(_, _, _)                                   -> return []
+            }
+            if dst.deref {
+                return []
+            }
+            kept = kept.filter { it != dst.local }
+        }
+    }
+    return kept
 }

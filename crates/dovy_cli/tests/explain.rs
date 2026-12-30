@@ -357,7 +357,15 @@ fun main() {
             .find(|p| p.is_file())
             .expect("the assembly is kept");
         let asm = std::fs::read_to_string(asm).unwrap();
-        assert_eq!(asm.contains("vfmadd"), fused, "{cpu:?}");
+        // The copy of a loop for processors with AVX2 (27.4) may use it.
+        let mut wide = false;
+        let used = asm.lines().any(|l| {
+            if l.contains(".type") && l.ends_with("@function") {
+                wide = l.contains(".wide");
+            }
+            !wide && l.contains("vfmadd")
+        });
+        assert_eq!(used, fused, "{cpu:?}");
         let run = Command::new(dir.join("release/fma")).output().unwrap();
         outputs.push(String::from_utf8_lossy(&run.stdout).into_owned());
     }

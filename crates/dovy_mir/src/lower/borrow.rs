@@ -14,9 +14,10 @@
 //! `shared class`, whose fields other fibers assign too. An assignment
 //! after which nothing reads the local, nor what is read through it, takes
 //! nothing from it: `insert` in a tree walks down counting no node, though
-//! it hangs the new one at the end ([`Last`]).
+//! it hangs the new one at the end ([`Last`]). Nor does one that is made
+//! before the local has a value.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use dovy_hir as hir;
@@ -31,7 +32,8 @@ use crate::{Base, MTy, Operand, Place, Terminator};
 pub(super) type Written = Option<Rc<HashSet<(hir::AdtId, usize)>>>;
 
 /// An assignment of a field, as a statement of its own, and the locals
-/// that code which may run after it names.
+/// that may have a value before it and that code which may run after it
+/// names.
 pub(super) struct Last {
     target: ExprId,
     fields: HashSet<(hir::AdtId, usize)>,
@@ -273,6 +275,10 @@ impl Lower<'_> {
                     match self.tys.adt_of(ty) {
                         Some((adt, _)) => {
                             out.fields.insert((self.top_of(adt), index));
+                            // What refers to an object stays as it is.
+                            if self.hir.adt(adt).kind == hir::AdtKind::Class {
+                                continue;
+                            }
                         }
                         None => out.unknown = true,
                     }
@@ -327,10 +333,72 @@ impl Lower<'_> {
             None => Changes { unknown: !self.closed(f, &key.1), ..Changes::default() },
         };
         // Reached through a method table or `any Trait`: whatever is there.
-        out.unknown |= hir.dispatch.keys().any(|(_, g)| *g == member) || self.through_table(member, &key.1);
+        if self.through_table(member, &key.1) {
+            match self.implementers(member, &key.1) {
+                Some(calls) => out = Changes { calls, ..Changes::default() },
+                None => out.unknown = true,
+            }
+        } else if hir.dispatch.keys().any(|(_, g)| *g == member) {
+            match self.replacements(member) {
+                Some(calls) => out.calls.extend(calls),
+                None => out.unknown = true,
+            }
+        }
         let out = Rc::new(out);
         self.changes.insert(key, out.clone());
         out
+    }
+
+    /// The calls that one of the trait member `member` on an `any Trait`,
+    /// `targs` with that type for `Self`, may stand for: one per type of
+    /// the program that implements the trait. `None` when some are not
+    /// known here: a generic type's, those of a trait the compiler itself
+    /// implements for types, and what other cells of a live session have.
+    fn implementers(&mut self, member: hir::FuncId, targs: &[Ty]) -> Option<Vec<(hir::FuncId, Vec<Ty>)>> {
+        let hir = self.hir;
+        let def = hir.func(member);
+        let hir::FuncKind::Trait { trait_, .. } = def.kind else { return None };
+        if self.session.is_some() || def.span.file == hir.prelude_file {
+            return None;
+        }
+        let own = hir.trait_def(trait_).generics.len();
+        let mut out = Vec::new();
+        let mut add = |ty: Ty, imp: &hir::Impl| {
+            if imp.trait_ref.args == targs[..own] {
+                let mut of = targs.to_vec();
+                of[own] = ty;
+                out.push((member, of));
+            }
+        };
+        for (i, adt) in hir.adts.iter().enumerate() {
+            let id = hir::AdtId(i as u32);
+            if let Some(imp) = adt.impls.iter().find(|i| i.trait_ref.trait_ == trait_)
+                && !hir.lambda_classes_unused.contains(&id)
+            {
+                if !adt.generics.is_empty() {
+                    return None;
+                }
+                add(Ty::Adt(id), imp);
+            }
+        }
+        for (ty, imp) in hir.builtin_impls.iter().filter(|(_, i)| i.trait_ref.trait_ == trait_) {
+            add(*ty, imp);
+        }
+        Some(out)
+    }
+
+    /// The methods that replace `member` in classes below its own; `None`
+    /// when one is of a generic class, or a trait's default.
+    fn replacements(&self, member: hir::FuncId) -> Option<Vec<(hir::FuncId, Vec<Ty>)>> {
+        if self.session.is_some() {
+            return None;
+        }
+        let of = |g: u32| {
+            let g = hir::FuncId(g);
+            let def = self.hir.func(g);
+            (matches!(def.kind, hir::FuncKind::Method { .. }) && def.generics.is_empty()).then(|| (g, Vec::new()))
+        };
+        self.replaced_by(member).into_iter().map(of).collect()
     }
 
     /// The `var` fields that code which does `first`, and all it calls,
@@ -372,6 +440,28 @@ fn names(body: &hir::Body, e: ExprId, out: &mut HashSet<hir::LocalId>) {
     }
     for x in hir::expr_children(body, e) {
         names(body, x, out);
+    }
+}
+
+/// Adds the locals that a statement in `e` gives a value to `out`.
+fn gives(body: &hir::Body, e: ExprId, out: &mut HashSet<hir::LocalId>) {
+    if let ExprKind::Block { stmts, .. } = &body.expr(e).kind {
+        for s in stmts {
+            match s {
+                hir::Stmt::Let { local, .. } | hir::Stmt::Use { local, .. } => {
+                    out.insert(*local);
+                }
+                hir::Stmt::Assign { target, .. } | hir::Stmt::CompoundAssign { target, .. } => {
+                    if let ExprKind::Local(l) = body.expr(*target).kind {
+                        out.insert(l);
+                    }
+                }
+                hir::Stmt::Expr(_) => {}
+            }
+        }
+    }
+    for x in hir::expr_children(body, e) {
+        gives(body, x, out);
     }
 }
 
@@ -479,7 +569,7 @@ impl FnLower<'_, '_> {
     fn lends(&mut self, e: ExprId, null: bool, ok: &[bool]) -> bool {
         let body = self.body;
         match body.expr(e).kind {
-            ExprKind::Lit(_) => null && self.ty(e) == Ty::Null,
+            ExprKind::Lit(hir::Lit::Null) => null,
             ExprKind::Lift(x) => self.l.niche(self.ty(e)) && self.lends(x, null, ok),
             ExprKind::Elvis { value, default } => {
                 let ty = self.ty(value);
@@ -572,6 +662,8 @@ impl FnLower<'_, '_> {
         }
         let mut found = Vec::new();
         self.find_last(root, &HashSet::new(), true, &mut found);
+        let mut before = HashMap::new();
+        self.find_given(root, &mut HashSet::new(), &mut before);
         let mut out = Vec::new();
         for (target, mut after) in found {
             let mut queue: Vec<hir::LocalId> = after.iter().copied().collect();
@@ -591,6 +683,9 @@ impl FnLower<'_, '_> {
                 let subst = self.subst.clone();
                 self.l.assigned_fields(body, &subst, vec![target], &mut changes);
                 if !changes.unknown {
+                    if let Some(given) = before.get(&target) {
+                        after.retain(|l| given.contains(l));
+                    }
                     out.push(Last { target, fields: changes.fields, after });
                 }
             }
@@ -676,6 +771,71 @@ impl FnLower<'_, '_> {
             _ => {
                 for x in hir::expr_children(body, e) {
                     self.find_last(x, after, false, found);
+                }
+            }
+        }
+    }
+
+    /// Goes through `e` as it runs: `given` are the locals that may have a
+    /// value when it starts, and get those it gives one. `before` takes
+    /// them for each assignment of a field.
+    fn find_given(
+        &self,
+        e: ExprId,
+        given: &mut HashSet<hir::LocalId>,
+        before: &mut HashMap<ExprId, HashSet<hir::LocalId>>,
+    ) {
+        let body = self.body;
+        match &body.expr(e).kind {
+            ExprKind::Lambda { .. } | ExprKind::Async(_) => {}
+            ExprKind::Block { stmts, tail } => {
+                for s in stmts {
+                    match s {
+                        hir::Stmt::Let { local, init } => {
+                            if let Some(x) = init {
+                                self.find_given(*x, given, before);
+                            }
+                            given.insert(*local);
+                        }
+                        hir::Stmt::Assign { target, value } | hir::Stmt::CompoundAssign { target, value, .. } => {
+                            self.find_given(*value, given, before);
+                            self.find_given(*target, given, before);
+                            match body.expr(*target).kind {
+                                ExprKind::Local(l) => {
+                                    given.insert(l);
+                                }
+                                ExprKind::Field { .. } => {
+                                    before.insert(*target, given.clone());
+                                }
+                                _ => {}
+                            }
+                        }
+                        hir::Stmt::Use { local, init, .. } => {
+                            self.find_given(*init, given, before);
+                            given.insert(*local);
+                        }
+                        hir::Stmt::Expr(x) => self.find_given(*x, given, before),
+                    }
+                }
+                if let Some(x) = tail {
+                    self.find_given(*x, given, before);
+                }
+            }
+            ExprKind::If { cond, then, els } => {
+                self.find_given(*cond, given, before);
+                let mut other = given.clone();
+                self.find_given(*then, given, before);
+                if let Some(x) = els {
+                    self.find_given(*x, &mut other, before);
+                    given.extend(other);
+                }
+            }
+            // The next turn of a loop runs after this one; for the rest,
+            // the order of the parts does not matter.
+            _ => {
+                gives(body, e, given);
+                for x in hir::expr_children(body, e) {
+                    self.find_given(x, given, before);
                 }
             }
         }

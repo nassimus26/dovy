@@ -1376,7 +1376,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         while i < exprs.count {
             let e = exprs[i]
             let kept = if call == 1 then self.keptElement(e, exprs) else -1
-            var v = if kept >= 0 then self.lendElement(kept, body.exprs[e].items[0], isProved(e)) else expr(e)
+            // Nothing a closed callee runs lets go of an element.
+            let peeked = kept < 0 and closed and call == 1 and self.glances(e)
+            var v = if kept >= 0 then self.lendElement(kept, body.exprs[e].items[0], isProved(e)) else if peeked then self.glance(e) else expr(e)
             // A `let` or a parameter nothing can reassign keeps its value
             // whatever the later expressions do.
             var laterWrites = false
@@ -1393,9 +1395,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 // keep alive until this function returns: lending it on
                 // needs no reference of its own.
                 let x = body.exprs[e]
-                let isLent = (unchangingLocal(e) and (isParam(x.a) or lent.contains(x.a))) or self.lentPath(e) or self.fixedElement(e) >= 0 or kept >= 0
+                let held = self.lentPath(e) or self.heldField(e, exprs)
+                let isLent = held or (unchangingLocal(e) and (isParam(x.a) or lent.contains(x.a))) or self.fixedElement(e) >= 0 or kept >= 0 or peeked
                 let pinned = call > 0 and not isLent and (call == 2 or (inHeap(v) and not closed))
-                if laterWrites and self.lentPath(e) {
+                if laterWrites and held {
                     v = snapshot(v)
                 } else if pinned or laterWrites {
                     v = pin(v, t)
@@ -1880,7 +1883,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 return null
             }
             if l.hir.adts[adt].kind == AdtKind.Class {
-                var v = expr(x.a)
+                // An element read only to reach its field.
+                var v = if how == Holding.No and self.glances(x.a) then self.glance(x.a) else expr(x.a)
                 if how != Holding.No and loose(v, x.a, how == Holding.Everything) {
                     v = hold(v, x.a)
                 }

@@ -28,6 +28,13 @@ const GRAY: u64 = 1;
 const WHITE: u64 = 2;
 const PURPLE: u64 = 3;
 
+/// The colour of garbage and that of a candidate, in the count word.
+/// `CANDIDATE` has all the bits of a colour: setting them takes any other
+/// colour off.
+pub(crate) const GARBAGE: u64 = WHITE << COLOR_SHIFT;
+pub(crate) const CANDIDATE: u64 = PURPLE << COLOR_SHIFT;
+const _: () = assert!(CANDIDATE == COLOR);
+
 /// Collect once this many candidates are waiting.
 const THRESHOLD: usize = 10_000;
 

@@ -395,12 +395,20 @@ impl FnLower<'_, '_> {
     /// field of one or such a row itself, and an index that only
     /// computes: a list read only to read one of its own elements next.
     fn row(&self, e: ExprId) -> bool {
+        self.l.list_elem(self.ty(e)).is_some() && self.quiet_get(e)
+    }
+
+    /// Whether `e` is an element of a variable, of a field of one or of a
+    /// row, with an index that only computes: finding it runs no code.
+    fn quiet_get(&self, e: ExprId) -> bool {
         let Some((r, idx)) = self.list_get(e) else { return false };
-        let Some(elem) = self.l.list_elem(self.ty(r)) else { return false };
-        if self.l.list_elem(elem).is_none() || !self.quiet_index(idx) {
-            return false;
-        }
-        self.row(r) || self.row_holder(r)
+        self.quiet_index(idx) && (self.row(r) || self.row_holder(r))
+    }
+
+    /// Whether `e` is such an element, of a type that is counted, which
+    /// [`Self::glance`] can lend.
+    pub(super) fn glances(&mut self, e: ExprId) -> bool {
+        self.quiet_get(e) && self.l.managed(self.ty(e))
     }
 
     fn row_holder(&self, e: ExprId) -> bool {
@@ -439,6 +447,13 @@ impl FnLower<'_, '_> {
     /// between this reading and the reading of its element, so the row
     /// needs no reference of its own (chapter 10.4).
     pub(super) fn lend_row(&mut self, e: ExprId) -> Option<Operand> {
+        let row = self.glance(e)?;
+        Some(self.op(row, MTy::Ptr))
+    }
+
+    /// The element `e` of [`Self::glances`], checked and lent, for a use
+    /// before any code runs that could let go of it.
+    pub(super) fn glance(&mut self, e: ExprId) -> Option<Val> {
         let (r, idx) = self.list_get(e)?;
         let elem = self.l.list_elem(self.ty(r))?;
         let list = if self.row(r) {
@@ -453,9 +468,9 @@ impl FnLower<'_, '_> {
             self.check_index(list, index);
         }
         let place = self.elem_place(list, index, elem)?;
-        let t = self.temp(MTy::Ptr);
+        let t = self.temp(place.ty);
         self.store(t, at(place));
-        Some(Operand::Copy(t))
+        Some(at(t))
     }
 
     /// `rows[i][j]` of [`Self::row_element`]: the row is lent, and the

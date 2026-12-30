@@ -15,17 +15,18 @@
 // `shared class`, whose fields other fibers assign too. An assignment
 // after which nothing reads the local, nor what is read through it, takes
 // nothing from it: `insert` in a tree walks down counting no node, though
-// it hangs the new one at the end (`Last`).
+// it hangs the new one at the end (`Last`). Nor does one that is made
+// before the local has a value.
 
 import check.{Body}
 import check.children
 import check.{E_LIT, E_LOCAL, E_FIELD, E_CALL, E_CALL_VALUE, E_CALL_C, E_ASYNC, E_AWAIT, E_BLOCK, E_IF, E_NON_NULL, E_UPCAST, E_DOWNCAST, E_LIFT, E_ELVIS, E_SAFE_ACCESS, E_TO_DYN, E_BINARY, E_LAMBDA, E_WHILE, E_FOR_RANGE, E_RETURN, S_LET, S_ASSIGN, S_COMPOUND, S_USE, S_EXPR, L_NULL, L_INT, E_NEW, E_INTERP, E_BUILTIN, BI_PRINT}
-import hir.{AdtKind, FuncKind}
+import hir.{AdtKind, FuncKind, Impl}
 import types.{Bind, Type, TypeKind, adtType}
 import mir.{Kept, MTy, Operand, Place, Terminator}
 
 // An assignment of a field, as a statement of its own, and the locals that
-// code which may run after it names.
+// may have a value before it and that code which may run after it names.
 internal class Last(internal let target: Int, internal var fields: Set<String>, internal var after: Set<Int>)
 
 // Above this many functions reached, a function may assign any field.
@@ -275,6 +276,10 @@ extend Lower {
                 let adt = adtOf(tys.subst(body.exprs[x.a].ty, subst))
                 if adt >= 0 {
                     out.fields.add("${topOf(adt)}.${x.b}")
+                    // What refers to an object stays as it is.
+                    if hir.adts[adt].kind == AdtKind.Class {
+                        continue
+                    }
                 } else {
                     out.unknown = true
                 }
@@ -336,10 +341,83 @@ extend Lower {
             out = changesIn(body, subst)
         }
         // Reached through a method table or `any Trait`: whatever is there.
-        if isDispatched(r.func) or throughTable(r.func, targs) {
-            out.unknown = true
+        if throughTable(r.func, targs) {
+            let calls = implementers(r.func, targs)
+            out = Changes()
+            if calls != null {
+                out.calls = calls
+            } else {
+                out.unknown = true
+            }
+        } else if isDispatched(r.func) {
+            let calls = replacements(r.func)
+            if calls != null {
+                out.calls.addAll(calls)
+            } else {
+                out.unknown = true
+            }
         }
         changes[key] = out
+        return out
+    }
+
+    // The calls that one of the trait member `member` on an `any Trait`,
+    // `targs` with that type for `Self`, may stand for: one per type of the
+    // program that implements the trait. `null` when some are not known
+    // here: a generic type's, those of a trait the compiler itself
+    // implements for types, and what other cells of a live session have.
+    fun implementers(member: Int, targs: List<Type>): List<CalledFn>? {
+        let def = hir.funcs[member]
+        if def.kind != FuncKind.Member or session != null or funcFile(member) == preludeFile {
+            return null
+        }
+        let own = hir.traits[def.owner].generics.count
+        var out: List<CalledFn> = []
+        var i = 0
+        for adt in hir.adts {
+            // A trait's hidden class for lambdas (5.3) that none makes.
+            let unused = hir.lambdaClasses.contains(i) and not hir.lambdaClassesUsed.contains(i)
+            for imp in adt.impls {
+                if imp.traitRef.id == def.owner and not unused {
+                    if not adt.generics.isEmpty {
+                        return null
+                    }
+                    addImplementer(member, targs, own, adtType(i), imp, &out)
+                    break
+                }
+            }
+            i += 1
+        }
+        for b in hir.builtinImpls {
+            if b.imp.traitRef.id == def.owner {
+                addImplementer(member, targs, own, b.ty, b.imp, &out)
+            }
+        }
+        return out
+    }
+
+    fun addImplementer(member: Int, targs: List<Type>, own: Int, ty: Type, imp: Impl, out: inout List<CalledFn>) {
+        if imp.traitRef.args == targs[0..<own] {
+            var of = targs
+            of[own] = ty
+            out.add(CalledFn(member, of))
+        }
+    }
+
+    // The methods that replace `member` in classes below its own; `null`
+    // when one is of a generic class, or a trait's default.
+    fun replacements(member: Int): List<CalledFn>? {
+        if session != null {
+            return null
+        }
+        var out: List<CalledFn> = []
+        for g in replacedBy(member) {
+            let def = hir.funcs[g]
+            if (def.kind != FuncKind.Method and def.kind != FuncKind.MutMethod) or not def.generics.isEmpty {
+                return null
+            }
+            out.add(CalledFn(g, []))
+        }
         return out
     }
 
@@ -523,6 +601,9 @@ extend FnLower {
         }
         var found: List<Last> = []
         findLast(body.root, Set(), true, &found)
+        var before: Map<Int, Set<Int>> = [:]
+        var none: Set<Int> = Set()
+        findGiven(body.root, &none, &before)
         var out: List<Last> = []
         for one in found {
             var after = one.after
@@ -549,6 +630,14 @@ extend FnLower {
                 let changes = Changes()
                 l.assignedFields(body, subst, [one.target], changes)
                 if not changes.unknown {
+                    let had = before[one.target]
+                    if had != null {
+                        for v in after.elements {
+                            if not had.contains(v) {
+                                after.remove(v)
+                            }
+                        }
+                    }
                     out.add(Last(one.target, changes.fields, after))
                 }
             }
@@ -622,6 +711,72 @@ extend FnLower {
         }
     }
 
+    // Goes through `e` as it runs: `had` are the locals that may have a
+    // value when it starts, and get those it gives one. `before` takes them
+    // for each assignment of a field.
+    fun findGiven(e: Int, had: inout Set<Int>, before: inout Map<Int, Set<Int>>) {
+        let x = body.exprs[e]
+        if x.kind == E_LAMBDA or x.kind == E_ASYNC {
+            return
+        }
+        if x.kind == E_BLOCK {
+            for s in x.stmts {
+                if s.kind == S_EXPR {
+                    findGiven(s.a, &had, &before)
+                    continue
+                }
+                if s.b >= 0 {
+                    findGiven(s.b, &had, &before)
+                }
+                if s.kind == S_LET or s.kind == S_USE {
+                    had.add(s.a)
+                    continue
+                }
+                findGiven(s.a, &had, &before)
+                let to = body.exprs[s.a]
+                if to.kind == E_LOCAL {
+                    had.add(to.a)
+                } else if to.kind == E_FIELD {
+                    before[s.a] = had
+                }
+            }
+            if x.a >= 0 {
+                findGiven(x.a, &had, &before)
+            }
+        } else if x.kind == E_IF {
+            findGiven(x.a, &had, &before)
+            var other = had
+            findGiven(x.b, &had, &before)
+            if x.c >= 0 {
+                findGiven(x.c, &other, &before)
+                for v in other {
+                    had.add(v)
+                }
+            }
+        } else {
+            // The next turn of a loop runs after this one; for the rest,
+            // the order of the parts does not matter.
+            addGiven(e, &had)
+            for c in children(body, e) {
+                findGiven(c, &had, &before)
+            }
+        }
+    }
+
+    // Adds the locals that a statement in `e` gives a value to `out`.
+    fun addGiven(e: Int, out: inout Set<Int>) {
+        for s in body.exprs[e].stmts {
+            if s.kind == S_LET or s.kind == S_USE {
+                out.add(s.a)
+            } else if s.kind != S_EXPR and body.exprs[s.a].kind == E_LOCAL {
+                out.add(body.exprs[s.a].a)
+            }
+        }
+        for c in children(body, e) {
+            addGiven(c, &out)
+        }
+    }
+
     // Adds the locals that `e` names to `out`.
     fun addNames(e: Int, out: inout Set<Int>) {
         let x = body.exprs[e]
@@ -649,7 +804,7 @@ extend FnLower {
     fun lends(e: Int, nullable: Bool, ok: List<Bool>): Bool {
         let x = body.exprs[e]
         if x.kind == E_LIT {
-            return nullable and ty(e).kind == TypeKind.Null
+            return nullable and x.lit.kind == L_NULL
         }
         if x.kind == E_LIFT {
             return l.niche(ty(e)) and lends(x.a, nullable, ok)
@@ -736,6 +891,31 @@ extend FnLower {
         let def = l.hir.adts[adt]
         let keeps = def.kind == AdtKind.Value or (def.kind == AdtKind.Class and x.b < def.fields.count and not def.fields[x.b].mutable and not def.fields[x.b].isWeak)
         return keeps and stays(x.a)
+    }
+
+    // Whether `e` reads a `let` field, on a path of such fields from a
+    // variable that nothing reassigns: the variable holds what is there
+    // until the call returns. None of the other `exprs` names it, so no
+    // reference of it goes with one of them.
+    internal fun heldField(e: Int, exprs: List<Int>): Bool {
+        var at = e
+        while body.exprs[at].kind == E_FIELD {
+            at = body.exprs[at].a
+        }
+        if at == e or body.exprs[at].kind != E_LOCAL {
+            return false
+        }
+        let root = body.exprs[at].a
+        if byRef(root) or not stays(e) {
+            return false
+        }
+        let none = Flag(false)
+        for x in exprs {
+            if x != e and not usesOnly(x, root, false, none) {
+                return false
+            }
+        }
+        return true
     }
 
     fun lasts(v: Int, ok: List<Bool>): Bool = ok[v] or (unassigned(v) and isParam(v) and not byRef(v))

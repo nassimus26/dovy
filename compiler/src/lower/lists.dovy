@@ -557,7 +557,8 @@ extend FnLower {
                 if onList and (name == "set" or name == "store") and ours {
                     wrote.set = true
                 }
-                if not (onList and ours and (name == "get" or name == "set" or name == "count" or name == "store")) {
+                if not (onList and ours and (name == "get" or name == "set" or name == "count" or name == "store"
+                    or name == "__prefetch")) {
                     return false
                 }
             } else if ex.b >= 0 {
@@ -1053,17 +1054,18 @@ extend FnLower {
     // Whether `e` is a row of rows, `rows[i]` with `rows` a variable, a
     // field of one or such a row itself, and an index that only
     // computes: a list read only to read one of its own elements next.
-    fun row(e: Int): Bool {
+    fun row(e: Int): Bool = l.isList(ty(e)) and quietGet(e)
+
+    // Whether `e` is an element of a variable, of a field of one or of a
+    // row, with an index that only computes: finding it runs no code.
+    fun quietGet(e: Int): Bool {
         let r = listGet(e)
-        if r < 0 {
-            return false
-        }
-        let elem = l.listElem(ty(r)) ?? return false
-        if not l.isList(elem) or not quietIndex(body.exprs[e].items[0]) {
-            return false
-        }
-        return row(r) or rowHolder(r)
+        return r >= 0 and quietIndex(body.exprs[e].items[0]) and (row(r) or rowHolder(r))
     }
+
+    // Whether `e` is such an element, of a type that is counted, which
+    // `glance` can lend.
+    internal fun glances(e: Int): Bool = quietGet(e) and l.managed(ty(e))
 
     fun rowHolder(e: Int): Bool {
         let x = body.exprs[e]
@@ -1094,11 +1096,18 @@ extend FnLower {
     // and the reading of its element, so the row needs no reference of
     // its own (chapter 10.4).
     fun lendRow(e: Int): Operand? {
+        let rowVal = glance(e)
+        return if isNone(rowVal) then null else op(rowVal, MTy.Ptr)
+    }
+
+    // The element `e` that `glances`, checked and lent, for a use before any
+    // code runs that could let go of it.
+    internal fun glance(e: Int): Val {
         let r = listGet(e)
         if r < 0 {
-            return null
+            return Val.None
         }
-        let elem = l.listElem(ty(r)) ?? return null
+        let elem = l.listElem(ty(r)) ?? return Val.None
         var list: Operand? = null
         if row(r) {
             list = lendRow(r)
@@ -1106,16 +1115,16 @@ extend FnLower {
             let lv = expr(r)
             list = op(lv, MTy.Ptr)
         }
-        let block = list ?? return null
+        let block = list ?? return Val.None
         let iv = expr(body.exprs[e].items[0])
         let index = op(iv, MTy.I64)
         if not isProved(e) {
             checkIndex(block, index)
         }
-        let place = elemPlace(block, index, elem) ?? return null
-        let t = temp(MTy.Ptr)
+        let place = elemPlace(block, index, elem) ?? return Val.None
+        let t = temp(place.ty)
         store(t, at(place))
-        return Operand.Copy(t)
+        return at(t)
     }
 
     // `rows[i].count`: the row is lent for the reading.

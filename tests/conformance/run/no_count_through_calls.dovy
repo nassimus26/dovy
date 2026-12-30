@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spec: 10.15
+// A call through `any Trait` or an `open` class is taken for a call of each
+// implementation in the program: where none assigns the field a list or an
+// object was read from, reading it counts nothing. An assignment before the
+// walk does no harm either.
+
+trait Step {
+    fun run(m: Machine): Int
+}
+
+class Job(pub let step: any Step, pub let next: Job?)
+
+class Machine {
+    pub var jobs: List<Job> = []
+    pub var at: Int = 0
+}
+
+class Quiet(let n: Int) : Step {
+    fun run(m: Machine): Int = n + m.at
+}
+
+class Node(pub let v: Int) {
+    pub var link: Node? = null
+}
+
+@NoCount
+fun total(m: Machine): Int {
+    var sum = 0
+    for i in 0..<m.jobs.count {
+        let job = m.jobs[i]
+        sum += job.step.run(m)
+    }
+    return sum
+}
+
+@NoCount
+fun last(head: Node): Int {
+    head.link = null
+    var at = head
+    while true {
+        at = at.link ?? break
+    }
+    return at.v
+}
+
+open class Shape {
+    pub open fun area(m: Machine): Int = m.at
+}
+
+class Square(let side: Int) : Shape() {
+    pub override fun area(m: Machine): Int = side * side
+}
+
+class Drawing(pub var shapes: List<Shape>, pub let machine: Machine)
+
+@NoCount
+fun areas(d: Drawing): Int {
+    var sum = 0
+    for i in 0..<d.shapes.count {
+        let shape = d.shapes[i]
+        sum += shape.area(d.machine)
+    }
+    return sum
+}
+
+fun main() {
+    let m = Machine()
+    m.jobs = [Job(Quiet(1), null), Job(Quiet(2), null)]
+    print("${total(m)} ${last(Node(4))}")
+    print(areas(Drawing([Square(3), Shape(), Square(2)], m)))
+}

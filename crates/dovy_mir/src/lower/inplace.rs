@@ -44,7 +44,8 @@ impl FnLower<'_, '_> {
                 if list && matches!(name, "set" | "store") && is_intrinsic(f) {
                     wrote.set(true);
                 }
-                (list && matches!(name, "get" | "set" | "count" | "store") || f.name == "Simd.load") && is_intrinsic(f)
+                (list && matches!(name, "get" | "set" | "count" | "store" | "__prefetch") || f.name == "Simd.load")
+                    && is_intrinsic(f)
             };
             let used = parts.iter().all(|p| hir::uses::only(self.l.hir, self.body, *p, y, false, &ok));
             let none = |f: &hir::FuncDef, _: &[(usize, ExprId)]| {

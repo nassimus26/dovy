@@ -235,6 +235,29 @@ fn md_string(s: &str) -> String {
     out
 }
 
+/// The aggregates a function is given by address and reads where the caller
+/// has them, without a copy of its own: it writes nothing but its own
+/// locals, and never those, and calls nothing that could change the
+/// caller's. So reading one element of an `Array` reads only that.
+fn read_in_place(func: &Function) -> Vec<dovy_mir::LocalId> {
+    let mut kept: Vec<dovy_mir::LocalId> =
+        func.params.iter().copied().filter(|p| func.locals[p.0 as usize].is_agg()).collect();
+    if func.abi != Abi::Dovy || kept.is_empty() {
+        return Vec::new();
+    }
+    for s in func.blocks.iter().flat_map(|b| &b.stmts) {
+        match &s.kind {
+            Stmt::Assign(dst, _) | Stmt::Copy { dst, .. } => match dst.base {
+                Base::Local(l) => kept.retain(|k| *k != l),
+                Base::Deref(_) => return Vec::new(),
+            },
+            Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Retain), .. } => {}
+            Stmt::Call { .. } => return Vec::new(),
+        }
+    }
+    kept
+}
+
 /// A float constant: LLVM takes the bits of the `double` holding it.
 fn float_const(v: f64) -> String {
     format!("0x{:016X}", v.to_bits())
@@ -1779,7 +1802,11 @@ impl<'m, 'p> FnGen<'m, 'p> {
         );
         self.start("entry");
         // Every local in memory; LLVM promotes the scalars to registers.
+        let in_place = if self.c_plan.is_none() { read_in_place(func) } else { Vec::new() };
         for (i, t) in func.locals.iter().enumerate() {
+            if in_place.iter().any(|l| l.0 as usize == i) {
+                continue;
+            }
             let size = program.size_of(*t).max(1);
             let align = program.align_of(*t).clamp(1, 16);
             match t {
@@ -1864,7 +1891,9 @@ impl<'m, 'p> FnGen<'m, 'p> {
             for (p, v) in func.params.iter().zip(incoming) {
                 let t = func.locals[p.0 as usize];
                 let dst = Self::local(*p);
-                if t.is_agg() {
+                if in_place.contains(p) {
+                    self.emit(format!("{dst} = getelementptr i8, ptr {}, i64 0", v.text));
+                } else if t.is_agg() {
                     self.copy(&dst, &v.text, t);
                 } else {
                     self.emit(format!("store {} {}, ptr {dst}", v.ty, v.text));
