@@ -206,16 +206,20 @@ pub class SharedLog(pub dir: String, internal var file: File, internal var size:
     }
 
     internal fun write(g: Int, payload: Bytes) {
-        writeRecord(groupFrame(g, payload))
+        writeRecord([groupFrame(g, payload)])
     }
 
     internal fun writeEntries(g: Int, entries: List<Entry>) {
-        writeRecord(entriesFrame(g, entries))
+        writeRecord(entriesParts(g, entries))
     }
 
-    internal fun writeRecord(record: Bytes) {
-        kept("the Raft log", { file.writeBytesAt(size, record) })
-        size += record.count
+    // Writes one record, given in parts. A crash between two of them
+    // leaves a record whose checksum is wrong, as one inside a write does.
+    internal fun writeRecord(record: List<Bytes>) {
+        for part in record {
+            kept("the Raft log", { file.writeBytesAt(size, part) })
+            size += part.count
+        }
         let r = rewriting
         if r != null {
             pollRewrite(r)

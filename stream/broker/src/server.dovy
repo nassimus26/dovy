@@ -1216,7 +1216,7 @@ internal fun startProduce(b: Broker, h: Header, r: Reader): Producing {
                 // own Raft group and waits for a majority: started here
                 // and awaited below, so a request's partitions are
                 // replicated at once rather than one after another.
-                let data = binary.encode(PartCommand.Append(batches.map { it.1 }, now))
+                let data = encodeAppend(batches.map { it.1 }, now)
                 waiting.add(PendingAppend(answers.count, parts.count, part, appendTime, link.service.offer(part.group, data)))
                 parts.add(Produced(index, ERR_NONE, -1, -1))
             }
