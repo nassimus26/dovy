@@ -866,7 +866,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
                 Ok(v) -> Answer(value = v)
                 Err(e) -> Answer(error = e)
             }
-            Op.GetAll -> getAll(t, call.changes)
+            Op.GetAll -> getAll(call.changes, { k -> if t === reader and call.changes.count <= FEW_READ { readNow(db, t, k) } else { t.get(k) } })
             Op.Through -> match if t === reader { throughNow(db, t, call.key, call.value) } else { t.kvThrough(call.key, call.value) } {
                 Ok(v) -> Answer(rows = if v == null { [] } else { [v] })
                 Err(e) -> Answer(error = e)
@@ -992,10 +992,13 @@ fun throughNow(db: Db, reader: Txn, key: Bytes, base: Bytes): Result<(Bytes, Byt
 }
 
 // The value of the key of each of `asked`, in order.
-fun getAll(t: Txn, asked: List<Change>): Answer {
+// Reads of up to so many keys at once keep what they find for the next ones.
+const FEW_READ: Int = 64
+
+fun getAll(asked: List<Change>, read: (Bytes) -> Result<Bytes?, DbError>): Answer {
     var found = List<Change>()
     for c in asked {
-        match t.get(c.key) {
+        match read(c.key) {
             Ok(v) -> found.add(Change(c.key, v))
             Err(e) -> return Answer(error = e)
         }
@@ -1642,9 +1645,29 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
         return Ok(Unit)
     }
 
+    // The values of `keys` when all of them were read lately.
+    fun held(keys: List<Bytes>): List<Bytes?>? {
+        let turn = db.rows.now()
+        if not plain() or turn & 1 != 0 {
+            return null
+        }
+        let now = __wallNanos()
+        var out = List<Bytes?>()
+        for k in keys {
+            let row = db.rows.get(k) ?? return null
+            let stored = row.stored
+            out.add(if stored == null { null } else { visibleAt(stored, now) })
+        }
+        return if db.rows.now() == turn { out } else { null }
+    }
+
     pub override fun kvGetAll(keys: List<Bytes>): Result<List<Bytes?>, DbError> {
         if keys.isEmpty {
             return Ok([])
+        }
+        let read = held(keys)
+        if read != null {
+            return Ok(read)
         }
         let a = ask(Call(Op.GetAll, id, isolation, changes = keys.map({ Change(it, null) }), reply = Channel<Answer>(capacity = 1)))
         let e = a.error

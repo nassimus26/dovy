@@ -954,6 +954,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     internal var changing = Map<String, Changing>()
     // The same for an insert (insertion.dovy).
     internal var inserting = Map<String, Inserting>()
+    // Whether a table's rows never expire, and at which commit of the
+    // catalog that was found (indexpages.dovy).
+    internal var steady = Map<String, (Int, Bool)>()
     // `set constraints` in the open transaction: 0 as declared, 1 all
     // deferred, 2 all immediate; then by name.
     internal var deferAll = 0
@@ -4841,7 +4844,7 @@ internal fun both<T>(a: List<T>, b: List<T>): List<T> {
 lazy let ABORTED = SqlError("current transaction is aborted, commands ignored until end of transaction block", "25P02")
 
 // How many rows are read by the ids an index names rather than all by a scan.
-const NAMED_ROWS: Int = 1000
+internal const NAMED_ROWS: Int = 1000
 
 internal value NamedRows(rows: List<Row>)
 
