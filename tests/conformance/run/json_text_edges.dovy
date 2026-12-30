@@ -10,14 +10,14 @@ fun slow(s: String): String {
     var out = "\""
     for c in s.chars() {
         out += match c {
-            '"'  -> "\\\""
-            '\\' -> "\\\\"
-            '\n' -> "\\n"
-            '\r' -> "\\r"
-            '\t' -> "\\t"
-            '\u{1}' -> "\\u0001"
+            '"'      -> "\\\""
+            '\\'     -> "\\\\"
+            '\n'     -> "\\n"
+            '\r'     -> "\\r"
+            '\t'     -> "\\t"
+            '\u{1}'  -> "\\u0001"
             '\u{1F}' -> "\\u001f"
-            else -> "$c"
+            else     -> "$c"
         }
     }
     return "$out\""
@@ -26,7 +26,8 @@ fun slow(s: String): String {
 const LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 // The letters from `from` to `until`.
-fun part(from: Int, until: Int): String = LETTERS.chars().toList().slice(from, until).map { "$it" }.join("")
+fun part(from: Int, until: Int): String =
+    LETTERS.chars().toList().slice(from, until).map { "$it" }.join("")
 
 fun main() {
     var checked = 0
@@ -34,10 +35,29 @@ fun main() {
         let base = part(0, n)
         require(json.encode(base) == slow(base), "plain $n")
         for at in 0..n {
-            for c in ["\"", "\\", "\n", "\r", "\t", "\u{1}", "\u{1F}", " ", "!", "#", "[", "]", "\u{7F}", "é", "\u{1F600}"] {
+            for c in [
+                "\"",
+                "\\",
+                "\n",
+                "\r",
+                "\t",
+                "\u{1}",
+                "\u{1F}",
+                " ",
+                "!",
+                "#",
+                "[",
+                "]",
+                "\u{7F}",
+                "é",
+                "\u{1F600}",
+            ] {
                 let s = part(0, at) + c + part(at, n)
                 require(json.encode(s) == slow(s), "$n $at")
-                require(json.encode([s, c, s]) == "[${slow(s)},${slow(c)},${slow(s)}]", "$n $at in a list")
+                require(
+                    json.encode([s, c, s]) == "[${slow(s)},${slow(c)},${slow(s)}]",
+                    "$n $at in a list",
+                )
                 require(json.decode<String>(json.encode(s)).ok() == s, "$n $at read back")
                 checked += 1
             }
@@ -45,9 +65,52 @@ fun main() {
     }
     print(checked)
     let least = -9223372036854775807 - 1
-    print(json.encode([0, 1, -1, 9, 10, 99, 100, 101, -100, 12345678, 123456789012, 9223372036854775807, least]))
-    print(json.encode([0.0, -0.0, 1.0, -1.5, 0.5, 0.05, 0.001, 10.01, 100.0, 99.99, 1234.5678, 0.1 + 0.2, 1e15, 1e21, 1e-7, 5e-324, 123456789.125, -0.007]))
-    let tree = json.parse("[1,-20,3.05,\"a\\\"b\",{\"k\\n\":null,\"plain\":[true,false]}]").ok() ?? json.JsonValue.Null
+    print(
+        json.encode(
+            [
+                0,
+                1,
+                -1,
+                9,
+                10,
+                99,
+                100,
+                101,
+                -100,
+                12345678,
+                123456789012,
+                9223372036854775807,
+                least,
+            ],
+        ),
+    )
+    print(
+        json.encode(
+            [
+                0.0,
+                -0.0,
+                1.0,
+                -1.5,
+                0.5,
+                0.05,
+                0.001,
+                10.01,
+                100.0,
+                99.99,
+                1234.5678,
+                0.1 + 0.2,
+                1e15,
+                1e21,
+                1e-7,
+                5e-324,
+                123456789.125,
+                -0.007,
+            ],
+        ),
+    )
+    let tree = json.parse(
+        "[1,-20,3.05,\"a\\\"b\",{\"k\\n\":null,\"plain\":[true,false]}]",
+    ).ok() ?? json.JsonValue.Null
     print(tree.show())
     print(tree.pretty())
 }

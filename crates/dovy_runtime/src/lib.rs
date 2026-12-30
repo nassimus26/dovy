@@ -1997,8 +1997,7 @@ pub extern "C" fn dovy_rt_fmt_f64(out: *mut Str, v: f64) {
 fn few_digits(v: f64, buf: &mut [u8; 24]) -> Option<usize> {
     const MOST: f64 = 1e15;
     let size = v.abs();
-    // Whether it is NaN is asked here too.
-    if !(size < MOST) {
+    if size.is_nan() || size >= MOST {
         return None;
     }
     let mut digits = size as u64;

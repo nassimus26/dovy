@@ -43,7 +43,9 @@ fun lists<T>(make: (Int) -> T) {
             require("${xs.drop(at)}" == "${part(xs, at, n)}")
             for until in at..n { require("${xs.slice(at, until)}" == "${part(xs, at, until)}") }
         }
-        require(xs.take(-1).count == 0 and xs.drop(-1).count == n and xs.take(99).count == n and xs.drop(99).count == 0)
+        require(
+            xs.take(-1).count == 0 and xs.drop(-1).count == n and xs.take(99).count == n and xs.drop(99).count == 0,
+        )
         var both = xs
         both.addAll(xs)
         require("$both" == "${xs.map { it }.fold(xs) { a, b -> slowInsert(a, a.count, b) }}")

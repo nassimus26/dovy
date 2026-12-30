@@ -1464,11 +1464,10 @@ mod imp {
     }
 
     /// Whether the system reads what it holds in memory without waiting for
-    /// more (`preadv2` with `RWF_NOWAIT`).
-    const KEPT_READS: bool = cfg!(all(
-        any(target_os = "linux", target_os = "android"),
-        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")
-    ));
+    /// more (`preadv2` with `RWF_NOWAIT`). Not on Android, whose older
+    /// versions end a program that makes a system call they do not know.
+    const KEPT_READS: bool =
+        cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")));
 
     /// `pread`, or `read` when `offset` is -1, of what is in memory; -1 when
     /// nothing is, or when the file or the system knows no such read.
@@ -1476,10 +1475,7 @@ mod imp {
     /// # Safety
     /// `p` has room for `count` bytes.
     unsafe fn read_kept(fd: c_int, p: *mut c_void, count: usize, offset: i64) -> isize {
-        #[cfg(all(
-            any(target_os = "linux", target_os = "android"),
-            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")
-        ))]
+        #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")))]
         {
             use core::ffi::c_long;
             unsafe extern "C" {
@@ -1495,7 +1491,7 @@ mod imp {
             }
         }
         #[cfg(not(all(
-            any(target_os = "linux", target_os = "android"),
+            target_os = "linux",
             any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")
         )))]
         {
