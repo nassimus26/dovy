@@ -47,6 +47,7 @@ impl BodyCk<'_> {
             ExprKind::Call { func: x, receiver: None, args: vec![(0, moved)], defaults: Vec::new(), targs: Vec::new() };
         let old = std::mem::replace(&mut self.body.exprs[e.0 as usize], Expr { kind: call, ty: target, span });
         self.body.exprs.push(old);
+        self.wrapped(e, moved);
         self.note_dyn(range);
     }
 

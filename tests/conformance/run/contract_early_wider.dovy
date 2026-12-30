@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A function's `ensures` holds where a `?` ends it, also when the value of the
+// `?` is given a wider type.
+class Topic(pub name: String) {}
+
+fun make(name: String): Result<Topic, String> =
+    if name == "a" { Err("no name") } else { Ok(Topic(name)) }
+
+fun plain(xs: inout List<Int>, name: String): Result<Int, String>
+    ensures xs.count > 3
+{
+    let made = make(name)?
+    xs = [1, 2, 3, 4]
+    return Ok(made.name.byteCount)
+}
+
+fun lifted(xs: inout List<Int>, name: String): Result<Int, String>
+    ensures xs.count > 3
+{
+    var made: Topic? = null
+    made = make(name)?
+    xs = [1, 2, 3, 4]
+    return Ok(made?.name?.byteCount ?? 0)
+}
+
+fun tryPlain() {
+    var xs = [1]
+    print(plain(&xs, "a"))
+}
+
+fun tryLifted() {
+    var xs = [1]
+    print(lifted(&xs, "a"))
+}
+
+fun main() {
+    print(catchFailure { tryPlain() }.mapErr { it.message })
+    print(catchFailure { tryLifted() }.mapErr { it.message })
+}

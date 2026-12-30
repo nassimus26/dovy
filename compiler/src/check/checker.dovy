@@ -1059,6 +1059,11 @@ class Scopes {
 // A local known to have a narrower type here: not null, or a subtype.
 internal value Fact(internal local: Int, internal ty: Type)
 
+// A `return` or `?` that leaves a lambda whose result type is not known yet,
+// by the value it gives (-1 for none) and its place: the expression itself
+// may be wrapped, to `T?` say, before the lambda ends.
+internal value Exit(internal value: Int, internal isTry: Bool, internal start: Int, internal end: Int)
+
 internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal let program: Program = ck.program
     internal let types: TypeTable = ck.program.types
@@ -1147,7 +1152,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // type by `leaveLambda`. `learning` is false where the result type is
     // known.
     internal var learning = false
-    internal var exits: List<Int> = []
+    internal var exits: List<Exit> = []
     // The `return`s of the function itself, outside its lambdas.
     internal var returns: List<Int> = []
     // The next block is that of a `seq { ... }` of a `Seq<T, E>`: when it
@@ -4542,6 +4547,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         outer.a = moved
         body.exprs[e] = outer
         body.exprs.add(old)
+        self.wrapped(e, moved)
+    }
+
+    // The expression `e` is now inside what stands in its place, as `moved`:
+    // a `?` noted for the function's `ensures` is there.
+    internal fun wrapped(e: Int, moved: Int) {
+        if tries.remove(e) {
+            tries.add(moved)
+        }
     }
 
     internal fun lub(a: Type, b: Type): Type? {
@@ -5380,7 +5394,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             returns.add(made)
         }
         if learning {
-            exits.add(made)
+            exits.add(Exit(v, false, tree.starts[node], tree.ends[node]))
         }
         return made
     }
@@ -5896,7 +5910,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             tries.add(made)
         }
         if learning {
-            exits.add(made)
+            exits.add(Exit(value, true, tree.starts[node], tree.ends[node]))
         }
         return made
     }
@@ -5916,17 +5930,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // The result type of a lambda written without one, once its body is
     // checked: the type the body's value and the `return`ed ones all fit.
     // `what` names it in messages.
-    internal fun leaveLambda(b: Int, left: List<Int>, what: String): Type {
+    internal fun leaveLambda(b: Int, left: List<Exit>, what: String): Type {
         var r = ty(b)
         if r.kind == TypeKind.Error or left.isEmpty {
             return r
         }
         for e in left {
-            let x = body.exprs[e]
-            if x.kind != E_RETURN {
+            if e.isTry {
                 continue
             }
-            let t = if x.a >= 0 then ty(x.a) else UNIT
+            let t = if e.value >= 0 then ty(e.value) else UNIT
             if t.kind == TypeKind.Error or t == NEVER {
                 continue
             }
@@ -5941,33 +5954,32 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     // Check the `return`s and `?`s that leave a lambda whose result type,
     // `r`, was learned from its body.
-    internal fun checkExits(r: Type, left: List<Int>, what: String) {
+    internal fun checkExits(r: Type, left: List<Exit>, what: String) {
         if r.kind == TypeKind.Error {
             return
         }
         for e in left {
-            let x = body.exprs[e]
-            if x.kind == E_RETURN {
-                if x.a < 0 {
+            let value = e.value
+            if not e.isTry {
+                if value < 0 {
                     if r != UNIT {
-                        error(x.start, "this $what returns `${show(r)}`; give `return` a value", x.end)
+                        error(e.start, "this $what returns `${show(r)}`; give `return` a value", e.end)
                     }
-                } else if ty(x.a).kind != TypeKind.Error and ty(x.a) != NEVER {
-                    coerce(x.a, r)
+                } else if ty(value).kind != TypeKind.Error and ty(value) != NEVER {
+                    coerce(value, r)
                 }
                 continue
             }
-            let value = x.a
             let va = resultArgs(ty(value))
             if va == null {
                 if r.kind != TypeKind.Nullable {
-                    error(x.start, "`?` returns null, and this $what returns ${articled(show(r))}", x.end, "give a default with `??`, or write the type of the $what with a nullable result")
+                    error(e.start, "`?` returns null, and this $what returns ${articled(show(r))}", e.end, "give a default with `??`, or write the type of the $what with a nullable result")
                 }
                 continue
             }
             let ra = resultArgs(r)
             if ra == null {
-                error(x.start, "`?` returns the error, and this $what returns ${articled(show(r))}", x.end, "give the $what a written type whose result is a `Result`, and its last value as `Ok(...)`; or handle the error with `match`, `.orElse(...)` or `.ok() ?? default`")
+                error(e.start, "`?` returns the error, and this $what returns ${articled(show(r))}", e.end, "give the $what a written type whose result is a `Result`, and its last value as `Ok(...)`; or handle the error with `match`, `.orElse(...)` or `.ok() ?? default`")
                 continue
             }
             let (et, f) = (va[1], ra[1])
@@ -5978,10 +5990,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 continue
             }
             if self.errFrom(et, f) {
-                x.a = self.convertErr(value, va[0], et, f, x.start, x.end)
+                // The conversion takes the operand's place, since the `?`
+                // itself may have been wrapped since.
+                let c = self.convertErr(value, va[0], et, f, e.start, e.end)
+                let call = body.exprs[c]
+                body.exprs[c] = body.exprs[value]
+                body.exprs[value] = call
+                call.items = [c]
                 continue
             }
-            error(x.start, "`?` returns the error, ${articled(show(et))}, and this $what's errors are `${show(f)}`", x.end, "handle the error with `match`, or make the error types the same")
+            error(e.start, "`?` returns the error, ${articled(show(et))}, and this $what's errors are `${show(f)}`", e.end, "handle the error with `match`, or make the error types the same")
         }
     }
 
@@ -9219,7 +9237,6 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         exits = outerExits
         learning = outerLearning
         scopes.pop()
-        self.checkExits(ty(b), left, "argument")
         inner = inf.apply(types, inner)
         if inf.open(types, inner) {
             inner = ty(b)
@@ -9227,6 +9244,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if open and not inf.open(types, inner) {
             coerce(b, inner)
         }
+        self.checkExits(inner, left, "argument")
         let thunk = alloc(E_LAMBDA, types.function([], inner, false), start, end)
         thunk.items = []
         thunk.a = b

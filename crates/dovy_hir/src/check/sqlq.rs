@@ -89,12 +89,11 @@ impl BodyCk<'_> {
             }
         };
         // The row is a local no code reads: the lambda is never run, and
-        // what it captures is read here, where the query is built.
+        // what it captures is read here, where the query is built: a `?` in
+        // it leaves the function around the query.
         let start = self.body.locals.len() as u32;
         self.scopes.push();
         let row_local = self.add_local(name, row, false, false);
-        let outer_ret = self.ret.replace(Ty::Error);
-        let outer_exits = self.exits.replace(Vec::new());
         let outer_loops = std::mem::take(&mut self.loops);
         let outer_rows = self.query_rows.replace(start);
         let body = match kind {
@@ -103,8 +102,6 @@ impl BodyCk<'_> {
         };
         self.query_rows = outer_rows;
         self.loops = outer_loops;
-        self.ret = outer_ret;
-        self.exits = outer_exits;
         self.scopes.pop();
         if self.ty(body) == Ty::Error {
             return self.error_expr(range);

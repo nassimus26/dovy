@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `?` in a lambda, a lazy argument or a local function whose result type is
+// learned from its body is checked against that type, also where its value is
+// given a wider one.
+trait Named {
+    get title: String
+}
+
+class Topic(pub name: String) : Named {
+    get title: String = name
+}
+
+open class Animal(pub name: String)
+
+class Dog(name: String) : Animal(name)
+
+value Small(n: Int) : Error {
+    get message = "small"
+}
+
+value Big(n: Int, text: String) : Error {
+    get message = text
+}
+
+fun topic(name: String): Result<Topic, Small> = Ok(Topic(name))
+
+fun dog(name: String): Result<Dog, Small> = Ok(Dog(name))
+
+fun other(name: String): Result<Unit, Big> = Err(Big(1, name))
+
+fun run<T>(body: (Int) -> T): T = body(1)
+
+fun later<T>(x: lazy T): T = x
+
+fun pick<T>(x: lazy T?): T? = x
+
+fun main() {
+    var made: Topic? = null
+    var seen: any Named = Topic("a")
+    var pet = Animal("a")
+    var all: dyn = 1
+    let name: String? = null
+    var kept: String? = null
+    let a = run { _ ->
+        made = topic("a")?
+        other("x")
+    }
+    let b = run { _ ->
+        seen = topic("a")?
+        other("x")
+    }
+    let c = run { _ ->
+        pet = dog("a")?
+        other("x")
+    }
+    let d = run { _ ->
+        all = topic("a")?
+        other("x")
+    }
+    let e = run { _ ->
+        kept = name?
+        1
+    }
+    let f = run { _ ->
+        made = topic("a")?
+        1
+    }
+    let g = async {
+        let t: Topic? = topic("a")?
+        other("x")
+    }
+    let h = later({
+        made = topic("a")?
+        other("x")
+    })
+    let i = run { _ ->
+        run { _ ->
+            made = topic("a")?
+            other("x")
+        }
+    }
+    let j = { n: Int ->
+        made = topic("a")?
+        other("x")
+    }
+    fun k(n: Int) = if n > 1 {
+        made = topic("a")?
+        other("x")
+    } else {
+        other("y")
+    }
+    let l: Result<Int, Small>? = pick({
+        let t: Topic? = topic("a")?
+        Ok(1)
+    })
+}

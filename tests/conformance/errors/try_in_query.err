@@ -1,0 +1,15 @@
+error: `?` returns the error, and this function returns an `Int`
+  --> try_in_query.dovy:19:52
+   |
+19 |     let found = people.query().filter { it.name == wanted(n)? }.list().ok() ?? []
+   |                                                    ^^^^^^^^^^
+   |
+help: return a `Result`, or handle the error with `match`, `.orElse(...)` or `.ok() ?? default`
+error: `?` returns the error, an `Int`, and this function's errors are `String`
+  --> try_in_query.dovy:24:52
+   |
+24 |     let found = people.query().filter { it.name == wanted(n)? }.list().ok() ?? []
+   |                                                    ^^^^^^^^^^
+   |
+help: handle the error with `match`, or make the error types the same
+error: could not compile `try_in_query`: 2 errors

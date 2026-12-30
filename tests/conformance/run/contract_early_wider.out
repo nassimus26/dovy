@@ -1,0 +1,2 @@
+Err(`plain` ensures `xs.count > 3`: xs.count is 1)
+Err(`lifted` ensures `xs.count > 3`: xs.count is 1)

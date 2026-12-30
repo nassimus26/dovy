@@ -108,16 +108,11 @@ extend BodyCk {
             return errorExpr(start, end)
         }
         // The row is a local no code reads: the lambda is never run, and
-        // what it captures is read here, where the query is built.
+        // what it captures is read here, where the query is built: a `?` in
+        // it leaves the function around the query.
         let first = body.locals.count
         scopes.push()
         let rowLocal = addLocal(name, target.row, false, false)
-        let outerRet = ret
-        ret = ERROR
-        let outerExits = exits
-        let outerLearning = learning
-        exits = []
-        learning = true
         let outerLoops = loops
         loops = []
         let outerRows = queryRows
@@ -125,9 +120,6 @@ extend BodyCk {
         let b = if target.kind == SQL_WHERE then block(node, want(BOOL)) else block(node, INFER)
         queryRows = outerRows
         loops = outerLoops
-        ret = outerRet
-        exits = outerExits
-        learning = outerLearning
         scopes.pop()
         if ty(b).kind == TypeKind.Error {
             return errorExpr(start, end)
