@@ -60,6 +60,10 @@ enum Origin {
     Plain
     // A number read from a block: a tag or a flag the code may test.
     Data
+    // The pointer a call gave without a reference: an object that something
+    // else keeps, or an address. It is counted like any other before it is
+    // kept or given away.
+    Lent
 }
 
 // A condition on an integer: one of these values (enum tags, of the
@@ -1067,6 +1071,7 @@ class Prover(program: Program, func: Function, pass: String) {
             Origin.Uninit -> "memory nothing wrote"
             Origin.Plain -> "a computed value"
             Origin.Data -> "a number read from a block"
+            Origin.Lent -> "a value lent by a call"
         }
         if i.origin == Origin.Param {
             return what
@@ -2123,6 +2128,15 @@ class Prover(program: Program, func: Function, pass: String) {
         giveArgs(st, callee, args, vals, pos, born)
         if dest != null {
             result(st, dest, callee.retRefs, pos, born)
+            if callee.retRefs.count == 0 and dest.ty == MTy.Ptr {
+                let at = resolve(st, dest, pos, born)
+                match read(st, at.r, at.off, MTy.Ptr, born) {
+                    Av.Sym(s) -> {
+                        info(st, s).origin = Origin.Lent
+                    }
+                    else -> {}
+                }
+            }
         } else if callee.retRefs.count > 0 {
             refuse(pos, "drops the result of `${textOf(callee.name)}`, which owns references")
         }
@@ -2246,7 +2260,7 @@ class Prover(program: Program, func: Function, pass: String) {
             if s != null {
                 let what = describe(st, s)
                 let i = info(st, s)
-                if i.locks == 0 and i.origin != Origin.Param and i.origin != Origin.Heap {
+                if i.locks == 0 and i.origin != Origin.Param and i.origin != Origin.Heap and i.origin != Origin.Lent {
                     refuse(pos, "gives back the lock of $what, which it does not hold")
                 }
                 i.locks = if i.locks > 1 then i.locks - 1 else 0
@@ -2712,6 +2726,7 @@ fun originRank(origin: Origin): Int = match origin {
     Origin.Uninit -> 4
     Origin.Plain -> 5
     Origin.Data -> 6
+    Origin.Lent -> 7
 }
 
 // Prove the ownership of one function, which the contract check found

@@ -1,6 +1,5 @@
-// spec: 27.4
 // Counting and adding in maps whose keys are 0, 1, 2 and on, which need no
-// index, in maps that removed entries, and in maps that grow.
+// index, in maps that removed entries, and in maps that grow (chapter 27.4).
 fun count(m: inout Map<Int, Int>, key: Int, by: Int) {
     m[key] = (m[key] ?? 0) + by
 }
