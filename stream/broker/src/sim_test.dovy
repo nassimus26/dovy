@@ -23,7 +23,7 @@ fun simOptions(): StreamOptions = StreamOptions(listen = false, retentionCheck =
 
 fun simBroker(sim: Simulation, index: Int, id: Int, on: Cluster, peers: List<RaftPeer>, join: Bool): StreamServer = sim.run(index) {
     _ = fs.createDir("/stream-$id", parents = true)
-    let db = Database.open("/stream-$id/db").ok() ?? fail("db of node $id")
+    let db = Database.open("/stream-$id/db", testStorage("/stream-$id", id)).ok() ?? fail("db of node $id")
     match StreamServer.startCluster(db, on, id, peers, "/stream-$id", simOptions().copy(join = join), config = RaftConfig(seed = id)) {
         Ok(s) -> s
         Err(e) -> fail(e.detail)

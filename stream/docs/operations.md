@@ -14,6 +14,7 @@ A node takes its settings from the command line of `dovy-broker`:
 | `--partitions N` | 1 | Partitions of a topic made on first use |
 | `--no-auto-create` | | Refuse topics no one created |
 | `--no-sync` | | Acknowledge before the log is synced to disk. In a cluster, each partition's Raft log is then synced only when its term changes (votes), not for every entry: an acknowledged record is in the memory of a majority of replicas, as with Kafka's default, so it survives the loss of any minority of nodes, but a power cut of the whole cluster may lose the last records acknowledged |
+| `--write-once` | off | Write each message to disk once instead of several times ([Writing each message once](#writing-each-message-once-works-today)). A node that has used it cannot go back to 0.5 with its data |
 | `--tier-dir DIR`, `--tier-s3 s3://BUCKET/PREFIX` | | The store of [tiered storage](retention-and-tiered-storage.md) |
 | `--node-id N`, `--cluster HOST:PORT`, `--seeds HOST:PORT,...`, `--nodes K` | | A cluster node: its id, where it talks to the others, the nodes to join through, how many nodes the cluster starts with |
 | `--join` | | Join a running cluster as a new node, taking replicas from the busiest nodes |
@@ -29,6 +30,18 @@ A node takes its settings from the command line of `dovy-broker`:
 | `--drain-timeout SECS` | 30 | On `SIGTERM` or Ctrl-C, how long the node hands its leadership to the others before it stops ([Rolling upgrades](#rolling-upgrades-works-today)) |
 
 Topic settings are Kafka's and are changed with Kafka's tools (`kafka-configs.sh`, `kafka-topics.sh --alter`) or the `kafka` package's `Admin`: `AlterConfigs` and `IncrementalAlterConfigs` (set, delete, append, subtract) check names and values as Kafka does, and in a cluster go through the metadata group. Dynamic broker settings and group settings are kept in memory on the node that took them. *Planned:* a configuration file and the environment, through Dovy's configuration support, in that order of precedence below the command line; zones for placement.
+
+### Writing each message once (works today)
+
+A node keeps a message in its Raft log, so that the replicas agree on it, and in its database, which serves it to readers. By default it writes the message to both, and again when the database puts its tables in order. With `--write-once` the database only notes where the Raft log holds the message: the disk writes each message about once per node, and the node has more time for clients. Clients, topics and the messages between nodes are the same either way.
+
+**It cannot be undone with 0.5.** Versions before 0.6.0 cannot read what a node has written with this setting. They refuse to start on such a node's data and change nothing in it. So:
+
+- In a cluster, first [upgrade](#rolling-upgrades-works-today) every node to 0.6.0. Only when all of them run it, and you no longer plan to go back, restart the nodes one at a time with `--write-once`.
+- With 0.6.0 you may turn the setting off and on again at any restart, node by node, and lose nothing.
+- To go back to 0.5 after having used it, give the cluster new, empty 0.5 nodes that `--join` it, and remove the others.
+
+Read more: files `shared-<number>.held` and `shared-<number>.log` in the node's `raft` directory hold messages. The node removes each one itself when nothing in it is needed any more; never delete them by hand, and copy them with the rest when you copy a stopped node's data. On Windows a message is written twice, to the Raft log and to the database's own.
 
 ## Security (works today)
 

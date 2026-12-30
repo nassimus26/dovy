@@ -52,7 +52,7 @@ import cluster
 import cluster.{Cluster, Node, Request, MemberChange}
 import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Committed, Proposed}
 import encoding.binary
-import dovydb.{Database, DbError, Change}
+import dovydb.{Database, DbError, Change, Options}
 import streamclient.*
 
 // The metadata's Raft group; partitions take the groups from 100 up.
@@ -147,7 +147,8 @@ internal fun putVarint(out: ByteBuffer, n: Int) {
 // Reads what `encodeAppend` wrote; null when `data` is another command or
 // damaged. The batches get the offsets from `next` on while they are
 // copied out: a partition that stores them at just these stores the copy.
-internal fun decodeAppend(data: Bytes, next: Int): (List<(BatchHeader, Bytes)>, Int)? {
+// Last comes where in `data` each batch starts.
+internal fun decodeAppend(data: Bytes, next: Int): (List<(BatchHeader, Bytes)>, Int, List<Int>)? {
     if data.isEmpty or Int(data[0]) != 0 {
         return null
     }
@@ -157,6 +158,7 @@ internal fun decodeAppend(data: Bytes, next: Int): (List<(BatchHeader, Bytes)>, 
         return null
     }
     var out = List<(BatchHeader, Bytes)>()
+    var starts = List<Int>()
     var offset = next
     for _ in 0..<n {
         let size = r.next()
@@ -167,6 +169,7 @@ internal fun decodeAppend(data: Bytes, next: Int): (List<(BatchHeader, Bytes)>, 
         if h.size != size {
             return null
         }
+        starts.add(r.at)
         out.add((h, placedFrom(data, r.at, r.at + size, offset)))
         offset += h.lastOffsetDelta + 1
         r.at += size
@@ -175,7 +178,7 @@ internal fun decodeAppend(data: Bytes, next: Int): (List<(BatchHeader, Bytes)>, 
     if r.bad or r.at != data.count {
         return null
     }
-    return (out, ((z >> 1) & 0x7FFFFFFFFFFFFFFF) ^ (0 - (z & 1)))
+    return (out, ((z >> 1) & 0x7FFFFFFFFFFFFFFF) ^ (0 - (z & 1)), starts)
 }
 
 // The numbers in `data`, as `putVarint` writes them.
@@ -209,6 +212,27 @@ internal fun placedFrom(data: Bytes, from: Int, until: Int, baseOffset: Int): By
     b.addBytes(data.slice(from + 16, until))
     return b.toBytes()
 }
+
+const ON_WINDOWS: Bool = Target.os() == "windows"
+
+// How a broker's database is opened, whose Raft logs, in a cluster, are in
+// `raft`. Its records arrive in order and are read back mostly once: a
+// larger memtable and more tables before a merge rewrite them fewer times
+// than the database's defaults, made for rows changed in place.
+//
+// With `writeOnce`, a batch is written once: the database names it where the
+// Raft log holds it, or its own log on a node alone. An engine from before
+// 0.6.0 can't open such a database. (Windows syncs a file only for who may
+// write to it, which the database may not: there the Raft log and the
+// database each write it.) Without, the files are those of 0.5; a database
+// that was used with it is read all the same.
+pub fun streamStorage(raft: String, writeOnce: Bool = false): Options = Options(
+    memtableBytes = 67108864,
+    maxTables = 10,
+    backgroundMerges = true,
+    logValues = if writeOnce { 512 } else { 0 },
+    sharedLog = if ON_WINDOWS { null } else { raft },
+)
 
 // A broker's address, as clients reach it.
 internal value BrokerAddress(internal node: Int, internal host: String, internal port: Int)
@@ -699,7 +723,7 @@ internal fun startReplication(b: Broker, scope: TaskScope, on: Cluster, id: Int,
     let feed = Channel<Committed>(capacity = 4096)
     // A snapshot whose installation the last stop cut short comes again; one
     // installed is behind what was applied, and passed over.
-    let service = match RaftService.start(on, id, peers, groups, feed, config.copy(replaySnapshot = true), logs = "$dir/raft", join = join, layout = layout, entry = "stream.raft", syncEntries = b.options.syncWrites) {
+    let service = match RaftService.start(on, id, peers, groups, feed, config.copy(replaySnapshot = true), logs = "$dir/raft", join = join, layout = layout, entry = "stream.raft", syncEntries = b.options.syncWrites, keepLogs = b.db.sharedLog == "$dir/raft") {
         Ok(s) -> s
         Err(e) -> return Err(StreamError("the node's Raft logs: ${e.message}"))
     }
@@ -1129,7 +1153,7 @@ internal fun applyPart(b: Broker, link: Replication, c: Committed): Bytes? {
             // No sync of its own: the partition's Raft log, synced before
             // the entry committed, keeps it until a snapshot, and the
             // database is synced before one is taken.
-            return encodeAppended(tried(b, part, { part.append(append.0, append.1, false, [applied]) }) ?? return null)
+            return encodeAppended(tried(b, part, { part.append(append.0, append.1, false, [applied], file = c.file, starts = append.2.map { c.at + it }) }) ?? return null)
         }
     }
     let cmd = binary.decode<PartCommand>(c.data).ok()

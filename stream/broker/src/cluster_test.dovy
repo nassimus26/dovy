@@ -6,7 +6,7 @@
 // coordinated by the metadata leader, and a partition's leader lost while
 // producers and consumers go on.
 
-import dovydb.{Database}
+import dovydb.{Database, Options}
 import fs
 import fs.{SimDisk, DiskFaults}
 import net.{TcpStream}
@@ -16,6 +16,13 @@ import cluster.consensus.{RaftPeer, RaftConfig, Committed}
 import encoding.binary
 import kafka.{Producer, Consumer, Admin, Outgoing, KafkaError}
 import streamclient.*
+
+// The storage of a real broker, node `i` of its ring, with a flush every few
+// batches. Every other node writes each batch once.
+internal fun testStorage(dir: String, i: Int): Options {
+    let real = streamStorage("$dir/raft", writeOnce = i % 2 == 0)
+    return real.copy(memtableBytes = 20000, maxTables = 3, logValues = if real.logValues > 0 { 80 } else { 0 })
+}
 
 internal fun soon(ready: () -> Bool, tries: Int = 600): Bool {
     var n = 0
@@ -59,7 +66,7 @@ internal fun ring(name: String, count: Int = 3, options: StreamOptions = StreamO
 internal fun startNode(name: String, i: Int, on: Cluster, peers: List<RaftPeer>, options: StreamOptions, disk: SimDisk? = null): (Database, StreamServer) {
     let dir = ".dovy-build/stream-cluster-$name-$i-${__wallNanos()}"
     _ = fs.createDir(dir, parents = true)
-    let db = (if disk == null { Database.open("$dir/db").ok() } else { disk.run({ Database.open("db").ok() }) }) ?? fail("db $i")
+    let db = (if disk == null { Database.open("$dir/db", testStorage(dir, i)).ok() } else { disk.run({ Database.open("db").ok() }) }) ?? fail("db $i")
     let s = match StreamServer.startCluster(db, on, i + 1, peers, dir, options, config = RaftConfig(seed = i + 1)) {
         Ok(s) -> s
         Err(e) -> fail(e.detail)

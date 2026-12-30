@@ -141,12 +141,13 @@ test "an append's own encoding is the general one, and gives its batches their o
         for batches in [[one], [one, two], [two, one, one]] {
             let data = encodeAppend(batches, now)
             assert data == binary.encode(PartCommand.Append(batches, now))
-            let (read, when) = decodeAppend(data, 700) ?? fail("not read")
+            let (read, when, starts) = decodeAppend(data, 700) ?? fail("not read")
             assert when == now
             assert read.count == batches.count
             var offset = 700
             for (i, (h, raw)) in read.indexed() {
                 assert raw == placed(batches[i], offset, 0)
+                assert data.slice(starts[i], starts[i] + h.size) == batches[i]
                 offset += h.lastOffsetDelta + 1
             }
             // Cut short or with a byte more, it is not an append.

@@ -27,6 +27,7 @@ dovy build stream/server --release -o dovy-broker
 | `--user NAME:FILE` | Clients sign in, and `NAME`, with the password in `FILE`, is the administrator who gives the others their rights ([Users and rights](operations.md#users-and-rights-works-today)). Without it, whoever reaches the broker may read and write everything |
 | `--no-auto-create` | Refuse topics no one created, as `auto.create.topics.enable=false` does |
 | `--no-sync` | Acknowledge a produce before the log is synced (in a cluster, durability then comes from the replicas, as with Kafka; see [Operations](operations.md)) |
+| `--write-once` | Write each message to disk once instead of several times. Off by default: a node that has used it cannot go back to 0.5 with its data (see [Operations](operations.md#writing-each-message-once-works-today)) |
 
 Kafka's own tools work against it:
 

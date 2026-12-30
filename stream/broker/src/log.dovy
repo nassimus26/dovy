@@ -23,7 +23,7 @@
 // order. The index entries are small and loaded when the broker starts;
 // the batches are read only by fetches.
 
-import dovydb.{Database, DbError, Isolation, Change}
+import dovydb.{Database, DbError, Isolation, Change, StoredAt}
 import streamclient.*
 
 internal fun be4(out: ByteBuffer, v: Int) {
@@ -187,6 +187,10 @@ const REMEMBER_RELEASED: Duration = 60s
 // What an append did with one batch.
 internal value Appended(internal error: Int, internal baseOffset: Int = -1, internal logStart: Int = 0)
 
+// The bytes of a batch that its place in the log changes: its offset, its
+// length and its leader epoch (`placed`).
+const BATCH_HEAD: Int = 16
+
 // The next sequence number after `s`: sequences wrap at 2^31.
 internal fun nextSequence(s: Int): Int = if s == 2147483647 { 0 } else { s + 1 }
 
@@ -275,8 +279,8 @@ internal shared class Partition(internal db: Database, internal topic: String, i
     internal fun refusal(): DbError? = refused
 
     @ParksLocked
-    fun store(writes: List<Change>, sync: Bool = true): Bool {
-        refused = if writes.isEmpty { null } else { db.applyWrites(writes, sync).err() }
+    fun store(writes: List<Change>, sync: Bool = true, places: List<StoredAt> = []): Bool {
+        refused = if writes.isEmpty { null } else { db.applyWrites(writes, sync, places).err() }
         return refused == null
     }
 
@@ -299,9 +303,15 @@ internal shared class Partition(internal db: Database, internal topic: String, i
     // transaction's serial (-1 unchecked). `holds`, for batches to hold:
     // the transaction of each; one must start where the log ends, or has the
     // offset -1 for wherever that is.
-    internal fun append(batches: List<(BatchHeader, Bytes)>, now: Int, sync: Bool, extra: List<Change> = [], serial: Int = -1, holds: List<Bytes> = []): List<Appended> {
+    //
+    // With `file`, the batches stand in that file of the node's Raft log,
+    // each from its place in `starts` on, and the database points there.
+    internal fun append(batches: List<(BatchHeader, Bytes)>, now: Int, sync: Bool, extra: List<Change> = [], serial: Int = -1, holds: List<Bytes> = [], file: Int = 0, starts: List<Int> = []): List<Appended> {
         var out = List<Appended>()
         var writes = List<Change>()
+        // Where the node's Raft log holds the batches, but for the offset
+        // and the epoch each starts with.
+        var places = List<StoredAt>()
         var offset = next
         var added = List<Entry>()
         var states = producers
@@ -415,6 +425,9 @@ internal shared class Partition(internal db: Database, internal topic: String, i
             }
             let stored = placed(batch, offset, 0)
             let e = Entry(offset, offset + h.lastOffsetDelta, if h.maxTimestamp < 0 { now } else { h.maxTimestamp }, h.size)
+            if file != 0 {
+                places.add(StoredAt(writes.count, file, starts[i], BATCH_HEAD))
+            }
             writes.add(Change(batchKey(topic, index, offset), stored))
             writes.add(Change(indexKey(topic, index, offset), encodeEntry(e)))
             if h.producerId >= 0 and h.baseSequence >= 0 {
@@ -450,7 +463,7 @@ internal shared class Partition(internal db: Database, internal topic: String, i
         for (id, s) in changed {
             writes.add(Change(producerKey(topic, index, id), encodeProducer(s)))
         }
-        if not store(writes, sync) {
+        if not store(writes, sync, places) {
             return batches.map { Appended(ERR_KAFKA_STORAGE_ERROR) }
         }
         for e in added {

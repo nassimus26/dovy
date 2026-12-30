@@ -12,6 +12,10 @@
 //   --no-sync              acknowledge before the log is synced (in a cluster:
 //                          Raft logs synced only on term changes, durability
 //                          from the replicas, as with Kafka)
+//   --write-once           write each message to disk once instead of
+//                          several times. A node that has used it can't go back
+//                          to Dovy-Stream 0.5 with its data: in a cluster,
+//                          set it only when every node runs 0.6.0
 //   --tier-dir DIR         keep tiered segments in DIR (a shared disk)
 //   --tier-s3 URL          keep them in S3: s3://BUCKET/PREFIX, with the
 //                          credentials and endpoint of the AWS_* variables
@@ -54,8 +58,8 @@ import net.tls.{TlsServerConfig}
 import cluster
 import cluster.{ClusterConfig}
 import cluster.consensus.{RaftPeer}
-import dovydb.{Database, Options}
-import dovystream.{StreamServer, StreamOptions, TierStore, streamLabels, saslMechanisms}
+import dovydb.{Database}
+import dovystream.{StreamServer, StreamOptions, TierStore, streamLabels, saslMechanisms, streamStorage}
 import objectstore.{StoreAt}
 
 fun usage(): String = r"""
@@ -71,6 +75,10 @@ Serve the topics kept in DIR to Kafka clients until the process is stopped.
   --no-sync              acknowledge before the log is synced (in a cluster:
                          Raft logs synced only on term changes, durability
                          from the replicas, as with Kafka)
+  --write-once           write each message to disk once instead of
+                         several times. A node that has used it can't go back
+                         to Dovy-Stream 0.5 with its data: in a cluster,
+                         set it only when every node runs 0.6.0
   --tier-dir DIR         keep tiered segments in DIR (a shared disk)
   --tier-s3 URL          keep them in S3: s3://BUCKET/PREFIX, with the
                          credentials and endpoint of the AWS_* variables
@@ -121,6 +129,7 @@ fun main(args: List<String>): Result<Unit> {
     var partitions = 1
     var autoCreate = true
     var sync = true
+    var writeOnce = false
     var nodeId = 0
     var clusterHost = "127.0.0.1"
     var clusterPort = 7000
@@ -175,6 +184,9 @@ fun main(args: List<String>): Result<Unit> {
             }
             "--no-auto-create" -> {
                 autoCreate = false
+            }
+            "--write-once" -> {
+                writeOnce = true
             }
             "--no-sync" -> {
                 sync = false
@@ -284,10 +296,7 @@ fun main(args: List<String>): Result<Unit> {
     }
     let dir = data ?? return Err(UsageError("usage: dovy-broker --data DIR [--listen HOST:PORT]"))
     _ = fs.createDir(dir, parents = true)
-    // A broker's records arrive in order and are read back mostly once: a
-    // larger memtable and more tables before a merge rewrite them fewer
-    // times than the database's defaults, made for rows changed in place.
-    let db = Database.open(dir, Options(memtableBytes = 67108864, maxTables = 10, backgroundMerges = true))?
+    let db = Database.open(dir, streamStorage("$dir/raft", writeOnce))?
     var tls: TlsServerConfig? = null
     if tlsCert != null or tlsKey != null {
         let certFile = tlsCert ?? return Err(UsageError("--tls-key needs --tls-cert"))
