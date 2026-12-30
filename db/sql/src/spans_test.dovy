@@ -29,7 +29,7 @@ fun compared(s: Session, seed: Int) {
         let hi = lo + x / 700 % 90
         let n = x / 7 % 12
         for c in [
-            "id >= $lo and id < $hi", "id > $lo", "id <= $lo", "id between $lo and $hi and g = ${n % 5}", "id in ($lo, $hi, 3, -4, 3)",
+            "id >= $lo and id < $hi", "id > $lo", "id <= $lo", "id between $lo and $hi and g = ${n % 5}", "id in ($lo, $hi, 3, -4, 3)", "id in ($lo, $hi)", "id in ($hi, 3, $lo)", "id in (${n * 3}, ${n % 5 * 9})",
             "v > ${lo * 3} and v < ${hi * 3}", "w >= 'w$n' and w <= 'w${n + 1}'", "v is null and id > $lo", "g = ${n % 5} and v > $lo", "id = $lo or id = $hi", "true",
         ] {
             alike(s, "select id, g, v, w from TAB where $c order by id limit $n")

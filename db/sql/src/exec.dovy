@@ -2632,16 +2632,19 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 ranges.add(rangeOf(c, tbl, alias, params) ?? continue)
             }
         }
-        // Ids from 0 up lie before the ones below 0.
         var spans = tbl.spans(ranges)
         if spans.count == 1 and spans[0].0 == tbl.rowKey(0).slice(0, tbl.rowKey(0).count - 8) {
             spans = [(tbl.rowKey(0), tbl.rowKey(-9223372036854775807 - 1)), (tbl.rowKey(-9223372036854775807 - 1), spans[0].1)]
         }
-        if spans.count > 2 {
-            return Ok(null)
-        }
-        if spans.count == 2 and not first.descending {
-            spans = [spans[1], spans[0]]
+        // In the order of the ids. Those from 0 up lie before the ones
+        // below 0; ids named one by one come as they are named.
+        let below = tbl.rowKey(-9223372036854775807 - 1)
+        spans = spans.sortedWith({ a, b -> a.0.compare(b.0) })
+        let above = spans.filter({ it.0.compare(below) < 0 })
+        spans = spans.filter({ it.0.compare(below) >= 0 })
+        spans.addAll(above)
+        if first.descending {
+            spans = spans.reversed()
         }
         let scope = scopeOf(tbl, alias)
         var out = List<Row>()
