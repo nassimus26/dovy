@@ -177,7 +177,7 @@ With replication 1, a partition that is being copied needs both nodes: while the
 
 ## Capacity
 
-Disk: the local retention of the partitions a node holds, times their replication factor divided by the number of nodes. Memory: the page cache does the heavy lifting, as with Kafka; the broker's own memory is bounded per connection and per fetch. Network: each acknowledged byte crosses the network once to each follower.
+Disk: the local retention of the partitions a node holds, times their replication factor divided by the number of nodes. Memory: the page cache does the heavy lifting, as with Kafka; the broker's own memory is bounded per connection and per fetch, and what it reads ahead for consumers that catch up by 64 MB per node. Network: each acknowledged byte crosses the network once to each follower.
 
 ---
 
