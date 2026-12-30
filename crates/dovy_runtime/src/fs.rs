@@ -109,10 +109,13 @@ const SET_MODE: i64 = 33;
 /// direct I/O, whose transfers go through a buffer aligned to
 /// [`DIRECT_ALIGN`] (the package checks the offsets and counts); and, for
 /// `READ` and `ENV`, a result that is a secret (a `@Hidden` setting), of
-/// which a recording holds the digest only (33.4).
+/// which a recording holds the digest only (33.4); and, for what is written
+/// or sent, that `b` names bytes of the program instead of holding them
+/// ([`lent`]), so that they are not copied.
 const BINARY: i64 = 1;
 const DIRECT: i64 = 2;
 const SECRET: i64 = 4;
+const LENT: i64 = 8;
 const DIRECT_ALIGN: usize = 4096;
 
 /// `IoErrorKind` in the package, counted from 1.
@@ -142,6 +145,15 @@ pub(crate) struct Job {
     /// Bytes, not text: no UTF-8 sequence is completed or checked.
     pub(crate) binary: bool,
     direct: bool,
+    /// `b` is the program's own bytes: no NUL after them, and not to free.
+    lent: bool,
+    /// The block of the string `out` is in, or null when `out` is a buffer
+    /// ([`Job::string_room`]).
+    string: *mut u8,
+    /// Read only what needs no waiting (`imp::read_inline`): cleared once
+    /// all that was asked for is read.
+    #[cfg_attr(windows, allow(dead_code))]
+    kept_only: bool,
 }
 
 impl Job {
@@ -158,6 +170,9 @@ impl Job {
             status: 0,
             binary: true,
             direct: false,
+            lent: false,
+            string: core::ptr::null_mut(),
+            kept_only: false,
         }
     }
 
@@ -187,10 +202,83 @@ impl Job {
     /// Room for `n` bytes in all.
     pub(crate) fn reserve(&mut self, n: usize) {
         if n > self.cap {
+            if !self.string.is_null() {
+                // More than was asked for: into a buffer like any other.
+                let (from, block) = (self.out, core::mem::replace(&mut self.string, core::ptr::null_mut()));
+                self.cap = n;
+                self.out = sys::alloc(n);
+                // SAFETY: both hold `len` bytes, and the string's block is
+                // this job's alone.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(from, self.out, self.len);
+                    crate::dovy_rt_free_dead(block);
+                }
+                return;
+            }
             self.cap = (self.cap * 2).max(n).max(64);
             // SAFETY: `out` is null or from `sys::alloc`.
             self.out =
                 unsafe { if self.out.is_null() { sys::alloc(self.cap) } else { sys::realloc(self.out, self.cap) } };
+        }
+    }
+
+    /// Room in a new string for what a large read is to give, so that it is
+    /// the result as it is, with no copy. Not for the usual reads of up to
+    /// 64 KiB from a socket, which mostly find much less.
+    fn string_room(&mut self) {
+        // SAFETY: `a` and `b` are NUL-terminated, but for lent bytes, which
+        // no read has.
+        let most = unsafe {
+            match self.op {
+                crate::net::READ_OP => {
+                    let [_, max] = numbers::<2>(self.a);
+                    max
+                }
+                READ_FD => {
+                    let [max] = numbers::<1>(self.b);
+                    max
+                }
+                READ_AT => {
+                    let [_, count] = numbers::<2>(self.b);
+                    count
+                }
+                _ => return,
+            }
+        };
+        if self.direct || most > 16 << 20 || most < if self.op == READ_AT { 1024 } else { (64 << 10) + 1 } {
+            return;
+        }
+        let cap = most as usize + 64;
+        let block = crate::string_block(cap);
+        self.string = block;
+        // SAFETY: the block has room for its header and `cap` bytes.
+        self.out = unsafe { block.add(16) };
+        self.cap = cap;
+    }
+
+    /// The result as a string: the one it was read into where most of its
+    /// room is used. Frees what the job holds.
+    ///
+    /// # Safety
+    /// Nothing uses `out` any more.
+    unsafe fn into_string(self, keep: bool) -> Str {
+        // SAFETY: guaranteed by the caller; `out` holds `len` bytes.
+        unsafe {
+            if keep && !self.string.is_null() && self.len >= 16 && self.len >= self.cap / 2 {
+                return Str { ptr: self.out, len: self.len };
+            }
+            let s = if keep && !self.out.is_null() {
+                let bytes = core::slice::from_raw_parts(self.out, self.len);
+                crate::new_str(bytes.len(), |dst| dst.copy_from_slice(bytes))
+            } else {
+                Str { ptr: core::ptr::null(), len: 0 }
+            };
+            if !self.string.is_null() {
+                crate::dovy_rt_free_dead(self.string);
+            } else if !self.out.is_null() {
+                sys::dealloc(self.out);
+            }
+            s
         }
     }
 
@@ -294,6 +382,24 @@ fn c_copy(bytes: &[u8]) -> *mut u8 {
     p
 }
 
+/// The bytes that `text` names, as `block from until`: those from `from` to
+/// `until` of the list at the address `block`.
+///
+/// # Safety
+/// The list is alive, and stays so as long as the bytes are used.
+unsafe fn lent<'a>(text: &[u8]) -> &'a [u8] {
+    let mut words = [0usize; 3];
+    for (w, part) in words.iter_mut().zip(text.split(|b| *b == b' ')) {
+        *w = part.iter().fold(0, |v, b| v * 10 + usize::from(b.wrapping_sub(b'0')));
+    }
+    let [block, from, until] = words;
+    if block == 0 || from >= until {
+        return &[];
+    }
+    // SAFETY: guaranteed by the caller; the package checked the bounds.
+    unsafe { core::slice::from_raw_parts((block as *const u8).add(crate::LIST_HEAD + from), until - from) }
+}
+
 /// The runtime's own file at `path`, on the calling thread: read whole
 /// (`result` gets its bytes), written or added to with `data`, or given
 /// the permission bits in `data`. The status, 0 when it worked.
@@ -309,6 +415,9 @@ pub(crate) fn own_file(op: i64, path: &[u8], data: &[u8], result: &mut dyn FnMut
         status: 0,
         binary: true,
         direct: false,
+        lent: false,
+        string: core::ptr::null_mut(),
+        kept_only: false,
     };
     imp::run(&mut job);
     // SAFETY: `out` holds `len` bytes when not null; all three are from
@@ -457,6 +566,8 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     let asked = op;
     // `BINARY` added to an operation reads bytes, not text.
     let (op, flags) = (op % 1000, op / 1000);
+    // SAFETY: the package names bytes of a list it holds until this returns.
+    let b = if flags & LENT != 0 { unsafe { lent(b) } } else { b };
     let mut noted = None;
     if crate::record::on() {
         match recorded(op, flags) {
@@ -489,7 +600,7 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     let mut job = Job {
         op,
         a: c_copy(a),
-        b: c_copy(b),
+        b: if flags & LENT != 0 { b.as_ptr().cast_mut() } else { c_copy(b) },
         b_len: b.len(),
         out: core::ptr::null_mut(),
         len: 0,
@@ -497,7 +608,13 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
         status: 0,
         binary: flags & BINARY != 0 || crate::net::binary(op) || crate::crypto::owns(op),
         direct: flags & DIRECT != 0,
+        lent: flags & LENT != 0,
+        string: core::ptr::null_mut(),
+        kept_only: false,
     };
+    if job.status == 0 {
+        job.string_room();
+    }
     if a.contains(&0) || (matches!(op, RENAME) && b.contains(&0)) {
         job.status = INVALID_DATA * 10000;
     } else if op == RUNTIME_STATS {
@@ -589,6 +706,8 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
         && write_inline(&mut job)
     {
         // A small write into the page cache: run on this fiber.
+    } else if matches!(op, READ_FD | READ_AT) && !job.direct && read_inline(&mut job) {
+        // All of it was in the page cache.
     } else {
         let outside = waits_outside(&job);
         fiber::offload(run, (&raw mut job).cast(), outside);
@@ -606,21 +725,16 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
         let result = if job.status == 0 { bytes } else { &[] };
         crate::record::system_recorded(kind, asked, a, b, with_arguments, job.status, result);
     }
-    let s = if job.status == 0 {
-        crate::new_str(bytes.len(), |dst| dst.copy_from_slice(bytes))
-    } else {
-        Str { ptr: core::ptr::null(), len: 0 }
-    };
-    // SAFETY: from `sys::alloc`, and no longer used.
+    let status = job.status;
+    // SAFETY: from `sys::alloc`, but for lent bytes, and no longer used.
     unsafe {
-        if !job.out.is_null() {
-            sys::dealloc(job.out);
-        }
         sys::dealloc(job.a);
-        sys::dealloc(job.b);
-        out.write(s);
+        if !job.lent {
+            sys::dealloc(job.b);
+        }
+        out.write(job.into_string(status == 0));
     }
-    fiber::set_fs_status(job.status);
+    fiber::set_fs_status(status);
 }
 
 /// Count the bytes an operation read or wrote (chapter 20.10).
@@ -681,6 +795,20 @@ fn write_inline(job: &mut Job) -> bool {
 
 #[cfg(not(unix))]
 fn write_inline(_: &mut Job) -> bool {
+    false
+}
+
+/// The largest read tried on the calling carrier first (see `read_inline`).
+const INLINE_READ_BYTES: i64 = 1 << 20;
+
+fn read_inline(job: &mut Job) -> bool {
+    let [p, q] = numbers::<2>(job.b);
+    if (if job.op == READ_FD { p } else { q }) > INLINE_READ_BYTES {
+        return false;
+    }
+    #[cfg(unix)]
+    return imp::read_inline(job);
+    #[cfg(not(unix))]
     false
 }
 
@@ -1325,6 +1453,59 @@ mod imp {
         true
     }
 
+    /// Run the read `job` (`READ_FD` or `READ_AT`) on the calling carrier as
+    /// far as the system holds the file's bytes in memory, which takes less
+    /// than a microsecond; an I/O thread, woken for it, takes twenty. False
+    /// when more must be waited for, `job` holding what there was.
+    pub fn read_inline(job: &mut Job) -> bool {
+        if !KEPT_READS {
+            return false;
+        }
+        job.kept_only = true;
+        // SAFETY: a descriptor the package opened.
+        unsafe { on_fd(job) };
+        !core::mem::replace(&mut job.kept_only, false)
+    }
+
+    /// Whether the system reads what it holds in memory without waiting for
+    /// more (`preadv2` with `RWF_NOWAIT`).
+    const KEPT_READS: bool = cfg!(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")
+    ));
+
+    /// `pread`, or `read` when `offset` is -1, of what is in memory; -1 when
+    /// nothing is, or when the file or the system knows no such read.
+    ///
+    /// # Safety
+    /// `p` has room for `count` bytes.
+    unsafe fn read_kept(fd: c_int, p: *mut c_void, count: usize, offset: i64) -> isize {
+        #[cfg(all(
+            any(target_os = "linux", target_os = "android"),
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")
+        ))]
+        {
+            use core::ffi::c_long;
+            unsafe extern "C" {
+                fn syscall(number: c_long, ...) -> c_long;
+            }
+            const PREADV2: c_long = if cfg!(target_arch = "x86_64") { 327 } else { 286 };
+            const RWF_NOWAIT: c_long = 8;
+            let part: [usize; 2] = [p as usize, count];
+            // SAFETY: guaranteed by the caller; `part` is a `struct iovec`.
+            // The offset's upper half is not looked at on 64-bit systems.
+            unsafe { syscall(PREADV2, fd as c_long, part.as_ptr(), 1 as c_long, offset, 0 as c_long, RWF_NOWAIT) as isize }
+        }
+        #[cfg(not(all(
+            any(target_os = "linux", target_os = "android"),
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")
+        )))]
+        {
+            let _ = (fd, p, count, offset);
+            -1
+        }
+    }
+
     /// The operations on an open file.
     unsafe fn on_fd(job: &mut Job) {
         let [fd, x] = numbers::<2>(job.a);
@@ -1370,13 +1551,31 @@ mod imp {
                     }
                     let most = want;
                     job.reserve(most + TAIL);
-                    let mut got = 0;
+                    // What `read_inline` found comes first.
+                    let mut got = job.len;
+                    if offset >= 0 {
+                        offset += got as i64;
+                    }
+                    if got > 0 && !job.binary && job.op == READ_FD {
+                        want = text_end(core::slice::from_raw_parts(job.out, got), most);
+                    }
                     while got < want {
                         let p = job.out.add(got).cast();
-                        let n = if offset < 0 { read(fd, p, want - got) } else { pread(fd, p, want - got, offset) };
+                        let n = if job.kept_only {
+                            read_kept(fd, p, want - got, offset)
+                        } else if offset < 0 {
+                            read(fd, p, want - got)
+                        } else {
+                            pread(fd, p, want - got, offset)
+                        };
                         if n < 0 {
                             if errno() == EINTR {
                                 continue;
+                            }
+                            if job.kept_only {
+                                // The rest has to be waited for.
+                                job.len = got;
+                                return;
                             }
                             job.status = failed();
                             return;
@@ -1400,6 +1599,7 @@ mod imp {
                         }
                     }
                     job.len = got;
+                    job.kept_only = false;
                 }
                 WRITE_FD | WRITE_AT => {
                     // Direct I/O writes from an aligned copy.

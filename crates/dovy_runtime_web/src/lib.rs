@@ -1139,10 +1139,26 @@ const NOT_FOUND: i64 = 1;
 #[cfg(not(target_os = "wasi"))]
 const UNSUPPORTED: i64 = 8;
 
+/// The bytes that `text` names, as `block from until`: those of the list at
+/// the address `block`, which the package holds until the operation ends.
+fn lent<'a>(text: &[u8]) -> &'a [u8] {
+    let mut words = [0usize; 3];
+    for (w, part) in words.iter_mut().zip(text.split(|b| *b == b' ')) {
+        *w = part.iter().fold(0, |v, b| v * 10 + usize::from(b.wrapping_sub(b'0')));
+    }
+    let [block, from, until] = words;
+    if block == 0 || from >= until {
+        return &[];
+    }
+    // SAFETY: the package names a live list and checked the bounds.
+    unsafe { core::slice::from_raw_parts((block + 32 + from) as *const u8, until - from) }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_fs(out: W, op: i64, a: W, b: W) {
     let f = fiber::current();
     f.fs_status = 0;
+    let (op, b) = if op / 1000 & 8 != 0 { (op - 8000, lent(Str::at(b).bytes())) } else { (op, Str::at(b).bytes()) };
     let text: &[u8] = match op % 1000 {
         #[cfg(target_os = "wasi")]
         TARGET => b"wasm32-wasip1",
@@ -1153,7 +1169,7 @@ pub extern "C" fn dovy_rt_fs(out: W, op: i64, a: W, b: W) {
         CPU_COUNT => b"1",
         // The two outputs, by their numbers: what `log` writes to.
         WRITE_FD if matches!(Str::at(a).bytes(), b"1" | b"2") => {
-            host::write(if Str::at(a).bytes() == b"1" { 1 } else { 2 }, Str::at(b).bytes());
+            host::write(if Str::at(a).bytes() == b"1" { 1 } else { 2 }, b);
             b""
         }
         #[cfg(target_arch = "wasm32")]
@@ -1163,7 +1179,7 @@ pub extern "C" fn dovy_rt_fs(out: W, op: i64, a: W, b: W) {
             return number(out, u64::from_le_bytes(bytes) >> 1, false);
         }
         #[cfg(target_os = "wasi")]
-        short => match wasi::run(short, Str::at(a).bytes(), Str::at(b).bytes(), op / 1000 & 1 == 0) {
+        short => match wasi::run(short, Str::at(a).bytes(), b, op / 1000 & 1 == 0) {
             Ok(bytes) => return new_str(out, bytes.len(), |to| to.copy_from_slice(&bytes)),
             Err(status) => {
                 f.fs_status = status;

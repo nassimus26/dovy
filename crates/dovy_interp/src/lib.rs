@@ -2087,6 +2087,9 @@ impl<'p> Machine<'p> {
             }
             R::Fs => {
                 let (out, op) = (arg(0)?, arg(1)? as i64);
+                // `LENT`, 8 among the flags: `b` names bytes of a list.
+                let lent = (op / 1000) & 8 != 0;
+                let op = if lent { op - 8000 } else { op };
                 if (60..80).contains(&op) {
                     return unsupported("cryptography");
                 }
@@ -2109,7 +2112,20 @@ impl<'p> Machine<'p> {
                     return unsupported("sockets");
                 }
                 let a = String::from_utf8_lossy(&self.str_bytes(arg(2)?)?).into_owned();
-                let b = self.str_bytes(arg(3)?)?;
+                let mut b = self.str_bytes(arg(3)?)?;
+                if lent {
+                    let words: Vec<u64> =
+                        String::from_utf8_lossy(&b).split(' ').map(|w| w.parse().unwrap_or(0)).collect();
+                    let mut bytes = Vec::new();
+                    if let [block, from, until] = words[..]
+                        && block != 0
+                    {
+                        for at in from..until {
+                            bytes.push(self.load(block + 32 + at, MTy::I8)? as u8);
+                        }
+                    }
+                    b = bytes;
+                }
                 // Standard output and error, written without a line's end
                 // (`term`), in order with `print`.
                 let fd = a.split(' ').next().unwrap_or("");

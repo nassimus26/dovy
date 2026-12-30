@@ -5814,6 +5814,17 @@ pub lazy let test: TestKit = TestKit()
 /// returned and the status kept for `__fsStatus`.
 pub fun __fs(op: Int, a: String, b: String): String = intrinsic()
 
+/// `__fs` that writes or sends the bytes of `data` from `from` to `until`:
+/// the runtime reads them where they are, without a copy (its flag `LENT`).
+pub fun __fsLent(op: Int, a: String, data: List<u8>, from: Int, until: Int): String {
+    let start = max(from, 0)
+    let end = min(until, data.count)
+    let text = __fs(op + 8000, a, "${__address(data)} $start $end")
+    // Used once more, so that nothing lets go of the list before the end of
+    // the operation.
+    return if __address(data) < 0 { "" } else { text }
+}
+
 /// `__fs` for an operation that never waits, such as closing a socket: code
 /// that holds a lock may call it.
 pub fun __fsNow(op: Int, a: String, b: String): String = intrinsic()
