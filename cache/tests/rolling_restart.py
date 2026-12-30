@@ -46,7 +46,7 @@ procs = {}
 
 
 def start(i, binary=None):
-    seeds = ",".join(f"127.0.0.1:{opts.port + 100 + j}" for j in range(3) if j != i)
+    seeds = ",".join(f"127.0.0.1:{opts.port + 100 + j}" for j in range(3))
     cmd = [binary or opts.bin, "--port", str(opts.port + i), "--node-id", str(i + 1),
            "--cluster", f"127.0.0.1:{opts.port + 100 + i}", "--seeds", seeds, "--nodes", "3",
            "--dir", f"{data}/n{i}"]
