@@ -86,7 +86,7 @@ const GUARDED_STACKS: usize = 16 * 1024;
 /// before it in its last word, and how many there are. `KEPT_LOCK`
 /// guards both, and the stacks below, for the few instructions of a push
 /// or a pop.
-static KEPT_LOCK: AtomicBool = AtomicBool::new(false);
+static KEPT_LOCK: Apart<AtomicBool> = Apart(AtomicBool::new(false));
 static mut KEPT_TOP: *mut u8 = null_mut();
 static mut KEPT_COUNT: usize = 0;
 /// The fewest stacks kept since the last [`stacks_trim`]: those were of
@@ -713,7 +713,7 @@ pub static mut dovy_debug_fibers: DebugFibers = DebugFibers {
 };
 
 /// The number the next listed fiber gets.
-static mut NEXT_FIBER_ID: u64 = 1;
+static mut NEXT_FIBER_ID: Apart<u64> = Apart(1);
 
 /// `f.off_cpu`, which carriers read under `LOCK` and the carrier that
 /// switched away from `f` sets without it.
@@ -735,13 +735,28 @@ unsafe fn done(f: *mut Fiber) -> &'static AtomicBool {
     unsafe { AtomicBool::from_ptr(&raw mut (*f).done) }
 }
 
-/// Put `f` in the debuggers' list.
+/// Ask the processor for the record `f`, or null, which this carrier reads
+/// soon.
+#[inline]
+fn soon(f: *mut Fiber) {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: a prefetch reads nothing and never fails, whatever the address.
+    unsafe {
+        use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+        for line in 0..core::mem::size_of::<Fiber>().div_ceil(64) {
+            _mm_prefetch::<_MM_HINT_T0>(f.cast::<i8>().wrapping_add(line * 64));
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = f;
+}
+
+/// Put `f` in the debuggers' list. `LISTED_BUSY` held.
 unsafe fn list_fiber(f: *mut Fiber) {
-    short_lock(&LISTED_BUSY);
     // SAFETY: `f` is a fresh fiber, and the list's lock is held.
     unsafe {
-        (*f).id = NEXT_FIBER_ID;
-        NEXT_FIBER_ID += 1;
+        (*f).id = NEXT_FIBER_ID.0;
+        NEXT_FIBER_ID.0 += 1;
         let head = dovy_debug_fibers.head;
         (*f).listed_next = head;
         (*f).listed_prev = null_mut();
@@ -750,12 +765,11 @@ unsafe fn list_fiber(f: *mut Fiber) {
         }
         dovy_debug_fibers.head = f;
     }
-    LISTED_BUSY.store(false, Ordering::Release);
 }
 
-/// Take `f` out of the debuggers' list, before it is freed.
+/// Take `f` out of the debuggers' list, before it is freed. `LISTED_BUSY`
+/// held.
 unsafe fn unlist_fiber(f: *mut Fiber) {
-    short_lock(&LISTED_BUSY);
     // SAFETY: `f` is listed, and the list's lock is held.
     unsafe {
         let (prev, next) = ((*f).listed_prev, (*f).listed_next);
@@ -768,7 +782,6 @@ unsafe fn unlist_fiber(f: *mut Fiber) {
             (*next).listed_prev = prev;
         }
     }
-    LISTED_BUSY.store(false, Ordering::Release);
 }
 
 /// Where a fiber is parked, as far as cancelling it is concerned.
@@ -1596,7 +1609,9 @@ pub fn run_foreign(entry: extern "C" fn(*mut u8), arg: *mut u8) {
         let arg = (&raw mut visit).cast();
         f.write(Fiber { stack, entry: visit_main, arg, worker: w, off_cpu: true, rest: rest_new(), ..thread_fiber() });
         (*f).sp = initial_frame(stack, stack.add(STACK_SIZE), f);
+        short_lock(&LISTED_BUSY);
         list_fiber(f);
+        LISTED_BUSY.store(false, Ordering::Release);
         valgrind_stack(stack, stack.add(STACK_SIZE));
         make_ready(f);
         while !core::ptr::read_volatile(&raw const visit.done) {
@@ -1611,7 +1626,9 @@ pub fn run_foreign(entry: extern "C" fn(*mut u8), arg: *mut u8) {
         }
         // Blocks that may be in cycles stay with the fiber's state, which
         // ends here: cycles made by one call from C are not collected.
+        short_lock(&LISTED_BUSY);
         unlist_fiber(f);
+        LISTED_BUSY.store(false, Ordering::Release);
         if !(*f).stack.is_null() {
             stack_give((*f).stack);
         }
@@ -2276,6 +2293,13 @@ struct Shared {
 #[repr(align(128))]
 pub(crate) struct Apart<T>(pub(crate) T);
 
+impl<T> core::ops::Deref for Apart<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
 /// The parallel loop that idle carriers may help with, or null. One at a
 /// time: a second loop started meanwhile runs on its own fiber alone.
 ///
@@ -2544,12 +2568,12 @@ fn unlock() {
     // SAFETY: the current thread holds `LOCK` until `sys::unlock`; the
     // conditions are never freed.
     unsafe {
-        let n = SIGNALS_LEN;
+        let n = SIGNALS_LEN.0;
         let mut signals = [null_mut::<u8>(); SIGNALS];
         if n > 0 {
             // Written only then: others read what lies beside it.
             signals[..n].copy_from_slice(&SIGNALS_PENDING[..n]);
-            SIGNALS_LEN = 0;
+            SIGNALS_LEN.0 = 0;
         }
         sys::unlock(LOCK);
         for &c in &signals[..n] {
@@ -2637,16 +2661,13 @@ fn wunlock(at: usize) {
 
 static END_LOCK: [QueueLock; QUEUE_LOCKS] = [const { QueueLock(AtomicBool::new(false)) }; QUEUE_LOCKS];
 
-/// Guards the list of live fibers that debuggers read and the numbers
-/// fibers get ([`list_fiber`]).
-static LISTED_BUSY: AtomicBool = AtomicBool::new(false);
-
-/// Guards every fiber's list of its tasks that are not joined yet
-/// (`tasks`, `sibling_next`, `sibling_prev`, `owner`): a fiber adds a
-/// task as it starts it, whoever joins the task takes it out, and a
-/// task that fails walks its owner's list. `LOCK`, when held too, was
-/// taken first.
-static TASKS_BUSY: AtomicBool = AtomicBool::new(false);
+/// Guards the list of live fibers that debuggers read, the numbers
+/// fibers get ([`list_fiber`]), and every fiber's list of its tasks that
+/// are not joined yet (`tasks`, `sibling_next`, `sibling_prev`, `owner`):
+/// a fiber adds a task to both as it starts it, whoever joins the task
+/// takes it out of both, and a task that fails walks its owner's list.
+/// `LOCK`, when held too, was taken first.
+static LISTED_BUSY: Apart<AtomicBool> = Apart(AtomicBool::new(false));
 
 /// Whether the current thread goes through `LOCK` where a carrier of the
 /// pool does not: a thread that is no carrier, the dedicated thread and
@@ -2661,15 +2682,15 @@ fn outside_pool(w: *mut Worker) -> bool {
 /// may take the waker's processor at once, with `LOCK` still held.
 const SIGNALS: usize = 16;
 static mut SIGNALS_PENDING: [*mut u8; SIGNALS] = [null_mut(); SIGNALS];
-static mut SIGNALS_LEN: usize = 0;
+static mut SIGNALS_LEN: Apart<usize> = Apart(0);
 
 /// Signal `c` when `LOCK` is let go. `LOCK` held.
 fn signal_later(c: *mut u8) {
     // SAFETY: `LOCK` is held.
     unsafe {
-        if SIGNALS_LEN < SIGNALS {
-            SIGNALS_PENDING[SIGNALS_LEN] = c;
-            SIGNALS_LEN += 1;
+        if SIGNALS_LEN.0 < SIGNALS {
+            SIGNALS_PENDING[SIGNALS_LEN.0] = c;
+            SIGNALS_LEN.0 += 1;
         } else {
             sys::cond_signal(c);
         }
@@ -2681,10 +2702,10 @@ fn signal_later(c: *mut u8) {
 fn signal_now() {
     // SAFETY: `LOCK` is held.
     unsafe {
-        for i in 0..SIGNALS_LEN {
+        for i in 0..SIGNALS_LEN.0 {
             sys::cond_signal(SIGNALS_PENDING[i]);
         }
-        SIGNALS_LEN = 0;
+        SIGNALS_LEN.0 = 0;
     }
 }
 
@@ -3970,7 +3991,7 @@ const SPIN_MIN_NANOS: u64 = 2_000;
 /// round's work, which then runs on one carrier alone. Thread pools for
 /// numeric work keep their threads looking for a while for the same
 /// reason.
-static BURST_UNTIL: AtomicU64 = AtomicU64::new(0);
+static BURST_UNTIL: Apart<AtomicU64> = Apart(AtomicU64::new(0));
 
 /// How long carriers stay awake after a task was started, in nanoseconds.
 const BURST_NANOS: u64 = 1_000_000;
@@ -3990,7 +4011,7 @@ const BURST_CREDIT: u64 = 4 * BURST_NANOS;
 const BURST_RETRY: u64 = 256;
 
 /// Carriers looking for work without `LOCK` right now ([`spin`]).
-static SPINNING: AtomicUsize = AtomicUsize::new(0);
+static SPINNING: Apart<AtomicUsize> = Apart(AtomicUsize::new(0));
 
 /// How often a spinning carrier looks at the sockets, in nanoseconds:
 /// each look is a system call, and spinning carriers that made one every
@@ -3999,7 +4020,7 @@ static SPINNING: AtomicUsize = AtomicUsize::new(0);
 const SPIN_POLL_NANOS: u64 = 5_000;
 
 /// A spinning carrier is looking at the sockets: the others need not.
-static SPIN_POLLING: AtomicBool = AtomicBool::new(false);
+static SPIN_POLLING: Apart<AtomicBool> = Apart(AtomicBool::new(false));
 
 /// Look for work without `LOCK` for a short while before sleeping: a fiber
 /// woken on another carrier (a channel hand-off) usually is, within
@@ -4583,21 +4604,21 @@ pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u
             number,
             ..thread_fiber()
         });
+        short_lock(&LISTED_BUSY);
         if owned != 0 && !me.is_null() {
             // A task of its creator's call: a failure of one cancels the
             // others started in the same catch region (chapter 11.3).
             (*f).owner = me;
             (*f).owner_region = (*me).region;
             (*f).in_cleanup = (*me).shield > 0;
-            short_lock(&TASKS_BUSY);
             (*f).sibling_next = (*me).tasks;
             if !(*me).tasks.is_null() {
                 (*(*me).tasks).sibling_prev = f;
             }
             (*me).tasks = f;
-            TASKS_BUSY.store(false, Ordering::Release);
         }
         list_fiber(f);
+        LISTED_BUSY.store(false, Ordering::Release);
         if !(*w).sim.is_null() {
             (*(*w).sim).fibers += 1;
         }
@@ -4814,7 +4835,7 @@ pub extern "C" fn dovy_rt_fiber_join(f: *mut Fiber) {
     // SAFETY: the fiber has finished, and its worker left its stack;
     // `wait` took over its candidates.
     unsafe {
-        short_lock(&TASKS_BUSY);
+        short_lock(&LISTED_BUSY);
         let o = (*f).owner;
         if !o.is_null() {
             if (*f).sibling_prev.is_null() {
@@ -4826,9 +4847,15 @@ pub extern "C" fn dovy_rt_fiber_join(f: *mut Fiber) {
                 (*(*f).sibling_next).sibling_prev = (*f).sibling_prev;
             }
             (*f).owner = null_mut();
+            // Tasks are mostly waited for in the order they were started:
+            // the one after the next, which another carrier wrote last,
+            // is on its way here meanwhile.
+            if !(*f).sibling_prev.is_null() {
+                soon((*(*f).sibling_prev).sibling_prev);
+            }
         }
-        TASKS_BUSY.store(false, Ordering::Release);
         unlist_fiber(f);
+        LISTED_BUSY.store(false, Ordering::Release);
         if !(*f).stack.is_null() {
             stack_give((*f).stack);
         }
@@ -5595,7 +5622,7 @@ pub extern "C" fn dovy_rt_task_failed(failure: *mut u8) {
             crate::unwind::mark_owned(failure);
             (*o).task_failure[inside] = failure;
             (*o).task_failure_region[inside] = (*me).owner_region;
-            short_lock(&TASKS_BUSY);
+            short_lock(&LISTED_BUSY);
             let mut t = (*o).tasks;
             while !t.is_null() {
                 if t != me && (*t).in_cleanup == (*me).in_cleanup && (*t).owner_region >= (*me).owner_region {
@@ -5603,7 +5630,7 @@ pub extern "C" fn dovy_rt_task_failed(failure: *mut u8) {
                 }
                 t = (*t).sibling_next;
             }
-            TASKS_BUSY.store(false, Ordering::Release);
+            LISTED_BUSY.store(false, Ordering::Release);
             cancel_from(o, TASK_FAILED, !(*me).in_cleanup);
         }
     }
