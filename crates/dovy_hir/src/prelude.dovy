@@ -11018,11 +11018,13 @@ pub class StringBuilder(capacity: Int = 0) {
     /// The text so far. That of a small builder is copied. That of a large
     /// one takes the builder's memory, and is copied back only if more is
     /// appended.
-    pub fun build(): String {
-        if bytes.count >= 65536 {
+    pub fun build(): String = if bytes.count < 65536 and made.byteCount == 0 { __string(bytes) } else { large() }
+
+    fun large(): String {
+        if bytes.count > 0 {
             made = bytes.__takeText()
         }
-        return if made.byteCount > 0 { made } else { __string(bytes) }
+        return made
     }
 
     pub fun show(): String = build()
