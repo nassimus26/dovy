@@ -7,7 +7,7 @@
 // that is set, counted in pairs, in fours, in bytes and all together. The
 // compiler knows this way to count in a function of its own, and uses the
 // machine's instruction for it.
-fun zeroBits(x: u64): u64 {
+internal fun zeroBits(x: u64): u64 {
     let below = (x ^ 0xFFFFFFFFFFFFFFFF) & x.wrappingSub(1)
     let pairs = below.wrappingSub((below >> 1) & 0x5555555555555555)
     let fours = (pairs & 0x3333333333333333).wrappingAdd((pairs >> 2) & 0x3333333333333333)
