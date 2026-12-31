@@ -34,7 +34,10 @@ full = (head + "\n## Times and instructions\n\n" + method + "\n" + tab +
         "\nGeometric means. First column below 1: faster than 0.5.7. Second column above 1: slower than C.\n\n" + means +
         "\nThe four forms of `matmul` exist in Dovy and C only. They are not in the means:\n\n" + forms)
 open(f"{R}/bench/results/2026-12-31-speed-joined-linux-x64.md", "w").write(
-    "# `speed-joined` against Dovy 0.5.7 and C, Linux x86-64\n\nMeasured on 2026-12-31 (UTC), 16:58 to 18:50. The summary, with the programs still behind C, is in `SPEED-JOINED.md` at the root.\n\n" + (full.split("\n\n", 1)[1].replace("Measured", "Measured", 1) + "\n" + regress).replace("](bench/results/", "](").replace("Measured on", "Measured on") + "\n" + bisect +
+    "# `speed-joined` against Dovy 0.5.7 and C, Linux x86-64\n\nMeasured on 2026-12-31 (UTC), 16:58 to 19:35. The summary, with the programs still behind C, is in `SPEED-JOINED.md` at the root.\n\n" + (full.split("\n\n", 1)[1].replace("Measured", "Measured", 1) + "\n" + regress).replace("](bench/results/", "](").replace("Measured on", "Measured on") + "\n" + bisect +
     "\n## Spread\n\nHow far apart the middle half of the runs lie, in percent of the median.\n\n" + spread)
+cur = open(f"{R}/SPEED-JOINED.md").read()
+# Everything from the last `## Suites` on is lane 13's: kept as it is.
+suites = cur[cur.rindex("\n## Suites"):] if "\n## Suites" in cur else "\n## Suites\n\nsee below\n"
 open(f"{R}/SPEED-JOINED.md", "w").write(
-    "# Speed of `speed-joined` against 0.5.7 and C\n\n" + full + "\n" + regress + "\n" + behind + "\n" + tail)
+    "# Speed of `speed-joined` against 0.5.7 and C\n\n" + full + "\n" + regress + "\n" + behind + "\n" + tail.rstrip("\n") + "\n" + suites)
