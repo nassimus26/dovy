@@ -223,6 +223,8 @@ internal class Alone(l: Lower) {
     var fresh: Map<Int, Bool> = [:]
     // Per function: whether it changes nothing that others see.
     var quiets: Map<Int, Bool> = [:]
+    // The one being looked at: it may call itself.
+    var quieting: Int = -1
 
     // Whether nothing but the variable `v` of `body` ever refers to its
     // list: `body` makes it, uses it where it is, and at most gives it
@@ -755,10 +757,29 @@ internal class Alone(l: Lower) {
 
     fun callInPlace(body: Body, x: Expr, v: Int): Bool {
         let params = l.hir.funcs[x.a].params
+        var lent = false
         for (i, a) in x.items.indexed() {
             let p = x.places[i]
-            if isLocal(body, a, v) and not (p < params.count and params[p].isInout and takesInPlace(x.a, p)) {
+            if isLocal(body, a, v) {
+                if not takesInPlace(x.a, p) {
+                    return false
+                }
+                if not (p < params.count and params[p].isInout) {
+                    lent = true
+                }
+            }
+        }
+        // Lent as it is, the list is held while the function runs: nothing
+        // may change what others see meanwhile, nor while the other
+        // arguments are made.
+        if lent {
+            if not quiet(x.a) or (x.b >= 0 and not still(body, x.b, false)) {
                 return false
+            }
+            for a in x.items {
+                if not still(body, a, false) {
+                    return false
+                }
             }
         }
         return x.b < 0 or not isLocal(body, x.b, v) or ofList(x.a)
@@ -839,6 +860,9 @@ internal class Alone(l: Lower) {
     // Whether calling `f` changes only its own variables, and its receiver
     // when it is a method that changes it.
     fun quiet(f: Int): Bool {
+        if quieting == f {
+            return true
+        }
         let known = quiets[f]
         if known != null {
             return known
@@ -850,7 +874,10 @@ internal class Alone(l: Lower) {
             return false
         }
         let body = l.bodyOf(f) ?? return false
+        let outer = quieting
+        quieting = f
         let found = body.root >= 0 and still(body, body.root, true)
+        quieting = outer
         quiets[f] = found
         return found
     }
