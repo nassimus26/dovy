@@ -718,6 +718,9 @@ extend FnLower {
         }
         counters = boundedCounters()
         closeOnce()
+        if func.retLocal == null and not lentResult {
+            unread(body.root)
+        }
         let v = if lentResult then self.borrowValue(body.root) else expr(body.root)
         // The implicit return stops at the end of the body.
         let root = body.exprs[body.root]

@@ -182,6 +182,7 @@ impl<'a> Lower<'a> {
             lent_result: false,
             asks_lent: false,
             dropped: None,
+            unread: None,
             growing: None,
             read_only: None,
             grow: false,

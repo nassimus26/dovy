@@ -400,6 +400,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // method table.
     pub var retDyn: Type? = null
     pub var dropped: Int = -1
+    // The block, `if` or `match` evaluated next whose value is dropped, and
+    // so that of what it ends with (`unread`).
+    var unreadOne: Int = -1
     pub var growing: Int = -1
     // The lists written in the body that it only reads, once one is asked
     // for (`readOnlyList`).
@@ -792,6 +795,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // temporaries before it joins the others.
     internal fun branchInto(result: Place?, t: Type, e: Int) {
         openTemps()
+        if result == null {
+            unread(e)
+        }
         let v = expr(e)
         branchEnd(result, t, v)
     }
@@ -1558,10 +1564,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 self.forEach(it[0], it[1], it[2])
                 return Val.None
             }
-            return block(e, x, t)
+            return block(e, x, t, isUnread(e))
         }
         if k == E_IF {
-            return ifExpr(t, x.a, x.b, x.c)
+            return ifExpr(if isUnread(e) then UNIT else t, x.a, x.b, x.c)
         }
         if k == E_WHILE {
             return whileLoop(x)
@@ -1576,7 +1582,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return self.callValue(x.a, x.items, t)
         }
         if k == E_MATCH {
-            return self.matchExpr(t, x)
+            return self.matchExpr(if isUnread(e) then UNIT else t, x)
         }
         if k == E_MATCHES {
             return self.matches(x.a, x.b)
@@ -2812,6 +2818,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         loops.add(Loop(cont, brk, owned.count, scopeStarts.count))
         poll()
         openTemps()
+        unread(e)
         expr(e)
         closeTemps()
         loops.removeLast()
@@ -2855,7 +2862,27 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         self.endInPlace(restore)
     }
 
-    fun block(e: Int, x: Expr, t: Type): Val {
+    // Notes that nothing reads the value of `e`, which is evaluated next: a
+    // method that returns `self` then counts nothing for it.
+    internal fun unread(e: Int) {
+        let x = body.exprs[e]
+        if x.kind == E_CALL and x.b >= 0 {
+            dropped = x.b
+        } else if (x.kind == E_BLOCK and x.a >= 0) or x.kind == E_IF or x.kind == E_MATCH {
+            unreadOne = e
+        }
+    }
+
+    // Whether nothing reads the value of `e`, as `unread` noted.
+    fun isUnread(e: Int): Bool {
+        if unreadOne != e {
+            return false
+        }
+        unreadOne = -1
+        return true
+    }
+
+    fun block(e: Int, x: Expr, t: Type, dropsValue: Bool): Val {
         openScope()
         // The step of a counted `while` is not part of its body.
         let count = if skipLast == e then x.stmts.count - 1 else x.stmts.count
@@ -2888,7 +2915,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             }
         }
         var v = Val.None
-        if x.a >= 0 {
+        if x.a >= 0 and dropsValue {
+            unread(x.a)
+            expr(x.a)
+        } else if x.a >= 0 {
             v = expr(x.a)
         }
         if body.root == e and isEntry() {
@@ -2896,7 +2926,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             // variables.
             push(Stmt.Call(null, rt(RuntimeFn.MainEnd), []))
         }
-        return closeScope(v, t)
+        return closeScope(v, if x.a >= 0 and dropsValue then UNIT else t)
     }
 
     // ------------------------------------------------------------ statements
@@ -3038,12 +3068,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return
         }
         if s.kind == S_EXPR {
-            let x = body.exprs[s.a]
-            if x.kind == E_CALL and x.b >= 0 {
-                dropped = x.b
-            }
+            unread(s.a)
             expr(s.a)
             dropped = -1
+            unreadOne = -1
             return
         }
         if s.kind == S_ASSIGN and body.exprs[s.a].kind == E_LOCAL and self.borrows(body.exprs[s.a].a) {

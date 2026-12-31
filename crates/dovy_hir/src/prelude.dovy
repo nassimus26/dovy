@@ -9667,6 +9667,16 @@ fun __charBefore(s: String, at: Int): Int {
 fun __onBoundary(s: String, at: Int): Bool =
     at == 0 or at == s.byteCount or (at > 0 and at < s.byteCount and s.__byte(at) & 0xC0 != 0x80)
 
+// Whether `from..<until` are bytes of `s`, in order, between characters.
+fun __isSlice(s: String, from: Int, until: Int): Bool =
+    from >= 0 and from <= until and until <= s.byteCount and
+        (from == s.byteCount or s.__byte(from) & 0xC0 != 0x80) and
+        (until == s.byteCount or s.__byte(until) & 0xC0 != 0x80)
+
+fun __noSlice(s: String, from: Int, until: Int) {
+    fail("slice $from..<$until is not on character boundaries of a ${s.byteCount}-byte string")
+}
+
 // Whether `bytes` are well-formed UTF-8: no overlong forms, surrogates or
 // values past U+10FFFF.
 fun __validUtf8(bytes: List<u8>): Bool {
@@ -10965,21 +10975,21 @@ pub class StringBuilder(capacity: Int = 0) {
 
     /// `append(text.slice(from, until))` without the slice in between:
     /// the compiler writes that call so (17.4).
-    pub fun __appendSlice(text: String, from: StrIndex, until: StrIndex?): StringBuilder {
-        let end = until?.byte ?? text.byteCount
-        require(
-            __onBoundary(text, from.byte) and __onBoundary(text, end) and from.byte <= end,
-            "slice ${from.byte}..<$end is not on character boundaries of a ${text.byteCount}-byte string",
-        )
+    @Inline
+    pub fun __appendSlice(text: String, from: StrIndex, until: StrIndex): StringBuilder {
+        if not __isSlice(text, from.byte, until.byte) {
+            __noSlice(text, from.byte, until.byte)
+        }
         if bytes.count == 0 and (capacity > 0 or made.byteCount > 0) {
             start()
         }
-        bytes.__appendStringPart(text, from.byte, end)
+        bytes.__appendStringPart(text, from.byte, until.byte)
         return self
     }
 
     /// `append(text.slice(from))`, to the end, without the slice.
-    pub fun __appendSliceToEnd(text: String, from: StrIndex): StringBuilder = __appendSlice(text, from, null)
+    @Inline
+    pub fun __appendSliceToEnd(text: String, from: StrIndex): StringBuilder = __appendSlice(text, from, StrIndex(text.byteCount))
 
     pub fun appendChar(c: Char): StringBuilder {
         if bytes.count == 0 and (capacity > 0 or made.byteCount > 0) {
@@ -11135,10 +11145,9 @@ extend String {
     /// in 2.3. Fails unless both are on character boundaries, in order.
     pub fun slice(from: StrIndex, until: StrIndex? = null): String {
         let end = until?.byte ?? byteCount
-        require(
-            __onBoundary(self, from.byte) and __onBoundary(self, end) and from.byte <= end,
-            "slice ${from.byte}..<$end is not on character boundaries of a ${byteCount}-byte string",
-        )
+        if not __isSlice(self, from.byte, end) {
+            __noSlice(self, from.byte, end)
+        }
         return __slice(from.byte, end)
     }
 

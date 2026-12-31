@@ -8381,9 +8381,13 @@ impl<'a> BodyCk<'a> {
             return call;
         }
         let (parts, left) = (parts.clone(), left.clone());
-        let name = match (parts.len(), left.as_slice()) {
-            (2, []) => "__appendSlice",
-            (1, [1]) => "__appendSliceToEnd",
+        // An end written there is never null: it goes as it is.
+        let (name, parts) = match (&parts[..], left.as_slice()) {
+            (&[from, (p, end)], []) => match *self.kind(end) {
+                ExprKind::Lift(end) => ("__appendSlice", vec![from, (p, end)]),
+                _ => return call,
+            },
+            ([_], [1]) => ("__appendSliceToEnd", parts),
             _ => return call,
         };
         let Some((adt, _)) = self.cx.hir.adt_of(self.ty(sb)) else { return call };
@@ -8439,8 +8443,15 @@ impl<'a> BodyCk<'a> {
         let (range, ty) = (self.range(call), self.ty(call));
         let mut stmts = Vec::new();
         let on_ty = self.ty(recv);
-        let on = self.temp(on_ty);
-        stmts.push(Stmt::Let { local: on, init: Some(recv) });
+        // A builder named by a `let` or a parameter is read there each time.
+        let on = match *self.kind(recv) {
+            ExprKind::Local(l) if self.keeps_value(l) => l,
+            _ => {
+                let on = self.temp(on_ty);
+                stmts.push(Stmt::Let { local: on, init: Some(recv) });
+                on
+            }
+        };
         let mut texts = Vec::new();
         for part in parts {
             texts.push(match part {
@@ -8454,13 +8465,7 @@ impl<'a> BodyCk<'a> {
                         Ty::Str | Ty::Int(_) => (e, ty),
                         _ => (self.alloc(ExprKind::Interp(vec![InterpPart::Expr(e)]), Ty::Str, at), Ty::Str),
                     };
-                    let steady = match *self.kind(value) {
-                        ExprKind::Local(l) => {
-                            let d = &self.body.locals[l.0 as usize];
-                            !d.mutable && !d.boxed && !d.inout
-                        }
-                        _ => false,
-                    };
+                    let steady = matches!(*self.kind(value), ExprKind::Local(l) if self.keeps_value(l));
                     let read = if steady {
                         value
                     } else {
@@ -8491,6 +8496,12 @@ impl<'a> BodyCk<'a> {
         let tail = self.alloc(ExprKind::Local(on), on_ty, range);
         self.body.exprs[call.0 as usize].kind = ExprKind::Block { stmts, tail: Some(tail) };
         call
+    }
+
+    /// Whether nothing changes what the local `l` holds.
+    fn keeps_value(&self, l: LocalId) -> bool {
+        let d = &self.body.locals[l.0 as usize];
+        !d.mutable && !d.boxed && !d.inout
     }
 
     /// The parts of a text made by interpolation or `+`, in order; empty

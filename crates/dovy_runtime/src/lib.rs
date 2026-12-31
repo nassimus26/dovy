@@ -1442,6 +1442,9 @@ pub unsafe extern "C" fn dovy_rt_take_text(out: *mut Str, slot: *mut *mut u8) {
 /// The most bytes of an integer's text: 19 digits and a sign.
 const LONGEST_INT: usize = 20;
 
+/// Below it, a number is of eight digits at most ([`first_digits`]).
+const FEW_DIGITS: u64 = 100_000_000;
+
 /// The digits of `v` added to the `List<u8>` whose variable is at `slot`:
 /// `StringBuilder.append("$n")`. They are written where they go when the
 /// list has room for any number; otherwise it grows by what these take.
@@ -1457,11 +1460,30 @@ pub unsafe extern "C" fn dovy_rt_append_int(slot: *mut *mut u8, v: i64) {
         if !block.is_null() && !record::on() && load(block.cast()) & (STRONG | WEAK | IMMORTAL | BUFFERED) == 1 {
             let head = block.cast::<ListHead>();
             let len = (*head).len;
-            if (*head).cap - len >= LONGEST_INT {
-                (*head).len = len + int_at(block.add(LIST_HEAD + len), v);
+            let size = v.unsigned_abs();
+            if (*head).cap - len >= LONGEST_INT && size < FEW_DIGITS {
+                let sign = usize::from(v < 0);
+                let to = block.add(LIST_HEAD + len);
+                to.write(b'-');
+                let (text, n) = first_digits(size);
+                to.add(sign).cast::<u64>().write_unaligned(text.to_le());
+                (*head).len = len + sign + n;
                 return;
             }
         }
+        append_long_int(slot, v)
+    }
+}
+
+/// `dovy_rt_append_int` for a number of many digits, and for a list that has
+/// to grow or that something else holds.
+///
+/// # Safety
+/// As for `dovy_rt_append_int`.
+#[inline(never)]
+unsafe fn append_long_int(slot: *mut *mut u8, v: i64) {
+    // SAFETY: guaranteed by the caller; the list has the room it asked for.
+    unsafe {
         let mut digits = [0u8; LONGEST_INT];
         let n = int_at(digits.as_mut_ptr(), v);
         dovy_rt_list_reserve(slot, 1 << (usize::BITS - 1) | 1, n, None, core::ptr::null());
@@ -1484,7 +1506,7 @@ unsafe fn int_at(to: *mut u8, v: i64) -> usize {
     unsafe {
         to.write(b'-');
         let to = to.add(sign);
-        if size < 100_000_000 {
+        if size < FEW_DIGITS {
             let (text, n) = first_digits(size);
             to.cast::<u64>().write_unaligned(text.to_le());
             return sign + n;

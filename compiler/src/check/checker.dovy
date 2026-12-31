@@ -7700,8 +7700,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return call
         }
         var name = ""
+        var end = -1
         if s.items.count == 2 and s.more.count == 0 {
+            // An end written there is never null: it goes as it is.
+            if body.exprs[s.items[1]].kind != E_LIFT {
+                return call
+            }
             name = "__appendSlice"
+            end = body.exprs[s.items[1]].a
         } else if s.items.count == 1 and s.more.count == 1 and s.more[0] == 1 {
             name = "__appendSliceToEnd"
         } else {
@@ -7719,7 +7725,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         var places = [0]
         var i = 0
         while i < s.items.count {
-            items.add(s.items[i])
+            items.add(if i == 1 then end else s.items[i])
             places.add(s.places[i] + 1)
             i += 1
         }
@@ -7763,8 +7769,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if values.count < 2 {
             return call
         }
-        let on = temp(onTy)
-        var stmts = [Stmt(S_LET, on, recv, -1)]
+        // A builder named by a `let` or a parameter is read there each time.
+        let named = body.exprs[recv]
+        let there = named.kind == E_LOCAL and self.keepsValue(named.a)
+        let on = if there then named.a else temp(onTy)
+        var stmts: List<Stmt> = []
+        if not there {
+            stmts.add(Stmt(S_LET, on, recv, -1))
+        }
         var pieces: List<Int> = []
         for i in 0..<values.count {
             if values[i] < 0 {
@@ -7786,8 +7798,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 held = STR
             }
             let x = body.exprs[value]
-            let steady = x.kind == E_LOCAL and not body.locals[x.a].mutable and not body.locals[x.a].boxed and not body.locals[x.a].isInout
-            if not steady {
+            if x.kind != E_LOCAL or not self.keepsValue(x.a) {
                 let made = temp(held)
                 stmts.add(Stmt(S_LET, made, value, -1))
                 let read = alloc(E_LOCAL, held, v.start, v.end)
@@ -7825,6 +7836,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         c.stmts = stmts
         return call
     }
+
+    // Whether nothing changes what the local `l` holds.
+    internal fun keepsValue(l: Int): Bool = not body.locals[l].mutable and not body.locals[l].boxed and not body.locals[l].isInout
 
     // The parts of a text made by interpolation or `+`, in order: a value,
     // or -1 and its text. Empty ones are left out.

@@ -900,12 +900,14 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     fun wordAt(base: String, at: Int): String =
         if at == 0 { base } else { ins("getelementptr inbounds i8, ptr $base, i64 $at") }
 
-    // Two statements that make a text written in the program: one store of
-    // both its words, for the reason of `give`. False when they are not
-    // that. Numbers side by side are read one by one, so they are written so.
+    // Two statements that make a text written in the program: a copy of both
+    // its words from the program's data, which is one store in memory, for
+    // the reason of `give`. LLVM splits the copy into the words where the
+    // local stays in registers. False when they are not that. Numbers side by
+    // side are read one by one, so they are written so.
     fun twoWords(a: Stmt, b: Stmt): Bool {
-        let (p, x) = wordSet(a) ?? return false
-        let (q, y) = wordSet(b) ?? return false
+        let (p, c) = wordSet(a) ?? return false
+        let (q, d) = wordSet(b) ?? return false
         if m.program.ptrBytes != 8 or q.local != p.local or p.offset != 0 or q.offset != 8 {
             return false
         }
@@ -916,9 +918,23 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         if not isText {
             return false
         }
+        let (x, first) = word(c)
+        let (y, second) = word(d)
+        let words = "@\".w.$x.$y\""
+        m.declare(words, "$words = private unnamed_addr constant { ${first.take(3)}, ${second.take(3)} } { $first, $second }, align 16")
         let at = addr(p)
-        emit("store <2 x i64> <i64 $x, i64 $y>, ptr $at, align 8")
+        emit("call void @llvm.memmove.p0.p0.i64(ptr $at, ptr $words, i64 16, i1 false)")
         return true
+    }
+
+    // A constant of a word, as `twoWords` names it and as LLVM writes it.
+    fun word(c: Const): (String, String) = match c {
+        Const.DataAt(d, off) -> {
+            let data = m.dataName(d)
+            ("${data.drop(1)}+$off", "ptr getelementptr (i8, ptr $data, i64 $off)")
+        }
+        Const.Int(v, _)      -> ("$v", "i64 $v")
+        else                 -> fail("a constant of a word is a number or an address")
     }
 
     // A stack slot for a C struct, at least 16 bytes and a multiple of 8.
@@ -2224,9 +2240,8 @@ fun mathCall(symbol: String): String {
     return if EXACT_MATH.contains(symbol) or EXACT_MATH.contains(base) then " #12" else " #13"
 }
 
-// The word of a local that `s` sets to a constant, and its value as LLVM
-// writes it.
-fun wordSet(s: Stmt): (Place, String)? = match s {
+// The word of a local that `s` sets to a constant, and that constant.
+fun wordSet(s: Stmt): (Place, Const)? = match s {
     Stmt.Assign(p, rv) -> {
         if p.deref or not (isPtr(p.ty) or isI64(p.ty)) {
             return null
@@ -2234,9 +2249,9 @@ fun wordSet(s: Stmt): (Place, String)? = match s {
         match rv {
             Rvalue.Use(o) -> match o {
                 Operand.Const(c) -> match c {
-                    Const.Int(v, _)      -> (p, "$v")
-                    Const.DataAt(d, off) -> (p, "ptrtoint (ptr getelementptr (i8, ptr @.d$d, i64 $off) to i64)")
-                    else                 -> null
+                    Const.Int(_, _)    -> (p, c)
+                    Const.DataAt(_, _) -> (p, c)
+                    else               -> null
                 }
                 else             -> null
             }

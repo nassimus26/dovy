@@ -2526,10 +2526,11 @@ impl<'m, 'p> FnGen<'m, 'p> {
         if at == 0 { base.to_string() } else { self.ins(format!("getelementptr inbounds i8, ptr {base}, i64 {at}")) }
     }
 
-    /// Two statements that make a text written in the program: one store of
-    /// both its words, for the reason of [`Self::give`]. False when they are
-    /// not that. Numbers side by side are read one by one, so they are
-    /// written so.
+    /// Two statements that make a text written in the program: a copy of both
+    /// its words from the program's data, which is one store in memory, for
+    /// the reason of [`Self::give`]. LLVM splits the copy into the words
+    /// where the local stays in registers. False when they are not that.
+    /// Numbers side by side are read one by one, so they are written so.
     fn two_words(&mut self, a: &Stmt, b: &Stmt) -> bool {
         let (Stmt::Assign(p, Rvalue::Use(Operand::Const(x))), Stmt::Assign(q, Rvalue::Use(Operand::Const(y)))) = (a, b)
         else {
@@ -2544,15 +2545,20 @@ impl<'m, 'p> FnGen<'m, 'p> {
             return false;
         }
         let bits = |c: &Const| match *c {
-            Const::Int(v, _) => Some(v.to_string()),
+            Const::Int(v, _) => Some((v.to_string(), format!("i64 {v}"))),
             Const::DataAt(d, off) => {
-                Some(format!("ptrtoint (ptr getelementptr (i8, ptr @.d{}, i64 {off}) to i64)", d.0))
+                let d = format!("@.d{}", d.0);
+                Some((format!("{}+{off}", &d[1..]), format!("ptr getelementptr (i8, ptr {d}, i64 {off})")))
             }
             _ => None,
         };
-        let (Some(x), Some(y)) = (bits(x), bits(y)) else { return false };
+        let (Some((x, first)), Some((y, second))) = (bits(x), bits(y)) else { return false };
+        let words = format!("@\".w.{x}.{y}\"");
+        let (one, two) = (&first[..3], &second[..3]);
+        let line = format!("{words} = private unnamed_addr constant {{ {one}, {two} }} {{ {first}, {second} }}, align 16");
+        self.m.declare(&words, line);
         let at = self.addr(*p);
-        self.emit(format!("store <2 x i64> <i64 {x}, i64 {y}>, ptr {at}, align 8"));
+        self.emit(format!("call void @llvm.memmove.p0.p0.i64(ptr {at}, ptr {words}, i64 16, i1 false)"));
         true
     }
 

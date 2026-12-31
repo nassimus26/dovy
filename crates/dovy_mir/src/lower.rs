@@ -1875,6 +1875,9 @@ struct FnLower<'l, 'a> {
     /// The receiver of the call that the statement being lowered is: its
     /// result is dropped.
     dropped: Option<ExprId>,
+    /// The block, `if` or `match` evaluated next whose value is dropped, and
+    /// so that of what it ends with ([`Self::unread`]).
+    unread: Option<ExprId>,
     /// The `s + x` whose result goes back into the local `s`, a String:
     /// its text may be joined in the room left in `s`'s block.
     growing: Option<ExprId>,
@@ -2063,6 +2066,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             lent_result: false,
             asks_lent: false,
             dropped: None,
+            unread: None,
             growing: None,
             read_only: None,
             grow: false,
@@ -2202,6 +2206,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             f.counters = f.bounded_counters();
             f.close_once();
+            if f.func.ret_local.is_none() && !f.lent_result {
+                f.unread(root);
+            }
             let v = if f.lent_result { f.borrow_value(root) } else { f.expr(root) };
             // The implicit return stops at the end of the body.
             f.loc = f.l.end_loc(f.body.expr(root).span);
@@ -2905,7 +2912,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             ExprKind::New { adt, fields } => self.new_instance(*adt, ty, fields),
             ExprKind::Variant { adt, variant, fields } => self.variant(e, *adt, ty, *variant, fields),
-            ExprKind::Match { scrutinee, arms } => self.match_expr(ty, *scrutinee, arms),
+            ExprKind::Match { scrutinee, arms } => {
+                let ty = if self.is_unread(e) { Ty::Unit } else { ty };
+                self.match_expr(ty, *scrutinee, arms)
+            }
             ExprKind::Lift(x) => {
                 let v = self.expr(*x);
                 self.wrap(v, ty)
@@ -2981,6 +2991,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 Val::None
             }
             ExprKind::Block { stmts, tail } => {
+                let unread = self.is_unread(e);
                 self.open_scope();
                 let stmts = if self.skip_last == Some(e) { &stmts[..stmts.len() - 1] } else { &stmts[..] };
                 let mut left = stmts;
@@ -3004,9 +3015,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     };
                     left = &left[done..];
                 }
-                let v = match tail {
-                    Some(t) => self.expr(*t),
-                    None => Val::None,
+                let (v, ty) = match tail {
+                    Some(t) if unread => {
+                        self.unread(*t);
+                        self.expr(*t);
+                        (Val::None, Ty::Unit)
+                    }
+                    Some(t) => (self.expr(*t), ty),
+                    None => (Val::None, ty),
                 };
                 if self.body.root == Some(e) && self.is_entry() {
                     // What is left of the program is the release of
@@ -3015,7 +3031,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 }
                 self.close_scope(v, ty)
             }
-            ExprKind::If { cond, then, els } => self.if_expr(ty, *cond, *then, *els),
+            ExprKind::If { cond, then, els } => {
+                let ty = if self.is_unread(e) { Ty::Unit } else { ty };
+                self.if_expr(ty, *cond, *then, *els)
+            }
             ExprKind::While { cond, body } => {
                 if self.always(*cond, false) {
                     // No turn is ever made.
@@ -3151,6 +3170,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.loops.push(Loop { cont, brk, temps: self.owned.len(), scopes: self.scopes.len() });
         self.poll();
         self.open_temps();
+        self.unread(body);
         self.expr(body);
         self.close_temps();
         self.loops.pop();
@@ -4469,7 +4489,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let body = self.new_block();
                 self.term_to(Terminator::Branch { cond: c, then: body, els: next }, body);
             }
-            self.branch_into(result, ty, |f| f.expr(arm.body));
+            self.branch(result, ty, arm.body);
             self.term_to(Terminator::Goto(join), next);
         }
         // Checked: some arm always matches.
@@ -5235,6 +5255,16 @@ impl<'l, 'a> FnLower<'l, 'a> {
         }
     }
 
+    /// The branch `e` of an `if` or a `match` of type `ty`, into `result`.
+    fn branch(&mut self, result: Option<Place>, ty: Ty, e: ExprId) {
+        self.branch_into(result, ty, |f| {
+            if result.is_none() {
+                f.unread(e);
+            }
+            f.expr(e)
+        });
+    }
+
     fn if_expr(&mut self, ty: Ty, cond: ExprId, then: ExprId, els: Option<ExprId>) -> Val {
         // A condition known for this instance: only the branch taken is
         // lowered, so that what the other one calls is not made an
@@ -5243,9 +5273,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
         if let Some(known) = self.decided(cond) {
             let result = self.l.mty(ty).map(|t| self.temp(t));
             if known {
-                self.branch_into(result, ty, |f| f.expr(then));
+                self.branch(result, ty, then);
             } else if let Some(e) = els {
-                self.branch_into(result, ty, |f| f.expr(e));
+                self.branch(result, ty, e);
             }
             let v = self.result_of(result);
             return self.own(v, ty);
@@ -5254,10 +5284,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let result = self.l.mty(ty).map(|t| self.temp(t));
         let (tb, eb, join) = (self.new_block(), self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: c, then: tb, els: eb }, tb);
-        self.branch_into(result, ty, |f| f.expr(then));
+        self.branch(result, ty, then);
         self.term_to(Terminator::Goto(join), eb);
         if let Some(e) = els {
-            self.branch_into(result, ty, |f| f.expr(e));
+            self.branch(result, ty, e);
         }
         self.term_to(Terminator::Goto(join), join);
         let v = self.result_of(result);
@@ -5453,6 +5483,27 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.loc = outer;
     }
 
+    /// Notes that nothing reads the value of `e`, which is evaluated next: a
+        /// method that returns `self` then counts nothing for it.
+    fn unread(&mut self, e: ExprId) {
+        match self.body.expr(e).kind {
+            ExprKind::Call { receiver: Some(r), .. } => self.dropped = Some(r),
+            ExprKind::Block { tail: Some(_), .. } | ExprKind::If { .. } | ExprKind::Match { .. } => {
+                self.unread = Some(e);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether nothing reads the value of `e`, as [`Self::unread`] noted.
+    fn is_unread(&mut self, e: ExprId) -> bool {
+        let yes = self.unread == Some(e);
+        if yes {
+            self.unread = None;
+        }
+        yes
+    }
+
     fn stmt(&mut self, s: &hir::Stmt) {
         // The whole statement, its final store included, is at the position
         // of its first expression.
@@ -5568,11 +5619,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.add_var(l, self.ty(*e));
             }
             hir::Stmt::Expr(e) => {
-                if let ExprKind::Call { receiver: Some(r), .. } = self.body.expr(*e).kind {
-                    self.dropped = Some(r);
-                }
+                self.unread(*e);
                 self.expr(*e);
                 self.dropped = None;
+                self.unread = None;
             }
             hir::Stmt::Assign { target, value } => {
                 let holding = self.may_write(*value).then_some(true);
