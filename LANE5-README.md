@@ -10,10 +10,10 @@ Conditions of each product's own code, tests left out, as `dovy check --facts` c
 
 | | Proved before | Checked before | Proved now | Checked now |
 |---|---|---|---|---|
-| Dovy-DB (`db/`) | 1305 | 3104 | 1606 | 2774 |
+| Dovy-DB (`db/`) | 1305 | 3104 | 1608 | 2774 |
 | Drivers (`db-drivers/`) | 184 | 310 | 217 | 245 |
-| Dovy-Cache (`cache/`) | 945 | 1592 | 1125 | 1563 |
-| **All** | **2434** | **5006** | **2948** | **4582** |
+| Dovy-Cache (`cache/`) | 945 | 1592 | 1124 | 1396 |
+| **All** | **2434** | **5006** | **2949** | **4415** |
 
 Indexes of lists alone, the checks a loop pays for:
 
@@ -23,15 +23,13 @@ Indexes of lists alone, the checks a loop pays for:
 | Drivers | 70 | 51 |
 | Dovy-Cache | 597 | 412 |
 
-The counts of Dovy-Cache hide a gain and a cost: 185 index checks are gone, and 164 new conditions are the one test of each command's arguments at its call. A command runs one of them, instead of one for each argument it reads.
-
 | | Dovy-DB | Drivers | Dovy-Cache |
 |---|---|---|---|
 | Functions marked | 307 | 0 | 100 |
 | of them `@NoSuspend` / `@NoAlloc` / `@NoFail` | 307 / 148 / 77 | | 99 / 41 / 12 |
 | Types with a condition | 15 | 3 | 1 |
-| `requires` and `ensures` | 8 | 0 | 118 |
-| `require` that replaces checks in loops | 11 | 1 | 1 |
+| `requires` and `ensures` | 8 | 0 | 0 |
+| `require` that replaces the checks after it | 12 | 1 | 119 |
 | `@Suppress("unproved-condition")`, with its reason | 2 | 2 | 1 |
 
 No `unsafe` and no trusted fact was added. No check was removed that was not proved, and none was weakened: `u8(x & 255)` became `u8.wrapping(x)`, which gives the same byte for every `x`.
@@ -40,7 +38,7 @@ No `unsafe` and no trusted fact was added. No check was removed that was not pro
 
 | Package | Before | Now |
 |---|---|---|
-| `db/core` | 302 / 982 | 453 / 973 |
+| `db/core` | 302 / 982 | 455 / 973 |
 | `db/sql` | 291 / 534 | 292 / 521 |
 | `db/server` | 47 / 71 | 47 / 72 |
 | `db/cluster` | 81 / 186 | 92 / 173 |
@@ -64,7 +62,7 @@ No `unsafe` and no trusted fact was added. No check was removed that was not pro
 | `db-drivers/mysql` | 21 / 74 | 50 / 69 |
 | `db-drivers/postgres` | 39 / 130 | 35 / 115 |
 | `db-drivers/sqlite` | 13 / 6 | 20 / 1 |
-| `cache/core` | 785 / 1200 | 967 / 1195 |
+| `cache/core` | 785 / 1200 | 966 / 1028 |
 | `cache/lua` | 144 / 369 | 144 / 367 |
 | `cache/flow` | 7 / 21 | 5 / 1 |
 | `cache/server` | 9 / 2 | 9 / 0 |
@@ -90,10 +88,35 @@ No `unsafe` and no trusted fact was added. No check was removed that was not pro
 
 ### Dovy-Cache
 
-- **Commands.** 118 handlers state how many arguments they need (`requires a.count >= 3`), taken from Redis's arity in the command table.
+- **Commands.** 118 handlers begin with how many arguments they need (`require(a.count >= 3)`), taken from Redis's arity in the command table, and read them without a check. As a `requires` it made every command 17% to 30% slower (gap 13), so it is not one.
 - `clampRange` gives natural numbers; `BITOP` works in place, where it made a list for each source.
 - The keyspace, the types a key holds and the protocol's reader are proved never to park: they run under the store's lock.
 - **`cache/server`** has `unproved-condition = "deny"`.
+
+## Speed
+
+Release builds of the base and of this branch, run in turns on 4 shared cores: the median of nine runs after one that is not counted, as `bench/METHOD.md` says. Both gave the same results. The machine is noisy: the base program measured against itself moved by up to 10%, so where a difference mattered, instructions were counted with callgrind.
+
+| Dovy-DB | Time against the base |
+|---|---|
+| Commits, reads by key | +1.3%, +0.1% |
+| Loads of rows, of columns | +3.5%, +4.8% (see below) |
+| Scans of rows, of columns | -0.3%, -1.6% |
+| SQL: inserts, reads by key, groups | +8.8% (see below), +0.1%, +0.2% |
+| Text search: inserts, queries | -3.9%, -3.6% |
+| PostGIS functions: inserts, queries | -7.0%, -1.2% |
+| Vectors: added, searched | -7.7%, -4.5% |
+| Chunks of a time series | -30.2% |
+
+Loads and SQL inserts were measured again alone, with fifteen runs: +5.7%, +9.6% and -5.7%, no steadier than before. Their instructions are 0.2% *fewer* than the base's (4.173 against 4.181 thousand million). One cause of more copying was found on the way and repaired after these measurements: the writes of a transaction were listed without making room for them first. By time alone, the 3% for loads is not shown; by instructions it is.
+
+| Dovy-Cache, `redis-benchmark -P 16` | Against the base | The base against itself |
+|---|---|---|
+| SET, GET, INCR | +0.0%, +5.7%, -2.7% | -6.0%, +10.4%, -0.9% |
+| LPUSH, RPOP, SADD | -3.2%, -6.9%, +0.8% | -4.7%, -4.3%, +4.8% |
+| HSET, ZADD | +2.4%, -8.1% | +4.9%, -7.5% |
+
+Here more is better. Over nine commands it executes 1.1% more instructions than the base. `BITOP` answered 15% more requests, measured before the last change to the commands and while the machine was busy.
 
 ## Changes a caller can see
 
@@ -108,7 +131,7 @@ Each makes a wrong call an error where it is written, or at the call, instead of
 | `dovydb_sql.passwordVerifier(iterations)` | `Int` | `Rounds`: 1 or more |
 | `sqlite.Connection.open(busyTimeoutMillis)` | `Int`, failed past 32 bits | `CInt` |
 | `dovycache.clampRange` | `(Int, Int)?` | `(Natural, Natural)?` |
-| The `cmd...` functions of `dovycache` | failed at a missing argument | the same failure, at the call |
+| The `cmd...` functions of `dovycache` | failed at a missing argument | fail as they start |
 
 New public names: in `dovydb`, `Natural`, `Width`, `Priority` and `ofOne` to `ofFive`; `Natural` in `dovycache`; the types in the table.
 
@@ -134,6 +157,7 @@ Nothing was changed in either compiler. `dovy` and `dovyc` accept the same code:
 10. **`Bytes.readI64` counts as allocating**, so no function that reads a key can be `@NoAlloc`.
 11. **`List.indices`** (32.3) does not exist, and a bound of a type is refused from 2^62 - 1 on, with the message for something that cannot be read.
 12. **`dovy fix`** renames a variable to `_name` as "never used" where its only use is in a `comptime for` (`indexes` in `db/migrate/src/models.dovy`), and changes the files of the packages a project depends on by path, those of its tests included.
+13. **A checked `requires` costs the function that calls, on every path.** `runKeyed` of Dovy-Cache is a `match` with some 170 calls, of which one runs. With a `requires` on each function called it took 1,200 instructions more for each command (callgrind: 79 million before, 127 million after, for 40,000 commands). Why was not looked into; the work seems to be done on entry, for all the calls.
 
 ```kotlin dovy
 const SIZE: Int = 8
@@ -167,5 +191,5 @@ fun branch(some: Bool, p: Place): Int = take(if some { 0 } else { p })          
 - **`db/cluster`** (173): `kvGetAll`, `scanAs`, `kvTableJoin` and `kvRunThere` read a reply's lists side by side. **`db/replicate`** (91): the columns of rows by number.
 - **`db/server`, `db/graph`, `db/documents`, `db/migrate`, `db/replicate-stream`**: only unused names and imports were removed, where there were any. `db/node` has one condition left. `db/stress`, `db/bench`, `db/compare`, `db/examples` and `db/flow-check` were not rewritten.
 - **PostgreSQL, MySQL, MongoDB** (242): the offsets in the buffers of the wire, which are gap 3, and the slots of the pools. No function of a driver is marked.
-- **`cache/core`** (1195): the keyspace keeps eight lists by slot, the ring of a list divides by its own length, and 638 are sums. **`cache/lua`** (367): the interpreter's registers.
+- **`cache/core`** (1028): the keyspace keeps eight lists by slot, the ring of a list divides by its own length, and 638 are sums. **`cache/lua`** (367): the interpreter's registers.
 
