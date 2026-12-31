@@ -299,7 +299,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 28.4 Thread-safe collections | run/end_closes_replaced.dovy, run/epoch_preempt.dovy, run/map_failing_functions.dovy, run/sync_close_waits.dovy, run/sync_close_waits_inside.dovy, run/sync_collections.dovy, run/sync_concurrent_map_growth.dovy, run/sync_lockfree.dovy, run/sync_map_grows_twice.dovy, run/sync_sorted_order.dovy, errors/shared_words.dovy, errors/shared_words_late.dovy |
 | 28.5 Pipelines on collections | run/collection_build.dovy, run/fuse.dovy, run/fuse_collect_strings.dovy, run/fuse_count_strings.dovy, run/fuse_failures.dovy, run/fuse_fold_strings.dovy, run/group_by_large.dovy, run/list_grouping.dovy, run/seq_fused.dovy |
 | 28.6 Sequences: lazy, pull-based streams | run/seq.dovy, run/seq_failures.dovy |
-| 28.7 Concurrent stages | run/seq_concurrent.dovy, run/seq_handed_over.dovy, run/seq_pulled_fine.dovy, run/seq_time.dovy, errors/shared_pulled.dovy, errors/shared_pulled_again.dovy, errors/shared_stages.dovy |
+| 28.7 Concurrent stages | run/seq_concurrent.dovy, run/seq_handed_over.dovy, run/seq_pulled_fine.dovy, run/seq_time.dovy, errors/shared_pulled.dovy, errors/shared_pulled_again.dovy, errors/shared_pulled_element.dovy, errors/shared_stages.dovy |
 | 28.8 Push-based streams: events, state and subscriptions | run/seq_push.dovy, run/signal_glitch.dovy |
 | 28.9 Parallel pipelines | none |
 | 28.10 I/O streams | run/io_streams.dovy, run/io_streams_socket.dovy |
