@@ -93,6 +93,12 @@ No `unsafe` and no trusted fact was added. No check was removed that was not pro
 - The keyspace, the types a key holds and the protocol's reader are proved never to park: they run under the store's lock.
 - **`cache/server`** has `unproved-condition = "deny"`.
 
+## Tests run
+
+On the final code, all passed: 681 tests of 23 packages in dev, `db/stress` among them, 652 tests of 22 packages in release, and the 19 checks of the drivers in both. `perf-base` was run first in the same way and passed the same, but for `db/cluster` in release, which was run on the new code only.
+
+Not run: `db/stress` in release, the suites of other projects (Redis's own, redis-py, ioredis), the drivers against real servers, and the conformance suite of the compilers, since no compiler changed. `cache/server` and `db/node` have no tests: they compile, and the first was run under `redis-benchmark`. No existing test was changed but for unused names and imports.
+
 ## Speed
 
 Release builds of the base and of this branch, run in turns on 4 shared cores: the median of nine runs after one that is not counted, as `bench/METHOD.md` says. Both gave the same results. The machine is noisy: the base program measured against itself moved by up to 10%, so where a difference mattered, instructions were counted with callgrind.
