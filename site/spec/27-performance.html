@@ -283,6 +283,10 @@
 <li><strong>Lists of numbers written in the program.</strong> <code>const T: List&lt;Int&gt; = [3, 1, 4]</code>, or such a list in a <code>let</code> or as the argument of a function, is part of the program's constant data: reading it makes nothing, so <code>T[i]</code> in a loop costs one load.<details class="more"><summary>Read more</summary>
 <p>The first change of a variable that holds it makes a copy, as for any shared list.</p>
 </details></li>
+<li><strong>Empty lists.</strong> Every empty list has a block in memory: one constant block, which all of them share and nothing changes.<details class="more"><summary>Read more</summary>
+<p>Reading an element or the count of a list therefore never tests first whether the list has a block; the check of the index is one comparison with the count.</p>
+<p>On targets with 32-bit addresses an empty list has no block, and that test stays.</p>
+</details></li>
 <li><strong>A list that a loop goes through.</strong> <code>for x in list</code> and <code>for x in rows[i]</code> count no reference to the list or the row while the loop leaves the variable that has it as it is: a local variable that no lambda captures, <code>self</code> in a <code>mut fun</code>, an <code>inout</code> parameter, or a field of a value in one of these.<details class="more"><summary>Read more</summary>
 <p>The loop may read the list (<code>list[j]</code>, <code>list.contains(x)</code>) and change other variables and other fields. A loop that changes the list goes through it as it was when it started, as any <code>for</code> does.</p>
 </details></li>
@@ -438,11 +442,12 @@ fun clampAll(xs: inout List&lt;f32&gt;, lo: f32, hi: f32) {
 <p>For a graph built dynamically, a small planner at run time composes precompiled kernels on the CPU, so the shipped program generates no machine code; on a GPU, the fused kernel is compiled by the vendor's driver, as GPU code always is (<a href="23-targets-and-execution.html#where-compilation-at-run-time-does-appear">23.1</a>).</p>
 </details><details class="more"><summary>Read more</summary>
 <ul><li><strong>Status.</strong> A function marked <code>@Fused</code> is fused on the CPU. Its parameters are tensors of one shape and scalars of their element type (<code>f32</code> or <code>f64</code>).<details class="more"><summary>Read more</summary>
-<p>Its body is <code>let</code>s and one result made of <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code>, number literals and the methods <code>exp</code>, <code>log</code>, <code>log1p</code>, <code>tanh</code>, <code>sqrt</code>, <code>sin</code>, <code>cos</code>, <code>abs</code>, <code>relu</code> and <code>neg</code>.</p>
+<p>It returns one tensor, or a tuple of them, all computed by the one loop (horizontal fusion: what they share is computed once).</p>
+<p>Its body is <code>let</code>s and its result, made of <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code>, number literals and the methods <code>exp</code>, <code>log</code>, <code>log1p</code>, <code>tanh</code>, <code>sqrt</code>, <code>sin</code>, <code>cos</code>, <code>abs</code>, <code>relu</code> and <code>neg</code>.</p>
 <p>The compiler reads it as a <code>dovy.tensor</code> graph and lowers it to one <code>linalg.generic</code>, which <code>mlir-opt</code>, <code>mlir-translate</code> and clang compile into an object linked with the program. The function calls that kernel on the tensors' buffers, after making views contiguous.</p>
 <p>A tensor of another shape is a failure. Without MLIR's tools, when building for another machine, and in the interpreter, the function runs the same operations as a loop written in Dovy.</p>
-<p>Both compute <code>exp</code> and <code>tanh</code> of <code>f32</code> by the polynomials <code>tensor</code> uses on vector lanes (so a fused function gives the bits of the same operations on tensors), and <code>log</code> and <code>log1p</code> of <code>f32</code> by polynomials within 1 and 3 ulp, the same operations in the same order, so the kernel's loop runs on vector lanes; they call the C library's functions for the others, so the kernel and the loop give the same bytes.</p>
-<p>Not yet: fusion found without <code>@Fused</code>, the planner for graphs built at run time, horizontal fusion, reductions in a fused loop, and vector forms of <code>sin</code> and <code>cos</code> inside kernels.</p>
+<p>Both compute <code>exp</code> and <code>tanh</code> of <code>f32</code> by the polynomials <code>tensor</code> uses on vector lanes (so a fused function gives the bits of the same operations on tensors), and <code>log</code> and <code>log1p</code> of <code>f32</code> by polynomials within 1 and 3 ulp, and <code>sin</code> and <code>cos</code> of <code>f32</code> within 1 ulp, the same operations in the same order, so the kernel's loop runs on vector lanes (from 2^28 on, <code>sin</code> and <code>cos</code> are the C library's, and a call that meets such an argument runs the loop); they call the C library's functions for the others, so the kernel and the loop give the same bytes.</p>
+<p>Not yet: fusion found without <code>@Fused</code>, the planner for graphs built at run time, horizontal fusion of separate functions, and reductions in a fused loop.</p>
 </details></li></ul></details></li>
 <li><strong>Horizontal fusion.</strong> Independent operations of the same kind in one step, such as the small heads of a multi-task model or the per-layer updates of an optimizer, are batched into one kernel when their shapes allow it, so many small operations cost one launch.</li>
 <li><strong>Ragged tensors.</strong> <code>RaggedTensor&lt;T&gt;</code> (<a href="14-numerics-and-ai.html#147-native-tensors">14.7</a>) is fused like a dense tensor, and attention over it skips the padding a dense batch would carry.</li>
@@ -647,10 +652,14 @@ fun fusedRmsNorm(x: Tensor&lt;bf16&gt;, weight: Tensor&lt;bf16&gt;, eps: f32): T
 @Op.impl(fusedRmsNorm, on = Metal) fun rmsNormMetal(...) = metal.mpsGraph { ... }
 @Op.grad(fusedRmsNorm) fun rmsNormBack(...) = ...</code></pre></div>
 <ul>
-<li><strong>Existing vendor code.</strong> A <code>.cubin</code>, <code>.ptx</code>, <code>.hsaco</code> or <code>.metallib</code> loads with <code>gpu.cuda.Module.load(path)</code> (and its ROCm and Metal counterparts) and its kernels launch like Dovy ones; CUDA C++ or Metal Shading Language sources compile at build time with the vendor compiler through <code>[gpu] sources</code> in <code>dovy.toml</code>.<details class="more"><summary>Read more</summary>
-<p>Libraries such as FlashAttention, xFormers or Triton-generated kernels are usable this way until Dovy kernels match them.</p>
+<li><strong>Existing vendor code.</strong> A <code>.cubin</code>, <code>.ptx</code>, <code>.hsaco</code> or <code>.metallib</code> loads with <code>device.load(path)</code>, as do a <code>.fatbin</code> and a <code>.metal</code> source, and <code>module.launch(name, args, blocks, block)</code> runs one of its kernels on the buffers, and in the order, of the device's Dovy ones…<details class="more"><summary>Read more</summary>
+<p>…<code>args.value(v)</code> passes a scalar, <code>args.buffer(slice)</code> an address and <code>args.slice(slice)</code> an address and its count. Nothing checks these arguments against the kernel.</p>
+<p>CUDA C++ or Metal Shading Language sources compile at build time with the vendor compiler through <code>[gpu] sources</code> in <code>dovy.toml</code>. Libraries such as FlashAttention, xFormers or Triton-generated kernels are usable this way until Dovy kernels match them.</p>
 </details></li>
-<li><strong>Builds and tests.</strong> A program built for a target without a backend leaves that backend's variants out. <code>dovy test --device cuda,metal,cpu</code> runs the same tests on each device present and compares every variant with the portable result; CI marks the tests of a missing device as skipped, never passed.</li>
+<li><strong>Builds and tests.</strong> A program built for a target without a backend leaves that backend's variants out.<details class="more"><summary>Read more</summary>
+<p><code>dovy test --device cuda,metal,cpu</code> runs the same tests once on each device present: <code>Device.best()</code> opens the one named, as it does in any program with <code>DOVY_DEVICE</code> set to a backend (<code>metal</code>), one of its GPUs (<code>cuda:1</code>) or a <code>DeviceInfo.id</code>.</p>
+<p>A device that is missing is told as skipped, never as passed, and a run in which every one is missing fails. (To come: every variant compared with the portable result.)</p>
+</details></li>
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
@@ -664,7 +673,9 @@ fun fusedRmsNorm(x: Tensor&lt;bf16&gt;, weight: Tensor&lt;bf16&gt;, eps: f32): T
 <li><code>@Op</code> with <code>@OpImpl(of = "name", on = "Cuda")</code> and <code>@OpGrad(of = "name")</code> in place of <code>@Op.impl</code> and <code>@Op.grad</code>, a dotted annotation name meaning a package, the compiler declaring <code>nameOn(..., on)</code> and <code>nameOp()</code>, a <code>gpu.Op</code> (<code>run/gpu_ops</code>);</li>
 <li>and <code>@BackendOnly(on = "Cuda")</code> for what only one backend runs, whose call from anything but code of that backend is a compile error (<code>errors/gpu_kernel_variants</code>, <code>errors/gpu_ops</code>).</li>
 </ul>
-<p>Their arguments are strings, not bare names. Left: the per-backend packages with their intrinsics marked <code>@BackendOnly</code>, loading vendor modules and building their sources, and <code>dovy test --device</code>.</p>
+<p>Their arguments are strings, not bare names.</p>
+<p>Also built: <code>device.load</code>, run on an Apple GPU from a <code>.metal</code> source (<code>tests/gpu/modules</code>; a <code>.metallib</code> loads there, and none of its kernels has been launched yet; the CUDA and ROCm files have run on stand-ins only), and <code>dovy test --device</code>.</p>
+<p>Left: the per-backend packages with their intrinsics marked <code>@BackendOnly</code>, building vendor sources through <code>[gpu] sources</code>, and comparing each variant with the portable result under <code>dovy test --device</code>.</p>
 </details>
 <h2 id="278-automatic-differentiation">27.8 Automatic differentiation</h2>
 <p>Mark a function with <code>@Differentiable</code>, and <code>grad</code> gives you its derivative:</p>
@@ -759,6 +770,36 @@ net.pull()                           // the trained parameters, back in `model`<
 <p><code>run/ml_device</code> trains a perceptron, a convolutional network and a transformer on the CPU and on a device from the same parameters: the losses agree within 2e-4 and the parameters within 2e-5 after six steps of AdamW.</p>
 </details></li>
 </ul>
+</details>
+<h3 id="training-on-several-gpus">Training on several GPUs</h3>
+<p><code>Device.all()</code> lists the GPUs <code>Device.best()</code> may choose, and <code>Device.list(backend)</code> those of one backend, Vulkan's too: a <code>DeviceInfo</code> each, with its <code>backend</code>, its <code>index</code> as the driver counts, its <code>name</code> and an <code>id</code> that is the same at every run (CUDA's and HIP's UUID, Metal's registry number).</p>
+<details class="more"><summary>Read more</summary>
+<p>Listing opens none. <code>info.open()</code>, <code>Device.openAt(backend, index)</code> and <code>Device.openId(id)</code> open one, and <code>openCuda</code>, <code>openRocm</code>, <code>openMetal</code> and <code>openVulkan</code> take an index, 0 by default.</p>
+<p>Each open device has a queue and memory of its own, two on one GPU as well, so independent trainings take a device each.</p>
+<p><code>x.moved(dev)</code> copies a <code>DeviceTensor</code> to another device, and <code>copyTo(out, x)</code> writes one over another wherever they are: between two GPUs of one driver the bytes go from one to the other, else through the program's memory.</p>
+</details>
+<p><code>ml.device.replicasOn</code> trains one model on several devices:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">let devices = Device.all().map { it.open()? }
+let team = replicasOn(model, devices) { ps -&gt; DeviceAdam(ps, rate = 0.001) }?
+for (x, labels) in batches {
+    let loss = team.step(labels.count) { r -&gt;
+        let made = crossEntropy(r.net.forwardFrom(r.share(x)), DeviceIds(r.shareOf(labels), [r.rows], r.net.device))
+        r.net.backwardParameters(made.grad)
+        made.value
+    }?
+}
+team.pull()                          // the trained parameters, back in `model`</code></pre></div>
+<ul>
+<li><strong>The step of one device.</strong> Each replica takes its share of the rows, computes its mean loss and its gradients, and <code>step</code> averages the gradients with the shares' weights: the parameters that follow, and the loss <code>step</code> gives, are those of one device on the whole batch, but for rounding. The limit on the norm (<code>maxNorm</code>) is on the averaged gradients.</li>
+<li><strong>The same bits.</strong> A device adds up one span of the gradients, in the order of the replicas, and the others copy its sum, so every element is added up once and the replicas never drift apart. Each device sends and receives what a ring would.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
+<li><strong>What layers keep.</strong> Running statistics are averaged with the gradients. <code>Dropout</code> draws other numbers on each replica, and a layer of the program's own reads <code>DeviceBuilder.replica</code> for its seed.</li>
+<li><strong>A failure moves none.</strong> Every device has finished, and told its failures, before any replica takes the step: <code>step</code> then gives the <code>Err</code>, and the parameters are those before it.</li>
+<li><strong>One fiber.</strong> The program queues each device's work in turn, and the devices compute at once. Reading <code>made.value</code> inside the block waits for that device, so a program that wants all of them busy reads the loss now and then, not at every step, and gives <code>0.0</code> for the others.</li>
+</ul>
+<p><code>run/ml_device_replicas</code> checks one, two and three replicas against one device, on the CPU, on Metal and Vulkan, and on a stand-in for a machine with two and three CUDA or ROCm GPUs that refuses a kernel given another GPU's memory.</p>
 </details>
 <h2 id="279-benchmark-gates">27.9 Benchmark gates</h2>
 <p>The speed is measured with the same programs in Dovy and in other languages. The goal is that a version that became slower does not go out.</p>
