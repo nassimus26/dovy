@@ -615,7 +615,28 @@ fn table(
     let total_rows: usize = entries.iter().filter_map(|e| e.1).map(|c| c.rows.len()).sum();
     let inlines_off = rows_off + total_rows * ROW;
     let handlers_off = inlines_off + info.inlined.len() * INLINE;
-    let names_off = handlers_off;
+    // On ELF, in the place of the handlers: for each section of the code,
+    // which the linker keeps in one piece, its first and its last entry by
+    // address, from which the runtime knows where the code lies without
+    // reading every entry.
+    let mut ends: Vec<(usize, usize, usize)> = Vec::new();
+    if !darwin && !coff {
+        for (i, c) in entries.iter().enumerate().filter_map(|(i, e)| Some((i, e.1?))) {
+            let at = |i: usize| entries[i].1.map_or((0, 0), |c| (c.start, c.start + c.size));
+            match ends.iter_mut().find(|e| e.0 == c.section) {
+                Some(e) => {
+                    if c.start < at(e.1).0 {
+                        e.1 = i;
+                    }
+                    if c.start + c.size > at(e.2).1 {
+                        e.2 = i;
+                    }
+                }
+                None => ends.push((c.section, i, i)),
+            }
+        }
+    }
+    let names_off = handlers_off + ends.len() * 8;
 
     let mut out = String::new();
     if darwin {
@@ -630,15 +651,28 @@ fn table(
     for v in [n, file_names.len(), files_off, rows_off, names_off, handlers_off, inlines_off, built] {
         let _ = writeln!(out, "\t.long\t{v}");
     }
+    // On ELF an address is written as its distance from its entry, which
+    // the entry's last word says: an absolute one is a relocation, for
+    // which the loader writes to the page of every entry as the program
+    // starts. A library's exported function may be another's by then, and
+    // `dovy_entry` is found by its name: theirs stay absolute.
+    let exported: std::collections::HashSet<usize> = program.exports.iter().map(|e| e.func.0 as usize).collect();
+    let near = |symbol: &str| {
+        let base = symbol.split('.').next().unwrap_or(symbol);
+        let f = by_symbol.get(symbol).or_else(|| by_symbol.get(base));
+        !darwin && !coff && f.is_some_and(|f| !exported.contains(f))
+    };
     let mut first_row = 0;
     for ((name_off, name_len), code) in &entries {
         match code {
             Some(c) => {
-                let _ = writeln!(out, "\t.quad\t{}", quoted(&c.symbol, darwin));
+                let near = near(&c.symbol);
+                let from = if near { "-." } else { "" };
+                let _ = writeln!(out, "\t.quad\t{}{from}", quoted(&c.symbol, darwin));
                 // A part LLVM split off as cold (`f.cold.1`) runs in a frame
                 // of its own, called from its function: traces fold the two.
                 let cold = usize::from(c.symbol.contains(".cold."));
-                for v in [c.size as usize, *name_off, *name_len, first_row, c.rows.len(), cold, 0, 0] {
+                for v in [c.size as usize, *name_off, *name_len, first_row, c.rows.len(), cold, 0, usize::from(near)] {
                     let _ = writeln!(out, "\t.long\t{v}");
                 }
                 first_row += c.rows.len();
@@ -662,6 +696,9 @@ fn table(
     for i in &info.inlined {
         let function = i.function.unwrap_or(nameless);
         let _ = writeln!(out, "\t.long\t{function}\n\t.long\t{}\n\t.long\t{}\n\t.long\t{}", i.file, i.line, i.parent);
+    }
+    for (_, low, high) in &ends {
+        let _ = writeln!(out, "\t.long\t{low}\n\t.long\t{high}");
     }
     if !names.is_empty() {
         out += "\t.ascii\t\"";

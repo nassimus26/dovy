@@ -21,7 +21,9 @@
 //!                                                              (32 bytes)
 //! function u64 address, u32 code size, u32 name offset, u32 name length,
 //!          u32 first row, u32 row count, u32 first handler,
-//!          u32 handler count, u32 0                            (40 bytes)
+//!          u32 handler count, u32 1 when the address is a distance
+//!          from the start of this entry, as the LLVM backend writes on
+//!          ELF, else 0                                         (40 bytes)
 //! file     u32 name offset, u32 name length
 //! row      u32 code offset, u32 file, u32 line, u32 inlined frame
 //!                                                              (16 bytes)
@@ -39,7 +41,10 @@
 //! inlines nothing, so its rows name none.
 //!
 //! The handler fields are kept in the layout but empty: failures are
-//! returned, not unwound (chapter 21.8).
+//! returned, not unwound (chapter 21.8). In their place the LLVM backend
+//! writes on ELF, for each section of the object's code, the entries of its
+//! first and its last function by address (two u32), so that the runtime
+//! finds where Dovy code lies without reading every entry.
 
 use cranelift_module::{DataDescription, FuncId as ClFuncId, Linkage, Module};
 use dovy_mir::Program;

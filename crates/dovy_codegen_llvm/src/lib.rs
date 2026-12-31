@@ -109,7 +109,8 @@ pub fn emit_ir_with(program: &Program, triple: &Triple, options: &Options) -> Re
     }
     let mut m = Module::new(program, triple, options);
     m.globals();
-    for (index, func) in program.functions.iter().enumerate() {
+    for index in dovy_mir::reach::layout(program) {
+        let func = &program.functions[index];
         if m.twice(func, index) {
             FnGen::run(&mut m, func, index as u32, Form::Base)?;
             FnGen::run(&mut m, func, index as u32, Form::Wide)?;

@@ -2798,19 +2798,19 @@ fn release_parts(program: &dovy_mir::Program, extra: &Extra) -> Option<Vec<Vec<b
     Some(split_functions(program, count))
 }
 
-/// The functions of each of `count` parts: the largest first, each to the
-/// lightest part. The compiler written in Dovy splits them the same way
+/// The functions of each of `count` parts: as they are laid out
+/// (`dovy_mir::reach::layout`), cut where each part has its share of the
+/// statements, so that what runs together lies together. The compiler
+/// written in Dovy splits them the same way
 /// (`compiler/src/codegen/parts.dovy`).
 fn split_functions(program: &dovy_mir::Program, count: usize) -> Vec<Vec<bool>> {
     let size = |f: &dovy_mir::Function| f.blocks.iter().map(|b| b.stmts.len() + 1).sum::<usize>();
-    let mut order: Vec<usize> = (0..program.functions.len()).collect();
-    order.sort_by_key(|&i| std::cmp::Reverse(size(&program.functions[i])));
-    let mut load = vec![0usize; count];
+    let total = program.functions.iter().map(size).sum::<usize>().max(1);
     let mut parts = vec![vec![false; program.functions.len()]; count];
-    for i in order {
-        let p = (0..count).min_by_key(|&p| load[p]).unwrap_or(0);
-        load[p] += size(&program.functions[i]);
-        parts[p][i] = true;
+    let mut before = 0;
+    for i in dovy_mir::reach::layout(program) {
+        parts[(before * count / total).min(count - 1)][i] = true;
+        before += size(&program.functions[i]);
     }
     parts
 }

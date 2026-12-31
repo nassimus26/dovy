@@ -3584,6 +3584,19 @@ mod trace {
             u64::from_ne_bytes(unsafe { self.0.add(off).cast::<[u8; 8]>().read_unaligned() }) as usize
         }
 
+        /// Where the code of entry `f` starts, 0 when another object holds
+        /// it: the entry's address, or its distance from the entry itself
+        /// when the last word says so.
+        fn start_of(self, f: usize) -> usize {
+            let at = HEADER + f * FUNCTION;
+            let start = self.u64_at(at);
+            if start != 0 && self.u32_at(at + 36) != 0 {
+                (self.0 as usize + at).wrapping_add(start)
+            } else {
+                start
+            }
+        }
+
         fn bytes(self, off: usize, len: usize) -> &'static [u8] {
             // SAFETY: as above; the table lives as long as the program.
             unsafe { core::slice::from_raw_parts(self.0.add(self.u32_at(16) + off), len) }
@@ -3611,7 +3624,7 @@ mod trace {
         fn function_at(self, pc: usize) -> Option<(usize, usize)> {
             for f in 0..self.u32_at(0) {
                 let at = HEADER + f * FUNCTION;
-                let start = self.u64_at(at);
+                let start = self.start_of(f);
                 if start != 0 && pc >= start && pc < start + self.u32_at(at + 8) {
                     return Some((f, start));
                 }
@@ -3621,7 +3634,7 @@ mod trace {
 
         /// The name of the function that starts at `start`, empty for none.
         fn name_from(self, start: usize) -> &'static [u8] {
-            (0..self.u32_at(0)).find(|f| self.u64_at(HEADER + f * FUNCTION) == start).map_or(b"", |f| self.any_name(f))
+            (0..self.u32_at(0)).find(|f| self.start_of(*f) == start).map_or(b"", |f| self.any_name(f))
         }
 
         /// Whether entry `f` is code LLVM split off its function as cold
@@ -3666,31 +3679,44 @@ mod trace {
         tables().map(|t| t.u32_at(28) >> 8).fold(0, |all, s| all | s)
     }
 
-    /// The addresses Dovy code lies between, as [`find_code`] left them.
+    /// The addresses Dovy code lies between, as [`find_code`] left them;
+    /// zeros before.
     static CODE: [core::sync::atomic::AtomicUsize; 2] = [const { core::sync::atomic::AtomicUsize::new(0) }; 2];
 
     /// The lowest address of Dovy code and the highest: what lies between
-    /// may also be the runtime's or C's. Safe in a signal handler.
+    /// may also be the runtime's or C's. Safe in a signal handler. Found
+    /// when it is first asked for, since that reads every table: a program
+    /// whose stacks nobody walks leaves them on the disk.
     pub fn code() -> (usize, usize) {
-        use core::sync::atomic::Ordering::Relaxed;
+        use core::sync::atomic::Ordering::{Acquire, Relaxed};
+        if CODE[1].load(Acquire) == 0 {
+            find_code();
+        }
         (CODE[0].load(Relaxed), CODE[1].load(Relaxed))
     }
 
-    /// Find what [`code`] answers, before the first stack is walked.
+    /// Find what [`code`] answers, again when libraries were loaded since.
     pub fn find_code() {
         let (mut low, mut high) = (usize::MAX, 0);
         for t in tables() {
-            for f in 0..t.u32_at(0) {
-                let at = HEADER + f * FUNCTION;
-                let start = t.u64_at(at);
+            let mut reach = |f: usize| {
+                let start = t.start_of(f);
                 if start != 0 {
                     low = low.min(start);
-                    high = high.max(start + t.u32_at(at + 8));
+                    high = high.max(start + t.u32_at(HEADER + f * FUNCTION + 8));
                 }
+            };
+            // The entries at the ends of each section of the code, when the
+            // table says which (LLVM's, `dovy_codegen::built`); else all.
+            let (from, to) = (t.u32_at(20), t.u32_at(16));
+            if from < to && t.u32_at(28) & 15 == 2 {
+                (from..to).step_by(4).for_each(|at| reach(t.u32_at(at)));
+            } else {
+                (0..t.u32_at(0)).for_each(reach);
             }
         }
         CODE[0].store(low, core::sync::atomic::Ordering::Relaxed);
-        CODE[1].store(high, core::sync::atomic::Ordering::Relaxed);
+        CODE[1].store(high, core::sync::atomic::Ordering::Release);
     }
 
     /// Call `f` with the name, file and line of each frame at the return
