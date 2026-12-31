@@ -29,7 +29,7 @@
 
 import check.children
 import check.{Body}
-import check.{E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_NEW, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_RETURN, E_BREAK, E_CONTINUE, E_LIFT, E_NON_NULL, E_IS_NULL, E_CAST, E_ELVIS}
+import check.{E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_NEW, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_RETURN, E_BREAK, E_CONTINUE, E_LIFT, E_NON_NULL, E_IS_NULL, E_CAST, E_ELVIS, E_LIST_LIT}
 import check.{S_LET, S_EXPR, S_USE, S_ASSIGN, S_COMPOUND, B_ADD, B_SUB, B_MUL, B_LT, B_LE, L_INT}
 import hir.{AdtKind, FuncKind, SOURCE_NONE}
 import mir.{BinOp, Callee, Const, MTy, Num, Operand, Place, Rvalue, Stmt, Terminator}
@@ -664,8 +664,13 @@ extend FnLower {
             return false
         }
         // A list written here was made its block's only user before the
-        // loop (14.5); one only read is whatever it is when the loop starts.
-        return not wrote.set or (self.inPlaceBlock(y) != null and listCounts[y] != null)
+        // loop (14.5), or is once a counted `while` is found to be worth
+        // writing twice (`countedLoop`); one only read is whatever it is
+        // when the loop starts.
+        if not wrote.set or (self.inPlaceBlock(y) != null and listCounts[y] != null) {
+            return true
+        }
+        return skipLast == loopBody0 and (def.mutable or def.isInout)
     }
 
     // Whether `e` is code a loop can hold twice: no loop, no lambda and
@@ -700,7 +705,8 @@ extend FnLower {
         if k == E_IF {
             return plainBody(x.a, parts) and plainBody(x.b, parts) and (x.c < 0 or plainBody(x.c, parts))
         }
-        if k == E_BUILTIN or k == E_NEW {
+        // A list too: `v.shuffle([1, 0, 3, 2])` is written with one.
+        if k == E_BUILTIN or k == E_NEW or k == E_LIST_LIT {
             for a in x.items {
                 if not plainBody(a, parts) {
                     return false
@@ -1604,20 +1610,26 @@ extend FnLower {
         let inside = OkCell(intOp(1, MTy.I8))
         if wide {
             assign(last, Rvalue.Bin(BinOp.SubWrap, num, e, intOp(c.width - 1, MTy.I64), l.noSite()))
-            small(e, inside)
-            small(Operand.Copy(i), inside)
         } else {
             assign(last, Rvalue.Use(e))
         }
         let st = site(cond)
+        // `last` may have wrapped where `j + width` overflows: the loop as
+        // written says so.
+        let none = self.ifATurn(i, last)
+        if wide {
+            small(e, inside)
+            small(Operand.Copy(i), inside)
+        }
         let begun = affineBegin(c.plan, i, last, false)
         var ok = begun.ok
         if wide {
             ok = compute(MTy.I8, Rvalue.Bin(BinOp.And, Num.Int(8, false), ok, inside.op, l.noSite()))
         }
         let fast = newBlock()
-        let slow = newBlock()
-        let done = newBlock()
+        let other = newBlock()
+        let slow = if wide then none else other
+        let done = if wide then other else none
         termTo(Terminator.Branch(ok, fast, slow), fast)
         let outerSkip = skipLast
         skipLast = loopBody0

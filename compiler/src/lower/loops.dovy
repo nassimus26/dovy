@@ -62,6 +62,20 @@ extend FnLower {
         self.endInPlace(restore)
     }
 
+    // Before the tests of a counted `while` written twice: one without a
+    // turn goes to the block given back, past them. Such a loop often goes
+    // on from where another left its variable, a few turns or none, and
+    // the tests would take longer than it. (A `for` keeps the test of its
+    // first turn with the loop, where the optimizer proves more with it.)
+    internal fun ifATurn(i: Place, last: Place): Int {
+        let num = Num.Int(64, true)
+        let runs = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, num, Operand.Copy(i), Operand.Copy(last), l.noSite()))
+        let tests = newBlock()
+        let none = newBlock()
+        termTo(Terminator.Branch(runs, tests, none), tests)
+        return none
+    }
+
     // The loop of `for i in ..`, with `i` at its first value and `last`
     // its bound, which goes on by `by`; ends in the block after the loop.
     internal fun rangeLoop(i: Place, last: Place, num: Num, st: Int, inclusive: Bool, by: Int, loopBody0: Int) {

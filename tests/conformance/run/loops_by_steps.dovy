@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spec: 7.8 27.4
+// `for x in (a..<b).step(k)` is a loop that counts by `k`: the bounds and
+// the step are computed once, in order, a step that is not positive fails,
+// and the loop ends also where the next integer would be past the last
+// `Int`.
+
+fun said(name: String, x: Int): Int {
+    print(name)
+    return x
+}
+
+fun seen(from: Int, to: Int, by: Int): List<Int> {
+    var out: List<Int> = []
+    for x in (from..<to).step(by) {
+        out.add(x)
+    }
+    return out
+}
+
+fun last(from: Int, to: Int, by: Int): List<Int> {
+    var out: List<Int> = []
+    for x in (from..to).step(by) {
+        out.add(x)
+    }
+    return out
+}
+
+fun firstOver(limit: Int): Int {
+    for x in (0..<100).step(7) {
+        if x % 2 == 0 {
+            continue
+        }
+        if x > limit {
+            return x
+        }
+    }
+    return -1
+}
+
+fun marked(n: Int): List<Int> {
+    var marks = List.generate(n) { 0 }
+    for width in (1..3).step(2) {
+        for start in (0..<n).step(2 * width) {
+            for k in start..<min(start + width, n) {
+                marks[k] = marks[k] + width
+            }
+        }
+    }
+    return marks
+}
+
+fun told(work: () -> Unit): String = match catchFailure(work) {
+    Ok(_)  -> "no failure"
+    Err(e) -> e.message
+}
+
+fun main() {
+    for x in (said("from", 1)..<said("to", 8)).step(said("by", 3)) {
+        print(x)
+    }
+    print("${seen(0, 10, 5)} ${seen(0, 11, 5)} ${seen(3, 3, 1)} ${seen(5, 1, 2)} ${seen(-7, 0, 3)}")
+    print("${last(0, 10, 5)} ${last(3, 3, 9)} ${last(4, 3, 1)}")
+    print(last(9223372036854775800, 9223372036854775807, 3))
+    print(last(-9223372036854775807, 9223372036854775807, 9223372036854775807))
+    print("${firstOver(20)} ${firstOver(1000)}")
+    print(marked(11))
+
+    // Each turn has a variable of its own.
+    var later: List<() -> Int> = []
+    for x in (0..<9).step(4) {
+        later.add({ x * 10 })
+    }
+    for f in later {
+        print(f())
+    }
+    var ends = 0
+    for x in (0..20).step(6) {
+        if x == 12 {
+            break
+        }
+        ends = x
+    }
+    print(ends)
+    // The bounds are read before the loop changes them.
+    var n = 6
+    for x in (0..<n).step(2) {
+        n = 100 + x
+    }
+    print(n)
+    print(told({ print(seen(0, 5, 0)) }))
+    print(told({ print(seen(9, 5, -2)) }))
+    print(told({ print(seen(0, -9223372036854775807 - 1, 2)) }))
+    print("not reached ${last(1, 2, -1)}")
+}

@@ -1,0 +1,129 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spec: 27.4 27.5
+// Loops written twice (without the checks a test before them proves, and
+// as written): those that write lists from a `while`, those without a
+// turn, whose indices would be out of range, and those that end near the
+// ends of `Int`. A loop that fails has done the turns before.
+
+fun running(row: inout List<i32>, n: Int) {
+    let one: Simd<i32, 4> = Simd.splat(1)
+    var left: Simd<i32, 4> = Simd.splat(100)
+    var j = 1
+    while j <= n {
+        var x: Simd<i32, 4> = Simd.load(row, j)
+        x = x.min(x.shuffle([0, 0, 1, 2]).wrappingAdd(one))
+        x = x.min(left.wrappingAdd(one))
+        row.store(j, x)
+        left = x.shuffle([3, 3, 3, 3])
+        j += 4
+    }
+}
+
+fun squares(out: inout List<Int>, n: Int) {
+    var i = 0
+    while i < n {
+        out[i] = i * i
+        i += 1
+    }
+}
+
+fun shifted(from: List<Int>, to: inout List<Int>, by: Int, n: Int) {
+    for i in 0..<n {
+        to[i + by] = from[i]
+    }
+}
+
+fun sums(xs: inout List<Int>, n: Int) {
+    var i = 1
+    while i <= n {
+        xs[i] = xs[i] + xs[i - 1]
+        i += 1
+    }
+}
+
+fun fours(xs: List<Int>, from: Int, end: Int): Int {
+    var sum = 0
+    var i = from
+    while i + 4 <= end {
+        sum += Simd<Int, 4>.load(xs, i).sum()
+        i += 4
+    }
+    return sum
+}
+
+fun two(xs: inout List<Int>, ys: inout List<Int>, n: Int) {
+    // Two lists, the second of which is shorter.
+    var i = 0
+    while i < n {
+        xs[i] = 7
+        ys[i] = 8
+        i += 1
+    }
+}
+
+fun told(work: () -> Unit): String = match catchFailure(work) {
+    Ok(_)  -> "no failure"
+    Err(e) -> e.message
+}
+
+fun main() {
+    var row: List<i32> = List.generate(16) { i32((it * 7 + 3) % 11) }
+    let before = row
+    running(&row, 9)
+    print("$row $before")
+    running(&row, 0)
+    running(&row, -9223372036854775807)
+
+    var out = List.generate(6) { -1 }
+    squares(&out, 0)
+    squares(&out, -3)
+    squares(&out, 6)
+    print(out)
+    print(told({
+        var few = [1, 2]
+        squares(&few, 3)
+    }))
+
+    // No turn: an index that would be far outside is none.
+    let from = [1, 2, 3, 4]
+    var to = [0, 0, 0, 0, 0]
+    shifted(from, &to, 1000, 0)
+    shifted(from, &to, -9223372036854775807, -5)
+    shifted(from, &to, 1, 4)
+    print(to)
+
+    var sum = List.generate(8) { it }
+    sums(&sum, 7)
+    sums(&sum, 0)
+    print(sum)
+    var none: List<Int> = []
+    sums(&none, 0)
+    squares(&none, 0)
+    print(none)
+
+    // The bound near the ends of `Int`: `end - 3` and `i + 4` leave it.
+    let xs = List.generate(10) { it + 1 }
+    print("${fours(xs, 0, 10)} ${fours(xs, 3, 7)} ${fours(xs, 0, -9223372036854775807)}")
+    print(told({ print(fours(xs, 9223372036854775806, 10)) }))
+    print(told({ print(fours(xs, 9223372036854775804, 9223372036854775807)) }))
+    print(told({ print(fours(xs, 0, 9223372036854775807)) }))
+    print(told({ print(fours(xs, -2, 8)) }))
+
+    var a = [0, 0, 0]
+    var b = [0, 0]
+    two(&a, &b, 2)
+    print("$a $b")
+    var c = a
+    let d = c
+    print(told({
+        var e = [1, 2, 3, 4]
+        e.swap(1, 4)
+    }))
+    c.swap(0, 2)
+    c[0] = 9
+    c.swap(0, 2)
+    print("$c $d")
+    two(&a, &b, 3)
+}

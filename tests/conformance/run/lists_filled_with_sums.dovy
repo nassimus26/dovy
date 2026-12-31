@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spec: 27.4
+// Loops that only add numbers computed with `Int` to lists: where the
+// values of the variables keep them in range the lists are filled without
+// checks, and where they don't the loop fails at the turn that leaves it.
+
+const SIZE: Int = 9
+const LARGE: Int = 4611686018427387904
+
+class Kept {
+    pub var xs: List<Int> = []
+
+    fun fill(n: Int, by: Int) {
+        for i in 0..<n {
+            xs.add(100 / (by - i))
+        }
+    }
+
+    pub fun filled(n: Int, by: Int) {
+        fill(n, by)
+    }
+}
+
+fun table(): List<List<f64>> {
+    let n = SIZE
+    var rows: List<List<f64>> = []
+    for i in 0..<n {
+        var row: List<f64> = []
+        var other: List<f64> = [0.5]
+        for j in 0..<n {
+            row.add(f64((i * 31 + j * 17) % 10))
+            other.add(f64(-j) / 2.0)
+        }
+        rows.add(row)
+        rows.add(other)
+    }
+    return rows
+}
+
+fun doubled(kept: Kept, n: Int) {
+    for i in 0..<n {
+        kept.xs.add(i * LARGE)
+    }
+}
+
+fun unknown(kept: Kept, x: Int) {
+    for i in 0..<4 {
+        kept.xs.add(x + i)
+    }
+}
+
+fun grows(): List<Int> {
+    var out: List<Int> = []
+    var step = 1
+    for _ in 0..<70 {
+        for j in 0..<2 {
+            out.add(step * j)
+        }
+        step = step * 3 % 1000
+    }
+    return out
+}
+
+fun told(work: () -> Unit): String = match catchFailure(work) {
+    Ok(_)  -> "no failure"
+    Err(e) -> e.message
+}
+
+fun main() {
+    let rows = table()
+    print(rows[0])
+    print(rows[17])
+    print(rows[16])
+
+    var signed: List<Int> = []
+    for i in -7..<8 {
+        signed.add(i / 3 * 10 + i % 3)
+    }
+    print(signed)
+
+    var small: List<f32> = []
+    for i in 0..<5 {
+        small.add(f32(16777210 + i * 2 + 1))
+    }
+    print(small)
+
+    let kept = Kept()
+    doubled(kept, 2)
+    print(kept.xs)
+    print(told({ doubled(kept, 5) }))
+    print(kept.xs)
+    unknown(kept, 5)
+    print(told({ unknown(kept, 9223372036854775806) }))
+    print(kept.xs)
+    print(told({ kept.filled(9, 3) }))
+    print(kept.xs)
+
+    let g = grows()
+    print("${g.count} ${g[139]} ${g[13]}")
+    var sum = 0
+    for v in g {
+        sum += v * 1000
+    }
+    print(sum)
+}

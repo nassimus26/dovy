@@ -1,0 +1,3 @@
+failure: index out of range
+  at fails  lists_trading_places.dovy:88
+  at main   lists_trading_places.dovy:110

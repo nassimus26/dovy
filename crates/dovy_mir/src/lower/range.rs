@@ -17,6 +17,9 @@
 //! covering every value it is ever given, whatever the path. Checked
 //! arithmetic keeps this simple: a sum that would leave `Int` fails, so
 //! its interval is cut at the ends of `Int` and never wraps.
+//!
+//! The same intervals say which arithmetic of a function cannot fail
+//! ([`Analysis::stays`]), for loops that only fill lists (`filled.rs`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -71,7 +74,7 @@ fn binary(op: BinOp, a: Range, b: Range) -> Range {
     }
 }
 
-struct Analysis<'a> {
+pub(super) struct Analysis<'a> {
     hir: &'a Hir,
     body: &'a hir::Body,
     /// The `Int` locals whose every value the function's statements give.
@@ -123,9 +126,47 @@ impl Analysis<'_> {
             ExprKind::Block { tail: Some(t), .. } => self.eval(*t),
             ExprKind::Call { .. } => match list_method(self.hir, self.body, e) {
                 Some((xs, "get", _, _)) if self.lists.contains(&xs) => self.elem_range.get(&xs).copied(),
-                _ => Some(ALL),
+                _ => Some(self.constant(e).map_or(ALL, |v| (v, v))),
             },
             _ => Some(ALL),
+        }
+    }
+
+    /// The value of the `Int` constant that `e` names: the compiler worked
+    /// it out, and a literal is what its body is.
+    fn constant(&self, e: ExprId) -> Option<i64> {
+        let ExprKind::Call { func, receiver: None, args, targs, .. } = &self.body.expr(e).kind else { return None };
+        if !args.is_empty() || !targs.is_empty() {
+            return None;
+        }
+        let body = self.hir.func(*func).body.as_ref()?;
+        match body.expr(body.root?).kind {
+            ExprKind::Lit(hir::Lit::Int(v)) => i64::try_from(v).ok(),
+            _ => None,
+        }
+    }
+
+    /// Whether computing the `Int` expression `e`, made of literals,
+    /// constants, variables and arithmetic, can neither leave `Int` nor
+    /// divide by zero.
+    pub(super) fn stays(&self, e: ExprId) -> bool {
+        // An interval cut at an end of `Int` may have gone past it.
+        let inside = |r: Option<Range>| r.is_some_and(|r| r.0 > i64::MIN && r.1 < i64::MAX);
+        let expr = self.body.expr(e);
+        if expr.ty != Ty::INT {
+            return false;
+        }
+        match expr.kind {
+            ExprKind::Lit(_) | ExprKind::Local(_) => true,
+            ExprKind::Call { .. } => self.constant(e).is_some(),
+            ExprKind::Unary(UnOp::Neg, a) => self.stays(a) && inside(self.eval(e)),
+            ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, a, b) => {
+                self.stays(a) && self.stays(b) && inside(self.eval(e))
+            }
+            ExprKind::Binary(BinOp::Div | BinOp::Rem, a, b) => {
+                self.stays(a) && self.stays(b) && self.eval(b).is_some_and(|r| r.0 > 0)
+            }
+            _ => false,
         }
     }
 
@@ -235,7 +276,14 @@ enum Value {
 /// The range of the elements of each local `List<Int>` of `body` that has
 /// one narrower than `Int`.
 pub(super) fn elem_ranges(hir: &Hir, body: &hir::Body) -> HashMap<LocalId, (i64, i64)> {
-    let Some(list) = hir.list else { return HashMap::new() };
+    analysis(hir, body, false).map_or_else(HashMap::new, |a| a.elem_range)
+}
+
+/// The intervals of the `Int` locals of `body` and of the elements of its
+/// lists. `None` when they are not found, and, without `numbers`, when it
+/// has no list to say something of.
+pub(super) fn analysis<'a>(hir: &'a Hir, body: &'a hir::Body, numbers: bool) -> Option<Analysis<'a>> {
+    let list = hir.list?;
     let is_int_list =
         |t: Ty| matches!(hir.adt_of(t), Some((a, args)) if a == list && args.len() == 1 && args[0] == Ty::INT);
     // Locals a `let`, a `for` or a `var` statement makes: a parameter, a
@@ -280,8 +328,8 @@ pub(super) fn elem_ranges(hir: &Hir, body: &hir::Body) -> HashMap<LocalId, (i64,
             lists.insert(l);
         }
     }
-    if lists.is_empty() {
-        return HashMap::new();
+    if lists.is_empty() && !numbers {
+        return None;
     }
     // Every place a local is named must be one that is understood: the
     // others may change it or keep a way to.
@@ -373,8 +421,8 @@ pub(super) fn elem_ranges(hir: &Hir, body: &hir::Body) -> HashMap<LocalId, (i64,
     }
     ints.retain(|l| named.get(l).is_none_or(|at| at.iter().all(|e| !handed.contains(e))));
     lists.retain(|l| named.get(l).is_none_or(|at| at.iter().all(|e| understood.contains(e))));
-    if lists.is_empty() {
-        return HashMap::new();
+    if lists.is_empty() && !numbers {
+        return None;
     }
     let mut a = Analysis { hir, body, ints, lists, int_range: HashMap::new(), elem_range: HashMap::new() };
     // Upward until nothing changes; an end still moving after a few rounds
@@ -421,7 +469,7 @@ pub(super) fn elem_ranges(hir: &Hir, body: &hir::Body) -> HashMap<LocalId, (i64,
             break;
         }
         if round == 39 {
-            return HashMap::new();
+            return None;
         }
     }
     for _ in 0..3 {
@@ -431,5 +479,5 @@ pub(super) fn elem_ranges(hir: &Hir, body: &hir::Body) -> HashMap<LocalId, (i64,
         a.elem_range = elems;
     }
     a.elem_range.retain(|l, r| a.lists.contains(l) && *r != ALL);
-    a.elem_range
+    Some(a)
 }

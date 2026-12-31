@@ -7,7 +7,9 @@
 //! room once for all they add. The loop then writes the elements side by
 //! side and the length when it is done, so it has no check, and it runs on
 //! vectors. What is added cannot fail: numbers written in the program,
-//! variables, fields and computations with floating-point numbers.
+//! variables, fields, computations with floating-point numbers, and those
+//! with `Int` that the values of the function's variables keep in range
+//! (`range.rs`).
 
 use dovy_hir as hir;
 use dovy_hir::{ExprId, ExprKind, Stmt as HStmt, Ty};
@@ -127,7 +129,10 @@ impl FnLower<'_, '_> {
         let one = self.int(1, MTy::I64);
         for g in &growing {
             self.open_temps();
+            // What is computed with `Int` was found to stay in range.
+            let wrap = std::mem::replace(&mut self.wrap, true);
             let v = self.expr(g.value);
+            self.wrap = wrap;
             let block = Operand::Copy(Place::local(g.block, MTy::Ptr));
             let place = self.elem_place(block, Operand::Copy(g.next), g.elem).expect("a number takes space");
             self.store(place, v);
@@ -184,10 +189,44 @@ impl FnLower<'_, '_> {
             ExprKind::Lit(_) => true,
             ExprKind::Local(l) => !self.body.local(l).boxed && !self.cells[l.0 as usize],
             ExprKind::Field { base, .. } => self.value_root(base).is_some(),
+            ExprKind::Unary(hir::UnOp::Neg, _) | ExprKind::Binary(..) | ExprKind::Call { .. }
+                if self.ty(e) == Ty::INT =>
+            {
+                self.stays_int(e)
+            }
             ExprKind::Unary(hir::UnOp::Neg, a) => matches!(self.ty(e), Ty::Float(_)) && self.unfailing(a),
+            // From `Int` to a float: the nearest one, always.
+            ExprKind::Builtin(hir::Builtin::Convert, ref args) if args.len() == 1 => {
+                let value = args[0];
+                matches!(self.ty(e), Ty::Float(_)) && self.ty(value) == Ty::INT && self.unfailing(value)
+            }
             ExprKind::Binary(hir::BinOp::Add | hir::BinOp::Sub | hir::BinOp::Mul | hir::BinOp::Div, a, b) => {
                 matches!(self.ty(e), Ty::Float(_)) && self.ty(a) == self.ty(b) && self.unfailing(a) && self.unfailing(b)
             }
+            _ => false,
+        }
+    }
+}
+
+impl<'a> FnLower<'_, 'a> {
+    /// Whether the variables of the `Int` expression `e` are plain ones
+    /// whose values keep every step of it in range.
+    fn stays_int(&mut self, e: ExprId) -> bool {
+        if !self.plain_vars(e) {
+            return false;
+        }
+        if self.ranges.is_none() {
+            self.ranges = Some(super::range::analysis(self.l.hir, self.body, true));
+        }
+        self.ranges.as_ref().and_then(|r| r.as_ref()).is_some_and(|r| r.stays(e))
+    }
+
+    fn plain_vars(&self, e: ExprId) -> bool {
+        match self.body.expr(e).kind {
+            ExprKind::Local(l) => !self.body.local(l).boxed && !self.cells[l.0 as usize],
+            ExprKind::Unary(_, a) => self.plain_vars(a),
+            ExprKind::Binary(_, a, b) => self.plain_vars(a) && self.plain_vars(b),
+            ExprKind::Lit(_) | ExprKind::Call { .. } => true,
             _ => false,
         }
     }

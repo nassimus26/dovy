@@ -600,8 +600,13 @@ impl<'a> FnLower<'_, 'a> {
             return false;
         }
         // A list written here was made its block's only user before the
-        // loop (14.5); one only read is whatever it is when the loop starts.
-        !wrote.get() || (self.in_place_block(y).is_some() && self.list_counts.contains_key(&y))
+        // loop (14.5), or is once a counted `while` is found to be worth
+        // writing twice (`counted_loop`); one only read is whatever it is
+        // when the loop starts.
+        let counted = self.skip_last == Some(body);
+        !wrote.get()
+            || (self.in_place_block(y).is_some() && self.list_counts.contains_key(&y))
+            || (counted && (def.mutable || def.inout))
     }
 
     /// Whether `e` is code a loop can hold twice: no loop, no lambda and
@@ -631,7 +636,8 @@ impl<'a> FnLower<'_, 'a> {
                     && self.plain_body(*then, parts)
                     && els.is_none_or(|x| self.plain_body(x, parts))
             }
-            ExprKind::Builtin(_, args) | ExprKind::New { fields: args, .. } => {
+            // A list too: `v.shuffle([1, 0, 3, 2])` is written with one.
+            ExprKind::Builtin(_, args) | ExprKind::New { fields: args, .. } | ExprKind::ListLit(args) => {
                 args.iter().all(|a| self.plain_body(*a, parts))
             }
             ExprKind::Call { func, receiver, args, defaults, .. } => {

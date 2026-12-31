@@ -8,9 +8,11 @@
 // room once for all they add. The loop then writes the elements side by
 // side and the length when it is done, so it has no check, and it runs on
 // vectors. What is added cannot fail: numbers written in the program,
-// variables, fields and computations with floating-point numbers.
+// variables, fields, computations with floating-point numbers, and those
+// with `Int` that the values of the function's variables keep in range
+// (range.dovy).
 
-import check.{E_LIT, E_LOCAL, E_FIELD, E_UNARY, E_BINARY, E_BLOCK}
+import check.{E_LIT, E_LOCAL, E_FIELD, E_UNARY, E_BINARY, E_BLOCK, E_BUILTIN, E_CALL, BI_CONVERT}
 import check.{S_EXPR, U_NEG, B_ADD, B_DIV}
 import types.{Type, TypeKind, INT}
 import mir.{BinOp, MTy, Num, Operand, Place, Rvalue, Terminator}
@@ -115,7 +117,11 @@ extend FnLower {
         let one = intOp(1, MTy.I64)
         for g in growing {
             openTemps()
+            // What is computed with `Int` was found to stay in range.
+            let outer = wrap
+            wrap = true
             let x = expr(g.value_)
+            wrap = outer
             let to = self.elemPlace(
                 Operand.Copy(localPlace(g.block, MTy.Ptr)),
                 Operand.Copy(g.next),
@@ -185,8 +191,19 @@ extend FnLower {
         if x.kind == E_FIELD {
             return self.valueRoot(x.a) >= 0
         }
+        if t == INT and (
+            x.kind == E_UNARY and x.b == U_NEG or x.kind == E_BINARY or x.kind == E_CALL
+        ) {
+            return self.staysInt(e)
+        }
         if t.kind != TypeKind.Float {
             return false
+        }
+        // From `Int` to a float: the nearest one, always.
+        if x.kind == E_BUILTIN {
+            return x.a == BI_CONVERT and x.items.count == 1 and ty(
+                x.items[0],
+            ) == INT and unfailing(x.items[0])
         }
         if x.kind == E_UNARY {
             return x.b == U_NEG and unfailing(x.a)

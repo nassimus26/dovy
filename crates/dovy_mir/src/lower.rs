@@ -38,6 +38,7 @@ mod reduce;
 mod settled;
 mod simd;
 mod small;
+mod stepped;
 mod string;
 mod task;
 mod texts;
@@ -1837,6 +1838,14 @@ struct FnLower<'l, 'a> {
     /// The range of the elements of the function's local lists of `Int`,
     /// computed when first asked for (`range`).
     elem_ranges: Option<HashMap<hir::LocalId, (i64, i64)>>,
+    /// The intervals of its `Int` locals, for loops that only fill lists,
+    /// found when first asked for; `None` inside when there are none.
+    ranges: Option<Option<range::Analysis<'a>>>,
+    /// The lists that trade places in a loop around and are each their
+    /// block's only user in it, and how many there were before each loop
+    /// (`inplace`).
+    alone: Vec<hir::LocalId>,
+    alone_before: Vec<usize>,
     /// The count of each list parameter the function never reassigns,
     /// read once at entry: its block is shared with the caller, so nothing
     /// changes it in place while the function runs (copy on write), and
@@ -2049,6 +2058,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             viewed: None,
             reached: HashMap::new(),
             elem_ranges: None,
+            ranges: None,
+            alone: Vec::new(),
+            alone_before: Vec::new(),
             list_counts: HashMap::new(),
             texts: HashSet::new(),
             text_data: HashMap::new(),
@@ -2978,6 +2990,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ExprKind::Logic(op, a, b) => self.logic(*op, *a, *b),
             ExprKind::Block { .. } if let Some((var, list, body)) = self.list_iteration(e) => {
                 self.for_each(var, list, body);
+                Val::None
+            }
+            ExprKind::Block { stmts, tail } if let Some(stepped) = self.stepped(stmts, *tail) => {
+                self.stepped_loop(&stepped);
                 Val::None
             }
             ExprKind::Block { stmts, tail } => {
@@ -5326,19 +5342,25 @@ impl<'l, 'a> FnLower<'l, 'a> {
             let site = self.l.program.add_data(Vec::new());
             let less = self.int(width - 1, MTy::I64);
             self.assign(last, Rvalue::Bin(BinOp::SubWrap, num, e, less, site));
-            self.small(e, &mut inside);
-            self.small(Operand::Copy(i), &mut inside);
         } else {
             self.assign(last, Rvalue::Use(e));
         }
         let site = self.site(cond);
+        // `last` may have wrapped where `j + width` overflows: the loop as
+        // written says so.
+        let none = self.if_a_turn(i, last);
+        if wide.is_some() {
+            self.small(e, &mut inside);
+            self.small(Operand::Copy(i), &mut inside);
+        }
         let (mut ok, proven) = self.affine_begin(plan, i, last, false);
         if wide.is_some() {
             let byte = Num::Int { bits: 8, signed: false };
             let site = self.l.program.add_data(Vec::new());
             ok = self.compute(MTy::I8, Rvalue::Bin(BinOp::And, byte, ok, inside, site));
         }
-        let (fast, slow, done) = (self.new_block(), self.new_block(), self.new_block());
+        let (fast, other) = (self.new_block(), self.new_block());
+        let (slow, done) = if wide.is_some() { (none, other) } else { (other, none) };
         self.term_to(Terminator::Branch { cond: ok, then: fast, els: slow }, fast);
         let outer_skip = self.skip_last.replace(body);
         let outer = std::mem::replace(&mut self.proven, proven);
@@ -5355,6 +5377,20 @@ impl<'l, 'a> FnLower<'l, 'a> {
         }
         self.term_to(Terminator::Goto(done), done);
         self.end_in_place(restore);
+    }
+
+    /// Before the tests of a counted `while` written twice: one without a
+    /// turn goes to the block given back, past them. Such a loop often goes
+    /// on from where another left its variable, a few turns or none, and
+    /// the tests would take longer than it. (A `for` keeps the test of its
+    /// first turn with the loop, where the optimizer proves more with it.)
+    fn if_a_turn(&mut self, i: Place, last: Place) -> BlockId {
+        let num = Num::Int { bits: 64, signed: true };
+        let site = self.l.program.add_data(Vec::new());
+        let runs = self.compute(MTy::I8, Rvalue::Bin(BinOp::Lt, num, Operand::Copy(i), Operand::Copy(last), site));
+        let (tests, none) = (self.new_block(), self.new_block());
+        self.term_to(Terminator::Branch { cond: runs, then: tests, els: none }, tests);
+        none
     }
 
     /// The loop of `for i in ..`, with `i` at its first value and `last`
