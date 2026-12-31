@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+# Stands in for clang in `dovy build`: rewrites the program's IR as $ABL asks, then runs the real clang.
+import os, re, sys
+REAL = os.environ.get("REAL_CLANG", "clang")
+abl = [a for a in os.environ.get("ABL", "").split(",") if a]
+args = sys.argv[1:]
+if os.environ.get("ABL_LOG"):
+    open(os.environ["ABL_LOG"], "a").write(" ".join(args) + "\n")
+def rewrite(t):
+    n = {}
+    def sub(key, pat, rep, flags=0):
+        nonlocal t
+        t, c = re.subn(pat, rep, t, flags=flags)
+        n[key] = n.get(key, 0) + c
+    if "nofp" in abl:
+        sub("nofp", r'"frame-pointer"="all" ', '')
+    if "tail" in abl:
+        sub("tail", r' "disable-tail-calls"="true"', '')
+    if "nostack" in abl:
+        sub("nostack", r'(%t\d+) = icmp ult i64 (%t\d+), 65536', r'\1 = and i1 false, false')
+    for a in abl:
+        if a.startswith("notrap"):
+            kinds = a[6:] or "12348"
+            t, c = re.subn(r'^(\s*%\S+ = call nonnull ptr @"?dovy_rt_trap_value"?\(i32 [' + kinds + r'],.*\n)', r'  call void @llvm.assume(i1 false)\n\1', t, flags=re.M)
+            if "declare void @llvm.assume" not in t:
+                t += "\ndeclare void @llvm.assume(i1 noundef)\n"
+            n[a] = c
+    if "nocow" in abl:   # a list is never shared: upper bound of the uniqueness checks
+        sub("nocow", r'%unique = icmp eq i64 %m, 1', '%unique = or i1 true, true')
+    if "norc" in abl:    # no counting and no freeing at all: upper bound of reference counting
+        sub("norc", r'(define internal void @"dovy\.rc\.(?:retain|release|release_into)"\([^)]*\) #\d+ \{\nentry:\n)', r'\1  ret void\nrest:\n')
+        sub("norc", r'^\s*call void @"?dovy_rt_(retain|release)\w*"?\(.*\n', '', re.M)
+    if "solo" in abl:    # counts of lists and strings change inline while the program has one thread
+        sub("solo", r'  br i1 %ok, label %fast, label %slow(, !prof !\d+)?\n', """  br i1 %ok, label %fast, label %maybe\\1
+maybe:
+  %onlya = icmp eq i64 %hi, 1
+  %ok2 = and i1 %onlya, %alive
+  br i1 %ok2, label %solo, label %slow
+solo:
+  %sv = load i8, ptr @dovy_rt_solo, align 1
+  %is = icmp ne i8 %sv, 0
+  br i1 %is, label %fast, label %slow\\1
+""")
+        sub("solo", r'  br i1 %ok, label %info, label %slow(, !prof !\d+)?\n', """  br i1 %ok, label %info, label %maybe\\1
+maybe:
+  %onlya = icmp eq i64 %hi, 1
+  %ok2 = and i1 %onlya, %more
+  br i1 %ok2, label %solo, label %slow
+solo:
+  %sv = load i8, ptr @dovy_rt_solo, align 1
+  %is = icmp ne i8 %sv, 0
+  br i1 %is, label %info, label %slow\\1
+""")
+        t += "\n@dovy_rt_solo = external global i8\n"
+    if "nonull" in abl:  # a list read or written at an index is never the null (empty) one: what a shared empty block would give
+        def fn(m):
+            body = m.group(0)
+            body, c = re.subn(r'(  (%t\d+) = ptrtoint ptr null to i64[^\n]*\n  (%t\d+) = icmp ne i64 %t\d+, \2[^\n]*\n)', r'\1  call void @llvm.assume(i1 \3)\n', body)
+            n["nonull"] = n.get("nonull", 0) + c
+            return body
+        t = re.sub(r'^define internal [^\n]*@"_DV[^"]*List\d+(?:get|set|getUnchecked)\$\$[^\n]*\n.*?^}', fn, t, flags=re.M | re.S)
+        if "declare void @llvm.assume" not in t:
+            t += "\ndeclare void @llvm.assume(i1 noundef)\n"
+    if "ucmp" in abl or "ucmpf" in abl or "ucmpu" in abl or "ucmpa" in abl:    # index check as one unsigned compare instead of `i >= 0` then `i < count`
+        def fn2(m):
+            body = m.group(0)
+            islist = re.match(r'define internal [^\n]*@"_DV[^"]*List\d+(?:get|set)\$\$', body) is not None
+            if "ucmpf" in abl and not islist: return body
+            if "ucmpu" in abl and islist: return body
+            uid = [0]
+            blocks = re.split(r'^(\w+):\n', body, flags=re.M)
+            names = blocks[1::2]; texts = blocks[2::2]
+            at = dict(zip(names, range(len(names))))
+            for i, tx in enumerate(texts):
+                g = re.search(r'= icmp sge i64 (%t\d+|-?\d+), 0(, !dbg !\d+)?\n(?:[^\n]*\n){4}  br i1 %t\d+, label %(\w+), label %(\w+)\n\Z', tx)
+                if not g or g.group(3) not in at or g.group(4) not in at: continue
+                nx, tr = at[g.group(3)], at[g.group(4)]
+                if 'dovy_rt_trap_value(i32 8,' not in texts[tr]: continue
+                h = re.search(r'= icmp slt i64 (\S+), (\S+?)(, !dbg !\d+)?\n(?:[^\n]*\n){4}  br i1 %t\d+, label %(\w+), label %' + g.group(4) + r'\n\Z', texts[nx])
+                if not h: continue
+                texts[i] = tx[:g.start()] + '= icmp sge i64 0, 0' + tx[g.start()+len('= icmp sge i64 ' + g.group(1) + ', 0'):]
+                texts[nx] = texts[nx][:h.start()] + '= icmp ult' + texts[nx][h.start()+len('= icmp slt'):]
+                n["ucmp"] = n.get("ucmp", 0) + 1
+                if "ucmpa" in abl and h.group(4) in at:
+                    uid[0] += 1; u = uid[0]; gd = at[h.group(4)]
+                    texts[gd] = ('  %%ua%d = icmp sge i64 %s, 0\n  call void @llvm.assume(i1 %%ua%d)\n  %%ub%d = icmp slt i64 %s, %s\n  call void @llvm.assume(i1 %%ub%d)\n' % (u, g.group(1), u, u, h.group(1), h.group(2), u)) + texts[gd]
+            out = blocks[0]
+            for nm, tx in zip(names, texts): out += nm + ':\n' + tx
+            return out
+        t = re.sub(r'^define [^\n]*\n.*?^}\n', fn2, t, flags=re.M | re.S)
+        if "ucmpa" in abl and "declare void @llvm.assume" not in t:
+            t += "\ndeclare void @llvm.assume(i1 noundef)\n"
+    if "soloA" in abl or "soloB" in abl:   # the shared test without the shifted word: the plain path stays one compare
+        sub("soloA", r'  %only = icmp eq i64 %hi, 1\n', '  %only = icmp ult i64 %c, 1152921504606846976\n')
+    if "soloB" in abl:   # and a fast block of its own for the shared path
+        sub("soloB", r'(  br i1 %one, label )%fast(, label %slow, !prof !\d+\n)fast:\n  %n = add i64 %c, 1\n  store atomic i64 %n, ptr %p monotonic, align 8\n  ret void\n', r'\1%fast2\2fast2:\n  %n2 = add i64 %c, 1\n  store atomic i64 %n2, ptr %p monotonic, align 8\n  ret void\nfast:\n  %n = add i64 %c, 1\n  store atomic i64 %n, ptr %p monotonic, align 8\n  ret void\n')
+    if "soloO" in abl:   # the shared path out of line: the inline code is what it was
+        sub("soloO", r'(define internal void @"dovy\.rc\.retain"\(ptr %p\).*?)  call void @"dovy_rt_retain"\(ptr %p\)', r'\1  call void @"dovy.rc.retain_solo"(ptr %p)', re.S)
+        sub("soloO", r'(define internal void @"dovy\.rc\.release"\(ptr %p\).*?)  call void @"dovy_rt_release"\(ptr %p\)', r'\1  call void @"dovy.rc.release_solo"(ptr %p)', re.S)
+        t += """
+@dovy_rt_solo = external global i8
+define internal void @"dovy.rc.retain_solo"(ptr %p) noinline nounwind {
+entry:
+  %c = load atomic i64, ptr %p monotonic, align 8
+  %hi = lshr i64 %c, 59
+  %s = and i64 %c, 4294967295
+  %only = icmp eq i64 %hi, 1
+  %alive = icmp ne i64 %s, 0
+  %both = and i1 %only, %alive
+  br i1 %both, label %solo, label %slow
+solo:
+  %sv = load i8, ptr @dovy_rt_solo, align 1
+  %one = icmp ne i8 %sv, 0
+  br i1 %one, label %fast, label %slow
+fast:
+  %n = add i64 %c, 1
+  store atomic i64 %n, ptr %p monotonic, align 8
+  ret void
+slow:
+  tail call void @"dovy_rt_retain"(ptr %p)
+  ret void
+}
+define internal void @"dovy.rc.release_solo"(ptr %p) noinline nounwind {
+entry:
+  %c = load atomic i64, ptr %p monotonic, align 8
+  %hi = lshr i64 %c, 59
+  %s = and i64 %c, 4294967295
+  %only = icmp eq i64 %hi, 1
+  %more = icmp ugt i64 %s, 1
+  %both = and i1 %only, %more
+  br i1 %both, label %solo, label %slow
+solo:
+  %sv = load i8, ptr @dovy_rt_solo, align 1
+  %one = icmp ne i8 %sv, 0
+  br i1 %one, label %info, label %slow
+info:
+  %ip = getelementptr i8, ptr %p, i64 8
+  %i = load ptr, ptr %ip, align 8
+  %none = icmp eq ptr %i, null
+  br i1 %none, label %fast, label %flags
+flags:
+  %fp = getelementptr i8, ptr %i, i64 16
+  %f = load i64, ptr %fp, align 8
+  %cyc = and i64 %f, 1
+  %acyclic = icmp eq i64 %cyc, 0
+  br i1 %acyclic, label %fast, label %slow
+fast:
+  %n = sub i64 %c, 1
+  store atomic i64 %n, ptr %p monotonic, align 8
+  ret void
+slow:
+  tail call void @"dovy_rt_release"(ptr %p)
+  ret void
+}
+"""
+    if "soloD" in abl:   # the shared path with blocks of its own in both helpers
+        sub("soloD", r'(  br i1 %one, label )%fast(, label %slow, !prof !\d+\n)fast:\n  %n = add i64 %c, 1\n  store atomic i64 %n, ptr %p monotonic, align 8\n  ret void\n', r'\1%fast2\2fast2:\n  %n2 = add i64 %c, 1\n  store atomic i64 %n2, ptr %p monotonic, align 8\n  ret void\nfast:\n  %n = add i64 %c, 1\n  store atomic i64 %n, ptr %p monotonic, align 8\n  ret void\n')
+        sub("soloD", r'(  br i1 %one, label )%info(, label %slow, !prof !\d+\n)(info:\n.*?)(slow:\n)', lambda m: m.group(1) + '%info2' + m.group(2) + m.group(3) + re.sub(r'%(ip|i|none|fp|f|cyc|acyclic|n)\b', r'%\g<1>2', m.group(3).replace('info:', 'info2:').replace('flags:', 'flags2:').replace('fast:', 'fast2:').replace('label %fast', 'label %fast2').replace('label %flags', 'label %flags2')) + m.group(4), re.S)
+    if "dso" in abl:   # the runtime's flags are in this executable: read them without a register for their address
+        sub("dso", r'^@"?(dovy_rt_solo|dovy_rt_preempt)"? = external global', r'@\1 = external dso_local global', re.M)
+    if "jnosolo" in abl:
+        sub("jnosolo", r'label %fast, label %shared, ', 'label %fast, label %slow, ')
+        sub("jnosolo", r'    i64 1, label %solo\n', '')
+    if "jout" in abl:   # joined head: the one-thread path of the general helpers in local functions that are not inlined
+        sub("jout", r'(define internal void @"dovy\.rc\.retain"\(ptr %p\).*?)shared:\n.*?slow:\n', r'\1shared:\n  call void @"dovy.rc.retain_solo"(ptr %p)\n  ret void\nslow:\n', re.S)
+        sub("jout", r'(define internal void @"dovy\.rc\.release"\(ptr %p\).*?)solo:\n.*?info:\n', r'\1solo:\n  call void @"dovy.rc.release_solo"(ptr %p)\n  ret void\ninfo:\n', re.S)
+        sub("jout", r'(define internal void @"dovy\.rc\.release_into"\(ptr %p, ptr %list\).*?)solo:\n.*?info:\n', r'\1solo:\n  call void @"dovy.rc.release_into_solo"(ptr %p, ptr %list)\n  ret void\ninfo:\n', re.S)
+        def outl(name, params, slow):
+            return """
+define internal void @"dovy.rc.%s"(%s) noinline nounwind {
+entry:
+  %%c = load atomic i64, ptr %%p monotonic, align 8
+  %%sv = load atomic i8, ptr @dovy_rt_solo monotonic, align 1
+  %%single = icmp ne i8 %%sv, 0
+  br i1 %%single, label %%info, label %%slow
+info:
+  %%ip = getelementptr i8, ptr %%p, i64 8
+  %%i = load ptr, ptr %%ip, align 8
+  %%none = icmp eq ptr %%i, null
+  br i1 %%none, label %%fast, label %%flags
+flags:
+  %%fp = getelementptr i8, ptr %%i, i64 16
+  %%f = load i64, ptr %%fp, align 8
+  %%cyc = and i64 %%f, 1
+  %%acyclic = icmp eq i64 %%cyc, 0
+  br i1 %%acyclic, label %%fast, label %%slow
+fast:
+  %%n = sub i64 %%c, 1
+  store atomic i64 %%n, ptr %%p monotonic, align 8
+  ret void
+slow:
+  tail call void %s
+  ret void
+}
+""" % (name, params, slow)
+        t += """
+define internal void @"dovy.rc.retain_solo"(ptr %p) noinline nounwind {
+entry:
+  %c = load atomic i64, ptr %p monotonic, align 8
+  %hi = and i64 %c, -8646911284551352320
+  %s = and i64 %c, 4294967295
+  %only = icmp eq i64 %hi, 576460752303423488
+  %alive = icmp ne i64 %s, 0
+  %both = and i1 %only, %alive
+  br i1 %both, label %solo, label %slow
+solo:
+  %sv = load atomic i8, ptr @dovy_rt_solo monotonic, align 1
+  %single = icmp ne i8 %sv, 0
+  br i1 %single, label %marked, label %slow
+marked:
+  %m = add i64 %c, 1
+  store atomic i64 %m, ptr %p monotonic, align 8
+  ret void
+slow:
+  tail call void @"dovy_rt_retain"(ptr %p)
+  ret void
+}
+""" + outl("release_solo", "ptr %p", '@"dovy_rt_release"(ptr %p)')
+        if 'dovy.rc.release_into_solo' in t:
+            t += outl("release_into_solo", "ptr %p, ptr %list", '@"dovy_rt_release_into"(ptr %p, ptr %list)')
+    if "jlist" in abl:   # joined head: the one-thread path only inside the prelude's List functions (and strings)
+        hs = {}
+        for nm in ("retain", "release", "release_into"):
+            m = re.search(r'define internal void @"dovy\.rc\.%s"\(.*?^}\n' % nm, t, re.S | re.M)
+            if not m: continue
+            b = m.group(0).replace('@"dovy.rc.%s"(' % nm, '@"dovy.rc.%s_plain"(' % nm, 1)
+            b = b.replace('label %fast, label %shared, ', 'label %fast, label %slow, ').replace('    i64 1, label %solo\n', '')
+            b = re.sub(r'shared:\n.*?slow:\n', 'slow:\n', b, flags=re.S)
+            b = re.sub(r'solo:\n.*?info:\n', 'info:\n', b, flags=re.S)
+            hs[nm] = b
+        def fn3(m):
+            body = m.group(0)
+            head = body.split('\n', 1)[0]
+            if re.search(r'@"_DV\d+[a-z_0-9]+?4List\d', head) or '@"dovy.' in head: return body
+            for nm in hs:
+                body, c = re.subn(r'call void @"dovy\.rc\.%s"\(' % nm, 'call void @"dovy.rc.%s_plain"(' % nm, body)
+                n["jlist"] = n.get("jlist", 0) + c
+            return body
+        t = re.sub(r'^define [^\n]*\n.*?^}\n', fn3, t, flags=re.M | re.S)
+        t += "\n" + "\n".join(hs.values())
+    if "noovf" in abl:
+        sub("noovf", r'(%\S+) = extractvalue \{ i\d+, i1 \} (%\S+), 1', r'\1 = and i1 false, false')
+    if "plainrc" in abl:
+        sub("plainrc", r'load atomic (i64, ptr \S+) monotonic', r'load \1')
+        sub("plainrc", r'store atomic (i64 \S+, ptr \S+) monotonic', r'store \1')
+    if "nopoll" in abl:
+        sub("nopoll", r'(%\S+) = load (atomic )?i8, ptr @"?dovy_rt_preempt"?[^\n]*', r'\1 = add i8 0, 0')
+    if "attrs" in abl:
+        sub("attrs", r'^declare void @"dovy_rt_(retain|release|release_str)"\(ptr\)$', r'declare void @"dovy_rt_\1"(ptr) nounwind willreturn', re.M)
+        sub("attrs", r'^declare ptr @"dovy_rt_alloc_class"\(i64\)$', r'declare noalias nonnull ptr @"dovy_rt_alloc_class"(i64) nounwind willreturn', re.M)
+    for a in abl:
+        if a.startswith("file="):
+            exec(open(a[5:]).read(), {"sub": sub, "re": re})
+    if os.environ.get("ABL_LOG"):
+        open(os.environ["ABL_LOG"], "a").write("  rewrote %s\n" % n)
+    return t
+if abl:
+    for a in args:
+        if a.endswith(".ll") and os.path.exists(a) and "optimized" not in os.path.basename(a):
+            s = open(a).read(); open(a, "w").write(rewrite(s))
+os.execvp(REAL, [REAL] + args)
