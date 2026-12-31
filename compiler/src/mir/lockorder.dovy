@@ -908,6 +908,18 @@ internal fun shortenLocks(program: Program) {
             }
         }
     }
+    // An object of a class is one of those above it too, whose methods take
+    // its lock: all of a family have the same.
+    var more = long.toList()
+    while not more.isEmpty {
+        let class_ = more.pop() ?? break
+        for k in program.lockKin[class_] ?? [] {
+            if not long.contains(k) {
+                long.add(k)
+                more.add(k)
+            }
+        }
+    }
     let shortEnter = runtimeSymbol(RuntimeFn.ShortEnter)
     let shortExit = runtimeSymbol(RuntimeFn.ShortExit)
     for f in methods {
