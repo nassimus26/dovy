@@ -57,6 +57,8 @@ internal const FLAG_OPTION: u64 = 0x80000
 internal const FLAG_COMMAND: u64 = 0x100000
 // Titled, closable, miniaturizable, resizable.
 internal const WINDOW_STYLE: u64 = 15
+// `NSWindowStyleMaskFullScreen`.
+internal const FULL_SCREEN: u64 = 0x4000
 internal const NO_KEY: u64 = 0xffff
 
 // CoreGraphics' calls for the frames drawn on the CPU.
@@ -170,6 +172,24 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
 
     /// The window's address (an `NSWindow *`), 0 when the view is embedded.
     pub get nativeWindow: Int = addressOf(nswindow)
+
+    /// Whether the window has a space of its own, without a title bar or the
+    /// menu bar. It is so from the start of the system's animation; the
+    /// content's size and `safeArea` follow at its end. An embedded view
+    /// never is.
+    pub get fullScreen: Bool = nswindow != null and rt.getU(nswindow, "styleMask") & FULL_SCREEN != 0
+
+    /// Puts the window in full screen, or back (30.6), as its green button
+    /// does. Nothing happens when it is so already, or for an embedded view.
+    pub fun setFullScreen(on: Bool) {
+        if nswindow != null and on != self.fullScreen {
+            self.inside {
+                rt.pool {
+                    let _ = rt.send1(nswindow, "toggleFullScreen:", null)
+                }
+            }
+        }
+    }
 
     /// The window's content, for queries and handles (30.10).
     pub get window: Window = ui

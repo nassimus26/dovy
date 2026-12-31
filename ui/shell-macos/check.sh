@@ -12,7 +12,9 @@
 # each screen, drawn and shown at its density. The windows stay under the
 # others and take no focus, the clipboard is one of the checks' own, the dialogs open
 # in a temporary folder and close by themselves, and no privacy permission
-# is needed. DOVY_CHECK_ONLY=menus,drag runs some of them.
+# is needed. DOVY_CHECK_ONLY=menus,drag runs some of them. One runs only by
+# name, since it takes the screen for some seconds: full screen beside a
+# camera housing (DOVY_UI_ACTIVATE=1 DOVY_CHECK_ONLY=fullscreen, in check/).
 set -e
 cd "$(dirname "$0")/../examples/hello-mac"
 DOVY=${DOVY:-dovy}

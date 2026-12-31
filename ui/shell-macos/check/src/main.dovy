@@ -633,6 +633,55 @@ fun checkDevice(b: Bench) {
     }
 }
 
+// In full screen on a screen with a camera housing nothing is drawn behind
+// it: AppKit puts the window under the housing, or, where the window does
+// reach the top of the screen, the safe area is what the housing covers. It
+// takes the screen and the focus for some seconds, so it runs only when
+// named: DOVY_UI_ACTIVATE=1 DOVY_CHECK_ONLY=fullscreen.
+fun checkFullScreen(b: Bench) {
+    let rt = b.m.rt
+    var housing: f32 = 0
+    var top: f64 = 0
+    for screen in b.m.items(rt.send(rt.cls("NSScreen"), "screens")) {
+        // NSEdgeInsets: its first number is the top.
+        let covered = f32(unsafe { rt.quad(screen, rt.sel("safeAreaInsets")) }.x)
+        if covered > housing {
+            let at = unsafe { rt.quad(screen, rt.sel("frame")) }
+            housing = covered
+            top = at.y + at.h
+            let _ = unsafe { rt.ff(b.win, rt.sel("setFrameOrigin:"), at.x + 100, at.y + 100) }
+        }
+    }
+    if housing == 0 {
+        print("left out: no screen here has a camera housing")
+        return
+    }
+    // A plain window, then one whose content goes under its title bar.
+    for (name, style) in [("a plain window", u64(15)), ("content under the title bar", u64(15 | 0x8000))] {
+        b.r.check("full screen beside a camera housing: $name") {
+            let _ = b.m.rt.sendU(b.win, "setStyleMask:", style)
+            b.app.runFor(200ms)
+            let before = (b.app.window.width, b.app.window.height)
+            b.app.setFullScreen(true)
+            b.app.runFor(3s)
+            let d = b.app.window.deviceFacts
+            let frame = unsafe { rt.quad(b.win, rt.sel("frame")) }
+            let above = f32(top - frame.y - frame.h)
+            let title = (b.app.window.find(byText("Settings")).first() ?? fail("no title")).bounds.y
+            print("  the housing is $housing high; the window is $above under the top, ${d.width}x${d.height}, its safe area ${d.safeArea.top}, its content at $title")
+            b.r.that(b.app.fullScreen, "not in full screen")
+            b.r.that(d.width > before.0 and d.height > before.1, "the window did not grow")
+            b.r.that(above + d.safeArea.top >= housing, "the safe area leaves ${above + d.safeArea.top} of $housing")
+            b.r.that(above + title >= housing, "the content is behind the housing")
+            b.app.setFullScreen(false)
+            b.app.runFor(3s)
+            b.r.that(not b.app.fullScreen, "still in full screen")
+            b.r.that((b.app.window.width, b.app.window.height) == before, "the window came back ${b.app.window.width}x${b.app.window.height}")
+        }
+    }
+    let _ = rt.sendU(b.win, "setStyleMask:", 15)
+}
+
 fun checkEmbedding(b: Bench) {
     let rt = b.m.rt
     b.r.check("a native view stays over its element, under it hides, and is given back") {
@@ -873,11 +922,12 @@ fun main(): Result<Unit> {
         ("embedding", checkEmbedding),
         ("screens", checkScreens),
         ("window", checkWindow),
+        ("fullscreen", checkFullScreen),
     ]
     for (name, run) in parts {
-        if only == "" or only.split(",").contains(name) {
+        if only == "" and name != "fullscreen" or only.split(",").contains(name) {
             run(b)
-            if name != "window" {
+            if name != "window" and name != "fullscreen" {
                 checkQuiet(b)
             }
         }
