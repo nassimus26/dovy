@@ -70,6 +70,15 @@ pub fun drawWhileBusy(stage: Stage, layer: Int) {
     hand?.close()
 }
 
+/// The address of an object, for a fiber that may not hold it.
+pub fun addressOf(obj: Id): Int = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<Ptr<Unit>?>().write(obj)
+    let n = s.cast<i64>().read()
+    free(s)
+    Int(n)
+}
+
 // The object at an address.
 internal fun idAt(address: Int): Id = unsafe {
     let s = calloc(1, 8) ?? fail("out of memory")

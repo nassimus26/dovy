@@ -12,8 +12,8 @@
 // the frames, Metal on the view's own CAMetalLayer, the reference
 // rasterizer as the layer's contents when Metal fails.
 
-import ui.{utf16Count, GesturePhase, Window, InputEvent, Key, KeyMods, AmbientRoot, Device, PointerKind, Insets, Image, Op, Rect, displayList, pixelSide}
-import uimetal.{Objc, Id, Gpu, Renderer, Surface, Target, Pair, Quad, SendO, SendOO, SendOOO, SendOOOO, SendB, SendS, SendFFFF, GetF, GetQuad, Lookup, loadObjc}
+import ui.{utf16Count, GesturePhase, Window, InputEvent, Key, KeyMods, AmbientRoot, Device, PointerKind, Insets, Image, Op, Rect, displayList, pixelSide, Stage, HeldFrame, hold, catchUp}
+import uimetal.{Objc, Id, Gpu, Renderer, Surface, Target, Pair, Quad, SendO, SendOO, SendOOO, SendOOOO, SendB, SendS, SendFFFF, GetF, GetQuad, Lookup, loadObjc, addressOf, drawWhileBusy}
 import os
 import time.{Instant}
 
@@ -490,6 +490,13 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
     pub var keyboard: f32 = 0
     internal var sized: Bool = false
     internal var background: Bool = false
+    // What draws while the program is busy: the last frame when something
+    // in it moves by itself, and whether it drew since the clock last moved.
+    internal var held: HeldFrame? = null
+    internal var heldAt: Int = 0
+    internal var stage: Stage? = null
+    internal var standIn: TaskScope? = null
+    internal var carriedOn: Bool = false
     internal var keyboardShown: Bool = false
     internal var view: Id = null
     internal var link: Id = null
@@ -524,6 +531,46 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
     pub get renderer: String = if metal != null { "metal" } else { "cpu" }
 
     internal fun handle(n: Note) {
+        match n {
+            // The program answers these: the frame's own beat lends only
+            // its clock, since it draws.
+            Touch(_, _, _) | Pinch(_, _, _, _) | Pan(_, _, _, _, _) | LongPress(_, _) | Text(_) | Backspace -> self.lent { self.take(n) }
+            else -> self.take(n)
+        }
+    }
+
+    // Runs `body`, which may call the program: when it is long, another
+    // fiber keeps what moves by itself moving (30.3), as in the macOS shell.
+    internal fun lent(body: () -> Unit) {
+        let f = held
+        if f == null or metal == null or background {
+            body()
+            return
+        }
+        let st = stage ?? self.startStandIn()
+        let before = st.frames
+        st.hold(f, heldAt, __monotonicNanos(), scale)
+        body()
+        let _ = st.rejoin()
+        if st.frames > before {
+            carriedOn = true
+        }
+    }
+
+    internal fun startStandIn(): Stage {
+        let st = Stage()
+        let scope = TaskScope()
+        let layer = addressOf(rt.send(view, "layer"))
+        scope.spawn { drawWhileBusy(st, layer) }
+        stage = st
+        standIn = scope
+        return st
+    }
+
+    /// Frames shown while the program's own code was busy.
+    pub get carriedFrames: Int = stage?.frames ?? 0
+
+    internal fun take(n: Note) {
         match n {
             Touch(phase, x, y) -> {
                 ui.send(if phase == 0 then InputEvent.PointerDown(x, y) else if phase == 1 then InputEvent.PointerMove(x, y) else InputEvent.PointerUp(x, y))
@@ -636,6 +683,11 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
     }
 
     internal fun stopMetal() {
+        held = null
+        stage?.close()
+        standIn?.close()
+        stage = null
+        standIn = null
         metal?.close()
         metal = null
         surface?.close()
@@ -649,8 +701,17 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
         let now = Instant.now()
         let step = now - lastTick
         lastTick = now
-        ui.tick(if step > 100ms then 100ms else step)
-        ui.settle()
+        self.lent {
+            // A pause of the program holds animations, unless they went on.
+            if carriedOn and step > 100ms {
+                ui.catchUp(step - 16ms)
+                ui.tick(16ms)
+            } else {
+                ui.tick(if step > 100ms then 100ms else step)
+            }
+            carriedOn = false
+            ui.settle()
+        }
         if Instant.now() - lastBlink >= 530ms {
             lastBlink = Instant.now()
             caretShown = not caretShown
@@ -677,6 +738,8 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
             match r.present(s, ops, scale) {
                 Ok(true) -> {
                     presented += 1
+                    held = ui.hold(ops)
+                    heldAt = __monotonicNanos()
                 }
                 Ok(false) -> {
                     drawnFrame = -1

@@ -5667,6 +5667,23 @@ what reads them elsewhere (an event tap) needs a permission. It is a change of
 the whole macOS shell, whose text input and accessibility answer AppKit at
 once from the window's tree.
 
+Checks `claude/ui-complex-scripts` still needs, off the owner's Mac:
+
+- iOS: `ui/shell-ios/sim-check.sh`. The iOS shell now carries spinners and
+  animated values on while the program is busy, as the macOS one does; it has
+  only been through `dovy check`. The script fails unless the example's
+  spinner turned while a press kept the program busy. Remove this line, and
+  name iOS in 30.3 and in the renderer's row, once it passes.
+- macOS: `ui/shell-macos/check.sh` whole, and the tests of `ui/metal` and
+  `ui/shell-macos`: `addressOf` moved from the shell to `ui/metal` after the
+  last run (the `gliding` part passed on Metal and on the CPU before it).
+- Linux and Windows: the tests of `ui/core`, `ui/shell-linux`,
+  `ui/shell-web`, `ui/vulkan` and `ui/d3d12`, and the size of a small web
+  program: the shaper and its table of categories are in every program that
+  draws text.
+- Malayalam: `ui/core/tools/compare_shaping.sh` with a TrueType font that has
+  `mlm2` in its GSUB.
+
 Indic, Khmer and Myanmar shaping is on `claude/ui-complex-scripts` (made on
 `release-0.5.7`, kept out of 0.5.7, for 0.6). `ui/core/tools/compare_shaping.sh
 FONT WORDS` compares it with `hb-shape`; the words come from

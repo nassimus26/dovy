@@ -25,14 +25,6 @@ internal fun idFrom(address: Int): Id = unsafe {
     p
 }
 
-internal fun addressOf(obj: Id): Int = unsafe {
-    let s = calloc(1, 8) ?? fail("out of memory")
-    s.cast<Ptr<Unit>?>().write(obj)
-    let n = s.cast<i64>().read()
-    free(s)
-    Int(n)
-}
-
 extend AppWindow {
     // Puts each embedded view over its element, at its size, and hides
     // those whose element is not shown.
