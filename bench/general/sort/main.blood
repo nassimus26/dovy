@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// sort in Blood, written as main.dovy is, with the standard stable sort.
+
+namespace bench
+
+@derive(Copy)
+priv struct Record { id: i64, score: i64 }
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let size = size_arg()
+    let x: i64 = 1
+    let records: Vec<Record> = []
+    let numbers: Vec<i64> = []
+    for i in 0..size {
+        x = x * 48271 % 2147483647
+        records.push(Record { id: i, score: x % 1000 })
+        numbers.push(x)
+    }
+    let by_score = records.clone()
+    by_score.sort_by_key { r => r.score }
+    let check: i64 = 0
+    for r in by_score { check = (check * 31 + r.id) % 1000000007 }
+    let sorted = numbers.clone()
+    sorted.sort()
+    let n = sorted.len()
+    std.sys.Stdio.write_out("$check ${sorted[0]} ${sorted[n / 2]} ${sorted[n - 1]}\n")?
+}

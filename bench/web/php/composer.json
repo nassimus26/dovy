@@ -1,0 +1,7 @@
+{
+    "name": "bench/web",
+    "license": "MIT",
+    "require": {
+        "workerman/workerman": "^5.1"
+    }
+}

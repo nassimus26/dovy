@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// matmul in Blood at its best: four turns of the middle loop at once, four
+// columns at a time.
+
+namespace bench
+
+// Four rows of `b` at a time, so that a row of `c` is read and written once
+// for the four.
+priv fn add_rows(mut c: [f64], x: [f64; 4], b: [f64]) {
+    let n = c.len()
+    let x0 = std.simd.f64x4.splat(x[0])
+    let x1 = std.simd.f64x4.splat(x[1])
+    let x2 = std.simd.f64x4.splat(x[2])
+    let x3 = std.simd.f64x4.splat(x[3])
+    let b0 = b[0..n]
+    let b1 = b[n..2 * n]
+    let b2 = b[2 * n..3 * n]
+    let b3 = b[3 * n..4 * n]
+    let j: u64 = 0
+    while j + 4 <= n {
+        let v = std.simd.f64x4.load_slice(c, j)
+        v = std.simd.f64x4.fma(x0, std.simd.f64x4.load_slice(b0, j), v)
+        v = std.simd.f64x4.fma(x1, std.simd.f64x4.load_slice(b1, j), v)
+        v = std.simd.f64x4.fma(x2, std.simd.f64x4.load_slice(b2, j), v)
+        v = std.simd.f64x4.fma(x3, std.simd.f64x4.load_slice(b3, j), v)
+        std.simd.f64x4.store_slice(v, mut c, j)
+        j += 4
+    }
+    while j < n {
+        c[j] += x[0] * b0[j] + x[1] * b1[j] + x[2] * b2[j] + x[3] * b3[j]
+        j += 1
+    }
+}
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let n = size_arg().to_u64()
+    let a: Vec<f64> = Vec.from_fn(n * n) { i => (i % 7 + 1).to_f64() }
+    let b: Vec<f64> = Vec.from_fn(n * n) { i => (i % 5).to_f64() - 1.0 }
+    let c: Vec<f64> = Vec.filled(n * n, 0.0)
+    for i in 0..n {
+        let out = c.slice_mut(i * n, (i + 1) * n)
+        let k: u64 = 0
+        while k + 4 <= n {
+            let at = i * n + k
+            add_rows(mut out, [a[at], a[at + 1], a[at + 2], a[at + 3]], b[k * n..(k + 4) * n])
+            k += 4
+        }
+        while k < n {
+            let x = a[i * n + k]
+            let row = b[k * n..(k + 1) * n]
+            for j in 0..n { out[j] += x * row[j] }
+            k += 1
+        }
+    }
+    let sum: f64 = 0.0
+    for v in c { sum += v }
+    let trace: f64 = 0.0
+    for i in 0..n { trace += c[i * n + i] }
+    std.sys.Stdio.write_out("${sum.to_i64()} ${trace.to_i64()}\n")?
+}

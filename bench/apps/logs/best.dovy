@@ -1,0 +1,141 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// logs at its best: each line is read once, from field to field, without a
+// list of its fields.
+
+const SIZE: Int = 1000
+
+class Route(pub let name: String) {
+    pub var count: Int = 0
+    pub var errors: Int = 0
+    pub var total: Int = 0
+    pub var worst: Int = 0
+}
+
+fun two(n: Int): String = if n < 10 { "0$n" } else { "$n" }
+
+fun log(size: Int): String {
+    let methods = ["GET", "GET", "GET", "POST", "PUT", "DELETE"]
+    let paths = ["/api/users", "/api/orders", "/api/items", "/api/carts", "/static/app.js", "/health"]
+    let text = StringBuilder()
+    var x = 1
+    for i in 0..<size {
+        x = x * 48271 % 2147483647
+        let second = i * 86400 / size
+        let path = paths[x / 120 % 6]
+        let roll = x / 7 % 100
+        let status = if roll < 90 { 200 } else if roll < 94 { 404 } else if roll < 97 { 500 } else { 503 }
+        let micros = 100 + x / 3 % 5000 + (if status >= 500 { 20000 } else { 0 })
+        text.append("2026-12-11T${two(second / 3600)}:${two(second / 60 % 60)}:${two(second % 60)}Z host-${x % 20} ")
+        text.append(methods[x / 20 % 6])
+        text.append(" ")
+        text.append(path)
+        if path.startsWith("/api/") {
+            text.append("/${x / 720 % 100000}")
+        }
+        text.append(" $status $micros\n")
+    }
+    return text.build()
+}
+
+/// The place after the first `byte` from `from` on.
+fun after(text: String, from: Int, byte: Int): Int {
+    var at = from
+    while Int(text.byteAt(at)) != byte {
+        at += 1
+    }
+    return at + 1
+}
+
+fun main() {
+    let text = log(SIZE)
+    var routes: Map<String, Route> = Map()
+    var hosts: Map<String, Int> = Map()
+    var hours: List<Int> = []
+    for _ in 0..<24 {
+        hours.add(0)
+    }
+    var latencies: List<Int> = []
+    var errors = 0
+    let bytes = text.byteCount
+    var line = 0
+    while line < bytes {
+        // The host is after the time, which is 20 bytes long.
+        let method = after(text, line + 21, 32)
+        let path = after(text, method, 32)
+        let end = after(text, path, 32)
+        // An id after two names makes the path a route.
+        var third = path + 1
+        var slashes = 0
+        while third < end {
+            if text.byteAt(third) == 47 {
+                slashes += 1
+                if slashes == 2 {
+                    break
+                }
+            }
+            third += 1
+        }
+        let key = if third < end {
+            "${text.slice(StrIndex(method), StrIndex(third))}/:id"
+        } else {
+            text.slice(StrIndex(method), StrIndex(end - 1))
+        }
+        var at = end
+        var status = 0
+        while text.byteAt(at) != 32 {
+            status = status * 10 + Int(text.byteAt(at)) - 48
+            at += 1
+        }
+        at += 1
+        var micros = 0
+        while text.byteAt(at) != 10 {
+            micros = micros * 10 + Int(text.byteAt(at)) - 48
+            at += 1
+        }
+        let known = routes[key]
+        let route = if known != null { known } else { Route(key) }
+        if known == null {
+            routes[key] = route
+        }
+        route.count += 1
+        route.total += micros
+        if micros > route.worst {
+            route.worst = micros
+        }
+        if status >= 500 {
+            route.errors += 1
+            errors += 1
+            let host = text.slice(StrIndex(line + 21), StrIndex(method - 1))
+            hosts[host] = (hosts[host] ?? 0) + 1
+        }
+        let hour = Int(text.byteAt(line + 11)) * 10 + Int(text.byteAt(line + 12)) - 528
+        hours[hour] = hours[hour] + 1
+        latencies.add(micros)
+        line = at + 1
+    }
+    let sorted = latencies.sorted()
+    print("${sorted.count} ${routes.count} $errors ${sorted[sorted.count / 2]} ${sorted[sorted.count * 99 / 100]}")
+    let busiest = routes.values.sortedWith { a, b ->
+        if a.count != b.count { b.count - a.count } else if a.name < b.name { -1 } else { 1 }
+    }
+    for r in busiest.take(5) {
+        print("${r.name} ${r.count} ${r.errors} ${r.total / r.count} ${r.worst}")
+    }
+    var worstHost = ""
+    var worstCount = 0
+    for (host, n) in hosts {
+        if n > worstCount or (n == worstCount and host < worstHost) {
+            worstHost = host
+            worstCount = n
+        }
+    }
+    var hour = 0
+    for h in 0..<24 {
+        if hours[h] > hours[hour] {
+            hour = h
+        }
+    }
+    print("$worstHost $worstCount $hour ${hours[hour]}")
+}

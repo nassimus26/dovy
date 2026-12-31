@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// stencil in Blood: two Vec<Vec<f64>>, the same loops, the rows borrowed
+// once for the inner loop, as the Rust program is.
+
+namespace bench
+
+priv fn relax(up: [f64], here: [f64], down: [f64], mut out: [f64]) {
+    for j in 1..(here.len() - 1) {
+        out[j] = (up[j] + down[j] + here[j - 1] + here[j + 1] + here[j]) * 0.2
+    }
+}
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let n = size_arg().to_u64()
+    let grid: Vec<Vec<f64>> = []
+    let next: Vec<Vec<f64>> = []
+    for i in 0..n {
+        let row: Vec<f64> = Vec.from_fn(n) { j => ((i * 31 + j * 17) % 10).to_f64() }
+        grid.push(row)
+        next.push(Vec.filled(n, 0.0))
+    }
+    for _ in 0..20 {
+        for i in 1..(n - 1) {
+            relax(grid[i - 1], grid[i], grid[i + 1], mut next[i])
+        }
+        std.mem.swap(mut grid, mut next)
+    }
+    let sum: f64 = 0.0
+    for row in grid {
+        for v in row { sum += v }
+    }
+    std.sys.Stdio.write_out("$sum\n${grid[n / 2][n / 2]}\n")?
+}

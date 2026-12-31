@@ -17,17 +17,17 @@ fn log(size: i64) ![]u8 {
     var x: i64 = 1;
     var i: i64 = 0;
     while (i < size) : (i += 1) {
-        x = @mod(x * 48271, 2147483647);
+        x = @rem(x * 48271, 2147483647);
         const second = @divTrunc(i * 86400, size);
-        const path = paths[@intCast(@mod(@divTrunc(x, 120), 6))];
-        const roll = @mod(@divTrunc(x, 7), 100);
+        const path = paths[@intCast(@rem(@divTrunc(x, 120), 6))];
+        const roll = @rem(@divTrunc(x, 7), 100);
         const status: i64 = if (roll < 90) 200 else if (roll < 94) 404 else if (roll < 97) 500 else 503;
-        const micros = 100 + @mod(@divTrunc(x, 3), 5000) + @as(i64, if (status >= 500) 20000 else 0);
-        try text.print(gpa, "2026-12-11T{d:0>2}:{d:0>2}:{d:0>2}Z host-{d} ", .{ @as(u64, @intCast(@divTrunc(second, 3600))), @as(u64, @intCast(@mod(@divTrunc(second, 60), 60))), @as(u64, @intCast(@mod(second, 60))), @mod(x, 20) });
-        try text.appendSlice(gpa, methods[@intCast(@mod(@divTrunc(x, 20), 6))]);
+        const micros = 100 + @rem(@divTrunc(x, 3), 5000) + @as(i64, if (status >= 500) 20000 else 0);
+        try text.print(gpa, "2026-12-11T{d:0>2}:{d:0>2}:{d:0>2}Z host-{d} ", .{ @as(u64, @intCast(@divTrunc(second, 3600))), @as(u64, @intCast(@rem(@divTrunc(second, 60), 60))), @as(u64, @intCast(@rem(second, 60))), @rem(x, 20) });
+        try text.appendSlice(gpa, methods[@intCast(@rem(@divTrunc(x, 20), 6))]);
         try text.append(gpa, ' ');
         try text.appendSlice(gpa, path);
-        if (std.mem.startsWith(u8, path, "/api/")) try text.print(gpa, "/{d}", .{@mod(@divTrunc(x, 720), 100000)});
+        if (std.mem.startsWith(u8, path, "/api/")) try text.print(gpa, "/{d}", .{@rem(@divTrunc(x, 720), 100000)});
         try text.print(gpa, " {d} {d}\n", .{ status, micros });
     }
     return text.items;

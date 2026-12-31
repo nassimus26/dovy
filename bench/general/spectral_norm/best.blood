@@ -1,0 +1,88 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spectral-norm in Blood at its best: four columns of a row at a time.
+
+namespace bench
+
+priv fn times(v: [f64], mut out: [f64]) {
+    let one = std.simd.f64x4.splat(1.0)
+    let half = std.simd.f64x4.splat(0.5)
+    let four = std.simd.f64x4.splat(4.0)
+    let n = v.len()
+    for i in 0..n {
+        let row = std.simd.f64x4.splat(i.to_f64())
+        let column = std.simd.f64x4.from_array([0.0, 1.0, 2.0, 3.0])
+        let sum = std.simd.f64x4.splat(0.0)
+        let j: u64 = 0
+        while j + 4 <= n {
+            let d = row + column
+            let a = d * (d + one) * half + row + one
+            sum = sum + std.simd.f64x4.load_slice(v, j) / a
+            column = column + four
+            j += 4
+        }
+        let total: f64 = 0.0
+        for x in std.simd.f64x4.to_array(sum) { total += x }
+        while j < n {
+            total += v[j] / ((i + j) * (i + j + 1) / 2 + i + 1).to_f64()
+            j += 1
+        }
+        out[i] = total
+    }
+}
+
+priv fn times_transposed(v: [f64], mut out: [f64]) {
+    let one = std.simd.f64x4.splat(1.0)
+    let half = std.simd.f64x4.splat(0.5)
+    let four = std.simd.f64x4.splat(4.0)
+    let n = v.len()
+    for i in 0..n {
+        let row = std.simd.f64x4.splat(i.to_f64())
+        let column = std.simd.f64x4.from_array([0.0, 1.0, 2.0, 3.0])
+        let sum = std.simd.f64x4.splat(0.0)
+        let j: u64 = 0
+        while j + 4 <= n {
+            let d = row + column
+            let a = d * (d + one) * half + column + one
+            sum = sum + std.simd.f64x4.load_slice(v, j) / a
+            column = column + four
+            j += 4
+        }
+        let total: f64 = 0.0
+        for x in std.simd.f64x4.to_array(sum) { total += x }
+        while j < n {
+            total += v[j] / ((i + j) * (i + j + 1) / 2 + j + 1).to_f64()
+            j += 1
+        }
+        out[i] = total
+    }
+}
+
+priv fn times_ata(v: [f64], mut out: [f64], mut tmp: [f64]) {
+    times(v, mut tmp)
+    times_transposed(tmp, mut out)
+}
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let n = size_arg().to_u64()
+    let u: Vec<f64> = Vec.filled(n, 1.0)
+    let v: Vec<f64> = Vec.filled(n, 0.0)
+    let tmp: Vec<f64> = Vec.filled(n, 0.0)
+    for _ in 0..10 {
+        times_ata(u, mut v, mut tmp)
+        times_ata(v, mut u, mut tmp)
+    }
+    let vbv: f64 = 0.0
+    let vv: f64 = 0.0
+    for i in 0..n {
+        vbv += u[i] * v[i]
+        vv += v[i] * v[i]
+    }
+    std.sys.Stdio.write_out("${(vbv / vv).sqrt()}\n")?
+}

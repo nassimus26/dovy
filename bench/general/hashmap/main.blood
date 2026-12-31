@@ -1,0 +1,31 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// hashmap in Blood, written as main.dovy is, with the standard Map.
+
+namespace bench
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let size = size_arg()
+    let range = size / 2 + 1
+    let counts: Map<i64, i64> = Map.new()
+    let x: i64 = 1
+    for _ in 0..size {
+        x = x * 48271 % 2147483647
+        counts.update_or_insert(x % range, { => 1 }, { mut n => n += 1 })
+    }
+    let hits: i64 = 0
+    let total: i64 = 0
+    for k in 0..range {
+        if counts.get_view(k) is .Some(c) {
+            hits += 1
+            total += c * k % 1000
+        }
+    }
+    std.sys.Stdio.write_out("${counts.len()} $hits $total\n")?
+}

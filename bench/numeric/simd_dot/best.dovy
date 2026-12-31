@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The dot product at its best: four vectors of 8 lanes, each with its own
+// running sum, so that a multiply and add starts every cycle, and one
+// rounding for the two (`fma`). The runner writes the length into `SIZE`.
+
+const SIZE: Int = 1000
+
+fun dot(a: List<f32>, b: List<f32>): f32 {
+    require(a.count == b.count)
+    let zero: Simd<f32, 8> = Simd.splat(0.0)
+    var s0 = zero
+    var s1 = zero
+    var s2 = zero
+    var s3 = zero
+    var i = 0
+    while i + 32 <= a.count {
+        s0 = Simd<f32, 8>.load(a, i).fma(Simd.load(b, i), s0)
+        s1 = Simd<f32, 8>.load(a, i + 8).fma(Simd.load(b, i + 8), s1)
+        s2 = Simd<f32, 8>.load(a, i + 16).fma(Simd.load(b, i + 16), s2)
+        s3 = Simd<f32, 8>.load(a, i + 24).fma(Simd.load(b, i + 24), s3)
+        i += 32
+    }
+    while i < a.count {
+        s0 = Simd<f32, 8>.loadPartial(a, i).fma(Simd.loadPartial(b, i), s0)
+        i += 8
+    }
+    return (s0 + s1 + (s2 + s3)).sum()
+}
+
+fun main() {
+    let a: List<f32> = List.generate(SIZE) { f32(it % 7) * 0.5 }
+    let b: List<f32> = List.generate(SIZE) { f32(it % 5) * 0.25 }
+    var total = 0.0
+    for _ in 0..<200 {
+        total += f64(dot(a, b))
+    }
+    print(total)
+}

@@ -1,0 +1,8 @@
+{
+  "name": "web",
+  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "dependencies": {
+    "postgres": "4.4.0"
+  }
+}

@@ -1,0 +1,7 @@
+node_modules
+vendor
+__pycache__
+target
+.zig-cache
+zig-pkg
+mk/src/gen

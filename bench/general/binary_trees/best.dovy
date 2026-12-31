@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// binary-trees at its best: the nodes of a tree live side by side in one
+// list and name their children by position, so a tree is made without an
+// allocation for each node and let go all at once. Every tree is still made
+// node by node and walked link by link. The other languages do the same
+// where they can; PHP and Python leave their nodes to the garbage collector.
+
+const SIZE: Int = 10
+
+value Node(left: Int, right: Int)
+
+fun make(pool: inout List<Node>, depth: Int): Int {
+    let node = if depth == 0 {
+        Node(-1, -1)
+    } else {
+        let left = make(&pool, depth - 1)
+        Node(left, make(&pool, depth - 1))
+    }
+    pool.add(node)
+    pool.count - 1
+}
+
+fun check(pool: List<Node>, at: Int): Int {
+    let node = pool[at]
+    var n = 1
+    if node.left >= 0 {
+        n += check(pool, node.left)
+    }
+    if node.right >= 0 {
+        n += check(pool, node.right)
+    }
+    n
+}
+
+fun tree(pool: inout List<Node>, depth: Int): Int {
+    pool.clear()
+    let root = make(&pool, depth)
+    check(pool, root)
+}
+
+fun main() {
+    let maxDepth = if SIZE < 6 { 6 } else { SIZE }
+    var pool: List<Node> = []
+    print("stretch tree of depth ${maxDepth + 1}\t check: ${tree(&pool, maxDepth + 1)}")
+    var longPool: List<Node> = []
+    let longLived = make(&longPool, maxDepth)
+    for depth in (4..maxDepth).step(2) {
+        let iterations = 1 << (maxDepth - depth + 4)
+        var total = 0
+        for _ in 0..<iterations {
+            total += tree(&pool, depth)
+        }
+        print("$iterations\t trees of depth $depth\t check: $total")
+    }
+    print("long lived tree of depth $maxDepth\t check: ${check(longPool, longLived)}")
+}

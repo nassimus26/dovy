@@ -1,0 +1,271 @@
+// Copyright (c) 2001-2010, Purdue University. All rights reserved.
+// Copyright (C) 2015 Apple Inc. All rights reserved.
+// Copyright (c) 2026 Nassim MOUALEK (the changes that README.md lists)
+// SPDX-License-Identifier: BSD-3-Clause (see LICENSE beside this file)
+
+// CD in Blood: main.dovy says what it is. The nodes of a tree live in a
+// vector and know each other by their number.
+
+namespace bench
+
+const AIRCRAFT: u64 = 500
+const FRAMES: u64 = 200
+const NONE: u64 = 0xFFFFFFFF
+const MAX_X: f64 = 1000.0
+const MAX_Y: f64 = 1000.0
+const MAX_Z: f64 = 10.0
+const RADIUS: f64 = 1.0
+const VOXEL: f64 = 2.0
+
+@derive(Copy)
+priv struct Vec3 { x: f64, y: f64, z: f64 }
+
+priv fn Vec3.plus(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+
+priv fn Vec3.minus(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+
+priv fn Vec3.times(a: Vec3, k: f64) -> Vec3 { Vec3 { x: a.x * k, y: a.y * k, z: a.z * k } }
+
+priv fn Vec3.dot(a: Vec3, b: Vec3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+@derive(Copy)
+priv struct Motion { sign: u64, start: Vec3, end: Vec3 }
+
+@derive(Copy)
+priv struct Node { x: f64, y: f64, left: u64, right: u64, parent: u64, red: bool }
+
+/// A red-black tree, whose keys are points. Its nodes are known by the order
+/// in which they came.
+priv struct Tree { nodes: Vec<Node>, root: u64 }
+
+priv fn new_tree() -> Tree { Tree { nodes: Vec.new(), root: NONE } }
+
+priv fn Tree.clear(mut t: Tree) {
+    t.nodes.clear()
+    t.root = NONE
+}
+
+priv fn Tree.replace(mut t: Tree, x: u64, y: u64) {
+    let p = t.nodes[x].parent
+    t.nodes[y].parent = p
+    if p == NONE {
+        t.root = y
+    } else if t.nodes[p].left == x {
+        t.nodes[p].left = y
+    } else {
+        t.nodes[p].right = y
+    }
+    t.nodes[x].parent = y
+}
+
+priv fn Tree.rotate_left(mut t: Tree, x: u64) {
+    let y = t.nodes[x].right
+    let inner = t.nodes[y].left
+    t.nodes[x].right = inner
+    if inner != NONE { t.nodes[inner].parent = x }
+    t.replace(x, y)
+    t.nodes[y].left = x
+}
+
+priv fn Tree.rotate_right(mut t: Tree, x: u64) {
+    let y = t.nodes[x].left
+    let inner = t.nodes[y].right
+    t.nodes[x].left = inner
+    if inner != NONE { t.nodes[inner].parent = x }
+    t.replace(x, y)
+    t.nodes[y].right = x
+}
+
+/// The node of a key, which is a new one if it is the last.
+priv fn Tree.insert(mut t: Tree, x: f64, y: f64) -> u64 {
+    let parent = NONE
+    let at = t.root
+    let before = false
+    while at != NONE {
+        let n = t.nodes[at]
+        if x == n.x && y == n.y { return at }
+        parent = at
+        before = x < n.x || (x == n.x && y < n.y)
+        at = if before { n.left } else { n.right }
+    }
+    let made = t.nodes.len()
+    t.nodes.push(Node { x, y, left: NONE, right: NONE, parent, red: true })
+    if parent == NONE {
+        t.root = made
+    } else if before {
+        t.nodes[parent].left = made
+    } else {
+        t.nodes[parent].right = made
+    }
+    t.balance(made)
+    made
+}
+
+priv fn Tree.balance(mut t: Tree, made: u64) {
+    let x = made
+    while x != t.root && t.nodes[t.nodes[x].parent].red {
+        let p = t.nodes[x].parent
+        let g = t.nodes[p].parent
+        let on_left = p == t.nodes[g].left
+        let uncle = if on_left { t.nodes[g].right } else { t.nodes[g].left }
+        if uncle != NONE && t.nodes[uncle].red {
+            t.nodes[p].red = false
+            t.nodes[uncle].red = false
+            t.nodes[g].red = true
+            x = g
+            continue
+        }
+        if on_left {
+            if x == t.nodes[p].right {
+                x = p
+                t.rotate_left(x)
+            }
+        } else if x == t.nodes[p].left {
+            x = p
+            t.rotate_right(x)
+        }
+        let up = t.nodes[x].parent
+        t.nodes[up].red = false
+        t.nodes[g].red = true
+        if on_left { t.rotate_right(g) } else { t.rotate_left(g) }
+    }
+    let root = t.root
+    t.nodes[root].red = false
+}
+
+/// When a motion on one axis is near [v, v + VOXEL], in frames.
+@derive(Copy)
+priv struct Span { near: bool, low: f64, high: f64 }
+
+priv fn span_on(v: f64, start: f64, speed: f64) -> Span {
+    let r = RADIUS / 2.0
+    if speed == 0.0 {
+        return Span { near: v <= start + r && start - r <= v + VOXEL, low: -1.0e300, high: 1.0e300 }
+    }
+    let a = (v - r - start) / speed
+    let b = (v + VOXEL + r - start) / speed
+    let low = if speed < 0.0 { b } else { a }
+    let high = if speed < 0.0 { a } else { b }
+    Span { near: low <= 1.0 && high >= 0.0, low, high }
+}
+
+priv fn in_voxel(x: f64, y: f64, m: Motion) -> bool {
+    if x > MAX_X || x < 0.0 || y > MAX_Y || y < 0.0 { return false }
+    let on_x = span_on(x, m.start.x, m.end.x - m.start.x)
+    if !on_x.near { return false }
+    let on_y = span_on(y, m.start.y, m.end.y - m.start.y)
+    on_y.near && on_x.low <= on_y.high && on_y.low <= on_x.high
+}
+
+priv fn voxel_of(x: f64) -> f64 {
+    let v = VOXEL * (x / VOXEL).to_i64().to_f64()
+    if x < 0.0 { v - VOXEL } else { v }
+}
+
+/// The voxels that the motions of a frame go through, and the motions in
+/// each.
+priv struct VoxelMap { voxels: Tree, motions: Vec<Vec<u64>>, seen: Tree }
+
+/// Goes from a voxel to those around it, as long as the motion is in them.
+priv fn VoxelMap.draw(mut map: VoxelMap, x: f64, y: f64, m: Motion) {
+    if !in_voxel(x, y, m) { return }
+    let known = map.seen.nodes.len()
+    if map.seen.insert(x, y) != known { return }
+    let at = map.voxels.insert(x, y)
+    if at == map.motions.len() { map.motions.push(Vec.new()) }
+    map.motions[at].push(m.sign)
+    map.draw(x - VOXEL, y, m)
+    map.draw(x + VOXEL, y, m)
+    map.draw(x, y - VOXEL, m)
+    map.draw(x, y + VOXEL, m)
+    map.draw(x - VOXEL, y - VOXEL, m)
+    map.draw(x - VOXEL, y + VOXEL, m)
+    map.draw(x + VOXEL, y - VOXEL, m)
+    map.draw(x + VOXEL, y + VOXEL, m)
+}
+
+/// Where two aircraft come within RADIUS of each other in a frame, if they
+/// do.
+priv fn meeting(a: Motion, b: Motion) -> Option<Vec3> {
+    let va = a.end.minus(a.start)
+    let vb = b.end.minus(b.start)
+    let apart = a.start.minus(b.start)
+    let speed = va.minus(vb)
+    let qa = speed.dot(speed)
+    if qa == 0.0 {
+        if std.f64.sqrt(apart.dot(apart)) > RADIUS { return .None }
+        return .Some(a.start.plus(b.start).times(0.5))
+    }
+    let qb = 2.0 * apart.dot(speed)
+    let qc = apart.dot(apart) - RADIUS * RADIUS
+    let d = qb * qb - 4.0 * qa * qc
+    if d < 0.0 { return .None }
+    let v1 = (-qb - std.f64.sqrt(d)) / (2.0 * qa)
+    let v2 = (-qb + std.f64.sqrt(d)) / (2.0 * qa)
+    if v1 > 1.0 || v2 < 0.0 { return .None }
+    let v = if v1 <= 0.0 { 0.0 } else { v1 }
+    let w = a.start.plus(va.times(v)).plus(b.start.plus(vb.times(v))).times(0.5)
+    if w.x < 0.0 || w.x > MAX_X || w.y < 0.0 || w.y > MAX_Y || w.z < 0.0 || w.z > MAX_Z { return .None }
+    .Some(w)
+}
+
+priv fn mix(check: u64, n: u64) -> u64 { (check * 31 + n) % 1000000007 }
+
+priv struct Found { count: u64, check: u64, sum: f64 }
+
+/// The meetings of a voxel, after those of the voxels before it.
+priv fn Found.collide(mut f: Found, map: VoxelMap, motions: Vec<Motion>, at: u64) {
+    if at == NONE { return }
+    f.collide(map, motions, map.voxels.nodes[at].left)
+    let n = map.motions[at].len()
+    for i in 0..n {
+        let a = motions[map.motions[at][i]]
+        for j in i + 1..n {
+            let b = motions[map.motions[at][j]]
+            let w = meeting(a, b) ?? continue
+            f.count += 1
+            f.check = mix(mix(f.check, a.sign), b.sign)
+            f.sum += w.x + w.y + w.z
+        }
+    }
+    f.collide(map, motions, map.voxels.nodes[at].right)
+}
+
+priv fn Found.simulate(mut f: Found) {
+    let state = new_tree()
+    let positions: Vec<Vec3> = Vec.new()
+    let motions: Vec<Motion> = Vec.with_capacity(AIRCRAFT)
+    let map = VoxelMap { voxels: new_tree(), motions: Vec.new(), seen: new_tree() }
+    for frame in 0..FRAMES {
+        let time = frame.to_f64() / 10.0
+        let even = std.f64.cos(time) * 2.0
+        let odd = std.f64.sin(time) * 2.0
+        motions.clear()
+        for i in 0..AIRCRAFT {
+            let across = if i % 2 == 0 { even } else { odd }
+            let now = Vec3 { x: time, y: across + ((i - i % 2) * 3).to_f64(), z: 10.0 }
+            let at = state.insert(i.to_f64(), 0.0)
+            if at == positions.len() { positions.push(now) }
+            motions.push(Motion { sign: i, start: positions[at], end: now })
+            positions[at] = now
+        }
+        map.voxels.clear()
+        for i in 0..map.motions.len() { map.motions[i].clear() }
+        for m in motions {
+            map.seen.clear()
+            map.draw(voxel_of(m.start.x), voxel_of(m.start.y), m)
+        }
+        f.collide(map, motions, map.voxels.root)
+    }
+}
+
+priv fn size_arg() -> u64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_u64(args[0]) ?? 1 } else { 1 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let found = Found { count: 0, check: 0, sum: 0.0 }
+    for _ in 0..size_arg() { found.simulate() }
+    std.sys.Stdio.write_out("${found.count} ${found.check} ${(found.sum * 1000.0).to_i64()}\n")?
+}

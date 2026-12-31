@@ -1,0 +1,116 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// logs in Blood, written as main.dovy is: split, a Map of route structs,
+// a sorted Vec of latencies.
+
+namespace bench
+
+const METHODS: [str; 6] = ["GET", "GET", "GET", "POST", "PUT", "DELETE"]
+const PATHS: [str; 6] = ["/api/users", "/api/orders", "/api/items", "/api/carts", "/static/app.js", "/health"]
+
+priv struct Route { name: str, count: i64, errors: i64, total: i64, worst: i64 }
+
+priv fn push2(mut text: str, n: i64) {
+    std.text.push_u64_pad_start(mut text, n.to_u64(), 2, std.text.Char('0'))
+}
+
+priv fn log(size: i64) -> str {
+    let text = ""
+    let x: i64 = 1
+    for i in 0..size {
+        x = x * 48271 % 2147483647
+        let second = i * 86400 / size
+        let path = PATHS[(x / 120 % 6).to_u64()]
+        let roll = x / 7 % 100
+        let status: i64 = if roll < 90 { 200 } else if roll < 94 { 404 } else if roll < 97 { 500 } else { 503 }
+        let slow: i64 = if status >= 500 { 20000 } else { 0 }
+        let micros = 100 + x / 3 % 5000 + slow
+        text.push("2026-12-11T")
+        push2(mut text, second / 3600)
+        text.push(":")
+        push2(mut text, second / 60 % 60)
+        text.push(":")
+        push2(mut text, second % 60)
+        text.push("Z host-${x % 20} ${METHODS[(x / 20 % 6).to_u64()]} $path")
+        if path.starts_with("/api/") { text.push("/${x / 720 % 100000}") }
+        text.push(" $status $micros\n")
+    }
+    text
+}
+
+priv struct Report {
+    routes: Map<str, Route>
+    hosts: Map<str, i64>
+    hours: [i64; 24]
+    latencies: Vec<i64>
+    errors: i64
+}
+
+priv fn route_key(method: str, path: str) -> str {
+    let parts = std.text.split_views(path, "/")
+    if parts.len() == 4 { "$method /${parts[1]}/${parts[2]}/:id" } else { "$method $path" }
+}
+
+priv fn Report.read(mut report: Report, line: str) {
+    let fields = std.text.split_views(line, " ")
+    let key = route_key(fields[2], fields[3])
+    let status = std.num.parse_i64(fields[4]) ?? 0
+    let micros = std.num.parse_i64(fields[5]) ?? 0
+    let failed: i64 = if status >= 500 { 1 } else { 0 }
+    report.routes.update_or_insert_str(key, { => Route { name: key.clone(), count: 1, errors: failed, total: micros, worst: micros } }, { mut r =>
+        r.count += 1
+        r.total += micros
+        if micros > r.worst { r.worst = micros }
+        r.errors += failed
+    })
+    if status >= 500 {
+        report.errors += 1
+        report.hosts.update_or_insert_str(fields[1], { => 1 }, { mut n => n += 1 })
+    }
+    let hour = std.num.parse_u64(fields[0][11..13]) ?? 0
+    report.hours[hour] += 1
+    report.latencies.push(micros)
+}
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let size = size_arg()
+    let text = log(size)
+    let report = Report { routes: Map.new(), hosts: Map.new(), hours: [0; 24], latencies: [], errors: 0 }
+    for line in std.text.split_views(text, "\n") {
+        if !line.is_empty() { report.read(line) }
+    }
+    report.latencies.sort()
+    let n = report.latencies.len()
+    std.sys.Stdio.write_out("$n ${report.routes.len()} ${report.errors} ${report.latencies[n / 2]} ${report.latencies[n * 99 / 100]}\n")?
+    let busiest: Vec<Route> = []
+    for e in report.routes.values_view() { busiest.push(e.clone()) }
+    busiest.sort_by { a, b =>
+        match b.count.cmp(a.count) {
+            .Equal => a.name.cmp(b.name),
+            o => o,
+        }
+    }
+    for i in 0..std.num.min(busiest.len(), 5) {
+        let r = busiest[i]
+        std.sys.Stdio.write_out("${r.name} ${r.count} ${r.errors} ${r.total / r.count} ${r.worst}\n")?
+    }
+    let worst_host = ""
+    let worst_count: i64 = 0
+    report.hosts.for_each { host, c =>
+        if c > worst_count || (c == worst_count && host < worst_host) {
+            worst_host = host.clone()
+            worst_count = c
+        }
+    }
+    let hour: u64 = 0
+    for h in 0..24 {
+        if report.hours[h] > report.hours[hour] { hour = h }
+    }
+    std.sys.Stdio.write_out("$worst_host $worst_count $hour ${report.hours[hour]}\n")?
+}

@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// binary-trees in Blood at its best: the nodes of a tree live side by side in
+// one Vec and name their children by position, so a tree is let go all at
+// once.
+
+namespace bench
+
+@derive(Copy)
+priv struct Node { left: i32, right: i32 }
+
+priv fn make(mut pool: Vec<Node>, depth: i32) -> i32 {
+    let node = Node { left: -1, right: -1 }
+    if depth > 0 {
+        node.left = make(mut pool, depth - 1)
+        node.right = make(mut pool, depth - 1)
+    }
+    pool.push(node)
+    pool.len().to_i32() - 1
+}
+
+priv fn check(pool: [Node], at: i32) -> i64 {
+    let node = pool[at.to_u64()]
+    let n: i64 = 1
+    if node.left >= 0 { n += check(pool, node.left) }
+    if node.right >= 0 { n += check(pool, node.right) }
+    n
+}
+
+priv fn tree(mut pool: Vec<Node>, depth: i32) -> i64 {
+    pool.clear()
+    let root = make(mut pool, depth)
+    check(pool, root)
+}
+
+priv fn pool_for(depth: i32) -> Vec<Node> {
+    let one: u64 = 1
+    Vec.with_capacity(one << (depth + 1).to_u64())
+}
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let max_depth = std.num.max(size_arg().to_i32(), 6)
+    let pool = pool_for(max_depth + 1)
+    let stretch = tree(mut pool, max_depth + 1)
+    std.sys.Stdio.write_out("stretch tree of depth ${max_depth + 1}\t check: $stretch\n")?
+    let long_pool = pool_for(max_depth)
+    let long_lived = make(mut long_pool, max_depth)
+    let depth: i32 = 4
+    while depth <= max_depth {
+        let one: i64 = 1
+        let iterations = one << (max_depth - depth + 4).to_i64()
+        let total: i64 = 0
+        for _ in 0..iterations {
+            total += tree(mut pool, depth)
+        }
+        std.sys.Stdio.write_out("$iterations\t trees of depth $depth\t check: $total\n")?
+        depth += 2
+    }
+    std.sys.Stdio.write_out("long lived tree of depth $max_depth\t check: ${check(long_pool, long_lived)}\n")?
+}

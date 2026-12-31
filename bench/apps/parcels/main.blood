@@ -1,0 +1,954 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// parcels in Blood: the nine steps of main.dovy. Blood has no trait objects
+// and stores no closure that captures, so the pricing rules and the
+// promotions are enums that `match` takes apart. The nodes of the search
+// tree are boxes, one allocation each. Tasks run on the pool of threads:
+// the tours are shared out among them, and one task follows each parcel.
+
+namespace bench
+
+const ZONES: u64 = 64
+const TARIFFS: u64 = 8
+const TOUR: u64 = 100
+const DEPOTS: u64 = 16
+const LISTED: u64 = 1000
+const MOD: u64 = 1000000007
+const REPORT: str = "parcels.json"
+
+const WORDS: [str; 32] = [
+    "amber", "birch", "cedar", "delta", "ember", "fjord", "grove", "haven",
+    "inlet", "jetty", "knoll", "larch", "maple", "north", "ocean", "prism",
+    "quartz", "ridge", "stone", "thorn", "umber", "vista", "water", "xenon",
+    "yield", "zephyr", "bridge", "castle", "garden", "harbor", "island", "meadow",
+]
+const SERVICES: [str; 4] = ["standard", "express", "night", "bulk"]
+
+@derive(Copy, Eq, Hash)
+priv enum Service { Standard, Express, Night, Bulk }
+
+/// Numbers from a Lehmer generator, the same in every language.
+priv struct Dice { state: u64 }
+
+priv fn Dice.next(mut d: Dice, n: u64) -> u64 {
+    d.state = d.state * 48271 % 2147483647
+    d.state % n
+}
+
+priv fn mix(check: u64, n: u64) -> u64 { (check * 31 + n) % MOD }
+
+// ---------------------------------------------------------------- write
+
+priv fn digit(n: u64) -> u8 { '0' + (n % 10).to_u8() }
+
+priv fn write_orders(size: u64) -> std.bytes.Bytes {
+    let customers = size / 256 + 1
+    let out = std.bytes.Bytes.with_capacity(size * 72 + 64)
+    let dice = Dice { state: 1 }
+    for id in 0..size {
+        let family = WORDS[dice.next(32)]
+        let number = dice.next(customers)
+        let zone = dice.next(ZONES)
+        let grams = 100 + dice.next(29900)
+        let service = SERVICES[dice.next(4)]
+        let x = dice.next(10000)
+        let y = dice.next(10000)
+        let first = WORDS[dice.next(32)]
+        let second = WORDS[dice.next(32)]
+        let box = dice.next(1000)
+        let quoted = dice.next(8) == 0
+        let damage = dice.next(40)
+        out.push_u64(id)
+        out.push_byte(';')
+        out.push_str(family)
+        out.push_byte('-')
+        out.push_u64(number)
+        out.push_byte(';')
+        out.push_u64(if damage == 3 { zone + ZONES } else { zone })
+        out.push_byte(';')
+        out.push_u64(grams / 1000)
+        out.push_byte(if damage == 1 { 'x' } else { '.' })
+        out.push_byte(digit(grams / 100))
+        out.push_byte(digit(grams / 10))
+        out.push_byte(digit(grams))
+        out.push_byte(';')
+        out.push_str(if damage == 2 { "rocket" } else { service })
+        if damage != 0 {
+            out.push_byte(';')
+            out.push_u64(x)
+            out.push_byte(';')
+            out.push_u64(y)
+            out.push_str(if quoted { ";\"" } else { ";" })
+            out.push_str(first)
+            out.push_str(if quoted { " \"\"" } else { " " })
+            out.push_str(second)
+            out.push_str(if quoted { "\"\"; box" } else { " box" })
+            out.push_u64(box)
+            if quoted { out.push_byte('"') }
+        }
+        out.push_byte('\n')
+    }
+    out
+}
+
+// ---------------------------------------------------------------- parse
+
+priv struct Order {
+    customer: str
+    note: str
+    id: u64
+    zone: u64
+    grams: u64
+    x: i64
+    y: i64
+    account: u64
+    service: Service
+}
+
+@derive(Copy)
+priv enum Damage { Missing, BadNumber, BadService, BadZone }
+
+priv fn text_of(s: [u8]) -> str { std.text.from_utf8_slice(s) ?? "" }
+
+/// The end of a field that may not be empty.
+priv fn field_end(s: [u8], from_here: u64) -> u64 fails { Damage } {
+    let i = from_here
+    while s[i] != ';' && s[i] != '\n' { i += 1 }
+    if i == from_here { fail .Missing }
+    i
+}
+
+priv fn number(s: [u8], mut at: u64, end: u8) -> u64 fails { Damage } {
+    let i = at
+    let n: u64 = 0
+    while s[i] >= '0' && s[i] <= '9' {
+        n = n * 10 + (s[i] - '0').to_u64()
+        i += 1
+    }
+    let c = s[i]
+    if i == at { if c == '\n' { fail .Missing } else { fail .BadNumber } }
+    at = i
+    if c != end { fail .BadNumber }
+    at = i + 1
+    n
+}
+
+/// The last field: the rest of the line, or a quoted text.
+priv fn read_note(s: [u8], mut at: u64) -> str {
+    let start = at
+    let i = at
+    if s[i] != '"' {
+        while s[i] != '\n' { i += 1 }
+        at = i
+        return text_of(s[start..i])
+    }
+    let out = ""
+    start += 1
+    i += 1
+    while true {
+        if s[i] == '"' {
+            out.push(text_of(s[start..i]))
+            i += 1
+            if s[i] != '"' { break }
+            start = i
+        }
+        i += 1
+    }
+    at = i
+    out
+}
+
+priv fn read_order(s: [u8], mut at: u64) -> Order fails { Damage } {
+    let id = number(s, mut at, ';')?
+    let end = field_end(s, at)?
+    let customer = text_of(s[at..end])
+    at = if s[end] == ';' { end + 1 } else { end }
+    let zone = number(s, mut at, ';')?
+    if zone >= ZONES { fail .BadZone }
+    let kilos = number(s, mut at, '.')?
+    let rest = number(s, mut at, ';')?
+    end = field_end(s, at)?
+    let service: Service = match text_of(s[at..end]) {
+        "standard" => .Standard
+        "express" => .Express
+        "night" => .Night
+        "bulk" => .Bulk
+        _ => {
+            at = end
+            fail .BadService
+        }
+    }
+    at = if s[end] == ';' { end + 1 } else { end }
+    let x = number(s, mut at, ';')?.to_i64()
+    let y = number(s, mut at, ';')?.to_i64()
+    let note = read_note(s, mut at)
+    Order { customer, note, id, zone, grams: kilos * 1000 + rest, x, y, account: 0, service }
+}
+
+priv fn parse_orders(s: [u8], size: u64) -> Vec<Order> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let orders: Vec<Order> = Vec.with_capacity(size)
+    let missing: u64 = 0
+    let numbers: u64 = 0
+    let services: u64 = 0
+    let zones: u64 = 0
+    let grams: u64 = 0
+    let noted: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let read = try read_order(s, mut at)
+        match move read {
+            .Ok(o) => {
+                grams += o.grams
+                noted += o.note.len()
+                orders.push(move o)
+            }
+            .Err(damage) => match damage {
+                .Missing => missing += 1
+                .BadNumber => numbers += 1
+                .BadService => services += 1
+                .BadZone => zones += 1
+            }
+        }
+        while s[at] != '\n' { at += 1 }
+        at += 1
+    }
+    std.sys.Stdio.write_out("parse ${orders.len()} $missing $numbers $services $zones $grams $noted\n")?
+    orders
+}
+
+// ---------------------------------------------------------------- group
+
+priv struct Account { name: str, index: u64, orders: u64, grams: u64, zones: u64 }
+
+@derive(Copy, Eq, Hash)
+priv struct Lane { zone: u64, service: Service }
+
+/// Sums the amount of every element under its key.
+priv fn tally<T, K: std.Eq + std.Hash>(items: [T], key: T -> K, amount: T -> u64) -> Map<K, u64> {
+    let sums: Map<K, u64> = Map.new()
+    for item in items {
+        let n = amount(item)
+        sums.update_or_insert(key(item), { => n }, { mut old => old += n })
+    }
+    sums
+}
+
+priv fn group_orders(mut orders: Vec<Order>) -> Vec<Account> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let accounts: Vec<Account> = []
+    let by_name: Map<str, u64> = Map.new()
+    for o in mut orders {
+        let at = by_name.index_of_str_opt(o.customer) ?? accounts.len()
+        if at == accounts.len() {
+            by_name.insert(o.customer.clone(), at)
+            accounts.push(Account { name: o.customer.clone(), index: at, orders: 0, grams: 0, zones: 0 })
+        }
+        accounts[at].orders += 1
+        accounts[at].grams += o.grams
+        accounts[at].zones |= 1 << o.zone
+        o.account = at
+    }
+    let visited: u64 = 0
+    for a in accounts { visited += a.zones.popcount() }
+
+    let zones = tally(orders, { o: Order => o.zone }, { o: Order => o.grams })
+    let top: u64 = 0
+    for z in 0..ZONES {
+        if (zones.lookup(z) ?? 0) > (zones.lookup(top) ?? 0) { top = z }
+    }
+    let lanes = tally(orders, { o: Order => Lane { zone: o.zone, service: o.service } }, { _: Order => 1 })
+    let busiest: u64 = 0
+    for n in lanes.values_view() { busiest = std.num.max(busiest, n) }
+
+    let words: Map<str, u64> = Map.new()
+    let cells: Set<i64> = Set.new()
+    for o in orders {
+        let s: [u8] = o.note
+        let start: u64 = 0
+        for i in 0..=s.len() {
+            if i == s.len() || s[i] == ' ' {
+                let w: view str = o.note[start..i]
+                words.update_or_insert_str(w, { => 1 }, { mut n => n += 1 })
+                start = i + 1
+            }
+        }
+        cells.insert(o.x / 50 * 200 + o.y / 50)
+    }
+    let word = ""
+    let uses: u64 = 0
+    words.for_each { w, n =>
+        if n > uses || (n == uses && w < word) {
+            word = w.clone()
+            uses = n
+        }
+    }
+    std.sys.Stdio.write_out("group ${accounts.len()} $visited $top ${zones.lookup(top) ?? 0} ${lanes.len()} $busiest ${words.len()} $word $uses ${cells.len()}\n")?
+    accounts
+}
+
+// ---------------------------------------------------------------- price
+
+/// What a rule makes of a price in cents.
+priv enum Rule {
+    Base { prices: [u64; 4] }
+    Weight { free: u64, per_kilo: u64 }
+    Distance { x: i64, y: i64, per100: u64 }
+    Surcharge { zones: Vec<u64> }
+    Loyalty { least: u64, percent: u64 }
+}
+
+priv fn abs(n: i64) -> u64 { (if n < 0 { -n } else { n }).to_u64() }
+
+priv fn Rule.apply(rule: Rule, o: Order, accounts: [Account], cents: u64) -> u64 {
+    match rule {
+        .Base(prices) => cents + prices[match o.service { .Standard => 0, .Express => 1, .Night => 2, .Bulk => 3 }]
+        .Weight { free, per_kilo } => if o.grams > free { cents + (o.grams - free) * per_kilo / 1000 } else { cents }
+        .Distance { x, y, per100 } => cents + (abs(o.x - x) + abs(o.y - y)) * per100 / 100
+        .Surcharge(zones) => cents + zones[o.zone]
+        .Loyalty { least, percent } => if accounts[o.account].orders >= least { cents - cents * percent / 100 } else { cents }
+    }
+}
+
+/// A change of a price, made of smaller ones.
+priv enum Promotion {
+    EveryNth { n: u64, percent: u64 }
+    Heavy { least: u64, percent: u64 }
+    RoundUp { step: u64 }
+    Chain { first: Promotion, second: Promotion }
+}
+
+priv fn Promotion.apply(p: Promotion, o: Order, cents: u64) -> u64 {
+    match p {
+        .EveryNth { n, percent } => if o.id % n == 0 { cents - cents * percent / 100 } else { cents }
+        .Heavy { least, percent } => if o.grams > least { cents - cents * percent / 100 } else { cents }
+        .RoundUp(step) => (cents + step - 1) / step * step
+        .Chain { first, second } => second.apply(o, first.apply(o, cents))
+    }
+}
+
+priv fn price_all(orders: [Order], accounts: [Account], rules: [Rule], promotion: Promotion, mut best: Vec<u64>) -> u64 {
+    let sum: u64 = 0
+    for i in 0..orders.len() {
+        let o = orders[i]
+        let cents: u64 = 0
+        for rule in rules { cents = rule.apply(o, accounts, cents) }
+        cents = promotion.apply(o, cents)
+        sum += cents
+        best[i] = std.num.min(best[i], cents)
+    }
+    sum
+}
+
+priv fn price_orders(orders: [Order], accounts: [Account]) -> Vec<u64> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let best: Vec<u64> = Vec.filled(orders.len(), 1 << 40)
+    let check: u64 = 0
+    for t in 0..TARIFFS {
+        let zones: Vec<u64> = []
+        for z in 0..ZONES { zones.push((z * 37 + t * 11) % 90) }
+        let corner = (1400 * t).to_i64()
+        let rules: Vec<Rule> = [
+            .Base([400 + 10 * t, 900 - 20 * t, 1200 - 30 * t, 300 + 15 * t]),
+            .Weight { free: 1000 + 500 * t, per_kilo: 80 + 5 * t },
+            .Distance { x: corner, y: 10000 - corner, per100: 12 + t },
+            .Surcharge(move zones),
+        ]
+        if t % 2 == 1 { rules.push(.Loyalty { least: 4 + t, percent: 3 + t }) }
+        let promotion: Promotion = .Chain {
+            first: .Chain { first: .EveryNth { n: 7 + t, percent: 10 }, second: .Heavy { least: 20000 - 500 * t, percent: 5 } },
+            second: .RoundUp(5),
+        }
+        check = mix(check, price_all(orders, accounts, rules, promotion, mut best))
+    }
+    let total: u64 = 0
+    for cents in best { total += cents }
+    std.sys.Stdio.write_out("price $total $check\n")?
+    best
+}
+
+// ---------------------------------------------------------------- sort
+
+@derive(Copy)
+priv struct Ranked { zone: u64, cents: u64, id: u64, at: u64 }
+
+/// An order by its weight, then its number.
+@derive(Copy, Eq, Ord)
+priv struct Load { grams: u64, id: u64 }
+
+/// An account by its weight, then its number.
+@derive(Copy, Eq, Ord)
+priv struct Loyal { grams: u64, index: u64 }
+
+/// A binary heap whose first element is the least.
+priv struct Heap<T> { items: Vec<T> }
+
+priv fn Heap.push<T: std.Ord + std.Copy>(mut h: Heap<T>, item: T) {
+    let i = h.items.len()
+    h.items.push(item)
+    while i > 0 {
+        let up = (i - 1) / 2
+        if !(h.items[i] < h.items[up]) { break }
+        h.items.swap(i, up)
+        i = up
+    }
+}
+
+/// Moves the first element down to its place.
+priv fn Heap.sink<T: std.Ord + std.Copy>(mut h: Heap<T>) {
+    let n = h.items.len()
+    let i: u64 = 0
+    while 2 * i + 1 < n {
+        let child = 2 * i + 1
+        if child + 1 < n && h.items[child + 1] < h.items[child] { child += 1 }
+        if !(h.items[child] < h.items[i]) { break }
+        h.items.swap(i, child)
+        i = child
+    }
+}
+
+/// Keeps the k largest elements it is offered.
+priv fn Heap.offer<T: std.Ord + std.Copy>(mut h: Heap<T>, k: u64, item: T) {
+    if h.items.len() < k {
+        h.push(item)
+    } else if h.items[0] < item {
+        h.items[0] = item
+        h.sink()
+    }
+}
+
+/// Its elements, the least first.
+priv fn Heap.drain<T: std.Ord + std.Copy>(move h: Heap<T>) -> Vec<T> {
+    let out: Vec<T> = Vec.with_capacity(h.items.len())
+    while !h.items.is_empty() {
+        h.items.swap(0, h.items.len() - 1)
+        out.push(h.items.pop() ?? break)
+        h.sink()
+    }
+    out
+}
+
+priv fn sort_orders(orders: [Order], prices: [u64], accounts: [Account]) -> Vec<Ranked> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let ranked: Vec<Ranked> = Vec.with_capacity(orders.len())
+    for i in 0..orders.len() { ranked.push(Ranked { zone: orders[i].zone, cents: prices[i], id: orders[i].id, at: i }) }
+    ranked.sort_unstable_by { a, b =>
+        if a.zone != b.zone { a.zone.cmp(b.zone) } else if a.cents != b.cents { b.cents.cmp(a.cents) } else { a.id.cmp(b.id) }
+    }
+    let check: u64 = 0
+    for r in ranked { check = mix(check, r.id) }
+    let by_name: Vec<u64> = Vec.with_capacity(accounts.len())
+    for i in 0..accounts.len() { by_name.push(i) }
+    by_name.sort_unstable_by { a, b => accounts[a].name.cmp(accounts[b].name) }
+    let names: u64 = 0
+    for i in by_name { names = mix(names, i) }
+    let loads: Heap<Load> = Heap { items: [] }
+    for o in orders { loads.offer(1000, Load { grams: o.grams, id: o.id }) }
+    let heaviest: u64 = 0
+    for l in Heap.drain(move loads) { heaviest = mix(heaviest, l.id) }
+    let best: Heap<Loyal> = Heap { items: [] }
+    for a in accounts { best.offer(1000, Loyal { grams: a.grams, index: a.index }) }
+    let loyal: u64 = 0
+    for l in Heap.drain(move best) { loyal = mix(loyal, l.index) }
+    std.sys.Stdio.write_out("sort $check $names $heaviest $loyal\n")?
+    ranked
+}
+
+// ---------------------------------------------------------------- index
+
+priv struct Node { key: u64, at: u64, left: Option<Box<Node>>, right: Option<Box<Node>> }
+
+/// Adds a node and gives its depth. A box is taken out of its link while
+/// what is below it changes, and put back.
+priv fn insert(mut link: Option<Box<Node>>, key: u64, at: u64) -> u64 {
+    match move link.take() {
+        .Some(b) => {
+            let n = b.view_of_mut()
+            let depth = 1 + (if key < n[0].key { insert(mut n[0].left, key, at) } else { insert(mut n[0].right, key, at) })
+            link = .Some(move b)
+            depth
+        }
+        .None => {
+            link = .Some(Box.new(Node { key, at, left: .None, right: .None }))
+            1
+        }
+    }
+}
+
+priv fn find(link: Option<Box<Node>>, key: u64) -> Option<u64> {
+    let .Some(b) = link else { return .None }
+    let n = b.view()
+    if n.key == key { .Some(n.at) } else if key < n.key { find(n.left, key) } else { find(n.right, key) }
+}
+
+/// Takes the smallest node of a tree out, which must have one.
+priv fn remove_least(mut link: Option<Box<Node>>) -> (u64, u64) {
+    let .Some(b) = link.take() else { return (0, 0) }
+    let n = b.view_of_mut()
+    if n[0].left.is_some() {
+        let least = remove_least(mut n[0].left)
+        link = .Some(move b)
+        return least
+    }
+    let least = (n[0].key, n[0].at)
+    link = n[0].right.take()
+    least
+}
+
+priv fn remove(mut link: Option<Box<Node>>, key: u64) -> bool {
+    let .Some(b) = link.take() else { return false }
+    let n = b.view_of_mut()
+    if key != n[0].key {
+        let gone = if key < n[0].key { remove(mut n[0].left, key) } else { remove(mut n[0].right, key) }
+        link = .Some(move b)
+        return gone
+    }
+    if n[0].left.is_none() {
+        link = n[0].right.take()
+    } else if n[0].right.is_none() {
+        link = n[0].left.take()
+    } else {
+        // The smallest of the right side takes this node's place.
+        let (least, at) = remove_least(mut n[0].right)
+        n[0].key = least
+        n[0].at = at
+        link = .Some(move b)
+    }
+    true
+}
+
+priv fn walk(link: Option<Box<Node>>, check: u64) -> u64 {
+    let .Some(b) = link else { return check }
+    let n = b.view()
+    walk(n.right, mix(walk(n.left, check), n.at))
+}
+
+priv fn key_of(id: u64) -> u64 { id * 2654435761 % 4294967296 }
+
+priv fn index_orders(orders: [Order], size: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let root: Option<Box<Node>> = .None
+    let depth: u64 = 0
+    for i in 0..orders.len() { depth = std.num.max(depth, insert(mut root, key_of(orders[i].id), i)) }
+    let found: u64 = 0
+    let sum: u64 = 0
+    for q in 0..2 * size {
+        if find(root, key_of(q)) is .Some(at) {
+            found += 1
+            sum += at
+        }
+    }
+    let removed: u64 = 0
+    for half in 0..(size + 1) / 2 {
+        if remove(mut root, key_of(2 * half)) { removed += 1 }
+    }
+    std.sys.Stdio.write_out("index $depth $found $sum $removed ${walk(root, 0)}\n")?
+}
+
+// ---------------------------------------------------------------- route
+
+@derive(Copy)
+priv struct Stop { x: i32, y: i32, id: u64 }
+
+@derive(Copy)
+priv struct Tour { millis: u64, check: u64 }
+
+const HUB: Stop = Stop { x: 5000, y: 5000, id: 0 }
+
+priv fn between(a: Stop, b: Stop) -> f64 {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    (dx * dx + dy * dy).to_f64().sqrt()
+}
+
+/// The stops from the hub and back: each time the nearest one next, then
+/// pairs of legs crossed over while that makes the tour shorter.
+priv fn plan(move stops: Vec<Stop>) -> Tour {
+    let n = stops.len()
+    let here = HUB
+    for i in 0..n {
+        let best = i
+        let least: i32 = 2147483647
+        for j in i..n {
+            let dx = stops[j].x - here.x
+            let dy = stops[j].y - here.y
+            let d = dx * dx + dy * dy
+            if d < least {
+                least = d
+                best = j
+            }
+        }
+        stops.swap(i, best)
+        here = stops[i]
+    }
+    let better = true
+    for _ in 0..4 {
+        if !better { break }
+        better = false
+        for i in 0..n - 1 {
+            let a = if i == 0 { HUB } else { stops[i - 1] }
+            let b = stops[i]
+            let ab = between(a, b)
+            for j in i + 1..n {
+                let c = stops[j]
+                let d = if j + 1 == n { HUB } else { stops[j + 1] }
+                if between(a, c) + between(b, d) < ab + between(c, d) - 0.0000001 {
+                    let l = i
+                    let r = j
+                    while l < r {
+                        stops.swap(l, r)
+                        l += 1
+                        r -= 1
+                    }
+                    b = c
+                    ab = between(a, b)
+                    better = true
+                }
+            }
+        }
+    }
+    let length: f64 = 0.0
+    let check: u64 = 0
+    here = HUB
+    for s in stops {
+        length += between(here, s)
+        check = mix(check, s.id)
+        here = s
+    }
+    length += between(here, HUB)
+    Tour { millis: (length * 1000.0).floor().to_u64(), check }
+}
+
+/// Where a tour starts and ends among the stops.
+@derive(Copy)
+priv struct Part { from_here: u64, to_here: u64 }
+
+priv fn route_orders(orders: [Order], ranked: [Ranked]) needs { std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let n = ranked.len()
+    let stops: Vec<Stop> = Vec.with_capacity(n)
+    let parts: Vec<Part> = []
+    let start: u64 = 0
+    for i in 0..n {
+        let o = orders[ranked[i].at]
+        stops.push(Stop { x: o.x.to_i32(), y: o.y.to_i32(), id: o.id })
+        if i + 1 == n || ranked[i + 1].zone != ranked[start].zone || i + 1 - start == TOUR {
+            parts.push(Part { from_here: start, to_here: i + 1 })
+            start = i + 1
+        }
+    }
+    let all: [Stop] = stops
+    let plans = std.tasks.par_map_dynamic(parts, 1, { p => plan(all[p.from_here..p.to_here].to_vec()) })
+    let millis: u64 = 0
+    let check: u64 = 0
+    for p in plans {
+        millis += p.millis
+        check = mix(check, p.check)
+    }
+    std.sys.Stdio.write_out("route ${plans.len()} $millis $check\n")?
+}
+
+// ---------------------------------------------------------------- track
+
+@derive(Copy)
+priv enum State { Booked, Loaded, Moving, Held, Delivered }
+
+@derive(Copy)
+priv struct Arrival { minutes: u64, delivered: bool }
+
+@derive(Copy)
+priv struct Depot { parcels: u64, minutes: u64 }
+
+/// What happens to a parcel in at most 24 scans.
+priv fn journey(id: u64) -> Arrival {
+    let dice = Dice { state: id + 1 }
+    let state: State = .Booked
+    let minutes: u64 = 0
+    for _ in 0..24 {
+        let roll = dice.next(240)
+        let event = roll % 4
+        minutes += roll / 4
+        state = match state {
+            .Booked => if event == 0 { .Booked } else { .Loaded }
+            .Loaded => if event == 1 { .Held } else { .Moving }
+            .Moving => if event == 3 { .Held } else if event == 2 { .Delivered } else { .Moving }
+            .Held => {
+                minutes += 30
+                .Moving
+            }
+            .Delivered => .Delivered
+        }
+        if state is .Delivered { return Arrival { minutes, delivered: true } }
+    }
+    Arrival { minutes, delivered: false }
+}
+
+priv fn track(id: u64, depot: Mutex<Depot>, arrivals: std.sync.Channel<Arrival>) {
+    let a = journey(id)
+    depot.with { mut d =>
+        d.parcels += 1
+        d.minutes += a.minutes
+    }
+    let _ = arrivals.send(a)
+}
+
+priv fn track_all(orders: [Order], depots: Vec<Mutex<Depot>>, arrivals: std.sync.Channel<Arrival>) needs { std.tasks.Tasks } {
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.with_capacity(orders.len())
+        for i in 0..orders.len() {
+            let task: std.tasks.Task<(), std.tasks.NoError> = fork { track(orders[i].id, depots[orders[i].zone % DEPOTS], arrivals) }
+            tasks.push_linear(move task)
+        }
+        for task in move tasks { task.join_ok() }
+    }
+}
+
+priv fn track_orders(orders: [Order]) needs { std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let depots: Vec<Mutex<Depot>> = Vec.new_linear()
+    for _ in 0..DEPOTS { depots.push_linear(Mutex.new(Depot { parcels: 0, minutes: 0 })) }
+    let arrivals = std.sync.Channel.new<Arrival>(1024)
+    let minutes: u64 = 0
+    let longest: u64 = 0
+    let delivered: u64 = 0
+    let hours: Vec<u64> = Vec.filled(64, 0)
+    scope {
+        let all: std.tasks.Task<(), std.tasks.NoError> = fork { track_all(orders, depots, arrivals) }
+        for _ in 0..orders.len() {
+            let a = arrivals.recv() ?? break
+            minutes += a.minutes
+            longest = std.num.max(longest, a.minutes)
+            if a.delivered { delivered += 1 }
+            hours[a.minutes / 60] += 1
+        }
+        all.join_ok()
+    }
+    arrivals.release()
+    let spread: u64 = 0
+    for n in hours { spread = mix(spread, n) }
+    let check: u64 = 0
+    for m in move depots {
+        let d = Mutex.into_inner(move m)
+        check = mix(check, d.parcels * 1000003 + d.minutes)
+    }
+    std.sys.Stdio.write_out("track $minutes $longest $delivered $spread $check\n")?
+}
+
+// ---------------------------------------------------------------- report
+
+priv enum Json {
+    Flag { on: bool }
+    Number { n: u64 }
+    Text { s: str }
+    Array { items: Vec<Json> }
+    Object { fields: Vec<Field> }
+}
+
+priv struct Field { key: str, item: Json }
+
+priv fn write_text(s: str, mut out: std.bytes.Bytes) {
+    out.push_byte('"')
+    let bytes: [u8] = s
+    let start: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] == '"' || bytes[i] == '\\' {
+            out.push_bytes(bytes[start..i])
+            out.push_byte('\\')
+            start = i
+        }
+    }
+    out.push_bytes(bytes[start..])
+    out.push_byte('"')
+}
+
+priv fn write_json(v: Json, mut out: std.bytes.Bytes) {
+    match v {
+        .Flag(on) => out.push_str(if on { "true" } else { "false" })
+        .Number(n) => out.push_u64(n)
+        .Text(s) => write_text(s, mut out)
+        .Array(items) => {
+            out.push_byte('[')
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(',') }
+                write_json(items[i], mut out)
+            }
+            out.push_byte(']')
+        }
+        .Object(fields) => {
+            out.push_byte('{')
+            for i in 0..fields.len() {
+                if i > 0 { out.push_byte(',') }
+                write_text(fields[i].key, mut out)
+                out.push_byte(':')
+                write_json(fields[i].item, mut out)
+            }
+            out.push_byte('}')
+        }
+    }
+}
+
+priv struct NotJson { at: u64 }
+
+priv fn peek(s: [u8], i: u64) -> u8 { if i < s.len() { s[i] } else { 0 } }
+
+priv fn expect(s: [u8], mut i: u64, c: u8) fails { NotJson } {
+    if peek(s, i) != c { fail NotJson { at: i } }
+    i += 1
+}
+
+priv fn read_text(s: [u8], mut i: u64) -> str fails { NotJson } {
+    expect(s, mut i, '"')?
+    let out = ""
+    let start = i
+    while true {
+        let c = peek(s, i)
+        if c == '"' { break }
+        if c == 0 { fail NotJson { at: i } }
+        if c == '\\' {
+            out.push(text_of(s[start..i]))
+            i += 1
+            start = i
+        }
+        i += 1
+    }
+    i += 1
+    if out.is_empty() { return text_of(s[start..i - 1]) }
+    out.push(text_of(s[start..i - 1]))
+    out
+}
+
+priv fn read_word(s: [u8], mut i: u64, w: str, on: bool) -> Json fails { NotJson } {
+    if i + w.len() > s.len() || !s[i..i + w.len()].eq(w) { fail NotJson { at: i } }
+    i += w.len()
+    .Flag(on)
+}
+
+priv fn read_json(s: [u8], mut i: u64) -> Json fails { NotJson } {
+    match peek(s, i) {
+        '{' => {
+            let fields: Vec<Field> = []
+            while true {
+                i += 1
+                let key = read_text(s, mut i)?
+                expect(s, mut i, ':')?
+                let item = read_json(s, mut i)?
+                fields.push(Field { key, item })
+                if peek(s, i) != ',' { break }
+            }
+            expect(s, mut i, '}')?
+            .Object(move fields)
+        }
+        '[' => {
+            let items: Vec<Json> = []
+            i += 1
+            if peek(s, i) != ']' {
+                while true {
+                    items.push(read_json(s, mut i)?)
+                    if peek(s, i) != ',' { break }
+                    i += 1
+                }
+            }
+            expect(s, mut i, ']')?
+            .Array(move items)
+        }
+        '"' => .Text(read_text(s, mut i)?)
+        't' => read_word(s, mut i, "true", true)?
+        'f' => read_word(s, mut i, "false", false)?
+        _ => {
+            let start = i
+            let n: u64 = 0
+            while peek(s, i) >= '0' && peek(s, i) <= '9' {
+                n = n * 10 + (s[i] - '0').to_u64()
+                i += 1
+            }
+            if i == start { fail NotJson { at: i } }
+            .Number(n)
+        }
+    }
+}
+
+priv struct Totals { values: u64, numbers: u64, texts: u64, flags: u64 }
+
+priv fn Totals.count(mut t: Totals, v: Json) {
+    t.values += 1
+    match v {
+        .Flag(on) => if on { t.flags += 1 }
+        .Number(n) => t.numbers += n
+        .Text(s) => t.texts += s.len()
+        .Array(items) => for item in items { t.count(item) }
+        .Object(fields) => for f in fields { t.count(f.item) }
+    }
+}
+
+priv fn field(key: str, move item: Json) -> Field { Field { key: key.clone(), item } }
+
+priv fn report_orders(orders: [Order], ranked: [Ranked]) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, NotJson } {
+    let zones: Vec<Json> = []
+    let parcels: Vec<Json> = []
+    let cents: u64 = 0
+    for i in 0..ranked.len() {
+        let r = ranked[i]
+        let o = orders[r.at]
+        cents += r.cents
+        if parcels.len() < LISTED {
+            parcels.push(.Object([
+                field("id", .Number(o.id)),
+                field("customer", .Text(o.customer.clone())),
+                field("cents", .Number(r.cents)),
+                field("heavy", .Flag(o.grams > 20000)),
+                field("note", .Text(o.note.clone())),
+            ]))
+        }
+        if i + 1 == ranked.len() || ranked[i + 1].zone != r.zone {
+            zones.push(.Object([
+                field("zone", .Number(r.zone)),
+                field("cents", .Number(cents)),
+                field("parcels", .Array(std.mem.take(mut parcels))),
+            ]))
+            cents = 0
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    write_json(.Array(move zones), mut out)
+    std.sys.Fs.write(REPORT, std.bytes.Bytes.into_vec(move out))?
+    let text = std.sys.Fs.read(REPORT)?
+    std.sys.Fs.remove(REPORT)?
+    let at: u64 = 0
+    let tree = read_json(text, mut at)?
+    let t = Totals { values: 0, numbers: 0, texts: 0, flags: 0 }
+    t.count(tree)
+    std.sys.Stdio.write_out("report ${text.len()} ${t.values} ${t.numbers} ${t.texts} ${t.flags}\n")?
+}
+
+// ----------------------------------------------------------------
+
+priv fn lap(step: str, mut last: u64) needs { std.sys.Stdio } {
+    let now = std.perf.now_ns()
+    std.sys.Stdio.eprintln("$step ${(now - last) / 1000}")
+    last = now
+}
+
+priv fn size_arg() -> u64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_u64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, NotJson } {
+    let size = size_arg()
+    let last = std.perf.now_ns()
+    let text = write_orders(size)
+    std.sys.Stdio.write_out("write ${text.len()}\n")?
+    lap("write", mut last)
+    let orders = parse_orders(text, size)?
+    lap("parse", mut last)
+    let accounts = group_orders(mut orders)?
+    lap("group", mut last)
+    let prices = price_orders(orders, accounts)?
+    lap("price", mut last)
+    let ranked = sort_orders(orders, prices, accounts)?
+    lap("sort", mut last)
+    index_orders(orders, size)?
+    lap("index", mut last)
+    provide { std.tasks.PoolTasks } {
+        route_orders(orders, ranked)?
+        lap("route", mut last)
+        track_orders(orders)?
+        lap("track", mut last)
+    }
+    report_orders(orders, ranked)?
+    lap("report", mut last)
+}

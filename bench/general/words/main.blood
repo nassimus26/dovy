@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// words in Blood, written as main.dovy is: a str built piece by piece, a
+// Vec of its words, a Map of counts.
+
+namespace bench
+
+const SYLLABLES: [str; 12] = ["ka", "to", "mi", "re", "su", "no", "ha", "li", "ve", "do", "pa", "xu"]
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let size = size_arg()
+    let text = ""
+    let x: i64 = 1
+    for _ in 0..size {
+        x = x * 48271 % 2147483647
+        let y = x
+        for _ in 0..(1 + x % 3) {
+            text.push(SYLLABLES[(y % 12).to_u64()])
+            y /= 12
+        }
+        text.push(" ")
+    }
+    let words = text.trim().split(" ")
+    let counts: Map<str, i64> = Map.new()
+    for w in words {
+        counts.update_or_insert_str(w, { => 1 }, { mut n => n += 1 })
+    }
+    let best: i64 = 0
+    let once: u64 = 0
+    counts.for_each { word, n =>
+        if n > best { best = n }
+        if n == 1 { once += word.len() }
+    }
+    let upper: u64 = 0
+    for w in words {
+        if std.text.ascii_upper_str(w).starts_with("KA") { upper += 1 }
+    }
+    std.sys.Stdio.write_out("${words.len()} ${counts.len()} $best $once $upper\n")?
+}

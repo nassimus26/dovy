@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// matmul at its best: main.dovy's three loops over flat lists, with four
+// turns of the middle one done together.
+
+const SIZE: Int = 20
+
+fun main() {
+    let n = SIZE
+    var a: List<f64> = []
+    var b: List<f64> = []
+    var c: List<f64> = []
+    for i in 0..<n * n {
+        a.add(f64(i % 7 + 1))
+        b.add(f64(i % 5 - 1))
+        c.add(0.0)
+    }
+    // Four rows of `b` at a time, so that a row of `c` is read and written
+    // once for the four.
+    for i in 0..<n {
+        let row = i * n
+        var k = 0
+        while k + 4 <= n {
+            let (x0, x1) = (a[row + k], a[row + k + 1])
+            let (x2, x3) = (a[row + k + 2], a[row + k + 3])
+            let b0 = k * n
+            let b1 = b0 + n
+            let b2 = b1 + n
+            let b3 = b2 + n
+            for j in 0..<n {
+                c[row + j] = c[row + j] + x0 * b[b0 + j] + x1 * b[b1 + j] + x2 * b[b2 + j] + x3 * b[b3 + j]
+            }
+            k += 4
+        }
+        while k < n {
+            let x = a[row + k]
+            for j in 0..<n {
+                c[row + j] = c[row + j] + x * b[k * n + j]
+            }
+            k += 1
+        }
+    }
+    var sum = 0.0
+    for v in c {
+        sum += v
+    }
+    var trace = 0.0
+    for i in 0..<n {
+        trace += c[i * n + i]
+    }
+    print("${Int(sum)} ${Int(trace)}")
+}

@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The sum of a Vec of i64 in Blood at its best: additions that wrap, as those
+// of C, Go and Java do, so that the loop is compiled to vectors.
+
+namespace bench
+
+@overflow(wrap)
+priv fn total(xs: [i64]) -> i64 {
+    let sum: i64 = 0
+    for x in xs { sum += x }
+    sum
+}
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let n = size_arg().to_u64()
+    let xs: Vec<i64> = Vec.from_fn(n) { i => i.to_i64() % 1000 - 500 }
+    let all: i64 = 0
+    for k in 0..500i64 { all += total(xs) + k }
+    std.sys.Stdio.write_out("$all\n")?
+}

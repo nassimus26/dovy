@@ -1,0 +1,12 @@
+.{
+    .name = .web,
+    .version = "0.0.0",
+    .fingerprint = 0x15c93851a17090da,
+    .dependencies = .{
+        .httpz = .{
+            .url = "https://github.com/karlseguin/http.zig/archive/a62b4fcc5764763944c16fa1cb0bb70eaa1389cf.tar.gz",
+            .hash = "httpz-0.0.0-PNVzrMzmCQDoIpG-B-EJZpfks2VvWQRVFN1TRckqfQUx",
+        },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}

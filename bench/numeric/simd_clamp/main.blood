@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Clamping a list of f32 between two bounds, 200 times over, in Blood with
+// std.simd: eight lanes at a time, then the tail.
+
+namespace bench
+
+priv fn clamp_all(mut xs: [f32], lo: f32, hi: f32) {
+    let i: u64 = 0
+    while i + 8 <= xs.len() {
+        std.simd.f32x8.store_slice(std.simd.f32x8.clamp(std.simd.f32x8.load_slice(xs, i), lo, hi), mut xs, i)
+        i += 8
+    }
+    while i < xs.len() {
+        let x = xs[i]
+        xs[i] = if x < lo { lo } else if x > hi { hi } else { x }
+        i += 1
+    }
+}
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let n = size_arg().to_u64()
+    let xs: Vec<f32> = Vec.from_fn(n) { i => (i % 23).to_f32() - 11.0 }
+    let total: f64 = 0.0
+    for k in 0..200u64 {
+        let bound = (10 - k % 10).to_f32()
+        clamp_all(mut xs, -bound, bound)
+        total += xs[k % n].to_f64()
+    }
+    let sum: f64 = 0.0
+    for x in xs { sum += x.to_f64() }
+    std.sys.Stdio.write_out("$total\n$sum\n")?
+}

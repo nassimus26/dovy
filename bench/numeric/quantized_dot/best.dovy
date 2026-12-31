@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The dot product of two quantized vectors at its best: a plain loop summed
+// in `i32`, as the reference sums it, with the operations that wrap. The
+// compiler turns it into the processor's widening products of bytes. The
+// runner writes the length into `SIZE`.
+
+const SIZE: Int = 1000
+
+fun dot(a: List<i8>, b: List<i8>): Int {
+    var sum: i32 = 0
+    for i in 0..<a.count {
+        sum = sum.wrappingAdd(i32(a[i]).wrappingMul(i32(b[i])))
+    }
+    return Int(sum)
+}
+
+fun main() {
+    let a: List<i8> = List.generate(SIZE) { i8(it % 251 - 125) }
+    let b: List<i8> = List.generate(SIZE) { i8(it % 241 - 120) }
+    var total = 0
+    for _ in 0..<1000 {
+        total += dot(a, b)
+    }
+    print(total)
+}

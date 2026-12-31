@@ -3,7 +3,7 @@
 
 import std.math
 
-// A log report in Mk, written as main.go is: a web server's log split
+// A log report in Mk, written as main.dovy is: a web server's log split
 // into lines and fields, summed per route in a map, sorted for its
 // percentiles and its busiest routes.
 

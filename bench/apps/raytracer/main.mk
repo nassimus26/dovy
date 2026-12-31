@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// A small ray tracer in Mk, written as reference.c is: spheres, a light,
+// A small ray tracer in Mk, written as main.dovy is: spheres, a light,
 // shadows and mirrors, four samples a pixel.
 import std.math
 

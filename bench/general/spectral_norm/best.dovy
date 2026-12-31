@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spectral-norm at its best: main.dovy's power iteration, with the terms
+// of a row worked out four at a time in `Simd` lanes. The rows and the
+// matrix are the same; only the order of a sum's additions differs.
+
+const SIZE: Int = 100
+
+fun splat(x: f64): Simd<f64, 4> = Simd.splat(x)
+
+// 1 / A(i, j) = (i + j)(i + j + 1) / 2 + i + 1, in f64: exact, since every
+// value is a whole number far below 2^53.
+fun multiply(v: List<f64>, out: inout List<f64>, transposed: Bool) {
+    let n = v.count
+    let whole = n - n % 4
+    let one = splat(1.0)
+    let half = splat(0.5)
+    let four = splat(4.0)
+    let first: Simd<f64, 4> = Simd.of([0.0, 1.0, 2.0, 3.0])
+    for i in 0..<n {
+        let row = splat(f64(i))
+        var column = first
+        var sum = splat(0.0)
+        var j = 0
+        while j < whole {
+            let d = row + column
+            let side = if transposed { column } else { row }
+            let x: Simd<f64, 4> = Simd.load(v, j)
+            sum = sum + x / (d * (d + one) * half + side + one)
+            column = column + four
+            j += 4
+        }
+        var total = sum.sum()
+        while j < n {
+            let side = if transposed { j } else { i }
+            total += v[j] / f64((i + j) * (i + j + 1) / 2 + side + 1)
+            j += 1
+        }
+        out[i] = total
+    }
+}
+
+fun timesAtA(v: List<f64>, out: inout List<f64>, tmp: inout List<f64>) {
+    multiply(v, &tmp, false)
+    multiply(tmp, &out, true)
+}
+
+fun main() {
+    var u: List<f64> = List.generate(SIZE) { 1.0 }
+    var v: List<f64> = List.generate(SIZE) { 0.0 }
+    var tmp: List<f64> = List.generate(SIZE) { 0.0 }
+    for _ in 0..<10 {
+        timesAtA(u, &v, &tmp)
+        timesAtA(v, &u, &tmp)
+    }
+    var vBv = 0.0
+    var vv = 0.0
+    for i in 0..<SIZE {
+        vBv += u[i] * v[i]
+        vv += v[i] * v[i]
+    }
+    print((vBv / vv).sqrt())
+}

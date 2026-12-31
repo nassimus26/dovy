@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// binary-trees in Blood, written as main.dovy is: boxed nodes, freed when
+// their owner goes.
+
+namespace bench
+
+priv struct Node { left: Option<Box<Node>>, right: Option<Box<Node>> }
+
+priv fn make(depth: i32) -> Box<Node> {
+    if depth == 0 {
+        Box.new(Node { left: .None, right: .None })
+    } else {
+        Box.new(Node { left: .Some(make(depth - 1)), right: .Some(make(depth - 1)) })
+    }
+}
+
+priv fn check(node: Node) -> i64 {
+    let n: i64 = 1
+    if node.left is .Some(l) { n += check(l.view()) }
+    if node.right is .Some(r) { n += check(r.view()) }
+    n
+}
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let max_depth = std.num.max(size_arg().to_i32(), 6)
+    let stretch = make(max_depth + 1)
+    std.sys.Stdio.write_out("stretch tree of depth ${max_depth + 1}\t check: ${check(stretch.view())}\n")?
+    let long_lived = make(max_depth)
+    let depth: i32 = 4
+    while depth <= max_depth {
+        let one: i64 = 1
+        let iterations = one << (max_depth - depth + 4).to_i64()
+        let total: i64 = 0
+        for _ in 0..iterations {
+            let tree = make(depth)
+            total += check(tree.view())
+        }
+        std.sys.Stdio.write_out("$iterations\t trees of depth $depth\t check: $total\n")?
+        depth += 2
+    }
+    std.sys.Stdio.write_out("long lived tree of depth $max_depth\t check: ${check(long_lived.view())}\n")?
+}

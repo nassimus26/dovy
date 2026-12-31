@@ -21,21 +21,21 @@ const Value = union(enum) {
 
 fn record(i: i64, x: i64) !Value {
     var tags: std.ArrayList(Value) = .empty;
-    try tags.append(gpa, .{ .str = try std.fmt.allocPrint(gpa, "t{d}", .{@mod(x, 7)}) });
-    try tags.append(gpa, .{ .str = try std.fmt.allocPrint(gpa, "t{d}", .{@mod(@divTrunc(x, 7), 11)}) });
-    if (@mod(x, 3) == 0) try tags.append(gpa, .{ .str = try std.fmt.allocPrint(gpa, "t{d}", .{@mod(@divTrunc(x, 77), 13)}) });
+    try tags.append(gpa, .{ .str = try std.fmt.allocPrint(gpa, "t{d}", .{@rem(x, 7)}) });
+    try tags.append(gpa, .{ .str = try std.fmt.allocPrint(gpa, "t{d}", .{@rem(@divTrunc(x, 7), 11)}) });
+    if (@rem(x, 3) == 0) try tags.append(gpa, .{ .str = try std.fmt.allocPrint(gpa, "t{d}", .{@rem(@divTrunc(x, 77), 13)}) });
     var pos: std.ArrayList(Field) = .empty;
-    try pos.append(gpa, .{ .key = "x", .value = .{ .int = @mod(x, 640) } });
-    try pos.append(gpa, .{ .key = "y", .value = .{ .int = @mod(@divTrunc(x, 640), 480) } });
+    try pos.append(gpa, .{ .key = "x", .value = .{ .int = @rem(x, 640) } });
+    try pos.append(gpa, .{ .key = "y", .value = .{ .int = @rem(@divTrunc(x, 640), 480) } });
     var fields: std.ArrayList(Field) = .empty;
     try fields.append(gpa, .{ .key = "id", .value = .{ .int = i } });
-    try fields.append(gpa, .{ .key = "name", .value = .{ .str = try std.fmt.allocPrint(gpa, "user-{d}", .{@mod(x, 10000)}) } });
-    try fields.append(gpa, .{ .key = "active", .value = .{ .bool_ = @mod(x, 2) == 0 } });
-    try fields.append(gpa, .{ .key = "score", .value = .{ .int = @mod(x, 1000) - 500 } });
+    try fields.append(gpa, .{ .key = "name", .value = .{ .str = try std.fmt.allocPrint(gpa, "user-{d}", .{@rem(x, 10000)}) } });
+    try fields.append(gpa, .{ .key = "active", .value = .{ .bool_ = @rem(x, 2) == 0 } });
+    try fields.append(gpa, .{ .key = "score", .value = .{ .int = @rem(x, 1000) - 500 } });
     try fields.append(gpa, .{ .key = "tags", .value = .{ .arr = try tags.toOwnedSlice(gpa) } });
     try fields.append(gpa, .{ .key = "pos", .value = .{ .obj = try pos.toOwnedSlice(gpa) } });
-    if (@mod(x, 5) == 0) try fields.append(gpa, .{ .key = "note", .value = .{ .str = "said \"hi\"\\\n\tbye" } });
-    if (@mod(x, 11) == 0) try fields.append(gpa, .{ .key = "parent", .value = .null_ });
+    if (@rem(x, 5) == 0) try fields.append(gpa, .{ .key = "note", .value = .{ .str = "said \"hi\"\\\n\tbye" } });
+    if (@rem(x, 11) == 0) try fields.append(gpa, .{ .key = "parent", .value = .null_ });
     return .{ .obj = try fields.toOwnedSlice(gpa) };
 }
 
@@ -194,7 +194,7 @@ pub fn main(init: std.process.Init) !void {
     var x: i64 = 1;
     var i: i64 = 0;
     while (i < size) : (i += 1) {
-        x = @mod(x * 48271, 2147483647);
+        x = @rem(x * 48271, 2147483647);
         try records.append(gpa, try record(i, x));
     }
     var text: std.ArrayList(u8) = .empty;
@@ -214,7 +214,7 @@ pub fn main(init: std.process.Init) !void {
         tags += @intCast(field(r, "tags").?.arr.len);
         names += @intCast(field(r, "name").?.str.len);
         const pos = field(r, "pos").?;
-        score += @mod(field(pos, "x").?.int * field(pos, "y").?.int, 7);
+        score += @rem(field(pos, "x").?.int * field(pos, "y").?.int, 7);
         if (field(r, "note")) |note| notes += @intCast(note.str.len);
     }
     var again: std.ArrayList(u8) = .empty;

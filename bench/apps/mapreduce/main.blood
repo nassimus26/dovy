@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// mapreduce in Blood, written as main.dovy is: SIZE numbers split into
+// four equal ranges, one forked task each on the pool of OS threads. A
+// worker tests each of its numbers for primality by trial division and
+// counts the primes per bucket in a Map of its own; the main thread
+// merges them.
+
+namespace bench
+
+const WORKERS: i64 = 4
+const BUCKETS: i64 = 5000
+
+priv fn is_prime(v: i64) -> bool {
+    if v < 2 { return false }
+    if v % 2 == 0 { return v == 2 }
+    let d: i64 = 3
+    while d * d <= v {
+        if v % d == 0 { return false }
+        d += 2
+    }
+    true
+}
+
+priv fn work(lo: i64, hi: i64) -> Map<i64, i64> {
+    let counts: Map<i64, i64> = Map.new()
+    for i in lo..hi {
+        let x = (i + 1) * 2654435761 % 4294967291
+        if is_prime(x % 100000000) {
+            counts.update_or_insert(x % BUCKETS, { => 1 }, { mut n => n += 1 })
+        }
+    }
+    counts
+}
+
+priv fn parts(size: i64) -> Vec<Map<i64, i64>> needs { std.tasks.Tasks } {
+    scope {
+        let jobs: Vec<std.tasks.Task<Map<i64, i64>, std.tasks.NoError>> = []
+        for w in 0..WORKERS {
+            let job: std.tasks.Task<Map<i64, i64>, std.tasks.NoError> = fork { work(w * size / WORKERS, (w + 1) * size / WORKERS) }
+            jobs.push_linear(move job)
+        }
+        let out: Vec<Map<i64, i64>> = []
+        for job in move jobs { out.push(job.join_ok()) }
+        out
+    }
+}
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let size = size_arg()
+    let merged: Map<i64, i64> = Map.new()
+    let all = provide { std.tasks.PoolTasks } { parts(size) }
+    for part in all {
+        part.for_each { key, n =>
+            merged.update_or_insert(key, { => n }, { mut old => old += n })
+            ()
+        }
+    }
+    let primes: i64 = 0
+    let best: i64 = 0
+    for n in merged.values_view() {
+        primes += n
+        best = std.num.max(best, n)
+    }
+    let keys = merged.keys()
+    keys.sort()
+    let check: i64 = 0
+    for key in keys {
+        check = (check * 31 + key * (merged.lookup(key) ?? 0)) % 1000000007
+    }
+    std.sys.Stdio.write_out("${merged.len()} $primes $best $check\n")?
+}

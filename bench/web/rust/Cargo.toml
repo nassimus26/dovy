@@ -1,0 +1,22 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+[package]
+name = "web"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+actix-web = { version = "4", default-features = false, features = ["macros"] }
+futures-util = "0.3"
+mimalloc = { version = "0.1", default-features = false }
+rand = { version = "0.9", features = ["small_rng"] }
+serde = { version = "1", features = ["derive"] }
+tokio-postgres = "0.7"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+[workspace]

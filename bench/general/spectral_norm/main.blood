@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spectral-norm in Blood, written as main.dovy is.
+
+namespace bench
+
+priv fn a(i: i64, j: i64) -> f64 {
+    1.0 / ((i + j) * (i + j + 1) / 2 + i + 1).to_f64()
+}
+
+priv fn times(v: [f64], mut out: [f64]) {
+    for i in 0..v.len() {
+        let sum: f64 = 0.0
+        for j in 0..v.len() { sum += a(i.to_i64(), j.to_i64()) * v[j] }
+        out[i] = sum
+    }
+}
+
+priv fn times_transposed(v: [f64], mut out: [f64]) {
+    for i in 0..v.len() {
+        let sum: f64 = 0.0
+        for j in 0..v.len() { sum += a(j.to_i64(), i.to_i64()) * v[j] }
+        out[i] = sum
+    }
+}
+
+priv fn times_ata(v: [f64], mut out: [f64], mut tmp: [f64]) {
+    times(v, mut tmp)
+    times_transposed(tmp, mut out)
+}
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let n = size_arg().to_u64()
+    let u: Vec<f64> = Vec.filled(n, 1.0)
+    let v: Vec<f64> = Vec.filled(n, 0.0)
+    let tmp: Vec<f64> = Vec.filled(n, 0.0)
+    for _ in 0..10 {
+        times_ata(u, mut v, mut tmp)
+        times_ata(v, mut u, mut tmp)
+    }
+    let vbv: f64 = 0.0
+    let vv: f64 = 0.0
+    for i in 0..n {
+        vbv += u[i] * v[i]
+        vv += v[i] * v[i]
+    }
+    std.sys.Stdio.write_out("${(vbv / vv).sqrt()}\n")?
+}

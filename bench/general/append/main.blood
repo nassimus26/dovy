@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// append in Blood, written as main.dovy is: a str grown with push.
+
+namespace bench
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let size = size_arg()
+    let text = ""
+    for i in 0..size { text.push("x$i,") }
+    let sevens: u64 = 0
+    for c in text.chars() {
+        if c == '7' { sevens += 1 }
+    }
+    std.sys.Stdio.write_out("${text.len()} $sevens\n")?
+}

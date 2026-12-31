@@ -1,0 +1,294 @@
+// Copyright (c) 2001-2010, Purdue University. All rights reserved.
+// Copyright (C) 2015 Apple Inc. All rights reserved.
+// Copyright (c) 2026 Nassim MOUALEK (the changes that README.md lists)
+// SPDX-License-Identifier: BSD-3-Clause (see LICENSE beside this file)
+
+// CD: finds which of AIRCRAFT aircraft come too near each other in each of
+// FRAMES frames of a simulated radar, after the benchmark that Purdue
+// University wrote for real-time systems. The sky is cut in voxels; a
+// red-black tree holds the aircraft in each, and only those of one voxel are
+// compared. It measures trees, floating-point geometry, recursion, and lists
+// that live for one frame.
+//
+// SIZE is how many times the simulation runs. The line has the meetings, a
+// check of who met, and the sum of the places in thousandths.
+
+const SIZE: Int = 1
+const AIRCRAFT: Int = 500
+const FRAMES: Int = 200
+const MOD: Int = 1000000007
+const NONE: Int = -1
+
+const MAX_X: f64 = 1000.0
+const MAX_Y: f64 = 1000.0
+const MAX_Z: f64 = 10.0
+const RADIUS: f64 = 1.0
+const VOXEL: f64 = 2.0
+
+// Longer than any time in the simulation.
+const ALWAYS: f64 = 1e300
+
+value Vec3(x: f64, y: f64, z: f64) {
+    pub fun plus(o: Vec3): Vec3 = Vec3(x + o.x, y + o.y, z + o.z)
+    pub fun minus(o: Vec3): Vec3 = Vec3(x - o.x, y - o.y, z - o.z)
+    pub fun times(k: f64): Vec3 = Vec3(x * k, y * k, z * k)
+    pub fun dot(o: Vec3): f64 = x * o.x + y * o.y + z * o.z
+}
+
+value Motion(sign: Int, from: Vec3, to: Vec3)
+
+// The key of a node, and the nodes it is linked to.
+@Soa
+value Node(x: f64, y: f64, left: Int, right: Int, parent: Int, red: Bool)
+
+// A red-black tree. Its nodes are known by the order in which they came, and
+// kept field by field.
+value Tree(nodes: NodeSoa = NodeSoa(), root: Int = NONE) {
+    pub get count: Int = nodes.count
+
+    mut fun replace(x: Int, y: Int) {
+        let p = nodes.parent[x]
+        nodes.parent[y] = p
+        if p == NONE {
+            root = y
+        } else if nodes.left[p] == x {
+            nodes.left[p] = y
+        } else {
+            nodes.right[p] = y
+        }
+        nodes.parent[x] = y
+    }
+
+    mut fun rotateLeft(x: Int) {
+        let y = nodes.right[x]
+        let inner = nodes.left[y]
+        nodes.right[x] = inner
+        if inner != NONE {
+            nodes.parent[inner] = x
+        }
+        replace(x, y)
+        nodes.left[y] = x
+    }
+
+    mut fun rotateRight(x: Int) {
+        let y = nodes.left[x]
+        let inner = nodes.right[y]
+        nodes.left[x] = inner
+        if inner != NONE {
+            nodes.parent[inner] = x
+        }
+        replace(x, y)
+        nodes.right[y] = x
+    }
+
+    // The node of a key, which is a new one if it is the last.
+    pub mut fun insert(x: f64, y: f64): Int {
+        var parent = NONE
+        var at = root
+        var before = false
+        while at != NONE {
+            let atX = nodes.x[at]
+            let atY = nodes.y[at]
+            if x == atX and y == atY {
+                return at
+            }
+            parent = at
+            before = x < atX or (x == atX and y < atY)
+            at = if before then nodes.left[at] else nodes.right[at]
+        }
+        let made = nodes.count
+        nodes.add(Node(x, y, NONE, NONE, parent, true))
+        if parent == NONE {
+            root = made
+        } else if before {
+            nodes.left[parent] = made
+        } else {
+            nodes.right[parent] = made
+        }
+        balance(made)
+        return made
+    }
+
+    mut fun balance(made: Int) {
+        var x = made
+        while x != root and nodes.red[nodes.parent[x]] {
+            var p = nodes.parent[x]
+            let g = nodes.parent[p]
+            let onLeft = p == nodes.left[g]
+            let uncle = if onLeft then nodes.right[g] else nodes.left[g]
+            if uncle != NONE and nodes.red[uncle] {
+                nodes.red[p] = false
+                nodes.red[uncle] = false
+                nodes.red[g] = true
+                x = g
+                continue
+            }
+            if onLeft {
+                if x == nodes.right[p] {
+                    x = p
+                    rotateLeft(x)
+                }
+            } else if x == nodes.left[p] {
+                x = p
+                rotateRight(x)
+            }
+            nodes.red[nodes.parent[x]] = false
+            nodes.red[g] = true
+            if onLeft {
+                rotateRight(g)
+            } else {
+                rotateLeft(g)
+            }
+        }
+        nodes.red[root] = false
+    }
+}
+
+// When a motion on one axis is near [v, v + VOXEL], in frames.
+value Span(near: Bool, low: f64, high: f64) {
+    pub fun overlaps(o: Span): Bool = low <= o.high and o.low <= high
+}
+
+fun spanOn(v: f64, from: f64, speed: f64): Span {
+    let r = RADIUS / 2.0
+    if speed == 0.0 {
+        return Span(v <= from + r and from - r <= v + VOXEL, -ALWAYS, ALWAYS)
+    }
+    let a = (v - r - from) / speed
+    let b = (v + VOXEL + r - from) / speed
+    let low = if speed < 0.0 then b else a
+    let high = if speed < 0.0 then a else b
+    return Span(low <= 1.0 and high >= 0.0, low, high)
+}
+
+fun isInVoxel(x: f64, y: f64, m: Motion): Bool {
+    if x > MAX_X or x < 0.0 or y > MAX_Y or y < 0.0 {
+        return false
+    }
+    let onX = spanOn(x, m.from.x, m.to.x - m.from.x)
+    if not onX.near {
+        return false
+    }
+    let onY = spanOn(y, m.from.y, m.to.y - m.from.y)
+    return onY.near and onX.overlaps(onY)
+}
+
+fun voxelOf(x: f64): f64 {
+    let v = VOXEL * f64(Int((x / VOXEL).trunc()))
+    return if x < 0.0 then v - VOXEL else v
+}
+
+// The voxels that the motions of a frame go through, and the motions in each.
+value VoxelMap(voxels: Tree = Tree(), motions: List<List<Int>> = []) {
+    // Goes from a voxel to those around it, as long as the motion is in them.
+    pub mut fun draw(x: f64, y: f64, m: Motion, number: Int, seen: inout Tree) {
+        if not isInVoxel(x, y, m) {
+            return
+        }
+        let known = seen.count
+        if seen.insert(x, y) != known {
+            return
+        }
+        let at = voxels.insert(x, y)
+        if at == motions.count {
+            motions.add([number])
+        } else {
+            motions[at].add(number)
+        }
+        draw(x - VOXEL, y, m, number, &seen)
+        draw(x + VOXEL, y, m, number, &seen)
+        draw(x, y - VOXEL, m, number, &seen)
+        draw(x, y + VOXEL, m, number, &seen)
+        draw(x - VOXEL, y - VOXEL, m, number, &seen)
+        draw(x - VOXEL, y + VOXEL, m, number, &seen)
+        draw(x + VOXEL, y - VOXEL, m, number, &seen)
+        draw(x + VOXEL, y + VOXEL, m, number, &seen)
+    }
+}
+
+// Where two aircraft come within RADIUS of each other in a frame, if they do.
+fun meeting(a: Motion, b: Motion): Vec3? {
+    let va = a.to.minus(a.from)
+    let vb = b.to.minus(b.from)
+    let apart = a.from.minus(b.from)
+    let speed = va.minus(vb)
+    let qa = speed.dot(speed)
+    if qa == 0.0 {
+        return if apart.dot(apart).sqrt() <= RADIUS then a.from.plus(b.from).times(0.5) else null
+    }
+    let qb = 2.0 * apart.dot(speed)
+    let qc = apart.dot(apart) - RADIUS * RADIUS
+    let d = qb * qb - 4.0 * qa * qc
+    if d < 0.0 {
+        return null
+    }
+    let v1 = (-qb - d.sqrt()) / (2.0 * qa)
+    let v2 = (-qb + d.sqrt()) / (2.0 * qa)
+    if v1 > 1.0 or v2 < 0.0 {
+        return null
+    }
+    let v = if v1 <= 0.0 then 0.0 else v1
+    let w = a.from.plus(va.times(v)).plus(b.from.plus(vb.times(v))).times(0.5)
+    let inside = w.x >= 0.0 and w.x <= MAX_X and w.y >= 0.0 and w.y <= MAX_Y and w.z >= 0.0 and w.z <= MAX_Z
+    return if inside then w else null
+}
+
+fun mix(check: Int, n: Int): Int = (check * 31 + n) % MOD
+
+value Found(count: Int = 0, check: Int = 0, sum: f64 = 0.0) {
+    // The meetings of a voxel, after those of the voxels before it.
+    pub mut fun collide(map: VoxelMap, all: List<Motion>, voxel: Int) {
+        if voxel == NONE {
+            return
+        }
+        collide(map, all, map.voxels.nodes.left[voxel])
+        let here = map.motions[voxel]
+        for i in 0..<here.count {
+            for j in i + 1..<here.count {
+                let a = all[here[i]]
+                let b = all[here[j]]
+                let where_ = meeting(a, b) ?? continue
+                count += 1
+                check = mix(mix(check, a.sign), b.sign)
+                sum += where_.x + where_.y + where_.z
+            }
+        }
+        collide(map, all, map.voxels.nodes.right[voxel])
+    }
+
+    pub mut fun simulate() {
+        var state = Tree()
+        var positions: List<Vec3> = []
+        for frame in 0..<FRAMES {
+            let time = f64(frame) / 10.0
+            let even = time.cos() * 2.0
+            let odd = time.sin() * 2.0
+            var motions: List<Motion> = []
+            for i in 0..<AIRCRAFT {
+                let now = Vec3(time, (if i % 2 == 0 then even else odd) + f64((i - i % 2) * 3), 10.0)
+                let at = state.insert(f64(i), 0.0)
+                if at == positions.count {
+                    motions.add(Motion(i, now, now))
+                    positions.add(now)
+                } else {
+                    motions.add(Motion(i, positions[at], now))
+                    positions[at] = now
+                }
+            }
+            var map = VoxelMap()
+            for m in motions {
+                var seen = Tree()
+                map.draw(voxelOf(m.from.x), voxelOf(m.from.y), m, m.sign, &seen)
+            }
+            collide(map, motions, map.voxels.root)
+        }
+    }
+}
+
+fun main() {
+    var found = Found()
+    for _ in 0..<SIZE {
+        found.simulate()
+    }
+    print("${found.count} ${found.check} ${Int((found.sum * 1000.0).trunc())}")
+}

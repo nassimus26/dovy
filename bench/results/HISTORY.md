@@ -297,3 +297,15 @@ A refinement the same day: after a fiber woken from a ring finds its condition f
 ## 2026-12-15, comparison across eleven languages, evening
 
 `2026-12-15-languages-linux-x64.json` again, replacing the afternoon run, same machine and toolchains, after short strings became inline (a `String` of at most 7 bytes held in its first word, with no block and no count, 2.3) and the priority queue's sift-down took Floyd's path. Over all programs Dovy is ahead of every language: Mk 1.01x, Zig 1.06x, C 1.07x, Rust 1.17x. `words` 0.051 s to 0.042 s, `json` 0.326 s to 0.307 s, `graph` 0.632 s to 0.588 s, `tasks` 1.04 s to 0.74 s. The afternoon run had no build times (they are a separate pass, `--builds`, which was not run, and dovy.cc's Build time view was empty): this run has them, and `compare.py --json` now times the builds itself after the timed runs.
+
+## 2026-12-31, twelve languages, each at its best
+
+`2026-12-31-languages-linux-x64.json`, Dovy 0.5.7 (93d5296e5), on a shared 4-core cloud machine with every toolchain at its latest release. New since 15 December: Blood; a program written for speed in every language where it helps; one processor for everything compiled ahead of time (x86-64-v3); runs that take turns; and five whole programs (`parcels`, Richards, DeltaBlue, Havlak and CD).
+
+Over all 38 programs C takes 0.95 of Dovy's time, Rust 1.00, Zig 1.01, Mk 1.07, Blood 1.20, Go 1.36. On the whole programs C takes 0.79, Rust 0.89 and Zig 0.88. On 0.5.6 the same Dovy programs take 1.25 times as long ([every program](2026-12-31-dovy-0.5.6-vs-0.5.7-linux-x64.md)).
+
+- **How it was measured.** One run of all programs on d282e4d27. One commit came after it, a repair of `raytracer`. It changes the machine code of `raytracer` and `parcels` only, so these two were measured again in all languages. `mapreduce` was too, in 31 rounds instead of 9: its times jump between two values in every language, and 9 rounds didn't settle them.
+- **What made 0.5.7 faster:** references counted in place, linked structures that no longer wake the cycle collector again and again, fields of values written in place, slices read without a copy, and small blocks freed faster.
+- **What holds Dovy back:** the test whether a list is shared (`richards`), counted references (`parcels`, `havlak`), and maps that hold lists (`inventory`).
+
+The [web service](2026-12-31-web-linux-x64.md) over PostgreSQL was measured on d282e4d27: on one core Dovy answers 186,000 plain JSON requests a second, sixth of the twelve, and is first on 20 queries a request.

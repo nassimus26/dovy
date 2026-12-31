@@ -1,0 +1,102 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// fft in Blood, written as main.dovy is, over two Vec<f64>.
+
+namespace bench
+
+const ROUNDS: u64 = 5
+
+priv fn fft(mut re: [f64], mut im: [f64], wr: [f64], wi: [f64], inverse: bool) {
+    let n = re.len()
+    let j: u64 = 0
+    for i in 1..n {
+        let bit = n / 2
+        while j & bit != 0 {
+            j ^= bit
+            bit /= 2
+        }
+        j |= bit
+        if i < j {
+            let r = re[i]
+            re[i] = re[j]
+            re[j] = r
+            let m = im[i]
+            im[i] = im[j]
+            im[j] = m
+        }
+    }
+    let sign: f64 = if inverse { -1.0 } else { 1.0 }
+    let size: u64 = 2
+    while size <= n {
+        let half = size / 2
+        let step = n / size
+        let start: u64 = 0
+        while start < n {
+            for k in 0..half {
+                let a = start + k
+                let b = a + half
+                let c = wr[k * step]
+                let s = sign * wi[k * step]
+                let tr = re[b] * c - im[b] * s
+                let ti = re[b] * s + im[b] * c
+                re[b] = re[a] - tr
+                im[b] = im[a] - ti
+                re[a] += tr
+                im[a] += ti
+            }
+            start += size
+        }
+        size *= 2
+    }
+}
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let n = size_arg().to_u64()
+    let re: Vec<f64> = Vec.with_capacity(n)
+    let im: Vec<f64> = Vec.with_capacity(n)
+    let x: i64 = 1
+    for _ in 0..n {
+        x = x * 48271 % 2147483647
+        re.push((x % 2001 - 1000).to_f64() / 1000.0)
+        im.push(0.0)
+    }
+    let c: f64 = -1.0
+    let s: f64 = 0.0
+    let m: u64 = 2
+    while m < n {
+        let half = ((1.0 + c) / 2.0).sqrt()
+        s = if m == 2 { 1.0 } else { s / (2.0 * half) }
+        c = half
+        m *= 2
+    }
+    let wr: Vec<f64> = []
+    let wi: Vec<f64> = []
+    let r: f64 = 1.0
+    let i: f64 = 0.0
+    for _ in 0..n / 2 {
+        wr.push(r)
+        wi.push(i)
+        let next = r * c + i * s
+        i = i * c - r * s
+        r = next
+    }
+    let scale = 1.0 / n.to_f64()
+    for _ in 0..ROUNDS {
+        fft(mut re, mut im, wr, wi, false)
+        fft(mut re, mut im, wr, wi, true)
+        for k in 0..n {
+            re[k] *= scale
+            im[k] *= scale
+        }
+    }
+    fft(mut re, mut im, wr, wi, false)
+    let energy: f64 = 0.0
+    for k in 0..n { energy += re[k] * re[k] + im[k] * im[k] }
+    std.sys.Stdio.write_out("$energy ${re[1]} ${im[1]}\n")?
+}

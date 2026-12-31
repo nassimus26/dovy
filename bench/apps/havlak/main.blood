@@ -1,0 +1,278 @@
+// Copyright 2011 Google Inc.
+// Copyright (c) 2026 Nassim MOUALEK (the changes that README.md lists)
+// SPDX-License-Identifier: Apache-2.0
+
+// Havlak in Blood: main.dovy says what it is. Blocks, loops and nodes are
+// known by their number, and a search uses again the memory of the one
+// before.
+
+namespace bench
+
+const MOD: i64 = 1000000007
+const NONE: u64 = 0xFFFFFFFF
+
+priv struct Graph { ins: Vec<Vec<u64>>, outs: Vec<Vec<u64>> }
+
+priv fn Graph.connect(mut g: Graph, start: u64, end: u64) {
+    while g.ins.len() <= std.num.max(start, end) {
+        g.ins.push(Vec.new())
+        g.outs.push(Vec.new())
+    }
+    g.outs[start].push(end)
+    g.ins[end].push(start)
+}
+
+priv fn Graph.diamond(mut g: Graph, start: u64) -> u64 {
+    g.connect(start, start + 1)
+    g.connect(start, start + 2)
+    g.connect(start + 1, start + 3)
+    g.connect(start + 2, start + 3)
+    start + 3
+}
+
+priv fn Graph.straight(mut g: Graph, start: u64) -> u64 {
+    g.connect(start, start + 1)
+    start + 1
+}
+
+/// A loop around two others, each around a diamond.
+priv fn Graph.base_loop(mut g: Graph, start: u64) -> u64 {
+    let header = g.straight(start)
+    let first = g.diamond(header)
+    let between = g.straight(first)
+    let second = g.diamond(between)
+    let footer = g.straight(second)
+    g.connect(second, between)
+    g.connect(first, header)
+    g.connect(footer, start)
+    g.straight(footer)
+}
+
+priv fn Graph.enlarge(mut g: Graph) {
+    let n: u64 = 2
+    for _ in 0..10 {
+        g.connect(2, n + 1)
+        n += 1
+        for _ in 0..10 {
+            let top = n
+            n = g.straight(n)
+            for _ in 0..5 { n = g.base_loop(n) }
+            let bottom = g.straight(n)
+            g.connect(n, top)
+            n = bottom
+        }
+        g.connect(n, 1)
+    }
+}
+
+/// A loop with the blocks and the loops in it.
+priv struct Loop {
+    header: u64
+    reducible: bool
+    blocks: Vec<u64>
+    children: Vec<u64>
+    parent: u64 = NONE
+    nesting: u64 = 0
+    depth: u64 = 0
+}
+
+/// The loops found. Loop 0 is the root of all.
+priv struct LoopGraph { loops: Vec<Loop> }
+
+priv fn new_loops() -> LoopGraph {
+    LoopGraph { loops: [Loop { header: NONE, reducible: true, blocks: Vec.new(), children: Vec.new() }] }
+}
+
+priv fn LoopGraph.set_parent(mut g: LoopGraph, child: u64, parent: u64) {
+    g.loops[child].parent = parent
+    g.loops[parent].children.push(child)
+}
+
+priv fn LoopGraph.nest_from(mut g: LoopGraph, at: u64, depth: u64) {
+    g.loops[at].depth = depth
+    for i in 0..g.loops[at].children.len() {
+        let child = g.loops[at].children[i]
+        g.nest_from(child, depth + 1)
+        g.loops[at].nesting = std.num.max(g.loops[at].nesting, g.loops[child].nesting + 1)
+    }
+}
+
+priv fn LoopGraph.nest(mut g: LoopGraph) {
+    for i in 1..g.loops.len() {
+        if g.loops[i].parent == NONE { g.set_parent(i, 0) }
+    }
+    g.nest_from(0, 0)
+}
+
+@derive(Copy, Eq)
+priv enum Kind { NonHeader, Reducible, Own, Irreducible }
+
+/// What is known of a block, by its number in the depth-first search. Blocks
+/// of one loop become one: `parent` leads to the block that stands for all.
+priv struct Node {
+    parent: u64
+    block: u64
+    found: u64
+    last: u64
+    back: Vec<u64>
+    others: Vec<u64>
+}
+
+priv struct Finder { nodes: Vec<Node>, number: Vec<u64>, pool: Vec<u64> }
+
+priv fn Finder.prepare(mut f: Finder, size: u64) {
+    while f.nodes.len() < size {
+        f.nodes.push(Node { parent: 0, block: NONE, found: NONE, last: 0, back: Vec.new(), others: Vec.new() })
+        f.number.push(NONE)
+    }
+    for i in 0..size {
+        f.nodes[i].parent = i
+        f.nodes[i].block = NONE
+        f.nodes[i].found = NONE
+        f.nodes[i].back.clear()
+        f.nodes[i].others.clear()
+        f.number[i] = NONE
+    }
+}
+
+priv fn Finder.search(mut f: Finder, g: Graph, block: u64, current: u64) -> u64 {
+    f.nodes[current].block = block
+    f.number[block] = current
+    let last = current
+    for target in g.outs[block] {
+        if f.number[target] == NONE { last = f.search(g, target, last + 1) }
+    }
+    f.nodes[current].last = last
+    last
+}
+
+priv fn Finder.find(mut f: Finder, start: u64) -> u64 {
+    let root = start
+    while f.nodes[root].parent != root { root = f.nodes[root].parent }
+    let at = start
+    while f.nodes[at].parent != root {
+        let next = f.nodes[at].parent
+        f.nodes[at].parent = root
+        at = next
+    }
+    root
+}
+
+priv fn add_new(mut list: Vec<u64>, x: u64) {
+    for y in list { if y == x { return } }
+    list.push(x)
+}
+
+/// An edge from a block below in the search's tree goes back, and the others
+/// don't.
+priv fn Finder.sort_edges(mut f: Finder, g: Graph) {
+    for w in 0..g.ins.len() {
+        let block = f.nodes[w].block
+        if block == NONE { continue }
+        let last = f.nodes[w].last
+        for start in g.ins[block] {
+            let v = f.number[start]
+            if v == NONE { continue }
+            if w <= v && v <= last {
+                f.nodes[w].back.push(v)
+            } else {
+                add_new(mut f.nodes[w].others, v)
+            }
+        }
+    }
+}
+
+priv fn Finder.find_loops(mut f: Finder, g: Graph, mut found: LoopGraph) {
+    let size = g.ins.len()
+    f.prepare(size)
+    let _ = f.search(g, 0, 0)
+    f.sort_edges(g)
+
+    // From the last block to the first, so that inner loops come before the
+    // ones around them: goes up from the edges back to `w`, and collects the
+    // body of its loop in `pool`.
+    let w = size
+    while w > 0 {
+        w -= 1
+        let block = f.nodes[w].block
+        let last = f.nodes[w].last
+        if block == NONE { continue }
+        let kind = Kind.NonHeader
+        f.pool.clear()
+        for i in 0..f.nodes[w].back.len() {
+            let v = f.nodes[w].back[i]
+            if v != w {
+                let root = f.find(v)
+                f.pool.push(root)
+            } else {
+                kind = .Own
+            }
+        }
+        if f.pool.len() > 0 { kind = .Reducible }
+        let at: u64 = 0
+        while at < f.pool.len() {
+            let x = f.pool[at]
+            for i in 0..f.nodes[x].others.len() {
+                let other = f.nodes[x].others[i]
+                let y = f.find(other)
+                if y < w || y > last {
+                    // Another way into the loop.
+                    kind = .Irreducible
+                    add_new(mut f.nodes[w].others, y)
+                } else if y != w {
+                    add_new(mut f.pool, y)
+                }
+            }
+            at += 1
+        }
+        if kind == .NonHeader { continue }
+        let made = found.loops.len()
+        found.loops.push(Loop { header: block, reducible: kind != .Irreducible, blocks: [block], children: Vec.new() })
+        f.nodes[w].found = made
+        for i in 0..f.pool.len() {
+            let node = f.pool[i]
+            f.nodes[node].parent = w
+            let inner = f.nodes[node].found
+            if inner != NONE {
+                found.set_parent(inner, made)
+            } else {
+                found.loops[made].blocks.push(f.nodes[node].block)
+            }
+        }
+    }
+}
+
+priv fn mix(check: i64, n: i64) -> i64 { (check * 31 + n) % MOD }
+
+priv fn size_arg() -> u64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_u64(args[0]) ?? 50 } else { 50 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let size = size_arg()
+    let g = Graph { ins: Vec.new(), outs: Vec.new() }
+    let _ = g.base_loop(0)
+    g.connect(0, 2)
+    let finder = Finder { nodes: Vec.new(), number: Vec.new(), pool: Vec.new() }
+    let all = new_loops()
+    for _ in 0..30 * size { finder.find_loops(g, mut all) }
+    g.enlarge()
+    finder.find_loops(g, mut all)
+    let again: u64 = 0
+    for _ in 0..size {
+        let loops = new_loops()
+        finder.find_loops(g, mut loops)
+        again += loops.loops.len()
+    }
+    all.nest()
+    let check: i64 = 0
+    for i in 0..all.loops.len() {
+        let header = if all.loops[i].header == NONE { -1 } else { all.loops[i].header.to_i64() }
+        let kind = if all.loops[i].reducible { 1 } else { 0 }
+        check = mix(check, (all.loops[i].depth * 10 + all.loops[i].nesting).to_i64())
+        check = mix(check, (all.loops[i].blocks.len() * 100 + all.loops[i].children.len()).to_i64())
+        check = mix(check, header * 2 + kind)
+    }
+    std.sys.Stdio.write_out("${all.loops.len()} ${g.ins.len()} $again ${all.loops[0].nesting} $check\n")?
+}

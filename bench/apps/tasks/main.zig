@@ -15,7 +15,7 @@ fn collatz(start: i64) i64 {
     var n = start;
     var steps: i64 = 0;
     while (n != 1) : (steps += 1) {
-        n = if (@mod(n, 2) == 0) @divTrunc(n, 2) else 3 * n + 1;
+        n = if (@rem(n, 2) == 0) @divTrunc(n, 2) else 3 * n + 1;
     }
     return steps;
 }

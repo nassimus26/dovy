@@ -1,0 +1,31 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// pipeline in Blood. Its standard library has no lazy adapters (`map` and
+// `filter` build a new Vec each), so the steps are in one `fold`.
+
+namespace bench
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let size = size_arg()
+    let x: i64 = 1
+    let xs: Vec<i64> = Vec.with_capacity(size.to_u64())
+    for _ in 0..size {
+        x = x * 48271 % 2147483647
+        xs.push(x % 100000)
+    }
+    let result: i64 = 0
+    for round in 1..=10i64 {
+        let r: i64 = xs.fold(0) { a, v =>
+            let w = v * round + 1
+            if w % 2 == 0 { (a + w / 2) % 1000000007 } else { a }
+        }
+        result = (result + r) % 1000000007
+    }
+    std.sys.Stdio.write_out("$result\n")?
+}

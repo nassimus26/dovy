@@ -1,0 +1,113 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// n-body at its best: the four planets are the four lanes of a vector, one
+// vector for each coordinate. The ten pairs of main.dovy are the sun with
+// each planet, each planet with its neighbour in the ring of four, and each
+// with the one across, so a step takes three square roots of four lanes.
+
+const SIZE: Int = 1000
+
+const PI: f64 = 3.141592653589793
+const SOLAR_MASS: f64 = 4.0 * PI * PI
+const DAYS_PER_YEAR: f64 = 365.24
+const DT: f64 = 0.01
+
+fun splat(x: f64): Simd<f64, 4> = Simd.splat(x)
+fun next(v: Simd<f64, 4>): Simd<f64, 4> = v.shuffle([1, 2, 3, 0])
+fun back(v: Simd<f64, 4>): Simd<f64, 4> = v.shuffle([3, 0, 1, 2])
+fun across(v: Simd<f64, 4>): Simd<f64, 4> = v.shuffle([2, 3, 0, 1])
+
+fun magnitude(dx: Simd<f64, 4>, dy: Simd<f64, 4>, dz: Simd<f64, 4>): Simd<f64, 4> {
+    let d2 = dx * dx + dy * dy + dz * dz
+    splat(DT) / (d2 * d2.sqrt())
+}
+
+fun planets(a: f64, b: f64, c: f64, d: f64): Simd<f64, 4> = Simd.of([a, b, c, d])
+
+value System(
+    // The sun, then the planets.
+    sx: f64, sy: f64, sz: f64,
+    svx: f64, svy: f64, svz: f64,
+    x: Simd<f64, 4>, y: Simd<f64, 4>, z: Simd<f64, 4>,
+    vx: Simd<f64, 4>, vy: Simd<f64, 4>, vz: Simd<f64, 4>,
+    mass: Simd<f64, 4>,
+) {
+    pub fun energy(): f64 {
+        let m = mass.toArray()
+        let v2 = (vx * vx + vy * vy + vz * vz).toArray()
+        let (px, py, pz) = (x.toArray(), y.toArray(), z.toArray())
+        var e = 0.5 * SOLAR_MASS * (svx * svx + svy * svy + svz * svz)
+        for i in 0..<4 {
+            e += 0.5 * m[i] * v2[i]
+            let (dx, dy, dz) = (sx - px[i], sy - py[i], sz - pz[i])
+            e -= SOLAR_MASS * m[i] / (dx * dx + dy * dy + dz * dz).sqrt()
+            for j in i + 1..<4 {
+                let (dx, dy, dz) = (px[i] - px[j], py[i] - py[j], pz[i] - pz[j])
+                e -= m[i] * m[j] / (dx * dx + dy * dy + dz * dz).sqrt()
+            }
+        }
+        e
+    }
+}
+
+fun run(start: System, steps: Int): System {
+    var s = start
+    let sun = splat(SOLAR_MASS)
+    let dt = splat(DT)
+    let mass = s.mass
+    let nextMass = next(mass)
+    let acrossMass = across(mass)
+    for _ in 0..<steps {
+        // The sun and each planet.
+        let ax = splat(s.sx) - s.x
+        let ay = splat(s.sy) - s.y
+        let az = splat(s.sz) - s.z
+        let a = magnitude(ax, ay, az)
+        let pull = mass * a
+        s.svx -= (ax * pull).sum()
+        s.svy -= (ay * pull).sum()
+        s.svz -= (az * pull).sum()
+        let push = sun * a
+        // Each planet and the next one: one side now, the other turned back.
+        let bx = s.x - next(s.x)
+        let by = s.y - next(s.y)
+        let bz = s.z - next(s.z)
+        let b = magnitude(bx, by, bz)
+        let mine = nextMass * b
+        let theirs = mass * b
+        // Each planet and the one across.
+        let cx = s.x - across(s.x)
+        let cy = s.y - across(s.y)
+        let cz = s.z - across(s.z)
+        let far = acrossMass * magnitude(cx, cy, cz)
+        s.vx = s.vx + ax * push - bx * mine + back(bx * theirs) - cx * far
+        s.vy = s.vy + ay * push - by * mine + back(by * theirs) - cy * far
+        s.vz = s.vz + az * push - bz * mine + back(bz * theirs) - cz * far
+        s.sx += DT * s.svx
+        s.sy += DT * s.svy
+        s.sz += DT * s.svz
+        s.x = s.x + dt * s.vx
+        s.y = s.y + dt * s.vy
+        s.z = s.z + dt * s.vz
+    }
+    s
+}
+
+fun main() {
+    let year = splat(DAYS_PER_YEAR)
+    let mass = planets(9.54791938424326609e-04, 2.85885980666130812e-04, 4.36624404335156298e-05, 5.15138902046611451e-05) * splat(SOLAR_MASS)
+    let vx = planets(1.66007664274403694e-03, -2.76742510726862411e-03, 2.96460137564761618e-03, 2.68067772490389322e-03) * year
+    let vy = planets(7.69901118419740425e-03, 4.99852801234917238e-03, 2.37847173959480950e-03, 1.62824170038242295e-03) * year
+    let vz = planets(-6.90460016972063023e-05, 2.30417297573763929e-05, -2.96589568540237556e-05, -9.51592254519715870e-05) * year
+    let start = System(
+        0.0, 0.0, 0.0,
+        -(vx * mass).sum() / SOLAR_MASS, -(vy * mass).sum() / SOLAR_MASS, -(vz * mass).sum() / SOLAR_MASS,
+        planets(4.84143144246472090e+00, 8.34336671824457987e+00, 1.28943695621391310e+01, 1.53796971148509165e+01),
+        planets(-1.16032004402742839e+00, 4.12479856412430479e+00, -1.51111514016986312e+01, -2.59193146099879641e+01),
+        planets(-1.03622044471123109e-01, -4.03523417114321381e-01, -2.23307578892655734e-01, 1.79258772950371181e-01),
+        vx, vy, vz, mass,
+    )
+    print(start.energy())
+    print(run(start, SIZE).energy())
+}

@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The dot product of two vectors of signed bytes in Blood, summed in 32
+// bits as main.dovy's lanes are. The sum wraps, as C's and Rust's builds
+// do: with Blood's overflow checks the loop is not turned into vectors.
+
+namespace bench
+
+@overflow(wrap)
+priv fn dot(a: [i8], b: [i8]) -> i64 {
+    let sum: i32 = 0
+    for i in 0..a.len() { sum += a[i].to_i32() * b[i].to_i32() }
+    sum.to_i64()
+}
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let n = size_arg().to_u64()
+    let a: Vec<i8> = Vec.from_fn(n) { i => (i.to_i64() % 251 - 125).to_i8() }
+    let b: Vec<i8> = Vec.from_fn(n) { i => (i.to_i64() % 241 - 120).to_i8() }
+    let total: i64 = 0
+    for _ in 0..1000 { total += dot(a, b) }
+    std.sys.Stdio.write_out("$total\n")?
+}

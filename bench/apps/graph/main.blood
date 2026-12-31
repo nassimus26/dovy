@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// graph in Blood, written as main.dovy is: a Vec of edge Vecs, and
+// Dijkstra's shortest paths from four sources with the standard library's
+// BinaryHeap, stale entries skipped.
+
+namespace bench
+
+@derive(Copy)
+priv struct Edge { to: u64, w: i64 }
+
+@derive(Copy, Eq, Ord)
+priv struct Entry { d: i64, u: u64 }
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let n = size_arg()
+    let adj: Vec<Vec<Edge>> = []
+    let x: i64 = 1
+    for _ in 0..n {
+        let edges: Vec<Edge> = []
+        for _ in 0..4 {
+            x = x * 48271 % 2147483647
+            edges.push(Edge { to: (x % n).to_u64(), w: 1 + x / 7 % 100 })
+        }
+        adj.push(edges)
+    }
+    let total_reached: i64 = 0
+    for k in 0..4i64 {
+        let source = (k * n / 4).to_u64()
+        let dist: Vec<i64> = Vec.filled(n.to_u64(), -1)
+        dist[source] = 0
+        let heap: std.BinaryHeap<std.Reverse<Entry>> = std.BinaryHeap.new()
+        heap.push(std.Reverse.new(Entry { d: 0, u: source }))
+        while heap.pop() is .Some(top) {
+            let e = top.value
+            if e.d > dist[e.u] { continue }
+            for edge in adj[e.u] {
+                let nd = e.d + edge.w
+                let old = dist[edge.to]
+                if old < 0 || nd < old {
+                    dist[edge.to] = nd
+                    heap.push(std.Reverse.new(Entry { d: nd, u: edge.to }))
+                }
+            }
+        }
+        let reached: i64 = 0
+        let total: i64 = 0
+        let far: i64 = 0
+        for d in dist {
+            if d >= 0 {
+                reached += 1
+                total += d
+                far = std.num.max(far, d)
+            }
+        }
+        total_reached += reached
+        std.sys.Stdio.write_out("$source $reached $total $far\n")?
+    }
+    std.sys.Stdio.write_out("$total_reached\n")?
+}
