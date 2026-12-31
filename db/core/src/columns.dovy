@@ -443,6 +443,7 @@ pub value JoinedRow(pub left: Row, pub right: List<Datum>?)
 
 // The share, of `parts`, that a join value goes to: the same on every
 // node, so equal values meet. Nulls, which match nothing, go to share 0.
+@NoSuspend
 pub fun joinPart(d: Datum, parts: Int): Int {
     if d.isNull or parts <= 1 {
         return 0
@@ -454,6 +455,7 @@ pub fun joinPart(d: Datum, parts: Int): Int {
 
 // The rows of `right` joined to each row of `left` (see `Kv.kvTableJoin`),
 // by a hash table of the right rows' join values.
+@NoSuspend
 pub fun hashJoin(left: List<Row>, right: List<Row>, leftColumn: Int, rightColumn: Int, outer: Bool): List<JoinedRow> {
     var byValue = Map<String, List<Int>>()
     for (i, r) in right.indexed() {
@@ -583,6 +585,7 @@ internal class AggCell {
         isText = false
     }
 
+    @NoSuspend
     internal fun add(kind: AggKind, v: Datum) {
         if kind == AggKind.CountAll {
             count += 1
@@ -621,6 +624,7 @@ internal class AggCell {
     }
 
     // `add` of a whole number as it is stored.
+    @NoSuspend
     internal fun addInt(kind: AggKind, i: Int) {
         if kind == AggKind.Sum {
             count += 1
@@ -644,6 +648,7 @@ internal class AggCell {
 
     // `add` of the text that `v` holds at `from..<to`: a value is made of
     // it only when it is the best so far.
+    @NoSuspend
     internal fun addText(kind: AggKind, v: Bytes, from: Int, to: Int) {
         if kind != AggKind.Min and kind != AggKind.Max {
             // A sum passes over texts.
@@ -746,6 +751,7 @@ pub class AggFolder(pub query: AggQuery) {
     // Fold a row given as `values`, column c at `place[c]`: the same as
     // `add`, without a function call per value, and without a group key to
     // build when nothing is grouped.
+    @NoSuspend
     pub fun addPlaced(values: List<Datum>, place: List<Int>) {
         if query.groupBy.isEmpty {
             // One group: folded into cells changed in place.
@@ -782,6 +788,7 @@ pub class AggFolder(pub query: AggQuery) {
     }
 
     // Fold row `i` of decoded columns, column c in `columns[c]`.
+    @NoSuspend
     pub fun addColumns(columns: List<List<Datum>>, i: Int) {
         var at = 0
         if not (query.groupBy.isEmpty and keys.count == 1) {
@@ -804,6 +811,7 @@ pub class AggFolder(pub query: AggQuery) {
     }
 
     // Merge a partial group folded elsewhere.
+    @NoSuspend
     pub fun merge(group: AggGroup) {
         let at = slot(group.key)
         var row = states[at]
@@ -864,12 +872,14 @@ pub value ScanStats(pub chunksRead: Int, pub chunksSkipped: Int, pub deltaRows: 
 
 // ------------------------------------------------------------ encoding
 
+@NoSuspend
 pub fun beKey(n: Int, width: Width = 8): Bytes {
     let out = ByteBuffer()
     putFixed(out, n, width)
     return out.toBytes()
 }
 
+@NoSuspend
 internal fun putDatum(out: ByteBuffer, d: Datum) {
     match d {
         Datum.Null -> out.add(u8(0))
@@ -897,6 +907,7 @@ internal fun putDatum(out: ByteBuffer, d: Datum) {
 }
 
 // A packed value is given as its text, unless `packed`.
+@NoSuspend
 internal fun readDatum(r: Reader, packed: Bool = false): Datum {
     let tag = r.byte()
     if tag == 1 {
@@ -919,6 +930,8 @@ internal fun readDatum(r: Reader, packed: Bool = false): Datum {
 }
 
 // Move past one encoded datum without decoding it.
+@NoSuspend
+@NoAlloc
 internal fun skipDatum(r: Reader) {
     let tag = r.byte()
     if tag == 1 or tag == 2 {
@@ -928,6 +941,7 @@ internal fun skipDatum(r: Reader) {
     }
 }
 
+@NoSuspend
 internal fun encodeRow(values: List<Datum>): Bytes {
     let out = ByteBuffer()
     putVarint(out, values.count)
@@ -937,6 +951,7 @@ internal fun encodeRow(values: List<Datum>): Bytes {
     return out.toBytes()
 }
 
+@NoSuspend
 internal fun decodeRow(b: Bytes, packed: Bool = false): List<Datum> {
     let r = Reader(b)
     var out = List<Datum>()
@@ -1102,6 +1117,8 @@ const PACKED: Int = 3
 internal type Bits = Int where it in 0..62
 
 // How many bits hold every number from 0 to `range`.
+@NoSuspend
+@NoAlloc
 internal fun bitsFor(range: Int): Bits {
     for bits in 0..<62 {
         if (1 << bits) > range {
@@ -1112,6 +1129,8 @@ internal fun bitsFor(range: Int): Bits {
 }
 
 // How many bytes `putVarint` writes for `v`.
+@NoSuspend
+@NoAlloc
 fun varintSize(v: Natural): Int {
     var size = 1
     var rest = v >> 7
@@ -1124,6 +1143,7 @@ fun varintSize(v: Natural): Int {
 
 // The smallest encoding of `values`, tagged with its kind. The size of each
 // is known from one pass over the values, so that one alone is written.
+@NoSuspend
 internal fun encodeInts(values: List<Int>): Bytes {
     let out = ByteBuffer()
     if values.isEmpty {
@@ -1274,6 +1294,7 @@ fun packInts(out: ByteBuffer, values: List<Int>, low: Int, width: Bits) {
     }
 }
 
+@NoSuspend
 internal fun decodeInts(b: Bytes, count: Int): List<Int> {
     let kind = Int(b[0])
     if kind == PLAIN {
@@ -1349,6 +1370,7 @@ fun unpackInts(b: Bytes, count: Int): List<Int> {
 
 // Text: a dictionary when at most half the values are different, otherwise
 // plain.
+@NoSuspend
 internal fun encodeTexts(values: List<String>): Bytes {
     var codeOf = Map<String, Int>()
     var dict = List<String>()
@@ -1388,6 +1410,7 @@ fun plainTexts(values: List<String>): Bytes {
     return out.toBytes()
 }
 
+@NoSuspend
 internal fun decodeTexts(b: Bytes, count: Int): List<String> {
     var out = List<String>()
     let r = Reader(b, 1)
@@ -1409,6 +1432,7 @@ internal fun decodeTexts(b: Bytes, count: Int): List<String> {
 
 // One column of one chunk: a null bitmap when any value is null, then
 // its values in the encoding of its type.
+@NoSuspend
 internal fun encodeColumn(type: ColumnType, values: List<Datum>): Bytes {
     let out = ByteBuffer()
     var nulls = 0
@@ -1498,6 +1522,9 @@ internal fun cell(type: ColumnType, isRaw: Bool, raw: List<Int>, decoded: List<D
     }
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun intBound(d: Datum): Bool = match d {
     Datum.Null -> true
     Datum.I(_) -> true
@@ -1505,6 +1532,9 @@ internal fun intBound(d: Datum): Bool = match d {
 }
 
 // Whether integer `x` is within a range whose bounds are integers or none.
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun intWithin(x: Int, r: Range): Bool {
     let lowOk = match r.low {
         Datum.I(l) -> x >= l
@@ -1519,6 +1549,7 @@ internal fun intWithin(x: Int, r: Range): Bool {
     }
 }
 
+@NoSuspend
 internal fun decodeColumn(type: ColumnType, b: Bytes, count: Int): List<Datum> {
     let r = Reader(b)
     let nulls = r.varint()
@@ -1564,6 +1595,7 @@ internal fun decodeColumn(type: ColumnType, b: Bytes, count: Int): List<Datum> {
 // compare as numbers; values of two other kinds are ordered by their kind
 // and never equal, so that a comparison no one converted finds no row
 // instead of all of them.
+@NoSuspend
 pub fun compareDatums(a: Datum, b: Datum): Int = match a {
     Datum.I(x) -> match b {
         Datum.I(y) -> if x < y { -1 } else if x > y { 1 } else { 0 }
@@ -1593,6 +1625,8 @@ pub fun compareDatums(a: Datum, b: Datum): Int = match a {
 
 // Not-a-number equals itself and comes after every other number, as in
 // PostgreSQL: it is neither below nor above one, and must not equal it.
+@NoSuspend
+@NoAlloc
 fun compareFloats(x: f64, y: f64): Int {
     if x < y {
         return -1
@@ -1603,6 +1637,9 @@ fun compareFloats(x: f64, y: f64): Int {
     return (if x != x { 1 } else { 0 }) - (if y != y { 1 } else { 0 })
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 fun compareKinds(a: Datum, b: Datum): Int {
     let x = kindRank(a)
     let y = kindRank(b)
@@ -1616,6 +1653,7 @@ fun kindRank(d: Datum): Int = match d {
     Datum.S(_) | Datum.P(_) -> 3
 }
 
+@NoSuspend
 internal fun inRange(v: Datum, r: Range): Bool {
     // Integers against integer bounds, the common case of a scan's filter,
     // without the general comparison.
@@ -1667,6 +1705,7 @@ internal fun inRange(v: Datum, r: Range): Bool {
     return false
 }
 
+@NoSuspend
 internal fun sameKind(a: Datum, b: Datum): Bool = match a {
     Datum.I(_) -> match b {
         Datum.I(_) -> true
@@ -1830,6 +1869,7 @@ internal class StoredFold(internal columns: List<Column>, internal query: AggQue
 
     // One stored row. Its bytes are read where they are: a reader over them
     // would hold them, which costs more than the reading.
+    @NoSuspend
     internal fun visit(k: Bytes, v: Bytes) {
         if k.count != rowKeyLength {
             return
@@ -3006,6 +3046,7 @@ shared class RowIds() {
 }
 
 // The first key after every key that starts with `p`.
+@NoSuspend
 pub fun after(p: Bytes): Bytes {
     var bytes = p.toList()
     // Trailing 0xFF bytes carry: `ab\xFF` is followed by `ac`.

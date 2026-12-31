@@ -29,6 +29,7 @@ pub class LexemeWriter {
     var starts = List<Int>()
     var total = 0
 
+    @NoSuspend
     pub fun add(lexeme: String, places: List<Int>) {
         starts.add(body.count)
         putVarint(body, lexeme.byteCount)
@@ -42,6 +43,7 @@ pub class LexemeWriter {
         total += max(1, places.count)
     }
 
+    @NoSuspend
     pub fun done(): Datum {
         let wide = body.count > 0xFFFF
         let out = ByteBuffer(capacity = body.count + starts.count * (if wide { 4 } else { 2 }) + 8)
@@ -84,6 +86,8 @@ pub class Lexemes(pub let b: Bytes) {
         return r
     }
 
+    @NoSuspend
+    @NoAlloc
     fun int(): Int {
         var v = 0
         var shift = 0
@@ -100,6 +104,7 @@ pub class Lexemes(pub let b: Bytes) {
     }
 
     // Move to the bytes of lexeme `i`; how many there are.
+    @NoSuspend
     fun seek(i: Int): Int {
         at = body + (if wide { b.readU32(table + i * 4) } else { b.readU16(table + i * 2) })
         return int()
@@ -123,16 +128,20 @@ pub class Lexemes(pub let b: Bytes) {
 
     // How many places lexeme `i` has; `next` then gives each as what it
     // adds to the one before.
+    @NoSuspend
     pub fun open(i: Int): Int {
         let n = seek(i)
         at += n
         return int()
     }
 
+    @NoSuspend
+    @NoAlloc
     pub fun next(): Int = int()
 
     // Lexeme `i` against `word`: negative before it, 0 the same. With
     // `prefix`, 0 also when it starts with `word`.
+    @NoSuspend
     pub fun compareTo(i: Int, word: Bytes, prefix: Bool = false): Int {
         let n = seek(i)
         let shared = min(n, word.count)
@@ -148,6 +157,7 @@ pub class Lexemes(pub let b: Bytes) {
     }
 
     // The first lexeme from `from` on that is not before `word`.
+    @NoSuspend
     pub fun first(word: Bytes, from: Int = 0): Int {
         var low = from
         var high = count

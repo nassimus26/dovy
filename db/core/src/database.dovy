@@ -1008,6 +1008,7 @@ class Rows(named: NamedIds) {
     var places = List<(Bytes, Bytes)?>()
     var at = 0
 
+    @NoSuspend
     internal fun meet(k: Bytes, v: Bytes) {
         let id = k.readI64(k.count - 8, bigEndian = true)
         if named.ascends {
@@ -1251,6 +1252,7 @@ fun keepSpan(t: Txn, reader: Txn, low: Bytes, high: Bytes?, base: Bytes?) {
 // up to the greatest value and with it.
 internal value EntrySpan(internal head: Bytes, internal from: Int, internal end: Int)
 
+@NoSuspend
 fun numbersOf(low: Bytes, high: Bytes): EntrySpan? {
     if low.count < 3 or Int(low[0]) != 85 or Int(low[1]) != 47 {
         return null
@@ -1275,6 +1277,7 @@ fun numbersOf(low: Bytes, high: Bytes): EntrySpan? {
     return if after(head) == high { EntrySpan(head, from, ENDLESS) } else { null }
 }
 
+@NoSuspend
 fun numberKey(head: Bytes, n: Int): Bytes = head.add(beKey(n ^ (1 << 63)))
 
 // Hold the few rows of `a`, the answer to a read of a span of a unique whole
@@ -1539,11 +1542,16 @@ shared class Commits() {
     var n = 0
     var last = 0
 
+    @NoSuspend
+    @NoAlloc
     internal fun bump(visible: Int) {
         n += 1
         last = visible
     }
 
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     internal fun starts(visible: Int) {
         last = visible
     }

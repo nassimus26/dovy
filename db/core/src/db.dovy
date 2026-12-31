@@ -548,6 +548,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     }
 
     // The oldest token a slot holds, or null when there is none.
+    @NoSuspend
+    @NoAlloc
     internal fun slotFloor(): Int? {
         var floor: Int? = null
         for (_, t) in slots {
@@ -702,6 +704,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         return openValue(k, value, key, "the value of a key under `${e.0.decodeUtf8() ?? ""}`")
     }
 
+    @NoSuspend
     internal fun publish(e: ChangeEvent) {
         var kept = List<Channel<ChangeEvent>>()
         for f in feeds {
@@ -925,9 +928,11 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
 
     // Whether `key` is one of a cluster's own (`Q/`), which come and go with
     // each transaction.
+    @NoSuspend
     fun passing(key: Bytes): Bool = key.count > 1 and Int(key[0]) == 81 and Int(key[1]) == 47 and not keeps(key)
 
     // Whether a version of `key` may be under the memtable.
+    @NoSuspend
     internal fun below(key: Bytes): Bool = (frozen?.memtable?.has(key) ?? false) or tables.any({ it.mayHold(key) })
 
     internal fun finished(readTs: Int, beganAt: Int) {
@@ -968,6 +973,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
 
     // The oldest snapshot an open transaction reads, or the next one to
     // begin will.
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     internal fun oldestActive(): Int {
         var floor = visible
         for ts in active {
@@ -980,6 +988,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
 
     // The oldest snapshot whose versions must be kept: an open
     // transaction's, or a slot's.
+    @NoSuspend
+    @NoAlloc
     internal fun oldestSnapshot(): Int {
         var floor = oldestActive()
         let slot = slotFloor()
@@ -1305,6 +1315,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // Refuse `txn` when a commit after its snapshot changed what it used:
     // under `RepeatableRead` a key it wrote, under `Serializable` a key it
     // read, wrote or scanned.
+    @NoSuspend
+    @NoAlloc
     internal fun validate(txn: Txn): Result<Unit, DbError> {
         if txn.stale {
             return Err(DbError(DbErrorKind.Conflict, "it read while the last commits were in doubt"))
@@ -1329,6 +1341,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
 
     // The writes of `txn` once it is validated, as another node applies
     // them; `txn` stays open until it is rolled back.
+    @NoSuspend
     internal fun prepare(txn: Txn): Result<List<Change>, DbError> {
         if closed {
             return Err(DbError(DbErrorKind.Closed, ""))
@@ -1478,6 +1491,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         return Ok(c.ts)
     }
 
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     internal fun takeWoken(): Set<String> {
         let out = woken
         woken = Set<String>()
@@ -1485,6 +1501,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     }
 
     // Let readers see the commit `h`, the next after `visible`.
+    @NoSuspend
     internal fun show(h: Hidden) {
         visible = h.ts
         if h.catalog {
@@ -1510,6 +1527,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
 
     // Every commit up to `upTo` is durable: let readers see them, and the
     // ones right after them that asked for no sync.
+    @NoSuspend
     internal fun settle(upTo: Int) {
         if upTo > durable {
             durable = upTo
@@ -1747,6 +1765,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // moved or deleted before the flush leaves nothing for scans to step
     // over. The engine only looks for the keys no table holds; the rest is
     // done where the table is written.
+    @NoSuspend
     internal fun flushable(): MemVersions {
         let floor = oldestSnapshot()
         let gone = expiredBefore()

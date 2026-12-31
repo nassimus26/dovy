@@ -17,6 +17,7 @@ const STAMP: Int = -45127041409117669
 internal const STAMP_BYTES: Int = 16
 
 // `value`, expiring at `at` (wall-clock nanoseconds).
+@NoSuspend
 pub fun withExpiry(value: Bytes, at: Int): Bytes {
     let out = ByteBuffer(capacity = STAMP_BYTES + value.count)
     putFixed(out, STAMP, 8)
@@ -26,6 +27,7 @@ pub fun withExpiry(value: Bytes, at: Int): Bytes {
 }
 
 // When a stored value expires; 0 for one that does not.
+@NoSuspend
 pub fun expiryOf(v: Bytes): Int {
     if v.count < STAMP_BYTES or Int(v[0]) != 255 or fixedAt(v, 0, 8) != STAMP {
         return 0
@@ -34,9 +36,11 @@ pub fun expiryOf(v: Bytes): Int {
 }
 
 // A stored value without its expiry.
+@NoSuspend
 pub fun withoutExpiry(v: Bytes): Bytes = if expiryOf(v) == 0 { v } else { v.slice(STAMP_BYTES, v.count) }
 
 // What a reader at `now` sees of a stored value: null once it expired.
+@NoSuspend
 pub fun visibleAt(v: Bytes, now: Int): Bytes? {
     let at = expiryOf(v)
     if at == 0 {
@@ -75,6 +79,8 @@ const SPANS: List<(String, Nanos)> = [("d", 86400000000000), ("h", 3600000000000
 // A time no clock reaches.
 internal const NEVER: Int = 9223372036854775807
 
+@NoSuspend
+@NoAlloc
 internal fun later(now: Int, nanos: Int): Int = if nanos > NEVER - now { NEVER } else { now + nanos }
 
 // Keys that hold a prefix under which keys may expire. One database finds

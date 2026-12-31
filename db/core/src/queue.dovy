@@ -32,10 +32,14 @@ import math.{Random}
 // level sees them as they are committed now. Their old versions would
 // otherwise pile up behind every long transaction, and no one reads the
 // past of a queue.
+@NoSuspend
+@NoAlloc
 internal fun newestOnly(key: Bytes): Bool = key.count > 1 and Int(key[1]) == 47 and (Int(key[0]) == 74 or Int(key[0]) == 65)
 
 // Whether `key` is one of a queue's, also where a node of a cluster keeps
 // the keys of its ranges.
+@NoSuspend
+@NoAlloc
 internal fun inQueue(key: Bytes): Bool {
     if key.count > 3 and Int(key[0]) == 85 and Int(key[1]) == 47 {
         return Int(key[2]) == 74 and Int(key[3]) == 47
@@ -64,6 +68,7 @@ pub shared class Wakes() {
 
 // The queue whose waiting jobs `key` is one of, null for any other key.
 // On a node of a cluster the keys of ranges are under `U/`.
+@NoSuspend
 internal fun queueOf(key: Bytes): String? {
     var at = 0
     if key.count > 4 and Int(key[0]) == 85 and Int(key[1]) == 47 {
