@@ -299,6 +299,9 @@ internal value Cluster(first: Int, face: Int, glyph: Int, count: Int, component:
 /// The glyphs of one line of `text`, left to right.
 internal fun shape(text: String, weight: Weight): List<Shaped> {
     let cs = text.chars().toList()
+    if hasComplex(cs) {
+        return shapeMixed(cs, weight)
+    }
     var out: List<Shaped> = []
     if not needsShaping(cs) {
         // The plain path.
@@ -540,7 +543,8 @@ internal fun charEdges(text: String, size: f32, weight: Weight = Weight.Regular)
             let rtl = not levels.isEmpty and levels[g.first] % 2 == 1
             for (j, c) in letters.indexed() {
                 let at = if rtl then pen + w - part * f64(j + 1) else pen + part * f64(j)
-                edges[c] = (f32(at), f32(at + part))
+                // The glyphs of a syllable are all its first character's.
+                edges[c] = (if placed[c] then edges[c].0 else f32(at), f32(at + part))
                 placed[c] = true
             }
         }
