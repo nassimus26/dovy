@@ -234,6 +234,205 @@ test "rates come from the provider" {
 }
 ```
 
+## Mocks, spies and stubs
+
+A test of one class should not need the mail server, the database and the tax service that class talks to. A *test double* stands in for one of them: it answers what the test says, and remembers how it was called. The compiler generates doubles from the real declarations, so a double always has the methods, the parameters and the result types of what it replaces, and a stub that no longer matches the code is a compile error, not a test that passes for the wrong reason.
+
+| Write | To get |
+|---|---|
+| `mock<Mailer>()` | An object that is a `Mailer`, does nothing real, and records every call |
+| `spy(Ledger())` | The real object, which records every call and can be given answers |
+| `stub(vatPercent) { country -> Ok(10) }` | Another body for a function, until the test ends |
+| `stub(taxService, "http://...")` | Another value for a `lazy let`, until the test ends |
+| `http.StubServer.start()` | A real HTTP server on a free port, which answers what the test says |
+
+`mock`, `spy` and `stub` exist only in test code: a `test` block, or a function of a file whose name ends in `_test.dovy`. A normal build has none of them, and no code to support them.
+
+The program for this part charges a customer: it asks a tax service for the rate, writes the payment in a ledger and sends a receipt.
+
+```kotlin dovy
+// file: billing/src/main.dovy
+import http
+
+internal trait Mailer {
+    fun send(to: String, text: String): Result<Unit>
+}
+
+internal value BadAddress(text: String) : Error {
+    get message = "not an address: $text"
+}
+
+internal class Ledger {
+    var paid: Map<String, Int> = [:]
+
+    pub fun record(customer: String, cents: Int) {
+        paid[customer] = total(customer) + cents
+    }
+
+    pub fun total(customer: String): Int = paid[customer] ?? 0
+}
+
+internal lazy let taxService: String = "https://tax.example.com"
+
+internal fun vatPercent(country: String): Result<Int> {
+    let answer = http.get("$taxService/vat/$country")?
+    return Ok(answer.body.decodeUtf8()?.toInt() ?? 0)
+}
+
+internal class Billing(mailer: any Mailer, ledger: Ledger) {
+    pub fun charge(customer: String, cents: Int): Result<Int> {
+        let vat = vatPercent("fr").ok() ?? 20
+        let total = cents + cents * vat / 100
+        ledger.record(customer, total)
+        mailer.send(customer, "You paid $total cents")?
+        return Ok(total)
+    }
+}
+
+fun main() {
+    print(vatPercent("fr").ok() ?? 20)
+}
+```
+
+### A mock stands in for a trait
+
+`mock<Mailer>()` makes an object that can go wherever an `any Mailer` is expected. `returns` gives the answer of one of its methods, named as `Mailer.send`, and `calls` gives the calls it received, each a value with one field per parameter:
+
+```kotlin dovy
+// file: billing/src/mailer_test.dovy
+test "a charge sends a receipt" {
+    let mailer = mock<Mailer>()
+    mailer.returns(Mailer.send, Ok(()))
+    let billing = Billing(mailer, Ledger())
+
+    assert billing.charge("ada@example.com", 1000)? == 1200
+
+    let sent = mailer.calls(Mailer.send)
+    assert sent.count == 1
+    assert sent[0].to == "ada@example.com"
+    assert sent[0].text == "You paid 1200 cents"
+}
+
+test "a mail that cannot be sent fails the charge" {
+    let mailer = mock<Mailer>()
+    mailer.returns(Mailer.send, Ok(()))
+    mailer.fails(Mailer.send, "the mail server is down", where = { it.to.endsWith("@down.example") })
+    let billing = Billing(mailer, Ledger())
+
+    assert billing.charge("ada@example.com", 1000).ok() == 1200
+    let r = catchFailure { billing.charge("bob@down.example", 1000) }
+    assert r.ok() == null
+}
+
+test "an answer computed from the call" {
+    let mailer = mock<Mailer>()
+    mailer.answers(Mailer.send) { call ->
+        if call.to.contains("@") { Ok(()) } else { Err(BadAddress(call.to)) }
+    }
+    assert mailer.send("ada@example.com", "hello").ok() != null
+    assert mailer.send("ada", "hello").ok() == null
+}
+
+test "a strict mock refuses what the test did not plan" {
+    let strict = mock<Mailer>()
+    let r = catchFailure { strict.send("ada@example.com", "hello") }
+    assert r.ok() == null
+
+    let relaxed = mock<Mailer>(relaxed = true)
+    assert relaxed.send("ada@example.com", "hello").ok() != null
+}
+```
+
+- **`returns(Mailer.send, value)`** answers every call with the value. The value has the method's result type, checked by the compiler.
+- **`fails(Mailer.send, "message")`** makes the call fail, as a bug in the real one would.
+- **`answers(Mailer.send) { call -> ... }`** computes the answer from the call's arguments.
+- **`where = { ... }`** on any of the three keeps the answer for the calls it accepts. The last matching answer given wins, so a general answer comes first and the special cases after it.
+- **A mock is strict.** A call the test gave no answer for fails, and the message names the method, its arguments and what to write. `mock<Mailer>(relaxed = true)` answers such calls with an empty value instead: `0`, `false`, `""`, an empty collection, `null`, `Ok(...)` of one of those.
+- **`calls()`** without a method lists every call with the method's name; `assertNoOtherCalls()` fails if the mock received a call no `calls(...)` of the test looked at.
+
+### Classes, and spies
+
+A class is mocked the same way, whether or not it is `open`: `mock<Ledger>()` is a `Ledger`, so it goes wherever a `Ledger` is expected, and its methods answer what the test says. Its `init` blocks do not run.
+
+A spy is the real thing, observed. `spy(Ledger())` returns the ledger it was given: its methods run as written and are recorded, and a method given an answer with `returns`, `fails` or `answers` uses it instead. `assertCallOrder` takes calls of any doubles and checks they happened in that order:
+
+```kotlin dovy
+// file: billing/src/ledger_test.dovy
+test "the ledger is asked once per charge" {
+    let ledger = spy(Ledger())
+    let mailer = mock<Mailer>(relaxed = true)
+    let billing = Billing(mailer, ledger)
+
+    billing.charge("ada@example.com", 1000)?
+
+    assert ledger.total("ada@example.com") == 1200
+    assert ledger.calls(Ledger.record).count == 1
+    assert ledger.calls(Ledger.record)[0].cents == 1200
+    assertCallOrder(ledger.calls(Ledger.record), mailer.calls(Mailer.send))
+}
+
+test "a mock of a class answers what the test says" {
+    let ledger = mock<Ledger>()
+    ledger.returns(Ledger.total, 5000)
+    assert ledger.total("ada@example.com") == 5000
+    assert ledger.calls(Ledger.total)[0].customer == "ada@example.com"
+    ledger.assertNoOtherCalls()
+}
+```
+
+Values and enums are never mocked: they are data, and a test builds a real one.
+
+### Stubs, and a stand-in HTTP server
+
+`stub(f) { ... }` replaces the body of a top-level function for the rest of the test, in the test and in every task it starts; `stub(name, value)` does the same for a `lazy let`. The next test sees the real ones again.
+
+When the code under test makes HTTP calls, `http.StubServer` is the service it calls: a real server on this machine, on a free port, so the request goes through the client, the network and the parsing the real one would. `on(method, path)` says which request gets which answer, and `requests` lists what arrived:
+
+```kotlin dovy
+// file: billing/src/vat_test.dovy
+import http.{StubServer}
+
+test "the rate of the tax service is applied" {
+    stub(vatPercent) { country -> Ok(10) }
+    let billing = Billing(mock<Mailer>(relaxed = true), Ledger())
+    assert billing.charge("ada@example.com", 1000)? == 1100
+}
+
+test "the tax service is asked for the country" {
+    use tax = StubServer.start()?
+    tax.on("GET", "/vat/fr").returns(200, "20")
+    tax.on("GET", "/vat/de").returns(503)
+    tax.on("GET", "/vat/it").returns(200, "22").after(50ms)
+    tax.on("GET", "/vat/es").fails()
+    stub(taxService, tax.url)
+
+    assert vatPercent("fr")? == 20
+    assert vatPercent("it")? == 22
+    assert vatPercent("es").ok() == null
+    assert tax.requests.count == 3
+    assert tax.requests[0].path == "/vat/fr"
+    assert tax.requestsTo("GET", "/vat/de").count == 0
+}
+```
+
+| On a `StubServer` | What it does |
+|---|---|
+| `StubServer.start()` | Starts it on a free port (`port`, `url`); `use` closes it at the end of the test |
+| `on("GET", "/vat/fr")` | Names the requests of a method and a path; a path ending in `*` takes every path that starts like it, and `on("*", ...)` any method. The last rule given that matches answers |
+| `.returns(200, "20", headers = [...])` | The status, the body and the headers of the answer |
+| `.after(50ms)` | Waits before answering, to test a timeout |
+| `.fails()` | Closes the connection without an answer, as a server that crashed does |
+| `.calls` | How many requests that rule answered |
+| `requests`, `requestsTo("GET", "/vat/fr")` | The requests received, with `method`, `path`, `query`, `headers` and the body |
+| `unmatched` | The requests no rule answered; they get a 404 |
+
+```text
+billing$ dovy test
+test result: ok. 8 passed, 0 failed
+```
+
+`test.http.on(...)` (above) answers without a network at all and is enough for most tests; a `StubServer` is for when the bytes on the wire matter, or when the code under test is another program.
+
 ## Running a subset
 
 A name on the command line runs the tests whose names contain it, which is how an editor runs the test under the cursor:
@@ -405,8 +604,10 @@ Read more: [recorded runs](../spec/33-costs-states-compatibility.md#334-recorded
 | Code that writes files and must survive a crash | `fs.SimDisk`, which keeps only what was synced when the test "crashes" it |
 | A cluster | `cluster.simulate(nodes = 5, faults = ...)` in one process, deterministic under a seed ([Distributed systems](16-distributed-systems.md#testing-a-cluster)) |
 | Time | `TestClock`, as above |
+| Code that calls a trait, a class or a function | `mock<T>()`, `spy(x)` and `stub(f)`, [as above](#mocks-spies-and-stubs) |
+| Code that calls an HTTP service | `test.http.on(...)`, or `http.StubServer` for a real server on a free port |
 
-Mocks, spies and stubs generated by the compiler (`mock<PaymentGateway>()`), property tests, snapshot tests and benchmarks in `bench` blocks are specified in [chapter 19 of the specification](../spec/19-testing.md) and arrive next. Until then, a small hand-written implementation of a trait is the fake: a test passes `FakeGateway()` where the code takes `any PaymentGateway`.
+Mocks, spies and stubs are [above](#mocks-spies-and-stubs). Property tests and benchmarks in `bench` blocks are specified in [chapter 19 of the specification](../spec/19-testing.md).
 
 ## Fluent assertions
 

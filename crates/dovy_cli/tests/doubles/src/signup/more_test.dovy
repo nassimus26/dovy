@@ -1,0 +1,35 @@
+class Smtp() : Mailer {
+    var sent = 0
+    pub fun send(to: String): Result<Unit> {
+        sent += 1
+        return Ok(())
+    }
+    pub fun count(): Int = sent
+    pub get name: String = "smtp"
+}
+
+trait Log {
+    fun write(line: String)
+}
+
+test "a spy behind a trait" {
+    let real: any Mailer = Smtp()
+    let m = spy(real)
+    m.send("a")?
+    assert m.count() == 1
+    m.returns(Mailer.count, 9)
+    assert m.count() == 9
+    assert m.calls(Mailer.send)[0].to == "a"
+    assert m.name == "smtp"
+}
+
+test "an order across mocks" {
+    let a = mock<Mailer>(relaxed = true)
+    let log = mock<Log>()
+    a.send("x")?
+    log.write("sent")
+    a.count()
+    assertCallOrder(a.calls(Mailer.send), log.calls(Log.write), a.calls(Mailer.count))
+    let wrong = catchFailure { assertCallOrder(log.calls(Log.write), a.calls(Mailer.send)) }
+    assert wrong.ok() == null
+}

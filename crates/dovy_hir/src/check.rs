@@ -6622,6 +6622,15 @@ impl<'a> BodyCk<'a> {
             );
             return;
         }
+        if matches!(name, "mock" | "spy" | "stub") && self.cx.tests.is_none() {
+            self.cx.error(
+                self.file,
+                range,
+                format!("`{name}` makes a test double, and exists only in test code"),
+                Some("use it in a `test` block, or in a function of a `_test.dovy` file".to_string()),
+            );
+            return;
+        }
         let mut candidates: Vec<String> = self.scopes.names().map(str::to_string).collect();
         if let Some(adt) = self.self_adt {
             candidates.extend(self.cx.members[adt.0 as usize].keys().cloned());

@@ -64,11 +64,8 @@ struct Member {
     ret: String,
     /// A `get` property, read without parentheses.
     property: bool,
-    /// A field of a class header, read as a property.
-    field: bool,
     /// It has a body where it is declared: a trait's default.
     default: bool,
-    range: TextRange,
 }
 
 /// A trait or a class that some test doubles.
@@ -150,9 +147,7 @@ fn members_in(decl: &SyntaxNode, out: &mut Vec<Member>) {
                     params: params_of(&m),
                     ret,
                     property: false,
-                    field: false,
                     default: child(&m, FUN_BODY).is_some(),
-                    range: m.text_range(),
                 });
             }
             PROPERTY if m.children_with_tokens().any(|e| e.kind() == GET_KW) => {
@@ -171,9 +166,7 @@ fn members_in(decl: &SyntaxNode, out: &mut Vec<Member>) {
                     params: Vec::new(),
                     ret: ty.text().to_string(),
                     property: true,
-                    field: false,
                     default: m.descendants_with_tokens().any(|e| e.kind() == EQ),
-                    range: m.text_range(),
                 });
             }
             _ => {}
@@ -208,23 +201,48 @@ impl<'a> Index<'a> {
     }
 
     /// The declaration `name` means in `file`: the one of its file, of
-    /// its package, or the only one of the program.
-    fn pick(&self, found: &[(usize, SyntaxNode)], file: usize) -> Option<(usize, SyntaxNode)> {
+    /// its package, of a package the file imports the name from, or the
+    /// only one of the program.
+    fn pick(&self, name: &str, found: &[(usize, SyntaxNode)], file: usize) -> Option<(usize, SyntaxNode)> {
         let pkg = |f: usize| self.packages.get(f).copied().unwrap_or("");
+        let last = |f: usize| pkg(f).rsplit(['.', '/']).next().unwrap_or("").to_string();
+        let imports: Vec<String> = self.files[file]
+            .syntax()
+            .descendants()
+            .filter(|n| n.kind() == IMPORT)
+            .map(|n| n.text().to_string().split_whitespace().collect::<String>())
+            .collect();
+        // `import mail.{Mailer}` and `import mail.Mailer` name it; `import mail` brings `mail.Mailer`.
+        let named = |f: usize| {
+            let p = last(f);
+            !p.is_empty()
+                && imports.iter().any(|i| {
+                    i.ends_with(&format!("{p}.{name}"))
+                        || i.split_once(&format!("{p}.{{")).is_some_and(|(_, names)| {
+                            names.trim_end_matches('}').split(',').any(|n| n == name || n.starts_with(&format!("{name}as")))
+                        })
+                })
+        };
+        let whole = |f: usize| {
+            let p = last(f);
+            !p.is_empty() && imports.iter().any(|i| i == &format!("import{p}") || i.ends_with(&format!(".{p}")))
+        };
         found
             .iter()
             .find(|(f, _)| *f == file)
             .or_else(|| found.iter().find(|(f, _)| pkg(*f) == pkg(file) && *f + 1 != self.files.len()))
+            .or_else(|| found.iter().find(|(f, _)| named(*f)))
+            .or_else(|| found.iter().find(|(f, _)| whole(*f)))
             .or_else(|| (found.len() == 1).then(|| &found[0]))
             .cloned()
     }
 
     fn type_named(&self, name: &str, file: usize) -> Option<(usize, SyntaxNode)> {
-        self.pick(self.types.get(name)?, file)
+        self.pick(name, self.types.get(name)?, file)
     }
 
     fn fun_named(&self, name: &str, file: usize) -> Option<(usize, SyntaxNode)> {
-        self.pick(self.funs.get(name)?, file)
+        self.pick(name, self.funs.get(name)?, file)
     }
 
     /// The members of a trait with those of its parents.
@@ -479,7 +497,6 @@ pub(crate) fn with_doubles(files: &[Parse], packages: &[&str]) -> Option<(Vec<Pa
         let t = p.text();
         t.contains("mock<") || t.contains("spy(") || t.contains("stub(")
     };
-    let _ = |m: &Member| m.field;
     if !files.iter().any(wanted) {
         return None;
     }
@@ -876,9 +893,7 @@ fn member_of_fun(decl: &SyntaxNode) -> Option<Member> {
         params: params_of(decl),
         ret,
         property: false,
-        field: false,
         default: true,
-        range: decl.text_range(),
     })
 }
 
@@ -982,8 +997,6 @@ fn members_of_property(node: &SyntaxNode) -> Option<Member> {
         params: Vec::new(),
         ret: ty.text().to_string(),
         property: true,
-        field: false,
         default: true,
-        range: node.text_range(),
     })
 }

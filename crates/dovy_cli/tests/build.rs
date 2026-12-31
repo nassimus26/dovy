@@ -628,6 +628,65 @@ fn dovy_test_gives_each_test_its_fakes() {
     assert!(stderr(&t).contains(passed), "{}", stderr(&t));
 }
 
+/// Test doubles (chapter 19.7): mocks of traits and of classes, spies,
+/// stubs of functions and of `lazy let`s, and `http.StubServer`. A normal
+/// build has none of them, and the program runs as written.
+#[test]
+fn dovy_test_makes_mocks_spies_and_stubs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(
+        root,
+        &[
+            ("dovy.toml", include_str!("doubles/dovy.toml")),
+            ("src/main.dovy", include_str!("doubles/src/main.dovy")),
+            ("src/main_test.dovy", include_str!("doubles/src/main_test.dovy")),
+            ("src/mail/mailer.dovy", include_str!("doubles/src/mail/mailer.dovy")),
+            ("src/signup/signup.dovy", include_str!("doubles/src/signup/signup.dovy")),
+            ("src/signup/more_test.dovy", include_str!("doubles/src/signup/more_test.dovy")),
+            ("src/store/store.dovy", include_str!("doubles/src/store/store.dovy")),
+            ("src/rates/rates.dovy", include_str!("doubles/src/rates/rates.dovy")),
+            ("src/api/api_test.dovy", include_str!("doubles/src/api/api_test.dovy")),
+        ],
+    );
+    let t = dovy(root, &["test"]);
+    assert!(t.status.success(), "{}", stderr(&t));
+    assert!(stderr(&t).contains("17 passed, 0 failed"), "{}", stderr(&t));
+    let run = dovy(root, &["run"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "30\n");
+}
+
+/// A double asked for where there is none to make says why.
+#[test]
+fn doubles_say_what_they_cannot_be() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(
+        root,
+        &[
+            ("dovy.toml", "[package]\nname = \"nd\"\nversion = \"0.1.0\"\n"),
+            (
+                "src/main.dovy",
+                "trait Mailer {\n    fun send(to: String): Int\n}\n\nvalue Row(id: Int)\n\nfun main() {\n    let m = mock<Mailer>()\n}\n",
+            ),
+            (
+                "src/main_test.dovy",
+                "test \"data is never mocked\" {\n    let r = mock<Row>()\n}\n\ntest \"a mock has the type it stands for\" {\n    let n: Int = mock<Mailer>()\n}\n",
+            ),
+        ],
+    );
+    let check = dovy(root, &["check"]);
+    assert!(!check.status.success());
+    assert!(stderr(&check).contains("`mock` makes a test double, and exists only in test code"), "{}", stderr(&check));
+    std::fs::write(root.join("src/main.dovy"), "trait Mailer {\n    fun send(to: String): Int\n}\n\nvalue Row(id: Int)\n\nfun main() {}\n").unwrap();
+    let t = dovy(root, &["test"]);
+    assert!(!t.status.success());
+    let err = stderr(&t);
+    assert!(err.contains("`Row` is data, and values and enums are never mocked: build a real one"), "{err}");
+    assert!(err.contains("src/main_test.dovy:6:18"), "{err}");
+}
+
 /// Run-time reflection (chapter 13.5) across the packages of a project: each
 /// type tells what its author chose, and `test.reflect` tells everything, of
 /// the project's types and only in its tests.
