@@ -6,7 +6,7 @@
 // (LLVM promotes the scalars to registers), every check MIR asks for, and
 // each failure passed to the handler MIR names or out of the function.
 
-import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, VTABLE_HEADER_WORDS, PROVED, localPlace, hexOf, textOf, textOfHex, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
+import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, VTABLE_HEADER_WORDS, PROVED, STRING_LAYOUT, localPlace, hexOf, textOf, textOfHex, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
 
 // A value: its text and its LLVM type.
 internal value V(pub text: String, pub ty: String)
@@ -845,10 +845,24 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
 
     fun copy(dst: String, src: String, t: MTy) {
         let size = m.program.sizeOf(t)
-        if size > 0 {
+        if byWords(t) {
+            // Both read before either is written, as `memmove` would.
+            let first = ins("load ptr, ptr $src, align 8")
+            let next = ins("getelementptr inbounds i8, ptr $src, i64 8")
+            let second = ins("load i64, ptr $next, align 8")
+            emit("store ptr $first, ptr $dst, align 8")
+            let after = ins("getelementptr inbounds i8, ptr $dst, i64 8")
+            emit("store i64 $second, ptr $after, align 8")
+        } else if size > 0 {
             emit("call void @llvm.memmove.p0.p0.i64(ptr $dst, ptr $src, i64 $size, i1 false)")
         }
     }
+
+    // Whether a value is copied word by word. The two words of a `String`
+    // are mostly stored one by one just before: a load of both at once
+    // would wait until the two stores have left the store buffer, which was
+    // two thirds of the time of a map's lookup by a text.
+    fun byWords(t: MTy): Bool = t == MTy.Agg(STRING_LAYOUT) and m.program.ptrBytes == 8
 
     // `copy` of a result to where the caller asked for it. One of two
     // words, such as a `String`, is stored whole: a caller that loads it
@@ -1450,7 +1464,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         // the runtime's flag; elsewhere mostly objects are (`countingAs`).
         let aList = args.count > 0 and (match args[0] {
             Operand.Copy(at) -> not at.deref and at.offset == 0 and lists.contains(at.local)
-            else -> false
+            else             -> false
         })
         let own = (symbol == "dovy_rt_retain" or symbol == "dovy_rt_release" or symbol == "dovy_rt_release_into") and not aList and not ofList(textOfHex(func.symbol))
         let counted = if countsCalled and counts(symbol) then null else m.countingAs(symbol, own)

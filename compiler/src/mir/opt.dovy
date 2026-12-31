@@ -816,14 +816,17 @@ fun loopTest(s: Stmt): LoopTest? {
 //     body:  ...
 //     step:  i = i + 1;   goto turn
 //
-// It runs after `components`, so a program that never starts a fiber,
-// whose polls are gone, keeps its loops as they were.
+// A turn is bounded: a loop in it polls for itself, and a call at its own
+// entry unless it is short. Where the calls that don't poll run more than
+// `UNPOLLED` statements in a turn (`runs`, of `entryPolls`), the loop polls
+// at each. It runs after `components`, so a program that never starts a
+// fiber, whose polls are gone, keeps its loops as they were.
 fun isPlainAssign(s: Stmt): Bool = match s {
     Stmt.Assign(_, _) -> not mayRaise(s)
     else              -> false
 }
 
-pub fun chunkPolls(f: Function) {
+pub fun chunkPolls(f: Function, runs: List<Int>) {
     var any = false
     for b in f.blocks {
         for s in b.stmts {
@@ -947,6 +950,7 @@ pub fun chunkPolls(f: Function) {
         // changes only in `step` and the bound not at all.
         var sound = inside[body]
         var back = 0
+        var called = 0
         for p in preds[at] {
             if inside[p] {
                 back += 1
@@ -968,6 +972,12 @@ pub fun chunkPolls(f: Function) {
                 let stmts = f.blocks[b].stmts
                 var si = 0
                 while si < stmts.count {
+                    match stmts[si].kind {
+                        Call(_, Func(id), _) -> {
+                            called += runs[id]
+                        }
+                        else                 -> {}
+                    }
                     if writesLocal(stmts[si].kind, i.local) and not (b == step and si == stmts.count - 1) {
                         sound = false
                     }
@@ -979,7 +989,7 @@ pub fun chunkPolls(f: Function) {
             }
             b += 1
         }
-        if not sound {
+        if not sound or called > UNPOLLED {
             continue
         }
         let mty = numTy(test.num)
@@ -1089,9 +1099,10 @@ pub fun optimize(program: Program) {
     moveReferences(program)
     components(program)
     lambdaInline(program)
+    let runs = entryPolls(program)
     for f in program.functions {
         inlinedPolls(f)
-        chunkPolls(f)
+        chunkPolls(f, runs)
     }
 }
 
@@ -1129,12 +1140,96 @@ pub fun lambdaInline(program: Program) {
     }
 }
 
+// The most statements that a function without a poll at its entry runs, those
+// of the functions it calls included, before it returns or polls in a loop.
+const UNPOLLED = 1000
+// What a call of the runtime counts for in it: some copy a text or a list.
+const RUNTIME_CALL = 20
+
+// Leave out the polls at the entry of functions (chapter 11.1). A fiber runs
+// unbounded only round a loop, whose turns poll, or round a cycle of calls:
+// a function that can be on one keeps its poll, and so does one that calls
+// through a pointer, which every cycle that is not of direct calls goes
+// through. What is left is a function whose statements run once, and each
+// poll of a small one was a load, a branch and a call in the loops it is
+// inlined into: a loop that looked at the bytes of a text had five for each.
+//
+// Functions that call each other without a cycle can still add up to a long
+// time, so one that may run more than `UNPOLLED` statements keeps its poll.
+//
+// The result is what each function without a poll runs, for `chunkPolls`.
+pub fun entryPolls(program: Program): List<Int> {
+    let count = program.functions.count
+    let none: List<Int> = []
+    // The functions that call each one, a caller once for each call.
+    var callers = List.generate(count) { _ -> none }
+    var runs = List.generate(count) { _ -> 0 }
+    var left = List.generate(count) { _ -> 0 }
+    var keep = List.generate(count) { _ -> false }
+    for (i, f) in program.functions.indexed() {
+        for b in f.blocks {
+            runs[i] += b.stmts.count + 1
+            for s in b.stmts {
+                match s.kind {
+                    Call(_, callee, _) -> match callee {
+                        Func(id)    -> {
+                            callers[id].add(i)
+                            left[i] += 1
+                        }
+                        Indirect(_) -> {
+                            keep[i] = true
+                        }
+                        else        -> {
+                            runs[i] += RUNTIME_CALL
+                        }
+                    }
+                    else               -> {}
+                }
+            }
+        }
+    }
+    // Take away, again and again, the functions that call none of those
+    // left: what stays calls a cycle or is on one. One that keeps its poll
+    // adds nothing to its callers.
+    var done: List<Int> = []
+    for i in 0..<count {
+        if left[i] == 0 {
+            done.add(i)
+        }
+    }
+    while done.count > 0 {
+        let i = done.removeLast() ?? 0
+        let more = if keep[i] or runs[i] > UNPOLLED then 0 else runs[i]
+        for c in callers[i] {
+            left[c] -= 1
+            runs[c] += more
+            if left[c] == 0 {
+                done.add(c)
+            }
+        }
+    }
+    for (i, f) in program.functions.indexed() {
+        if left[i] == 0 and not keep[i] and runs[i] <= UNPOLLED {
+            withoutEntryPoll(f)
+        } else {
+            runs[i] = 0
+        }
+    }
+    return runs
+}
+
 // Leave out the poll at the entry of a function that is inlined at
 // every call (`@Inline`, the members of `Simd`): its statements run in
 // its caller, which polls at its own entry and at every turn of its
 // loops, and the function's own loops keep theirs.
 pub fun inlinedPolls(f: Function) {
-    if f.inline != Inline.Always or f.blocks.count == 0 {
+    if f.inline == Inline.Always {
+        withoutEntryPoll(f)
+    }
+}
+
+fun withoutEntryPoll(f: Function) {
+    if f.blocks.count == 0 {
         return
     }
     let b = f.blocks[0]

@@ -982,7 +982,7 @@ fun __mergeSortOrd<T: Ord>(list: List<T>): List<T> {
         strings.__sortStrings()
         return __as<List<String>, List<T>>(strings)
     }
-    if __wide<T>() and __counted<T>() {
+    if __counted<T>() {
         return __gather(list, __orderOf(list))
     }
     let n = list.count
@@ -1047,28 +1047,15 @@ fun __mergePassOrd<T: Ord>(from: List<T>, to: inout List<T>, width: Int) {
             start = end
             continue
         }
-        if __counted<T>() {
-            while a < mid and b < end {
-                if from[b] < from[a] {
-                    to[k] = from[b]
-                    b += 1
-                } else {
-                    to[k] = from[a]
-                    a += 1
-                }
-                k += 1
-            }
-        } else {
-            // Which of the two comes first can't be foretold, so it is
-            // chosen and not jumped to.
-            while a < mid and b < end {
-                let second = from[b] < from[a]
-                to[k] = from[if second { b } else { a }]
-                let step = if second { 1 } else { 0 }
-                b += step
-                a += 1 - step
-                k += 1
-            }
+        // Which of the two comes first can't be foretold, so it is chosen
+        // and not jumped to.
+        while a < mid and b < end {
+            let second = from[b] < from[a]
+            to[k] = from[if second { b } else { a }]
+            let step = if second { 1 } else { 0 }
+            b += step
+            a += 1 - step
+            k += 1
         }
         while a < mid {
             to[k] = from[a]
@@ -1189,9 +1176,6 @@ fun __secondOf<K, V>(pairs: inout List<(K, V)>, at: Int): V = pairs.__takeSecond
 // Whether a `T` holds a counted reference, so that a copy of one counts: a
 // constant of each instance.
 fun __counted<T>(): Bool = intrinsic()
-
-// Whether a `T` takes more than two words: a constant of each instance.
-fun __wide<T>(): Bool = intrinsic()
 
 // Whether `A` and `B` are one type: a constant in each instance of a
 // generic function, so the path not taken is dead code.
@@ -1493,7 +1477,7 @@ fun __gather<T>(list: List<T>, order: List<Int>): List<T> {
 // A stable merge sort: runs of 16 sorted by insertion, then merged in
 // passes of doubling width between two buffers.
 fun __mergeSort<T>(list: List<T>, compare: (T, T) -> Int): List<T> {
-    if __wide<T>() and __counted<T>() {
+    if __counted<T>() {
         return __gather(list, __orderWith(list, compare))
     }
     let n = list.count
@@ -1538,8 +1522,8 @@ fun __mergeSort<T>(list: List<T>, compare: (T, T) -> Int): List<T> {
 }
 
 // The positions of the elements of `list` in the order of `compare`, stable:
-// elements of several words that hold references are not moved, nor counted,
-// before their place is known.
+// elements that hold references are not moved, nor counted, before their
+// place is known.
 fun __orderWith<T>(list: List<T>, compare: (T, T) -> Int): List<Int> {
     let n = list.count
     var src = List<Int>()
@@ -1648,28 +1632,15 @@ fun __mergePass<T>(from: List<T>, to: inout List<T>, width: Int, compare: (T, T)
             start = end
             continue
         }
-        if __counted<T>() {
-            while a < mid and b < end {
-                if compare(from[b], from[a]) < 0 {
-                    to[k] = from[b]
-                    b += 1
-                } else {
-                    to[k] = from[a]
-                    a += 1
-                }
-                k += 1
-            }
-        } else {
-            // Which of the two comes first can't be foretold, so it is
-            // chosen and not jumped to.
-            while a < mid and b < end {
-                let second = compare(from[b], from[a]) < 0
-                to[k] = from[if second { b } else { a }]
-                let step = if second { 1 } else { 0 }
-                b += step
-                a += 1 - step
-                k += 1
-            }
+        // Which of the two comes first can't be foretold, so it is chosen
+        // and not jumped to.
+        while a < mid and b < end {
+            let second = compare(from[b], from[a]) < 0
+            to[k] = from[if second { b } else { a }]
+            let step = if second { 1 } else { 0 }
+            b += step
+            a += 1 - step
+            k += 1
         }
         while a < mid {
             to[k] = from[a]
