@@ -768,8 +768,37 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
         return isClass(tys.inner(field) ?? field)
     }
 
-    internal fun locked(ty: Type): Bool {
-        let a = adtOf(ty)
+    internal fun locked(ty: Type): Bool = locksItself(adtOf(ty))
+
+    // Whether the fields of the class `id` come after room for a lock: when
+    // a class of its line has one, all have the room, so that a field is at
+    // one place in all of them.
+    fun lockRoom(id: Int): Bool {
+        let def = hir.adts[id]
+        if not def.shared or locksItself(id) or not def.open and def.parent == null {
+            return locksItself(id)
+        }
+        let first = topOf(id)
+        for i in 0..<hir.adts.count {
+            if hir.adts[i].parent != null and locksItself(i) and topOf(i) == first {
+                return true
+            }
+        }
+        return false
+    }
+
+    // The topmost class of the line of `adt`: a field has the same index
+    // in all of them.
+    internal fun topOf(adt: Int): Int {
+        var at = adt
+        while true {
+            let up = hir.adts[at].parent ?? break
+            at = adtOf(up)
+        }
+        return at
+    }
+
+    fun locksItself(a: Int): Bool {
         if a < 0 or not hir.adts[a].shared {
             return false
         }
@@ -1025,7 +1054,7 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
             return enumLayout(ty)
         }
         // The lock of a `shared class` comes first.
-        var size = if locked(ty) then MONITOR else 0
+        var size = if lockRoom(id) then MONITOR else 0
         var align = 1
         var offsets: List<Int> = []
         var fields: List<LayoutField> = []

@@ -210,6 +210,28 @@ impl Lower<'_> {
             def.shared && def.fields.iter().any(|f| f.mutable)
         })
     }
+
+    /// Whether the fields of the class `id` come after room for a lock:
+    /// when a class of its line has one, all have the room, so that a field
+    /// is at one place in all of them.
+    pub(super) fn lock_room(&self, id: dovy_hir::AdtId) -> bool {
+        let locks = |d: &dovy_hir::AdtDef| d.shared && d.fields.iter().any(|f| f.mutable);
+        let def = self.hir.adt(id);
+        if !def.shared || locks(def) || !def.open && def.parent.is_none() {
+            return locks(def);
+        }
+        let top = |mut at: dovy_hir::AdtId| {
+            while let Some((up, _)) = self.hir.adt(at).parent.and_then(|p| self.tys.adt_of(p)) {
+                at = up;
+            }
+            at
+        };
+        let first = top(id);
+        (0..self.hir.adts.len()).any(|i| {
+            let d = &self.hir.adts[i];
+            d.parent.is_some() && locks(d) && top(dovy_hir::AdtId(i as u32)) == first
+        })
+    }
 }
 
 impl FnLower<'_, '_> {

@@ -183,17 +183,6 @@ extend Lower {
         return def.kind == FuncKind.MutMethod and n != "List.add" and n != "List.reserveExtra" and n != "List.appendCopies" and n != "List.appendUnset"
     }
 
-    // The topmost class of the line of `adt`: a field has the same index
-    // in all of them.
-    internal fun topOf(adt: Int): Int {
-        var at = adt
-        while true {
-            let up = hir.adts[at].parent ?? break
-            at = adtOf(up)
-        }
-        return at
-    }
-
     // What `body`, with the type arguments `subst`, assigns and calls.
     internal fun changesIn(body: Body, subst: List<Bind>): Changes = changesBut(body, subst, [])
 

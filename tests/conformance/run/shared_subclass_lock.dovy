@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `shared class` without `var` fields has no lock of its own (chapter
+// 11.6), and a subclass that adds one has: what the first one's methods
+// read is at the same place in both.
+
+open shared class Step(name: String, size: Int, before: Step?) {
+    pub fun find(wanted: Int): Step? {
+        if size == wanted {
+            return self
+        }
+        return before?.find(wanted)
+    }
+
+    pub fun label(): String = "$name of $size"
+}
+
+open shared class Named(name: String, size: Int) : Step(name, size, null) {}
+
+shared class Counted(name: String, size: Int, step: Int) : Named(name, size) {
+    var count = 0
+
+    pub fun next(): Int {
+        count += step
+        return count
+    }
+}
+
+shared class Both<T>(value: T, size: Int, before: Step?) : Step("both", size, before) {
+    var last: T = value
+    pub let first: T = value
+
+    pub fun swap(other: T): T {
+        let was = last
+        last = other
+        return was
+    }
+}
+
+fun main() {
+    let c = Counted("c", 5, 2)
+    print("${c.label()} ${c.next()} ${c.next()} ${c.label()}")
+    let b = Both<String>("x", 7, c)
+    print("${b.label()} ${b.swap("y")} ${b.swap("z")} ${b.first}")
+    let last = Step("last", 9, b)
+    for wanted in [9, 7, 5, 3] {
+        print("${last.find(wanted)?.label() ?? "none"}")
+    }
+    let found = last.find(5) as? Counted
+    print("${found?.next() ?? 0}")
+    // Several fibers at once: the lock is the subclass's own.
+    let tasks = List.generate(4) { _ ->
+        async {
+            for _ in 0..<1000 {
+                _ = c.next()
+            }
+        }
+    }
+    for t in tasks {
+        await t
+    }
+    print("${c.next()} ${Named("n", 1).label()}")
+}

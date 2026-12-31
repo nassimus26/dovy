@@ -1152,7 +1152,7 @@ impl<'a> Lower<'a> {
             return self.enum_layout(ty);
         }
         // The lock of a `shared class` comes first.
-        let mut size = if self.locked(ty) { crate::MONITOR } else { 0 };
+        let mut size = if self.lock_room(id) { crate::MONITOR } else { 0 };
         let mut align = 1u32;
         let mut offsets = Vec::new();
         let mut fields = Vec::new();
