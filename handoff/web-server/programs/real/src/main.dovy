@@ -1,0 +1,19 @@
+import http.{Request, Response, Router, Server}
+import os
+
+class User(pub id: Int, pub name: String, pub email: String, pub tags: List<String>)
+
+fun main(): Result<Unit> {
+    let port = os.env("PORT")?.toInt() ?? 8080
+    let router = Router()
+        .get("/json") { _ -> Response.json(User(1, "Ada", "ada@example.org", ["a", "b"])) }
+        .get("/users/{id}") { r -> Response.json(User(r.param("id")?.toInt() ?? 0, "Ada", "ada@example.org", ["a", "b"])) }
+        .post("/users") { r ->
+            match r.json<User>() {
+                Ok(u) -> Response.json(u, status = 201)
+                Err(e) -> Response.badRequest(e.message)
+            }
+        }
+    Server(host = "127.0.0.1", port = port, workers = 512).serve(router)?
+    return Ok(())
+}

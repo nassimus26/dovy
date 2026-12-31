@@ -1,0 +1,14 @@
+import http.{Request, Response, Router, Server}
+import os
+
+fun tell(r: Request): Response {
+    let hs = r.headers.entries.map { h -> "<${h.name}>=<${h.value}>" }.join(";")
+    return Response.text("${r.method}|${r.path}|${r.query}|${r.version}|$hs|${r.body.count}|${r.body.toList().fold(7) { h, b -> (h * 31 + Int(b)) % 1000003 }}|${r.header("x-a") ?? "-"}")
+}
+
+fun main(): Result<Unit> {
+    let port = os.env("PORT")?.toInt() ?? 8080
+    let router = Router().get("/a") { r -> tell(r) }.post("/a") { r -> tell(r) }.get("/u/{id}") { r -> tell(r) }.put("/a") { r -> tell(r) }
+    Server(host = "127.0.0.1", port = port, workers = 512, maxBody = 3000).serve(router)?
+    return Ok(())
+}

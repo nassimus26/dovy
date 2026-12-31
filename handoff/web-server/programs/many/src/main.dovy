@@ -1,0 +1,67 @@
+import http.{Request, Response, Router, Server}
+import os
+
+class User(pub id: Int, pub name: String, pub email: String, pub tags: List<String>)
+
+fun main(): Result<Unit> {
+    let port = os.env("PORT")?.toInt() ?? 8080
+    let router = Router()
+        .get("/api/orders/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .put("/api/orders/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/orders/{id}/items/{item}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/invoices/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .put("/api/invoices/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/invoices/{id}/items/{item}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/products/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .put("/api/products/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/products/{id}/items/{item}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/customers/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .put("/api/customers/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/customers/{id}/items/{item}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/carts/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .put("/api/carts/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/carts/{id}/items/{item}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/payments/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .put("/api/payments/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/payments/{id}/items/{item}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/refunds/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .put("/api/refunds/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/refunds/{id}/items/{item}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/sessions/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .put("/api/sessions/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/sessions/{id}/items/{item}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/reports/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .put("/api/reports/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/reports/{id}/items/{item}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/teams/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .put("/api/teams/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/teams/{id}/items/{item}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/roles/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .put("/api/roles/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/roles/{id}/items/{item}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/tokens/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .put("/api/tokens/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/tokens/{id}/items/{item}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/files/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .put("/api/files/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/files/{id}/items/{item}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/labels/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .put("/api/labels/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/labels/{id}/items/{item}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/events/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .put("/api/events/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/events/{id}/items/{item}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/hooks/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .put("/api/hooks/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/hooks/{id}/items/{item}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/stores/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .put("/api/stores/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/stores/{id}/items/{item}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/regions/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .put("/api/regions/{id}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/api/regions/{id}/items/{item}") { r -> Response.text(r.param("id") ?? "") }
+        .get("/users/{id}") { r -> Response.json(User(r.param("id")?.toInt() ?? 0, "Ada", "ada@example.org", ["a", "b"])) }
+        .get("/json") { _ -> Response.json(User(1, "Ada", "ada@example.org", ["a", "b"])) }
+    Server(host = "127.0.0.1", port = port, workers = 512).serve(router)?
+    return Ok(())
+}
