@@ -84,6 +84,8 @@ pub class LuaTable() {
     // kin still do, for the program the interpreter runs in.
     pub var frozen: Bool = false
 
+    @NoSuspend
+    @NoAlloc
     pub fun get(k: LuaValue): LuaValue {
         match k {
             Num(n) -> {
@@ -97,8 +99,10 @@ pub class LuaTable() {
         return hash[key] ?? NIL
     }
 
+    @NoSuspend
     pub fun getStr(s: String): LuaValue = hash[LuaKey(3, 0, s.bytes())] ?? NIL
 
+    @NoAlloc
     pub fun getInt(i: Int): LuaValue {
         if i >= 1 and i <= arr.count {
             return arr[i - 1]
@@ -107,6 +111,7 @@ pub class LuaTable() {
     }
 
     // Sets `k` to `v`; false when `k` cannot be a key (nil or NaN).
+    @NoSuspend
     pub fun set(k: LuaValue, v: LuaValue): Bool {
         match k {
             Num(n) -> {
@@ -130,10 +135,12 @@ pub class LuaTable() {
         return true
     }
 
+    @NoSuspend
     pub fun setStr(s: String, v: LuaValue) {
         _ = set(luaStr(s), v)
     }
 
+    @NoSuspend
     pub fun setInt(i: Int, v: LuaValue) {
         if i >= 1 and i <= arr.count {
             if v.isNil {
@@ -180,6 +187,8 @@ pub class LuaTable() {
     }
 
     // `#t`: a border of the table.
+    @NoSuspend
+    @NoAlloc
     pub fun length(): Int {
         if arr.count > 0 {
             return arr.count
@@ -191,12 +200,14 @@ pub class LuaTable() {
         return n
     }
 
+    @NoSuspend
     pub fun append(v: LuaValue) {
         setInt(length() + 1, v)
     }
 
     // The key after `k` in the table's order, with its value; null at
     // the end. An error when `k` is not in the table.
+    @NoSuspend
     pub fun next(k: LuaValue): Result<(LuaValue, LuaValue)?, String> {
         var start = 0
         match k {

@@ -38,6 +38,9 @@ internal class RankReader(internal let ids: List<Int>, internal let dead: Map<In
     internal var freqs = List<Int>()
 
     // Where `doc` is in `ids`, or where it would be.
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     internal fun placeOf(doc: Int): Int {
         var low = 0
         var high = ids.count
@@ -53,6 +56,7 @@ internal class RankReader(internal let ids: List<Int>, internal let dead: Map<In
     }
 
     // A block of the postings of `lexeme`; its places are read with `placed`.
+    @NoSuspend
     internal fun read(block: Bytes, lexeme: String, placed: Bool) {
         let c = Cursor(block)
         let n = c.int()
@@ -121,6 +125,8 @@ internal class RankReader(internal let ids: List<Int>, internal let dead: Map<In
     }
 
     // What `tf` places add, their weights standing in `block` from `from`.
+    @NoSuspend
+    @NoAlloc
     internal fun weighed(block: Bytes, from: Int, tf: Int): f64 {
         var sum = 0.0
         var top = -1.0

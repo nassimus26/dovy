@@ -14,6 +14,7 @@
 
 internal const BLOCK_DOCS: Int = 128
 
+@NoSuspend
 internal fun putInt(out: ByteBuffer, n: Int) {
     var v = n
     while v >= 128 or v < 0 {
@@ -25,6 +26,8 @@ internal fun putInt(out: ByteBuffer, n: Int) {
 
 // Reads what `putInt` wrote.
 internal class Cursor(internal let b: Bytes, internal var at: Int = 0) {
+    @NoSuspend
+    @NoAlloc
     internal fun int(): Int {
         let first = Int(b[at])
         at += 1
@@ -86,6 +89,7 @@ internal class Postings() {
 
     // The postings by document: segments overlap, so lists read one after
     // the other need it.
+    @NoSuspend
     internal fun sorted(): Postings {
         let ids = docs
         var ordered = true
@@ -116,6 +120,7 @@ internal class Postings() {
     }
 
     // The block of the postings from `from` to `to` (excluded).
+    @NoSuspend
     internal fun encode(from: Int, to: Int): Bytes
         requires 0 <= from and from <= to
     {
@@ -172,6 +177,7 @@ internal class Postings() {
 
     // Add a block's postings, without those `dead` holds the version of:
     // a document's versions up to `dead[doc]` are gone.
+    @NoSuspend
     internal fun read(block: Bytes, dead: Map<Int, Int>, placed: Bool) {
         let c = Cursor(block)
         let n = c.int()

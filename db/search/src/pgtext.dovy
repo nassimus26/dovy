@@ -407,6 +407,9 @@ internal class TsVector(internal var lexemes: List<Lexeme> = [], internal let wh
         return TsVector(keys.map({ Lexeme(it, at[it] ?? []) }))
     }
 
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     internal fun find(text: String): Lexeme? {
         let all = lexemes
         let i = self.first(text)
@@ -414,6 +417,9 @@ internal class TsVector(internal var lexemes: List<Lexeme> = [], internal let wh
     }
 
     // The first lexeme that is not before `text`.
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     internal fun first(text: String): Natural {
         let all = lexemes
         var low = 0
@@ -429,8 +435,13 @@ internal class TsVector(internal var lexemes: List<Lexeme> = [], internal let wh
         return low
     }
 
+    @NoSuspend
+    @NoAlloc
     internal fun places(): Int = whole?.1 ?? lexemes.fold(0) { n, l -> n + max(1, l.places.count) }
 
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     internal fun size(): Int = whole?.0 ?? lexemes.count
 
     // The value SQL keeps (packed.dovy in the core), and back.
@@ -1060,6 +1071,7 @@ internal fun placesOf(v: TsVector, text: String, weights: Int, prefix: Bool): (B
     return (found, at)
 }
 
+@NoSuspend
 internal fun matchesVector(q: TsQuery, v: TsVector): Bool = match q {
     TsQuery.Gone                        -> false
     TsQuery.Word(text, weights, prefix) -> placesOf(v, text, weights, prefix).0
@@ -1218,6 +1230,7 @@ internal fun entriesOf(v: TsVector, word: (String, Bool, Int)): List<Lexeme> {
 // PostgreSQL's `ts_rank`, with its normalization flags.
 internal fun tsRank(w: Weights, v: TsVector, q: TsQuery, method: Int): f64 = rankOf(w, v, q, distinctWords(q), method)
 
+@NoSuspend
 internal fun rankOf(w: Weights, v: TsVector, q: TsQuery, words: List<(String, Bool, Int)>, method: Int): f64 {
     if v.size() == 0 or words.isEmpty {
         return 0.0
@@ -1226,6 +1239,9 @@ internal fun rankOf(w: Weights, v: TsVector, q: TsQuery, words: List<(String, Bo
     return rounded(normalized(notNegative(res), v, method))
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun notNegative(rank: f64): f64 = if rank < 0.0 { 1.0e-20 } else { rank }
 
 // Whether a query's words are ranked by how close they stand.
@@ -1236,6 +1252,9 @@ internal fun ranksTogether(q: TsQuery, words: List<(String, Bool, Int)>): Bool =
 
 internal fun normalized(rank: f64, v: TsVector, method: Int): f64 = normalizedBy(rank, v.size(), v.places(), method)
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun normalizedBy(rank: f64, lexemes: Int, places: Int, method: Int): f64 {
     var res = rank
     if method == 0 {
@@ -1264,6 +1283,9 @@ internal fun normalizedBy(rank: f64, lexemes: Int, places: Int, method: Int): f6
 // PostgreSQL ranks in single precision: the same digits as it shows.
 internal fun rounded(x: f64): f64 = "${f32(x)}".toFloat() ?? x
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun wordDistance(d: Int): f64 = if d > 100 { 1.0e-30 } else { 1.0 / (1.005 + 0.05 * (f64(d) / 1.5 - 2.0).exp()) }
 
 internal fun rankAnd(w: Weights, v: TsVector, words: List<(String, Bool, Int)>): f64 {
@@ -1321,6 +1343,7 @@ internal fun rankOr(w: Weights, v: TsVector, words: List<(String, Bool, Int)>): 
 }
 
 // `rankOr` over a packed vector, read where it is.
+@NoSuspend
 internal fun rankPacked(w: Weights, v: Lexemes, words: List<QueryWord>): f64 {
     var res = 0.0
     var from = 0

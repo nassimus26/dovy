@@ -58,6 +58,8 @@ pub class MatchState(pub let src: Bytes, pub let pat: Bytes) {
         return Ok(i)
     }
 
+    @NoSuspend
+    @NoAlloc
     internal fun singleMatch(s: Int, p: Int, ep: Int): Bool {
         if s >= src.count {
             return false
@@ -72,6 +74,8 @@ pub class MatchState(pub let src: Bytes, pub let pat: Bytes) {
         }
     }
 
+    @NoSuspend
+    @NoAlloc
     internal fun setMatches(c: Int, p0: Int, ec: Int): Bool {
         var p = p0 + 1
         var neg = false
@@ -208,6 +212,7 @@ pub class MatchState(pub let src: Bytes, pub let pat: Bytes) {
 
     // Where a match of the pattern from `p` against the text from `s`
     // ends, or -1.
+    @NoSuspend
     pub fun doMatch(s0: Int, p0: Int): Result<Int, LuaError> {
         depth += 1
         if depth > 200 {
@@ -328,6 +333,9 @@ pub class MatchState(pub let src: Bytes, pub let pat: Bytes) {
     }
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 fun classMatches(c: Int, cl: Int): Bool {
     let lower = if cl >= 65 and cl <= 90 { cl + 32 } else { cl }
     let r = match lower {

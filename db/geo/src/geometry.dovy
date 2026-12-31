@@ -30,12 +30,21 @@ pub value Spatial(pub shape: Geometry, pub srid: Int = 0)
 // A box along the axes; its edges belong to it.
 pub value Bounds(pub minX: f64, pub minY: f64, pub maxX: f64, pub maxY: f64) {
     // Whether the boxes share a point, an edge included.
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     pub fun overlaps(o: Bounds): Bool = minX <= o.maxX and o.minX <= maxX and minY <= o.maxY and o.minY <= maxY
 
     // The smallest box around both.
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     pub fun union(o: Bounds): Bounds = Bounds(min(minX, o.minX), min(minY, o.minY), max(maxX, o.maxX), max(maxY, o.maxY))
 
     // The box with `by` more on each side.
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     pub fun grown(by: f64): Bounds = Bounds(minX - by, minY - by, maxX + by, maxY + by)
 }
 
@@ -224,12 +233,18 @@ pub fun collected(parts: List<Geometry>): Geometry {
 
 internal value Pair(internal high: f64, internal low: f64)
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun twoSum(a: f64, b: f64): Pair {
     let s = a + b
     let t = s - a
     return Pair(s, (a - (s - t)) + (b - t))
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun twoProduct(a: f64, b: f64): Pair {
     let p = a * b
     let ca = 134217729.0 * a
@@ -241,6 +256,9 @@ internal fun twoProduct(a: f64, b: f64): Pair {
     return Pair(p, ((ah * bh - p) + ah * bl + al * bh) + al * bl)
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun pairProduct(a: Pair, b: Pair): Pair {
     let p = twoProduct(a.high, b.high)
     let s = twoSum(p.high, p.low + (a.high * b.low + a.low * b.high))
@@ -250,6 +268,9 @@ internal fun pairProduct(a: Pair, b: Pair): Pair {
 // Which side of `a`→`b` the position `c` is on: 1 for left, -1 for right,
 // 0 on the line. When the rounding of the plain determinant could decide,
 // it is computed again with twice the digits.
+@NoSuspend
+@NoAlloc
+@NoFail
 pub fun sideOf(a: Position, b: Position, c: Position): Int {
     let left = (a.x - c.x) * (b.y - c.y)
     let right = (a.y - c.y) * (b.x - c.x)
@@ -268,12 +289,21 @@ pub fun sideOf(a: Position, b: Position, c: Position): Int {
     return if d > 0.0 { 1 } else if d < 0.0 { -1 } else { 0 }
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun inSpan(a: Position, b: Position, p: Position): Bool =
     p.x >= min(a.x, b.x) and p.x <= max(a.x, b.x) and p.y >= min(a.y, b.y) and p.y <= max(a.y, b.y)
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun onEdge(a: Position, b: Position, p: Position): Bool = inSpan(a, b, p) and sideOf(a, b, p) == 0
 
 // 1 inside the ring, 0 on it, -1 outside.
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun inRing(ring: List<Position>, p: Position): Int {
     var inside = false
     for i in 1..<ring.count {
@@ -292,6 +322,9 @@ internal fun inRing(ring: List<Position>, p: Position): Int {
     return if inside { 1 } else { -1 }
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun inPolygon(rings: List<List<Position>>, p: Position): Int {
     for (i, r) in rings.indexed() {
         let at = inRing(r, p)
@@ -306,6 +339,9 @@ internal fun inPolygon(rings: List<List<Position>>, p: Position): Int {
 }
 
 // Twice the area a ring encloses, positive when it runs anticlockwise.
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun turned(ring: List<Position>): f64 {
     var sum = 0.0
     let o = if ring.isEmpty { Position(0.0, 0.0) } else { ring[0] }
@@ -625,6 +661,8 @@ internal fun touchesAnywhere(a: Geometry, b: Geometry): Bool {
     }
 }
 
+@NoSuspend
+@NoAlloc
 internal fun pathsMeet(p: List<Position>, q: List<Position>): Bool {
     for i in 0..<max(1, p.count - 1) {
         let a = p[i]
@@ -640,6 +678,8 @@ internal fun pathsMeet(p: List<Position>, q: List<Position>): Bool {
     return false
 }
 
+@NoSuspend
+@NoAlloc
 internal fun edgesMeet(a: Position, b: Position, c: Position, d: Position): Bool {
     if max(a.x, b.x) < min(c.x, d.x) or max(c.x, d.x) < min(a.x, b.x) or max(a.y, b.y) < min(c.y, d.y) or max(c.y, d.y) < min(a.y, b.y) {
         return false
@@ -662,10 +702,19 @@ internal fun edgesMeet(a: Position, b: Position, c: Position, d: Position): Bool
 
 // ------------------------------------------------------------ measures
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun apart(a: Position, b: Position): f64 = ((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)).sqrt()
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun toEdge(p: Position, a: Position, b: Position): f64 = apart(p, nearestOn(p, a, b))
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun nearestOn(p: Position, a: Position, b: Position): Position {
     let dx = b.x - a.x
     let dy = b.y - a.y

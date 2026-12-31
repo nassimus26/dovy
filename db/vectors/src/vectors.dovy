@@ -123,6 +123,7 @@ pub value Hit(pub id: String, pub distance: f64, pub payload: Bytes)
 // A node as stored.
 internal value Node(internal level: Int, internal deleted: Bool, internal vector: List<f64>, internal payload: Bytes)
 
+@NoSuspend
 internal fun encodeNode(n: Node): Bytes {
     let out = ByteBuffer()
     out.add(u8(n.level))
@@ -134,6 +135,7 @@ internal fun encodeNode(n: Node): Bytes {
     return out.toBytes()
 }
 
+@NoSuspend
 internal fun decodeNode(raw: Bytes, dims: Int): Node {
     var v = List<f64>()
     for i in 0..<dims {
@@ -142,6 +144,9 @@ internal fun decodeNode(raw: Bytes, dims: Int): Node {
     return Node(raw.readU8(0), raw.readU8(1) == 1, v, raw.slice(2 + 8 * dims, raw.count))
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun dot(a: List<f64>, b: List<f64>): f64
     requires a.count == b.count
 {
@@ -165,6 +170,7 @@ internal type Links = Int where it >= 1
 
 // A deterministic level for `id`: each layer up is taken with
 // probability 1/m, as HNSW draws it.
+@NoSuspend
 internal fun levelFor(id: String, m: Links): Int {
     var seed = 17
     for b in id.bytes().toList() {
@@ -193,6 +199,7 @@ internal fun passes(filter: ((String, Bytes) -> Bool)?, id: String, payload: Byt
 internal value Near(internal id: String, internal distance: f64)
 
 // Put `n` in its place in `list`, which is in order, nearest first.
+@NoSuspend
 internal fun insertSorted(list: inout List<Near>, n: Near)
     ensures list.count == old(list.count) + 1
 {
@@ -294,6 +301,9 @@ pub value VectorIndex(pub name: String, pub physical: String, pub config: Vector
 
     internal fun metaKey(): Bytes = "V/$physical/meta".bytes()
 
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     internal fun distance(a: List<f64>, b: List<f64>): f64
         requires a.count == b.count
     {
