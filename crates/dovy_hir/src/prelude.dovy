@@ -6753,8 +6753,8 @@ shared class ChannelWaits<T>(let items: ChannelItems<T>) {
 }
 
 pub shared class Channel<T>(pub let capacity: Int = 0) {
-    let items = ChannelItems<T>(max(capacity, 1))
-    let waits = ChannelWaits<T>(items)
+    let items: ChannelItems<T> = ChannelItems<T>(max(capacity, 1))
+    let waits: ChannelWaits<T> = ChannelWaits<T>(items)
 
     pub fun send(item: T) {
         __handOver(item)
