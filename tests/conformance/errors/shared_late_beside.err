@@ -1,0 +1,29 @@
+error: `kept` is read from any fiber, so its type must be safe to share, and `Store<Tally>` is not
+  --> shared_late_beside.dovy:13:10
+   |
+13 | lazy let kept = Store<Tally>(1)
+   |          ^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: an `async` block can use only what is safe to share between fibers, and `s` is a `Signal<Tally>`
+  --> shared_late_beside.dovy:18:15
+   |
+18 |     let set = async { s.set(Tally()) }
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: an `async` block can use only what is safe to share between fibers, and `c` is a `Store<Tally>`
+  --> shared_late_beside.dovy:21:15
+   |
+21 |     let put = async { c.put(Tally()) }
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: a `shared` function can capture only what is safe to share between fibers, and `c` is a `Store<Tally>`
+  --> shared_late_beside.dovy:22:35
+   |
+22 |     let given: shared () -> Int = { -> c.count }
+   |                                   ^^^^^^^^^^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: could not compile `shared_late_beside`: 4 errors

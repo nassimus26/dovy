@@ -1385,7 +1385,7 @@ pub fun rsBridgeAgain(unit: BuildUnit, functions: List<(String, String)>): Resul
     unit.cLibs.link = link.take(link.count)
     unit.fileScope = scopes.take(scopes.count)
     unit.files = files.take(files.count)
-    let added = addRustBindings(unit)
+    let added = bindingsLocked(unit) { addRustBindings(unit) }
     let now = unit.files.drop(files.count)
     unit.outDir = kept
     unit.cLibs.link = link

@@ -2156,9 +2156,21 @@ pub fun encode<T>(x: T, pretty: Bool = false): String = written<T, 0>(x, pretty)
 
 fun written<T, F: Int>(x: T, pretty: Bool): String {
     var out = List<u8>()
-    out.reserve(256)
+    out.reserve(FIRST_ROOM)
     write<T, F>(x, &out, pretty, 0)
     return __string(out)
+}
+
+// The room a text is given at first: with what a list needs besides, the
+// largest block that is taken from the memory each core has at hand.
+const FIRST_ROOM: Int = 224
+
+/// The bytes of `encode(x)`, without a text in between.
+pub fun __encodedBytes<T>(x: T): Bytes {
+    var out = List<u8>()
+    out.reserve(FIRST_ROOM)
+    write<T, 0>(x, &out, false, 0)
+    return Bytes.of(out)
 }
 
 // `toJson` with the `@Skip`s of the format `F`, its place in `Format`.

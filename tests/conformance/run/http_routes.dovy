@@ -1,0 +1,105 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Which route answers a path (chapter 17.2): every path of a few segments
+// against every pattern of a few, alone and in one table, beside a plain
+// reading of the rule written here.
+
+import http.{Request, Response, Router}
+
+fun cut(path: String): List<String> = path.split("/").filter { s -> s != "" }
+
+// What a pattern binds in a path, as `name=value` in its order, or null.
+fun rule(pattern: String, path: String): String? {
+    let p = cut(pattern)
+    let q = cut(path)
+    var out: List<String> = []
+    for i in 0..<p.count {
+        if p[i].endsWith("...}") {
+            out.add("rest=${q.drop(i).join("/")}")
+            return out.join(",")
+        }
+        if i >= q.count {
+            return null
+        }
+        if p[i].startsWith("{") and p[i].endsWith("}") {
+            out.add("${p[i].split("{")[1].split("}")[0]}=${q[i]}")
+        } else if p[i] != q[i] {
+            return null
+        }
+    }
+    return if p.count == q.count { out.join(",") } else { null }
+}
+
+fun main() {
+    let patterns = [
+        "/",
+        "",
+        "a",
+        "/a",
+        "/a/",
+        "//a",
+        "/ab",
+        "/a/b",
+        "/a//b",
+        "/{x}",
+        "/{x}/",
+        "/a/{x}",
+        "/ab/{x}",
+        "/{x}/b",
+        "/{x}/{y}",
+        "/a/{x}/b",
+        "/a/{x}/{y}",
+        "/{rest...}",
+        "/a/{rest...}",
+        "/a/b/{rest...}",
+        "/{x}/{rest...}",
+        "/a{x}",
+        "/{x",
+        "/a/{x}b",
+    ]
+    var paths = ["", "a", "a/b", "/{x}", "/{x", "/a{x}", "/a/{x}b"]
+    for a in ["", "/", "/a", "/ab", "/b", "//a"] {
+        for b in ["", "/", "/a", "/b", "//b", "/abc"] {
+            for c in ["", "/", "/b", "/a"] {
+                paths.add(a + b + c)
+            }
+        }
+    }
+    var checks = 0
+    var bound = 0
+    var all = Router()
+    for pattern in patterns {
+        let answer: shared (Request) -> Response = { r ->
+            Response.text(
+                "$pattern:${["x", "y", "rest"].map { n -> if r.param(n) == null { "" } else { "$n=${r.param(n) ?? ""}" } }.filter { s -> s != "" }.join(",")}",
+            )
+        }
+        all = all.get(pattern, answer)
+        let one = Router().get(pattern, answer)
+        for path in paths {
+            let r = one.handle(Request("GET", path))
+            let wanted = rule(pattern, path)
+            let got = if r.status == 200 { r.body.decodeUtf8() } else { null }
+            checks += 1
+            if wanted != null { bound += 1 }
+            if got != (if wanted == null { null } else { "$pattern:$wanted" }) {
+                print("`$pattern` on `$path`: $got, not $wanted")
+            }
+        }
+    }
+    // In one table, the first that matches answers.
+    for path in paths {
+        let wanted = patterns.filter { p -> rule(p, path) != null }
+        let r = all.handle(Request("GET", path))
+        let got = if r.status == 200 { (r.body.decodeUtf8() ?? "").split(":")[0] } else { "none" }
+        checks += 1
+        if got != (if wanted.isEmpty { "none" } else { wanted[0] }) {
+            print("in the table, `$path`: $got, not $wanted")
+        }
+    }
+    // Another method on a path that a pattern matches.
+    let r = Router().get("/a/{x}", { _ -> Response.text("") }).put("/a/{y}", { _ -> Response.text("") }).handle(Request("POST", "/a/1"))
+    print("${r.status} ${r.headers.get("Allow") ?? ""}")
+    print("$checks checks, $bound of them matched")
+}

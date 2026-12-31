@@ -1887,6 +1887,8 @@ impl<'a> Prover<'a> {
                     | R::Sleep
                     | R::MonitorEnter
                     | R::MonitorExit
+                    | R::ShortEnter
+                    | R::ShortExit
                     | R::MonitorWait
                     | R::MonitorRewait
                     | R::MonitorEnterPair
@@ -2140,12 +2142,12 @@ impl<'a> Prover<'a> {
                 }
                 return Ok(false);
             }
-            R::MonitorEnter => {
+            R::MonitorEnter | R::ShortEnter => {
                 if let Av::Sym(s) = vals[0] {
                     self.info(st, s).locks += 1;
                 }
             }
-            R::MonitorExit => {
+            R::MonitorExit | R::ShortExit => {
                 if let Av::Sym(s) = vals[0] {
                     let what = self.describe(st, s);
                     let i = self.info(st, s);

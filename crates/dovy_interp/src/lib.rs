@@ -1721,7 +1721,18 @@ impl<'p> Machine<'p> {
             }
             R::StrAsciiState => {
                 let t = self.str_bytes(arg(0)?)?;
-                let upper = arg(1)? == 0;
+                let which = arg(1)? as i64;
+                if !(0..16).contains(&which) {
+                    // Where a run of bytes ends (`String.__asciiState`).
+                    let from = (if which < 0 { -1 - which } else { which - 16 } as usize).min(t.len());
+                    let inside = |b: &u8| match which {
+                        0.. => (0x20..0x7F).contains(b),
+                        _ => b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b),
+                    };
+                    let end = t[from..].iter().position(|b| !inside(b)).map_or(t.len(), |k| from + k);
+                    return Ok(Some(end as u64));
+                }
+                let upper = which == 0;
                 let changes = |b: &u8| if upper { b.is_ascii_lowercase() } else { b.is_ascii_uppercase() };
                 Some(if !t.is_ascii() {
                     0
@@ -2199,7 +2210,7 @@ impl<'p> Machine<'p> {
                 // `LENT`, 8 among the flags: `b` names bytes of a list.
                 let lent = (op / 1000) & 8 != 0;
                 let op = if lent { op - 8000 } else { op };
-                if (60..80).contains(&op) {
+                if (60..80).contains(&op) || (90..94).contains(&op) {
                     return unsupported("cryptography");
                 }
                 // `os.shutdownAsked` and `os.signals`: nothing asks an
@@ -2442,11 +2453,11 @@ impl<'p> Machine<'p> {
                 self.sleep(arg(0)? as i64)?;
                 None
             }
-            R::MonitorEnter => {
+            R::MonitorEnter | R::ShortEnter => {
                 self.monitor_enter(arg(0)?)?;
                 None
             }
-            R::MonitorExit => {
+            R::MonitorExit | R::ShortExit => {
                 self.monitor_exit(arg(0)?)?;
                 None
             }
