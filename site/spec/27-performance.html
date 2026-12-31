@@ -206,6 +206,7 @@
 </details></li>
 <li><strong>Inlining.</strong> A release build writes a small function into its callers, so that its checks and copies are optimized with the code around the call.<details class="more"><summary>Read more</summary>
 <p>To leave room for the code of failed checks, a function is taken up to nearly twice the size LLVM allows by default. <code>--explain</code> names each call that was not inlined, and why; <code>@NoInline</code> keeps a function apart.</p>
+<p>A short function that calls itself, such as one that walks a tree, has those calls written in place once, so that it does two levels of the work each time it runs.</p>
 </details></li>
 <li><strong>Checks proven away.</strong> Integer arithmetic is checked for overflow (chapter 2), and a release build removes each check it can prove never fails.<details class="more"><summary>Read more</summary>
 <p>It gives the optimizer what the language guarantees and machine code does not show: a list's count is between 0 and 2^56, and a local that only ever receives values that are not negative (a loop counter, a count, checked sums and products of such) is not negative.</p>
@@ -275,6 +276,9 @@
 </details></li>
 <li><strong>Walking a tree or a linked list.</strong> <code>var node = tree.root</code> and then <code>node = node.left</code> in a loop counts none of the nodes it passes, also when the function then links a new node to the last one, <code>node.left = added</code>…<details class="more"><summary>Read more</summary>
 <p>…that assignment comes after the last use of what <code>node</code> was read from. <code>let t = a; a = b; b = t</code> moves the two references without counting them.</p>
+</details></li>
+<li><strong>Taking the first of a queue.</strong> <code>let job = first</code> and then <code>first = job.next</code> count nothing: the reference the field had goes to <code>job</code> when the field is written.<details class="more"><summary>Read more</summary>
+<p>Between the two there may be tests and reads of fields, but no call and nothing that can fail; where a branch leaves before the field is written, the count is made on that way only.</p>
 </details></li>
 <li><strong>Lists that trade places.</strong> A list is made its block's only user before a loop that writes it, and each write needs no test of that.<details class="more"><summary>Read more</summary>
 <p>Where the loop also makes two such lists trade places, <code>let t = prev; prev = curr; curr = t</code>, as a table filled row by row does, both are made so once, before the outer loop, and the loops inside don't ask again.</p>
@@ -359,6 +363,11 @@
 </details></li>
 <li><strong>No copy for a read during a write.</strong> Copy on write copies a collection that something else still holds.<details class="more"><summary>Read more</summary>
 <p>A value that is held only to be read during a call, such as <code>self</code> while <code>xs[i] = width(xs.count)</code> computes its right side, is not kept past what it is read for when the call cannot change anything the caller holds, so the write that follows finds the list unique and does not copy it.</p>
+</details></li>
+<li><strong>No test for a list that only one place has.</strong> A write <code>xs[i] = v</code> first asks whether something else holds the list, and so do <code>add</code>, <code>removeLast</code> and <code>clear</code>.<details class="more"><summary>Read more</summary>
+<p>The compiler reads the program for the lists where nothing ever does: a list made for its variable or its field, and only used there through <code>[]</code>, <code>count</code>, <code>add</code> and the like, with no other variable and no lambda that takes it.</p>
+<p>An <code>inout</code> parameter counts too when every call gives it such a list. These lists are changed where they are, without a question.</p>
+<p>It holds for elements without references (numbers, <code>Bool</code>s, <code>Char</code>s, and values made of them), for the fields of a class, for those of a value that no code copies, and so for a <code>PriorityQueue&lt;Int&gt;</code> or a <code>Deque&lt;Int&gt;</code> in a variable.</p>
 </details></li>
 </ul>
 <p><code>dovy build --release --explain</code> writes a report, per function, of every check and reference-count operation that remains inside a loop, every loop that was not vectorized with the reason, and every allocation in a loop.</p>
