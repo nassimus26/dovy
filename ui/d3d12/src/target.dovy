@@ -6,10 +6,10 @@
 // (a shell's frame, or a test's comparison with the reference
 // rasterizer).
 
-import ui.{Image, Color}
+import ui.{Image, ImageSide, Color}
 
 /// What the GPU draws a frame into, and reads it back from.
-pub class Target(pub gpu: Gpu, pub width: Int, pub height: Int) {
+pub class Target(pub gpu: Gpu, pub width: ImageSide, pub height: ImageSide) {
     internal var color: GpuImage? = null
     internal var readback: GpuBuffer? = null
     // The heap of its one render-target view, and the view.
@@ -17,10 +17,10 @@ pub class Target(pub gpu: Gpu, pub width: Int, pub height: Int) {
     internal var rtv: u64 = 0
 
     // The rows of the readback buffer, 256-byte aligned as Direct3D wants.
-    internal get pitch: Int = (width * 4 + TEXTURE_PITCH_ALIGNMENT - 1) / TEXTURE_PITCH_ALIGNMENT * TEXTURE_PITCH_ALIGNMENT
+    internal get pitch: RowBytes = align(width * 4, TEXTURE_PITCH_ALIGNMENT)
 
     /// A target of `width` by `height` pixels on `gpu`.
-    pub static fun open(gpu: Gpu, width: Int, height: Int): Result<Target, D3dError> {
+    pub static fun open(gpu: Gpu, width: ImageSide, height: ImageSide): Result<Target, D3dError> {
         let t = Target(gpu, width, height)
         let img = gpu.image(width, height, FORMAT_R8G8B8A8_UNORM, target = true)?
         t.color = img
@@ -77,7 +77,7 @@ pub class Target(pub gpu: Gpu, pub width: Int, pub height: Int) {
         src.release()
         gpu.finish()?
         let n = width * height * 4
-        gpu.bytesDown += n
+        gpu.received(n)
         var px = List<u8>()
         px.reserve(n)
         let row = width * 4
@@ -93,6 +93,7 @@ pub class Target(pub gpu: Gpu, pub width: Int, pub height: Int) {
     }
 
     /// Lets go of the target's texture and buffer.
+    @NoAlloc @NoSuspend
     pub fun close() {
         gpu.idle()
         release(color?.resource)
@@ -105,6 +106,7 @@ pub class Target(pub gpu: Gpu, pub width: Int, pub height: Int) {
 }
 
 // A heap of one render-target view, and the view's CPU handle.
+@Suppress("unproved-condition") // Checked: the count is the caller's.
 internal fun rtvHeapOf(gpu: Gpu, count: Int = 1): Result<(Com, u64), D3dError> {
     let d = gpu.dev
     let desc = Raw(16).u32At(0, HEAP_TYPE_RTV).u32At(4, u32(count))

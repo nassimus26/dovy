@@ -21,3 +21,7 @@ ui = { path = "../../ui/core" }
 # The viewport's triangles drawn by the Vulkan renderer in the tests
 # (lavapipe in the cloud; skipped without a Vulkan device).
 uivulkan = { path = "../../ui/vulkan" }
+
+# Each condition is proved, or its function says why it is checked.
+[lints]
+unproved-condition = "deny"

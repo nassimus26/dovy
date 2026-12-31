@@ -18,7 +18,7 @@ internal class PopupProps(internal var onDismiss: () -> Unit) {
     // popup under its anchor.
     internal var at: (f32, f32)? = null
     // The element Escape gives the focus back to, when not the anchor.
-    internal var returnTo: u32 = 0
+    internal var returnTo: Element = 0
 }
 
 // The open/closed state of a control that owns a popup, made once.
@@ -37,15 +37,15 @@ internal fun popup(
     onDismiss: () -> Unit,
     site: Int,
     at: (f32, f32)? = null,
-    returnTo: u32 = 0,
+    returnTo: Element = 0,
     content: () -> Unit,
 ) {
     let w = win()
     let e = w.emit(K_POPUP, Modifier.role(Role.Menu), site)
-    var p = w.popups.find(w.arena.props[Int(e)])
+    var p = w.popups.find(w.arena.props(e))
     if p == null {
         let made = PopupProps(onDismiss)
-        w.arena.props[Int(e)] = w.popups.put(made)
+        w.arena.setProps(e, w.popups.put(made))
         p = made
     }
     let props = p ?? fail("no popup")
@@ -68,10 +68,10 @@ internal fun popupControl(
 ): ControlProps {
     let w = win()
     let e = w.emit(K_CONTROL, modifier, site)
-    let found = w.controls.find(w.arena.props[Int(e)])
+    let found = w.controls.find(w.arena.props(e))
     var p = ControlProps(style, label, enabled)
     if found == null {
-        w.arena.props[Int(e)] = w.controls.put(p)
+        w.arena.setProps(e, w.controls.put(p))
     } else {
         found.style = style
         found.label = label
@@ -168,9 +168,9 @@ pub fun MenuItem(
 pub fun MenuDivider(modifier: Modifier = Modifier.NONE, @CallSite site: Int = 0) {
     let w = win()
     let e = w.emit(K_CONTROL, modifier, site)
-    let found = w.controls.find(w.arena.props[Int(e)])
+    let found = w.controls.find(w.arena.props(e))
     if found == null {
-        w.arena.props[Int(e)] = w.controls.put(ControlProps(C_DIVIDER, "", true))
+        w.arena.setProps(e, w.controls.put(ControlProps(C_DIVIDER, "", true)))
     }
 }
 
@@ -179,13 +179,21 @@ pub fun MenuDivider(modifier: Modifier = Modifier.NONE, @CallSite site: Int = 0)
 pub fun toast(message: String, duration: Duration = 4s) {
     let w = currentWindow.get() ?? fail("`toast` is called outside a window")
     w.toastList.add(Toast(message, w.clock + duration.nanos))
-    w.repaints += 1
+    w.needsPaint()
 }
 
 internal value Toast(message: String, until: Int) {}
 
 /// Finds elements by their tooltip.
 pub fun byTooltip(text: String): Finder = Finder([Cond.Tooltip(text)])
+
+// Where the focus goes in a popup.
+internal enum Step {
+    First
+    Before
+    Next
+    Last
+}
 
 extend Window {
     /// The toasts shown now, oldest first.
@@ -200,7 +208,7 @@ extend Window {
     }
 
     // The open popups, in tree order (later ones over earlier ones).
-    internal fun openPopups(): List<u32> {
+    internal fun openPopups(): List<Element> {
         if popups.used == 0 {
             return []
         }
@@ -215,12 +223,12 @@ extend Window {
         let usableW = max(f32(0), width - d.safeArea.horizontal)
         let bottom = height - d.safeArea.bottom - d.keyboard
         for e in openPopups() {
-            let anchor = arena.parent[Int(e)]
+            let anchor = arena.parent(e)
             let a = boundsOf(anchor)
             var x = a.x
             var y = a.y + a.h + 4
             var s = Size(0, 0)
-            let place = popups.get(arena.props[Int(e)]).at
+            let place = popups.get(arena.props(e)).at
             if place != null and not sheet {
                 // A context menu: at the pointer, flipped to stay inside.
                 let (px, py) = place
@@ -242,20 +250,20 @@ extend Window {
                 x = max(0, min(x, width - s.w))
                 y = max(0, min(y, height - s.h))
             }
-            arena.w[Int(e)] = s.w
-            arena.h[Int(e)] = s.h
+            arena.setW(e, s.w)
+            arena.setH(e, s.h)
             // Items as wide as the popup, so their highlight is one band.
-            let col = arena.first[Int(e)]
+            let col = arena.first(e)
             if col != 0 {
-                arena.w[Int(col)] = s.w
-                var it = arena.first[Int(col)]
+                arena.setW(col, s.w)
+                var it: Element = arena.first(col)
                 while it != 0 {
-                    arena.w[Int(it)] = s.w - 8
-                    it = arena.next[Int(it)]
+                    arena.setW(it, s.w - 8)
+                    it = arena.next(it)
                 }
             }
-            arena.x[Int(e)] = x - a.x
-            arena.y[Int(e)] = y - a.y
+            arena.setX(e, x - a.x)
+            arena.setY(e, y - a.y)
         }
     }
 
@@ -265,7 +273,7 @@ extend Window {
         deviceState.peek().touch and sizeClassOf(width) != SizeClass.Expanded
 
     // The topmost popup under (x, y), or 0.
-    internal fun popupAt(x: f32, y: f32): u32 {
+    internal fun popupAt(x: f32, y: f32): Element {
         let ps = openPopups()
         var i = ps.count - 1
         while i >= 0 {
@@ -285,26 +293,26 @@ extend Window {
             return false
         }
         for e in ps {
-            inWindow(popups.get(arena.props[Int(e)]).onDismiss)
+            inWindow(popups.get(arena.props(e)).onDismiss)
         }
         return true
     }
 
     // The popup `e` is in, or 0.
-    internal fun popupOf(e: u32): u32 {
-        var c = e
+    internal fun popupOf(e: Element): Element {
+        var c: Element = e
         while c != 0 {
-            if arena.kind[Int(c)] == K_POPUP {
+            if arena.kind(c) == K_POPUP {
                 return c
             }
-            c = arena.parent[Int(c)]
+            c = arena.parent(c)
         }
         return 0
     }
 
     // Opens a control's popup and focuses its chosen item, or its first.
-    internal fun openPopupOf(e: u32) {
-        let p = controls.get(arena.props[Int(e)])
+    internal fun openPopupOf(e: Element) {
+        let p = controls.get(arena.props(e))
         let open = openStateOf(self, p)
         open.value = true
         settle()
@@ -313,9 +321,9 @@ extend Window {
             return
         }
         let items = findIn(pop[0], Finder([Cond.RoleIs(Role.MenuItem)])).filter { isEnabled(it) }
-        var target: u32 = if items.isEmpty then u32(0) else items[0]
+        var target: Element = if items.isEmpty then u32(0) else items[0]
         for it in items {
-            if controls.get(arena.props[Int(it)]).checkedItem {
+            if controls.get(arena.props(it)).checkedItem {
                 target = it
             }
         }
@@ -325,7 +333,7 @@ extend Window {
     }
 
     // Moves focus among the items of the popup holding `e`.
-    internal fun moveInPopup(e: u32, by: Int) {
+    internal fun moveInPopup(e: Element, by: Step) {
         let pop = popupOf(e)
         let items = findIn(pop, Finder([Cond.RoleIs(Role.MenuItem)])).filter { isEnabled(it) }
         if items.isEmpty {
@@ -333,12 +341,17 @@ extend Window {
         }
         let i = items.indexOf(e) ?? 0
         let n = items.count
-        let to = if by == 0 then 0 else if by >= n then n - 1 else (i + by + n) % n
-        focusElement(items[to], true)
+        let to = match by {
+            Step.First  -> 0
+            Step.Last   -> n - 1
+            Step.Next   -> itemAfter(i, n)
+            Step.Before -> itemBefore(i, n)
+        }
+        focusElement(items[clamp(to, 0, n - 1)], true)
     }
 
     // The keys of a select, a menu button and a menu item.
-    internal fun popupKey(e: u32, p: ControlProps, k: Key, alt: Bool): Bool {
+    internal fun popupKey(e: Element, p: ControlProps, k: Key, alt: Bool): Bool {
         if p.style >= C_NAV_ITEM {
             return self.navKey(e, p, k)
         }
@@ -352,8 +365,8 @@ extend Window {
             }
             if k == Key.Escape {
                 let pop = popupOf(e)
-                let anchor = arena.parent[Int(pop)]
-                inWindow(popups.get(arena.props[Int(pop)]).onDismiss)
+                let anchor = arena.parent(pop)
+                inWindow(popups.get(arena.props(pop)).onDismiss)
                 focusElement(anchor, true)
                 return true
             }
@@ -365,16 +378,16 @@ extend Window {
         }
         if p.style == C_MENU_ITEM {
             match k {
-                Key.Down   -> moveInPopup(e, 1)
-                Key.Up     -> moveInPopup(e, -1)
-                Key.Home   -> moveInPopup(e, 0)
-                Key.End    -> moveInPopup(e, 1000000)
+                Key.Down   -> moveInPopup(e, Step.Next)
+                Key.Up     -> moveInPopup(e, Step.Before)
+                Key.Home   -> moveInPopup(e, Step.First)
+                Key.End    -> moveInPopup(e, Step.Last)
                 Key.Enter  -> activateControl(e)
                 Key.Space  -> activateControl(e)
                 Key.Escape -> {
                     let pop = popupOf(e)
-                    let props = popups.get(arena.props[Int(pop)])
-                    let back = if props.returnTo != 0 then props.returnTo else arena.parent[Int(pop)]
+                    let props = popups.get(arena.props(pop))
+                    let back = if props.returnTo != 0 then props.returnTo else arena.parent(pop)
                     inWindow(props.onDismiss)
                     focusElement(back, true)
                 }
@@ -415,24 +428,24 @@ extend Window {
                 ops.add(Op.Round(b, 16, pal.paper))
                 ops.add(Op.Fill(Rect(b.x, b.y + b.h / 2, b.w, b.h / 2), pal.paper))
                 ops.add(Op.Round(Rect(b.x + (b.w - 32) / 2, b.y + 6, 32, 4), 2, pal.surface))
-                var k = arena.first[Int(e)]
+                var k: Element = arena.first(e)
                 while k != 0 {
                     self.paint(k, &ops)
-                    k = arena.next[Int(k)]
+                    k = arena.next(k)
                 }
                 continue
             }
             ops.add(Op.Shadow(b, 10, 16, pal.shadow))
             ops.add(Op.Round(b, 10, pal.paper))
             ops.add(Op.RoundStroke(b, 10, pal.surface, 1))
-            var c = arena.first[Int(e)]
+            var c: Element = arena.first(e)
             while c != 0 {
                 self.paint(c, &ops)
-                c = arena.next[Int(c)]
+                c = arena.next(c)
             }
         }
         // The tooltip of the element under the pointer, or focused by keys.
-        var tipOn: u32 = 0
+        var tipOn: Element = 0
         if hovered != 0 and clock - hoverSince >= 500000000 and tooltipOf(hovered) != null {
             tipOn = hovered
         } else if focusedEl != 0 and keyboardModality and tooltipOf(focusedEl) != null {
@@ -480,13 +493,13 @@ extend Window {
         }
     }
 
-    internal fun tooltipOf(e: u32): String? {
+    internal fun tooltipOf(e: Element): String? {
         let m = modsOf(e)
         return if m == null then null else m.tooltip
     }
 
     // A select, a menu button, an item or a divider, drawn.
-    internal fun paintPopupControl(e: u32, p: ControlProps, b: Rect, ops: inout List<Op>) {
+    internal fun paintPopupControl(e: Element, p: ControlProps, b: Rect, ops: inout List<Op>) {
         if p.style >= C_NAV_ITEM {
             self.paintNavPart(e, p, b, &ops)
             return

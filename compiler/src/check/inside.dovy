@@ -524,6 +524,9 @@ class InsideWalk(ck: BodyCk) {
         if k == E_ELVIS {
             let whole = self.infer(x.a)
             let got = if self.ty(x.a) == x.ty then whole else whole.part(0)
+            if got.own >= 0 {
+                ck.knownIn[x.a] = got.own
+            }
             return got.common(self.visit(x.b, want))
         }
         if k == E_SAFE_ACCESS {

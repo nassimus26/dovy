@@ -737,6 +737,8 @@ struct BodyCk<'a> {
     unwritten: Vec<(LocalId, AdtId, usize)>,
     gives_written: std::collections::HashMap<ExprId, Within>,
     known_of: std::collections::HashMap<ExprId, u32>,
+    /// The same of what is in a value that can be null, where `??` reads it.
+    known_in: std::collections::HashMap<ExprId, u32>,
     /// The conditions of the type arguments written at a call,
     /// `emit<Port>(n)`, by its place and the function called (32.2).
     targs_written: std::collections::HashMap<(TextRange, FuncId), (Vec<Ty>, Vec<Within>)>,
@@ -931,6 +933,7 @@ impl<'a> BodyCk<'a> {
             unwritten: Vec::new(),
             gives_written: Default::default(),
             known_of: Default::default(),
+            known_in: Default::default(),
             targs_written: Default::default(),
             query_rows: None,
             teaches: None,

@@ -2894,6 +2894,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ExprKind::Call { .. } if let Some(v) = self.set_in_place(e) => v,
             ExprKind::Call { .. } if let Some(v) = self.load_in_place(e) => v,
             ExprKind::Call { .. } if let Some(v) = self.swap_in_place(e) => v,
+            ExprKind::Call { .. } if let Some(v) = self.array_in_place(e) => v,
             ExprKind::Call { receiver: Some(r), args, .. } if self.known_get(e).is_some() => {
                 // `xs[i]` on a list parameter whose count was read at entry:
                 // checked against that count, then read in place.

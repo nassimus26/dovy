@@ -23,25 +23,72 @@
 // y * 4096 + x, 5, its width, its height). `ui/vulkan/shaders/ui.frag`
 // is the reference shader.
 
+/// The side of the pictures' texture, a number the compiler knows.
+pub type PicturesSide = Int where it == 2048
+
+// A place on a side of the pictures' texture, or where its next shelf
+// would be.
+type TexturePlace = Int where it in 0..4095
+
 /// The floats of one instance.
 pub const GPU_INSTANCE_FLOATS: FloatCount = 16
 /// The side of the pictures' texture, and of the glyph atlas.
-pub const GPU_PICTURES_SIDE: Int = 2048
-pub const GPU_ATLAS_SIDE: Int = 1024
+pub const GPU_PICTURES_SIDE: PicturesSide = 2048
+pub const GPU_ATLAS_SIDE: ImageSide = 1024
 // Frames changed over most of the window before comparing pauses, and
 // the frames of a pause.
-const PAUSE_AFTER: Int = 3
-const PAUSE_FRAMES: Int = 8
+type Frames = Int where it in 0..1000
+const PAUSE_AFTER: Frames = 3
+const PAUSE_FRAMES: Frames = 8
 
 /// A box of whole pixels: a batch's scissor.
-pub value GpuClip(pub x0: Int, pub y0: Int, pub x1: Int, pub y1: Int) {
+pub value GpuClip(pub x0: PixelEdge, pub y0: PixelEdge, pub x1: PixelEdge, pub y1: PixelEdge) {
+    @NoFail @NoAlloc @NoSuspend
     pub fun meet(o: GpuClip): GpuClip = GpuClip(max(x0, o.x0), max(y0, o.y0), min(x1, o.x1), min(y1, o.y1))
     pub get isEmpty: Bool = x1 <= x0 or y1 <= y0
+
+    /// Its size, for one inside an image: none where it is empty.
+    pub get width: ImageSide = clamp(x1 - x0, 0, 1048576)
+
+    pub get height: ImageSide = clamp(y1 - y0, 0, 1048576)
+
+    // The pixels in it, for one inside an image.
+    internal get area: Pixel2 = width * height
+
+    // As lengths of a display list, `scale` pixels each.
+    @NoAlloc @NoSuspend
+    internal fun inDp(scale: f64): Rect =
+        Rect(f32(f64(x0) / scale), f32(f64(y0) / scale), f32(f64(x1 - x0) / scale), f32(f64(y1 - y0) / scale))
+
+    // The pixels of an image of `w` by `h` that `r` may reach, one more on
+    // each side for what is smoothed.
+    @NoAlloc @NoSuspend
+    internal static fun around(r: Rect, scale: f64, w: ImageSide, h: ImageSide): GpuClip = GpuClip(
+        max(0, floorPixel(f64(r.x) * scale) - 1),
+        max(0, floorPixel(f64(r.y) * scale) - 1),
+        min(w, ceilPixel(f64(r.x + r.w) * scale) + 1),
+        min(h, ceilPixel(f64(r.y + r.h) * scale) + 1),
+    )
 }
+
+// How many pixels an image has.
+internal type Pixel2 = Int where it in 0..1099511627776
+
+/// How many instances a frame has: what a back end draws them by.
+pub type InstanceCount = Int where it in 0..4294967295
+
+/// How many frames something was done in.
+pub type FrameCount = Int where it in 0..1152921504606846975
+
+/// A size in bytes of what goes to a GPU or comes back from it.
+pub type ByteCount = Int where it in 0..1152921504606846975
+
+/// A place in the pictures' texture: y * 4096 + x.
+pub type TextureAt = Int where it in 0..16777215
 
 /// A run of instances drawn with one scissor box: `count` instances from
 /// instance `first`.
-pub class GpuBatch(pub first: Int, pub var count: Int, pub clip: GpuClip) {
+pub class GpuBatch(pub first: InstanceCount, pub var count: InstanceCount, pub clip: GpuClip) {
     /// The scene this batch draws (an index of `GpuFrame.scenes`), or -1
     /// for instances.
     pub var scene: Int = -1
@@ -64,8 +111,8 @@ pub class GpuFrame {
     /// The glyphs drawn so far.
     pub let atlas: GlyphAtlas = GlyphAtlas(GPU_ATLAS_SIDE, GPU_ATLAS_SIDE)
     /// The frame's size in pixels, and its density.
-    pub var width: Int = 0
-    pub var height: Int = 0
+    pub var width: ImageSide = 0
+    pub var height: ImageSide = 0
     pub var scale: f64 = 1
     /// The instances, `GPU_INSTANCE_FLOATS` floats each.
     pub var instances: List<f32> = []
@@ -74,12 +121,12 @@ pub class GpuFrame {
     /// The frame's pictures, and where each goes in their texture
     /// (y * 4096 + x).
     pub var pictures: List<Image> = []
-    pub var pictureAt: List<Int> = []
+    pub var pictureAt: List<TextureAt> = []
     var atlasGeneration: Int = -1
     var atlasCount: Int = -1
-    var shelfX: Int = 0
-    var shelfY: Int = 0
-    var shelfH: Int = 0
+    var shelfX: TexturePlace = 0
+    var shelfY: TexturePlace = 0
+    var shelfH: TexturePlace = 0
     var clips: List<GpuClip> = []
     var full: GpuClip = GpuClip(0, 0, 0, 0)
     /// The box of pixels this frame draws again over the last one, which
@@ -104,11 +151,11 @@ pub class GpuFrame {
     /// apart from each other after a move.
     pub var boxes: List<GpuClip> = []
     /// Frames whose scrolling was a move of pixels (`shift`).
-    pub var shifted: Int = 0
+    pub var shifted: FrameCount = 0
     // The last frame's display list and keys, and whether the back end
     // still holds its pixels.
-    var lastOps: List<Op> = []
-    var lastKeys: List<String> = []
+    // With no keys when it was not tracked: nothing is compared with it.
+    var last: Drawn = NOTHING_DRAWN
     var lastRuns: List<ScrollRun> = []
     var lastWidth: Int = -1
     var lastHeight: Int = -1
@@ -119,21 +166,22 @@ pub class GpuFrame {
     // it buys nothing. After `PAUSE_AFTER` such frames in a row the lists
     // are not compared for `PAUSE_FRAMES` frames, which are drawn whole,
     // then compared again.
-    var wholeRun: Int = 0
-    var pauseLeft: Int = 0
+    var wholeRun: Frames = 0
+    var pauseLeft: Frames = 0
     /// Frames whose glyphs filled the atlas, which started again for them.
-    pub var restarts: Int = 0
+    pub var restarts: FrameCount = 0
     // Whether the frame keeps the atlas's glyphs as it adds its own.
     var crowded: Bool = false
     /// Frames drawn whole without comparing display lists, as frames kept
     /// changing over most of the window.
-    pub var untracked: Int = 0
+    pub var untracked: FrameCount = 0
 
     /// Whether the atlas changed since `atlasUploaded` was last called: a
     /// back end copies it to its texture then.
     pub get atlasChanged: Bool = atlas.generation != atlasGeneration or atlas.count != atlasCount
 
     /// Notes that the back end holds the atlas as it is now.
+    @NoFail @NoAlloc @NoSuspend
     pub fun atlasUploaded() {
         atlasGeneration = atlas.generation
         atlasCount = atlas.count
@@ -141,6 +189,7 @@ pub class GpuFrame {
 
     /// Notes that the back end no longer holds the last frame's pixels (a
     /// new target): the next frame is drawn whole.
+    @NoFail @NoAlloc @NoSuspend
     pub fun invalidate() {
         valid = false
     }
@@ -152,7 +201,7 @@ pub class GpuFrame {
     /// what is new or gone, scissored to it, the same pixels as a whole
     /// frame's, since each pixel's coverage depends on the operations over
     /// it alone.
-    pub fun build(ops: List<Op>, width: Int, height: Int, scale: f64, window: Window? = null) {
+    pub fun build(ops: List<Op>, width: ImageSide, height: ImageSide, scale: f64, window: Window? = null) {
         damage = null
         kept = false
         shift = null
@@ -163,57 +212,43 @@ pub class GpuFrame {
         // The last frame of a pause takes the keys again, for the next to
         // compare with.
         let track = window != null and pauseLeft <= 1
-        if window != null and pauseLeft > 0 {
-            pauseLeft -= 1
+        let pausing = pauseLeft
+        if window != null and pausing > 0 {
+            pauseLeft = pausing - 1
             if not track {
                 untracked += 1
             }
         }
-        let keys: List<String> = if track then ops.map { opKey(it) } else []
+        let now = if track then drawnOf(ops) else NOTHING_DRAWN
         if track and window != null and valid and width == lastWidth and height == lastHeight and scale == lastScale {
-            let changed = window.damageBetween(KeyedOps(lastOps, lastKeys), KeyedOps(ops, keys))
+            let changed = window.damageBetween(last, now)
             var big = false
             if changed == null {
                 kept = true
             } else {
                 var d = changed
-                var px = GpuClip(
-                    max(0, Int((f64(d.x) * scale).floor()) - 1),
-                    max(0, Int((f64(d.y) * scale).floor()) - 1),
-                    min(width, Int((f64(d.x + d.w) * scale).ceil()) + 1),
-                    min(height, Int((f64(d.y + d.h) * scale).ceil()) + 1),
-                )
-                var area = (px.x1 - px.x0) * (px.y1 - px.y0)
+                var px = GpuClip.around(d, scale, width, height)
+                var area = px.area
                 if px.isEmpty {
                     kept = true
                 } else {
                     // A container scrolled: its pixels moved, and only
                     // what the move cannot give drawn, when that is less.
                     if canShift and area * 8 > width * height {
-                        let sd = window.scrollDamage(lastOps, lastKeys, lastRuns, ops, keys, window.scrollRuns, scale, width, height)
+                        let sd = window.scrollDamage(last, lastRuns, now, window.scrollRuns, scale, width, height)
                         if sd != null {
                             var box = sd.exposed
                             let sdd = sd.damage
                             if sdd != null {
-                                let dpx = GpuClip(
-                                    max(0, Int((f64(sdd.x) * scale).floor()) - 1),
-                                    max(0, Int((f64(sdd.y) * scale).floor()) - 1),
-                                    min(width, Int((f64(sdd.x + sdd.w) * scale).ceil()) + 1),
-                                    min(height, Int((f64(sdd.y + sdd.h) * scale).ceil()) + 1),
-                                )
+                                let dpx = GpuClip.around(sdd, scale, width, height)
                                 box = if box.isEmpty then dpx else GpuClip(min(box.x0, dpx.x0), min(box.y0, dpx.y0), max(box.x1, dpx.x1), max(box.y1, dpx.y1))
                             }
-                            var moved = (box.x1 - box.x0) * (box.y1 - box.y0)
+                            var moved = box.area
                             var parts: List<GpuClip> = []
                             if sdd != null and not sd.exposed.isEmpty {
                                 let a = sd.exposed
-                                let b = GpuClip(
-                                    max(0, Int((f64(sdd.x) * scale).floor()) - 1),
-                                    max(0, Int((f64(sdd.y) * scale).floor()) - 1),
-                                    min(width, Int((f64(sdd.x + sdd.w) * scale).ceil()) + 1),
-                                    min(height, Int((f64(sdd.y + sdd.h) * scale).ceil()) + 1),
-                                )
-                                let two = (a.x1 - a.x0) * (a.y1 - a.y0) + (b.x1 - b.x0) * (b.y1 - b.y0)
+                                let b = GpuClip.around(sdd, scale, width, height)
+                                let two = a.area + b.area
                                 if a.meet(b).isEmpty and two * 3 < moved * 2 {
                                     parts = [a, b]
                                     moved = two
@@ -225,7 +260,7 @@ pub class GpuFrame {
                                 shifted += 1
                                 px = box
                                 area = moved
-                                d = Rect(f32(f64(box.x0) / scale), f32(f64(box.y0) / scale), f32(f64(box.x1 - box.x0) / scale), f32(f64(box.y1 - box.y0) / scale))
+                                d = box.inDp(scale)
                             }
                         }
                     }
@@ -240,15 +275,15 @@ pub class GpuFrame {
                     }
                 }
             }
-            wholeRun = if big then wholeRun + 1 else 0
-            if wholeRun >= PAUSE_AFTER {
+            let run = if big then wholeRun + 1 else 0
+            wholeRun = min(run, PAUSE_AFTER)
+            if run >= PAUSE_AFTER {
                 pauseLeft = PAUSE_FRAMES
                 // One more such frame after the pause starts the next.
-                wholeRun = PAUSE_AFTER - 1
+                wholeRun = max(0, PAUSE_AFTER - 1)
             }
         }
-        lastOps = ops
-        lastKeys = keys
+        last = now
         lastRuns = if window != null and track then window.scrollRuns else []
         lastWidth = width
         lastHeight = height
@@ -302,7 +337,7 @@ pub class GpuFrame {
             full = p
             clips = []
             batches.add(GpuBatch(instances.count / GPU_INSTANCE_FLOATS, 0, full))
-            self.record(ops, window, Rect(f32(f64(p.x0) / scale), f32(f64(p.y0) / scale), f32(f64(p.x1 - p.x0) / scale), f32(f64(p.y1 - p.y0) / scale)))
+            self.record(ops, window, p.inDp(scale))
         }
         full = damage ?? full
     }
@@ -350,10 +385,13 @@ pub class GpuFrame {
 
     // Pixel edges rounded to the nearest whole pixel, as the reference
     // rasterizer rounds them.
-    fun edge(v: f32): Int = Int((f64(v) * scale + 0.5).floor())
+    @NoAlloc @NoSuspend
+    fun edge(v: f32): PixelEdge = wholePixel(f64(v) * scale)
 
+    @NoAlloc @NoSuspend
     fun px(v: f32): f32 = f32(f64(v) * scale)
 
+    @NoFail @NoAlloc @NoSuspend
     fun window(): GpuClip = clips.last ?? full
 
     fun newBatch() {
@@ -381,7 +419,8 @@ pub class GpuFrame {
         for v in shape {
             instances.add(v)
         }
-        batches[batches.count - 1].count += 1
+        let last = batches.last ?? fail("an instance without a batch")
+        last.count += 1
     }
 
     fun box(x0: Int, y0: Int, x1: Int, y1: Int, c: Color) {
@@ -408,20 +447,18 @@ pub class GpuFrame {
     // their bounds reach.
     fun shape(op: Op, c: Color) {
         let l = Image.shapeLines(op, f32(scale))
-        if l.isEmpty {
+        if l.count < 2 {
             return
         }
         var x0 = l[0]
         var y0 = l[1]
-        var x1 = l[0]
-        var y1 = l[1]
-        var i = 0
-        while i + 1 < l.count {
-            x0 = min(x0, l[i])
-            x1 = max(x1, l[i])
-            y0 = min(y0, l[i + 1])
-            y1 = max(y1, l[i + 1])
-            i += 2
+        var x1 = x0
+        var y1 = y0
+        for j in 1..<(l.count / 2) {
+            x0 = min(x0, l[2 * j])
+            x1 = max(x1, l[2 * j])
+            y0 = min(y0, l[2 * j + 1])
+            y1 = max(y1, l[2 * j + 1])
         }
         let first = lines.count / 4
         for v in l {
@@ -460,18 +497,21 @@ pub class GpuFrame {
         if img.width == 0 or img.height == 0 or img.width > GPU_PICTURES_SIDE {
             return null
         }
-        if shelfX + img.width > GPU_PICTURES_SIDE {
-            shelfY += shelfH
+        var x: TexturePlace = shelfX
+        if x + img.width > GPU_PICTURES_SIDE {
+            shelfY = min(4095, shelfY + shelfH)
+            x = 0
             shelfX = 0
             shelfH = 0
         }
-        if shelfY + img.height > GPU_PICTURES_SIDE {
+        let y = shelfY
+        if y + img.height > GPU_PICTURES_SIDE {
             return null
         }
-        let at = shelfY * 4096 + shelfX
+        let at = y * 4096 + x
         pictures.add(img)
         pictureAt.add(at)
-        shelfX += img.width
+        shelfX = x + img.width
         shelfH = max(shelfH, img.height)
         return at
     }
@@ -560,6 +600,7 @@ pub class GpuFrame {
     }
 }
 
+@NoFail @NoAlloc @NoSuspend
 fun isClip(op: Op): Bool = match op {
     Clip(_) -> true
     else -> false

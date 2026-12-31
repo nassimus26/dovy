@@ -17,13 +17,35 @@ pub enum Weight {
     Mono
 }
 
+// The number of a face in the set, or -1 for none.
+internal type FaceNumber = Int where it in 0..65535
+type FaceOrNone = Int where it in -1..65535
+
+// A quarter of a pixel, as a pen is placed.
+internal type Quarter = Int where it in 0..3
+
+// The quarter that `v`, from 0 up to 1, is in.
+@NoAlloc @NoSuspend
+@Inline
+internal fun quarterOf(v: f64): Quarter = clamp(Int((v * 4).floor()), 0, 3)
+
+// The name of a glyph's mask: its face, its glyph, its size to 1/64 of a
+// pixel and where its pen is.
+@NoAlloc @NoSuspend
+@Inline
+internal fun glyphKey(face: FaceNumber, glyph: GlyphNumber, px: f64, sub: Quarter): Int {
+    let which = face * 65536 + glyph
+    let sized = which * 1048576 + floorPixel(px * 64)
+    return sized * 4 + sub
+}
+
 /// The fonts of every window, with the cache of drawn glyphs.
 internal shared class FontSet() {
     var faces: List<Font> = []
     var masks: Map<Int, Mask> = [:]
     var loaded: Bool = false
     // The fixed-width face, once the program gave one.
-    var mono: Int = -1
+    var mono: FaceOrNone = -1
 
     fun load() {
         if loaded {
@@ -52,7 +74,9 @@ internal shared class FontSet() {
     }
 
     // The weight's own face.
-    fun own(weight: Weight): Int = match weight {
+    @NoAlloc @NoSuspend
+    @Inline
+    fun own(weight: Weight): FaceNumber = match weight {
         Weight.Regular  -> 0
         Weight.SemiBold -> 1
         Weight.Mono     -> if mono >= 0 then mono else 0
@@ -65,30 +89,29 @@ internal shared class FontSet() {
 
     // The face that draws `c`: the weight's own, else the first added font
     // that has it, else the weight's own missing glyph.
-    internal fun faceFor(c: Char, weight: Weight): Int {
+    internal fun faceFor(c: Char, weight: Weight): FaceNumber {
         load()
         let own = self.own(weight)
+        // Not through `face`: a call of a shared class takes its lock again.
         if faces[own].has(c) {
             return own
         }
-        var i = 2
-        while i < faces.count {
+        for i in 2..<faces.count {
             if faces[i].has(c) {
                 return i
             }
-            i += 1
         }
         return own
     }
 
-    internal fun face(i: Int): Font = faces[i]
+    @NoAlloc @NoSuspend
+    internal fun face(i: FaceNumber): Font = faces[i]
 
     // The mask of glyph `g` of face `fi` at `px` pixels per em, its pen
     // `sub` quarters of a pixel right of a whole pixel; positions relative
     // to the pen on the baseline.
-    internal fun mask(fi: Int, g: Int, px: f64, sub: Int): Mask {
-        let size = Int((px * 64).floor())
-        let key = ((fi * 65536 + g) * 1048576 + size) * 4 + sub
+    internal fun mask(fi: FaceNumber, g: GlyphNumber, px: f64, sub: Quarter): Mask {
+        let key = glyphKey(fi, g, px, sub)
         let known = masks[key]
         if known != null {
             return known
@@ -122,6 +145,9 @@ fun addContour(p: Path, pts: List<OutlinePoint>, scale: f64, dx: f64) {
     var sx = 0.0
     var sy = 0.0
     if first == n {
+        if n < 2 {
+            return
+        }
         sx = (f64(pts[0].x) + f64(pts[1].x)) / 2
         sy = (f64(pts[0].y) + f64(pts[1].y)) / 2
         first = 0

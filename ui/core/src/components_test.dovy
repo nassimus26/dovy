@@ -270,8 +270,8 @@ test "state inside a keyed block follows its key, and state after a loop keeps i
     let checked = screen.window.checks.items
     let eggs = screen.find(byLabel("eggs")).first() ?? fail("no eggs")
     let bread = screen.find(byLabel("bread")).first() ?? fail("no bread")
-    assert(screen.window.checks.get(screen.window.arena.props[Int(eggs.index)]).value.peek())
-    assert(not screen.window.checks.get(screen.window.arena.props[Int(bread.index)]).value.peek())
+    assert(screen.window.checks.get(screen.window.arena.props(eggs.index)).value.peek())
+    assert(not screen.window.checks.get(screen.window.arena.props(bread.index)).value.peek())
     expect(screen.find(byText("note kept"))).toFindOne()
     assert(checked.count > 0)
 }

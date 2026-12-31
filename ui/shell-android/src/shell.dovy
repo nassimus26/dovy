@@ -17,7 +17,7 @@
 // deny-list or a GPU error later mean the CPU, with one note in the log:
 // the GPU never stops a window, as on Linux.
 
-import ui.{Window, InputEvent, AmbientRoot, Device, PointerKind, Image, Op, displayList}
+import ui.{Window, ImageSide, InputEvent, AmbientRoot, Device, PointerKind, Image, Op, displayList}
 import uivulkan.{Gpu, Renderer, Target, Swapchain}
 import os
 import time.{Instant}
@@ -189,8 +189,8 @@ pub class AppWindow(internal var ui: Window) {
     internal var chain: Swapchain? = null
     // The SurfaceView's ANativeWindow (its address), and its size in pixels.
     internal var surface: u64 = 0
-    internal var pw: Int = 0
-    internal var ph: Int = 0
+    internal var pw: ImageSide = 0
+    internal var ph: ImageSide = 0
     // The size the window's buffers were given for frames drawn on the CPU.
     internal var cpuW: Int = 0
     internal var cpuH: Int = 0

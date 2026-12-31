@@ -88,8 +88,8 @@ pub fun Routes<R: Hash>(
     }
     w.lazyDepth += 1
     let e = w.emit(K_BOX, modifier, site)
-    if w.lines.find(w.arena.props[Int(e)]) == null {
-        w.arena.props[Int(e)] = w.lines.put(LineProps(0, Align.Start, 0))
+    if w.lines.find(w.arena.props(e)) == null {
+        w.arena.setProps(e, w.lines.put(LineProps(0, Align.Start, 0)))
     }
     w.open(e)
     content(route)

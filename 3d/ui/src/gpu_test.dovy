@@ -5,10 +5,21 @@
 // the cloud) against the reference rasterizer. Without a Vulkan device the
 // test says so and passes.
 
-import ui.{render, state, Modifier, Dp, Image, displayList}
+import ui.{render, state, Modifier, Dp, Image, displayList, Color}
 import uivulkan.{Gpu, Target, Renderer}
 import dovy3d.{sphere, Rgba, Material, RenderOptions, Environment, Light, Vec3}
 import image
+
+// How much each channel of two images differs by.
+fun apart(a: List<u8>, b: List<u8>): List<Int> {
+    assert(a.count == b.count)
+    var out: List<Int> = []
+    for i in 0..<min(a.count, b.count) {
+        let d = Int(a[i]) - Int(b[i])
+        out.add(if d < 0 then -d else d)
+    }
+    return out
+}
 
 test "the viewport's scene on Vulkan is the reference rasterizer's, depth buffer and all" {
     let gpu = match Gpu.open() {
@@ -35,20 +46,9 @@ test "the viewport's scene on Vulkan is the reference rasterizer's, depth buffer
     let reference = Image.drawing(160, 120, ops)
     let a = onGpu.rgba()
     let b = reference.rgba()
-    var worst = 0
-    var differ = 0
-    var i = 0
-    while i < a.count {
-        for k in 0..<4 {
-            let d = Int(a[i + k]) - Int(b[i + k])
-            let ad = if d < 0 then -d else d
-            worst = max(worst, ad)
-            if ad > 2 {
-                differ += 1
-            }
-        }
-        i += 4
-    }
+    let off = apart(a, b)
+    let worst = off.max() ?? 0
+    let differ = off.filter { d -> d > 2 }.count
     // Each pixel is four samples: on the silhouette, where many thin
     // triangles meet at the pole, a sample exactly on an edge may fall to
     // the other side (a quarter of the pixel's contrast).
@@ -97,20 +97,9 @@ test "the viewport's scene with an environment and a point light on Vulkan is th
     let reference = Image.drawing(160, 120, ops)
     let a = onGpu.rgba()
     let b = reference.rgba()
-    var worst = 0
-    var differ = 0
-    var i = 0
-    while i < a.count {
-        for k in 0..<4 {
-            let d = Int(a[i + k]) - Int(b[i + k])
-            let ad = if d < 0 then -d else d
-            worst = max(worst, ad)
-            if ad > 3 {
-                differ += 1
-            }
-        }
-        i += 4
-    }
+    let off = apart(a, b)
+    let worst = off.max() ?? 0
+    let differ = off.filter { d -> d > 3 }.count
     assert differ <= a.count / 500, "$differ channels differ by more than 3 (largest $worst)"
     t.close()
     r.close()
@@ -141,24 +130,12 @@ test "the environment as the background on Vulkan is the reference rasterizer's"
     let onGpu = t.read().ok() ?? fail("read failed")
     let reference = Image.drawing(160, 120, ops)
     // The corner shows the surroundings, not the background colour.
-    let c = reference.rgba()
-    assert not (c[0] == u8(250) and c[1] == u8(250) and c[2] == u8(250)), "the corner is the background colour"
+    assert reference.at(0, 0) != Color(250, 250, 250, 255), "the corner is the background colour"
     let a = onGpu.rgba()
     let b = reference.rgba()
-    var worst = 0
-    var differ = 0
-    var i = 0
-    while i < a.count {
-        for k in 0..<4 {
-            let d = Int(a[i + k]) - Int(b[i + k])
-            let ad = if d < 0 then -d else d
-            worst = max(worst, ad)
-            if ad > 3 {
-                differ += 1
-            }
-        }
-        i += 4
-    }
+    let off = apart(a, b)
+    let worst = off.max() ?? 0
+    let differ = off.filter { d -> d > 3 }.count
     assert differ <= a.count / 500, "$differ channels differ by more than 3 (largest $worst)"
     t.close()
     r.close()

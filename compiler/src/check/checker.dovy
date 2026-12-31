@@ -1175,6 +1175,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var unwritten: Map<Int, Int> = [:]
     internal var givesWritten: Map<Int, Within> = [:]
     internal var knownOf: Map<Int, Int> = [:]
+    // The same of what is in a value that can be null, where `??` reads it.
+    internal var knownIn: Map<Int, Int> = [:]
     // The conditions of the type arguments written at a call,
     // `emit<Port>(n)`, by its place and the function called (32.2).
     internal var targsWritten: Map<(Int, Int, Int), TargsWritten> = [:]

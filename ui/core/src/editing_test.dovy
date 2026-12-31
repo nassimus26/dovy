@@ -200,7 +200,7 @@ test "a selection across both directions covers the characters chosen, in two sp
     let spans = selectionSpans("abc שלום", 2, 6, 14)
     assert(spans.count == 2)
     let edges = charEdges("abc שלום", 14)
-    assert((spans[0].0 - edges[2].0).abs() < 0.01)
+    assert((spans[0].0 - edges[2].left).abs() < 0.01)
     assert((spans[1].1 - textWidth("abc שלום", 14)).abs() < 0.01)
     assert(selectionSpans("שלום", 0, 4, 14).count == 1)
 }

@@ -18,6 +18,9 @@ internal const BLEND_SOURCE_ALPHA: u64 = 4
 internal const BLEND_ONE_MINUS_SOURCE_ALPHA: u64 = 5
 internal const STATUS_ERROR: u64 = 5
 
+/// The side of the largest texture a GPU has.
+pub type TextureSide = Int where it in 1..1000000
+
 /// A Metal device ready to draw Dovy-UI frames.
 pub class Gpu(pub rt: Objc) {
     pub var device: Id = null
@@ -28,7 +31,7 @@ pub class Gpu(pub rt: Objc) {
     internal var event: Id = null
     /// The largest texture side the device takes (8192 on the oldest
     /// iPhones' GPUs, 16384 from Apple3 on).
-    pub var maxTextureSide: Int = 8192
+    pub var maxTextureSide: TextureSide = 8192
     /// Whether textures can live in tile memory only (memoryless): every
     /// Apple GPU, so iOS, iPadOS and Apple silicon Macs.
     pub var memoryless: Bool = false
