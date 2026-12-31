@@ -15,6 +15,10 @@ import check.{S_LET, E_LIT, E_LOCAL, E_FIELD, E_CALL, E_ASYNC, E_AWAIT, E_BLOCK,
 import hir.{AdtKind, FuncKind, SOURCE_LAZY_GETTER}
 import types.{Bind, Type, TypeKind, UNIT}
 
+// How many `let` variables are followed to what they were given, at most,
+// to find what one function lends.
+const LETS: Int = 32
+
 // Where what a function lends is kept: the parameters, or the arguments of
 // a call, it is found from, none when nothing is lent, and the `var` fields
 // of classes it is found through, each a class and an index. It may end
@@ -94,12 +98,17 @@ extend Lower {
             given.add(root.a)
         }
         var out = LentFrom()
+        let outer = letsFollowed
+        letsFollowed = 0
+        var all = true
         for e in given {
             if not lentFrom(body, subst, e, &out) {
-                return LentFrom()
+                all = false
+                break
             }
         }
-        if out.from.isEmpty {
+        letsFollowed = outer
+        if not all or out.from.isEmpty {
             return LentFrom()
         }
         if holds {
@@ -236,7 +245,12 @@ extend Lower {
         }
         if x.kind == E_LOCAL {
             if not body.params.contains(x.a) {
-                // A `let` holds what it was given.
+                // A `let` holds what it was given. One that is given
+                // itself, or too many of them, is not followed.
+                letsFollowed += 1
+                if letsFollowed > LETS {
+                    return false
+                }
                 let given = letValue(body, x.a)
                 return given >= 0 and lentFrom(body, subst, given, &out)
             }

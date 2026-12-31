@@ -16,6 +16,10 @@ use super::Val;
 use super::{FnLower, Lower, is_intrinsic};
 use crate::FuncId;
 
+/// How many `let` variables are followed to what they were given, at most,
+/// to find what one function lends.
+const LETS: u32 = 32;
+
 /// Where what a function lends is kept.
 #[derive(Clone)]
 pub(super) struct Kept<T> {
@@ -92,7 +96,9 @@ impl Lower<'_> {
             _ => given.push(root),
         }
         let mut kept = Kept { from: Vec::new(), through: Vec::new() };
+        let outer = std::mem::replace(&mut self.lets_followed, 0);
         let all = given.iter().all(|e| self.lent_from(body, &subst, *e, &mut kept));
+        self.lets_followed = outer;
         if !all || kept.from.is_empty() {
             return None;
         }
@@ -206,8 +212,13 @@ impl Lower<'_> {
                 if param && !out.from.contains(&l) {
                     out.from.push(l);
                 }
-                // A `let` holds what it was given.
-                param || let_value(body, l).is_some_and(|x| self.lent_from(body, subst, x, out))
+                if param {
+                    return true;
+                }
+                // A `let` holds what it was given. One that is given
+                // itself, or too many of them, is not followed.
+                self.lets_followed += 1;
+                self.lets_followed <= LETS && let_value(body, l).is_some_and(|x| self.lent_from(body, subst, x, out))
             }
             ExprKind::Field { base, index } => {
                 let ty = of(self, base);

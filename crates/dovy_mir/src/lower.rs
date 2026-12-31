@@ -108,6 +108,7 @@ pub fn lower_for(
         boxed_funcs: HashMap::new(),
         lending: HashMap::new(),
         lent_slots: HashMap::new(),
+        lets_followed: 0,
         self_returning: HashMap::new(),
         unchecked: None,
         queue: VecDeque::new(),
@@ -452,6 +453,8 @@ struct Lower<'a> {
     /// What [`Lower::lent_slot`] found, by trait member and the trait's
     /// arguments.
     lent_slots: HashMap<(hir::FuncId, Vec<Ty>), Option<lending::Kept<usize>>>,
+    /// The `let` variables followed so far by [`Lower::lends`].
+    lets_followed: u32,
     /// `List.getUnchecked` and `List.__setUnchecked`, once a proved index
     /// has asked for them.
     unchecked: Option<[hir::FuncId; 3]>,

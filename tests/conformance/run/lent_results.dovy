@@ -1,6 +1,10 @@
-// Results that are lent: a function that gives an object its argument
-// keeps counts no reference for it, with variables of its own and through
-// a trait (chapter 27.4, 10.15).
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A function that gives an object its argument keeps lends it, with
+// variables of its own and fields it changes, and so does a member of a
+// trait when every type that implements it does (chapter 27.4): no
+// reference is counted.
 
 class Item(pub let name: String, pub var next: Item?) {
     pub var seen: Int = 0
@@ -34,6 +38,13 @@ class Shelf {
         return item
     }
 
+    // What it was found in is let go of by the caller's own field.
+    pub fun moveOut(desk: Desk): Item {
+        let item = items[at]
+        desk.shelf = Shelf()
+        return item
+    }
+
     pub fun pick(n: Int): Item? {
         if n < 0 {
             return null
@@ -42,6 +53,8 @@ class Shelf {
         return if n % 2 == 0 then item else item.next ?? item
     }
 }
+
+class Desk(pub var shelf: Shelf)
 
 trait Chooser {
     fun choose(shelf: Shelf, n: Int): Item?
@@ -158,6 +171,15 @@ fun main() {
     print("${first.name} ${s.items.count}")
     let spare = s.takeSpare()
     print("${spare?.name ?? "none"} ${s.spare == null}")
+
+    let desk = Desk(shelf())
+    print(desk.shelf.moveOut(desk).name)
+    desk.shelf = shelf()
+    desk.shelf.at = 2
+    let moved = desk.shelf.moveOut(desk)
+    print("${moved.name} ${desk.shelf.items.count}")
+    desk.shelf = shelf()
+    print(desk.shelf.moveOut(desk).name.byteCount + desk.shelf.items.count)
 
     let t = shelf()
     let slow: any Careful = Slow()
