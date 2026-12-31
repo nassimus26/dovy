@@ -450,10 +450,6 @@ pub struct Fiber {
     /// The next fiber in a ready queue, among the sleepers, or waiting for
     /// a lock.
     next: *mut Fiber,
-    /// The timeouts it armed, the newest first.
-    timers: *mut Timer,
-    /// How many times it holds the lock it waits for, once it gets it.
-    depth: usize,
     /// The worker it runs on.
     worker: *mut Worker,
     /// Finished, and switched away from for good: its stack can go.
@@ -485,21 +481,10 @@ pub struct Fiber {
     /// instead of failing at its first wait and leaving work running on a
     /// dying object. Timeouts armed inside still fire.
     shield: u32,
-    /// The first timer armed inside the outermost such `close()`.
-    shield_from: u64,
-    /// A cancellation held back until the `close()` calls end, or 0.
-    held_cancel: u64,
-    /// The one that waits behind `held_cancel`, as `queued_cancel` behind
-    /// `cancel`: a timeout that ends inside the `close()` leaves it alone.
-    held_queued: u64,
     /// Someone writes `cancel` or `held_cancel`, by whether the fiber is in
     /// a `close()`: set before looking at `shield`, which the fiber writes
     /// before it looks here. One of the two sees the other ([`shield`]).
     cancelling: AtomicBool,
-    /// While a handler lets go of a value that may hold tasks: `shield`
-    /// then, plus 1, so that what a `close()` it runs lets go of is not
-    /// meant; else 0. The tasks that go are cancelled first.
-    failing: i64,
     /// A cancellation that came while `cancel` held a timeout's: the
     /// `timeout` that fired takes its own failure as handled, and this
     /// one follows when it disarms, so that its scope closing or an outer
@@ -509,14 +494,6 @@ pub struct Fiber {
     /// another carrier only once the one it last ran on has switched away
     /// from it.
     off_cpu: bool,
-    /// Dovy functions C called on this fiber that have not returned: their
-    /// frames are under C frames on this carrier's stacks, so the fiber
-    /// stays on its carrier (chapter 15.8).
-    pins: usize,
-    /// Foreign calls of this fiber that have not returned. Dovy code that
-    /// runs meanwhile is a callback's: it is not preempted (see
-    /// `dovy_rt_preempt_poll`).
-    foreign: usize,
     /// When it was last made ready, on `sys::now`'s clock.
     ready_at: u64,
     /// The same while waits are recorded, for the time until it runs; 0
@@ -526,9 +503,6 @@ pub struct Fiber {
     /// prelude's `ContextFrame`, a counted object, or null. A new fiber
     /// starts with its creator's.
     context: *mut u8,
-    /// The worker it moves to once it is off its carrier: set by
-    /// `dovy_rt_dedicated_enter` and `_leave` (chapter 15.3).
-    moving: *mut Worker,
     /// Its number, from 1, and its neighbours in the list of live fibers
     /// that debuggers read (`dovy_debug_fibers`, chapter 20.3).
     id: u64,
@@ -536,9 +510,6 @@ pub struct Fiber {
     listed_prev: *mut Fiber,
     /// Since when it waits for a lock (`sys::now`); 0 when it does not.
     lock_since: AtomicU64,
-    /// How many times in a row it was woken for that lock and another fiber
-    /// had taken it: see [`LOST_TURNS`].
-    lost: u32,
     /// The fiber that started this one as a task of its call (chapter
     /// 11.3), or null for a scope's task and a thread's own fiber; the
     /// catch region of the owner it was started in; and its neighbours
@@ -552,18 +523,6 @@ pub struct Fiber {
     sibling_prev: *mut Fiber,
     /// Its own tasks that are not joined yet, newest first.
     tasks: *mut Fiber,
-    /// The catch region it runs in: 0 outside every `runCaught`, else
-    /// the number its innermost one got from `regions`.
-    region: u64,
-    regions: u64,
-    /// The first failure of one of its tasks, a counted failure, or null,
-    /// and the catch region that task was started in. It fails at its
-    /// next cancellation point with this failure, until it leaves that
-    /// region (chapter 11.3). At 1, those of the tasks started inside a
-    /// `close()` ([`shield`]): that cleanup fails with them, whatever else
-    /// failed around it, and they end with it.
-    task_failure: [*mut u8; 2],
-    task_failure_region: [u64; 2],
     /// Not run yet: it has no stack, and takes one when a carrier first
     /// runs it (`first_run`), so that a fiber waiting to start costs its
     /// record only and a fiber that starts takes the stack, still warm,
@@ -587,12 +546,6 @@ pub struct Fiber {
     /// Its number in a recorded run (chapter 33.4): 0 for `main`, then
     /// the order in which the recording started the fibers.
     number: u64,
-    /// How many locks it holds, each counted once, with the `lazy let`s it
-    /// computes; changed only by the fiber itself.
-    held: u32,
-    /// Whether one of them is a short lock ([`dovy_rt_short_enter`]): the
-    /// fiber then keeps its carrier.
-    short: bool,
     /// What only a fiber that has started needs, null before that and once
     /// it has finished ([`rest_give`]).
     rest: *mut Rest,
@@ -675,7 +628,57 @@ struct Rest {
     depths: [u32; 2],
     /// The words it retired under a lock ([`retire_later`]).
     later: crate::cycles::Blocks,
+    /// The timeouts it armed, the newest first.
+    timers: *mut Timer,
+    /// The first timer armed inside the outermost such `close()`.
+    shield_from: u64,
+    /// A cancellation held back until the `close()` calls end, or 0.
+    held_cancel: u64,
+    /// The one that waits behind `held_cancel`, as `queued_cancel` behind
+    /// `cancel`: a timeout that ends inside the `close()` leaves it alone.
+    held_queued: u64,
+    /// While a handler lets go of a value that may hold tasks: `shield`
+    /// then, plus 1, so that what a `close()` it runs lets go of is not
+    /// meant; else 0. The tasks that go are cancelled first.
+    failing: i64,
+    /// Dovy functions C called on this fiber that have not returned: their
+    /// frames are under C frames on this carrier's stacks, so the fiber
+    /// stays on its carrier (chapter 15.8).
+    pins: usize,
+    /// Foreign calls of this fiber that have not returned. Dovy code that
+    /// runs meanwhile is a callback's: it is not preempted (see
+    /// `dovy_rt_preempt_poll`).
+    foreign: usize,
+    /// The worker it moves to once it is off its carrier: set by
+    /// `dovy_rt_dedicated_enter` and `_leave` (chapter 15.3).
+    moving: *mut Worker,
+    /// The catch region it runs in: 0 outside every `runCaught`, else
+    /// the number its innermost one got from `regions`.
+    region: u64,
+    regions: u64,
+    /// The first failure of one of its tasks, a counted failure, or null,
+    /// and the catch region that task was started in. It fails at its
+    /// next cancellation point with this failure, until it leaves that
+    /// region (chapter 11.3). At 1, those of the tasks started inside a
+    /// `close()` ([`shield`]): that cleanup fails with them, whatever else
+    /// failed around it, and they end with it.
+    task_failure: [*mut u8; 2],
+    task_failure_region: [u64; 2],
+    /// How many locks it holds, each counted once, with the `lazy let`s it
+    /// computes; changed only by the fiber itself.
+    held: u32,
+    /// Whether one of them is a short lock ([`dovy_rt_short_enter`]): the
+    /// fiber then keeps its carrier.
+    short: bool,
+    /// How many times in a row it was woken for the lock it waits for and
+    /// another fiber had taken it: see [`LOST_TURNS`].
+    lost: u32,
 }
+
+// A program may have a million tasks that wait to run or to be awaited: what
+// only a running fiber needs goes to `Rest`.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(core::mem::size_of::<Fiber>() <= 256);
 
 /// How many sites an error return trace keeps.
 pub(crate) const ERR_SITES: usize = 16;
@@ -1254,8 +1257,6 @@ const fn thread_fiber() -> Fiber {
         done: false,
         waiter: null_mut(),
         next: null_mut(),
-        timers: null_mut(),
-        depth: 0,
         worker: null_mut(),
         exited: AtomicBool::new(false),
         cancel: 0,
@@ -1264,34 +1265,22 @@ const fn thread_fiber() -> Fiber {
         awaited: AtomicPtr::new(null_mut()),
         on_fd: AtomicBool::new(false),
         shield: 0,
-        shield_from: 0,
-        held_cancel: 0,
-        held_queued: 0,
         cancelling: AtomicBool::new(false),
-        failing: 0,
         queued_cancel: 0,
         off_cpu: false,
-        pins: 0,
-        foreign: 0,
         ready_at: 0,
         woken_at: 0,
         context: null_mut(),
-        moving: null_mut(),
         id: 0,
         listed_next: null_mut(),
         listed_prev: null_mut(),
         lock_since: AtomicU64::new(0),
-        lost: 0,
         owner: null_mut(),
         owner_region: 0,
         in_cleanup: false,
         sibling_next: null_mut(),
         sibling_prev: null_mut(),
         tasks: null_mut(),
-        region: 0,
-        regions: 0,
-        task_failure: [null_mut(); 2],
-        task_failure_region: [0; 2],
         fresh: false,
         handed: false,
         group: null_mut(),
@@ -1302,8 +1291,6 @@ const fn thread_fiber() -> Fiber {
         number: 0,
         rest: null_mut(),
         leaves: false,
-        held: 0,
-        short: false,
     }
 }
 
@@ -1335,6 +1322,21 @@ const fn no_rest() -> Rest {
         err_count: 0,
         depths: [0; 2],
         later: crate::cycles::Blocks::new(),
+        moving: null_mut(),
+        pins: 0,
+        foreign: 0,
+        region: 0,
+        regions: 0,
+        failing: 0,
+        timers: null_mut(),
+        task_failure: [null_mut(); 2],
+        task_failure_region: [0; 2],
+        shield_from: 0,
+        held_cancel: 0,
+        held_queued: 0,
+        held: 0,
+        short: false,
+        lost: 0,
     }
 }
 
@@ -1875,7 +1877,7 @@ unsafe fn shunned(w: *mut Worker) -> bool {
 unsafe fn can_move(f: *mut Fiber) -> bool {
     // SAFETY: `f` is a live fiber only the caller reaches, or in a queue
     // whose lock is held.
-    unsafe { off_cpu(f).load(Ordering::SeqCst) && (!(*f).stack.is_null() || (*f).fresh) && (*f).pins == 0 }
+    unsafe { off_cpu(f).load(Ordering::SeqCst) && ((*f).fresh || (!(*f).stack.is_null() && (*(*f).rest).pins == 0)) }
 }
 
 /// Note how long `w` has been in its foreign call. For the ticker, with
@@ -2073,7 +2075,7 @@ pub extern "C" fn dovy_rt_dedicated_enter() -> u8 {
     // SAFETY: `LOCK` is held; `me` is this thread's running fiber.
     unsafe {
         let me = (*w).current;
-        if me.is_null() || (*me).stack.is_null() || (*me).pins > 0 || (*w).pinned {
+        if me.is_null() || (*me).stack.is_null() || (*(*me).rest).pins > 0 || (*w).pinned {
             unlock();
             return 0;
         }
@@ -2091,7 +2093,7 @@ pub extern "C" fn dovy_rt_dedicated_enter() -> u8 {
             DEDICATED = d;
         }
         (*(*me).rest).home = w;
-        (*me).moving = DEDICATED;
+        (*(*me).rest).moving = DEDICATED;
     }
     // `after_switch` on this carrier queues it there.
     park_locked();
@@ -2109,7 +2111,7 @@ pub extern "C" fn dovy_rt_dedicated_leave() {
         let me = (*w).current;
         let home = if (*(*me).rest).home.is_null() { WORKERS } else { (*(*me).rest).home };
         (*(*me).rest).home = null_mut();
-        (*me).moving = home;
+        (*(*me).rest).moving = home;
     }
     park_locked();
 }
@@ -2162,7 +2164,7 @@ fn sim_enter(seed: i64, shuffle: i64) -> u8 {
             unlock();
             return 3;
         }
-        if me.is_null() || (*me).stack.is_null() || (*me).pins > 0 || (*w).pinned {
+        if me.is_null() || (*me).stack.is_null() || (*(*me).rest).pins > 0 || (*w).pinned {
             unlock();
             return 0;
         }
@@ -2197,7 +2199,7 @@ fn sim_enter(seed: i64, shuffle: i64) -> u8 {
             free_next: null_mut(),
         });
         (*(*me).rest).home = w;
-        (*me).moving = d;
+        (*(*me).rest).moving = d;
     }
     park_locked();
     1
@@ -2220,7 +2222,7 @@ pub extern "C" fn dovy_rt_sim_leave() {
         let me = (*w).current;
         let home = if (*(*me).rest).home.is_null() { WORKERS } else { (*(*me).rest).home };
         (*(*me).rest).home = null_mut();
-        (*me).moving = home;
+        (*(*me).rest).moving = home;
         let sim = (*w).sim;
         if !sim.is_null() && (*sim).fibers == 0 && (*w).timers.is_empty() {
             // Reused once the switch away is done: only its own fibers
@@ -2271,14 +2273,14 @@ pub fn shield(by: i32) {
         if by > 0 {
             // Read without `LOCK`: the timers armed around this are older
             // than what is read, whatever other fibers arm meanwhile.
-            (*me).shield_from = AtomicU64::from_ptr(&raw mut NEXT_TIMER).load(Ordering::Relaxed);
+            (*(*me).rest).shield_from = AtomicU64::from_ptr(&raw mut NEXT_TIMER).load(Ordering::Relaxed);
         }
         now.store(u32::from(by > 0), Ordering::SeqCst);
         // Nothing cancels it, as nearly always: `LOCK`, which every `use`
         // would take twice, is left alone.
-        let waits = if by > 0 { &raw mut (*me).cancel } else { &raw mut (*me).held_cancel };
+        let waits = if by > 0 { &raw mut (*me).cancel } else { &raw mut (*(*me).rest).held_cancel };
         // The tasks of a cleanup that ends have ended: nobody writes it.
-        let mut failure = if by < 0 { (*me).task_failure[1] } else { null_mut() };
+        let mut failure = if by < 0 { (*(*me).rest).task_failure[1] } else { null_mut() };
         let quiet = !(*me).cancelling.load(Ordering::SeqCst)
             && AtomicU64::from_ptr(waits).load(Ordering::SeqCst) == 0
             && failure.is_null();
@@ -2287,13 +2289,13 @@ pub fn shield(by: i32) {
                 lock();
             }
             if !failure.is_null() {
-                (*me).task_failure[1] = null_mut();
+                (*(*me).rest).task_failure[1] = null_mut();
                 if (*me).cancel == TASK_FAILED {
                     // The cleanup did not see it: the block around it does.
-                    let first = (*me).task_failure[0];
+                    let first = (*(*me).rest).task_failure[0];
                     if first.is_null() {
-                        (*me).task_failure[0] = failure;
-                        (*me).task_failure_region[0] = (*me).task_failure_region[1];
+                        (*(*me).rest).task_failure[0] = failure;
+                        (*(*me).rest).task_failure_region[0] = (*(*me).rest).task_failure_region[1];
                         failure = null_mut();
                     } else {
                         (*me).cancel = core::mem::replace(&mut (*me).queued_cancel, 0);
@@ -2304,14 +2306,14 @@ pub fn shield(by: i32) {
             // Entering, those that came before are held back, before one
             // held back since. Leaving, those held back come first.
             let seen = (&raw mut (*me).cancel, &raw mut (*me).queued_cancel);
-            let held = (&raw mut (*me).held_cancel, &raw mut (*me).held_queued);
+            let held = (&raw mut (*(*me).rest).held_cancel, &raw mut (*(*me).rest).held_queued);
             let (from, to) = if by > 0 { (seen, held) } else { (held, seen) };
             let first = (from.0.replace(0), from.1.replace(0));
             let then = (to.0.replace(first.0), to.1.replace(first.1));
             add_reason(to, then.0);
             add_reason(to, then.1);
             if recorded {
-                let moved = if by > 0 { (*me).held_cancel } else { (*me).cancel };
+                let moved = if by > 0 { (*(*me).rest).held_cancel } else { (*me).cancel };
                 crate::record::result(kind, 0, moved, want);
             }
             unlock();
@@ -2680,9 +2682,14 @@ static QUEUE_LOCK: [QueueLock; QUEUE_LOCKS] = [const { QueueLock(AtomicBool::new
 /// may be gone. `LOCK`, when held too, was taken first; a ready queue's
 /// lock is taken after it, never before. Returns what [`munlock`] takes.
 fn mlock(m: *mut Monitor) -> usize {
-    let at = ((m as usize >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58) % QUEUE_LOCKS;
+    let at = queue_lock_of(m);
     short_lock(&QUEUE_LOCK[at].0);
     at
+}
+
+/// Which of the [`QUEUE_LOCKS`] locks of a set is that of `m`.
+fn queue_lock_of(m: *mut Monitor) -> usize {
+    ((m as usize >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58) % QUEUE_LOCKS
 }
 
 fn munlock(at: usize) {
@@ -2824,7 +2831,7 @@ pub(crate) fn holds_lock() -> bool {
     let w = worker();
     // SAFETY: the worker of this thread and its current fiber; a thread
     // without one is the main thread, at the start or the end.
-    unsafe { !w.is_null() && !(*w).current.is_null() && (*(*w).current).held != 0 }
+    unsafe { !w.is_null() && !(*w).current.is_null() && (*(*(*w).current).rest).held != 0 }
 }
 
 /// Whether the running fiber holds a lock; then it retires the word `w`
@@ -2833,7 +2840,7 @@ pub(crate) fn retire_later(w: i64) -> bool {
     let on = worker();
     // SAFETY: as in `holds_lock`; the running fiber changes its own field.
     unsafe {
-        if on.is_null() || (*on).current.is_null() || (*(*on).current).held == 0 {
+        if on.is_null() || (*on).current.is_null() || (*(*(*on).current).rest).held == 0 {
             return false;
         }
         (*(&raw mut (*(*(*on).current).rest).later)).push(w as usize as *mut u8);
@@ -2864,8 +2871,8 @@ unsafe fn retire_kept(me: *mut Fiber) {
 unsafe fn let_go(me: *mut Fiber) {
     // SAFETY: guaranteed by the caller.
     unsafe {
-        (*me).held -= 1;
-        if (*me).held == 0 && !(*(&raw const (*(*me).rest).later)).is_empty() {
+        (*(*me).rest).held -= 1;
+        if (*(*me).rest).held == 0 && !(*(&raw const (*(*me).rest).later)).is_empty() {
             retire_kept(me);
         }
     }
@@ -2954,7 +2961,7 @@ pub(crate) fn ffi_enter(size: usize) -> Option<*mut u8> {
             let here = 0u8;
             (&raw mut (*w).ffi_sp).write_volatile(&raw const here as usize);
         }
-        (*(*w).current).foreign += 1;
+        (*(*(*w).current).rest).foreign += 1;
         (*w).ffi_depth += 1;
         if (*w).ffi_depth > 1 {
             return None;
@@ -3019,7 +3026,7 @@ pub(crate) fn callback_enter() -> bool {
         return false;
     }
     // SAFETY: this thread's worker and its running fiber.
-    unsafe { (*(*w).current).pins += 1 }
+    unsafe { (*(*(*w).current).rest).pins += 1 }
     true
 }
 
@@ -3027,7 +3034,7 @@ pub(crate) fn callback_leave() {
     let w = worker();
     if !w.is_null() {
         // SAFETY: this thread's worker and its running fiber.
-        unsafe { (*(*w).current).pins -= 1 }
+        unsafe { (*(*(*w).current).rest).pins -= 1 }
     }
 }
 
@@ -3036,7 +3043,7 @@ pub(crate) fn ffi_leave() {
     if !w.is_null() {
         // SAFETY: this thread's worker.
         unsafe {
-            (*(*w).current).foreign -= 1;
+            (*(*(*w).current).rest).foreign -= 1;
             (*w).ffi_depth -= 1;
             if (*w).ffi_depth == 0 {
                 crate::counters::waited(C::ForeignCalls, C::ForeignTicks, (*w).ffi_since);
@@ -3529,7 +3536,7 @@ fn due_by(w: *mut Worker, at: u64) {
 unsafe fn forget_timer(t: *mut Timer) {
     // SAFETY: guaranteed by the caller.
     unsafe {
-        let mut link = &raw mut (*(*t).fiber).timers;
+        let mut link = &raw mut (*(*(*t).fiber).rest).timers;
         while !(*link).is_null() && *link != t {
             link = &raw mut (**link).next;
         }
@@ -3592,10 +3599,12 @@ fn cancel_from(f: *mut Fiber, reason: u64, outside: bool) {
         // Said before looking at `shield`: see `cancelling`.
         (*f).cancelling.store(true, Ordering::SeqCst);
         let shielded = AtomicU32::from_ptr(&raw mut (*f).shield).load(Ordering::SeqCst) > 0;
-        if shielded && (outside || reason < (*f).shield_from) {
+        // A fiber in a `close()` has its `rest`, and does not leave it while
+        // `cancelling` is set.
+        if shielded && (outside || reason < (*(*f).rest).shield_from) {
             // From outside the cleanup it is in: it fails at its first
             // parking point after.
-            add_reason((&raw mut (*f).held_cancel, &raw mut (*f).held_queued), reason);
+            add_reason((&raw mut (*(*f).rest).held_cancel, &raw mut (*(*f).rest).held_queued), reason);
             (*f).cancelling.store(false, Ordering::SeqCst);
             return;
         }
@@ -3790,7 +3799,7 @@ fn park_counted() {
                 }
                 next = pop_first(w);
             }
-            if next.is_null() && ((*me).done || !(*me).moving.is_null()) {
+            if next.is_null() && ((*me).done || !(*(*me).rest).moving.is_null()) {
                 // Not wait on the stack of a finished fiber, nor of one
                 // that moves to another carrier.
                 next = idler(w);
@@ -3843,7 +3852,7 @@ fn park_counted() {
                 && !(*w).pinned
                 && me != (*w).idler
                 && !(*me).stack.is_null()
-                && (*me).pins == 0
+                && (*(*me).rest).pins == 0
                 && !matches!((*me).parked, Park::Io(..) | Park::Sleep)
             {
                 (*w).looked = spun;
@@ -3965,9 +3974,7 @@ unsafe fn switch_to(w: *mut Worker, me: *mut Fiber, next: *mut Fiber) {
     // fields of its worker, and a fiber out of every queue is its own.
     unsafe {
         (*w).current = next;
-        // `me` may be stolen only once this switch is done.
-        off_cpu(me).store(false, Ordering::SeqCst);
-        off_cpu(next).store(false, Ordering::SeqCst);
+        off_cpu(next).store(false, Ordering::Relaxed);
         (*w).previous = me;
         if (*next).handed {
             (*next).handed = false;
@@ -4252,17 +4259,17 @@ fn after_switch(w: *mut Worker) {
         let p = (*w).previous;
         if !p.is_null() {
             (*w).previous = null_mut();
-            let to = (*p).moving;
+            let to = (*(*p).rest).moving;
             if to.is_null() {
                 // Without `LOCK`, which every switch of every carrier took
                 // for this alone: a carrier that reads it under `LOCK` a
                 // moment too early leaves the fiber where it is, and no
                 // other carrier clears it before it has seen it set.
-                off_cpu(p).store(true, Ordering::SeqCst);
+                off_cpu(p).store(true, Ordering::Release);
             } else {
                 lock();
                 off_cpu(p).store(true, Ordering::SeqCst);
-                (*p).moving = null_mut();
+                (*(*p).rest).moving = null_mut();
                 (*p).worker = to;
                 // It went on being counted while it moved.
                 enqueue(p, true);
@@ -4524,7 +4531,7 @@ pub extern "C" fn dovy_rt_preempt_poll() {
     // Inside an operation of a lock-free collection, or with a short lock
     // held, the mark stays, and the fiber yields at its first poll after it.
     // SAFETY: the worker of this thread and the fiber it runs, if any.
-    let short = unsafe { !(*w).current.is_null() && (*(*w).current).short };
+    let short = unsafe { !(*w).current.is_null() && (*(*(*w).current).rest).short };
     if short || crate::epoch::inside() {
         return;
     }
@@ -4539,18 +4546,23 @@ pub extern "C" fn dovy_rt_preempt_poll() {
             let me = (*w).current;
             // In a callback the mark goes and the ticker sets it again at
             // its next tick, so the polls until then stay fast.
-            if (*w).spare && !(*w).lent && !(*me).stack.is_null() && (*me).pins == 0 && (*me).foreign == 0 {
+            if (*w).spare
+                && !(*w).lent
+                && !(*me).stack.is_null()
+                && (*(*me).rest).pins == 0
+                && (*(*me).rest).foreign == 0
+            {
                 // A replacement that is no longer needed: its fiber goes on
                 // on another carrier, once off this one.
                 let to = stand_in(null_mut());
                 if !to.is_null() && to != w {
                     crate::counters::count(C::Preemptions);
-                    (*me).moving = to;
+                    (*(*me).rest).moving = to;
                     park_locked();
                     return;
                 }
             }
-            if (*w).ready_len > 0 && (*me).foreign == 0 {
+            if (*w).ready_len > 0 && (*(*me).rest).foreign == 0 {
                 crate::counters::count(C::Preemptions);
                 make_ready(me);
                 park_locked();
@@ -4688,7 +4700,7 @@ pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u
             // A task of its creator's call: a failure of one cancels the
             // others started in the same catch region (chapter 11.3).
             (*f).owner = me;
-            (*f).owner_region = (*me).region;
+            (*f).owner_region = (*(*me).rest).region;
             (*f).in_cleanup = (*me).shield > 0;
             (*f).sibling_next = (*me).tasks;
             if !(*me).tasks.is_null() {
@@ -4888,7 +4900,7 @@ pub extern "C" fn dovy_rt_fiber_join(f: *mut Fiber) {
     }
     let me = current();
     // SAFETY: the running fiber; only it writes these two.
-    if !me.is_null() && unsafe { (*me).failing == i64::from((*me).shield) + 1 } {
+    if !me.is_null() && unsafe { (*(*me).rest).failing == i64::from((*me).shield) + 1 } {
         // An ordered operation of a recorded run, as in
         // `dovy_rt_task_cancel`.
         let recorded = crate::record::on();
@@ -5059,7 +5071,7 @@ pub fn let_ready_go_first() {
         let now = sys::now();
         let ran = now.saturating_sub((*w).slice_start.max((*w).answered));
         (*w).answered = now;
-        if ran * ready > TOGETHER_NANOS || (*me).foreign != 0 {
+        if ran * ready > TOGETHER_NANOS || (*(*me).rest).foreign != 0 {
             return;
         }
         ready_again(me);
@@ -5295,7 +5307,7 @@ fn group_park(me: *mut Fiber, locked: bool) {
         // SAFETY: the running fiber.
         unsafe {
             // One that moves to another carrier goes on there.
-            if (*me).waits || !(*me).moving.is_null() {
+            if (*me).waits || !(*(*me).rest).moving.is_null() {
                 return;
             }
             (*me).waits = true;
@@ -5543,11 +5555,11 @@ pub extern "C" fn dovy_rt_timeout_arm(nanos: i64) -> i64 {
             slot: 0,
             turn: NEXT_TURN,
             worker: w,
-            next: (*me).timers,
+            next: (*(*me).rest).timers,
             replayed_next: null_mut(),
         });
         NEXT_TURN += 1;
-        (*me).timers = t;
+        (*(*me).rest).timers = t;
         if replayed {
             // It fires when the recording says so, not when its time
             // comes: no worker holds it.
@@ -5582,7 +5594,7 @@ pub extern "C" fn dovy_rt_timeout_disarm(id: i64) {
     // stays on the worker that armed it, which is not this fiber's own
     // once another carrier stole it: the timer says which.
     unsafe {
-        let mut t = (*me).timers;
+        let mut t = (*(*me).rest).timers;
         while !t.is_null() && (*t).id != id as u64 {
             t = (*t).next;
         }
@@ -5701,7 +5713,7 @@ pub extern "C" fn dovy_rt_task_failed(failure: *mut u8) {
             return;
         }
         let inside = usize::from((*me).in_cleanup);
-        let first = (*o).task_failure[inside];
+        let first = (*(*o).rest).task_failure[inside];
         if !first.is_null() {
             if first != failure {
                 crate::unwind::attach(first, failure);
@@ -5709,8 +5721,8 @@ pub extern "C" fn dovy_rt_task_failed(failure: *mut u8) {
         } else {
             crate::dovy_rt_retain(failure);
             crate::unwind::mark_owned(failure);
-            (*o).task_failure[inside] = failure;
-            (*o).task_failure_region[inside] = (*me).owner_region;
+            (*(*o).rest).task_failure[inside] = failure;
+            (*(*o).rest).task_failure_region[inside] = (*me).owner_region;
             short_lock(&LISTED_BUSY);
             let mut t = (*o).tasks;
             while !t.is_null() {
@@ -5787,7 +5799,7 @@ pub fn seen_by_owner(failure: *mut u8) -> *mut u8 {
 unsafe fn first_failure(me: *mut Fiber) -> *mut u8 {
     // SAFETY: guaranteed by the caller.
     unsafe {
-        let [outside, inside] = (*me).task_failure;
+        let [outside, inside] = (*(*me).rest).task_failure;
         if inside.is_null() { outside } else { inside }
     }
 }
@@ -5804,7 +5816,7 @@ pub fn drop_task_failure() {
     // is no writer, and no need of `LOCK`, which every fiber took here as
     // it ended.
     unsafe {
-        if core::ptr::read_volatile(&raw const (*me).tasks).is_null() && (*me).task_failure == [null_mut(); 2] {
+        if core::ptr::read_volatile(&raw const (*me).tasks).is_null() && (*(*me).rest).task_failure == [null_mut(); 2] {
             return;
         }
     }
@@ -5812,7 +5824,7 @@ pub fn drop_task_failure() {
     let want = if recorded { crate::record::turn(crate::record::DROP, 0) } else { 0 };
     lock();
     // SAFETY: `LOCK` is held; the running fiber.
-    let [f, inside] = unsafe { core::mem::replace(&mut (*me).task_failure, [null_mut(); 2]) };
+    let [f, inside] = unsafe { core::mem::replace(&mut (*(*me).rest).task_failure, [null_mut(); 2]) };
     if recorded {
         crate::record::result(crate::record::DROP, 0, u64::from(!f.is_null()), want);
     }
@@ -5836,7 +5848,7 @@ pub extern "C" fn dovy_rt_tasks_failing(v: i64) -> i64 {
     // SAFETY: the running fiber; only it reads or writes these fields.
     unsafe {
         let v = if v < 0 { i64::from((*me).shield) + 1 } else { v };
-        core::mem::replace(&mut (*me).failing, v)
+        core::mem::replace(&mut (*(*me).rest).failing, v)
     }
 }
 
@@ -5853,9 +5865,9 @@ pub extern "C" fn dovy_rt_catch_enter() -> i64 {
     let me = current();
     // SAFETY: the running fiber; only it reads or writes these fields.
     unsafe {
-        let outer = (*me).region;
-        (*me).regions += 1;
-        (*me).region = (*me).regions;
+        let outer = (*(*me).rest).region;
+        (*(*me).rest).regions += 1;
+        (*(*me).rest).region = (*(*me).rest).regions;
         outer as i64
     }
 }
@@ -5872,8 +5884,8 @@ pub extern "C" fn dovy_rt_catch_leave(outer: i64) {
     unsafe {
         if !recorded && core::ptr::read_volatile(&raw const (*me).tasks).is_null() {
             core::sync::atomic::fence(Ordering::Acquire);
-            if (*me).task_failure == [null_mut(); 2] {
-                (*me).region = outer as u64;
+            if (*(*me).rest).task_failure == [null_mut(); 2] {
+                (*(*me).rest).region = outer as u64;
                 return;
             }
         }
@@ -5882,12 +5894,12 @@ pub extern "C" fn dovy_rt_catch_leave(outer: i64) {
     lock();
     // SAFETY: `LOCK` is held; the running fiber.
     let gone = unsafe {
-        let inner = (*me).region;
-        (*me).region = outer as u64;
+        let inner = (*(*me).rest).region;
+        (*(*me).rest).region = outer as u64;
         let at = usize::from((*me).shield > 0);
-        let f = (*me).task_failure[at];
-        if !f.is_null() && (*me).task_failure_region[at] >= inner {
-            (*me).task_failure[at] = null_mut();
+        let f = (*(*me).rest).task_failure[at];
+        if !f.is_null() && (*(*me).rest).task_failure_region[at] >= inner {
+            (*(*me).rest).task_failure[at] = null_mut();
             if (*me).cancel == TASK_FAILED {
                 (*me).cancel = 0;
             }
@@ -6239,7 +6251,7 @@ const LOST_TURNS: u32 = 4;
 /// `next` is null or was just returned by [`take_next`].
 unsafe fn heir(next: *mut Fiber) -> *mut Fiber {
     // SAFETY: guaranteed by the caller: it is parked, and not ready yet.
-    if !next.is_null() && unsafe { (*next).lost } >= LOST_TURNS { next } else { null_mut() }
+    if !next.is_null() && unsafe { (*(*next).rest).lost } >= LOST_TURNS { next } else { null_mut() }
 }
 
 /// Take `m` for the fiber `me`, woken for it: it was handed over, or is
@@ -6253,7 +6265,7 @@ unsafe fn take_turn(m: *mut Monitor, me: *mut Fiber) -> bool {
         if owner(m).load(Ordering::Acquire) == me || try_take(m, me) || spin_take(m, me) {
             return true;
         }
-        (*me).lost = (*me).lost.saturating_add(1);
+        (*(*me).rest).lost = (*(*me).rest).lost.saturating_add(1);
         false
     }
 }
@@ -6464,11 +6476,24 @@ pub unsafe extern "C" fn dovy_rt_monitor_exit_pair(a: *mut u8, b: *mut u8) {
     }
 }
 
-/// How many turns of the processor's pause a fiber waits for a lock another
-/// fiber holds before it queues for it.
-const LOCK_SPINS: usize = 200;
-/// The most turns of the processor's pause between two such looks.
-const LOCK_PAUSE: usize = 64;
+/// How long a fiber that waits for a lock another fiber holds lets pass
+/// before each look at it, and for how long it looks before it queues, in
+/// nanoseconds. Each look takes the cache line of the lock from the carrier
+/// that uses it, and a look that takes the lock takes the object's fields
+/// along. Left alone for a microsecond, that carrier calls the object a few
+/// times more, each in a few nanoseconds: with looks every few hundred
+/// nanoseconds, four carriers that sent on one channel were slower than one.
+const LOCK_LOOK: u64 = 1_200;
+const LOCK_LOOKS: u64 = 5_000;
+
+/// How long a fiber waits, behind the one that looks at the lock, to be the
+/// next that looks, before it queues, in nanoseconds.
+const LOCK_BEHIND: u64 = 20_000;
+
+/// Set while a fiber looks at a lock ([`spin_take`]): one at a time does,
+/// and the others wait here, without a look at the lock. One of a fixed set,
+/// picked by the lock's address as in [`mlock`].
+static LOCK_LOOKER: [QueueLock; QUEUE_LOCKS] = [const { QueueLock(AtomicBool::new(false)) }; QUEUE_LOCKS];
 
 /// Wait a moment for the lock `m`, which another fiber holds, without
 /// parking: true when `me` took it. Most methods of a `shared class` hold
@@ -6486,24 +6511,37 @@ unsafe fn spin_take(m: *mut Monitor, me: *mut Fiber) -> bool {
     if unsafe { core::ptr::read_volatile(&raw const STARTED) } <= 1 {
         return false;
     }
-    // Each look takes the cache line from the fiber that holds the lock, so
-    // the looks are further and further apart: that fiber is done sooner, and
-    // its carrier often takes the lock again before another asks.
-    let (mut waited, mut pause) = (0, 1);
-    while waited < LOCK_SPINS {
-        for _ in 0..pause {
+    let looker = &LOCK_LOOKER[queue_lock_of(m)].0;
+    let mut since = sys::now();
+    while looker.load(Ordering::Relaxed) || looker.swap(true, Ordering::Acquire) {
+        for _ in 0..16 {
             core::hint::spin_loop();
         }
-        waited += pause;
-        pause = (pause * 2).min(LOCK_PAUSE);
-        // SAFETY: guaranteed by the caller.
-        unsafe {
-            if owner(m).load(Ordering::Relaxed).is_null() && try_take(m, me) {
-                return true;
-            }
+        if sys::now().saturating_sub(since) > LOCK_BEHIND {
+            return false;
         }
     }
-    false
+    since = sys::now();
+    let mut look = LOCK_LOOK;
+    let took = loop {
+        for _ in 0..8 {
+            core::hint::spin_loop();
+        }
+        let waited = sys::now().saturating_sub(since);
+        if waited < look {
+            continue;
+        }
+        // SAFETY: guaranteed by the caller.
+        if unsafe { owner(m).load(Ordering::Relaxed).is_null() && try_take(m, me) } {
+            break true;
+        }
+        if waited >= LOCK_LOOKS {
+            break false;
+        }
+        look = waited + LOCK_LOOK;
+    };
+    looker.store(false, Ordering::Release);
+    took
 }
 
 /// # Safety
@@ -6520,7 +6558,7 @@ pub unsafe extern "C" fn dovy_rt_monitor_enter(obj: *mut u8) {
             (*m).depth += 1;
             return;
         }
-        (*me).held += 1;
+        (*(*me).rest).held += 1;
         if crate::record::on() {
             enter_recorded(obj, m, me);
         } else if owner(m).load(Ordering::Relaxed).is_null() && try_take(m, me) {
@@ -6537,6 +6575,8 @@ pub unsafe extern "C" fn dovy_rt_monitor_enter(obj: *mut u8) {
 /// processor to other threads between two looks: the one with the lock may
 /// have lost its processor.
 const SHORT_SPINS: usize = 4096;
+/// How many pauses a wait for a short lock takes before it is counted.
+const SHORT_COUNTED: usize = 200;
 /// The most pauses between two looks at a short lock. Longer than for other
 /// locks, which a fiber queues for after a while: with several fibers doing
 /// nothing but calling one object, each look costs the one that holds it.
@@ -6564,8 +6604,8 @@ pub unsafe extern "C" fn dovy_rt_short_enter(obj: *mut u8) {
         let me = current();
         let m = monitor(obj);
         // Before the lock is taken: a poll in between must find it.
-        (*me).held += 1;
-        (*me).short = true;
+        (*(*me).rest).held += 1;
+        (*(*me).rest).short = true;
         if !owner(m).load(Ordering::Relaxed).is_null() || !try_take(m, me) {
             short_wait(m, me);
         }
@@ -6588,7 +6628,7 @@ unsafe fn short_wait(m: *mut Monitor, me: *mut Fiber) {
         }
         waited += pause;
         pause = (pause * 2).min(SHORT_PAUSE);
-        if since == 0 && waited >= LOCK_SPINS {
+        if since == 0 && waited >= SHORT_COUNTED {
             since = sys::now();
         }
         if waited >= SHORT_SPINS {
@@ -6621,7 +6661,7 @@ pub unsafe extern "C" fn dovy_rt_short_exit(obj: *mut u8) {
         }
         let me = current();
         owner(monitor(obj)).store(null_mut(), Ordering::Release);
-        (*me).short = false;
+        (*(*me).rest).short = false;
         let_go(me);
     }
 }
@@ -6670,7 +6710,7 @@ unsafe fn enter_waiting(m: *mut Monitor, me: *mut Fiber) {
     // SAFETY: guaranteed by the caller.
     unsafe {
         (*me).lock_since.store(since, Ordering::Relaxed);
-        (*me).lost = 0;
+        (*(*me).rest).lost = 0;
         acquire(m, me, 1, locked);
         (*me).lock_since.store(0, Ordering::Relaxed);
     }
@@ -6819,7 +6859,7 @@ pub unsafe extern "C" fn monitor_wait(obj: usize, key: u64, again: bool) -> *mut
         if recorded {
             crate::record::result_on(crate::record::RELEASE, named, 0, 0);
         }
-        (*me).lost = 0;
+        (*(*me).rest).lost = 0;
         let woken = take_next(m);
         owner(m).store(heir(woken), Ordering::SeqCst);
         // Cancelled since the look above, before `cond` said where this
@@ -7771,11 +7811,11 @@ pub fn offload_sync(run: fn(*mut u8), arg: *mut u8) {
         let since = sys::now();
         let here = 0u8;
         (&raw mut (*w).ffi_sp).write_volatile(&raw const here as usize);
-        (*(*w).current).foreign += 1;
+        (*(*(*w).current).rest).foreign += 1;
         (*w).ffi_depth += 1;
         (*w).ffi_since = sys::ticks();
         run(arg);
-        (*(*w).current).foreign -= 1;
+        (*(*(*w).current).rest).foreign -= 1;
         (*w).ffi_depth -= 1;
         crate::counters::count(C::BlockingCalls);
         crate::counters::add(C::BlockingNanos, sys::now().saturating_sub(since));
@@ -8121,8 +8161,8 @@ pub fn go_home(handle: i64) {
             || !(*w).sim.is_null()
             || (*w).in_job
             || (*me).stack.is_null()
-            || (*me).pins > 0
-            || (*me).foreign > 0
+            || (*(*me).rest).pins > 0
+            || (*(*me).rest).foreign > 0
             || crate::epoch::inside()
         {
             choose(own);
@@ -8130,7 +8170,7 @@ pub fn go_home(handle: i64) {
         }
         choose(part);
         lock();
-        (*me).moving = to;
+        (*(*me).rest).moving = to;
     }
     park_locked();
 }
@@ -8974,7 +9014,7 @@ pub unsafe extern "C" fn dovy_rt_once_begin(o: *mut Once, name: *const u8) -> u8
                     note_root_scope(o, name);
                     (*o).state.store(1, Ordering::Release);
                     (*o).owner = me;
-                    (*me).held += 1;
+                    (*(*me).rest).held += 1;
                     unlock();
                     return 1;
                 }
@@ -8992,7 +9032,7 @@ pub unsafe extern "C" fn dovy_rt_once_begin(o: *mut Once, name: *const u8) -> u8
                     note_root_scope(o, name);
                     (*o).state.store(1, Ordering::Release);
                     (*o).owner = me;
-                    (*me).held += 1;
+                    (*(*me).rest).held += 1;
                     unlock();
                     return 1;
                 }
@@ -9007,7 +9047,7 @@ pub unsafe extern "C" fn dovy_rt_once_begin(o: *mut Once, name: *const u8) -> u8
                     note_root_scope(o, name);
                     (*o).state.store(1, Ordering::Release);
                     (*o).owner = me;
-                    (*me).held += 1;
+                    (*(*me).rest).held += 1;
                     if recorded {
                         crate::record::result_on(crate::record::ONCE_BEGIN, named, 0, 0);
                     }
@@ -9283,7 +9323,11 @@ fn readers_left() {
                 // Dovy code that C called runs with a pin: read before the
                 // depth, it says that the carrier was in no such code.
                 let current = core::ptr::read_volatile(&raw const (*w).current);
-                let called = !current.is_null() && core::ptr::read_volatile(&raw const (*current).pins) > 0;
+                // The fiber may end meanwhile: its memory stays readable, and
+                // `switches` tells.
+                let rest =
+                    if current.is_null() { null_mut() } else { core::ptr::read_volatile(&raw const (*current).rest) };
+                let called = !rest.is_null() && core::ptr::read_volatile(&raw const (*rest).pins) > 0;
                 let in_c = !called && core::ptr::read_volatile(&raw const (*w).ffi_depth) > 0;
                 if (*w).idle || in_c || (*w).polled.load(Ordering::SeqCst) || switches(w) != (*w).switches {
                     (*w).reading = false;
