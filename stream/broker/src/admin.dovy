@@ -92,33 +92,44 @@ internal fun matchesPattern(id: String, pattern: String): Bool {
     // The pattern's pieces: a character (null for any) and whether it
     // repeats.
     var pieces = List<(Char?, Bool)>()
-    var k = 0
-    while k < pat.count {
-        let c: Char? = if pat[k] == '.' { null } else { pat[k] }
-        let star = k + 1 < pat.count and pat[k + 1] == '*'
-        pieces.add((c, star))
-        k += if star { 2 } else { 1 }
+    var repeats = false
+    for (k, p) in pat.indexed() {
+        // The `*` of the piece before it.
+        if repeats {
+            repeats = false
+            continue
+        }
+        repeats = k + 1 < pat.count and pat[k + 1] == '*'
+        pieces.add((if p == '.' { null } else { p }, repeats))
     }
     // ok[j]: the text read so far matches the first j pieces.
+    // `ok[0]` is `start`, the others are in `ok`.
+    var start = true
     var ok = List<Bool>()
-    ok.add(true)
-    for j in 0..<pieces.count {
-        ok.add(ok[j] and pieces[j].1)
+    var before = true
+    for (_, star) in pieces {
+        before = before and star
+        ok.add(before)
     }
     for ch in text {
         var next = List<Bool>()
-        next.add(false)
-        for j in 0..<pieces.count {
-            let (c, star) = pieces[j]
+        // Whether the pieces before this one match: without `ch`, with it.
+        var without = start
+        var with = false
+        start = false
+        for (j, (c, star)) in pieces.indexed() {
+            let again = ok.getOrNull(j) ?? false
             let fits = c == null or c == ch
-            // Piece j takes this character, after the pieces before it
+            // A piece takes this character, after the pieces before it
             // (or again, when it repeats); or a repeating piece takes none.
-            let took = fits and (ok[j] or (star and ok[j + 1]))
-            next.add(took or (star and next[j]))
+            let took = fits and (without or (star and again))
+            with = took or (star and with)
+            next.add(with)
+            without = again
         }
         ok = next
     }
-    return ok[pieces.count]
+    return ok.last ?? start
 }
 
 // DescribeTransactions (65): the state of each transactional id asked

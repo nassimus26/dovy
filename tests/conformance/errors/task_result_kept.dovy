@@ -1,0 +1,51 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A task's result may be of any type, since nothing else can hold a
+// reference to it once the task has ended (chapter 11.5). A task could
+// leave one in what outlives it: a task it started, a `shared` function it
+// handed over, a shared object, a channel, a global. Each is refused.
+
+class Tally() {
+    pub var n: Int = 0
+}
+
+shared class Last() {
+    var fs: List<shared () -> Unit> = []
+
+    pub fun keep(f: shared () -> Unit) {
+        fs.add(f)
+    }
+}
+
+shared class Slot() {
+    var t: Tally? = null
+
+    pub fun put(x: Tally) {
+        t = x
+    }
+}
+
+lazy let global: List<Tally> = []
+
+fun main() {
+    use scope = TaskScope()
+    let last = Last()
+    let items = Channel<Tally>(1)
+    let a = async {
+        let t = Tally()
+        scope.spawn { t.n += 1 }
+        t
+    }
+    let b = async {
+        let t = Tally()
+        last.keep { t.n += 1 }
+        t
+    }
+    let c = async {
+        let t = Tally()
+        items.send(t)
+        t
+    }
+    (await a).n += 1
+}

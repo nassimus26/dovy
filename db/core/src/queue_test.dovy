@@ -262,7 +262,7 @@ test "a queue keeps one version of a job and nothing of a finished one, whatever
     let q = Queue("s")
     fun put(n: Int) {
         db.transact<Unit> { t ->
-            for i in 0..<n {
+            for _ in 0..<n {
                 _ = q.add(t, JobRecord(Bytes.empty(), "s", "job", "x".bytes()))?
             }
             Ok(Unit)

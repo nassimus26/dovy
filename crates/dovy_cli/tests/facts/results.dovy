@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a function, a method or a constant of a type with a condition gives is
+// known where it is used, in the middle of a sum too (32.3).
+
+type Place = Int where it in 0..1000000
+
+type Head = Int where it == 61
+
+const HEAD: Head = 61
+
+internal fun head(): Head = HEAD
+
+class Reader(let data: List<Int>) {
+    internal fun next(at: Place): Head = if at < data.count then 61 else 61
+
+    internal fun after(at: Place): Int = at + next(at)
+}
+
+internal fun called(at: Place): Int = at + head()
+
+internal fun named(at: Place): Int = at + HEAD
+
+internal fun tested(xs: List<Int>): Int {
+    if xs.count < HEAD {
+        return 0
+    }
+    return xs[60]
+}
+
+// Nothing is known of what these give.
+internal fun plain(): Int = 61
+
+const PLAIN: Int = 61
+
+internal fun unknown(at: Place): Int = at + plain() + PLAIN
+
+fun main() {
+    print("${called(1)} ${named(1)} ${tested([])} ${unknown(1)} ${Reader([]).after(1)}")
+}

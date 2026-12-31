@@ -42,10 +42,7 @@ pub class ScriptedFileDialogs(pub var answers: List<FileChoice> = []) : FileDial
     }
 
     internal fun next(): FileChoice {
-        if answers.isEmpty {
-            return FileChoice.Unavailable("no file dialog in this window")
-        }
-        let a = answers[0]
+        let a = answers.first ?? return FileChoice.Unavailable("no file dialog in this window")
         answers.removeAt(0)
         return a
     }

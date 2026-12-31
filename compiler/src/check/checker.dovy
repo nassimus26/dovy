@@ -1175,6 +1175,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var unwritten: Map<Int, Int> = [:]
     internal var givesWritten: Map<Int, Within> = [:]
     internal var knownOf: Map<Int, Int> = [:]
+    // The same of what is in a value that can be null, where `??` reads it.
+    internal var knownIn: Map<Int, Int> = [:]
     // The conditions of the type arguments written at a call,
     // `emit<Port>(n)`, by its place and the function called (32.2).
     internal var targsWritten: Map<(Int, Int, Int), TargsWritten> = [:]
@@ -1696,7 +1698,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if inside != null {
             program.retParts[func] = inside
         }
-        if t != ERROR and not self.shareable(t, []) {
+        // The cache of a `@Cached` function keeps less than its type says:
+        // `late` of sharing.dovy asks what it does.
+        let adt = types.adtOf(t)
+        let cache = adt >= 0 and ck.cx.pkgName(ck.cx.adtPkg(adt)) == "std.cache"
+        if t != ERROR and not cache and not self.shareable(t, []) {
             let help = self.shareHelp(t, "use a value type or a `shared class`")
             errorAt(at, "`${def.name}` is read from any fiber, so its type must be safe to share, and `${show(t)}` is not", help)
         }
@@ -7700,8 +7706,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return call
         }
         var name = ""
+        var end = -1
         if s.items.count == 2 and s.more.count == 0 {
+            // An end written there is never null: it goes as it is.
+            if body.exprs[s.items[1]].kind != E_LIFT {
+                return call
+            }
             name = "__appendSlice"
+            end = body.exprs[s.items[1]].a
         } else if s.items.count == 1 and s.more.count == 1 and s.more[0] == 1 {
             name = "__appendSliceToEnd"
         } else {
@@ -7719,7 +7731,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         var places = [0]
         var i = 0
         while i < s.items.count {
-            items.add(s.items[i])
+            items.add(if i == 1 then end else s.items[i])
             places.add(s.places[i] + 1)
             i += 1
         }
@@ -7748,14 +7760,29 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         var values: List<Int> = []
         var texts: List<String> = []
         self.textParts(c.items[0], &values, &texts)
-        if values.count < 2 {
-            return call
-        }
         let func = c.a
         let recv = c.b
         let onTy = ty(recv)
-        let on = temp(onTy)
-        var stmts = [Stmt(S_LET, on, recv, -1)]
+        // An `Int` alone is written where it goes, with no text made of it.
+        let member = ck.cx.member(types.adtOf(onTy), "__appendInt")
+        let digits = if member != null and member.kind == MEMBER_METHOD then member.id else -1
+        if values.count == 1 and values[0] >= 0 and ty(values[0]) == INT and digits >= 0 {
+            c.a = digits
+            c.items = [values[0]]
+            c.places = [0]
+            return call
+        }
+        if values.count < 2 {
+            return call
+        }
+        // A builder named by a `let` or a parameter is read there each time.
+        let named = body.exprs[recv]
+        let there = named.kind == E_LOCAL and self.keepsValue(named.a)
+        let on = if there then named.a else temp(onTy)
+        var stmts: List<Stmt> = []
+        if not there {
+            stmts.add(Stmt(S_LET, on, recv, -1))
+        }
         var pieces: List<Int> = []
         for i in 0..<values.count {
             if values[i] < 0 {
@@ -7777,15 +7804,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 held = STR
             }
             let x = body.exprs[value]
-            let steady = x.kind == E_LOCAL and not body.locals[x.a].mutable and not body.locals[x.a].boxed and not body.locals[x.a].isInout
-            if not steady {
+            if x.kind != E_LOCAL or not self.keepsValue(x.a) {
                 let made = temp(held)
                 stmts.add(Stmt(S_LET, made, value, -1))
                 let read = alloc(E_LOCAL, held, v.start, v.end)
                 read.a = made
                 value = body.exprs.count - 1
             }
-            if held.kind == TypeKind.Int {
+            if held.kind == TypeKind.Int and not (held == INT and digits >= 0) {
                 let digits = alloc(E_INTERP, STR, v.start, v.end)
                 digits.items = [value]
                 digits.texts = [""]
@@ -7798,7 +7824,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             to.a = on
             let toId = body.exprs.count - 1
             let one = alloc(E_CALL, c.ty, c.start, c.end)
-            one.a = func
+            one.a = if digits >= 0 and ty(piece) == INT then digits else func
             one.b = toId
             one.items = [piece]
             one.places = [0]
@@ -7816,6 +7842,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         c.stmts = stmts
         return call
     }
+
+    // Whether nothing changes what the local `l` holds.
+    internal fun keepsValue(l: Int): Bool = not body.locals[l].mutable and not body.locals[l].boxed and not body.locals[l].isInout
 
     // The parts of a text made by interpolation or `+`, in order: a value,
     // or -1 and its text. Empty ones are left out.

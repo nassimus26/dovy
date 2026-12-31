@@ -7,28 +7,40 @@
 // CRC-32C (Castagnoli), the checksum of log records and table blocks,
 // computed by the runtime (`Bytes.crc32c`).
 // The CRC-32C of `data`, continuing from `seed`.
+@NoSuspend
+@NoAlloc
+@NoFail
 pub fun crc32c(data: Bytes, seed: Int = 0): Int = data.crc32c(seed)
 
-internal fun putVarint(out: ByteBuffer, v: Int) {
+// What a variable-length integer holds: a length, a count, an id.
+pub type Natural = Int where it >= 0
+
+// How many bytes a fixed-width integer takes.
+pub type Width = Int where it in 1..8
+
+@NoSuspend
+internal fun putVarint(out: ByteBuffer, v: Natural) {
     var rest = v
     while rest >= 128 {
-        out.add(u8((rest & 127) | 128))
+        out.add(u8.wrapping(rest | 128))
         rest = rest >> 7
     }
-    out.add(u8(rest))
+    out.add(u8.wrapping(rest))
 }
 
-internal fun putFixed(out: ByteBuffer, v: Int, n: Int) {
+@NoSuspend
+internal fun putFixed(out: ByteBuffer, v: Int, n: Width) {
     if n == 8 {
         out.addI64(v, bigEndian = true)
         return
     }
     for i in 0..<n {
-        out.add(u8((v >> (8 * (n - 1 - i))) & 0xFF))
+        out.add(u8.wrapping(v >> (8 * (n - 1 - i))))
     }
 }
 
-internal fun fixedAt(data: Bytes, at: Int, n: Int): Int {
+@NoSuspend
+internal fun fixedAt(data: Bytes, at: Int, n: Width): Int {
     if n == 8 {
         return data.readI64(at, bigEndian = true)
     }
@@ -47,6 +59,9 @@ internal class Reader(internal var data: Bytes, internal var at: Int = 0) {
     internal var bad = false
 
     // Read `next` from its start, as a new reader would.
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     internal fun reset(next: Bytes) {
         data = next
         at = 0
@@ -55,26 +70,31 @@ internal class Reader(internal var data: Bytes, internal var at: Int = 0) {
 
     internal get left: Int = data.count - at
 
+    @NoSuspend
+    @NoAlloc
     internal fun varint(): Int {
+        let end = data.count
+        var i = at
         var v = 0
         var shift = 0
-        while true {
-            if at >= data.count or shift > 56 {
-                bad = true
-                return 0
-            }
-            let b = Int(data[at])
-            at += 1
+        while i < end and shift <= 56 {
+            let b = Int(data[i])
+            i += 1
             v = v | ((b & 127) << shift)
             if (b & 128) == 0 {
+                at = i
                 return v
             }
             shift += 7
         }
-        return v
+        at = i
+        bad = true
+        return 0
     }
 
     // One byte, as `fixed(1)` reads it, without the loop.
+    @NoSuspend
+    @NoAlloc
     internal fun byte(): Int {
         if at >= data.count {
             bad = true
@@ -85,57 +105,73 @@ internal class Reader(internal var data: Bytes, internal var at: Int = 0) {
         return v
     }
 
-    internal fun fixed(n: Int): Int {
-        if at + n > data.count {
+    @NoSuspend
+    internal fun fixed(n: Width): Int {
+        let from = at
+        let end = data.count
+        if end - from < n {
             bad = true
-            at = data.count
+            at = end
             return 0
         }
-        let v = fixedAt(data, at, n)
-        at += n
-        return v
+        at = from + n
+        return fixedAt(data, from, n)
     }
 
     // Eight bytes, little-endian, read where they are.
+    @NoSuspend
     internal fun i64(): Int {
-        if at + 8 > data.count {
+        let from = at
+        let end = data.count
+        if end - from < 8 {
             bad = true
-            at = data.count
+            at = end
             return 0
         }
-        let v = data.readI64(at)
-        at += 8
-        return v
+        at = from + 8
+        return data.readI64(from)
     }
 
+    @NoSuspend
+    @NoAlloc
     internal fun skip(n: Int) {
-        if n < 0 or at + n > data.count {
+        let from = at
+        let end = data.count
+        if n < 0 or end - from < n {
             bad = true
-            at = data.count
+            at = end
             return
         }
-        at += n
+        at = from + n
     }
 
+    @NoSuspend
     internal fun take(n: Int): Bytes {
-        if n < 0 or at + n > data.count {
+        let from = at
+        let end = data.count
+        if n < 0 or end - from < n {
             bad = true
-            at = data.count
+            at = end
             return Bytes.empty()
         }
-        let b = data.slice(at, at + n)
-        at += n
-        return b
+        at = from + n
+        return data.slice(from, from + n)
     }
 }
 
 // Bytes in order, byte by byte, a shorter prefix first.
+@NoSuspend
+@NoAlloc
+@NoFail
 pub fun compareBytes(a: Bytes, b: Bytes): Int = a.compare(b)
 
 // An internal key: a user key and the timestamp of one of its versions.
 // Versions of one key sort newest first.
 internal value IKey(internal key: Bytes, internal ts: Int)
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun compareIKeys(a: IKey, b: IKey): Int {
     let c = compareBytes(a.key, b.key)
     if c != 0 {
@@ -146,6 +182,7 @@ internal fun compareIKeys(a: IKey, b: IKey): Int {
 
 // The bytes of an internal key: the user key, then the timestamp in 8
 // bytes; tables keep them so and compare them with `compareIKeys`.
+@NoSuspend
 internal fun encodeIKey(k: IKey): Bytes {
     let out = ByteBuffer()
     out.addBytes(k.key)
@@ -153,4 +190,8 @@ internal fun encodeIKey(k: IKey): Bytes {
     return out.toBytes()
 }
 
-internal fun decodeIKey(b: Bytes): IKey = IKey(b.slice(0, b.count - 8), fixedAt(b, b.count - 8, 8))
+@NoSuspend
+internal fun decodeIKey(b: Bytes): IKey {
+    let stamp = b.count - 8
+    return IKey(b.slice(0, stamp), fixedAt(b, stamp, 8))
+}

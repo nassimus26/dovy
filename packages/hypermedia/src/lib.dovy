@@ -42,11 +42,13 @@ pub fun collection<T>(name: String, items: List<T>, links: List<Link>, each: (T)
     return answer(linked(body, links))
 }
 
+// How many items a page has: at least one.
+pub type PageSize = Int where it > 0
+
 // The links of page `page`, from 0, of `size` items out of `total`: `self`,
 // `first`, `prev`, `next` and `last`, those that exist. `path` may have a
 // query of its own.
-pub fun pageLinks(path: String, page: Int, size: Int, total: Int): List<Link> {
-    require(size > 0, "a page has at least one item")
+pub fun pageLinks(path: String, page: Int, size: PageSize, total: Int): List<Link> {
     let join = if path.contains("?") { "&" } else { "?" }
     let last = if total <= 0 { 0 } else { (total - 1) / size }
     fun at(rel: String, n: Int): Link = Link(rel, "$path${join}page=$n&size=$size")

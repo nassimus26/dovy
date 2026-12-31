@@ -24,7 +24,7 @@ pub shared class HeldPicture(
     pub fun image(): Image {
         let img = Image(width, height)
         img.scale = scale
-        img.px = pixels
+        img.px = Pixels(pixels)
         return img
     }
 }
@@ -292,7 +292,7 @@ pub shared class Stage {
 }
 
 // A fling under way (`Window.glide`).
-internal class Glide(internal var element: u32, internal var gen: u32) {
+internal class Glide(internal var element: Element, internal var gen: u32) {
     // dp a second, and when the last event came, in seconds of its clock.
     internal var speed: f32 = 0
     internal var at: f64 = 0
@@ -309,14 +309,14 @@ extend Window {
     /// lets the content glide on while the program is busy.
     pub fun glide(x: f32, y: f32, dy: f32, at: f64, ended: Bool = false) {
         var c = self.hitAt(root, x, y)
-        while c != 0 and arena.kind[Int(c)] != K_LAZY and arena.kind[Int(c)] != K_SCROLL {
-            c = arena.parent[Int(c)]
+        while c != 0 and arena.kind(c) != K_LAZY and arena.kind(c) != K_SCROLL {
+            c = arena.parent(c)
         }
         let known = gliding
         let now =
             if known != null and known.element == c and self.rolls(known) then known else Glide(
                 c,
-                arena.gen[Int(c)],
+                arena.gen(c),
             )
         var left = dy
         if now.owed * dy > 0 {
@@ -371,7 +371,7 @@ extend Window {
                         img.height,
                         img.scale,
                         print,
-                        img.px,
+                        img.px.bytes,
                     )
                     kept[print] = known
                     HeldOp.Picture(r, known)
@@ -390,7 +390,7 @@ extend Window {
     }
 
     // Whether the container of `g` is still there.
-    internal fun rolls(g: Glide): Bool = arena.gen[Int(g.element)] == g.gen
+    internal fun rolls(g: Glide): Bool = arena.gen(g.element) == g.gen
 
     internal fun heldGlide(ops: List<Op>): HeldGlide? {
         let g = gliding ?? return null
@@ -406,14 +406,14 @@ extend Window {
             let (before, all, seen) = scrollSpan(e)
             var from = f32(1e9)
             var to = f32(-1e9)
-            var k = arena.first[Int(e)]
+            var k = arena.first(e)
             while k != 0 {
                 let b = boundsOf(k)
                 from = min(from, if down then b.y else b.x)
                 to = max(to, if down then b.y + b.h else b.x + b.w)
-                k = arena.next[Int(k)]
+                k = arena.next(k)
             }
-            let lazy = arena.kind[Int(e)] == K_LAZY
+            let lazy = arena.kind(e) == K_LAZY
             let p = barPlace(e)
             let thumb = if p == null or p.perDp == 0 then -1 else run.end + (
                 if modsOf(e)?.barTrack != null then 2 else 1
@@ -428,8 +428,8 @@ extend Window {
                 max(all - seen - before, 0),
                 from,
                 to,
-                if lazy then lazies.get(arena.props[Int(e)]).estimate else 48,
-                if lazy then lazies.get(arena.props[Int(e)]).gap else 0,
+                if lazy then lazies.get(arena.props(e)).estimate else 48,
+                if lazy then lazies.get(arena.props(e)).gap else 0,
                 palette().surface,
                 thumb,
                 p?.perDp ?? 0,

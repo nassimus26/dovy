@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What decides whether an object of a `shared class` is safe to share
+// (chapter 11.6), for the four places that ask it: the declarations, the
+// bodies, what generic code hands over, and lowering. As `shared_parts`
+// and `given_above` of lib.rs in dovy_hir.
+
+import types.{Type, Bind, ERROR}
+
+// Whether a superclass of the type `id` is given types: `Named : Store<Node>`,
+// which holds what a `Store<Node>` does.
+pub fun givenAbove(program: Program, id: Int): Bool {
+    var at = program.adts[id].parent
+    while true {
+        let up = at ?? return false
+        if program.types.argsOf(up).count > 0 {
+            return true
+        }
+        let adt = program.types.adtOf(up)
+        if adt < 0 {
+            return false
+        }
+        at = program.adts[adt].parent
+    }
+    return false
+}
+
+// Whether the types that `t`, a `shared class`, is given or gives to the
+// classes it extends decide whether it is safe to share: `heldBy` says how.
+pub fun decidedByTypes(program: Program, t: Type): Bool {
+    let id = program.types.adtOf(t)
+    return not program.adts[id].trusted and (
+        program.types.argsOf(t).count > 0 or givenAbove(program, id)
+    )
+}
+
+// The types that must be safe to share for `t`, a `shared class`, to be.
+// What it takes from its superclass is asked of that class with the types
+// it is given: `Named : Store<Node>` holds a `Node`. A parameter that
+// nothing in the class names is kept where the types do not show it, as
+// `ConcurrentMap` keeps its values in words of its own: it counts as held.
+pub fun heldBy(program: Program, t: Type): List<Type> {
+    let types = program.types
+    let def = program.adts[types.adtOf(t)]
+    let args = types.argsOf(t)
+    var held: List<Type> = []
+    let up = def.parent
+    if up != null {
+        held.add(up)
+    }
+    for i in def.inherited..<def.fields.count {
+        held.add(def.fields[i].ty)
+    }
+    var binds: List<Bind> = []
+    var out: List<Type> = []
+    for i in 0..<def.generics.count {
+        if i < args.count {
+            let p = def.generics[i]
+            binds.add(Bind(p, args[i]))
+            let named = held.contains(ERROR) or held.any { types.names(it, p) }
+            if not named {
+                out.add(args[i])
+            }
+        }
+    }
+    for h in held {
+        out.add(types.subst(h, binds))
+    }
+    return out
+}

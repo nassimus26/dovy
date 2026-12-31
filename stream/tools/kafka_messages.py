@@ -71,16 +71,26 @@ class Versions:
     def empty(self):
         return self.hi is not None and self.hi < self.lo
 
-    def cond(self, v="v"):
-        """A Dovy condition on the version, or None when always true."""
+    def cond(self, known=None, v="v"):
+        """A Dovy condition on the version, or None when always true. What
+        `known`, the versions that reach the test, already says is left out:
+        the compiler reports a test whose answer it knows."""
         if self.empty():
             return "false"
         parts = []
-        if self.lo > 0:
+        if self.lo > (known.lo if known else 0):
             parts.append(f"{v} >= {self.lo}")
-        if self.hi is not None:
+        if self.hi is not None and not (known and known.hi is not None and known.hi <= self.hi):
             parts.append(f"{v} <= {self.hi}")
         return " and ".join(parts) if parts else None
+
+    def within(self, known):
+        """The versions of both."""
+        out = Versions("0+")
+        out.lo = max(self.lo, known.lo)
+        ends = [h for h in (self.hi, known.hi) if h is not None]
+        out.hi = min(ends) if ends else None
+        return out
 
 
 def camel(name):
@@ -166,25 +176,47 @@ class Gen:
             return "Bytes.zeros(16)" if t == "uuid" else "Bytes.empty()"
         raise ValueError(t)
 
+    def when_flexible(self, block, top):
+        """The lines `block`, of a version that is flexible: a message that
+        always or never is asks nothing."""
+        if top and self.flex.empty():
+            return []
+        if top and self.flex.cond() is None:
+            return [line[4:] for line in block]
+        return ["    if flex {"] + block + ["    }"]
+
+    def finished(self, L):
+        """The lines of a function, without a `flex` that nothing reads."""
+        named = [i for i, line in enumerate(L) if line.startswith("    let flex = ")]
+        if named and not any(re.search(r"\bflex\b", line) for line in L[named[0] + 1:]):
+            del L[named[0]]
+        return L
+
+    def flexible(self, top):
+        """The versions known where one is flexible. In a structure's reader
+        and writer `flex` is only a parameter."""
+        return self.flex if top and not self.flex.empty() else Versions("0+")
+
     # --- reading ---
 
-    def read_value(self, f, out, ind):
-        """Lines reading field f into `out`."""
+    def read_value(self, f, out, ind, known):
+        """Lines reading field f into `out`, reached by the versions `known`."""
         t = f["type"]
         sfx = f["name"]
         nv = Versions(f.get("nullableVersions"))
-        nullable_cond = (nv.cond() or "true") if not nv.empty() else "false"
+        nullable_cond = nv.cond(known)
         L = []
         if t.startswith("[]"):
             base = t[2:]
             item = self.struct_name(base) if self.is_struct(base) else self.prim(base)
             L.append(f"{ind}let n{sfx} = r.arrayCount(flex)")
             L.append(f"{ind}var items{sfx} = List<{item}>()")
-            L.append(f"{ind}for i in 0..<n{sfx} {{")
+            L.append(f"{ind}for _ in 0..<n{sfx} {{")
             L.append(f"{ind}    items{sfx}.add({self.read_scalar(base)})")
             L.append(f"{ind}}}")
             if not nv.empty():
-                L.append(f"{ind}{out} = if n{sfx} < 0 and ({nullable_cond}) {{ null }} else {{ items{sfx} }}")
+                null = f"n{sfx} < 0" + (f" and {nullable_cond}" if nullable_cond else "")
+                L.append(f"{ind}{out} = if {null} {{ null }} else {{ items{sfx} }}")
             else:
                 L.append(f"{ind}{out} = items{sfx}")
             return L
@@ -222,6 +254,7 @@ class Gen:
         if top:
             c = self.flex.cond()
             L.append(f"    let flex = {c if c else 'true'}")
+        flexible = self.flexible(top)
         L.append(f"    var m = {dn}()")
         tagged = []
         for f in fields:
@@ -236,25 +269,25 @@ class Gen:
             if c:
                 L.append(f"    if {c} {{")
                 ind = "        "
-            L.extend(self.read_value(f, f"m.{camel(f['name'])}", ind))
+            L.extend(self.read_value(f, f"m.{camel(f['name'])}", ind, vs))
             if c:
                 L.append("    }")
-        L.append("    if flex {")
+        head, L = L, []
         L.append("        let count = r.uvarint()")
-        L.append("        for i in 0..<count {")
-        L.append("            let tag = r.uvarint()")
+        L.append("        for _ in 0..<count {")
+        L.append("            let tag = r.uvarint()" if tagged else "            _ = r.uvarint()")
         L.append("            let end = r.tagEnd(r.uvarint())")
         if tagged:
             L.append("            match tag {")
             for f in tagged:
                 tv = Versions(f.get("taggedVersions"))
-                c = tv.cond()
+                c = tv.cond(flexible)
                 L.append(f"                {f['tag']} -> {{")
                 ind = "                    "
                 if c:
                     L.append(f"{ind}if {c} {{")
                     ind += "    "
-                L.extend(self.read_value(f, f"m.{camel(f['name'])}", ind))
+                L.extend(self.read_value(f, f"m.{camel(f['name'])}", ind, tv.within(flexible)))
                 if c:
                     L.append("                    }")
                 L.append("                }")
@@ -264,10 +297,10 @@ class Gen:
         L.append("                break")
         L.append("            }")
         L.append("        }")
-        L.append("    }")
+        L = head + self.when_flexible(L, top)
         L.append("    return m")
         L.append("}")
-        return L
+        return self.finished(L)
 
     # --- writing ---
 
@@ -348,14 +381,14 @@ class Gen:
             L.extend(self.write_value(f, f"m.{camel(f['name'])}", ind))
             if c:
                 L.append("    }")
-        L.append("    if flex {")
+        head, L = L, []
         if not tagged:
             L.append("        w.uvarint(0)")
         else:
             L.append("        var tags = List<(Int, Bytes)>()")
             for f in tagged:
                 tv = Versions(f.get("taggedVersions"))
-                c = tv.cond()
+                c = tv.cond(self.flexible(top))
                 cond = f"m.{camel(f['name'])} != {dn}().{camel(f['name'])}"
                 if c:
                     cond = f"({c}) and {cond}"
@@ -370,9 +403,9 @@ class Gen:
             L.append("            w.uvarint(bytes.count)")
             L.append("            w.raw(bytes)")
             L.append("        }")
-        L.append("    }")
+        L = head + self.when_flexible(L, top)
         L.append("}")
-        return L
+        return self.finished(L)
 
     def value(self, dn, fields):
         L = [f"internal value {dn}("]

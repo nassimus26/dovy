@@ -1628,7 +1628,7 @@ internal fun applyMeta(link: CacheLink, c: Committed): Bytes {
                 return encoded(OK, 3)
             }
         }
-        Replicas(group, nodes) -> {
+        Replicas(group, _) -> {
             let before = link.slots.keeps(group, link.id)
             link.slots.apply(cmd)
             let after = link.slots.keeps(group, link.id)
@@ -1642,7 +1642,7 @@ internal fun applyMeta(link: CacheLink, c: Committed): Bytes {
             }
             return encoded(OK, 3)
         }
-        Readers(group, nodes) -> {
+        Readers(group, _) -> {
             let before = link.slots.keeps(group, link.id)
             link.slots.apply(cmd)
             let after = link.slots.keeps(group, link.id)

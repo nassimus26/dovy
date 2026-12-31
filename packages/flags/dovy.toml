@@ -9,3 +9,7 @@ version = "0.1.0"
 description = "Feature flags as the variants of an enum, read from the configuration and switched live, for a share or a list of users"
 keywords = ["feature", "flags", "toggles", "rollout", "configuration"]
 license = "MIT OR Apache-2.0"
+
+# Each condition is proved, or its function says why it is checked.
+[lints]
+unproved-condition = "deny"

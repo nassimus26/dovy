@@ -2217,8 +2217,8 @@ class Prover(program: Program, func: Function, pass: String) {
                 else -> {}
             }
             return true
-        } else if rt == RuntimeFn.ListReserve or rt == RuntimeFn.AppendText {
-            match vals[0] {
+        } else if rt == RuntimeFn.ListReserve or rt == RuntimeFn.AppendText or rt == RuntimeFn.AppendInt or rt == RuntimeFn.TakeText {
+            match vals[if rt == RuntimeFn.TakeText then 1 else 0] {
                 Av.Sym(b) -> clobber(st, objRegion(b), 0, program.ptrBytes)
                 Av.Ptr(r, off) -> {
                     let one = [RefSlot(0, RcKind.Strong)]
@@ -2226,6 +2226,9 @@ class Prover(program: Program, func: Function, pass: String) {
                     replaceOwned(st, r, off, one, program.ptrBytes, pos, born)
                 }
                 else -> refuse(pos, "makes a list unique without the address of its slot")
+            }
+            if rt == RuntimeFn.TakeText {
+                stringOut(st, vals[0], born)
             }
         } else if rt == RuntimeFn.WeakPeek {
             // Borrowed, as what is read from a block is.

@@ -13,3 +13,7 @@ license = "MIT OR Apache-2.0"
 
 [c-dependencies]
 sqlite3 = { system = "sqlite3", install = { brew = "sqlite", apt = "libsqlite3-dev", dnf = "sqlite-devel" } }
+
+# Every condition is proved, or the function that checks it says so.
+[lints]
+unproved-condition = "deny"

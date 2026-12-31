@@ -553,6 +553,8 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
 
     // `Map.find`, which says where the entry of a key is.
     internal lazy let mapFind: Int = findInMap("Map.find")
+    // `List.__leaveTo`, which ends a loop's turn (`rooms.dovy`).
+    internal lazy let leaveTo: Int = findInMap("List.__leaveTo")
 
     // `Map.__updateAlone`, an `update` nothing can change the map in.
     internal lazy let mapUpdateAlone: Int = findInMap("Map.__updateAlone")

@@ -1,0 +1,36 @@
+error: `all` is read from any fiber, so its type must be safe to share, and `ConcurrentMap<String, Tally>` is not
+  --> shared_words_late.dovy:16:10
+   |
+16 | lazy let all = sync.ConcurrentMap<String, Tally>()
+   |          ^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: an `async` block can use only what is safe to share between fibers, and `map` is a `ConcurrentMap<Int, Tally>`
+  --> shared_words_late.dovy:27:13
+   |
+27 |     let a = async { (map.get(1) ?? Tally()).n += 1 }
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: an `async` block can use only what is safe to share between fibers, and `list` is a `CopyOnWriteList<Tally>`
+  --> shared_words_late.dovy:29:13
+   |
+29 |     let b = async { list.count }
+   |             ^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: an `async` block can use only what is safe to share between fibers, and `map` is a `ConcurrentMap<Int, Tally>`
+  --> shared_words_late.dovy:30:13
+   |
+30 |     let c = async {
+   |             ^^^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: `take` hands its `T` to other fibers, so it must be safe to share, and `ConcurrentMap<Int, Tally>` is not
+  --> shared_words_late.dovy:35:5
+   |
+35 |     take(map) { print(it.count) }
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: could not compile `shared_words_late`: 5 errors

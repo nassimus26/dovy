@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Every concurrent stage of a `Seq` hands the elements to a task, not only
+// `buffer` and `merge` (chapters 11.5 and 28.7).
+
+class Tally() {
+    pub var n: Int = 0
+}
+
+fun read(x: Tally): Result<Int, String> = Ok(x.n)
+
+fun main() {
+    let t = Tally()
+    let ts = [t, t]
+    let a = ts.lazy().batch(2, 1ms).toList()
+    let b = ts.lazy().windowed(1ms).toList()
+    let c = ts.lazy().throttle(1ms).toList()
+    let d = ts.lazy().debounce(1ms).toList()
+    let e = ts.lazy().sample(1ms).toList()
+    let f = ts.lazy().timeout(1s).toList()
+    let g = ts.lazy().combineLatest([1].lazy()) { x, n -> n }.toList()
+    let h = [1].lazy().combineLatest(ts.lazy()) { n, x -> n }.toList()
+    let i = ts.lazy().tryMapConcurrent(2) { x -> read(x) }.toList()
+    let j = ts.lazy().tryMapUnordered(2) { x -> read(x) }.toList()
+    t.n += 1
+}

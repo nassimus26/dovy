@@ -1,0 +1,14 @@
+$ dovy check builds.dovy --facts
+builds.dovy
+  next
+    10  proved   1: Port              known while compiling
+    10  proved   p + 1                1 <= p (line 10), p <= 65535 (line 10)
+    10  proved   p + 1: Port          1 <= p (line 10), p <= 65535 (line 10), p != 65535 (line 10)
+  half
+    17  proved   ensures result <= n  0 <= n (line 14), 0 <= n % 2 (line 17), 2 * (n / 2) + n % 2 <= n (line 17)
+  main
+    33  proved   65535: Port          known while compiling
+    33  proved   80: Port             known while compiling
+    33  checked  xs[half(3)]          needs 0 <= half(3) and half(3) < xs.count; known: xs.count == 4 (line 32), half(3) <= 3 (line 33)
+    33  proved   half(3)              known while compiling
+1 file: 8 conditions, 7 proved, 1 checked

@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The value of a `const` is a fact wherever the constant is read, as is the
+// count of one that is a list (32.3).
+
+const SIDE: Int = 12
+
+const HALF = SIDE / 2
+
+const ROW: List<Int> = [1, 2, 3]
+
+const SHIFT: Offset = -4
+
+type Offset = Int where it in -100..100
+
+class Grid {
+    static const WIDTH: Int = 4
+
+    internal fun at(cells: List<Int>, x: Int, y: Int): Int {
+        if x < 0 or y < 0 or x >= Grid.WIDTH or y >= cells.count / Grid.WIDTH {
+            return 0
+        }
+        // A multiple of a constant.
+        return cells[y * Grid.WIDTH + x]
+    }
+}
+
+internal fun eleventh(xs: List<Int>): Int {
+    require(xs.count >= SIDE, "too short")
+    return xs[11] % 100
+}
+
+internal fun scaled(i: Int): Int {
+    if i < 0 or i >= SIDE {
+        return 0
+    }
+    return i * HALF + ROW[2] % 10 + SHIFT
+}
+
+// Not proved: a `lazy let` is read as the program runs.
+lazy let FROM: Int = ROW.count
+
+internal fun later(): Int = ROW[FROM - 1]
+
+fun main() {
+    let cells = (0..<12).toList()
+    print("${eleventh(cells)} ${scaled(3)} ${Grid().at(cells, 1, 2)} ${later()}")
+}

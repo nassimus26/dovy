@@ -5025,9 +5025,19 @@ it once per function, or keep it in a `lazy let`). `pub(read)` on one field of
 a `value` does not stop `d.percent = 300` through a `var` outside the type,
 though 6.2 says it does, and assigning a field does not run `init` again.
 
-Not detected yet: a task that keeps another reference to an object it
-returns, and plain objects captured by the closures of a `Seq` handed to
-`buffer` or `merge`.
+Closed on 31 Dec for 0.5.7, in both compilers (0.5.6 had them; lane 8,
+`LANE8-README.md`): plain objects captured by the closures of a `Seq`
+handed to a concurrent stage, and the `Seq` used again (`pulled.rs`,
+`check/pulled.dovy`); an object seen as its shareable superclass, and
+overriding methods that hand a `T` over (`made` in `sharing`); `std.sync`
+collections of plain objects (`shared_parts`, `hir/shareable.dovy`: a type
+parameter no field names counts as held); types known only late. The
+prelude's public functions that hand elements over are found from the five
+in `HANDS_T`, not listed by name. A task that keeps another reference to
+what it returns is refused by the other checks
+(`errors/task_result_kept.dovy`). Not followed yet: a `Seq` that a field
+keeps and that also goes to a stage, and a second variable that holds the
+same `Seq`.
 
 ### Jobs, expiry and counters lane (24 Dec), roadmap 5.6
 
@@ -5554,11 +5564,51 @@ review, and two of its findings were withdrawn). State:
     levels 5 to 9 by a third with Clang 23, whose `select-optimize` pass
     makes branches of them (`-mllvm -disable-select-optimize` undoes it).
 
+### Dovy-UI on types the compiler checks (31 Dec), lanes 6 and 7
+
+- Branches `lane6-modern-stream-ui`, then `lane7-ui` on top of it, neither
+  merged. `LANE6-README.md` and `LANE7-README.md` at the root hold the
+  figures, the API changes, the gaps left in the compiler and what is left.
+- `ui/core`: 1705 conditions checked at run time became 301. An `Element` is
+  a `u32` below 4,194,304 and an arena has a page for each, so a read of the
+  tree needs no check. `ui/vulkan`, `ui/d3d12`, `ui/metal`, `ui/shell-web`,
+  `ui/examples/tasks` and `3d/ui` are on `unproved-condition = "deny"`.
+- The compiler of these branches is needed: `const` values, products of
+  bounded values, arrays, branches and counts are known to its proofs.
+- `ui/bench/cpu` measures `ui/core` without a GPU. Three things that made a
+  frame slower: a `requires` that is not proved, asked at each pixel (it is
+  computed in 128 bits); a method of a `shared class` that calls another of
+  its own, which takes the lock twice; and a large value given back by a
+  function that is not `@Inline`.
+
+### Counting less (31 Dec), branch `claude/rc-fast-path`
+
+- **Done:** `taken` (`crates/dovy_mir/src/taken.rs`, `compiler/src/mir/taken.dovy`):
+  `let first = task.input` and then `task.input = first.link` count nothing.
+  Plain `richards`: 75.3 to 67.4 billion instructions (10.6% fewer), 11.4 to
+  10.5 billion cycles, on a Mac. `cd`, `deltablue`, `havlak`, `inventory` and
+  `json` run the same number of instructions as before.
+- **Tried and not kept:** a shorter release sequence for the header of today
+  (3.7% of the cycles of plain `richards`); leaving out the test of whether a
+  list is shared (list literals need it: a program crashed).
+- **What counting still costs:** plain `richards` with no counting at all takes
+  6.3 billion cycles. The counts left are in reads that give an object back
+  (`return tasks[i]`), in loops over linked objects and in `append(p, works)`.
+
+### Numbers and vectors (31 Dec), branch `lane1-numbers`
+
+Not merged into `main`. `LANE1-README.md` on the branch has the figures, the
+tests and what is left. `lower/nest.rs` and `lower/nest.dovy` prove the indices
+of short loops once, before the loop around them. `main` needs one fix of the
+branch in any case: `carry_plan` in `affine.rs` (`carryPlan` in `affine.dovy`)
+carried an element from turn to turn although the loop also wrote the list
+elsewhere, which gave wrong results.
+
 ### Dovy-UI checked on a Mac (31 December, branch `claude/ui-finish-mac`)
 
 `lane9-ui-finish` with a macOS window that goes in and out of full screen from
-the program (`AppWindow.setFullScreen`). Not merged into `main`: the owner
-decides who merges lane 9.
+the program (`AppWindow.setFullScreen`). Merged into `candidate-0.5.7` on the
+owner's word (31 December); not yet on `main`.
 
 - `ui/shell-macos/hand-check.sh notch` passes on a MacBook Pro. AppKit puts the
   full-screen window under the housing (949 of 982 points), so the safe area is

@@ -5,18 +5,20 @@
 // target is copied on the GPU to the swapchain's back buffer and
 // presented, never coming back to the CPU.
 
+import ui.{ImageSide}
+
 internal const SWAP_BUFFERS: Int = 2
 
 /// What shows frames in a window.
 pub class Swapchain(pub gpu: Gpu, internal chain: Com) {
     internal var buffers: List<GpuImage> = []
-    pub var width: Int = 0
-    pub var height: Int = 0
+    pub var width: ImageSide = 0
+    pub var height: ImageSide = 0
     /// Frames presented.
     pub var presented: Int = 0
 
     /// A swapchain of the window `hwnd`, `width` by `height` pixels.
-    pub static fun hwnd(gpu: Gpu, hwnd: Ptr<Unit>?, width: Int, height: Int): Result<Swapchain, D3dError> {
+    pub static fun hwnd(gpu: Gpu, hwnd: Ptr<Unit>?, width: ImageSide, height: ImageSide): Result<Swapchain, D3dError> {
         let factory = gpu.factory()?
         let out = Raw(8)
         let desc = Raw(48).u32At(0, u32(width)).u32At(4, u32(height)).u32At(8, FORMAT_R8G8B8A8_UNORM)
@@ -64,7 +66,7 @@ pub class Swapchain(pub gpu: Gpu, internal chain: Com) {
 
     // Makes the back buffers `width` by `height` (with the GPU idle and
     // nothing recorded on them yet).
-    internal fun resize(w: Int, h: Int): Result<Unit, D3dError> {
+    internal fun resize(w: ImageSide, h: ImageSide): Result<Unit, D3dError> {
         if w == width and h == height {
             return Ok(())
         }
@@ -90,7 +92,7 @@ pub class Swapchain(pub gpu: Gpu, internal chain: Com) {
         let m = method(chain, SWAP_GET_CURRENT_BACK_BUFFER_INDEX).cast<FnU32>().read()
         m(chain)
     })
-        let back = buffers[at]
+        let back = buffers.getOrNull(at) ?? return Err(D3dError("no back buffer $at", -1))
         back.state = STATE_COMMON
         gpu.transition(img, STATE_COPY_SOURCE)
         gpu.transition(back, STATE_COPY_DEST)
@@ -100,6 +102,7 @@ pub class Swapchain(pub gpu: Gpu, internal chain: Com) {
     }
 
     // Shows the back buffer, at the next vertical blank.
+    @Suppress("unproved-condition") // Checked: a counter, which nothing bounds.
     internal fun present(): Result<Unit, D3dError> {
         check("Present", unsafe { unsafe {
         let m = method(chain, SWAP_PRESENT).cast<FnHrUU>().read()

@@ -1,0 +1,182 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An element of a row, `rows[i][j].seen = true`, several fields of one
+// element, and a value that a call or a constructor makes are written in the
+// list (chapter 27.4). What a program sees stays the same as if the element
+// had been taken out, changed and stored again.
+
+value At(x: Int, y: Int)
+
+value Cell(
+    name: String,
+    seen: Int = 0,
+    speed: f64 = 1.5,
+    place: f64 = 0.0,
+    at: At = At(0, 0),
+    tags: List<String> = [],
+)
+
+value Twig(id: Int, twigs: List<Twig>)
+
+class Board(pub var rows: List<List<Cell>> = [], pub var cells: List<Cell> = []) {
+    pub fun touch(i: Int): Int {
+        cells[i].seen += 100
+        rows[i][i].seen += 100
+        return 1
+    }
+
+    // The value changes the list the element is in: the element stored is the
+    // one read before that, as when written in full.
+    pub fun reach() {
+        cells[0].place = f64(touch(0))
+        rows[0][0].place = f64(touch(0))
+    }
+}
+
+fun show(c: Cell): String =
+    "${c.name} ${c.seen} ${c.speed} ${c.place} ${c.at.x},${c.at.y} ${c.tags}"
+
+fun showAll(rows: List<List<Cell>>): String =
+    rows.map { it.map { c -> show(c) }.join("; ") }.join(" | ")
+
+fun board(): List<List<Cell>> = [[Cell("a"), Cell("b")], [Cell("c")]]
+
+fun touchRow(rows: inout List<List<Cell>>, i: Int, j: Int) {
+    rows[i][j].seen += 1
+    rows[i][j].at.x = i * 10 + j
+    var c = rows[i][j]
+    c.tags.add("t$i$j")
+    rows[i][j] = c
+}
+
+// Other names for the rows, for one row and for one element keep what
+// they had.
+fun rows() {
+    var rows = board()
+    let before = rows
+    let row = rows[0]
+    let one = rows[0][1]
+    touchRow(&rows, 0, 1)
+    touchRow(&rows, 1, 0)
+    touchRow(&rows, 0, 1)
+    rows[1] = rows[0]
+    rows[1][0].name = rows[0][1].name + "!"
+    rows[0][0].tags = rows[1][1].tags
+    touchRow(&rows, 0, 0)
+    print(showAll(rows))
+    print(showAll(before))
+    print("${show(row[1])} / ${show(one)}")
+    var deep = [[[Cell("d")]]]
+    let kept = deep
+    deep[0][0][0].seen = 3
+    deep[0][0][0].at.y -= 2
+    print("${show(deep[0][0][0])} / ${show(kept[0][0][0])}")
+}
+
+fun move(cells: inout List<Cell>, i: Int, dt: f64) {
+    var c = cells[i]
+    c.place += c.speed * dt
+    c.speed = -c.speed
+    c.seen = i
+    c.tags.add("moved")
+    cells[i] = c
+}
+
+fun swapped(cells: inout List<Cell>, i: Int, label: String) {
+    var c = cells[i]
+    c.at.x = c.at.y
+    c.at.y = 7
+    c.name = label
+    cells[i] = c
+}
+
+fun several() {
+    var cells = [Cell("a"), Cell("b", at = At(1, 2))]
+    let before = cells
+    move(&cells, 1, 2.0)
+    move(&cells, 1, 0.5)
+    swapped(&cells, 1, "new")
+    print("${show(cells[1])} / ${show(before[1])}")
+    // Read again after the store: a copy.
+    var c = cells[0]
+    c.seen = 1
+    c.at.x = 2
+    cells[0] = c
+    c.seen = 9
+    print("${cells[0].seen} ${c.seen}")
+}
+
+fun count(cells: List<Cell>): Int = cells.count
+
+fun grown(cells: inout List<Cell>): Int {
+    cells.add(Cell("more"))
+    return cells.count
+}
+
+fun half(n: Int): Result<Int, String> = if n % 2 == 0 { Ok(n / 2) } else { Err("$n is odd") }
+
+fun halved(n: Int): Result<Int, String> {
+    var cells = [Cell("h", seen = n)]
+    cells[0].seen = half(cells[0].seen)?
+    cells[0].at = At(cells[0].seen, count(cells))
+    return Ok(cells[0].seen + cells[0].at.x + cells[0].at.y)
+}
+
+// Values that calls make.
+fun made() {
+    var cells = [Cell("a"), Cell("b")]
+    cells[0].at = At(cells.count, count(cells))
+    cells[1].at = At(cells[0].at.x + 1, 5)
+    cells[0].seen = grown(&cells)
+    print("${show(cells[0])}; ${show(cells[1])}; ${cells.count}")
+    print("${halved(8)} ${halved(3)}")
+    let b = Board([[Cell("r")]], [Cell("s")])
+    b.reach()
+    print("${show(b.cells[0])}; ${show(b.rows[0][0])}")
+    var twigs = [[Twig(1, []), Twig(2, [])]]
+    twigs[0][0].twigs = twigs[0]
+    twigs[0][1].twigs = twigs[0]
+    print(
+        "${twigs[0][0].twigs.count} ${twigs[0][0].twigs[0].twigs.count} ${twigs[0][1].twigs[0].twigs.count}",
+    )
+}
+
+fun overflow(cells: inout List<Cell>, by: Int) {
+    var c = cells[0]
+    c.name = "half"
+    c.seen += by
+    cells[0] = c
+}
+
+fun first(cells: inout List<Cell>, by: Int) {
+    var c = cells[0]
+    c.seen = c.seen + by
+    c.name = "whole"
+    cells[0] = c
+}
+
+// A change that fails leaves the list as it was, and the first thing that
+// fails is the one reported.
+fun failures() {
+    let b = Board(board(), [Cell("f", seen = 9223372036854775800)])
+    let zero = b.rows[0][0].seen
+    print(assertFails { overflow(&b.cells, 100) }.message)
+    print(assertFails { first(&b.cells, 100) }.message)
+    print(show(b.cells[0]))
+    first(&b.cells, 7)
+    print(show(b.cells[0]))
+    print(assertFails { b.rows[2][1 / zero].seen = 1 / zero }.message)
+    print(assertFails { b.rows[0][2].seen = 1 / zero }.message)
+    print(assertFails { b.rows[0][-1].seen += 1 }.message)
+    print(assertFails { b.rows[0][1].seen = 1 / zero }.message)
+    print(assertFails { b.rows[0][1].at = At(1, 1 / zero) }.message)
+    print(showAll(b.rows))
+}
+
+fun main() {
+    rows()
+    several()
+    made()
+    failures()
+}

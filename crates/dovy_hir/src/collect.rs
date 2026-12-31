@@ -2941,6 +2941,9 @@ fn check_shared(cx: &mut Cx, adts: &[AdtSyntax]) {
                 let held_task = a.file == cx.hir.prelude_file && name == "ScopeTasks";
                 if !held_task && !cx.hir.shareable(ty) {
                     not_shareable(cx, a.file, range, &name, ty);
+                } else if !held_task && cx.hir.shareable_at_sight(ty).is_none() {
+                    // What it holds may have a field without a written type.
+                    cx.late_shared.push((a.id, index, a.file, range));
                 }
             }
             // A `lazy let` is changed by its getter only, a method.

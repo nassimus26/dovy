@@ -7,10 +7,9 @@
 // no acknowledged commit lost while writers go on.
 
 import cluster
-import cluster.{Cluster, ClusterConfig}
+import cluster.{ClusterConfig}
 import cluster.consensus.{RaftPeer, RaftConfig}
 import fs
-import dovydb.*
 
 // Waits up to `seconds` for `ready`.
 internal fun within(seconds: Int, ready: () -> Bool): Bool {

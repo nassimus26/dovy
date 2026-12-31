@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Writing and reading Zstandard frames of 100 bytes to 1 MB, with their
+// checksum; `write_kept` keeps one writer for all. A line is `operation size nanoseconds check`; `check` is the
+// checksum of what was read back, the same as reference.c's.
+
+import compress
+import time.{Instant}
+
+// Records as a service sends them, in JSON, from a fixed sequence.
+fun records(size: Int): Bytes {
+    var x = 42
+    let next = { ->
+        x = (x * 1103515245 + 12345) % 2147483648
+        x / 65536
+    }
+    let names = ["alice", "bruno", "chloe", "david", "elena", "farid", "grace", "hugo"]
+    let cities = ["Paris", "Lyon", "Berlin", "Madrid", "Oslo", "Rome", "Vienna", "Prague"]
+    let states = ["pending", "paid", "shipped", "cancelled"]
+    var out = StringBuilder()
+    while out.byteCount < size {
+        let id = next() * 7 + next() % 7
+        let name = names[next() % 8]
+        let city = cities[next() % 8]
+        let state = states[next() % 4]
+        let cents = next()
+        out.append(
+            "{\"id\":$id,\"name\":\"$name\",\"city\":\"$city\",\"state\":\"$state\",\"total\":${cents / 100}.${cents % 90 + 10}}\n",
+        )
+    }
+    return out.build().bytes().take(size)
+}
+
+fun measure(name: String, size: Int, turns: Int, work: () -> Int) {
+    var last = work()
+    let start = Instant.now()
+    for _ in 0..<turns {
+        last = work()
+    }
+    let ns = f64(start.elapsed().nanos) / f64(turns)
+    print("$name $size $ns $last")
+}
+
+fun main() {
+    let writer = compress.ZstdWriter()
+    for size in [100, 300, 1000, 3000, 10000, 100000, 1000000] {
+        let data = records(size)
+        let packed = compress.zstd(data)
+        let turns = max(5, 20000000 / (size + 10000))
+        let back = compress.unzstd(packed).ok() ?? Bytes.empty()
+        let sum = Int(compress.xxh64(back) % 1000000007)
+        printError("size $size ${packed.count}")
+        measure("write", size, turns) { if compress.zstd(data).count > 0 { sum } else { 0 } }
+        measure("write_kept", size, turns) { if writer.frame(data).count > 0 { sum } else { 0 } }
+        measure("read", size, turns) { if (compress.unzstd(packed).ok() ?? Bytes.empty()).count == size { sum } else { 0 } }
+    }
+}

@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `ZstdWriter` (17.2) keeps its tables from frame to frame: each frame is
+// the one that `compress.zstd` gives, whatever was written before it.
+
+import compress
+
+fun letters(size: Int, seed: Int, kinds: Int): Bytes {
+    var x = seed
+    return Bytes.of(List.generate(size) {
+        x = (x * 1103515245 + 12345) % 2147483648
+        if x / 65536 % 5 == 0 { u8(97 + x / 1024 % kinds) } else { u8(97 + it % 11 % kinds) }
+    })
+}
+
+fun main() {
+    let writer = compress.ZstdWriter()
+    let bare = compress.ZstdWriter(checksum = false)
+    var frames = 0
+    // Long and short, with the same text again and again.
+    for size in [0, 1, 7, 9, 40, 300, 1000, 200, 70000, 1000, 300000, 12, 1000, 65536, 5] {
+        for kinds in [1, 3, 26] {
+            let data = letters(size, size + kinds, kinds)
+            let frame = writer.frame(data)
+            assert frame == compress.zstd(data), "$size bytes of $kinds letters"
+            assert compress.unzstd(frame).orFail("$size") == data
+            let other = bare.frame(data)
+            assert other == compress.zstd(data, checksum = false)
+            assert other.count == frame.count - 4
+            assert compress.unzstd(other).orFail("$size") == data
+            frames += 1
+        }
+    }
+    print(frames)
+    // Bytes that do not get smaller are stored, and the frames after them too.
+    var x = 5
+    let noise = Bytes.of(List.generate(3000) {
+        x = (x * 6364136 + 1013904223) % 4294967296
+        u8(x / 16777216)
+    })
+    for _ in 0..<3 {
+        let frame = writer.frame(noise)
+        print("${frame.count < 3020} ${compress.unzstd(frame).orFail("noise") == noise}")
+    }
+}

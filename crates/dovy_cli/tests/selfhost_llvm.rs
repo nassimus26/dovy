@@ -360,7 +360,9 @@ fn behaves_as_specified(program: &Path, out: &std::process::Output) -> Result<()
     let file = |ext: &str| {
         std::fs::read_to_string(program.with_extension(ext)).map(|s| {
             let s = s.replace("\r\n", "\n");
-            if !s.starts_with("warning: ") {
+            // The compiler says where: a program may write warnings too.
+            let placed = s.lines().nth(1).is_some_and(|l| l.trim_start().starts_with("--> "));
+            if !s.starts_with("warning: ") || !placed {
                 return s;
             }
             let at = s.find("\nfailure:").map_or(s.len(), |i| i + 1);
@@ -371,7 +373,10 @@ fn behaves_as_specified(program: &Path, out: &std::process::Output) -> Result<()
     let code = out.status.code();
     if let Ok(status) = file("status") {
         let want: i32 = status.trim().parse().expect("a `.status` file holds a number");
-        if code != Some(want) || file("stderr").unwrap_or_default() != stderr {
+        // The warnings may be the program's own, about its configuration.
+        let whole = std::fs::read_to_string(program.with_extension("stderr")).unwrap_or_default();
+        let whole = whole.replace("\r\n", "\n");
+        if code != Some(want) || (whole != stderr && file("stderr").unwrap_or_default() != stderr) {
             return Err(format!("status {code:?}, expected {want}\n{stderr}"));
         }
     } else if let Ok(failure) = file("fail") {

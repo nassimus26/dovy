@@ -138,6 +138,9 @@ pub shared class Schema() {
     }
 
     // The values nobody got, which are the caller's to give back.
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     internal fun takeAll(): Map<String, Numbers> {
         let all = numbers
         numbers = Map()
@@ -148,11 +151,14 @@ pub shared class Schema() {
     // The table open under `physical`, if it was opened from the same
     // definition: a table dropped and created again under its name
     // reuses the physical name, and must not keep the old columns.
+    @NoSuspend
+    @NoAlloc
     internal fun cached(physical: String, definition: Bytes): Table? {
         let (t, d) = open[physical] ?? return null
         return if d == definition { t } else { null }
     }
 
+    @NoSuspend
     internal fun keep(t: Table, definition: Bytes) {
         open[t.name] = (t, definition)
     }
@@ -161,6 +167,7 @@ pub shared class Schema() {
     // else `t`, which is kept: two sessions that open a table at once
     // share one, and so one sequence of row ids. (Each kept its own, both
     // took row id 1, and the later commit overwrote the earlier's row.)
+    @NoSuspend
     internal fun adopt(t: Table, definition: Bytes): Table {
         let have = open[t.name]
         if have != null and have.1 == definition {
@@ -247,6 +254,8 @@ internal fun indexBytes(d: Datum): Bytes {
 
 // The columns of the rows a query works on: (table alias, column name).
 internal value Scope(names: List<(String, String)>) {
+    @NoSuspend
+    @NoFail
     internal fun find(table: String, name: String): Result<Int, SqlError> {
         var found = -1
         for i in 0..<names.count {
@@ -298,11 +307,17 @@ internal fun hasAggregate(e: Expr): Bool = match e {
     else -> false
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun truth(d: Datum): Bool = match d {
     Datum.B(v) -> v
     else -> false
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun asFloat(d: Datum): f64? = match d {
     Datum.I(v) -> f64(v)
     Datum.F(v) -> v
@@ -311,6 +326,7 @@ internal fun asFloat(d: Datum): f64? = match d {
 
 // Compare for `=`, `<` and the like: numbers across Int and Float; null
 // when either side is null.
+@NoSuspend
 internal fun compareValues(a: Datum, b: Datum): Int? {
     if a.isNull or b.isNull {
         return null
@@ -318,6 +334,9 @@ internal fun compareValues(a: Datum, b: Datum): Int? {
     return compareDatums(a, b)
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 fun rankOf(d: Datum): Int = match d {
     Datum.Null            -> 0
     Datum.I(_)            -> 1
@@ -329,6 +348,7 @@ fun rankOf(d: Datum): Int = match d {
 // The same for the operators of SQL, where a text is read as the number or
 // the truth value it is compared with (`id = '3'`), and an error when it is
 // none.
+@NoSuspend
 internal fun compareTyped(a: Datum, b: Datum): Result<Int?, SqlError> {
     let left = rankOf(a)
     let right = rankOf(b)
@@ -350,6 +370,7 @@ fun rankName(kind: Int): String = match kind {
     else -> "boolean"
 }
 
+@NoSuspend
 internal fun text(d: Datum): String = match d {
     Datum.Null -> ""
     Datum.I(v) -> "$v"
@@ -361,6 +382,7 @@ internal fun text(d: Datum): String = match d {
 
 // `like` with `%` and `_`. A byte after `escape` (by default `\`, as in
 // PostgreSQL; -1 for none, from `escape ''`) stands for itself.
+@NoSuspend
 internal fun like(s: String, pattern: String, escape: Int = 92): Bool {
     let a = s.bytes()
     let raw = pattern.bytes()
@@ -407,6 +429,7 @@ internal fun like(s: String, pattern: String, escape: Int = 92): Bool {
     return j == p.count
 }
 
+@NoSuspend
 internal fun arith(op: String, a: Datum, b: Datum): Result<Datum, SqlError> {
     if a.isNull or b.isNull {
         return Ok(Datum.Null)
@@ -581,6 +604,7 @@ internal fun eval(e: Expr, row: List<Datum>, scope: Scope, params: List<Datum>, 
 
 // `json -> key` and `json ->> key`: null when the value is not JSON, or
 // has no such member.
+@NoSuspend
 internal fun jsonMember(doc: Datum, key: Datum, asText: Bool): Result<Datum, SqlError> {
     if doc.isNull or key.isNull {
         return Ok(Datum.Null)
@@ -612,6 +636,7 @@ internal fun notFloat(text: String): SqlError {
     return SqlError("invalid input syntax for type double precision: \"$text\"", "22P02")
 }
 
+@NoSuspend
 internal fun castTo(v: Datum, type: String): Result<Datum, SqlError> {
     if v.isNull {
         return Ok(Datum.Null)
@@ -661,6 +686,9 @@ internal const IDLE: String = "idle_in_transaction_session_timeout"
 
 // The time functions, which read the clock: PostgreSQL's text for them,
 // in UTC.
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun isClock(name: String): Bool = name == "now" or name == "current_timestamp" or name == "localtimestamp" or name == "current_date" or name == "current_time" or name == "localtime" or name == "clock_timestamp" or name == "statement_timestamp" or name == "transaction_timestamp"
 
 internal fun clockCall(name: String, at: Instant? = null): Datum? {
@@ -797,6 +825,7 @@ internal fun callKey(name: String, args: List<Expr>, star: Bool): String {
 }
 
 // `e` with each aggregate call replaced by its value in `values`.
+@NoSuspend
 internal fun folded(e: Expr, values: Map<String, Datum>): Expr = match e {
     Expr.Call(name, args, star) -> {
         if AGGREGATES.contains(name) {
@@ -874,7 +903,7 @@ internal fun foldable(e: Expr, tbl: Table, alias: String, groupBy: List<Int>, st
             }
             return true
         }
-        Expr.Col(t, n) -> {
+        Expr.Col(t, _) -> {
             let c = columnOf(e, tbl, alias)
             if c != null {
                 return groupBy.contains(c)
@@ -906,6 +935,8 @@ internal fun exactRanges(filter: Expr?, tbl: Table, alias: String, params: List<
 }
 
 // The name a select item is shown under.
+@NoSuspend
+@NoAlloc
 internal fun label(item: SelectItem): String {
     if item.alias != "" {
         return item.alias
@@ -918,6 +949,9 @@ internal fun label(item: SelectItem): String {
     }
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun typeOf(d: Datum): ColumnType = match d {
     Datum.F(_) -> ColumnType.Float
     Datum.S(_) | Datum.P(_) -> ColumnType.Text
@@ -5178,6 +5212,9 @@ internal value Numbers(next: Int, step: Int, count: Int, of: Bytes, safe: Bool =
 
 // How many steps of `step` an `Int` has room for after `from`, or fewer when
 // they are more than anyone asks for at once.
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun stepsAfter(from: Int, step: Int): Int {
     if step >= 0 {
         let room = 9223372036854775807.checkedSub(from) ?? 9223372036854775807
@@ -5299,6 +5336,7 @@ internal fun nulls(n: Int): List<Datum> {
 }
 
 // Whether one column of `left` and one of `right` hold values of one kind.
+@NoSuspend
 fun sameKinds(left: List<List<Datum>>, lc: Int, right: List<List<Datum>>, rc: Int): Bool {
     var kind = 0
     for (rows, c) in [(left, lc), (right, rc)] {
@@ -5319,6 +5357,7 @@ fun sameKinds(left: List<List<Datum>>, lc: Int, right: List<List<Datum>>, rc: In
 
 // A hash of a key that keys `sameKey` finds equal share: numbers by their
 // value as a float, so 1 and 1.0 land together.
+@NoSuspend
 internal fun keyHash(key: List<Datum>): String {
     var out = ""
     for d in key {
@@ -5334,6 +5373,7 @@ internal fun keyHash(key: List<Datum>): String {
     return out
 }
 
+@NoSuspend
 internal fun sameKey(a: List<Datum>, b: List<Datum>): Bool {
     if a.count != b.count {
         return false
@@ -5376,6 +5416,7 @@ internal fun orderValue(e: Expr, items: List<SelectItem>, out: List<Datum>, row:
 }
 
 // Nulls sort last ascending and first descending, as PostgreSQL does.
+@NoSuspend
 internal fun compareKeys(a: List<Datum>, b: List<Datum>, dirs: List<OrderBy>): Int {
     for i in 0..<a.count {
         var c = 0
@@ -5398,6 +5439,7 @@ internal fun compareKeys(a: List<Datum>, b: List<Datum>, dirs: List<OrderBy>): I
     return 0
 }
 
+@NoSuspend
 internal fun flatten(e: Expr, out: inout List<Expr>) {
     match e {
         Expr.Op(op, args) -> {
@@ -5414,6 +5456,8 @@ internal fun flatten(e: Expr, out: inout List<Expr>) {
 
 // The first term `s` is ordered by: the term itself, or the output column it
 // names or counts to, as `orderValue` reads it.
+@NoSuspend
+@NoAlloc
 internal fun firstTerm(s: Select): Expr? {
     var by = s.orderBy[0].expr
     match by {
@@ -5433,8 +5477,14 @@ internal fun firstTerm(s: Select): Expr? {
     return by
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun columnOf(e: Expr, tbl: Table, alias: String): Int? = columnIn(e, tbl.columns, alias)
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun columnIn(e: Expr, columns: List<Column>, alias: String): Int? {
     match e {
         Expr.Col(t, n) -> {
@@ -5467,6 +5517,9 @@ internal fun reckons(e: Expr): Bool = match e {
 }
 
 // The functions that give the same for the same values.
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun isPure(name: String): Bool = name == "lower" or name == "upper" or name == "abs" or name == "length" or name == "coalesce" or name == "date_trunc"
 
 // `e` with the parts that name no column replaced by their value, so
@@ -5498,6 +5551,9 @@ internal fun valueOf(e: Expr, params: List<Datum>): Expr = match eval(e, [], Sco
     Err(_) -> e
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun constant(e: Expr, params: List<Datum>): Datum? = match e {
     Expr.Lit(v) -> if v.isNull { null } else { v }
     Expr.Param(n) -> if n >= 1 and n <= params.count { params[n - 1] } else { null }
@@ -5543,6 +5599,7 @@ internal fun asKept(v: Datum, type: ColumnType): Datum? {
 
 // A range on one column, for skipping chunks: `c = v`, `c < v`, `c >= v`,
 // `c between a and b`, with numbers of the column's own type.
+@NoSuspend
 internal fun rangeOf(e: Expr, tbl: Table, alias: String, params: List<Datum>): Range? {
     match e {
         Expr.Op(op, args) -> {
@@ -5590,6 +5647,9 @@ internal fun rangeOf(e: Expr, tbl: Table, alias: String, params: List<Datum>): R
     }
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun sameType(t: ColumnType, v: Datum): Bool = match v {
     Datum.I(_) -> t == ColumnType.Integer
     Datum.F(_) -> t == ColumnType.Float

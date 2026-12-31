@@ -13,3 +13,7 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 ui = { path = "../../core" }
 uishell = { path = "../../shell-linux" }
+
+# Each condition is proved, or its function says why it is checked.
+[lints]
+unproved-condition = "deny"

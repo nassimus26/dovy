@@ -20,9 +20,15 @@ import time.{Instant}
 // A key with its value, as `scan` gives them.
 pub value Entry<V>(pub key: String, pub value: V)
 
+// A length a column is made for, in characters.
+type Width = Int where it in 1..1024
+
+// How wide a column of `n` characters is: MySQL counts bytes.
+fun widthIn(dialect: String, n: Width): Int = if dialect == "mysql" { n * 4 } else { n }
+
 // The longest space and key, in characters: what MySQL can index.
-const MAX_SPACE: Int = 64
-const MAX_KEY: Int = 512
+const MAX_SPACE: Width = 64
+const MAX_KEY: Width = 512
 
 // A key or a space that cannot be kept.
 pub value KeyError(pub detail: String) : Error {
@@ -39,9 +45,8 @@ pub fun prepare(db: Database): Result<Unit> {
         "mysql"    -> ("varbinary(%)", "longtext character set utf8mb4 collate utf8mb4_bin")
         else       -> ("varchar(%)", "text")
     }
-    let wide = if db.dialect() == "mysql" { 4 } else { 1 }
-    let space = name.replace("%", "${MAX_SPACE * wide}")
-    let key = name.replace("%", "${MAX_KEY * wide}")
+    let space = name.replace("%", "${widthIn(db.dialect(), MAX_SPACE)}")
+    let key = name.replace("%", "${widthIn(db.dialect(), MAX_KEY)}")
     db.execute("create table if not exists dovy_kv (space $space not null, item_key $key not null, item $item not null, expires bigint not null, primary key (space, item_key))")?
     return Ok(Unit)
 }
@@ -169,7 +174,9 @@ pub class KeyValues<V>(let db: Database, let space: String) {
 
 fun nowMillis(): Int = Instant.now().nanos / 1000000
 
-// When what is written now for `ttl` ends, 0 for never.
+// When what is written now for `ttl` ends, 0 for never. Checked when it runs:
+// a `ttl` of centuries fails.
+@Suppress("unproved-condition")
 fun endOf(ttl: Duration?): Int = if ttl == null { 0 } else { nowMillis() + ttl.millis }
 
 // The first text after every text that starts with `prefix`, in the order of

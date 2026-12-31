@@ -7,7 +7,7 @@
 // same bounds. Off Windows, or without a device, the tests say so and pass.
 
 
-import ui.{Color, Op, Rect, Image, Icons, Weight, Window, Screen, Column, Row, Text, Avatar, LazyColumn, Modifier, View, byRole, Role, displayList, dp}
+import ui.{Color, Op, Rect, Image, Icons, Weight, Window, Screen, Column, Row, Text, Avatar, LazyColumn, Modifier, View, byRole, Role, displayList, dp, pixelSide}
 
 // The device, or null with a note when there is none.
 fun gpuOrSkip(): Gpu? {
@@ -57,6 +57,7 @@ test "two windows draw with one device, and the second goes on when the first cl
 // differ, and the largest difference of a channel.
 class Difference(var pixels: Int = 0, var most: Int = 0) {}
 
+@Suppress("unproved-condition") // Checked: sizes, places and counts of a test's own.
 fun compare(gpu: Image, cpu: Image): Difference {
     let d = Difference()
     let a = gpu.rgba()
@@ -79,6 +80,7 @@ fun compare(gpu: Image, cpu: Image): Difference {
 }
 
 // The GPU's drawing of `ops`, `w` by `h` dp at `scale`.
+@Suppress("unproved-condition") // Checked: sizes, places and counts of a test's own.
 fun gpuDrawing(gpu: Gpu, r: Renderer, ops: List<Op>, w: Int, h: Int, scale: f32): Image {
     let t = Target.open(gpu, Int((f32(w) * scale).ceil()), Int((f32(h) * scale).ceil())).ok() ?? fail("no target")
     r.draw(t, ops, scale).ok() ?? fail("draw failed")
@@ -132,7 +134,7 @@ test "rounded rectangles, outlines, polygons and icons on the GPU are the refere
         // fills. 32-bit floats on the GPU against 64-bit ones on the CPU: a
         // sum next to a step of 1/255 may round to the other side.
         assert(d.most <= 1)
-        assert(d.pixels * 100 <= g.width * g.height)
+        assert(f64(d.pixels) * 100 <= f64(g.width * g.height))
     }
     // Shadows: their layers are blended in one (one minus the product of
     // what each lets through) where the reference rasterizer blends them
@@ -178,6 +180,7 @@ test "text on the GPU, from the glyph atlas, is the reference rasterizer's pixel
 }
 
 // A picture with colour, transparency and sharp edges to scale.
+@Suppress("unproved-condition") // Checked: sizes, places and counts of a test's own.
 fun checker(w: Int, h: Int): Image {
     var px: List<u8> = []
     for y in 0..<h {
@@ -260,7 +263,7 @@ test "frames drawn again only where they changed are a whole frame's pixels, and
         ]
     }
     for scale in [f32(1), f32(1.5)] {
-        let t = Target.open(gpu, Int((300 * scale).ceil()), Int((160 * scale).ceil())).ok() ?? fail("no target")
+        let t = Target.open(gpu, pixelSide(300, scale), pixelSide(160, scale)).ok() ?? fail("no target")
         r.draw(t, frame(10, "Clicked 0"), scale, win).ok() ?? fail("draw failed")
         assert(r.frame.damage == null)
         let steps: List<(f32, String)> = [(14, "Clicked 0"), (14, "Clicked 1"), (40, "Clicked 12")]
@@ -373,34 +376,34 @@ test "a list that scrolls by whole pixels is moved on the GPU, only the strip th
         win.height = 240
         win.settle()
         let list = Screen(win).find(byRole(Role.List)).first() ?? fail("no list")
-        let t = Target.open(gpu, Int((320 * scale).ceil()), Int((240 * scale).ceil())).ok() ?? fail("no target")
+        let t = Target.open(gpu, pixelSide(320, scale), pixelSide(240, scale)).ok() ?? fail("no target")
         r.draw(t, win.displayList(), scale, win).ok() ?? fail("draw failed")
         let before = r.frame.shifted
-        var moves = 0
+        var moves: List<f32> = []
         for by in [f32(3), f32(3), f32(40), f32(-7), f32(2)] {
             list.scrollBy(by)
             win.settle()
             let ops = win.displayList()
             r.draw(t, ops, scale, win).ok() ?? fail("draw failed")
             if r.frame.shift != null {
-                moves += 1
+                moves.add(by)
                 // The strip that came into view, and little else.
-                var drawn = 0
+                var drawn = 0.0
                 for b in r.frame.boxes {
-                    drawn += (b.x1 - b.x0) * (b.y1 - b.y0)
+                    drawn += f64(b.width * b.height)
                 }
-                assert(drawn * 4 < t.width * t.height)
+                assert(drawn * 4 < f64(t.width * t.height))
             }
             let g = t.read().ok() ?? fail("read failed")
             let diff = compare(g, Image.drawing(g.width, g.height, ops, scale))
             print("scrolled by $by at $scale: ${diff.pixels} pixels differ, by up to ${diff.most}, moved ${r.frame.shift?.show() ?? "no"}")
-            assert(diff.most <= 1 and diff.pixels * 1000 < g.width * g.height)
+            assert(diff.most <= 1 and f64(diff.pixels) * 1000 < f64(g.width * g.height))
         }
-        assert(r.frame.shifted - before == moves)
+        assert(r.frame.shifted - before == moves.count)
         // Whole pixels: every step at density 1 and 2; at 1.5 a step of 3
         // dp is 4.5 pixels, drawn again instead.
         if scale != 1.5 {
-            assert(moves == 5)
+            assert(moves.count == 5)
         }
         t.close()
     }

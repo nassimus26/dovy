@@ -97,16 +97,17 @@ pub fun DatePicker(
 internal fun dayName(name: String, short: String, site: Int) {
     let w = win()
     let e = w.emit(K_CONTROL, Modifier.NONE, site)
-    let found = w.controls.find(w.arena.props[Int(e)])
+    let found = w.controls.find(w.arena.props(e))
     let p = found ?? ControlProps(C_DAY_NAME, name, true)
     if found == null {
-        w.arena.props[Int(e)] = w.controls.put(p)
+        w.arena.setProps(e, w.controls.put(p))
     }
     p.label = name
     p.hint = short
 }
 
 // The day a date picker's popup shows, as days since 1970, made once.
+@NoFail
 internal fun viewedOf(w: Window, p: ControlProps): State<Int> {
     let made = p.viewed
     if made != null {
@@ -129,17 +130,33 @@ internal fun todayIn(w: Window): Date {
 }
 
 // The same day `by` months later, on the last day of a shorter month.
-internal fun monthMoved(d: Date, by: Int): Date {
-    let total = d.year * 12 + (d.month - 1) + by
-    let month = wrapped(total, 12) + 1
-    let year = (total - month + 1) / 12
-    return Date(year, month, min(d.day, daysInMonth(year, month)))
+@NoAlloc @NoSuspend
+internal fun monthMoved(d: Date, by: Months): Date {
+    let year: CalendarYear = d.year
+    let total = year * 12 + (clamp(d.month, 1, 12) - 1) + by
+    let month = inTurn(total, 12) + 1
+    let moved = (total - month + 1) / 12
+    return Date(moved, month, min(d.day, daysInMonth(moved, month)))
 }
 
-// `a` modulo `b`, from 0 to b - 1 also when `a` is negative.
-internal fun wrapped(a: Int, b: Int): Int = ((a % b) + b) % b
+// A year the calendar shows, and months to move by.
+internal type Months = Int where it in -12000..12000
+
+type CalendarYear = Int where it in -1000000000..1000000000
+
+// Where `a` is in a turn of `n`, months or days, from 0 on also when `a` is
+// negative.
+@NoAlloc @NoSuspend
+fun inTurn(a: Int, n: Int): Int
+    requires n >= 1
+    ensures 0 <= result and result < n
+{
+    let r = a % n
+    return clamp(if r < 0 then r + n else r, 0, n - 1)
+}
 
 // The first day of the week holding `d`, weeks starting on `first`.
+@NoAlloc @NoSuspend
 internal fun weekStart(d: Date, first: DayOfWeek): Date {
     let f = match first {
         DayOfWeek.Monday    -> 0
@@ -150,13 +167,14 @@ internal fun weekStart(d: Date, first: DayOfWeek): Date {
         DayOfWeek.Saturday  -> 5
         DayOfWeek.Sunday    -> 6
     }
-    let mondayBased = wrapped(d.epochDay() + 3, 7)
-    return d.plusDays(-wrapped(mondayBased - f, 7))
+    // 1970 began on a Thursday.
+    let mondayBased = inTurn(d.epochDay() % 7 + 3, 7)
+    return d.plusDays(-inTurn(mondayBased - f, 7))
 }
 
 extend Window {
     // Opens a date picker on its date, or today, inside its range.
-    internal fun openDatePicker(e: u32, p: ControlProps) {
+    internal fun openDatePicker(e: Element, p: ControlProps) {
         let shown = viewedOf(self, p)
         var day = p.date?.peek() ?? todayIn(self)
         day = clampDay(p, day)
@@ -166,6 +184,7 @@ extend Window {
         focusDay(e, day.epochDay())
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun clampDay(p: ControlProps, d: Date): Date {
         let low = p.from
         let high = p.until
@@ -179,13 +198,13 @@ extend Window {
     }
 
     // Focuses the cell of `day` in the popup of the picker `e`.
-    internal fun focusDay(e: u32, day: Int) {
+    internal fun focusDay(e: Element, day: Int) {
         let pop = findIn(e, Finder([Cond.Kind(K_POPUP)]))
         if pop.isEmpty {
             return
         }
         for c in findIn(pop[0], Finder([Cond.RoleIs(Role.Cell)])) {
-            if controls.get(arena.props[Int(c)]).index == day {
+            if controls.get(arena.props(c)).index == day {
                 focusElement(c, true)
                 return
             }
@@ -193,10 +212,10 @@ extend Window {
     }
 
     // The keys of a day: move, choose, close.
-    internal fun dayKey(e: u32, p: ControlProps, k: Key): Bool {
+    internal fun dayKey(e: Element, p: ControlProps, k: Key): Bool {
         let pop = popupOf(e)
-        let anchor = arena.parent[Int(pop)]
-        let owner = controls.get(arena.props[Int(anchor)])
+        let anchor = arena.parent(pop)
+        let owner = controls.get(arena.props(anchor))
         let d = Date.ofEpochDay(p.index)
         let forward = if rtl then Key.Left else Key.Right
         let back = if rtl then Key.Right else Key.Left
@@ -222,7 +241,7 @@ extend Window {
             Key.Enter  -> activateControl(e)
             Key.Space  -> activateControl(e)
             Key.Escape -> {
-                inWindow(popups.get(arena.props[Int(pop)]).onDismiss)
+                inWindow(popups.get(arena.props(pop)).onDismiss)
                 focusElement(anchor, true)
             }
             Key.Tab    -> {
@@ -235,18 +254,21 @@ extend Window {
     }
 
     // The place of `e` among its siblings.
-    internal fun rowIndexOf(e: u32): Int {
+    @NoAlloc @NoSuspend
+    internal fun rowIndexOf(e: Element): Int
+        ensures result >= 0
+    {
         var i = 0
-        var c = arena.first[Int(arena.parent[Int(e)])]
+        var c: Element = arena.first(arena.parent(e))
         while c != 0 and c != e {
             i += 1
-            c = arena.next[Int(c)]
+            c = arena.next(c)
         }
         return i
     }
 
     // A date field, a day or a month button, drawn.
-    internal fun paintDatePart(e: u32, p: ControlProps, b: Rect, ops: inout List<Op>) {
+    internal fun paintDatePart(e: Element, p: ControlProps, b: Rect, ops: inout List<Op>) {
         let pal = palette()
         let enabled = isEnabled(e)
         let textY = b.y + ((b.h - 17.5) / 2).floor()

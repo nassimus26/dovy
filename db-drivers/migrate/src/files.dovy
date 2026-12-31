@@ -122,6 +122,8 @@ pub fun stepOf(name: String, text: String): Step {
 }
 
 // The text before a line `-- down`, and the text after it, if any.
+// Its sums are of places in `text`, checked as they are made.
+@Suppress("unproved-condition")
 pub fun sections(text: String): (String, String?) {
     // A line ends at `\n`, `\r` or both.
     var at = 0
@@ -247,5 +249,5 @@ pub fun withoutSuffix(s: String, suffix: String): String =
 // `s` cut at the first `sep`: before and after it.
 pub fun splitFirst(s: String, sep: String): (String, String)? {
     let at = s.indexOf(sep) ?? return null
-    return (s.slice(StrIndex(0), at), s.slice(StrIndex(at.byte + sep.byteCount)))
+    return (s.slice(StrIndex(0), at), s.slice(at).slice(StrIndex(sep.byteCount)))
 }

@@ -7,7 +7,7 @@
 
 import tensor.{Tensor, tensor}
 
-pub class KMeans(pub clusters: Int = 8, pub starts: Int = 1, pub maxIter: Int = 300, pub tolerance: f64 = 1e-4, pub seed: Int = 0) {
+pub class KMeans(pub clusters: AtLeastOne = 8, pub starts: AtLeastOne = 1, pub maxIter: Int = 300, pub tolerance: f64 = 1e-4, pub seed: Int = 0) {
     // [clusters, features]
     pub var centres: Tensor<f64> = tensor([], [0, 0])
     // The cluster of each sample `fit` saw.
@@ -18,7 +18,7 @@ pub class KMeans(pub clusters: Int = 8, pub starts: Int = 1, pub maxIter: Int = 
 
     pub fun fit(x: Tensor<f64>) {
         let (v, n, d) = matrix(x, "KMeans")
-        if clusters < 1 or clusters > n {
+        if clusters > n {
             fail("KMeans: ${clusters} clusters of ${n} samples")
         }
         // Tolerance relative to the data's mean variance, as scikit-learn.
@@ -32,9 +32,6 @@ pub class KMeans(pub clusters: Int = 8, pub starts: Int = 1, pub maxIter: Int = 
         }
         let tol = tolerance * variance / f64(n * d)
         var random = Random(seed = seed)
-        if starts < 1 {
-            fail("KMeans: starts is at least 1, not ${starts}")
-        }
         var best = lloyd(v, n, d, clusters, plusPlus(v, n, d, clusters, &random), maxIter, tol)
         for _ in 1..<starts {
             let run = lloyd(v, n, d, clusters, plusPlus(v, n, d, clusters, &random), maxIter, tol)

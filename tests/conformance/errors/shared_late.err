@@ -1,0 +1,36 @@
+error: an `async` block can use only what is safe to share between fibers, and `s` is a `Store<Tally>`
+  --> shared_late.dovy:13:13
+   |
+13 |     let k = async { s.kept[0].n += 1 }
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: a `shared` function can capture only what is safe to share between fibers, and `s` is a `Store<Tally>`
+  --> shared_late.dovy:18:48
+   |
+18 | fun given(s: Store<Tally>): shared () -> Int = { -> s.kept[0].n }
+   |                                                ^^^^^^^^^^^^^^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: a `seq` block can use only what is safe to share between fibers, and `s` is a `Store<Tally>`
+  --> shared_late.dovy:20:39
+   |
+20 | fun each(s: Store<Tally>): Seq<Int> = seq {
+   |                                       ^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: a field of the `shared class` `Outer` must be safe to share, and `Store<Tally>` is not
+  --> shared_late.dovy:24:24
+   |
+24 | shared class Outer(let s: Store<Tally>)
+   |                        ^
+   |
+help: use a `shared class`, a value, or a collection of them
+error: `one` is read from any fiber, so its type must be safe to share, and `Store<Tally>` is not
+  --> shared_late.dovy:26:10
+   |
+26 | lazy let one: Store<Tally> = Store(Tally())
+   |          ^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: could not compile `shared_late`: 5 errors

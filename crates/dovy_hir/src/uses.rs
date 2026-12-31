@@ -46,11 +46,36 @@ pub fn only(
     reads: bool,
     ok: &dyn Fn(&FuncDef, &[(usize, ExprId)]) -> bool,
 ) -> bool {
-    let all = |ids: &[ExprId]| ids.iter().all(|a| only(hir, body, *a, x, reads, ok));
+    within(hir, body, e, x, reads, ok, &|_| false)
+}
+
+/// [`only`], not as a value, but that `x` may also be one of the variables
+/// of three statements that `trades` knows: `let t = a; a = b; b = t`.
+pub fn only_traded(
+    hir: &Hir,
+    body: &Body,
+    e: ExprId,
+    x: LocalId,
+    ok: &dyn Fn(&FuncDef, &[(usize, ExprId)]) -> bool,
+    trades: &dyn Fn(&[Stmt]) -> bool,
+) -> bool {
+    within(hir, body, e, x, false, ok, trades)
+}
+
+fn within(
+    hir: &Hir,
+    body: &Body,
+    e: ExprId,
+    x: LocalId,
+    reads: bool,
+    ok: &dyn Fn(&FuncDef, &[(usize, ExprId)]) -> bool,
+    trades: &dyn Fn(&[Stmt]) -> bool,
+) -> bool {
+    let all = |ids: &[ExprId]| ids.iter().all(|a| within(hir, body, *a, x, reads, ok, trades));
     match &body.expr(e).kind {
         ExprKind::Local(l) => reads || *l != x,
         ExprKind::Lit(_) | ExprKind::SizeParam(_) | ExprKind::Break(_) | ExprKind::Continue(_) => true,
-        ExprKind::Field { base, .. } => only(hir, body, *base, x, reads, ok),
+        ExprKind::Field { base, .. } => within(hir, body, *base, x, reads, ok, trades),
         ExprKind::Call { func, receiver, args, .. } => {
             let def = &hir.funcs[func.0 as usize];
             let own = receiver.is_some_and(|r| matches!(body.expr(r).kind, ExprKind::Local(l) if l == x));
@@ -66,7 +91,7 @@ pub fn only(
                 {
                     return false;
                 }
-                if !only(hir, body, *r, x, reads, ok) {
+                if !within(hir, body, *r, x, reads, ok, trades) {
                     return false;
                 }
             }
@@ -74,58 +99,75 @@ pub fn only(
             args.iter().all(|(p, a)| {
                 let inout = def.params.get(*p).is_some_and(|q| q.inout);
                 let is_x = matches!(body.expr(*a).kind, ExprKind::Local(l) if l == x);
-                !(inout && is_x) && (is_x && lent(hir, def, args, *p, ok) || only(hir, body, *a, x, reads, ok))
+                !(inout && is_x)
+                    && (is_x && lent(hir, def, args, *p, ok) || within(hir, body, *a, x, reads, ok, trades))
             })
         }
         ExprKind::Builtin(_, args) | ExprKind::ListLit(args) => all(args),
         ExprKind::New { fields, .. } => all(fields),
-        ExprKind::Variant { fields, .. } => fields.iter().all(|(_, a)| only(hir, body, *a, x, reads, ok)),
+        ExprKind::Variant { fields, .. } => fields.iter().all(|(_, a)| within(hir, body, *a, x, reads, ok, trades)),
         ExprKind::Unary(_, a)
         | ExprKind::Lift(a)
         | ExprKind::NonNull(a)
         | ExprKind::Upcast(a)
         | ExprKind::Downcast(a)
-        | ExprKind::Try(a) => only(hir, body, *a, x, reads, ok),
-        ExprKind::Cast { value, .. } | ExprKind::IsNull { value, .. } => only(hir, body, *value, x, reads, ok),
+        | ExprKind::Try(a) => within(hir, body, *a, x, reads, ok, trades),
+        ExprKind::Cast { value, .. } | ExprKind::IsNull { value, .. } => {
+            within(hir, body, *value, x, reads, ok, trades)
+        }
         ExprKind::Binary(_, a, b) | ExprKind::Logic(_, a, b) => {
-            only(hir, body, *a, x, reads, ok) && only(hir, body, *b, x, reads, ok)
+            within(hir, body, *a, x, reads, ok, trades) && within(hir, body, *b, x, reads, ok, trades)
         }
         ExprKind::Elvis { value, default } => {
-            only(hir, body, *value, x, reads, ok) && only(hir, body, *default, x, reads, ok)
+            within(hir, body, *value, x, reads, ok, trades) && within(hir, body, *default, x, reads, ok, trades)
         }
         ExprKind::If { cond, then, els } => {
-            only(hir, body, *cond, x, reads, ok)
-                && only(hir, body, *then, x, reads, ok)
-                && els.is_none_or(|e| only(hir, body, e, x, reads, ok))
+            within(hir, body, *cond, x, reads, ok, trades)
+                && within(hir, body, *then, x, reads, ok, trades)
+                && els.is_none_or(|e| within(hir, body, e, x, reads, ok, trades))
         }
-        ExprKind::While { cond, body: b } => only(hir, body, *cond, x, reads, ok) && only(hir, body, *b, x, reads, ok),
+        ExprKind::While { cond, body: b } => {
+            within(hir, body, *cond, x, reads, ok, trades) && within(hir, body, *b, x, reads, ok, trades)
+        }
         ExprKind::ForRange { var, start, end, body: b, .. } => {
             *var != x
-                && only(hir, body, *start, x, reads, ok)
-                && only(hir, body, *end, x, reads, ok)
-                && only(hir, body, *b, x, reads, ok)
+                && within(hir, body, *start, x, reads, ok, trades)
+                && within(hir, body, *end, x, reads, ok, trades)
+                && within(hir, body, *b, x, reads, ok, trades)
         }
         ExprKind::ForEach { var, list, body: b } => {
-            *var != x && only(hir, body, *list, x, reads, ok) && only(hir, body, *b, x, reads, ok)
+            *var != x && within(hir, body, *list, x, reads, ok, trades) && within(hir, body, *b, x, reads, ok, trades)
         }
-        ExprKind::Return(v) => v.is_none_or(|v| only(hir, body, v, x, reads, ok)),
+        ExprKind::Return(v) => v.is_none_or(|v| within(hir, body, v, x, reads, ok, trades)),
         ExprKind::Interp(parts) => parts.iter().all(|p| match p {
             InterpPart::Text(_) => true,
-            InterpPart::Expr(a) => only(hir, body, *a, x, reads, ok),
+            InterpPart::Expr(a) => within(hir, body, *a, x, reads, ok, trades),
         }),
         ExprKind::Block { stmts, tail } => {
             let target_is_x = |t: ExprId| matches!(body.expr(t).kind, ExprKind::Local(l) if l == x);
-            stmts.iter().all(|s| match s {
-                // Declared here: not the variable of the code around.
-                Stmt::Let { local, init } => *local != x && init.is_none_or(|e| only(hir, body, e, x, reads, ok)),
-                Stmt::Expr(e) => only(hir, body, *e, x, reads, ok),
-                Stmt::Use { .. } => false,
-                Stmt::Assign { target, value } | Stmt::CompoundAssign { target, value, .. } => {
-                    !target_is_x(*target)
-                        && only(hir, body, *target, x, reads, ok)
-                        && only(hir, body, *value, x, reads, ok)
+            let mut taken = 0;
+            stmts.iter().enumerate().all(|(i, s)| {
+                if i < taken {
+                    return true;
                 }
-            }) && tail.is_none_or(|t| only(hir, body, t, x, reads, ok))
+                if trades(&stmts[i..]) {
+                    taken = i + 3;
+                    return true;
+                }
+                match s {
+                    // Declared here: not the variable of the code around.
+                    Stmt::Let { local, init } => {
+                        *local != x && init.is_none_or(|e| within(hir, body, e, x, reads, ok, trades))
+                    }
+                    Stmt::Expr(e) => within(hir, body, *e, x, reads, ok, trades),
+                    Stmt::Use { .. } => false,
+                    Stmt::Assign { target, value } | Stmt::CompoundAssign { target, value, .. } => {
+                        !target_is_x(*target)
+                            && within(hir, body, *target, x, reads, ok, trades)
+                            && within(hir, body, *value, x, reads, ok, trades)
+                    }
+                }
+            }) && tail.is_none_or(|t| within(hir, body, t, x, reads, ok, trades))
         }
         _ => false,
     }

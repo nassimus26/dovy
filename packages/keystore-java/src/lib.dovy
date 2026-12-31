@@ -24,52 +24,50 @@ const JKS_KEY_OID = "1.3.6.1.4.1.42.2.17.1.1"
 const JCEKS_KEY_OID = "1.3.6.1.4.1.42.2.19.1"
 const BKS_KEY_OID = "1.2.840.113549.1.12.1.3"
 
+// A place in a store held in memory, or how many bytes: far below where a sum
+// of two could overflow.
+type Place = Int where it in 0..1099511627776
+
+// How many bytes `b` holds, checked here: `Bytes` does not say its bounds.
+@Suppress("unproved-condition")
+fun sizeOf(b: Bytes): Place = b.count
+
 // The bytes of a store, read big-endian as Java writes them.
 class Input(pub bytes: Bytes) {
-    pub var at: Int = 0
+    pub var at: Place = 0
+    let end: Place = sizeOf(bytes)
 
-    pub get done: Bool = at >= bytes.count
+    pub get done: Bool = at >= end
 
-    pub fun need(n: Int): Result<Unit, DerError> {
-        if n < 0 or at + n > bytes.count {
-            return Err(DerError(at, "the store ends early"))
+    // Where the next `n` bytes start; they are taken.
+    fun next(n: Int): Result<Place, DerError> {
+        let here = at
+        if n < 0 or n > end - here {
+            return Err(DerError(here, "the store ends early"))
         }
-        return Ok(())
+        at = here + n
+        return Ok(here)
     }
 
     pub fun byte(): Result<Int, DerError> {
-        need(1)?
-        let v = bytes.readU8(at)
-        at += 1
-        return Ok(v)
+        return Ok(bytes.readU8(next(1)?))
     }
 
     pub fun short(): Result<Int, DerError> {
-        need(2)?
-        let v = bytes.readU16(at, bigEndian = true)
-        at += 2
-        return Ok(v)
+        return Ok(bytes.readU16(next(2)?, bigEndian = true))
     }
 
     pub fun int(): Result<Int, DerError> {
-        need(4)?
-        let v = bytes.readU32(at, bigEndian = true)
-        at += 4
-        return Ok(v)
+        return Ok(bytes.readU32(next(4)?, bigEndian = true))
     }
 
     pub fun long(): Result<Int, DerError> {
-        need(8)?
-        let v = bytes.readI64(at, bigEndian = true)
-        at += 8
-        return Ok(v)
+        return Ok(bytes.readI64(next(8)?, bigEndian = true))
     }
 
     pub fun take(n: Int): Result<Bytes, DerError> {
-        need(n)?
-        let v = bytes.slice(at, at + n)
-        at += n
-        return Ok(v)
+        let here = next(n)?
+        return Ok(bytes.slice(here, here + n))
     }
 
     // Java's `writeUTF`: a 16-bit length, then the text.
@@ -390,8 +388,8 @@ fun utf16(password: String): Bytes {
     for ch in password.chars() {
         let c = Int(ch)
         let unit = if c > 0xFFFF { 0x3F } else { c }
-        out.add(u8(unit >> 8))
-        out.add(u8(unit & 255))
+        out.add(u8.wrapping(unit >> 8))
+        out.add(u8.wrapping(unit))
     }
     return Bytes.of(out)
 }

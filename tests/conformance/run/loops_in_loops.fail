@@ -1,0 +1,3 @@
+failure: index -1 is out of range for a list of 4
+  at outside  loops_in_loops.dovy:151
+  at main     loops_in_loops.dovy:204

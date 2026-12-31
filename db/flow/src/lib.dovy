@@ -77,9 +77,9 @@ pub fun backend<S: Store>(store: S): Backend = Backend(
         // runs the step again and looks further.
         let runs = Found<Int>(0)
         stepped<S, List<Claimed>>(store, [], false) { kv, out ->
-            let before = runs.get()
+            let before = min(runs.get(), 8)
             runs.set(before + 1)
-            let got = Queue(queue).claim(kv, __wallNanos(), lease.nanos, limit, spread = if before < 8 { before } else { 8 })?
+            let got = Queue(queue).claim(kv, __wallNanos(), lease.nanos, limit, spread = before)?
             out.set(got.map { claimed(it) })
             Ok(Unit)
         }
@@ -98,7 +98,7 @@ pub fun backend<S: Store>(store: S): Backend = Backend(
         Ok(Unit)
     } },
     giveBack = { c, delay, error, count -> stepped<S, Bool>(store, false, true) { kv, out ->
-        out.set(Queue(c.queue).giveBack(kv, held(c), __wallNanos() + delay.nanos, error, count)?)
+        out.set(Queue(c.queue).giveBack(kv, held(c), __wallNanos().saturatingAdd(delay.nanos), error, count)?)
         Ok(Unit)
     } },
     kill = { c, error -> stepped<S, Bool>(store, false, true) { kv, out ->
@@ -146,7 +146,7 @@ fun waitFor<S: Store>(store: S, queue: String, most: Duration) {
     match store.awaitJob(queue, most) {
         // A job due already, though the claim before this found none to
         // take: another transaction has it. Leave it a moment.
-        Ok(due) -> if due and __monotonicNanos() - start < 1000000 { sleep(1ms) }
+        Ok(due) -> if due and __monotonicNanos().saturatingSub(start) < 1000000 { sleep(1ms) }
         Err(_) -> sleep(if most.nanos > 200000000 { 200ms } else { most })
     }
 }

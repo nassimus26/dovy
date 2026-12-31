@@ -663,7 +663,7 @@ pub fun format(interp: Interp, a: List<LuaValue>): Result<Bytes, LuaError> {
                 body = intText(Int((checkNum(a, ai, "format")?).trunc()), 10, false)
             }
             99 -> {
-                body = Bytes([u8(checkInt(a, ai, "format")? & 255)]).decodeUtf8() ?? ""
+                body = Bytes([u8.wrapping(checkInt(a, ai, "format")?)]).decodeUtf8() ?? ""
             }
             120 | 88 | 111 -> {
                 let v = Int((checkNum(a, ai, "format")?).trunc())

@@ -227,8 +227,8 @@ internal shared class SegmentCache(internal budget: Int = 67108864) {
         items[key] = b
         order.add(key)
         held += b.count
-        while held > budget and not order.isEmpty {
-            let old = order[0]
+        while held > budget {
+            let old = order.first ?? break
             order = order.drop(1)
             held -= (items[old]?.count ?? 0)
             _ = items.remove(old)
@@ -262,17 +262,19 @@ internal fun loadSegment(b: Broker, topic: String, partition: Int, s: Segment): 
 
 // The base offset, last offset and newest timestamp of each batch of
 // `batches`, with where it starts and its size.
-internal value BatchSpan(internal at: Int, internal size: Int, internal base: Int, internal last: Int, internal maxTimestamp: Int)
+internal value BatchSpan(internal at: Place, internal size: BatchSize, internal base: Int, internal last: Int, internal maxTimestamp: Int)
 
 internal fun spansOf(batches: Bytes): List<BatchSpan> {
     var out = List<BatchSpan>()
-    var at = 0
-    while at + 61 <= batches.count {
+    let end = sizeOf(batches)
+    var at: Place = 0
+    while end - at >= 61 {
         let base = batches.readI64(at, true)
-        let size = 12 + batches.readI32(at + 8, true)
-        if size < 61 or at + size > batches.count {
+        let length = batches.readI32(at + 8, true)
+        if length < 49 or length > end - at - 12 {
             break
         }
+        let size = 12 + length
         let last = base + batches.readI32(at + 23, true)
         out.add(BatchSpan(at, size, base, last, batches.readI64(at + 35, true)))
         at += size

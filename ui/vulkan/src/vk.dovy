@@ -819,6 +819,7 @@ internal const FORMAT_R32G32B32A32_SFLOAT: u32 = 109
 internal class Raw(internal let size: Int) {
     internal let at: Ptr<u8> = unsafe { calloc(u64(max(size, 8)), 1) ?? fail("out of memory") }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun u32At(off: Int, v: u32): Raw {
         unsafe {
             at.offset(off).cast<u32>().write(v)
@@ -826,6 +827,8 @@ internal class Raw(internal let size: Int) {
         return self
     }
 
+    @Suppress("unproved-condition") // Checked: what Vulkan is given fits its 32 bits.
+    @NoAlloc @NoSuspend
     internal fun i32At(off: Int, v: Int): Raw {
         unsafe {
             at.offset(off).cast<i32>().write(i32(v))
@@ -833,6 +836,7 @@ internal class Raw(internal let size: Int) {
         return self
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun u64At(off: Int, v: u64): Raw {
         unsafe {
             at.offset(off).cast<u64>().write(v)
@@ -840,6 +844,7 @@ internal class Raw(internal let size: Int) {
         return self
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun f32At(off: Int, v: f32): Raw {
         unsafe {
             at.offset(off).cast<f32>().write(v)
@@ -847,6 +852,7 @@ internal class Raw(internal let size: Int) {
         return self
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun ptrAt(off: Int, p: Ptr<u8>?): Raw {
         unsafe {
             at.offset(off).cast<Ptr<u8>?>().write(p)
@@ -854,10 +860,13 @@ internal class Raw(internal let size: Int) {
         return self
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun readU32(off: Int): u32 = unsafe { at.offset(off).cast<u32>().read() }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun readU64(off: Int): u64 = unsafe { at.offset(off).cast<u64>().read() }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun release() {
         unsafe {
             free(at)
@@ -867,10 +876,12 @@ internal class Raw(internal let size: Int) {
 
 /// A Vulkan call that failed, with its result code.
 pub class VulkanError(pub call: String, pub code: Int) {
+    @NoFail @NoSuspend
     pub fun show(): String = if code == -1 then call else "$call failed with VkResult $code"
 }
 
 // Fails with the call's name unless it returned VK_SUCCESS.
+@NoFail @NoSuspend
 internal fun check(call: String, result: c.Int): Result<Unit, VulkanError> =
     if Int(result) == 0 then Ok(()) else Err(VulkanError(call, Int(result)))
 

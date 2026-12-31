@@ -99,7 +99,7 @@ internal const INSPECT_PAD: Color = Color(46, 160, 67, 255)
 
 extend Window {
     // The type of element `e`, as the inspector names it.
-    internal fun inspectType(e: u32): String {
+    internal fun inspectType(e: Element): String {
         let m = modsOf(e)
         if m != null and m.component != "" {
             return m.component
@@ -109,7 +109,7 @@ extend Window {
                 return name
             }
         }
-        return match arena.kind[Int(e)] {
+        return match arena.kind(e) {
             K_ROOT      -> "Window"
             K_SPACER    -> "Spacer"
             K_GROUP     -> "Group"
@@ -123,15 +123,15 @@ extend Window {
     }
 
     // The component element `e` is the root of, or "".
-    internal fun inspectComponent(e: u32): String {
-        let sc = scopes[Int(arena.scope[Int(e)])] ?? return ""
-        if arena.parent[Int(e)] != sc.parentEl or sc.name == "" {
+    internal fun inspectComponent(e: Element): String {
+        let sc = scopeKept(arena.scope(e)) ?? return ""
+        if arena.parent(e) != sc.parentEl or sc.name == "" {
             return ""
         }
         return sc.name.split(".").last ?? sc.name
     }
 
-    internal fun inspectNode(e: u32, depth: Int): InspectNode {
+    internal fun inspectNode(e: Element, depth: Int): InspectNode {
         let m = modsOf(e)
         let pad = if m == null then Insets() else Insets(m.padT, m.padR, m.padB, m.padL)
         return InspectNode(
@@ -154,17 +154,17 @@ extend Window {
     }
 
     // The scope element `e` is the root of, if any.
-    internal fun rootScopeOf(e: u32): Scope? {
-        let sc = scopes[Int(arena.scope[Int(e)])] ?? return null
-        if arena.parent[Int(e)] != sc.parentEl or sc.name == "" {
+    internal fun rootScopeOf(e: Element): Scope? {
+        let sc = scopeKept(arena.scope(e)) ?? return null
+        if arena.parent(e) != sc.parentEl or sc.name == "" {
             return null
         }
         return sc
     }
 
-    internal fun inspectRuns(e: u32): Int = rootScopeOf(e)?.runs ?? 0
+    internal fun inspectRuns(e: Element): Int = rootScopeOf(e)?.runs ?? 0
 
-    internal fun inspectStates(e: u32): List<String> {
+    internal fun inspectStates(e: Element): List<String> {
         let sc = rootScopeOf(e) ?? return []
         var out: List<String> = []
         for slot in sc.slots {
@@ -178,11 +178,11 @@ extend Window {
 
     // The frames painted while `e`'s component was shown: the window's
     // painted frames since the component was made, its first included.
-    internal fun inspectRedraws(e: u32): Int {
+    internal fun inspectRedraws(e: Element): Int {
         if isHidden(e) {
             return 0
         }
-        let sc = scopes[Int(arena.scope[Int(e)])] ?? return 0
+        let sc = scopeKept(arena.scope(e)) ?? return 0
         return max(0, self.paintCount - sc.bornAt + 1)
     }
 
@@ -197,12 +197,12 @@ extend Window {
         return out
     }
 
-    internal fun inspectInto(e: u32, depth: Int, out: inout List<InspectNode>) {
+    internal fun inspectInto(e: Element, depth: Int, out: inout List<InspectNode>) {
         out.add(self.inspectNode(e, depth))
-        var c = arena.first[Int(e)]
+        var c: Element = arena.first(e)
         while c != 0 {
             self.inspectInto(c, depth + 1, &out)
-            c = arena.next[Int(c)]
+            c = arena.next(c)
         }
     }
 
@@ -215,7 +215,7 @@ extend Window {
 
     internal fun inspectPointNow(x: f32, y: f32): InspectNode? {
         let traps = openTraps()
-        var tops: List<u32> = []
+        var tops: List<Element> = []
         var i = traps.count - 1
         while i >= 0 {
             tops.add(traps[i])
@@ -233,7 +233,7 @@ extend Window {
         return null
     }
 
-    internal fun deepestAt(e: u32, x: f32, y: f32): u32 {
+    internal fun deepestAt(e: Element, x: f32, y: f32): Element {
         if isHidden(e) {
             return 0
         }
@@ -241,11 +241,11 @@ extend Window {
         if x < b.x or y < b.y or x >= b.x + b.w or y >= b.y + b.h {
             return 0
         }
-        var kids: List<u32> = []
-        var c = arena.first[Int(e)]
+        var kids: List<Element> = []
+        var c: Element = arena.first(e)
         while c != 0 {
             kids.add(c)
-            c = arena.next[Int(c)]
+            c = arena.next(c)
         }
         var k = kids.count - 1
         while k >= 0 {
@@ -258,12 +258,12 @@ extend Window {
         return e
     }
 
-    internal fun depthOf(e: u32): Int {
+    internal fun depthOf(e: Element): Int {
         var d = 0
-        var p = arena.parent[Int(e)]
+        var p: Element = arena.parent(e)
         while p != 0 {
             d += 1
-            p = arena.parent[Int(p)]
+            p = arena.parent(p)
         }
         return d
     }
@@ -280,7 +280,7 @@ extend Window {
                 if not inspecting {
                     inspected = null
                 }
-                repaints += 1
+                needsPaint()
                 return true
             }
             else -> {}
@@ -291,13 +291,13 @@ extend Window {
         match event {
             InputEvent.PointerMove(x, y) -> {
                 inspected = self.inspectPointNow(x, y)?.handle
-                repaints += 1
+                needsPaint()
                 return true
             }
             InputEvent.PointerDown(x, y) -> {
                 let n = self.inspectPointNow(x, y)
                 inspected = n?.handle
-                repaints += 1
+                needsPaint()
                 if n != null {
                     let told: (InspectNode) -> Unit = onInspect ?? { _ -> }
                     told(n)
@@ -309,7 +309,7 @@ extend Window {
             InputEvent.KeyDown(k, _) if k == Key.Escape -> {
                 inspecting = false
                 inspected = null
-                repaints += 1
+                needsPaint()
                 return true
             }
             else -> return false
@@ -380,10 +380,10 @@ extend Window {
         }
         let i = parts[0].toInt() ?? return null
         let g = parts[1].toInt() ?? return null
-        if i <= 0 or i >= arena.gen.count or Int(arena.gen[i]) != g {
+        if i <= 0 or i > arena.slots or Int(arena.gen(Element(i))) != g {
             return null
         }
-        return self.handle(u32(i))
+        return self.handle(Element(i))
     }
 
     internal fun inspectToJson(): String {

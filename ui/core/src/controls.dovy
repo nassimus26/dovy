@@ -65,10 +65,10 @@ internal fun control(
 ): ControlProps {
     let w = win()
     let e = w.emit(K_CONTROL, modifier, site)
-    let found = w.controls.find(w.arena.props[Int(e)])
+    let found = w.controls.find(w.arena.props(e))
     var p = ControlProps(style, label, enabled)
     if found == null {
-        w.arena.props[Int(e)] = w.controls.put(p)
+        w.arena.setProps(e, w.controls.put(p))
     } else {
         found.style = style
         found.label = label
@@ -189,8 +189,27 @@ pub fun Link(
     p.onClick = onClick
 }
 
+// The item after `i` of `n`, and the one before it: round from the last to
+// the first and back.
+@NoFail @NoAlloc @NoSuspend
+internal fun itemAfter(i: Int, n: Int): Int
+    requires n >= 1
+    ensures 0 <= result and result < n
+{
+    return if i >= 0 and i < n - 1 then i + 1 else 0
+}
+
+@NoFail @NoAlloc @NoSuspend
+internal fun itemBefore(i: Int, n: Int): Int
+    requires n >= 1
+    ensures 0 <= result and result < n
+{
+    return if i >= 1 and i < n then i - 1 else n - 1
+}
+
 extend Window {
-    internal fun controlRole(e: u32): Role = match controls.get(arena.props[Int(e)]).style {
+    @NoAlloc @NoSuspend
+    internal fun controlRole(e: Element): Role = match controls.get(arena.props(e)).style {
         C_SWITCH   -> Role.Switch
         C_SLIDER   -> Role.Slider
         C_RADIO    -> Role.Radio
@@ -220,8 +239,9 @@ extend Window {
     }
 
     // Whether a control is on: a switch on, a radio or tab chosen.
-    internal fun controlChecked(e: u32): Bool? {
-        let p = controls.get(arena.props[Int(e)])
+    @NoAlloc @NoSuspend
+    internal fun controlChecked(e: Element): Bool? {
+        let p = controls.get(arena.props(e))
         if p.style == C_SWITCH or p.style == C_CHIP {
             return (p.flag ?? fail("a switch without state")).peek()
         }
@@ -232,8 +252,9 @@ extend Window {
     }
 
     // A slider's or a progress bar's value.
-    internal fun controlValue(e: u32): f64? {
-        let p = controls.get(arena.props[Int(e)])
+    @NoAlloc @NoSuspend
+    internal fun controlValue(e: Element): f64? {
+        let p = controls.get(arena.props(e))
         if p.style == C_SLIDER {
             return (p.number ?? fail("a slider without state")).peek()
         }
@@ -244,8 +265,8 @@ extend Window {
     }
 
     // Sets a slider's value, kept in its range and on its steps.
-    internal fun setControlValue(e: u32, v: f64) {
-        let p = controls.get(arena.props[Int(e)])
+    internal fun setControlValue(e: Element, v: f64) {
+        let p = controls.get(arena.props(e))
         let s = p.number ?? return
         var x = clamp(v, p.low, p.high)
         if p.step > 0 {
@@ -259,11 +280,11 @@ extend Window {
 
     // Chooses the radio or tab at `index` among the siblings of `e`, and
     // focuses it.
-    internal fun chooseSibling(e: u32, index: Int) {
-        let parent = arena.parent[Int(e)]
+    internal fun chooseSibling(e: Element, index: Int) {
+        let parent = arena.parent(e)
         for c in arena.children(parent) {
-            if arena.kind[Int(c)] == K_CONTROL {
-                let q = controls.get(arena.props[Int(c)])
+            if arena.kind(c) == K_CONTROL {
+                let q = controls.get(arena.props(c))
                 if q.index == index {
                     (q.choice ?? fail("a choice without state")).value = index
                     focusElement(c, true)
@@ -273,18 +294,20 @@ extend Window {
         }
     }
 
-    internal fun siblingCount(e: u32): Int {
+    internal fun siblingCount(e: Element): Int
+        ensures result >= 1
+    {
         var n = 0
-        for c in arena.children(arena.parent[Int(e)]) {
-            if arena.kind[Int(c)] == K_CONTROL {
+        for c in arena.children(arena.parent(e)) {
+            if arena.kind(c) == K_CONTROL {
                 n += 1
             }
         }
-        return n
+        return max(1, n)
     }
 
-    internal fun activateControl(e: u32) {
-        let p = controls.get(arena.props[Int(e)])
+    internal fun activateControl(e: Element) {
+        let p = controls.get(arena.props(e))
         focusElement(e, false)
         if p.style == C_SWITCH or p.style == C_CHIP {
             let f = p.flag ?? return
@@ -308,8 +331,8 @@ extend Window {
     }
 
     // The keys a focused control handles itself.
-    internal fun controlKey(e: u32, k: Key): Bool {
-        let p = controls.get(arena.props[Int(e)])
+    internal fun controlKey(e: Element, k: Key): Bool {
+        let p = controls.get(arena.props(e))
         if not isEnabled(e) {
             return false
         }
@@ -357,9 +380,9 @@ extend Window {
             let back = if rtl then Key.Right else Key.Left
             var to = -1
             if k == forward or (k == Key.Down and p.style == C_RADIO) {
-                to = (p.index + 1) % n
+                to = itemAfter(p.index, n)
             } else if k == back or (k == Key.Up and p.style == C_RADIO) {
-                to = (p.index + n - 1) % n
+                to = itemBefore(p.index, n)
             } else if k == Key.Home {
                 to = 0
             } else if k == Key.End {
@@ -374,8 +397,8 @@ extend Window {
         return false
     }
 
-    internal fun measureControl(e: u32, c: Constraints): Size {
-        let p = controls.get(arena.props[Int(e)])
+    internal fun measureControl(e: Element, c: Constraints): Size {
+        let p = controls.get(arena.props(e))
         if p.style >= C_TABLE_ROW {
             return self.measureTablePart(e, p, c)
         }
@@ -396,8 +419,8 @@ extend Window {
         }
     }
 
-    internal fun paintControl(e: u32, b: Rect, ops: inout List<Op>) {
-        let p = controls.get(arena.props[Int(e)])
+    internal fun paintControl(e: Element, b: Rect, ops: inout List<Op>) {
+        let p = controls.get(arena.props(e))
         let pal = palette()
         let enabled = isEnabled(e)
         let ink = if enabled then pal.ink else pal.muted
@@ -479,14 +502,14 @@ extend Window {
 
 extend Window {
     // Every element under `e`, `e` included, in tree order.
-    internal fun descendantsOf(e: u32): List<u32> {
-        var out: List<u32> = [e]
+    internal fun descendantsOf(e: Element): List<Element> {
+        var out: List<Element> = [e]
         var i = 0
         while i < out.count {
-            var c = arena.first[Int(out[i])]
+            var c: Element = arena.first(out[i])
             while c != 0 {
                 out.add(c)
-                c = arena.next[Int(c)]
+                c = arena.next(c)
             }
             i += 1
         }

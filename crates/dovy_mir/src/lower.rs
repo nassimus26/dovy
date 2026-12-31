@@ -32,12 +32,15 @@ mod lazy;
 mod lending;
 mod list;
 mod marks;
+mod nest;
 mod range;
 mod rc;
 mod reduce;
+mod rooms;
 mod settled;
 mod simd;
 mod small;
+mod stepped;
 mod string;
 mod task;
 mod texts;
@@ -245,6 +248,7 @@ pub fn lower_for(
             let owners = crate::moved::owners(&func);
             crate::opt::moves(&mut func);
             crate::moved::last_uses(&l.program, &mut func, owners);
+            crate::taken::taken(&mut func);
         }
         l.program.functions.push(func);
     }
@@ -1814,6 +1818,9 @@ struct FnLower<'l, 'a> {
     /// may let go of the object it is in: that object is held until the end
     /// of the statement. `Some(true)` when variables may change too.
     holding: Option<bool>,
+    /// The variables of loops whose lists take the blocks that the turn
+    /// before left ([`rooms`]).
+    rooms: HashMap<LocalId, Vec<rooms::Room>>,
     /// The locals holding cells this function owns.
     cell_locals: HashSet<LocalId>,
     /// The failure handlers made so far, by the ownership state they
@@ -1837,6 +1844,18 @@ struct FnLower<'l, 'a> {
     /// The range of the elements of the function's local lists of `Int`,
     /// computed when first asked for (`range`).
     elem_ranges: Option<HashMap<hir::LocalId, (i64, i64)>>,
+    /// The intervals of its `Int` locals, for loops that only fill lists,
+    /// found when first asked for; `None` inside when there are none.
+    ranges: Option<Option<range::Analysis<'a>>>,
+    /// The lists that trade places in a loop around and are each their
+    /// block's only user in it, and how many there were before each loop
+    /// (`inplace`).
+    alone: Vec<hir::LocalId>,
+    alone_before: Vec<usize>,
+    /// While a loop is written twice for the loops inside it (`nest`), and
+    /// in the copy where they are proven in range, their accesses.
+    nested: bool,
+    trusted: Vec<ExprId>,
     /// The count of each list parameter the function never reassigns,
     /// read once at entry: its block is shared with the caller, so nothing
     /// changes it in place while the function runs (copy on write), and
@@ -1875,6 +1894,9 @@ struct FnLower<'l, 'a> {
     /// The receiver of the call that the statement being lowered is: its
     /// result is dropped.
     dropped: Option<ExprId>,
+    /// The block, `if` or `match` evaluated next whose value is dropped, and
+    /// so that of what it ends with ([`Self::unread`]).
+    unread: Option<ExprId>,
     /// The `s + x` whose result goes back into the local `s`, a String:
     /// its text may be joined in the room left in `s`'s block.
     growing: Option<ExprId>,
@@ -2044,11 +2066,17 @@ impl<'l, 'a> FnLower<'l, 'a> {
             handlers: Default::default(),
             in_handler: false,
             uses: HashMap::new(),
+            rooms: HashMap::new(),
             forced_unwind: None,
             stage_by_stage: Vec::new(),
             viewed: None,
             reached: HashMap::new(),
             elem_ranges: None,
+            ranges: None,
+            alone: Vec::new(),
+            alone_before: Vec::new(),
+            nested: false,
+            trusted: Vec::new(),
             list_counts: HashMap::new(),
             texts: HashSet::new(),
             text_data: HashMap::new(),
@@ -2063,6 +2091,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             lent_result: false,
             asks_lent: false,
             dropped: None,
+            unread: None,
             growing: None,
             read_only: None,
             grow: false,
@@ -2202,6 +2231,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             f.counters = f.bounded_counters();
             f.close_once();
+            if f.func.ret_local.is_none() && !f.lent_result {
+                f.unread(root);
+            }
             let v = if f.lent_result { f.borrow_value(root) } else { f.expr(root) };
             // The implicit return stops at the end of the body.
             f.loc = f.l.end_loc(f.body.expr(root).span);
@@ -2752,6 +2784,16 @@ impl<'l, 'a> FnLower<'l, 'a> {
         (alone && self.l.managed(elem)).then_some((r, index))
     }
 
+    /// Whether `v`, the value of `e` in memory, is or is part of a variable
+    /// of this function that nothing reassigns: it is there unchanged until
+    /// a call that is given it returns, whatever the call changes.
+    fn stays_put(&self, v: Val, mut e: ExprId) -> bool {
+        while let ExprKind::Field { base, .. } = self.body.expr(e).kind {
+            e = base;
+        }
+        matches!(v, Val::Mem(p) if matches!(p.base, Base::Local(_))) && self.unchanging_local(e)
+    }
+
     fn snapshot(&mut self, v: Val) -> Val {
         match v {
             Val::Op(Operand::Copy(p)) if !self.is_temp(p) => {
@@ -2852,6 +2894,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ExprKind::Call { .. } if let Some(v) = self.known_lane(e) => v,
             ExprKind::Call { .. } if let Some(v) = self.set_in_place(e) => v,
             ExprKind::Call { .. } if let Some(v) = self.load_in_place(e) => v,
+            ExprKind::Call { .. } if let Some(v) = self.swap_in_place(e) => v,
+            ExprKind::Call { .. } if let Some(v) = self.array_in_place(e) => v,
             ExprKind::Call { receiver: Some(r), args, .. } if self.known_get(e).is_some() => {
                 // `xs[i]` on a list parameter whose count was read at entry:
                 // checked against that count, then read in place.
@@ -2905,7 +2949,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             ExprKind::New { adt, fields } => self.new_instance(*adt, ty, fields),
             ExprKind::Variant { adt, variant, fields } => self.variant(e, *adt, ty, *variant, fields),
-            ExprKind::Match { scrutinee, arms } => self.match_expr(ty, *scrutinee, arms),
+            ExprKind::Match { scrutinee, arms } => {
+                let ty = if self.is_unread(e) { Ty::Unit } else { ty };
+                self.match_expr(ty, *scrutinee, arms)
+            }
             ExprKind::Lift(x) => {
                 let v = self.expr(*x);
                 self.wrap(v, ty)
@@ -2980,7 +3027,12 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.for_each(var, list, body);
                 Val::None
             }
+            ExprKind::Block { stmts, tail } if let Some(stepped) = self.stepped(stmts, *tail) => {
+                self.stepped_loop(&stepped);
+                Val::None
+            }
             ExprKind::Block { stmts, tail } => {
+                let unread = self.is_unread(e);
                 self.open_scope();
                 let stmts = if self.skip_last == Some(e) { &stmts[..stmts.len() - 1] } else { &stmts[..] };
                 let mut left = stmts;
@@ -2997,16 +3049,21 @@ impl<'l, 'a> FnLower<'l, 'a> {
                         self.open_temps();
                         self.change_element(&change);
                         self.close_temps();
-                        3
+                        change.count()
                     } else {
                         self.stmt(s);
                         1
                     };
                     left = &left[done..];
                 }
-                let v = match tail {
-                    Some(t) => self.expr(*t),
-                    None => Val::None,
+                let (v, ty) = match tail {
+                    Some(t) if unread => {
+                        self.unread(*t);
+                        self.expr(*t);
+                        (Val::None, Ty::Unit)
+                    }
+                    Some(t) => (self.expr(*t), ty),
+                    None => (Val::None, ty),
                 };
                 if self.body.root == Some(e) && self.is_entry() {
                     // What is left of the program is the release of
@@ -3015,16 +3072,25 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 }
                 self.close_scope(v, ty)
             }
-            ExprKind::If { cond, then, els } => self.if_expr(ty, *cond, *then, *els),
+            ExprKind::If { cond, then, els } => {
+                let ty = if self.is_unread(e) { Ty::Unit } else { ty };
+                self.if_expr(ty, *cond, *then, *els)
+            }
             ExprKind::While { cond, body } => {
                 if self.always(*cond, false) {
                     // No turn is ever made.
-                } else if let Some(plan) = self.small_loop(*cond, *body) {
-                    self.small_while(&plan, *cond, *body);
-                } else if let Some(counted) = self.counted_while(*cond, *body) {
-                    self.counted_loop(&counted, *cond, *body);
                 } else {
-                    self.plain_while(*cond, *body);
+                    let rooms = self.open_rooms(*body);
+                    if let Some(plan) = self.small_loop(*cond, *body) {
+                        self.small_while(&plan, *cond, *body);
+                    } else if let Some(counted) = self.counted_while(*cond, *body) {
+                        self.counted_loop(&counted, *cond, *body);
+                    } else {
+                        self.plain_while(*cond, *body);
+                    }
+                    if rooms {
+                        self.close_rooms();
+                    }
                 }
                 Val::None
             }
@@ -3039,11 +3105,19 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 }
             }
             ExprKind::ForEach { var, list, body } => {
+                let rooms = self.open_rooms(*body);
                 self.for_each(*var, *list, *body);
+                if rooms {
+                    self.close_rooms();
+                }
                 Val::None
             }
             ExprKind::ForRange { var, start, end, inclusive, body } => {
+                let rooms = self.open_rooms(*body);
                 self.for_range(*var, *start, *end, *inclusive, *body);
+                if rooms {
+                    self.close_rooms();
+                }
                 Val::None
             }
             ExprKind::Return(value) => {
@@ -3076,9 +3150,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ExprKind::Break(n) | ExprKind::Continue(n) => {
                 let at = self.loops.len().checked_sub(1 + *n as usize).expect("checked: inside the loop named");
                 let lp = self.loops[at];
-                let target = if matches!(self.body.expr(e).kind, ExprKind::Break(_)) { lp.brk } else { lp.cont };
+                let again = matches!(self.body.expr(e).kind, ExprKind::Continue(_));
+                let target = if again { lp.cont } else { lp.brk };
                 self.wait_tasks(lp.scopes);
-                self.unwind(lp.temps, lp.scopes);
+                self.unwind_to(lp.temps, lp.scopes, again);
                 self.term(Terminator::Goto(target));
                 Val::None
             }
@@ -3151,6 +3226,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.loops.push(Loop { cont, brk, temps: self.owned.len(), scopes: self.scopes.len() });
         self.poll();
         self.open_temps();
+        self.unread(body);
         self.expr(body);
         self.close_temps();
         self.loops.pop();
@@ -3622,10 +3698,15 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let apart = closed && !has_inout && by_ref && receiver.is_some_and(|r| self.apart(r, &exprs));
         let vals = self.eval_args_to(&exprs, Some((by_ref || has_inout) && !apart), closed);
         // The callee may change the storage it is given: every other
-        // argument is its own copy.
-        let vals: Vec<Val> = if has_inout { vals.into_iter().map(|v| self.snapshot(v)).collect() } else { vals };
-        let vals: Vec<Val> =
-            if element.is_some() { vals.into_iter().map(|v| self.snapshot(v)).collect() } else { vals };
+        // argument is its own copy, unless nothing can change it.
+        let vals: Vec<Val> = if has_inout || element.is_some() {
+            vals.into_iter()
+                .zip(&exprs)
+                .map(|(v, e)| if self.stays_put(v, *e) { v } else { self.snapshot(v) })
+                .collect()
+        } else {
+            vals
+        };
         if let Some((at, path, indices)) = element {
             operands[at] = self.path_slot(&path, &indices, holding).expect("lists take space");
         }
@@ -4469,7 +4550,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let body = self.new_block();
                 self.term_to(Terminator::Branch { cond: c, then: body, els: next }, body);
             }
-            self.branch_into(result, ty, |f| f.expr(arm.body));
+            self.branch(result, ty, arm.body);
             self.term_to(Terminator::Goto(join), next);
         }
         // Checked: some arm always matches.
@@ -5235,6 +5316,16 @@ impl<'l, 'a> FnLower<'l, 'a> {
         }
     }
 
+    /// The branch `e` of an `if` or a `match` of type `ty`, into `result`.
+    fn branch(&mut self, result: Option<Place>, ty: Ty, e: ExprId) {
+        self.branch_into(result, ty, |f| {
+            if result.is_none() {
+                f.unread(e);
+            }
+            f.expr(e)
+        });
+    }
+
     fn if_expr(&mut self, ty: Ty, cond: ExprId, then: ExprId, els: Option<ExprId>) -> Val {
         // A condition known for this instance: only the branch taken is
         // lowered, so that what the other one calls is not made an
@@ -5243,9 +5334,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
         if let Some(known) = self.decided(cond) {
             let result = self.l.mty(ty).map(|t| self.temp(t));
             if known {
-                self.branch_into(result, ty, |f| f.expr(then));
+                self.branch(result, ty, then);
             } else if let Some(e) = els {
-                self.branch_into(result, ty, |f| f.expr(e));
+                self.branch(result, ty, e);
             }
             let v = self.result_of(result);
             return self.own(v, ty);
@@ -5254,10 +5345,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let result = self.l.mty(ty).map(|t| self.temp(t));
         let (tb, eb, join) = (self.new_block(), self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: c, then: tb, els: eb }, tb);
-        self.branch_into(result, ty, |f| f.expr(then));
+        self.branch(result, ty, then);
         self.term_to(Terminator::Goto(join), eb);
         if let Some(e) = els {
-            self.branch_into(result, ty, |f| f.expr(e));
+            self.branch(result, ty, e);
         }
         self.term_to(Terminator::Goto(join), join);
         let v = self.result_of(result);
@@ -5290,11 +5381,34 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let site = self.site(start);
         let plan = self.affine_plan(var, Some(start), end, body, None, inclusive);
         if plan.is_empty() {
-            self.range_loop(i, last, num, site, inclusive, 1, body);
+            let nest = if ty == Ty::INT { self.nest(var, body) } else { None };
+            if let Some(nest) = nest {
+                let first = self.compute(mty, Rvalue::Use(Operand::Copy(i)));
+                let mut end = self.compute(mty, Rvalue::Use(Operand::Copy(last)));
+                if !inclusive {
+                    let none = self.l.program.add_data(Vec::new());
+                    let one = self.int(1, mty);
+                    end = self.compute(mty, Rvalue::Bin(BinOp::SubWrap, num, end, one, none));
+                }
+                let ok = self.nest_test(&nest, var, first, end);
+                self.nest_twice(nest, ok, &mut |f| f.range_loop(i, last, num, site, inclusive, 1, body));
+            } else {
+                self.range_loop(i, last, num, site, inclusive, 1, body);
+            }
+        } else if self.trusts(&plan) {
+            self.trusted_loop(
+                &plan,
+                var,
+                i,
+                last,
+                &mut |f| f.range_loop(i, last, num, site, inclusive, 1, body),
+                inclusive,
+            );
         } else {
             // The loop twice: without the index checks a test before it
             // proves, and as written for when the test does not hold.
-            let (ok, proven) = self.affine_begin(&plan, i, last, inclusive);
+            let end_in = self.expr_span(end);
+            let (ok, proven) = self.affine_begin(&plan, (var, i), (last, end_in), inclusive);
             let (fast, slow, done) = (self.new_block(), self.new_block(), self.new_block());
             self.term_to(Terminator::Branch { cond: ok, then: fast, els: slow }, fast);
             let outer = std::mem::replace(&mut self.proven, proven);
@@ -5321,24 +5435,33 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let restore = self.begin_in_place(&[body], &[]);
         let e = self.op(e, MTy::I64);
         let last = self.temp(MTy::I64);
-        let mut inside = self.int(1, MTy::I8);
+        let mut last_in = self.expr_span(end);
         if let Some((width, _)) = wide {
             let site = self.l.program.add_data(Vec::new());
             let less = self.int(width - 1, MTy::I64);
             self.assign(last, Rvalue::Bin(BinOp::SubWrap, num, e, less, site));
-            self.small(e, &mut inside);
-            self.small(Operand::Copy(i), &mut inside);
+            let less = i128::from(width - 1);
+            last_in = (last_in.0 - less, last_in.1 - less);
         } else {
             self.assign(last, Rvalue::Use(e));
         }
         let site = self.site(cond);
-        let (mut ok, proven) = self.affine_begin(plan, i, last, false);
-        if wide.is_some() {
-            let byte = Num::Int { bits: 8, signed: false };
-            let site = self.l.program.add_data(Vec::new());
-            ok = self.compute(MTy::I8, Rvalue::Bin(BinOp::And, byte, ok, inside, site));
+        if self.trusts(plan) {
+            let outer_skip = self.skip_last.replace(body);
+            let by = wide.map_or(1, |w| w.1);
+            self.trusted_loop(plan, var, i, last, &mut |f| f.range_loop(i, last, num, site, false, by, body), false);
+            self.skip_last = outer_skip;
+            self.end_in_place(restore);
+            return;
         }
-        let (fast, slow, done) = (self.new_block(), self.new_block(), self.new_block());
+        // Where `end` is so low that `last` wrapped, it is above every count,
+        // and the tests, which ask of some index that follows `j` that
+        // `last` is not, send it to the loop as written. Below `last`, `j`
+        // is then far from the end of `Int` too.
+        let none = self.if_a_turn(i, last);
+        let (ok, proven) = self.affine_begin(plan, (var, i), (last, last_in), false);
+        let (fast, other) = (self.new_block(), self.new_block());
+        let (slow, done) = if wide.is_some() { (none, other) } else { (other, none) };
         self.term_to(Terminator::Branch { cond: ok, then: fast, els: slow }, fast);
         let outer_skip = self.skip_last.replace(body);
         let outer = std::mem::replace(&mut self.proven, proven);
@@ -5355,6 +5478,54 @@ impl<'l, 'a> FnLower<'l, 'a> {
         }
         self.term_to(Terminator::Goto(done), done);
         self.end_in_place(restore);
+    }
+
+    /// The loop that `write` makes, its accesses proven in range before a
+    /// loop around it (`nest`).
+    fn trusted_loop(
+        &mut self,
+        plan: &[affine::Access],
+        var: hir::LocalId,
+        i: Place,
+        last: Place,
+        write: &mut dyn FnMut(&mut Self),
+        inclusive: bool,
+    ) {
+        let nowhere = (i128::from(i64::MIN), i128::from(i64::MAX));
+        let (_, proven) = self.affine_begin(plan, (var, i), (last, nowhere), inclusive);
+        // An element carried from turn to turn is read before the first,
+        // which must then run.
+        let carries = self.carries(&proven);
+        let done = carries.then(|| {
+            let num = Num::Int { bits: 64, signed: true };
+            let site = self.l.program.add_data(Vec::new());
+            let below = if inclusive { BinOp::Le } else { BinOp::Lt };
+            let runs = self.compute(MTy::I8, Rvalue::Bin(below, num, Operand::Copy(i), Operand::Copy(last), site));
+            let (start, done) = (self.new_block(), self.new_block());
+            self.term_to(Terminator::Branch { cond: runs, then: start, els: done }, start);
+            done
+        });
+        let outer = std::mem::replace(&mut self.proven, proven);
+        self.carry_start();
+        write(self);
+        self.proven = outer;
+        if let Some(done) = done {
+            self.term_to(Terminator::Goto(done), done);
+        }
+    }
+
+    /// Before the tests of a counted `while` written twice: one without a
+    /// turn goes to the block given back, past them. Such a loop often goes
+    /// on from where another left its variable, a few turns or none, and
+    /// the tests would take longer than it. (A `for` keeps the test of its
+    /// first turn with the loop, where the optimizer proves more with it.)
+    fn if_a_turn(&mut self, i: Place, last: Place) -> BlockId {
+        let num = Num::Int { bits: 64, signed: true };
+        let site = self.l.program.add_data(Vec::new());
+        let runs = self.compute(MTy::I8, Rvalue::Bin(BinOp::Lt, num, Operand::Copy(i), Operand::Copy(last), site));
+        let (tests, none) = (self.new_block(), self.new_block());
+        self.term_to(Terminator::Branch { cond: runs, then: tests, els: none }, tests);
+        none
     }
 
     /// The loop of `for i in ..`, with `i` at its first value and `last`
@@ -5381,7 +5552,12 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let one = self.int(by, mty);
         // Past the test above, `i < last` in an inclusive range, so the
         // step cannot overflow (the loop's variable is a `let`).
-        let add = if inclusive || by != 1 { BinOp::AddWrap } else { BinOp::Add };
+        // By several at a time, `last` was found to be a list's count at most.
+        let (add, site) = match (inclusive, by) {
+            (true, _) => (BinOp::AddWrap, site),
+            (false, 1) => (BinOp::Add, site),
+            (false, _) => (BinOp::Add, crate::PROVED),
+        };
         self.assign(i, Rvalue::Bin(add, num, Operand::Copy(i), one, site));
         // And `i <= last` holds after it: the next turn needs no test.
         self.term_to(Terminator::Goto(if inclusive { body_b } else { cond }), exit);
@@ -5451,6 +5627,27 @@ impl<'l, 'a> FnLower<'l, 'a> {
             self.start_text(*local);
         }
         self.loc = outer;
+    }
+
+    /// Notes that nothing reads the value of `e`, which is evaluated next: a
+    /// method that returns `self` then counts nothing for it.
+    fn unread(&mut self, e: ExprId) {
+        match self.body.expr(e).kind {
+            ExprKind::Call { receiver: Some(r), .. } => self.dropped = Some(r),
+            ExprKind::Block { tail: Some(_), .. } | ExprKind::If { .. } | ExprKind::Match { .. } => {
+                self.unread = Some(e);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether nothing reads the value of `e`, as [`Self::unread`] noted.
+    fn is_unread(&mut self, e: ExprId) -> bool {
+        let yes = self.unread == Some(e);
+        if yes {
+            self.unread = None;
+        }
+        yes
     }
 
     fn stmt(&mut self, s: &hir::Stmt) {
@@ -5538,9 +5735,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
             hir::Stmt::Let { local, init } => {
                 let wrap = self.wrap;
                 self.wrap |= self.proven_let(*local);
-                let v = match init {
-                    Some(e) => self.expr(*e),
-                    None => Val::None,
+                let kept = match (init, self.locals[local.0 as usize]) {
+                    (Some(e), Some(l)) => self.from_rooms(l, *e, self.local_tys[local.0 as usize]),
+                    _ => None,
+                };
+                let v = match (kept, init) {
+                    (Some(v), _) => v,
+                    (None, Some(e)) => self.expr(*e),
+                    (None, None) => Val::None,
                 };
                 self.wrap = wrap;
                 if self.cells[local.0 as usize] {
@@ -5568,11 +5770,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.add_var(l, self.ty(*e));
             }
             hir::Stmt::Expr(e) => {
-                if let ExprKind::Call { receiver: Some(r), .. } = self.body.expr(*e).kind {
-                    self.dropped = Some(r);
-                }
+                self.unread(*e);
                 self.expr(*e);
                 self.dropped = None;
+                self.unread = None;
             }
             hir::Stmt::Assign { target, value } => {
                 let holding = self.may_write(*value).then_some(true);

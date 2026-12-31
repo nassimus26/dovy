@@ -1,0 +1,18 @@
+$ dovy check constants.dovy --facts
+constants.dovy
+  SHIFT
+    13  proved   -4: Offset                      known while compiling
+  Grid.at
+    25  proved   cells[y * Grid.WIDTH + x]       0 <= x (line 21), x <= 3 (line 21), 0 <= y (line 21), 0 <= cells.count % 4 (line 21), 4 * (cells.count / 4) + cells.count % 4 <= cells.count (line 21), y < cells.count / 4 (line 21)
+    25  proved   y * Grid.WIDTH                  0 <= y (line 21), 0 <= cells.count % 4 (line 21), 4 * (cells.count / 4) + cells.count % 4 <= cells.count (line 21), y < cells.count / 4 (line 21)
+    25  proved   y * Grid.WIDTH + x              0 <= x (line 21), x <= 3 (line 21), 0 <= y (line 21), 0 <= cells.count % 4 (line 21), 4 * (cells.count / 4) + cells.count % 4 <= cells.count (line 21), y < cells.count / 4 (line 21)
+  eleventh
+    31  proved   xs[11]                          12 <= xs.count (line 30)
+  scaled
+    38  proved   i * HALF                        0 <= i (line 35), i <= 11 (line 35)
+    38  proved   i * HALF + ROW[2] % 10          0 <= i (line 35), i <= 11 (line 35)
+    38  proved   i * HALF + ROW[2] % 10 + SHIFT  0 <= i (line 35), i <= 11 (line 35)
+  later
+    44  checked  ROW[FROM - 1]                   needs an index of the list
+    44  checked  FROM - 1                        needs a result that fits the type
+1 file: 10 conditions, 8 proved, 2 checked

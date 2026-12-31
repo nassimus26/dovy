@@ -1,0 +1,112 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spec: 14.5
+// Lists that a loop writes and makes trade places: each is made its own
+// once, before the loop, and no other list sees what is written.
+
+fun rows(first: List<Int>, turns: Int): List<Int> {
+    var prev = first
+    var curr = first
+    for i in 0..<turns {
+        curr[0] = i + 100
+        for j in 1..<prev.count {
+            curr[j] = prev[j - 1] + 1
+        }
+        let t = prev
+        prev = curr
+        curr = t
+    }
+    return prev
+}
+
+fun three(turns: Int): String {
+    var a = [1, 1, 1]
+    var b = [2, 2, 2]
+    var c = [3, 3, 3]
+    let kept = [a, b, c]
+    var i = 0
+    while i < turns {
+        a[i % 3] = i * 10
+        let t = a
+        a = b
+        b = t
+        let u = b
+        b = c
+        c = u
+        i += 1
+    }
+    return "$a $b $c $kept"
+}
+
+// `b` is kept by another list in the loop, so it is no longer its own.
+fun shared(turns: Int): String {
+    var a = [0, 0]
+    var b = [9, 9]
+    var seen: List<List<Int>> = []
+    for i in 0..<turns {
+        a[0] = i
+        seen.add(a)
+        a[1] = i + 1
+        let t = a
+        a = b
+        b = t
+    }
+    return "$a $b $seen"
+}
+
+fun given(prev: inout List<i32>, curr: inout List<i32>, turns: Int) {
+    let one: Simd<i32, 4> = Simd.splat(1)
+    for i in 0..<turns {
+        var j = 0
+        while j + 4 <= prev.count {
+            curr.store(j, Simd<i32, 4>.load(prev, j).wrappingAdd(one))
+            j += 4
+        }
+        curr[i] = -1
+        let t = prev
+        prev = curr
+        curr = t
+    }
+}
+
+fun names(turns: Int): String {
+    var a = ["a", "b"]
+    var b = a
+    let before = a
+    for i in 0..<turns {
+        a[i % 2] = a[i % 2] + b[1 - i % 2] + "$i"
+        let t = a
+        a = b
+        b = t
+    }
+    return "$a $b $before"
+}
+
+fun fails(row: inout List<Int>, other: inout List<Int>) {
+    for i in 0..<4 {
+        row[i] = i + 1
+        let t = row
+        row = other
+        other = t
+    }
+}
+
+fun main() {
+    let first = [5, 6, 7, 8]
+    print("${rows(first, 0)} ${rows(first, 1)} ${rows(first, 5)} $first")
+    print(three(0))
+    print(three(7))
+    print(shared(4))
+    let start: List<i32> = List.generate(9) { i32(it) }
+    var p = start
+    var c = start
+    given(&p, &c, 3)
+    print("$p $c $start")
+    print(names(5))
+    var few = [0, 0, 0]
+    var fewer = [0]
+    let few0 = few
+    fails(&few, &fewer)
+    print("not reached $few0")
+}

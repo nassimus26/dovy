@@ -211,8 +211,14 @@ mod imp {
             }
             const M_TRIM_THRESHOLD: c_int = -1;
             const M_MMAP_THRESHOLD: c_int = -3;
+            const M_TOP_PAD: c_int = -2;
             mallopt(M_MMAP_THRESHOLD, 1 << 20);
             mallopt(M_TRIM_THRESHOLD, 128 << 20);
+            // The heap grows by a megabyte at a time, not by 128 kilobytes:
+            // a program that builds a large table asks the system eight times
+            // less often, and is given larger pages. What it doesn't touch
+            // takes no memory.
+            mallopt(M_TOP_PAD, 1 << 20);
         }
     }
 

@@ -194,6 +194,12 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// wrapping around (`Map`, 28.3).
     pub mut fun __rehashFrom(old: List<Int>): Unit = intrinsic()
 
+    /// At the end of a loop's turn: leaves `next` the block of this list,
+    /// emptied, for the list that starts empty in the next turn (27.4), or
+    /// lets go of it when something else holds it or it is large. This list
+    /// is then empty. `next` must be empty.
+    pub mut fun __leaveTo(next: inout List<T>): Unit = intrinsic()
+
     /// For a list of pairs: `list[index] = (list[index].0, second)`,
     /// which leaves the first component where it is (`Map`, 28.3).
     pub mut fun __setSecond<S>(index: Int, second: S): Unit = intrinsic()
@@ -375,6 +381,14 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// how many bytes it added.
     pub mut fun __appendInt(n: Int): Int = intrinsic()
 
+    /// On a `List<u8>`: the text of `n`, as `__appendString` adds a text: the
+    /// list grows by no more than it takes.
+    pub mut fun __appendDigits(n: Int): Unit = intrinsic()
+
+    /// On a `List<u8>` whose bytes are UTF-8: their text, with none left. The
+    /// text of a large list that nothing else holds takes its memory.
+    pub mut fun __takeText(): String = intrinsic()
+
     /// Writes the lanes of `v` to the elements from `start` (27.5). Fails
     /// unless all of them exist.
     pub mut fun store<N: Int>(start: Int, v: Simd<T, N>): Unit = intrinsic()
@@ -418,8 +432,12 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// &xs[j])` would do, were the same storage passed twice allowed).
     /// Fails unless both exist.
     pub mut fun swap(i: Int, j: Int) {
-        require(i >= 0 and i < count, "index $i is out of range for a list of $count")
-        require(j >= 0 and j < count, "index $j is out of range for a list of $count")
+        if i < 0 or i >= count {
+            __noElement(i, count)
+        }
+        if j < 0 or j >= count {
+            __noElement(j, count)
+        }
         __exchange(i, j)
     }
 
@@ -891,6 +909,14 @@ pub value List<T>() : Growable<T>, Buildable<T> {
         }
         return __string(out)
     }
+}
+
+// The failure of an index a list of `count` elements doesn't have, away
+// from the function that finds it, which is then small enough to be
+// compiled where it is called.
+@Cold
+fun __noElement(index: Int, count: Int) {
+    fail("index $index is out of range for a list of $count")
 }
 
 // `__mergeSortOrd` for `List.sort()`, whose elements have no `Ord` bound:
@@ -6876,6 +6902,9 @@ fun __exactSum(hi: Int, lo: Int): __Exact = __Exact(hi + (lo >> 32), lo & 0xFFFF
 // -1, 0 or 1, as the sum is below, at or above zero.
 fun __exactSign(s: __Exact): Int = if s.hi < 0 { -1 } else if s.hi == 0 and s.lo == 0 { 0 } else { 1 }
 
+// `n + k`, where the check of a clause knows that it is an `Int`.
+fun __exactMoved(n: Int, k: Int): Int = n.wrappingAdd(k)
+
 // The sum without its sign.
 fun __exactSize(s: __Exact): __Exact =
     if s.hi >= 0 { s } else if s.lo == 0 { __Exact(-s.hi, 0) } else { __Exact(-s.hi - 1, 0x1_0000_0000 - s.lo) }
@@ -9659,6 +9688,16 @@ fun __charBefore(s: String, at: Int): Int {
 fun __onBoundary(s: String, at: Int): Bool =
     at == 0 or at == s.byteCount or (at > 0 and at < s.byteCount and s.__byte(at) & 0xC0 != 0x80)
 
+// Whether `from..<until` are bytes of `s`, in order, between characters.
+fun __isSlice(s: String, from: Int, until: Int): Bool =
+    from >= 0 and from <= until and until <= s.byteCount and
+    (from == s.byteCount or s.__byte(from) & 0xC0 != 0x80) and
+    (until == s.byteCount or s.__byte(until) & 0xC0 != 0x80)
+
+fun __noSlice(s: String, from: Int, until: Int) {
+    fail("slice $from..<$until is not on character boundaries of a ${s.byteCount}-byte string")
+}
+
 // Whether `bytes` are well-formed UTF-8: no overlong forms, surrogates or
 // values past U+10FFFF.
 fun __validUtf8(bytes: List<u8>): Bool {
@@ -10838,9 +10877,22 @@ pub class ByteBuffer(capacity: Int = 0) {
     }
 
     /// The UTF-8 bytes of `text`.
+    @Inline
     pub fun addText(text: String): ByteBuffer {
-        ready(text.byteCount)
+        if data.count == 0 and capacity > 0 {
+            data.reserve(capacity)
+        }
         data.__appendString(text)
+        return self
+    }
+
+    /// `addText("$n")`, the digits written where they go: the compiler
+    /// writes that call so (17.4).
+    pub fun __appendInt(n: Int): ByteBuffer {
+        if data.count == 0 and capacity > 0 {
+            data.reserve(capacity)
+        }
+        data.__appendDigits(n)
         return self
     }
 
@@ -10902,41 +10954,68 @@ pub class ByteBuffer(capacity: Int = 0) {
 }
 
 /// Text made piece by piece in a loop (2.3): appends are amortized O(1),
-/// and `build()` copies the bytes once.
+/// and `build()` copies the bytes once at most.
 pub class StringBuilder(capacity: Int = 0) {
     var bytes: List<u8> = List()
 
+    // The text `build()` made of `bytes`, whose memory it took: one of them
+    // is always empty.
+    var made: String = ""
+
     /// How many bytes so far.
-    pub get byteCount: Int = bytes.count
+    pub get byteCount: Int = bytes.count + made.byteCount
+
+    // Before the first byte, or the first after `build()` took them.
+    fun start() {
+        if made.byteCount > 0 {
+            bytes.__appendString(made)
+            made = ""
+        } else if capacity > 0 {
+            bytes.reserve(capacity)
+        }
+    }
 
     @Inline
     pub fun append(text: String): StringBuilder {
-        if bytes.count == 0 and capacity > 0 {
-            bytes.reserve(capacity)
+        if bytes.count == 0 and (capacity > 0 or made.byteCount > 0) {
+            start()
         }
         bytes.__appendString(text)
         return self
     }
 
+    /// `append("$n")`, the digits written where they go: the compiler writes
+    /// that call so (17.4).
+    pub fun __appendInt(n: Int): StringBuilder {
+        if bytes.count == 0 and (capacity > 0 or made.byteCount > 0) {
+            start()
+        }
+        bytes.__appendDigits(n)
+        return self
+    }
+
     /// `append(text.slice(from, until))` without the slice in between:
     /// the compiler writes that call so (17.4).
-    pub fun __appendSlice(text: String, from: StrIndex, until: StrIndex?): StringBuilder {
-        let end = until?.byte ?? text.byteCount
-        require(
-            __onBoundary(text, from.byte) and __onBoundary(text, end) and from.byte <= end,
-            "slice ${from.byte}..<$end is not on character boundaries of a ${text.byteCount}-byte string",
-        )
-        if bytes.count == 0 and capacity > 0 {
-            bytes.reserve(capacity)
+    @Inline
+    pub fun __appendSlice(text: String, from: StrIndex, until: StrIndex): StringBuilder {
+        if not __isSlice(text, from.byte, until.byte) {
+            __noSlice(text, from.byte, until.byte)
         }
-        bytes.__appendStringPart(text, from.byte, end)
+        if bytes.count == 0 and (capacity > 0 or made.byteCount > 0) {
+            start()
+        }
+        bytes.__appendStringPart(text, from.byte, until.byte)
         return self
     }
 
     /// `append(text.slice(from))`, to the end, without the slice.
-    pub fun __appendSliceToEnd(text: String, from: StrIndex): StringBuilder = __appendSlice(text, from, null)
+    @Inline
+    pub fun __appendSliceToEnd(text: String, from: StrIndex): StringBuilder = __appendSlice(text, from, StrIndex(text.byteCount))
 
     pub fun appendChar(c: Char): StringBuilder {
+        if bytes.count == 0 and (capacity > 0 or made.byteCount > 0) {
+            start()
+        }
         let v = Int(c)
         if v < 0x80 {
             bytes.add(u8(v))
@@ -10961,9 +11040,23 @@ pub class StringBuilder(capacity: Int = 0) {
 
     pub fun clear() {
         bytes.clear()
+        if made.byteCount > 0 {
+            bytes.reserve(made.byteCount)
+            made = ""
+        }
     }
 
-    pub fun build(): String = __string(bytes)
+    /// The text so far. That of a small builder is copied. That of a large
+    /// one takes the builder's memory, and is copied back only if more is
+    /// appended.
+    pub fun build(): String = if bytes.count < 65536 and made.byteCount == 0 { __string(bytes) } else { large() }
+
+    fun large(): String {
+        if bytes.count > 0 {
+            made = bytes.__takeText()
+        }
+        return made
+    }
 
     pub fun show(): String = build()
 }
@@ -11073,10 +11166,9 @@ extend String {
     /// in 2.3. Fails unless both are on character boundaries, in order.
     pub fun slice(from: StrIndex, until: StrIndex? = null): String {
         let end = until?.byte ?? byteCount
-        require(
-            __onBoundary(self, from.byte) and __onBoundary(self, end) and from.byte <= end,
-            "slice ${from.byte}..<$end is not on character boundaries of a ${byteCount}-byte string",
-        )
+        if not __isSlice(self, from.byte, end) {
+            __noSlice(self, from.byte, end)
+        }
         return __slice(from.byte, end)
     }
 
@@ -13647,7 +13739,7 @@ extend Range<Int> {
     /// `(0..<100).step(10)` is 0, 10, ..., 90.
     pub fun step(by: Int): RangeIterator {
         if by <= 0 {
-            fail("a range's step is positive, and it is $by")
+            __noStep(by)
         }
         return RangeIterator(self.first(), self.last(), by)
     }
@@ -13682,6 +13774,11 @@ extend Range<Int> {
         }
         return if self.inclusive { u } else { u - 1 }
     }
+}
+
+@Cold
+fun __noStep(by: Int) {
+    fail("a range's step is positive, and it is $by")
 }
 
 extend Range<Char> {

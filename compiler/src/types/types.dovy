@@ -9,7 +9,7 @@
 // `any Shape`, `(Int) -> Bool`) is made once in the `TypeTable` and the
 // number is its place there, so two equal types are equal values.
 
-pub enum TypeKind: Int {
+pub enum TypeKind : Int {
     Unit = 0
     Never = 1
     Bool = 2
@@ -82,60 +82,60 @@ pub fun intBits(int: Int): Int = match int {
     0 | 4 -> 8
     1 | 5 -> 16
     2 | 6 -> 32
-    else -> 64
+    else  -> 64
 }
 
 pub fun intSigned(int: Int): Bool = int <= I64
 
 // The type a primitive type's name stands for, or null.
 pub fun primitive(name: String): Type? = match name {
-    "Bool" -> BOOL
-    "Char" -> CHAR
-    "String" -> STR
-    "Unit" -> UNIT
-    "Never" -> NEVER
-    "Int" | "i64" -> INT
-    "i8" -> Type(TypeKind.Int, I8)
-    "i16" -> Type(TypeKind.Int, I16)
-    "i32" -> Type(TypeKind.Int, I32)
-    "u8" -> Type(TypeKind.Int, U8)
-    "u16" -> Type(TypeKind.Int, U16)
-    "u32" -> Type(TypeKind.Int, U32)
-    "u64" -> Type(TypeKind.Int, U64)
+    "Bool"          -> BOOL
+    "Char"          -> CHAR
+    "String"        -> STR
+    "Unit"          -> UNIT
+    "Never"         -> NEVER
+    "Int" | "i64"   -> INT
+    "i8"            -> Type(TypeKind.Int, I8)
+    "i16"           -> Type(TypeKind.Int, I16)
+    "i32"           -> Type(TypeKind.Int, I32)
+    "u8"            -> Type(TypeKind.Int, U8)
+    "u16"           -> Type(TypeKind.Int, U16)
+    "u32"           -> Type(TypeKind.Int, U32)
+    "u64"           -> Type(TypeKind.Int, U64)
     "Float" | "f64" -> FLOAT
-    "f32" -> Type(TypeKind.Float, F32)
-    "f16" -> Type(TypeKind.Float, F16)
-    "bf16" -> Type(TypeKind.Float, BF16)
-    else -> null
+    "f32"           -> Type(TypeKind.Float, F32)
+    "f16"           -> Type(TypeKind.Float, F16)
+    "bf16"          -> Type(TypeKind.Float, BF16)
+    else            -> null
 }
 
 // A simple type as messages name it.
 pub fun simpleName(ty: Type): String = match ty.kind {
-    TypeKind.Unit -> "Unit"
+    TypeKind.Unit  -> "Unit"
     TypeKind.Never -> "Never"
-    TypeKind.Bool -> "Bool"
-    TypeKind.Char -> "Char"
-    TypeKind.Str -> "String"
-    TypeKind.Int -> match ty.id {
-        0 -> "i8"
-        1 -> "i16"
-        2 -> "i32"
-        3 -> "Int"
-        4 -> "u8"
-        5 -> "u16"
-        6 -> "u32"
+    TypeKind.Bool  -> "Bool"
+    TypeKind.Char  -> "Char"
+    TypeKind.Str   -> "String"
+    TypeKind.Int   -> match ty.id {
+        0    -> "i8"
+        1    -> "i16"
+        2    -> "i32"
+        3    -> "Int"
+        4    -> "u8"
+        5    -> "u16"
+        6    -> "u32"
         else -> "u64"
     }
     TypeKind.Float -> match ty.id {
-        0 -> "f32"
-        1 -> "f64"
-        2 -> "f16"
+        0    -> "f32"
+        1    -> "f64"
+        2    -> "f16"
         else -> "bf16"
     }
-    TypeKind.Null -> "Null"
-    TypeKind.Size -> "${ty.id}"
+    TypeKind.Null  -> "Null"
+    TypeKind.Size  -> "${ty.id}"
     TypeKind.Error -> "{error}"
-    else -> "{compound}"
+    else           -> "{compound}"
 }
 
 // A trait with its type arguments: `Iterator<Int>`.
@@ -351,6 +351,25 @@ pub class TypeTable {
             }
         }
         return most + 1
+    }
+
+    // Whether `ty` names the type parameter `param`.
+    pub fun names(ty: Type, param: Int): Bool {
+        if ty.kind == TypeKind.Param {
+            return ty.id == param
+        }
+        if not ty.isBuilt {
+            return false
+        }
+        if ty.kind == TypeKind.Nullable {
+            return names(inners[ty.id], param)
+        }
+        for item in lists[ty.id] {
+            if names(item, param) {
+                return true
+            }
+        }
+        return ty.kind == TypeKind.Fn and names(inners[ty.id], param)
     }
 
     // Whether `ty` mentions a type parameter.

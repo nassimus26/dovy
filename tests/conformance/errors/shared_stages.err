@@ -1,0 +1,71 @@
+error: `Seq.batch` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_stages.dovy:16:13
+   |
+16 |     let a = ts.lazy().batch(2, 1ms).toList()
+   |             ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `Seq.windowed` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_stages.dovy:17:13
+   |
+17 |     let b = ts.lazy().windowed(1ms).toList()
+   |             ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `Seq.throttle` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_stages.dovy:18:13
+   |
+18 |     let c = ts.lazy().throttle(1ms).toList()
+   |             ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `Seq.debounce` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_stages.dovy:19:13
+   |
+19 |     let d = ts.lazy().debounce(1ms).toList()
+   |             ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `Seq.sample` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_stages.dovy:20:13
+   |
+20 |     let e = ts.lazy().sample(1ms).toList()
+   |             ^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `Seq<T, Never>.timeout` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_stages.dovy:21:13
+   |
+21 |     let f = ts.lazy().timeout(1s).toList()
+   |             ^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `Seq.combineLatest` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_stages.dovy:22:13
+   |
+22 |     let g = ts.lazy().combineLatest([1].lazy()) { x, n -> n }.toList()
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `Seq.combineLatest` hands its `U` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_stages.dovy:23:13
+   |
+23 |     let h = [1].lazy().combineLatest(ts.lazy()) { n, x -> n }.toList()
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `Seq<T, Never>.tryMapConcurrent` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_stages.dovy:24:13
+   |
+24 |     let i = ts.lazy().tryMapConcurrent(2) { x -> read(x) }.toList()
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `Seq<T, Never>.tryMapUnordered` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_stages.dovy:25:13
+   |
+25 |     let j = ts.lazy().tryMapUnordered(2) { x -> read(x) }.toList()
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: could not compile `shared_stages`: 10 errors

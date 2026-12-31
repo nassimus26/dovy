@@ -1,0 +1,152 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Shaping of the scripts whose letters change places (30.3): words of
+// Kannada, Oriya, Myanmar and Gurmukhi in subsets of the Noto fonts and
+// Mukta Mahee (`fonts/test`), each with the glyphs, places and widths
+// HarfBuzz gives for the same font; then syllables of the scripts with no
+// font here, and the caret. `tools/compare_shaping.sh` compares many more
+// words, in any font on the machine.
+
+import fs
+import os
+
+fun withWords() {
+    if fontSet.faceFor('ಕ', Weight.Regular) != 0 {
+        return
+    }
+    assert(addFont("NotoSansKannada (test subset)", embedBytes("../fonts/test/NotoSansKannada-words.ttf")))
+    assert(addFont("NotoSansOriya (test subset)", embedBytes("../fonts/test/NotoSansOriya-words.ttf")))
+    assert(addFont("NotoSansMyanmar (test subset)", embedBytes("../fonts/test/NotoSansMyanmar-words.ttf")))
+    assert(addFont("MuktaMahee (test subset)", embedBytes("../fonts/test/MuktaMahee-words.ttf")))
+}
+
+// A line's glyphs as `hb-shape` prints them.
+fun printed(glyphs: List<Shaped>): String = glyphs.map { g ->
+    let moved = if g.dx != 0 or g.dy != 0 then "@${g.dx},${g.dy}" else ""
+    "${g.glyph}$moved+${g.advance}"
+}.join("|")
+
+lazy let WORDS: List<(String, String)> = [
+    // Kannada.
+    ("ಕನ್ನಡ", "2+526|7+665|27+75|4+724"),
+    ("ಕ್ಷತ್ರಿಯ", "77+526|58+581|31+92|10+1285"),
+    ("ಪ್ರಾರ್ಥನೆ", "39+738|13+408|31+92|6+723|21+546|71+665"),
+    ("ಕರ್ಮ", "2+526|9+1103|21+546"),
+    ("ರಾಷ್ಟ್ರ", "42+612|13+408|12+742|83+183"),
+    ("ಕೋ", "2+526|18+1048"),
+    ("ಕೀ", "2+526|15+662"),
+    // Oriya.
+    ("ଓଡ଼ିଆ", "3+1309|20+1317|16@3,0+0|2+1681"),
+    ("ନମସ୍କାର", "8+1298|10+1327|13+1317|31+0|15+387|11+1339"),
+    ("କର୍ମ", "4+1354|10+1327|30+0"),
+    ("ପ୍ରାର୍ଥନା", "9+1327|38+0|15+387|7+1284|30+0|8+1298|15+387"),
+    ("କ୍ଷମା", "43+1423|10+1327|15+387"),
+    ("କୋ", "4+1354|18+1692"),
+    ("କି", "4+1354|16@-15,0+0"),
+    // Myanmar.
+    ("မြန်မာ", "15+338|11+731|8+625|79@15,0+0|11+731|73+440"),
+    ("မင်္ဂလာပါ", "11+731|3+722|21@-43,0+0|13+1119|73+440|9+731|72+326"),
+    ("ကျေးဇူး", "76+734|2+1121|80+302|77+407|5+727|68@-79,0+0|77+407"),
+    ("ရန်ကုန်", "12+756|8+625|79@15,0+0|2+1121|41@-20,0+0|8+625|79@15,0+0"),
+    ("ဗုဒ္ဓ", "10+737|41@-55,0+0|6+701|53@-29,-24+0"),
+    ("ကို", "2+1121|74@-19,0+0|41@-20,0+0"),
+    ("မြွေ", "76+734|26+338|11+731"),
+    // Gurmukhi.
+    ("ਪੰਜਾਬੀ", "7+555|24@-293,0+0|5+585|15+236|9+573|17+246"),
+    ("ਸਤਿ", "12+559|16+246|6+508"),
+    ("ਸ੍ਰੀ", "39+559|17+246"),
+    ("ਪ੍ਰੀਤ", "34+555|17+246|6+508"),
+    ("ਖ਼ਬਰ", "19+571|9+573|10+535"),
+    ("ਪੜ੍ਹ", "7+555|50+518"),
+    ("ਕਿ", "16+246|2+567"),
+]
+
+test "words of four scripts have HarfBuzz's glyphs, places and widths" {
+    withWords()
+    for (word, glyphs) in WORDS {
+        let ours = printed(shape(word, Weight.Regular))
+        assert ours == glyphs, "$word is $ours"
+    }
+}
+
+test "a line keeps the letters around a shaped word, in either direction" {
+    withWords()
+    let word = shape("ಕರ್ಮ", Weight.Regular)
+    let mixed = shape("ab ಕರ್ಮ c", Weight.Regular)
+    assert(mixed.count == word.count + 5)
+    for (i, g) in word.indexed() {
+        assert(mixed[i + 3].glyph == g.glyph)
+        assert(mixed[i + 3].first == g.first + 3)
+    }
+    // A Hebrew word before it is drawn after it in a line read from the right.
+    let back = shape("\u{5d0} ಕರ್ಮ", Weight.Regular)
+    assert(back.count == word.count + 2)
+    assert(back[0].glyph == word[0].glyph)
+}
+
+test "the caret goes from syllable to syllable" {
+    withWords()
+    let edges = charEdges("ಕರ್ಮ", 16)
+    assert(edges.count == 4)
+    let wide = charEdges("ಕ", 16)[0].right
+    assert(edges[0].left == 0 and (edges[0].right - wide).abs() < 0.01)
+    // The three characters of the second syllable: its first has its whole
+    // width, the others none, at its end.
+    assert(edges[1].left == edges[0].right and edges[1].right > edges[1].left)
+    assert(edges[2].left == edges[1].right and edges[2].right == edges[1].right)
+    assert(edges[3].right == edges[1].right)
+}
+
+// The characters of each syllable of `text`, `?` before one whose letter is
+// missing.
+fun syllablesOf(text: String): String {
+    let cs = text.chars().toList()
+    var cats: List<Int> = []
+    for c in cs {
+        cats.add(classIn(Int(c)) / 16)
+    }
+    let shaper = SCRIPTS[scriptAt(Int(cs[0]))].shaper
+    let r = Reader(cats)
+    var out: List<String> = []
+    var i = 0
+    while i < cs.count {
+        r.startAt(i)
+        let (n, reading) = match shaper {
+            Shaper.Indic   -> r.indic()
+            Shaper.Khmer   -> r.khmer()
+            Shaper.Myanmar -> r.myanmar()
+        }
+        out.add((if reading == Reading.Broken and n > 0 then "?" else "") + "${max(n, 1)}")
+        i += max(n, 1)
+    }
+    return out.join(" ")
+}
+
+test "words are cut into syllables" {
+    assert(syllablesOf("हिन्दी") == "2 4")
+    assert(syllablesOf("प्रार्थना") == "4 3 2")
+    assert(syllablesOf("ि") == "?1")
+    assert(syllablesOf("ខ្មែរ") == "4 1")
+    assert(syllablesOf("ស្ត្រី") == "6")
+    assert(syllablesOf("മലയാളം") == "1 1 2 2")
+    assert(syllablesOf("မင်္ဂလာ") == "1 4 2")
+}
+
+// Words of the file `SHAPING_WORDS` in the font `SHAPING_FONT`, written to
+// `SHAPING_OUT` for `tools/compare_shaping.sh`; nothing without them.
+test "words compared with HarfBuzz from outside" {
+    let words = os.env("SHAPING_WORDS") ?? return Ok(())
+    let file = os.env("SHAPING_FONT") ?? return Ok(())
+    let font = Font.parse("compared", fs.readBytes(file)?) ?? fail("the font does not parse")
+    let text = fs.readText(words)?
+    let out = StringBuilder()
+    for line in text.split("\n") {
+        let cs = line.chars().toList()
+        if not cs.isEmpty {
+            let glyphs = shapeWith(font, 0, cs, 0, cs.count, scriptAt(Int(cs[0]))) ?? fail("the font lacks the script")
+            out.append("[${printed(glyphs)}]\n")
+        }
+    }
+    fs.writeText(os.env("SHAPING_OUT") ?? "shaping.out", out.build())?
+}

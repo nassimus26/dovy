@@ -43,6 +43,10 @@ internal class Item(internal var glyph: Int, internal var code: Int, internal va
     internal var dx: Int = 0
     internal var dy: Int = 0
     internal var onto: Int = -1
+    // How far it was raised by itself: a mark on it is not raised with it.
+    internal var raised: Int = 0
+    // The glyph whose height it follows, in a script joined at a slant.
+    internal var follows: Int = -1
 
     // Ligated, and not split again since.
     internal get joined: Bool = ligated and not multiplied
@@ -51,7 +55,7 @@ internal class Item(internal var glyph: Int, internal var code: Int, internal va
 
 // A lookup of a stage: which glyphs take it, whether it sees joiners and
 // stays inside a syllable.
-internal value Step(lookup: Int, mask: Int, seesZwnj: Bool, seesZwj: Bool, inSyllable: Bool)
+internal value LookupStep(lookup: Int, mask: Int, seesZwnj: Bool, seesZwj: Bool, inSyllable: Bool)
 
 // What a feature asks of its lookups.
 internal value Asked(tag: String, mask: Int, seesJoiners: Bool, seesZwj: Bool, inSyllable: Bool)
@@ -64,7 +68,7 @@ internal class Layout(data: Bytes) {
     internal var run: List<Item> = []
     // The lookup being applied.
     var table: Int = 0
-    var step: Step = Step(0, 0, false, false, false)
+    var step: LookupStep = LookupStep(0, 0, false, false, false)
     var flag: Int = 0
     var filter: Int = 0
     var depth: Int = 0
@@ -143,15 +147,15 @@ internal class Layout(data: Bytes) {
     }
 
     // The lookups of features applied together, in the font's order.
-    internal fun stage(script: String, asked: List<Asked>, inGpos: Bool = false): List<Step> {
-        var steps: Map<Int, Step> = [:]
+    internal fun stage(script: String, asked: List<Asked>, inGpos: Bool = false): List<LookupStep> {
+        var steps: Map<Int, LookupStep> = [:]
         for a in asked {
             for l in self.lookups(script, a.tag, inGpos) {
                 let had = steps[l]
                 let zwnj = a.seesJoiners
                 let zwj = a.seesJoiners or a.seesZwj
-                steps[l] = if had == null then Step(l, a.mask, zwnj, zwj, a.inSyllable)
-                    else Step(l, had.mask | a.mask, had.seesZwnj or zwnj, had.seesZwj or zwj, had.inSyllable and a.inSyllable)
+                steps[l] = if had == null then LookupStep(l, a.mask, zwnj, zwj, a.inSyllable)
+                    else LookupStep(l, had.mask | a.mask, had.seesZwnj or zwnj, had.seesZwj or zwj, had.inSyllable and a.inSyllable)
             }
         }
         return steps.keys.sorted().map { steps[it] ?? fail("a lookup is gone") }
@@ -247,7 +251,7 @@ internal class Layout(data: Bytes) {
     }
 
     // Applies the lookups of one stage to the whole run.
-    internal fun apply(steps: List<Step>, inGpos: Bool = false) {
+    internal fun apply(steps: List<LookupStep>, inGpos: Bool = false) {
         table = if inGpos then gpos else gsub
         for s in steps {
             step = s
@@ -735,6 +739,9 @@ internal class Layout(data: Bytes) {
             self.move(it, format, if self.u16(sub) == 1 then sub + 6 else sub + 8 + c * valueBytes(format))
             return i + 1
         }
+        if kind == 3 {
+            return self.joinAt(sub, i)
+        }
         return if kind == 2 then self.pairAt(sub, i) else if kind >= 4 and kind <= 6 then self.markAt(kind, sub, i) else -1
     }
 
@@ -748,6 +755,7 @@ internal class Layout(data: Bytes) {
                     it.dx += v
                 } else if bit == 1 {
                     it.dy += v
+                    it.raised += v
                 } else if bit == 2 {
                     it.advance += v
                 }
@@ -760,8 +768,11 @@ internal class Layout(data: Bytes) {
         if c < 0 {
             return -1
         }
-        let j = self.next(i, 1, false, 0) { _ -> true }
-        if j < 0 {
+        var j = i + 1
+        while j < run.count and (run[j].joiner or not self.sees(run[j])) {
+            j += 1
+        }
+        if j == run.count or run[j].mask & step.mask == 0 {
             return -1
         }
         let one = self.u16(sub + 4)
@@ -791,6 +802,37 @@ internal class Layout(data: Bytes) {
         self.move(run[i], one, at)
         self.move(run[j], two, at + a)
         return if two != 0 then j + 1 else j
+    }
+
+    // A glyph that starts where the one before it ends.
+    fun joinAt(sub: Int, i: Int): Int {
+        let entry = self.joinOf(sub, i, 0)
+        if entry == 0 {
+            return -1
+        }
+        var j = i - 1
+        while j >= 0 and not self.sees(run[j]) {
+            j -= 1
+        }
+        let exit = if j < 0 then 0 else self.joinOf(sub, j, 2)
+        if exit == 0 {
+            return -1
+        }
+        run[j].advance = self.i16(exit + 2) + run[j].dx
+        let back = self.i16(entry + 2) + run[i].dx
+        run[i].advance -= back
+        run[i].dx -= back
+        run[i].dy = self.i16(exit + 4) - self.i16(entry + 4)
+        run[i].follows = j
+        return i + 1
+    }
+
+    // Where a glyph is joined to the one before it (0) or after it (2), 0
+    // when it is not.
+    fun joinOf(sub: Int, i: Int, side: Int): Int {
+        let c = self.coverage(sub + self.u16(sub + 2), run[i].glyph)
+        let at = if c < 0 then 0 else self.u16(sub + 6 + c * 4 + side)
+        return if at == 0 then 0 else sub + at
     }
 
     // A mark on a letter, on a letter of a ligature, or on another mark.
@@ -865,11 +907,14 @@ internal class Layout(data: Bytes) {
     internal fun settle() {
         for i in 0..<run.count {
             let it = run[i]
+            if it.follows >= 0 {
+                it.dy += run[it.follows].dy
+            }
             if it.onto < 0 {
                 continue
             }
             it.dx += run[it.onto].dx
-            it.dy += run[it.onto].dy
+            it.dy += run[it.onto].dy - run[it.onto].raised
             for k in it.onto..<i {
                 it.dx -= run[k].advance
             }

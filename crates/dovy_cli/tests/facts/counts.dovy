@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What is known of the count of a collection that is no place, and of an
+// array's (32.5).
+
+class Shelf(internal var names: List<String> = [], internal var bytes: Bytes = Bytes([])) {
+    // A `var` field can have changed between two reads, and holds as many as
+    // a list can hold each time.
+    internal fun last(): Int = names.count - 1
+
+    internal fun after(): Int = bytes.count - 1
+
+    // Not proved: two reads can give two lists.
+    internal fun first(): String {
+        if names.count > 0 {
+            return names[0]
+        }
+        return ""
+    }
+}
+
+internal fun made(n: Int): List<Int> = (0..<n).toList()
+
+internal fun counted(n: Int): Int = made(n).count - 1
+
+internal fun corners(sides: Array<Int, 4>, at: Int): Int {
+    if at < 0 or at >= sides.count {
+        return -1
+    }
+    return sides[at] % 100 + sides.count - 4
+}
+
+fun main() {
+    let shelf = Shelf()
+    shelf.names.add("a")
+    shelf.bytes = Bytes([7])
+    print("${shelf.last()} ${shelf.after()} ${shelf.first()} ${counted(3)}")
+    print(corners([1, 2, 3, 4], 3))
+}

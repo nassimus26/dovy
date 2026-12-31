@@ -122,8 +122,11 @@ internal class BlockCache(internal budget: Int) {
     internal var head = 0
     internal var bytes = 0
 
+    @NoSuspend
+    @NoAlloc
     internal fun get(key: Int): List<Entry>? = blocks[key]
 
+    @NoSuspend
     internal fun put(key: Int, entries: List<Entry>, size: Int) {
         if budget <= 0 {
             return
@@ -183,9 +186,13 @@ internal class Sst(
     }
 
     // Whether the table may hold `key`.
+    @NoSuspend
+    @NoAlloc
     internal fun mayHold(key: Bytes): Bool = mayHoldHashed(bloomHashes(key))
 
     // The same from the key's hashes, for a look in several tables.
+    @NoSuspend
+    @NoAlloc
     internal fun mayHoldHashed(hashes: (Int, Int)): Bool {
         let bits = filter.count * 8
         let (h1, h2) = hashes
@@ -226,11 +233,13 @@ internal class Sst(
     }
 
     // The first block whose last key is at or after `k`.
+    @NoSuspend
+    @NoAlloc
     internal fun firstBlock(k: IKey): Int {
         var low = 0
         var high = blocks.count
         while low < high {
-            let mid = (low + high) / 2
+            let mid = low + (high - low) / 2
             if compareIKeys(blocks[mid].last, k) < 0 {
                 low = mid + 1
             } else {
@@ -312,7 +321,7 @@ internal class Sst(
         var low = 0
         var high = entries.count
         while low < high {
-            let mid = (low + high) / 2
+            let mid = low + (high - low) / 2
             if compareIKeys(entries[mid].ikey, target) < 0 {
                 low = mid + 1
             } else {
@@ -338,7 +347,7 @@ internal class Sst(
             if first {
                 var hi = entries.count
                 while j < hi {
-                    let mid = (j + hi) / 2
+                    let mid = j + (hi - j) / 2
                     if compareIKeys(entries[mid].ikey, start) < 0 {
                         j = mid + 1
                     } else {
@@ -373,7 +382,7 @@ internal class Sst(
         var found = false
         for e in block(i)? {
             if compareBytes(e.ikey.key, low) >= 0 {
-                found = high == null or compareBytes(e.ikey.key, high) < 0
+                found = compareBytes(e.ikey.key, high) < 0
                 break
             }
         }
@@ -392,7 +401,7 @@ internal class Sst(
             if first {
                 var hi = entries.count
                 while j < hi {
-                    let mid = (j + hi) / 2
+                    let mid = j + (hi - j) / 2
                     if compareIKeys(entries[mid].ikey, start) < 0 {
                         j = mid + 1
                     } else {
@@ -628,6 +637,8 @@ internal class SeekCursor(internal table: Sst, start: IKey) {
         return Ok(entries[j])
     }
 
+    @NoSuspend
+    @NoAlloc
     internal fun advance() {
         j += 1
     }

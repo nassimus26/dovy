@@ -6,11 +6,13 @@
 // its drawable size the view's size in pixels. Three drawables: one on
 // the screen and two frames in flight.
 
+import ui.{ImageSide}
+
 /// The layer a window's frames are presented on.
 pub class Surface(pub gpu: Gpu, pub var layer: Id) {
     /// The drawable size, in pixels.
-    pub var width: Int = 0
-    pub var height: Int = 0
+    pub var width: ImageSide = 0
+    pub var height: ImageSide = 0
     // Pixels per point, as the layer was last told.
     internal var scale: f32 = 0
 
@@ -19,8 +21,8 @@ pub class Surface(pub gpu: Gpu, pub var layer: Id) {
     pub static fun attach(
         gpu: Gpu,
         view: Id,
-        width: Int,
-        height: Int,
+        width: ImageSide,
+        height: ImageSide,
         scale: f32,
     ): Result<Surface, MetalError> {
         let rt = gpu.rt
@@ -42,8 +44,8 @@ pub class Surface(pub gpu: Gpu, pub var layer: Id) {
     pub static fun fromLayer(
         gpu: Gpu,
         layer: Id,
-        width: Int,
-        height: Int,
+        width: ImageSide,
+        height: ImageSide,
         scale: f32,
     ): Result<Surface, MetalError> {
         if layer == null or gpu.rt.cls("CAMetalLayer") == null {
@@ -55,8 +57,8 @@ pub class Surface(pub gpu: Gpu, pub var layer: Id) {
     internal static fun configure(
         gpu: Gpu,
         layer: Id,
-        width: Int,
-        height: Int,
+        width: ImageSide,
+        height: ImageSide,
         scale: f32,
     ): Surface {
         let rt = gpu.rt
@@ -76,7 +78,7 @@ pub class Surface(pub gpu: Gpu, pub var layer: Id) {
     }
 
     /// Follows the view's new size in pixels.
-    pub fun resize(width: Int, height: Int, scale: f32) {
+    pub fun resize(width: ImageSide, height: ImageSide, scale: f32) {
         if width == self.width and height == self.height and scale == self.scale {
             return
         }

@@ -424,6 +424,9 @@ class Reader(cats: List<Int>) {
         let head = self.one(1 | kinzi | self.one(1, bit(C_STACKER)), letters | bit(C_VOWEL) | bit(C_HOLDER) | bit(C_DOTTED))
         let whole = self.longest(tail(self.maybe(head, bit(C_VARIATION))))
         let broken = self.longest(tail(self.maybe(1 | kinzi, bit(C_VARIATION))))
+        if whole == 0 and broken <= 1 and JOINERS & (1 << cats[from]) != 0 {
+            return (1, Reading.Sign)
+        }
         return if whole > 0 and whole >= broken then (whole, Reading.Whole) else (broken, Reading.Broken)
     }
 }
@@ -930,8 +933,9 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
         }
     }
 
-    // Whether a word goes on after a glyph: a letter or a mark.
-    fun inWord(it: Item): Bool = it.cat != C_HOLDER and it.cat != C_DOTTED and it.cat != 0
+    // Whether a word goes on after a glyph, a letter or a mark, and not a
+    // Bengali digit or sign (only Bengali has forms for a word's start).
+    fun inWord(it: Item): Bool = it.cat != C_DOTTED and it.cat != 0 and not (it.code >= 0x9e6 and it.code <= 0x9ef or it.code >= 0x9f2 and it.code <= 0x9fb)
 
     // A vowel before the letter goes next to it, after the last halant.
     fun finishMatras(start: Int, at: Int, end: Int, halfForms: Bool): Int {
@@ -1031,7 +1035,7 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
                         to -= 1
                     }
                 }
-                if to > start and self.isHalant(self.at(to - 1)) and to < end and self.isJoiner(self.at(to)) {
+                if to > start and self.isHalant(self.at(to - 1)) and self.isJoiner(self.at(to)) {
                     to += 1
                 }
                 self.carry(i, to)
@@ -1065,7 +1069,7 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
         }
         var below = 0
         for i in (start + 1)..<end {
-            if self.at(i).cat == C_HALANT and below <= 2 and i + 1 < end {
+            if self.at(i).cat == C_HALANT and below < 2 and i + 1 < end {
                 below += 1
                 if self.at(i + 1).cat == C_RA {
                     self.at(i).mask = self.at(i).mask | M_PREF
@@ -1185,13 +1189,25 @@ lazy let COMPLEX_RUNS: ComplexRuns = ComplexRuns()
 
 /// The glyphs of characters `from` to `to` of `cs`, all of one script in
 /// font `face`, left to right; null when the font does not know the script.
+// Two fibers that shape the same word keep the same glyphs.
+@Suppress("check-then-act")
 internal fun shapeRun(cs: List<Char>, from: Int, to: Int, face: Int, script: Int): List<Shaped>? {
     let key = "$face ${textOf(cs[from..<to])}"
     let had = COMPLEX_RUNS.find(key)
     if had != null {
         return if from == 0 then had else had.map { it.copy(first = it.first + from) }
     }
-    let font = fontSet.face(face)
+    let out = shapeWith(fontSet.face(face), face, cs, from, to, script)
+    if out == null {
+        return null
+    }
+    COMPLEX_RUNS.keep(key, out)
+    return if from == 0 then out else out.map { it.copy(first = it.first + from) }
+}
+
+// The same in a font given, each glyph's first character counted from
+// `from`.
+internal fun shapeWith(font: Font, face: FaceNumber, cs: List<Char>, from: Int, to: Int, script: Int): List<Shaped>? {
     let layout = Layout.of(font.bytes)
     let r = Run(SCRIPTS[script], face, font, layout)
     if layout.scriptOf(SCRIPTS[script].tags) == "" {
@@ -1210,8 +1226,7 @@ internal fun shapeRun(cs: List<Char>, from: Int, to: Int, face: Int, script: Int
             out.add(Shaped(face, it.glyph, 0, it.advance, false, it.dx, it.dy, it.first - from))
         }
     }
-    COMPLEX_RUNS.keep(key, out)
-    return if from == 0 then out else out.map { it.copy(first = it.first + from) }
+    return out
 }
 
 /// The glyphs of a line with letters of these scripts in it: its parts of

@@ -1,0 +1,27 @@
+$ dovy check results.dovy --facts
+results.dovy
+  HEAD
+    11  proved   61: Head              known while compiling
+  head
+    13  proved   HEAD: Head            known while compiling
+  Reader.next
+    16  proved   61: Head              known while compiling
+    16  proved   61: Head              known while compiling
+  Reader.after
+    18  proved   at + next(at)         0 <= at (line 18), at <= 1000000 (line 18), next(at) == 61 (line 18)
+    18  proved   at: Place             0 <= at (line 18), at <= 1000000 (line 18)
+  called
+    21  proved   at + head()           0 <= at (line 21), at <= 1000000 (line 21), head() == 61 (line 21)
+  named
+    23  proved   at + HEAD             0 <= at (line 23), at <= 1000000 (line 23)
+  tested
+    29  proved   xs[60]                61 <= xs.count (line 26)
+  unknown
+    37  checked  at + plain()          needs a result that fits the type
+    37  checked  at + plain() + PLAIN  needs a result that fits the type
+  main
+    40  proved   1: Place              known while compiling
+    40  proved   1: Place              known while compiling
+    40  proved   1: Place              known while compiling
+    40  proved   1: Place              known while compiling
+1 file: 15 conditions, 13 proved, 2 checked

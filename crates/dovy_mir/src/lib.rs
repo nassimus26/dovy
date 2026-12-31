@@ -28,6 +28,7 @@ pub mod lower;
 pub mod moved;
 pub mod opt;
 pub mod reach;
+mod taken;
 mod unset;
 pub mod vector;
 pub mod verify;
@@ -136,6 +137,7 @@ pub fn size_class(size: u32) -> u32 {
 
 /// The offsets in a list's block of its length and of its first element.
 pub const LIST_LEN: u32 = 16;
+pub const LIST_CAP: u32 = 24;
 /// The bits of a block's count that say whether anything but one strong
 /// reference holds it (strong and weak counts, buffered for the cycle
 /// collector, immortal), as the runtime reads them: masked, a list block
@@ -1105,6 +1107,13 @@ pub enum RuntimeFn {
     /// added to the `List<u8>` whose variable is at `list`, which is made
     /// its block's only holder and grows for them as `ListReserve` does.
     AppendText,
+    /// `(list, number)`: the digits of an integer added as `AppendText` adds a
+    /// text.
+    AppendInt,
+    /// `(out, list)`: the text of the bytes of the `List<u8>` whose variable is
+    /// at `list`, which is empty afterwards: the string takes a large list's
+    /// block when nothing else holds it.
+    TakeText,
     /// `(out, src, at, count)`: `count` little-endian 8-byte integers of
     /// the bytes `src` from `at` added at the end of the list of `Int`
     /// `out`, which has room for them.
@@ -1482,6 +1491,8 @@ impl RuntimeFn {
             RuntimeFn::CompareBytes => "dovy_rt_compare_bytes",
             RuntimeFn::AppendBytes => "dovy_rt_append_bytes",
             RuntimeFn::AppendText => "dovy_rt_append_text",
+            RuntimeFn::AppendInt => "dovy_rt_append_int",
+            RuntimeFn::TakeText => "dovy_rt_take_text",
             RuntimeFn::AppendWords => "dovy_rt_append_words",
             RuntimeFn::ReadBytes => "dovy_rt_read_bytes",
             RuntimeFn::AddBytes => "dovy_rt_add_bytes",
@@ -1643,6 +1654,8 @@ impl RuntimeFn {
             RuntimeFn::CompareBytes => (&[Ptr, Ptr], Some(I64)),
             RuntimeFn::AppendBytes => (&[Ptr, Ptr, I64, I64], None),
             RuntimeFn::AppendText => (&[Ptr, Ptr, I64, I64], None),
+            RuntimeFn::AppendInt => (&[Ptr, I64], None),
+            RuntimeFn::TakeText => (&[Ptr, Ptr], None),
             RuntimeFn::AppendWords => (&[Ptr, Ptr, I64, I64], None),
             RuntimeFn::ReadBytes => (&[Ptr, I64, I64], Some(I64)),
             RuntimeFn::AddBytes => (&[Ptr, I64, I64], None),

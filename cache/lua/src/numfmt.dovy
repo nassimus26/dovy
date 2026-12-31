@@ -91,6 +91,7 @@ fun digitText(d: List<Int>): String {
 }
 
 // `%.<prec>f`
+@NoSuspend
 pub fun formatF(x: f64, prec: Int): String {
     let s = special(x)
     if s != null {
@@ -153,6 +154,7 @@ fun expText(e: Int): String {
 }
 
 // `%.<prec>e`
+@NoSuspend
 pub fun formatE(x: f64, prec: Int): String {
     let s = special(x)
     if s != null {
@@ -170,6 +172,7 @@ pub fun formatE(x: f64, prec: Int): String {
 }
 
 // `%.<prec>g`; `alt` keeps trailing zeros (`%#g`).
+@NoSuspend
 pub fun formatG(x: f64, prec0: Int, alt: Bool): String {
     let s = special(x)
     if s != null {

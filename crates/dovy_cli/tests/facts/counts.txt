@@ -1,0 +1,15 @@
+$ dovy check counts.dovy --facts
+counts.dovy
+  Shelf.last
+    10  proved   names.count - 1                    known while compiling
+  Shelf.after
+    12  proved   bytes.count - 1                    known while compiling
+  Shelf.first
+    17  checked  names[0]                           needs an index of the list
+  counted
+    25  proved   made(n).count - 1                  known while compiling
+  corners
+    31  proved   sides[at]                          0 <= at (line 28), at <= 3 (line 28)
+    31  proved   sides[at] % 100 + sides.count      known while compiling
+    31  proved   sides[at] % 100 + sides.count ...  known while compiling
+1 file: 7 conditions, 6 proved, 1 checked

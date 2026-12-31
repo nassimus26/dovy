@@ -1,0 +1,3 @@
+failure: a range's step is positive, and it is -1
+  at last  loops_by_steps.dovy:25
+  at main  loops_by_steps.dovy:96

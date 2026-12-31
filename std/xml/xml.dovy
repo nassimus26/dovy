@@ -19,7 +19,12 @@ import validation
 
 // An element: its name, its attributes in order, and its content, the
 // child elements and the text between them.
-pub class XmlElement(pub name: String, pub attributes: List<(String, String)> = [], pub children: List<XmlElement> = [], pub text: String = "") {
+pub class XmlElement(
+    pub name: String,
+    pub attributes: List<(String, String)> = [],
+    pub children: List<XmlElement> = [],
+    pub text: String = "",
+) {
     // The first child element named `name`, or null.
     pub fun child(name: String): XmlElement? {
         for c in children {
@@ -50,12 +55,12 @@ pub class XmlElement(pub name: String, pub attributes: List<(String, String)> = 
 pub fun parse(text: String): Result<XmlElement, DecodeError> {
     let r = Reader(text)
     r.misc()?
-    if not r.at("<") {
+    if r.next(0) != LESS {
         return Err(r.fail("expected the root element"))
     }
     let root = r.element()?
     r.misc()?
-    if r.i < r.bytes.count {
+    if r.i < text.byteCount {
         return Err(r.fail("unexpected text after the root element"))
     }
     return Ok(root)
@@ -66,7 +71,7 @@ pub fun decode<T>(text: String): Result<T, DecodeError> {
     return validation.decode<T, DecodeError>({ found ->
         let (path, reason) = validation.located(found.map { placedIn(root, it) }, "")
         DecodeError(path, reason)
-    }) { fromElement(root, "/${root.name}") }
+    }) { placed(fromElement(root), "/", root.name) }
 }
 
 // `v`, at the place in the document of the value it is about: `/M/l/L[1]/p`
@@ -115,16 +120,42 @@ fun rootName<T>(): String = T.name
 // text of a few kilobytes could ask for thousands.
 const DEEPEST: Int = 512
 
+// The bytes the reader looks for.
+const TAB: Int = 0x09
+const NEWLINE: Int = 0x0A
+const RETURN: Int = 0x0D
+const SPACE: Int = 0x20
+const EXCLAMATION: Int = 0x21
+const QUOTE: Int = 0x22
+const AMPERSAND: Int = 0x26
+const APOSTROPHE: Int = 0x27
+const SLASH: Int = 0x2F
+const SEMICOLON: Int = 0x3B
+const LESS: Int = 0x3C
+const EQUALS: Int = 0x3D
+const GREATER: Int = 0x3E
+const QUESTION: Int = 0x3F
+
+fun isSpace(b: Int): Bool = b == SPACE or b == NEWLINE or b == TAB or b == RETURN
+
+fun isInName(b: Int): Bool {
+    let c = b | 0x20
+    return (
+        c >= 97 and c <= 122
+    ) or (b >= 48 and b <= 57) or b == 95 or b == 45 or b == 46 or b == 58 or b >= 128
+}
+
+// Strings are made of the text only for what an element keeps: names, values
+// and its own text.
 internal class Reader(text: String) {
     var depth: Int = 0
-    internal let bytes: Bytes = text.bytes()
     internal var i: Int = 0
 
     internal fun fail(reason: String): DecodeError {
         var line = 1
         var k = 0
-        while k < i and k < bytes.count {
-            if bytes[k] == u8(10) {
+        while k < i and k < text.byteCount {
+            if text.__byte(k) == NEWLINE {
                 line += 1
             }
             k += 1
@@ -132,32 +163,32 @@ internal class Reader(text: String) {
         return DecodeError("", "line $line: $reason")
     }
 
-    internal fun at(s: String): Bool {
-        let b = s.bytes()
-        var k = 0
-        while k < b.count {
-            if i + k >= bytes.count or bytes[i + k] != b[k] {
+    // The byte `k` places on, or -1 after the end.
+    @Inline
+    internal fun next(k: Int): Int = if i + k < text.byteCount { text.__byte(i + k) } else { -1 }
+
+    fun at(s: String): Bool {
+        for k in 0..<s.byteCount {
+            if next(k) != s.__byte(k) {
                 return false
             }
-            k += 1
         }
         return true
     }
 
     fun skipSpace() {
-        while i < bytes.count and (bytes[i] == u8(32) or bytes[i] == u8(9) or bytes[i] == u8(10) or bytes[i] == u8(13)) {
+        while isSpace(next(0)) {
             i += 1
         }
     }
 
     fun skipPast(end: String): Result<Unit, DecodeError> {
-        while i < bytes.count {
-            if at(end) {
-                i += end.byteCount
-                return Ok(())
-            }
-            i += 1
+        let found = text.__find(end, i)
+        if found >= 0 {
+            i = found + end.byteCount
+            return Ok(())
         }
+        i = text.byteCount
         return Err(fail("expected `$end`"))
     }
 
@@ -180,59 +211,85 @@ internal class Reader(text: String) {
 
     fun name(): Result<String, DecodeError> {
         let start = i
-        while i < bytes.count {
-            let b = Int(bytes[i])
-            let ok = (b >= 97 and b <= 122) or (b >= 65 and b <= 90) or (b >= 48 and b <= 57) or b == 95 or b == 45 or b == 46 or b == 58 or b >= 128
-            if not ok {
-                break
-            }
+        while i < text.byteCount and isInName(text.__byte(i)) {
             i += 1
         }
         if i == start {
             return Err(fail("expected a name"))
         }
-        return Ok(bytes.slice(start, i).decodeUtf8() ?? "")
+        return Ok(text.__slice(start, i))
+    }
+
+    // Goes past the name `tag`; false, without a move, when another is here.
+    fun skipName(tag: String): Bool {
+        if not at(tag) or isInName(next(tag.byteCount)) {
+            return false
+        }
+        i += tag.byteCount
+        return true
+    }
+
+    // Goes to the next `stop` or to the end; whether there is an entity before.
+    fun skipTo(stop: Int): Bool {
+        while i < text.byteCount {
+            let b = text.__byte(i)
+            if b == stop {
+                return false
+            }
+            if b == AMPERSAND {
+                return true
+            }
+            i += 1
+        }
+        return false
     }
 
     // Text up to `stop`, with its entities replaced.
-    fun chars(stop: u8): Result<String, DecodeError> {
-        let out = ByteBuffer()
-        while i < bytes.count and bytes[i] != stop and not (stop == u8(60) and at("<")) {
-            if bytes[i] == u8(38) {
-                i += 1
-                let start = i
-                while i < bytes.count and bytes[i] != u8(59) {
-                    i += 1
-                }
-                if i >= bytes.count {
-                    return Err(fail("an entity is not closed with `;`"))
-                }
-                let entity = bytes.slice(start, i).decodeUtf8() ?? ""
-                i += 1
-                let replaced = if entity == "lt" {
-                    "<"
-                } else if entity == "gt" {
-                    ">"
-                } else if entity == "amp" {
-                    "&"
-                } else if entity == "quot" {
-                    "\""
-                } else if entity == "apos" {
-                    "'"
-                } else if entity.startsWith("#x") {
-                    "${charOf(hex(entity.drop(2))) ?? return Err(fail("bad character reference `&$entity;`"))}"
-                } else if entity.startsWith("#") {
-                    "${charOf(entity.drop(1).toInt()) ?? return Err(fail("bad character reference `&$entity;`"))}"
-                } else {
-                    return Err(fail("unknown entity `&$entity;`"))
-                }
-                out.addText(replaced)
-            } else {
-                out.add(bytes[i])
-                i += 1
-            }
+    fun chars(stop: Int): Result<String, DecodeError> {
+        let start = i
+        if not skipTo(stop) {
+            return Ok(text.__slice(start, i))
         }
-        return Ok(out.toBytes().decodeUtf8() ?? "")
+        let out = StringBuilder()
+        out.append(text.__slice(start, i))
+        while next(0) == AMPERSAND {
+            out.append(entity()?)
+            let from = i
+            skipTo(stop)
+            out.append(text.__slice(from, i))
+        }
+        return Ok(out.build())
+    }
+
+    // What the entity that starts here stands for.
+    fun entity(): Result<String, DecodeError> {
+        i += 1
+        let start = i
+        while i < text.byteCount and text.__byte(i) != SEMICOLON {
+            i += 1
+        }
+        if i >= text.byteCount {
+            return Err(fail("an entity is not closed with `;`"))
+        }
+        let entity = text.__slice(start, i)
+        i += 1
+        return Ok(if entity == "lt" {
+            "<"
+        } else if entity == "gt" {
+            ">"
+        } else if entity == "amp" {
+            "&"
+        } else if entity == "quot" {
+            "\""
+        } else if entity == "apos" {
+            "'"
+        } else if entity.startsWith("#x") {
+            "${charOf(hex(entity.drop(2))) ?? return Err(fail("bad character reference `&$entity;`"))}"
+        } else if entity.startsWith("#") {
+            "${charOf(entity.drop(1).toInt()) ?? return Err(fail("bad character reference `&$entity;`"))}"
+        } else {
+            return Err(fail("unknown entity `&$entity;`"))
+        })
     }
 
     internal fun element(): Result<XmlElement, DecodeError> {
@@ -251,65 +308,88 @@ internal class Reader(text: String) {
         var attributes: List<(String, String)> = []
         while true {
             skipSpace()
-            if at("/>") {
+            let b = next(0)
+            if b == SLASH and next(1) == GREATER {
                 i += 2
                 return Ok(XmlElement(tag, attributes))
             }
-            if at(">") {
+            if b == GREATER {
                 i += 1
                 break
             }
             let key = name()?
             skipSpace()
-            if not at("=") {
+            if next(0) != EQUALS {
                 return Err(fail("expected `=` after the attribute `$key`"))
             }
             i += 1
             skipSpace()
-            if not (at("\"") or at("'")) {
+            let q = next(0)
+            if q != QUOTE and q != APOSTROPHE {
                 return Err(fail("an attribute's value is in quotes"))
             }
-            let q = bytes[i]
             i += 1
             let v = chars(q)?
-            if i >= bytes.count {
+            if i >= text.byteCount {
                 return Err(fail("an attribute's value is not closed"))
             }
             i += 1
             attributes.add((key, v))
         }
         var children: List<XmlElement> = []
-        let text = StringBuilder()
+        // Its text: the first piece, then all of them once there are several.
+        // Blanks around the children are trimmed off in the end, so those
+        // before the first child are not kept.
+        var first = ""
+        var more: StringBuilder? = null
         while true {
-            if i >= bytes.count {
+            if i >= text.byteCount {
                 return Err(fail("the element `$tag` is not closed"))
             }
-            if at("</") {
-                i += 2
-                let closing = name()?
-                if closing != tag {
-                    return Err(fail("`</$closing>` closes `<$tag>`"))
-                }
-                skipSpace()
-                if not at(">") {
-                    return Err(fail("expected `>`"))
-                }
-                i += 1
-                let t = if children.count > 0 { text.build().trim() } else { text.build() }
-                return Ok(XmlElement(tag, attributes, children, t))
-            } else if at("<!--") {
-                skipPast("-->")?
-            } else if at("<![CDATA[") {
-                i += 9
+            var piece = ""
+            if next(0) != LESS {
                 let start = i
-                skipPast("]]>")?
-                text.append(bytes.slice(start, i - 3).decodeUtf8() ?? "")
-            } else if at("<?") {
-                skipPast("?>")?
-            } else if at("<") {
-                children.add(element()?)
+                skipSpace()
+                if next(0) == LESS and (next(1) != SLASH or not children.isEmpty) and first == "" and (next(1) != EXCLAMATION) and next(1) != QUESTION {
+                    continue
+                }
+                i = start
+                piece = chars(LESS)?
             } else {
-                text.append(chars(u8(60))?)
+                let b = next(1)
+                if b == SLASH {
+                    i += 2
+                    if not skipName(tag) {
+                        let closing = name()?
+                        return Err(fail("`</$closing>` closes `<$tag>`"))
+                    }
+                    skipSpace()
+                    if next(0) != GREATER {
+                        return Err(fail("expected `>`"))
+                    }
+                    i += 1
+                    let all = more?.build() ?? first
+                    return Ok(XmlElement(tag, attributes, children, if children.isEmpty { all } else { all.trim() }))
+                } else if b == EXCLAMATION and at("<!--") {
+                    skipPast("-->")?
+                    continue
+                } else if b == EXCLAMATION and at("<![CDATA[") {
+                    i += 9
+                    let start = i
+                    skipPast("]]>")?
+                    piece = text.__slice(start, i - 3)
+                } else if b == QUESTION {
+                    skipPast("?>")?
+                    continue
+                } else {
+                    children.add(element()?)
+                    continue
+                }
+            }
+            if more == null and first == "" {
+                first = piece
+            } else {
+                more = (more ?? StringBuilder().append(first)).append(piece)
             }
         }
         return Err(fail("unreachable"))
@@ -335,22 +415,22 @@ fun charOf(code: Int?): Char? {
     return if c < 1 or c > 0x10FFFF or (c >= 0xD800 and c <= 0xDFFF) { null } else { Char(c) }
 }
 
-fun escape(s: String, attribute: Bool): String {
-    let out = StringBuilder()
-    for c in s.chars() {
-        if c == '<' {
-            out.append("&lt;")
-        } else if c == '>' {
-            out.append("&gt;")
-        } else if c == '&' {
-            out.append("&amp;")
-        } else if c == '"' and attribute {
-            out.append("&quot;")
-        } else {
-            out.appendChar(c)
+// Adds `s` with what stands for the characters of the markup.
+fun addEscaped(out: StringBuilder, s: String, attribute: Bool) {
+    var start = 0
+    for at in 0..<s.byteCount {
+        let b = s.__byte(at)
+        if b == LESS or b == GREATER or b == AMPERSAND or (b == QUOTE and attribute) {
+            out.append(s.__slice(start, at))
+            out.append(if b == LESS { "&lt;" } else if b == GREATER { "&gt;" } else if b == AMPERSAND { "&amp;" } else { "&quot;" })
+            start = at + 1
         }
     }
-    return out.build()
+    if start == 0 {
+        out.append(s)
+    } else {
+        out.append(s.__slice(start, s.byteCount))
+    }
 }
 
 fun indentTo(out: StringBuilder, pretty: Bool, depth: Int) {
@@ -365,27 +445,27 @@ fun indentTo(out: StringBuilder, pretty: Bool, depth: Int) {
 
 fun writeElement(e: XmlElement, out: StringBuilder, pretty: Bool, depth: Int) {
     indentTo(out, pretty, depth)
-    out.append("<${e.name}")
+    out.append("<").append(e.name)
     for (k, v) in e.attributes {
-        out.append(" $k=\"${escape(v, true)}\"")
+        out.append(" ").append(k).append("=\"")
+        addEscaped(out, v, true)
+        out.append("\"")
     }
     if e.children.count == 0 and e.text == "" {
         out.append("/>")
-    } else if e.children.count == 0 {
-        out.append(">${escape(e.text, false)}</${e.name}>")
     } else {
         out.append(">")
-        if pretty {
-            out.append("\n")
+        if e.children.count > 0 {
+            if pretty {
+                out.append("\n")
+            }
+            for c in e.children {
+                writeElement(c, out, pretty, depth + 1)
+            }
+            indentTo(out, pretty, depth)
         }
-        for c in e.children {
-            writeElement(c, out, pretty, depth + 1)
-        }
-        indentTo(out, pretty, depth)
-        if e.text != "" {
-            out.append(escape(e.text, false))
-        }
-        out.append("</${e.name}>")
+        addEscaped(out, e.text, false)
+        out.append("</").append(e.name).append(">")
     }
     if pretty {
         out.append("\n")
@@ -487,13 +567,13 @@ fun toElement<T>(x: T, name: String): XmlElement? {
 // holds one `<item>` for each, a record one child for each field.
 fun codedElement(x: codec.Datum, name: String): XmlElement? {
     match x {
-        codec.Datum.Null -> return null
-        codec.Datum.Text(s) -> return XmlElement(name, text = s)
-        codec.Datum.Int(n) -> return XmlElement(name, text = "$n")
-        codec.Datum.Float(n) -> return XmlElement(name, text = "$n")
-        codec.Datum.Bool(b) -> return XmlElement(name, text = "$b")
-        codec.Datum.Bytes(b) -> return XmlElement(name, text = b.base64())
-        codec.Datum.List(items) -> {
+        codec.Datum.Null           -> return null
+        codec.Datum.Text(s)        -> return XmlElement(name, text = s)
+        codec.Datum.Int(n)         -> return XmlElement(name, text = "$n")
+        codec.Datum.Float(n)       -> return XmlElement(name, text = "$n")
+        codec.Datum.Bool(b)        -> return XmlElement(name, text = "$b")
+        codec.Datum.Bytes(b)       -> return XmlElement(name, text = b.base64())
+        codec.Datum.List(items)    -> {
             var children: List<XmlElement> = []
             for i in items {
                 let e = codedElement(i, "item")
@@ -519,8 +599,8 @@ fun codedElement(x: codec.Datum, name: String): XmlElement? {
 // What a codec that writes `shape` reads of `e`: an element does not say
 // whether it is a text, a list or a record.
 fun codedDatum(e: XmlElement, shape: codec.Shape): codec.Datum = match shape {
-    codec.Shape.List(of) -> codec.Datum.List(e.children.map { codedDatum(it, of) })
-    codec.Shape.Optional(of) -> codedDatum(e, of)
+    codec.Shape.List(of)          -> codec.Datum.List(e.children.map { codedDatum(it, of) })
+    codec.Shape.Optional(of)      -> codedDatum(e, of)
     codec.Shape.Record(_, fields) -> {
         var parts: List<codec.DatumField> = []
         for f in fields {
@@ -534,21 +614,34 @@ fun codedDatum(e: XmlElement, shape: codec.Shape): codec.Datum = match shape {
         }
         codec.Datum.Record(parts)
     }
-    else -> codec.Datum.Text(e.text)
+    else                          -> codec.Datum.Text(e.text)
 }
 
-fun coded<T>(r: Result<T, codec.CodecError>, path: String): Result<T, DecodeError> = match r {
-    Ok(x) -> Ok(x)
-    Err(e) -> Err(DecodeError(path, e.reason))
+fun coded<T>(r: Result<T, codec.CodecError>): Result<T, DecodeError> = match r {
+    Ok(x)  -> Ok(x)
+    Err(e) -> Err(DecodeError("", e.reason))
 }
 
-fun scalarFrom<T>(text: String, path: String): Result<T, DecodeError> {
+// What a reader of a part gave, its error placed under `mark` and `name`: parts
+// are read as if they were the root, and the path is written only for an error.
+fun placed<T>(r: Result<T, DecodeError>, mark: String, name: String): Result<T, DecodeError> = match r {
+    Ok(x)  -> Ok(x)
+    Err(e) -> Err(DecodeError("$mark$name${e.path}", e.reason))
+}
+
+// The same for the element `k` of a list.
+fun indexed<T>(r: Result<T, DecodeError>, name: String, k: Int): Result<T, DecodeError> = match r {
+    Ok(x)  -> Ok(x)
+    Err(e) -> Err(DecodeError("/$name[$k]${e.path}", e.reason))
+}
+
+fun scalarFrom<T>(text: String): Result<T, DecodeError> {
     comptime if T.name == "String" {
         return Ok(text)
     } else if T.name == "Int" {
-        return Ok(text.trim().toInt() ?? return Err(DecodeError(path, "`$text` is not a whole number")))
+        return Ok(text.trim().toInt() ?? return Err(DecodeError("", "`$text` is not a whole number")))
     } else if T.name == "f64" {
-        return Ok(text.trim().toFloat() ?? return Err(DecodeError(path, "`$text` is not a number")))
+        return Ok(text.trim().toFloat() ?? return Err(DecodeError("", "`$text` is not a number")))
     } else if T.name == "Bool" {
         let t = text.trim()
         if t == "true" {
@@ -557,11 +650,11 @@ fun scalarFrom<T>(text: String, path: String): Result<T, DecodeError> {
         if t == "false" {
             return Ok(false)
         }
-        return Err(DecodeError(path, "`$text` is not `true` or `false`"))
+        return Err(DecodeError("", "`$text` is not `true` or `false`"))
     } else if T.name == "Char" {
         let cs = text.chars().toList()
         if cs.count != 1 {
-            return Err(DecodeError(path, "expected one character"))
+            return Err(DecodeError("", "expected one character"))
         }
         return Ok(cs[0])
     } else if T.kind == Enum {
@@ -572,11 +665,11 @@ fun scalarFrom<T>(text: String, path: String): Result<T, DecodeError> {
                 }
             }
         }
-        return Err(DecodeError(path, "`$text` is not a `${T.name}`"))
+        return Err(DecodeError("", "`$text` is not a `${T.name}`"))
     } else if T.asText {
         match T.fromText(text.trim()) {
-            Ok(x) -> return Ok(x)
-            Err(reason) -> return Err(DecodeError(path, reason))
+            Ok(x)       -> return Ok(x)
+            Err(reason) -> return Err(DecodeError("", reason))
         }
     } else {
         compileError("XML does not read a `${T.name}` from text")
@@ -597,40 +690,40 @@ fun under<T>(name: lazy String, read: () -> Result<T, DecodeError>): Result<T, D
     }
 }
 
-fun fromElement<T>(e: XmlElement, path: String): Result<T, DecodeError> {
+fun fromElement<T>(e: XmlElement): Result<T, DecodeError> {
     comptime if T.kind == Nullable {
-        let inner: T.inner = fromElement(e, path)?
+        let inner: T.inner = fromElement(e)?
         return Ok(inner)
     } else if T.hasCodec(Format.Xml) {
-        return coded(T.readWith(Format.Xml, codec.Reader(Format.Xml, codedDatum(e, T.codecShape(Format.Xml)))), path)
+        return coded(T.readWith(Format.Xml, codec.Reader(Format.Xml, codedDatum(e, T.codecShape(Format.Xml)))))
     } else if T.kind == Primitive or T.kind == Enum or T.asText {
-        return scalarFrom(e.text, path)
+        return scalarFrom(e.text)
     } else if T.name == "List" {
         var out: T = []
         var k = 0
         for c in e.children {
-            out.add(under("[$k]") { fromElement(c, "$path/${c.name}[$k]") }?)
+            out.add(indexed(under("[$k]") { fromElement(c) }, c.name, k)?)
             k += 1
         }
         return Ok(out)
     } else if T.name == "Array" {
-        let items: List<T.inner> = fromElement(e, path)?
-        let out: T = __arrayOf(items) ?? return Err(DecodeError(path, "${items.count} items do not fill a `${T.name}`"))
+        let items: List<T.inner> = fromElement(e)?
+        let out: T = __arrayOf(items) ?? return Err(DecodeError("", "${items.count} items do not fill a `${T.name}`"))
         return Ok(out)
     } else if T.name == "Set" {
         var out: T = Set()
         var k = 0
         for c in e.children {
-            out.add(under("[$k]") { fromElement(c, "$path/${c.name}") }?)
+            out.add(placed(under("[$k]") { fromElement(c) }, "/", c.name)?)
             k += 1
         }
         return Ok(out)
     } else if T.kind == Value and T.fields.count == 1 {
         return Ok(T.construct { f ->
             comptime if f.hasCodec(Format.Xml) {
-                readOf(coded(f.readWith(Format.Xml, codec.Reader(Format.Xml, codedDatum(e, f.codecShape(Format.Xml)))), path), f.annotation<Hidden>() != null)?
+                readOf(coded(f.readWith(Format.Xml, codec.Reader(Format.Xml, codedDatum(e, f.codecShape(Format.Xml))))), f.annotation<Hidden>() != null)?
             } else {
-                readOf(under(f.name) { fromElement(e, path) }, f.annotation<Hidden>() != null)?
+                readOf(under(f.name) { fromElement(e) }, f.annotation<Hidden>() != null)?
             }
         })
     } else if T.kind == Value or T.kind == Class {
@@ -640,18 +733,18 @@ fun fromElement<T>(e: XmlElement, path: String): Result<T, DecodeError> {
             } else {
                 let key = fieldName<T>(f.annotation<Name>()?.name ?? f.name)
                 let c = e.child(key)
-                let attr = e.attribute(key)
+                let attr = if c != null { null } else { e.attribute(key) }
                 if c != null {
                     comptime if f.hasCodec(Format.Xml) {
-                        readOf(coded(f.readWith(Format.Xml, codec.Reader(Format.Xml, codedDatum(c, f.codecShape(Format.Xml)))), "$path/$key"), f.annotation<Hidden>() != null)?
+                        readOf(placed(coded(f.readWith(Format.Xml, codec.Reader(Format.Xml, codedDatum(c, f.codecShape(Format.Xml))))), "/", key), f.annotation<Hidden>() != null)?
                     } else {
-                        readOf(under(f.name) { fromElement(c, "$path/$key") }, f.annotation<Hidden>() != null)?
+                        readOf(placed(under(f.name) { fromElement(c) }, "/", key), f.annotation<Hidden>() != null)?
                     }
                 } else if attr != null {
                     comptime if f.hasCodec(Format.Xml) {
-                        readOf(coded(f.readWith(Format.Xml, codec.Reader(Format.Xml, codec.Datum.Text(attr))), "$path/@$key"), f.annotation<Hidden>() != null)?
+                        readOf(placed(coded(f.readWith(Format.Xml, codec.Reader(Format.Xml, codec.Datum.Text(attr)))), "/@", key), f.annotation<Hidden>() != null)?
                     } else {
-                        readOf(fromAttribute<f.type>(attr, "$path/@$key"), f.annotation<Hidden>() != null)?
+                        readOf(placed(fromAttribute<f.type>(attr), "/@", key), f.annotation<Hidden>() != null)?
                     }
                 } else {
                     comptime if f.hasDefault {
@@ -660,7 +753,7 @@ fun fromElement<T>(e: XmlElement, path: String): Result<T, DecodeError> {
                         comptime if f.type.kind == Nullable {
                             null
                         } else {
-                            return Err(DecodeError("$path/$key", "missing"))
+                            return Err(DecodeError("/$key", "missing"))
                         }
                     }
                 }
@@ -678,17 +771,17 @@ fun readOf<T>(r: Result<T, DecodeError>, hidden: Bool): Result<T, DecodeError> =
     Err(e) -> Err(if hidden and e.reason != "missing" then DecodeError(e.path, "the value cannot be read") else e)
 }
 
-fun fromAttribute<T>(text: String, path: String): Result<T, DecodeError> {
+fun fromAttribute<T>(text: String): Result<T, DecodeError> {
     comptime if T.kind == Nullable {
-        let inner: T.inner = fromAttribute(text, path)?
+        let inner: T.inner = fromAttribute(text)?
         return Ok(inner)
     } else if T.hasCodec(Format.Xml) {
-        return coded(T.readWith(Format.Xml, codec.Reader(Format.Xml, codec.Datum.Text(text))), path)
+        return coded(T.readWith(Format.Xml, codec.Reader(Format.Xml, codec.Datum.Text(text))))
     } else if T.kind == Value and T.fields.count == 1 {
-        return Ok(T.construct { f -> readOf(fromAttribute(text, path), f.annotation<Hidden>() != null)? })
+        return Ok(T.construct { f -> readOf(fromAttribute(text), f.annotation<Hidden>() != null)? })
     } else if T.kind == Primitive or T.kind == Enum {
-        return scalarFrom(text, path)
+        return scalarFrom(text)
     } else {
-        return Err(DecodeError(path, "an attribute does not hold a `${T.name}`"))
+        return Err(DecodeError("", "an attribute does not hold a `${T.name}`"))
     }
 }

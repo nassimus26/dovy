@@ -1,0 +1,103 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the functions of a sequence may use when a concurrent stage pulls it
+// in a fiber of its own (chapters 11.5 and 28.7): values, a `shared class`,
+// and what the function that made the sequence made for it, which nothing
+// else reaches.
+
+shared class Total() {
+    var n = 0
+
+    pub fun add(k: Int) {
+        n += k
+    }
+
+    pub get now: Int = n
+}
+
+class Reader(from: List<Int>) {
+    var at = 0
+
+    pub fun read(): Int? {
+        if at >= from.count {
+            return null
+        }
+        at += 1
+        return from[at - 1]
+    }
+}
+
+fun lines(xs: List<Int>): Seq<Int> {
+    let r = Reader(xs)
+    return Seq<Int>.generate { r.read() }
+}
+
+fun numbered(): Seq<Int> {
+    var n = 0
+    return Seq<Int>.generate {
+        n += 1
+        n
+    }
+}
+
+fun wrap(s: Seq<Int>, f: (Int) -> Int): Seq<Int> {
+    let up = s
+    return Seq<Int>.pulling({ -> match up.next() {
+        Ok(x)  -> Ok(if x == null { null } else { f(x) })
+        Err(e) -> Err(e)
+    } })
+}
+
+fun ahead(s: Seq<Int>, on: Bool): Seq<Int> {
+    var out = s
+    if on {
+        out = out.buffer(4)
+    }
+    return out.map { it + 1 }
+}
+
+fun early(s: Seq<Int>, on: Bool): Seq<Int> {
+    if on {
+        return s.buffer(4)
+    }
+    return s.map { it + 1 }
+}
+
+trait Echo {
+    fun back(s: Seq<Int>): Seq<Int>
+}
+
+shared class Near() : Echo {
+    pub fun back(s: Seq<Int>): Seq<Int> = s.map { it * 10 }
+}
+
+shared class Far() : Echo {
+    pub fun back(s: Seq<Int>): Seq<Int> = s.buffer(2)
+}
+
+// `E` is a `Near` wherever this is called, which hands nothing over.
+fun answered<E: Echo>(e: E): List<Int> {
+    let r = Reader([1, 2])
+    return e.back(Seq<Int>.generate { r.read() }).toList()
+}
+
+fun main() {
+    let total = Total()
+    let k = 3
+    print([1, 2].lazy().map { x ->
+        total.add(x)
+        x * k
+    }.buffer(2).toList())
+    print(total.now)
+    print(lines([1, 2]).buffer(2).toList())
+    print(numbered().buffer(2).take(3).toList())
+    print(wrap(lines([1, 2]), { it + k }).merge(lines([3])).toList().sorted())
+    print(ahead(lines([1, 2]), true).toList())
+    print(early(lines([1, 2]), true).toList())
+    // What follows the stage runs here.
+    let r = Reader([5])
+    print(lines([1, 2]).buffer(2).map { it + (r.read() ?? 0) }.toList())
+    print(answered(Near()))
+    print(Far().back(lines([8, 9])).toList())
+}

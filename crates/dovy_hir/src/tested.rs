@@ -179,6 +179,7 @@ fn reason(t: &Tested, line: impl Fn(u32) -> usize) -> String {
     lines.sort_unstable();
     lines.dedup();
     match (lines.as_slice(), t.facts.as_slice()) {
+        ([], _) if t.written => "the values written for it leave no other answer".into(),
         ([], _) => "its type leaves no other answer".into(),
         ([at], [(f, _)]) if !f.is_empty() => format!("`{f}` is known from line {at}"),
         ([at], [(f, _), (g, _)]) if !f.is_empty() && !g.is_empty() => {

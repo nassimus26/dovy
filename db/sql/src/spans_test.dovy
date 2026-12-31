@@ -5,7 +5,6 @@
 // its first and last rows. Each gives what the same read of a table without
 // key or index gives.
 
-import dovydb.*
 
 // The same rows in `k`, kept by key and with indexes, and in `p`, plain.
 fun inBoth(s: Session, sql: String) {

@@ -1,3 +1,10 @@
+NotoSansKannada-words.ttf, NotoSansOriya-words.ttf and
+NotoSansMyanmar-words.ttf are subsets of Noto Sans Kannada (Copyright 2018
+Google Inc.), Noto Sans Oriya and Noto Sans Myanmar (Copyright 2015 Google
+Inc.), and MuktaMahee-words.ttf of Mukta Mahee (Copyright (c) 2017, Ek Type),
+with the letters of a few words each, cut with hb-subset for the same tests.
+They are under the SIL Open Font License 1.1, whose text is in ../OFL.txt.
+
 DejaVuSans-ArabicHebrew.ttf is a subset of DejaVu Sans (Hebrew letters and
 points, the Arabic block with its marks and its presentation forms, with
 their GSUB features and GPOS's mark, mkmk and kern features), cut with

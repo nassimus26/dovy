@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A class that extends a `shared class` may be used as one, and that type
+// does not say what the object holds. So an object that is not safe to
+// share cannot be made where its superclass is (chapter 11.6): a task that
+// took the `Base` reached the `Tally` behind it, whose fields no lock
+// guards.
+
+class Tally() {
+    pub var n: Int = 0
+}
+
+shared class Box(pub let n: Int)
+
+open shared class Base() {
+    pub open fun poke() {}
+
+    // Its own tasks take the object as a `Base` too.
+    pub fun start() {
+        let k = async { poke() }
+        await k
+    }
+}
+
+shared class Held<T>(x: T, f: shared (T) -> Unit) : Base() {
+    pub override fun poke() {
+        f(x)
+    }
+}
+
+open shared class Store<T>() : Base() {
+    var kept: List<T> = []
+
+    pub fun put(x: T) {
+        kept.add(x)
+    }
+
+    pub fun at(i: Int): T = kept[i]
+}
+
+shared class Tallies() : Store<Tally>()
+
+fun held<T>(x: T, f: shared (T) -> Unit): Base = Held(x, f)
+
+fun main() {
+    let t = Tally()
+    let b: Base = Held(t, { it.n += 1 })
+    let k = async { b.poke() }
+    Held(t, { it.n += 1 }).start()
+    held(t, { it.n += 1 }).start()
+    // These are fine.
+    let ok: Base = Held(Box(1), { print(it.n) })
+    let l = async { ok.poke() }
+    held(1, { print(it) }).start()
+}
