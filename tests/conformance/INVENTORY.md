@@ -15,7 +15,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 1.7 Statement termination | run/interp_member.dovy, run/unused_value.dovy |
 | 2.1 Overview | errors/call_mistakes.dovy |
 | 2.2 Primitive types | run/bigint.dovy, run/char_conversions.dovy, run/decimal.dovy, run/explicit_overflow.dovy, run/integer_wrapping.dovy, errors/integer_literals_too_large.dovy |
-| 2.3 Strings | run/min_max_edit_distance.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_slice_boundary.dovy, run/unicode_text.dovy |
+| 2.3 Strings | run/min_max_edit_distance.dovy, run/short_texts.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_slice_boundary.dovy, run/unicode_text.dovy |
 | 2.4 Value types *(Locked)* | none |
 | 2.5 Classes *(Locked)* | run/map_key_by_identity.dovy |
 | 2.6 Enums | run/enum_backing.dovy, run/enum_payload_word_or_reference.dovy, run/recursive_enum.dovy, errors/enum_backing.dovy, errors/report_ranges.dovy |
@@ -95,7 +95,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 10.1 Summary | none |
 | 10.2 Layout | none |
 | 10.3 Copies | run/field_assign_values.dovy |
-| 10.4 Optimized reference counting | run/chars_cursor.dovy, run/counting.dovy, run/element_kept.dovy, run/element_lent.dovy, run/elements_compared_in_place.dovy, run/first_task_in_a_loop.dovy, run/lambda_in_frame.dovy, run/lambda_in_frame_changes.dovy, run/loop_variable_lent.dovy, run/memory_freed_elsewhere.dovy, run/memory_freed_in_bursts.dovy, run/pool.dovy, run/return_moves.dovy, run/self_returning.dovy, run/short_texts.dovy, run/solo_counts.dovy, run/sort_strings.dovy, errors/no_alloc_given.dovy |
+| 10.4 Optimized reference counting | run/chars_cursor.dovy, run/counting.dovy, run/element_kept.dovy, run/element_lent.dovy, run/elements_compared_in_place.dovy, run/first_task_in_a_loop.dovy, run/lambda_in_frame.dovy, run/lambda_in_frame_changes.dovy, run/loop_variable_lent.dovy, run/memory_freed_elsewhere.dovy, run/memory_freed_in_bursts.dovy, run/pool.dovy, run/return_moves.dovy, run/self_returning.dovy, run/solo_counts.dovy, run/sort_strings.dovy, errors/no_alloc_given.dovy |
 | 10.5 Cycles | run/c_structs.dovy, run/cycles_large_tree.dovy, run/http2_limits.dovy, run/weak_last_use.dovy, errors/c_structs.dovy |
 | 10.6 Lifetime of resources | none |
 | 10.7 Safety guarantees | run/memory_safety.dovy, errors/memory_safety.dovy |
