@@ -408,7 +408,7 @@ fn reads_or_writes(s: &Stmt, l: LocalId) -> bool {
 
 /// Locals whose address is taken: they can change behind the statements'
 /// backs.
-fn addressed_locals(func: &Function) -> Vec<LocalId> {
+pub(crate) fn addressed_locals(func: &Function) -> Vec<LocalId> {
     let mut out = Vec::new();
     let mut note = |o: &Operand| {
         if let Operand::Addr(Place { base: Base::Local(l), .. }) = o

@@ -248,6 +248,7 @@ pub fn lower_for(
             let owners = crate::moved::owners(&func);
             crate::opt::moves(&mut func);
             crate::moved::last_uses(&l.program, &mut func, owners);
+            crate::taken::taken(&mut func);
         }
         l.program.functions.push(func);
     }

@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spec: 10.15
+// What is taken out of a field takes the field's reference with it: the
+// first of a queue is read, and the queue then names the next one. The
+// object taken is there for as long as it is used, and goes once, when
+// its last holder does: `closed` is printed then, and never before.
+
+class Job(pub let id: Int) : Closeable {
+    pub var next: Job? = null
+
+    pub fun close() { print("closed $id") }
+}
+
+class Queue {
+    pub var first: Job? = null
+    pub var kept: Job? = null
+    pub var taken: Int = 0
+
+    pub fun add(job: Job) {
+        job.next = first
+        first = job
+    }
+
+    // The first job leaves the queue; the caller holds it.
+    pub fun take(): Job? {
+        let job = first ?? return null
+        first = job.next
+        job.next = null
+        taken += 1
+        return job
+    }
+
+    // The first job leaves the queue only when it is `id`: on the other
+    // way the queue keeps it, and so does the caller.
+    pub fun takeIf(id: Int): Job? {
+        let job = first ?? return null
+        if job.id == id {
+            first = job.next
+            job.next = null
+        }
+        return job
+    }
+
+    // The job taken is kept by another field as well.
+    pub fun keepFirst() {
+        let job = first ?? return
+        kept = job
+        first = job.next
+        job.next = null
+    }
+
+    pub fun count(): Int {
+        var n = 0
+        var job = first
+        while true {
+            let at = job ?? break
+            n += 1
+            job = at.next
+        }
+        return n
+    }
+}
+
+fun main() {
+    let queue = Queue()
+    for id in 1..6 {
+        queue.add(Job(id))
+    }
+    let six = queue.take()
+    print("took ${six?.id ?? 0}, ${queue.count()} left")
+    let stays = queue.takeIf(4)
+    print("saw ${stays?.id ?? 0}, ${queue.count()} left")
+    let five = queue.takeIf(5)
+    print("took ${five?.id ?? 0}, ${queue.count()} left")
+    queue.keepFirst()
+    print("kept ${queue.kept?.id ?? 0}, ${queue.count()} left")
+    queue.kept = null
+    print("dropped it")
+    while true {
+        let job = queue.take() ?? break
+        print("job ${job.id}")
+    }
+    print("taken ${queue.taken}")
+}
