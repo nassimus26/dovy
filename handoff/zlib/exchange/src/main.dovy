@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import compress
+import fs
+
+// exchange pack IN OUT: for each item of IN, its streams of levels 0 to 9.
+// exchange unpack IN OUT: for each stream of IN, a line: the length, the
+// CRC-32 and where it ends, or the error.
+// An item is its length in four bytes and its bytes.
+fun items(file: Bytes): List<Bytes> {
+    var out: List<Bytes> = []
+    var at = 0
+    while at < file.count {
+        let n = file.readU32(at)
+        out.add(file.slice(at + 4, at + 4 + n))
+        at += 4 + n
+    }
+    return out
+}
+
+fun main(args: List<String>): Result<Unit> {
+    let all = items(fs.readBytes(args[1])?)
+    if args[0] == "pack" {
+        let out = ByteBuffer()
+        for item in all {
+            for level in 0..9 {
+                let z =
+                    if level % 3 == 0 { compress.deflateAt(item, level) } else if level % 3 == 1 { compress.zlibAt(item, level) } else { compress.gzipAt(item, level) }
+                out.addU32(z.count)
+                out.addBytes(z)
+            }
+        }
+        fs.writeBytes(args[2], out.toBytes())?
+    } else {
+        var lines: List<String> = []
+        for item in all {
+            let r = compress.inflate(item, limit = 3_000_000)
+            lines.add(match r {
+                Ok(d)  -> "ok ${d.count} ${compress.crc32(d)}"
+                Err(e) -> "err ${e.detail}"
+            })
+        }
+        fs.writeText(args[2], lines.join("\n"))?
+    }
+    return Ok(())
+}
