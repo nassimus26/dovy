@@ -127,15 +127,17 @@ internal fun hitsIn(tokens: List<Token>, field: Int, steps: List<Step>): List<Bo
                 }
             }
             PREFIXED   -> {
-                for (i, t) in tokens.indexed() {
-                    if t.term.startsWith(bare[0]) {
+                let start = bare.first ?? continue
+                for i in 0..<tokens.count {
+                    if tokens[i].term.startsWith(start) {
                         hit[i] = true
                     }
                 }
             }
             NEAR_TERMS -> {
-                for (i, t) in tokens.indexed() {
-                    if t.term.editDistance(bare[0]) <= s.slop {
+                let word = bare.first ?? continue
+                for i in 0..<tokens.count {
+                    if tokens[i].term.editDistance(word) <= s.slop {
                         hit[i] = true
                     }
                 }

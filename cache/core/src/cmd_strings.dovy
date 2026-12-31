@@ -1016,10 +1016,23 @@ pub fun cmdBitOp(c: Cx, a: List<Bytes>): Reply
     }
     for s in sources.drop(1) {
         let other = wordsOf(s, words)
-        acc = match op {
-            "AND" -> List.generate(words) { i -> acc[i] & other[i] }
-            "OR" -> List.generate(words) { i -> acc[i] | other[i] }
-            else -> List.generate(words) { i -> acc[i] ^ other[i] }
+        require(other.count == acc.count)
+        match op {
+            "AND" -> {
+                for i in 0..<acc.count {
+                    acc[i] = acc[i] & other[i]
+                }
+            }
+            "OR" -> {
+                for i in 0..<acc.count {
+                    acc[i] = acc[i] | other[i]
+                }
+            }
+            else -> {
+                for i in 0..<acc.count {
+                    acc[i] = acc[i] ^ other[i]
+                }
+            }
         }
     }
     let out = ByteBuffer()

@@ -274,9 +274,12 @@ internal class Runner(internal let source: any TermSource, internal let averages
         let base = BM25_K1 * (1.0 - BM25_B)
         let slope = BM25_K1 * BM25_B / averages[field]
         let top = weight * (BM25_K1 + 1.0)
-        for i in 0..<p.docs.count {
-            let tf = f64(p.freqs[i])
-            scores.add(top * tf / (tf + base + slope * f64(p.lengths[i])))
+        let (tfs, sizes) = (p.freqs, p.lengths)
+        require(tfs.count == sizes.count)
+        scores.reserve(tfs.count)
+        for i in 0..<tfs.count {
+            let tf = f64(tfs[i])
+            scores.add(top * tf / (tf + base + slope * f64(sizes[i])))
         }
         out.scores = scores
         return out
