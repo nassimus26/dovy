@@ -5390,50 +5390,38 @@ Several trainings and several GPUs (23 Dec, the same branch; roadmap 5.4,
   several fibers would need a lock around every launch and a rule for whose
   `synchronize` is told a failure; it was not built. Tested by
   `run/gpu_two_devices`.
-- Opening. There are `openCuda`, `openRocm`, `openVulkan`, `openMetal` and
-  `best`, without arguments, and all take the first GPU: ordinal 0 for CUDA and
-  HIP, the first with a compute queue for Vulkan, the system's default for
-  Metal. Missing: a count or list of devices (`cuDeviceGetCount`,
-  `hipGetDeviceCount`, `MTLCopyAllDevices`; Vulkan already enumerates), opening
-  by index, and an identifier that lasts (`cuDeviceGetUuid`,
-  `vkGetPhysicalDeviceProperties2`, Metal's `registryID`). Until then a process
-  chooses with `CUDA_VISIBLE_DEVICES` or `HIP_VISIBLE_DEVICES`, so one process
-  cannot use two GPUs. Closing: a GPU's queue, context and compiled kernels last
-  as long as the process (`releaseMemory()` gives back only the pool), which a
-  program that opens a device for each of many trainings would feel.
+- Opening (31 Dec, branch `claude/ui-ai-finish-cee496`). `Device.all()`,
+  `list(backend)`, `openAt`, `openId`, `named`, and an index for each
+  `open...`; `best()` honours `DOVY_DEVICE`. A GPU's queue, context and
+  compiled kernels still last as long as the process (`releaseMemory()` gives
+  back only the pool), which a program that opens a device for each of many
+  trainings would feel.
 
-What a step of synchronized replicas needs, none of it built:
+Synchronized replicas (31 Dec, `std/ml/device/replicas.dovy`):
 
-1. Opening each GPU, as above.
-2. Copies between devices of a run of elements, for the first parameters and
-   for gradients: `cuMemcpyPeer`/`cuMemcpyDtoD` (HIP the same) where the
-   devices see each other, else through pinned memory of the host; on Metal,
-   memory of one device is not bindable on another, so through shared memory.
-   Today only `toList()` and `writeTo`, which wait and go through a list.
-3. Events between queues, so that a copy waits on the GPU for the kernels
-   before it and the next kernels for the copy (`cuEventRecord`,
-   `cuStreamWaitEvent`, `MTLSharedEvent`); today only `synchronize()`.
-4. The average of a gradient block over the devices, in place: with
-   `ParameterStore.grads` one block per model, it is one ring or tree over
-   one run of `f32`. Shares of a batch of unequal size need weights. NCCL and
-   RCCL where installed; the pieces it is made of (`addTo`, `scaledAdd`) exist.
-   Its order must be fixed, so that every replica gets the same bits.
-5. In `ml.device`: the place between `backward` and `step` where it goes.
-   `settleGradients` first (a parameter no `backward` reached counts as zeros
-   on every replica), then the average, then the limit on the norm, which is
-   computed inside `adamStep`/`sgdStep` and so sees the averaged gradients.
-   The blocks are `internal` and need an entry. Buffers that layers write
-   (running statistics) are averaged too or taken from one replica, and
-   dropout needs a seed for each replica.
-6. Fibers: a replica per fiber cannot hand its tensors to another, so the
-   exchange needs a shareable handle of a block (device, address, count,
-   event), or one fiber that queues the work of all devices, which `queued()`
-   makes cheap and which needs nothing new of the compiler.
-7. A replica that fails: the step fails on all, before any applies it.
-8. Optimizer state is the same everywhere: save one, and copy it on resuming.
+- One fiber drives all devices; the queues of the GPUs run at once. A step is:
+  each replica's `work` on its rows, `settleGradients`, the weighted average of
+  the gradient blocks (each device sums one span, in the order of the
+  replicas, then hands it to the others, so every replica gets the same bits),
+  the optimizers, then the average of the layers' running statistics.
+- A copy between devices waits for the source's queue (`synchronize`), then
+  goes by `cuMemcpyPeer` (`hipMemcpyDtoD`) or, where that is refused, through
+  the host. Events between queues (`cuStreamWaitEvent`, `MTLSharedEvent`)
+  would save that wait; not built, and not worth it before a measurement on
+  two real GPUs.
+- Blocked: NCCL and RCCL, and any timing, need a Linux machine with two CUDA
+  or ROCm GPUs. `DOVY_STANDIN_GPUS=2` on `tests/gpu/cuda/standin.c` checks
+  that no GPU is given another's memory; it says nothing of speed.
+
+Vendor kernels and `--device` (31 Dec): `device.load(path)`
+(`std/gpu/modules.dovy`); `dovy test --device` in both compilers. CUDA and
+ROCm files have only run on the stand-in, and a `.metallib` was only loaded: the
+Mac used has no Metal compiler (`xcodebuild -downloadComponent MetalToolchain`),
+with which the test makes one and launches it. On a Mac the stand-in for CUDA needs
+LLVM's `llc` on `PATH`, ROCm also `DOVY_LLD` (Homebrew's `lld`).
 
 `ml.cluster.DataParallel` (std/ml/cluster/trainer.dovy) has the same step
-between nodes on CPUs, with buffers averaged by rows, to follow for 4 and 5.
+between nodes on CPUs, with buffers averaged by rows: another way to look at the steps above.
 
 The stand-ins for CUDA and Metal take calls from any thread now, one at a
 time, as `run/gpu_two_devices` asks. The Metal one compiles on a Mac with
@@ -5553,6 +5541,45 @@ review, and two of its findings were withdrawn). State:
     files of 4 kB against libdeflate, and a profile (`--pgo`) slows
     levels 5 to 9 by a third with Clang 23, whose `select-optimize` pass
     makes branches of them (`-mllvm -disable-select-optimize` undoes it).
+
+### Finishing 5.4 and 5.5 (31 December, branch `claude/ui-ai-finish-cee496`)
+
+Done here: a macOS window goes in and out of full screen from the program;
+several GPUs in one program and replicas of a model on them; `device.load`
+for a vendor's kernels; `dovy test --device`; `sin` and `cos` on vector lanes
+and several results in `@Fused` functions. Dovy-UI's other rows were being
+finished on two branches not merged here, `lane9-ui-finish` (5.5 at 98%
+there) and `lane7-ui` (the text shaper and the renderers rewritten): whoever
+merges them brings them up to date with `main` first. `hand-check.sh notch` on
+`lane9-ui-finish` expects the safe area to be the housing's height; on a
+MacBook with one, AppKit puts the full-screen window below it (949 of 982
+points) and the safe area is 0, so check the window's position instead, as
+`checkFullScreen` does.
+
+Blocked, with what each needs:
+
+| Row | Needs |
+|---|---|
+| 5.4 `gpu`: runs and measurements on CUDA and ROCm | a machine with an NVIDIA GPU, one with an AMD GPU |
+| 5.4 several GPUs: NCCL, RCCL, timings | a Linux machine with two GPUs |
+| 5.4 benchmark: accuracy and the largest batch on CUDA | the same NVIDIA machine |
+| 5.4 `.metallib` kernels launched | Xcode's Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`) |
+| 5.4 Hugging Face pipelines | a Python with PyTorch and `transformers`, and one small model |
+| 5.4 Jupyter's kept process | Windows, and Linux with musl |
+| 5.5 desktop: real keyboard and mouse, VoiceOver, a drag to another program | a person, or the Accessibility permission for the terminal |
+| 5.5 desktop and live reload on Windows, Vulkan memory | real Windows with MSVC; a real Vulkan GPU |
+| 5.5 mobile: signing, and runs on devices | an Apple developer account, an iPhone, an Android phone |
+
+Not blocked and not done: MLIR's `dovy.kernel` dialect, fusion without
+`@Fused`, linear algebra through MLIR; fusing a program's own chains of
+operations on a device; the per-backend packages, `[gpu] sources`, mixed
+precision for what the backward pass keeps, each variant compared with the
+portable result under `--device`; the benchmark's accuracy and largest batch on
+Metal; genta's text tasks; in Dovy-UI, shaping Indic, Khmer
+and Myanmar text, and scrolling while the program is busy.
+
+The Done figure of 5.4, 85%, is more than the weighted average of its rows
+(about 74%): the weights need setting again, with one for the several-GPUs row.
 
 ## Deploying dovy.cc
 
