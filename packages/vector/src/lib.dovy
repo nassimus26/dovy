@@ -32,9 +32,15 @@ pub enum Metric {
 // A vector found, with what was kept with it.
 pub value Hit<T>(pub key: String, pub item: T, pub distance: f64)
 
+// A length a column is made for, in characters.
+type Width = Int where it in 1..1024
+
+// How wide a column of `n` characters is: MySQL counts bytes.
+fun widthIn(dialect: String, n: Width): Int = if dialect == "mysql" { n * 4 } else { n }
+
 // The longest space and key, in characters.
-const MAX_SPACE: Int = 64
-const MAX_KEY: Int = 512
+const MAX_SPACE: Width = 64
+const MAX_KEY: Width = 512
 
 // How many vectors the program reads at a time where it measures them.
 const PAGE: Int = 500
@@ -52,9 +58,8 @@ pub fun prepare(db: Database): Result<Unit> {
         "mysql"    -> ("varbinary(%)", "longtext character set utf8mb4", "longtext")
         else       -> ("varchar(%)", "text", "text")
     }
-    let wide = if db.dialect() == "mysql" { 4 } else { 1 }
-    let space = name.replace("%", "${MAX_SPACE * wide}")
-    let key = name.replace("%", "${MAX_KEY * wide}")
+    let space = name.replace("%", "${widthIn(db.dialect(), MAX_SPACE)}")
+    let key = name.replace("%", "${widthIn(db.dialect(), MAX_KEY)}")
     db.execute("create table if not exists dovy_vectors (space $space not null, item_key $key not null, dims bigint not null, numbers $numbers not null, item $item not null, primary key (space, item_key))")?
     return Ok(Unit)
 }
@@ -139,7 +144,9 @@ pub class Vectors<T>(let db: Database, let space: String, let dims: Int, let met
         return Ok(out)
     }
 
-    // Reads the vectors a page at a time and keeps the nearest.
+    // Reads the vectors a page at a time and keeps the nearest. That each has
+    // `dims` numbers is checked as it is read: the database holds them as text.
+    @Suppress("unproved-condition")
     fun inProgram(target: List<f64>, k: Int, among: List<String>?): Result<List<Hit<T>>> {
         let shown = if db.dialect() == "mysql" { "convert(item_key using utf8mb4)" } else { "item_key" }
         let wanted = among?.toSet()
@@ -200,7 +207,9 @@ pub class Vectors<T>(let db: Database, let space: String, let dims: Int, let met
         return Ok(numbers.map { it / length })
     }
 
-    fun between(a: List<f64>, b: List<f64>): f64 {
+    fun between(a: List<f64>, b: List<f64>): f64
+        requires a.count == dims and b.count == dims
+    {
         var sum = 0.0
         for i in 0..<dims {
             sum += if metric == Metric.L2 { (a[i] - b[i]) * (a[i] - b[i]) } else { a[i] * b[i] }

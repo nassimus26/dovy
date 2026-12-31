@@ -8,3 +8,7 @@ version = "0.1.0"
 description = "Series of measured points kept in PostgreSQL or another SQL database: ranges, buckets of time, downsampling and retention"
 keywords = ["timeseries", "metrics", "postgres", "database"]
 license = "MIT OR Apache-2.0"
+
+# Each condition is proved, or its function says why it is checked.
+[lints]
+unproved-condition = "deny"
