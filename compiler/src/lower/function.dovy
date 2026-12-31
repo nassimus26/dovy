@@ -327,6 +327,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     pub var cells: List<Bool> = []
     // Whether each local borrows what it holds (`findBorrowers`).
     pub var borrowed: List<Bool> = []
+    // Whether nothing but a variable refers to its list, once asked.
+    pub var ownLists: Map<Int, Bool> = [:]
     // The `var` fields this function, or one it calls, may assign, once
     // asked for (`keepsField`).
     internal var written: Written? = null

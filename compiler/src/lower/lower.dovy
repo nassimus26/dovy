@@ -247,6 +247,8 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     // The fields whose list nothing else refers to (alone.dovy), once a
     // write to a list in a field has asked.
     internal var alone: OwnLists? = null
+    // The same search for the variables of functions.
+    internal var aloneLocals: Alone? = null
     // The operations of `List` that a list in such a field has a form of its
     // own for, with that form, once asked for.
     internal var aloneForms: Map<Int, Int> = [:]

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The lists that only the field they are in refers to (chapter 27.4).
+//! The lists that only one variable or field refers to (chapter 27.4).
 //!
 //! ```text
 //! class Queue {
@@ -14,13 +14,15 @@
 //! code of the program shares the list of a field, it always is, and the
 //! write needs no test: every list put in the field is made for it, and the
 //! field is only used where it is, through `[]`, `count`, `add` and the
-//! like. Numbers, `Bool`s and `Char`s alone are looked at: reading one
-//! keeps nothing of the list.
+//! like. The elements hold no references: reading one keeps nothing of the
+//! list.
 //!
 //! The field of a value is one too, when no code copies the value: it is
-//! then made for the one place it is in, and changed there. All of this is
-//! read from the code of the program once. What is not understood here
-//! counts as sharing.
+//! then made for the one place it is in, and changed there. So is a variable
+//! that makes its list, and an `inout` parameter when every call gives it
+//! such a list. The fields and the parameters are read from the code of the
+//! program once, the variables from the code of their function. What is not
+//! understood here counts as sharing.
 
 use std::collections::{HashMap, HashSet};
 
@@ -34,7 +36,7 @@ const READS: [&str; 2] = ["count", "get"];
 const WRITES: [&str; 6] = ["set", "add", "removeLast", "clear", "reserveExtra", "appendCopies"];
 
 /// The fields that are looked at, and what was found.
-struct Alone<'h> {
+pub(super) struct Alone<'h> {
     hir: &'h Hir,
     fields: HashSet<(AdtId, usize)>,
     /// The values that have such a field, or a value that has one.
@@ -43,6 +45,9 @@ struct Alone<'h> {
     methods: HashMap<FuncId, bool>,
     /// Per parameter of a function: whether it is used where it is.
     takes: HashMap<(FuncId, usize), bool>,
+    /// The one being looked at: a call that gives it on to itself is fine
+    /// when all the rest is.
+    taking: Option<(FuncId, usize)>,
     /// Per function: whether its result is made in it.
     fresh: HashMap<FuncId, bool>,
     /// Per function: whether it changes nothing that others see.
@@ -55,6 +60,8 @@ struct Alone<'h> {
 #[derive(Default)]
 pub(super) struct Found {
     pub(super) fields: HashSet<(AdtId, usize)>,
+    /// The `inout` parameters that every call gives such a list.
+    pub(super) params: HashSet<(FuncId, LocalId)>,
     values: HashSet<AdtId>,
     read: HashSet<FuncId>,
 }
@@ -63,14 +70,18 @@ impl Found {
     /// Whether `f`, which the program runs, was not read though it has to do
     /// with a type whose fields count.
     pub(super) fn missed(&self, hir: &Hir, f: FuncId) -> bool {
-        let ours =
-            |t: Ty| matches!(t, Ty::Adt(a) if self.values.contains(&a) || self.fields.iter().any(|(b, _)| *b == a));
+        let ours = |t: Ty| {
+            hir.adt_of(t).is_some_and(|(a, _)| self.values.contains(&a) || self.fields.iter().any(|(b, _)| *b == a))
+        };
         !self.read.contains(&f)
-            && hir
-                .func(f)
-                .body
-                .as_ref()
-                .is_some_and(|b| b.locals.iter().any(|l| ours(l.ty)) || b.exprs.iter().any(|x| ours(x.ty)))
+            && hir.func(f).body.as_ref().is_some_and(|b| {
+                b.locals.iter().any(|l| ours(l.ty))
+                    || b.exprs.iter().any(|x| {
+                        ours(x.ty)
+                            || matches!(x.kind, ExprKind::Call { func, .. }
+                                    if self.params.iter().any(|(g, _)| *g == func))
+                    })
+            })
     }
 }
 
@@ -136,25 +147,17 @@ pub(super) fn forms(hir: &Hir) -> HashMap<FuncId, FuncId> {
         ("List.get", "List.__getAlone"),
         ("List.set", "List.__setAlone"),
         ("List.__setUnchecked", "List.__setAloneUnchecked"),
+        ("List.add", "List.__addAlone"),
+        ("List.removeLast", "List.__removeLastAlone"),
+        ("List.clear", "List.__clearAlone"),
     ];
     forms.iter().filter_map(|(a, b)| Some((FuncId(*named.get(a)? as u32), FuncId(*named.get(b)? as u32)))).collect()
 }
 
 /// What is known of the lists in fields of the program.
 pub(super) fn find(hir: &Hir) -> Found {
-    let mut a = Alone {
-        hir,
-        fields: HashSet::new(),
-        values: HashSet::new(),
-        methods: HashMap::new(),
-        takes: HashMap::new(),
-        fresh: HashMap::new(),
-        quiet: HashMap::new(),
-    };
+    let mut a = Alone::new(hir);
     a.candidates();
-    if a.fields.is_empty() {
-        return Found::default();
-    }
     // The members of a value found to be copied may run after all.
     let mut read = HashSet::new();
     loop {
@@ -170,7 +173,8 @@ pub(super) fn find(hir: &Hir) -> Found {
         }
         a.settle();
     }
-    Found { fields: a.fields, values: a.values, read }
+    let params = a.params(&read);
+    Found { fields: a.fields, params, values: a.values, read }
 }
 
 /// The expressions under `root`, `root` included; `lambdas` too.
@@ -186,32 +190,174 @@ fn under(body: &Body, root: ExprId, lambdas: bool) -> Vec<ExprId> {
     out
 }
 
-impl Alone<'_> {
-    fn declared_in_std(&self, adt: AdtId) -> bool {
-        let Some(ctor) = self.hir.funcs.get(self.hir.adt(adt).ctor.0 as usize) else { return true };
-        let file = ctor.span.file;
-        file == self.hir.prelude_file || self.hir.file_packages.get(file).is_some_and(|p| p.starts_with("std."))
+impl<'h> Alone<'h> {
+    pub(super) fn new(hir: &'h Hir) -> Self {
+        Alone {
+            hir,
+            fields: HashSet::new(),
+            values: HashSet::new(),
+            methods: HashMap::new(),
+            takes: HashMap::new(),
+            taking: None,
+            fresh: HashMap::new(),
+            quiet: HashMap::new(),
+        }
     }
 
-    /// Whether `ty` is a list of numbers, `Bool`s or `Char`s.
+    /// Whether nothing but the variable `l` of `body` ever refers to its
+    /// list: `body` makes it, uses it where it is, and at most gives it
+    /// back.
+    pub(super) fn local(&mut self, body: &Body, l: LocalId) -> bool {
+        let Some(root) = body.root else { return false };
+        if !self.plain_list(body.local(l).ty) || body.live_lanes.iter().any(|(_, x, _)| *x == l) {
+            return false;
+        }
+        let results = self.results(body, root);
+        self.kept(body, root, l, &results) && self.unheld(body, root, l)
+    }
+
+    /// The same for an `inout` parameter, as far as `body` goes.
+    fn calm(&mut self, body: &Body, l: LocalId) -> bool {
+        let Some(root) = body.root else { return false };
+        !matches!(body.expr(root).kind, ExprKind::Local(x) if x == l)
+            && !body.live_lanes.iter().any(|(_, x, _)| *x == l)
+            && self.used_in_place(body, root, l, &HashSet::new())
+            && self.unheld(body, root, l)
+    }
+
+    /// Whether `body` holds the list in the variable `l` nowhere while it
+    /// changes it.
+    fn unheld(&self, body: &Body, root: ExprId, l: LocalId) -> bool {
+        under(body, root, true).into_iter().all(|e| {
+            let named = |e: ExprId| matches!(body.expr(e).kind, ExprKind::Local(x) if x == l);
+            match &body.expr(e).kind {
+                // Held as it is until the loop ends.
+                ExprKind::ForEach { list, body: b, .. } => !named(*list) || !self.changes(body, *b, l),
+                // Held while the other arguments are made.
+                ExprKind::Call { receiver, args, .. } => {
+                    let given = receiver.iter().chain(args.iter().map(|(_, a)| a)).filter(|e| named(**e)).count();
+                    given == 0 || given == 1 && args.iter().all(|(_, a)| named(*a) || !self.changes(body, *a, l))
+                }
+                _ => true,
+            }
+        })
+    }
+
+    /// The `inout` parameters of the functions `read` that every call gives
+    /// a list nothing else refers to, and that they use where it is.
+    fn params(&mut self, read: &HashSet<FuncId>) -> HashSet<(FuncId, LocalId)> {
+        let hir = self.hir;
+        // What is called other than by its name may be given anything.
+        let mut apart: HashSet<FuncId> = hir.exports.iter().chain(hir.interrupts.values()).copied().collect();
+        apart.extend(hir.runtime_calls.values().chain(hir.late.values()).chain(hir.text_forms.values()));
+        apart.extend(hir.gates.iter().chain(&hir.kernels).flat_map(|(a, b)| [*a, *b]));
+        apart.extend(hir.adts.iter().flat_map(|a| &a.impls).flat_map(|i| &i.funcs));
+        apart.extend(hir.virtuals.iter().chain(hir.overrides.keys()).chain(hir.show_methods.values()));
+        let mut order: Vec<FuncId> = read.iter().copied().collect();
+        order.sort_unstable();
+        let mut out = HashSet::new();
+        for &f in &order {
+            let def = hir.func(f);
+            let Some(body) = &def.body else { continue };
+            let plain = matches!(def.kind, FuncKind::Free | FuncKind::Method { .. });
+            if !plain || apart.contains(&f) {
+                continue;
+            }
+            for &l in &body.params {
+                let local = body.local(l);
+                if local.inout && !local.is_self && !local.boxed && self.plain_list(local.ty) && self.calm(body, l) {
+                    out.insert((f, l));
+                }
+            }
+        }
+        if out.is_empty() {
+            return out;
+        }
+        // The calls, and the variables they give.
+        loop {
+            let before = out.len();
+            for &f in &order {
+                let Some(body) = &hir.func(f).body else { continue };
+                for x in &body.exprs {
+                    let ExprKind::Call { func, args, .. } = &x.kind else { continue };
+                    let Some(callee) = &hir.func(*func).body else { continue };
+                    for (p, a) in args {
+                        let Some(&q) = callee.params.iter().filter(|l| !callee.local(**l).is_self).nth(*p) else {
+                            continue;
+                        };
+                        if !out.contains(&(*func, q)) {
+                            continue;
+                        }
+                        let own = match body.expr(*a).kind {
+                            ExprKind::Local(l) => out.contains(&(f, l)) || self.local(body, l),
+                            ExprKind::Field { .. } => self.field(body, *a).is_some(),
+                            _ => false,
+                        };
+                        if !own {
+                            out.remove(&(*func, q));
+                        }
+                    }
+                }
+            }
+            if out.len() == before {
+                return out;
+            }
+        }
+    }
+
+    /// Whether `e` may change the list in the variable `l`.
+    fn changes(&self, body: &Body, e: ExprId, l: LocalId) -> bool {
+        let named = |e: ExprId| matches!(body.expr(e).kind, ExprKind::Local(x) if x == l);
+        under(body, e, true).into_iter().any(|e| match &body.expr(e).kind {
+            ExprKind::Call { func, receiver, args, .. } => {
+                let def = self.hir.func(*func);
+                receiver.is_some_and(named) && matches!(def.kind, FuncKind::Method { mutates: true, .. })
+                    || args.iter().any(|(p, a)| named(*a) && def.params.get(*p).is_none_or(|q| q.inout))
+            }
+            ExprKind::Block { stmts, .. } => {
+                stmts.iter().any(|s| matches!(s, Stmt::Assign { target, .. } if named(*target)))
+            }
+            _ => false,
+        })
+    }
+
+    /// Whether the compiler knows `adt` itself: a type of the prelude, or
+    /// of the library outside its collections.
+    fn built_in(&self, adt: AdtId) -> bool {
+        let Some(ctor) = self.hir.funcs.get(self.hir.adt(adt).ctor.0 as usize) else { return true };
+        let file = ctor.span.file;
+        let package = self.hir.file_packages.get(file);
+        file == self.hir.prelude_file
+            || package.is_some_and(|p| p.starts_with("std.") && !p.starts_with("std.collections"))
+    }
+
+    /// Whether `ty` is a list of numbers, `Bool`s or `Char`s, or of values
+    /// made of them. The `T` of generic code counts as one: its instances
+    /// are told apart where they are compiled (`list_alone`).
     fn plain_list(&self, ty: Ty) -> bool {
         let Some((adt, args)) = self.hir.tys.adt_of(ty) else { return false };
-        Some(adt) == self.hir.list
-            && args.len() == 1
-            && matches!(args[0], Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char)
+        Some(adt) == self.hir.list && args.len() == 1 && self.plain(args[0])
+    }
+
+    fn plain(&self, ty: Ty) -> bool {
+        if let Some(inner) = self.hir.tys.inner(ty) {
+            return self.plain(inner);
+        }
+        if let Some((a, args)) = self.hir.tys.adt_of(ty) {
+            let def = self.hir.adt(a);
+            return def.kind == AdtKind::Value
+                && Some(a) != self.hir.list
+                && args.iter().all(|t| self.plain(*t))
+                && def.fields.iter().all(|f| self.plain(f.ty));
+        }
+        matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Param(_))
     }
 
     fn candidates(&mut self) {
         let hir = self.hir;
         for (i, def) in hir.adts.iter().enumerate() {
             let adt = AdtId(i as u32);
-            if def.kind == AdtKind::Enum
-                || !def.generics.is_empty()
-                || def.open
-                || def.parent.is_some()
-                || def.shared
-                || self.declared_in_std(adt)
-            {
+            if def.kind == AdtKind::Enum || def.open || def.parent.is_some() || def.shared || self.built_in(adt) {
                 continue;
             }
             for (k, f) in def.fields.iter().enumerate() {
@@ -226,7 +372,7 @@ impl Alone<'_> {
         loop {
             let before = self.values.len();
             for (i, def) in hir.adts.iter().enumerate() {
-                let holds = |f: &hir::FieldDef| matches!(f.ty, Ty::Adt(a) if self.values.contains(&a));
+                let holds = |f: &hir::FieldDef| self.value(f.ty).is_some();
                 if def.kind == AdtKind::Value && def.fields.iter().any(holds) {
                     self.values.insert(AdtId(i as u32));
                 }
@@ -240,8 +386,7 @@ impl Alone<'_> {
         let mut held = Vec::new();
         for def in &hir.adts {
             let fields = def.variants.iter().flat_map(|v| &v.fields);
-            for f in fields.chain(def.fields.iter().filter(|_| def.kind == AdtKind::Class || !def.generics.is_empty()))
-            {
+            for f in fields.chain(def.fields.iter().filter(|_| def.kind == AdtKind::Class)) {
                 held.extend(self.value(f.ty));
             }
         }
@@ -251,10 +396,7 @@ impl Alone<'_> {
 
     /// The value type `ty` is, when it is one of those looked at.
     fn value(&self, ty: Ty) -> Option<AdtId> {
-        match ty {
-            Ty::Adt(a) if self.values.contains(&a) => Some(a),
-            _ => None,
-        }
+        self.hir.adt_of(ty).map(|(a, _)| a).filter(|a| self.values.contains(a))
     }
 
     /// Some code copies values of the type `adt`: they share their lists.
@@ -285,7 +427,7 @@ impl Alone<'_> {
     /// The field `e` reads, when it is one of those looked at.
     fn field(&self, body: &Body, e: ExprId) -> Option<(AdtId, usize)> {
         let ExprKind::Field { base, index } = body.expr(e).kind else { return None };
-        let Ty::Adt(a) = body.expr(base).ty else { return None };
+        let (a, _) = self.hir.adt_of(body.expr(base).ty)?;
         Some((a, index)).filter(|f| self.fields.contains(f))
     }
 
@@ -454,6 +596,9 @@ impl Alone<'_> {
     /// Whether the function `f` uses the list that is its parameter `p`
     /// where it is, and keeps nothing of it.
     fn takes_in_place(&mut self, f: FuncId, p: usize) -> bool {
+        if self.taking == Some((f, p)) {
+            return true;
+        }
         if let Some(known) = self.takes.get(&(f, p)) {
             return *known;
         }
@@ -464,12 +609,14 @@ impl Alone<'_> {
         let Some(body) = def.body.as_ref().filter(|_| plain) else { return false };
         let named = body.params.iter().filter(|l| !body.local(**l).is_self).nth(p);
         let (Some(&l), Some(root), Some(q)) = (named, body.root, def.params.get(p)) else { return false };
+        let outer = self.taking.replace((f, p));
         let found = self.plain_list(q.ty)
             && !q.lazy
             && !q.variadic
             && !body.local(l).boxed
             && !matches!(body.expr(root).kind, ExprKind::Local(x) if x == l)
             && self.used_in_place(body, root, l, &HashSet::new());
+        self.taking = outer;
         self.takes.insert((f, p), found);
         found
     }
@@ -671,7 +818,11 @@ impl Alone<'_> {
                     if list && !self.new_list(body, f) {
                         self.fields.remove(&(*adt, i));
                     }
-                    if self.field(body, f).is_some() || value.is_some() && !self.made(body, f) {
+                    // One in a tuple is copied with it, which nothing here
+                    // looks at.
+                    if self.field(body, f).is_some()
+                        || value.is_some() && !(self.values.contains(adt) && self.made(body, f))
+                    {
                         self.shares(body, f);
                     }
                 }
@@ -813,7 +964,7 @@ impl Alone<'_> {
             if let Some(v) = self.value(body.expr(a).ty) {
                 let q = callee.params.get(p);
                 let ok = q.is_some_and(|q| {
-                    q.ty == Ty::Adt(v)
+                    self.value(q.ty) == Some(v)
                         && !q.lazy
                         && !q.variadic
                         && if q.inout { in_place(body, a) } else { self.made(body, a) }

@@ -503,7 +503,7 @@ extend Lower {
     // it is in refers to: `List.__getAlone`.
     internal fun aloneOps(): Map<Int, Int> {
         if aloneForms.isEmpty {
-            let names = ["count", "__countAlone", "get", "__getAlone", "set", "__setAlone", "__setUnchecked", "__setAloneUnchecked"]
+            let names = ["count", "__countAlone", "get", "__getAlone", "set", "__setAlone", "__setUnchecked", "__setAloneUnchecked", "add", "__addAlone", "removeLast", "__removeLastAlone", "clear", "__clearAlone"]
             var at: Map<String, Int> = [:]
             for (i, def) in hir.funcs.indexed() {
                 if def.owner == list and def.name.startsWith("List.") {
@@ -517,22 +517,33 @@ extend Lower {
         return aloneForms
     }
 
-    // The fields whose list nothing else refers to.
-    internal fun aloneFields(): Set<(Int, Int)> {
+    // The fields and `inout` parameters whose list nothing else refers to.
+    internal fun aloneLists(): OwnLists {
         let known = alone
         if known != null {
-            return known.fields
+            return known
         }
         let found = findAlone(self)
         alone = found
-        return found.fields
+        return found
+    }
+
+    // What finds the variables whose list nothing else refers to.
+    internal fun ownLocals(): Alone {
+        let known = aloneLocals
+        if known != null {
+            return known
+        }
+        let made = Alone(self)
+        aloneLocals = made
+        return made
     }
 
     // Whether a function was made that the program may run and that the
     // search for lists that only their field has did not read.
     internal fun missedOne(): Bool {
         let found = alone ?? return false
-        if found.fields.isEmpty {
+        if found.fields.isEmpty and found.params.isEmpty {
             return false
         }
         var roots: List<Int> = []

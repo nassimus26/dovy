@@ -516,6 +516,8 @@ pub fun sizeClass(size: Int): Int = if size <= 256 then (if size <= 16 then 1 el
 // length and its elements.
 pub const OBJECT_HEADER: Int = 16
 pub const LIST_LEN: Int = 16
+// How many elements a list's block has room for, from its start.
+pub const LIST_ROOM: Int = 24
 pub const LIST_ELEMS: Int = 32
 pub const TYPE_INFO_WORDS: Int = 5
 pub const VTABLE_HEADER_WORDS: Int = 2

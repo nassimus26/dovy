@@ -130,6 +130,7 @@ fn lower_with(
         unchecked: None,
         alone: None,
         alone_forms: None,
+        own_lists: None,
         shared_lists,
         queue: VecDeque::new(),
         locate,
@@ -286,7 +287,7 @@ fn lower_with(
         l.layout(ty);
     }
     l.program.entry = hir.entry.map(|f| l.funcs[&(f, Vec::new())]);
-    if let Some(found) = l.alone.as_ref().filter(|a| !a.fields.is_empty()) {
+    if let Some(found) = l.alone.as_ref().filter(|a| !a.fields.is_empty() || !a.params.is_empty()) {
         let free = made.iter().filter(|(_, f)| matches!(hir.func(**f).kind, FuncKind::Free)).map(|(id, _)| *id);
         let exports = l.program.exports.iter().map(|e| e.func);
         let run = crate::reach::reach_from(&l.program, l.program.entry.into_iter().chain(exports).chain(free));
@@ -491,6 +492,8 @@ struct Lower<'a> {
     /// The operations of `List` that a list in such a field has a form of its
     /// own for, with that form, once asked for.
     alone_forms: Option<HashMap<hir::FuncId, hir::FuncId>>,
+    /// The same search for the variables of functions.
+    own_lists: Option<alone::Alone<'a>>,
     /// A function was made that the search did not read: nothing it found
     /// may be used.
     shared_lists: bool,
@@ -1857,6 +1860,8 @@ struct FnLower<'l, 'a> {
     /// may let go of the object it is in: that object is held until the end
     /// of the statement. `Some(true)` when variables may change too.
     holding: Option<bool>,
+    /// Whether nothing but the variable refers to its list, once asked.
+    own_lists: HashMap<hir::LocalId, bool>,
     /// The locals holding cells this function owns.
     cell_locals: HashSet<LocalId>,
     /// The failure handlers made so far, by the ownership state they
@@ -2083,6 +2088,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             lent: Vec::new(),
             reading: false,
             holding: None,
+            own_lists: Default::default(),
             cell_locals: HashSet::new(),
             handlers: Default::default(),
             in_handler: false,

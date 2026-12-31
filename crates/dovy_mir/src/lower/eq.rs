@@ -159,6 +159,7 @@ impl<'a> Lower<'a> {
             lent: Vec::new(),
             reading: false,
             holding: None,
+            own_lists: Default::default(),
             cell_locals: Default::default(),
             handlers: Default::default(),
             in_handler: false,

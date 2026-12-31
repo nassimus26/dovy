@@ -181,12 +181,16 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// where it has proved the index to be in range (32.10).
     pub mut fun __setUnchecked(index: Int, element: T): Unit = intrinsic()
 
-    /// The same for a list that only the field it is in refers to (27.4):
+    /// The same for a list that only the variable or the field it is in
+    /// refers to (27.4):
     /// no test whether something else has it, nor whether it has a block.
     pub get __countAlone: Int = intrinsic()
     pub fun __getAlone(index: Int): T = intrinsic()
     pub mut fun __setAlone(index: Int, element: T): Unit = intrinsic()
     pub mut fun __setAloneUnchecked(index: Int, element: T): Unit = intrinsic()
+    pub mut fun __addAlone(element: T): Unit = intrinsic()
+    pub mut fun __removeLastAlone(): T? = intrinsic()
+    pub mut fun __clearAlone(): Unit = intrinsic()
 
     /// Element `index & (count - 1)`: for a table whose size is a power
     /// of two, the element `index` wraps around to. Fails when the list
