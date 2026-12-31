@@ -104,6 +104,42 @@ internal fun linkAll(
     }
 }
 
+// The same for two tables at once, of longer and of shorter beginnings.
+internal fun linkBoth(
+    data: List<u8>,
+    from: Int,
+    to: Int,
+    shift: u64,
+    shortShift: u64,
+    fewer: u64,
+    heads: inout Heads,
+    links: inout Links,
+    shortHeads: inout Heads,
+    shorts: inout Links,
+)
+    requires 0 <= from and to + 8 <= data.count
+{
+    var pos = from
+    while 0 <= pos and pos < to and pos < 32776 {
+        let near = u16.wrapping(pos)
+        let some = word(data, pos)
+        let reach = u64.wrapping(higher(pos - 8, 0))
+        let h = hashOf(some, shift, fewer)
+        let back = u64(near.wrappingSub(heads[h]))
+        heads[h] = near
+        links[slot(pos)] = u16.wrapping(if back.wrappingSub(1) < reach then back else 1)
+        let g = hashOf(some, shortShift, fewer)
+        let back2 = u64(near.wrappingSub(shortHeads[g]))
+        shortHeads[g] = near
+        shorts[slot(pos)] = u16.wrapping(if back2.wrappingSub(1) < reach then back2 else 1)
+        pos += 1
+    }
+    if pos < to {
+        linkAll(data, pos, to, shift, fewer, &heads, &links)
+        linkAll(data, pos, to, shortShift, fewer, &shortHeads, &shorts)
+    }
+}
+
 // A link of a distance, or of 1 where it leads too far: the byte before is
 // as good a guess as any.
 @Inline

@@ -3,13 +3,13 @@
 
 // The searches of the levels 1 to 4, which take the matches as they come.
 //
-// Levels 1 and 2 keep the last place of each hash in one table and look at two
-// places at a time. Level 3 has a second table for longer beginnings, and
-// takes the match of the next place when it is longer. Level 4 has a link for
-// each place instead, as the higher levels do. An entry of a table is a place
+// Level 1 keeps the last place of each hash in one table and looks at two
+// places at a time. Level 2 has a second table for longer beginnings, and
+// takes the match of the next place when it is longer. Levels 3 and 4 have a
+// link for each place instead, as the higher levels do. An entry of a table is a place
 // plus other bits of its hash, so that a place with another hash seems too far
 // away; how many bytes are hashed follows the data. These are ideas of the
-// zlib of Rattle (Apache-2.0), and the second match of level 4 is weighed as
+// zlib of Rattle (Apache-2.0), and the second match of levels 3 and 4 is weighed as
 // in libdeflate (MIT).
 
 // A table of the last places.
@@ -18,6 +18,9 @@ type Slots = List<u32> where it.count == 32768
 // A search leaves so many bytes at the end, since it reads ahead.
 const TAIL: Int = 24
 const STRETCH: Int = 2048
+// Data of so many bytes at most is searched at levels 3 and 4 with what its
+// first literals say a match saves; in more, matches make their codes cheap.
+const FEW: Int = 65536
 
 // Data with so many tokens in 256 bytes has hardly any matches: with none it
 // has 128.
@@ -253,11 +256,52 @@ fun byTwo(data: List<u8>, b: Block, stop: Int, key: u64, longKey: u64, fewer: u6
 fun isBetter(next: Int, nextDist: Int, len: Int, dist: Int): Bool =
     (next > len and (next > len + 1 or nextDist < dist * 32)) or (next == len and nextDist * 8 < dist)
 
+// How far back a match of so many bytes may be, and still take fewer bits
+// than its literals.
+type Reaches = List<Int> where it.count == 32
+
+// The codes of a match, its distance's extra bits aside, in 256ths of a bit.
+const PAIR_COST: Int = 2304
+
+// The reaches when a literal takes `lit` 256ths of a bit: a distance takes a
+// bit more each time it doubles.
+fun reachesAt(lit: Int): Reaches {
+    var out = zeros(32)
+    for len in 3..<32 {
+        let spare = (len * lit - PAIR_COST) / 256
+        out[len] = if len >= 8 { REACH } else if spare < 0 { 0 } else { min(REACH, 1 << min(spare, 15)) }
+    }
+    return out as Reaches
+}
+
+// What a literal takes on average, in 256ths of a bit.
+fun literalCost(counts: List<Int>): Int {
+    let logs = LOGS
+    var all = 0
+    var less = 0
+    for s in 0..<256 {
+        all += counts[s]
+        less += counts[s] * logOf(logs, counts[s])
+    }
+    return if all == 0 { 2048 } else { logOf(logs, all) - less / all }
+}
+
+// The same as a guess from the start of the data: one of four of its bytes.
+fun firstCost(data: List<u8>): Int {
+    var counts = zeros(256)
+    var i = 0
+    while i >= 0 and i < data.count and i < 4096 {
+        counts[Int(data[i])] += 1
+        i += 4
+    }
+    return literalCost(counts)
+}
+
 // Finds tokens as far as `stop` or a little further by the links of each
 // place: those of its first few bytes, and of more.
 @Suppress("known-condition")
-fun byLinks(data: List<u8>, b: Block, stop: Int, least: Int, depth: Int, codes: DistCodes, links: inout Links, shorts: Links, tokens: inout Tokens)
-    requires stop + 24 <= data.count and 3 <= least
+fun byLinks(data: List<u8>, b: Block, stop: Int, least: Int, few: Bool, reaches: Reaches, depth: Int, codes: DistCodes, links: inout Links, shorts: Links, tokens: inout Tokens)
+    requires stop + 24 <= data.count
 {
     var at = b.pos
     var n = b.count
@@ -271,7 +315,7 @@ fun byLinks(data: List<u8>, b: Block, stop: Int, least: Int, depth: Int, codes: 
         let farLen = zeroBytes(word(data, at - far) ^ first)
         var len = higher(nearLen, farLen)
         var dist = if farLen > nearLen then far else near
-        if len < least {
+        if len < least or (few and dist > reaches[len % 32]) {
             let c = u32(data[at])
             tokens[lower(higher(n - open, 0), 65535)] = if open == 1 then PAIRED | held | (c << 23) else ALONE | c
             n += 1 - open
@@ -300,7 +344,7 @@ fun byLinks(data: List<u8>, b: Block, stop: Int, least: Int, depth: Int, codes: 
             len = next
             dist = nextDist
         }
-        if len >= 8 and 9 <= at and dist <= at and dist >= 1 {
+        if (len >= 8 or (few and depth > 0)) and 9 <= at and dist <= at and dist >= 1 {
             let most = lower(data.count - at, 258)
             len = same(data, at - dist, at, 0, most)
             if depth > 0 and len >= 3 and len < most {
@@ -318,6 +362,44 @@ fun byLinks(data: List<u8>, b: Block, stop: Int, least: Int, depth: Int, codes: 
     }
     b.pos = at
     b.count = n
+}
+
+// Finds the tokens of the last bytes, which the searches above leave, one
+// place at a time by a table.
+fun endBySlots(data: List<u8>, b: Block, key: u64, fewer: u64, codes: DistCodes, slots: Slots, tokens: inout Tokens) {
+    while 0 <= b.pos and b.pos <= data.count - 8 {
+        let at = b.pos
+        let h = noted(data, at, key)
+        let dist = Int(u32.wrapping(h).wrappingSub(slots[slotOf(h, fewer)]))
+        endStep(data, b, dist, 4, codes, &tokens)
+    }
+}
+
+// The same by the links.
+fun endByLinks(data: List<u8>, b: Block, least: Int, codes: DistCodes, links: Links, shorts: Links, tokens: inout Tokens) {
+    while 9 <= b.pos and b.pos <= data.count - 8 {
+        let at = b.pos
+        let far = reached(Int(links[slot(at)]), at)
+        let near = reached(Int(shorts[slot(at)]), at)
+        let first = word(data, at)
+        let isFar = zeroBytes(word(data, at - far) ^ first) > zeroBytes(word(data, at - near) ^ first)
+        endStep(data, b, if isFar { far } else { near }, least, codes, &tokens)
+    }
+}
+
+// Takes the match of `dist` when it has `least` bytes, or else a literal.
+fun endStep(data: List<u8>, b: Block, dist: Int, least: Int, codes: DistCodes, tokens: inout Tokens) {
+    let at = b.pos
+    if dist >= 1 and dist <= 32768 and dist <= at and at < data.count {
+        let len = same(data, at - dist, at, 0, lower(data.count - at, 258))
+        if len >= least {
+            tokens[b.count] = repeatToken(len, dist, codes)
+            b.count += 1
+            b.pos = at + len
+            return
+        }
+    }
+    b.literals(data, at + 1, &tokens)
 }
 
 internal fun packFast(data: List<u8>, level: Int, out: inout List<u8>, w: Writer) {
@@ -343,6 +425,8 @@ internal fun packFast(data: List<u8>, level: Int, out: inout List<u8>, w: Writer
     var links: Links = if linking { noLinks() } else { NO_LINKS }
     var shorts: Links = if linking { noLinks() } else { NO_LINKS }
     var linked = 9
+    let tries = if level == 4 { 8 } else { 3 }
+    var reaches: Reaches = reachesAt(if linking { firstCost(data) } else { 2048 })
     while b.pos < data.count {
         var lits: Counts = noCounts()
         var dists: Counts = noCounts()
@@ -352,6 +436,13 @@ internal fun packFast(data: List<u8>, level: Int, out: inout List<u8>, w: Writer
         var counted = 0
         while true {
             if data.count - b.pos <= TAIL {
+                // The bytes before were searched, so the tables know them.
+                if b.pos > 9 and linking {
+                    linkBoth(data, linked, data.count - 8, if dear { 24 } else { 8 }, if dear { 40 } else { 32 }, fewer, &heads, &links, &shortHeads, &shorts)
+                    endByLinks(data, b, if dear { 3 } else { 4 }, codes, links, shorts, &tokens)
+                } else if b.pos > 9 {
+                    endBySlots(data, b, factor(size), fewer, codes, slots, &tokens)
+                }
                 b.literals(data, data.count, &tokens)
             } else {
                 if not linking and b.pos - since >= REACH {
@@ -376,10 +467,9 @@ internal fun packFast(data: List<u8>, level: Int, out: inout List<u8>, w: Writer
                 if linking {
                     b.literals(data, max(b.pos, 9), &tokens)
                     let stop = min(from + STRETCH, data.count - TAIL)
-                    linkAll(data, linked, stop + 1, if dear { 24 } else { 8 }, fewer, &heads, &links)
-                    linkAll(data, linked, stop + 1, if dear { 40 } else { 32 }, fewer, &shortHeads, &shorts)
+                    linkBoth(data, linked, stop + 1, if dear { 24 } else { 8 }, if dear { 40 } else { 32 }, fewer, &heads, &links, &shortHeads, &shorts)
                     linked = stop + 1
-                    byLinks(data, b, stop, if dear { 3 } else { 4 }, if level == 4 { 4 } else { 0 }, codes, &links, shorts, &tokens)
+                    byLinks(data, b, stop, if dear { 3 } else { 4 }, data.count <= FEW, reaches, tries, codes, &links, shorts, &tokens)
                 } else if level > 1 {
                     let stop = min(from + STRETCH, data.count - TAIL)
                     byTwo(data, b, stop, factor(size), factor(min(size * 2 - 1, 8)), fewer, codes, &slots, &longs, &tokens)
@@ -405,6 +495,7 @@ internal fun packFast(data: List<u8>, level: Int, out: inout List<u8>, w: Writer
                 break
             }
             if linking {
+                reaches = reachesAt(literalCost(lits))
                 let was = dear
                 dear = areDear(lits, 1024, was)
                 if dear != was {
