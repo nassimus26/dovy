@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a method hands to another fiber counts also where the method is
+// called by another name (chapter 11.5): one that replaces its
+// superclass's, and one that a class has from its superclass and a trait
+// calls.
+
+class Tally() {
+    pub var n: Int = 0
+}
+
+shared class Box(pub let n: Int)
+
+open class Base() {
+    pub open fun go() {}
+}
+
+class Later<T>(x: T, f: shared (T) -> Unit) : Base() {
+    pub override fun go() {
+        let (y, g) = (x, f)
+        let k = async { g(y) }
+        await k
+    }
+}
+
+open class Sink<T>() {
+    pub open fun put(x: T, f: shared (T) -> Unit) {}
+}
+
+class Sent<T>() : Sink<T>() {
+    pub override fun put(x: T, f: shared (T) -> Unit) {
+        let k = async { f(x) }
+        await k
+    }
+}
+
+trait Job {
+    fun go()
+}
+
+open class Work<T>(x: T, f: shared (T) -> Unit) : Job {
+    pub fun go() {
+        let (y, g) = (x, f)
+        let k = async { g(y) }
+        await k
+    }
+}
+
+class Named<U>(x: U, f: shared (U) -> Unit) : Work<U>(x, f)
+
+class Counted(t: Tally) : Work<Tally>(t, { it.n += 1 })
+
+fun main() {
+    let t = Tally()
+    let b: Base = Later(t, { it.n += 1 })
+    b.go()
+    let s: Sink<Tally> = Sent<Tally>()
+    s.put(t) { it.n += 1 }
+    let j: any Job = Named(t, { it.n += 1 })
+    j.go()
+    let c: any Job = Counted(t)
+    c.go()
+    // These are fine.
+    let ok: Base = Later(Box(1), { print(it.n) })
+    ok.go()
+    let ints: Sink<Int> = Sent<Int>()
+    ints.put(1) { print(it) }
+    let named: any Job = Named(2, { print(it) })
+    named.go()
+}

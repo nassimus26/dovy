@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The fields of a class without a written type are known once its
+// constructor is checked, which may be after the task that takes an object
+// of it: what is safe to share is decided then (chapters 11.5 and 11.6).
+
+class Tally() {
+    pub var n: Int = 0
+}
+
+fun early(s: Store<Tally>) {
+    let k = async { s.kept[0].n += 1 }
+    s.kept[0].n += 1
+    await k
+}
+
+fun given(s: Store<Tally>): shared () -> Int = { -> s.kept[0].n }
+
+fun each(s: Store<Tally>): Seq<Int> = seq {
+    yield(s.kept[0].n)
+}
+
+shared class Outer(let s: Store<Tally>)
+
+lazy let one: Store<Tally> = Store(Tally())
+
+shared class Store<T>(x: T) {
+    pub let kept = listOf(x)
+}
+
+fun listOf<T>(x: T): List<T> = [x]
+
+fun main() {
+    early(Store(Tally()))
+}

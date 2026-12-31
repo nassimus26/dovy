@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The collections of `std.sync` keep their elements in words of their own,
+// which their fields do not show: they are safe to share when the elements
+// are (chapters 11.6 and 28.4). So is any `shared class` with a type
+// parameter that none of its fields names.
+
+import sync
+
+class Tally() {
+    pub var n: Int = 0
+}
+
+shared class Box(let n: Int)
+
+shared class Keyed<T>(pub let id: Int)
+
+// Holds what the class it extends is given.
+open shared class Store<T>() {
+    var kept: List<T> = []
+
+    pub fun put(x: T) {
+        kept.add(x)
+    }
+}
+
+shared class Tallies() : Store<Tally>()
+
+fun main() {
+    let mine = Tallies()
+    mine.put(Tally())
+    let a = async { mine.put(Tally()) }
+    let sorted = sync.ConcurrentSortedMap<Int, Tally>()
+    let b = async { sorted.count }
+    let queue = sync.ConcurrentQueue<Tally>()
+    let c = async { queue.push(Tally()) }
+    let deque = sync.ConcurrentDeque<Tally>()
+    let d = async { deque.count }
+    let heap = sync.ConcurrentPriorityQueue<Tally>({ x, y -> x.n - y.n })
+    let e = async { heap.count }
+    let ring = sync.SpscQueue<Tally>(4)
+    let f = async { ring.count }
+    let steal = sync.WorkStealingDeque<Tally>()
+    let g = async { steal.count }
+    let keyed = Keyed<Tally>(1)
+    let h = async { keyed.id }
+    // These are fine.
+    let boxes = sync.ConcurrentQueue<Box>()
+    let ok = async { boxes.push(Box(1)) }
+    let ids = Keyed<Box>(1)
+    let also = async { ids.id }
+}

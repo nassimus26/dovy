@@ -15,7 +15,7 @@
 import check.{E_LIT, E_LOCAL, E_LAMBDA, E_SIZE_PARAM, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_WHILE, E_RETURN, E_BREAK, E_CONTINUE, E_INTERP, E_NEW, E_LIFT, E_NON_NULL, E_IS_NULL, E_UPCAST, E_VARIANT, E_FOR_EACH, E_FOR_RANGE, E_LIST_LIT, E_DOWNCAST, E_TRY, E_CAST, E_ELVIS}
 import check.{Body, Expr, L_STR, L_UNIT, L_NULL}
 import check.{S_LET, S_EXPR, S_USE}
-import hir.{AdtKind, FuncKind, FuncDef}
+import hir.{AdtKind, FuncKind, FuncDef, decidedByTypes, heldBy}
 import types.{Type, TypeKind}
 import mir.{BinOp, Callee, Const, Inline, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind}
 import mir.{localPlace, runtimeSymbol, hexOf, littleHex, LIST_LEN, LIST_ELEMS}
@@ -92,13 +92,11 @@ extend Lower {
             if not def.shared or def.confined {
                 return false
             }
-            if def.trusted or args.count == 0 {
-                return true
-            }
-            let subst = adtSubst(t)
-            for f in def.fields {
-                if not shareableIn(tys.subst(f.ty, subst), &seen) {
-                    return false
+            if decidedByTypes(hir, t) {
+                for x in heldBy(hir, t) {
+                    if not shareableIn(x, &seen) {
+                        return false
+                    }
                 }
             }
             return true
@@ -297,7 +295,7 @@ extend FnLower {
         // decides both (a negative index is above every count).
         let fixed = match index {
             Operand.Copy(at) -> not at.deref and at.offset == 0 and func.params.contains(at.local)
-            else -> false
+            else             -> false
         }
         if fixed {
             let good = newBlock()
@@ -591,9 +589,9 @@ extend FnLower {
                     wrote.set = true
                 }
                 if not (onList and ours and (name == "get" or name == "set" or name == "count" or name == "store"
-                    or name == "__prefetch")) {
-                    return false
-                }
+                        or name == "__prefetch")) {
+                            return false
+                        }
             } else if ex.b >= 0 {
                 // A `mut fun` on an element of `x`, `x[i].add(v)`, changes
                 // what `x` holds.

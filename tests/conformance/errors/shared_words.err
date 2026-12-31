@@ -1,0 +1,57 @@
+error: an `async` block can use only what is safe to share between fibers, and `mine` is a `Tallies`
+  --> shared_words.dovy:33:13
+   |
+33 |     let a = async { mine.put(Tally()) }
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: an `async` block can use only what is safe to share between fibers, and `sorted` is a `ConcurrentSortedMap<Int, Tally>`
+  --> shared_words.dovy:35:13
+   |
+35 |     let b = async { sorted.count }
+   |             ^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: an `async` block can use only what is safe to share between fibers, and `queue` is a `ConcurrentQueue<Tally>`
+  --> shared_words.dovy:37:13
+   |
+37 |     let c = async { queue.push(Tally()) }
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: an `async` block can use only what is safe to share between fibers, and `deque` is a `ConcurrentDeque<Tally>`
+  --> shared_words.dovy:39:13
+   |
+39 |     let d = async { deque.count }
+   |             ^^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: an `async` block can use only what is safe to share between fibers, and `heap` is a `ConcurrentPriorityQueue<Tally>`
+  --> shared_words.dovy:41:13
+   |
+41 |     let e = async { heap.count }
+   |             ^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: an `async` block can use only what is safe to share between fibers, and `ring` is a `SpscQueue<Tally>`
+  --> shared_words.dovy:43:13
+   |
+43 |     let f = async { ring.count }
+   |             ^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: an `async` block can use only what is safe to share between fibers, and `steal` is a `WorkStealingDeque<Tally>`
+  --> shared_words.dovy:45:13
+   |
+45 |     let g = async { steal.count }
+   |             ^^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: an `async` block can use only what is safe to share between fibers, and `keyed` is a `Keyed<Tally>`
+  --> shared_words.dovy:47:13
+   |
+47 |     let h = async { keyed.id }
+   |             ^^^^^^^^^^^^^^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: could not compile `shared_words`: 8 errors

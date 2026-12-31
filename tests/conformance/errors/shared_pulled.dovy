@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A concurrent stage of a `Seq` pulls what comes before it in a fiber of
+// its own, so the functions there can use only what is safe to share, as an
+// `async` block can (chapters 11.5 and 28.7): written at the stage, kept in
+// a variable first, made by a function, or given to a function that has the
+// stage.
+
+class Tally() {
+    pub var n: Int = 0
+}
+
+fun counted(xs: List<Int>, t: Tally): Seq<Int> = xs.lazy().map { x ->
+    t.n += 1
+    x
+}
+
+fun ahead(s: Seq<Int>): Seq<Int> = s.filter { it > 0 }.buffer(4)
+
+fun mapped(f: (Int) -> Int): Seq<Int> = [1, 2].lazy().map(f).buffer(2)
+
+fun pulled<T>(x: T, f: shared (T) -> Int): Seq<Int> = Seq<Int>.generate { f(x) }.buffer(2)
+
+trait Source {
+    fun items(): Seq<Int>
+}
+
+class Counting(t: Tally) : Source {
+    pub fun items(): Seq<Int> = counted([1], t)
+}
+
+class Feed(t: Tally, step: (Int) -> Int) {
+    pub fun own(): Seq<Int> = [1].lazy().map { it + t.n }.buffer(2)
+
+    pub fun stepped(): Seq<Int> = [1].lazy().map(step).buffer(2)
+}
+
+fun main() {
+    let t = Tally()
+    let a = [1, 2].lazy().onEach { t.n += it }.buffer(2)
+    let up = counted([1, 2], t)
+    let positive = up.filter { it > 0 }
+    let b = positive.merge([4].lazy())
+    let c = [4].lazy().merge(counted([1, 2], t))
+    let d = ahead(counted([1], t))
+    let e = mapped { x -> x + t.n }
+    let f = pulled(t) { it.n }
+    let source: any Source = Counting(t)
+    let g = source.items().mapConcurrent(2) { it }
+    let feed = Feed(t, { x -> x + t.n })
+    let h = feed.stepped()
+    var n = 0
+    let i = [1, 2].lazy().onEach { n += it }.batch(2, 1ms)
+    let j = if n > 0 { up.buffer(1) } else { [1].lazy() }
+    t.n += 1
+    print(n)
+}

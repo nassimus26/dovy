@@ -1,0 +1,29 @@
+error: a `Base` may be used from any fiber, so the `Tallies` that extends it must be safe to share, and it is not
+  --> shared_superclass.dovy:42:14
+   |
+42 | shared class Tallies() : Store<Tally>()
+   |              ^^^^^^^
+   |
+help: give the classes it extends values or `shared class` instances
+error: `Held` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_superclass.dovy:48:19
+   |
+48 |     let b: Base = Held(t, { it.n += 1 })
+   |                   ^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `Held` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_superclass.dovy:50:5
+   |
+50 |     Held(t, { it.n += 1 }).start()
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `held` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_superclass.dovy:51:5
+   |
+51 |     held(t, { it.n += 1 }).start()
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: could not compile `shared_superclass`: 4 errors

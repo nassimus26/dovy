@@ -1,0 +1,29 @@
+error: `Later` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_replaced.dovy:56:19
+   |
+56 |     let b: Base = Later(t, { it.n += 1 })
+   |                   ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `Sent` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_replaced.dovy:58:26
+   |
+58 |     let s: Sink<Tally> = Sent<Tally>()
+   |                          ^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `Work.go` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_replaced.dovy:60:22
+   |
+60 |     let j: any Job = Named(t, { it.n += 1 })
+   |                      ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `Work.go` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_replaced.dovy:62:22
+   |
+62 |     let c: any Job = Counted(t)
+   |                      ^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: could not compile `shared_replaced`: 4 errors
