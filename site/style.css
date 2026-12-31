@@ -738,8 +738,17 @@ details.vs-more[open]>summary::before{content:"▼ ";font-size:.85em;color:var(-
 .book p { margin: 0 0 14px; color: var(--ink-2); font-size: .97rem; }
 .book p.book-for { color: var(--ink); font-weight: 600; }
 /* Every book sits in the same place, so the panel is as high as the tallest one and never moves the page. */
-.books.one > .book { grid-area: 1 / 1; opacity: 0; visibility: hidden; transition: opacity .45s, visibility .45s; }
+.books.one > .book { grid-area: 1 / 1; opacity: 0; visibility: hidden; }
+.books.fade > .book { transition: opacity .45s, visibility .45s; }
+@media (scripting: enabled) { .books:not(.one) > .book ~ .book { display: none; } }
 .books.one > .book.on { opacity: 1; visibility: visible; }
+.books-show { position: relative; }
+@media (min-width: 521px) { .books-show .book > div { padding-top: 34px; } }
+.books-langs { position: absolute; z-index: 1; top: 14px; right: 14px; display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); }
+.books-langs button { min-width: 40px; height: 30px; padding: 0 10px; border: 0; border-radius: 999px; background: none; color: var(--ink-2); font: 600 .82rem/1 var(--font); cursor: pointer; }
+.books-langs button[aria-pressed="true"] { background: #1778b9; color: #fff; }
+.books-langs button:focus-visible { outline: 2px solid var(--cyan-deep); }
+.books-bar[hidden] { display: none; }
 .books-bar { display: flex; justify-content: center; align-items: center; gap: 8px; margin-top: 10px; }
 .books-dots { display: flex; flex-wrap: wrap; justify-content: center; }
 .books-bar button { width: 32px; height: 32px; padding: 0; border: 0; background: none; color: var(--ink-2); font: 1.7rem/1 var(--font); cursor: pointer; display: grid; place-items: center; border-radius: 50%; }
@@ -748,6 +757,6 @@ details.vs-more[open]>summary::before{content:"▼ ";font-size:.85em;color:var(-
 .books-dots button { width: 26px; }
 .books-dots button::before { content: ""; width: 11px; height: 11px; border-radius: 50%; background: var(--ink-2); opacity: .45; }
 .books-dots button[aria-pressed="true"]::before { background: var(--cyan-deep); opacity: 1; }
-@media (prefers-reduced-motion: reduce) { .books.one > .book { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .books.fade > .book { transition: none; } }
 @media (max-width: 960px) { .books-layout { grid-template-columns: 1fr; gap: 32px; } }
-@media (max-width: 520px) { .book { grid-template-columns: 1fr; align-content: start; } .book img { max-width: 170px; margin: 0 auto; } }
+@media (max-width: 520px) { .books-langs { position: static; width: max-content; margin: 0 auto 12px; } .book { grid-template-columns: 1fr; align-content: start; } .book img { max-width: 170px; margin: 0 auto; } }
