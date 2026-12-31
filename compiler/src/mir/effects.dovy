@@ -1967,7 +1967,7 @@ fun runtimeEffect(symbol: String, effect: Effect): String {
     }
     return match rt {
         RuntimeFn.Alloc                               -> "a new block"
-        RuntimeFn.ListReserve | RuntimeFn.AppendBytes | RuntimeFn.AppendText -> "a list's room growing"
+        RuntimeFn.ListReserve | RuntimeFn.AppendBytes | RuntimeFn.AppendText | RuntimeFn.AppendInt -> "a list's room growing"
         RuntimeFn.FiberStart                          -> "a new task"
         else                                          -> "a runtime function that allocates"
     }
@@ -2025,7 +2025,7 @@ fun failsHere(t: Terminator): Bool = match t {
 }
 
 // Those that make a new string.
-lazy let NEW_STRINGS: List<RuntimeFn> = [RuntimeFn.Concat, RuntimeFn.ConcatGrow, RuntimeFn.ConcatGrow4, RuntimeFn.Concat3, RuntimeFn.Concat4, RuntimeFn.FmtI64, RuntimeFn.FmtU64, RuntimeFn.FmtHex, RuntimeFn.FmtF64, RuntimeFn.FmtF32, RuntimeFn.FmtF16, RuntimeFn.FmtBf16, RuntimeFn.FmtBool, RuntimeFn.FmtChar, RuntimeFn.StrSlice, RuntimeFn.StrJoin, RuntimeFn.StrFromBytes, RuntimeFn.StrAsciiCase, RuntimeFn.ToC, RuntimeFn.FromC]
+lazy let NEW_STRINGS: List<RuntimeFn> = [RuntimeFn.Concat, RuntimeFn.ConcatGrow, RuntimeFn.ConcatGrow4, RuntimeFn.Concat3, RuntimeFn.Concat4, RuntimeFn.FmtI64, RuntimeFn.FmtU64, RuntimeFn.FmtHex, RuntimeFn.FmtF64, RuntimeFn.FmtF32, RuntimeFn.FmtF16, RuntimeFn.FmtBf16, RuntimeFn.FmtBool, RuntimeFn.FmtChar, RuntimeFn.StrSlice, RuntimeFn.StrJoin, RuntimeFn.StrFromBytes, RuntimeFn.TakeText, RuntimeFn.StrAsciiCase, RuntimeFn.ToC, RuntimeFn.FromC]
 
 // The local a place is when it is a whole scalar local, else -1.
 internal fun scalarLocal(p: Place): Int = if not p.deref and p.offset == 0 then p.local else -1

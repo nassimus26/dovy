@@ -1891,6 +1891,35 @@ impl<'p> Machine<'p> {
                 }
                 None
             }
+            R::TakeText => {
+                let slot = arg(1)?;
+                let block = self.load(slot, MTy::Ptr)?;
+                let mut t = Vec::new();
+                if block != 0 {
+                    let n = self.load(block + 16, MTy::I64)?;
+                    for k in 0..n {
+                        t.push(self.load(block + 32 + k, MTy::I8)? as u8);
+                    }
+                    // Its own block, which holds nothing from now on.
+                    self.list_reserve(slot, 1 << 63 | 1, 0, 0, 0)?;
+                    let own = self.load(slot, MTy::Ptr)?;
+                    self.store(own + 16, MTy::I64, 0)?;
+                }
+                self.new_str(arg(0)?, &t)?;
+                None
+            }
+            R::AppendInt => {
+                let slot = arg(0)?;
+                let digits = (arg(1)? as i64).to_string();
+                self.list_reserve(slot, 1 << 63 | 1, digits.len() as u64, 0, 0)?;
+                let out = self.load(slot, MTy::Ptr)?;
+                let len = self.load(out + 16, MTy::I64)?;
+                for (k, b) in digits.bytes().enumerate() {
+                    self.store(out + 32 + len + k as u64, MTy::I8, u64::from(b))?;
+                }
+                self.store(out + 16, MTy::I64, len + digits.len() as u64)?;
+                None
+            }
             R::CompareBytes => {
                 let mut sides = Vec::new();
                 for i in 0..2 {

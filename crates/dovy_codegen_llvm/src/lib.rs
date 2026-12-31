@@ -260,6 +260,10 @@ fn read_in_place(func: &Function) -> Vec<dovy_mir::LocalId> {
     kept
 }
 
+/// The bytes of the largest result that is stored two words at a time
+/// (`FnGen::give`).
+const GIVEN_WHOLE: u32 = 64;
+
 /// The attributes of a call that a Dovy function makes to `symbol` of the C
 /// math library: its result depends on its arguments alone. LLVM may
 /// compute what is exact by itself, and leaves the others to the library,
@@ -1021,7 +1025,9 @@ impl<'p> Module<'p> {
     /// variable whose own address goes nowhere stays in a register. A text
     /// held in its own word (2.3), which most of what a program puts
     /// between two numbers is, is one store when the list has room for it:
-    /// the bytes after its last go where nothing is yet.
+    /// the bytes after its last go where nothing is yet. The runtime gets
+    /// a copy of the text's two words, so that one whose own address goes
+    /// nowhere, such as one written in the program, stays in registers.
     fn appending(&mut self, rt: RuntimeFn) -> Option<&'static str> {
         if rt != RuntimeFn::AppendText || dovy_codegen::recorded_build() {
             return None;
@@ -1036,11 +1042,14 @@ impl<'p> Module<'p> {
             format!(
                 "define internal void {name}(ptr %slot, ptr %s, i64 %from, i64 %until) #3 {{\n\
                  entry:\n\
+                 \x20 %own = alloca [16 x i8], align 8\n\
+                 \x20 %word = load i64, ptr %s, align 8\n\
+                 \x20 %sp = getelementptr i8, ptr %s, i64 8\n\
+                 \x20 %size = load i64, ptr %sp, align 8\n\
                  \x20 %old = load ptr, ptr %slot, align 8, !tbaa !{slot}\n\
                  \x20 %null = icmp eq ptr %old, null\n\
                  \x20 br i1 %null, label %slow, label %short\n\
                  short:\n\
-                 \x20 %word = load i64, ptr %s, align 8\n\
                  \x20 %low = and i64 %word, 1\n\
                  \x20 %inline = icmp ne i64 %low, 0\n\
                  \x20 br i1 %inline, label %head, label %slow\n\
@@ -1070,7 +1079,10 @@ impl<'p> Module<'p> {
                  \x20 store i64 %now, ptr %lp, align 8, !tbaa !{len}\n\
                  \x20 ret void\n\
                  slow:\n\
-                 \x20 %new = call ptr @\"dovy_rt_append_text_to\"(ptr %old, ptr %s, i64 %from, i64 %until)\n\
+                 \x20 store i64 %word, ptr %own, align 8\n\
+                 \x20 %op = getelementptr i8, ptr %own, i64 8\n\
+                 \x20 store i64 %size, ptr %op, align 8\n\
+                 \x20 %new = call ptr @\"dovy_rt_append_text_to\"(ptr %old, ptr %own, i64 %from, i64 %until)\n\
                  \x20 store ptr %new, ptr %slot, align 8, !tbaa !{slot}\n\
                  \x20 ret void\n\
                  }}",
@@ -2311,9 +2323,16 @@ impl<'m, 'p> FnGen<'m, 'p> {
         for (i, block) in func.blocks.iter().enumerate() {
             self.start(&format!("b{i}"));
             self.counts_called = seldom[i];
-            for s in &block.stmts {
+            let mut stmts = block.stmts.iter().peekable();
+            while let Some(s) = stmts.next() {
                 self.set_loc(s.loc);
                 self.unwind = s.unwind;
+                if let Some(next) = stmts.peek()
+                    && self.two_words(&s.kind, &next.kind)
+                {
+                    stmts.next();
+                    continue;
+                }
                 self.stmt(&s.kind)?;
             }
             self.set_loc(block.term_loc);
@@ -2470,20 +2489,79 @@ impl<'m, 'p> FnGen<'m, 'p> {
         }
     }
 
-    /// `copy` of a result to where the caller asked for it. One of two
-    /// words, such as a `String`, is stored whole: a caller that loads it
-    /// whole would wait until two stores of a word have left the store
-    /// buffer.
+    /// `copy` of a result to where the caller asked for it. One of a few
+    /// words, such as a `String` or an enum that may hold one, is stored two
+    /// words at a time, as the caller mostly loads it: it would wait until
+    /// two stores of a word have left the store buffer. A larger one that
+    /// holds no reference is numbers, such as a vector, which stay in the
+    /// registers they are in.
     fn give(&mut self, dst: &str, src: &str, t: MTy) {
-        if self.m.program.size_of(t) != 16 {
+        let size = self.m.program.size_of(t);
+        let mixed = match t {
+            MTy::Agg(l) => size == 16 || !self.m.program.layout(l).refs.is_empty(),
+            _ => false,
+        };
+        if !mixed || !(16..=GIVEN_WHOLE).contains(&size) || !size.is_multiple_of(8) {
             return self.copy(dst, src, t);
         }
-        let first = self.ins(format!("load i64, ptr {src}, align 8"));
-        let next = self.ins(format!("getelementptr inbounds i8, ptr {src}, i64 8"));
-        let second = self.ins(format!("load i64, ptr {next}, align 8"));
-        let half = self.ins(format!("insertelement <2 x i64> poison, i64 {first}, i32 0"));
-        let whole = self.ins(format!("insertelement <2 x i64> {half}, i64 {second}, i32 1"));
-        self.emit(format!("store <2 x i64> {whole}, ptr {dst}, align 8"));
+        let mut at = 0;
+        while at < size {
+            let (from, to) = (self.word_at(src, at), self.word_at(dst, at));
+            let first = self.ins(format!("load i64, ptr {from}, align 8"));
+            at += 8;
+            if at == size {
+                self.emit(format!("store i64 {first}, ptr {to}, align 8"));
+                break;
+            }
+            let next = self.word_at(src, at);
+            at += 8;
+            let second = self.ins(format!("load i64, ptr {next}, align 8"));
+            let half = self.ins(format!("insertelement <2 x i64> poison, i64 {first}, i32 0"));
+            let whole = self.ins(format!("insertelement <2 x i64> {half}, i64 {second}, i32 1"));
+            self.emit(format!("store <2 x i64> {whole}, ptr {to}, align 8"));
+        }
+    }
+
+    /// The address `at` bytes from `base`.
+    fn word_at(&mut self, base: &str, at: u32) -> String {
+        if at == 0 { base.to_string() } else { self.ins(format!("getelementptr inbounds i8, ptr {base}, i64 {at}")) }
+    }
+
+    /// Two statements that make a text written in the program: a copy of both
+    /// its words from the program's data, which is one store in memory, for
+    /// the reason of [`Self::give`]. LLVM splits the copy into the words
+    /// where the local stays in registers. False when they are not that.
+    /// Numbers side by side are read one by one, so they are written so.
+    fn two_words(&mut self, a: &Stmt, b: &Stmt) -> bool {
+        let (Stmt::Assign(p, Rvalue::Use(Operand::Const(x))), Stmt::Assign(q, Rvalue::Use(Operand::Const(y)))) = (a, b)
+        else {
+            return false;
+        };
+        let Base::Local(l) = p.base else { return false };
+        if self.m.program.ptr_bytes != 8
+            || self.func.locals[l.0 as usize] != MTy::Agg(dovy_mir::STRING)
+            || q.base != p.base
+            || (p.offset, q.offset) != (0, 8)
+        {
+            return false;
+        }
+        let bits = |c: &Const| match *c {
+            Const::Int(v, _) => Some((v.to_string(), format!("i64 {v}"))),
+            Const::DataAt(d, off) => {
+                let d = format!("@.d{}", d.0);
+                Some((format!("{}+{off}", &d[1..]), format!("ptr getelementptr (i8, ptr {d}, i64 {off})")))
+            }
+            _ => None,
+        };
+        let (Some((x, first)), Some((y, second))) = (bits(x), bits(y)) else { return false };
+        let words = format!("@\".w.{x}.{y}\"");
+        let (one, two) = (&first[..3], &second[..3]);
+        let line =
+            format!("{words} = private unnamed_addr constant {{ {one}, {two} }} {{ {first}, {second} }}, align 16");
+        self.m.declare(&words, line);
+        let at = self.addr(*p);
+        self.emit(format!("call void @llvm.memmove.p0.p0.i64(ptr {at}, ptr {words}, i64 16, i1 false)"));
+        true
     }
 
     /// A stack slot for a C struct, at least 16 bytes and a multiple of 8,

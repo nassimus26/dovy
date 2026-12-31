@@ -1714,11 +1714,12 @@ fn runtime(rt: RuntimeFn, effect: Effect) -> Option<&'static str> {
             // The report of a `close()` that failed.
             | OnceBegin | OnceDone | OnceFailed | OnceValue | CloseFailed => None,
             Concat | ConcatGrow | ConcatGrow4 | Concat3 | Concat4 | FmtI64 | FmtU64 | FmtHex | FmtF64 | FmtF32
-            | FmtF16 | FmtBf16 | FmtBool | FmtChar | StrSlice | StrJoin | StrFromBytes | StrAsciiCase | ToC | FromC => {
+            | FmtF16 | FmtBf16 | FmtBool | FmtChar | StrSlice | StrJoin | StrFromBytes | TakeText | StrAsciiCase | ToC
+            | FromC => {
                 Some("a new string")
             }
             Alloc => Some("a new block"),
-            ListReserve | AppendBytes | AppendText => Some("a list's room growing"),
+            ListReserve | AppendBytes | AppendText | AppendInt => Some("a list's room growing"),
             FiberStart => Some("a new task"),
             _ => Some("a runtime function that allocates"),
         },
