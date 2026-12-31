@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// A replication's target that is a topic of Dovy-Stream, or of any Kafka
-// cluster: `create replication r to 'dovy-stream://host:9092' into topic t`.
+// A replication's target that is a topic of Dovy-Broker, or of any Kafka
+// cluster: `create replication r to 'dovy-broker://host:9092' into topic t`.
 //
 // Each key of the result is one record of the topic, keyed by the key's
 // columns as JSON (the value alone for a one-column key, an array
@@ -31,8 +31,10 @@ import json.{JsonValue, JsonMember}
 pub const STATE_TOPIC: String = "dovy_replication_state"
 
 // The kinds of target this package adds, for `Replications.start(db,
-// kinds = streamTargets())`: URLs `dovy-stream://` and `kafka://`.
+// kinds = streamTargets())`: URLs `dovy-broker://`, the same under its name
+// before 0.6, `dovy-stream://`, and `kafka://`.
 pub fun streamTargets(): List<TargetKind> = [
+    TargetKind("dovy-broker", { d -> StreamTarget.open(d) }),
     TargetKind("dovy-stream", { d -> StreamTarget.open(d) }),
     TargetKind("kafka", { d -> StreamTarget.open(d) }),
 ]
@@ -40,7 +42,7 @@ pub fun streamTargets(): List<TargetKind> = [
 internal fun kafkaError(e: KafkaError): ReplicateError =
     ReplicateError("${e.name}: ${e.detail}", "08006", retry = not e.fatal or e.name == "_FENCED" or e.name == "PRODUCER_FENCED")
 
-// The servers of a `dovy-stream://h1:9092,h2:9092` URL.
+// The servers of a `dovy-broker://h1:9092,h2:9092` URL.
 pub fun bootstrapOf(url: String): String {
     let at = url.indexOf("://")?.byte ?? return url
     var rest = url.__slice(at + 3, url.byteCount)

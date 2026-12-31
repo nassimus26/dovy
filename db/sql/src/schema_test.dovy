@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a tool asks a database before it changes its schema
+// (db/docs/sql-reference.md): the tables and columns of
+// `information_schema`, limited to those the role may read, a table named
+// with its schema, and the address the server was reached at.
+
+import dovydb.*
+
+test "information_schema lists the tables and their columns in order" {
+    let db = open("schema-columns")
+    let s = Session(db)
+    ok(
+        s,
+        "create table notes (id bigint primary key, body text not null, rank int, done boolean, score float, at timestamptz)",
+    )
+    ok(s, "create table authors (id bigint primary key, name text)")
+    ok(s, "create view ranked as select id from notes where rank > 1")
+    assert q(s, "select table_name, column_name from information_schema.columns order by table_name, ordinal_position") ==
+        ["authors|id", "authors|name", "notes|id", "notes|body", "notes|rank", "notes|done", "notes|score", "notes|at"]
+    assert q(s, "select column_name, ordinal_position, data_type from information_schema.columns where table_schema = current_schema() and table_name = 'notes' order by ordinal_position") ==
+        ["id|1|bigint", "body|2|text", "rank|3|bigint", "done|4|boolean", "score|5|double precision", "at|6|text"]
+    assert q(s, "select table_schema, table_name, table_type from information_schema.tables order by table_name") == ["public|authors|BASE TABLE", "public|notes|BASE TABLE"]
+    assert q(s, "select count(*) from information_schema.columns c join information_schema.tables t on t.table_name = c.table_name") == ["8"]
+    // A column added and one dropped; a table dropped.
+    ok(s, "alter table authors add column born int")
+    ok(s, "alter table notes drop column score")
+    assert q(s, "select column_name from information_schema.columns where table_name = 'authors' order by ordinal_position") == ["id", "name", "born"]
+    assert q(s, "select count(*) from information_schema.columns where table_name = 'notes'") == ["5"]
+    ok(s, "drop view ranked")
+    ok(s, "drop table notes")
+    assert q(s, "select table_name from information_schema.tables") == ["authors"]
+    db.close()
+}
+
+test "a table is named with or without its schema, and no other schema holds one" {
+    let db = open("schema-named")
+    let s = Session(db)
+    ok(s, "create table notes (id bigint primary key, body text)")
+    ok(s, "insert into notes values (1, 'one')")
+    assert q(s, "select body from public.notes") == ["one"]
+    assert q(s, "select n.body from notes m join public.notes n on n.id = m.id") == ["one"]
+    assert code(s, "select body from other.notes") == "3F000"
+    assert code(s, "select * from information_schema.nothing") == "42P01"
+    db.close()
+}
+
+test "information_schema shows a role the tables it may read" {
+    let db = open("schema-rights")
+    let root = Session(db, role = "root", users = ["root"])
+    ok(root, "create table notes (id bigint primary key, body text)")
+    ok(root, "create table secrets (id bigint primary key, word text)")
+    ok(root, "create role reader login password 'secret'")
+    ok(root, "grant select on notes to reader")
+    let s = Session(db, role = "reader", users = ["root"])
+    assert q(s, "select table_name from information_schema.tables") == ["notes"]
+    assert q(s, "select table_name, column_name from information_schema.columns order by ordinal_position") == ["notes|id", "notes|body"]
+    assert q(root, "select table_name from information_schema.tables order by table_name") == ["notes", "secrets"]
+    db.close()
+}
+
+test "inet_server_addr is the address a connection reached the server at" {
+    let db = open("schema-address")
+    // A session of the program itself has none, as PostgreSQL over a
+    // socket of the machine.
+    let own = Session(db)
+    assert q(own, "select inet_server_addr()") == ["null"]
+    assert q(own, "select coalesce(host(inet_server_addr()), 'local')") == ["local"]
+    let near = Session(db)
+    near.serverAddress = "127.0.0.1"
+    assert q(near, "select coalesce(host(inet_server_addr()), 'local')") == ["127.0.0.1"]
+    let far = Session(db, role = "root", users = ["root"])
+    far.serverAddress = "10.1.2.3"
+    assert q(far, "select coalesce(host(inet_server_addr()), 'local')") == ["10.1.2.3"]
+    assert q(far, "select host('10.1.2.3/24'), current_user") == ["10.1.2.3|root"]
+    db.close()
+}

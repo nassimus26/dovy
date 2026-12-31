@@ -2319,7 +2319,7 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
             )
             .into());
         }
-        let (object, runtime) = timings::time("codegen", || emit_object(&unit, &program, args.release, &extra))?;
+        let (object, runtime, _held) = timings::time("codegen", || emit_object(&unit, &program, args.release, &extra))?;
         if let Some(path) = &extra.explain {
             eprintln!("explain: {}", path.display());
         }
@@ -2596,7 +2596,7 @@ fn emit(
     release: bool,
     extra: &Extra,
 ) -> Result<(), Failure> {
-    let (obj_path, runtime) = timings::time("codegen", || emit_object(unit, program, release, extra))?;
+    let (obj_path, runtime, _held) = timings::time("codegen", || emit_object(unit, program, release, extra))?;
     if let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
@@ -2644,12 +2644,14 @@ fn sbom_options<'a>(release: bool, cpu: Option<&'a str>, pgo: Option<&'a str>) -
 /// compiles those, Cranelift the rest, and the two objects are combined
 /// into one. With `explain`, LLVM writes there what it did to the code it
 /// compiled; when it compiled none, the report says how to get one.
+/// With the paths comes the lock of the objects, to be held until they
+/// are linked.
 fn emit_object(
     unit: &project::Unit,
     program: &dovy_mir::Program,
     release: bool,
     extra: &Extra,
-) -> Result<(PathBuf, PathBuf), Failure> {
+) -> Result<(PathBuf, PathBuf, Option<std::fs::File>), Failure> {
     let explain = extra.explain.as_deref();
     use dovy_codegen::Backend;
     std::fs::create_dir_all(&unit.out_dir).map_err(|e| format!("cannot create {}: {e}", unit.out_dir.display()))?;
@@ -2659,7 +2661,13 @@ fn emit_object(
     let target = targets::current();
     let windows = target.contains("windows");
     let obj_path = unit.out_dir.join(format!("{}.{}", unit.name, if targets::msvc(target) { "obj" } else { "o" }));
-    link::whole(&obj_path);
+    // Taken once the code is made, before the first object is written.
+    let lock = || {
+        let held = cachelock::objects(&unit.out_dir, &unit.name);
+        link::whole(&obj_path);
+        held
+    };
+    let held;
     let mut options = dovy_codegen::Options::new(&unit.name);
     options.target = targets::cross().then(targets::current_parsed);
     // Dev builds keep each function's machine code between builds
@@ -2699,6 +2707,7 @@ fn emit_object(
         let second = second.map_err(|e| format!("code generation failed: {e}"))?;
         let (a, b) =
             (unit.out_dir.join(format!("{}.dev.o", unit.name)), unit.out_dir.join(format!("{}.opt.o", unit.name)));
+        held = lock();
         write(&a, &first)?;
         write(&b, &second)?;
         link::combine(&[&a, &b], &obj_path)?;
@@ -2720,6 +2729,7 @@ fn emit_object(
                 .collect();
             handles.into_iter().map(|h| h.join().expect("a code generation thread panicked")).collect::<Vec<_>>()
         });
+        held = lock();
         let mut paths = Vec::new();
         for (i, object) in objects.into_iter().enumerate() {
             let object = object.map_err(|e| format!("code generation failed: {e}"))?;
@@ -2754,6 +2764,7 @@ fn emit_object(
             &dovy_codegen_cranelift::Cranelift
         };
         let object = backend.compile(program, &options).map_err(|e| format!("code generation failed: {e}"))?;
+        held = lock();
         write(&obj_path, &object)?;
         if hot {
             hot::after_build(unit, program)?;
@@ -2771,7 +2782,7 @@ fn emit_object(
         unit.out_dir.join(if targets::msvc(target) { format!("{flavour}.lib") } else { format!("lib{flavour}.a") });
     let bytes = if crypto { targets::crypto_runtime(target)? } else { targets::runtime(target)? };
     write_if_changed(&runtime, bytes)?;
-    Ok((obj_path, runtime))
+    Ok((obj_path, runtime, held))
 }
 
 /// How a release build splits its functions between objects compiled at

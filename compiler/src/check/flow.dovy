@@ -324,6 +324,7 @@ extend BodyCk {
         if isOnlyWord and not hasClause(func, false) and not hasClause(func, true) and self.isWordless() {
             gives = Set()
             ck.said.remove(func)
+            ck.saidByConst.remove(func)
         }
         let forWord = isOnlyWord and not gives.isEmpty
         let settled =
@@ -381,6 +382,14 @@ extend BodyCk {
         }
         self.readBody(flow)
         flow.keepWord()
+        body.tested = flow.tests.found
+        flow.keepAnswers()
+        if again {
+            self.readTests(true, false)
+        }
+        if ck.readsConst() and body.tested.any({ t -> t.isTold() }) {
+            self.readTests(alone or again, true)
+        }
         // Code kept beside the body, which was not read, is checked as it
         // runs.
         for a in asks {
@@ -419,27 +428,25 @@ extend BodyCk {
                 body.proved.add(e)
             }
         }
-        body.tested = flow.tests.found
-        flow.keepAnswers()
-        if again {
-            self.readTests()
-        }
     }
 
     // Reads the body, which has nothing left to prove, for its tests alone:
-    // nothing else is kept of this reading.
-    fun readTests() {
-        let parts = self.repeatsTests()
-        let near = if parts then null else self.nearTests()
-        if near != null and not near.hasAny() {
-            return
-        }
-        let held = gives
+    // nothing else is kept of this reading. With `alone`, all that settles
+    // one is followed, and with `anyBuild`, no value of a `const`.
+    fun readTests(alone: Bool, anyBuild: Bool) {
+        let (heldAsks, heldGives, heldPledges, heldEnds, heldTries) = (asks, gives, pledges, ends, tries)
+        asks = []
         gives = Set()
+        pledges = [:]
+        ends = [:]
+        tries = Set()
+        let parts = alone and self.repeatsTests()
+        let near = if parts or not alone then null else self.nearTests()
         let flow = FactFlow(self)
-        flow.tests.wanted = true
+        flow.anyBuild = anyBuild
+        flow.tests.wanted = near == null or near.hasAny()
         flow.tests.parts = parts
-        flow.tests.more = true
+        flow.tests.more = alone
         flow.tests.near = near
         flow.tests.alone = near != null
         flow.tests.groups = near
@@ -449,13 +456,23 @@ extend BodyCk {
             flow.kinds = testedFor(program)
             flow.parts = partsRead(true)
         }
-        if near == null and not flow.flags and body.exprs.any({ x -> isLoop(x) }) {
+        if alone and near == null and not flow.flags and body.exprs.any({ x -> isLoop(x) }) {
             flow.tests.groups = self.nearTests()
         }
         flow.readsCalls = false
-        self.readBody(flow)
-        gives = held
-        flow.joinAnswers()
+        if flow.tests.wanted {
+            self.readBody(flow)
+        }
+        asks = heldAsks
+        gives = heldGives
+        pledges = heldPledges
+        ends = heldEnds
+        tries = heldTries
+        if anyBuild {
+            flow.meetAnswers()
+        } else {
+            flow.joinAnswers()
+        }
     }
 
     // Reads the whole body, from what is known on entry.
@@ -688,6 +705,10 @@ internal class FactFlow(internal ck: BodyCk) {
     // Whether what is known of each variable and field read is kept, for an
     // editor.
     internal var keepsKnown = false
+    // The value of a `const` is not known, since another build may change
+    // it: the body is read a second time, for the answers of its tests
+    // alone, and nothing is listed.
+    internal var anyBuild = false
     // The last stamp given.
     var stamp = 0
     // The values of the compiler's own temporaries.
@@ -2173,7 +2194,7 @@ internal class FactFlow(internal ck: BodyCk) {
         let proved = proof != null and proof.proved
         proofs[e] = proved and (proofs[e] ?? true)
         // What needs no fact, as `n / 2`, is not listed.
-        if ck.reports() and not (proof != null and proof.proved and proof.used.isEmpty) {
+        if self.reports() and not (proof != null and proof.proved and proof.used.isEmpty) {
             let (_, facts, limit) = reasons(goal)
             let needs = if goal == null then words else if proved then shown(goal) else missing(goal, body.exprs[e])
             lastListed = ck.listed(kind, body.exprs[e], "", needs, proved, facts, limit)
@@ -2310,7 +2331,7 @@ internal class FactFlow(internal ck: BodyCk) {
         let before = if how is Counted.NoMore then st else null
         let goal = if how == null then null else keptAfter(x.b, c, how, more)
         let proved = not st.live or (goal != null and st.facts.prove(goal).proved)
-        if ck.reports() {
+        if self.reports() {
             let (_, facts, limit) = reasons(goal)
             let cond = ck.program.conds[c]
             let _ = ck.listed("type", x, cond.name, cond.text, proved, facts, limit)
@@ -2937,7 +2958,7 @@ internal class FactFlow(internal ck: BodyCk) {
             known = known and (not st.live or (g != null and st.knows(g)))
         }
         let proved = decided and known
-        if trying == 0 and ck.reports() {
+        if trying == 0 and self.reports() {
             list(ask, if cond.isNumeric() and st.live then goal else null, said, proved)
         }
         let never = goal != null and not decided and st.facts.refutes(goal) and self.mayRun()
@@ -3313,7 +3334,7 @@ internal class FactFlow(internal ck: BodyCk) {
         label: String,
     ): Bool {
         // Code that no path reaches breaks nothing.
-        if trying == 0 and ck.reports() {
+        if trying == 0 and self.reports() {
             let none: List<(String, Int)> = []
             let (proved, facts, limit) =
                 if not st.live then (true, none, "") else if goal != null and isOpaque(goal) then (st.knows(goal), self.saidOfCalls(goal), "") else reasons(goal)
@@ -3470,9 +3491,13 @@ internal class FactFlow(internal ck: BodyCk) {
     // Records what the function was found to say of its result.
     pub fun keepWord() {
         ck.ck.said.remove(ck.func)
+        ck.ck.saidByConst.remove(ck.func)
         let all = results ?? return
         if ck.gives.isEmpty and ck.infersFor(ck.def.ret) and ck.ck.cycles[ck.func] == null {
             ck.ck.said[ck.func] = wordOf(all) ?? return
+            if ck.ck.readsConst() {
+                ck.ck.saidByConst.add(ck.func)
+            }
         }
     }
 
@@ -3484,6 +3509,9 @@ internal class FactFlow(internal ck: BodyCk) {
             return null
         }
         if not whole.wordReady(x.a) {
+            return null
+        }
+        if anyBuild and whole.isByConst(x.a) {
             return null
         }
         let form = whole.said[x.a] ?? return null

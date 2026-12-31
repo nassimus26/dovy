@@ -215,7 +215,9 @@ fn reference(program: &Program, ty: MTy) -> Option<u32> {
 /// Whether `g` changes nothing that its caller can see, by what it does and
 /// what it calls, `deep` calls down.
 fn quiet(program: &Program, g: &Function, deep: u32) -> bool {
-    use RuntimeFn::{MonitorEnter, MonitorExit, Poll, Retain, RetainDyn, RetainStr, StrCmp, StrEq};
+    use RuntimeFn::{
+        MonitorEnter, MonitorExit, Poll, Retain, RetainDyn, RetainStr, ShortEnter, ShortExit, StrCmp, StrEq,
+    };
     g.blocks.iter().flat_map(|b| &b.stmts).all(|s| match &s.kind {
         Stmt::Assign(to, _) | Stmt::Copy { dst: to, .. } => matches!(to.base, Base::Local(_)),
         Stmt::Call { dest, callee, .. } => {
@@ -225,7 +227,16 @@ fn quiet(program: &Program, g: &Function, deep: u32) -> bool {
                     Callee::Runtime(rt) => {
                         matches!(
                             rt,
-                            MonitorEnter | MonitorExit | Poll | Retain | RetainDyn | RetainStr | StrCmp | StrEq
+                            MonitorEnter
+                                | MonitorExit
+                                | ShortEnter
+                                | ShortExit
+                                | Poll
+                                | Retain
+                                | RetainDyn
+                                | RetainStr
+                                | StrCmp
+                                | StrEq
                         )
                     }
                     _ => false,

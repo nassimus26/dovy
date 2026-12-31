@@ -169,7 +169,7 @@ pub class GpuFrame {
     var wholeRun: Frames = 0
     var pauseLeft: Frames = 0
     /// Frames whose glyphs filled the atlas, which started again for them.
-    pub var restarts: Int = 0
+    pub var restarts: FrameCount = 0
     // Whether the frame keeps the atlas's glyphs as it adds its own.
     var crowded: Bool = false
     /// Frames drawn whole without comparing display lists, as frames kept

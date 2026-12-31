@@ -1,0 +1,218 @@
+// A list in a field is its field's alone as long as nothing in the
+// program shares it: writes to it then test nothing. Each type here
+// shares its list in one way, and what was shared must stay as it was.
+
+class Plain {
+    var cells: List<Int> = []
+    pub fun fill(n: Int) {
+        for i in 0..<n {
+            cells.add(i)
+        }
+    }
+    pub fun put(i: Int, v: Int) {
+        cells[i] = v
+    }
+    pub fun sum(): Int {
+        var s = 0
+        for c in cells {
+            s += c
+        }
+        return s
+    }
+}
+
+class Given {
+    var cells: List<Int> = [1, 2, 3]
+    pub fun all(): List<Int> = cells
+    pub fun put(i: Int, v: Int) {
+        cells[i] = v
+    }
+}
+
+class Literal {
+    var cells: List<Int> = [1, 2, 3]
+    pub fun put(i: Int, v: Int) {
+        cells[i] = v
+    }
+    pub fun first(): Int = cells[0]
+}
+
+class Taken(var cells: List<Int>) {
+    pub fun put(i: Int, v: Int) {
+        cells[i] = v
+    }
+    pub fun first(): Int = cells[0]
+}
+
+class Looped {
+    var cells: List<Int> = []
+    pub fun run(): String {
+        for i in 0..<4 {
+            cells.add(i)
+        }
+        var seen = ""
+        for c in cells {
+            cells[3] = 9
+            seen += "$c "
+        }
+        return seen
+    }
+}
+
+class Asked {
+    var cells: List<Int> = []
+    fun change(): Int {
+        cells[0] = 7
+        return 0
+    }
+    pub fun run(): Int {
+        cells.add(1)
+        return cells[change()]
+    }
+}
+
+class Assigned {
+    var cells: List<Int> = []
+    pub fun use(other: List<Int>) {
+        cells = other
+        cells[0] = 100
+    }
+}
+
+class Filled(n: Int) {
+    var cells: List<Int> = List.generate(n) { 0 }
+    pub fun put(i: Int, v: Int) {
+        cells[i] = v
+    }
+    pub fun at(i: Int): Int = cells[i]
+}
+
+value Row(cells: List<Int> = [], name: Int = 0) {
+    pub mut fun put(i: Int, v: Int) {
+        cells[i] = v
+    }
+    pub mut fun grow(v: Int) {
+        cells.add(v)
+    }
+}
+
+value Quiet(cells: List<Int> = []) {
+    pub mut fun put(i: Int, v: Int) {
+        cells[i] = v
+    }
+    pub mut fun grow(v: Int) {
+        cells.add(v)
+    }
+    pub get total: Int = cells[0] + cells[cells.count - 1]
+}
+
+value Outer(inner: Row = Row()) {
+    pub mut fun put(v: Int) {
+        inner.put(0, v)
+    }
+}
+
+value Caught(cells: List<Int> = []) {
+    pub mut fun put(i: Int, v: Int) {
+        cells[i] = v
+    }
+}
+
+// Emptied in each way there is, and read while it is empty.
+class Emptied {
+    var cells: List<Int> = List<Int>()
+    pub fun fill() {
+        cells.add(1)
+        cells.add(2)
+    }
+    pub fun clear() {
+        cells.clear()
+    }
+    pub fun take(): Int = cells.removeLast() ?? 0
+    pub fun anew() {
+        cells = []
+    }
+    pub fun say(): String {
+        let first = catchFailure { cells[0] }.ok() ?? -1
+        return "${cells.count} $first"
+    }
+}
+
+fun change(q: inout Quiet) {
+    q.put(0, 40)
+}
+
+fun made(): Quiet {
+    var q = Quiet()
+    q.grow(5)
+    q.grow(6)
+    return q
+}
+
+fun main() {
+    let p = Plain()
+    p.fill(5)
+    p.put(2, 50)
+    print(p.sum())
+
+    let g = Given()
+    let before = g.all()
+    g.put(0, 9)
+    print("$before ${g.all()}")
+
+    let a = Literal()
+    a.put(0, 8)
+    print("${a.first()} ${Literal().first()}")
+
+    let mine = [4, 5 + before.count]
+    let t = Taken(mine)
+    t.put(0, 6)
+    print("$mine ${t.first()}")
+
+    print(Looped().run())
+    print(Asked().run())
+
+    let other = [before.count, 2]
+    Assigned().use(other)
+    print(other)
+
+    let f = Filled(3)
+    f.put(1, 3)
+    print("${f.at(0)} ${f.at(1)} ${Filled(2).at(1)}")
+
+    var r = Row()
+    r.grow(1)
+    let kept = r
+    r.put(0, 2)
+    print("${kept.cells} ${r.cells}")
+
+    var o = Outer(kept)
+    o.put(3)
+    print("${kept.cells} ${o.inner.cells}")
+
+    var q = made()
+    q.put(1, 60)
+    change(&q)
+    print(q.total)
+
+    var c = Caught([1 + before.count])
+    let old = c
+    let write = { v: Int -> c.put(0, v) }
+    write(1)
+    print("${old.cells} ${c.cells}")
+
+    let e = Emptied()
+    e.clear()
+    print(e.say())
+    e.fill()
+    print("${e.take()} ${e.say()} ${e.take()} ${e.take()} ${e.say()}")
+    e.fill()
+    e.clear()
+    print(e.say())
+    e.fill()
+    e.anew()
+    print(e.say())
+    e.clear()
+    e.fill()
+    print(e.say())
+}

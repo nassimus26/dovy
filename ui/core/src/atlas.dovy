@@ -28,16 +28,15 @@ pub value GlyphQuad(pub atlas: AtlasSlot, pub x: GlyphPlace, pub y: GlyphPlace) 
 pub value LooseGlyph(pub mask: Mask, pub x: GlyphPlace, pub y: GlyphPlace) {
     /// The glyph as a picture in `c`, for a back end to draw at its size.
     pub fun picture(c: Color): Image {
-        let img = Image(mask.w, mask.h)
-        var bytes: List<u8> = []
+        var px: List<u8> = []
+        px.reserve(mask.alpha.count * 4)
         for a in mask.alpha {
-            bytes.add(c.r)
-            bytes.add(c.g)
-            bytes.add(c.b)
-            bytes.add(u8((Int(a) * Int(c.a) + 127) / 255))
+            px.add(c.r)
+            px.add(c.g)
+            px.add(c.b)
+            px.add(u8((Int(a) * Int(c.a) + 127) / 255))
         }
-        img.px = Pixels(bytes)
-        return img
+        return Image.fromRgba(mask.w, mask.h, px)
     }
 }
 
@@ -95,6 +94,7 @@ pub class GlyphAtlas(pub width: ImageSide = 1024, pub height: ImageSide = 1024) 
         }
         if y + h > height {
             if keep {
+                // Nothing of the atlas changed: its glyphs stay where they are.
                 return null
             }
             empty()
@@ -214,9 +214,10 @@ internal fun placedOnce(
         if not sh.blank {
             let m = fontSet.mask(fi, g, px, sub)
             if m.w > 0 {
-                let at = atlas.place(glyphKey(fi, g, px, sub), m, keep)
-                let left = floorPixel(at0) + m.left
-                let top = baseY - wholePixel(f64(sh.dy) * em) + m.top
+                let key = glyphKey(fi, g, px, sub)
+                let left: GlyphPlace = floorPixel(at0) + m.left
+                let top: GlyphPlace = baseY - wholePixel(f64(sh.dy) * em) + m.top
+                let at = atlas.place(key, m, keep)
                 if at != null {
                     out.quads.add(GlyphQuad(at, left, top))
                 } else {

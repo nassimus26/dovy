@@ -1,0 +1,50 @@
+import mail
+import mail.{Mailer, Letter, Store}
+
+test "a mock of a trait of another package" {
+    let m = mock<Mailer>()
+    m.returns(Mailer.send, Ok(7), where = { it.letter.to == "ada" })
+    assert deliver(m, "ada")? == 7
+    assert m.calls(Mailer.send)[0].letter == Letter("ada", "hello")
+    m.returns(Mailer.ping, true)
+    assert m.ping()
+    m.returns(Mailer.describe, "a mock")
+    assert m.describe() == "a mock"
+    let named = mock<mail.Mailer>(relaxed = true)
+    assert named.sendAll(Letter("a", "x"), Letter("b", "y")) == 0
+    assert named.calls(Mailer.sendAll)[0].letters.count == 2
+}
+
+test "a call without a stub says what to write" {
+    let m = mock<Mailer>()
+    let r = catchFailure { deliver(m, "bob") }
+    match r {
+        Ok(_) -> { assert false }
+        Err(e) -> {
+            assert e.message.contains("no stub for `Mailer.send(letter=Letter(to=bob, text=hello))`")
+            assert e.message.contains("returns(Mailer.send, ...)")
+            assert e.message.contains("mock<Mailer>(relaxed = true)")
+        }
+    }
+}
+
+test "calls nobody looked at" {
+    let m = mock<Mailer>(relaxed = true)
+    m.ping()
+    m.describe()
+    assert m.calls(Mailer.ping).count == 1
+    let r = catchFailure { m.assertNoOtherCalls() }
+    match r {
+        Ok(_) -> { assert false }
+        Err(e) -> { assert e.message.contains("describe") }
+    }
+}
+
+test "a mock of a generic trait" {
+    let s = mock<Store<Int>>()
+    s.returns(Store.put, ())
+    s.returns(Store.find, 4)
+    assert keep(s, 4) == 4
+    assert s.calls(Store.put)[0].key == "n"
+    assert s.calls(Store.put)[0].item == 4
+}

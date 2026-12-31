@@ -4,10 +4,12 @@
 // `List<T>` (chapter 28.3), as crates/dovy_mir/src/lower/list.rs and
 // lower/inplace.rs.
 //
-// A list is the address of a heap block, or null or a constant empty
-// block when it has never held
-// an element: the block header, the length, the capacity, then the
-// elements, stored inline. Copies of a list share the block, counted like
+// A list is the address of a heap block, or, when it has never held an
+// element, of a constant empty one: the block header, the length, the
+// capacity, then the elements, stored inline. On a target with 32-bit
+// addresses null is the empty list. Elsewhere null is only what a list
+// leaves behind when it is moved out, or what a variable holds before its
+// first value: it is let go of, and never read. Copies of a list share the block, counted like
 // any other; a change first makes the block unique (copy on write). The
 // prelude declares `List`; the members whose body is `intrinsic()` are
 // made here, and the runtime grows and copies blocks.
@@ -19,7 +21,7 @@ import check.{S_LET, S_EXPR, S_USE}
 import hir.{AdtKind, FuncKind, FuncDef, decidedByTypes, heldBy}
 import types.{Type, TypeKind}
 import mir.{BinOp, Callee, Const, Inline, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind}
-import mir.{localPlace, runtimeSymbol, hexOf, littleHex, STRING_LAYOUT, LIST_LEN, LIST_ELEMS}
+import mir.{localPlace, runtimeSymbol, hexOf, littleHex, STRING_LAYOUT, LIST_LEN, LIST_CAP, LIST_ELEMS}
 
 // The bits of a block's count that say how many hold it.
 internal const LIST_UNIQUE_MASK: Int = -4035225266123964417
@@ -232,6 +234,56 @@ extend FnLower {
         return if l.mapUpdateAlone >= 0 then l.mapUpdateAlone else f
     }
 
+    // What `xs[i]`, `xs[i] = v` and `xs.count` call in place of `f` where
+    // nothing but the variable or the field `xs` refers to its list:
+    // `List.__getAlone` and the like.
+    internal fun listAlone(f: Int, receiver: Int): Int {
+        if receiver < 0 or l.sharedLists or l.session != null or l.hir.funcs[f].owner != l.list {
+            return f
+        }
+        let x = body.exprs[receiver]
+        let adt = if x.kind == E_FIELD then l.tys.adtOf(body.exprs[x.a].ty) else -1
+        if adt < 0 and x.kind != E_LOCAL {
+            return f
+        }
+        let instead = l.aloneOps()[f] ?? return f
+        let own = if adt >= 0 {
+            l.aloneLists().fields.contains((adt, x.b))
+        } else if body.locals[x.a].isInout {
+            l.aloneLists().params.contains((owner, x.a))
+        } else {
+            ownLocal(x.a)
+        }
+        // One element read may hold what changes the list.
+        let elem = if own then l.listElem(ty(receiver)) else null
+        return if elem != null and not l.managed(elem) then instead else f
+    }
+
+    // Whether nothing but the variable `v` refers to its list.
+    fun ownLocal(v: Int): Bool {
+        let known = ownLists[v]
+        if known != null {
+            return known
+        }
+        let own = l.ownLocals().ownsLocal(body, v)
+        ownLists[v] = own
+        return own
+    }
+
+    // Room for one more element in the list at `slot`, whose block `p` is
+    // its alone and never null.
+    fun growAlone(slot: Operand, lt: Type, p: Operand) {
+        let n = blockLen(p)
+        let block = ptrLocal(p)
+        let room = compute(MTy.I64, Rvalue.Use(Operand.Copy(Place(true, block, LIST_CAP, MTy.I64))))
+        let full = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, Num.Int(64, false), n, room, l.noSite()))
+        let more = newBlock()
+        let done = newBlock()
+        termTo(Terminator.Branch(full, more, done), more)
+        reserve(slot, lt, 1)
+        termTo(Terminator.Goto(done), done)
+    }
+
     // Whether `e` is made of literals, variables and operators on numbers.
     fun onlyNumbers(e: Int): Bool {
         let t = ty(e)
@@ -268,20 +320,41 @@ extend FnLower {
         return t.local
     }
 
-    // The length of the list `p`: 0 when null.
+    // The length of the list `p`. A list is never null where one is read
+    // (`emptyList`), but on a target whose addresses have 32 bits, where
+    // null is the empty list.
     internal fun listLen(p: Operand): Operand {
         let out = temp(MTy.I64)
-        assign(out, Rvalue.Use(intOp(0, MTy.I64)))
+        let wide = l.program.ptrBytes == 8
+        if not wide {
+            assign(out, Rvalue.Use(intOp(0, MTy.I64)))
+        }
         let block = ptrLocal(p)
+        isListBlock(block)
+        let len = Rvalue.Use(Operand.Copy(Place(true, block, LIST_LEN, MTy.I64)))
+        if wide {
+            assign(out, len)
+            return Operand.Copy(out)
+        }
         let s = l.noSite()
         let isSet = compute(MTy.I8, Rvalue.Bin(BinOp.Ne, l.ptrNum(), Operand.Copy(localPlace(block, MTy.Ptr)), intOp(0, MTy.Ptr), s))
         let yes = newBlock()
         let join = newBlock()
         termTo(Terminator.Branch(isSet, yes, join), yes)
-        isListBlock(block)
-        assign(out, Rvalue.Use(Operand.Copy(Place(true, block, LIST_LEN, MTy.I64))))
+        assign(out, len)
         termTo(Terminator.Goto(join), join)
         return Operand.Copy(out)
+    }
+
+    // The length of a list whose block is never null: one that `alone.dovy`
+    // found, made for its field from a literal or by adding to one.
+    fun blockLen(p: Operand): Operand {
+        if l.program.ptrBytes != 8 {
+            return listLen(p)
+        }
+        let block = ptrLocal(p)
+        isListBlock(block)
+        return compute(MTy.I64, Rvalue.Use(Operand.Copy(Place(true, block, LIST_LEN, MTy.I64))))
     }
 
     // Fail unless `0 <= index < count`.
@@ -504,9 +577,10 @@ extend FnLower {
     }
 
     // A new empty list: one constant block that is never counted, with no
-    // element and no room, which the first change copies. It is empty as
-    // null is, but a loop that adds to the list then has no null to look
-    // for at each step, and LLVM keeps the list's length in a register.
+    // element and no room, which the first change copies. No read of a
+    // list then looks for a null first (`listLen`), nor does a loop that
+    // adds to one, and LLVM keeps its length in a register. Whatever makes
+    // an empty list gives this one.
     internal fun emptyList(): Operand {
         if l.program.ptrBytes != 8 {
             return intOp(0, MTy.Ptr)
@@ -1673,29 +1747,41 @@ extend FnLower {
         var result = Val.None
         if name == "count" {
             result = Val.Op(listLen(current))
-        } else if name == "get" or name == "getUnchecked" {
+        } else if name == "__countAlone" {
+            result = Val.Op(self.blockLen(current))
+        } else if name == "get" or name == "getUnchecked" or name == "__getAlone" {
             let index = Operand.Copy(params[0])
-            if name == "get" {
+            if name == "__getAlone" {
+                checkIndexAgainst(self.blockLen(current), index)
+            } else if name == "get" {
                 checkIndex(current, index)
             }
             let place = elemPlace(current, index, elem)
             if place != null {
                 result = take(at(place), elem)
             }
-        } else if name == "set" or name == "__setUnchecked" {
+        } else if name == "set" or name == "__setUnchecked" or name == "__setAlone" or name == "__setAloneUnchecked" {
             let index = Operand.Copy(params[0])
-            if name == "set" {
+            if name == "__setAlone" {
+                checkIndexAgainst(self.blockLen(current), index)
+            } else if name == "set" {
                 checkIndex(current, index)
             }
-            reserve(slot, lt, 0)
+            if not name.contains("Alone") {
+                reserve(slot, lt, 0)
+            }
             let place = elemPlace(current, index, elem)
             if place != null {
                 replace(place, at(params[1]), elem)
             }
         } else if name == "reserveExtra" {
             reserveOp(slot, lt, Operand.Copy(params[0]))
-        } else if name == "add" {
-            reserve(slot, lt, 1)
+        } else if name == "add" or name == "__addAlone" {
+            if name == "__addAlone" and l.program.ptrBytes == 8 {
+                growAlone(slot, lt, current)
+            } else {
+                reserve(slot, lt, 1)
+            }
             let block = ptrLocal(current)
             isListBlock(block)
             let len = Place(true, block, LIST_LEN, MTy.I64)
@@ -1706,14 +1792,15 @@ extend FnLower {
                 store(place, value)
             }
             bumpLen(len, n, 1)
-        } else if name == "removeLast" {
+        } else if name == "removeLast" or name == "__removeLastAlone" {
             let rm = func.ret
             if rm == null {
                 unported("`removeLast` of elements that take no space")
                 return
             }
             let out = temp(rm)
-            let n = listLen(current)
+            let isOwn = name == "__removeLastAlone"
+            let n = if isOwn then blockLen(current) else listLen(current)
             let s = l.noSite()
             let num = Num.Int(64, false)
             let empty = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, num, n, intOp(0, MTy.I64), s))
@@ -1724,7 +1811,9 @@ extend FnLower {
             let null0 = nullOf(retTy)
             store(out, null0)
             termTo(Terminator.Goto(join), some)
-            reserve(slot, lt, 0)
+            if not isOwn {
+                reserve(slot, lt, 0)
+            }
             let block = ptrLocal(current)
             isListBlock(block)
             let len = Place(true, block, LIST_LEN, MTy.I64)
@@ -1748,7 +1837,18 @@ extend FnLower {
             assign(len, Rvalue.Use(last))
             termTo(Terminator.Goto(join), join)
             result = at(out)
-        } else if name == "clear" {
+        } else if name == "__clearAlone" and l.program.ptrBytes == 8 {
+            // The block of an empty list may be the constant one.
+            let n = blockLen(current)
+            let some = compute(MTy.I8, Rvalue.Bin(BinOp.Gt, Num.Int(64, true), n, intOp(0, MTy.I64), l.noSite()))
+            let go = newBlock()
+            let done = newBlock()
+            termTo(Terminator.Branch(some, go, done), go)
+            let block = ptrLocal(current)
+            isListBlock(block)
+            assign(Place(true, block, LIST_LEN, MTy.I64), Rvalue.Use(intOp(0, MTy.I64)))
+            termTo(Terminator.Goto(done), done)
+        } else if name == "clear" or name == "__clearAlone" {
             // A list of plain values held by nothing else keeps its
             // buffer: a queue emptied and filled again (a channel's) then
             // allocates nothing.
@@ -1756,12 +1856,9 @@ extend FnLower {
                 let s = l.noSite()
                 let u64n = Num.Int(64, false)
                 let lp = ptrLocal(current)
-                let check = newBlock()
                 let keep = newBlock()
                 let drop = newBlock()
                 let join = newBlock()
-                let isSet = compute(MTy.I8, Rvalue.Bin(BinOp.Ne, l.ptrNum(), Operand.Copy(localPlace(lp, MTy.Ptr)), intOp(0, MTy.Ptr), s))
-                termTo(Terminator.Branch(isSet, check, join), check)
                 let count = Operand.Copy(Place(true, lp, 0, MTy.I64))
                 let masked = compute(MTy.I64, Rvalue.Bin(BinOp.And, u64n, count, intOp(LIST_UNIQUE_MASK, MTy.I64), s))
                 let alone = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, u64n, masked, intOp(1, MTy.I64), s))
@@ -1769,13 +1866,13 @@ extend FnLower {
                 assign(Place(true, lp, LIST_LEN, MTy.I64), Rvalue.Use(intOp(0, MTy.I64)))
                 termTo(Terminator.Goto(join), drop)
                 release(Val.Op(Operand.Copy(localPlace(lp, MTy.Ptr))), lt)
-                assign(Place(true, me, 0, MTy.Ptr), Rvalue.Use(intOp(0, MTy.Ptr)))
+                assign(Place(true, me, 0, MTy.Ptr), Rvalue.Use(emptyList()))
                 termTo(Terminator.Goto(join), join)
             } else {
                 // Emptied first: a `close()` that an element runs may give
                 // the variable another list.
                 let old = ptrLocal(current)
-                assign(Place(true, me, 0, MTy.Ptr), Rvalue.Use(intOp(0, MTy.Ptr)))
+                assign(Place(true, me, 0, MTy.Ptr), Rvalue.Use(emptyList()))
                 release(Val.Op(Operand.Copy(localPlace(old, MTy.Ptr))), lt)
             }
         } else if name == "appendCopies" {
@@ -1965,6 +2062,8 @@ extend FnLower {
         } else if name == "__takeText" {
             let out = temp(MTy.Agg(STRING_LAYOUT))
             push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.TakeText)), [Operand.Addr(out), slot]))
+            // The runtime leaves null, which no read of a list expects.
+            assign(Place(true, me, 0, MTy.Ptr), Rvalue.Use(emptyList()))
             result = at(out)
         } else if name == "__appendDigits" {
             push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.AppendInt)), [slot, Operand.Copy(params[0])]))

@@ -395,6 +395,32 @@ class ReadOnly(db: Database) : Closeable {
     }
 }
 
+// What a database was told of its tables, by their names.
+class Rules() {
+    // Tables whose rows keep every version (`@History`), with their key.
+    internal var histories: Map<String, String> = Map()
+    // Of those, the tables the database was asked to keep the versions of.
+    internal var versioned: List<String> = []
+    // The named filters of each table (`@Filter`): name and condition.
+    internal var filters: Map<String, List<(String, String)>> = Map()
+    // Tables whose reads are cached (`@CachedRows`), and what is cached.
+    internal var cacheRules: Map<String, CacheRule> = Map()
+    internal var cached: Map<String, Map<String, CachedRead>> = Map()
+}
+
+// What the transactions of a database keep.
+class Works() {
+    // What `afterCommit` and `afterRollback` registered in the open one.
+    internal var onCommit: List<() -> Unit> = []
+    internal var onRollback: List<() -> Unit> = []
+    // Tables written in it: their cache is dropped again when it ends.
+    internal var touched: List<String> = []
+    // The replicas that transactions which wait are open on (`outside`),
+    // and the fences those hold: no newer token is admitted meanwhile.
+    internal var busy: List<Int> = []
+    internal var guards: List<fencing.Fence> = []
+}
+
 // A database over a driver. With `replicas` (`sql.routed`), reads outside
 // a transaction and `readOnly` transactions go to a replica, everything
 // else to `driver`, the primary; a read within `stickiness` of a write
@@ -418,38 +444,44 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // The replica the open transaction runs on, or -1 for the primary.
     var onReplica = -1
     var nextReplica = 0
-    // The replicas that transactions which wait are open on (`outside`).
-    var busy: List<Int> = []
     var wroteAt: Instant? = null
-    // Tables whose rows keep every version (`@History`), with their key.
-    var histories: Map<String, String> = Map()
-    // Of those, the tables the database was asked to keep the versions of.
-    var versioned: List<String> = []
-    // The named filters of each table (`@Filter`): name and condition.
-    var filters: Map<String, List<(String, String)>> = Map()
+    // What was said about its tables, once something was, and what its
+    // transactions keep, once there was one: most databases are made for one
+    // statement, and need neither.
+    var rules: Rules? = null
+    var works: Works? = null
     // Whether a write here named its writer to a database that keeps
     // versions: the next ones say who, or that no one is named.
     var namedWriter = false
     // Writes still to fail with a conflict (`conflictNextWrites`), for tests.
     var conflicting = 0
-    // What `afterCommit` and `afterRollback` registered in the open
-    // transaction.
-    var onCommit: List<() -> Unit> = []
-    var onRollback: List<() -> Unit> = []
-    // Tables whose reads are cached (`@CachedRows`), and what is cached.
-    var cacheRules: Map<String, CacheRule> = Map()
-    var cached: Map<String, Map<String, CachedRead>> = Map()
-    // Tables written in the open transaction: their cache is dropped
-    // again when it ends.
-    var touched: List<String> = []
     // The second connection, while a method runs outside the transaction
     // open on the first (`outside`).
     var second: (any Driver)? = null
     // The fence admitted in the open transaction, whose row in
-    // `dovy_fences` it holds until it ends, and those of the transactions
-    // that wait: no newer token is admitted while they hold them.
+    // `dovy_fences` it holds until it ends; those of the transactions that
+    // wait are in `Works.guards`.
     var fence: fencing.Fence? = null
-    var guards: List<fencing.Fence> = []
+
+    fun ruled(): Rules {
+        let before = rules
+        if before != null {
+            return before
+        }
+        let made = Rules()
+        rules = made
+        return made
+    }
+
+    fun working(): Works {
+        let before = works
+        if before != null {
+            return before
+        }
+        let made = Works()
+        works = made
+        return made
+    }
 
     // The time written into `@CreatedAt`, `@UpdatedAt` and `@DeletedAt`:
     // the clock in context, a `TestClock`'s in tests.
@@ -479,7 +511,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // Keep every version of the rows of `table` in `<table>_history`
     // (`@History`): a repository of such a type calls it when made.
     pub fun keepHistory(table: String, key: String): Bool {
-        histories[table] = key
+        ruled().histories[table] = key
         return true
     }
 
@@ -493,10 +525,10 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // Add `condition` to every read of `table` under `name` (`@Filter`): a
     // repository of such a type calls it when made.
     pub fun keepFilter(table: String, name: String, condition: String): Bool {
-        var mine = filters[table] ?? []
+        var mine = ruled().filters[table] ?? []
         mine.removeWhere { it.0 == name }
         mine.add((name, condition))
-        filters[table] = mine
+        ruled().filters[table] = mine
         return true
     }
 
@@ -509,7 +541,8 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
 
     // The conditions of the filters of `table` that are on.
     internal fun filtersOn(table: String): List<String> {
-        let mine = filters[table] ?? return []
+        let known = rules ?? return []
+        let mine = known.filters[table] ?? return []
         let off = filtersOffKey.get() ?? []
         var out: List<String> = []
         for (name, c) in mine {
@@ -522,12 +555,13 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
 
     // `text` with the filters turned off by `without` made true.
     fun unfiltered(text: String): String {
-        if filters.count == 0 {
+        let known = rules ?? return text
+        if known.filters.count == 0 {
             return text
         }
         let off = filtersOffKey.get() ?? return text
         var out = text
-        for (_, mine) in filters {
+        for (_, mine) in known.filters {
             for (name, c) in mine {
                 if off.contains(name) {
                     out = out.replace("($c)", "(1 = 1)")
@@ -542,7 +576,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // `store`, in the `cache.CacheStore` registered under that name (a
     // Dovy-Cache cluster, shared by every process), once one is.
     pub fun cacheRows(table: String, key: String, ttl: Duration = 5min, queries: Bool = false, store: String = ""): Bool {
-        cacheRules[table] = CacheRule(key, ttl, queries, store)
+        ruled().cacheRules[table] = CacheRule(key, ttl, queries, store)
         return true
     }
 
@@ -550,8 +584,9 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // the table to a new generation, so every process stops reading the
     // rows kept under the old one, which expire.
     pub fun evict(table: String) {
-        cached.remove(table)
-        let rule = cacheRules[table] ?? return
+        let known = rules ?? return
+        known.cached.remove(table)
+        let rule = known.cacheRules[table] ?? return
         if rule.store != "" {
             let s = cache.storeNamed(rule.store)
             if s != null {
@@ -581,7 +616,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         for _ in 0..<replicas.count {
             let r = nextReplica % replicas.count
             nextReplica += 1
-            if not busy.contains(r) {
+            if not working().busy.contains(r) {
                 return r
             }
         }
@@ -696,10 +731,10 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         }
         wroteAt = now()
         evict(target.table)
-        if depth > 0 and not touched.contains(target.table) {
-            touched.add(target.table)
+        if depth > 0 and not working().touched.contains(target.table) {
+            working().touched.add(target.table)
         }
-        let key = histories[target.table]
+        let key = if rules == null { null } else { ruled().histories[target.table] }
         if key == null {
             return current().execute(text, params)
         }
@@ -797,11 +832,11 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // Ask a database that keeps row versions (Dovy-DB) to keep those of
     // `table`, once.
     fun keepVersions(table: String): Result<Unit, DbError> {
-        if versioned.contains(table) {
+        if ruled().versioned.contains(table) {
             return Ok(())
         }
         current().execute("alter table $table set history = on", [])?
-        versioned.add(table)
+        ruled().versioned.add(table)
         return Ok(())
     }
 
@@ -809,11 +844,12 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // keeps: `<table> for system_time all`, whose columns are `valid_from`,
     // `valid_to` and `changed_by`.
     fun onKeptVersions(text: String): Result<String, DbError> {
-        if histories.count == 0 or not driver.keepsVersions() {
+        let known = rules ?? return Ok(text)
+        if known.histories.count == 0 or not driver.keepsVersions() {
             return Ok(text)
         }
         var out = text
-        for (table, _) in histories {
+        for (table, _) in known.histories {
             if out.contains("${table}_history") {
                 keepVersions(table)?
                 out = out.replace("${table}_history", "$table for system_time all")
@@ -863,7 +899,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             return reader().query(text, params)
         }
         let k = "$text|${params.map { it.show() }.join(",")}"
-        let rule = cacheRules[table] ?? return reader().query(text, params)
+        let rule = ruled().cacheRules[table] ?? return reader().query(text, params)
         if rule.store != "" {
             let s = cache.storeNamed(rule.store)
             if s != null {
@@ -881,21 +917,22 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
                 return Ok(rows)
             }
         }
-        let hit = cached[table]?[k]
+        let hit = ruled().cached[table]?[k]
         if hit != null and now() < hit.until {
             return Ok(hit.rows)
         }
         let rows = reader().query(text, params)?
-        var of = cached[table] ?? Map()
+        var of = ruled().cached[table] ?? Map()
         of[k] = CachedRead(rows, now() + rule.ttl)
-        cached[table] = of
+        ruled().cached[table] = of
         return Ok(rows)
     }
 
     // The table a read is cached for: a `select` from one table whose
     // rows are `@CachedRows`, by its key unless `queries` is set.
     fun cachedTable(text: String): String? {
-        if cacheRules.count == 0 {
+        let known = rules ?? return null
+        if known.cacheRules.count == 0 {
             return null
         }
         let t = text.trim().lower()
@@ -905,7 +942,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         let at = t.indexOf(" from ") ?? return null
         let rest = t.slice(StrIndex(at.byte + 6)).trim()
         let name = firstWord(rest)
-        let rule = cacheRules[name] ?? return null
+        let rule = known.cacheRules[name] ?? return null
         if rule.queries {
             return name
         }
@@ -968,8 +1005,11 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         onReplica = -1
         doomed = null
         gone = false
-        onCommit = []
-        onRollback = []
+        let kept = works
+        if kept != null {
+            kept.onCommit = []
+            kept.onRollback = []
+        }
         if reading and replicas.count > 0 {
             onReplica = freeReplica()
         }
@@ -1018,7 +1058,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // Begin at `isolation`, under the fence in context when there is one.
     fun started(isolation: Isolation): Result<Isolation, DbError> {
         let f = fencing.fence() ?? return current().begin(isolation)
-        if guards.contains(f) {
+        if working().guards.contains(f) {
             return current().begin(isolation)
         }
         if not fencesReady {
@@ -1042,9 +1082,13 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // it. Gives `out`.
     fun settle<R>(held: events.Held, committed: Bool, out: Result<R>): Result<R> {
         ended()
-        let hooks = if committed { onCommit } else { onRollback }
-        onCommit = []
-        onRollback = []
+        var hooks: List<() -> Unit> = []
+        let kept = works
+        if kept != null {
+            hooks = if committed { kept.onCommit } else { kept.onRollback }
+            kept.onCommit = []
+            kept.onRollback = []
+        }
         if committed {
             events.deliverHeld(held)
         } else {
@@ -1063,8 +1107,8 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         depth = 0
         _ = current().execute("rollback", [])
         if committing {
-            onCommit = []
-            onRollback = []
+            working().onCommit = []
+            working().onRollback = []
             ended()
             return
         }
@@ -1129,7 +1173,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         holds(isolation)?
         going()?
         let held = publishing
-        let mark = Mark("dovy_sp$depth", depth, doomed, onCommit.count, held, held?.count ?? 0, held?.checks ?? 0)
+        let mark = Mark("dovy_sp$depth", depth, doomed, working().onCommit.count, held, held?.count ?? 0, held?.checks ?? 0)
         control("savepoint ${mark.point}")?
         doomed = null
         depth += 1
@@ -1162,23 +1206,23 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             Ok(d) -> d
             Err(e) -> return Err(DbError(e.kind, "a method that runs outside the open transaction needs a second connection: ${e.detail}"))
         }
-        let was = Suspended(second, depth, reading, level, doomed, gone, publishing, onReplica, busy, versioned, onCommit, onRollback, touched, fence, guards)
+        let was = Suspended(second, depth, reading, level, doomed, gone, publishing, onReplica, working().busy, ruled().versioned, working().onCommit, working().onRollback, working().touched, fence, working().guards)
         if onReplica >= 0 {
-            busy.add(onReplica)
+            working().busy.add(onReplica)
         }
         let holds = fence
         if holds != null {
-            var held = guards
+            var held = working().guards
             held.add(holds)
-            guards = held
+            working().guards = held
         }
         use back = Resuming(self, was, other)
         second = other
         depth = 0
-        versioned = []
-        onCommit = []
-        onRollback = []
-        touched = []
+        ruled().versioned = []
+        working().onCommit = []
+        working().onRollback = []
+        working().touched = []
         reading = false
         ended()
         return events.notHolding { __unbound(openTransaction, body) }
@@ -1193,13 +1237,13 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         gone = was.gone
         publishing = was.publishing
         onReplica = was.onReplica
-        busy = was.busy
-        versioned = was.versioned
-        onCommit = was.onCommit
-        onRollback = was.onRollback
-        touched = was.touched
+        working().busy = was.busy
+        ruled().versioned = was.versioned
+        working().onCommit = was.onCommit
+        working().onRollback = was.onRollback
+        working().touched = was.touched
         fence = was.fence
-        guards = was.guards
+        working().guards = was.guards
     }
 
     // Take back what a `Nested` method did: its writes, and the events and
@@ -1214,7 +1258,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             Ok(_) -> {}
             Err(e) -> doom(DbError(e.kind, "the transaction was rolled back: a nested method failed and could not be rolled back alone: ${e.detail}"))
         }
-        onCommit = onCommit.take(mark.hooks)
+        working().onCommit = working().onCommit.take(mark.hooks)
         mark.held?.forget(mark.waiting, mark.before)
     }
 
@@ -1311,14 +1355,14 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             action()
             return
         }
-        onCommit.add(action)
+        working().onCommit.add(action)
     }
 
     // Run `action` once the outermost transaction open rolls back; never
     // when none is open.
     pub fun afterRollback(action: () -> Unit) {
         if depth > 0 {
-            onRollback.add(action)
+            working().onRollback.add(action)
         }
     }
 
@@ -1331,10 +1375,11 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         gone = false
         publishing = null
         fence = null
-        for t in touched {
+        let done = works ?? return
+        for t in done.touched {
             evict(t)
         }
-        touched = []
+        done.touched = []
     }
 
     // Run an `insert`, with the key it made in `lastId`.
@@ -1894,6 +1939,13 @@ pub fun fromValue<T>(v: SqlValue, column: String): Result<T, DbError> {
             SqlValue.Integer(n) -> return Ok(n != 0)
             else -> return Err(mismatch(v, column, "a boolean"))
         }
+    } else if T.name == "Instant" {
+        // Written as its nanoseconds; a time column gives its text back.
+        match v {
+            SqlValue.Integer(n) -> return Ok(Instant(n))
+            SqlValue.Text(s) -> return Ok(instantOf(s) ?? return Err(mismatch(v, column, "a time")))
+            else -> return Err(mismatch(v, column, "a time"))
+        }
     } else if T.kind == Enum {
         let name = match v {
             SqlValue.Text(s) -> s
@@ -1914,6 +1966,50 @@ pub fun fromValue<T>(v: SqlValue, column: String): Result<T, DbError> {
     } else {
         compileError("a column is read as a number, `Bool`, `String`, an enum or a one-field value, not a `${T.name}`")
     }
+}
+
+// The instant the text of a column holds: the nanoseconds since 1970 as a
+// text column keeps them (SQLite's `text`, a time column of Dovy-DB), or a
+// time as a database writes it, `2026-12-09 10:15:30.25+00` (PostgreSQL's
+// `timestamptz`), `2026-12-09 10:15:30.250000` (MySQL's `datetime`, in
+// UTC as every time without an offset here) and ISO 8601.
+fun instantOf(text: String): Instant? {
+    let t = text.trim()
+    let nanos = t.toInt()
+    if nanos != null {
+        return Instant(nanos)
+    }
+    let n = t.byteCount
+    if n < 16 {
+        return null
+    }
+    let between = t.__byte(10)
+    if between != 0x20 and between != 0x54 and between != 0x74 {
+        return null
+    }
+    var clock = t.__slice(11, n)
+    var offset = "Z"
+    if clock.endsWith("Z") or clock.endsWith("z") {
+        clock = clock.__slice(0, clock.byteCount - 1)
+    } else {
+        // `+hh`, `+hhmm` or `+hh:mm` after the time.
+        var at = clock.byteCount - 1
+        while at > 0 and clock.__byte(at) != 0x2B and clock.__byte(at) != 0x2D {
+            at -= 1
+        }
+        if at > 0 {
+            let given = clock.__slice(at + 1, clock.byteCount)
+            let sign = clock.__slice(at, at + 1)
+            clock = clock.__slice(0, at)
+            offset = match given.byteCount {
+                2 -> "$sign$given:00"
+                4 -> "$sign${given.__slice(0, 2)}:${given.__slice(2, 4)}"
+                5 -> "$sign$given"
+                else -> return null
+            }
+        }
+    }
+    return Instant.parse("${t.__slice(0, 10)}T$clock$offset")
 }
 
 fun mismatch(v: SqlValue, column: String, wanted: String): DbError =

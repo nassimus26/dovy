@@ -350,7 +350,10 @@ fn check_body(cx: &mut Cx, id: FuncId) {
                 template: cx.reflect.is_template(id),
                 exports: exports(cx, id),
                 word: cx.hir.inferred.get(&id).cloned(),
-                words: words.iter().map(|g| (*g, cx.hir.inferred.get(g).cloned())).collect(),
+                words: words
+                    .iter()
+                    .map(|g| (*g, cx.hir.inferred.get(g).cloned(), flow::inferred::by_const(cx, *g)))
+                    .collect(),
                 left: cx.callers.get(&id).cloned(),
                 diags,
                 warnings,
@@ -472,9 +475,12 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
             return false;
         }
     }
-    for (g, want) in &c.words {
+    for (g, want, by_const) in &c.words {
         // One that calls this one makes a cycle, which is checked afresh.
-        if *g != id && !flow::inferred::ready(cx, *g) || cx.hir.inferred.get(g) != want.as_ref() {
+        if *g != id && !flow::inferred::ready(cx, *g)
+            || cx.hir.inferred.get(g) != want.as_ref()
+            || flow::inferred::by_const(cx, *g) != *by_const
+        {
             return false;
         }
     }
@@ -508,6 +514,11 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
         Some(f) => cx.hir.inferred.insert(id, f.clone()),
         None => cx.hir.inferred.remove(&id),
     };
+    if c.word.is_some() && c.words.iter().any(|w| w.2) {
+        cx.hir.by_const.insert(id);
+    } else {
+        cx.hir.by_const.remove(&id);
+    }
     if let FuncKind::Ctor { adt } = cx.hir.funcs[i].kind {
         let fields = cx.hir.adts[adt.0 as usize].fields.len();
         for (i, (ty, inside)) in c.exports[1..].iter().enumerate().take(fields) {
@@ -2970,6 +2981,7 @@ impl<'a> BodyCk<'a> {
                     }
                     INIT_BLOCK => {
                         if let Some(b) = child(&m, BLOCK) {
+                            let b = self.unless_blank(adt, &b).unwrap_or(b);
                             let e = self.block(&b, Expect::Discard);
                             stmts.push(Stmt::Expr(e));
                         }
@@ -6532,6 +6544,11 @@ impl<'a> BodyCk<'a> {
         match found {
             Some(Item::Variant(adt, v)) => self.variant_value(adt, v, range, expect),
             Some(Item::Const(f)) => {
+                // A stubbed `lazy let` is read through its stub (19.7).
+                let f = match self.cx.hir.stub_readers.get(&f) {
+                    Some(&reader) if reader != self.func => reader,
+                    _ => f,
+                };
                 let ty = self.ret_of(f, range);
                 self.alloc(
                     ExprKind::Call { func: f, receiver: None, args: vec![], defaults: vec![], targs: vec![] },
@@ -6622,6 +6639,15 @@ impl<'a> BodyCk<'a> {
                 range,
                 format!("`{name}` is a variable of the running program, which a `comptime` block cannot read"),
                 "a `comptime` block runs in the compiler: it sees constants and functions, and its own variables",
+            );
+            return;
+        }
+        if matches!(name, "mock" | "spy" | "stub") && self.cx.tests.is_none() {
+            self.cx.error(
+                self.file,
+                range,
+                format!("`{name}` makes a test double, and exists only in test code"),
+                Some("use it in a `test` block, or in a function of a `_test.dovy` file".to_string()),
             );
             return;
         }
@@ -10543,8 +10569,87 @@ impl<'a> BodyCk<'a> {
         self.alloc(call, ret, range)
     }
 
+    /// The `init` block `b` of a class that a test mocks (19.7), run only
+    /// when the object is not made for `mock<C>()`: the same block inside
+    /// `if not __makingBlank() { }`, at the place it has in its file.
+    fn unless_blank(&mut self, adt: AdtId, b: &SyntaxNode) -> Option<SyntaxNode> {
+        self.cx.tests.as_ref()?;
+        let name = self.cx.hir.adts[adt.0 as usize].name.clone();
+        let name = name.rsplit('.').next().unwrap_or(&name).to_string();
+        self.cx.lookup(self.file, &format!("__doubles_{name}"))?;
+        let prefix = "fun __init() { if not __makingBlank() ";
+        let start = usize::from(b.text_range().start());
+        let pad = start.checked_sub(prefix.len())?;
+        let text = format!("{}{prefix}{} }}\n", " ".repeat(pad), b.text());
+        let parse = dovy_syntax::parse(&text);
+        if !parse.errors().is_empty() {
+            return None;
+        }
+        let decl = parse.tree().decls().find(|d| d.kind() == FUN_DECL)?;
+        child(&child(&decl, FUN_BODY)?, BLOCK)
+    }
+
+    /// `spy(x)`: `x` recorded, by the function generated for its type.
+    fn spy_call(&mut self, args: &[ast::Arg], exprs: &[SyntaxNode], range: TextRange) -> ExprId {
+        if args.len() != 1 || exprs.len() != 1 || args[0].name().is_some() {
+            self.error_help(range, "`spy` takes the object to record", "write `spy(x)`".to_string());
+            for e in exprs {
+                self.expr(e, Expect::Infer);
+            }
+            return self.error_expr(range);
+        }
+        let e = self.expr(&exprs[0], Expect::Infer);
+        let ty = self.ty(e);
+        if ty == Ty::Error {
+            return self.error_expr(range);
+        }
+        let of = match self.cx.hir.adt_of(ty) {
+            Some((a, _)) if self.cx.hir.adts[a.0 as usize].kind == AdtKind::Class => {
+                Some(self.cx.hir.adts[a.0 as usize].name.clone())
+            }
+            Some(_) => None,
+            None => self.cx.hir.tys.dyn_of(ty).map(|t| self.cx.hir.traits[t.trait_.0 as usize].name.clone()),
+        };
+        let shown = self.show(ty);
+        let Some(of) = of else {
+            self.error_help(
+                range,
+                format!("`spy` wraps an object of a class or behind a trait, and this is a `{shown}`"),
+                "values and enums are data: check them directly".to_string(),
+            );
+            return self.error_expr(range);
+        };
+        let of = of.rsplit('.').next().unwrap_or(&of).to_string();
+        let found = match self.cx.lookup(self.file, &format!("__spy_{of}")) {
+            Some(Item::Func(f)) if self.cx.hir.funcs[f.0 as usize].generics.is_empty() => Some(f),
+            _ => None,
+        };
+        let Some(f) = found else {
+            self.error_help(
+                range,
+                format!("no spy is generated for `{shown}`"),
+                format!(
+                    "name one of its methods in the test, as in `s.calls({of}.method)`; a generic type has no spy yet"
+                ),
+            );
+            return self.error_expr(range);
+        };
+        let def = self.cx.hir.funcs[f.0 as usize].clone();
+        self.coerce(e, def.params[0].ty);
+        self.alloc(
+            ExprKind::Call { func: f, receiver: None, args: vec![(0, e)], defaults: vec![], targs: vec![] },
+            def.ret,
+            range,
+        )
+    }
+
     fn builtin_call(&mut self, name: &str, name_range: TextRange, args: &[ast::Arg], range: TextRange) -> ExprId {
         let exprs: Vec<SyntaxNode> = args.iter().filter_map(|a| a.expr()).collect();
+        // `spy(x)` (chapter 19.7), in test builds: the function generated
+        // beside the class or the trait of `x`.
+        if name == "spy" && self.cx.tests.is_some() {
+            return self.spy_call(args, &exprs, range);
+        }
         // `wire<T>(with = [...])` (chapter 24.4): replacements for bindings.
         if (name == "wire" || name == "wireClosing")
             && args.len() == 1

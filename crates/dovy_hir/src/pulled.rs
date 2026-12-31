@@ -413,6 +413,13 @@ impl Pulled<'_, '_> {
 
     /// What the result of `f` may hold of its parameters.
     fn kept(&mut self, f: FuncId, reach: Reach) -> BTreeSet<(usize, Reach)> {
+        // A function the compiler provides, or one without a body, does not
+        // show what its result is made of: an element read from a list is
+        // what the list was given, so the result counts as holding every
+        // parameter, `self` first.
+        if opaque(self.pass.hir.func(f)) {
+            return (0..=self.pass.hir.func(f).params.len() + 1).map(|p| (p, reach)).collect();
+        }
         if self.fresh.insert((f, reach))
             && let Some(body) = &self.pass.hir.func(f).body
         {
@@ -572,6 +579,21 @@ impl Pulled<'_, '_> {
         });
         for x in given {
             self.origins(func, body, x, reach, seen, out);
+        }
+    }
+}
+
+/// Whether the body of `def` is not written in Dovy: there is none, or it is
+/// `intrinsic()`.
+fn opaque(def: &crate::FuncDef) -> bool {
+    let Some(body) = &def.body else { return true };
+    let mut at = body.root;
+    loop {
+        match at.map(|e| &body.expr(e).kind) {
+            Some(ExprKind::Block { stmts, tail }) if stmts.is_empty() => at = *tail,
+            Some(ExprKind::Return(tail)) => at = *tail,
+            Some(kind) => return matches!(kind, ExprKind::Builtin(crate::Builtin::Intrinsic, _)),
+            None => return true,
         }
     }
 }

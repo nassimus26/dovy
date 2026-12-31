@@ -99,10 +99,13 @@ fun takesLocks(program: Program): Bool =
 // to show.
 //
 // The order in which `locked` takes two locks is settled here, once those
-// of the whole program are known.
-pub fun effectBreaches(program: Program, bare: Bool): List<Breach> {
+// of the whole program are known, and which classes have a short one.
+pub fun effectBreaches(program: Program, bare: Bool, release: Bool): List<Breach> {
     let out = breachesFound(program, bare)
     settlePairs(program)
+    if release {
+        shortenLocks(program)
+    }
     return out
 }
 
@@ -1018,7 +1021,9 @@ internal class EffectsFound(internal program: Program, ends: LetGo, internal eff
     // statement `k` of the block `b` of `f`.
     fun released(f: Function, me: Int, b: Int, k: Int, symbol: String, args: List<Operand>): List<Int> {
         var out: List<Int> = []
-        if symbol == RELEASE_EXACT {
+        // Where the marks tell what a reference let go of in place runs,
+        // they are asked.
+        if symbol == RELEASE_EXACT and not markedRelease(f, args) {
             if args.count > 3 {
                 match args[3] {
                     Operand.Const(Const.FuncAddr(g)) -> out.add(g)
@@ -1039,6 +1044,12 @@ internal class EffectsFound(internal program: Program, ends: LetGo, internal eff
         }
         return if not out.isEmpty and ends.mayEnd(me, b, k, p) then out else []
     }
+}
+
+// Whether the marks of `f` know the reference `args` starts with.
+internal fun markedRelease(f: Function, args: List<Operand>): Bool {
+    let p = (if args.isEmpty then null else copiedPlace(args[0])) ?? return false
+    return f.releases.any { r -> r.deref == p.deref and r.local == p.local and r.offset == p.offset }
 }
 
 internal lazy let RELEASE_EXACT: String = runtimeSymbol(RuntimeFn.ReleaseExact)
@@ -1974,7 +1985,7 @@ fun runtimeEffect(symbol: String, effect: Effect): String {
 }
 
 // The runtime functions that never allocate.
-lazy let ALLOC_FREE: List<RuntimeFn> = [RuntimeFn.Print, RuntimeFn.FmtI64In, RuntimeFn.FmtU64In, RuntimeFn.FfiCall, RuntimeFn.FfiRecorded, RuntimeFn.CMark, RuntimeFn.BufferHold, RuntimeFn.BufferRelease, RuntimeFn.DedicatedEnter, RuntimeFn.DedicatedLeave, RuntimeFn.CRelease, RuntimeFn.CallbackEnter, RuntimeFn.CallbackLeave, RuntimeFn.CallbackFailed, RuntimeFn.F16ToF32, RuntimeFn.Bf16ToF32, RuntimeFn.F32ToF16, RuntimeFn.F32ToBf16, RuntimeFn.F64ToF16, RuntimeFn.F64ToBf16, RuntimeFn.StrEq, RuntimeFn.StrCmp, RuntimeFn.StrCount, RuntimeFn.StrFind, RuntimeFn.StrAsciiState, RuntimeFn.SortStrs, RuntimeFn.CompareBytes, RuntimeFn.AppendWords, RuntimeFn.ReadBytes, RuntimeFn.AddBytes, RuntimeFn.Crc32c, RuntimeFn.OrderStrs, RuntimeFn.StrCuts, RuntimeFn.StrHasAt, RuntimeFn.SplitInto, RuntimeFn.Rehash, RuntimeFn.StrToFloat, RuntimeFn.CopyBytes, RuntimeFn.TurnBytes, RuntimeFn.QuoteBytes, RuntimeFn.IntBytes, RuntimeFn.RemF64, RuntimeFn.RemF32, RuntimeFn.Retain, RuntimeFn.Release, RuntimeFn.ReleaseInto, RuntimeFn.ReleaseExact, RuntimeFn.FreeEarly, RuntimeFn.RetainStr, RuntimeFn.ReleaseStr, RuntimeFn.RetainDyn, RuntimeFn.ReleaseDyn, RuntimeFn.HashMix, RuntimeFn.HashStr, RuntimeFn.HashF64, RuntimeFn.HashSeed, RuntimeFn.HashFinish, RuntimeFn.Prefetch, RuntimeFn.WeakRelease, RuntimeFn.WeakLoad, RuntimeFn.WeakPeek, RuntimeFn.CatchEnter, RuntimeFn.CatchLeave, RuntimeFn.TasksFailing, RuntimeFn.Shield, RuntimeFn.MonitorEnter, RuntimeFn.MonitorExit, RuntimeFn.MonitorEnterPair, RuntimeFn.MonitorEnterOrder, RuntimeFn.MonitorExitPair, RuntimeFn.Rethrow, RuntimeFn.CheckCancelled, RuntimeFn.IsTimeout, RuntimeFn.Now, RuntimeFn.WallNow, RuntimeFn.CpuNow, RuntimeFn.ArgCount, RuntimeFn.SetExitStatus, RuntimeFn.PrintError, RuntimeFn.ErrStart, RuntimeFn.ErrPass, RuntimeFn.FsStatus, RuntimeFn.ContextGet, RuntimeFn.FiberScopeGet, RuntimeFn.IsA, RuntimeFn.Poll, RuntimeFn.MainEnd, RuntimeFn.UseCycles, RuntimeFn.Cover, RuntimeFn.AtomicLoad, RuntimeFn.AtomicStore, RuntimeFn.AtomicSwap, RuntimeFn.AtomicCas, RuntimeFn.AtomicAdd, RuntimeFn.EpochEnter, RuntimeFn.EpochLeave, RuntimeFn.Stripe, RuntimeFn.OnceBegin, RuntimeFn.OnceDone, RuntimeFn.OnceFailed, RuntimeFn.OnceValue, RuntimeFn.CloseFailed]
+lazy let ALLOC_FREE: List<RuntimeFn> = [RuntimeFn.Print, RuntimeFn.FmtI64In, RuntimeFn.FmtU64In, RuntimeFn.FfiCall, RuntimeFn.FfiRecorded, RuntimeFn.CMark, RuntimeFn.BufferHold, RuntimeFn.BufferRelease, RuntimeFn.DedicatedEnter, RuntimeFn.DedicatedLeave, RuntimeFn.CRelease, RuntimeFn.CallbackEnter, RuntimeFn.CallbackLeave, RuntimeFn.CallbackFailed, RuntimeFn.F16ToF32, RuntimeFn.Bf16ToF32, RuntimeFn.F32ToF16, RuntimeFn.F32ToBf16, RuntimeFn.F64ToF16, RuntimeFn.F64ToBf16, RuntimeFn.StrEq, RuntimeFn.StrCmp, RuntimeFn.StrCount, RuntimeFn.StrFind, RuntimeFn.StrAsciiState, RuntimeFn.SortStrs, RuntimeFn.CompareBytes, RuntimeFn.AppendWords, RuntimeFn.ReadBytes, RuntimeFn.AddBytes, RuntimeFn.Crc32c, RuntimeFn.OrderStrs, RuntimeFn.StrCuts, RuntimeFn.StrHasAt, RuntimeFn.SplitInto, RuntimeFn.Rehash, RuntimeFn.StrToFloat, RuntimeFn.CopyBytes, RuntimeFn.TurnBytes, RuntimeFn.QuoteBytes, RuntimeFn.IntBytes, RuntimeFn.RemF64, RuntimeFn.RemF32, RuntimeFn.Retain, RuntimeFn.Release, RuntimeFn.ReleaseInto, RuntimeFn.ReleaseExact, RuntimeFn.FreeEarly, RuntimeFn.RetainStr, RuntimeFn.ReleaseStr, RuntimeFn.RetainDyn, RuntimeFn.ReleaseDyn, RuntimeFn.HashMix, RuntimeFn.HashStr, RuntimeFn.HashF64, RuntimeFn.HashSeed, RuntimeFn.HashFinish, RuntimeFn.Prefetch, RuntimeFn.WeakRelease, RuntimeFn.WeakLoad, RuntimeFn.WeakPeek, RuntimeFn.CatchEnter, RuntimeFn.CatchLeave, RuntimeFn.TasksFailing, RuntimeFn.Shield, RuntimeFn.MonitorEnter, RuntimeFn.MonitorExit, RuntimeFn.ShortEnter, RuntimeFn.ShortExit, RuntimeFn.MonitorEnterPair, RuntimeFn.MonitorEnterOrder, RuntimeFn.MonitorExitPair, RuntimeFn.Rethrow, RuntimeFn.CheckCancelled, RuntimeFn.IsTimeout, RuntimeFn.Now, RuntimeFn.WallNow, RuntimeFn.CpuNow, RuntimeFn.ArgCount, RuntimeFn.SetExitStatus, RuntimeFn.PrintError, RuntimeFn.ErrStart, RuntimeFn.ErrPass, RuntimeFn.FsStatus, RuntimeFn.ContextGet, RuntimeFn.FiberScopeGet, RuntimeFn.IsA, RuntimeFn.Poll, RuntimeFn.MainEnd, RuntimeFn.UseCycles, RuntimeFn.Cover, RuntimeFn.AtomicLoad, RuntimeFn.AtomicStore, RuntimeFn.AtomicSwap, RuntimeFn.AtomicCas, RuntimeFn.AtomicAdd, RuntimeFn.EpochEnter, RuntimeFn.EpochLeave, RuntimeFn.Stripe, RuntimeFn.OnceBegin, RuntimeFn.OnceDone, RuntimeFn.OnceFailed, RuntimeFn.OnceValue, RuntimeFn.CloseFailed]
 
 const NEW_STRING: String = "a new string"
 

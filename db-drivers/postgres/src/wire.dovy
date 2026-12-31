@@ -151,6 +151,10 @@ internal class Transport(internal tcp: TcpStream) {
         return kind
     }
 
+    // The text of a message that `next` began and that holds one: all but
+    // the zero byte after it.
+    internal fun text(): String = if end > at { buffer.slice(at, end - 1).decodeUtf8() ?? "" } else { "" }
+
     // The body of the message that `next` began.
     internal fun body(): Bytes = buffer.slice(at, end)
 

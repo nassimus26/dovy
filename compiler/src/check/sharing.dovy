@@ -58,6 +58,17 @@ internal fun sharedParams(ck: Checker): List<BodyError> {
     return pass.errors
 }
 
+// The part of `sharedParams` that a program with other errors still gets:
+// what its tasks and `shared` functions take and what its `lazy let`s hold,
+// where the type was found unsafe to share only once every body was checked
+// (a class with a field whose type is not written). Left out, the errors
+// of a program hid one another. As `late` of sharing.rs.
+internal fun sharedLate(ck: Checker): List<BodyError> {
+    let pass = SharePass(ck)
+    pass.runLate()
+    return pass.errors
+}
+
 // The fields of `shared class`es whose type is known only now that every
 // body is checked, those without a written type and `lazy let`s, are safe
 // to share too (`shared_fields` of collect.rs).
@@ -102,6 +113,22 @@ internal class SharePass(ck: Checker) {
     // The parameters `holds` found.
     var found: List<Int> = []
     pub var errors: List<BodyError> = []
+    // Only the captures are asked for (`runLate`): the program has errors,
+    // and what its generic code hands over waits until they are gone.
+    var onlyLate = false
+
+    pub fun runLate() {
+        onlyLate = true
+        var f = 0
+        while f < program.funcs.count {
+            let b = ck.bodies[f]
+            if b != null and b.root >= 0 and not cx.isPrelude(cx.source(f).file) {
+                collect(f, b, b.root, -1)
+            }
+            f += 1
+        }
+        late()
+    }
 
     pub fun run() {
         for f in program.overrides.keys.sorted() {
@@ -211,6 +238,11 @@ internal class SharePass(ck: Checker) {
     // class has a field without a written type.
     fun late() {
         for l in taken {
+            // In a program with errors, what is refused at sight was the
+            // bodies' to say, here or in other words where it came from.
+            if onlyLate and refusedAtSight(l.ty) {
+                continue
+            }
             let x = (ck.bodies[l.func] ?? continue).exprs[l.at]
             let (what, plain) = match l.taken {
                 TAKEN_ASYNC -> ("an `async` block can use", "make the class a `shared class`, or give the task a value with what it needs")
@@ -229,9 +261,42 @@ internal class SharePass(ck: Checker) {
             if holds(def.ret, []) or madeToKeepOk(f - 1) {
                 continue
             }
+            if onlyLate and refusedAtSight(def.ret) {
+                continue
+            }
             let (start, end) = (source.tree.starts[source.node], source.tree.ends[source.node])
             errors.add(BodyError(source.file, start, "`${def.name}` is read from any fiber, so its type must be safe to share, and `${types.show(def.ret, ck.names)}` is not", end = end, help = helpFor(def.ret, "use a value type or a `shared class`")))
         }
+    }
+
+    // Whether `t` is refused without a look at what it holds: `Some(false)`
+    // of `shareable_at_sight` in lib.rs.
+    fun refusedAtSight(t: Type): Bool {
+        if t.kind == TypeKind.Nullable {
+            let inner = types.inner(t) ?? return false
+            return refusedAtSight(inner)
+        }
+        if t.kind == TypeKind.Dyn {
+            return true
+        }
+        if t.kind == TypeKind.Fn {
+            return not types.isShared(t)
+        }
+        if t.kind != TypeKind.Adt and t.kind != TypeKind.App {
+            return false
+        }
+        let id = types.adtOf(t)
+        if id < 0 {
+            return false
+        }
+        if id == task {
+            return true
+        }
+        if id == provider or id == cfn {
+            return false
+        }
+        let def = program.adts[id]
+        return def.kind == AdtKind.Class and (not def.shared or def.confined)
     }
 
     // Whether the value of the initializer `init` is the cache of a
@@ -401,7 +466,7 @@ internal class SharePass(ck: Checker) {
         }
         if x.kind == E_CALL {
             let def = program.funcs[x.a]
-            if x.tys.count > 0 {
+            if x.tys.count > 0 and not onlyLate {
                 var hidden: List<Behind> = []
                 var i = 0
                 while i < def.generics.count and i < x.tys.count {
@@ -422,7 +487,7 @@ internal class SharePass(ck: Checker) {
             }
             return
         }
-        if x.kind == E_TO_DYN {
+        if x.kind == E_TO_DYN and not onlyLate {
             let of = b.exprs[x.a].ty
             let tr = types.dynOf(x.ty)
             let hidden = if tr != null then behind(of, tr.id, []) else []
@@ -430,7 +495,7 @@ internal class SharePass(ck: Checker) {
                 given.add(ShareSite(f, e, -1, [], hidden))
             }
         }
-        if x.kind == E_NEW {
+        if x.kind == E_NEW and not onlyLate {
             made(f, e, x.ty)
         }
         for c in children(b, e) {

@@ -468,7 +468,14 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
         while true {
             while next < statements.count and out.count < ROUND {
                 let s = statements[next]
-                queued.add(queue(s.text, s.params))
+                let (p, values) = statement(s.text, s.params)
+                if not p.described and hasInteger(values) {
+                    let failure = described(queued, p)
+                    if failure != null {
+                        return Err(failure)
+                    }
+                }
+                queued.add(bound(p, values))
                 next += 1
             }
             let last = next == statements.count
@@ -491,7 +498,8 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
     // own, so that each is a transaction of its own and fails alone, and
     // answers them as their answers come; how many it took. A statement run
     // for the first time ends the write: one after it may use it, and must
-    // know whether it was accepted.
+    // know whether it was accepted. One whose whole numbers wait for the
+    // types of its parameters (`described`) is run alone, as `pipeline` does.
     internal fun together(jobs: List<Job>, from: Int, answer: (Job, Answer) -> Unit): Int {
         sent = false
         fresh()
@@ -500,18 +508,19 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
         var fits = true
         while fits and next < jobs.count and out.count < ROUND {
             let job = jobs[next]
-            if not small(job.statements) {
+            if not small(job.statements) or not allKnown(job.statements) {
                 break
             }
             next += 1
-            if job.reply.isDrained {
+            if job.asked?.isOver() ?? false {
                 // Nobody waits for its answer any more: it is not run.
                 groups.add(null)
                 continue
             }
             var group: List<Queued> = []
             for s in job.statements {
-                let q = queue(s.text, s.params)
+                let (p, values) = statement(s.text, s.params)
+                let q = bound(p, values)
                 fits = fits and q.of.ready
                 group.add(q)
             }
@@ -589,7 +598,7 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
                 // CommandComplete, EmptyQueryResponse.
                 67 | 73            -> {
                     if at < queued.count {
-                        let tag = if kind == 67 { Fields(t.body()).cstring() } else { "" }
+                        let tag = if kind == 67 { t.text() } else { "" }
                         done.add(Outcome(tag, Rows(queued[at].of.names, rows)))
                         rows = []
                         at += 1
@@ -621,25 +630,9 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
                     forget(queued, at, e)
                     at = queued.count
                     if not whole {
-                        // The server skips to the next `Sync`.
                         t.skip()
-                        end(SYNC)
-                        let synced = t.write(out.toBytes())
-                        out.clear()
-                        if synced.ok() == null {
-                            return failure
-                        }
-                        sent = true
-                        while true {
-                            let next = t.next()
-                            if next == 90 {
-                                inTransaction = t.buffer.readU8(t.at) != 73
-                            }
-                            t.skip()
-                            if next == 90 or next < 0 {
-                                return failure
-                            }
-                        }
+                        resync()
+                        return failure
                     }
                 }
                 // ParameterStatus, NotificationResponse.
@@ -658,6 +651,122 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
             t.skip()
         }
         return failure
+    }
+
+    // After an error that came before its `Sync` was sent: the server skips
+    // to the next one, which is sent, and answers it with `ReadyForQuery`.
+    fun resync() {
+        let t = transport
+        end(SYNC)
+        let synced = t.write(out.toBytes())
+        out.clear()
+        if synced.ok() == null {
+            return
+        }
+        sent = true
+        while true {
+            let next = t.next()
+            if next == 90 {
+                inTransaction = t.buffer.readU8(t.at) != 73
+            }
+            t.skip()
+            if next == 90 or next < 0 {
+                return
+            }
+        }
+    }
+
+    // Sends what is written, with the `Parse` and `Describe` of `p`, and
+    // reads the answers of `queued` and then the types of the parameters of
+    // `p`, before its `Bind` is written: a whole number is sent as a time to
+    // a parameter that is one (`isTime`), and only the server knows which
+    // are. One more round trip, the first time a statement with a whole
+    // number among its parameters runs on a connection. The error of a
+    // statement of `queued`, or of `p`, which ends the pipeline as in
+    // `answers`.
+    fun described(queued: List<Queued>, p: Prepared): DbError? {
+        let t = transport
+        end(FLUSH)
+        let written = t.write(out.toBytes())
+        out.clear()
+        if written.ok() == null {
+            prepared.remove(p.key)
+            latest = null
+            return driverError("the server closed the connection")
+        }
+        let before = answers(queued, false)
+        if before != null {
+            if not p.ready {
+                prepared.remove(p.key)
+                latest = null
+            }
+            return before
+        }
+        // Up to `ParameterDescription`: the columns that follow it are read
+        // with the answer of the statement.
+        while not p.described {
+            let kind = if t.broken then -1 else t.next()
+            match kind {
+                // ParseComplete, a notice.
+                49 | 78 -> {
+                }
+                116     -> p.takes(Fields(t.body()))
+                69      -> {
+                    let e = serverError(t.body())
+                    prepared.remove(p.key)
+                    latest = null
+                    t.skip()
+                    resync()
+                    return e
+                }
+                83      -> {
+                    let f = Fields(t.body())
+                    let pname = f.cstring()
+                    parameters[pname] = f.cstring()
+                }
+                65      -> waiting.add(notification(Fields(t.body())))
+                -1      -> {
+                    prepared.remove(p.key)
+                    latest = null
+                    return driverError("the server closed the connection")
+                }
+                else    -> {
+                    t.broken = true
+                    return driverError("unexpected message `${Char(kind)}`")
+                }
+            }
+            t.skip()
+        }
+        return null
+    }
+
+    // Whether running `statements` waits for nothing: none of their
+    // parameters is a whole number, or the server has described them.
+    fun allKnown(statements: List<sql.Statement>): Bool {
+        for s in statements {
+            if not hasInteger(s.params) {
+                continue
+            }
+            let before = latest
+            if before != null and before.key == s.text and before.count == s.params.count {
+                if not before.described {
+                    return false
+                }
+                continue
+            }
+            var key = s.text
+            var count = s.params.count
+            if s.params.any({ it is SqlValue.Many }) {
+                let (sqlText, values) = numbered(s.text, s.params)
+                key = sqlText
+                count = values.count
+            }
+            let kept = prepared.get(key)
+            if kept == null or kept.count != count or not kept.described {
+                return false
+            }
+        }
+        return true
     }
 
     // After the error `e` of the statement `at`: the statements that were
@@ -716,16 +825,16 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
         return (made, values)
     }
 
-    // Write the messages running `text` with `params` into `out`: `Parse`
-    // and `Describe` the first time, then `Bind` and `Execute`. Parameters
-    // whose type the server described are sent in the binary format when
-    // they are integers or booleans, and columns read that way are asked
-    // for in it.
-    fun queue(text: String, params: List<SqlValue>): Queued {
-        let (p, values) = statement(text, params)
-        let bind = begin(out, 66)
-        out.add(u8(0))
-        cstr(out, p.name)
+    // Write the `Bind` and `Execute` of `p` with `values` into `out`, after
+    // the `Parse` and `Describe` that `statement` wrote the first time.
+    // Parameters whose type the server described are sent in the binary
+    // format when they are integers, booleans or times, and columns read
+    // that way are asked for in it.
+    fun bound(p: Prepared, values: List<SqlValue>): Queued {
+        // Read once: each use of a field counts what it holds.
+        let out = out
+        let bind = out.count + 1
+        out.addBytes(p.head)
         var binaries = 0
         var i = 0
         while i < values.count {
@@ -750,20 +859,9 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
             parameter(out, values[i], p.kind(i))
             i += 1
         }
-        // Result formats: binary for the columns read that way, once
-        // the statement's columns are known.
-        let formats = p.formats
-        out.addU16(formats.count, true)
-        for code in formats {
-            out.addU16(code, true)
-        }
-        sized(out, bind)
-        // Execute the portal without a name, with no limit of rows.
-        out.add(u8(69))
-        out.addU32(9, true)
-        out.add(u8(0))
-        out.addU32(0, true)
-        return Queued(p, formats)
+        out.addBytes(p.tail)
+        out.writeU32(bind, out.count - EXECUTE - bind, true)
+        return Queued(p, p.formats)
     }
 
     // Listen to `channel`: `NOTIFY` on it reaches `notifications` and
@@ -918,6 +1016,12 @@ class Prepared(internal key: String, internal name: String, internal count: Int)
     // text.
     internal var formats: List<Int> = []
     internal var ready = false
+    // How each `Bind` of it begins, up to its parameters, its length still
+    // to be written; and what follows them.
+    internal let head: Bytes = bindHead(name)
+    internal var tail: Bytes = bindTail([])
+    // Whether the server has said the types of its parameters.
+    internal var described = false
 
     internal fun kind(i: Int): Int = if i < parameters.count { parameters[i] } else { 0 }
 
@@ -928,6 +1032,7 @@ class Prepared(internal key: String, internal name: String, internal count: Int)
             all.add(f.int32())
         }
         parameters = all
+        described = true
     }
 
     // The columns that `f` describes, or none.
@@ -951,7 +1056,36 @@ class Prepared(internal key: String, internal name: String, internal count: Int)
         types = ts
         names = ns
         formats = if ts.any({ binaryReadable(it) }) { ts.map { if binaryReadable(it) { 1 } else { 0 } } } else { [] }
+        tail = bindTail(formats)
     }
+}
+
+fun bindHead(name: String): Bytes {
+    let out = ByteBuffer()
+    begin(out, 66)
+    // The portal without a name.
+    out.add(u8(0))
+    cstr(out, name)
+    return out.toBytes()
+}
+
+// How long the `Execute` in `bindTail` is.
+const EXECUTE = 10
+
+// The formats asked for, binary for the columns read that way once the
+// statement's columns are known; then `Execute`, for the portal without a
+// name and with no limit of rows.
+fun bindTail(formats: List<Int>): Bytes {
+    let out = ByteBuffer()
+    out.addU16(formats.count, true)
+    for code in formats {
+        out.addU16(code, true)
+    }
+    out.add(u8(69))
+    out.addU32(9, true)
+    out.add(u8(0))
+    out.addU32(0, true)
+    return out.toBytes()
 }
 
 // A statement written into a pipeline: what reading its answer needs.
@@ -984,10 +1118,41 @@ fun row(t: Transport, q: Queued): List<SqlValue> {
     return cells
 }
 
+// Whether a parameter of type `oid` is a time: `timestamptz`, `timestamp`.
+fun isTime(oid: Int): Bool = oid == 1184 or oid == 1114
+
+// Whether one of `values` is a whole number.
+fun hasInteger(values: List<SqlValue>): Bool {
+    for v in values {
+        match v {
+            SqlValue.Integer(_)  -> return true
+            SqlValue.Many(items) -> {
+                if hasInteger(items) {
+                    return true
+                }
+            }
+            else                 -> {
+            }
+        }
+    }
+    return false
+}
+
+// The microseconds after the first of January 2000 of the time `nanos`
+// after 1970, what is under one dropped: a time in the binary format.
+internal fun timeOf(nanos: Int): Int {
+    var micros = nanos / 1000
+    if micros * 1000 > nanos {
+        micros -= 1
+    }
+    return micros - 946684800000000
+}
+
 // Whether `v` is sent in the binary format of the parameter type `oid`
-// (bool, int2, int4, int8, oid), and not as text.
+// (bool, int2, int4, int8, oid; a whole number for a time, which is an
+// `Instant`, 24.6), and not as text.
 fun isBinary(v: SqlValue, oid: Int): Bool = match v {
-    SqlValue.Integer(n) -> oid == 20 or (oid == 23 and n >= -2147483648 and n <= 2147483647) or (oid == 21 and n >= -32768 and n <= 32767) or (oid == 26 and n >= 0 and n <= 4294967295)
+    SqlValue.Integer(n) -> oid == 20 or isTime(oid) or (oid == 23 and n >= -2147483648 and n <= 2147483647) or (oid == 21 and n >= -32768 and n <= 32767) or (oid == 26 and n >= 0 and n <= 4294967295)
     SqlValue.Boolean(_) -> oid == 16
     else                -> false
 }
@@ -1000,10 +1165,10 @@ fun parameter(out: ByteBuffer, v: SqlValue, oid: Int) {
             return
         }
         SqlValue.Integer(n) if isBinary(v, oid) -> {
-            let size = if oid == 20 { 8 } else if oid == 21 { 2 } else { 4 }
+            let size = if oid == 20 or isTime(oid) { 8 } else if oid == 21 { 2 } else { 4 }
             out.addU32(size, true)
             if size == 8 {
-                out.addI64(n, true)
+                out.addI64(if isTime(oid) { timeOf(n) } else { n }, true)
             } else if size == 4 {
                 out.addU32(n, true)
             } else {
@@ -1298,8 +1463,36 @@ fun applied(at: Config, dir: String): Result<Unit, DbError> {
 }
 
 // A statement for a pooled connection, and where its answer goes. The
-// connection's own fiber gives back the place of a job that is `shared`.
-value Job(statements: List<sql.Statement>, reply: Channel<Answer>, shared: Bool = false)
+// connection's own fiber gives back the place of a job that others share
+// its connection with, which has `asked`.
+value Job(statements: List<sql.Statement>, reply: Reply, asked: Asked? = null)
+
+// Where the answer of one job is left for the fiber that asked: one object,
+// where a channel of one item is five. `put` keeps the first answer only;
+// `take` waits for it, and gives null once `close` was called with none.
+shared class Reply {
+    var answer: Answer? = null
+    var closed = false
+
+    internal fun put(a: Answer): Bool {
+        if closed or answer != null {
+            return false
+        }
+        answer = a
+        return true
+    }
+
+    internal fun take(): Answer? {
+        waitUntil { answer != null or closed }
+        let a = answer
+        answer = null
+        return a
+    }
+
+    internal fun close() {
+        closed = true
+    }
+}
 
 // What a statement on a pooled connection gave, whether the connection can
 // be used again, and whether a transaction is open on it.
@@ -1572,13 +1765,13 @@ pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Dura
                 Ok(n)  -> n
                 Err(e) -> return Answer(Err(e), false, false)
             }
-            let reply = Channel<Answer>(capacity = 1)
+            let reply = Reply()
             use asked = Asked(reply)
-            if not lines.give(n, Job(statements, reply, true)) {
+            if not lines.give(n, Job(statements, reply, asked)) {
                 slots.give(n, true)
                 continue
             }
-            let answer = reply.receive() ?? lostAnswer("the pool's connection stopped")
+            let answer = reply.take() ?? lostAnswer("the pool's connection stopped")
             if not answer.unsent {
                 return answer
             }
@@ -1656,7 +1849,7 @@ pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Dura
                         let out = c.pipeline(job.statements)
                         // A primary that became a standby.
                         let stale = settings.writable and (out.err()?.detail ?? "").contains("[25006]")
-                        job.reply.send(Answer(out, c.isOpen and not stale, c.inTransaction))
+                        _ = job.reply.put(Answer(out, c.isOpen and not stale, c.inTransaction))
                         if not c.isOpen or stale {
                             break
                         }
@@ -1678,11 +1871,11 @@ pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Dura
         if lines.isLost(n) {
             return lostAnswer("the connection was lost at a statement before this one")
         }
-        let reply = Channel<Answer>(capacity = 1)
+        let reply = Reply()
         use waiting = Waiting(self, n, reply, stops)
         lines.get(n).send(Job(statements, reply))
         waiting.sent = true
-        let answer = reply.receive() ?? lostAnswer("the pool's connection stopped")
+        let answer = reply.take() ?? lostAnswer("the pool's connection stopped")
         waiting.answered = true
         if not answer.alive {
             lines.lose(n)
@@ -1697,11 +1890,11 @@ pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Dura
 
     // Whether connection `n` gives the answer nobody waits for any more, in
     // time to be used again; `stops`: the server is asked to hurry.
-    internal fun settles(n: Int, reply: Channel<Answer>, stops: Bool): Bool {
+    internal fun settles(n: Int, reply: Reply, stops: Bool): Bool {
         if stops {
             _ = timeout(SETTLE) { stop(n) }
         }
-        return timeout(SETTLE) { reply.receive()?.alive ?? false } ?? false
+        return timeout(SETTLE) { reply.take()?.alive ?? false } ?? false
     }
 
     internal fun lose(n: Int) {
@@ -1730,14 +1923,14 @@ pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Dura
 fun serve(c: Connection, n: Int, line: Channel<Job>, most: Int, places: Slots, all: Lines) {
     let answer = { job: Job, a: Answer ->
         // Its place first: who gets the answer may ask again at once.
-        if job.shared {
+        if job.asked != null {
             if not a.alive {
                 all.lose(n)
                 places.broken()
             }
             places.give(n, not a.alive)
         }
-        _ = job.reply.trySend(a)
+        _ = job.reply.put(a)
     }
     while c.isOpen {
         var jobs = [line.receive() ?? break]
@@ -1821,8 +2014,15 @@ class Queueing(slots: Slots, own: Int, shared: Int) : Closeable {
 
 // The wait for the answer of a statement that shares its connection. When
 // the caller is cancelled, a statement not sent yet is not run.
-class Asked(reply: Channel<Answer>) : Closeable {
+// `isOver` is no question to the channel: each use of one wakes the fiber
+// that waits at it, which would look for its answer for nothing.
+shared class Asked(reply: Reply) : Closeable {
+    var over = false
+
+    internal fun isOver(): Bool = over
+
     pub fun close() {
+        over = true
         reply.close()
     }
 }
@@ -1831,7 +2031,7 @@ class Asked(reply: Channel<Answer>) : Closeable {
 // the server is asked to stop the statement and its answer is awaited, so
 // that the connection is ready for the next one; a connection that does not
 // answer is given up, which rolls its transaction back.
-class Waiting(pool: Pool, n: Int, reply: Channel<Answer>, stops: Bool) : Closeable {
+class Waiting(pool: Pool, n: Int, reply: Reply, stops: Bool) : Closeable {
     internal var sent = false
     internal var answered = false
 

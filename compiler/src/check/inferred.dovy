@@ -41,6 +41,19 @@ extend Checker {
         return src.kind == SOURCE_CONST and src.file != cx.files.count - 1
     }
 
+    // Whether what `f` says of its result rests on the value of a `const`.
+    internal fun isByConst(f: Int): Bool {
+        let src = cx.source(f)
+        return saidByConst.contains(f) or (src.kind == SOURCE_CONST and src.file != cx.files.count - 1)
+    }
+
+    // Whether the body being checked asked for the value of a `const`, or
+    // for what rests on one.
+    internal fun readsConst(): Bool {
+        let last = wordsRead.last ?? return false
+        return last.any { g -> self.isByConst(g) }
+    }
+
     // Whether `f` is a private function or method that has no annotation,
     // and is neither written nor called by the compiler itself.
     internal fun isPrivateFun(f: Int): Bool {

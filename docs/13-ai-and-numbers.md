@@ -90,6 +90,28 @@ fun main() {
 [2.5205212496559746, 0.25, 0.25]
 ```
 
+A function that returns a tuple of tensors computes them all in that one loop, and what they share only once:
+
+```kotlin dovy
+import tensor.{Tensor, vector}
+
+@Fused
+fun rotated(x: Tensor<f64>, y: Tensor<f64>, angle: f64): (Tensor<f64>, Tensor<f64>) {
+    let c = angle.cos()
+    let s = angle.sin()
+    return (x * c - y * s, x * s + y * c)
+}
+
+fun main() {
+    let (x, y) = rotated(vector([1.0, 0.0]), vector([0.0, 2.0]), 0.0)
+    print("${x.toList()} ${y.toList()}")
+}
+```
+
+```text
+[1, 0] [0, 2]
+```
+
 ## Neural networks: the ml package
 
 `ml` has layers (`Linear`, `Conv1d`, `Conv2d`, `Conv3d` and the transposed convolutions, with dilation, groups, `padding = SAME` and the padding modes, `Unfold`, `Fold`, `PixelShuffle`, `PixelUnshuffle`, max, average, adaptive and power-average pooling in one to three dimensions, `MaxUnpool`, `Upsample` and `interpolate`, the padding layers, `BatchNorm1d/2d/3d`, `InstanceNorm1d/2d/3d`, `LayerNorm`, `GroupNorm`, `RMSNorm`, `LocalResponseNorm`, `Embedding` with `maxNorm` and sparse gradients for `SparseAdam`, `EmbeddingBag`, `MultiHeadAttention` with masks and cross-attention, `scaledDotProductAttention` with grouped-query heads, `GroupedQueryAttention` with rotary positions, sliding windows and a `KVCache` for generation, `TransformerEncoderLayer` and `TransformerDecoderLayer`, `RNN`, `GRU` and `LSTM` with their cells, bidirectional and over packed sequences of different lengths, positional embeddings, `Residual`, `Dropout`, the model tools `ModuleList`, `ModuleDict`, `Bilinear`, freezing, hooks, weight averaging and pruning, int8, int4 and FP8 quantization, the functions `normalize`, `cosineSimilarity`, `gridSample` and their kin, and the activations of `torch.nn` under their PyTorch names and arguments: `LeakyReLU(negativeSlope)`, `PReLU`, `ELU`, `SELU`, `Mish`, `Softplus`, `Hardswish`, `Softmax(dim)`, `LogSoftmax(dim)`, `GLU(dim)`, `SwiGLU`, `GeGLU` and the rest, each also a function, `leakyRelu(x)`, `logSoftmax(x, dim)`), initializers (`xavierUniform`, `kaimingNormal`, `orthogonal` and others), losses (`mse`, `crossEntropy` with class weights and label smoothing, `l1`, `smoothL1`, `nll`, `kl`, `binaryCrossEntropyWithLogits`, `ctc`, the margin losses, `focal`, `dice` and the rest of `torch.nn`'s, each giving the gradients of its inputs), optimizers (`SGD` with momentum, `Adam`, `AdamW`, `RMSprop`, `NAdam`, `RAdam`, `Lion`, `LAMB`, `LBFGS` and the rest of `torch.optim`, with its rate schedules: `StepLR`, `CosineAnnealingLR`, `OneCycleLR`, `ReduceLROnPlateau` and others), mixed precision with a loss scaler, and data loaders over files.

@@ -1,0 +1,245 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// One model trained on several GPUs of a machine (chapter 27.8, *Training on
+// several GPUs*). Each device holds a replica of the model and an optimizer of
+// its own; a step gives each its share of the batch, averages the gradients
+// across the devices and moves every replica by the same average, so that all
+// hold the same parameters, bit for bit:
+//
+//     let team = replicasOn(model, devices) { ps -> DeviceAdam(ps, rate = 0.001) }?
+//     for (x, labels) in batches {
+//         let loss = team.step(labels.count) { r ->
+//             let on = r.net.device
+//             let made = crossEntropy(r.net.forwardFrom(r.share(x)), DeviceIds(r.shareOf(labels), [r.rows], on))
+//             r.net.backwardParameters(made.grad)
+//             made.value
+//         }?
+//     }
+//     team.pull()
+//
+// The gradients lie in one block for each replica. The block is cut in as many
+// spans as there are devices; each device adds up one span of every replica's
+// block, in the order of the replicas, and the others copy the sum from it. So
+// each device sends and receives what a ring would, each element is added up
+// once, in one order, and no two replicas can differ by a rounding.
+//
+// One fiber queues the work of all the devices, whose launches do not wait:
+// they compute at once, and the program waits twice a step, before the spans
+// are exchanged and before their sums are.
+
+import gpu.{Device, GpuError}
+import gpu.tensor.{DeviceTensor, addTo, copyTo, fillWith, filled}
+import ml.{Layer}
+import tensor.{Tensor}
+
+/// One replica during a step, and the rows of the batch that are its own.
+pub class Replica(
+    /// The model on this replica's device.
+    pub net: DeviceModel,
+    /// Its place among the replicas, from 0.
+    pub index: Int,
+    /// The rows of the batch it takes: from `from` to `until`, excluded.
+    pub from: Int,
+    pub until: Int,
+) {
+    pub get rows: Int = until - from
+
+    /// Its rows of `x`, along the first axis.
+    pub fun share(x: Tensor<f32>): Tensor<f32> = x.slice(0, from, until)
+
+    /// Its elements of a list with one for each row, such as the labels.
+    pub fun shareOf<T>(all: List<T>): List<T> = all.slice(from, until)
+}
+
+/// Replicas of one model, one on each device.
+pub class DeviceReplicas(
+    /// The replicas' models, in the order of the devices.
+    pub models: List<DeviceModel>,
+    /// Their optimizers.
+    pub optimizers: List<any DeviceOptimizer>,
+) {
+    // Where the gradients of the other replicas for a device's span are
+    // copied, and where they are added up.
+    let spans: List<(Int, Int)> = spansOf(models[0].store.grads.count, models.count)
+    let arrived: List<DeviceTensor> = models.indexed().map { (i, m) -> room(m, spans[i]) }
+    let sums: List<DeviceTensor> = models.indexed().map { (i, m) -> room(m, spans[i]) }
+
+    pub get count: Int = models.count
+    pub get devices: List<Device> = models.map { it.device }
+
+    /// One step on a batch of `rows` rows. `work` is called for each replica in
+    /// turn: it computes the mean loss of the replica's rows, forward and
+    /// backward, and gives its value. The gradients are averaged with the
+    /// weight of each share, so the step is the one that a single device makes
+    /// on the whole batch, and so is the loss given back. A replica without
+    /// rows, when there are fewer rows than devices, is not called.
+    ///
+    /// `Err` when a kernel failed on some device: no replica was then moved,
+    /// and the next step starts from the same parameters.
+    pub fun step(rows: Int, work: (Replica) -> f32): Result<f32, GpuError> {
+        if rows <= 0 {
+            return Err(GpuError("a step on $rows rows"))
+        }
+        var loss: f32 = 0.0
+        var shares: List<f32> = []
+        for (i, net) in models.indexed() {
+            let part = Replica(net, i, rows * i / count, rows * (i + 1) / count)
+            let share = f32(part.rows) / f32(rows)
+            shares.add(share)
+            if part.rows > 0 {
+                loss += work(part) * share
+            }
+        }
+        match averaged(shares) {
+            Ok(_) -> {}
+            Err(e) -> {
+                for net in models {
+                    for p in net.made {
+                        p.zeroGrad()
+                    }
+                }
+                return Err(e)
+            }
+        }
+        for o in optimizers {
+            o.step()
+        }
+        return Ok(loss)
+    }
+
+    // Every replica's gradients, and the statistics its layers keep, become
+    // the average over the replicas with the weights `shares`.
+    fun averaged(shares: List<f32>): Result<Unit, GpuError> {
+        for net in models {
+            settleGradients(net.made)
+        }
+        // Every kernel of every device, so that one that failed stops the step
+        // before any replica moved.
+        for net in models {
+            net.device.synchronize()?
+        }
+        if count == 1 {
+            return Ok(Unit)
+        }
+        average(models.map { it.store.grads }, spans, sums, shares)?
+        for i in 0..<models[0].buffers.count {
+            let each = models.map { it.buffers[i].value }
+            let n = each[0].count
+            let cut = spansOf(n, count)
+            average(each.map { it.reshaped([n]) }, cut, models.indexed().map { (k, m) -> room(m, cut[k]) }, shares)?
+        }
+        return Ok(Unit)
+    }
+
+    // `blocks`, one for each device and as long as each other, all become
+    // their sum with the weights `shares`: device `k` adds up `spans[k]` in
+    // `sums[k]`.
+    fun average(blocks: List<DeviceTensor>, spans: List<(Int, Int)>, sums: List<DeviceTensor>, shares: List<f32>): Result<Unit, GpuError> {
+        for k in 0..<count {
+            fillWith(sums[k], 0.0)
+        }
+        for r in 0..<count {
+            // Each device takes its span of another replica, all of them
+            // before any adds: a copy waits for what its two devices have
+            // queued.
+            for k in 0..<count {
+                let (from, until) = spans[k]
+                if r != k and until > from {
+                    copyTo(arrived[k].rows(0, until - from), blocks[r].rows(from, until))
+                }
+            }
+            for k in 0..<count {
+                let (from, until) = spans[k]
+                if until > from and shares[r] > 0.0 {
+                    addTo(sums[k], if r == k then blocks[k].rows(from, until) else arrived[k].rows(0, until - from), shares[r])
+                }
+            }
+        }
+        for net in models {
+            net.device.synchronize()?
+        }
+        for (k, (from, until)) in spans.indexed() {
+            if until > from {
+                for (r, block) in blocks.indexed() {
+                    if r != k {
+                        copyTo(block.rows(from, until), sums[k])
+                    }
+                }
+            }
+        }
+        for (k, (from, until)) in spans.indexed() {
+            if until > from {
+                copyTo(blocks[k].rows(from, until), sums[k])
+            }
+        }
+        return Ok(Unit)
+    }
+
+    /// Training or evaluation, for every replica.
+    pub fun train(on: Bool) {
+        for net in models {
+            net.train(on)
+        }
+    }
+
+    /// Changes the rate of every optimizer, as a schedule does.
+    pub fun setRate(rate: f32) {
+        for o in optimizers {
+            o.setRate(rate)
+        }
+    }
+
+    /// Copies the parameters back into the model, as `DeviceModel.pull`: one
+    /// replica's, since all are the same.
+    pub fun pull() {
+        models[0].pull()
+    }
+
+    /// Copies the model's parameters to every device, after it was changed or
+    /// loaded.
+    pub fun push() {
+        for net in models {
+            net.push()
+        }
+    }
+
+    /// Whether every replica holds the same parameters, bit for bit, as they
+    /// do after any step: for a test, since it waits and copies them all.
+    pub fun agree(): Bool {
+        let first = models[0].store.values.toList()
+        return models.all { it.store.values.toList() == first }
+    }
+}
+
+/// A replica of `model` on each of `devices`, each with the optimizer that
+/// `optimizer` makes for its parameters. Every device is one opened for it;
+/// they may be two on one GPU, which a test uses. `custom` is `onDevice`'s.
+pub fun replicasOn(
+    model: any Layer,
+    devices: List<Device>,
+    custom: ((any Layer, DeviceBuilder) -> (any DeviceLayer)?)? = null,
+    optimizer: (List<DeviceParameter>) -> any DeviceOptimizer,
+): Result<DeviceReplicas, GpuError> {
+    if devices.isEmpty {
+        return Err(GpuError("replicas on no device"))
+    }
+    for (i, a) in devices.indexed() {
+        for b in devices.drop(i + 1) {
+            if a.same(b) {
+                return Err(GpuError("two replicas on one device: open one for each"))
+            }
+        }
+    }
+    var models: List<DeviceModel> = []
+    for (i, on) in devices.indexed() {
+        models.add(formOn(model, on, custom, i)?)
+    }
+    return Ok(DeviceReplicas(models, models.map { optimizer(it.parameters()) }))
+}
+
+// `total` elements cut in `parts` runs, none longer than another by more than
+// one.
+fun spansOf(total: Int, parts: Int): List<(Int, Int)> = List.generate(parts) { i -> (total * i / parts, total * (i + 1) / parts) }
+
+fun room(net: DeviceModel, span: (Int, Int)): DeviceTensor = filled([span.1 - span.0], 0.0, net.device)

@@ -212,6 +212,9 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     // The glue functions made per type, -1 for a type that needs none,
     // and the type information of heap blocks.
     internal var drops: Map<String, Int> = [:]
+    // Whether the function being made is a drop function: what it lets go
+    // of last, it destroys in place where it can (`rcPtr`).
+    internal var dropping: Bool = false
     internal var traces: Map<String, Int> = [:]
     // Whether a value of a type may hold a task (`holdsTask`).
     internal var tasksHeld: Map<String, Bool> = [:]
@@ -239,11 +242,26 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var selfReturning: Map<Int, Bool> = [:]
     // What `lentBy` found, by function instance.
     internal var lending: Map<String, LentFrom> = [:]
+    // What `lentSlot` found, by trait member and the trait's arguments.
+    internal var lentSlots: Map<String, LentFrom> = [:]
+    // The `let` variables followed so far by `lentBy`.
+    internal var letsFollowed: Int = 0
     // `List.getUnchecked`, `List.__setUnchecked` and `Simd.loadUnchecked`,
     // once a proved index has asked for them.
     internal var uncheckedGet = -1
     internal var uncheckedSet = -1
     internal var uncheckedLoad = -1
+    // The fields whose list nothing else refers to (alone.dovy), once a
+    // write to a list in a field has asked.
+    internal var alone: OwnLists? = null
+    // The same search for the variables of functions.
+    internal var aloneLocals: Alone? = null
+    // The operations of `List` that a list in such a field has a form of its
+    // own for, with that form, once asked for.
+    internal var aloneForms: Map<Int, Int> = [:]
+    // A function was made that the search did not read: nothing it found
+    // may be used.
+    internal var sharedLists: Bool = false
     // Per symbol, the functions that asked for it, in order.
     internal var symbols: Map<String, List<String>> = [:]
     internal var dataIds: Map<String, Int> = [:]

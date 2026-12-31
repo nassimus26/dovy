@@ -1,61 +1,103 @@
 # Lane 2: text and data
 
-Base: `perf-base` at 5e66db811. All of it is general: no benchmark is recognised, no check was removed, and `std` has no new `unsafe`.
+Branch `lane2-text`, on `perf-base` (5e66db811). Every "before" figure is that base, built and timed on the same machine as the rest.
 
-## Figures
+## Result
 
-Median of 21 runs in ms, old and new in turns after one run not counted. 4-core Intel Xeon at 2.30 GHz (shared cloud machine), Linux, 31 December 2026. `--release --cpu x86-64-v3`, the `best.*` forms at the sizes of `bench/compare.py`. clang 18.1.3 and rustc 1.100.1, so C and Rust are not the versions of the published report (clang 23, rustc 1.101).
+`format` and `append` are now level with C, the faster of C and Rust. `logs` is within about 5% of C. `json` is about a fifth slower than C and faster than Rust; the rest of its gap is work that Dovy does on purpose and the C program leaves out.
 
-| Program | Before | After | Change | C | Rust |
+Median (minimum) in ms, 21 runs for `json` and `logs`, 31 for `format` and `append`, languages in turns, each at its best form and the size of `bench/compare.py`:
+
+| Program | C | Rust | Dovy before | Dovy now | Now / before | Now / best of C and Rust |
+|---|---|---|---|---|---|---|
+| json | 164.6 (149.2) | 221.5 (204.2) | 212.7 (201.9) | 198.7 (187.5) | 0.93 | 1.21 (1.26) |
+| logs | 122.5 (118.2) | 135.2 (131.1) | 142.2 (134.0) | 129.7 (122.5) | 0.91 | 1.06 (1.04) |
+| format | 28.8 (28.2) | 53.8 (51.5) | 41.7 (39.4) | 27.7 (26.9) | 0.67 | 0.96 (0.95) |
+| append | 27.6 (26.7) | 62.0 (60.0) | 62.3 (61.3) | 26.0 (24.4) | 0.42 | 0.94 (0.91) |
+
+The same programs again half an hour later, 21 runs, while the host was busier. The medians rose by 5 to 45%; the minima give the same picture:
+
+| Program | C | Rust | Dovy before | Dovy now | Now / best of C and Rust |
 |---|---|---|---|---|---|
-| append | 50.1 | 24.0 | -52% | 23.9 | 43.9 |
-| format | 29.2 | 20.8 | -29% | 21.3 | 34.2 |
-| logs | 103.1 | 92.7 | -10% | 88.1 | 99.7 |
-| json | 163.8 | 153.7 | -6% | 128.6 | 198.0 |
+| json | 177.7 (159.7) | 261.1 (219.9) | 283.4 (216.1) | 247.6 (200.5) | 1.39 (1.26) |
+| logs | 157.6 (125.0) | 173.7 (135.9) | 167.4 (136.8) | 149.9 (130.3) | 0.95 (1.04) |
+| format | 33.7 (29.3) | 62.9 (53.9) | 57.9 (41.8) | 40.7 (28.1) | 1.21 (0.96) |
+| append | 32.4 (27.5) | 74.0 (61.7) | 81.3 (62.4) | 33.5 (25.6) | 1.04 (0.93) |
 
-`append` took 37 ms in the brief and 50 here before any change; the other three agree with the brief.
+The plain forms (`main.dovy`), 15 runs, and the instructions each runs (cachegrind):
 
-Peak memory (one run): logs 57 to 43 MiB, json 122 to 101 MiB. Other programs that gained: `json-std` -7.5%, plain `logs` -11%.
+| Program | Before | Now | Change | Instructions before | Now |
+|---|---|---|---|---|---|
+| json | 257.3 (247.0) | 241.4 (231.4) | -6% | 2,464 M | 2,327 M |
+| logs | 235.7 (226.1) | 207.0 (201.3) | -12% | 2,570 M | 2,419 M |
+| format | 75.1 (71.8) | 74.2 (72.5) | level | 1,121 M | 1,096 M |
+| append | 72.1 (67.0) | 66.1 (63.2) | -8% | 854 M | 761 M |
+
+Instructions of the best forms: json 1,945 M to 1,821 M (C 967 M), logs 1,434 M to 1,386 M (C 827 M), format 531 M to 347 M (C 182 M), append 561 M to 253 M (C 214 M).
+
+**Machine.** A shared cloud machine: 4 virtual cores of an Intel Xeon at 2.10 GHz, 15 GB, Linux 6.18. clang 18.1.3 and rustc 1.100.1 with the flags of `bench/compare.py` (x86-64-v3). These are not the machine and compilers of the published report, so compare the figures here only with each other. The processor's counters are not available in it: instructions come from cachegrind.
 
 ## What changed
 
-1. **Two words written, then read at once.** The processor waits when 16 bytes are loaded just after they were stored as two halves. That was 47% of `ByteBuffer.addText`. A function that only gives its text to the runtime now reads it where the caller has it, and a literal, a `String` or an enum with a payload is stored whole (`codegen/lent`, `give`, `two_words`).
-2. **Numbers appended in place.** `append("$n")` and `addText("$n")` write an `Int`'s digits in the buffer (`dovy_rt_append_int`). A buffer without room grows by no more than before.
-3. **Short literals stay in registers** when appended, and `addText` tests its room once.
-4. **Short texts** are joined without memory, and copies of up to 32 bytes need no call.
-5. **Large texts are not copied.** `StringBuilder.build()` and `json.encode` hand over their memory from 64 KiB on, when nothing else holds it and it is at least half full. A builder used again afterwards copies the text back.
+In both compilers, with equal output, and in the runtime. No benchmark source was touched and no check was removed.
 
-Changes to the compiler are in both compilers, with equal output.
+From the first part of the lane:
+
+- Texts are given to the runtime where they are, with no copy made for the call.
+- An `Int` appended to a `StringBuilder` or `ByteBuffer` is written straight into its room.
+- Two short texts are joined in registers; texts of up to 32 bytes are copied with no call.
+- `build()` of a builder of 64 KiB or more gives its memory to the text.
+
+From this part:
+
+- **A result nothing reads counts nothing.** A method that returns `self` had a version without the count, used only where the call was a whole statement. It is now used also at the end of a `match` arm, an `if` branch, a block, a loop's body and a function without a result.
+- **A builder named by a `let` or a parameter is used as it is** when `append("$a,$b")` is split into its parts. It was held a second time in a temporary, a retain and a release for each call.
+- **`append(s.slice(a, b))`** takes the end as a number. It went through an optional in memory, and the call was not inlined.
+- **Short literals stay in registers.** The first part stored a literal as one vector, so one chosen by a `match` was taken apart for every byte of `json`'s text. It is now a copy from the program's data, which LLVM splits where it can and which is one store where it cannot.
+- **Texts held in their own word** are joined with one store each.
+- **The rare cases of an appended number** (nine digits or more, a full buffer) are out of the way of the common one.
+
+Problems found in the first part, and repaired:
+
+- **Vectors were taken apart.** Any result of up to 64 bytes was copied word by word, `Simd` values too: `levenshtein` ran 78% longer, `spectral-norm` 25%, `simd-clamp` 13%. The earlier session found the same and pushed its fix first; that one is kept.
+- **A name that did not exist.** Where `dovyc` names constants by their contents (its quick builds), a literal's address was written under another name. No test had caught it. It was found by reading, and no program was run that shows it.
+
+## What is left of each gap
+
+- **format, append:** nothing against C or Rust. Dovy still checks for overflow and tests that a buffer has one holder.
+- **logs, about 5%:** no single cause; the profile is flat. The program copies the strings it keeps (each route's key and host), makes short strings for the hours and minutes, and checks each index and sum. C keeps pointers into the text.
+- **json, about 20 to 25% against C:** C keeps views of the text and never frees its tree. Dovy copies each string it keeps, so that a value may outlive the text it came from, and frees everything. To see what that costs, `best.c` was changed, outside the repository, to copy its strings and free the parsed tree: **242 ms (216)** where Dovy takes 199 (188) and the C as published 165 (149). For the same work Dovy is ahead of C.
+- **json, checks:** the loop over a string's bytes tests the index and the overflow of `i += 1`, two never-taken branches per byte. LLVM would drop the second if it knew that a text's length is never negative. Not done: it is worth one or two percent at most.
+- **Plain forms:** they make a string for each piece and each split field, which the best forms avoid. `format`'s plain form did not gain.
+
+## The other programs
+
+All 69 Dovy programs of `bench/manifest.toml` and `bench/whole.toml` (best and plain forms) were timed, base against branch in turns, up to 9 runs, and the ones that looked slower again with 13 to 40 runs. Every output is equal to the base's.
+
+- **Faster, beside the four:** `inventory`, 11 to 17% in each of three sweeps, both forms. Nothing here aimed at it. `map` and `set` were faster in some sweeps and level in others.
+- **`levenshtein`, plain form: 11% slower, and only by where its loop landed.** Its inner loop has the same instructions as before. Built with other code in front of it, in six variants, base and branch both take 415 to 420 ms where the loop starts on a 64-byte line and 372 to 384 ms elsewhere; in one variant the base is the slow one. This breaks the 3% rule in the letter. The compiler does not control it today, and any change to a program may move it either way.
+- **None of the others is more than 3% slower.** The first sweeps also flagged `matmul` (its variants), `fft`, `spawn`, `concurrent-map`, `richards`, `switch`, `simd-dot`, `hashmap` and `tls-handshake`. Repeated, their minima or medians were level, or their instruction counts were within 0.5%.
+
+`parcels.rs` was not built here (it needs `tokio`); it is not one of this lane's programs.
 
 ## Tests
 
-- Conformance, all 1,107 programs: pass in dev and in release. Run on 6f4bb0d39. After it only `std/json` and a test helper changed; the programs that use JSON were run again (see the last line of this list).
-- Error diagnostics, cost reports, and the comparisons of the two compilers (lowering, MIR, verifier, LLVM IR, objects, programs built by dovyc): pass. clippy: no warning.
-- New programs: `append_numbers_in_place`, `builder_large_texts`.
-- The LLVM IR comparison failed once, while four suites ran together, and passed twice since, once alone. The message of that failure was lost, so its cause is not known.
-- `selfhost_llvm` refused `config_renamed`, whose own warnings its helper took for the compiler's. The two new programs had moved it into the sample. The helper is corrected.
-- The 57 programs that name JSON, in dev and release after the last change: pass.
+| Test | Result |
+|---|---|
+| Conformance, dev, all 1,108 programs, leak check on, on the final code | pass |
+| Conformance, release, all 1,108 programs, leak check on | pass, before the last rebase (below) |
+| Conformance, dev and release, text, builder, match and `Simd` programs, on the final code | pass |
+| `selfhost_lower` (4) and `selfhost_llvm` (3), on the final code | pass |
+| `selfhost_mir` (5) | pass, before the last rebase |
+| `selfhost_unit` (29), on the final code | pass |
+| `emitted`, `explain`, `costs`, `dot`, `spread`, `walk`, `print_lines`, `snapshots`, `differential`, `headers`, `lints`, `cache`, `facts`, `size`, `svd`, `fix`, `recorded_runs` | pass |
+| `interp` (the reference interpreter over the suite) | **not finished**: stopped with the lane while on `sync_close_waits.dovy`. It runs the programs one by one and reports failures only at its end, so it gives no result. It had been on that program for about 18 minutes: slow or stuck, not known, and the base was not tried on it (the base is as slow on `outside_input.dovy`, over 9 minutes) |
+| `crates/dovy_runtime_web` for `wasm32-unknown-unknown` | compiles |
 
-## Other programs
+**The last rebase.** The earlier session pushed five commits while the release suite ran. This part was rebased on them; what they add to the code is the vector fix above, literals stored two words at once for texts only, and `build()` split in two. The release suite and `selfhost_mir` were not run again in full after it.
 
-All 69 programs of the manifests were compared, 9 runs each, on 8ce5675b0; those above 2% again with 21 or 31. Every output is the same. The last commit (`std/json`) was compared on six programs only.
+**To do before a merge:** `dovy interpret` on `sync_close_waits.dovy`, base against branch; `interp` in full (about two hours), and the release conformance suite and `selfhost_mir` again on the final code.
 
-- **`interpreter`: +2.9%, at the limit of 3%.** Four measurements of the final code gave +2.4%, +3.1%, +2.0% and +2.9%. The IR of its hot function is the same before and after; where LLVM puts it is not. Adding a line that prints at the end of the program moves the base itself by up to 9%. With such lines the new compiler was slower in each of four variants, by 1.6% to 13% (measured before the last change to `build()`), so luck is not a full explanation.
-- The machine was noisy in the last sweep: programs whose machine code is identical moved by up to 8%. `hashmap` gave +14%, +9% and 0%; it is not settled.
-- The sweep found regressions that were then repaired: `spectral-norm` +25%, `deltablue` +47%, `json-std` +4 to 7%.
+Not run: the other suites of `dovy_cli` (servers, databases, GPU, mobile, other languages' bindings, web), other platforms, and CI.
 
-## Gaps kept on purpose
-
-- **json against C (25 ms).** C's strings are views of the text they were read from, and C never frees its trees. Dovy copies strings of 8 bytes or more and releases every tree. It gives: a short string does not keep a 10 MB document alive, the text may go away first, and memory comes back. The cost of each part was not measured alone; in the profile, releasing the trees is about 10% of the samples.
-- **logs against C (5 ms).** Dovy makes each line's route key as a string; C writes it in an array of 96 bytes with no test of its length. Every read of a byte is checked.
-
-## What is left
-
-- `"${text.slice(a, b)}/:id"` still allocates the slice, then the joined text.
-- Plain `format` and `append` (54 and 53 ms) did not gain: `split` and `+=` were not touched.
-- Tried and dropped: positions of `slice` passed as plain numbers (within noise).
-- Not measured: Arm, macOS, Windows; peak memory of the other programs. The WebAssembly runtime was compiled, not run. GitHub CI was not run: the one run a push started was cancelled, to spare its minutes.
-
-## Branch
-
-Pushed as `claude/lane2-text`. `lane2-text` refused the last push: another session added five commits to it after 8ce5675b0 (up to 1e33ee9bd). They are not in this branch and none of the results above covers them. The two merge without conflict.
+New programs: `run/append_numbers_in_place`, `run/builder_large_texts` (first part) and `run/builder_result_dropped`. Chapter 27 of the specification describes the new behaviour.

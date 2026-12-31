@@ -628,6 +628,69 @@ fn dovy_test_gives_each_test_its_fakes() {
     assert!(stderr(&t).contains(passed), "{}", stderr(&t));
 }
 
+/// Test doubles (chapter 19.7): mocks of traits and of classes, spies,
+/// stubs of functions and of `lazy let`s, and `http.StubServer`. A normal
+/// build has none of them, and the program runs as written.
+#[test]
+fn dovy_test_makes_mocks_spies_and_stubs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(
+        root,
+        &[
+            ("dovy.toml", include_str!("doubles/dovy.toml")),
+            ("src/main.dovy", include_str!("doubles/src/main.dovy")),
+            ("src/main_test.dovy", include_str!("doubles/src/main_test.dovy")),
+            ("src/mail/mailer.dovy", include_str!("doubles/src/mail/mailer.dovy")),
+            ("src/signup/signup.dovy", include_str!("doubles/src/signup/signup.dovy")),
+            ("src/signup/more_test.dovy", include_str!("doubles/src/signup/more_test.dovy")),
+            ("src/store/store.dovy", include_str!("doubles/src/store/store.dovy")),
+            ("src/rates/rates.dovy", include_str!("doubles/src/rates/rates.dovy")),
+            ("src/api/api_test.dovy", include_str!("doubles/src/api/api_test.dovy")),
+        ],
+    );
+    let t = dovy(root, &["test"]);
+    assert!(t.status.success(), "{}", stderr(&t));
+    assert!(stderr(&t).contains("17 passed, 0 failed"), "{}", stderr(&t));
+    let run = dovy(root, &["run"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "30\n");
+}
+
+/// A double asked for where there is none to make says why.
+#[test]
+fn doubles_say_what_they_cannot_be() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(
+        root,
+        &[
+            ("dovy.toml", "[package]\nname = \"nd\"\nversion = \"0.1.0\"\n"),
+            (
+                "src/main.dovy",
+                "trait Mailer {\n    fun send(to: String): Int\n}\n\nvalue Row(id: Int)\n\nfun main() {\n    let m = mock<Mailer>()\n}\n",
+            ),
+            (
+                "src/main_test.dovy",
+                "test \"data is never mocked\" {\n    let r = mock<Row>()\n}\n\ntest \"a mock has the type it stands for\" {\n    let n: Int = mock<Mailer>()\n}\n",
+            ),
+        ],
+    );
+    let check = dovy(root, &["check"]);
+    assert!(!check.status.success());
+    assert!(stderr(&check).contains("`mock` makes a test double, and exists only in test code"), "{}", stderr(&check));
+    std::fs::write(
+        root.join("src/main.dovy"),
+        "trait Mailer {\n    fun send(to: String): Int\n}\n\nvalue Row(id: Int)\n\nfun main() {}\n",
+    )
+    .unwrap();
+    let t = dovy(root, &["test"]);
+    assert!(!t.status.success());
+    let err = stderr(&t);
+    assert!(err.contains("`Row` is data, and values and enums are never mocked: build a real one"), "{err}");
+    assert!(err.contains("src/main_test.dovy:6:18"), "{err}");
+}
+
 /// Run-time reflection (chapter 13.5) across the packages of a project: each
 /// type tells what its author chose, and `test.reflect` tells everything, of
 /// the project's types and only in its tests.
@@ -1617,7 +1680,7 @@ const MODULE_DEPENDENCIES: &[(&str, &[&str])] = &[
 
 /// The modules a module's tests may use besides those: only as
 /// `[dev-dependencies]`, so that building the module never builds them.
-/// Dovy-Stream is built on Dovy-DB, and the database's replication into
+/// Dovy-Broker is built on Dovy-DB, and the database's replication into
 /// Kafka topics is tested against it. Dovy-Flow's web pages and its editor
 /// are tested with the flows of a SQLite file.
 const MODULE_TEST_DEPENDENCIES: &[(&str, &[&str])] = &[("db", &["stream"]), ("packages", &["db-drivers"])];
@@ -2078,4 +2141,47 @@ fn modules_import_only_what_the_manifest_allows() {
     assert!(!ok && said.contains("[modules] names `ordres`, and the project has no such package under src/"), "{said}");
     let (ok, said) = check("orders = 1\n");
     assert!(!ok && said.contains("[modules] orders lists the packages it may import, like `orders = []`"), "{said}");
+}
+
+/// A program long enough for the writing of its object to take a moment.
+fn long_program(round: usize) -> String {
+    let mut text = String::new();
+    for i in 0..300 {
+        text.push_str(&format!("fun step{i}(x: Int): Int = (x * {} + {i}) % 1000003\n", i + 3));
+    }
+    text.push_str("fun main() {\n    var x = 1\n");
+    for i in 0..300 {
+        text.push_str(&format!("    x = step{i}(x)\n"));
+    }
+    text.push_str(&format!("    print(\"round {round} ${{x > 0}}\")\n}}\n"));
+    text
+}
+
+/// Builds of one project started at the same moment write the same objects
+/// in its build directory: each holds the directory's lock while it writes
+/// and links them, so none links the half-written object of another ("file
+/// too short", "undefined reference to main").
+#[test]
+fn builds_of_one_project_at_once_all_succeed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let new = dovy(tmp.path(), &["new", "crowd"]);
+    assert!(new.status.success(), "{}", stderr(&new));
+    let project = tmp.path().join("crowd");
+    let exe = project.join("target/dev").join(if cfg!(windows) { "crowd.exe" } else { "crowd" });
+    for round in 0..4 {
+        std::fs::write(project.join("src/main.dovy"), long_program(round)).unwrap();
+        let builds: Vec<_> = (0..4)
+            .map(|_| {
+                let project = project.clone();
+                std::thread::spawn(move || dovy(&project, &["build"]))
+            })
+            .collect();
+        for b in builds {
+            let b = b.join().unwrap();
+            assert!(b.status.success(), "round {round}:\n{}", stderr(&b));
+        }
+        let run = Command::new(&exe).output().unwrap();
+        assert!(run.status.success(), "round {round}");
+        assert_eq!(stdout(&run), format!("round {round} true\n"));
+    }
 }

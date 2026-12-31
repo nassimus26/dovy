@@ -7,8 +7,15 @@
 //! are built together, or in two terminals; each takes the lock of
 //! `~/.dovy/.lock` around the steps that may write there and gives it back
 //! before compiling, which shares nothing.
+//!
+//! Two builds of one project at the same moment do share its build
+//! directory. Each step that writes files there which another step reads
+//! by name holds a lock of that directory: making the bindings of foreign
+//! code, and writing the objects and linking them. Without it one build
+//! links the half-written object of the other.
 
 use std::fs::{File, TryLockError};
+use std::path::Path;
 use std::sync::Mutex;
 
 /// The lock file while it is held, and how many holders this process has:
@@ -33,7 +40,27 @@ pub fn hold() -> Held {
 fn taken() -> Option<File> {
     let home = dovy_pkg::resolve::dovy_home();
     std::fs::create_dir_all(&home).ok()?;
-    let file = File::options().create(true).append(true).open(home.join(".lock")).ok()?;
+    locked(&home.join(".lock"), &format!("using {}", home.display()))
+}
+
+/// The lock of the objects and the executable of the program `name` built
+/// in `dir`, held until the file is dropped.
+pub fn objects(dir: &Path, name: &str) -> Option<File> {
+    locked(&dir.join(format!(".{name}.lock")), &format!("building in {}", dir.display()))
+}
+
+/// The lock of the bindings of foreign code made in `dir`, for a unit
+/// whose texts may ask for some.
+pub fn bindings<'a>(dir: &Path, mut texts: impl Iterator<Item = &'a str>) -> Option<File> {
+    if !texts.any(|t| ["import c ", "import cpp ", "import go ", "import rust "].iter().any(|i| t.contains(i))) {
+        return None;
+    }
+    std::fs::create_dir_all(dir).ok()?;
+    locked(&dir.join(".bindings.lock"), &format!("building in {}", dir.display()))
+}
+
+fn locked(path: &Path, doing: &str) -> Option<File> {
+    let file = File::options().create(true).append(true).open(path).ok()?;
     // Most holders are done in a moment, as when the members of a
     // workspace start together: only a longer wait is worth a line.
     let asked = std::time::Instant::now();
@@ -44,7 +71,7 @@ fn taken() -> Option<File> {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             Err(TryLockError::WouldBlock) => {
-                eprintln!("Waiting for another dovy that is using {}", home.display());
+                eprintln!("Waiting for another dovy that is {doing}");
                 return file.lock().ok().map(|()| file);
             }
             Err(TryLockError::Error(_)) => return None,

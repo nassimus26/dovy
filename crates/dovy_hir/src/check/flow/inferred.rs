@@ -35,6 +35,17 @@ pub(super) fn is_const(cx: &Cx, func: FuncId) -> bool {
     matches!(&cx.sources[func.0 as usize], Source::Const { file, .. } if *file != cx.hir.prelude_file)
 }
 
+/// Whether what `func` says of its result rests on the value of a `const`.
+pub(in crate::check) fn by_const(cx: &Cx, func: FuncId) -> bool {
+    cx.hir.by_const.contains(&func) || is_const(cx, func)
+}
+
+/// Whether the body being checked asked for the value of a `const`, or for
+/// what rests on one.
+pub(super) fn reads_const(cx: &Cx) -> bool {
+    cx.incr.running.last().is_some_and(|(_, words)| words.iter().any(|g| by_const(cx, *g)))
+}
+
 /// Whether `func` is a private function or method that has no annotation,
 /// and is neither written nor called by the compiler itself.
 pub(super) fn is_private(cx: &Cx, func: FuncId) -> bool {
@@ -178,6 +189,7 @@ impl Flow<'_, '_> {
     pub(super) fn keep_word(&mut self) {
         let func = self.ck.func;
         self.ck.cx.hir.inferred.remove(&func);
+        self.ck.cx.hir.by_const.remove(&func);
         let Some(all) = self.results.take().filter(|_| self.ck.gives.is_empty()) else { return };
         let says: Vec<Form> = all.list.iter().filter(|f| f.names(0)).map(|f| f.form.clone()).collect();
         if !says.is_empty()
@@ -185,6 +197,9 @@ impl Flow<'_, '_> {
             && self.ck.infers_word(self.ck.cx.hir.funcs[func.0 as usize].ret)
         {
             self.ck.cx.hir.inferred.insert(func, Form::All(says));
+            if reads_const(self.ck.cx) {
+                self.ck.cx.hir.by_const.insert(func);
+            }
         }
     }
 
@@ -202,6 +217,9 @@ impl Flow<'_, '_> {
             return None;
         }
         if !ready(self.ck.cx, func) {
+            return None;
+        }
+        if self.any_build && by_const(self.ck.cx, func) {
             return None;
         }
         let form = self.ck.cx.hir.inferred.get(&func)?.clone();

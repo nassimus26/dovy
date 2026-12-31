@@ -116,6 +116,9 @@ pub fn emit_ir_with(program: &Program, triple: &Triple, options: &Options) -> Re
             FnGen::run(&mut m, func, index as u32, Form::Wide)?;
         } else {
             FnGen::run(&mut m, func, index as u32, Form::Only)?;
+            if m.unfolds(func, index as u32) {
+                FnGen::run(&mut m, func, index as u32, Form::Again)?;
+            }
         }
     }
     if options.primary() {
@@ -875,7 +878,10 @@ impl<'p> Module<'p> {
                      \x20 ret void\n\
                      load:\n\
                      \x20 %c = load i64, ptr %p, align 8\n\
-                     \x20 %one = icmp eq i64 %c, 1\n\
+                     \x20 %lst = icmp eq i64 %class, 4294967296\n\
+                     \x20 %m = and i64 %c, -4035225266123964417\n\
+                     \x20 %own = select i1 %lst, i64 %m, i64 %c\n\
+                     \x20 %one = icmp eq i64 %own, 1\n\
                      \x20 %shallow = icmp ult i64 %depth, 48\n\
                      \x20 %ok = and i1 %one, %shallow\n\
                      \x20 br i1 %ok, label %direct, label %generic\n\
@@ -888,7 +894,8 @@ impl<'p> Module<'p> {
                      \x20 %gone = icmp slt i64 %class, 0\n\
                      \x20 br i1 %gone, label %done, label %free\n\
                      free:\n\
-                     \x20 %sized = icmp ne i64 %class, 0\n\
+                     \x20 %low = and i64 %class, 4294967295\n\
+                     \x20 %sized = icmp ne i64 %low, 0\n\
                      \x20 br i1 %sized, label %pooled, label %any\n\
                      pooled:\n\
                      {push}\
@@ -1252,6 +1259,75 @@ impl<'p> Module<'p> {
         }
     }
 
+    /// What `ListReserve` calls when the list is not held by its variable
+    /// alone with room enough. A list that has no block, or the empty one
+    /// a constant holds, gets its first here, with room for four elements
+    /// as the runtime gives it, from the thread's pool where it is at hand.
+    /// Anything else is the runtime's. Out of line: the functions that add
+    /// to lists stay as short as with the call to the runtime.
+    fn growing(&mut self) -> &'static str {
+        let name = "@\"dovy.list.grow\"";
+        let ListTags { count, len, room, .. } = self.list_tags;
+        self.runtime("dovy_rt_alloc_class", &["i64"], Some("ptr"), false);
+        let alloc = self.pool_alloc();
+        self.declare(
+            name,
+            format!(
+                "define internal void {name}(ptr %own, ptr %size, ptr %extra, ptr %retain, ptr %info) noinline nounwind {{\n\
+                 entry:\n\
+                 \x20 %old = load ptr, ptr %own, align 8\n\
+                 \x20 %null = icmp eq ptr %old, null\n\
+                 \x20 br i1 %null, label %make, label %head\n\
+                 head:\n\
+                 \x20 %c = load atomic i64, ptr %old monotonic, align 8, !tbaa !{count}\n\
+                 \x20 %lp = getelementptr i8, ptr %old, i64 16\n\
+                 \x20 %len = load i64, ptr %lp, align 8, !tbaa !{len}\n\
+                 \x20 %imm = icmp slt i64 %c, 0\n\
+                 \x20 %bare = icmp eq i64 %len, 0\n\
+                 \x20 %first = and i1 %imm, %bare\n\
+                 \x20 br i1 %first, label %kind, label %slow\n\
+                 kind:\n\
+                 \x20 %kp = getelementptr i8, ptr %old, i64 8\n\
+                 \x20 %its = load ptr, ptr %kp, align 8\n\
+                 \x20 %typed = icmp ne ptr %its, null\n\
+                 \x20 %mine = select i1 %typed, ptr %its, ptr %info\n\
+                 \x20 br label %make\n\
+                 make:\n\
+                 \x20 %inf = phi ptr [ %info, %entry ], [ %mine, %kind ]\n\
+                 \x20 %sz = ptrtoint ptr %size to i64\n\
+                 \x20 %each = and i64 %sz, 9223372036854775807\n\
+                 \x20 %want = ptrtoint ptr %extra to i64\n\
+                 \x20 %less = add i64 %want, -1\n\
+                 \x20 %few = icmp ult i64 %less, 4\n\
+                 \x20 %small = icmp ule i64 %each, 56\n\
+                 \x20 %here = and i1 %few, %small\n\
+                 \x20 br i1 %here, label %fresh, label %slow\n\
+                 fresh:\n\
+                 \x20 %four = shl i64 %each, 2\n\
+                 \x20 %bytes = add i64 %four, 47\n\
+                 \x20 %class = lshr i64 %bytes, 4\n\
+                 \x20 %blk = call ptr {alloc}(i64 %class)\n\
+                 \x20 %sh = lshr i64 %sz, 63\n\
+                 \x20 %at = shl i64 %sh, 59\n\
+                 \x20 %one = or i64 %at, 1\n\
+                 \x20 store i64 %one, ptr %blk, align 8, !tbaa !{count}\n\
+                 \x20 %bi = getelementptr i8, ptr %blk, i64 8\n\
+                 \x20 store ptr %inf, ptr %bi, align 8\n\
+                 \x20 %bl = getelementptr i8, ptr %blk, i64 16\n\
+                 \x20 store i64 0, ptr %bl, align 8, !tbaa !{len}\n\
+                 \x20 %br = getelementptr i8, ptr %blk, i64 24\n\
+                 \x20 store i64 4, ptr %br, align 8, !tbaa !{room}\n\
+                 \x20 store ptr %blk, ptr %own, align 8\n\
+                 \x20 ret void\n\
+                 slow:\n\
+                 \x20 call void @\"dovy_rt_list_reserve\"(ptr %own, ptr %size, ptr %extra, ptr %retain, ptr %info)\n\
+                 \x20 ret void\n\
+                 }}"
+            ),
+        );
+        name
+    }
+
     /// The inline fast path of `ListReserve`, defined in the module on
     /// first use: a list held only by its variable, with room for `extra`
     /// more elements, needs nothing, which is what nearly every `add` in a
@@ -1267,6 +1343,7 @@ impl<'p> Module<'p> {
         let name = "@\"dovy.list.reserve\"";
         let ListTags { slot, count, len, room, .. } = self.list_tags;
         self.declare("@llvm.assume", "declare void @llvm.assume(i1 noundef)".to_string());
+        let grow = self.growing();
         // STRONG | WEAK | IMMORTAL | BUFFERED of the runtime's count word.
         let mask: i64 = -4035225266123964417;
         self.declare(
@@ -1297,7 +1374,7 @@ impl<'p> Module<'p> {
                  \x20 ret void\n\
                  slow:\n\
                  \x20 store ptr %old, ptr %own, align 8\n\
-                 \x20 call void @\"dovy_rt_list_reserve\"(ptr %own, ptr %size, ptr %extra, ptr %retain, ptr %info)\n\
+                 \x20 call void {grow}(ptr %own, ptr %size, ptr %extra, ptr %retain, ptr %info)\n\
                  \x20 %new = load ptr, ptr %own, align 8\n\
                  \x20 %there = icmp ne ptr %new, null\n\
                  \x20 %asked = ptrtoint ptr %extra to i64\n\
@@ -1384,6 +1461,25 @@ impl<'p> Module<'p> {
                 func.blocks.iter().map(|b| b.stmts.len() + 1).sum::<usize>() <= COPY_LIMIT
             }
         }
+    }
+
+    /// Whether the calls `func` makes to itself are compiled in place, once:
+    /// each frame then does the work of two levels, and a function such as
+    /// one that walks a tree makes a third of the calls. For short functions
+    /// with few such calls, whose code stays small.
+    fn unfolds(&self, func: &Function, index: u32) -> bool {
+        let itself =
+            |s: &dovy_mir::Statement| matches!(&s.kind, Stmt::Call { callee: Callee::Func(f), .. } if f.0 == index);
+        let calls = func.blocks.iter().flat_map(|b| &b.stmts).filter(|s| itself(s)).count();
+        !self.small
+            && (1..=UNFOLDED_CALLS).contains(&calls)
+            && func.blocks.iter().map(|b| b.stmts.len() + 1).sum::<usize>() <= UNFOLDED_LENGTH
+            && func.abi == Abi::Dovy
+            && func.inline == dovy_mir::Inline::Default
+            && func.idiom.is_none()
+            && self.is_export(index as usize).is_none()
+            && (self.copies(func, index) || self.part.as_ref().is_none_or(|(fs, _)| fs[index as usize]))
+            && !self.twice(func, index as usize)
     }
 
     /// Whether `func` is compiled twice (see [`wide`]): in a build for any
@@ -1765,13 +1861,20 @@ impl V {
     }
 }
 
-/// Which code of a function is written: the only one, or one of the two of
-/// a function compiled twice (see [`wide`]).
+/// The most calls of itself, and the most statements, terminators included,
+/// of a function whose calls of itself are compiled in place once.
+const UNFOLDED_CALLS: usize = 3;
+const UNFOLDED_LENGTH: usize = 100;
+
+/// Which code of a function is written: the only one, one of the two of
+/// a function compiled twice (see [`wide`]), or the copy that a function
+/// which calls itself has in place of those calls ([`Module::unfolds`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Form {
     Only,
     Base,
     Wide,
+    Again,
 }
 
 struct FnGen<'m, 'p> {
@@ -2137,6 +2240,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
             (false, Some(_)) => "hidden ",
             (false, None) => "internal ",
         };
+        let linkage = if self.form == Form::Again { "internal " } else { linkage };
         let mut params: Vec<String> = Vec::new();
         // The incoming values, for the prologue.
         let mut incoming: Vec<V> = Vec::new();
@@ -2209,6 +2313,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 format!("{}.base", func.symbol)
             }
             None if self.form == Form::Wide => format!("{}.wide", func.symbol),
+            None if self.form == Form::Again => format!("{}.again", func.symbol),
             None => func.symbol.clone(),
         };
         let _ = writeln!(
@@ -2220,6 +2325,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 (_, true) => 6,
                 _ if self.form == Form::Base => 5,
                 _ if self.form == Form::Wide => 10,
+                _ if self.form == Form::Again => 4,
                 (dovy_mir::Inline::Default | dovy_mir::Inline::Lambda, _) => 0,
                 (dovy_mir::Inline::Always, _) => 4,
                 (dovy_mir::Inline::Never, _) => 5,
@@ -2900,6 +3006,8 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 let params = func.params.iter().map(|l| ty(func.locals[l.0 as usize])).collect();
                 if self.form == Form::Wide && self.m.dot_wide(func) {
                     (sym(&format!("{}.wide", func.symbol)), Some(params))
+                } else if self.form == Form::Only && f.0 == self.index && self.m.unfolds(func, self.index) {
+                    (sym(&format!("{}.again", func.symbol)), Some(params))
                 } else {
                     (sym(&func.symbol), Some(params))
                 }

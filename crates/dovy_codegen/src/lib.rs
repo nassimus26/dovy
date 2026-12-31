@@ -326,7 +326,7 @@ pub fn runtime_main(closed: bool) -> &'static str {
 }
 
 /// Whether the program is built for a recorded run (chapter 33.4).
-pub use dovy_mir::{recorded_build, set_recorded_build};
+pub use dovy_mir::{recorded_build, set_patched_build, set_recorded_build};
 
 pub const BUILT_CRANELIFT: usize = 1;
 pub const BUILT_LLVM: usize = 2;

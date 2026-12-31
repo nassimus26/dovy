@@ -122,7 +122,7 @@
 <ul>
 <li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
-<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
@@ -625,6 +625,9 @@ urls.parMap { url -&gt;
 <li><strong>Every waiter gets its turn.</strong> A lock given back goes to the first fiber that asks, which may be the one that just had it: this keeps a busy object fast, and the fibers that wait are not served strictly in order.<details class="more"><summary>Read more</summary>
 <p>But a fiber that was woken for the lock and found it taken again a few times is handed it directly, so others that call the object in a loop cannot keep it waiting for ever.</p>
 </details></li>
+<li><strong>Small classes have a cheaper one.</strong> In a release build, where every method of a class only computes, reads and writes its fields and calls functions that do the same, with no loop, no wait, no other lock and no object let go of, its lock is held for a few instructions…<details class="more"><summary>Read more</summary>
+<p>…a fiber that finds it taken waits on its processor instead of parking, and the one that holds it is not stopped by the scheduler. The compiler finds these classes; a program behaves the same with either lock.</p>
+</details></li>
 <li><strong>Waiting releases it.</strong> <code>waitUntil { }</code> releases the lock while it waits and takes it back before it returns (<a href="#waiting-for-a-condition">11.8</a>). Nothing else releases it early.</li>
 <li><strong>Failure and cancellation.</strong> A failure or a cancellation inside a method unwinds through it and releases the lock, leaving the fields as they were when it happened: nothing is rolled back.<details class="more"><summary>Read more</summary>
 <p>A fiber waiting for the lock is not cancelled there: waiting for a lock is not a cancellation point (<a href="#114-cancellation-and-timeouts">11.4</a>), so a cancelled fiber takes the lock and unwinds at its next cancellation point.</p>
@@ -778,6 +781,9 @@ for job in jobs {              // ends when the channel is closed and empty
 }</code></pre></div>
 <p>The producer is started as a statement, so the block around these lines holds it (<a href="#113-structured-concurrency">11.3</a>): it fills the channel while the loop below empties it, and is awaited where that block ends.</p>
 <p><code>Channel&lt;T&gt;(capacity = 0)</code> is a rendezvous: each <code>send</code> waits for a <code>receive</code>. A <code>send</code> stopped while it waits, by a <code>timeout</code> or a cancellation, has sent nothing; one whose item was already received returns as usual.</p>
+<p>A channel with a capacity keeps its items in a ring that grows up to that capacity, under a lock of its own that is held for a few instructions: a fiber that finds it taken waits on its processor, and the one that holds it is not stopped by the scheduler.</p>
+<p>Only a fiber that has to wait, for an item or for room, parks.</p>
+<p>With several senders and receivers, each item is received once, the items of one sender arrive in the order it sent them, and a received item is no longer held by the channel.</p>
 <p>Waiting on several channels at once:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">select {
     msg from inbox     -&gt; handle(msg)

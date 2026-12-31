@@ -250,6 +250,7 @@ pub class Frame(pub atlas: GlyphAtlas) {
         self.pictureAtPixels(self.edge(r.x), self.edge(r.y), self.edge(r.x + r.w), self.edge(r.y + r.h), img)
     }
 
+    // A picture scaled into the pixels from (`x0`, `y0`) to (`x1`, `y1`).
     @Suppress("unproved-condition") // Checked: the shelves of the texture, one above the other.
     internal fun pictureAtPixels(x0: Int, y0: Int, x1: Int, y1: Int, img: Image) {
         let w = img.width

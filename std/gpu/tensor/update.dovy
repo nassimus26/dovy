@@ -14,9 +14,18 @@ pub fun fillWith(out: DeviceTensor, value: f32) {
     fill(out, value)
 }
 
-/// Overwrites the elements of `out` with those of `x`, as many.
+/// Overwrites the elements of `out` with those of `x`, as many. On one
+/// device it is a kernel; from another device it waits for what is queued on
+/// both, then copies the bytes across.
 pub fun copyTo(out: DeviceTensor, x: DeviceTensor) {
-    copyInto(x, out)
+    if out.device.same(x.device) {
+        copyInto(x, out)
+        return
+    }
+    if x.count != out.count {
+        fail("a tensor of shape ${x.shape} is copied into one of shape ${out.shape}")
+    }
+    done(out.buffer.copyFrom(x.buffer, from = x.start, at = out.start, n = x.count))
 }
 
 /// Overwrites the elements of `out` with `values`, once what is queued has

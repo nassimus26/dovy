@@ -1,0 +1,36 @@
+error: `Seq.buffer` pulls a sequence in another fiber, so its functions can use only what is safe to share between fibers, and `t` is a `Tally`
+  --> shared_pulled_element.dovy:26:13
+   |
+26 |     let a = listed[0].buffer(1)
+   |             ^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or make the object in a function that returns the sequence
+error: `Seq.buffer` pulls a sequence in another fiber, so its functions can use only what is safe to share between fibers, and `t` is a `Tally`
+  --> shared_pulled_element.dovy:28:13
+   |
+28 |     let b = (named["a"] ?? [0].lazy()).buffer(1)
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or make the object in a function that returns the sequence
+error: `Seq.merge` pulls a sequence in another fiber, so its functions can use only what is safe to share between fibers, and `t` is a `Tally`
+  --> shared_pulled_element.dovy:29:13
+   |
+29 |     let c = [[1, 2].lazy().map { it + t.n }][0].merge([3].lazy())
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or make the object in a function that returns the sequence
+error: `first` pulls a sequence in another fiber, so its functions can use only what is safe to share between fibers, and `t` is a `Tally`
+  --> shared_pulled_element.dovy:30:13
+   |
+30 |     let d = first([counted([1, 2], t)])
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or make the object in a function that returns the sequence
+error: `Seq.buffer` pulls a sequence in another fiber, so its functions can use only what is safe to share between fibers, and `t` is a `Tally`
+  --> shared_pulled_element.dovy:32:13
+   |
+32 |     let e = [1, 2].lazy().map(steps[0]).buffer(1)
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or make the object in a function that returns the sequence
+error: could not compile `shared_pulled_element`: 5 errors

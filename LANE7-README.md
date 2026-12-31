@@ -9,7 +9,7 @@ The products of this branch need the compiler of this branch: an older one refus
 - **`ui/core`: 1705 conditions checked at run time became 301; 926 proved became 3851.**
 - **Every read of the element tree is proved.** `arena.column[Int(e)]`, which lane 6 left as a fact about two objects that no condition can state, is gone: an `Element` is a number that every arena has.
 - **Six members refuse an unproved condition** (`unproved-condition = "deny"`): `ui/vulkan`, `ui/d3d12`, `ui/metal`, `ui/shell-web`, `ui/examples/tasks`, `3d/ui`. Each function that still checks one says why beside it.
-- **No benchmark is more than 3% slower.** Queries are 36% faster, scaled pictures 48%, 3D scenes 14%, painting 9%.
+- **No `ui/core` benchmark is more than 3% slower at the median; one row of the GPU benchmark is (a paced dashboard at 1080p, 5% on a frame of 0.3 ms).** Queries are 36% faster, scaled pictures 48%, 3D scenes 14%, painting 9%.
 - **The compiler learned six things, in both compilers with equal output**: they are general, and other lanes gain from them.
 
 ## The arena: how an element is proved to be in it
@@ -155,7 +155,7 @@ Each has a program in `crates/dovy_cli/tests/facts/`, and `spec/32-facts.md` say
 | What `y * width`, `i % n`, `n / k`, `n & 255` or a shift of two bounded values gives is bounded; the condition of a `var` field, an element or a call is known in the middle of a sum | `ranges` |
 | The index of an `Array<T, N>` is proved by its type. The element is then read and written where the array is: a dev build copied the whole array for each read | `arrays` |
 | What `if`, `match` and `??` give keeps its condition and its range, as do a `T?` that is not null and the parameter of a lambda | `branches` |
-| A `const` is its value in the code of a function, and a list that is one has its count. The specification said so; neither compiler did it | `constants` |
+| A `const` is its value in the code of a function, and a list that is one has its count. The specification said so; neither compiler did it. The lint `known-condition` still says nothing of a test whose answer rests on one, which another build may change (32.13): such a body is read a second time without the values of its constants, for its tests alone | `constants`, `warnings/known_condition` |
 | The count of what is no variable, and of a `Bytes`, is at least 0; that of an `Array` is known | `counts` |
 | A function with `@When` takes and gives types with a condition, and has clauses | `builds` |
 
@@ -226,7 +226,52 @@ The GPU frame benchmark (`ui/bench`, Vulkan on lavapipe, 8 rounds of old and new
 
 ## Tests
 
-TABLE_TESTS
+The owner ended the lane while the last compiler suites were running. What finished is below, then what did not.
+
+Members, tests passed in dev / in release. None failed on the branch.
+
+| Member | Base | Branch |
+| --- | --- | --- |
+| ui/core | 245 / 245 | 245 / 245 |
+| ui/vulkan | 14 / 14 | 14 / 14 |
+| ui/d3d12 | 10 / 10 | 10 / 10 |
+| ui/metal | 10 / 10 | 10 / 10 |
+| ui/examples/tasks | 4 / 4 | 4 / 4 |
+| ui/targets (has no tests) | 0 / 0 | 0 / 0 |
+| ui/shell-linux (Xvfb) | 28 of 29 / 29 | 29 / 29 |
+| 3d | 61 / 61 | 61 / 61 |
+| 3d/ui | 17 / 17 | 17 / 17 |
+
+The one failure on the base is the copy and paste through the X clipboard, while the machine was loaded.
+
+These ran on the final code of the members, and **before the last compiler commit** (`34695f085`). That commit changes only which warnings `known-condition` gives. After it, `ui/core`, `3d`, `3d/ui`, `ui/shell-linux`, `ui/vulkan`, `ui/examples/tasks` and `packages/vector` were checked again, not run again.
+
+The compilers:
+
+| Suite | After the last compiler commit's change | Result |
+| --- | --- | --- |
+| Conformance, dev, all 1105 programs | no | pass, once one program was adjusted (below) |
+| Conformance, release, shard 3 of 8 | no | pass |
+| Conformance, mixed, shard 5 of 12 | no | pass |
+| Conformance, errors, 334 programs | yes | pass |
+| `lints`, `facts` (20), `fix` (9), `costs` (4), `selfhost_lower` (4) | yes | pass |
+| `dovy_hir`, `incremental` (23) | yes | pass |
+| `lsp` (22) | yes | pass |
+| `selfhost` | yes | 9 passed, none failed, then stopped |
+
+Both compilers give the same facts, byte for byte, for every program of `tests/facts` and `tests/warnings`, and for `ui/core`, `3d`, `3d/ui`, `ui/shell-linux` and `packages/vector`; and the same output of `check` for the seven projects named above.
+
+Two expected results changed. `errors/type_condition_places.err` now says "its count is 1" where it said "its count is from 0 to 1 or at least 3". `run/type_condition_values.dovy` makes two of its values in a function, so that its `is Full` tests are run and not known beforehand.
+
+A regression of this lane was found late, and mended: `known-condition` had begun to warn of tests whose answer rests on a `const`, which 32.13 leaves alone.
+
+**Not finished, or not run:**
+
+- The rest of `selfhost`, among them `the_dovy_compiler_warns_as_the_rust_compiler_does`, which covers the last compiler commit. Run it before merging: `cargo test --release -p dovy_cli --test selfhost`.
+- `selfhost_mir`, `selfhost_fmt`, `selfhost_unit`, `selfhost_lsp`, `ui_previews`, `snapshots` and `size`. The tests of `dovy_mir` did not run.
+- The other shards of the release and mixed conformance runs.
+- The macOS, iOS, Android and Windows shells, which cannot run here: they were type-checked only.
+- `cargo fmt --check` reports line breaks in `check.rs`, `flow/near.rs`, `flow/ranges.rs` (`dovy_hir`) and `lower/array.rs` (`dovy_mir`). `dovy fmt --check` reports 53 files in `ui/core`, 14 in `ui/shell-linux` and 3 in `3d/ui`; it was not compared with the base.
 
 ## What is left, and why
 

@@ -1,10 +1,10 @@
 # Operations
 
-What there is to set, watch and plan for when Dovy-Stream runs. Each section says what works today and what is planned.
+What there is to set, watch and plan for when Dovy-Broker runs. Each section says what works today and what is planned.
 
 ## Configuration (works today)
 
-A node takes its settings from the command line of `dovy-stream`:
+A node takes its settings from the command line of `dovy-broker`:
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -48,8 +48,8 @@ Both `SaslHandshake` versions are answered: version 1 with the messages in `Sasl
 Start the node with an administrator. From then on every client signs in, and a user may do only what the administrator allows:
 
 ```sh
-printf 'choose-a-password' > /etc/dovy-stream/admin.password
-dovy-stream --data /var/lib/dovy-stream --user admin:/etc/dovy-stream/admin.password
+printf 'choose-a-password' > /etc/dovy-broker/admin.password
+dovy-broker --data /var/lib/dovy-broker --user admin:/etc/dovy-broker/admin.password
 ```
 
 Kafka's own tools do the rest. They sign in with a file, `admin.properties`:
@@ -132,36 +132,36 @@ The rights are Kafka's ACLs, on topics, groups, the cluster and transactional id
 
 ### Between the nodes
 
-The cluster port (`--cluster`) carries Raft and membership traffic without encryption or authentication: keep it on a private network or a VPN between the nodes, never on an interface clients or the internet reach. Users and rights do not protect it, and the node warns at start when it listens beyond its own machine. *Planned:* TLS and a shared cluster secret on the cluster port, in Dovy's cluster runtime, for Dovy-DB, Dovy-Cache and Dovy-Stream at once; OAUTHBEARER; client certificates as principals.
+The cluster port (`--cluster`) carries Raft and membership traffic without encryption or authentication: keep it on a private network or a VPN between the nodes, never on an interface clients or the internet reach. Users and rights do not protect it, and the node warns at start when it listens beyond its own machine. *Planned:* TLS and a shared cluster secret on the cluster port, in Dovy's cluster runtime, for Dovy-DB, Dovy-Cache and Dovy-Broker at once; OAUTHBEARER; client certificates as principals.
 
 ## Monitoring (works today)
 
-`--metrics HOST:PORT` serves the node's metrics at `/metrics` in the Prometheus text format, which Prometheus, Grafana Agent, the OpenTelemetry Collector and VictoriaMetrics scrape as they are. Without sign-in, the page is open to whoever reaches it. Once clients sign in, `dovystream_consumer_group_lag`, which names groups and topics, is left out unless the scraper signs in too, as a user with `Describe` on the cluster (`basic_auth` in Prometheus); the other metrics name nothing and stay open. The page is plain HTTP: keep it on a private address.
+`--metrics HOST:PORT` serves the node's metrics at `/metrics` in the Prometheus text format, which Prometheus, Grafana Agent, the OpenTelemetry Collector and VictoriaMetrics scrape as they are. Without sign-in, the page is open to whoever reaches it. Once clients sign in, `dovybroker_consumer_group_lag`, which names groups and topics, is left out unless the scraper signs in too, as a user with `Describe` on the cluster (`basic_auth` in Prometheus); the other metrics name nothing and stay open. The page is plain HTTP: keep it on a private address.
 
 `StreamServer.metricsText()` gives the same text to a program that embeds the broker.
 
 | Metric | Type | What |
 |---|---|---|
-| `dovystream_request_seconds{api}` | histogram | Time to answer each request, by API (buckets from 100 µs to 10 s): `rate(..._count)` is the request rate, `histogram_quantile` the latency percentiles |
-| `dovystream_request_bytes_in_total{api}`, `dovystream_request_bytes_out_total{api}` | counter | Bytes read and written, by API: `Produce` in is what producers send, `Fetch` out what consumers and followers read |
-| `dovystream_connections`, `dovystream_connections_accepted_total` | gauge, counter | Client connections open now, and accepted since start |
-| `dovystream_sasl_authentication_failures_total` | counter | Authentications refused: a rise is a misconfigured client or someone guessing passwords |
-| `dovystream_topics`, `dovystream_partitions` | gauge | What the cluster holds |
-| `dovystream_partitions_led` | gauge | Partitions this node leads: summed over the nodes, every partition once; uneven across nodes until leadership moves |
-| `dovystream_partitions_offline` | gauge | Partitions with no known leader: anything above 0 for more than an election (a second or two) needs attention |
-| `dovystream_raft_log_bytes` | gauge | Raft log entries the node's partitions hold until their next snapshot, against `raftLogBudget` (256 MiB) |
-| `dovystream_metadata_leader` | gauge | 1 on the node that leads the metadata and coordinates groups and transactions |
-| `dovystream_consumer_group_lag{group,topic,partition}` | gauge | On the coordinator: records between a group's committed offset and the end of the partition |
+| `dovybroker_request_seconds{api}` | histogram | Time to answer each request, by API (buckets from 100 µs to 10 s): `rate(..._count)` is the request rate, `histogram_quantile` the latency percentiles |
+| `dovybroker_request_bytes_in_total{api}`, `dovybroker_request_bytes_out_total{api}` | counter | Bytes read and written, by API: `Produce` in is what producers send, `Fetch` out what consumers and followers read |
+| `dovybroker_connections`, `dovybroker_connections_accepted_total` | gauge, counter | Client connections open now, and accepted since start |
+| `dovybroker_sasl_authentication_failures_total` | counter | Authentications refused: a rise is a misconfigured client or someone guessing passwords |
+| `dovybroker_topics`, `dovybroker_partitions` | gauge | What the cluster holds |
+| `dovybroker_partitions_led` | gauge | Partitions this node leads: summed over the nodes, every partition once; uneven across nodes until leadership moves |
+| `dovybroker_partitions_offline` | gauge | Partitions with no known leader: anything above 0 for more than an election (a second or two) needs attention |
+| `dovybroker_raft_log_bytes` | gauge | Raft log entries the node's partitions hold until their next snapshot, against `raftLogBudget` (256 MiB) |
+| `dovybroker_metadata_leader` | gauge | 1 on the node that leads the metadata and coordinates groups and transactions |
+| `dovybroker_consumer_group_lag{group,topic,partition}` | gauge | On the coordinator: records between a group's committed offset and the end of the partition |
 
-Alerts worth having: `dovystream_partitions_offline > 0` for a minute; the sum of `dovystream_metadata_leader` over the nodes not 1; consumer lag growing for ten minutes; the 99th percentile of `Produce` latency above what producers' `request.timeout.ms` allows; `up == 0` for a node. *Planned:* traces in OpenTelemetry through Dovy's `otel` package, and per-topic byte rates.
+Alerts worth having: `dovybroker_partitions_offline > 0` for a minute; the sum of `dovybroker_metadata_leader` over the nodes not 1; consumer lag growing for ten minutes; the 99th percentile of `Produce` latency above what producers' `request.timeout.ms` allows; `up == 0` for a node. *Planned:* traces in OpenTelemetry through Dovy's `otel` package, and per-topic byte rates.
 
 ## Rolling upgrades (works today)
 
 **From 0.5.4, don't upgrade node by node.** Stop all nodes, then start them all on the new release, node 1 first ([why](../../release/v0.5.5-upgrading.md#check-first-a-dovy-stream-server)). From 0.5.5 on, upgrade, restart or move a node one at a time:
 
 1. Send the node `SIGTERM` (`systemctl stop`, `kubectl delete pod`, Ctrl-C). It hands the leadership of every Raft group it leads, the metadata's and each partition's, to another live replica (Raft's leadership transfer), waits until it leads nothing or `--drain-timeout` passes, closes its connections and syncs its database. Clients see `NOT_LEADER_OR_FOLLOWER`, refresh their metadata and carry on with the new leaders, with no failed request: a producer writing 5,000 records a second while one of three nodes was stopped this way saw no error, a worst latency of 0.6 s, and every record was read back. A second `SIGTERM` stops it at once.
-2. Replace the binary and start the node again with the same `--data`, `--node-id` and `--cluster`. It rejoins, catches up from the Raft logs of its groups (or a snapshot) and leads again when elections give it groups. Its replicas stay where they are as long as it is back within `--reassign-after` (30 s by default): raise it for upgrades that take longer, or the cluster starts copying its replicas elsewhere.
-3. Wait until `dovystream_partitions_offline` is 0 on every node before the next one.
+2. Replace the binary (before 0.5.7 it was named `dovy-stream`) and start the node again with the same `--data`, `--node-id` and `--cluster`. It rejoins, catches up from the Raft logs of its groups (or a snapshot) and leads again when elections give it groups. Its replicas stay where they are as long as it is back within `--reassign-after` (30 s by default): raise it for upgrades that take longer, or the cluster starts copying its replicas elsewhere.
+3. Wait until `dovybroker_partitions_offline` is 0 on every node before the next one. Nodes before 0.5.7 call it `dovystream_partitions_offline`; newer ones serve every metric under both names.
 
 Nodes of two releases run side by side while the upgrade goes through the cluster. What they exchange is Raft's messages and the commands of the metadata and partition groups, encoded with `encoding.binary`; a release adds a new command only at the end of its enum and never changes one that exists, so an older node reads every command it knows. A newer node may propose a command an older one does not know yet, so features that need one (a new kind of metadata) are used once every node runs the new release; a release that changes a stored format says so in its notes. Downgrading is upgrading to the older release the same way, as long as no feature of the newer one was used.
 
@@ -181,4 +181,4 @@ Disk: the local retention of the partitions a node holds, times their replicatio
 
 ---
 
-This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-Stream's documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-Broker's documentation.

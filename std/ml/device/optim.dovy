@@ -38,7 +38,7 @@ fun runsOf(parameters: List<DeviceParameter>): List<Run> {
 
 // A parameter no `backward` reached since the last step has a gradient of
 // zero.
-fun settleGradients(parameters: List<DeviceParameter>) {
+internal fun settleGradients(parameters: List<DeviceParameter>) {
     for p in parameters {
         if not p.gather() {
             fillWith(p.grad, 0.0)
