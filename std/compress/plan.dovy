@@ -324,6 +324,9 @@ fun addUp(
     }
     var rest: u64 = 0
     var turn = 0
+    while turn < covers.count and Int(covers[turn] >> 48) >= count {
+        turn += 1
+    }
     var i = count
     while 0 < i and i <= 4096 {
         // The places down to the next that a match covers with those before.
@@ -375,6 +378,9 @@ fun addUpBoth(
     }
     var rest: u64 = 0
     var turn = 0
+    while turn < covers.count and Int(covers[turn] >> 48) >= count {
+        turn += 1
+    }
     var i = count
     while 0 < i and i <= 4096 {
         // The places down to the next that a match covers with those before.
@@ -557,14 +563,18 @@ internal class Costs() {
     internal var lately: List<Int> = []
     internal var far: List<Int> = []
 
-    // A guess for the first part, from how often each byte comes in it.
-    internal fun guess(data: List<u8>) {
+    // A guess for the first part, from how often each byte comes in it: from
+    // one of four when it is `rough`, for the part is then planned again.
+    internal fun guess(data: List<u8>, rough: Bool) {
         let some = min(data.count, PART)
         var counts: List<Int> = []
         counts.__addCopies(8, 288)
-        for i in 0..<some {
+        let step = if rough { 4 } else { 1 }
+        var i = 0
+        while i >= 0 and i < some {
             let c = Int(data[i]) % 256
-            counts[c] = counts[c].wrappingAdd(2)
+            counts[c] = counts[c].wrappingAdd(2 * step)
+            i += step
         }
         for s in 0..<30 {
             counts[257 + s] = (some + 1024) / (3 * s + 3)
@@ -738,12 +748,15 @@ internal fun parsePlanned(
             let at = b.pos
             let had = b.count
             for turn in 1..turns {
+                // The early turns only find the prices: some of the places do.
+                let some =
+                    if turn == turns { places } else if effort.shorts { places / 2 } else { places / 4 }
                 setPrices(c, &litPrices, &lengthPrices, &distPrices)
                 if effort.shorts {
                     addUpBoth(
                         data,
                         from,
-                        places,
+                        some,
                         shorts,
                         litPrices,
                         lengthPrices,
@@ -757,7 +770,7 @@ internal fun parsePlanned(
                     addUp(
                         data,
                         from,
-                        places,
+                        some,
                         litPrices,
                         lengthPrices,
                         distPrices,
@@ -767,7 +780,7 @@ internal fun parsePlanned(
                         &plan,
                     )
                 }
-                b.pos = from + follow(at - from, places, &plan, b, &tokens)
+                b.pos = from + follow(at - from, some, &plan, b, &tokens)
                 if turn < turns {
                     tally(tokens, 0, b.count, &firsts, &seconds)
                     spread(&firsts, &seconds, lengthCodes, &newLits, &newDists)
@@ -826,7 +839,7 @@ internal fun zeros(n: Int): List<Int> {
 internal fun packPlanned(data: List<u8>, effort: Effort, out: inout List<u8>, w: Writer) {
     let b = Block()
     let costs = Costs()
-    costs.guess(data)
+    costs.guess(data, effort.turns > 1)
     var plan: Plan = noPlan()
     var rests: Rests = noRests(if effort.shorts { min(data.count, PART) + 1 } else { 0 })
     var keys: Keys = noKeys()
