@@ -10502,8 +10502,65 @@ impl<'a> BodyCk<'a> {
         self.alloc(call, ret, range)
     }
 
+    /// `spy(x)`: `x` recorded, by the function generated for its type.
+    fn spy_call(&mut self, args: &[ast::Arg], exprs: &[SyntaxNode], range: TextRange) -> ExprId {
+        if args.len() != 1 || exprs.len() != 1 || args[0].name().is_some() {
+            self.error_help(range, "`spy` takes the object to record", "write `spy(x)`".to_string());
+            for e in exprs {
+                self.expr(e, Expect::Infer);
+            }
+            return self.error_expr(range);
+        }
+        let e = self.expr(&exprs[0], Expect::Infer);
+        let ty = self.ty(e);
+        if ty == Ty::Error {
+            return self.error_expr(range);
+        }
+        let of = match self.cx.hir.adt_of(ty) {
+            Some((a, _)) if self.cx.hir.adts[a.0 as usize].kind == AdtKind::Class => {
+                Some(self.cx.hir.adts[a.0 as usize].name.clone())
+            }
+            Some(_) => None,
+            None => self.cx.hir.tys.dyn_of(ty).map(|t| self.cx.hir.traits[t.trait_.0 as usize].name.clone()),
+        };
+        let shown = self.show(ty);
+        let Some(of) = of else {
+            self.error_help(
+                range,
+                format!("`spy` wraps an object of a class or behind a trait, and this is a `{shown}`"),
+                "values and enums are data: check them directly".to_string(),
+            );
+            return self.error_expr(range);
+        };
+        let of = of.rsplit('.').next().unwrap_or(&of).to_string();
+        let found = match self.cx.lookup(self.file, &format!("__spy_{of}")) {
+            Some(Item::Func(f)) if self.cx.hir.funcs[f.0 as usize].generics.is_empty() => Some(f),
+            _ => None,
+        };
+        let Some(f) = found else {
+            self.error_help(
+                range,
+                format!("no spy is generated for `{shown}`"),
+                format!("name one of its methods in the test, as in `s.calls({of}.method)`; a generic type has no spy yet"),
+            );
+            return self.error_expr(range);
+        };
+        let def = self.cx.hir.funcs[f.0 as usize].clone();
+        self.coerce(e, def.params[0].ty);
+        self.alloc(
+            ExprKind::Call { func: f, receiver: None, args: vec![(0, e)], defaults: vec![], targs: vec![] },
+            def.ret,
+            range,
+        )
+    }
+
     fn builtin_call(&mut self, name: &str, name_range: TextRange, args: &[ast::Arg], range: TextRange) -> ExprId {
         let exprs: Vec<SyntaxNode> = args.iter().filter_map(|a| a.expr()).collect();
+        // `spy(x)` (chapter 19.7), in test builds: the function generated
+        // beside the class or the trait of `x`.
+        if name == "spy" && self.cx.tests.is_some() {
+            return self.spy_call(args, &exprs, range);
+        }
         // `wire<T>(with = [...])` (chapter 24.4): replacements for bindings.
         if (name == "wire" || name == "wireClosing")
             && args.len() == 1

@@ -170,3 +170,100 @@ pub fun assertCallOrder(groups: List<Int>...) {
 // one key for each, generated beside the declaration, which the test's
 // frame holds until the test ends.
 pub fun __stubKey<F>(): ContextKey<F> = ContextKey<F>()
+
+// ---- Doubles of classes.
+//
+// A double of a class is an object of that class. The table generated for
+// the class knows which of its objects are doubles, by their address, and
+// keeps what each recorded; every method of the class asks it first.
+
+/// What names an object in the table of its class.
+pub fun __doubleId<T>(x: T): Int = __address(x)
+
+/// The doubles of one class, with the state `S` generated for it. A state
+/// belongs to the fiber that made the double, as a plain object does.
+pub shared class DoubleTable<S>() {
+    var cells: Map<Int, ContextCell<S>> = [:]
+    // The doubles whose next call goes to the real method: a spy forwards.
+    var passing: Set<Int> = Set()
+
+    /// Makes the object `id` a double, until the test ends.
+    pub fun put(id: Int, state: S) {
+        cells[id] = ContextCell(state, if __shareable<S>() { 0 } else { __ownFiberNumber() })
+    }
+
+    /// The state of the double `id`, or null for a real object.
+    pub fun of(id: Int): S? = cells[id]?.read()
+
+    /// Whether a call on the object `id` goes to its double.
+    pub fun doubled(id: Int): Bool {
+        if cells.count == 0 {
+            return false
+        }
+        if passing.remove(id) {
+            return false
+        }
+        let cell = cells[id] ?? return false
+        return cell.read() != null
+    }
+
+    /// The next call on `id` runs the real method.
+    pub fun pass(id: Int) {
+        passing.add(id)
+    }
+
+    /// The object `id` is no double any more.
+    pub fun forget(id: Int) {
+        passing.remove(id)
+        cells.remove(id)?.clear()
+    }
+}
+
+/// Registers a double for the running test, which forgets it at its end.
+pub fun __double<S>(table: DoubleTable<S>, id: Int, state: S) {
+    let fakes = __testFakes.get() ?? fail("`mock` and `spy` make doubles for a test: they are for code that `dovy test` runs")
+    table.put(id, state)
+    fakes.onEnd({ table.forget(id) })
+}
+
+// Set while `mock<C>()` makes its object: the `init` blocks of the classes
+// built then do not run.
+lazy let __blanking: ContextKey<Bool> = ContextKey<Bool>()
+
+/// Whether an object is being made for `mock<C>()`.
+pub fun __makingBlank(): Bool = __blanking.get() ?? false
+
+/// Runs `make` as the making of a mock's object.
+pub fun __asBlank<T>(make: () -> T): T = __blanking.with(true) { make() }
+
+/// A value of `T` that holds nothing: what `mock<C>()` gives the fields of
+/// its object, which no method of a mock reads.
+pub fun __blank<T>(): T {
+    comptime if T.kind == Nullable {
+        return null
+    } else if T.name == "String" {
+        return ""
+    } else if T.name == "Bool" {
+        return false
+    } else if T.name == "List" {
+        return []
+    } else if T.name == "Map" {
+        return [:]
+    } else if T.name == "Set" {
+        return Set()
+    } else if T.name == "Bytes" {
+        return Bytes.empty()
+    } else if T.name == "Duration" {
+        return 0s
+    } else if T.name == "f64" or T.name == "f32" {
+        return 0.0
+    } else if T.name == "Char" {
+        return ' '
+    } else if T.kind == Primitive {
+        return 0
+    } else if T.kind == Value or T.kind == Class or T.kind == Tuple {
+        return T.construct { f -> __blank<f.type>() }
+    } else {
+        return fail("a mock cannot make a `${T.name}` for a field of its object: give the class a default for that field, or mock a trait instead")
+    }
+}

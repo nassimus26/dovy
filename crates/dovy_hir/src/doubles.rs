@@ -171,7 +171,7 @@ fn members_in(decl: &SyntaxNode, out: &mut Vec<Member>) {
                     ret: ty.text().to_string(),
                     property: true,
                     field: false,
-                    default: m.children_with_tokens().any(|e| e.kind() == EQ),
+                    default: m.descendants_with_tokens().any(|e| e.kind() == EQ),
                     range: m.text_range(),
                 });
             }
@@ -494,7 +494,7 @@ pub(crate) fn with_doubles(files: &[Parse], packages: &[&str]) -> Option<(Vec<Pa
     };
     for (file, parse) in files.iter().enumerate() {
         let text = parse.text();
-        if !(text.contains("mock<") || NAMING.iter().any(|n| text.contains(&format!(".{n}(")))) {
+        if !(text.contains("mock<") || text.contains("spy(") || NAMING.iter().any(|n| text.contains(&format!(".{n}(")))) {
             continue;
         }
         for call in parse.syntax().descendants().filter(|n| n.kind() == CALL_EXPR) {
@@ -529,6 +529,23 @@ pub(crate) fn with_doubles(files: &[Parse], packages: &[&str]) -> Option<(Vec<Pa
                         at,
                         format!("`mock<{name}>()` needs a trait or a class of the program, and `{name}` is not one"),
                     )),
+                }
+                continue;
+            }
+            // `spy(Type(...))`: the class made there.
+            if callee.kind() == PATH_EXPR && callee.text() == "spy" {
+                let made = child(&call, ARG_LIST)
+                    .and_then(|l| l.children().find(|n| n.kind() == ARG))
+                    .and_then(|a| a.children().next())
+                    .filter(|e| e.kind() == CALL_EXPR)
+                    .and_then(|e| e.children().next())
+                    .filter(|c| c.kind() == PATH_EXPR)
+                    .map(|c| c.text().to_string());
+                if let Some(name) = made
+                    && let Some((f, d)) = ix.type_named(name.trim(), file)
+                    && d.kind() == CLASS_DECL
+                {
+                    want(f, d, name.trim());
                 }
                 continue;
             }
@@ -610,12 +627,29 @@ pub(crate) fn with_doubles(files: &[Parse], packages: &[&str]) -> Option<(Vec<Pa
         }
     }
     let mut extra: Vec<String> = vec![String::new(); files.len()];
-    for t in targets.values() {
+    // A mock of a class needs those of what its constructor takes.
+    let mut todo: Vec<Target> = targets.into_values().collect();
+    let mut done: HashSet<(usize, String)> = HashSet::new();
+    while let Some(t) = todo.pop() {
+        if !done.insert((t.file, t.name.clone())) {
+            continue;
+        }
         let at = child(&t.node, NAME).map_or(t.node.text_range(), |n| n.text_range());
-        let made = if t.class { class_mock(&ix, t) } else { trait_mock(&ix, t) };
+        let members = ix.members(&t);
+        let mut needs = Vec::new();
+        let made = if t.class { class_mock(&ix, &t, &members, &mut needs) } else { trait_mock(&ix, &t) };
         match made {
-            Ok(text) => extra[t.file].push_str(&text),
+            Ok(text) => {
+                if t.class {
+                    class_edits(&t, &members, &mut edits[t.file]);
+                }
+                extra[t.file].push_str(&text)
+            }
             Err(message) => errors.push((t.file, at, message)),
+        }
+        for (file, node, name) in needs {
+            let class = node.kind() == CLASS_DECL;
+            todo.push(Target { file, node, name, class });
         }
     }
     let out = files
@@ -632,7 +666,145 @@ pub(crate) fn with_doubles(files: &[Parse], packages: &[&str]) -> Option<(Vec<Pa
     Some((out, errors))
 }
 
-/// What is generated for a class that a test doubles.
-fn class_mock(_ix: &Index<'_>, t: &Target) -> Result<String, String> {
-    Err(format!("`{}` is a class, and mocks of classes are not compiled yet", t.name))
+/// What `mock<C>()` gives a constructor parameter of type `ty`: a mock
+/// for a trait or a class of the program, a function that fails, and for
+/// data the prelude's `__blank`. The traits and classes it needs are
+/// added to `needs`.
+fn blank_of(ix: &Index<'_>, file: usize, ty: &SyntaxNode, needs: &mut Vec<(usize, SyntaxNode, String)>) -> String {
+    let text = ty.text().to_string();
+    match ty.kind() {
+        NULLABLE_TYPE => "null".into(),
+        FUN_TYPE => {
+            // The parameters of the function type, as `_` each.
+            let inner = ty.children().filter(|n| is_type_node(n.kind())).count().saturating_sub(1);
+            let names: Vec<String> = (0..inner).map(|_| "_".to_string()).collect();
+            let head = if names.is_empty() { String::new() } else { format!("{} -> ", names.join(", ")) };
+            format!("{{ {head}fail(\"a function of a mock's object was called\") }}")
+        }
+        ANY_TYPE | DYN_TYPE | SOME_TYPE | PATH_TYPE => {
+            let path = if ty.kind() == PATH_TYPE { Some(ty.clone()) } else { ty.children().find(|n| n.kind() == PATH_TYPE) };
+            if let Some((prefix, name, targs)) = path.as_ref().and_then(path_parts)
+                && let Some((f, d)) = ix.type_named(&name, file)
+                && (d.kind() == TRAIT_DECL || (d.kind() == CLASS_DECL && child(&d, TYPE_PARAMS).is_none()))
+                && f + 1 != ix.files.len()
+            {
+                needs.push((f, d, name.clone()));
+                return format!("{prefix}__Mock{name}{targs}(true)");
+            }
+            format!("__blank<{text}>()")
+        }
+        _ => format!("__blank<{text}>()"),
+    }
+}
+
+/// The edits that make the members of a class ask whether their object is
+/// a double, on the line of each member's body: lines keep their numbers.
+fn class_edits(t: &Target, members: &[Member], edits: &mut Vec<(TextRange, String)>) {
+    let name = &t.name;
+    let cond = format!("__doubles_{name}.doubled(__doubleId(self))");
+    let Some(body) = child(&t.node, BODY) else { return };
+    let at = |r: dovy_syntax::TextSize| TextRange::new(r, r);
+    for m in body.children() {
+        match m.kind() {
+            INIT_BLOCK => {
+                let Some(b) = child(&m, BLOCK) else { continue };
+                let (Some(open), Some(close)) = (
+                    b.children_with_tokens().find(|e| e.kind() == L_BRACE),
+                    b.children_with_tokens().filter(|e| e.kind() == R_BRACE).last(),
+                ) else {
+                    continue;
+                };
+                edits.push((at(open.text_range().end()), " if not __makingBlank() {".into()));
+                edits.push((at(close.text_range().start()), "} ".into()));
+            }
+            FUN_DECL | PROPERTY => {
+                let Some(member) = members.iter().find(|x| x.range == m.text_range()) else { continue };
+                let n = &member.name;
+                let call =
+                    if member.property { format!("self.__dbl_{n}()") } else { format!("self.__dbl_{n}({})", passed(member)) };
+                if m.kind() == PROPERTY {
+                    // `get x: T = expr`.
+                    let Some(eq) = m.descendants_with_tokens().find(|e| e.kind() == EQ) else { continue };
+                    edits.push((at(eq.text_range().end()), format!(" if {cond} {{ {call} }} else {{")));
+                    edits.push((at(m.text_range().end()), " }".into()));
+                    continue;
+                }
+                let Some(fb) = child(&m, FUN_BODY) else { continue };
+                if let Some(eq) = fb.children_with_tokens().find(|e| e.kind() == EQ) {
+                    edits.push((at(eq.text_range().end()), format!(" if {cond} {{ {call} }} else {{")));
+                    edits.push((at(fb.text_range().end()), " }".into()));
+                } else if let Some(b) = child(&fb, BLOCK)
+                    && let (Some(open), Some(close)) = (
+                        b.children_with_tokens().find(|e| e.kind() == L_BRACE),
+                        b.children_with_tokens().filter(|e| e.kind() == R_BRACE).last(),
+                    )
+                {
+                    edits.push((at(open.text_range().end()), format!(" if {cond} {{ return {call} }} else {{")));
+                    edits.push((at(close.text_range().start()), "} ".into()));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// What is generated for a class that a test doubles: the value recording
+/// each member's calls, the state of one double, the table of the class's
+/// doubles, the members that stub and read them, and the functions behind
+/// `mock<C>()` and `spy(x)`.
+fn class_mock(
+    ix: &Index<'_>,
+    t: &Target,
+    members: &[Member],
+    needs: &mut Vec<(usize, SyntaxNode, String)>,
+) -> Result<String, String> {
+    let name = &t.name;
+    if child(&t.node, TYPE_PARAMS).is_some() {
+        return Err(format!("`{name}` is a generic class, and doubles of generic classes are not compiled yet"));
+    }
+    let vis = visibility(&t.node);
+    let mut records = String::new();
+    let mut fields = String::new();
+    let mut body = String::new();
+    for m in members {
+        let n = &m.name;
+        let record = format!("__Call_{name}_{n}");
+        records.push_str(&record_decl(&vis, name, "", m));
+        fields.push_str(&format!(
+            "    pub let d_{n}: MethodDouble<{record}, {ret}> = MethodDouble<{record}, {ret}>(core, \"{name}.{n}\")\n",
+            ret = m.ret
+        ));
+        let names: Vec<&str> = m.params.iter().map(|p| p.name.as_str()).collect();
+        let real = if m.property {
+            format!("        if __s.core.spying {{\n            __doubles_{name}.pass(__doubleId(self))\n            return self.{n}\n        }}\n")
+        } else {
+            format!(
+                "        if __s.core.spying {{\n            __doubles_{name}.pass(__doubleId(self))\n            return self.{n}({})\n        }}\n",
+                passed(m)
+            )
+        };
+        body.push_str(&format!(
+            "    fun __dbl_{n}({}): {} {{\n        let __s = __state()\n        let __c = {record}({})\n        let __f = __s.d_{n}.enter(__c, \"$__c\")\n        if __f != null {{\n            return __f(__c)\n        }}\n{}    }}\n",
+            header(m),
+            m.ret,
+            names.join(", "),
+            unanswered(name, m, "__s.core", &real)
+        ));
+        body.push_str(&naming_members(name, m, &record, &format!("__state().d_{n}")));
+    }
+    // The constructor's parameters without a default, each given a blank.
+    let mut blanks = Vec::new();
+    if let Some(h) = child(&t.node, HEADER) {
+        for f in h.children().filter(|n| matches!(n.kind(), FIELD | PARAM)) {
+            if f.children_with_tokens().any(|e| e.kind() == EQ) {
+                continue;
+            }
+            let (Some(fname), Some(ty)) = (name_of(&f), f.children().find(|n| is_type_node(n.kind()))) else { continue };
+            blanks.push(format!("{fname} = {}", blank_of(ix, t.file, &ty, needs)));
+        }
+    }
+    Ok(format!(
+        "\n// Generated for the doubles of `{name}` (chapter 19.7).\n{records}class __State_{name}(pub kept: {name}, relaxed: Bool, spying: Bool) {{\n    pub let core: MockCore = MockCore(\"{name}\", relaxed, spying)\n{fields}}}\nlazy let __doubles_{name}: DoubleTable<__State_{name}> = DoubleTable<__State_{name}>()\nextend {name} {{\n    fun __state(): __State_{name} = __doubles_{name}.of(__doubleId(self)) ?? fail(\"this `{name}` is neither a mock nor a spy: make one with `mock<{name}>()` or `spy(x)`\")\n{body}    pub fun calls(): List<MockCall> = __state().core.calls()\n    pub fun assertNoOtherCalls() {{\n        __state().core.assertNoOtherCalls()\n    }}\n}}\n{vis}fun __Mock{name}(relaxed: Bool = false): {name} {{\n    let made = __asBlank<{name}>({{ {name}({}) }})\n    __double<__State_{name}>(__doubles_{name}, __doubleId(made), __State_{name}(made, relaxed, false))\n    return made\n}}\n{vis}fun __spy_{name}(real: {name}): {name} {{\n    __double<__State_{name}>(__doubles_{name}, __doubleId(real), __State_{name}(real, false, true))\n    return real\n}}\n",
+        blanks.join(", ")
+    ))
 }
