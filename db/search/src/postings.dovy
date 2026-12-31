@@ -17,7 +17,7 @@ internal const BLOCK_DOCS: Int = 128
 internal fun putInt(out: ByteBuffer, n: Int) {
     var v = n
     while v >= 128 or v < 0 {
-        out.add(u8((v & 127) | 128))
+        out.add(u8.wrapping(v | 128))
         v = (v >> 7) & 0x1FFFFFFFFFFFFFF
     }
     out.add(u8(v))
@@ -87,9 +87,10 @@ internal class Postings() {
     // The postings by document: segments overlap, so lists read one after
     // the other need it.
     internal fun sorted(): Postings {
+        let ids = docs
         var ordered = true
-        for i in 1..<max(1, docs.count) {
-            if docs[i] < docs[i - 1] {
+        for i in 1..<ids.count {
+            if ids[i] < ids[i - 1] {
                 ordered = false
                 break
             }
@@ -97,15 +98,12 @@ internal class Postings() {
         if ordered {
             return self
         }
-        var order = List<(Int, Int)>()
-        for i in 0..<docs.count {
-            order.add((docs[i], i))
-        }
-        order.sortWith({ a, b -> if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { 0 } })
+        var order = ids.indexed()
+        order.sortWith({ a, b -> if a.1 < b.1 { -1 } else if a.1 > b.1 { 1 } else { 0 } })
         let out = Postings()
         let placed = positions.count == docs.count
-        for (_, i) in order {
-            out.docs.add(docs[i])
+        for (i, doc) in order {
+            out.docs.add(doc)
             out.versions.add(versions[i])
             out.freqs.add(freqs[i])
             out.lengths.add(lengths[i])
@@ -118,44 +116,53 @@ internal class Postings() {
     }
 
     // The block of the postings from `from` to `to` (excluded).
-    internal fun encode(from: Int, to: Int): Bytes {
+    internal fun encode(from: Int, to: Int): Bytes
+        requires 0 <= from and from <= to
+    {
+        let (ids, vers, tfs) = (docs, versions, freqs)
+        let (sizes, places, marks) = (lengths, positions, weights)
+        // Every posting has all its parts: tested once here, for all reads.
+        require(to <= ids.count and to <= vers.count and to <= tfs.count)
+        require(to <= sizes.count and to <= places.count and to <= marks.count)
         let out = ByteBuffer()
         putInt(out, to - from)
         var last = 0
         var versioned = false
         var weighed = false
         for i in from..<to {
-            if not weights[i].isEmpty {
+            if not marks[i].isEmpty {
                 weighed = true
             }
-            putInt(out, docs[i] - last)
-            last = docs[i]
-            if versions[i] != 0 {
+            let doc = ids[i]
+            putInt(out, doc - last)
+            last = doc
+            if vers[i] != 0 {
                 versioned = true
             }
         }
         out.add(u8((if versioned { 1 } else { 0 }) | (if weighed { 2 } else { 0 })))
         if versioned {
             for i in from..<to {
-                putInt(out, versions[i])
+                putInt(out, vers[i])
             }
         }
         for i in from..<to {
-            putInt(out, freqs[i])
+            putInt(out, tfs[i])
         }
         for i in from..<to {
-            putInt(out, lengths[i])
+            putInt(out, sizes[i])
         }
         if weighed {
             for i in from..<to {
-                for j in 0..<freqs[i] {
-                    out.add(u8(if weights[i].isEmpty { 0 } else { weights[i][j] }))
+                let of = marks[i]
+                for j in 0..<tfs[i] {
+                    out.add(u8(if of.isEmpty { 0 } else { of[j] }))
                 }
             }
         }
         for i in from..<to {
             var p = 0
-            for x in positions[i] {
+            for x in places[i] {
                 putInt(out, x - p)
                 p = x
             }

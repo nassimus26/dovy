@@ -11,7 +11,7 @@
 import dovydb.*
 
 // What each count of places adds to a rank when all weigh D.
-internal class PlainSums(internal let w: List<f64>) {
+internal class PlainSums(internal let w: Weights) {
     internal var sums = List<f64>()
 
     internal fun of(n: Int): f64 {
@@ -27,7 +27,7 @@ internal class PlainSums(internal let w: List<f64>) {
 }
 
 // Reads blocks of postings for the rows `ids`, which are in order.
-internal class RankReader(internal let ids: List<Int>, internal let dead: Map<Int, Int>, internal let plain: PlainSums, internal let w: List<f64>) {
+internal class RankReader(internal let ids: List<Int>, internal let dead: Map<Int, Int>, internal let plain: PlainSums, internal let w: Weights) {
     internal var sums = List<f64>()
     internal var lengths = List<Int>()
     // The lexemes of each row, when a rank needs their places.
@@ -42,7 +42,7 @@ internal class RankReader(internal let ids: List<Int>, internal let dead: Map<In
         var low = 0
         var high = ids.count
         while low < high {
-            let mid = (low + high) / 2
+            let mid = low + (high - low) / 2
             if ids[mid] < doc {
                 low = mid + 1
             } else {
@@ -141,7 +141,7 @@ extend SearchIndex {
     // The rank of each row of `ids`, in single precision; `cover` for
     // `ts_rank_cd`. The normalizations that count distinct lexemes (8 and
     // 16) cannot be told from postings.
-    internal fun ranksOf(kv: any Kv, ids: List<Int>, w: List<f64>, asked: Asked, method: Int, cover: Bool): Result<List<f64>, DbError> {
+    internal fun ranksOf(kv: any Kv, ids: List<Int>, w: Weights, asked: Asked, method: Int, cover: Bool): Result<List<f64>, DbError> {
         let placed = cover or asked.together
         let plain = PlainSums(w)
         let r = RankReader(ids, Map(), plain, w)

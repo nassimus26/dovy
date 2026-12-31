@@ -102,7 +102,9 @@ extend SearchIndex {
 
 // Which of a field's tokens a query's steps match. Steps of no weight are
 // filters and what `not` holds.
-internal fun hitsIn(tokens: List<Token>, field: Int, steps: List<Step>): List<Bool> {
+internal fun hitsIn(tokens: List<Token>, field: Int, steps: List<Step>): List<Bool>
+    ensures result.count == tokens.count
+{
     var hit = tokens.map { false }
     var at = Map<String, List<Int>>()
     for (i, t) in tokens.indexed() {
@@ -172,7 +174,9 @@ internal fun hitsIn(tokens: List<Token>, field: Int, steps: List<Step>): List<Bo
     return hit
 }
 
-internal fun marked(text: String, tokens: List<Token>, hit: List<Bool>, style: Highlight): String {
+internal fun marked(text: String, tokens: List<Token>, hit: List<Bool>, style: Highlight): String
+    requires hit.count == tokens.count
+{
     let b = text.bytes()
     if style.words <= 0 {
         return piece(b, tokens, hit, 0, tokens.count, 0, b.count, style)
@@ -184,8 +188,9 @@ internal fun marked(text: String, tokens: List<Token>, hit: List<Bool>, style: H
     // The token after the last one less than `words` words past `i`: words
     // left out of the index count too.
     fun past(i: Int): Int {
+        let end = tokens[i].position + style.words
         var j = i
-        while j < tokens.count and tokens[j].position < tokens[i].position + style.words {
+        while j < tokens.count and tokens[j].position < end {
             j += 1
         }
         return j
@@ -259,7 +264,9 @@ internal fun piece(
     from: Int,
     to: Int,
     style: Highlight,
-): String {
+): String
+    requires hit.count == tokens.count and 0 <= low and high <= tokens.count
+{
     let out = ByteBuffer()
     var at = from
     for i in low..<high {

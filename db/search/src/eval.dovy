@@ -89,48 +89,55 @@ internal class Found(internal var docs: List<Int> = [], internal var scores: Lis
         if o.docs.isEmpty {
             return self
         }
+        let (left, had) = (docs, scores)
+        let (right, more) = (o.docs, o.scores)
+        // Every document has its score: tested once here, for all reads.
+        require(left.count == had.count and right.count == more.count)
         let out = Found()
         var i = 0
         var j = 0
-        while i < docs.count and j < o.docs.count {
-            let a = docs[i]
-            let b = o.docs[j]
+        while i < left.count and j < right.count {
+            let a = left[i]
+            let b = right[j]
             if a < b {
-                out.add(a, scores[i])
+                out.add(a, had[i])
                 i += 1
             } else if b < a {
-                out.add(b, o.scores[j])
+                out.add(b, more[j])
                 j += 1
             } else {
-                out.add(a, scores[i] + o.scores[j])
+                out.add(a, had[i] + more[j])
                 i += 1
                 j += 1
             }
         }
-        while i < docs.count {
-            out.add(docs[i], scores[i])
+        while i < left.count {
+            out.add(left[i], had[i])
             i += 1
         }
-        while j < o.docs.count {
-            out.add(o.docs[j], o.scores[j])
+        while j < right.count {
+            out.add(right[j], more[j])
             j += 1
         }
         return out
     }
 
     internal fun intersect(o: Found): Found {
+        let (left, had) = (docs, scores)
+        let (right, more) = (o.docs, o.scores)
+        require(left.count == had.count and right.count == more.count)
         let out = Found()
         var i = 0
         var j = 0
-        while i < docs.count and j < o.docs.count {
-            let a = docs[i]
-            let b = o.docs[j]
+        while i < left.count and j < right.count {
+            let a = left[i]
+            let b = right[j]
             if a < b {
                 i += 1
             } else if b < a {
                 j += 1
             } else {
-                out.add(a, scores[i] + o.scores[j])
+                out.add(a, had[i] + more[j])
                 i += 1
                 j += 1
             }
@@ -139,14 +146,18 @@ internal class Found(internal var docs: List<Int> = [], internal var scores: Lis
     }
 
     internal fun minus(o: Found): Found {
+        let (left, had) = (docs, scores)
+        let right = o.docs
+        require(left.count == had.count)
         let out = Found()
         var j = 0
-        for i in 0..<docs.count {
-            while j < o.docs.count and o.docs[j] < docs[i] {
+        for i in 0..<left.count {
+            let doc = left[i]
+            while j < right.count and right[j] < doc {
                 j += 1
             }
-            if j >= o.docs.count or o.docs[j] != docs[i] {
-                out.add(docs[i], scores[i])
+            if j >= right.count or right[j] != doc {
+                out.add(doc, had[i])
             }
         }
         return out
@@ -155,12 +166,11 @@ internal class Found(internal var docs: List<Int> = [], internal var scores: Lis
 
 // How often a phrase stands in a document, given its terms' positions
 // there: a match counts 1/(1 + how far from exact).
-internal fun phraseFrequency(lists: List<List<Int>>, offsets: List<Int>, slop: Int): f64 {
+internal fun phraseFrequency(lists: List<List<Int>>, offsets: List<Int>, slop: Int): f64
+    requires lists.count > 0 and offsets.count == lists.count
+{
     let n = lists.count
-    var at = List<Int>()
-    for _ in lists {
-        at.add(0)
-    }
+    var at = lists.map { _ -> 0 }
     var total = 0.0
     while true {
         // The spread of the terms' positions, each moved back by its
