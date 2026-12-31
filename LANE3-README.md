@@ -73,7 +73,7 @@ The rows with 9 runs are too noisy to read as gains. A first round of 9 runs sho
 
 **`robustness`:** the default run of 3,000 mutated programs took 702 s with the machine fully loaded, over its limit of 600, and one input of `pathological_input_is_rejected_quickly` went over its 10 s in another loaded run. With the machine to itself, the second passes, in the same time as on `perf-base` (12 s each). For the first, 200 mutations take 40 s on `perf-base` and 41 on this branch, so 3,000 take about 600 s on this machine with or without this work. The full run was not repeated, and no input broke the compiler.
 
-The two conformance runs, `selfhost_mir`, `selfhost_llvm` and the unit tests ran before the last change to the compiler, which only ends a search sooner. After it, `selfhost_lower` was run again, and the MIR of the conformance programs is being compared with that of the tested build (802 of 1106 done, all the same).
+The two conformance runs, `selfhost_mir`, `selfhost_llvm` and the unit tests ran before the last change to the compiler, which only ends a search sooner. After it, `selfhost_lower` was run again, and the MIR of all 1,106 conformance programs is the same as that of the tested build.
 
 Not run: the mixed conformance suite, the other selfhost tests, macOS, Windows and Arm.
 
