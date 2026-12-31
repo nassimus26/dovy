@@ -16,3 +16,7 @@ ui = { path = "../core" }
 
 # The Vulkan loader (libvulkan.so.1) is opened at run time, not linked: a
 # program built with this package starts where there is no Vulkan.
+
+# Each condition is proved, or its function says why it is checked.
+[lints]
+unproved-condition = "deny"

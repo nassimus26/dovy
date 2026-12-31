@@ -43,6 +43,9 @@ pub value KnownTest(
     internal facts: List<(String, Int)>,
     internal written: Bool,
 ) {
+    // Whether it has one answer.
+    internal fun isTold(): Bool = verdict != OPEN
+
     internal fun moved(delta: Int): KnownTest =
         KnownTest(
             start + delta,
@@ -124,6 +127,9 @@ extend BodyCk {
 }
 
 extend FactFlow {
+    // Whether what is proved is listed, and what is not.
+    internal fun reports(): Bool = not anyBuild and ck.reports()
+
     // Whether the test read here is noted.
     fun notes(): Bool = tests.wanted and trying == 0 and st.live and not st.idle
 
@@ -240,6 +246,23 @@ extend FactFlow {
             let same = tests.found.filter { t -> t.start == was.start and t.end == was.end }
             if not same.isEmpty and same.all({ t -> t.verdict == same[0].verdict }) {
                 body.tested[i] = same[0]
+            }
+        }
+    }
+
+    // Of the answers told, keeps those that this reading gives too, in which
+    // no `const` has a value. What this build proved is still settled.
+    internal fun meetAnswers() {
+        for i in 0..<body.tested.count {
+            let was = body.tested[i]
+            if was.verdict == OPEN {
+                continue
+            }
+            let same = tests.found.filter { t -> t.start == was.start and t.end == was.end }
+            if not same.isEmpty and same.all({ t -> t.verdict == was.verdict }) {
+                body.tested[i] = same[0]
+            } else {
+                body.tested[i] = KnownTest(was.start, was.end, was.kind, OPEN, [], false)
             }
         }
     }

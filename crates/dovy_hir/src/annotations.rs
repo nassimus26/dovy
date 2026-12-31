@@ -429,7 +429,9 @@ pub(crate) fn plain_or_wraps(cx: &Cx, file: usize, decl: &SyntaxNode) -> bool {
 }
 
 fn all_checked(cx: &Cx, file: usize, decl: &SyntaxNode, wraps: bool) -> bool {
-    decl.children().filter(|n| n.kind() == ANNOTATION).all(|a| {
+    // `@When` says which builds have the function, and nothing of its calls.
+    let acts = |n: &SyntaxNode| n.kind() == ANNOTATION && crate::named::annotation_name(n) != "When";
+    decl.children().filter(acts).all(|a| {
         part_of(cx, file, &a).is_some_and(|ann| {
             if wraps && crate::wrap::wraps(cx, ann) {
                 return true;

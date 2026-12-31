@@ -518,7 +518,7 @@ internal class WlClipboard(internal var wl: Wayland) : Clipboard {
 }
 
 // An object argument of an event, or null.
-internal fun argObject(args: Ptr<u8>, i: Int): Ptr<u8>? = unsafe { args.offset(i * 8).cast<Ptr<u8>?>().read() }
+internal fun argObject(args: Ptr<u8>, i: ArgAt): Ptr<u8>? = unsafe { args.offset(i * 8).cast<Ptr<u8>?>().read() }
 
 // Whether `a` and `b` are the same object.
 internal fun same(a: Ptr<u8>?, b: Ptr<u8>?): Bool {

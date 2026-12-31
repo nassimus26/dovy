@@ -45,6 +45,7 @@ test "a Metal device opens and builds the UI pipeline; an empty frame is white" 
 // differ, and the largest difference of a channel.
 class Difference(var pixels: Int = 0, var most: Int = 0) {}
 
+@Suppress("unproved-condition") // Checked: sizes, places and counts of a test's own.
 fun compare(gpu: Image, cpu: Image): Difference {
     let d = Difference()
     let a = gpu.rgba()
@@ -67,6 +68,7 @@ fun compare(gpu: Image, cpu: Image): Difference {
 }
 
 // The GPU's drawing of `ops`, `w` by `h` dp at `scale`.
+@Suppress("unproved-condition") // Checked: sizes, places and counts of a test's own.
 fun gpuDrawing(gpu: Gpu, r: Renderer, ops: List<Op>, w: Int, h: Int, scale: f32): Image {
     let t = Target.open(gpu, Int((f32(w) * scale).ceil()), Int((f32(h) * scale).ceil())).ok() ?? fail("no target")
     match r.draw(t, ops, scale) {
@@ -119,7 +121,7 @@ test "rounded rectangles, outlines, shadows, polygons and icons on the GPU are t
         // round to the other side, most often where contours overlap
         // (an icon's strokes, a shadow's layers).
         assert(d.most <= 1)
-        assert(d.pixels * 100 <= g.width * g.height)
+        assert(f64(d.pixels) * 100 <= f64(g.width * g.height))
     }
     // A rounded rectangle alone: no pixel differs.
     let one = [Op.Round(Rect(30.5, 90.25, 60, 30), 15, Color(66, 133, 244, 255))]
@@ -150,6 +152,7 @@ test "text on the GPU, from the glyph atlas, is the reference rasterizer's pixel
 }
 
 // A picture with colour, transparency and sharp edges to scale.
+@Suppress("unproved-condition") // Checked: sizes, places and counts of a test's own.
 fun checker(w: Int, h: Int): Image {
     var px: List<u8> = []
     for y in 0..<h {

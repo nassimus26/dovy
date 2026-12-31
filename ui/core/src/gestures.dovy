@@ -94,7 +94,7 @@ internal fun gestureCallbacksOf(m: Modifier): Gestures? {
 
 extend Window {
     // The element at (x, y) or around it whose gestures `takes` accepts.
-    internal fun gestureTargetAt(x: f32, y: f32, takes: (Gestures) -> Bool): u32 {
+    internal fun gestureTargetAt(x: f32, y: f32, takes: (Gestures) -> Bool): Element {
         if gestureCallbacks.isEmpty {
             return 0
         }
@@ -104,7 +104,7 @@ extend Window {
             if g != null and takes(g) and isEnabled(c) and reachable(c) {
                 return c
             }
-            c = arena.parent[Int(c)]
+            c = arena.parent(c)
         }
         return 0
     }
@@ -117,7 +117,7 @@ extend Window {
         if p.phase == GesturePhase.Ended or p.phase == GesturePhase.Cancelled {
             pinchTarget = 0
         }
-        if at == 0 or arena.kind[Int(at)] == 0 {
+        if at == 0 or arena.kind(at) == 0 {
             return
         }
         let g = gestureCallbacks[at] ?? return
@@ -133,7 +133,7 @@ extend Window {
         if p.phase == GesturePhase.Ended or p.phase == GesturePhase.Cancelled {
             panTarget = 0
         }
-        if at == 0 or arena.kind[Int(at)] == 0 {
+        if at == 0 or arena.kind(at) == 0 {
             return
         }
         let g = gestureCallbacks[at] ?? return
@@ -156,7 +156,7 @@ extend Window {
         if phase == PointerPhase.Up {
             pointerCapture = 0
         }
-        if at == 0 or arena.kind[Int(at)] == 0 {
+        if at == 0 or arena.kind(at) == 0 {
             return
         }
         let g = gestureCallbacks[at] ?? return
@@ -192,7 +192,7 @@ extend Window {
                     return true
                 }
             }
-            c = arena.parent[Int(c)]
+            c = arena.parent(c)
         }
         return false
     }

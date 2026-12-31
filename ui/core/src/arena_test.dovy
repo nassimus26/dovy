@@ -21,5 +21,5 @@ test "children keep their order through inserts and detaches" {
     a.release(z)
     let w = a.alloc(3, 0, 0)
     assert(w == z)
-    assert(a.gen[Int(w)] == 2)
+    assert(a.gen(w) == 2)
 }

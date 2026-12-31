@@ -61,7 +61,7 @@ extend Window {
                 // A click outside the open popups closes them, and does
                 // nothing else; on a popup's own control it toggles it.
                 if not openPopups().isEmpty and popupAt(x, y) == 0 {
-                    let owner = t != 0 and arena.kind[Int(t)] == K_CONTROL and controls.get(arena.props[Int(t)]).style >= C_SELECT
+                    let owner = t != 0 and arena.kind(t) == K_CONTROL and controls.get(arena.props(t)).style >= C_SELECT
                     if not owner {
                         dismissPopups()
                         return
@@ -72,7 +72,7 @@ extend Window {
                     if isFocusable(t) {
                         focusElement(t, false)
                     }
-                    if arena.kind[Int(t)] == K_FIELD {
+                    if arena.kind(t) == K_FIELD {
                         self.fieldPointer(t, x, y, false)
                     }
                     self.dragTo(t, x)
@@ -90,10 +90,10 @@ extend Window {
                 if over != hovered {
                     hovered = over
                     hoverSince = clock
-                    repaints += 1
+                    needsPaint()
                 }
                 if pressed != 0 {
-                    if arena.kind[Int(pressed)] == K_FIELD {
+                    if arena.kind(pressed) == K_FIELD {
                         self.fieldPointer(pressed, x, y, true)
                     }
                     self.dragTo(pressed, x)
@@ -121,7 +121,7 @@ extend Window {
                 }
                 var c = self.hitAt(root, x, y)
                 while c != 0 {
-                    let k = arena.kind[Int(c)]
+                    let k = arena.kind(c)
                     if k == K_FIELD and self.wheelField(c, dy) {
                         return
                     }
@@ -129,10 +129,10 @@ extend Window {
                         scrollElementBy(c, dy)
                         buildNow()
                         // Rebuilt outside a frame: the shells draw again.
-                        repaints += 1
+                        needsPaint()
                         return
                     }
-                    c = arena.parent[Int(c)]
+                    c = arena.parent(c)
                 }
             }
             KeyDown(key, mods) -> {
@@ -160,15 +160,15 @@ extend Window {
         }
     }
 
-    internal fun isSlider(e: u32): Bool =
-        arena.kind[Int(e)] == K_CONTROL and controls.get(arena.props[Int(e)]).style == C_SLIDER
+    internal fun isSlider(e: Element): Bool =
+        arena.kind(e) == K_CONTROL and controls.get(arena.props(e)).style == C_SLIDER
 
     // A slider follows the pointer while pressed.
-    internal fun dragTo(e: u32, x: f32) {
+    internal fun dragTo(e: Element, x: f32) {
         if not self.isSlider(e) or not isEnabled(e) {
             return
         }
-        let p = controls.get(arena.props[Int(e)])
+        let p = controls.get(arena.props(e))
         let b = boundsOf(e)
         let usable = max(b.w - 16, 1)
         var t = f64(clamp((x - b.x - 8) / usable, 0, 1))
@@ -180,22 +180,22 @@ extend Window {
 
     /// The element a pointer at (x, y) acts on: the innermost element
     /// there that takes focus or presses, or 0.
-    pub fun targetAt(x: f32, y: f32): u32 {
+    pub fun targetAt(x: f32, y: f32): Element {
         let pop = popupAt(x, y)
         var c = if pop != 0 then self.hitAt(pop, x, y) else self.hitAt(root, x, y)
         while c != 0 {
-            let k = arena.kind[Int(c)]
+            let k = arena.kind(c)
             if isFocusable(c) or k == K_BUTTON or k == K_CHECK or k == K_CONTROL {
                 return if reachable(c) then c else 0
             }
-            c = arena.parent[Int(c)]
+            c = arena.parent(c)
         }
         return 0
     }
 
     // The innermost shown element under (x, y) at or below `e`: later
     // children are drawn on top, so they are asked first.
-    internal fun hitAt(e: u32, x: f32, y: f32): u32 {
+    internal fun hitAt(e: Element, x: f32, y: f32): Element {
         if e == 0 or isHidden(e) {
             return 0
         }
@@ -203,11 +203,11 @@ extend Window {
         if e != root and (x < b.x or y < b.y or x >= b.x + b.w or y >= b.y + b.h) {
             return 0
         }
-        var kids: List<u32> = []
-        var c = arena.first[Int(e)]
+        var kids: List<Element> = []
+        var c: Element = arena.first(e)
         while c != 0 {
             kids.add(c)
-            c = arena.next[Int(c)]
+            c = arena.next(c)
         }
         var i = kids.count - 1
         while i >= 0 {

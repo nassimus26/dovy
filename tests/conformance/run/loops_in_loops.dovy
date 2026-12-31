@@ -162,6 +162,53 @@ fun again(at: List<Int>): List<Int> {
     return xs
 }
 
+// The same in a `while`, counted up and counted down.
+fun againWhile(at: List<Int>): List<Int> {
+    var xs: List<Int> = List.generate(at.count) { 0 }
+    var j = 1
+    while j < at.count {
+        xs[j] = xs[j - 1] + 1
+        xs[at[j]] = 100 * j
+        j += 1
+    }
+    return xs
+}
+
+// With the count read once, before the loop.
+fun againCounted(at: List<Int>): List<Int> {
+    var xs: List<Int> = List.generate(at.count) { 0 }
+    let n = at.count
+    var j = 1
+    while j < n {
+        xs[j] = xs[j - 1] + 1
+        xs[at[j]] = 100 * j
+        j += 1
+    }
+    return xs
+}
+
+fun againDown(at: List<Int>): List<Int> {
+    var xs: List<Int> = List.generate(at.count) { 0 }
+    var j = at.count - 2
+    while j >= 0 {
+        xs[j] = xs[j + 1] + 1
+        xs[at[j]] = 100 * j
+        j -= 1
+    }
+    return xs
+}
+
+// The second write lands on the element the next turn reads, in a list
+// that the caller lent.
+fun againLent(xs: inout List<Int>, by: Int) {
+    var j = 1
+    while j < xs.count {
+        xs[j] = xs[j - 1] + 1
+        xs[(j / by) * by] = 100 * j
+        j += 1
+    }
+}
+
 fun main() {
     for n in [1, 2, 4, 32] {
         var re: List<f64> = List.generate(n) { f64(it % 7) - 2.0 }
@@ -185,6 +232,14 @@ fun main() {
     print("${trying { far(0, xs, it) }} ${trying { far(1, xs, it) }} ${trying { far(2, xs, it) }} ${trying { far(-1, xs, it) }} ${trying { far(9223372036854775800, xs, it) }} ${trying { far(-9223372036854775807, xs, it) }}")
     print("${moving()} ${turned(9)} ${turned(1)} ${turned(0)}")
     print("${again([0, 0, 2, 0, 4, 0, 6, 0])}")
+    print("${againWhile([0, 0, 2, 0, 4, 0, 6, 0])} ${againWhile([])} ${againWhile([0])}")
+    print("${againCounted([0, 0, 2, 0, 4, 0, 6, 0])}")
+    print("${againDown([7, 1, 2, 7, 4, 7, 6, 0])}")
+    var zs = [0, 0, 0, 0, 0, 0, 0]
+    againLent(&zs, 2)
+    print(zs)
+    againLent(&zs, 1)
+    print(zs)
     var ys = [1, 2, 3, 4]
     outside(&ys, 0)
     print(ys)

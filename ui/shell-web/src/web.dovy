@@ -12,7 +12,7 @@
 // window per tab, over a WebSocket; `prerender` writes a page that shows the first
 // frame and its DOM before any script runs.
 
-import ui.{Window, InputEvent, Key, KeyMods, InspectNode, Handle, Role, FrameWork, Image, Device, PointerKind, Rect, FramePacer, Dropped, Insets, TextModel}
+import ui.{Window, InputEvent, Key, KeyMods, InspectNode, Handle, Role, FrameWork, Image, Device, PointerKind, Rect, FramePacer, Dropped, Insets, TextModel, ImageSide}
 import http.{Server, Router, WebSocket, WsMessage, HttpError, Response, Listening, base64Encode}
 import json
 import json.{JsonValue}
@@ -205,7 +205,8 @@ pub fun quoted(s: String): String {
                 if Int(c) < 0x20 {
                     out.append("\\u00")
                     out.append(if Int(c) < 0x10 then "0" else "1")
-                    out.appendChar("0123456789abcdef".chars().toList()[Int(c) % 16])
+                    let digit = Int(c) & 15
+                    out.appendChar(Char(if digit < 10 then 48 + digit else 87 + digit))
                 } else {
                     out.appendChar(c)
                 }
@@ -361,7 +362,7 @@ internal fun putOp(n: DomNode, corner: (f32, f32)): String {
 /// A frame for the page: the 32-byte header (kind 1, the whole frame's
 /// width and height, the box `x`, `y`, `w`, `h` drawn, `scale` times 100,
 /// all little-endian 32-bit), then the box's RGBA rows.
-pub fun frameMessage(img: Image, x: Int, y: Int, w: Int, h: Int, scale: f32): Bytes {
+pub fun frameMessage(img: Image, x: ImageSide, y: ImageSide, w: ImageSide, h: ImageSide, scale: f32): Bytes {
     let px = img.rgba()
     let out = ByteBuffer()
     for v in [1, img.width, img.height, x, y, w, h, Int((f64(scale) * 100).round())] {
@@ -372,7 +373,9 @@ pub fun frameMessage(img: Image, x: Int, y: Int, w: Int, h: Int, scale: f32): By
     }
     for row in y..<(y + h) {
         let start = (row * img.width + x) * 4
-        for i in start..<(start + w * 4) {
+        let end = start + w * 4
+        require(end <= px.count, "the box of a frame reaches out of its image")
+        for i in start..<end {
             out.add(px[i])
         }
     }
@@ -490,10 +493,12 @@ internal shared class WebStats(internal hashFrames: Bool) {
         stopping = true
     }
 
+    @Suppress("unproved-condition") // Checked: a counter, which nothing bounds.
     internal fun opened() {
         tabsN += 1
     }
 
+    @Suppress("unproved-condition") // Checked: a counter, which nothing bounds.
     internal fun sentFrame(h: Int) {
         framesN += 1
         hash = h
@@ -509,6 +514,7 @@ internal shared class WebStats(internal hashFrames: Bool) {
 
     // A GPU frame went to a page; with `hashFrames`, `pixels` is the
     // reference rasterizer's frame of it.
+    @Suppress("unproved-condition") // Checked: a counter, which nothing bounds.
     internal fun sentGpu(pixels: List<u8>, moved: Bool) {
         gpuN += 1
         if moved {
@@ -527,6 +533,7 @@ internal shared class WebStats(internal hashFrames: Bool) {
     internal get gpuMoves: Int = movesN
     internal get gpuReferences: List<List<u8>> = references
 
+    @Suppress("unproved-condition") // Checked: a counter, which nothing bounds.
     internal fun sentDom() {
         domN += 1
     }
@@ -696,6 +703,7 @@ internal class Tab(internal link: any PageLink, internal ui: Window, internal ho
 
     // Sends what changed since the last frame: the box drawn again, then
     // the DOM layer's changes.
+    @Suppress("unproved-condition") // Checked: the box that changed lies inside the frame.
     internal fun present(): Result<Unit, HttpError> {
         if not sized or drawnFrame == ui.paintCount {
             return Ok(())

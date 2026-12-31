@@ -199,7 +199,7 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
             files.add(md("!DIFile(filename: ${mdString(bytesOfHex(path))}, directory: \"\")"))
         }
         let first = if files.isEmpty then noFile else files[0]
-        unit = md("distinct !DICompileUnit(language: DW_LANG_C99, file: !$first, producer: \"dovy\", isOptimized: true, runtimeVersion: 0, emissionKind: LineTablesOnly)")
+        unit = md("distinct !DICompileUnit(language: DW_LANG_C99, file: !$first, producer: \"dovy\", isOptimized: true, runtimeVersion: 0, emissionKind: LineTablesOnly, nameTableKind: None)")
         subTy = md("!DISubroutineType(types: !{})")
         unlikely = md("!{!\"branch_weights\", i32 1, i32 2000}")
         likely = md("!{!\"branch_weights\", i32 2000, i32 1}")

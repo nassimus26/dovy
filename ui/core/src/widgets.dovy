@@ -262,7 +262,7 @@ extend Window {
         else           -> Size(c.clampW(f32(p.fixed)), c.clampH(f32(p.fixed)))
     }
 
-    internal fun paintWidget(e: u32, p: ControlProps, b: Rect, ops: inout List<Op>) {
+    internal fun paintWidget(e: Element, p: ControlProps, b: Rect, ops: inout List<Op>) {
         let pal = palette()
         match p.style {
             C_DIVIDER_LINE -> ops.add(Op.Fill(b, pal.surface))

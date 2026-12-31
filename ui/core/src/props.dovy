@@ -111,15 +111,15 @@ internal class FieldProps(
     internal var enabled: Bool,
 ) {
     // Editing (editing.dovy): positions in characters.
-    internal var caret: Int = 0
-    internal var anchor: Int = 0
+    internal var caret: CharPlace = 0
+    internal var anchor: CharPlace = 0
     // The text the caret was last placed in.
     internal var seen: String = ""
     internal var composing: String = ""
     internal var multiline: Bool = false
     internal var rows: Int = 1
     internal var scrollX: f32 = 0
-    internal var scrollLine: Int = 0
+    internal var scrollLine: CharPlace = 0
     // The caret and the text last brought into view; the wheel's part of a line.
     internal var caretShown: Int = -1
     internal var textShown: String = ""
@@ -150,14 +150,19 @@ pub enum Track {
     Auto
 }
 
+// The columns of a grid, or as many as a cell spans; and a row of it.
+internal type TrackCount = Int where it in 0..1048576
+
+internal type GridRow = Int where it in 0..1073741824
+
 internal class GridProps(
     internal var columns: List<Track>,
     internal var gap: f32,
     internal var rowGap: f32,
 ) {
     // Laid out: the column and row of each child, for focus and `cell`.
-    internal var cellRow: Map<u32, Int> = [:]
-    internal var cellColumn: Map<u32, Int> = [:]
+    internal var cellRow: Map<Element, GridRow> = [:]
+    internal var cellColumn: Map<Element, TrackCount> = [:]
     internal var rowCount: Int = 0
 }
 
@@ -191,12 +196,23 @@ internal class AdaptiveProps(internal var size: State<AdaptiveSize>) {}
 
 /// The items a lazy container builds: from `first` up to `end`, and the
 /// focused item when it is outside them (`pinned`, or -1).
-pub value LazyRange(first: Int, end: Int, pinned: Int) {}
+pub value LazyRange(first: ItemCount, end: ItemCount, pinned: ItemOrNone) {}
+
+// An item of a lazy container is a `u32` beside its element, so there are no
+// more of them.
+internal type ItemCount = Int where it in 0..4294967295
+
+internal type ItemOrNone = Int where it in -1..4294967295
+
+// The items of a line, and the lines.
+internal type LineItems = Int where it in 1..1048576
+
+internal type LineCount = Int where it in 0..4294967296
 
 internal class LazyProps(
     internal var vertical: Bool,
-    internal var columns: Int,
-    internal var count: Int,
+    internal var columns: LineItems,
+    internal var count: ItemCount,
     internal var keyAt: (Int) -> u64,
     internal var estimate: f32,
     internal var gap: f32,
@@ -206,14 +222,14 @@ internal class LazyProps(
     // The scroll position as an anchor: the first line on screen and how
     // far into it the view starts (30.13), so changes above it do not
     // move what is shown.
-    internal var anchor: Int = 0
+    internal var anchor: LineCount = 0
     internal var anchorKey: u64 = 0
     internal var offset: f32 = 0
     // Measured sizes of the lines visited, by line.
     internal var sizes: Map<Int, f32> = [:]
     internal var viewport: f32 = 0
     // The item focus was last in, for entering the list again.
-    internal var focusIndex: Int = -1
+    internal var focusIndex: ItemOrNone = -1
 }
 
 internal class DialogProps(internal var title: String, internal var onDismiss: () -> Unit, internal var sheet: Bool = true) {}
