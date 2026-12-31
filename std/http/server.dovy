@@ -858,13 +858,19 @@ pub value Route(
     @Hidden internal gate: (shared (Request) -> Response?)? = null,
     // Whether its pattern is a path as it is, without a part that a
     // request names: `Router.adding` finds out.
-    @Hidden internal isPlain: Bool = false
+    @Hidden internal isPlain: Bool = false,
+    // What a plain path that it matches starts with: its segments before
+    // the first `{name}`.
+    @Hidden internal start: String = ""
 ) {
     // The parameters it binds in the path of a request, or null if it does
     // not match.
     internal fun matched(at: RequestPath): Map<String, String>? {
         if isPlain and at.isPlain {
             return if pattern == at.path { Map<String, String>() } else { null }
+        }
+        if at.isPlain and not at.path.startsWith(start) {
+            return null
         }
         return matchSegments(segments, at.segments())
     }
@@ -955,7 +961,7 @@ pub value Router(
             }
         }
         var out = routes
-        out.add(r.copy(isPlain = isPlain))
+        out.add(r.copy(isPlain = isPlain, start = startOf(r.segments)))
         return Router(out, middleware, isProtected, known)
     }
 
@@ -1198,7 +1204,12 @@ pub value Router(
         }
         let path = RequestPath(request.path)
         var allowed: List<String> = []
-        for r in routes {
+        for i in 0..<routes.count {
+            // Most routes start otherwise: they are not even copied.
+            if path.isPlain and not request.path.startsWith(routes[i].start) {
+                continue
+            }
+            let r = routes[i]
             let params = r.matched(path)
             if params != null {
                 let wanted = if request.method == "HEAD" { "GET" } else { request.method }
@@ -1251,13 +1262,33 @@ internal fun refusal(gate: (shared (Request) -> Response?)?, request: Request): 
 
 internal fun segmentsOf(path: String): List<String> {
     var out: List<String> = []
-    for s in path.split("/") {
-        if s != "" {
-            out.add(s)
+    let n = path.byteCount
+    var at = 0
+    while at < n {
+        let next = path.__find("/", at)
+        let end = if next < 0 { n } else { next }
+        if end > at {
+            out.add(path.__slice(at, end))
         }
+        at = end + 1
     }
     return out
 }
+
+// What each plain path that a pattern of these segments matches starts with.
+internal fun startOf(pattern: List<String>): String {
+    var start = ""
+    for p in pattern {
+        if isNamed(p) {
+            break
+        }
+        start = "$start/$p"
+    }
+    return start
+}
+
+// Whether a segment of a pattern is a `{name}`.
+fun isNamed(p: String): Bool = p.startsWith("{") and p.endsWith("}")
 
 // The parameters a pattern's segments bind in `path`, or null if it does
 // not match.
@@ -1266,7 +1297,7 @@ internal fun matchSegments(pattern: List<String>, path: List<String>): Map<Strin
     var i = 0
     while i < pattern.count {
         let p = pattern[i]
-        let named = p.startsWith("{") and p.endsWith("}")
+        let named = isNamed(p)
         if named and p.endsWith("...}") {
             let name = p.__slice(1, p.byteCount - 4)
             var rest: List<String> = []

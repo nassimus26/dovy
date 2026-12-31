@@ -3815,7 +3815,7 @@ fn park_counted() {
             // condition ([`WATCHER`]).
             #[cfg(target_os = "linux")]
             let watches = may_watch(w, due.is_some());
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(target_os = "android")]
             let watches = false;
             // The sockets, when the poller leaves them to the carriers.
             #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -7983,12 +7983,7 @@ unsafe fn wake_taken(mut f: *mut Fiber, here: *mut Worker, locked: bool) {
     unsafe {
         while !f.is_null() {
             let next = core::mem::replace(&mut (*f).next, null_mut());
-            if !here.is_null()
-                && !(*here).pinned
-                && !(*(*f).worker).pinned
-                && (*f).worker != here
-                && can_move(f)
-            {
+            if !here.is_null() && !(*here).pinned && !(*(*f).worker).pinned && (*f).worker != here && can_move(f) {
                 (*f).worker = here;
             }
             ready(f, locked);
@@ -8184,8 +8179,11 @@ pub fn wait_fd(waits: &mut Waits, write: bool) -> FdReady {
     let me = current();
     let w = worker();
     // SAFETY: this thread's worker.
-    let locked =
-        cfg!(windows) || outside_pool(w) || unsafe { !(*w).sim.is_null() } || GROUPS.load(Ordering::Relaxed) || crate::record::on();
+    let locked = cfg!(windows)
+        || outside_pool(w)
+        || unsafe { !(*w).sim.is_null() }
+        || GROUPS.load(Ordering::Relaxed)
+        || crate::record::on();
     if locked {
         lock();
     }

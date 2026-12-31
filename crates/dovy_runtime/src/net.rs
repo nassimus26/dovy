@@ -1595,11 +1595,11 @@ pub mod poll {
 
     #[cfg(not(windows))]
     pub use imp::wait;
-    #[cfg(target_os = "linux")]
-    pub use imp::{add_poke, can_watch, poke, watch};
     pub use imp::{add, create};
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub use imp::{add_part, part_of, wait_now};
+    #[cfg(target_os = "linux")]
+    pub use imp::{add_poke, can_watch, poke, watch};
     #[cfg(windows)]
     pub use imp::{wait_for, wake};
 }
