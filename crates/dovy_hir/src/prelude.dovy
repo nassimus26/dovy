@@ -9670,8 +9670,8 @@ fun __onBoundary(s: String, at: Int): Bool =
 // Whether `from..<until` are bytes of `s`, in order, between characters.
 fun __isSlice(s: String, from: Int, until: Int): Bool =
     from >= 0 and from <= until and until <= s.byteCount and
-        (from == s.byteCount or s.__byte(from) & 0xC0 != 0x80) and
-        (until == s.byteCount or s.__byte(until) & 0xC0 != 0x80)
+    (from == s.byteCount or s.__byte(from) & 0xC0 != 0x80) and
+    (until == s.byteCount or s.__byte(until) & 0xC0 != 0x80)
 
 fun __noSlice(s: String, from: Int, until: Int) {
     fail("slice $from..<$until is not on character boundaries of a ${s.byteCount}-byte string")

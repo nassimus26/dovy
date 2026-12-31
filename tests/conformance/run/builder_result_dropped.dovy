@@ -15,9 +15,9 @@ enum Item {
 
 fun write(item: Item, out: StringBuilder) {
     match item {
-        Empty -> out.append("empty")
-        Word(text) -> if text.isEmpty { out.append("''") } else { out.append(text) }
-        Whole(n) -> out.append("$n")
+        Empty       -> out.append("empty")
+        Word(text)  -> if text.isEmpty { out.append("''") } else { out.append(text) }
+        Whole(n)    -> out.append("$n")
         Many(items) -> {
             out.append("[")
             for i in items {
@@ -47,7 +47,7 @@ fun chosen(a: Counter, b: Counter, first: Bool): Counter {
     let c = if first { a.add(10) } else { { b.add(20) } }
     return match {
         c.n > 15 -> c.add(100)
-        else -> c
+        else     -> c
     }
 }
 
@@ -97,7 +97,18 @@ fun cut(text: String, from: Int, until: Int?): String {
 
 fun main() {
     let out = StringBuilder()
-    write(Item.Many([Item.Word("a word longer than a word"), Item.Empty, Item.Whole(-42), Item.Word(""), Item.Many([])]), out)
+    write(
+        Item.Many(
+            [
+                Item.Word("a word longer than a word"),
+                Item.Empty,
+                Item.Whole(-42),
+                Item.Word(""),
+                Item.Many([]),
+            ],
+        ),
+        out,
+    )
     print(out.build())
 
     let c = Counter("c")
@@ -124,7 +135,7 @@ fun main() {
         let r = catchFailure { cut("héllo", from, until) }
         match r {
             Ok(text) -> print("cut $text")
-            Err(e) -> print(e.message)
+            Err(e)   -> print(e.message)
         }
     }
 }

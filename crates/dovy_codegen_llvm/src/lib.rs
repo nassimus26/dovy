@@ -2489,7 +2489,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
     }
 
     /// `copy` of a result to where the caller asked for it. One of a few
-    /// words, such as a `String` or an enum with a payload, is stored two
+    /// words, such as a `String` or an enum that may hold one, is stored two
     /// words at a time, as the caller mostly loads it: it would wait until
     /// two stores of a word have left the store buffer. A larger one that
     /// holds no reference is numbers, such as a vector, which stay in the
@@ -2555,7 +2555,8 @@ impl<'m, 'p> FnGen<'m, 'p> {
         let (Some((x, first)), Some((y, second))) = (bits(x), bits(y)) else { return false };
         let words = format!("@\".w.{x}.{y}\"");
         let (one, two) = (&first[..3], &second[..3]);
-        let line = format!("{words} = private unnamed_addr constant {{ {one}, {two} }} {{ {first}, {second} }}, align 16");
+        let line =
+            format!("{words} = private unnamed_addr constant {{ {one}, {two} }} {{ {first}, {second} }}, align 16");
         self.m.declare(&words, line);
         let at = self.addr(*p);
         self.emit(format!("call void @llvm.memmove.p0.p0.i64(ptr {at}, ptr {words}, i64 16, i1 false)"));

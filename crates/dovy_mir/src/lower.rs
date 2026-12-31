@@ -5484,7 +5484,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     /// Notes that nothing reads the value of `e`, which is evaluated next: a
-        /// method that returns `self` then counts nothing for it.
+    /// method that returns `self` then counts nothing for it.
     fn unread(&mut self, e: ExprId) {
         match self.body.expr(e).kind {
             ExprKind::Call { receiver: Some(r), .. } => self.dropped = Some(r),
