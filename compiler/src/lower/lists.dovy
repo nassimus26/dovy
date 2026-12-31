@@ -17,7 +17,7 @@ import check.{Body, Expr, L_STR, L_UNIT, L_NULL}
 import check.{S_LET, S_EXPR, S_USE}
 import hir.{AdtKind, FuncKind, FuncDef}
 import types.{Type, TypeKind}
-import mir.{BinOp, Callee, Const, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind}
+import mir.{BinOp, Callee, Const, Inline, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind}
 import mir.{localPlace, runtimeSymbol, hexOf, littleHex, LIST_LEN, LIST_ELEMS}
 
 // The bits of a block's count that say how many hold it.
@@ -1837,6 +1837,9 @@ extend FnLower {
                 result = at(t)
             }
         } else if (name == "store" or name == "storePartial") and params.count >= 2 and hirParams.count >= 2 {
+            // As the members of `Simd`: a loop over vectors that calls it
+            // moves each through memory.
+            func.inline = Inline.Always
             self.simdStore(name == "storePartial", slot, lt, params[1], localTys[hirParams[1]], current, Operand.Copy(params[0]))
         } else {
             unported("the intrinsic `$name0`")

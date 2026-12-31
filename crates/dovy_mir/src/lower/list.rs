@@ -638,6 +638,9 @@ impl FnLower<'_, '_> {
                 at(added)
             }
             "store" | "storePartial" => {
+                // As the members of `Simd` (`simd_intrinsic`): a loop over
+                // vectors that calls it moves each through memory.
+                self.func.inline = crate::Inline::Always;
                 let start = Operand::Copy(param(self, 0));
                 let v = param(self, 1);
                 let hir_param = self.body.params.iter().filter(|p| !self.body.local(**p).is_self).nth(1).copied();
