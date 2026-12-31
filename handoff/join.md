@@ -45,7 +45,7 @@ One repair was made while joining: when a shared class extends another, both mus
 
 ## What was tested
 
-On `c1ca1edb8` (0.5.7), Linux x86-64: all conformance programs in development, release and mixed builds, the suites of the self-hosted compiler, all packages, drivers with real servers, upgrades from 0.5.6, killed nodes and full disks. No fault. Not repeated on this very commit: the interpreter over all programs, and the mutated programs. macOS, Windows and Arm were not run by this lane.
+On `5e66db811`, the code of 0.5.7 but for its last repair, Linux x86-64: all conformance programs in development, release and mixed builds, the suites of the self-hosted compiler, all packages, drivers with real servers, upgrades from 0.5.6, killed nodes and full disks. No fault. The last repair (`b1224ab47`, shared classes that extend another) was tested with the 135 programs that have shared classes, not with the full suites. Not repeated either: the interpreter over all programs, and the mutated programs. macOS, Windows and Arm were not run by this lane.
 
 On `speed-next`:
 
