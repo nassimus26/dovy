@@ -214,3 +214,29 @@ The rule of this branch is that a join which makes a program more than 3% slower
 - The proof: on the optimized code of the new build, a branch that is never taken, put back after the first call, gives the old time (172.1 ms against 182.9 ms, best of 11 runs each; the old build 172.0 ms). Nothing else in the code differs.
 - So the cause is not in what lane 7 writes, which is less work and keeps every check that is not proved. Taking lane 7 out would bring a check back only to move a branch, and would take with it the typed sizes of Dovy-UI and nine later joins settled on top of it.
 - What stays true: **`nbody` as measured is 14% slower than in 0.5.7** (7% on this machine at the best runs) and behind C where it was ahead. The figure counts. A repair has to make LLVM keep the loop's values in registers after calls before the loop; no flag of its register allocation tried here does it.
+
+### 0.5.7 release
+
+Written by lane 13 for the session that joins `release-0.5.7`. Lane 13 pushes to `speed-joined` only: each repair below is a commit there, on top of a merge of the release branch, to be joined from there. A direct answer to that session could not be sent from this machine.
+
+Linux x86-64, 4 cores, clang 18, rustc 1.101. Each row names the commit it ran on.
+
+| What | Commit | Result |
+|---|---|---|
+| Rust compiler built in release | `2ce8342e` | right |
+| Error programs | `2ce8342e` | right |
+| `costs`, `facts`, `lints`, `size` | `2ce8342e` | right |
+| `headers` | `2ce8342e` | **failed**: twelve files without the licence header (nine of `crates/dovy_cli/tests/doubles`, and `lists_alone`, `lists_lent`, `fields_alone` in `tests/conformance/run`). Repaired in `df627861` |
+| `headers`, the real test | `9379bcf9` (holds `e43669aa`) | right; `script.dovy` begins with `#!`, which the rule allows |
+| Formatting | `2ce8342e` | right |
+| Mocks, spies and stubs: `build` tests `dovy_test_makes_mocks_spies_and_stubs`, `doubles_say_what_they_cannot_be` | `2ce8342e` | right |
+| `selfhost_lower` (the compiler written in Dovy builds; both lower alike) | `2ce8342e` | right |
+| `tests/conformance/INVENTORY.md` made anew; `programs_name_existing_sections` | `9379bcf9` | right; committed with the pages |
+| Site pages made anew; all six `tutorials` tests (guide and tutorial examples run as shown) | `df627861`, pages again on `9379bcf9` | right. Exactly five pages were behind their Markdown: `site/docs/12-data-and-repositories`, `site/dovy-db/sql-reference`, `site/dovy-db/user-rights`, `site/spec/24-conveniences`, `site/spec/27-performance` |
+| `ui/shell-web` tests | `9379bcf9` | right, 18 passed: settled |
+| `selfhost_mir`, `selfhost_llvm`, the other `selfhost*`, unit tests of `dovy_hir` (with the incremental check), `dovy_mir`, `dovy_codegen_llvm`, clippy | `2ce8342e` | running when this was written |
+
+Findings that are not repaired here:
+
+- **Mocks, spies and stubs exist in the Rust compiler only** (`crates/dovy_hir/src/doubles.rs`). Nothing in `compiler/` makes them, so a test with `mock<T>()` does not build with the compiler written in Dovy. The rule that a feature goes into both compilers is not met; this is new work, not a repair, and is left to its lane.
+- Full conformance was not run by lane 13 on the release sum. The last full runs here: development builds and release shards 0 to 5 and 12 to 18 on `fa259ee`; error programs, `selfhost_lower` and release shards 0 to 3 and 12 to 15 on `fdd0b9e`. Mixed builds with the MIR verifier were never run on any sum.
