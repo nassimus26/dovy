@@ -402,20 +402,22 @@ internal class Alone(l: Lower) {
             return false
         }
         let args = l.tys.argsOf(ty)
-        return args.count == 1 and plain(args[0])
+        return args.count == 1 and plain(args[0], true)
     }
 
-    fun plain(ty: Type): Bool {
+    // Whether `ty` holds no references: with `open`, as far as it is known
+    // without its type parameters.
+    fun plain(ty: Type, open: Bool): Bool {
         let inner = l.tys.inner(ty)
         if inner != null {
-            return plain(inner)
+            return plain(inner, open)
         }
         let adt = l.tys.adtOf(ty)
         if adt >= 0 {
             let def = l.hir.adts[adt]
-            return def.kind == AdtKind.Value and adt != l.list and l.tys.argsOf(ty).all { plain(it) } and def.fields.all { plain(it.ty) }
+            return def.kind == AdtKind.Value and adt != l.list and l.tys.argsOf(ty).all { plain(it, open) } and def.fields.all { plain(it.ty, true) }
         }
-        return isPlain(ty) or ty.kind == TypeKind.Param
+        return isPlain(ty) or open and ty.kind == TypeKind.Param
     }
 
     internal fun candidates() {
@@ -892,11 +894,15 @@ internal class Alone(l: Lower) {
                 return false
             }
         }
-        if def.kind == FuncKind.MutMethod and (x.b < 0 or body.exprs[x.b].kind != E_LOCAL) {
+        if def.kind == FuncKind.MutMethod and (x.b < 0 or body.exprs[x.b].kind != E_LOCAL or not letsGoQuietly(body.exprs[x.b].ty)) {
             return false
         }
         return ofList(x.a) or quiet(x.a)
     }
+
+    // Whether changing a `ty` runs nothing: an element that a list lets go
+    // of may have a `close()`.
+    fun letsGoQuietly(ty: Type): Bool = l.tys.adtOf(ty) != l.list or l.tys.argsOf(ty).all { plain(it, false) }
 
     // What the expression `e` of `body` does with those directly under it.
     fun used(def: FuncDef, body: Body, e: Int, results: Set<Int>) {

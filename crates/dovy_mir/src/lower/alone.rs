@@ -336,21 +336,23 @@ impl<'h> Alone<'h> {
     /// are told apart where they are compiled (`list_alone`).
     fn plain_list(&self, ty: Ty) -> bool {
         let Some((adt, args)) = self.hir.tys.adt_of(ty) else { return false };
-        Some(adt) == self.hir.list && args.len() == 1 && self.plain(args[0])
+        Some(adt) == self.hir.list && args.len() == 1 && self.plain(args[0], true)
     }
 
-    fn plain(&self, ty: Ty) -> bool {
+    /// Whether `ty` holds no references: with `open`, as far as it is known
+    /// without its type parameters.
+    fn plain(&self, ty: Ty, open: bool) -> bool {
         if let Some(inner) = self.hir.tys.inner(ty) {
-            return self.plain(inner);
+            return self.plain(inner, open);
         }
-        if let Some((a, args)) = self.hir.tys.adt_of(ty) {
+        if let Some((a, args)) = self.hir.adt_of(ty) {
             let def = self.hir.adt(a);
             return def.kind == AdtKind::Value
                 && Some(a) != self.hir.list
-                && args.iter().all(|t| self.plain(*t))
-                && def.fields.iter().all(|f| self.plain(f.ty));
+                && args.iter().all(|t| self.plain(*t, open))
+                && def.fields.iter().all(|f| self.plain(f.ty, true));
         }
-        matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Param(_))
+        matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) || open && matches!(ty, Ty::Param(_))
     }
 
     fn candidates(&mut self) {
@@ -782,12 +784,22 @@ impl<'h> Alone<'h> {
                 let params = &self.hir.func(*func).params;
                 let given: Vec<_> = defaults.iter().map(|p| params.get(*p).and_then(|p| p.default)).collect();
                 given.into_iter().all(|d| d.is_some_and(|d| self.quiet(d)))
-                    && (!mutates || receiver.is_some_and(|r| matches!(body.expr(r).kind, ExprKind::Local(_))))
+                    && (!mutates
+                        || receiver.is_some_and(|r| {
+                            matches!(body.expr(r).kind, ExprKind::Local(_)) && self.lets_go_quietly(body.expr(r).ty)
+                        }))
                     && (self.of_list(*func) || self.quiet(*func))
             }
             _ => false,
         };
         ok && children(body, e).into_iter().all(|c| self.still(body, c, given))
+    }
+
+    /// Whether changing a `ty` runs nothing: an element that a list lets go
+    /// of may have a `close()`.
+    fn lets_go_quietly(&self, ty: Ty) -> bool {
+        let list = self.hir.adt_of(ty).filter(|(a, _)| Some(*a) == self.hir.list);
+        list.is_none_or(|(_, of)| of.iter().all(|t| self.plain(*t, false)))
     }
 
     /// What the expression `e` of `body` does with those directly under it.

@@ -179,6 +179,38 @@ fun tuple(): String {
     return "${t.0.code()} ${u.0.code()}"
 }
 
+// An object that the loop lets go of changes the list the loop is over.
+class Board {
+    var cells: List<Int> = []
+
+    pub fun fill() {
+        for i in 0..<4 {
+            cells.add(i)
+        }
+    }
+
+    pub fun mark(v: Int) {
+        cells[3] = v
+        cells.add(v)
+    }
+
+    pub fun run(): String {
+        var last = [Marker(self), Marker(self)]
+        var seen = 0
+        for c in cells {
+            seen = seen * 10 + c
+            last.removeLast()
+        }
+        return "$seen ${cells.count} ${cells[3]}"
+    }
+}
+
+class Marker(board: Board) : Closeable {
+    fun close() {
+        board.mark(9)
+    }
+}
+
 // Nothing copies a value of this type.
 value Single(xs: List<Pair> = []) {
     pub mut fun put(x: Int) {
@@ -272,4 +304,7 @@ fun main() {
     print(generic())
     print(queues())
     print(bits())
+    let board = Board()
+    board.fill()
+    print(board.run())
 }
