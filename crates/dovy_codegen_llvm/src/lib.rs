@@ -2070,7 +2070,10 @@ impl<'m, 'p> FnGen<'m, 'p> {
             forms.push((sym(&format!("{}.wide", func.symbol)), 11, dot::Way::Pairs(32)));
         }
         for (symbol, attrs, way) in forms {
-            let (text, declares) = dot::wrapper(&symbol, attrs, &sym(&body), linkage, n, way, self.m.likely);
+            let sp = self.m.subprogram(func);
+            let attrs = format!("#{attrs} !dbg !{sp}");
+            let at = format!(", !dbg !{}", self.m.loc(sp, func.loc.line, func.loc.col));
+            let (text, declares) = dot::wrapper(&symbol, &attrs, (&sym(&body), &at), linkage, n, way, self.m.likely);
             for (name, line) in declares {
                 self.m.declare(&name, line);
             }

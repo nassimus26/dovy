@@ -23,11 +23,14 @@ pub(crate) enum Way {
 /// The function `symbol` for `n` lanes of `i32`, which calls `body` when a
 /// lane of the accumulator is within 65536 of an end of `i32`, and the
 /// declarations it needs, by name. `likely` is the module's branch weight
-/// for a branch nearly always taken, `attrs` its attribute group.
+/// for a branch nearly always taken, `attrs` its attribute group and
+/// subprogram. With the name of `body` comes the place of that call, so
+/// that a failure's trace, which finds each frame by its lines, goes on to
+/// the callers.
 pub(crate) fn wrapper(
     symbol: &str,
-    attrs: u32,
-    body: &str,
+    attrs: &str,
+    (body, at): (&str, &str),
     linkage: &str,
     n: u32,
     way: Way,
@@ -43,7 +46,7 @@ pub(crate) fn wrapper(
         format!("<{}>", (0..count).map(|i| format!("i32 {}", start + step * i)).collect::<Vec<_>>().join(", "))
     };
     let mut o = String::new();
-    let _ = writeln!(o, "define {linkage}ptr {}(ptr %out, ptr %accp, ptr %ap, ptr %bp) #{attrs} {{", symbol);
+    let _ = writeln!(o, "define {linkage}ptr {}(ptr %out, ptr %accp, ptr %ap, ptr %bp) {attrs} {{", symbol);
     let _ = writeln!(o, "entry:");
     for name in ["out", "acc", "a", "b"] {
         let _ = writeln!(o, "  %{name}.m = alloca {narrow}, align 8");
@@ -65,7 +68,7 @@ pub(crate) fn wrapper(
     let _ = writeln!(o, "  store {wide} %acc, ptr %acc.m, align 4");
     let _ = writeln!(o, "  store {narrow} %a, ptr %a.m, align 1");
     let _ = writeln!(o, "  store {narrow} %b, ptr %b.m, align 1");
-    let _ = writeln!(o, "  %f = call ptr {}(ptr %out.m, ptr %acc.m, ptr %a.m, ptr %b.m)", body);
+    let _ = writeln!(o, "  %f = call ptr {}(ptr %out.m, ptr %acc.m, ptr %a.m, ptr %b.m){at}", body);
     let _ = writeln!(o, "  %slowly = load {wide}, ptr %out.m, align 4");
     let _ = writeln!(o, "  store {wide} %slowly, ptr %out, align 4");
     let _ = writeln!(o, "  ret ptr %f");
@@ -195,7 +198,7 @@ mod tests {
         ];
         for (way, target, flags, widths) in cases {
             for &n in widths {
-                let (text, declares) = wrapper("@dot", 0, "@dot.lanes", "", n, way, 0);
+                let (text, declares) = wrapper("@dot", "#0", ("@dot.lanes", ""), "", n, way, 0);
                 let mut ir = String::from("declare ptr @dot.lanes(ptr, ptr, ptr, ptr)\n");
                 for (_, line) in &declares {
                     ir += line;

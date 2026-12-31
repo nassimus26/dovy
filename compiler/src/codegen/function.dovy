@@ -458,7 +458,9 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             forms.add((formName("wide"), 11, Way.Pairs32))
         }
         for (symbol, attrs, how) in forms {
-            let made = wrapper(symbol, attrs, body, linkage, n, how, m.likely)
+            let own = m.subprogram(func)
+            let at = ", !dbg !${m.loc(own, func.loc.line, func.loc.col)}"
+            let made = wrapper(symbol, "#$attrs !dbg !$own", body, at, linkage, n, how, m.likely)
             for (name, line) in made.1 {
                 m.declare(name, line)
             }
