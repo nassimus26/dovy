@@ -871,7 +871,7 @@ impl FnLower<'_, '_> {
     /// Whether `e` is a local that nothing reassigns, or an `inout` one, or
     /// a `let` field of a class or a field of a value reached from one: the
     /// same storage whenever it is found.
-    pub(super) fn stays(&self, e: ExprId) -> bool {
+    pub(super) fn stays(&mut self, e: ExprId) -> bool {
         match self.body.expr(e).kind {
             ExprKind::Local(l) => self.by_ref(l) || self.unassigned(l),
             ExprKind::Field { base, index } => {
@@ -883,6 +883,8 @@ impl FnLower<'_, '_> {
                 };
                 def.is_some_and(kept) && self.stays(base)
             }
+            // A null test changes nothing of a reference.
+            ExprKind::NonNull(x) => self.l.instance(self.ty(x)) && self.stays(x),
             _ => false,
         }
     }
