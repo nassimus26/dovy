@@ -61,7 +61,7 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261230p">
+<link rel="stylesheet" href="style.css?v=20261231a">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -158,9 +158,9 @@
             <p class="video-note">Dovy-Broker is the new name of Dovy-Stream. Transactions shared with Dovy-DB, Dovy-Streaming and some other parts of this video come with a later version; they are not released yet.</p>
           </div>
           <div id="video-dovy-flow" hidden>
-            <video data-video="dovy-flow" controls playsinline preload="none" width="1920" height="1080" poster="img/dovy-flow-video.webp?v=20261230n" aria-label="Dovy-Flow">
-              <source src="https://itappslab.com/videos/Dovy-Flow.mp4?v=20261230n" type="video/mp4">
-              <track kind="subtitles" srclang="en" label="English" src="data/dovy-flow-video.vtt?v=20261230n">
+            <video data-video="dovy-flow" controls playsinline preload="none" width="1920" height="1080" poster="img/dovy-flow-video.webp?v=20261230s" aria-label="Dovy-Flow">
+              <source src="https://itappslab.com/videos/Dovy-Flow.mp4?v=20261230s" type="video/mp4">
+              <track kind="subtitles" srclang="en" label="English" src="data/dovy-flow-video.vtt?v=20261230s">
             </video>
             <p class="video-note">Dovy-Flow is in development, and not released yet. Dovy-Streaming, in the last scene, comes with a later version too. Dovy-Broker is the new name of Dovy-Stream.</p>
           </div>
@@ -678,22 +678,36 @@ fun main() {
   </section>
 
   <section id="books" class="books-band" aria-labelledby="books-title">
-    <div class="wrap">
-      <h2 id="books-title">Learn Dovy with the books</h2>
-      <p class="section-lead">The series <em>Code Without Compromise</em>, by Nassim MOUALEK, who created Dovy. In English, French and Spanish.</p>
-      <p class="books-support"><strong>The best way to support Dovy is to buy a book.</strong></p>
-      <div class="books">
-        <article class="book">
-          <a href="https://www.amazon.com/s?k=Dovy+from+Zero+Nassim+Moualek" target="_blank" rel="noopener"><img src="img/book-dovy-from-zero.webp" width="480" height="768" loading="lazy" alt="Cover of Dovy from Zero"></a>
-          <div><h3>Dovy from Zero</h3><p class="book-for">For people who have never programmed.</p><p>You go from your first line to real programs: a guessing game, a to-do app that saves its tasks, and a small web service.</p><a class="btn" href="https://www.amazon.com/s?k=Dovy+from+Zero+Nassim+Moualek" target="_blank" rel="noopener">Find it on Amazon</a></div>
-        </article>
-        <article class="book">
-          <a href="https://www.amazon.com/s?k=Fluent+in+Dovy+Nassim+Moualek" target="_blank" rel="noopener"><img src="img/book-fluent-in-dovy.webp" width="480" height="768" loading="lazy" alt="Cover of Fluent in Dovy"></a>
-          <div><h3>Fluent in Dovy</h3><p class="book-for">For developers who know Java, Python, C# or JavaScript.</p><p>You compare what you know with the Dovy way: types, missing values, errors, tasks in parallel, web services and databases. Then you port existing programs.</p><a class="btn" href="https://www.amazon.com/s?k=Fluent+in+Dovy+Nassim+Moualek" target="_blank" rel="noopener">Find it on Amazon</a></div>
-        </article>
+    <div class="wrap books-layout">
+      <div class="books-text">
+        <h2 id="books-title">Learn Dovy with the books</h2>
+        <p class="section-lead">The series <em>Code Without Compromise</em>, by Nassim MOUALEK, who created Dovy. In English, French and Spanish.</p>
+        <p class="books-support"><strong>The best way to support Dovy is to buy a book.</strong></p>
+        <p class="books-more"><a class="btn primary" href="https://www.amazon.com/dp/B0HYDPMCMC" data-fr="https://www.amazon.fr/dp/B0HYDPMCMC" target="_blank" rel="noopener">See the Dovy books on Amazon</a></p>
+        <details class="books-shops"><summary>Choose your country's Amazon shop</summary><p><a href="https://www.amazon.com/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">United States</a><a href="https://www.amazon.ca/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">Canada</a><a href="https://www.amazon.co.uk/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">United Kingdom</a><a href="https://www.amazon.fr/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">France</a><a href="https://www.amazon.es/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">Spain</a><a href="https://www.amazon.de/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">Germany</a><a href="https://www.amazon.it/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">Italy</a><a href="https://www.amazon.nl/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">Netherlands</a><a href="https://www.amazon.com.mx/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">Mexico</a><a href="https://www.amazon.com.br/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">Brazil</a><a href="https://www.amazon.in/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">India</a><a href="https://www.amazon.co.jp/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">Japan</a><a href="https://www.amazon.com.au/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">Australia</a></p></details>
       </div>
-      <p class="books-more"><a class="btn primary" href="https://www.amazon.com/dp/B0HYDPMCMC" target="_blank" rel="noopener">See the Dovy books on Amazon</a></p>
-      <details class="books-shops"><summary>Choose your country's Amazon shop</summary><p><a href="https://www.amazon.com/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">United States</a><a href="https://www.amazon.ca/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">Canada</a><a href="https://www.amazon.co.uk/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">United Kingdom</a><a href="https://www.amazon.fr/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">France</a><a href="https://www.amazon.es/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">Spain</a><a href="https://www.amazon.de/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">Germany</a><a href="https://www.amazon.it/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">Italy</a><a href="https://www.amazon.nl/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">Netherlands</a><a href="https://www.amazon.com.mx/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">Mexico</a><a href="https://www.amazon.com.br/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">Brazil</a><a href="https://www.amazon.in/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">India</a><a href="https://www.amazon.co.jp/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">Japan</a><a href="https://www.amazon.com.au/s?k=dovy+code+without+compromise" target="_blank" rel="noopener">Australia</a></p></details>
+      <!-- One panel, one book at a time (books.js). To add a book, copy one article: its dot and its turn follow.
+           Its lang is its language: the first book in a new one, such as lang="es", adds ES to the switch. Same order in each language.  -->
+      <div class="books-show" role="group" aria-label="The books, one at a time">
+        <div class="books">
+          <article class="book" lang="en">
+            <a href="https://www.amazon.com/dp/B0HXYKWYRZ" target="_blank" rel="noopener"><img src="img/book-dovy-from-zero.webp" width="480" height="768" loading="lazy" alt="Cover of Dovy from Zero"></a>
+            <div><h3>Dovy from Zero</h3><p class="book-for">For people who have never programmed.</p><p>You go from your first line to real programs: a guessing game, a to-do app that saves its tasks, and a small web service.</p><a class="btn" href="https://www.amazon.com/dp/B0HXYKWYRZ" target="_blank" rel="noopener">See it on Amazon</a></div>
+          </article>
+          <article class="book" lang="en">
+            <a href="https://www.amazon.com/dp/B0HXYXGCS5" target="_blank" rel="noopener"><img src="img/book-fluent-in-dovy.webp" width="480" height="768" loading="lazy" alt="Cover of Fluent in Dovy"></a>
+            <div><h3>Fluent in Dovy</h3><p class="book-for">For developers who know Java, Python, C# or JavaScript.</p><p>You compare what you know with the Dovy way: types, missing values, errors, tasks in parallel, web services and databases. Then you port existing programs.</p><a class="btn" href="https://www.amazon.com/dp/B0HXYXGCS5" target="_blank" rel="noopener">See it on Amazon</a></div>
+          </article>
+          <article class="book" lang="fr">
+            <a href="https://www.amazon.fr/dp/B0HYDSTJ7R" target="_blank" rel="noopener"><img src="img/book-dovy-a-partir-de-zero.webp" width="480" height="768" loading="lazy" alt="Couverture de Dovy à partir de zéro"></a>
+            <div><h3>Dovy à partir de zéro</h3><p class="book-for">Pour ceux qui n’ont jamais programmé.</p><p>De la première ligne à de vrais programmes&nbsp;: un jeu de devinettes, un gestionnaire de tâches qui les enregistre et un petit service web.</p><a class="btn" href="https://www.amazon.fr/dp/B0HYDSTJ7R" target="_blank" rel="noopener">Voir sur Amazon</a></div>
+          </article>
+          <article class="book" lang="fr">
+            <a href="https://www.amazon.fr/dp/B0HYDDKNZS" target="_blank" rel="noopener"><img src="img/book-dovy-couramment.webp" width="480" height="768" loading="lazy" alt="Couverture de Dovy couramment"></a>
+            <div><h3>Dovy couramment</h3><p class="book-for">Pour les développeurs Java, Python, C# ou JavaScript.</p><p>Vous comparez ce que vous connaissez à la manière de Dovy&nbsp;: types, valeurs absentes, erreurs, tâches en parallèle, services web et bases de données. Puis vous portez des programmes existants.</p><a class="btn" href="https://www.amazon.fr/dp/B0HYDDKNZS" target="_blank" rel="noopener">Voir sur Amazon</a></div>
+          </article>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -835,6 +849,7 @@ dovy run</code></pre></div>
 <script src="suite.js?v=20261224a" defer></script>
 <script src="search.js?v=20261220a" defer></script>
 <script src="share.js?v=1" defer></script>
+<script src="books.js?v=20261231a" defer></script>
 <script src="code-hints.js?v=20261216a" defer></script>
 <script src="video-count.js?v=20261229a" defer></script>
 </body>
