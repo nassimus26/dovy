@@ -2997,7 +2997,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                         self.open_temps();
                         self.change_element(&change);
                         self.close_temps();
-                        3
+                        change.count()
                     } else {
                         self.stmt(s);
                         1

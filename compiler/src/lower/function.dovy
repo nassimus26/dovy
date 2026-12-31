@@ -2881,7 +2881,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 openTemps()
                 self.changeElement(change)
                 closeTemps()
-                i += 3
+                i += change.steps.count + 2
             } else {
                 stmt(x.stmts[i])
                 i += 1

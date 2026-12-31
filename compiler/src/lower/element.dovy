@@ -9,63 +9,109 @@
 // `var t = tasks[i]`, `t.queue.add(x)`, `tasks[i] = t` says in full. The
 // copy counts every reference that the element holds, and a list in it
 // would be copied to be changed. When the change neither runs code of the program nor stops
-// halfway, only the field is written, in the list's own block.
+// halfway, only the field is written, in the list's own block. The same
+// goes for an element of a row, `rows[i][j].seen = true`, and for several
+// changes in a row, of which only the first may fail.
 
-import check.{E_LIT, E_LOCAL, E_CALL, E_UNARY, E_BINARY, E_FIELD}
+import check.{E_LIT, E_LOCAL, E_CALL, E_UNARY, E_BINARY, E_FIELD, E_LOGIC}
+import check.{U_NEG, B_EQ, B_NE, B_LT, B_LE, B_GT, B_GE}
 import check.{S_LET, S_USE, S_EXPR, S_ASSIGN, S_COMPOUND}
 import check.Stmt as HStmt
-import hir.{AdtKind}
-import types.{Type}
+import hir.{AdtKind, FuncKind}
+import types.{Type, TypeKind}
 import mir.{MTy, Operand, Rvalue}
 
-// An element taken from a list, changed and stored again: the list, its
-// index, the read `xs[i]`, which says where it fails and whether it can,
-// the variable that has the element meanwhile, and the change.
-internal value Change(
-    internal list: Int,
-    internal index: Int,
-    internal read: Int,
-    internal local: Int,
-    internal step: HStmt,
-)
+// An element taken from a list, changed and stored again: the read `xs[i]`
+// or `rows[i][j]`, the variable that has the element meanwhile, and the
+// changes.
+internal value Change(internal read: Int, internal local: Int, internal steps: List<HStmt>)
 
 extend FnLower {
-    // `var t = xs[i]`, one change of `t` and `xs[i] = t`, the three
-    // statements from `at` on, when neither the rest nor `tail`, which ends
-    // the block, names `t`.
+    // `var t = xs[i]`, changes of `t` and `xs[i] = t`, the statements from
+    // `at` on, when neither the rest nor `tail`, which ends the block,
+    // names `t`.
     internal fun elementChange(stmts: List<HStmt>, at: Int, count: Int, tail: Int): Change? {
-        if at + 3 > count or stmts[at].kind != S_LET or stmts[at].b < 0 or stmts[at + 2].kind != S_EXPR {
+        if at + 3 > count or stmts[at].kind != S_LET or stmts[at].b < 0 {
             return null
         }
         let t = stmts[at].a
         let read = stmts[at].b
-        let step = stmts[at + 1]
-        let store = stmts[at + 2].a
         let list = self.listGet(read)
-        let to = self.mapCall(store, "List.set")
-        if list < 0 or to < 0 {
+        if list < 0 {
             return null
         }
+        var last = at + 1
+        while last < count and not storesIt(stmts[last], t) {
+            last += 1
+        }
+        if last == count or last == at + 1 {
+            return null
+        }
+        let store = stmts[last].a
         let index = body.exprs[read].items[0]
         let again = self.argOf(store, 0)
-        let stored = self.argOf(store, 1)
-        if again < 0 or stored < 0 or not isValue(localTys[t]) or not self.onePath(list, to) or not sameIndex(index, again) {
+        if again < 0 or not isValue(localTys[t]) or not sameRow(list, self.mapCall(store, "List.set")) or not sameIndex(index, again) {
             return null
         }
-        if not self.names(stored, t) or self.pathRoot(list) < 0 or body.locals[t].boxed or cells[t] or self.borrows(t) {
+        if body.locals[t].boxed or cells[t] or self.borrows(t) {
             return null
         }
         let mty = l.mty(localTys[t]) ?? return null
-        if not isAgg(mty) or not changesOnce(step, t) {
+        let root = self.pathRoot(rowsOf(list))
+        if not isAgg(mty) or root < 0 or not changesOnce(stmts[at + 1], t, list, root) {
             return null
         }
-        for i in at + 3..<count {
+        for i in at + 2..<last {
+            if not changesSurely(stmts[i], t, root) {
+                return null
+            }
+        }
+        for i in last + 1..<count {
             let s = stmts[i]
             if (s.kind != S_LET and s.kind != S_USE and not unnamed(s.a, t)) or not unnamed(s.b, t) {
                 return null
             }
         }
-        return if unnamed(tail, t) then Change(list, index, read, t, step) else null
+        if not unnamed(tail, t) {
+            return null
+        }
+        var steps: List<HStmt> = []
+        for i in at + 1..<last {
+            steps.add(stmts[i])
+        }
+        return Change(read, t, steps)
+    }
+
+    // Whether `s` is `xs[i] = t`.
+    fun storesIt(s: HStmt, t: Int): Bool {
+        if s.kind != S_EXPR or self.mapCall(s.a, "List.set") < 0 {
+            return false
+        }
+        let stored = self.argOf(s.a, 1)
+        return stored >= 0 and self.names(stored, t)
+    }
+
+    // The list that `e` is, or is a row of: `rows` for `rows[i][j]`.
+    fun rowsOf(e: Int): Int {
+        var at = e
+        while true {
+            let list = self.listGet(at)
+            if list < 0 {
+                return at
+            }
+            at = list
+        }
+    }
+
+    // Whether `a` and `b`, two readings of one written list, are the same
+    // path or the same row of one.
+    fun sameRow(a: Int, b: Int): Bool {
+        let x = self.listGet(a)
+        let y = self.listGet(b)
+        if x >= 0 and y >= 0 {
+            return sameRow(x, y) and sameIndex(body.exprs[a].items[0], body.exprs[b].items[0])
+        }
+        return x < 0 and y < 0 and self.onePath(a, b)
     }
 
     fun isValue(t: Type): Bool {
@@ -87,29 +133,107 @@ extend FnLower {
         return self.onePath(a, b)
     }
 
-    // Whether `s` changes a field of `t` as its last act, after computing
-    // what it needs without `t`, and what it lets go of runs no code of
-    // the program.
-    fun changesOnce(s: HStmt, t: Int): Bool {
+    // Whether `s` changes a field of `t`, an element of `list`, as its last
+    // act, after computing what it needs, and what it lets go of runs no
+    // code of the program. The path to `list` starts at `root`.
+    fun changesOnce(s: HStmt, t: Int, list: Int, root: Int): Bool {
         if s.kind == S_ASSIGN or s.kind == S_COMPOUND {
-            return partOf(s.a, t) and l.endsQuietly(ty(s.a), 0) and apartFrom(s.b, t)
+            return partOf(s.a, t) and l.endsQuietly(ty(s.a), 0) and comesFirst(s.b, t, list, root)
         }
         let e = if s.kind == S_EXPR then s.a else if s.kind == S_LET then s.b else -1
         if e < 0 or body.exprs[e].kind != E_CALL {
             return false
         }
         let x = body.exprs[e]
-        return x.b >= 0 and partOf(x.b, t) and changesQuietly(e, ty(x.b)) and x.items.all { apartFrom(it, t) }
+        return x.b >= 0 and partOf(x.b, t) and changesQuietly(e, ty(x.b)) and x.items.all { comesFirst(it, t, list, root) }
     }
+
+    // Whether `s`, which follows a change of `t`, changes it too and cannot
+    // fail: the list would be left with half of the changes.
+    fun changesSurely(s: HStmt, t: Int, root: Int): Bool {
+        if s.kind == S_ASSIGN or s.kind == S_COMPOUND {
+            let to = ty(s.a)
+            if s.kind == S_COMPOUND and to.kind != TypeKind.Float and not isProved(s.a) {
+                return false
+            }
+            return partOf(s.a, t) and l.endsQuietly(to, 0) and holdsSteady(s.b) and unnamed(s.b, root)
+        }
+        if s.kind != S_EXPR or body.exprs[s.a].kind != E_CALL {
+            return false
+        }
+        let x = body.exprs[s.a]
+        return x.b >= 0 and partOf(x.b, t) and self.adds(s.a, ty(x.b)) and x.items.all { holdsSteady(it) and unnamed(it, root) }
+    }
+
+    // Whether `e` can be computed before the element is changed where it
+    // is: it changes nothing that the element is found through. When it
+    // reads `t`, it does so in the list, and keeps no part of it.
+    fun comesFirst(e: Int, t: Int, list: Int, root: Int): Bool {
+        if unnamed(e, t) {
+            return madeQuietly(e) or (outOfReach(list) and onlyReadIn(e, root))
+        }
+        return not mayWrite(e) and not l.managed(ty(e)) and unnamed(e, root)
+    }
+
+    // Whether evaluating `e` changes nothing: a value may be made too.
+    fun madeQuietly(e: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind == E_CALL and x.b < 0 and l.hir.funcs[x.a].kind == FuncKind.Ctor {
+            return x.more.isEmpty and not body.direct.contains(e) and l.closed(x.a, substAll(x.tys)) and x.items.all { madeQuietly(it) }
+        }
+        return not mayWrite(e)
+    }
+
+    // Whether no function that is called can reach `list`, but through what
+    // it is given: a variable of this function has it.
+    fun outOfReach(list: Int): Bool {
+        var x = body.exprs[rowsOf(list)]
+        while x.kind == E_FIELD {
+            if not isValue(ty(x.a)) {
+                return false
+            }
+            x = body.exprs[x.a]
+        }
+        return x.kind == E_LOCAL and not body.locals[x.a].isInout and not body.locals[x.a].isSelf
+    }
+
+    // Whether all that `e` does with the list in the variable `root` is to
+    // read its elements and its count.
+    fun onlyReadIn(e: Int, root: Int): Bool {
+        let wrote = Flag(false)
+        return self.usesOnly(e, root, true, wrote) and not wrote.set
+    }
+
+    // Whether `e` cannot fail, and only computes with numbers or names a
+    // variable or a field.
+    fun holdsSteady(e: Int): Bool {
+        let x = body.exprs[e]
+        let k = x.kind
+        if k == E_LIT or k == E_LOCAL {
+            return true
+        }
+        if k == E_FIELD {
+            return holdsSteady(x.a)
+        }
+        if k == E_UNARY {
+            return (x.b != U_NEG or neverFails(e)) and holdsSteady(x.a)
+        }
+        if k == E_BINARY {
+            let of = ty(x.a).kind
+            let compares = x.c == B_EQ or x.c == B_NE or x.c == B_LT or x.c == B_LE or x.c == B_GT or x.c == B_GE
+            return (of == TypeKind.Int or of == TypeKind.Float) and (compares or neverFails(e)) and holdsSteady(x.a) and holdsSteady(x.b)
+        }
+        return k == E_LOGIC and holdsSteady(x.a) and holdsSteady(x.b)
+    }
+
+    // Whether the operator `e` cannot fail.
+    fun neverFails(e: Int): Bool = ty(e).kind == TypeKind.Float or isProved(e)
 
     // Whether `e` is a field of `t`, or of a value in it.
     fun partOf(e: Int, t: Int): Bool {
         let x = body.exprs[e]
         return x.kind == E_FIELD and isValue(ty(x.a)) and (self.names(x.a, t) or partOf(x.a, t))
     }
-
-    // Whether evaluating `e` changes nothing and does not name `t`.
-    fun apartFrom(e: Int, t: Int): Bool = not mayWrite(e) and unnamed(e, t)
 
     fun unnamed(e: Int, t: Int): Bool = self.usesOnly(e, t, false, Flag(false))
 
@@ -126,22 +250,52 @@ extend FnLower {
     // The change `c`, made in the block of the list.
     internal fun changeElement(c: Change) {
         let outer = loc
-        loc = locOf(c.read)
-        let at = expr(c.index)
-        let index = arg(snapshot(at), MTy.I64)
-        if not isProved(c.read) {
-            let whole = expr(c.list)
-            self.checkIndex(op(whole, MTy.Ptr), index)
+        // The reads of the rows and of the element, from the first on.
+        var reads = [c.read]
+        while true {
+            let list = self.listGet(reads[reads.count - 1])
+            if self.listGet(list) < 0 {
+                break
+            }
+            reads.add(list)
+        }
+        reads = reads.reversed()
+        // The row found so far, and where in each list the next one is.
+        var row: Operand? = null
+        var places: List<Operand> = []
+        for read in reads {
+            loc = locOf(read)
+            let at = expr(body.exprs[read].items[0])
+            let index = arg(snapshot(at), MTy.I64)
+            let inner = read != c.read
+            if inner or row != null or not isProved(read) {
+                let known = row
+                let block = if known != null {
+                    known
+                } else {
+                    let whole = expr(self.listGet(read))
+                    op(whole, MTy.Ptr)
+                }
+                if not isProved(read) {
+                    self.checkIndex(block, index)
+                }
+                if inner {
+                    let next = self.elemPlace(block, index, ty(read)) ?? fail("lowering: a list takes space")
+                    row = compute(MTy.Ptr, Rvalue.Use(Operand.Copy(next)))
+                }
+            }
+            places.add(index)
         }
         loc = outer
-        // What the change needs comes first: it may fail, or keep the
-        // list, whose block is then no longer the list's alone.
+        // What the first change needs comes first: it may fail, or keep
+        // the list, whose block is then no longer the list's alone.
         let early = stageExprs.count
-        let s = c.step
+        let s = c.steps[0]
         let assigns = s.kind == S_ASSIGN or s.kind == S_COMPOUND
         let values = if assigns then [s.b] else body.exprs[if s.kind == S_EXPR then s.a else s.b].items
         for a in values {
-            if body.exprs[a].kind == E_LIT {
+            // A value that reads the element reads it in the list.
+            if body.exprs[a].kind == E_LIT or not unnamed(a, c.local) {
                 continue
             }
             let t = ty(a)
@@ -149,15 +303,21 @@ extend FnLower {
             stageVals.add(if l.managed(t) then pin(v, t) else snapshot(v))
             stageExprs.add(a)
         }
-        let slot = place(c.list) ?? fail("lowering: a list takes space")
-        self.reserve(Operand.Addr(slot), ty(c.list), 0)
-        let element = self.elemPlace(Operand.Copy(slot), index, localTys[c.local]) ?? fail("lowering: an element takes space")
-        let address = self.ptrLocal(compute(MTy.Ptr, Rvalue.Use(Operand.Addr(element))))
+        var slot = place(rowsOf(c.read)) ?? fail("lowering: a list takes space")
+        for (i, read) in reads.indexed() {
+            let lt = ty(self.listGet(read))
+            self.reserve(Operand.Addr(slot), lt, 0)
+            let element = l.listElem(lt) ?? fail("lowering: a list")
+            slot = self.elemPlace(Operand.Copy(slot), places[i], element) ?? fail("lowering: an element takes space")
+        }
+        let address = self.ptrLocal(compute(MTy.Ptr, Rvalue.Use(Operand.Addr(slot))))
         let own = locals[c.local]
         let before = viewed
         locals[c.local] = address
         viewed = c.local
-        stmtInner(s)
+        for step in c.steps {
+            stmtInner(step)
+        }
         viewed = before
         locals[c.local] = own
         while stageExprs.count > early {

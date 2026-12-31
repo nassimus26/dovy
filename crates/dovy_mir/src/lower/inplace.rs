@@ -38,15 +38,7 @@ impl FnLower<'_, '_> {
                 continue;
             }
             let wrote = std::cell::Cell::new(false);
-            let ok = |f: &hir::FuncDef, _: &[(usize, ExprId)]| {
-                let list = matches!(f.kind, FuncKind::Method { adt, .. } if Some(adt) == self.l.hir.list);
-                let name = f.name.rsplit('.').next().unwrap_or("");
-                if list && matches!(name, "set" | "store") && is_intrinsic(f) {
-                    wrote.set(true);
-                }
-                (list && matches!(name, "get" | "set" | "count" | "store" | "__prefetch") || f.name == "Simd.load")
-                    && is_intrinsic(f)
-            };
+            let ok = |f: &hir::FuncDef, _: &[(usize, ExprId)]| in_place(self.l.hir, f, &wrote);
             let used = parts.iter().all(|p| hir::uses::only(self.l.hir, self.body, *p, y, false, &ok));
             let none = |f: &hir::FuncDef, _: &[(usize, ExprId)]| {
                 let _ = f;
@@ -149,6 +141,18 @@ impl FnLower<'_, '_> {
     pub(super) fn in_place_block(&self, y: hir::LocalId) -> Option<Operand> {
         self.in_place.iter().rev().find(|l| l.0 == y).map(|l| l.1)
     }
+}
+
+/// Whether `f`, called on a list, reads or writes its elements where they
+/// are and does nothing else; `wrote` is set when it writes.
+pub(super) fn in_place(hir: &hir::Hir, f: &hir::FuncDef, wrote: &std::cell::Cell<bool>) -> bool {
+    let list = matches!(f.kind, FuncKind::Method { adt, .. } if Some(adt) == hir.list);
+    let name = f.name.rsplit('.').next().unwrap_or("");
+    if list && matches!(name, "set" | "store") && is_intrinsic(f) {
+        wrote.set(true);
+    }
+    (list && matches!(name, "get" | "set" | "count" | "store" | "__prefetch") || f.name == "Simd.load")
+        && is_intrinsic(f)
 }
 
 /// A prelude member whose body the compiler provides.
