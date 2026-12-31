@@ -1891,6 +1891,18 @@ impl<'p> Machine<'p> {
                 }
                 None
             }
+            R::AppendInt => {
+                let slot = arg(0)?;
+                let digits = (arg(1)? as i64).to_string();
+                self.list_reserve(slot, 1 << 63 | 1, digits.len() as u64, 0, 0)?;
+                let out = self.load(slot, MTy::Ptr)?;
+                let len = self.load(out + 16, MTy::I64)?;
+                for (k, b) in digits.bytes().enumerate() {
+                    self.store(out + 32 + len + k as u64, MTy::I8, u64::from(b))?;
+                }
+                self.store(out + 16, MTy::I64, len + digits.len() as u64)?;
+                None
+            }
             R::CompareBytes => {
                 let mut sides = Vec::new();
                 for i in 0..2 {

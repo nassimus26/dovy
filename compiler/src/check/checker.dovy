@@ -7748,12 +7748,21 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         var values: List<Int> = []
         var texts: List<String> = []
         self.textParts(c.items[0], &values, &texts)
-        if values.count < 2 {
-            return call
-        }
         let func = c.a
         let recv = c.b
         let onTy = ty(recv)
+        // An `Int` alone is written where it goes, with no text made of it.
+        let member = ck.cx.member(types.adtOf(onTy), "__appendInt")
+        let digits = if member != null and member.kind == MEMBER_METHOD then member.id else -1
+        if values.count == 1 and values[0] >= 0 and ty(values[0]) == INT and digits >= 0 {
+            c.a = digits
+            c.items = [values[0]]
+            c.places = [0]
+            return call
+        }
+        if values.count < 2 {
+            return call
+        }
         let on = temp(onTy)
         var stmts = [Stmt(S_LET, on, recv, -1)]
         var pieces: List<Int> = []
@@ -7785,7 +7794,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 read.a = made
                 value = body.exprs.count - 1
             }
-            if held.kind == TypeKind.Int {
+            if held.kind == TypeKind.Int and not (held == INT and digits >= 0) {
                 let digits = alloc(E_INTERP, STR, v.start, v.end)
                 digits.items = [value]
                 digits.texts = [""]
@@ -7798,7 +7807,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             to.a = on
             let toId = body.exprs.count - 1
             let one = alloc(E_CALL, c.ty, c.start, c.end)
-            one.a = func
+            one.a = if digits >= 0 and ty(piece) == INT then digits else func
             one.b = toId
             one.items = [piece]
             one.places = [0]

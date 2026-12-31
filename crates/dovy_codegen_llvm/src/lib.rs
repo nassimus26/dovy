@@ -1024,7 +1024,9 @@ impl<'p> Module<'p> {
     /// variable whose own address goes nowhere stays in a register. A text
     /// held in its own word (2.3), which most of what a program puts
     /// between two numbers is, is one store when the list has room for it:
-    /// the bytes after its last go where nothing is yet.
+    /// the bytes after its last go where nothing is yet. The runtime gets
+    /// a copy of the text's two words, so that one whose own address goes
+    /// nowhere, such as one written in the program, stays in registers.
     fn appending(&mut self, rt: RuntimeFn) -> Option<&'static str> {
         if rt != RuntimeFn::AppendText || dovy_codegen::recorded_build() {
             return None;
@@ -1039,11 +1041,14 @@ impl<'p> Module<'p> {
             format!(
                 "define internal void {name}(ptr %slot, ptr %s, i64 %from, i64 %until) #3 {{\n\
                  entry:\n\
+                 \x20 %own = alloca [16 x i8], align 8\n\
+                 \x20 %word = load i64, ptr %s, align 8\n\
+                 \x20 %sp = getelementptr i8, ptr %s, i64 8\n\
+                 \x20 %size = load i64, ptr %sp, align 8\n\
                  \x20 %old = load ptr, ptr %slot, align 8, !tbaa !{slot}\n\
                  \x20 %null = icmp eq ptr %old, null\n\
                  \x20 br i1 %null, label %slow, label %short\n\
                  short:\n\
-                 \x20 %word = load i64, ptr %s, align 8\n\
                  \x20 %low = and i64 %word, 1\n\
                  \x20 %inline = icmp ne i64 %low, 0\n\
                  \x20 br i1 %inline, label %head, label %slow\n\
@@ -1073,7 +1078,10 @@ impl<'p> Module<'p> {
                  \x20 store i64 %now, ptr %lp, align 8, !tbaa !{len}\n\
                  \x20 ret void\n\
                  slow:\n\
-                 \x20 %new = call ptr @\"dovy_rt_append_text_to\"(ptr %old, ptr %s, i64 %from, i64 %until)\n\
+                 \x20 store i64 %word, ptr %own, align 8\n\
+                 \x20 %op = getelementptr i8, ptr %own, i64 8\n\
+                 \x20 store i64 %size, ptr %op, align 8\n\
+                 \x20 %new = call ptr @\"dovy_rt_append_text_to\"(ptr %old, ptr %own, i64 %from, i64 %until)\n\
                  \x20 store ptr %new, ptr %slot, align 8, !tbaa !{slot}\n\
                  \x20 ret void\n\
                  }}",

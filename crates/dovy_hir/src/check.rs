@@ -8413,6 +8413,26 @@ impl<'a> BodyCk<'a> {
         let whole = args[0].1;
         let mut parts = Vec::new();
         self.text_parts(whole, &mut parts);
+        // An `Int` alone is written where it goes, with no text made of it.
+        let digits = self.cx.hir.adt_of(self.ty(recv)).and_then(|(adt, _)| {
+            match self.cx.members[adt.0 as usize].get("__appendInt").copied() {
+                Some(Member::Method(f)) => Some(f),
+                _ => None,
+            }
+        });
+        if let [InterpPart::Expr(e)] = parts[..]
+            && self.ty(e) == Ty::INT
+            && let Some(func) = digits
+        {
+            self.body.exprs[call.0 as usize].kind = ExprKind::Call {
+                func,
+                receiver: Some(recv),
+                args: vec![(0, e)],
+                defaults: Vec::new(),
+                targs: Vec::new(),
+            };
+            return call;
+        }
         if parts.len() < 2 {
             return call;
         }
@@ -8450,6 +8470,7 @@ impl<'a> BodyCk<'a> {
                     };
                     match held {
                         Ty::Str => read,
+                        Ty::INT if digits.is_some() => read,
                         _ => self.alloc(ExprKind::Interp(vec![InterpPart::Expr(read)]), Ty::Str, at),
                     }
                 }
@@ -8458,7 +8479,7 @@ impl<'a> BodyCk<'a> {
         for text in texts {
             let on = self.alloc(ExprKind::Local(on), on_ty, range);
             let one = ExprKind::Call {
-                func,
+                func: if self.ty(text) == Ty::INT { digits.unwrap_or(func) } else { func },
                 receiver: Some(on),
                 args: vec![(0, text)],
                 defaults: Vec::new(),

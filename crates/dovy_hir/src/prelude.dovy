@@ -375,6 +375,10 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// how many bytes it added.
     pub mut fun __appendInt(n: Int): Int = intrinsic()
 
+    /// On a `List<u8>`: the text of `n`, as `__appendString` adds a text: the
+    /// list grows by no more than it takes.
+    pub mut fun __appendDigits(n: Int): Unit = intrinsic()
+
     /// Writes the lanes of `v` to the elements from `start` (27.5). Fails
     /// unless all of them exist.
     pub mut fun store<N: Int>(start: Int, v: Simd<T, N>): Unit = intrinsic()
@@ -10838,9 +10842,22 @@ pub class ByteBuffer(capacity: Int = 0) {
     }
 
     /// The UTF-8 bytes of `text`.
+    @Inline
     pub fun addText(text: String): ByteBuffer {
-        ready(text.byteCount)
+        if data.count == 0 and capacity > 0 {
+            data.reserve(capacity)
+        }
         data.__appendString(text)
+        return self
+    }
+
+    /// `addText("$n")`, the digits written where they go: the compiler
+    /// writes that call so (17.4).
+    pub fun __appendInt(n: Int): ByteBuffer {
+        if data.count == 0 and capacity > 0 {
+            data.reserve(capacity)
+        }
+        data.__appendDigits(n)
         return self
     }
 
@@ -10915,6 +10932,16 @@ pub class StringBuilder(capacity: Int = 0) {
             bytes.reserve(capacity)
         }
         bytes.__appendString(text)
+        return self
+    }
+
+    /// `append("$n")`, the digits written where they go: the compiler writes
+    /// that call so (17.4).
+    pub fun __appendInt(n: Int): StringBuilder {
+        if bytes.count == 0 and capacity > 0 {
+            bytes.reserve(capacity)
+        }
+        bytes.__appendDigits(n)
         return self
     }
 

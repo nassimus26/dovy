@@ -789,6 +789,21 @@ pub extern "C" fn dovy_rt_append_text(at: W, s: W, from: i64, until: i64) {
     }
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_append_int(at: W, v: i64) {
+    let mut buf = [0u8; 21];
+    let from = text::decimal(v.unsigned_abs(), v < 0, &mut buf);
+    let digits = &buf[from..];
+    dovy_rt_list_reserve(at, 1 << 63 | 1, digits.len() as u64, 0, 0);
+    // SAFETY: the list's variable, whose block has the room.
+    unsafe {
+        let l = list(*(at as usize as *const W));
+        let to = core::ptr::from_mut(l) as usize + LIST_HEAD + l.len as usize;
+        core::ptr::copy_nonoverlapping(digits.as_ptr(), to as *mut u8, digits.len());
+        l.len += digits.len() as u64;
+    }
+}
+
 /// `dovy_rt_append_text` on the list whose block is `block`: the block that
 /// takes its place.
 #[unsafe(no_mangle)]

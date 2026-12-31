@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Numbers, short texts and slices appended to a buffer are written where
+// they go (17.4), and the bytes are those of the text made first.
+
+fun edges(): List<Int> {
+    var out = [0, 1, -1, 9, 10, 99, 100, 9999, 10000, 99999999, 100000000, -99999999, -100000000]
+    out.add(9223372036854775807)
+    out.add(-9223372036854775807 - 1)
+    return out
+}
+
+class Label(var text: String) {
+    pub fun set(t: String) {
+        text = t
+    }
+
+    pub fun show(): String = text
+}
+
+fun next(sb: StringBuilder): Int = sb.byteCount
+
+fun main() {
+    let sb = StringBuilder()
+    let bytes = ByteBuffer()
+    var made = ""
+    for n in edges() {
+        sb.append("$n")
+        sb.append(";")
+        bytes.addText("$n").addText(";")
+        made += "${n};"
+    }
+    print(sb.build())
+    print(sb.build() == made)
+    print(bytes.toBytes().decodeUtf8() == made)
+
+    // Every length of number, at every place left before the room ends.
+    var same = true
+    for room in 1..40 {
+        let small = StringBuilder(capacity = room)
+        let buffer = ByteBuffer(capacity = room)
+        var text = ""
+        var n = 7
+        while n < 1000000000000 {
+            small.append("a$n b${-n}")
+            buffer.addText("a$n b${-n}")
+            text += "a" + n.toString() + " b" + (-n).toString()
+            n = n * 10 + 3
+        }
+        same = same and small.build() == text and buffer.toBytes().decodeUtf8() == text
+    }
+    print(same)
+
+    // A list that something else holds is copied first.
+    let shared = ByteBuffer()
+    shared.addText("x")
+    let before = shared.toBytes()
+    shared.addText("${12}")
+    print("${before.count} ${shared.count}")
+
+    // The values are worked out before the first part is appended.
+    let own = StringBuilder()
+    own.append("ab")
+    own.append("${next(own)},${next(own)}")
+    print(own.build())
+
+    // Other whole numbers, and values with a text of their own.
+    let mixed = StringBuilder()
+    let label = Label("old")
+    mixed.append("${u8(200)} ${i32(-5)} ${u64(18446744073709551615)} ${label.show()}")
+    label.set("new")
+    mixed.append(" ${label.show()} ${true} ${1.5}")
+    print(mixed.build())
+
+    // Parts of texts of every length, from texts held in their own word
+    // and from longer ones.
+    let long = "abcdefghijklmnopqrstuvwxyz"
+    let short = "abcdef"
+    var parts = 0
+    for i in 0..26 {
+        for j in i..26 {
+            let part = long.slice(StrIndex(i), StrIndex(j))
+            let to = StringBuilder()
+            to.append(long.slice(StrIndex(i), StrIndex(j)))
+            if j <= 6 {
+                to.append(short.slice(StrIndex(i), StrIndex(j)))
+                same = same and to.build() == part + part
+            } else {
+                same = same and to.build() == part
+            }
+            same = same and part.byteCount == j - i and (part + long.slice(StrIndex(j))) == long.slice(StrIndex(i))
+            parts += part.byteCount
+        }
+    }
+    print("$same $parts")
+}

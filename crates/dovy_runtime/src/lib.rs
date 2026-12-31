@@ -1405,6 +1405,62 @@ pub unsafe extern "C" fn dovy_rt_append_text(slot: *mut *mut u8, s: *const Str, 
     }
 }
 
+/// The most bytes of an integer's text: 19 digits and a sign.
+const LONGEST_INT: usize = 20;
+
+/// The digits of `v` added to the `List<u8>` whose variable is at `slot`:
+/// `StringBuilder.append("$n")`. They are written where they go when the
+/// list has room for any number; otherwise it grows by what these take.
+///
+/// # Safety
+/// `slot` must hold a list of bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_append_int(slot: *mut *mut u8, v: i64) {
+    // SAFETY: guaranteed by the caller: a block has its length and its room
+    // in its head, and the bytes written are within that room.
+    unsafe {
+        let block = *slot;
+        if !block.is_null() && !record::on() && load(block.cast()) & (STRONG | WEAK | IMMORTAL | BUFFERED) == 1 {
+            let head = block.cast::<ListHead>();
+            let len = (*head).len;
+            if (*head).cap - len >= LONGEST_INT {
+                (*head).len = len + int_at(block.add(LIST_HEAD + len), v);
+                return;
+            }
+        }
+        let mut digits = [0u8; LONGEST_INT];
+        let n = int_at(digits.as_mut_ptr(), v);
+        dovy_rt_list_reserve(slot, 1 << (usize::BITS - 1) | 1, n, None, core::ptr::null());
+        let head = (*slot).cast::<ListHead>();
+        copy_short((*slot).add(LIST_HEAD + (*head).len), digits.as_ptr(), n);
+        (*head).len += n;
+    }
+}
+
+/// The text of `v` at `to`, and how many bytes it is.
+///
+/// # Safety
+/// `to` must point to [`LONGEST_INT`] writable bytes: those after the text
+/// may be written too.
+#[inline(always)]
+unsafe fn int_at(to: *mut u8, v: i64) -> usize {
+    let (size, sign) = (v.unsigned_abs(), usize::from(v < 0));
+    // SAFETY: guaranteed by the caller: a sign and eight bytes, or a sign
+    // and 19 digits at most.
+    unsafe {
+        to.write(b'-');
+        let to = to.add(sign);
+        if size < 100_000_000 {
+            let (text, n) = first_digits(size);
+            to.cast::<u64>().write_unaligned(text.to_le());
+            return sign + n;
+        }
+        let n = digits(size);
+        write_digits(to, size, n);
+        sign + n
+    }
+}
+
 fn new_list(size: usize, cap: usize, info: *const TypeInfo, atomic: u64) -> *mut u8 {
     let block = dovy_rt_alloc(LIST_HEAD + cap * size, 8);
     // SAFETY: `block` is a fresh allocation large enough for the head.
@@ -3473,14 +3529,8 @@ pub unsafe extern "C" fn dovy_rt_quote_bytes(to: *mut u8, from: *const u8, count
 /// `to` must point to 20 writable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_int_bytes(to: *mut u8, v: i64) -> i64 {
-    let (size, sign) = (v.unsigned_abs(), usize::from(v < 0));
-    let n = digits(size);
-    // SAFETY: guaranteed by the caller: 19 digits and a sign at most.
-    unsafe {
-        to.write(b'-');
-        write_digits(to.add(sign), size, n);
-    }
-    (sign + n) as i64
+    // SAFETY: guaranteed by the caller.
+    unsafe { int_at(to, v) as i64 }
 }
 
 /// Turn `count` bytes round by `by`: the last ones go to the start, or the

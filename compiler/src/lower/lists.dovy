@@ -1769,6 +1769,8 @@ extend FnLower {
             let from = if part then Operand.Copy(params[1]) else intOp(0, MTy.I64)
             let until = Operand.Copy(if part then params[2] else text.field(l.program.ptrBytes, MTy.I64))
             push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.AppendText)), [slot, Operand.Addr(text), from, until]))
+        } else if name == "__appendDigits" {
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.AppendInt)), [slot, Operand.Copy(params[0])]))
         } else if name == "__appendQuoted" or name == "__appendInt" {
             // A `"`, the bytes of the string before the first one a JSON
             // string escapes, and a `"` when there is none; or the digits

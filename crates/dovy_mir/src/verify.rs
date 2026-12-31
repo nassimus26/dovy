@@ -2084,7 +2084,7 @@ impl<'a> Prover<'a> {
                 }
                 return Ok(true);
             }
-            R::ListReserve | R::AppendText => match vals[0] {
+            R::ListReserve | R::AppendText | R::AppendInt => match vals[0] {
                 Av::Sym(b) => self.clobber(st, Region::Obj(b), 0, self.program.ptr_bytes),
                 Av::Ptr(r, off) => {
                     let one = [RefSlot { offset: 0, kind: RcKind::Strong, guards: Vec::new() }];

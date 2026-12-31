@@ -607,6 +607,16 @@ impl FnLower<'_, '_> {
                 });
                 Val::None
             }
+            // `bytes.__appendDigits(n)`: the digits of `n`, with no string
+            // made of them (`StringBuilder.append("$n")`, 17.4).
+            "__appendDigits" => {
+                self.push(Stmt::Call {
+                    dest: None,
+                    callee: Callee::Runtime(RuntimeFn::AppendInt),
+                    args: vec![slot, Operand::Copy(param(self, 0))],
+                });
+                Val::None
+            }
             // `bytes.__appendQuoted(s)`: a `"`, the bytes of `s` before the
             // first one a JSON string escapes, and a `"` when there is
             // none. `bytes.__appendInt(n)`: the digits of `n`. Both give
