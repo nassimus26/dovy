@@ -5554,6 +5554,15 @@ review, and two of its findings were withdrawn). State:
     levels 5 to 9 by a third with Clang 23, whose `select-optimize` pass
     makes branches of them (`-mllvm -disable-select-optimize` undoes it).
 
+### Numbers and vectors (31 Dec), branch `lane1-numbers`
+
+Not merged into `main`. `LANE1-README.md` on the branch has the figures, the
+tests and what is left. `lower/nest.rs` and `lower/nest.dovy` prove the indices
+of short loops once, before the loop around them. `main` needs one fix of the
+branch in any case: `carry_plan` in `affine.rs` (`carryPlan` in `affine.dovy`)
+carried an element from turn to turn although the loop also wrote the list
+elsewhere, which gave wrong results.
+
 ## Deploying dovy.cc
 
 - **The `deploy-site` workflow is disabled (owner, 2026-12-22).** Its slow
