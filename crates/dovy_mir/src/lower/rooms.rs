@@ -196,7 +196,7 @@ impl FnLower<'_, '_> {
 
     /// The value of `init` for the variable `l`, whose lists take the blocks
     /// that the turn before left. `None` when it has no such lists.
-    pub(super) fn from_rooms(&mut self, l: LocalId, init: ExprId, ty: Ty) -> Option<Val> {
+    pub(super) fn build_from_rooms(&mut self, l: LocalId, init: ExprId, ty: Ty) -> Option<Val> {
         let rooms = self.rooms.get(&l).cloned()?;
         Some(self.with_rooms(self.body, init, ty, 0, &rooms))
     }

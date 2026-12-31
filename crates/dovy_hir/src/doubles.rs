@@ -419,7 +419,7 @@ fn header(m: &Member) -> String {
 fn unanswered(owner: &str, m: &Member, core: &str, real: &str) -> String {
     let n = &m.name;
     let mut out = String::new();
-    out.push_str(&real.replace('\n', "\n"));
+    out.push_str(real);
     if m.ret.trim() == "Unit" {
         out.push_str("        return ()\n");
         return out;
@@ -587,10 +587,10 @@ pub(crate) fn with_doubles(files: &[Parse], packages: &[&str]) -> Option<(Vec<Pa
                     continue;
                 };
                 let lambda = child(&call, LAMBDA).is_some();
-                let fits = match (d.kind(), args.len(), lambda) {
-                    (FUN_DECL, 1, true) | (FUN_DECL, 2, false) | (LET_DECL, 2, false) => true,
-                    _ => false,
-                };
+                let fits = matches!(
+                    (d.kind(), args.len(), lambda),
+                    (FUN_DECL, 1, true) | (FUN_DECL, 2, false) | (LET_DECL, 2, false)
+                );
                 if !fits {
                     let how = if d.kind() == FUN_DECL {
                         format!("write `stub({name}) {{ ... }}`, with the function that takes its place")
