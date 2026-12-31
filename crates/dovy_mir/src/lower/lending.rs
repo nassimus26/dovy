@@ -59,17 +59,21 @@ impl Lower<'_> {
             || is_intrinsic(body, root)
             || hir.late.contains_key(&(f, targs.to_vec()))
             || hir.lazy_lets.contains_key(&f)
-            || !self.closed(f, targs)
         {
             return None;
         }
-        // Its other variables hold nothing that ends with it.
+        // It changes nothing but its own variables, and they hold nothing
+        // that ends with it. Or nothing it runs, nor what its variables
+        // let go of, assigns a field on the way to what it lends: that is
+        // looked at below, once the fields are known (`holds`).
+        let mut holds = !self.closed(f, targs);
         for (i, l) in body.locals.iter().enumerate() {
             let ty = self.tys.subst(l.ty, &subst);
             let param = body.params.contains(&hir::LocalId(i as u32));
-            if l.boxed || l.inout || (if param { l.mutable } else { self.managed(ty) }) {
+            if l.boxed || l.inout || (param && l.mutable) {
                 return None;
             }
+            holds |= !param && self.managed(ty);
         }
         let mut given = Vec::new();
         for x in &body.exprs {
@@ -89,7 +93,84 @@ impl Lower<'_> {
         }
         let mut kept = Kept { from: Vec::new(), through: Vec::new() };
         let all = given.iter().all(|e| self.lent_from(body, &subst, *e, &mut kept));
-        (all && !kept.from.is_empty()).then_some(kept)
+        if !all || kept.from.is_empty() {
+            return None;
+        }
+        if holds {
+            let written = self.written_here(body, &subst)?;
+            if kept.through.iter().any(|(adt, index)| written.contains(&(self.top_of(*adt), *index))) {
+                return None;
+            }
+        }
+        Some(kept)
+    }
+
+    /// The parameters, by their place among those of the body, that the
+    /// results of the trait member `member` are read from when it is
+    /// called on an `any` of its trait whose arguments are `args`: every
+    /// type of the program that implements the trait lends its result
+    /// there. The tables then hold the versions that count no reference
+    /// for it ([`super::Shim::lent`]), and a caller that keeps the result
+    /// counts it itself.
+    pub(super) fn lent_slot(&mut self, member: hir::FuncId, args: &[Ty]) -> Option<Kept<usize>> {
+        let key = (member, args.to_vec());
+        if let Some(known) = self.lent_slots.get(&key) {
+            return known.clone();
+        }
+        // Until known, for an implementation that calls the member.
+        self.lent_slots.insert(key.clone(), None);
+        let found = self.find_lent_slot(member, args);
+        self.lent_slots.insert(key, found.clone());
+        found
+    }
+
+    fn find_lent_slot(&mut self, member: hir::FuncId, args: &[Ty]) -> Option<Kept<usize>> {
+        let hir = self.hir;
+        let def = hir.func(member);
+        let FuncKind::Trait { trait_, .. } = def.kind else { return None };
+        let own = hir.trait_def(trait_).generics.len();
+        if args.len() != own || def.generics.len() != own + 1 {
+            return None;
+        }
+        let mut targs = args.to_vec();
+        targs.push(Ty::Unit);
+        let declared = |l: &mut Self, f: hir::FuncId, targs: &[Ty]| {
+            let def = hir.func(f);
+            let sub: Vec<(hir::ParamId, Ty)> = def.generics.iter().copied().zip(targs.iter().copied()).collect();
+            l.tys.subst(def.ret, &sub)
+        };
+        let mut kept = Kept { from: Vec::new(), through: Vec::new() };
+        let all = self.implementers(member, &targs)?;
+        if all.is_empty() {
+            return None;
+        }
+        for (m, of) in all {
+            // A table of its own kind of entries, for a value in a box.
+            if !self.is_class(of[own]) {
+                return None;
+            }
+            let ret = declared(self, m, &of);
+            let (f, t) = self.resolve(m, of);
+            if declared(self, f, &t) != ret {
+                return None;
+            }
+            // An expansion lends nothing.
+            let one = self.lends(f, &t)?;
+            let params = &hir.func(f).body.as_ref()?.params;
+            for l in one.from {
+                let at = params.iter().position(|p| *p == l)?;
+                if !kept.from.contains(&at) {
+                    kept.from.push(at);
+                }
+            }
+            for field in one.through {
+                if !kept.through.contains(&field) {
+                    kept.through.push(field);
+                }
+            }
+        }
+        kept.from.sort_unstable();
+        Some(kept)
     }
 
     /// Whether `e` in `body` is null or an object that a parameter keeps,
@@ -125,13 +206,17 @@ impl Lower<'_> {
                 if param && !out.from.contains(&l) {
                     out.from.push(l);
                 }
-                param
+                // A `let` holds what it was given.
+                param || let_value(body, l).is_some_and(|x| self.lent_from(body, subst, x, out))
             }
             ExprKind::Field { base, index } => {
                 let ty = of(self, base);
                 let Some((adt, _)) = self.tys.adt_of(ty) else { return false };
                 let def = self.hir.adt(adt);
-                if def.kind == hir::AdtKind::Class && def.fields.get(index).is_some_and(|f| f.mutable) {
+                if def.kind == hir::AdtKind::Class
+                    && def.fields.get(index).is_some_and(|f| f.mutable)
+                    && !out.through.contains(&(adt, index))
+                {
                     out.through.push((adt, index));
                 }
                 let kept = def.fields.get(index).is_some_and(|f| match def.kind {
@@ -152,7 +237,11 @@ impl Lower<'_> {
                 }
                 let targs: Vec<Ty> = targs.iter().map(|t| self.tys.subst(*t, subst)).collect();
                 let Some(kept) = self.lends_when_called(func, &targs, receiver, args) else { return false };
-                out.through.extend(kept.through);
+                for field in kept.through {
+                    if !out.through.contains(&field) {
+                        out.through.push(field);
+                    }
+                }
                 kept.from.into_iter().all(|x| self.lent_from(body, subst, x, out))
             }
             _ => false,
@@ -171,13 +260,19 @@ impl Lower<'_> {
         if self.hir.dispatch.keys().any(|(_, g)| *g == func) {
             return None;
         }
+        let own = usize::from(receiver.is_some());
+        let given =
+            |at: usize| if at < own { receiver } else { args.iter().find(|(i, _)| *i == at - own).map(|(_, e)| *e) };
+        // Through the table of an `any Trait`: whatever implements it.
+        if self.through_table(func, targs) {
+            let FuncKind::Trait { trait_, .. } = self.hir.func(func).kind else { return None };
+            let g = self.hir.trait_def(trait_).generics.len();
+            let Kept { from, through } = self.lent_slot(func, &targs[..g])?;
+            return Some(Kept { from: from.into_iter().map(given).collect::<Option<_>>()?, through });
+        }
         let Kept { from, through } = self.lends(func, targs)?;
         let body = self.hir.func(func).body.as_ref()?;
-        let own = usize::from(receiver.is_some());
-        let given = |l: &hir::LocalId| {
-            let at = body.params.iter().position(|p| p == l)?;
-            if at < own { receiver } else { args.iter().find(|(i, _)| *i == at - own).map(|(_, e)| *e) }
-        };
+        let given = |l: &hir::LocalId| given(body.params.iter().position(|p| p == l)?);
         Some(Kept { from: from.iter().map(given).collect::<Option<_>>()?, through })
     }
 
@@ -226,4 +321,20 @@ impl FnLower<'_, '_> {
         self.loc = outer;
         v
     }
+}
+
+/// What the `let` variable `l` of `body` was given, when it is a name
+/// for one value: nothing gives it another.
+fn let_value(body: &hir::Body, l: hir::LocalId) -> Option<ExprId> {
+    let def = body.local(l);
+    if def.mutable || def.boxed || def.inout {
+        return None;
+    }
+    body.exprs.iter().find_map(|x| {
+        let ExprKind::Block { stmts, .. } = &x.kind else { return None };
+        stmts.iter().find_map(|s| match s {
+            hir::Stmt::Let { local, init } if *local == l => *init,
+            _ => None,
+        })
+    })
 }

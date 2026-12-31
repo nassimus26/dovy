@@ -11,9 +11,9 @@
 // go of.
 
 import check.{Body}
-import check.{E_LIT, E_LOCAL, E_FIELD, E_CALL, E_ASYNC, E_AWAIT, E_BLOCK, E_IF, E_NON_NULL, E_UPCAST, E_LIFT, E_ELVIS, E_LAMBDA, E_RETURN, L_NULL}
+import check.{S_LET, E_LIT, E_LOCAL, E_FIELD, E_CALL, E_ASYNC, E_AWAIT, E_BLOCK, E_IF, E_NON_NULL, E_UPCAST, E_LIFT, E_ELVIS, E_LAMBDA, E_RETURN, L_NULL}
 import hir.{AdtKind, FuncKind, SOURCE_LAZY_GETTER}
-import types.{Bind, Type, TypeKind}
+import types.{Bind, Type, TypeKind, UNIT}
 
 // Where what a function lends is kept: the parameters, or the arguments of
 // a call, it is found from, none when nothing is lent, and the `var` fields
@@ -61,14 +61,21 @@ extend Lower {
             subst.add(Bind(def.generics[i], targs[i]))
             i += 1
         }
-        if not ours or not instance(tys.subst(def.ret, subst)) or isIntrinsic(body, body.root) or ck.expansionOf(f, targs) >= 0 or cx.source(f).kind == SOURCE_LAZY_GETTER or not closed(f, targs) {
+        if not ours or not instance(tys.subst(def.ret, subst)) or isIntrinsic(body, body.root) or ck.expansionOf(f, targs) >= 0 or cx.source(f).kind == SOURCE_LAZY_GETTER {
             return LentFrom()
         }
-        // Its other variables hold nothing that ends with it.
+        // It changes nothing but its own variables, and they hold nothing
+        // that ends with it. Or nothing it runs, nor what its variables
+        // let go of, assigns a field on the way to what it lends: that is
+        // looked at below, once the fields are known (`holds`).
+        var holds = not closed(f, targs)
         for (at, v) in body.locals.indexed() {
-            let bad = if body.params.contains(at) then v.mutable else managed(tys.subst(v.ty, subst))
-            if v.boxed or v.isInout or bad {
+            let param = body.params.contains(at)
+            if v.boxed or v.isInout or (param and v.mutable) {
                 return LentFrom()
+            }
+            if not param and managed(tys.subst(v.ty, subst)) {
+                holds = true
             }
         }
         var given: List<Int> = []
@@ -92,7 +99,116 @@ extend Lower {
                 return LentFrom()
             }
         }
+        if out.from.isEmpty {
+            return LentFrom()
+        }
+        if holds {
+            let written = writtenBy(changesIn(body, subst), true)
+            if written.all {
+                return LentFrom()
+            }
+            for (adt, index) in out.through {
+                if written.fields.contains("${topOf(adt)}.$index") {
+                    return LentFrom()
+                }
+            }
+        }
         return out
+    }
+
+    // The parameters, by their place among those of the body, that the
+    // results of the trait member `member` are read from when it is called
+    // on an `any` of its trait whose arguments are `args`: every type of
+    // the program that implements the trait lends its result there. The
+    // tables then hold the versions that count no reference for it, and a
+    // caller that keeps the result counts it itself. None when it is not
+    // so.
+    internal fun lentSlot(member: Int, args: List<Type>): LentFrom {
+        let key = fkey(member, args)
+        let known = lentSlots[key]
+        if known != null {
+            return known
+        }
+        // Until known, for an implementation that calls the member.
+        lentSlots[key] = LentFrom()
+        let found = findLentSlot(member, args)
+        lentSlots[key] = found
+        return found
+    }
+
+    fun declaredRet(f: Int, targs: List<Type>): Type {
+        let def = hir.funcs[f]
+        var sub: List<Bind> = []
+        var i = 0
+        while i < def.generics.count and i < targs.count {
+            sub.add(Bind(def.generics[i], targs[i]))
+            i += 1
+        }
+        return tys.subst(def.ret, sub)
+    }
+
+    fun findLentSlot(member: Int, args: List<Type>): LentFrom {
+        let def = hir.funcs[member]
+        if def.kind != FuncKind.Member {
+            return LentFrom()
+        }
+        let own = hir.traits[def.owner].generics.count
+        if args.count != own or def.generics.count != own + 1 {
+            return LentFrom()
+        }
+        var targs = args
+        targs.add(UNIT)
+        let all = implementers(member, targs) ?? return LentFrom()
+        var out = LentFrom()
+        for one in all {
+            // A table of its own kind of entries, for a value in a box.
+            if not isClass(one.targs[own]) {
+                return LentFrom()
+            }
+            let ret = declaredRet(one.func, one.targs)
+            let r = resolve(one.func, one.targs) ?? return LentFrom()
+            if not (declaredRet(r.func, r.targs) == ret) {
+                return LentFrom()
+            }
+            let kept = lentBy(r.func, r.targs)
+            if kept.from.isEmpty {
+                return LentFrom()
+            }
+            let body = bodyOf(r.func) ?? return LentFrom()
+            for v in kept.from {
+                let at = body.params.indexOf(v) ?? return LentFrom()
+                if not out.from.contains(at) {
+                    out.from.add(at)
+                }
+            }
+            for field in kept.through {
+                if not out.through.contains(field) {
+                    out.through.add(field)
+                }
+            }
+        }
+        out.from.sort()
+        return out
+    }
+
+    // What the `let` variable `v` of `body` was given, when it is a name
+    // for one value: nothing gives it another. -1 otherwise.
+    fun letValue(body: Body, v: Int): Int {
+        let def = body.locals[v]
+        if def.mutable or def.boxed or def.isInout {
+            return -1
+        }
+        for x in body.exprs {
+            if x.kind != E_BLOCK {
+                continue
+            }
+            for s in x.stmts {
+                if s.kind == S_LET and s.a == v {
+                    return s.b
+                }
+            }
+        }
+        return -1
     }
 
     // Whether `e` in `body` is null or an object that a parameter keeps,
@@ -120,7 +236,9 @@ extend Lower {
         }
         if x.kind == E_LOCAL {
             if not body.params.contains(x.a) {
-                return false
+                // A `let` holds what it was given.
+                let given = letValue(body, x.a)
+                return given >= 0 and lentFrom(body, subst, given, &out)
             }
             if not out.from.contains(x.a) {
                 out.from.add(x.a)
@@ -137,7 +255,7 @@ extend Lower {
                 return false
             }
             let field = def.fields[x.b]
-            if def.kind == AdtKind.Class and field.mutable {
+            if def.kind == AdtKind.Class and field.mutable and not out.through.contains((adt, x.b)) {
                 out.through.add((adt, x.b))
             }
             let kept = def.kind == AdtKind.Value or (def.kind == AdtKind.Class and not field.isWeak and not (field.mutable and def.shared))
@@ -151,7 +269,11 @@ extend Lower {
             return lentFrom(body, subst, x.b, &out)
         }
         let kept = lentWhenCalled(x.a, x.tys.map { tys.subst(it, subst) }, x.b, x.items, x.places)
-        out.through.addAll(kept.through)
+        for field in kept.through {
+            if not out.through.contains(field) {
+                out.through.add(field)
+            }
+        }
         for p in kept.from {
             if not lentFrom(body, subst, p, &out) {
                 return false
@@ -166,15 +288,20 @@ extend Lower {
         if isDispatched(f) {
             return LentFrom()
         }
-        let kept = lentBy(f, targs)
+        let own = if receiver >= 0 then 1 else 0
+        // Through the table of an `any Trait`: whatever implements it.
+        let table = throughTable(f, targs)
+        let kept = if table then lentSlot(f, targs[0..<hir.traits[hir.funcs[f].owner].generics.count]) else lentBy(f, targs)
         if kept.from.isEmpty {
             return LentFrom()
         }
-        let body = bodyOf(f) ?? return LentFrom()
-        let own = if receiver >= 0 then 1 else 0
         var out: List<Int> = []
         for v in kept.from {
-            let at = body.params.indexOf(v) ?? return LentFrom()
+            var at = v
+            if not table {
+                let body = bodyOf(f) ?? return LentFrom()
+                at = body.params.indexOf(v) ?? return LentFrom()
+            }
             if at < own {
                 out.add(receiver)
                 continue

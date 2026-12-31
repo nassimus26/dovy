@@ -239,6 +239,8 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var selfReturning: Map<Int, Bool> = [:]
     // What `lentBy` found, by function instance.
     internal var lending: Map<String, LentFrom> = [:]
+    // What `lentSlot` found, by trait member and the trait's arguments.
+    internal var lentSlots: Map<String, LentFrom> = [:]
     // `List.getUnchecked`, `List.__setUnchecked` and `Simd.loadUnchecked`,
     // once a proved index has asked for them.
     internal var uncheckedGet = -1
