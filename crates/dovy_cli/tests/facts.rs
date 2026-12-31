@@ -32,6 +32,12 @@ fn a_list_given_to_a_field_keeps_its_count() {
     listed("assigned", &[&[]]);
 }
 
+/// The condition of a result type is known in the middle of a sum.
+#[test]
+fn a_result_with_a_condition_is_known_where_it_is_used() {
+    listed("results", &[&[]]);
+}
+
 /// The places of `Simd.load` and `store`, proved or checked (32.9).
 #[test]
 fn the_places_of_vectors_are_listed() {

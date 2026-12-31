@@ -1753,7 +1753,12 @@ impl Flow<'_, '_> {
             return self.kept_some(e, func, &v, &stamps);
         }
         let counted = receiver.is_some_and(|r| self.is_counted(self.ck.ty(r)));
-        (counted && args.is_empty() && self.member(func) == "count").then(|| v.swap_remove(0))?
+        if counted && args.is_empty() && self.member(func) == "count" {
+            return v.swap_remove(0);
+        }
+        // The condition of its result type is known of what it gives (32.3).
+        let held = matches!(ty, Ty::Int(_)) && self.ck.cx.hir.ret_conds.contains_key(&func);
+        held.then(|| self.unnamed(e, ty))
     }
 
     /// The argument given to the parameter `at`.
