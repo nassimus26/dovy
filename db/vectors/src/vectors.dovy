@@ -142,7 +142,9 @@ internal fun decodeNode(raw: Bytes, dims: Int): Node {
     return Node(raw.readU8(0), raw.readU8(1) == 1, v, raw.slice(2 + 8 * dims, raw.count))
 }
 
-internal fun dot(a: List<f64>, b: List<f64>): f64 {
+internal fun dot(a: List<f64>, b: List<f64>): f64
+    requires a.count == b.count
+{
     var s = 0.0
     for i in 0..<a.count {
         s += a[i] * b[i]
@@ -158,9 +160,12 @@ internal fun normalized(v: List<f64>): List<f64> {
     return v.map { it / n }
 }
 
+// How many neighbours a node keeps on a layer.
+internal type Links = Int where it >= 1
+
 // A deterministic level for `id`: each layer up is taken with
 // probability 1/m, as HNSW draws it.
-internal fun levelFor(id: String, m: Int): Int {
+internal fun levelFor(id: String, m: Links): Int {
     var seed = 17
     for b in id.bytes().toList() {
         seed = (seed * 31 + Int(b)) % 2147483647
@@ -187,14 +192,15 @@ internal fun passes(filter: ((String, Bytes) -> Bool)?, id: String, payload: Byt
 // A candidate: an id and its distance to the query.
 internal value Near(internal id: String, internal distance: f64)
 
-internal fun insertSorted(list: List<Near>, n: Near): List<Near> {
-    var out = list
-    var at = out.count
-    while at > 0 and out[at - 1].distance > n.distance {
+// Put `n` in its place in `list`, which is in order, nearest first.
+internal fun insertSorted(list: inout List<Near>, n: Near)
+    ensures list.count == old(list.count) + 1
+{
+    var at = list.count
+    while at > 0 and list[at - 1].distance > n.distance {
         at -= 1
     }
-    out.insert(at, n)
-    return out
+    list.insert(at, n)
 }
 
 // One operation's reads of the graph, each node and list read once.
@@ -242,14 +248,14 @@ internal class Graph(internal index: VectorIndex, internal kv: any Kv) {
 
     // The `ef` nodes nearest `q` on `layer`, from the entry points `eps`,
     // nearest first.
-    internal fun searchLayer(q: List<f64>, eps: List<Near>, ef: Int, layer: Int): Result<List<Near>, DbError> {
+    internal fun searchLayer(q: List<f64>, eps: List<Near>, ef: Links, layer: Int): Result<List<Near>, DbError> {
         var visited = Set<String>()
         var candidates = List<Near>()
         var results = List<Near>()
         for e in eps {
             visited.add(e.id)
-            candidates = insertSorted(candidates, e)
-            results = insertSorted(results, e)
+            insertSorted(&candidates, e)
+            insertSorted(&results, e)
         }
         while results.count > ef {
             results.removeAt(results.count - 1)
@@ -268,8 +274,8 @@ internal class Graph(internal index: VectorIndex, internal kv: any Kv) {
                 let d = distanceTo(q, n)?
                 if results.count < ef or d < results[results.count - 1].distance {
                     let near = Near(n, d)
-                    candidates = insertSorted(candidates, near)
-                    results = insertSorted(results, near)
+                    insertSorted(&candidates, near)
+                    insertSorted(&results, near)
                     if results.count > ef {
                         results.removeAt(results.count - 1)
                     }
@@ -288,17 +294,21 @@ pub value VectorIndex(pub name: String, pub physical: String, pub config: Vector
 
     internal fun metaKey(): Bytes = "V/$physical/meta".bytes()
 
-    internal fun distance(a: List<f64>, b: List<f64>): f64 = match config.metric {
-        Metric.L2 -> {
-            var s = 0.0
-            for i in 0..<a.count {
-                let d = a[i] - b[i]
-                s += d * d
+    internal fun distance(a: List<f64>, b: List<f64>): f64
+        requires a.count == b.count
+    {
+        return match config.metric {
+            Metric.L2 -> {
+                var s = 0.0
+                for i in 0..<a.count {
+                    let d = a[i] - b[i]
+                    s += d * d
+                }
+                s
             }
-            s
+            Metric.Cosine -> 1.0 - dot(a, b)
+            Metric.Dot -> -dot(a, b)
         }
-        Metric.Cosine -> 1.0 - dot(a, b)
-        Metric.Dot -> -dot(a, b)
     }
 
     internal fun prepared(v: List<f64>): Result<List<f64>, DbError> {
@@ -379,7 +389,7 @@ pub value VectorIndex(pub name: String, pub physical: String, pub config: Vector
                     var ranked = List<Near>()
                     for x in list {
                         let xn = g.node(x)?
-                        ranked = insertSorted(ranked, Near(x, if xn != null { distance(nv, xn.vector) } else { 1.0e300 }))
+                        insertSorted(&ranked, Near(x, if xn != null { distance(nv, xn.vector) } else { 1.0e300 }))
                     }
                     list = ranked.take(most).map { it.id }
                 }
@@ -460,8 +470,9 @@ pub value VectorIndex(pub name: String, pub physical: String, pub config: Vector
                 continue
             }
             let d = distance(q, n.vector)
-            if best.count < k or d < best[best.count - 1].distance {
-                best = insertSorted(best, Near(id, d))
+            let last = best.last
+            if best.count < k or (last != null and d < last.distance) {
+                insertSorted(&best, Near(id, d))
                 payloads[id] = n.payload
                 if best.count > k {
                     best.removeAt(best.count - 1)
