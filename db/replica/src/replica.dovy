@@ -503,22 +503,10 @@ pub fun decodeWrites(data: Bytes): List<Change>? {
 }
 
 internal fun putFixed(out: ByteBuffer, v: Int) {
-    var i = 0
-    while i < 8 {
-        out.add(u8((v >> (8 * (7 - i))) & 0xFF))
-        i += 1
-    }
+    out.addI64(v, bigEndian = true)
 }
 
-internal fun fixedAt(data: Bytes, at: Int): Int {
-    var v = 0
-    var i = 0
-    while i < 8 {
-        v = (v << 8) | Int(data[at + i])
-        i += 1
-    }
-    return v
-}
+internal fun fixedAt(data: Bytes, at: Int): Int = data.readI64(at, bigEndian = true)
 
 // The copies of the database this node serves, as leader, by session: the
 // whole key space read in one snapshot, handed out a page at a time.

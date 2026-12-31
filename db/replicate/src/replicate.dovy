@@ -1459,10 +1459,8 @@ pub fun replicationHealth(db: Database, r: ReplicatedTable): Result<Unit, Replic
         Ok(v) -> v
         Err(e) -> return Err(ReplicateError(e.message, e.code))
     }
-    if rs.rows.isEmpty {
-        return Err(ReplicateError("the subscription ${r.subscription} of table ${r.table} is not running", "55000", retry = false))
-    }
-    let row = rs.rows[0]
+    let row = rs.rows.first ?? return Err(ReplicateError("the subscription ${r.subscription} of table ${r.table} is not running", "55000", retry = false))
+    require(row.count == 3, "the subscription has ${row.count} columns, not the 3 asked for")
     let state = match row[0] {
         Datum.S(v) -> v
         else -> ""
