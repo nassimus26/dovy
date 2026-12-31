@@ -3025,6 +3025,8 @@ fn after_bodies(cx: &mut collect::Cx, all: &[Parse], diags: &mut Vec<Diagnostic>
     // What generic code hands to other fibers (chapter 11.5).
     if diags.is_empty() {
         sharing::check(&cx.hir, diags);
+    } else {
+        sharing::late(&cx.hir, diags);
     }
     // Ambient values and child modifiers of Dovy-UI (spec 30.11).
     if diags.is_empty() {
