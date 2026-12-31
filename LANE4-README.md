@@ -121,7 +121,7 @@ The 65 programs of `bench/general`, `numeric`, `apps`, `collections`, `autovec` 
 - **Against other implementations:** more than 80,000 random `BigInt` operations against Python over the whole work, 18,000 of them on the final code, and 11,880 divisions with the hardest leading limbs on it.
 - **Old against new, on random and damaged input:** 6,000 Zstandard frames, the same bytes; 210,000 XML documents, all the same, errors included; 210,000 YAML documents, 24 differ, all by the bug described above.
 - **Both compilers, equal output:** `selfhost` (11 tests), `selfhost_lower` (4) and `selfhost_llvm` (3, with the compiler compiling itself).
-- `dovy_hir`: its 47 unit tests (`incremental_check_equals_a_check_from_scratch` was still running when this was written). `dovy_cli`: `facts`, `costs`, `emitted`, `config_files`, `snapshots`. Clippy on `dovy_hir`.
+- `dovy_hir`: its 47 unit tests and the 23 of `incremental`. `dovy_cli`: `facts`, `costs`, `emitted`, `config_files`, `snapshots`. Clippy on `dovy_hir`.
 - **A test of the repository was wrong and is repaired:** `selfhost_llvm` took warnings that a program writes itself for the compiler's. It takes every 20th conformance program, and the new ones moved its choice to `config_renamed`, which showed it; the base's compilers give that program the same, right output.
 - **Not run:** the rest of the conformance suite (863 of 1,110 programs), the other suites of `dovy_cli`, and anything on Arm, Windows, macOS or in the browser.
 
