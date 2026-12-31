@@ -5559,6 +5559,8 @@ review, and two of its findings were withdrawn). State:
 - Branches `lane6-modern-stream-ui`, then `lane7-ui` on top of it, neither
   merged. `LANE6-README.md` and `LANE7-README.md` at the root hold the
   figures, the API changes, the gaps left in the compiler and what is left.
+  Lane 7 was ended by the owner with the suite `selfhost` half run: finish it
+  before a merge.
 - `ui/core`: 1705 conditions checked at run time became 301. An `Element` is
   a `u32` below 4,194,304 and an arena has a page for each, so a read of the
   tree needs no check. `ui/vulkan`, `ui/d3d12`, `ui/metal`, `ui/shell-web`,
