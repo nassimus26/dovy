@@ -3,7 +3,7 @@ results.dovy
   HEAD
      8  proved   61: Head              known while compiling
   head
-    10  proved   HEAD: Head            HEAD == 61 (line 10)
+    10  proved   HEAD: Head            known while compiling
   Reader.next
     13  proved   61: Head              known while compiling
     13  proved   61: Head              known while compiling
@@ -13,9 +13,9 @@ results.dovy
   called
     18  proved   at + head()           0 <= at (line 18), at <= 1000000 (line 18), head() == 61 (line 18)
   named
-    20  proved   at + HEAD             0 <= at (line 20), at <= 1000000 (line 20), HEAD == 61 (line 20)
+    20  proved   at + HEAD             0 <= at (line 20), at <= 1000000 (line 20)
   tested
-    26  proved   xs[60]                61 <= HEAD (line 23), HEAD <= xs.count (line 23)
+    26  proved   xs[60]                61 <= xs.count (line 23)
   unknown
     34  checked  at + plain()          needs a result that fits the type
     34  checked  at + plain() + PLAIN  needs a result that fits the type

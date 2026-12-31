@@ -50,6 +50,25 @@ fn what_branches_give_keeps_its_condition() {
     listed("branches", &[&[]]);
 }
 
+/// A `const` is its value, and a list that is one has its count.
+#[test]
+fn a_constant_is_its_value() {
+    listed("constants", &[&[]]);
+}
+
+/// A function that some builds do not have is called as any other.
+#[test]
+fn a_function_of_some_builds_has_conditions() {
+    listed("builds", &[&[]]);
+}
+
+/// The count of a `var` list, of what a call gives, of a `Bytes` and of an
+/// array.
+#[test]
+fn a_count_is_at_least_zero() {
+    listed("counts", &[&[]]);
+}
+
 /// An `Array<T, N>` has `N` elements.
 #[test]
 fn an_index_of_an_array_is_proved_by_its_type() {

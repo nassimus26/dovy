@@ -23,6 +23,8 @@ class Board {
 
 class Shelf(internal let board: Board) {}
 
+// Nothing here can fail (34.6).
+@NoFail
 internal fun sum(xs: Array<Int, 5>): Int {
     var n = 0
     for i in 0..<5 {
@@ -31,6 +33,7 @@ internal fun sum(xs: Array<Int, 5>): Int {
     return n
 }
 
+@NoFail
 internal fun turned(xs: Array<Int, 3>, by: Cell): Array<Int, 3> {
     var out = xs
     for i in 0..<3 {

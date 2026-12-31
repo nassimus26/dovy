@@ -322,7 +322,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     // they say nothing of what is kept of a `Bool` or of null.
     let grouped =
         tests.near.is_none() && only_operations && !tests.parts && !keeps_flags(&ck.cx.hir) && (quiet || has_loop(ck));
-    let near = if grouped { near::Near::of(ck) } else { None };
+    let near = if grouped && !near::steps_by_branches(ck) { near::Near::of(ck) } else { None };
     let plain = quiet && only_operations && !ck.has_clause(ck.func, false) && !ck.has_clause(ck.func, true);
     let narrow = plain && near.is_some();
     let groups = near.map(|mut n| {
@@ -1812,11 +1812,31 @@ impl Flow<'_, '_> {
         }
         let counted = receiver.is_some_and(|r| self.is_counted(self.ck.ty(r)));
         if counted && args.is_empty() && self.member(func) == "count" {
-            return v.swap_remove(0);
+            return v.swap_remove(0).or_else(|| Some(self.some_count(e)));
+        }
+        // An array has as many as its type says.
+        let name = &self.ck.cx.hir.funcs[func.0 as usize].name;
+        if name == "Array.count"
+            && let Some(n) = receiver.and_then(|r| array_len(self.ck, self.ck.ty(r)))
+        {
+            return Some(Linear::constant(n.into()));
+        }
+        if name == "Bytes.count" && self.is_of_prelude(func) {
+            return Some(self.some_count(e));
         }
         // The condition of its result type is known of what it gives (32.3).
         let held = matches!(ty, Ty::Int(_)) && self.ck.cx.hir.ret_conds.contains_key(&func);
         held.then(|| self.unnamed(e, ty))
+    }
+
+    /// The count `e` of a collection that is no place, or of a `Bytes`: all
+    /// that is known is that it is one.
+    fn some_count(&mut self, e: ExprId) -> Linear {
+        Linear::place(self.place(Key::Value(Unnamed::At(e)), 0, i64::MAX.into()))
+    }
+
+    fn is_of_prelude(&self, func: FuncId) -> bool {
+        self.ck.cx.hir.funcs[func.0 as usize].span.file == self.ck.cx.hir.prelude_file
     }
 
     /// The argument given to the parameter `at`.

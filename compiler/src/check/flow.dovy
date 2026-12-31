@@ -14,7 +14,7 @@ import types.{Type, TypeKind, BOOL, INT, NEVER, STR, UNIT, intBits, intSigned}
 import hir.{NumSet, MOST, LEAST, allNumbers, noNumbers, between, leastOf, mostOf}
 import hir.{AdtKind, Asks, Clause, ClauseName, FuncKind, OF_FIELDS, OF_FLOAT, SOURCE_FIELD_SETTER, SOURCE_GENERATED}
 import hir.{Known, Form, Ineq, Exact, exact, contraryOf, namesPlace, placesIn, sameForm, normalForm}
-import hir.{Linear, constantSum, isKindAsked, isYesOrNoAsked, placeSum, saidWith, small, nearest, quotientOf, CALLED, isOpaque}
+import hir.{Linear, constantSum, isKindAsked, isYesOrNoAsked, placeSum, saidWith, small, nearest, quotientOf, CALLED, ASKED, isOpaque}
 import hir.{firstSum, typeLeast, typeMost}
 
 // The candidates a loop keeps at most, the rounds that strike them, and
@@ -369,7 +369,7 @@ extend BodyCk {
         }
         // Every value to hold to a condition says something of what it names.
         // The groups say nothing of what is kept of a `Bool` or of null.
-        if near == null and settled and not flow.flags and body.exprs.any({ x -> isLoop(x) }) {
+        if near == null and settled and not flow.flags and not self.stepsByBranches() and body.exprs.any({ x -> isLoop(x) }) {
             flow.tests.groups = self.nearTests()
         }
         flow.inPlace = turns
@@ -1879,12 +1879,25 @@ internal class FactFlow(internal ck: BodyCk) {
         }
         let counted = x.b >= 0 and isCounted(body.exprs[x.b].ty)
         if counted and x.items.isEmpty and memberName(x.a) == "count" {
-            return v[0]
+            return v[0] ?? someCount(e)
+        }
+        // An array has as many as its type says.
+        let many = if def.name == "Array.count" and x.b >= 0 then arrayLen(body.exprs[x.b].ty) else -1
+        if many >= 0 {
+            return constantSum(exact(many))
+        }
+        if def.name == "Bytes.count" and self.isOfPrelude(x.a) {
+            return someCount(e)
         }
         // The condition of its result type is known of what it gives (32.3).
         let held = x.ty.kind == TypeKind.Int and ck.program.retConds[x.a] != null
         return if held then unnamed(e, x.ty) else null
     }
+
+    // The count `e` of a collection that is no place, or of a `Bytes`: all
+    // that is known is that it is one.
+    fun someCount(e: Int): Linear =
+        placeSum(place(PlaceKey(K_VALUE, e), exact(0), exact(9223372036854775807)))
 
     fun converted(e: Int, x: Expr): Linear? {
         let read = valueOf(x.items[0])
@@ -3474,6 +3487,12 @@ internal class FactFlow(internal ck: BodyCk) {
             return null
         }
         let form = whole.said[x.a] ?? return null
+        // A result that is always one number is that number, wherever it is
+        // written: `2 * WIDTH` is a multiple of a constant.
+        let only = oneNumber(form)
+        if only != null {
+            return only
+        }
         let result = unnamed(e, x.ty)
         var each = [result]
         let params = ck.program.funcs[x.a].params
@@ -3488,6 +3507,15 @@ internal class FactFlow(internal ck: BodyCk) {
         }
         learn(saidWith(form, each))
         return result
+    }
+
+    // The only number the result can be, where `form` says so.
+    fun oneNumber(form: Form): Linear? {
+        var says = Known()
+        says.add(form)
+        let same = placeSum(ASKED).equals(placeSum(0)) ?? return null
+        let (least, most) = says.range(same)
+        return if least != null and least == most then constantSum(least) else null
     }
 
     // The numbers of `all` that the facts about `what` alone leave it.

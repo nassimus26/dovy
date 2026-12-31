@@ -145,8 +145,10 @@ extend FnLower {
         let emty = l.mty(elem) ?? return null
         let num = l.ptrNum()
         let st = l.noSite()
-        let off = compute(MTy.Ptr, Rvalue.Bin(BinOp.Mul, num, index, intOp(l.program.sizeOf(emty), MTy.Ptr), st))
-        let addr = compute(MTy.Ptr, Rvalue.Bin(BinOp.Add, num, base, off, st))
+        // Inside the array: neither overflows, nor is it a failure of the
+        // function (34.6).
+        let off = compute(MTy.Ptr, Rvalue.Bin(BinOp.MulWrap, num, index, intOp(l.program.sizeOf(emty), MTy.Ptr), st))
+        let addr = compute(MTy.Ptr, Rvalue.Bin(BinOp.AddWrap, num, base, off, st))
         let p = self.ptrLocal(addr)
         return Place(true, p, 0, emty)
     }

@@ -15,25 +15,25 @@ arrays.dovy
     20  proved   at + 1                     0 <= at (line 18), at <= 7 (line 18)
     20  proved   named[at % 4]              0 <= at % 4 (line 19), at % 4 <= 3 (line 19)
   sum
-    29  proved   xs[i]                      0 <= the start (line 28), the end <= 5 (line 28), the start <= i (line 28), i < the end (line 28)
+    31  proved   xs[i]                      0 <= the start (line 30), the end <= 5 (line 30), the start <= i (line 30), i < the end (line 30)
   turned
-    37  proved   out[(i + by) % 3]          0 <= by (line 34), 0 <= i (line 37), 0 <= by + i and 0 <= (by + i) % 3 and (by + i) % 3 <= 2 or by + i < 0 and -2 <= (by + i) % 3 and (by + i) % 3 <= 0 (line 37)
-    37  proved   i + by                     0 <= by (line 34), by <= 7 (line 34), 0 <= the start (line 36), the end <= 3 (line 36), the start <= i (line 36), i < the end (line 36)
-    37  proved   xs[i]                      0 <= the start (line 36), the end <= 3 (line 36), the start <= i (line 36), i < the end (line 36), 0 <= by + i and 0 <= (by + i) % 3 and (by + i) % 3 <= 2 or by + i < 0 and -2 <= (by + i) % 3 and (by + i) % 3 <= 0 (line 37)
+    40  proved   out[(i + by) % 3]          0 <= by (line 37), 0 <= i (line 40), 0 <= by + i and 0 <= (by + i) % 3 and (by + i) % 3 <= 2 or by + i < 0 and -2 <= (by + i) % 3 and (by + i) % 3 <= 0 (line 40)
+    40  proved   i + by                     0 <= by (line 37), by <= 7 (line 37), 0 <= the start (line 39), the end <= 3 (line 39), the start <= i (line 39), i < the end (line 39)
+    40  proved   xs[i]                      0 <= the start (line 39), the end <= 3 (line 39), the start <= i (line 39), i < the end (line 39), 0 <= by + i and 0 <= (by + i) % 3 and (by + i) % 3 <= 2 or by + i < 0 and -2 <= (by + i) % 3 and (by + i) % 3 <= 0 (line 40)
   shifted
-    48  proved   b.cells[next() & 7]        known while compiling
+    51  proved   b.cells[next() & 7]        known while compiling
   open
-    52  checked  xs[i]                      needs 0 <= i and i <= 4
+    55  checked  xs[i]                      needs 0 <= i and i <= 4
   past
-    54  checked  xs[i]                      needs 0 <= i and i <= 4; known: 0 <= i (line 54), i <= 7 (line 54)
+    57  checked  xs[i]                      needs 0 <= i and i <= 4; known: 0 <= i (line 57), i <= 7 (line 57)
   main
-    58  proved   2: Cell                    known while compiling
-    58  proved   5: Cell                    known while compiling
-    59  proved   3: Cell                    known while compiling
-    60  proved   0: Cell                    known while compiling
-    63  proved   6: Cell                    known while compiling
-    64  proved   shelf.board.cells[at]      at == 6 (line 63)
-    65  proved   shelf.board.cells[at]      at == 6 (line 63)
-    65  proved   4: Cell                    known while compiling
-    66  proved   1: Cell                    known while compiling
+    61  proved   2: Cell                    known while compiling
+    61  proved   5: Cell                    known while compiling
+    62  proved   3: Cell                    known while compiling
+    63  proved   0: Cell                    known while compiling
+    66  proved   6: Cell                    known while compiling
+    67  proved   shelf.board.cells[at]      at == 6 (line 66)
+    68  proved   shelf.board.cells[at]      at == 6 (line 66)
+    68  proved   4: Cell                    known while compiling
+    69  proved   1: Cell                    known while compiling
 1 file: 28 conditions, 24 proved, 4 checked

@@ -52,8 +52,6 @@ ranges.dovy
     60  proved   sides[0] * sides[1]                known while compiling
     60  proved   sides[0] * sides[1] + 1            known while compiling
     60  proved   sides[1]                           2 <= sides.count (line 60)
-  last
-    62  proved   PARTS[2]                           3 <= PARTS.count (line 62)
   open
     65  checked  a * b                              needs a result that fits the type
   byZero
@@ -91,4 +89,4 @@ ranges.dovy
     83  proved   [1, 2, 3]: Three                   known while compiling
     83  proved   9: Side                            known while compiling
     83  proved   8: Way                             known while compiling
-1 file: 69 conditions, 58 proved, 11 checked
+1 file: 68 conditions, 57 proved, 11 checked

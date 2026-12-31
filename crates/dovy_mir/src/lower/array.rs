@@ -136,8 +136,10 @@ impl FnLower<'_, '_> {
         let size = self.int(i64::from(self.l.program.size_of(emty)), MTy::Ptr);
         let num = self.l.ptr_num();
         let site = self.l.program.add_data(Vec::new());
-        let off = self.compute(MTy::Ptr, Rvalue::Bin(BinOp::Mul, num, index, size, site));
-        let addr = self.compute(MTy::Ptr, Rvalue::Bin(BinOp::Add, num, base, off, site));
+        // Inside the array: neither overflows, nor is it a failure of the
+        // function (34.6).
+        let off = self.compute(MTy::Ptr, Rvalue::Bin(BinOp::MulWrap, num, index, size, site));
+        let addr = self.compute(MTy::Ptr, Rvalue::Bin(BinOp::AddWrap, num, base, off, site));
         let l = self.ptr_local(addr);
         Some(Place { base: Base::Deref(l), offset: 0, ty: emty })
     }
