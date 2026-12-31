@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Clauses over fields whose types have a condition (chapter 32.2, 32.6): the
+// condition of the field is known where the clause is proved.
+
+type Port = Int where it in 1..65535
+type Rate = f64 where it >= 0.0 and it <= 1.0
+type Names = List<String> where it.count > 0
+
+value Server(port: Port, rate: Rate, names: Names, load: Int)
+
+fun next(s: Server): Int
+    requires s.port < 65535 and s.load >= 0
+    ensures result > 1
+{
+    return s.port + 1
+}
+
+fun first(s: Server): String
+    requires s.load < s.names.count
+    requires s.rate <= 1.0
+{
+    return s.names[0]
+}
+
+fun made(p: Port): Server
+    ensures result.port == p and result.load == 0
+{
+    return Server(p, 0.5, ["a"], 0)
+}
+
+fun main() {
+    let s = made(80)
+    print(next(s))
+    print(first(s))
+    var t = Server(8080, 0.25, ["x", "y"], 1)
+    print(first(t))
+    t.port = 443
+    print(next(t))
+}
