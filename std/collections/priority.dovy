@@ -191,7 +191,7 @@ pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) :
     // Puts `item` at `place`, below `start`; those on the way step up one
     // level each.
     mut fun sinkTo(start: Int, place: Int, item: T)
-        requires 0 <= start and start <= place and place < heap.count
+        requires 0 <= start and start < heap.count and 0 <= place and place < heap.count
     {
         var i = place
         var carried = item
@@ -236,6 +236,7 @@ pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) :
     // Where `settle` puts `item` under the elements' own order.
     fun placeOf(start: Int, n: Int, item: T): Int
         requires 0 <= start and start < n and n <= heap.count
+        ensures 0 <= result and result < heap.count
     {
         var i = start
         var l = 2 * i + 1

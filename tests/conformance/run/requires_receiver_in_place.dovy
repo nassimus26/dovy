@@ -1,0 +1,75 @@
+// A method with a `requires` called on a variable that may change: the
+// variable is read where it is when nothing runs between it and the call,
+// and held first when an argument may change it.
+
+value Shelf(items: List<Int> = []) {
+    pub fun at(place: Int): Int
+        requires 0 <= place and place < items.count
+    {
+        return items[place]
+    }
+
+    pub fun below(place: Int, limit: Int): Bool
+        requires 0 <= place and place < items.count
+    {
+        return items[place] < limit
+    }
+
+    pub mut fun put(x: Int): Int {
+        items.add(x)
+        return items.count - 1
+    }
+
+    // The receiver is this method's own `self`, which it changes.
+    pub mut fun settle(limit: Int): Int {
+        var moved = 0
+        var i = 0
+        while i < items.count {
+            if below(i, limit) {
+                items[i] = items[i] + limit
+                moved += 1
+            }
+            i += 1
+        }
+        return moved
+    }
+}
+
+fun total(shelf: Shelf): Int {
+    var sum = 0
+    for i in 0..<shelf.items.count {
+        sum += shelf.at(i)
+    }
+    return sum
+}
+
+fun shown(r: Result<Int, Failure>): String = match r {
+    Ok(v)  -> "ok $v"
+    Err(f) -> "failed: ${f.message}"
+}
+
+fun main() {
+    var shelf = Shelf()
+    for i in 0..<6 {
+        shelf.put(i * 3)
+    }
+    // Plain arguments: the shelf is read where it is.
+    let two = 2
+    print(shelf.at(two))
+    print(shelf.at(5))
+    print(shelf.settle(7))
+    print(total(shelf))
+    // The argument changes the shelf: the call sees the shelf as it was
+    // before, where the place is not yet there.
+    let failed = catchFailure { shelf.at(shelf.put(100)) }
+    print(shown(failed))
+    print(shelf.items.count)
+    print(shelf.at(6))
+    // A copy taken before a change keeps what it had.
+    let before = shelf
+    shelf.put(200)
+    print(before.items.count)
+    print(shelf.at(7))
+    let late = catchFailure { before.at(7) }
+    print(shown(late))
+}

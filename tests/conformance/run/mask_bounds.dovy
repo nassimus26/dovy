@@ -1,0 +1,77 @@
+// What a mask that is not negative leaves is from 0 to the mask: an index
+// made so needs no test where the list is known to be long enough, and
+// keeps its test where it is not.
+
+fun slotOf(ring: List<Int>, i: Int): Int
+    requires ring.count == 8
+{
+    return ring[i & 7]
+}
+
+// The mask is larger than the list: the test stays.
+fun wide(ring: List<Int>, i: Int): Int
+    requires ring.count == 8
+{
+    return ring[i & 15]
+}
+
+// A negative mask leaves negative numbers: the test stays.
+fun signed(ring: List<Int>, i: Int): Int
+    requires ring.count == 8
+{
+    return ring[i & -8]
+}
+
+// A probe that wraps around: its place stays in the table.
+fun probe(table: List<Int>, key: Int): Int
+    requires table.count == 16
+{
+    var i = key & 15
+    var steps = 0
+    while table[i] != 0 and table[i] != key {
+        i = (i + 1) & 15
+        steps += 1
+        if steps > 16 {
+            return -1
+        }
+    }
+    return if table[i] == key { i } else { -1 - i }
+}
+
+fun mixed(n: Int): Int {
+    var sum = 0
+    var i = 0
+    while i < n {
+        sum += (i * 2654435761) & 1023
+        i += 1
+    }
+    return sum
+}
+
+fun shown(r: Result<Int, Failure>): String = match r {
+    Ok(v)  -> "ok $v"
+    Err(f) -> "failed: ${f.message}"
+}
+
+fun main() {
+    let ring = [10, 11, 12, 13, 14, 15, 16, 17]
+    print(slotOf(ring, 3))
+    print(slotOf(ring, 13))
+    print(slotOf(ring, -1))
+    print(shown(catchFailure { wide(ring, 5) }))
+    print(shown(catchFailure { wide(ring, 13) }))
+    print(shown(catchFailure { signed(ring, 3) }))
+    print(shown(catchFailure { signed(ring, -3) }))
+    var table = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for key in [5, 21, 37, 15, 31] {
+        let at = probe(table, key)
+        if at < 0 {
+            table[-1 - at] = key
+        }
+    }
+    print(table)
+    print(probe(table, 37))
+    print(probe(table, 31))
+    print(probe(table, 53))
+    print(mixed(1000))
+}

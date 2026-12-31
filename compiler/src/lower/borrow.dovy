@@ -183,6 +183,17 @@ extend Lower {
         return def.kind == FuncKind.MutMethod and n != "List.add" and n != "List.reserveExtra" and n != "List.appendCopies" and n != "List.appendUnset"
     }
 
+    // Whether `body` is that of `Map.__updateAlone`: both compilers call it
+    // only with a function that computes with numbers (`updateAlone`), so
+    // the function value it calls runs no other code.
+    fun givenNumbers(body: Body): Bool {
+        if mapUpdateAlone < 0 {
+            return false
+        }
+        let own = bodyOf(mapUpdateAlone)
+        return own != null and own === body
+    }
+
     // What `body`, with the type arguments `subst`, assigns and calls.
     internal fun changesIn(body: Body, subst: List<Bind>): Changes = changesBut(body, subst, [])
 
@@ -191,6 +202,7 @@ extend Lower {
     internal fun changesBut(body: Body, subst: List<Bind>, but: List<Last>): Changes {
         let out = Changes()
         var targets: List<Int> = []
+        let numbers = givenNumbers(body)
         for x in body.exprs {
             if x.kind == E_BLOCK {
                 for s in x.stmts {
@@ -236,6 +248,8 @@ extend Lower {
                 }
                 out.calls.add(CalledFn(x.a, targs))
                 out.gone.end(endsOf(tys.subst(x.ty, subst)))
+            } else if x.kind == E_CALL_VALUE and numbers {
+                // It only computes with numbers: nothing else runs.
             } else if x.kind == E_CALL_VALUE or x.kind == E_CALL_C or x.kind == E_ASYNC or x.kind == E_AWAIT {
                 // Another fiber may run meanwhile.
                 out.unknown = true

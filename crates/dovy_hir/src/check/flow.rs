@@ -1175,7 +1175,30 @@ impl Flow<'_, '_> {
             sum.at_most(&Linear::constant(i.k.number()?), 0)
         };
         let named = self.loops.iter().flat_map(|l| &l.candidates).filter(|f| f.names(place));
-        named.filter(|f| after(f).is_some_and(|g| self.st.facts.prove(&g).proved)).cloned().collect()
+        let mut out: Vec<Rc<Fact>> =
+            named.filter(|f| after(f).is_some_and(|g| self.st.facts.prove(&g).proved)).cloned().collect();
+        // A new value made of the old one, as `i = 2 * i + 1` and
+        // `i = (i - 1) / 2`: what was known of the old one and holds of the
+        // new one too is kept in the same way, in a loop or not.
+        let of_old = |p: usize| match &self.places[p].key {
+            Key::Quotient(sum, ..) | Key::Remainder(sum, ..) => sum.terms.iter().any(|t| t.0 == place),
+            _ => p == place,
+        };
+        if v.terms.iter().any(|t| of_old(t.0)) {
+            let mut left = MOST_CANDIDATES;
+            for f in self.st.facts.list.iter().filter(|f| f.at != BY_TYPE && f.names(place)) {
+                if left == 0 {
+                    break;
+                }
+                if matches!(f.form, Form::One(_)) && !self.is_yes_or_no(f) && !out.iter().any(|g| g.form == f.form) {
+                    left -= 1;
+                    if after(f).is_some_and(|g| self.st.facts.prove(&g).proved) {
+                        out.push(f.clone());
+                    }
+                }
+            }
+        }
+        out
     }
 
     fn change(&mut self, place: usize, by: Option<i128>) {
@@ -1540,18 +1563,39 @@ impl Flow<'_, '_> {
             ExprKind::If { cond, then, els } => {
                 let t = self.test(cond);
                 self.go_to(t.yes);
-                self.value(then);
+                let a = self.value(then);
                 self.gives(then);
-                let end = std::mem::take(&mut self.st);
+                let mut end = std::mem::take(&mut self.st);
                 self.go_to(t.no);
+                let mut b = None;
                 if let Some(els) = els {
-                    self.value(els);
+                    b = self.value(els);
                     self.gives(els);
                 }
-                let other = std::mem::take(&mut self.st);
+                let mut other = std::mem::take(&mut self.st);
+                // A whole number that both branches give is a place of its
+                // own, and each branch says what it is there: where they
+                // meet, what both prove of it is kept, as for a variable
+                // that each assigns.
+                let number = matches!(ty, Ty::Int(_))
+                    && (a.is_some() || !end.live)
+                    && (b.is_some() || !other.live)
+                    && (end.live || other.live);
+                let mut at = None;
+                if number {
+                    let place = Linear::place(self.place_typed(Key::Value(Unnamed::At(e)), ty));
+                    for (st, v) in [(&mut end, a), (&mut other, b)] {
+                        if let Some(f) = v.filter(|_| st.live).and_then(|v| place.equals(&v)) {
+                            self.go_to(std::mem::take(st));
+                            self.st.facts.add(&f);
+                            *st = std::mem::take(&mut self.st);
+                        }
+                    }
+                    at = Some(place);
+                }
                 self.st = self.meet(end, other);
                 self.given_by_branches(e);
-                None
+                at
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.matched(scrutinee, &arms);
@@ -1779,6 +1823,15 @@ impl Flow<'_, '_> {
             BinOp::Div | BinOp::Rem => {
                 self.divides(e, op, a.as_ref(), b.as_ref(), t);
                 self.sum(op, a?, b?, ty)
+            }
+            // What a mask that is not negative leaves is from 0 to the mask.
+            BinOp::BitAnd if matches!(self.ck.kind(e), ExprKind::Binary(..)) => {
+                let mask = [b, a].into_iter().flatten().find(|m| m.terms.is_empty() && m.k >= 0)?;
+                let v = Linear::place(self.place_typed(Key::Value(Unnamed::At(e)), ty));
+                let (low, high) = (Linear::default().at_most(&v, 0)?, v.at_most(&mask, 0)?);
+                self.st.facts.add(&low);
+                self.st.facts.add(&high);
+                Some(v)
             }
             _ => None,
         }
@@ -2177,6 +2230,33 @@ impl Flow<'_, '_> {
             {
                 left -= 1;
                 standing.push((f.clone(), true));
+            }
+        }
+        // A bound of a number the loop changes that the entry proves
+        // without stating it: not negative, and an index of a list whose
+        // count the loop leaves.
+        {
+            let numbers: Vec<usize> =
+                changed.iter().copied().filter(|&p| matches!(self.places[p].key, Key::Local(_))).collect();
+            let counts: Vec<usize> = (0..first)
+                .filter(|p| matches!(self.places[*p].key, Key::Count(_) | Key::FieldCount(..)))
+                .collect();
+            for &p in &numbers {
+                let i = Linear::place(p);
+                let mut offers = vec![Linear::default().at_most(&i, 0)];
+                offers.extend(counts.iter().map(|&c| i.at_most(&Linear::place(c), -1)));
+                for f in offers.into_iter().flatten() {
+                    if left == 0 {
+                        break;
+                    }
+                    if standing.iter().any(|s| s.0.form == f) || of_type.contains(&f) {
+                        continue;
+                    }
+                    if entry.facts.prove(&f).proved {
+                        left -= 1;
+                        standing.push((Rc::new(Fact { form: f, at: entry.facts.now }), true));
+                    }
+                }
             }
         }
         let head = |flow: &mut Self, standing: &[(Rc<Fact>, bool)]| {

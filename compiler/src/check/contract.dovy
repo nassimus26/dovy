@@ -149,8 +149,8 @@ extend BodyCk {
         end: Int,
     ): Written {
         pledgedCalls.add((f, start, end))
-        let on = if receiver >= 0 then holdReceiver(f, receiver) else (-1, -1)
         let params = program.funcs[f].params
+        let on = if receiver >= 0 then holdReceiver(f, receiver, written) else (-1, -1)
         var items = written.items
         var places = written.places
         for i in 0..<params.count {
@@ -647,11 +647,17 @@ extend BodyCk {
     // The receiver of the call is computed before the arguments, and so
     // before the temporaries that hold them. Gives the variable that holds
     // it and its value, or -1 when the call changes it where it is.
-    fun holdReceiver(f: Int, receiver: Int): (Int, Int) {
+    //
+    // A variable that may change is read where it is all the same when
+    // nothing runs between it and the call: every argument is written, and
+    // each is a constant or another variable.
+    fun holdReceiver(f: Int, receiver: Int, written: Written): (Int, Int) {
         let at = objectOf(receiver)
         let e = body.exprs[at]
-        if e.kind == E_LOCAL and not body.locals[e.a].mutable {
-            return (e.a, at)
+        if e.kind == E_LOCAL {
+            if not body.locals[e.a].mutable or (not self.changesReceiver(f) and staysUntil(f, e.a, written)) {
+                return (e.a, at)
+            }
         }
         if self.changesReceiver(f) {
             // It is changed where it is: only what it is reached through
@@ -670,6 +676,24 @@ extend BodyCk {
         read.a = local
         body.exprs[at] = read
         return (local, init)
+    }
+
+    // Whether nothing runs between reading the variable `l` and the call of
+    // `f` with the arguments `written`.
+    fun staysUntil(f: Int, l: Int, written: Written): Bool {
+        let params = program.funcs[f].params
+        for i in 0..<params.count {
+            if params[i].fallback >= 0 and not written.places.contains(i) {
+                return false
+            }
+        }
+        for x in written.items {
+            let a = body.exprs[x]
+            if not (a.kind == E_LIT or (a.kind == E_LOCAL and a.a != l)) {
+                return false
+            }
+        }
+        return true
     }
 
     // The clause `c` as a test: what it names is read from `reads`, and

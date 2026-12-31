@@ -3182,10 +3182,16 @@ pub value Map<K: Hash, V>(
     // has none, -1 - the slot a new one takes: the first of a removed entry
     // met on the way, or the empty one the search ends at. There is an index.
     @Inline
-    fun locate(key: K, tag: Int): Int = if narrow<K>() { locateNumber(key, tag) } else { locateEntry(key, tag) }
+    fun locate(key: K, tag: Int): Int
+        ensures result < pairs.count
+    {
+        return if narrow<K>() { locateNumber(key, tag) } else { locateEntry(key, tag) }
+    }
 
     @Inline
-    fun locateNumber(key: K, tag: Int): Int {
+    fun locateNumber(key: K, tag: Int): Int
+        ensures result < pairs.count
+    {
         let size = slots.count * 2
         let upper = halfNaming(tag, -1, size)
         var i = mapStart(tag, size)
@@ -3193,7 +3199,7 @@ pub value Map<K: Hash, V>(
         while true {
             let slotValue = halfOf(slots, i)
             if slotValue == 0 {
-                return if freed < 0 { -1 - i } else { -1 - freed }
+                return -1 - ((if freed < 0 { i } else { freed }) & 4611686018427387903)
             }
             // What is left when the upper bits are the key's.
             let at = slotValue ^ upper
@@ -3209,17 +3215,20 @@ pub value Map<K: Hash, V>(
     }
 
     // `locate` of the other types of keys, by a call.
-    fun locateEntry(key: K, tag: Int): Int {
+    fun locateEntry(key: K, tag: Int): Int
+        ensures result < pairs.count
+    {
         var i = mapStart(tag, slots.count)
         var freed = -1
         while true {
             let slotValue = slots.__masked(i)
             if slotValue >> 32 == tag {
-                if pairs[slotValue & 4294967295].0 == key {
-                    return slotValue & 4294967295
+                let at = slotValue & 4294967295
+                if pairs[at].0 == key {
+                    return at
                 }
             } else if slotValue == 0 {
-                return if freed < 0 { -1 - i } else { -1 - freed }
+                return -1 - ((if freed < 0 { i } else { freed }) & 4611686018427387903)
             } else if slotValue == 1 and freed < 0 {
                 freed = i
             }
@@ -3229,7 +3238,9 @@ pub value Map<K: Hash, V>(
 
     // The position of the entry for `key` in a map without an index, or -1.
     @Inline
-    fun ordered(key: K): Int {
+    fun ordered(key: K): Int
+        ensures result < pairs.count
+    {
         if __sameType<K, Int>() {
             let at = __as<K, Int>(key)
             return if at >= 0 and at < pairs.count { at } else { -1 }
@@ -3296,13 +3307,25 @@ pub value Map<K: Hash, V>(
     // is stored, so the entry is looked for once.
     mut fun __updateAlone(key: K, change: (V?) -> V) {
         if slots.count == 0 {
-            update(key, change)
-            return
+            if __sameType<K, Int>() {
+                let at = __as<K, Int>(key)
+                if at >= 0 and at <= pairs.count {
+                    set(key, change(if at < pairs.count { pairs[at].1 } else { null }))
+                    return
+                }
+            }
+            _ = rebuild()
         }
         let tag = mapTag<K>(key)
         let at = locate(key, tag)
         if at >= 0 {
-            pairs.__setSecond(at, change(pairs[at].1))
+            if narrow<K>() {
+                // The key that is there is this one: the whole entry is
+                // stored, at a place `locate` says is in the list.
+                pairs[at] = (key, change(pairs[at].1))
+            } else {
+                pairs.__setSecond(at, change(pairs[at].1))
+            }
             return
         }
         _ = insert(key, change(null), true, tag, -1 - at)
@@ -3486,7 +3509,9 @@ pub value Map<K: Hash, V>(
     // instructions, and a call in a loop over many keys keeps the processor
     // from reading several slots at once.
     @Inline
-    fun find(key: K): Int {
+    fun find(key: K): Int
+        ensures result < pairs.count
+    {
         if narrow<K>() {
             if slots.count == 0 {
                 return ordered(key)
@@ -3511,7 +3536,9 @@ pub value Map<K: Hash, V>(
     }
 
     // `find` of the other types of keys, by a call.
-    fun search(key: K): Int {
+    fun search(key: K): Int
+        ensures result < pairs.count
+    {
         if slots.count == 0 {
             return -1
         }
