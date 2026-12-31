@@ -58,13 +58,14 @@ The same in both compilers, with the same messages.
 - **An object is asked about where it is made** (`made` in `sharing.rs` and `sharing.dovy`): it must be as safe to share as each class it extends, and what its overriding methods hand over must be safe too.
 - **What the prelude hands over** is found from the five functions that start the tasks, through the calls between them. A new stage needs no entry in a list.
 - **Sequences** (`pulled.rs`, `pulled.dovy`, new): from each stage that runs in a task, the compiler goes back to the lambdas the sequence was made of, through variables, results of functions, parameters, traits and overriding methods. A plain object made in a function for the sequence it returns stays legal: nothing else reaches it.
+- **A sequence or a function read out of a list or a map** (found in review of this branch, after the first report): `all[0].buffer(1)` was still accepted, because the pass asked a function's body what its result is made of, and `List.get` has none. The result of a function the compiler provides now counts as holding what the function was given. The program ran with the branch before this repair and lost counts in 3 of 6 runs on macOS arm64.
 - **Types known late** are asked once more when every body is checked.
 
 No check was weakened, there is no new `unsafe`, and no exception for a test. One exception that existed is kept: a `@Cached` function that returns a `Result` keeps only its `Ok`s, so the error's type is not asked.
 
 **Not covered.** A `Seq` that an object keeps in a field and also gives to a stage, and a second variable that holds the same `Seq`: two tasks can still pull such a sequence. This is older than 0.5.7, and is written in chapter 11.5 and in `HANDOFF.md`.
 
-**Tests added.** Refused: `shared_superclass`, `shared_replaced`, `shared_words`, `shared_words_late`, `shared_late`, `shared_stages`, `shared_pulled`, `shared_pulled_again`, `task_result_kept`. Legal, run: `shared_superclass_fine`, `seq_pulled_fine`.
+**Tests added.** Refused: `shared_superclass`, `shared_replaced`, `shared_words`, `shared_words_late`, `shared_late`, `shared_stages`, `shared_pulled`, `shared_pulled_again`, `shared_pulled_element`, `task_result_kept`. Legal, run: `shared_superclass_fine`, `seq_pulled_fine`.
 
 **Documents.** Chapters 11.5, 11.6 and 28.7, `docs/ai/dovy-essentials.md`, the pages made from them, `HANDOFF.md`, and `release/v0.5.7-notes.md` (there is no `release/notes.md`).
 
