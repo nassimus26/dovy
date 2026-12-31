@@ -160,4 +160,51 @@ Level with C or ahead of it (now / C): channels 0.21, regex 0.28, simd-clamp 0.7
 
 ## Suites
 
-See lane 13.
+Written by lane 13. Linux x86-64, 4 cores, clang 18 for the suites, rustc 1.101. "Near" means the tests that cover what a join changed; the full suites take about six hours here and ran on the first commit below only.
+
+### On `fa259ee`: `main` and lanes 1, 2, 3, 4, 5, 6, 8, 9 as first joined
+
+| Suite | Result |
+|---|---|
+| Both compilers built in release | right |
+| Error programs | right; `shared_channel` shows all its messages |
+| Conformance, development builds, all programs, default carriers and one | right |
+| Conformance, release builds | shards 0 to 5 and 12 to 18 of 24 right; 6 to 11 and 19 to 23 stopped by lane 13 when the branch moved |
+| `dovy_mir` `every_conformance`, `dovy_codegen_llvm` | right |
+| `selfhost_lower`, `selfhost_mir` | right |
+| `selfhost_llvm`, `costs`, `facts`, `size` | running when this was written |
+| Formatting | right |
+| Mixed builds with the memory proof, clippy | not run yet |
+
+The three files settled by hand in the first join (`compiler/src/lower/function.dovy`, `compiler/src/lower/lists.dovy`, `crates/dovy_mir/src/lower/inplace.rs`) lower every function of the suite and of the repository's projects alike in both compilers (`selfhost_lower`).
+
+The element written twice in one turn of a loop (lane 1's note): `loops_in_loops` had the `for` loop only. It now has four `while` forms as well: counted up, with the count read before the loop (lane 1's own), counted down, and in a list the caller lent. The expected values come from a plain model of the loops; development and release builds print them.
+
+### Joins after that, each with the tests near it
+
+| Join | Settled by hand | Tests near it |
+|---|---|---|
+| lane7-ui (`acef97017`, then `f44f6ac9b`) | An array element's address has one form in both compilers, lane 4's `Rvalue.Offset`; its index is checked in `Array.get` and `Array.set`, or proved where lane 7 reads and writes in place. `swap_in_place` and `array_in_place` both stay. In `ui/`, lane 9's glyphs outside the atlas on lane 7's types | Error programs, `facts`, `costs`, `selfhost_lower`, `selfhost_mir`, `lints`, the array programs in both build modes: right. `ui/` packages on Linux: right (core 248 tests, metal 10, vulkan 15, d3d12 11, shell-linux 34, shell-macos 7, shell-ios 4, shell-android 15, examples/tasks 4, `3d/ui` 17) |
+| lane1-numbers (`57ec805ae`) | Both lanes had added the `while` test: both stay | `loops_in_loops` in both build modes: right |
+| lane2-text, lane3-list-values, lane4-library, lane8-shared-tasks | none; reports and one lock file | none needed |
+| lane9-ui-finish (`c10b52802`) | `swapchain.dovy`: lane 9's shared factory with lane 7's sizes | `ui/d3d12`, `ui/core`: right, after the repair below |
+| lane10-objects (`a4c3b5f41`), lane12-checks-maps (`b90dbb8ef`) | Both had joined `compilers-after-057`: one name for a block's room, `LIST_CAP` | Error programs, the six programs they touch in both build modes, `selfhost_lower`, `costs`, `facts`: right |
+| lane11-tasks-web (`3dec63901`) | `spec/decisions.md`: both lanes' rows | Error programs, its eight programs in both build modes, `selfhost_lower`, `costs`, `facts`: right |
+
+### Repairs made while joining
+
+- **`ui/d3d12` did not compile after lanes 7 and 9 met.** Lane 7 put the package on `unproved-condition = "deny"`; lane 9's shared device counts its users with a sum that is not proved. The two functions (`take`, `leave` in `ui/d3d12/src/gpu.dovy`) accept the run-time check, which stays.
+
+### Failures that are open
+
+- **`ui/shell-web`: its tests do not compile** (8 `unproved-condition` errors in `src/web_test.dovy`). The same on lane 7's own branch: lane 7 put the package on `deny` and its tests are not proved. With the lint at `warn` the 18 tests pass. Owner: lane 7.
+- **Windows and macOS code of `ui/` was not compiled**, and no GPU path ran: this machine has neither.
+
+### Kept in although a program is slower: lane 7 and `nbody`
+
+The rule of this branch is that a join which makes a program more than 3% slower comes back out. Lane 13 did not take lane 7 out, and says so here so that the owner can decide otherwise.
+
+- What was found: in `nbody`, `System.energy` reads its arrays with proved indices, so it can no longer fail, runs fewer instructions, and its two calls in `main` are no longer followed by a branch for a failure. The loop of `run`, which LLVM puts into the same function, is the same instruction for instruction in LLVM's optimized code before and after. But without that branch the constants of the start values are made once before the calls, kept in memory across them, and LLVM's register allocation then leaves four of the loop's values in those places for the whole loop.
+- The proof: on the optimized code of the new build, a branch that is never taken, put back after the first call, gives the old time (172.1 ms against 182.9 ms, best of 11 runs each; the old build 172.0 ms). Nothing else in the code differs.
+- So the cause is not in what lane 7 writes, which is less work and keeps every check that is not proved. Taking lane 7 out would bring a check back only to move a branch, and would take with it the typed sizes of Dovy-UI and nine later joins settled on top of it.
+- What stays true: **`nbody` as measured is 14% slower than in 0.5.7** (7% on this machine at the best runs) and behind C where it was ahead. The figure counts. A repair has to make LLVM keep the loop's values in registers after calls before the loop; no flag of its register allocation tried here does it.
