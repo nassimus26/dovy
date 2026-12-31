@@ -705,7 +705,8 @@ impl<'a> FnLower<'_, 'a> {
             if name == "set" || name == "store" {
                 wrote.set(true);
             }
-            (list && matches!(name, "get" | "set" | "count" | "store") || f.name == "Simd.load") && intrinsic(f)
+            (list && matches!(name, "get" | "set" | "count" | "store" | "__prefetch") || f.name == "Simd.load")
+                && intrinsic(f)
         };
         if !hir::uses::only(self.l.hir, self.body, body, y, false, &ok) {
             return false;
