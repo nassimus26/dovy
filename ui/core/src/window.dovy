@@ -539,6 +539,10 @@ pub class Window(pub title: String, pub content: () -> Unit) {
 
     internal fun modsOf(e: Element): Mods? = if arena.has(e, F_HAS_MODS) then mods[e] else null
 
+    // The same for a reader that has the record of `e` already.
+    @Inline
+    internal fun modsAt(e: Element, r: Record): Mods? = if (r.flags & F_HAS_MODS) != 0 then mods[e] else null
+
     // Opens `e` for its children: the cursor moves into it.
     internal fun open(e: Element) {
         cursorStack.add(cursorParent)

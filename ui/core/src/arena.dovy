@@ -273,12 +273,14 @@ internal class Arena() {
         if f == 0 {
             return
         }
-        var c: Element = prev(f)
-        while c != f {
-            out.add(c)
+        var c: Element = f
+        while true {
             c = prev(c)
+            out.add(c)
+            if c == f {
+                return
+            }
         }
-        out.add(f)
     }
 
     internal fun has(e: Element, f: u16): Bool = (flags(e) & f) != 0

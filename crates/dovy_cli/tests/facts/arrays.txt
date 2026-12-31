@@ -1,0 +1,39 @@
+$ dovy check arrays.dovy --facts
+arrays.dovy
+  Board.put
+    13  proved   cells[at]                  0 <= at (line 12), at <= 7 (line 12)
+    14  proved   cells[7 - at]              0 <= at (line 12), at <= 7 (line 12)
+    14  checked  cells[7 - at] += 1         needs a result that fits the type
+    14  proved   7 - at                     0 <= at (line 12), at <= 7 (line 12)
+    15  proved   cells[at]                  0 <= at (line 12), at <= 7 (line 12)
+    15  checked  cells[at] + cells[7 - at]  needs a result that fits the type
+    15  proved   cells[7 - at]              0 <= at (line 12), at <= 7 (line 12)
+    15  proved   7 - at                     0 <= at (line 12), at <= 7 (line 12)
+  Board.rename
+    19  proved   named[at % 4]              0 <= at % 4 (line 19), at % 4 <= 3 (line 19)
+    20  proved   named[(at + 1) % 4]        0 <= (at + 1) % 4 (line 20), (at + 1) % 4 <= 3 (line 20)
+    20  proved   at + 1                     0 <= at (line 18), at <= 7 (line 18)
+    20  proved   named[at % 4]              0 <= at % 4 (line 19), at % 4 <= 3 (line 19)
+  sum
+    29  proved   xs[i]                      0 <= the start (line 28), the end <= 5 (line 28), the start <= i (line 28), i < the end (line 28)
+  turned
+    37  proved   out[(i + by) % 3]          0 <= by (line 34), 0 <= i (line 37), 0 <= by + i and 0 <= (by + i) % 3 and (by + i) % 3 <= 2 or by + i < 0 and -2 <= (by + i) % 3 and (by + i) % 3 <= 0 (line 37)
+    37  proved   i + by                     0 <= by (line 34), by <= 7 (line 34), 0 <= the start (line 36), the end <= 3 (line 36), the start <= i (line 36), i < the end (line 36)
+    37  proved   xs[i]                      0 <= the start (line 36), the end <= 3 (line 36), the start <= i (line 36), i < the end (line 36), 0 <= by + i and 0 <= (by + i) % 3 and (by + i) % 3 <= 2 or by + i < 0 and -2 <= (by + i) % 3 and (by + i) % 3 <= 0 (line 37)
+  shifted
+    48  proved   b.cells[next() & 7]        known while compiling
+  open
+    52  checked  xs[i]                      needs 0 <= i and i <= 4
+  past
+    54  checked  xs[i]                      needs 0 <= i and i <= 4; known: 0 <= i (line 54), i <= 7 (line 54)
+  main
+    58  proved   2: Cell                    known while compiling
+    58  proved   5: Cell                    known while compiling
+    59  proved   3: Cell                    known while compiling
+    60  proved   0: Cell                    known while compiling
+    63  proved   6: Cell                    known while compiling
+    64  proved   shelf.board.cells[at]      at == 6 (line 63)
+    65  proved   shelf.board.cells[at]      at == 6 (line 63)
+    65  proved   4: Cell                    known while compiling
+    66  proved   1: Cell                    known while compiling
+1 file: 28 conditions, 24 proved, 4 checked

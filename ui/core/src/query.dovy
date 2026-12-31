@@ -137,13 +137,14 @@ extend Window {
     // ---- semantics ----
 
     internal fun roleOf(e: Element): Role {
-        let m = modsOf(e)
+        let r = arena.at(e)
+        let m = modsAt(e, r)
         if m != null and m.role != null {
             return m.role ?? Role.None
         }
-        return match arena.kind(e) {
+        return match r.kind {
             K_TEXT      -> if texts.get(
-                arena.props(e),
+                r.props,
             ).heading then Role.Heading else Role.Text
             K_BUTTON    -> Role.Button
             K_FIELD     -> Role.Input
@@ -154,7 +155,7 @@ extend Window {
             K_ROOT      -> Role.Window
             K_DIALOG    -> Role.Dialog
             K_LAZY      -> if lazies.get(
-                arena.props(e),
+                r.props,
             ).columns > 1 then Role.Grid else Role.List
             K_LAZY_ITEM -> Role.ListItem
             K_CONTROL   -> self.controlRole(e)
@@ -163,23 +164,24 @@ extend Window {
     }
 
     internal fun labelOf(e: Element): String? {
-        if arena.has(e, F_HAS_OVERRIDE) {
+        let r = arena.at(e)
+        if (r.flags & F_HAS_OVERRIDE) != 0 {
             let o = overrides[e]
             if o != null and o.label != null {
                 return o.label
             }
         }
-        let m = modsOf(e)
+        let m = modsAt(e, r)
         if m != null and m.label != null {
             return m.label
         }
-        return match arena.kind(e) {
-            K_BUTTON  -> buttons.get(arena.props(e)).label
-            K_FIELD   -> fields.get(arena.props(e)).label
-            K_CHECK   -> checks.get(arena.props(e)).label
-            K_TEXT    -> texts.get(arena.props(e)).text
-            K_DIALOG  -> dialogs.get(arena.props(e)).title
-            K_CONTROL -> controls.get(arena.props(e)).label
+        return match r.kind {
+            K_BUTTON  -> buttons.get(r.props).label
+            K_FIELD   -> fields.get(r.props).label
+            K_CHECK   -> checks.get(r.props).label
+            K_TEXT    -> texts.get(r.props).text
+            K_DIALOG  -> dialogs.get(r.props).title
+            K_CONTROL -> controls.get(r.props).label
             else      -> null
         }
     }
