@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Loops that store the vectors of a list back in place (27.5, 14.5), with 8
+// and 16 lanes, against the same work done element by element: lists of every
+// length up to 40, and starts before the list and after its end.
+
+import math.{Random}
+
+fun clampAll(xs: inout List<f32>, lo: f32, hi: f32) {
+    for (i, v) in xs.lanes(Simd<f32, 8>.splat(0.0)).indexed() {
+        xs.storePartial(i, v.max(Simd.splat(lo)).min(Simd.splat(hi)))
+    }
+}
+
+fun flipped(xs: List<u8>, from: Int): List<u8> {
+    var out = xs
+    var at = from
+    while at < out.count + 16 {
+        let v: Simd<u8, 16> = Simd.loadPartial(out, at)
+        out.storePartial(at, Simd<u8, 16>.splat(255) - v)
+        at += 16
+    }
+    return out
+}
+
+fun main() {
+    let r = Random(seed = 5)
+    var right = 0
+    for n in 0..40 {
+        var xs = List.generate(n) { _ -> f32(r.below(2000)) / 100.0 - 10.0 }
+        let before = xs
+        clampAll(&xs, -3.5, 4.25)
+        let bytes = List.generate(n) { _ -> u8(r.below(256)) }
+        let from = -r.below(16)
+        let after = flipped(bytes, from)
+        for i in 0..<n {
+            let x = before[i]
+            assert xs[i] == (if x < -3.5 { -3.5 } else if x > 4.25 { 4.25 } else { x })
+            assert after[i] == 255 - bytes[i]
+        }
+        right += 1
+    }
+    print("$right lengths")
+}
