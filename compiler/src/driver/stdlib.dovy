@@ -106,6 +106,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("http", "http/hpack.dovy"),
     StdFile("http", "http/message.dovy"),
     StdFile("http", "http/server.dovy"),
+    StdFile("http", "http/stub.dovy"),
     StdFile("http", "http/websocket.dovy"),
     StdFile("http.compat.httpx", "http/compat/httpx.dovy"),
     StdFile("http.compat.requests", "http/compat/requests.dovy"),
