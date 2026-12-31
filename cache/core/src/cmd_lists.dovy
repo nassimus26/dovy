@@ -35,7 +35,9 @@ fun listAt(c: Cx, k: Bytes, create: Bool): Result<ListObj?, Reply> {
 
 // ---- Hashes ----
 
-pub fun cmdHSet(c: Cx, a: List<Bytes>, legacy: Bool): Reply {
+pub fun cmdHSet(c: Cx, a: List<Bytes>, legacy: Bool): Reply
+    requires a.count >= 4
+{
     if a.count % 2 != 0 {
         return wrongArity(text(a[0]))
     }
@@ -54,7 +56,9 @@ pub fun cmdHSet(c: Cx, a: List<Bytes>, legacy: Bool): Reply {
     return if legacy { OK } else { Reply.Integer(added) }
 }
 
-pub fun cmdHSetNx(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdHSetNx(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 4
+{
     let h = match hashAt(c, a[1], true) {
         Ok(h) -> h ?? return Reply.Integer(0)
         Err(e) -> return e
@@ -66,22 +70,36 @@ pub fun cmdHSetNx(c: Cx, a: List<Bytes>): Reply {
     return Reply.Integer(1)
 }
 
-pub fun cmdHGet(c: Cx, a: List<Bytes>): Reply = match hashAt(c, a[1], false) {
-    Ok(h) -> bulkOrNil(h?.get(a[2]))
-    Err(e) -> e
+pub fun cmdHGet(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 3
+{
+    return match hashAt(c, a[1], false) {
+        Ok(h) -> bulkOrNil(h?.get(a[2]))
+        Err(e) -> e
+    }
 }
 
-pub fun cmdHMGet(c: Cx, a: List<Bytes>): Reply = match hashAt(c, a[1], false) {
-    Ok(h) -> Reply.Array(a.drop(2).map { bulkOrNil(h?.get(it)) })
-    Err(e) -> e
+pub fun cmdHMGet(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 3
+{
+    return match hashAt(c, a[1], false) {
+        Ok(h) -> Reply.Array(a.drop(2).map { bulkOrNil(h?.get(it)) })
+        Err(e) -> e
+    }
 }
 
-pub fun cmdHGetAll(c: Cx, a: List<Bytes>): Reply = match hashAt(c, a[1], false) {
-    Ok(h) -> Reply.MapReply((h?.entries() ?? []).map { (Reply.Bulk(it.0), Reply.Bulk(it.1)) })
-    Err(e) -> e
+pub fun cmdHGetAll(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 2
+{
+    return match hashAt(c, a[1], false) {
+        Ok(h) -> Reply.MapReply((h?.entries() ?? []).map { (Reply.Bulk(it.0), Reply.Bulk(it.1)) })
+        Err(e) -> e
+    }
 }
 
-pub fun cmdHDel(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdHDel(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 3
+{
     let h = match hashAt(c, a[1], false) {
         Ok(h) -> h ?? return Reply.Integer(0)
         Err(e) -> return e
@@ -95,32 +113,54 @@ pub fun cmdHDel(c: Cx, a: List<Bytes>): Reply {
     return Reply.Integer(n)
 }
 
-pub fun cmdHExists(c: Cx, a: List<Bytes>): Reply = match hashAt(c, a[1], false) {
-    Ok(h) -> Reply.Integer(if h?.contains(a[2]) ?? false { 1 } else { 0 })
-    Err(e) -> e
+pub fun cmdHExists(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 3
+{
+    return match hashAt(c, a[1], false) {
+        Ok(h) -> Reply.Integer(if h?.contains(a[2]) ?? false { 1 } else { 0 })
+        Err(e) -> e
+    }
 }
 
-pub fun cmdHLen(c: Cx, a: List<Bytes>): Reply = match hashAt(c, a[1], false) {
-    Ok(h) -> Reply.Integer(h?.count ?? 0)
-    Err(e) -> e
+pub fun cmdHLen(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 2
+{
+    return match hashAt(c, a[1], false) {
+        Ok(h) -> Reply.Integer(h?.count ?? 0)
+        Err(e) -> e
+    }
 }
 
-pub fun cmdHStrLen(c: Cx, a: List<Bytes>): Reply = match hashAt(c, a[1], false) {
-    Ok(h) -> Reply.Integer(h?.get(a[2])?.count ?? 0)
-    Err(e) -> e
+pub fun cmdHStrLen(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 3
+{
+    return match hashAt(c, a[1], false) {
+        Ok(h) -> Reply.Integer(h?.get(a[2])?.count ?? 0)
+        Err(e) -> e
+    }
 }
 
-pub fun cmdHKeys(c: Cx, a: List<Bytes>): Reply = match hashAt(c, a[1], false) {
-    Ok(h) -> bulks(h?.keys() ?? [])
-    Err(e) -> e
+pub fun cmdHKeys(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 2
+{
+    return match hashAt(c, a[1], false) {
+        Ok(h) -> bulks(h?.keys() ?? [])
+        Err(e) -> e
+    }
 }
 
-pub fun cmdHVals(c: Cx, a: List<Bytes>): Reply = match hashAt(c, a[1], false) {
-    Ok(h) -> bulks(h?.values() ?? [])
-    Err(e) -> e
+pub fun cmdHVals(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 2
+{
+    return match hashAt(c, a[1], false) {
+        Ok(h) -> bulks(h?.values() ?? [])
+        Err(e) -> e
+    }
 }
 
-pub fun cmdHIncrBy(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdHIncrBy(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 4
+{
     let by = parseInt(a[3]) ?? return notInteger()
     let h = match hashAt(c, a[1], true) {
         Ok(h) -> h ?? return Reply.Integer(0)
@@ -136,7 +176,9 @@ pub fun cmdHIncrBy(c: Cx, a: List<Bytes>): Reply {
     return Reply.Integer(v)
 }
 
-pub fun cmdHIncrByFloat(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdHIncrByFloat(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 4
+{
     let by = parseDouble(a[3]) ?? return notFloat()
     if by != by or by == 1.0 / 0.0 or by == -1.0 / 0.0 {
         return err("value is NaN or Infinity")
@@ -160,7 +202,9 @@ pub fun cmdHIncrByFloat(c: Cx, a: List<Bytes>): Reply {
 }
 
 // `HRANDFIELD key [count [WITHVALUES]]`
-pub fun cmdHRandField(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdHRandField(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 2
+{
     if a.count > 4 {
         return syntaxError()
     }
@@ -272,7 +316,9 @@ pub fun scanOptions(a: List<Bytes>, from: Int): Result<Bytes?, Reply> {
     return Ok(pattern)
 }
 
-pub fun cmdHScan(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdHScan(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 3
+{
     _ = parseCursor(a[2]) ?? return err("invalid cursor")
     let pattern = match scanOptions(a, 3) {
         Ok(p) -> p
@@ -320,7 +366,9 @@ fun fieldList(a: List<Bytes>, at: Int): Result<List<Bytes>, Reply> {
 // HEXPIRE, HPEXPIRE, HEXPIREAT and HPEXPIREAT: `unit` is 1000 for
 // seconds, 1 for milliseconds. Each field answers -2 (no such field), 0
 // (the condition failed), 1 (set) or 2 (deleted: the time has passed).
-pub fun cmdHExpire(c: Cx, a: List<Bytes>, unit: Int, absolute: Bool, name: String): Reply {
+pub fun cmdHExpire(c: Cx, a: List<Bytes>, unit: Int, absolute: Bool, name: String): Reply
+    requires a.count >= 6
+{
     let t = parseInt(a[2]) ?? return notInteger()
     if t < 0 {
         return err("invalid expire time, must be >= 0")
@@ -381,7 +429,9 @@ pub fun cmdHExpire(c: Cx, a: List<Bytes>, unit: Int, absolute: Bool, name: Strin
 
 // HTTL (mode 0), HPTTL (1), HEXPIRETIME (2) and HPEXPIRETIME (3): -2 for
 // no such field, -1 for a field that does not expire.
-pub fun cmdHTtl(c: Cx, a: List<Bytes>, mode: Int): Reply {
+pub fun cmdHTtl(c: Cx, a: List<Bytes>, mode: Int): Reply
+    requires a.count >= 5
+{
     let fields = match fieldList(a, 2) {
         Ok(f) -> f
         Err(e) -> return e
@@ -412,7 +462,9 @@ pub fun cmdHTtl(c: Cx, a: List<Bytes>, mode: Int): Reply {
 
 // HPERSIST: -2 for no such field, -1 for one that does not expire, 1 when
 // its expiry went.
-pub fun cmdHPersist(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdHPersist(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 5
+{
     let fields = match fieldList(a, 2) {
         Ok(f) -> f
         Err(e) -> return e
@@ -434,7 +486,9 @@ pub fun cmdHPersist(c: Cx, a: List<Bytes>): Reply {
 
 // ---- Lists ----
 
-pub fun cmdPush(c: Cx, a: List<Bytes>, front: Bool, onlyIfExists: Bool): Reply {
+pub fun cmdPush(c: Cx, a: List<Bytes>, front: Bool, onlyIfExists: Bool): Reply
+    requires a.count >= 3
+{
     let l = match listAt(c, a[1], not onlyIfExists) {
         Ok(l) -> l ?? return Reply.Integer(0)
         Err(e) -> return e
@@ -450,7 +504,9 @@ pub fun cmdPush(c: Cx, a: List<Bytes>, front: Bool, onlyIfExists: Bool): Reply {
 }
 
 // `LPOP key [count]` and `RPOP key [count]`.
-pub fun cmdPop(c: Cx, a: List<Bytes>, front: Bool): Reply {
+pub fun cmdPop(c: Cx, a: List<Bytes>, front: Bool): Reply
+    requires a.count >= 2
+{
     if a.count > 3 {
         return wrongArity(text(a[0]))
     }
@@ -481,12 +537,18 @@ pub fun cmdPop(c: Cx, a: List<Bytes>, front: Bool): Reply {
     return bulks(out)
 }
 
-pub fun cmdLLen(c: Cx, a: List<Bytes>): Reply = match listAt(c, a[1], false) {
-    Ok(l) -> Reply.Integer(l?.count ?? 0)
-    Err(e) -> e
+pub fun cmdLLen(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 2
+{
+    return match listAt(c, a[1], false) {
+        Ok(l) -> Reply.Integer(l?.count ?? 0)
+        Err(e) -> e
+    }
 }
 
-pub fun cmdLRange(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdLRange(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 4
+{
     let start = parseInt(a[2]) ?? return notInteger()
     let stop = parseInt(a[3]) ?? return notInteger()
     let l = match listAt(c, a[1], false) {
@@ -497,7 +559,9 @@ pub fun cmdLRange(c: Cx, a: List<Bytes>): Reply {
     return bulks(l.range(s, e))
 }
 
-pub fun cmdLIndex(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdLIndex(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 3
+{
     let i = parseInt(a[2]) ?? return notInteger()
     let l = match listAt(c, a[1], false) {
         Ok(l) -> l ?? return Reply.Nil
@@ -510,7 +574,9 @@ pub fun cmdLIndex(c: Cx, a: List<Bytes>): Reply {
     return Reply.Bulk(l.at(at))
 }
 
-pub fun cmdLSet(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdLSet(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 4
+{
     let i = parseInt(a[2]) ?? return notInteger()
     let l = match listAt(c, a[1], false) {
         Ok(l) -> l ?? return err("no such key")
@@ -524,7 +590,9 @@ pub fun cmdLSet(c: Cx, a: List<Bytes>): Reply {
     return OK
 }
 
-pub fun cmdLInsert(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdLInsert(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 5
+{
     let place = word(a[2])
     if place != "BEFORE" and place != "AFTER" {
         return syntaxError()
@@ -536,7 +604,9 @@ pub fun cmdLInsert(c: Cx, a: List<Bytes>): Reply {
     return Reply.Integer(l.insertBy(a[3], a[4], after = place == "AFTER"))
 }
 
-pub fun cmdLRem(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdLRem(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 4
+{
     let count = parseInt(a[2]) ?? return notInteger()
     let l = match listAt(c, a[1], false) {
         Ok(l) -> l ?? return Reply.Integer(0)
@@ -563,7 +633,9 @@ pub fun cmdLRem(c: Cx, a: List<Bytes>): Reply {
     return Reply.Integer(removed)
 }
 
-pub fun cmdLTrim(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdLTrim(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 4
+{
     let start = parseInt(a[2]) ?? return notInteger()
     let stop = parseInt(a[3]) ?? return notInteger()
     let l = match listAt(c, a[1], false) {
@@ -587,7 +659,9 @@ pub fun cmdLTrim(c: Cx, a: List<Bytes>): Reply {
 }
 
 // `LPOS key element [RANK rank] [COUNT n] [MAXLEN len]`
-pub fun cmdLPos(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdLPos(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 3
+{
     var rank = 1
     var count: Int? = null
     var maxLen = 0
@@ -686,14 +760,18 @@ pub fun cmdLMove(c: Cx, src: Bytes, dst: Bytes, fromLeft: Bool, toLeft: Bool): R
     return Reply.Bulk(v)
 }
 
-pub fun cmdLMoveArgs(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdLMoveArgs(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 5
+{
     let fromLeft = side(a[3]) ?? return syntaxError()
     let toLeft = side(a[4]) ?? return syntaxError()
     return cmdLMove(c, a[1], a[2], fromLeft, toLeft)
 }
 
 // `BLPOP` and `BRPOP` tried once: `[key, element]` or the null array.
-pub fun cmdBPop(c: Cx, a: List<Bytes>, front: Bool): Reply {
+pub fun cmdBPop(c: Cx, a: List<Bytes>, front: Bool): Reply
+    requires a.count >= 3
+{
     for k in a.slice(1, a.count - 1) {
         let l = match listAt(c, k, false) {
             Ok(l) -> l ?? continue
@@ -707,7 +785,9 @@ pub fun cmdBPop(c: Cx, a: List<Bytes>, front: Bool): Reply {
 
 // `LMPOP numkeys key... LEFT|RIGHT [COUNT n]`, and `BLMPOP timeout ...`
 // tried once (`at` is place numkeys is).
-pub fun cmdLMPop(c: Cx, a: List<Bytes>, at: Int): Reply {
+pub fun cmdLMPop(c: Cx, a: List<Bytes>, at: Int): Reply
+    requires a.count >= 4
+{
     let numKeys = parseInt(a[at]) ?? return err("numkeys should be greater than 0")
     if numKeys <= 0 {
         return err("numkeys should be greater than 0")

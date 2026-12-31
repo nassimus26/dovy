@@ -102,7 +102,9 @@ fun applyTrim(x: StreamObj, t: Trim, nodeEntries: Int): Int {
 }
 
 // `XADD key [NOMKSTREAM] [MAXLEN|MINID [=|~] n [LIMIT c]] *|id field value...`
-pub fun cmdXAdd(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdXAdd(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 5
+{
     var noMake = false
     var trim: Trim? = null
     let r = Args(a, 2)
@@ -162,13 +164,19 @@ pub fun cmdXAdd(c: Cx, a: List<Bytes>): Reply {
     return Reply.Bulk(idText(added))
 }
 
-pub fun cmdXLen(c: Cx, a: List<Bytes>): Reply = match streamAt(c, a[1], false) {
-    Ok(x) -> Reply.Integer(x?.count ?? 0)
-    Err(e) -> e
+pub fun cmdXLen(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 2
+{
+    return match streamAt(c, a[1], false) {
+        Ok(x) -> Reply.Integer(x?.count ?? 0)
+        Err(e) -> e
+    }
 }
 
 // `XRANGE key start end [COUNT n]` and `XREVRANGE key end start ...`.
-pub fun cmdXRange(c: Cx, a: List<Bytes>, reverse: Bool): Reply {
+pub fun cmdXRange(c: Cx, a: List<Bytes>, reverse: Bool): Reply
+    requires a.count >= 4
+{
     let startArg = if reverse { a[3] } else { a[2] }
     let endArg = if reverse { a[2] } else { a[3] }
     let start = match rangeBound(startArg, true) {
@@ -199,7 +207,9 @@ pub fun cmdXRange(c: Cx, a: List<Bytes>, reverse: Bool): Reply {
     return entriesReply(x.range(start, end, count, reverse))
 }
 
-pub fun cmdXDel(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdXDel(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 3
+{
     var ids: List<StreamId> = []
     for b in a.drop(2) {
         ids.add(parseStreamId(b, 0) ?? return invalidId())
@@ -218,7 +228,9 @@ pub fun cmdXDel(c: Cx, a: List<Bytes>): Reply {
     return Reply.Integer(n)
 }
 
-pub fun cmdXTrim(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdXTrim(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 4
+{
     let r = Args(a, 2)
     let kind = r.peekWord()
     if kind != "MAXLEN" and kind != "MINID" {
@@ -286,7 +298,9 @@ pub fun readOptions(a: List<Bytes>, from: Int, group: Bool): Result<ReadOptions,
 // `XREAD [COUNT n] [BLOCK ms] STREAMS key... id...` tried once; the null
 // array when nothing is there. `$` reads nothing (the connection turns
 // it into the last ID before waiting).
-pub fun cmdXRead(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdXRead(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 4
+{
     let o = match readOptions(a, 1, false) {
         Ok(o) -> o
         Err(e) -> return e
@@ -330,7 +344,9 @@ fun noGroup(k: Bytes, g: Bytes): Reply = Reply.Error("NOGROUP No such key '${tex
 // `XREADGROUP GROUP g consumer [COUNT n] [BLOCK ms] [NOACK] STREAMS
 // key... id...` tried once. `>` delivers new entries and makes them
 // pending; an ID reads the consumer's own pending entries after it.
-pub fun cmdXReadGroup(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdXReadGroup(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 7
+{
     if word(a[1]) != "GROUP" {
         return syntaxError()
     }
@@ -405,7 +421,9 @@ pub fun cmdXReadGroup(c: Cx, a: List<Bytes>): Reply {
 }
 
 // `XGROUP CREATE | SETID | DESTROY | CREATECONSUMER | DELCONSUMER | HELP`
-pub fun cmdXGroup(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdXGroup(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 2
+{
     let sub = word(a[1])
     if sub == "HELP" {
         if a.count > 2 {
@@ -496,7 +514,9 @@ pub fun cmdXGroup(c: Cx, a: List<Bytes>): Reply {
     }
 }
 
-pub fun cmdXAck(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdXAck(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 4
+{
     var ids: List<StreamId> = []
     for b in a.drop(3) {
         ids.add(parseStreamId(b, 0) ?? return invalidId())
@@ -516,7 +536,9 @@ pub fun cmdXAck(c: Cx, a: List<Bytes>): Reply {
 }
 
 // `XPENDING key group [[IDLE ms] start end count [consumer]]`
-pub fun cmdXPending(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdXPending(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 3
+{
     let x = match streamAt(c, a[1], false) {
         Ok(x) -> x ?? return Reply.Error("NOGROUP No such key '${text(a[1])}' or consumer group '${text(a[2])}'")
         Err(e) -> return e
@@ -564,7 +586,9 @@ pub fun cmdXPending(c: Cx, a: List<Bytes>): Reply {
 
 // `XCLAIM key group consumer min-idle id... [IDLE ms] [TIME ms]
 // [RETRYCOUNT n] [FORCE] [JUSTID] [LASTID id]`
-pub fun cmdXClaim(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdXClaim(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 6
+{
     let minIdle = parseInt(a[4]) ?? return err("Invalid min-idle-time argument for XCLAIM")
     var ids: List<StreamId> = []
     var i = 5
@@ -643,7 +667,9 @@ pub fun cmdXClaim(c: Cx, a: List<Bytes>): Reply {
 }
 
 // `XAUTOCLAIM key group consumer min-idle start [COUNT n] [JUSTID]`
-pub fun cmdXAutoClaim(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdXAutoClaim(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 6
+{
     let minIdle = parseInt(a[4]) ?? return err("Invalid min-idle-time argument for XAUTOCLAIM")
     let start = match rangeBound(a[5], true) {
         Ok(s) -> s ?? MAX_ID
@@ -703,7 +729,9 @@ pub fun cmdXAutoClaim(c: Cx, a: List<Bytes>): Reply {
 }
 
 // `XINFO STREAM key [FULL] | GROUPS key | CONSUMERS key group | HELP`
-pub fun cmdXInfo(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdXInfo(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 2
+{
     let sub = word(a[1])
     if sub == "HELP" {
         if a.count > 2 {
@@ -783,7 +811,9 @@ pub fun cmdXInfo(c: Cx, a: List<Bytes>): Reply {
 }
 
 // `XSETID key last-id [ENTRIESADDED n] [MAXDELETEDID id]`
-pub fun cmdXSetId(c: Cx, a: List<Bytes>): Reply {
+pub fun cmdXSetId(c: Cx, a: List<Bytes>): Reply
+    requires a.count >= 3
+{
     let id = parseStreamId(a[2], 0) ?? return invalidId()
     var added: Int? = null
     var maxDeleted: StreamId? = null
