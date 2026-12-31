@@ -216,7 +216,7 @@ pub class MatchState(pub let src: Bytes, pub let pat: Bytes) {
         var s = s0
         var p = p0
         var result = -2
-        while result == -2 {
+        while true {
             if p >= pat.count {
                 result = s
                 break
