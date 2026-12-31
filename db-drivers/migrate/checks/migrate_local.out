@@ -1,0 +1,18 @@
+dovydb at 127.0.0.1: local true, create-drop true, allowed true
+dovydb at ::1: local true, create-drop true, allowed true
+dovydb at a socket: local true, create-drop true, allowed true
+dovydb at 10.1.2.3: local false, create-drop false, allowed true
+dovydb at 192.168.1.20: local false, create-drop false, allowed true
+dovydb at 2001:db8::7: local false, create-drop false, allowed true
+dovydb at localhost.example.com: local false, create-drop false, allowed true
+dovydb at no address it gives: local false, create-drop false, allowed true
+postgres at 127.0.0.1: local true, create-drop true, allowed true
+postgres at ::1: local true, create-drop true, allowed true
+postgres at a socket: local true, create-drop true, allowed true
+postgres at 10.1.2.3: local false, create-drop false, allowed true
+postgres at 192.168.1.20: local false, create-drop false, allowed true
+postgres at 2001:db8::7: local false, create-drop false, allowed true
+postgres at localhost.example.com: local false, create-drop false, allowed true
+postgres at no address it gives: local false, create-drop false, allowed true
+sqlite true, memory true, another false
+memory: true

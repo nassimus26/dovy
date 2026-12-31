@@ -147,6 +147,8 @@ Not yet: deferrable unique constraints, `drop column ... cascade`, changing a co
 | `geometry`, `geography`, with a type and an SRID | text: hexadecimal EWKB, with the extension `Gis()` ([Geospatial data](geospatial.md)) |
 | `timestamp`, `timestamptz`, `date`, `time`, `interval` | text: the ISO form, which sorts in time order |
 
+A whole number written to a time column is kept as its digits, as in any text column. That is what Dovy's object mapping reads back as an `Instant` (its nanoseconds since 1970), but SQL that compares the column with `now()` needs the ISO form: write that, or declare the column `bigint` and compare numbers.
+
 ## Expressions
 
 - Literals, parameters, columns (`c` or `t.c`).
@@ -155,7 +157,24 @@ Not yet: deferrable unique constraints, `drop column ... cascade`, changing a co
 - `is [not] null`, `[not] in (...)`, `between`, `like`.
 - Functions: `count`, `sum`, `avg`, `min`, `max`, `lower`, `upper`, `length`, `coalesce`, `abs`, `nextval`, `currval`, `setval`.
 - The clock, in UTC: `now()`, `current_timestamp`, `localtimestamp`, `current_date`, `current_time` (`2026-12-15 21:04:05.123+00`).
-- What tools ask a server: `version()`, `current_database()`, `current_schema`, `current_user`.
+- What tools ask a server: `version()`, `current_database()`, `current_schema`, `current_user`, and `inet_server_addr()`, the address the connection reached the server at (null in a program that embeds the database), with `host(address)`, its text without a netmask. `select coalesce(host(inet_server_addr()), 'local')` is how `migrate` tells a server of its own machine (`127.0.0.1`, `::1`) from another.
+- A table is named `notes` or `public.notes`: one schema holds every table, and any other schema is refused (`3F000`).
+
+## The schema, for tools
+
+`information_schema.columns` and `information_schema.tables` answer what a migration tool or an object mapping asks before it changes a schema, in `from` and in a `join`:
+
+| View | Columns |
+|---|---|
+| `information_schema.tables` | `table_schema` (`public`), `table_name`, `table_type` (`BASE TABLE`) |
+| `information_schema.columns` | `table_schema`, `table_name`, `column_name`, `ordinal_position` (from 1), `data_type` (the type the column is kept as: `bigint`, `double precision`, `text` or `boolean`) |
+
+```sql
+select table_name, column_name from information_schema.columns
+where table_schema = current_schema() order by table_name, ordinal_position
+```
+
+They list tables, not views or collections, and a role sees the tables it may read. The other views and columns of PostgreSQL's `information_schema` are not there, nor is `pg_catalog`.
 - On collections: `doc->'member'` (JSON), `doc->>'member'` (text), `->>n` (array element), and casts `::int`, `::float`, `::text`, `::boolean`.
 
 - An extension's functions and operators: `@@`, `<->`, `&&`, `to_tsvector`, `ts_rank`, `ST_DWithin`, ... The `dovy-db` server has `TextSearch()`, `Hybrid()` and `Gis()`; an embedded session has those it is given (`Session(db, extensions = [...])`). A session without the extension of an index refuses to write its table (`42704`), so the index is never left behind. `create extension` accepts the names of what is linked (`postgis`, `unaccent`) and fails with `0A000` for others.
