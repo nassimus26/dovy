@@ -9,7 +9,7 @@
 
 /// A back stack of routes of type `R`.
 pub class Router<R: Hash>(internal var window: Window, start: R) {
-    internal let stack: State<List<R>> = State<List<R>>([start], window.tracker, { a, b -> false })
+    internal let stack: State<List<R>> = State<List<R>>([start], window.tracker, { _a, _b -> false })
 
     /// The route shown.
     pub get current: R {

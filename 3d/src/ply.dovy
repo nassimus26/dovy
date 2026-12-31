@@ -308,7 +308,7 @@ internal fun readFaces(r: PlyReader, e: PlyElement, fs: inout List<Face>): Resul
             }
             if p.name == "vertex_indices" or p.name == "vertex_index" {
                 // A polygon as a fan of triangles from its first vertex.
-                for k in 1..<max(1, n - 1) {
+                for k in 1..<max(1, idx.count - 1) {
                     fs.add(Face(idx[0], idx[k], idx[k + 1]))
                 }
             }

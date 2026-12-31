@@ -1,0 +1,30 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The numbers the broker reads by, each with the values it may have. The
+// compiler proves them where they are used, so the code that reads a
+// client's bytes tests a length once, where it arrives.
+
+// The port a broker listens on; 0 picks a free one.
+pub type ListenPort = Int where it in 0..65535
+
+// A number of partitions, or of replicas.
+pub type AtLeastOne = Int where it >= 1
+
+// A place in bytes held in memory, or how many there are: far below where
+// a sum of two could overflow.
+internal type Place = Int where it in 0..1099511627776
+
+// The size of a record batch, header included.
+internal type BatchSize = Int where it in 61..1099511627776
+
+// How far the last record of a batch is from its first.
+internal type LastDelta = Int where it >= 0
+
+// How many bytes `data` holds. Checked here, once for all: the compiler
+// knows no bounds of the count of `Bytes`.
+@Suppress("unproved-condition")
+@Inline
+@NoAlloc
+@NoSuspend
+internal fun sizeOf(data: Bytes): Place = data.count

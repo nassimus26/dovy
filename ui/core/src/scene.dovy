@@ -29,7 +29,7 @@ pub const SCENE_IDENTITY: List<f32> = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0,
 /// The floats of one vertex of `SceneMesh.gpuVertices`: position (3),
 /// normal (3; a line's other end), texture coordinate (2; a line's side
 /// and end), colour (4, linear).
-pub const SCENE_VERTEX_FLOATS: Int = 12
+pub const SCENE_VERTEX_FLOATS: FloatCount = 12
 
 /// How a scene's surfaces are lit.
 pub enum SceneShading {

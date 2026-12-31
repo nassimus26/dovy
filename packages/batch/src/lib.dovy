@@ -30,6 +30,9 @@ import sql.{Database, DbErrorKind, SqlValue}
 import time.{Instant}
 import uuid.{Uuid}
 
+// How many items a chunk has.
+pub type AtLeastOne = Int where it > 0
+
 // How a run stands.
 pub enum Status {
     Running
@@ -194,12 +197,11 @@ pub class Job(
         process: (I) -> Result<O>,
         write: (List<O>) -> Result<Unit>,
         keep: (I) -> Bool = { _ -> true },
-        size: Int = 100,
+        size: AtLeastOne = 100,
         retries: Int = 3,
         skipLimit: Int = 0,
         skips: (any Error) -> Bool = { _ -> true },
     ): Job {
-        require(size > 0, "a chunk has at least one item")
         require(steps.all({ it.name.lower() != step.lower() }), "two steps are named $step, but for their case")
         steps.add(Step(step) { run ->
             var going = true

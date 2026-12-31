@@ -204,7 +204,7 @@ internal fun sameFor<T>(): (T, T) -> Bool {
     comptime if T.implements<Eq>() {
         return { a, b -> a == b }
     } else {
-        return { a, b -> false }
+        return { _a, _b -> false }
     }
 }
 

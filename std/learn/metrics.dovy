@@ -6,19 +6,26 @@
 
 import tensor.{Tensor, tensor}
 
-fun pairs(yTrue: Tensor<f64>, yPred: Tensor<f64>, what: String): (List<f64>, List<f64>) {
+value TrueAndPredicted(a: List<f64>, b: List<f64>)
+
+// A prediction for each true value, and at least one.
+type Pairs = TrueAndPredicted where it.a.count == it.b.count and it.a.count > 0
+
+fun pairs(yTrue: Tensor<f64>, yPred: Tensor<f64>, what: String): Pairs {
     if yTrue.count != yPred.count {
         fail("${what}: ${yTrue.count} true values and ${yPred.count} predictions")
     }
     if yTrue.count == 0 {
         fail("${what} needs at least one value")
     }
-    return (yTrue.toList(), yPred.toList())
+    return TrueAndPredicted(yTrue.toList(), yPred.toList())
 }
 
 // The share of predictions equal to the true labels.
 pub fun accuracyScore(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 {
-    let (a, b) = pairs(yTrue, yPred, "accuracyScore")
+    let of = pairs(yTrue, yPred, "accuracyScore")
+    let a = of.a
+    let b = of.b
     var right = 0
     for i in 0..<a.count {
         if a[i] == b[i] {
@@ -30,7 +37,9 @@ pub fun accuracyScore(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 {
 
 // The mean of the squared errors.
 pub fun meanSquaredError(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 {
-    let (a, b) = pairs(yTrue, yPred, "meanSquaredError")
+    let of = pairs(yTrue, yPred, "meanSquaredError")
+    let a = of.a
+    let b = of.b
     var s = 0.0
     for i in 0..<a.count {
         s += (a[i] - b[i]) * (a[i] - b[i])
@@ -40,7 +49,9 @@ pub fun meanSquaredError(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 {
 
 // The mean of the absolute errors.
 pub fun meanAbsoluteError(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 {
-    let (a, b) = pairs(yTrue, yPred, "meanAbsoluteError")
+    let of = pairs(yTrue, yPred, "meanAbsoluteError")
+    let a = of.a
+    let b = of.b
     var s = 0.0
     for i in 0..<a.count {
         s += (a[i] - b[i]).abs()
@@ -51,7 +62,9 @@ pub fun meanAbsoluteError(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 {
 // The coefficient of determination: 1 - SSres / SStot (1 when the true
 // values are all equal and predicted exactly, 0 when not).
 pub fun r2Score(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 {
-    let (a, b) = pairs(yTrue, yPred, "r2Score")
+    let of = pairs(yTrue, yPred, "r2Score")
+    let a = of.a
+    let b = of.b
     var mean = 0.0
     for v in a {
         mean += v
@@ -72,7 +85,9 @@ pub fun r2Score(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 {
 // The confusion matrix: row i, column j counts samples of the i-th label
 // predicted as the j-th, the labels being those of both, in order.
 pub fun confusionMatrix(yTrue: Tensor<f64>, yPred: Tensor<f64>): Tensor<Int> {
-    let (a, b) = pairs(yTrue, yPred, "confusionMatrix")
+    let of = pairs(yTrue, yPred, "confusionMatrix")
+    let a = of.a
+    let b = of.b
     var seen: Set<f64> = []
     for v in a {
         seen.add(v)
@@ -112,7 +127,9 @@ pub enum Average {
 // (precision, recall, F1) of the predictions. A class never predicted
 // has precision 0, as scikit-learn's `zero_division=0`.
 pub fun precisionRecallF1(yTrue: Tensor<f64>, yPred: Tensor<f64>, average: Average = Average.Binary, positive: f64 = 1.0): (f64, f64, f64) {
-    let (a, b) = pairs(yTrue, yPred, "precisionRecallF1")
+    let of = pairs(yTrue, yPred, "precisionRecallF1")
+    let a = of.a
+    let b = of.b
     var seen: Set<f64> = []
     for v in a {
         seen.add(v)
@@ -221,7 +238,9 @@ pub fun logLoss(yTrue: Tensor<f64>, probabilities: Tensor<f64>): f64 {
 // that a random positive scores above a random negative, ties counting
 // one half.
 pub fun rocAucScore(yTrue: Tensor<f64>, scores: Tensor<f64>): f64 {
-    let (a, s) = pairs(yTrue, scores, "rocAucScore")
+    let of = pairs(yTrue, scores, "rocAucScore")
+    let a = of.a
+    let s = of.b
     var order: List<Int> = []
     for i in 0..<s.count {
         order.add(i)

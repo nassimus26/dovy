@@ -20,25 +20,31 @@ pub enum FrameWork {
     Whole
 }
 
-// The last frame drawn, its display list, and the keys of its operations.
-internal class LastFrame(internal image: Image, internal var ops: List<Op>, internal var keys: List<String>, internal scale: f32) {}
+// A display list with the key of each of its operations (`opKey`).
+internal value KeyedOps(internal ops: List<Op>, internal keys: List<String>) {}
+
+// One key for each operation.
+internal type Drawn = KeyedOps where it.ops.count == it.keys.count
+
+internal fun drawnOf(ops: List<Op>): Drawn = KeyedOps(ops, ops.map { opKey(it) })
+
+// The last frame drawn, and its display list.
+internal class LastFrame(internal image: Image, internal var list: Drawn, internal scale: f32) {}
 
 extend Window {
     // The frame for a shell to show (`Window.drawn`), drawn again only
     // where it changed since the last call.
     internal fun drawnFrame(scale: f32): Image {
-        let ops = displayList()
-        let keys = ops.map { opKey(it) }
+        let list = drawnOf(displayList())
         let last = lastFrame
         if last == null or last.scale != scale or last.image.width != Int((width * scale).ceil())
             or last.image.height != Int((height * scale).ceil()) {
-            return wholeFrame(ops, keys, scale)
+            return wholeFrame(list, scale)
         }
-        let damage = damageBetween(last.ops, last.keys, ops, keys) ?? {
+        let damage = damageBetween(last.list, list) ?? {
             lastWork = FrameWork.Kept
             framesKept += 1
-            last.ops = ops
-            last.keys = keys
+            last.list = list
             return last.image
         }
         let img = last.image
@@ -51,42 +57,44 @@ extend Window {
         if px.x1 <= px.x0 or px.y1 <= px.y0 {
             lastWork = FrameWork.Kept
             framesKept += 1
-            last.ops = ops
-            last.keys = keys
+            last.list = list
             return img
         }
         // Most of the frame: drawing it whole costs no more.
         if (px.x1 - px.x0) * (px.y1 - px.y0) * 2 > img.width * img.height {
-            return wholeFrame(ops, keys, scale)
+            return wholeFrame(list, scale)
         }
-        img.redraw(ops, px, { op -> opBounds(op) })
-        last.ops = ops
-        last.keys = keys
+        img.redraw(list.ops, px, { op -> opBounds(op) })
+        last.list = list
         lastWork = FrameWork.Partial(Rect(f32(px.x0), f32(px.y0), f32(px.x1 - px.x0), f32(px.y1 - px.y0)))
         framesPartial += 1
         return img
     }
 
-    internal fun wholeFrame(ops: List<Op>, keys: List<String>, scale: f32): Image {
+    internal fun wholeFrame(list: Drawn, scale: f32): Image {
         let img = Image(Int((width * scale).ceil()), Int((height * scale).ceil()))
         img.scale = f64(scale)
-        img.draw(ops)
-        lastFrame = LastFrame(img, ops, keys, scale)
+        img.draw(list.ops)
+        lastFrame = LastFrame(img, list, scale)
         lastWork = FrameWork.Whole
         framesWhole += 1
         return img
     }
 
-    // The box, in dp, around the operations new in `keys` and gone from
-    // `oldKeys` (each operation's key, `opKey`); null when the two lists
-    // draw the same.
-    internal fun damageBetween(oldOps: List<Op>, oldKeys: List<String>, ops: List<Op>, keys: List<String>): Rect? {
+    // The box, in dp, around the operations of `now` that `old` does not
+    // have, and of `old` that are gone; null when the two draw the same.
+    internal fun damageBetween(old: Drawn, now: Drawn): Rect? {
+        let oldOps = old.ops
+        let oldKeys = old.keys
+        let ops = now.ops
+        let keys = now.keys
         var counts: Map<String, Int> = [:]
         for k in oldKeys {
             counts[k] = (counts[k] ?? 0) + 1
         }
         var box: Rect? = null
-        for (i, k) in keys.indexed() {
+        for i in 0..<keys.count {
+            let k = keys[i]
             let n = counts[k] ?? 0
             if n > 0 {
                 counts[k] = n - 1
@@ -94,7 +102,8 @@ extend Window {
                 box = joined(box, opBounds(ops[i]))
             }
         }
-        for (i, k) in oldKeys.indexed() {
+        for i in 0..<oldKeys.count {
+            let k = oldKeys[i]
             let n = counts[k] ?? 0
             if n > 0 {
                 counts[k] = n - 1

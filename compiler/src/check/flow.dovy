@@ -1832,7 +1832,12 @@ internal class FactFlow(internal ck: BodyCk) {
             return self.keptSome(e, x, kept)
         }
         let counted = x.b >= 0 and isCounted(body.exprs[x.b].ty)
-        return if counted and x.items.isEmpty and memberName(x.a) == "count" then v[0] else null
+        if counted and x.items.isEmpty and memberName(x.a) == "count" {
+            return v[0]
+        }
+        // The condition of its result type is known of what it gives (32.3).
+        let held = x.ty.kind == TypeKind.Int and ck.program.retConds[x.a] != null
+        return if held then unnamed(e, x.ty) else null
     }
 
     fun converted(e: Int, x: Expr): Linear? {

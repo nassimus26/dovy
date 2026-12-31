@@ -4,6 +4,14 @@
 // A keytab, the file of a service's keys: only who the keys are for and
 // their ciphers are read here, never the keys.
 
+// A place in a file held in memory, or how many bytes: far below where a sum
+// of two could overflow.
+type Place = Int where it in 0..1099511627776
+
+// How many bytes `b` holds, checked here: `Bytes` does not say its bounds.
+@Suppress("unproved-condition")
+fun sizeOf(b: Bytes): Place = b.count
+
 internal value KeytabEntry(internal principal: String, internal cipher: Int)
 
 internal fun keytabEntries(b: Bytes): Result<List<KeytabEntry>, String> {
@@ -11,26 +19,28 @@ internal fun keytabEntries(b: Bytes): Result<List<KeytabEntry>, String> {
         return Err("not a keytab")
     }
     var out: List<KeytabEntry> = []
-    var at = 2
-    while at + 4 <= b.count {
+    let end = sizeOf(b)
+    var at: Place = 2
+    while end - at >= 4 {
         let size = b.readI32(at, bigEndian = true)
         at += 4
         if size == 0 {
             break
         }
         // A negative size is the place of an entry taken away.
-        let length = if size < 0 { -size } else { size }
-        if at + length > b.count {
+        let length = if size < 0 { 0.saturatingSub(size) } else { size }
+        if length < 0 or length > end - at {
             return Err("a keytab cut short")
         }
+        let next = at + length
         if size > 0 {
             out.add(
-                entryOf(b.slice(at, at + length)) ?? return Err(
+                entryOf(b.slice(at, next)) ?? return Err(
                     "a keytab whose entry $size bytes long cannot be read",
                 ),
             )
         }
-        at += length
+        at = next
     }
     return Ok(out)
 }
@@ -39,26 +49,28 @@ fun entryOf(e: Bytes): KeytabEntry? {
     if e.count < 2 {
         return null
     }
+    let end = sizeOf(e)
     let count = e.readU16(0, bigEndian = true)
-    var at = 2
+    var at: Place = 2
     var words: List<String> = []
     // The realm, then the parts of the name.
     for _ in 0..count {
-        if at + 2 > e.count {
+        if end - at < 2 {
             return null
         }
         let n = e.readU16(at, bigEndian = true)
         at += 2
-        if at + n > e.count {
+        if n < 0 or n > end - at {
             return null
         }
-        words.add(e.slice(at, at + n).decodeUtf8() ?? return null)
-        at += n
+        let next = at + n
+        words.add(e.slice(at, next).decodeUtf8() ?? return null)
+        at = next
     }
     // The kind of name, the time and the key's number come before.
-    at += 9
-    if count == 0 or at + 4 > e.count {
+    if count == 0 or end - at < 13 {
         return null
     }
-    return KeytabEntry("${words.drop(1).join("/")}@${words[0]}", e.readU16(at, bigEndian = true))
+    let realm = words.first ?? return null
+    return KeytabEntry("${words.drop(1).join("/")}@$realm", e.readU16(at + 9, bigEndian = true))
 }

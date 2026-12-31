@@ -126,7 +126,7 @@ internal value Written(internal firstSequence: Int, internal lastSequence: Int, 
 // `markers`: the serial after the last transaction marker applied for the
 // producer; a marker with a lower serial is a late copy and is skipped.
 internal value ProducerState(internal epoch: Int, internal recent: List<Written>, internal txnFirst: Int = -1, internal markers: Int = 0) {
-    internal get lastSequence: Int = if recent.isEmpty { -1 } else { recent[recent.count - 1].lastSequence }
+    internal get lastSequence: Int = recent.last?.lastSequence ?? -1
 }
 
 internal const RECENT_BATCHES: Int = 5
@@ -151,7 +151,7 @@ internal fun decodeProducer(b: Bytes): ProducerState? {
     let epoch = r.int16()
     let n = r.int8()
     var recent = List<Written>()
-    for i in 0..<n {
+    for _ in 0..<n {
         recent.add(Written(r.int32(), r.int32(), r.int64(), r.int64()))
     }
     let txnFirst = if r.left >= 8 { r.int64() } else { -1 }
@@ -183,7 +183,10 @@ internal fun encodeAborted(a: AbortedTxn): Bytes {
 internal value Appended(internal error: Int, internal baseOffset: Int = -1, internal logStart: Int = 0)
 
 // The next sequence number after `s`: sequences wrap at 2^31.
-internal fun nextSequence(s: Int): Int = if s == 2147483647 { 0 } else { s + 1 }
+@NoAlloc
+@NoSuspend
+@NoFail
+internal fun nextSequence(s: Int): Int = if s >= 2147483647 { 0 } else { s + 1 }
 
 // One partition of a topic: its index in memory, its batches in the
 // database.
@@ -223,9 +226,12 @@ internal shared class Partition(internal db: Database, internal topic: String, i
     internal get logStart: Int = start
     internal get size: Int = bytes + tieredBytes
     // The first offset kept on local disk.
-    internal get localStart: Int = if entries.isEmpty { next } else { entries[0].base }
+    internal get localStart: Int = entries.first?.base ?? next
     // The offset after the last one in tiered storage, 0 when none is.
-    internal get tieredTo: Int = if tiered.isEmpty { 0 } else { tiered[tiered.count - 1].last + 1 }
+    internal get tieredTo: Int {
+        let last = tiered.last ?? return 0
+        return last.last + 1
+    }
     internal get batchCount: Int = entries.count
 
     // Restore what `load` read.
@@ -242,17 +248,10 @@ internal shared class Partition(internal db: Database, internal topic: String, i
             tieredBytes += t.size
         }
         let (s, n) = bounds ?? (0, 0)
-        start = if not segs.isEmpty { segs[0].base } else if es.isEmpty { s } else { es[0].base }
-        if not segs.isEmpty and segs[segs.count - 1].last + 1 > next {
-            next = segs[segs.count - 1].last + 1
-        }
-        next = if es.isEmpty { n } else { es[es.count - 1].last + 1 }
-        if n > next {
-            next = n
-        }
-        if s > start {
-            start = s
-        }
+        let oldest = segs.first?.base ?? es.first?.base ?? s
+        start = max(oldest, s)
+        let newest = es.last
+        next = if newest == null { n } else { max(newest.last + 1, n) }
         producers = ps
     }
 
@@ -362,8 +361,8 @@ internal shared class Partition(internal db: Database, internal topic: String, i
                 let s = states[h.producerId]
                 var recent = if s != null and s.epoch == h.producerEpoch { s.recent } else { List<Written>() }
                 recent.add(Written(h.baseSequence, h.lastSequence, offset, e.last))
-                if recent.count > RECENT_BATCHES {
-                    recent = recent.drop(recent.count - RECENT_BATCHES)
+                while recent.count > RECENT_BATCHES {
+                    recent = recent.drop(1)
                 }
                 // A transactional batch opens the producer's transaction
                 // here, when none is open.
@@ -455,38 +454,42 @@ internal shared class Partition(internal db: Database, internal topic: String, i
                 }
             }
         }
-        if entries.isEmpty {
-            return ReadPlan(ERR_NONE, next, start, lso)
-        }
-        // The last batch whose base is at or before `offset`.
+        let es = entries
+        // How many batches start at or before `offset`.
         var lo = 0
-        var hi = entries.count - 1
+        var hi = es.count
         while lo < hi {
-            let mid = (lo + hi + 1) / 2
-            if entries[mid].base <= offset {
-                lo = mid
+            let mid = lo + (hi - lo) / 2
+            if es[mid].base <= offset {
+                lo = mid + 1
             } else {
-                hi = mid - 1
+                hi = mid
             }
         }
-        var first = lo
-        if entries[first].last < offset {
+        // The last of them, or the one after it when it ends before `offset`.
+        var first = max(lo - 1, 0)
+        if first < es.count and es[first].last < offset {
             first += 1
-            if first >= entries.count or entries[first].base >= limit {
+            if first < es.count and es[first].base >= limit {
                 return ReadPlan(ERR_NONE, next, start, lso)
             }
         }
-        var total = entries[first].size
+        if first >= es.count {
+            return ReadPlan(ERR_NONE, next, start, lso)
+        }
+        let low = batchKey(topic, index, es[first].base)
+        var total = es[first].size
         var end = first + 1
-        while end < entries.count and entries[end].base < limit and total + entries[end].size <= maxBytes {
-            total += entries[end].size
+        while end < es.count and es[end].base < limit and total + es[end].size <= maxBytes {
+            total += es[end].size
             end += 1
         }
-        let upTo = if end < entries.count { entries[end].base } else { next }
+        let following = es.getOrNull(end)?.base
+        let upTo = following ?? next
         // Never further: what comes in after the plan is not replicated yet.
         let high = batchKey(topic, index, upTo)
         let ab = if committed { abortedIn(offset, upTo) } else { [] }
-        return ReadPlan(ERR_NONE, next, start, lso, batchKey(topic, index, entries[first].base), high, ab, size = total, after = if end < entries.count and entries[end].base < limit { upTo } else { -1 })
+        return ReadPlan(ERR_NONE, next, start, lso, low, high, ab, size = total, after = if following != null and following < limit { following } else { -1 })
     }
 
     // The offset of the first batch whose timestamp is at or after
@@ -544,22 +547,19 @@ internal shared class Partition(internal db: Database, internal topic: String, i
                 total += e.size
             }
         }
-        var drop = 0
         var left = total
-        while drop < units.count {
-            let e = units[drop]
+        var dropped = false
+        for e in units {
             let old = retentionMs >= 0 and now - e.maxTimestamp > retentionMs
             let big = retentionBytes >= 0 and left > retentionBytes
             if not old and not big {
-                break
+                // The first one kept; the start stays when that is the oldest.
+                return if dropped { e.base } else { start }
             }
             left -= e.size
-            drop += 1
+            dropped = true
         }
-        if drop == 0 {
-            return start
-        }
-        return if drop < units.count { units[drop].base } else { next }
+        return if dropped { next } else { start }
     }
 
     // Move the start to `newStart`, dropping every batch that ends before
@@ -571,8 +571,10 @@ internal shared class Partition(internal db: Database, internal topic: String, i
         var drop = 0
         var left = bytes
         var writes = List<Change>()
-        while drop < entries.count and entries[drop].last < newStart {
-            let e = entries[drop]
+        for e in entries {
+            if e.last >= newStart {
+                break
+            }
             writes.add(Change(batchKey(topic, index, e.base), null))
             writes.add(Change(indexKey(topic, index, e.base), null))
             left -= e.size
@@ -715,20 +717,20 @@ internal shared class Partition(internal db: Database, internal topic: String, i
         let upTo = tieredTo
         var drop = 0
         var left = bytes
-        while drop < entries.count and entries[drop].last < upTo {
-            let e = entries[drop]
+        var writes = List<Change>()
+        for e in entries {
+            if e.last >= upTo {
+                break
+            }
             let old = localMs >= 0 and now - e.maxTimestamp >= localMs
             let big = localBytes >= 0 and left > localBytes
             if not old and not big {
                 break
             }
+            writes.add(Change(batchKey(topic, index, e.base), null))
+            writes.add(Change(indexKey(topic, index, e.base), null))
             left -= e.size
             drop += 1
-        }
-        var writes = List<Change>()
-        for i in 0..<drop {
-            writes.add(Change(batchKey(topic, index, entries[i].base), null))
-            writes.add(Change(indexKey(topic, index, entries[i].base), null))
         }
         entries = entries.drop(drop)
         bytes = left

@@ -129,7 +129,7 @@ test "frames that keep changing over most of the window stop being compared for 
     f.build(at(x), 400, 300, 1, win)
     // Three compared frames drawn whole, then a pause of 8 frames, the
     // last of which takes the keys again (7 untracked).
-    for i in 1..11 {
+    for _i in 1..11 {
         x += 3
         f.build(at(x), 400, 300, 1, win)
         assert(f.damage == null and not f.kept)

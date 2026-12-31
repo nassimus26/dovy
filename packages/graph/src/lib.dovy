@@ -29,10 +29,16 @@ pub enum Direction {
 
 pub value Edge<E>(pub from: String, pub type: String, pub to: String, pub item: E)
 
+// A length a column is made for, in characters.
+type Width = Int where it in 1..1024
+
+// How wide a column of `n` characters is: MySQL counts bytes.
+fun widthIn(dialect: String, n: Width): Int = if dialect == "mysql" { n * 4 } else { n }
+
 // The longest space or edge type, and the longest key of a node, in
 // characters.
-const MAX_NAME: Int = 64
-const MAX_KEY: Int = 255
+const MAX_NAME: Width = 64
+const MAX_KEY: Width = 255
 
 const PAGE: Int = 500
 
@@ -49,9 +55,8 @@ pub fun prepare(db: Database): Result<Unit> {
         "mysql"    -> ("varbinary(%)", "longtext character set utf8mb4")
         else       -> ("varchar(%)", "text")
     }
-    let wide = if db.dialect() == "mysql" { 4 } else { 1 }
-    let name = text.replace("%", "${MAX_NAME * wide}")
-    let key = text.replace("%", "${MAX_KEY * wide}")
+    let name = text.replace("%", "${widthIn(db.dialect(), MAX_NAME)}")
+    let key = text.replace("%", "${widthIn(db.dialect(), MAX_KEY)}")
     // MySQL has no `create index if not exists`.
     let inside = if db.dialect() == "mysql" { ", index dovy_edges_to (space, to_key, type)" } else { "" }
     db.execute("create table if not exists dovy_nodes (space $name not null, item_key $key not null, item $item not null, primary key (space, item_key))")?
@@ -136,8 +141,10 @@ pub class Graph<N, E>(let db: Database, let space: String) {
         before[start] = start
         var edge = [start]
         var out = List<(String, Int)>()
-        var away = 1
-        while away <= depth and not edge.isEmpty {
+        for away in 1..depth {
+            if edge.isEmpty {
+                break
+            }
             let met = widen(edge, before, direction, type)?
             edge = []
             for (key, source) in met {
@@ -147,7 +154,6 @@ pub class Graph<N, E>(let db: Database, let space: String) {
             for key in edge {
                 out.add((key, away))
             }
-            away += 1
         }
         return Ok(out)
     }
@@ -194,12 +200,12 @@ pub class Graph<N, E>(let db: Database, let space: String) {
         return Ok(out)
     }
 
-    // The edges of `keys`, each as the node of `keys` and the other one.
+    // The edges of `keys`, each as the node of `keys` and the other one. A row
+    // has the two columns asked for, which is checked as it is read.
+    @Suppress("unproved-condition")
     fun step(keys: List<String>, direction: Direction, type: String): Result<List<(String, String)>> {
         var out = List<(String, String)>()
-        var at = 0
-        while at < keys.count {
-            let some = keys.slice(at, if at + PAGE < keys.count { at + PAGE } else { keys.count })
+        for some in keys.chunked(PAGE) {
             let asked = some.toSet()
             let (chosen, params) = touching(some, direction, type)
             let rows = db.query("select ${shown("from_key")}, ${shown("to_key")} from dovy_edges where $chosen order by from_key, type, to_key", params)?
@@ -213,7 +219,6 @@ pub class Graph<N, E>(let db: Database, let space: String) {
                     out.add((to, from))
                 }
             }
-            at += PAGE
         }
         return Ok(out)
     }

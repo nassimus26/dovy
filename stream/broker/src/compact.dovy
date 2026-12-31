@@ -35,7 +35,7 @@ internal fun rawRecords(batch: Bytes, h: BatchHeader): List<RawRecord>? {
     let body = decompress(h.compression, batch.drop(HEADER_BYTES)).ok() ?? return null
     let r = Reader(body)
     var out = List<RawRecord>()
-    for i in 0..<h.recordCount {
+    for _ in 0..<h.recordCount {
         let begin = r.at
         let end = r.recordEnd() ?? return null
         _ = r.int8()
@@ -66,7 +66,8 @@ internal fun rebuilt(batch: Bytes, kept: List<RawRecord>): Bytes {
     let afterCrc = tail.toBytes()
     let out = ByteBuffer()
     out.addBytes(batch.slice(0, 8))
-    out.addU32(afterCrc.count + 9, true)
+    let size = sizeOf(afterCrc)
+    out.addU32(size + 9, true)
     out.addBytes(batch.slice(12, 17))
     out.addU32(afterCrc.crc32c(), true)
     out.addBytes(afterCrc)
@@ -89,27 +90,27 @@ internal fun compactPartition(db: Database, t: Topic, part: Partition, now: Int,
     let ratio = (t.configs["min.cleanable.dirty.ratio"]?.toFloat()) ?? DEFAULT_DIRTY_RATIO
     let deleteMs = (t.configs["delete.retention.ms"]?.toInt()) ?? DEFAULT_DELETE_RETENTION_MS
     // The cleanable batches: below the last stable offset, old enough.
-    var end = 0
+    var upTo = 0
     var total = 0
     var dirty = 0
     for e in view.entries {
         if e.last >= view.lastStable or now - e.maxTimestamp < lagMs {
             break
         }
-        end += 1
+        upTo = e.last + 1
         total += e.size
         if e.last >= view.cleanedTo {
             dirty += e.size
         }
     }
-    if end == 0 or dirty == 0 {
+    if dirty == 0 {
         return Cleaned(0, 0)
     }
     if not force and f64(dirty) < ratio * f64(total) {
         return Cleaned(0, 0)
     }
-    let upTo = view.entries[end - 1].last + 1
-    let low = batchKey(part.topic, part.index, view.entries[0].base)
+    let oldest = view.entries.first ?? return Cleaned(0, 0)
+    let low = batchKey(part.topic, part.index, oldest.base)
     let high = batchKey(part.topic, part.index, upTo)
     let stored = scanKeys(db, low, high).ok() ?? return Cleaned(0, 0)
     // The newest offset of each key.

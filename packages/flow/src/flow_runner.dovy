@@ -209,6 +209,9 @@ value Mine(
     internal lost: Channel<Unit>,
 )
 
+// How many of something there is, never none.
+pub type AtLeastOne = Int where it > 0
+
 // The flows of a program over `db`, whose tables it makes when they are
 // missing. `run` serves them; the other methods start, stop and read runs,
 // from any process, with or without `run`. Used by one fiber: another
@@ -217,7 +220,7 @@ pub class Flows(
     let db: Database,
     let flows: List<Flow>,
     // The steps that run at once in this process.
-    let concurrency: Int = 16,
+    let concurrency: AtLeastOne = 16,
     // How long a step stays with a process that died, or that is cut off.
     let lease: Duration = 5s,
     // How often the database is asked for work others made.
@@ -260,7 +263,6 @@ pub class Flows(
     var written = 0
 
     init {
-        require(concurrency > 0, "`concurrency` is at least 1")
         require(lease.millis >= 100, "`lease` is at least 100 ms")
         for (i, f) in flows.indexed() {
             require(
@@ -1043,8 +1045,7 @@ pub class Flows(
     // its run: `most` at once, beside the scheduled ones, oldest first
     // unless `newestFirst`. The ids of the runs to come; with `dryRun`,
     // nothing is changed.
-    pub fun backfill(flow: Flow, from: Instant, to: Instant, again: Again = Again.Missing, most: Int = 1, newestFirst: Bool = false, dryRun: Bool = false): Result<List<String>> {
-        require(most > 0, "`most` is at least 1")
+    pub fun backfill(flow: Flow, from: Instant, to: Instant, again: Again = Again.Missing, most: AtLeastOne = 1, newestFirst: Bool = false, dryRun: Bool = false): Result<List<String>> {
         if not flow.scheduled {
             return Err(NoSchedule(flow.name))
         }

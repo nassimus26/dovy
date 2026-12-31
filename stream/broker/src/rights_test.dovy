@@ -186,7 +186,7 @@ test "a reading session belongs to the user who opened it" {
     let s = rightsServer("sessions")
     assert s.createTopic("diary", 1).ok() != null
     allow(s, "User:ana", RES_TOPIC, "diary", OP_READ)
-    for i in 0..<3 {
+    for _ in 0..<3 {
         assert produceAs(s, ROOT, "diary") == ERR_NONE
     }
     let opened = fetchAs(s, "User:ana", "diary", offset = 3, epoch = 0)
@@ -280,9 +280,9 @@ test "a check over the indexed ACLs answers as the rule over all of them" {
     let hosts = ["*", "h1", "h2"]
     let ops = [OP_ALL, OP_READ, OP_WRITE, OP_DESCRIBE, OP_CREATE]
     var wrong = List<String>()
-    for round in 0..<300 {
+    for _ in 0..<300 {
         var items = List<Acl>()
-        for i in 0..<pick(7) {
+        for _ in 0..<pick(7) {
             items.add(Acl(if pick(4) == 0 { RES_GROUP } else { RES_TOPIC }, names[pick(names.count)], if pick(2) == 0 { PATTERN_LITERAL } else { PATTERN_PREFIXED }, users[pick(3)], hosts[pick(3)], ops[pick(ops.count)], if pick(3) == 0 { PERM_DENY } else { PERM_ALLOW }))
         }
         store.restore(items)

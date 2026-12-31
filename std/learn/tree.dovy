@@ -382,7 +382,7 @@ pub class DecisionTreeRegressor(pub maxDepth: Int? = null, pub minSamplesSplit: 
 // Trees on bootstrap samples, each split choosing among `maxFeatures`
 // random features (the square root of the feature count by default);
 // probabilities are averaged over the trees.
-pub class RandomForestClassifier(pub trees: Int = 100, pub maxDepth: Int? = null, pub minSamplesSplit: Int = 2, pub minSamplesLeaf: Int = 1, pub maxFeatures: Int = 0, pub bootstrap: Bool = true, pub seed: Int = 0) : Estimator {
+pub class RandomForestClassifier(pub trees: AtLeastOne = 100, pub maxDepth: Int? = null, pub minSamplesSplit: Int = 2, pub minSamplesLeaf: Int = 1, pub maxFeatures: Int = 0, pub bootstrap: Bool = true, pub seed: Int = 0) : Estimator {
     pub var classes: List<Int> = []
     internal var forest: List<Tree> = []
 
@@ -422,7 +422,7 @@ pub class RandomForestClassifier(pub trees: Int = 100, pub maxDepth: Int? = null
 
 // Regression trees on bootstrap samples, averaged; every feature is a
 // candidate at each split by default, as scikit-learn.
-pub class RandomForestRegressor(pub trees: Int = 100, pub maxDepth: Int? = null, pub minSamplesSplit: Int = 2, pub minSamplesLeaf: Int = 1, pub maxFeatures: Int = 0, pub bootstrap: Bool = true, pub seed: Int = 0) : Estimator {
+pub class RandomForestRegressor(pub trees: AtLeastOne = 100, pub maxDepth: Int? = null, pub minSamplesSplit: Int = 2, pub minSamplesLeaf: Int = 1, pub maxFeatures: Int = 0, pub bootstrap: Bool = true, pub seed: Int = 0) : Estimator {
     internal var forest: List<Tree> = []
 
     pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
@@ -452,10 +452,7 @@ pub class RandomForestRegressor(pub trees: Int = 100, pub maxDepth: Int? = null,
 // Grows the trees of a forest, in parallel: tree `t` draws its rows and
 // features from its own generator, seeded from `seed` and `t`, so the
 // forest is the same whatever the number of cores.
-internal fun growForest(v: List<f64>, n: Int, d: Int, y: List<f64>, g: Growth, trees: Int, bootstrap: Bool, seed: Int): List<Tree> {
-    if trees < 1 {
-        fail("a forest has at least one tree, not ${trees}")
-    }
+internal fun growForest(v: List<f64>, n: Int, d: Int, y: List<f64>, g: Growth, trees: AtLeastOne, bootstrap: Bool, seed: Int): List<Tree> {
     var tasks: List<Task<Tree>> = []
     for t in 0..<trees {
         tasks.add(async {

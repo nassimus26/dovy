@@ -129,7 +129,7 @@ pub fun InputChip(
     @CallSite site: Int = 0,
     onRemove: () -> Unit,
 ) {
-    let w = win()
+    let _w = win()
     let pal = theme().palette
     let look = Modifier.background(pal.surface) + Modifier.corner(16.dp) + Modifier.paddingEdges(start = 12.dp, end = 4.dp)
         + Modifier.height(32.dp) + Modifier.role(Role.Group) + Modifier.label(label) + Modifier.component("InputChip")

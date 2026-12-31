@@ -24,7 +24,7 @@
 // is the reference shader.
 
 /// The floats of one instance.
-pub const GPU_INSTANCE_FLOATS: Int = 16
+pub const GPU_INSTANCE_FLOATS: FloatCount = 16
 /// The side of the pictures' texture, and of the glyph atlas.
 pub const GPU_PICTURES_SIDE: Int = 2048
 pub const GPU_ATLAS_SIDE: Int = 1024
@@ -171,7 +171,7 @@ pub class GpuFrame {
         }
         let keys: List<String> = if track then ops.map { opKey(it) } else []
         if track and window != null and valid and width == lastWidth and height == lastHeight and scale == lastScale {
-            let changed = window.damageBetween(lastOps, lastKeys, ops, keys)
+            let changed = window.damageBetween(KeyedOps(lastOps, lastKeys), KeyedOps(ops, keys))
             var big = false
             if changed == null {
                 kept = true
@@ -354,7 +354,7 @@ pub class GpuFrame {
 
     fun px(v: f32): f32 = f32(f64(v) * scale)
 
-    fun window(): GpuClip = if clips.isEmpty then full else clips[clips.count - 1]
+    fun window(): GpuClip = clips.last ?? full
 
     fun newBatch() {
         batches.add(GpuBatch(instances.count / GPU_INSTANCE_FLOATS, 0, self.window()))

@@ -34,8 +34,7 @@ internal shared class ReadsAhead(most: Int = 67108864, keepMs: Int = 5000) {
     // fetch's own. One whose turn has not come is let go: the fetch reads it
     // sooner itself.
     internal fun take(era: Int, low: Bytes, high: Bytes): Ahead? {
-        for i in 0..<waiting.count {
-            let a = waiting[i]
+        for (i, a) in waiting.indexed() {
             if a.era == era and a.low == low and a.high == high {
                 _ = waiting.removeAt(i)
                 bytes -= a.size

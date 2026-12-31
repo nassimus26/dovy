@@ -27,14 +27,11 @@ pub class LinearRegression(pub fitIntercept: Bool = true) : Estimator {
 
 // Least squares with an L2 penalty `alpha * |coef|²`; the intercept is not
 // penalized.
-pub class Ridge(pub alpha: f64 = 1.0, pub fitIntercept: Bool = true) : Estimator {
+pub class Ridge(pub alpha: Penalty = 1.0, pub fitIntercept: Bool = true) : Estimator {
     pub var coef: Tensor<f64> = tensor([], [0])
     pub var intercept: f64 = 0.0
 
     pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
-        if alpha < 0.0 {
-            fail("Ridge: alpha must be at least 0, not ${alpha}")
-        }
         let (c, b) = fitRidge(x, y, alpha, fitIntercept, "Ridge")
         coef = c
         intercept = b

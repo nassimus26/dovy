@@ -174,7 +174,7 @@ internal fun hasRepeats(xs: List<Int>): Bool {
 // Store topic `name` with `total` partitions, the new ones in the Raft
 // groups `groups` on `replicas` (none alone), and put it in place of the
 // old one, whose partitions keep their state.
-internal fun growTopic(b: Broker, name: String, total: Int, placement: Placement?, extra: List<Change> = []): Result<Topic, DbError> {
+internal fun growTopic(b: Broker, name: String, total: Int, placement: Placed?, extra: List<Change> = []): Result<Topic, DbError> {
     let t = b.topics.get(name) ?? return Ok(Topic(name, [], Map()))
     var all = placementOf(t)
     if placement != null {
@@ -190,11 +190,8 @@ internal fun growTopic(b: Broker, name: String, total: Int, placement: Placement
     var parts = t.partitions
     for i in t.partitions.count..<total {
         let k = i - t.partitions.count
-        if placement != null and k < placement.groups.count {
-            parts.add(Partition(b.db, name, i, placement.groups[k], placement.replicas[k]))
-        } else {
-            parts.add(Partition(b.db, name, i))
-        }
+        let group = placement?.groups?.getOrNull(k) ?? 0
+        parts.add(Partition(b.db, name, i, group, placement?.replicas?.getOrNull(k) ?? []))
     }
     let grown = Topic(name, parts, t.configs, t.factor)
     b.topics.replace(grown)
@@ -460,7 +457,7 @@ internal fun subscribedTopics(g: Group?): Set<String> {
         let r = Reader(m.metadata)
         _ = r.int16()
         let n = r.int32()
-        for i in 0..<(if n > r.left { 0 } else { n }) {
+        for _ in 0..<(if n > r.left { 0 } else { n }) {
             out.add(r.string())
         }
     }

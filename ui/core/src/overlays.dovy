@@ -103,7 +103,7 @@ pub fun Select(
     modifier: Modifier = Modifier.NONE,
     @CallSite site: Int = 0,
 ) {
-    let p = popupControl(C_SELECT, label, enabled, modifier, site) { owner, open ->
+    let p = popupControl(C_SELECT, label, enabled, modifier, site) { _owner, open ->
         let chosen = selected.value
         for (i, o) in options.indexed() {
             key(i) {
@@ -130,7 +130,7 @@ pub fun MenuButton(
     content: () -> Unit,
 ) {
     let w = win()
-    popupControl(C_MENU_BUTTON, label, enabled, modifier, site) { owner, open ->
+    popupControl(C_MENU_BUTTON, label, enabled, modifier, site) { _owner, open ->
         let before = w.menuClosers.count
         w.menuClosers.add({ open.value = false })
         content()
