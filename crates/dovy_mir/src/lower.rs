@@ -5333,7 +5333,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
             self.assign(last, Rvalue::Use(e));
         }
         let site = self.site(cond);
-        let (mut ok, proven) = self.affine_begin(plan, i, last, false);
+        let hi = match wide {
+            Some((width, step)) if step > 1 && width < step && step.count_ones() == 1 => self.last_turn(i, last, step),
+            _ => last,
+        };
+        let (mut ok, proven) = self.affine_begin(plan, i, hi, false);
         if wide.is_some() {
             let byte = Num::Int { bits: 8, signed: false };
             let site = self.l.program.add_data(Vec::new());
@@ -5356,6 +5360,26 @@ impl<'l, 'a> FnLower<'l, 'a> {
         }
         self.term_to(Terminator::Goto(done), done);
         self.end_in_place(restore);
+    }
+
+    /// One past the value `i` has in the last turn of a loop that goes on by
+    /// `step`, a power of two, while `i` is below `last`; `i` or less when
+    /// it has no turn. In `while i < whole { ..; i += 4 }` the elements
+    /// `i..<i + 4` of a list of `whole` are in range, though those from
+    /// `whole - 1` on would not be. Both are far from the ends of `Int`.
+    fn last_turn(&mut self, i: Place, last: Place, step: i64) -> Place {
+        let num = Num::Int { bits: 64, signed: true };
+        let site = self.l.program.add_data(Vec::new());
+        let past = Rvalue::Bin(BinOp::SubWrap, num, Operand::Copy(last), Operand::Copy(i), site);
+        let past = self.compute(MTy::I64, past);
+        let one = self.int(1, MTy::I64);
+        let far = self.compute(MTy::I64, Rvalue::Bin(BinOp::SubWrap, num, past, one, site));
+        let whole = self.int(-step, MTy::I64);
+        let far = self.compute(MTy::I64, Rvalue::Bin(BinOp::And, num, far, whole, site));
+        let more = self.compute(MTy::I64, Rvalue::Bin(BinOp::AddWrap, num, far, one, site));
+        let hi = self.temp(MTy::I64);
+        self.assign(hi, Rvalue::Bin(BinOp::AddWrap, num, Operand::Copy(i), more, site));
+        hi
     }
 
     /// The loop of `for i in ..`, with `i` at its first value and `last`
