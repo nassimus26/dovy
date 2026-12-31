@@ -11,6 +11,15 @@
 
 import tensor.{Tensor, tensor}
 
+// How many of something a model is made of: clusters, trees, starts.
+pub type AtLeastOne = Int where it >= 1
+
+// How many parts samples are split into, each tested once.
+pub type Folds = Int where it >= 2
+
+// How much a penalty weighs; 0 is none.
+pub type Penalty = f64 where it >= 0.0
+
 // Something learned from samples, then applied to others.
 pub trait Transformer {
     // Learns from the rows of `x`.

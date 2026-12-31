@@ -35,9 +35,9 @@ pub fun trainTestSplit(x: Tensor<f64>, y: Tensor<f64>, testSize: f64 = 0.25, shu
 // `folds` train/test splits of `samples` rows in which each row is in
 // exactly one test part; the first `samples % folds` test parts are one
 // row longer, as scikit-learn.
-pub class KFold(pub folds: Int = 5, pub shuffle: Bool = false, pub seed: Int = 0) {
+pub class KFold(pub folds: Folds = 5, pub shuffle: Bool = false, pub seed: Int = 0) {
     pub fun split(samples: Int): List<(List<Int>, List<Int>)> {
-        if folds < 2 or folds > samples {
+        if folds > samples {
             fail("KFold: ${folds} folds of ${samples} samples")
         }
         var order: List<Int> = []
