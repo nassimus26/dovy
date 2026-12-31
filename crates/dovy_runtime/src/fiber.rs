@@ -469,8 +469,9 @@ pub struct Fiber {
     /// whoever cancels the fiber.
     cond: AtomicPtr<Monitor>,
     /// The fiber it waits for the end of, where a cancellation ends the
-    /// wait (`await`), or null: set and cleared under that fiber's
-    /// [`wlock`], and read by whoever cancels this one.
+    /// wait (`await`), or null: set before this fiber is that one's
+    /// [`waiter`], cleared by whoever takes it out of there, and read by
+    /// whoever cancels this one.
     awaited: AtomicPtr<Fiber>,
     /// It is in a list of the socket that `parked` names. Set by the fiber
     /// before it looks at `cancel` a last time, cleared by whoever takes it
@@ -736,6 +737,47 @@ unsafe fn off_cpu(f: *mut Fiber) -> &'static AtomicBool {
 unsafe fn done(f: *mut Fiber) -> &'static AtomicBool {
     // SAFETY: guaranteed by the caller; a `bool` in place.
     unsafe { AtomicBool::from_ptr(&raw mut (*f).done) }
+}
+
+/// `f.waiter`: the fiber that waits for the end of `f`, null, or [`FIBER_ENDED`].
+/// It changes by one atomic step each time, so a fiber that ends and the
+/// fiber that comes to wait for it never miss each other, with no lock:
+/// the one of a fixed set that every task took as it ended was a line of
+/// memory passed between the carriers for each task (70 ms of processor
+/// time for 500,000 tasks on three carriers).
+///
+/// # Safety
+/// `f` is the record of a fiber; one given back and used again is fine,
+/// as records keep their type.
+unsafe fn waiter(f: *mut Fiber) -> &'static AtomicPtr<Fiber> {
+    // SAFETY: guaranteed by the caller; a pointer in place.
+    unsafe { AtomicPtr::from_ptr(&raw mut (*f).waiter) }
+}
+
+/// What [`waiter`] holds once the fiber has ended: nobody waits for it any
+/// more.
+const FIBER_ENDED: *mut Fiber = 1 as *mut Fiber;
+
+/// The fiber `me` says that it waits for the end of `f`, unless `f` has
+/// ended; whether it said so, and `f` wakes it at its end.
+///
+/// # Safety
+/// As for [`waiter`]; `me` is the running fiber, and what a fiber that
+/// wakes it reads of it (`parked`, `awaited`) is written.
+unsafe fn waits_for(f: *mut Fiber, me: *mut Fiber) -> bool {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let mut seen = waiter(f).load(Ordering::SeqCst);
+        loop {
+            if seen == FIBER_ENDED {
+                return false;
+            }
+            match waiter(f).compare_exchange(seen, me, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return true,
+                Err(now) => seen = now,
+            }
+        }
+    }
 }
 
 /// Ask the processor for the record `f`, or null, which this carrier reads
@@ -2647,24 +2689,6 @@ fn munlock(at: usize) {
     QUEUE_LOCK[at].0.store(false, Ordering::Release);
 }
 
-/// Take the lock of the end of the fiber `f`: `done` becomes true and
-/// `waiter` changes only under it, so a fiber that ends and the fiber
-/// that comes to wait for it never miss each other, without `LOCK`,
-/// which every task took as it ended. One of a fixed set, picked by the
-/// address; `LOCK`, when held too, was taken first. Returns what
-/// [`wunlock`] takes.
-fn wlock(f: *mut Fiber) -> usize {
-    let at = ((f as usize >> 6).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58) % QUEUE_LOCKS;
-    short_lock(&END_LOCK[at].0);
-    at
-}
-
-fn wunlock(at: usize) {
-    END_LOCK[at].0.store(false, Ordering::Release);
-}
-
-static END_LOCK: [QueueLock; QUEUE_LOCKS] = [const { QueueLock(AtomicBool::new(false)) }; QUEUE_LOCKS];
-
 /// Guards the list of live fibers that debuggers read, the numbers
 /// fibers get ([`list_fiber`]), and every fiber's list of its tasks that
 /// are not joined yet (`tasks`, `sibling_next`, `sibling_prev`, `owner`):
@@ -3605,13 +3629,13 @@ fn cancel_from(f: *mut Fiber, reason: u64, outside: bool) {
         // the lock of the end of the fiber it waits for.
         let target = (*f).awaited.load(Ordering::SeqCst);
         if !target.is_null() {
-            let at = wlock(target);
-            let waits = (*f).awaited.load(Ordering::SeqCst) == target && (*target).waiter == f;
+            // Taken out of `waiter` in one step: either this ends the wait,
+            // or the end of `target` does, or `f` itself that saw the
+            // cancellation before it parked.
+            let waits = waiter(target).compare_exchange(f, null_mut(), Ordering::SeqCst, Ordering::SeqCst).is_ok();
             if waits {
-                (*target).waiter = null_mut();
                 (*f).awaited.store(null_mut(), Ordering::SeqCst);
             }
-            wunlock(at);
             // Otherwise the fiber it waited for has ended, and wakes it.
             if waits {
                 (*f).parked = Park::None;
@@ -4568,10 +4592,9 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
             lock();
         }
         (*f).leaves = !(*(&raw const (*(*f).rest).cycles)).is_empty();
-        let at = wlock(f);
+        // `done` first: a fiber that finds `ENDED` reads it as true.
         done(f).store(true, Ordering::SeqCst);
-        let waiter = core::mem::replace(&mut (*f).waiter, null_mut());
-        wunlock(at);
+        let waiter = waiter(f).swap(FIBER_ENDED, Ordering::SeqCst);
         if locked {
             let sim = (*w).sim;
             if !sim.is_null() {
@@ -4723,24 +4746,29 @@ fn wait(f: *mut Fiber, cancellable: bool) {
     // SAFETY: as above; `done` and `waiter` change under the lock of the
     // fiber's end.
     unsafe {
-        let at = wlock(f);
-        let mut parks = !(*f).done;
-        if parks {
-            (*f).waiter = me;
-            if cancellable {
-                (*me).parked = Park::Wait(f);
-                (*me).awaited.store(f, Ordering::SeqCst);
-                // Cancelled since the caller looked, before `awaited`
-                // said where this fiber waits: it does not wait.
-                if AtomicU64::from_ptr(&raw mut (*me).cancel).load(Ordering::SeqCst) != 0 {
-                    (*f).waiter = null_mut();
-                    (*me).awaited.store(null_mut(), Ordering::SeqCst);
-                    (*me).parked = Park::None;
-                    parks = false;
-                }
-            }
+        // Where it waits is written before `f` can see that it does: `f`
+        // may end, and wake this fiber, the moment after.
+        if cancellable {
+            (*me).parked = Park::Wait(f);
+            (*me).awaited.store(f, Ordering::SeqCst);
         }
-        wunlock(at);
+        let mut parks = waits_for(f, me);
+        if !parks && cancellable {
+            (*me).awaited.store(null_mut(), Ordering::SeqCst);
+            (*me).parked = Park::None;
+        }
+        // Cancelled since the caller looked, before `awaited` said where
+        // this fiber waits: it does not wait, unless `f` ended meanwhile
+        // and took it to wake it, or who cancels it did.
+        if parks
+            && cancellable
+            && AtomicU64::from_ptr(&raw mut (*me).cancel).load(Ordering::SeqCst) != 0
+            && waiter(f).compare_exchange(me, null_mut(), Ordering::SeqCst, Ordering::SeqCst).is_ok()
+        {
+            (*me).awaited.store(null_mut(), Ordering::SeqCst);
+            (*me).parked = Park::None;
+            parks = false;
+        }
         if parks && locked {
             park_locked();
         } else if parks {
@@ -4790,15 +4818,20 @@ pub fn task_end_wait(f: usize) -> *mut u8 {
         let f = f as *mut Fiber;
         let mut parks = false;
         if !f.is_null() {
-            let at = wlock(f);
-            parks = !(*f).done;
-            if parks {
-                if !replayed {
-                    (*f).waiter = me;
+            if replayed {
+                parks = !done(f).load(Ordering::SeqCst);
+                if parks {
+                    (*me).parked = Park::Join(f);
                 }
+            } else {
+                // Written before `f` can see this fiber wait: it wakes
+                // it under `LOCK`, held here until it parks.
                 (*me).parked = Park::Join(f);
+                parks = waits_for(f, me);
+                if !parks {
+                    (*me).parked = Park::None;
+                }
             }
-            wunlock(at);
             // Cancelled before it came here: the task that ran then is
             // cancelled too, as it is when that happens during the wait.
             if parks && before != 0 {
