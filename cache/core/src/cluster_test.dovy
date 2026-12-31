@@ -415,7 +415,7 @@ test "pipelined writes to one group share one entry, and each gets its own answe
     }
     wire = wire + request(["INCR", "{p}n"]) + request(["INCR", "{p}n"]) + request(["LPUSH", "{p}first", "x"]) + request(["GET", "{p}k3"])
     _ = c.tcp.write(wire)
-    for i in 0..<20 {
+    for _ in 0..<20 {
         assert showReply(c.next()) == "OK"
     }
     assert showReply(c.next()) == "(integer) 1"

@@ -63,6 +63,9 @@ pub fun bulkOrNil(b: Bytes?): Reply = if b != null { Reply.Bulk(b) } else { Repl
 pub fun bulks(items: List<Bytes>): Reply = Reply.Array(items.map { Reply.Bulk(it) })
 
 // Whether a reply is an error.
+@NoSuspend
+@NoAlloc
+@NoFail
 pub fun isError(r: Reply): Bool = match r {
     Error(_) -> true
     else -> false
@@ -73,12 +76,15 @@ pub fun isError(r: Reply): Bool = match r {
 // loading): MONITOR does not show those, as Redis feeds its monitors only
 // from commands it called. Errors a command itself answers (NOSCRIPT,
 // WRONGTYPE, a syntax error in its arguments) are shown.
+@NoSuspend
+@NoAlloc
 pub fun refusedBeforeRunning(r: Reply): Bool = match r {
     Error(m) -> m.startsWith("ERR unknown command") or m.startsWith("ERR unknown subcommand") or m.startsWith("ERR wrong number of arguments") or m.startsWith("NOAUTH") or m.startsWith("NOPERM") or m.startsWith("WRONGPASS") or m.startsWith("MOVED") or m.startsWith("ASK ") or m.startsWith("CROSSSLOT") or m.startsWith("CLUSTERDOWN") or m.startsWith("TRYAGAIN") or m.startsWith("OOM") or m.startsWith("READONLY") or m.startsWith("LOADING") or m.startsWith("MISCONF") or m.startsWith("EXECABORT") or m.startsWith("BUSY") or m.startsWith("NOREPLICAS")
     else -> false
 }
 
 // Writes `r` in RESP2 (`proto` 2) or RESP3 (`proto` 3).
+@NoSuspend
 pub fun encode(out: ByteBuffer, r: Reply, proto: Int) {
     match r {
         Simple(t) -> line(out, 0x2B, t)
@@ -164,6 +170,7 @@ fun crlf(out: ByteBuffer) {
 // same number, `inf` and `-inf` for the infinities.
 // `plain` lays the digits out without an exponent, as INCRBYFLOAT and
 // HINCRBYFLOAT write their results (Redis's human format).
+@NoSuspend
 pub fun formatDouble(x: f64, plain: Bool = false): String {
     if x != x {
         return "nan"
@@ -227,6 +234,7 @@ pub fun formatDouble(x: f64, plain: Bool = false): String {
 
 // Reads a double as Redis does: a decimal or exponent form, or `inf`,
 // `+inf`, `-inf` in any case; null for anything else, NaN included.
+@NoSuspend
 pub fun parseDouble(b: Bytes): f64? {
     let text = b.decodeUtf8() ?? return null
     if text.isEmpty or text.byteCount > 5120 {
@@ -252,6 +260,8 @@ pub fun parseDouble(b: Bytes): f64? {
 // Reads a 64-bit signed integer written in decimal with no spaces, no
 // `+` and no leading zeros, as Redis does; null when it is not one or
 // does not fit.
+@NoSuspend
+@NoAlloc
 pub fun parseInt(b: Bytes): Int? {
     let n = b.count
     if n == 0 or n > 20 {
@@ -332,6 +342,7 @@ const MAX_ARGS: Int = 1048576
 const MAX_INLINE: Int = 65536
 
 // Reads the request starting at `at` in `buf`.
+@NoSuspend
 pub fun parseRequest(buf: Bytes, at: Int): Parsed {
     if at >= buf.count {
         return Parsed.Incomplete
@@ -386,6 +397,7 @@ pub fun parseRequest(buf: Bytes, at: Int): Parsed {
 
 // An inline command: words separated by spaces, ended by a newline, with
 // double and single quotes as `redis-cli` reads them.
+@NoSuspend
 fun parseInline(buf: Bytes, at: Int): Parsed {
     let nl = buf.indexOf(10, at) ?? {
         if buf.count - at > MAX_INLINE {
@@ -488,15 +500,25 @@ pub fun splitArgs(line: Bytes): List<Bytes>? {
     return out
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 fun isSpace(c: u8): Bool = c == 0x20 or c == 9 or c == 10 or c == 13 or c == 11 or c == 12
 
+@NoSuspend
+@NoAlloc
+@NoFail
 fun isHex(c: u8): Bool = (c >= 0x30 and c <= 0x39) or (c >= 0x61 and c <= 0x66) or (c >= 0x41 and c <= 0x46)
 
+@NoSuspend
+@NoAlloc
+@NoFail
 fun hexValue(c: u8): Int = if c <= 0x39 { Int(c) - 0x30 } else if c >= 0x61 { Int(c) - 0x61 + 10 } else { Int(c) - 0x41 + 10 }
 
 // Reads one reply, as a client does: for the client of this package and
 // the tests. Null when more bytes are needed; what is no reply is an error
 // that takes all there is (`replyAt` tells it apart).
+@NoSuspend
 pub fun parseReply(buf: Bytes, at: Int): (Reply, Int)? = match replyAt(buf, at) {
     Ok(got) -> got
     Err(why) -> (Reply.Error("ERR $why"), buf.count)

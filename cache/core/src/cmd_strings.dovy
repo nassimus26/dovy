@@ -822,7 +822,7 @@ fun ones(w: Int): Int {
 const WORDS: Int = 512
 
 // How many bits are set in the bytes `from..<until` of `v`.
-fun onesIn(v: Bytes, from: Int, until: Int): Int requires 0 <= from and from <= until {
+fun onesIn(v: Bytes, from: Natural, until: Int): Int {
     var n = 0
     var at = from
     while until - at >= 8 {
@@ -840,7 +840,7 @@ fun onesIn(v: Bytes, from: Int, until: Int): Int requires 0 <= from and from <= 
 }
 
 // The first byte of `from..<until` that is not `same`, or `until`.
-fun firstUnlike(v: Bytes, from: Int, until: Int, same: u8): Int requires 0 <= from {
+fun firstUnlike(v: Bytes, from: Natural, until: Int, same: u8): Natural {
     let whole = if same == 0 { 0 } else { -1 }
     var at = from
     while until - at >= 8 {

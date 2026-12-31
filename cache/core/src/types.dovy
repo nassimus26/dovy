@@ -61,6 +61,8 @@ pub shared class HashObj() {
         return true
     }
 
+    @NoSuspend
+    @NoAlloc
     fun live(field: Bytes): Bool {
         if ttl.count == 0 {
             return true
@@ -69,6 +71,7 @@ pub shared class HashObj() {
         return t > clock
     }
 
+    @NoSuspend
     pub fun get(field: Bytes): Bytes? {
         if gone(field) {
             return null
@@ -76,9 +79,11 @@ pub shared class HashObj() {
         return fields[field]
     }
 
+    @NoSuspend
     pub fun contains(field: Bytes): Bool = not gone(field) and fields.containsKey(field)
 
     // Sets a field, dropping its expiry; true when the field is new.
+    @NoSuspend
     pub fun set(field: Bytes, value: Bytes): Bool {
         _ = gone(field)
         if ttl.count > 0 {
@@ -88,11 +93,13 @@ pub shared class HashObj() {
     }
 
     // Sets a field and keeps its expiry (HINCRBY, HINCRBYFLOAT).
+    @NoSuspend
     pub fun update(field: Bytes, value: Bytes): Bool {
         _ = gone(field)
         return put(field, value)
     }
 
+    @NoSuspend
     fun put(field: Bytes, value: Bytes): Bool {
         longest = max(longest, max(field.count, value.count))
         let old = fields[field]
@@ -106,6 +113,7 @@ pub shared class HashObj() {
     }
 
     // Removes a field; true when it was there.
+    @NoSuspend
     pub fun remove(field: Bytes): Bool {
         let old = fields.remove(field) ?? return false
         if ttl.count > 0 {
@@ -118,6 +126,8 @@ pub shared class HashObj() {
     }
 
     // When `field` expires (ms), or null.
+    @NoSuspend
+    @NoAlloc
     pub fun ttlOf(field: Bytes): Int? = ttl[field]
 
     pub fun setTtl(field: Bytes, at: Int) {
@@ -212,6 +222,7 @@ pub shared class ListObj() {
         head = 0
     }
 
+    @NoSuspend
     pub fun pushBack(v: Bytes) {
         longest = max(longest, v.count)
         grow()
@@ -221,6 +232,7 @@ pub shared class ListObj() {
         packed += listpackEntrySize(v)
     }
 
+    @NoSuspend
     pub fun pushFront(v: Bytes) {
         longest = max(longest, v.count)
         grow()
@@ -231,6 +243,7 @@ pub shared class ListObj() {
         packed += listpackEntrySize(v)
     }
 
+    @NoSuspend
     pub fun popFront(): Bytes? {
         if size == 0 {
             return null
@@ -244,6 +257,7 @@ pub shared class ListObj() {
         return v
     }
 
+    @NoSuspend
     pub fun popBack(): Bytes? {
         if size == 0 {
             return null
@@ -258,8 +272,11 @@ pub shared class ListObj() {
     }
 
     // The element at `index` from the front (0 ..< count).
+    @NoSuspend
+    @NoAlloc
     pub fun at(index: Int): Bytes = ring[(head + index) % ring.count]
 
+    @NoSuspend
     pub fun setAt(index: Int, v: Bytes) {
         let p = (head + index) % ring.count
         used += v.count - ring[p].count
@@ -268,6 +285,7 @@ pub shared class ListObj() {
     }
 
     // The elements from `start` to `stop`, both included, already in range.
+    @NoSuspend
     pub fun range(start: Int, stop: Int): List<Bytes> {
         if stop < start {
             return []
@@ -291,6 +309,7 @@ pub shared class ListObj() {
 
     // Puts `v` before the first element equal to `near`, or after it; how
     // many there are then, -1 when none is equal.
+    @NoSuspend
     pub fun insertBy(near: Bytes, v: Bytes, after: Bool): Int {
         for i in 0..<size {
             if ring[(head + i) % ring.count] == near {
@@ -351,8 +370,11 @@ pub shared class SetObj() {
 
     pub get memory: Int = used
 
+    @NoSuspend
+    @NoAlloc
     pub fun contains(m: Bytes): Bool = places.containsKey(m)
 
+    @NoSuspend
     pub fun add(m: Bytes): Bool {
         if places.containsKey(m) {
             return false
@@ -367,6 +389,7 @@ pub shared class SetObj() {
         return true
     }
 
+    @NoSuspend
     pub fun remove(m: Bytes): Bool {
         let at = places.remove(m) ?? return false
         let last = items.count - 1
@@ -380,8 +403,13 @@ pub shared class SetObj() {
         return true
     }
 
+    @NoSuspend
+    @NoAlloc
     pub fun memberAt(index: Int): Bytes = items[index]
 
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     pub fun members(): List<Bytes> = items
 
 }
@@ -390,6 +418,8 @@ pub shared class SetObj() {
 // member's bytes.
 pub value ZKey(pub score: f64, pub member: Bytes)
 
+@NoSuspend
+@NoAlloc
 pub fun zorder(a: ZKey, b: ZKey): Int {
     if a.score < b.score {
         return -1
@@ -439,6 +469,8 @@ pub shared class ZSetObj() {
 
     pub get memory: Int = used
 
+    @NoSuspend
+    @NoAlloc
     pub fun score(m: Bytes): f64? = scores[m]
 
     // Sets a member's score; true when the member is new.
@@ -460,6 +492,7 @@ pub shared class ZSetObj() {
         return true
     }
 
+    @NoSuspend
     pub fun remove(m: Bytes): Bool {
         let old = scores.remove(m) ?? return false
         _ = tree.remove(zorder, ZKey(old, m))
@@ -468,15 +501,20 @@ pub shared class ZSetObj() {
     }
 
     // The member at `index` in order (0 ..< count).
+    @NoSuspend
+    @NoAlloc
     pub fun at(index: Int): ZKey = tree.entryAt(index).0
 
     // How many members come before `m`, or null when it is not there.
+    @NoSuspend
+    @NoAlloc
     pub fun rank(m: Bytes): Int? {
         let s = scores[m] ?? return null
         return tree.rank(zorder, ZKey(s, m))
     }
 
     // The members from `start` to `stop`, both included, already in range.
+    @NoSuspend
     pub fun range(start: Int, stop: Int): List<ZKey> {
         var out: List<ZKey> = []
         var i = start
@@ -489,11 +527,13 @@ pub shared class ZSetObj() {
 
     // The first position whose score is above `min` (at or above when
     // `inclusive`).
+    @NoSuspend
+    @NoAlloc
     pub fun firstAbove(min: f64, inclusive: Bool): Int {
         var lo = 0
         var hi = scores.count
         while lo < hi {
-            let mid = (lo + hi) / 2
+            let mid = lo + (hi - lo) / 2
             let s = tree.entryAt(mid).0.score
             if s > min or (inclusive and s == min) {
                 hi = mid
@@ -506,11 +546,13 @@ pub shared class ZSetObj() {
 
     // The first position whose member is above `min` in byte order (at
     // or above when `inclusive`), for sets whose scores are all equal.
+    @NoSuspend
+    @NoAlloc
     pub fun firstAboveLex(min: Bytes, inclusive: Bool): Int {
         var lo = 0
         var hi = scores.count
         while lo < hi {
-            let mid = (lo + hi) / 2
+            let mid = lo + (hi - lo) / 2
             let c = compareBytes(tree.entryAt(mid).0.member, min)
             if c > 0 or (inclusive and c == 0) {
                 hi = mid
@@ -563,6 +605,8 @@ pub fun copyZSet(z: ZSetObj): ZSetObj {
 
 // The bytes one element takes in a listpack: its encoding header, its
 // data and the back length, integers stored as integers.
+@NoSuspend
+@NoAlloc
 pub fun listpackEntrySize(v: Bytes): Int {
     let n = parseInt(v)
     var body = 0
