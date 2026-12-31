@@ -5602,6 +5602,20 @@ also repaired `carry_plan` in `affine.rs` (`carryPlan` in `affine.dovy`), which
 carried an element from turn to turn although the loop also wrote the list
 elsewhere and gave wrong results.
 
+### Tasks, channels, the scheduler and the web server (31 Dec), branch `lane11-tasks-web`
+
+In 0.5.7 through `speed-joined`. `LANE11-README.md` has
+what was joined (the runtime after 0.5.7, the web server, the scheduler part of
+the Dovy DB branch, builds at once with its test), the figures with C and Rust
+beside, the tests and what is left. One repair that `main` needs in any case:
+a program with other errors is still told what its tasks share through a field
+whose type is not written (`sharing::late`, `sharedLate`; it was why
+`shared_channel` lost two messages). Whoever takes the repair of small shared
+classes of one family (`8c36d7a`) needs the branch's version of `shortenLocks`
+in `compiler/src/mir/lockorder.dovy`: the first one did not compile. The `db/`
+changes of
+`after-057-dovy-db-one-row-writes` are left for lane 5.
+
 ### Finishing 5.4 and 5.5 (31 December)
 
 Done, Dovy-AI: several GPUs in one program and replicas of a model on them;
@@ -5674,8 +5688,7 @@ science libraries (another 100%). The several-GPUs row still has no weight.
 ### Dovy-UI checked on a Mac (31 December, branch `claude/ui-finish-mac`)
 
 `lane9-ui-finish` with a macOS window that goes in and out of full screen from
-the program (`AppWindow.setFullScreen`). Merged into `candidate-0.5.7` on the
-owner's word (31 December); not yet on `main`.
+the program (`AppWindow.setFullScreen`). In 0.5.7.
 
 - `ui/shell-macos/hand-check.sh notch` passes on a MacBook Pro. AppKit puts the
   full-screen window under the housing (949 of 982 points), so the safe area is

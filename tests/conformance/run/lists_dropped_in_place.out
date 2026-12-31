@@ -1,0 +1,19 @@
+alive: 
+plain: a a.0 a.1 a.2 a.3
+list kept: b
+3
+leaf kept: c c.0 c.2
+1
+11
+rows kept: d d.0 d.1 d.2
+holder alive: 
+holder: n.0 n.1 n.2 m.0 m.2 p.0 p.1
+chain: at 120 at 80 at 40 end
+9841
+held: 
+holder gone: once
+0
+held twice: twice
+true
+weak: kid parent
+27999

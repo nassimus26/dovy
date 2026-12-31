@@ -68,6 +68,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("archive", "archive/tar.dovy"),
     StdFile("compress", "compress/deflate.dovy"),
     StdFile("compress", "compress/inflate.dovy"),
+    StdFile("compress", "compress/fast.dovy"),
     StdFile("compress", "compress/huffman.dovy"),
     StdFile("compress", "compress/pack.dovy"),
     StdFile("compress", "compress/plan.dovy"),

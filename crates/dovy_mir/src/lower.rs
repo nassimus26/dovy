@@ -160,6 +160,7 @@ fn lower_with(
         names_kept: dovy_hir::costs_report::counts_asked()
             || hir.annotations.iter().any(|u| hir.builtin_name_of(u.ann) == Some("NoCount")),
         drops: HashMap::new(),
+        dropping: false,
         closers: HashMap::new(),
         eq_fns: HashMap::new(),
         hash_fns: HashMap::new(),
@@ -523,6 +524,9 @@ struct Lower<'a> {
     names_kept: bool,
     /// The drop function of each type stored in a heap block.
     drops: HashMap<Ty, Option<FuncId>>,
+    /// Whether the function being made is a drop function: what it lets go
+    /// of last, it destroys in place where it can ([`Lower::rc_ptr`]).
+    dropping: bool,
     /// Per `Closeable` class: what the runtime calls to close an instance.
     closers: HashMap<Ty, FuncId>,
     /// Per recursive value or enum type: the function comparing two of

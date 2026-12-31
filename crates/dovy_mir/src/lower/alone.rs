@@ -52,6 +52,8 @@ pub(super) struct Alone<'h> {
     fresh: HashMap<FuncId, bool>,
     /// Per function: whether it changes nothing that others see.
     quiet: HashMap<FuncId, bool>,
+    /// The one being looked at: it may call itself.
+    quieting: Option<FuncId>,
 }
 
 /// What was found: the fields of the program whose list nothing else refers
@@ -201,6 +203,7 @@ impl<'h> Alone<'h> {
             taking: None,
             fresh: HashMap::new(),
             quiet: HashMap::new(),
+            quieting: None,
         }
     }
 
@@ -631,11 +634,17 @@ impl<'h> Alone<'h> {
             let ok = match &body.expr(e).kind {
                 ExprKind::Lambda { captures, .. } => !captures.contains(&l),
                 ExprKind::Call { func, receiver, args, .. } => {
-                    let handed = args.iter().all(|(p, a)| {
-                        let inout = self.hir.func(*func).params.get(*p).is_some_and(|q| q.inout);
-                        !is_l(*a) || inout && self.takes_in_place(*func, *p)
-                    });
-                    handed && (!receiver.is_some_and(is_l) || self.of_list(*func))
+                    let handed = args.iter().all(|(p, a)| !is_l(*a) || self.takes_in_place(*func, *p));
+                    // Lent as it is, the list is held while the function
+                    // runs: nothing may change what others see meanwhile,
+                    // nor while the other arguments are made.
+                    let lent = args
+                        .iter()
+                        .any(|(p, a)| is_l(*a) && !self.hir.func(*func).params.get(*p).is_some_and(|q| q.inout));
+                    let calm = !lent
+                        || self.quiet(*func)
+                            && receiver.iter().chain(args.iter().map(|(_, a)| a)).all(|a| self.still(body, *a, false));
+                    handed && calm && (!receiver.is_some_and(is_l) || self.of_list(*func))
                 }
                 ExprKind::ForEach { .. } => true,
                 ExprKind::Block { stmts, tail } => {
@@ -713,10 +722,14 @@ impl<'h> Alone<'h> {
     /// Whether calling `f` changes only its own variables, and its receiver
     /// when it is a method that changes it.
     fn quiet(&mut self, f: FuncId) -> bool {
+        if self.quieting == Some(f) {
+            return true;
+        }
         if let Some(known) = self.quiet.get(&f) {
             return *known;
         }
         self.quiet.insert(f, false);
+        let outer = self.quieting.replace(f);
         let hir = self.hir;
         let def = hir.func(f);
         // Making a value makes no object, nor do its fields' first values.
@@ -726,6 +739,7 @@ impl<'h> Alone<'h> {
             && !hir.virtuals.contains(&f)
             && !hir.lazy_lets.contains_key(&f)
             && def.body.as_ref().is_some_and(|b| b.root.is_some_and(|r| self.still(b, r, true)));
+        self.quieting = outer;
         self.quiet.insert(f, found);
         found
     }
