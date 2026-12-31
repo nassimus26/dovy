@@ -1,0 +1,20 @@
+small 200 7
+wide -9000000004
+real -0.5
+half 1.25 é
+text a text longer than one word 4
+text tiny
+rows [1, 2, 4]
+both true both of them, 4
+boxed dog rex 4
+call 24
+maybe -1
+maybe 4
+deep Ok(null)
+deep Ok(-3)
+deep Err(an error with 4)
+nothing
+5
+194
+true
+Ok(Uneven(a=5, b=1099511627776, c=-300, d=2.5))
