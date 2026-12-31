@@ -1239,6 +1239,20 @@ fun __radixPlan(keys: List<Int>): List<Int> {
     return [low, (bits + passes - 1) / passes, passes]
 }
 
+// Where the table of the digit `pass` starts in the offsets: `pass` tables
+// of `1 << width` positions. There are at most six passes of at most 11
+// bits, so the low 20 bits are all of it, and keeping only them tells the
+// compiler that it is not negative: joined by `|` to a digit, which is
+// below `1 << width`, it gives an index that needs one comparison and no
+// test for overflow.
+@Inline
+fun __radixBase(pass: Int, width: Int): Int = (pass << (width & 15)) & 1048575
+
+// How far the digit `pass` is from the lowest bit of a key: below 64, which
+// keeping the low six bits tells the compiler.
+@Inline
+fun __radixShift(low: Int, pass: Int, width: Int): Int = (low + pass * width) & 63
+
 // Where each digit value of each pass starts: one table of `1 << width`
 // positions per pass, one after the other. The sign bit is flipped, so
 // negative numbers come first.
@@ -1248,14 +1262,18 @@ fun __radixOffsets(keys: List<Int>, low: Int, width: Int, passes: Int): List<Int
     let sign = -9223372036854775807 - 1
     var offsets = List<Int>()
     offsets.appendCopies(0, passes * size)
-    for v in keys {
-        let u = (v ^ sign) >> low
-        var pass = 0
-        while pass < passes {
-            let at = pass * size + ((u >> (pass * width)) & mask)
-            offsets[at] = offsets[at] + 1
-            pass += 1
+    // One digit at a time, so that its table and its shift are known before
+    // the keys are read: `__radixBase` and `__radixShift` say why the loop
+    // then has no test but the one of the index.
+    var turn = 0
+    while turn < passes {
+        let first = __radixBase(turn, width)
+        let shift = __radixShift(low, turn, width)
+        for v in keys {
+            let at = first | (((v ^ sign) >> shift) & mask)
+            offsets[at] = offsets[at].wrappingAdd(1)
         }
+        turn += 1
     }
     var pass = 0
     while pass < passes {
@@ -1305,13 +1323,13 @@ fun __radixPass(from: List<Int>, to: inout List<Int>, offsets: inout List<Int>, 
     let size = 1 << width
     let mask = size - 1
     let sign = -9223372036854775807 - 1
-    let base = pass * size
-    let shift = low + pass * width
+    let base = __radixBase(pass, width)
+    let shift = __radixShift(low, pass, width)
     for v in from {
-        let d = base + (((v ^ sign) >> shift) & mask)
+        let d = base | (((v ^ sign) >> shift) & mask)
         let at = offsets[d]
         to[at] = v
-        offsets[d] = at + 1
+        offsets[d] = at.wrappingAdd(1)
     }
 }
 
@@ -1334,10 +1352,10 @@ fun __radixBy<T>(list: List<T>, keys: List<Int>): List<T> {
         let sign = -9223372036854775807 - 1
         var i = 0
         while i < n {
-            let d = ((keys[i] ^ sign) >> low) & mask
+            let d = ((keys[i] ^ sign) >> (low & 63)) & mask
             let at = offsets[d]
             out[at] = list[i]
-            offsets[d] = at + 1
+            offsets[d] = at.wrappingAdd(1)
             i += 1
         }
         return out
@@ -1414,13 +1432,13 @@ fun __radixPacked<T>(list: List<T>, keys: List<Int>, out: inout List<T>, offsets
 @Inline
 fun __radixPassPacked(from: List<Int>, to: inout List<Int>, offsets: inout List<Int>, width: Int, pass: Int, places: Int) {
     let mask = (1 << width) - 1
-    let base = pass << width
-    let shift = places + pass * width
+    let base = __radixBase(pass, width)
+    let shift = __radixShift(places, pass, width)
     for v in from {
-        let d = base + ((v >> shift) & mask)
+        let d = base | ((v >> shift) & mask)
         let at = offsets[d]
         to[at] = v
-        offsets[d] = at + 1
+        offsets[d] = at.wrappingAdd(1)
     }
 }
 
@@ -1429,14 +1447,14 @@ fun __radixPassPacked(from: List<Int>, to: inout List<Int>, offsets: inout List<
 @Inline
 fun __radixPlacePacked<T>(list: List<T>, out: inout List<T>, from: List<Int>, offsets: inout List<Int>, width: Int, pass: Int, places: Int) {
     let mask = (1 << width) - 1
-    let base = pass << width
-    let shift = places + pass * width
+    let base = __radixBase(pass, width)
+    let shift = __radixShift(places, pass, width)
     let place = (1 << places) - 1
     for v in from {
-        let d = base + ((v >> shift) & mask)
+        let d = base | ((v >> shift) & mask)
         let at = offsets[d]
         out[at] = list[v & place]
-        offsets[d] = at + 1
+        offsets[d] = at.wrappingAdd(1)
     }
 }
 
@@ -1447,16 +1465,16 @@ fun __radixPassBy(keys: List<Int>, keysTo: inout List<Int>, from: List<Int>, to:
     let size = 1 << width
     let mask = size - 1
     let sign = -9223372036854775807 - 1
-    let base = pass * size
-    let shift = low + pass * width
+    let base = __radixBase(pass, width)
+    let shift = __radixShift(low, pass, width)
     var i = 0
     while i < n {
         let v = keys[i]
-        let d = base + (((v ^ sign) >> shift) & mask)
+        let d = base | (((v ^ sign) >> shift) & mask)
         let at = offsets[d]
         keysTo[at] = v
         to[at] = from[i]
-        offsets[d] = at + 1
+        offsets[d] = at.wrappingAdd(1)
         i += 1
     }
 }
@@ -1468,14 +1486,14 @@ fun __radixPlace<T>(list: List<T>, out: inout List<T>, keys: List<Int>, order: L
     let size = 1 << width
     let mask = size - 1
     let sign = -9223372036854775807 - 1
-    let base = pass * size
-    let shift = low + pass * width
+    let base = __radixBase(pass, width)
+    let shift = __radixShift(low, pass, width)
     var i = 0
     while i < n {
-        let d = base + (((keys[i] ^ sign) >> shift) & mask)
+        let d = base | (((keys[i] ^ sign) >> shift) & mask)
         let at = offsets[d]
         out[at] = list[order[i]]
-        offsets[d] = at + 1
+        offsets[d] = at.wrappingAdd(1)
         i += 1
     }
 }
