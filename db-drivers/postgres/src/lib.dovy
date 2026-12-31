@@ -504,7 +504,7 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
                 break
             }
             next += 1
-            if job.reply.isDrained {
+            if job.asked?.isOver() ?? false {
                 // Nobody waits for its answer any more: it is not run.
                 groups.add(null)
                 continue
@@ -589,7 +589,7 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
                 // CommandComplete, EmptyQueryResponse.
                 67 | 73            -> {
                     if at < queued.count {
-                        let tag = if kind == 67 { Fields(t.body()).cstring() } else { "" }
+                        let tag = if kind == 67 { t.text() } else { "" }
                         done.add(Outcome(tag, Rows(queued[at].of.names, rows)))
                         rows = []
                         at += 1
@@ -723,9 +723,10 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
     // for in it.
     fun queue(text: String, params: List<SqlValue>): Queued {
         let (p, values) = statement(text, params)
-        let bind = begin(out, 66)
-        out.add(u8(0))
-        cstr(out, p.name)
+        // Read once: each use of a field counts what it holds.
+        let out = out
+        let bind = out.count + 1
+        out.addBytes(p.head)
         var binaries = 0
         var i = 0
         while i < values.count {
@@ -750,20 +751,9 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
             parameter(out, values[i], p.kind(i))
             i += 1
         }
-        // Result formats: binary for the columns read that way, once
-        // the statement's columns are known.
-        let formats = p.formats
-        out.addU16(formats.count, true)
-        for code in formats {
-            out.addU16(code, true)
-        }
-        sized(out, bind)
-        // Execute the portal without a name, with no limit of rows.
-        out.add(u8(69))
-        out.addU32(9, true)
-        out.add(u8(0))
-        out.addU32(0, true)
-        return Queued(p, formats)
+        out.addBytes(p.tail)
+        out.writeU32(bind, out.count - EXECUTE - bind, true)
+        return Queued(p, p.formats)
     }
 
     // Listen to `channel`: `NOTIFY` on it reaches `notifications` and
@@ -918,6 +908,10 @@ class Prepared(internal key: String, internal name: String, internal count: Int)
     // text.
     internal var formats: List<Int> = []
     internal var ready = false
+    // How each `Bind` of it begins, up to its parameters, its length still
+    // to be written; and what follows them.
+    internal let head: Bytes = bindHead(name)
+    internal var tail: Bytes = bindTail([])
 
     internal fun kind(i: Int): Int = if i < parameters.count { parameters[i] } else { 0 }
 
@@ -951,7 +945,36 @@ class Prepared(internal key: String, internal name: String, internal count: Int)
         types = ts
         names = ns
         formats = if ts.any({ binaryReadable(it) }) { ts.map { if binaryReadable(it) { 1 } else { 0 } } } else { [] }
+        tail = bindTail(formats)
     }
+}
+
+fun bindHead(name: String): Bytes {
+    let out = ByteBuffer()
+    begin(out, 66)
+    // The portal without a name.
+    out.add(u8(0))
+    cstr(out, name)
+    return out.toBytes()
+}
+
+// How long the `Execute` in `bindTail` is.
+const EXECUTE = 10
+
+// The formats asked for, binary for the columns read that way once the
+// statement's columns are known; then `Execute`, for the portal without a
+// name and with no limit of rows.
+fun bindTail(formats: List<Int>): Bytes {
+    let out = ByteBuffer()
+    out.addU16(formats.count, true)
+    for code in formats {
+        out.addU16(code, true)
+    }
+    out.add(u8(69))
+    out.addU32(9, true)
+    out.add(u8(0))
+    out.addU32(0, true)
+    return out.toBytes()
 }
 
 // A statement written into a pipeline: what reading its answer needs.
@@ -1298,8 +1321,9 @@ fun applied(at: Config, dir: String): Result<Unit, DbError> {
 }
 
 // A statement for a pooled connection, and where its answer goes. The
-// connection's own fiber gives back the place of a job that is `shared`.
-value Job(statements: List<sql.Statement>, reply: Channel<Answer>, shared: Bool = false)
+// connection's own fiber gives back the place of a job that others share
+// its connection with, which has `asked`.
+value Job(statements: List<sql.Statement>, reply: Channel<Answer>, asked: Asked? = null)
 
 // What a statement on a pooled connection gave, whether the connection can
 // be used again, and whether a transaction is open on it.
@@ -1574,7 +1598,7 @@ pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Dura
             }
             let reply = Channel<Answer>(capacity = 1)
             use asked = Asked(reply)
-            if not lines.give(n, Job(statements, reply, true)) {
+            if not lines.give(n, Job(statements, reply, asked)) {
                 slots.give(n, true)
                 continue
             }
@@ -1730,7 +1754,7 @@ pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Dura
 fun serve(c: Connection, n: Int, line: Channel<Job>, most: Int, places: Slots, all: Lines) {
     let answer = { job: Job, a: Answer ->
         // Its place first: who gets the answer may ask again at once.
-        if job.shared {
+        if job.asked != null {
             if not a.alive {
                 all.lose(n)
                 places.broken()
@@ -1821,8 +1845,15 @@ class Queueing(slots: Slots, own: Int, shared: Int) : Closeable {
 
 // The wait for the answer of a statement that shares its connection. When
 // the caller is cancelled, a statement not sent yet is not run.
-class Asked(reply: Channel<Answer>) : Closeable {
+// `isOver` is no question to the channel: each use of one wakes the fiber
+// that waits at it, which would look for its answer for nothing.
+shared class Asked(reply: Channel<Answer>) : Closeable {
+    var over = false
+
+    internal fun isOver(): Bool = over
+
     pub fun close() {
+        over = true
         reply.close()
     }
 }
