@@ -14,6 +14,7 @@ use dovy_hir::{AdtKind, ExprId, ExprKind, FnMarks, FuncKind, Hir, Ty};
 use crate::effects::What;
 
 mod affine;
+mod alone;
 mod array;
 mod borrow;
 mod called;
@@ -90,6 +91,24 @@ pub fn lower_for(
     locate: &dyn Fn(hir::Span) -> Loc,
     session: Option<&Session>,
 ) -> Program {
+    let given = files.clone();
+    lower_with(hir, package, ptr_bytes, files, locate, session, false)
+        .or_else(|| lower_with(hir, package, ptr_bytes, given, locate, session, true))
+        .expect("nothing to start again for")
+}
+
+/// [`lower_for`]; none when a function turned out to be run that the search
+/// for lists that only their field has did not read: with `shared_lists`
+/// every list may be shared.
+fn lower_with(
+    hir: &Hir,
+    package: &[&str],
+    ptr_bytes: u32,
+    files: Vec<SourceFile>,
+    locate: &dyn Fn(hir::Span) -> Loc,
+    session: Option<&Session>,
+    shared_lists: bool,
+) -> Option<Program> {
     let mut program = Program::new(ptr_bytes);
     program.files = files;
     let recognised = idiom::recognise(hir);
@@ -112,6 +131,10 @@ pub fn lower_for(
         lending: HashMap::new(),
         self_returning: HashMap::new(),
         unchecked: None,
+        alone: None,
+        alone_forms: None,
+        own_lists: None,
+        shared_lists,
         queue: VecDeque::new(),
         locate,
         dyn_layout: None,
@@ -211,6 +234,7 @@ pub fn lower_for(
     // and its own passes must give this one's result (`selfhost_mir`).
     let raw = std::env::var_os("DOVY_MIR_RAW").is_some_and(|v| v == "1");
     let mut unoptimized = Vec::new();
+    let mut made: HashMap<FuncId, hir::FuncId> = HashMap::new();
     while let Some(work) = l.queue.pop_front() {
         if l.program.endless.is_some() {
             break;
@@ -222,6 +246,9 @@ pub fn lower_for(
             && let Some(&kernel) = hir.kernels.get(f)
         {
             l.func_id(kernel, Vec::new());
+        }
+        if let Work::Hir(f, _) | Work::Boxed(f, ..) = &work {
+            made.insert(id, *f);
         }
         let mut func = match work {
             Work::Hir(f, targs) => FnLower::lower(&mut l, f, &targs, package, Shim::default()),
@@ -256,13 +283,21 @@ pub fn lower_for(
     if l.program.endless.is_some() {
         l.program.functions.clear();
         l.program.exports.clear();
-        return l.program;
+        return Some(l.program);
     }
     // Classes named only in debug information get their layouts now.
     while let Some(ty) = l.pending_classes.pop() {
         l.layout(ty);
     }
     l.program.entry = hir.entry.map(|f| l.funcs[&(f, Vec::new())]);
+    if let Some(found) = l.alone.as_ref().filter(|a| !a.fields.is_empty() || !a.params.is_empty()) {
+        let free = made.iter().filter(|(_, f)| matches!(hir.func(**f).kind, FuncKind::Free)).map(|(id, _)| *id);
+        let exports = l.program.exports.iter().map(|e| e.func);
+        let run = crate::reach::reach_from(&l.program, l.program.entry.into_iter().chain(exports).chain(free));
+        if made.iter().any(|(id, f)| run.parent.contains_key(id) && found.missed(hir, *f)) {
+            return None;
+        }
+    }
     if !raw {
         crate::moved::fields_taken(&mut l.program);
         crate::lent::uncounted(&mut l.program);
@@ -328,7 +363,7 @@ pub fn lower_for(
             );
         }
     }
-    l.program
+    Some(l.program)
 }
 
 /// Where the fields of a `value`, `class` or `enum` type are.
@@ -454,6 +489,17 @@ struct Lower<'a> {
     /// `List.getUnchecked` and `List.__setUnchecked`, once a proved index
     /// has asked for them.
     unchecked: Option<[hir::FuncId; 3]>,
+    /// The fields whose list nothing else refers to (`alone.rs`), once a
+    /// write to a list in a field has asked.
+    alone: Option<alone::Found>,
+    /// The operations of `List` that a list in such a field has a form of its
+    /// own for, with that form, once asked for.
+    alone_forms: Option<HashMap<hir::FuncId, hir::FuncId>>,
+    /// The same search for the variables of functions.
+    own_lists: Option<alone::Alone<'a>>,
+    /// A function was made that the search did not read: nothing it found
+    /// may be used.
+    shared_lists: bool,
     /// Functions given an id and not made yet, in the order of their ids.
     queue: VecDeque<Work>,
     next_func: u32,
@@ -1820,6 +1866,8 @@ struct FnLower<'l, 'a> {
     /// The variables of loops whose lists take the blocks that the turn
     /// before left ([`rooms`]).
     rooms: HashMap<LocalId, Vec<rooms::Room>>,
+    /// Whether nothing but the variable refers to its list, once asked.
+    own_lists: HashMap<hir::LocalId, bool>,
     /// The locals holding cells this function owns.
     cell_locals: HashSet<LocalId>,
     /// The failure handlers made so far, by the ownership state they
@@ -2061,6 +2109,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             lent: Vec::new(),
             reading: false,
             holding: None,
+            own_lists: Default::default(),
             cell_locals: HashSet::new(),
             handlers: Default::default(),
             in_handler: false,
@@ -2943,6 +2992,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 // `super.m()` runs exactly the member it names.
                 let direct = self.body.direct.contains(&e);
                 let func = if self.proved(e) { self.without_check(*func) } else { self.update_alone(*func, args) };
+                let func = self.list_alone(func, *receiver);
                 self.call_with(func, targs, *receiver, args, defaults, ty, direct)
             }
             ExprKind::New { adt, fields } => self.new_instance(*adt, ty, fields),

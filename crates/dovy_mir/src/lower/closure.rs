@@ -342,6 +342,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             lent: Vec::new(),
             reading: false,
             holding: None,
+            own_lists: Default::default(),
             cell_locals: HashSet::new(),
             handlers: Default::default(),
             in_handler: false,

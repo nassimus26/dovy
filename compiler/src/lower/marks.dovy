@@ -72,11 +72,11 @@ extend Lower {
         if owner != "List" {
             return ListOp.Other
         }
-        return if name == "get" or name == "getUnchecked" {
+        return if name == "get" or name == "getUnchecked" or name == "__getAlone" {
             ListOp.Get
-        } else if name == "set" or name == "__setUnchecked" {
+        } else if name == "set" or name == "__setUnchecked" or name == "__setAlone" or name == "__setAloneUnchecked" {
             ListOp.Set
-        } else if name == "add" or name == "insert" {
+        } else if name == "add" or name == "__addAlone" or name == "insert" {
             ListOp.Adds
         } else if name == "addAll" {
             ListOp.AddsAll
