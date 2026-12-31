@@ -4,6 +4,12 @@
 // are built together, or in two terminals; each takes the lock of
 // `~/.dovy/.lock` around the steps that may write there and gives it back
 // before compiling, which shares nothing (crates/dovy_cli/src/cachelock.rs).
+//
+// Two builds of one project at the same moment do share its build
+// directory. Each step that writes files there which another step reads
+// by name holds a lock of that directory: making the bindings of foreign
+// code, and writing the objects and linking them. Without it one build
+// links the half-written object of the other.
 
 import fs
 
@@ -31,7 +37,32 @@ fun cacheLockTaken(): fs.File? {
     if not fs.isDirectory(home) and fs.createDir(home, parents = true).ok() == null {
         return null
     }
-    let file = fs.File.append(joinPath(home, ".lock")).ok() ?? return null
+    return lockTaken(joinPath(home, ".lock"), "using $home")
+}
+
+// `body` with the lock of the objects and the executable of the program
+// `name` built in `dir`.
+pub fun objectsLocked<R>(dir: String, name: String, body: () -> R): R = dirLocked(dir, ".$name.lock", body)
+
+// `body` with the lock of the bindings of foreign code made for `unit`,
+// when its texts may ask for some.
+internal fun bindingsLocked<R>(unit: BuildUnit, body: () -> R): R {
+    let asked = unit.files.any { f -> ["import c ", "import cpp ", "import go ", "import rust "].any { f.text.contains(it) } }
+    return if asked then dirLocked(unit.outDir, ".bindings.lock", body) else body()
+}
+
+fun dirLocked<R>(dir: String, name: String, body: () -> R): R {
+    let made = fs.isDirectory(dir) or fs.createDir(dir, parents = true).ok() != null
+    let file = if made then lockTaken(joinPath(dir, name), "building in $dir") else null
+    let result = body()
+    if file != null {
+        file.close()
+    }
+    return result
+}
+
+fun lockTaken(path: String, doing: String): fs.File? {
+    let file = fs.File.append(path).ok() ?? return null
     // Most holders are done in a moment, as when the members of a
     // workspace start together: only a longer wait is worth a line.
     let quiet = timeout(1s) { file.lock().ok() != null }
@@ -39,7 +70,7 @@ fun cacheLockTaken(): fs.File? {
         return file
     }
     if quiet == null {
-        let _ = fs.stderr().writeLine("Waiting for another dovy that is using $home")
+        let _ = fs.stderr().writeLine("Waiting for another dovy that is $doing")
         if file.lock().ok() != null {
             return file
         }

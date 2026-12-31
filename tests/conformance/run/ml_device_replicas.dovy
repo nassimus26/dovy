@@ -1,0 +1,132 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// One model on several devices (27.8): the replicas take shares of each
+// batch, average their gradients, and hold the same parameters bit for bit;
+// their steps are those one device makes on the whole batch. Also the list of
+// the GPUs here, opening one by its place or its identifier, and copies from
+// a device to another. On the CPU device here; crates/dovy_cli/tests/gpu.rs
+// runs the same program on every device, named by `DOVY_TEST_DEVICE`, and on
+// a stand-in for a machine with two CUDA GPUs.
+
+import gpu.{Backend, Device}
+import gpu.tensor as dt
+import gpu.tensor.{DeviceIds, to}
+import ml.{BatchNorm2d, Conv2d, Dropout, Flatten, Layer, Linear, ReLU, Sequential, Tanh}
+import ml.device.{DeviceAdam, DeviceModel, DeviceReplicas, DeviceSGD, onDevice, replicasOn}
+import os
+import tensor.{Tensor, randn}
+
+fun backend(): Backend = match os.env("DOVY_TEST_DEVICE") ?? "cpu" {
+    "cuda"   -> Backend.Cuda
+    "rocm"   -> Backend.Rocm
+    "vulkan" -> Backend.Vulkan
+    "metal"  -> Backend.Metal
+    else     -> Backend.Cpu
+}
+
+// `n` devices, on as many GPUs as there are, each GPU in its turn.
+fun some(n: Int): List<Device> {
+    let there = Device.list(backend()).orFail("a device")
+    return List.generate(n) { i -> there[i % there.count].open().orFail("open") }
+}
+
+fun apart(a: any Layer, b: any Layer): f32 {
+    var worst: f32 = 0.0
+    for ((_, p), (_, q)) in a.named().zip(b.named()) {
+        for (x, y) in p.value.toList().zip(q.value.toList()) {
+            worst = max(worst, (x - y).abs())
+        }
+    }
+    return worst
+}
+
+fun perceptron(): any Layer = Sequential([Linear(12, 33, seed = 1), ReLU(), Linear(33, 18, seed = 2), Tanh(), Linear(18, 5, seed = 3)])
+
+fun labelsOf(n: Int): List<Int> = List.generate(n) { i -> i * 7 % 5 }
+
+fun stepOf(team: DeviceReplicas, x: Tensor<f32>, labels: List<Int>): f32 =
+    team.step(labels.count) { r ->
+        let made = dt.crossEntropy(r.net.forwardFrom(r.share(x)), DeviceIds(r.shareOf(labels), [r.rows], r.net.device))
+        r.net.backwardParameters(made.grad)
+        made.value
+    }.orFail("a step")
+
+fun alone(net: DeviceModel, x: Tensor<f32>, labels: List<Int>): f32 {
+    let made = dt.crossEntropy(net.forwardFrom(x), DeviceIds(labels, [labels.count], net.device))
+    net.backwardParameters(made.grad)
+    return made.value
+}
+
+fun main() {
+    // The list, and the same GPU by its place and by its identifier.
+    let there = Device.list(backend()).orFail("a device")
+    let one = there[0]
+    print("listed: ${there.indexed().all { (i, d) -> d.index == i and d.name != "" and d.id != "" }}, apart: ${there.map { it.id }.toSet().count == there.count}")
+    print("opened by place: ${one.open().orFail("open").name == one.name}")
+    print("by identifier: ${Device.named(one.id).orFail("open").name == one.name}")
+    print("one that is not there: ${Device.openAt(one.backend, there.count) is Err} ${Device.openAt(one.backend, -1) is Err} ${Device.openId("none") is Err}")
+
+    // Copies.
+    let two = some(2)
+    let x: Tensor<f32> = randn([7, 9], seed = 3)
+    let a = x.to(two[0]) * 2.0
+    let b = a.moved(two[1])
+    print("moved: ${b.device.same(two[1])} ${b.toList() == a.toList()} and stays: ${a.moved(two[0]).device.same(a.device)}")
+    let c = dt.filled([7, 9], 1.0, two[1])
+    dt.copyTo(c.rows(2, 4), a.rows(5, 7))
+    let (got, from) = (c.toList(), a.toList())
+    print("rows across: ${got.slice(18, 36) == from.slice(45, 63)}, the others kept: ${got.slice(0, 18).all { it == 1.0 } and got.slice(36, 63).all { it == 1.0 }}")
+
+    // Two and three replicas, shares of unequal size (20 rows by 3), against
+    // one device on the whole batch.
+    for n in [1, 2, 3] {
+        let (solo, shared) = (perceptron(), perceptron())
+        let net = onDevice(solo, some(1)[0]).orFail("a model")
+        let adam = DeviceAdam(net.parameters(), rate = 0.01, weightDecay = 0.01, maxNorm = 1.0)
+        let team = replicasOn(shared, some(n)) { ps -> DeviceAdam(ps, rate = 0.01, weightDecay = 0.01, maxNorm = 1.0) }.orFail("replicas")
+        var close = true
+        var same = true
+        for i in 0..<6 {
+            let batch: Tensor<f32> = randn([20, 12], seed = 40 + i % 2)
+            let want = alone(net, batch, labelsOf(20))
+            adam.step()
+            let got = stepOf(team, batch, labelsOf(20))
+            close = close and (got - want).abs() < 2e-4
+            same = same and team.agree()
+        }
+        net.pull()
+        team.pull()
+        print("$n replicas: losses agree $close, parameters agree ${apart(solo, shared) < 2e-5}, all the same $same")
+    }
+
+    // Fewer rows than replicas: the last one has none, and moves with the rest.
+    let few = replicasOn(perceptron(), some(3)) { ps -> DeviceSGD(ps, rate = 0.1, momentum = 0.9) }.orFail("replicas")
+    var calls: List<Int> = []
+    let batch: Tensor<f32> = randn([2, 12], seed = 9)
+    for _ in 0..<2 {
+        _ = few.step(2) { r ->
+            calls.add(r.rows)
+            alone(r.net, r.share(batch), r.shareOf(labelsOf(2)))
+        }.orFail("a step")
+    }
+    print("two rows on three: $calls, all the same ${few.agree()}")
+
+    // The statistics of a batch normalization are averaged with the rest, and
+    // each replica drops elements of its own.
+    let conv = Sequential([Conv2d(2, 4, 3, padding = 1, seed = 1), BatchNorm2d(4), ReLU(), Dropout(0.5, seed = 4), Flatten(), Linear(144, 5, seed = 3)])
+    let team = replicasOn(conv, some(2)) { ps -> DeviceSGD(ps, rate = 0.05) }.orFail("replicas")
+    let images: Tensor<f32> = randn([12, 2, 6, 6], seed = 50)
+    let begun = stepOf(team, images, labelsOf(12))
+    var last = begun
+    for _ in 0..<30 {
+        last = stepOf(team, images, labelsOf(12))
+    }
+    team.train(false)
+    let outs = team.models.map { it.forwardFrom(images).toList() }
+    print("statistics: the same ${outs[0] == outs[1]}, it learns ${last < begun}, all the same ${team.agree()}")
+
+    // Two replicas on one device are refused, and so is a step on nothing.
+    let d = some(1)[0]
+    print("refused: ${replicasOn(perceptron(), [d, d.queued()]) { ps -> DeviceSGD(ps) } is Err} ${replicasOn(perceptron(), []) { ps -> DeviceSGD(ps) } is Err} ${few.step(0) { _ -> 0.0 } is Err}")
+}

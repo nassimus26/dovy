@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An `Instant` read from a column (24.6): the nanoseconds it is written
+// as, the same as digits where a text column kept them, and the text a
+// time column gives back (`timestamptz`, `timestamp`, `datetime`).
+
+import sql
+import sql.{Crud, SqlValue}
+import time.{Instant}
+
+@Table("events")
+value Event(@Id id: Int, name: String, @CreatedAt at: Instant = Instant(0), ended: Instant? = null)
+
+@Repository
+trait EventRepo : Crud<Event, Int> {
+}
+
+fun read(v: SqlValue) {
+    match sql.fromValue<Instant>(v, "at") {
+        Ok(t)  -> print("${v.show()} -> $t (${t.nanos})")
+        Err(e) -> print("${v.show()} -> error: ${e.message}")
+    }
+}
+
+fun main(): Result<Unit> {
+    read(SqlValue.Integer(1798752723633001000))
+    read(SqlValue.Text("1798752723633001000"))
+    read(SqlValue.Text("2026-12-31 20:12:03.633001+00"))
+    read(SqlValue.Text("2026-12-31 21:12:03.633001+01"))
+    read(SqlValue.Text("2026-12-31 14:42:03.633001-0530"))
+    read(SqlValue.Text("2027-01-01 01:42:03.633001+05:30"))
+    read(SqlValue.Text("2026-12-31 20:12:03.633001"))
+    read(SqlValue.Text("2026-12-31 20:12:03"))
+    read(SqlValue.Text("2026-12-31T20:12:03.633001Z"))
+    read(SqlValue.Text(" 2026-12-31T20:12:03.633001000+00:00 "))
+    read(SqlValue.Text("1969-12-31 23:59:59+00"))
+    read(SqlValue.Text("-1"))
+    read(SqlValue.Text("infinity"))
+    read(SqlValue.Text("2026-12-31"))
+    read(SqlValue.Text("2026-12-31 20:12:03+1"))
+    read(SqlValue.Text(""))
+    read(SqlValue.Real(1.5))
+    read(SqlValue.Boolean(true))
+    print(sql.fromValue<Instant?>(SqlValue.Null, "at"))
+    print(sql.fromValue<Instant?>(SqlValue.Text("2026-12-31 20:12:03+00"), "at"))
+
+    // A row whose times are in text columns: the stamp `insert` wrote is
+    // read back, and a time the database wrote itself.
+    let db = sql.memory()
+    db.execute("create table events (id integer primary key, name text, at text, ended text)")?
+    let events: any EventRepo = EventRepoImpl(db)
+    let clock = TestClock()
+    clock.run<Result<Unit>> {
+        let made = events.insert(Event(1, "start"))?
+        let found = events.get(1)?
+        print("read back: ${found.at == made.at} ${found.ended}")
+        db.execute(
+            "update events set at = '2026-12-31 20:12:03.5+00', ended = '2027-01-01T00:00:00Z' where id = 1",
+        )?
+        let later = events.get(1)?
+        print("as text: ${later.at} ${later.ended}")
+        db.execute("update events set at = 'soon' where id = 1")?
+        print(events.get(1))
+        return Ok(())
+    }?
+    return Ok(())
+}

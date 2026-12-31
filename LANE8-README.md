@@ -74,4 +74,63 @@ All 1,107 programs of `tests/conformance/run` and all 108 projects (compiler, db
 
 - **One program is refused, and rightly:** `run/seq_handed_over.dovy` used a sequence and its plain `Step` again after a stage had taken them. It now makes the `Step` in the function that returns the sequence and only holds the sequence. It still finds what it was written for: with the prelude's `__handOver` taken out, it crashes.
 - **Two mistakes of my first version, repaired:** it refused `grpc_unary` and `proto_messages`, where a server's method was taken for the client's of the same trait, and `cache_store`, the `@Cached` case above. For the first, the compiler now follows which types a type parameter is really given.
-- **Projects:** none is newly refused. Four do not check on their own (`db/examples/microservices/accounts_contracts`, and three under `tutorials/code`: `10-dependencies/greetings`, `14-user-interfaces/hotel`, `18-background-jobs/shop`), with the same errors before the repair.
+- **Projects:** none is newly refused. Four do not check as they stand, before the repair too. `hotel` and `shop` (tutorials 14 and 18) want a checkout of Dovy beside them: with one, both check. `greetings` (tutorial 10) is a library without `main`. `db/examples/microservices/accounts_contracts` names databases its configuration does not list.
+
+The check takes little time: `db/server`, the largest project timed, 55.7 s of processor time with the compiler in Dovy, 54.5 s before.
+
+## 4. The Linux tests
+
+**The owner ended the lane at 17:39 UTC, before the set was finished.** What follows is what had run.
+
+Commit tested: `5bb049d65`, which is `main` at `3ac64c8be` with the repair. Later commits of this branch change only this report and merge videos and pages of the site. Newer commits on `main` (up to `9c25cef8c`) change only the site and its videos; they are not merged here.
+
+Machine: this container, Linux x86-64, 4 cores. The tests are CI's `cargo test --workspace` in the dev profile, with CI's settings and the GPU drivers it installs. I ran them two to three binaries at a time, where CI runs one.
+
+| Step | Result |
+|---|---|
+| `cargo fmt --all --check` | passed |
+| `cargo clippy --workspace --all-targets`, warnings as errors | passed |
+| Test binaries | 97 of 106 runs finished: 95 passed, 2 failed. 719 tests passed, 2 failed |
+
+Suites asked for by name, all finished ones without a failure:
+
+| Suite | Passed | Failed |
+|---|---|---|
+| `selfhost` (bodies, signatures, incremental, warnings, its own tests) | 11 | 0 |
+| `selfhost_lower`, `selfhost_mir`, `selfhost_llvm` | 4, 5, 3 | 0 |
+| `selfhost_unit`, `selfhost_lsp`, `selfhost_rust`, `selfhost_go`, `selfhost_test` | 29, 25, 13, 10, 3 | 0 |
+| `selfhost_cbuild`, `_cluster`, `_cross`, `_fmt`, `_gpu`, `_java`, `_recorded` | 6, 1, 3, 1, 3, 1, 1 | 0 |
+| `selfhost_python` | 10 | 1 |
+| `lints`, `headers`, `costs`, `snapshots`, `facts`, `explain` | 3, 1, 4, 1, 13, 9 | 0 |
+| `tutorials` | 6 | 0 |
+| `build` (with std's and the packages' tests), `python`, `gpu`, `lsp` | 46, 34, 26, 22 | 0 |
+| `interp`: the interpreter on every conformance program | 1 | 0 |
+| `incremental` of `dovy_hir` | 23 | 0 |
+| `monitor` | 2 | 1 |
+| Conformance, shard 5 of 0 to 5: errors, dev, release and mixed builds | 5 | 0 |
+| Conformance, shard 4: errors, dev and release passed; mixed was stopped | 4 | 0 |
+
+The error programs are not split in shards, so all of them passed. The compiler in Dovy gives the same output as the one in Rust on all 343.
+
+**The two failures.** Both are links that found a file cut short, and I read both as two test binaries writing the same folder at once, since I ran several together. Neither was run again alone, nor on `main` without the repair, so this is not proven:
+
+- `monitor`, `a_running_program_is_watched_and_profiled`: `tools/monitor/target/dev/dovy_monitor.o`: file truncated.
+- `selfhost_python`, `python_dependencies_make_the_same_environment`: linking `compiler/target/dev/dovyc.o`: file truncated. The other ten tests of this binary built the same compiler and passed.
+
+**Not run, or not finished:**
+
+- Conformance shards 0, 1, 2 and 3 in dev, release and mixed builds, and the mixed builds of shard 4. The two shards that ran cover a third of the programs; every program was also checked by the repaired compiler and run by the interpreter.
+- CI's "Verify MIR" step (`programs_run_as_specified` with the verifier on), for all six shards.
+- `dovy_mir`'s `robustness`, `dovy_syntax`'s unit tests, `dovy_worker`'s tests, the doc tests, and CI's "Hello world" step.
+- CI's `cross` job: `cross`, `web`, `wasi` and `selfhost_wasm`. The tools it needs were installed here, but no test was run.
+- `cargo test --workspace` in release.
+- The same set on plain `main`, to compare.
+- One GPU part was skipped inside its test: writing PTX needs `ptxas`.
+
+## 5. What is left
+
+1. Run `monitor` and `selfhost_python` again, each alone: `cargo test -p dovy_cli --test monitor`, then `--test selfhost_python`.
+2. Run the parts listed above as not run. A shard takes one to two hours on 4 cores: `DOVY_CONFORMANCE=required DOVY_VERIFY_MIR=0 DOVY_CONFORMANCE_SHARD=0/6 cargo test -p dovy_cli --test conformance`, for 0 to 4.
+3. Merge this branch into `main`.
+
+**Not yet ready for the 0.5.7 release by these results.** The repair is complete in both compilers and nothing that finished points to a fault in it, but two failures are not cleared, and four of the six conformance shards, the MIR check and the cross builds have not run on this code.

@@ -67,6 +67,7 @@ pub(crate) fn check(hir: &Hir, diags: &mut Vec<Diagnostic>) {
         hir,
         tys: hir.tys.clone(),
         late: Vec::new(),
+        only_late: false,
         needs: Needs::new(),
         given: Vec::new(),
         above: Vec::new(),
@@ -97,6 +98,38 @@ pub(crate) fn check(hir: &Hir, diags: &mut Vec<Diagnostic>) {
     diags.append(&mut handed);
 }
 
+/// The part of [`check`] that a program with other errors still gets: what
+/// its tasks and `shared` functions take and what its `lazy let`s hold,
+/// where the type was found unsafe to share only once every body was
+/// checked (a class with a field whose type is not written). Left out, the
+/// errors of a program hid one another: `Channel<Tally>` was said only
+/// once the last other error was repaired.
+pub(crate) fn late(hir: &Hir, diags: &mut Vec<Diagnostic>) {
+    let mut pass = Pass {
+        hir,
+        tys: hir.tys.clone(),
+        late: Vec::new(),
+        only_late: true,
+        needs: Needs::new(),
+        given: Vec::new(),
+        above: Vec::new(),
+        replacing: HashMap::new(),
+    };
+    for (i, f) in hir.funcs.iter().enumerate() {
+        if f.span.file != hir.prelude_file
+            && let Some(body) = &f.body
+            && let Some(root) = body.root
+        {
+            pass.collect(FuncId(i as u32), body, root, None);
+        }
+    }
+    let mut found = Vec::new();
+    pass.late(&mut found);
+    // What the bodies said already is not said again.
+    found.retain(|d| !diags.iter().any(|o| (o.file, o.range.start(), &o.message) == (d.file, d.range.start(), &d.message)));
+    diags.append(&mut found);
+}
+
 /// What a fiber takes, for the message of a type found out late.
 #[derive(Clone, Copy, PartialEq)]
 enum Taken {
@@ -119,6 +152,9 @@ pub(crate) struct Pass<'a> {
     pub hir: &'a Hir,
     pub tys: crate::TyTable,
     late: Vec<Late>,
+    /// Only the captures are asked for ([`late`]): the program has errors,
+    /// and what its generic code hands over waits until they are gone.
+    only_late: bool,
     needs: Needs,
     given: Vec<Given>,
     above: Vec<Above>,
@@ -152,7 +188,7 @@ impl Pass<'_> {
             }
             ExprKind::Call { func: g, receiver, args, targs, .. } => {
                 let def = self.hir.func(*g);
-                if !targs.is_empty() {
+                if !targs.is_empty() && !self.only_late {
                     let mut behind = Vec::new();
                     for (p, t) in def.generics.iter().zip(targs) {
                         for b in &self.hir.params[p.0 as usize].bounds {
@@ -172,7 +208,7 @@ impl Pass<'_> {
                 }
                 return;
             }
-            ExprKind::ToDyn(x) => {
+            ExprKind::ToDyn(x) if !self.only_late => {
                 let mut behind = Vec::new();
                 if let Some(tr) = self.hir.dyn_of(expr.ty) {
                     self.behind(body.expr(*x).ty, tr.trait_, &mut behind);
@@ -181,7 +217,7 @@ impl Pass<'_> {
                     self.given.push(Given { func, at: e, call: None, behind });
                 }
             }
-            ExprKind::New { .. } => self.made(func, e, expr.ty),
+            ExprKind::New { .. } if !self.only_late => self.made(func, e, expr.ty),
             _ => {}
         }
         for c in children(body, e) {
@@ -234,6 +270,11 @@ impl Pass<'_> {
     /// class has a field without a written type.
     fn late(&mut self, diags: &mut Vec<Diagnostic>) {
         for l in std::mem::take(&mut self.late) {
+            // In a program with errors, what is refused at sight was the
+            // bodies' to say, here or in other words where it came from.
+            if self.only_late && self.hir.shareable_at_sight(l.ty) == Some(false) {
+                continue;
+            }
             let shown = self.hir.show_with(&self.tys, l.ty);
             let (what, plain) = match l.taken {
                 Taken::Async => (
@@ -263,6 +304,9 @@ impl Pass<'_> {
             let def = self.hir.func(f);
             // What `@Cached` keeps is asked where it is made.
             if self.holds(def.ret, &mut BTreeSet::new(), &mut Vec::new()) || self.made_to_keep_ok(init) {
+                continue;
+            }
+            if self.only_late && self.hir.shareable_at_sight(def.ret) == Some(false) {
                 continue;
             }
             diags.push(Diagnostic {

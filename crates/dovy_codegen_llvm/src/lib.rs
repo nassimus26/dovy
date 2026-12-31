@@ -116,6 +116,9 @@ pub fn emit_ir_with(program: &Program, triple: &Triple, options: &Options) -> Re
             FnGen::run(&mut m, func, index as u32, Form::Wide)?;
         } else {
             FnGen::run(&mut m, func, index as u32, Form::Only)?;
+            if m.unfolds(func, index as u32) {
+                FnGen::run(&mut m, func, index as u32, Form::Again)?;
+            }
         }
     }
     if options.primary() {
@@ -1386,6 +1389,25 @@ impl<'p> Module<'p> {
         }
     }
 
+    /// Whether the calls `func` makes to itself are compiled in place, once:
+    /// each frame then does the work of two levels, and a function such as
+    /// one that walks a tree makes a third of the calls. For short functions
+    /// with few such calls, whose code stays small.
+    fn unfolds(&self, func: &Function, index: u32) -> bool {
+        let itself =
+            |s: &dovy_mir::Statement| matches!(&s.kind, Stmt::Call { callee: Callee::Func(f), .. } if f.0 == index);
+        let calls = func.blocks.iter().flat_map(|b| &b.stmts).filter(|s| itself(s)).count();
+        !self.small
+            && (1..=UNFOLDED_CALLS).contains(&calls)
+            && func.blocks.iter().map(|b| b.stmts.len() + 1).sum::<usize>() <= UNFOLDED_LENGTH
+            && func.abi == Abi::Dovy
+            && func.inline == dovy_mir::Inline::Default
+            && func.idiom.is_none()
+            && self.is_export(index as usize).is_none()
+            && (self.copies(func, index) || self.part.as_ref().is_none_or(|(fs, _)| fs[index as usize]))
+            && !self.twice(func, index as usize)
+    }
+
     /// Whether `func` is compiled twice (see [`wide`]): in a build for any
     /// x86-64 processor, where a loop gains from wider vectors.
     fn twice(&self, func: &Function, index: usize) -> bool {
@@ -1765,13 +1787,20 @@ impl V {
     }
 }
 
-/// Which code of a function is written: the only one, or one of the two of
-/// a function compiled twice (see [`wide`]).
+/// The most calls of itself, and the most statements, terminators included,
+/// of a function whose calls of itself are compiled in place once.
+const UNFOLDED_CALLS: usize = 3;
+const UNFOLDED_LENGTH: usize = 100;
+
+/// Which code of a function is written: the only one, one of the two of
+/// a function compiled twice (see [`wide`]), or the copy that a function
+/// which calls itself has in place of those calls ([`Module::unfolds`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Form {
     Only,
     Base,
     Wide,
+    Again,
 }
 
 struct FnGen<'m, 'p> {
@@ -2137,6 +2166,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
             (false, Some(_)) => "hidden ",
             (false, None) => "internal ",
         };
+        let linkage = if self.form == Form::Again { "internal " } else { linkage };
         let mut params: Vec<String> = Vec::new();
         // The incoming values, for the prologue.
         let mut incoming: Vec<V> = Vec::new();
@@ -2209,6 +2239,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 format!("{}.base", func.symbol)
             }
             None if self.form == Form::Wide => format!("{}.wide", func.symbol),
+            None if self.form == Form::Again => format!("{}.again", func.symbol),
             None => func.symbol.clone(),
         };
         let _ = writeln!(
@@ -2220,6 +2251,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 (_, true) => 6,
                 _ if self.form == Form::Base => 5,
                 _ if self.form == Form::Wide => 10,
+                _ if self.form == Form::Again => 4,
                 (dovy_mir::Inline::Default | dovy_mir::Inline::Lambda, _) => 0,
                 (dovy_mir::Inline::Always, _) => 4,
                 (dovy_mir::Inline::Never, _) => 5,
@@ -2900,6 +2932,8 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 let params = func.params.iter().map(|l| ty(func.locals[l.0 as usize])).collect();
                 if self.form == Form::Wide && self.m.dot_wide(func) {
                     (sym(&format!("{}.wide", func.symbol)), Some(params))
+                } else if self.form == Form::Only && f.0 == self.index && self.m.unfolds(func, self.index) {
+                    (sym(&format!("{}.again", func.symbol)), Some(params))
                 } else {
                     (sym(&func.symbol), Some(params))
                 }

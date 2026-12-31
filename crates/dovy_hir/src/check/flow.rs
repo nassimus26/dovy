@@ -250,6 +250,10 @@ pub(super) struct Flow<'c, 'a> {
     /// Nothing but operations and tests is settled: a reading leaves what
     /// [`Noted`] holds, and changes nothing else.
     plain: bool,
+    /// The value of a `const` is not known, since another build may change
+    /// it: the body is read a second time, for the answers of its tests
+    /// alone, and nothing is listed.
+    any_build: bool,
     /// How many loops are being read for their candidates only, when
     /// nothing is reported or changed.
     pub trying: usize,
@@ -360,7 +364,11 @@ pub(super) fn settle(ck: &mut BodyCk) {
     unread.sort_unstable_by_key(|t| t.0.0);
     let mut left = flow.asks;
     if again {
-        tested.join(read_tests(ck, root));
+        tested.join(read_tests(ck, root, true, false));
+    }
+    if tested.any() && inferred::reads_const(ck.cx) {
+        let alone = again || !asked && !clauses;
+        tested.keep(&read_tests(ck, root, alone, true));
     }
     // Code kept beside the body, which was not read, is checked as it runs.
     for value in order {
@@ -403,21 +411,27 @@ pub(super) fn settle(ck: &mut BodyCk) {
 }
 
 /// Reads the body `root`, which has nothing left to prove, for its tests
-/// alone: nothing else is kept of this reading.
-fn read_tests(ck: &mut BodyCk, root: ExprId) -> tested::Answers {
+/// alone: nothing else is kept of this reading. With `alone`, all that
+/// settles one is followed, and with `any_build`, no value of a `const`.
+fn read_tests(ck: &mut BodyCk, root: ExprId, alone: bool, any_build: bool) -> tested::Answers {
     let gives = std::mem::take(&mut ck.gives);
+    let (pledges, ends) = (std::mem::take(&mut ck.pledges), std::mem::take(&mut ck.ends));
+    let tries = std::mem::take(&mut ck.tries);
     let mut tests = tested::Tests::of(ck);
-    tests.alone(ck);
+    if alone {
+        tests.alone(ck);
+    }
     let mut found = tested::Answers::default();
     if tests.wanted {
         let mut flow = begin(ck, root, tests, None, false, HashMap::new());
         flow.plain = !facts_report::keeps_known();
         flow.reads_calls = false;
         flow.known = None;
+        flow.any_build = any_build;
         flow.whole(root);
         found = flow.tests.tested();
     }
-    ck.gives = gives;
+    (ck.gives, ck.pledges, ck.ends, ck.tries) = (gives, pledges, ends, tries);
     found
 }
 
@@ -497,6 +511,7 @@ fn begin<'c, 'a>(
         parts,
         results: None,
         plain: false,
+        any_build: false,
         trying: 0,
         refused: false,
         opaque,
@@ -829,6 +844,11 @@ fn changed_by_lambdas(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) {
 }
 
 impl Flow<'_, '_> {
+    /// Whether what is proved is listed, and what is not.
+    fn reports(&self) -> bool {
+        !self.any_build && self.ck.reports()
+    }
+
     /// Reads the whole body `root`.
     fn whole(&mut self, root: ExprId) {
         // What the parameters' types say is said at the signature.
@@ -1979,7 +1999,7 @@ impl Flow<'_, '_> {
         // Read more than once, it is proved where every reading is.
         *self.proofs.entry(e).or_insert(true) &= proved;
         // What needs no fact, as `n / 2`, is not listed.
-        if self.ck.reports() && proof.is_none_or(|p| !p.used.is_empty()) {
+        if self.reports() && proof.is_none_or(|p| !p.used.is_empty()) {
             let (_, facts, limit) = self.reasons(goal.as_ref());
             let needs = match &goal {
                 None => words.into(),
@@ -2462,7 +2482,7 @@ impl Flow<'_, '_> {
         let said = if opaque { self.opaque_asked(ask.cond, given, what.as_ref()) } else { Vec::new() };
         let known = !self.st.live || said.iter().all(|g| g.as_ref().is_some_and(|g| self.st.knows(g)));
         let proved = decided && known;
-        if self.trying == 0 && self.ck.reports() {
+        if self.trying == 0 && self.reports() {
             self.listed = self.list(ask, goal.as_ref().filter(|_| numeric && self.st.live), &said, proved);
         }
         let never = !decided && goal.as_ref().is_some_and(|g| self.st.facts.refutes(g)) && self.may_run();
@@ -2534,7 +2554,7 @@ impl Flow<'_, '_> {
         let before = matches!(how, Some(Counted::NoMore)).then(|| self.st.clone());
         let goal = how.and_then(|how| self.kept_after(r, c, how, more));
         let proved = !self.st.live || goal.as_ref().is_some_and(|g| self.st.facts.prove(g).proved);
-        if self.ck.reports() {
+        if self.reports() {
             let (_, facts, limit) = self.reasons(goal.as_ref());
             let cond = &self.ck.cx.hir.conds[c as usize];
             let entry = self.ck.entry("type", self.ck.range(e), &cond.name, cond.text.clone(), proved, facts);
@@ -2894,7 +2914,7 @@ impl Flow<'_, '_> {
         // Code that no path reaches breaks nothing.
         let dead = !self.st.live;
         let proved = dead || goal.as_ref().is_some_and(|g| self.st.knows(g));
-        if self.trying == 0 && self.ck.reports() {
+        if self.trying == 0 && self.reports() {
             let (proved, facts, limit) = match opaque {
                 _ if dead => (true, Vec::new(), ""),
                 Some(g) => (proved, self.said_of(g), ""),

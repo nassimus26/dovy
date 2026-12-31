@@ -520,7 +520,7 @@ fun isQuiet(program: Program, g: Function, deep: Int): Bool = g.blocks.all { blo
     }
 }
 
-lazy let CHANGES_NOTHING: Set<String> = [runtimeSymbol(RuntimeFn.MonitorEnter), runtimeSymbol(RuntimeFn.MonitorExit), runtimeSymbol(RuntimeFn.Poll), runtimeSymbol(RuntimeFn.Retain), runtimeSymbol(RuntimeFn.RetainDyn), runtimeSymbol(RuntimeFn.RetainStr), runtimeSymbol(RuntimeFn.StrCmp), runtimeSymbol(RuntimeFn.StrEq)]
+lazy let CHANGES_NOTHING: Set<String> = [runtimeSymbol(RuntimeFn.MonitorEnter), runtimeSymbol(RuntimeFn.MonitorExit), runtimeSymbol(RuntimeFn.ShortEnter), runtimeSymbol(RuntimeFn.ShortExit), runtimeSymbol(RuntimeFn.Poll), runtimeSymbol(RuntimeFn.Retain), runtimeSymbol(RuntimeFn.RetainDyn), runtimeSymbol(RuntimeFn.RetainStr), runtimeSymbol(RuntimeFn.StrCmp), runtimeSymbol(RuntimeFn.StrEq)]
 
 fun inMemory(slot: Int): Bool = slot / SLOT_BASE % 2 == 1
 

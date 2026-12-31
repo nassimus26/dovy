@@ -66,6 +66,28 @@ reference hopper
 
 `Device.planned` makes a device that answers but runs nothing, to test the choice on a machine without it.
 
+## Kernels from a vendor's tools
+
+`dev.load(path)` takes a file of kernels written in the vendor's own language: a `.metal` source or a `.metallib` on Metal, a `.ptx`, `.cubin` or `.fatbin` on CUDA, a `.hsaco` on ROCm. A kernel is launched by its name, on the same buffers as Dovy's:
+
+```kotlin dovy
+import gpu.{Args, Device, GpuError}
+
+fun main(): Result<Unit, GpuError> {
+    let dev = Device.openMetal()?
+    let x = dev.upload<f32>([1.0, 2.0, 3.0, 4.0])?
+    let kernels = dev.load("kernels/scale.metal")?
+    use args = Args()
+    args.value(f32(0.5))                         // a scalar
+    args.buffer(x.slice)                         // the address of a buffer
+    kernels.launch("scale", args, blocks = 1, block = 4)?
+    print(x.download()?)
+    Ok(Unit)
+}
+```
+
+The arguments are bound in the order the kernel declares them. Nothing checks them against the kernel, and nothing keeps it within its buffers: a `@Kernel` does both.
+
 ## Mathematical functions in kernels
 
 A kernel calls the mathematical functions of `f32` and `f64` as any code does: `exp`, `log`, `tanh`, `pow`, `erf`, `atan2`, `floor` and the others the C library has, but `gamma` and `lnGamma`. On CUDA they are the compiler's own, written in plain arithmetic (a GPU has no C library), within 4 ulp of the C library for `f64` (16 for `pow`) and 2 ulp for `f32`; only those a kernel calls go into its code. On Metal they are its `precise` functions. The CPU fallback calls the C library, so it gives the same numbers as the same code run as a loop.

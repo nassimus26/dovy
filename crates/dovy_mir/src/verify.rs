@@ -1557,6 +1557,11 @@ impl<'a> Prover<'a> {
                 let own = if weak { &mut i.weak } else { &mut i.strong };
                 if *own > 0 {
                     *own -= 1;
+                } else if !weak && i.detached > 0 && i.held > 0 {
+                    // The frame let go of its own where it meant the one it
+                    // had moved out of a block: that one is left to it.
+                    i.detached -= 1;
+                    i.held -= 1;
                 } else if i.origin == Origin::Param {
                     let what = self.describe(st, s);
                     return self.fail(pos, format!("lets a callee replace {what}, which the function does not own"));
@@ -1882,6 +1887,8 @@ impl<'a> Prover<'a> {
                     | R::Sleep
                     | R::MonitorEnter
                     | R::MonitorExit
+                    | R::ShortEnter
+                    | R::ShortExit
                     | R::MonitorWait
                     | R::MonitorRewait
                     | R::MonitorEnterPair
@@ -2135,12 +2142,12 @@ impl<'a> Prover<'a> {
                 }
                 return Ok(false);
             }
-            R::MonitorEnter => {
+            R::MonitorEnter | R::ShortEnter => {
                 if let Av::Sym(s) = vals[0] {
                     self.info(st, s).locks += 1;
                 }
             }
-            R::MonitorExit => {
+            R::MonitorExit | R::ShortExit => {
                 if let Av::Sym(s) = vals[0] {
                     let what = self.describe(st, s);
                     let i = self.info(st, s);

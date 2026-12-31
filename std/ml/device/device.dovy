@@ -86,6 +86,10 @@ internal class DeviceState(internal value: DeviceTensor, internal source: Parame
 /// Gives a model's parameters their place on the device while its layers
 /// are made.
 pub class DeviceBuilder(internal store: ParameterStore, pub device: Device, custom: ((any Layer, DeviceBuilder) -> (any DeviceLayer)?)?) {
+    /// Which of the synchronized replicas of a model this is, 0 for the first
+    /// or the only one: a layer that draws numbers adds it to its seed, so
+    /// that no two draw the same.
+    pub var replica: Int = 0
     internal var made: List<DeviceParameter> = []
     internal var values: List<f32> = []
 
@@ -154,6 +158,13 @@ pub fun onDevice(
     model: any Layer,
     device: Device,
     custom: ((any Layer, DeviceBuilder) -> (any DeviceLayer)?)? = null,
+): Result<DeviceModel, GpuError> = formOn(model, device, custom, 0)
+
+internal fun formOn(
+    model: any Layer,
+    device: Device,
+    custom: ((any Layer, DeviceBuilder) -> (any DeviceLayer)?)?,
+    replica: Int,
 ): Result<DeviceModel, GpuError> {
     var seen: List<Parameter> = []
     var total = 0
@@ -169,6 +180,7 @@ pub fun onDevice(
     }
     let store = ParameterStore(filled([total], 0.0, device), filled([total], 0.0, device))
     let builder = DeviceBuilder(store, device, custom)
+    builder.replica = replica
     let root = builder.layer(model) ?? return Err(GpuError(
         "the model holds a layer, or an option of one, that has no form on a device: give it one with `custom`"))
     // What no layer asked for stays with the others.
@@ -184,8 +196,8 @@ pub class DeviceModel(
     /// The form of the model itself, such as a `DeviceDecoder`.
     pub root: any DeviceLayer,
     internal made: List<DeviceParameter>,
-    buffers: List<DeviceState>,
-    store: ParameterStore,
+    internal buffers: List<DeviceState>,
+    internal store: ParameterStore,
     /// The model `onDevice` was given, which `pull` writes and `push` reads.
     pub source: any Layer,
     pub device: Device,
@@ -289,7 +301,7 @@ fun layerOf(layer: any Layer, b: DeviceBuilder): (any DeviceLayer)? {
     }
     let drop = layer as? ml.Dropout
     if drop != null {
-        return DeviceDropout(drop.rate, drop.seed, drop.training)
+        return DeviceDropout(drop.rate, drop.seed + b.replica * 7919, drop.training)
     }
     let norm = layer as? ml.LayerNorm
     if norm != null {

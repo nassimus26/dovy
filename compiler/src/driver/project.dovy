@@ -407,7 +407,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
         file.script = true
         unit.files.add(file)
         addScriptDependencies(unit, file, how)?
-        foreignBindings(unit)?
+        bindingsLocked(unit) { foreignBindings(unit) }?
         addStd(unit, std)?
         addPythonEnvironment(unit, null)
         return Ok(unit)
@@ -523,7 +523,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     if top.javaRelease > 0 {
         addJavaGlue(unit, top.javaGroup, top.javaArtifact, top.version?.text() ?? "0.1.0", top.javaRelease, top.javaTargets)?
     }
-    foreignBindings(unit)?
+    bindingsLocked(unit) { foreignBindings(unit) }?
     addStd(unit, std)?
     addPythonEnvironment(unit, python)
     unit.pythonEnv = python

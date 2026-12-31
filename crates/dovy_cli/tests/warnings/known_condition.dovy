@@ -561,3 +561,38 @@ fun order(port: Port, isMember: Bool) {
     if not isMember and port * count > 2 { print("a port") }
     if port * port > 0 { print("a type") } // warned
 }
+
+// What rests on a constant is left alone however it comes from one, by a
+// function, a sum or a range; what needs none is still told.
+const WIDTH = 8
+
+fun level(): Int = LEVEL
+
+fun restsOnConstants(n: Int) {
+    let k = level()
+    if n > k {
+        if n > 2 { print("another build may ask less") }
+    }
+    let half = WIDTH / 2
+    if half > 1 { print("a wide one") }
+    if n > 5 {
+        if n > 4 { print("always") } // warned
+        if n > LEVEL { print("above") }
+    }
+    var i = 0
+    while i < WIDTH {
+        if i < 0 { print("never") } // warned
+        if i < 9 { print("within") }
+        i += 1
+    }
+    let r = (if n < 0 then 0 else n) % WIDTH
+    if r > 7 { print("past the width") }
+}
+
+fun askedAbove(n: Int): Int
+    requires n > 0
+{
+    if n > 0 { print("always") } // warned
+    if n > LEVEL and n > 2 { print("above both") }
+    return n
+}

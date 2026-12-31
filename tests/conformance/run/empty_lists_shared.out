@@ -1,0 +1,21 @@
+[1] [] 0
+[] [1] 0
+[] 0 true
+[] 0
+[z] []
+[] 0 0
+[] true true
+[3] []
+0 0
+[] []
+0 true
+[5] [] 0
+0
+[[], [0], [0, 2], [0, 2, 4]]
+0 null false
+7 null []
+[] [] null 0
+read: index out of range
+cleared: index out of range
+field: index out of range
+negative: index out of range

@@ -4,10 +4,11 @@
 // `@Fused` functions (chapters 27.6 and 21.8): computed element by
 // element as one loop, with no tensor in between. A build with MLIR's
 // tools compiles the loop to a kernel, any other runs it as Dovy. The
-// kernel and the loop compute `exp`, `tanh`, `log` and `log1p` of `f32` by
-// polynomials (`exp` and `tanh` those `tensor` uses on vector lanes, so
-// they give `tensor`'s bits); the other functions are the C library's,
-// called on each element, so `f32` results are printed to four decimals.
+// kernel and the loop compute `exp`, `tanh`, `log`, `log1p`, `sin` and `cos`
+// of `f32` by polynomials (`exp` and `tanh` those `tensor` uses on vector
+// lanes, so they give `tensor`'s bits); the functions of `f64` are the C
+// library's, called on each element. `f32` results are printed to four
+// decimals.
 
 import tensor.{Tensor, tensor, vector}
 
@@ -19,6 +20,29 @@ fun logOf(x: Tensor<f32>): Tensor<f32> = x.log()
 
 @Fused
 fun log1pOf(x: Tensor<f32>): Tensor<f32> = x.log1p()
+
+@Fused
+fun sinOf(x: Tensor<f32>): Tensor<f32> = x.sin()
+
+@Fused
+fun cosOf(x: Tensor<f32>): Tensor<f32> = x.cos()
+
+@Fused
+fun wave(x: Tensor<f32>, k: f32): Tensor<f32> = (x * k).sin() * x.cos() + x
+
+// Several results from one loop, which computes what they share once.
+@Fused
+fun turned(x: Tensor<f32>, y: Tensor<f32>, angle: f32): (Tensor<f32>, Tensor<f32>) {
+    let c = angle.cos()
+    let s = angle.sin()
+    return (x * c - y * s, x * s + y * c)
+}
+
+@Fused
+fun three(x: Tensor<f64>): (Tensor<f64>, Tensor<f64>, Tensor<f64>) {
+    let h = x * 0.5
+    (h, h.exp(), x)
+}
 
 // How many units in the last place of `want`, rounded to `f32`, `got` is
 // off.
@@ -98,6 +122,41 @@ fun main() {
     print("log within 1 ulp: ${worstLog < 1.0}, log1p within 3: ${worstLog1p < 3.0}")
     let ends = vector([f32(0), f32(-1), f32(1), f32(1) / f32(0), f32(-0.5)])
     print("${logOf(ends).toList()} ${log1pOf(ends).toList()}")
+
+    // `sin` and `cos` within 1 ulp below 2^28, subnormals and the floats
+    // nearest multiples of pi/2 included; beyond, the C library's, for the
+    // elements that need it and no other.
+    var turns = List.generate(4000) { i -> f32(f64(i - 2000) * 1.5707963267948966) }
+    for x in xs {
+        if x < f32(268435456) {
+            turns.add(x)
+            turns.add(-x)
+        }
+    }
+    let sines = sinOf(vector(turns)).toList()
+    let cosines = cosOf(vector(turns)).toList()
+    var worstSin: f64 = 0.0
+    var worstCos: f64 = 0.0
+    for i in 0..<turns.count {
+        worstSin = max(worstSin, ulps(sines[i], f64(turns[i]).sin()))
+        worstCos = max(worstCos, ulps(cosines[i], f64(turns[i]).cos()))
+    }
+    print("sin within 1 ulp: ${worstSin < 1.0}, cos: ${worstCos < 1.0}, over ${turns.count > 40000}")
+    let far = [f32(1), f32(1e10), f32(-3e30), f32(2), f32(-0.0)]
+    let near = [f32(1), f32(0), f32(0), f32(2), f32(-0.0)]
+    let (sf, sn, cf) = (sinOf(vector(far)).toList(), sinOf(vector(near)).toList(), cosOf(vector(far)).toList())
+    print("beyond: ${sf[1] == far[1].sin()} ${sf[2] == far[2].sin()} ${cf[1] == far[1].cos()}, the others the same: ${sf[0] == sn[0] and sf[3] == sn[3]}, ${sf[4]}")
+    let edges = vector([f32(1) / f32(0), f32(-1) / f32(0), f32(0) / f32(0), f32(0)])
+    print("${sinOf(edges).toList()} ${cosOf(edges).toList()}")
+    print(fourDecimals(wave(vector([f32(0.5), f32(-2), f32(100)]), f32(3)).toList()))
+
+    // A tuple of tensors.
+    let (tx, ty) = turned(vector([f32(1), f32(0), f32(3)]), vector([f32(0), f32(1), f32(4)]), f32(0.5))
+    print("${fourDecimals(tx.toList())} ${fourDecimals(ty.toList())}")
+    let (bx, by) = turned(vector([f32(1)]), vector([f32(2)]), f32(1e10))
+    print("beyond: ${bx.toList()[0] == f32(1e10).cos() - f32(2) * f32(1e10).sin()} ${by.count}")
+    let (p, q, r3) = three(tensor([0.0, 2.0, -2.0, 4.0], [2, 2]))
+    print("${p.toList()} ${q.toList() == p.exp().toList()} ${r3.toList()} ${q.shape}")
 
     // An empty tensor.
     print(step(vector([f32(1)]).slice(0, 0, 0), vector([f32(1)]).slice(0, 0, 0), f32(1)).count)

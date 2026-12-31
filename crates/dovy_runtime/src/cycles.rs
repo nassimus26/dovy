@@ -56,6 +56,11 @@ fn next_limit(limit: usize, marked: usize, freed: usize) -> usize {
 /// blocks, and a server with many such fibers grew by hundreds of
 /// megabytes before any collection.
 const PURGE_EVERY: usize = 1024;
+/// The first time it does so, and at the least: then once there are twice as
+/// many as were left, up to `PURGE_EVERY` more. A server has a fiber for each
+/// connection it serves, hundreds of them, and each kept 1,024 dead blocks
+/// otherwise.
+const PURGE_FIRST: usize = 64;
 
 /// Drop from the current fiber's candidates the blocks that died (their
 /// memory goes) and those taken again since they were buffered (no longer
@@ -64,6 +69,7 @@ const PURGE_EVERY: usize = 1024;
 fn purge() {
     // The more there are, the more must have come since the last time.
     let n = state().roots.len;
+    state().look = n + PURGE_EVERY;
     if n > THRESHOLD && !n.is_multiple_of(n.next_power_of_two() / 8) {
         return;
     }
@@ -79,6 +85,8 @@ fn purge() {
             false
         });
     }
+    let left = state().roots.len;
+    state().look = (left + left.min(PURGE_EVERY)).max(PURGE_FIRST);
 }
 
 pub(crate) use crate::blocks::Blocks;
@@ -98,11 +106,21 @@ pub struct State {
     /// How many candidates start a collection: more than `THRESHOLD` when
     /// that many wait, or when the last ones freed little ([`next_limit`]).
     limit: usize,
+    /// How many candidates start the next look for those that need none
+    /// ([`purge`]).
+    look: usize,
 }
 
 impl State {
     pub const fn new() -> Self {
-        State { roots: Blocks::new(), found: Blocks::new(), collecting: false, waiting: false, limit: THRESHOLD }
+        State {
+            roots: Blocks::new(),
+            found: Blocks::new(),
+            collecting: false,
+            waiting: false,
+            limit: THRESHOLD,
+            look: PURGE_FIRST,
+        }
     }
 
     /// Whether it holds no candidate and no garbage found waits.
@@ -257,7 +275,7 @@ pub(crate) fn candidate(b: *mut u8) {
             crate::dovy_rt_weak_retain(b);
             let st = state();
             st.roots.push(b);
-            if st.roots.len % PURGE_EVERY == 0 && !st.collecting {
+            if st.roots.len >= st.look && !st.collecting {
                 run(Run::Purge);
             }
             if st.roots.len >= st.limit && !st.collecting {

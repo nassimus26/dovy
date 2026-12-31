@@ -479,6 +479,9 @@ pub struct Hir {
     /// What each private function was found to say of its result, place 0,
     /// and of its parameters, from place 1 (32.6).
     pub(crate) inferred: std::collections::HashMap<FuncId, check::prove::Form>,
+    /// Those of them whose body reads the value of a `const`, which another
+    /// build may change.
+    pub(crate) by_const: std::collections::HashSet<FuncId>,
     /// Per extended class: the function that computes its fields for a
     /// subclass's constructor, and the value type that holds them.
     pub parent_inits: std::collections::HashMap<AdtId, (FuncId, AdtId)>,
@@ -3025,6 +3028,8 @@ fn after_bodies(cx: &mut collect::Cx, all: &[Parse], diags: &mut Vec<Diagnostic>
     // What generic code hands to other fibers (chapter 11.5).
     if diags.is_empty() {
         sharing::check(&cx.hir, diags);
+    } else {
+        sharing::late(&cx.hir, diags);
     }
     // Ambient values and child modifiers of Dovy-UI (spec 30.11).
     if diags.is_empty() {

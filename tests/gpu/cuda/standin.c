@@ -18,6 +18,12 @@
 // Like the driver it takes calls from any thread, one at a time: its one
 // queue is shared by every context, in the order of the launches.
 //
+// `DOVY_STANDIN_GPUS=n` makes it a machine with `n` GPUs. A context is one
+// GPU's, and memory is that of the context it was asked in: a kernel given
+// another GPU's memory is refused at its launch, and so is a copy whose side
+// is not where it says, which a real machine would answer with a fault or
+// with wrong numbers.
+//
 // It is HIP and rocBLAS as well (`DOVY_HIP_LIBRARY`,
 // `DOVY_ROCBLAS_LIBRARY`), a gfx90a GPU: a module is then one of the
 // kernel's AMD code objects, the one for that architecture.
@@ -143,8 +149,41 @@ static void put(Launch *l) {
     pthread_mutex_unlock(&queue);
 }
 
+/* The GPUs, and the memory of each. */
+enum { GPUS = 8 };
+static int gpus(void) {
+    const char *n = getenv("DOVY_STANDIN_GPUS");
+    int k = n ? atoi(n) : 1;
+    return k < 0 ? 0 : k > GPUS ? GPUS : k;
+}
+static __thread int here = 1; /* the current context: its GPU, plus one */
+typedef struct Block { uint64_t at; size_t n; int gpu; struct Block *next; } Block;
+static Block *blocks;
+static pthread_mutex_t memory = PTHREAD_MUTEX_INITIALIZER;
+
+/* The GPU, plus one, whose memory `p` is in; 0 for none. */
+static int gpu_of(uint64_t p) {
+    int gpu = 0;
+    pthread_mutex_lock(&memory);
+    for (Block *b = blocks; b && !gpu; b = b->next)
+        if (p >= b->at && p < b->at + b->n) gpu = b->gpu;
+    pthread_mutex_unlock(&memory);
+    return gpu;
+}
+static int elsewhere(const char *what, uint64_t p) {
+    int gpu = gpu_of(p);
+    if (!gpu || gpu == here) return 0;
+    fprintf(stderr, "stand-in CUDA: %s on GPU %d with memory of GPU %d\n", what, here - 1, gpu - 1);
+    return 1;
+}
+
 int cuInit(unsigned flags) { (void)flags; return OK; }
-int cuDeviceGet(int *device, int ordinal) { *device = ordinal; return ordinal == 0 ? OK : INVALID_VALUE; }
+int cuDeviceGet(int *device, int ordinal) { *device = ordinal; return ordinal >= 0 && ordinal < gpus() ? OK : INVALID_VALUE; }
+int cuDeviceGetCount(int *n) { *n = gpus(); return OK; }
+int cuDeviceGetUuid(void *uuid, int device) {
+    for (int i = 0; i < 16; i++) ((unsigned char *)uuid)[i] = (unsigned char)(16 * device + i);
+    return OK;
+}
 int cuDeviceGetName(char *name, int len, int device) {
     (void)device;
     snprintf(name, (size_t)len, "CUDA stand-in");
@@ -155,8 +194,18 @@ int cuDeviceGetAttribute(int *v, int attribute, int device) {
     *v = attribute == 75 ? 9 : 0; /* sm_90 */
     return OK;
 }
-int cuCtxCreate_v2(void **context, unsigned flags, int device) { (void)flags; (void)device; *context = (void *)1; return OK; }
-int cuCtxSetCurrent(void *context) { return context == (void *)1 ? OK : INVALID_VALUE; }
+int cuCtxCreate_v2(void **context, unsigned flags, int device) {
+    (void)flags;
+    here = device + 1;
+    *context = (void *)(intptr_t)here;
+    return OK;
+}
+int cuCtxSetCurrent(void *context) {
+    int gpu = (int)(intptr_t)context;
+    if (gpu < 1 || gpu > gpus()) return INVALID_VALUE;
+    here = gpu;
+    return OK;
+}
 int cuCtxSynchronize(void) {
     pthread_mutex_lock(&queue);
     drain();
@@ -189,24 +238,45 @@ int cuMemAlloc_v2(uint64_t *p, size_t n) {
     memcpy(at, &n, sizeof n);
     memset(at + 64, 0xA5, n);
     *p = (uint64_t)(uintptr_t)(at + 64);
+    Block *b = malloc(sizeof *b);
+    pthread_mutex_lock(&memory);
+    *b = (Block){*p, n, here, blocks};
+    blocks = b;
+    pthread_mutex_unlock(&memory);
     return OK;
 }
 int cuMemFree_v2(uint64_t p) {
     char *at = (char *)(uintptr_t)p - 64;
     size_t n;
+    if (elsewhere("cuMemFree", p)) return INVALID_VALUE;
+    /* The memory is never given back, so no later block has its address. */
     /* The driver does not wait: what still runs finds the memory gone. */
     memcpy(&n, at, sizeof n);
     memset(at + 64, 0x5A, n);
     return OK;
 }
 int cuMemcpyHtoD_v2(uint64_t to, const void *from, size_t n) {
+    if (elsewhere("cuMemcpyHtoD", to)) return INVALID_VALUE;
     pthread_mutex_lock(&queue);
     drain();
     memcpy((void *)(uintptr_t)to, from, n);
     pthread_mutex_unlock(&queue);
     return OK;
 }
+static int across(uint64_t to, uint64_t from, size_t n) {
+    pthread_mutex_lock(&queue);
+    drain();
+    memcpy((void *)(uintptr_t)to, (void *)(uintptr_t)from, n);
+    pthread_mutex_unlock(&queue);
+    if (getenv("DOVY_CUDA_LOG")) fprintf(stderr, "stand-in CUDA: %zu bytes from GPU %d to GPU %d\n", n, gpu_of(from) - 1, gpu_of(to) - 1);
+    return OK;
+}
+int cuMemcpyPeer(uint64_t to, void *into, uint64_t from, void *of, size_t n) {
+    if (gpu_of(to) != (int)(intptr_t)into || gpu_of(from) != (int)(intptr_t)of || getenv("DOVY_STANDIN_NO_PEER")) return INVALID_VALUE;
+    return across(to, from, n);
+}
 int cuMemcpyDtoH_v2(void *to, uint64_t from, size_t n) {
+    if (elsewhere("cuMemcpyDtoH", from)) return INVALID_VALUE;
     pthread_mutex_lock(&queue);
     drain();
     memcpy(to, (void *)(uintptr_t)from, n);
@@ -214,6 +284,7 @@ int cuMemcpyDtoH_v2(void *to, uint64_t from, size_t n) {
     return OK;
 }
 int cuMemsetD8_v2(uint64_t to, unsigned char v, size_t n) {
+    if (elsewhere("cuMemsetD8", to)) return INVALID_VALUE;
     pthread_mutex_lock(&queue);
     drain();
     memset((void *)(uintptr_t)to, v, n);
@@ -228,6 +299,12 @@ int cuLaunchKernel(void *f, unsigned gx, unsigned gy, unsigned gz, unsigned bx, 
     size_t size[MOST];
     int n = sizes(f, size);
     if (n < 0) return NOT_FOUND;
+    for (int i = 0; i < n; i++)
+        for (size_t at = 0; at + 8 <= size[i]; at += 8) {
+            uint64_t word;
+            memcpy(&word, (char *)params[i] + at, 8);
+            if (elsewhere(f, word)) return INVALID_VALUE;
+        }
     Launch *l = calloc(1, sizeof *l);
     snprintf(l->name, sizeof l->name, "%s", (char *)f);
     l->blocks = gx;
@@ -247,6 +324,7 @@ int cublasSgemmStridedBatched(void *handle, int ta, int tb, int m, int n, int k,
                               long long na, const float *b, int ldb, long long nb, const float *beta, float *c, int ldc,
                               long long nc, int count) {
     if (handle != (void *)2 || m < 0 || n < 0 || k < 0 || lda < (ta ? k : m) || ldb < (tb ? n : k) || ldc < m) return 7;
+    if (elsewhere("cublas", (uintptr_t)a) || elsewhere("cublas", (uintptr_t)b) || elsewhere("cublas", (uintptr_t)c)) return 7;
     Gemm *g = malloc(sizeof *g);
     *g = (Gemm){ta, tb, m, n, k, count, *alpha, *beta, a, b, c, lda, ldb, ldc, na, nb, nc};
     Launch *l = calloc(1, sizeof *l);
@@ -260,6 +338,14 @@ int cublasSgemmStridedBatched(void *handle, int ta, int tb, int m, int n, int k,
 /* HIP, whose module API is CUDA's by other names. */
 int hipInit(unsigned flags) { return cuInit(flags); }
 int hipDeviceGet(int *device, int ordinal) { return cuDeviceGet(device, ordinal); }
+int hipGetDeviceCount(int *n) { return cuDeviceGetCount(n); }
+/* The digits themselves, as AMD's driver gives them. */
+int hipDeviceGetUuid(void *uuid, int device) {
+    char text[17];
+    snprintf(text, sizeof text, "%016x", 0xabc0 + device);
+    memcpy(uuid, text, 16);
+    return OK;
+}
 int hipDeviceGetName(char *name, int len, int device) { (void)device; snprintf(name, (size_t)len, "HIP stand-in"); return OK; }
 int hipDeviceGetAttribute(int *v, int attribute, int device) { (void)attribute; (void)device; *v = 0; return OK; }
 int hipCtxCreate(void **context, unsigned flags, int device) { return cuCtxCreate_v2(context, flags, device); }
@@ -284,6 +370,7 @@ int hipMalloc(uint64_t *p, size_t n) { return cuMemAlloc_v2(p, n); }
 int hipFree(uint64_t p) { return cuMemFree_v2(p); }
 int hipMemcpyHtoD(uint64_t to, const void *from, size_t n) { return cuMemcpyHtoD_v2(to, from, n); }
 int hipMemcpyDtoH(void *to, uint64_t from, size_t n) { return cuMemcpyDtoH_v2(to, from, n); }
+int hipMemcpyDtoD(uint64_t to, uint64_t from, size_t n) { return getenv("DOVY_STANDIN_NO_PEER") ? INVALID_VALUE : across(to, from, n); }
 int hipMemsetD8(uint64_t to, unsigned char v, size_t n) { return cuMemsetD8_v2(to, v, n); }
 int hipModuleLaunchKernel(void *f, unsigned gx, unsigned gy, unsigned gz, unsigned bx, unsigned by, unsigned bz,
                           unsigned shared, void *stream, void **params, void **extra) {

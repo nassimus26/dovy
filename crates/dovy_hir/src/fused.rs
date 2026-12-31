@@ -54,7 +54,8 @@ struct Graph {
     constants: Vec<String>,
     /// Each node with whether it is a tensor.
     nodes: Vec<(Op, bool)>,
-    result: usize,
+    /// One node for each tensor the function returns.
+    results: Vec<usize>,
 }
 
 /// Marked `@Fused`.
@@ -106,6 +107,22 @@ impl Reader {
         self.constants.push(text);
         let k = self.constants.len() - 1;
         self.push(Op::Constant(k), false)
+    }
+
+    /// The nodes of what the function returns: `count` tensors, in a tuple
+    /// when there are several.
+    fn results(&mut self, e: &SyntaxNode, count: usize) -> Result<Vec<usize>, Fail> {
+        if count == 1 {
+            return Ok(vec![self.expr(e)?]);
+        }
+        let parts: Vec<SyntaxNode> = e.children().collect();
+        if e.kind() != SyntaxKind::TUPLE_EXPR || parts.len() != count {
+            return Err((
+                e.text_range(),
+                format!("this @Fused function returns a tuple of {count} tensors, written `(a, b)`"),
+            ));
+        }
+        parts.iter().map(|p| self.expr(p)).collect()
     }
 
     fn expr(&mut self, e: &SyntaxNode) -> Result<usize, Fail> {
@@ -205,15 +222,24 @@ impl Reader {
     }
 }
 
+/// How many tensors of `elem` the type `ret` holds: itself, or a tuple of
+/// two or more.
+fn returned(ret: &str, elem: &str) -> Option<usize> {
+    let one = format!("Tensor<{elem}>");
+    if ret == one {
+        return Some(1);
+    }
+    let parts: Vec<&str> = ret.strip_prefix('(')?.strip_suffix(')')?.split(',').collect();
+    (parts.len() > 1 && parts.iter().all(|p| *p == one)).then_some(parts.len())
+}
+
 fn graph(f: &SyntaxNode) -> Result<Graph, Fail> {
     use SyntaxKind::*;
     let at = f.children().find(|c| c.kind() == NAME).map(|n| n.text_range()).unwrap_or(f.text_range());
     let name = name_of(f);
     let ret = f.children().find(|c| c.kind() == RET_TYPE).map(|r| squeezed(&r.text().to_string())).unwrap_or_default();
-    let elem = match ret.as_str() {
-        "Tensor<f32>" => "f32",
-        "Tensor<f64>" => "f64",
-        _ => return Err((at, "a @Fused function returns a `Tensor<f32>` or a `Tensor<f64>`".into())),
+    let Some((elem, count)) = ["f32", "f64"].into_iter().find_map(|e| Some((e, returned(&ret, e)?))) else {
+        return Err((at, "a @Fused function returns a `Tensor<f32>` or a `Tensor<f64>`, or a tuple of them".into()));
     };
     let mut reader = Reader { elem: elem.into(), names: HashMap::new(), constants: Vec::new(), nodes: Vec::new() };
     let (mut tensors, mut scalars, mut params) = (Vec::new(), Vec::new(), Vec::new());
@@ -248,7 +274,7 @@ fn graph(f: &SyntaxNode) -> Result<Graph, Fail> {
     let Some(body) = f.children().find(|c| c.kind() == FUN_BODY) else {
         return Err((at, "a @Fused function has a body".into()));
     };
-    let result = match body.children().next() {
+    let results = match body.children().next() {
         Some(block) if block.kind() == BLOCK => {
             let statements: Vec<SyntaxNode> = block.children().collect();
             let mut result = None;
@@ -271,17 +297,17 @@ fn graph(f: &SyntaxNode) -> Result<Graph, Fail> {
                         } else {
                             e
                         };
-                        result = Some(reader.expr(&e)?);
+                        result = Some(reader.results(&e, count)?);
                     }
                     _ => return Err((st.text_range(), ELEMENTWISE.into())),
                 }
             }
             result.ok_or((at, ELEMENTWISE.to_string()))?
         }
-        Some(e) => reader.expr(&e)?,
+        Some(e) => reader.results(&e, count)?,
         None => return Err((at, ELEMENTWISE.into())),
     };
-    if !reader.nodes[result].1 {
+    if results.iter().any(|r| !reader.nodes[*r].1) {
         return Err((at, "a @Fused function returns a tensor computed from its tensors".into()));
     }
     Ok(Graph {
@@ -293,7 +319,7 @@ fn graph(f: &SyntaxNode) -> Result<Graph, Fail> {
         params,
         constants: reader.constants,
         nodes: reader.nodes,
-        result,
+        results,
     })
 }
 
@@ -319,9 +345,18 @@ const DOVY_LOG1P_PRE: &str = "let @P_u: f32 = @X + 1.0";
 const DOVY_LOG1P_POST: &str = "let @P: f32 = if @P_u == 1.0 then @X else (if @X == __f32FromBits(2139095040) then @X else @P_l * (@X / (@P_u - 1.0)))";
 const MLIR_LOG1P_PRE: &str = "%@P_one1 = arith.constant 1.0 : f32\n%@P_u = arith.addf @X, %@P_one1 : f32";
 const MLIR_LOG1P_POST: &str = "%@P_um = arith.subf %@P_u, %@P_one1 : f32\n%@P_q = arith.divf @X, %@P_um : f32\n%@P_g = arith.mulf %@P_l, %@P_q : f32\n%@P_inf1 = arith.constant 0x7F800000 : f32\n%@P_isi1 = arith.cmpf oeq, @X, %@P_inf1 : f32\n%@P_g2 = arith.select %@P_isi1, @X, %@P_g : f32\n%@P_is1 = arith.cmpf oeq, %@P_u, %@P_one1 : f32\n%@P = arith.select %@P_is1, @X, %@P_g2 : f32";
+// `sin` and `cos` in `f64`, within 1 ulp once rounded: the argument less
+// the nearest multiple of pi/2, itself in two parts, then fdlibm's
+// polynomials of the rest. That holds below 2^28; for an argument beyond,
+// which a computation seldom has, the kernel says so (`@P_far`) and the
+// function runs its loop, where the C library reduces it.
+const DOVY_SIN: &str = "let @P_a: f32 = @X.abs()\nlet @P_far: Bool = @P_a >= __f32FromBits(1300234240) and @P_a < __f32FromBits(2139095040)\nlet @P_x: f64 = if @P_far then 0.0 else f64(@X)\nlet @P_t0: f64 = @P_x * __f64FromBits(4603909380684499075)\nlet @P_t: f64 = @P_t0 + __f64FromBits(4843621399236968448)\nlet @P_n: f64 = @P_t - __f64FromBits(4843621399236968448)\nlet @P_n1: f64 = @P_n * __f64FromBits(4609753056853098496)\nlet @P_r1: f64 = @P_x - @P_n1\nlet @P_n2: f64 = @P_n * __f64FromBits(4490388670374371939)\nlet @P_r: f64 = @P_r1 - @P_n2\nlet @P_z: f64 = @P_r * @P_r\nlet @P_s1: f64 = __f64FromBits(4523528857797215911) * @P_z\nlet @P_s2: f64 = @P_s1 + __f64FromBits(-4671920590191663244)\nlet @P_s3: f64 = @P_s2 * @P_z\nlet @P_s4: f64 = @P_s3 + __f64FromBits(4575957459108035506)\nlet @P_s5: f64 = @P_s4 * @P_z\nlet @P_s6: f64 = @P_s5 + __f64FromBits(-4628199217070101385)\nlet @P_s7: f64 = @P_s6 * @P_z\nlet @P_s8: f64 = @P_s7 * @P_r\nlet @P_s: f64 = @P_s8 + @P_r\nlet @P_c1: f64 = __f64FromBits(4537820015003324521) * @P_z\nlet @P_c2: f64 = @P_c1 + __f64FromBits(-4659325074521776601)\nlet @P_c3: f64 = @P_c2 * @P_z\nlet @P_c4: f64 = @P_c3 + __f64FromBits(4586165614292580930)\nlet @P_c5: f64 = @P_c4 * @P_z\nlet @P_c6: f64 = @P_c5 + __f64FromBits(-4620693217731649919)\nlet @P_c7: f64 = @P_c6 * @P_z\nlet @P_c: f64 = @P_c7 + __f64FromBits(4607182418800017408)\nlet @P_q: Int = __f64Bits(@P_t)\nlet @P_v: f64 = if @P_q & 1 == 0 then @P_s else @P_c\nlet @P_w: f64 = if @P_q & 2 == 0 then @P_v else -@P_v\nlet @P_f: f32 = f32(@P_w)\nlet @P: f32 = if @P_far then @X.sin() else (if @X == 0.0 then @X else @P_f)";
+const MLIR_SIN: &str = "%@P_kINV = arith.constant 0x3FE45F306DC9C883 : f64\n%@P_kMAG = arith.constant 0x4338000000000000 : f64\n%@P_kP1 = arith.constant 0x3FF921FB50000000 : f64\n%@P_kP2 = arith.constant 0x3E5110B4611A6263 : f64\n%@P_kS1 = arith.constant 0xBFC5555554CBAC77 : f64\n%@P_kS2 = arith.constant 0x3F811110896EFBB2 : f64\n%@P_kS3 = arith.constant 0xBF2A00F9E2CAE774 : f64\n%@P_kS4 = arith.constant 0x3EC6CD878C3B46A7 : f64\n%@P_kC0 = arith.constant 0xBFDFFFFFFD0C5E81 : f64\n%@P_kC1 = arith.constant 0x3FA55553E1053A42 : f64\n%@P_kC2 = arith.constant 0xBF56C087E80F1E27 : f64\n%@P_kC3 = arith.constant 0x3EF99342E0EE5069 : f64\n%@P_kONE = arith.constant 0x3FF0000000000000 : f64\n%@P_x = arith.extf @X : f32 to f64\n%@P_t0 = arith.mulf %@P_x, %@P_kINV : f64\n%@P_t = arith.addf %@P_t0, %@P_kMAG : f64\n%@P_n = arith.subf %@P_t, %@P_kMAG : f64\n%@P_n1 = arith.mulf %@P_n, %@P_kP1 : f64\n%@P_r1 = arith.subf %@P_x, %@P_n1 : f64\n%@P_n2 = arith.mulf %@P_n, %@P_kP2 : f64\n%@P_r = arith.subf %@P_r1, %@P_n2 : f64\n%@P_z = arith.mulf %@P_r, %@P_r : f64\n%@P_s1 = arith.mulf %@P_kS4, %@P_z : f64\n%@P_s2 = arith.addf %@P_s1, %@P_kS3 : f64\n%@P_s3 = arith.mulf %@P_s2, %@P_z : f64\n%@P_s4 = arith.addf %@P_s3, %@P_kS2 : f64\n%@P_s5 = arith.mulf %@P_s4, %@P_z : f64\n%@P_s6 = arith.addf %@P_s5, %@P_kS1 : f64\n%@P_s7 = arith.mulf %@P_s6, %@P_z : f64\n%@P_s8 = arith.mulf %@P_s7, %@P_r : f64\n%@P_s = arith.addf %@P_s8, %@P_r : f64\n%@P_c1 = arith.mulf %@P_kC3, %@P_z : f64\n%@P_c2 = arith.addf %@P_c1, %@P_kC2 : f64\n%@P_c3 = arith.mulf %@P_c2, %@P_z : f64\n%@P_c4 = arith.addf %@P_c3, %@P_kC1 : f64\n%@P_c5 = arith.mulf %@P_c4, %@P_z : f64\n%@P_c6 = arith.addf %@P_c5, %@P_kC0 : f64\n%@P_c7 = arith.mulf %@P_c6, %@P_z : f64\n%@P_c = arith.addf %@P_c7, %@P_kONE : f64\n%@P_i1 = arith.constant 1 : i64\n%@P_i2 = arith.constant 2 : i64\n%@P_i0 = arith.constant 0 : i64\n%@P_q0 = arith.bitcast %@P_t : f64 to i64\n%@P_o = arith.andi %@P_q0, %@P_i1 : i64\n%@P_oc = arith.cmpi eq, %@P_o, %@P_i0 : i64\n%@P_v = arith.select %@P_oc, %@P_s, %@P_c : f64\n%@P_g = arith.andi %@P_q0, %@P_i2 : i64\n%@P_gc = arith.cmpi eq, %@P_g, %@P_i0 : i64\n%@P_nv = arith.negf %@P_v : f64\n%@P_w = arith.select %@P_gc, %@P_v, %@P_nv : f64\n%@P_f = arith.truncf %@P_w : f64 to f32\n%@P_zero = arith.constant 0.0 : f32\n%@P_isz = arith.cmpf oeq, @X, %@P_zero : f32\n%@P = arith.select %@P_isz, @X, %@P_f : f32\n%@P_a = llvm.intr.fabs(@X) : (f32) -> f32\n%@P_lim = arith.constant 0x4D800000 : f32\n%@P_inf = arith.constant 0x7F800000 : f32\n%@P_f1 = arith.cmpf oge, %@P_a, %@P_lim : f32\n%@P_f2 = arith.cmpf olt, %@P_a, %@P_inf : f32\n%@P_far = arith.andi %@P_f1, %@P_f2 : i1";
+const DOVY_COS: &str = "let @P_a: f32 = @X.abs()\nlet @P_far: Bool = @P_a >= __f32FromBits(1300234240) and @P_a < __f32FromBits(2139095040)\nlet @P_x: f64 = if @P_far then 0.0 else f64(@X)\nlet @P_t0: f64 = @P_x * __f64FromBits(4603909380684499075)\nlet @P_t: f64 = @P_t0 + __f64FromBits(4843621399236968448)\nlet @P_n: f64 = @P_t - __f64FromBits(4843621399236968448)\nlet @P_n1: f64 = @P_n * __f64FromBits(4609753056853098496)\nlet @P_r1: f64 = @P_x - @P_n1\nlet @P_n2: f64 = @P_n * __f64FromBits(4490388670374371939)\nlet @P_r: f64 = @P_r1 - @P_n2\nlet @P_z: f64 = @P_r * @P_r\nlet @P_s1: f64 = __f64FromBits(4523528857797215911) * @P_z\nlet @P_s2: f64 = @P_s1 + __f64FromBits(-4671920590191663244)\nlet @P_s3: f64 = @P_s2 * @P_z\nlet @P_s4: f64 = @P_s3 + __f64FromBits(4575957459108035506)\nlet @P_s5: f64 = @P_s4 * @P_z\nlet @P_s6: f64 = @P_s5 + __f64FromBits(-4628199217070101385)\nlet @P_s7: f64 = @P_s6 * @P_z\nlet @P_s8: f64 = @P_s7 * @P_r\nlet @P_s: f64 = @P_s8 + @P_r\nlet @P_c1: f64 = __f64FromBits(4537820015003324521) * @P_z\nlet @P_c2: f64 = @P_c1 + __f64FromBits(-4659325074521776601)\nlet @P_c3: f64 = @P_c2 * @P_z\nlet @P_c4: f64 = @P_c3 + __f64FromBits(4586165614292580930)\nlet @P_c5: f64 = @P_c4 * @P_z\nlet @P_c6: f64 = @P_c5 + __f64FromBits(-4620693217731649919)\nlet @P_c7: f64 = @P_c6 * @P_z\nlet @P_c: f64 = @P_c7 + __f64FromBits(4607182418800017408)\nlet @P_q: Int = __f64Bits(@P_t) + 1\nlet @P_v: f64 = if @P_q & 1 == 0 then @P_s else @P_c\nlet @P_w: f64 = if @P_q & 2 == 0 then @P_v else -@P_v\nlet @P_f: f32 = f32(@P_w)\nlet @P: f32 = if @P_far then @X.cos() else @P_f";
+const MLIR_COS: &str = "%@P_kINV = arith.constant 0x3FE45F306DC9C883 : f64\n%@P_kMAG = arith.constant 0x4338000000000000 : f64\n%@P_kP1 = arith.constant 0x3FF921FB50000000 : f64\n%@P_kP2 = arith.constant 0x3E5110B4611A6263 : f64\n%@P_kS1 = arith.constant 0xBFC5555554CBAC77 : f64\n%@P_kS2 = arith.constant 0x3F811110896EFBB2 : f64\n%@P_kS3 = arith.constant 0xBF2A00F9E2CAE774 : f64\n%@P_kS4 = arith.constant 0x3EC6CD878C3B46A7 : f64\n%@P_kC0 = arith.constant 0xBFDFFFFFFD0C5E81 : f64\n%@P_kC1 = arith.constant 0x3FA55553E1053A42 : f64\n%@P_kC2 = arith.constant 0xBF56C087E80F1E27 : f64\n%@P_kC3 = arith.constant 0x3EF99342E0EE5069 : f64\n%@P_kONE = arith.constant 0x3FF0000000000000 : f64\n%@P_x = arith.extf @X : f32 to f64\n%@P_t0 = arith.mulf %@P_x, %@P_kINV : f64\n%@P_t = arith.addf %@P_t0, %@P_kMAG : f64\n%@P_n = arith.subf %@P_t, %@P_kMAG : f64\n%@P_n1 = arith.mulf %@P_n, %@P_kP1 : f64\n%@P_r1 = arith.subf %@P_x, %@P_n1 : f64\n%@P_n2 = arith.mulf %@P_n, %@P_kP2 : f64\n%@P_r = arith.subf %@P_r1, %@P_n2 : f64\n%@P_z = arith.mulf %@P_r, %@P_r : f64\n%@P_s1 = arith.mulf %@P_kS4, %@P_z : f64\n%@P_s2 = arith.addf %@P_s1, %@P_kS3 : f64\n%@P_s3 = arith.mulf %@P_s2, %@P_z : f64\n%@P_s4 = arith.addf %@P_s3, %@P_kS2 : f64\n%@P_s5 = arith.mulf %@P_s4, %@P_z : f64\n%@P_s6 = arith.addf %@P_s5, %@P_kS1 : f64\n%@P_s7 = arith.mulf %@P_s6, %@P_z : f64\n%@P_s8 = arith.mulf %@P_s7, %@P_r : f64\n%@P_s = arith.addf %@P_s8, %@P_r : f64\n%@P_c1 = arith.mulf %@P_kC3, %@P_z : f64\n%@P_c2 = arith.addf %@P_c1, %@P_kC2 : f64\n%@P_c3 = arith.mulf %@P_c2, %@P_z : f64\n%@P_c4 = arith.addf %@P_c3, %@P_kC1 : f64\n%@P_c5 = arith.mulf %@P_c4, %@P_z : f64\n%@P_c6 = arith.addf %@P_c5, %@P_kC0 : f64\n%@P_c7 = arith.mulf %@P_c6, %@P_z : f64\n%@P_c = arith.addf %@P_c7, %@P_kONE : f64\n%@P_i1 = arith.constant 1 : i64\n%@P_i2 = arith.constant 2 : i64\n%@P_i0 = arith.constant 0 : i64\n%@P_q0 = arith.bitcast %@P_t : f64 to i64\n%@P_q = arith.addi %@P_q0, %@P_i1 : i64\n%@P_o = arith.andi %@P_q, %@P_i1 : i64\n%@P_oc = arith.cmpi eq, %@P_o, %@P_i0 : i64\n%@P_v = arith.select %@P_oc, %@P_s, %@P_c : f64\n%@P_g = arith.andi %@P_q, %@P_i2 : i64\n%@P_gc = arith.cmpi eq, %@P_g, %@P_i0 : i64\n%@P_nv = arith.negf %@P_v : f64\n%@P_w = arith.select %@P_gc, %@P_v, %@P_nv : f64\n%@P = arith.truncf %@P_w : f64 to f32\n%@P_a = llvm.intr.fabs(@X) : (f32) -> f32\n%@P_lim = arith.constant 0x4D800000 : f32\n%@P_inf = arith.constant 0x7F800000 : f32\n%@P_f1 = arith.cmpf oge, %@P_a, %@P_lim : f32\n%@P_f2 = arith.cmpf olt, %@P_a, %@P_inf : f32\n%@P_far = arith.andi %@P_f1, %@P_f2 : i1";
 
 /// The lines computing `f(x)` into `p` by the templates above, in Dovy
-/// or in MLIR, for `f` `exp`, `tanh`, `log` or `log1p`.
+/// or in MLIR, for `f` `exp`, `tanh`, `log`, `log1p`, `sin` or `cos`.
 fn polynomial(f: &str, x: &str, p: &str, mlir: bool) -> String {
     let fill = |t: &str, p: &str, x: &str| t.replace("@P", p).replace("@X", x);
     let pick = |dovy: &'static str, mlir_form: &'static str| if mlir { mlir_form } else { dovy };
@@ -329,6 +364,8 @@ fn polynomial(f: &str, x: &str, p: &str, mlir: bool) -> String {
     match f {
         "exp" => fill(pick(DOVY_EXP, MLIR_EXP), p, x),
         "log" => fill(pick(DOVY_LOG, MLIR_LOG), p, x),
+        "sin" => fill(pick(DOVY_SIN, MLIR_SIN), p, x),
+        "cos" => fill(pick(DOVY_COS, MLIR_COS), p, x),
         "tanh" => [
             fill(pick(DOVY_TANH_PRE, MLIR_TANH_PRE), p, x),
             fill(pick(DOVY_EXP, MLIR_EXP), &format!("{p}_e"), &inner("_m")),
@@ -345,6 +382,24 @@ fn polynomial(f: &str, x: &str, p: &str, mlir: bool) -> String {
 }
 
 impl Graph {
+    /// What tells the results of a function of several apart in names.
+    fn suffixes(&self) -> Vec<String> {
+        let n = self.results.len();
+        (0..n).map(|i| if n == 1 { String::new() } else { i.to_string() }).collect()
+    }
+
+    /// `name` for each result: itself, or a tuple of them.
+    fn tuple(&self, name: impl Fn(&str) -> String) -> String {
+        let all: Vec<String> = self.suffixes().iter().map(|s| name(s)).collect();
+        if all.len() == 1 { all.concat() } else { format!("({})", all.join(", ")) }
+    }
+
+    /// The nodes whose kernel form says when an argument is beyond its reach.
+    fn reaching(&self) -> Vec<usize> {
+        let trig = |i: &usize| self.elem == "f32" && matches!(self.nodes[*i].0, Op::Unary("sin" | "cos", _));
+        (0..self.nodes.len()).filter(trig).collect()
+    }
+
     /// The Dovy name of a node's value inside the loop.
     fn value(&self, i: usize) -> String {
         match self.nodes[i].0 {
@@ -373,7 +428,12 @@ impl Graph {
             let _ = writeln!(o, "    let __k{k}: {elem} = {c}");
         }
         let _ = writeln!(o, "    if __n > 0 and unsafe {{ {name}__fusedReady() }} == 1 {{");
-        let _ = writeln!(o, "        let __out = __t0.zerosLike()");
+        for s in self.suffixes() {
+            let _ = writeln!(o, "        let __out{s} = __t0.zerosLike()");
+        }
+        if !self.reaching().is_empty() {
+            let _ = writeln!(o, "        var __far = 0");
+        }
         let _ = writeln!(o, "        unsafe {{");
         let mut args = Vec::new();
         for i in 0..self.tensors.len() {
@@ -382,22 +442,35 @@ impl Graph {
         }
         args.extend(self.scalars.iter().cloned());
         args.extend((0..self.constants.len()).map(|k| format!("__k{k}")));
-        let _ = writeln!(o, "            let __po = __bufferHold(__out.storage)");
-        args.push("__po, __po, __out.storageStart, __n, 1".into());
-        let _ = writeln!(o, "            {name}__fusedKernel({})", args.join(", "));
+        for s in self.suffixes() {
+            let _ = writeln!(o, "            let __po{s} = __bufferHold(__out{s}.storage)");
+            args.push(format!("__po{s}, __po{s}, __out{s}.storageStart, __n, 1"));
+        }
+        let far = !self.reaching().is_empty();
+        let kept = if far { "__far = " } else { "" };
+        let _ = writeln!(o, "            {kept}{name}__fusedKernel({})", args.join(", "));
         for i in 0..self.tensors.len() {
             let _ = writeln!(o, "            __bufferRelease(__p{i})");
         }
-        let _ = writeln!(o, "            __bufferRelease(__po)");
+        for s in self.suffixes() {
+            let _ = writeln!(o, "            __bufferRelease(__po{s})");
+        }
         let _ = writeln!(o, "        }}");
-        let _ = writeln!(o, "        return __out");
+        let outs = self.tuple(|s| format!("__out{s}"));
+        if far {
+            let _ = writeln!(o, "        if __far == 0 {{\n            return {outs}\n        }}");
+        } else {
+            let _ = writeln!(o, "        return {outs}");
+        }
         let _ = writeln!(o, "    }}");
         for i in 0..self.tensors.len() {
             let _ = writeln!(o, "    let __s{i} = __t{i}.storage");
             let _ = writeln!(o, "    let __o{i} = __t{i}.storageStart");
         }
-        let _ = writeln!(o, "    var __values: List<{elem}> = []");
-        let _ = writeln!(o, "    __values.reserve(__n)");
+        for s in self.suffixes() {
+            let _ = writeln!(o, "    var __values{s}: List<{elem}> = []");
+            let _ = writeln!(o, "    __values{s}.reserve(__n)");
+        }
         let _ = writeln!(o, "    for __i in 0..<__n {{");
         for i in 0..self.tensors.len() {
             let _ = writeln!(o, "        let __e{i} = __s{i}[__o{i} + __i]");
@@ -410,7 +483,7 @@ impl Graph {
                     let v = self.value(a);
                     format!("if {v} > 0.0 then {v} else 0.0")
                 }
-                Op::Unary(f @ ("exp" | "tanh" | "log" | "log1p"), a) if elem == "f32" => {
+                Op::Unary(f @ ("exp" | "tanh" | "log" | "log1p" | "sin" | "cos"), a) if elem == "f32" => {
                     for line in polynomial(f, &self.value(a), &format!("__v{i}"), false).lines() {
                         let _ = writeln!(o, "        {line}");
                     }
@@ -421,9 +494,11 @@ impl Graph {
             };
             let _ = writeln!(o, "        let __v{i}: {elem} = {text}");
         }
-        let _ = writeln!(o, "        __values.add({})", self.value(self.result));
+        for (s, r) in self.suffixes().iter().zip(&self.results) {
+            let _ = writeln!(o, "        __values{s}.add({})", self.value(*r));
+        }
         let _ = writeln!(o, "    }}");
-        let _ = writeln!(o, "    return __t0.withValues(__values)");
+        let _ = writeln!(o, "    return {}", self.tuple(|s| format!("__t0.withValues(__values{s})")));
         o.push('}');
         o
     }
@@ -438,10 +513,11 @@ impl Graph {
         }
         params.extend((0..self.scalars.len()).map(|i| format!("x{i}: {elem}")));
         params.extend((0..self.constants.len()).map(|i| format!("k{i}: {elem}")));
-        params.push(buffer("r"));
+        params.extend(self.suffixes().iter().map(|s| buffer(&format!("r{s}"))));
         format!(
-            "\n@Foreign(\"{symbol}_ready\")\nunsafe fun {name}__fusedReady(): Int\n\n@Foreign(\"{symbol}_kernel\")\nunsafe fun {name}__fusedKernel({}): Unit\n",
-            params.join(", ")
+            "\n@Foreign(\"{symbol}_ready\")\nunsafe fun {name}__fusedReady(): Int\n\n@Foreign(\"{symbol}_kernel\")\nunsafe fun {name}__fusedKernel({}): {}\n",
+            params.join(", "),
+            if self.reaching().is_empty() { "Unit" } else { "Int" }
         )
     }
 
@@ -460,7 +536,8 @@ impl Graph {
         params.extend((0..self.scalars.len()).map(|s| format!("%x{s}: {elem}")));
         params.extend((0..self.constants.len()).map(|k| format!("%k{k}: {elem}")));
         let mut o = format!("// `{}` read as a graph of whole-tensor operations.\n", self.name);
-        let _ = writeln!(o, "func.func @{}({}) -> {ty} {{", self.symbol, params.join(", "));
+        let gives = self.tuple(|_| ty.clone());
+        let _ = writeln!(o, "func.func @{}({}) -> {gives} {{", self.symbol, params.join(", "));
         for (i, (op, tensor)) in self.nodes.iter().enumerate() {
             let (opname, args) = match *op {
                 Op::Binary(sym, a, b) => {
@@ -483,7 +560,8 @@ impl Graph {
                 args.iter().map(|a| ty_of(*a)).collect::<Vec<_>>().join(", ")
             );
         }
-        let _ = writeln!(o, "  return {} : {ty}\n}}", name(self.result));
+        let results: Vec<String> = self.results.iter().map(|r| name(*r)).collect();
+        let _ = writeln!(o, "  return {} : {}\n}}", results.join(", "), vec![ty.as_str(); results.len()].join(", "));
         o
     }
 
@@ -501,22 +579,46 @@ impl Graph {
         let mut params: Vec<String> = (0..n).map(|t| format!("%t{t}: {mem}")).collect();
         params.extend((0..self.scalars.len()).map(|s| format!("%x{s}: {elem}")));
         params.extend((0..self.constants.len()).map(|k| format!("%k{k}: {elem}")));
-        params.push(format!("%r: {mem}"));
+        let mut outs: Vec<String> = self.suffixes().iter().map(|s| format!("%r{s}")).collect();
+        let mut out_types = vec![mem.as_str(); outs.len()];
+        params.extend(outs.iter().map(|r| format!("{r}: {mem}")));
         let mut o = String::from("#map = affine_map<(d0) -> (d0)>\n");
-        let _ = writeln!(o, "func.func @{}_kernel({}) {{", self.symbol, params.join(", "));
+        let reaching = self.reaching();
+        let far = !reaching.is_empty();
+        if far {
+            o.push_str("#one = affine_map<(d0) -> ()>\n");
+        }
+        let gives = if far { " -> i64" } else { "" };
+        let _ = writeln!(o, "func.func @{}_kernel({}){gives} {{", self.symbol, params.join(", "));
+        if far {
+            // Whether an argument was beyond the reach of `sin` and `cos`.
+            o.push_str("  %none = arith.constant 0 : i32\n  %far = memref.alloca() : memref<i32>\n");
+            o.push_str("  memref.store %none, %far[] : memref<i32>\n");
+            outs.push("%far".into());
+            out_types.push("memref<i32>");
+        }
         let _ = writeln!(
             o,
-            "  linalg.generic {{indexing_maps = [{}], iterator_types = [\"parallel\"]}}",
-            vec!["#map"; n + 1].join(", ")
+            "  linalg.generic {{indexing_maps = [{}{}], iterator_types = [\"{}\"]}}",
+            vec!["#map"; n + self.results.len()].join(", "),
+            if far { ", #one" } else { "" },
+            if far { "reduction" } else { "parallel" }
         );
         let _ = writeln!(
             o,
-            "      ins({} : {}) outs(%r : {mem}) {{",
+            "      ins({} : {}) outs({} : {}) {{",
             (0..n).map(|t| format!("%t{t}")).collect::<Vec<_>>().join(", "),
-            vec![mem.as_str(); n].join(", ")
+            vec![mem.as_str(); n].join(", "),
+            outs.join(", "),
+            out_types.join(", ")
         );
         let block: Vec<String> = (0..n).map(|t| format!("%e{t}: {elem}")).collect();
-        let _ = writeln!(o, "  ^bb0({}, %out: {elem}):", block.join(", "));
+        let mut block = block;
+        block.extend(self.suffixes().iter().map(|s| format!("%out{s}: {elem}")));
+        if far {
+            block.push("%f0: i32".into());
+        }
+        let _ = writeln!(o, "  ^bb0({}):", block.join(", "));
         let mut called: Vec<String> = Vec::new();
         for (i, (op, _)) in self.nodes.iter().enumerate() {
             match *op {
@@ -541,7 +643,7 @@ impl Graph {
                     let f = if f == "abs" { "fabs" } else { f };
                     let _ = writeln!(o, "    %v{i} = llvm.intr.{f}({}) : ({elem}) -> {elem}", name(a));
                 }
-                Op::Unary(f @ ("exp" | "tanh" | "log" | "log1p"), a) if elem == "f32" => {
+                Op::Unary(f @ ("exp" | "tanh" | "log" | "log1p" | "sin" | "cos"), a) if elem == "f32" => {
                     for line in polynomial(f, &name(a), &format!("v{i}"), true).lines() {
                         let _ = writeln!(o, "    {line}");
                     }
@@ -557,7 +659,23 @@ impl Graph {
                 _ => {}
             }
         }
-        let _ = writeln!(o, "    linalg.yield {} : {elem}\n  }}\n  return\n}}", name(self.result));
+        for (at, i) in reaching.iter().enumerate() {
+            let _ = writeln!(o, "    %v{i}_far32 = arith.extui %v{i}_far : i1 to i32");
+            let _ = writeln!(o, "    %f{} = arith.ori %f{at}, %v{i}_far32 : i32", at + 1);
+        }
+        let mut yielded: Vec<String> = self.results.iter().map(|r| name(*r)).collect();
+        let mut types = vec![elem.as_str(); yielded.len()];
+        if far {
+            yielded.push(format!("%f{}", reaching.len()));
+            types.push("i32");
+        }
+        let _ = writeln!(o, "    linalg.yield {} : {}\n  }}", yielded.join(", "), types.join(", "));
+        if far {
+            o.push_str("  %told = memref.load %far[] : memref<i32>\n  %said = arith.extui %told : i32 to i64\n");
+            o.push_str("  return %said : i64\n}\n");
+        } else {
+            o.push_str("  return\n}\n");
+        }
         for c in &called {
             let _ = writeln!(o, "func.func private @{c}({elem}) -> {elem}");
         }
