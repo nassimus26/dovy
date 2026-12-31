@@ -273,6 +273,10 @@
 <li><strong>Lists of numbers written in the program.</strong> <code>const T: List&lt;Int&gt; = [3, 1, 4]</code>, or such a list in a <code>let</code> or as the argument of a function, is part of the program's constant data: reading it makes nothing, so <code>T[i]</code> in a loop costs one load.<details class="more"><summary>Read more</summary>
 <p>The first change of a variable that holds it makes a copy, as for any shared list.</p>
 </details></li>
+<li><strong>Empty lists.</strong> Every empty list has a block in memory: one constant block, which all of them share and nothing changes.<details class="more"><summary>Read more</summary>
+<p>Reading an element or the count of a list therefore never tests first whether the list has a block; the check of the index is one comparison with the count.</p>
+<p>On targets with 32-bit addresses an empty list has no block, and that test stays.</p>
+</details></li>
 <li><strong>A list that a loop goes through.</strong> <code>for x in list</code> and <code>for x in rows[i]</code> count no reference to the list or the row while the loop leaves the variable that has it as it is: a local variable that no lambda captures, <code>self</code> in a <code>mut fun</code>, an <code>inout</code> parameter, or a field of a value in one of these.<details class="more"><summary>Read more</summary>
 <p>The loop may read the list (<code>list[j]</code>, <code>list.contains(x)</code>) and change other variables and other fields. A loop that changes the list goes through it as it was when it started, as any <code>for</code> does.</p>
 </details></li>
