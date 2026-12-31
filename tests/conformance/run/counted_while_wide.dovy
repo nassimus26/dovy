@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `while j < whole { ..; j += 4 }` over vectors, and by two places over
+// elements: which places are read and written is tested once before the
+// loop, by its last turn. Every length, bound and start gives what a test at
+// each place would, a failure included (chapter 27.4).
+
+fun sum4(a: List<Int>, from: Int, whole: Int): Int {
+    var s: Simd<Int, 4> = Simd.splat(0)
+    var j = from
+    while j < whole {
+        s = s + Simd.load(a, j)
+        j += 4
+    }
+    return s.sum() * 1000 + j
+}
+fun unrolled(a: List<Int>, whole: Int): Int {
+    var s = 0
+    var j = 0
+    while j < whole {
+        s += a[j] + a[j + 1] * 2
+        j += 2
+    }
+    return s
+}
+fun upTo(a: List<Int>, last: Int): Int {
+    var s = 0
+    var j = 0
+    while j <= last {
+        s += a[j] + a[j + 1] * 3
+        j += 2
+    }
+    return s * 100 + j
+}
+fun rows(m: List<List<Int>>, r: Int, whole: Int): Int {
+    var s = 0
+    var j = 0
+    while j < whole {
+        s += m[r][j + 1]
+        j += 2
+    }
+    return s
+}
+fun put(a: inout List<Int>, whole: Int) {
+    var j = 0
+    while j < whole {
+        let v: Simd<Int, 4> = Simd.load(a, j)
+        a.store(j, v + v)
+        j += 4
+    }
+}
+fun doubled(a: List<Int>, whole: Int): Int {
+    var b = a
+    put(&b, whole)
+    return b.fold(0) { s, x -> s * 3 + x }
+}
+fun show(f: () -> Int): String = match catchFailure(f) {
+    Ok(n)  -> "$n"
+    Err(e) -> e.message
+}
+fun main() {
+    for n in [0, 1, 3, 4, 7, 8] {
+        let a = List.generate(n) { it + 1 }
+        for from in [-1, 0, 1, 4] {
+            for whole in [-3, 0, 1, 4, 5, 8, 9] {
+                print("$n $from $whole ${show { sum4(a, from, whole) }}")
+            }
+        }
+        for whole in -2..9 {
+            print(
+                "$n $whole ${show { unrolled(a, whole) }} ${show { upTo(a, whole) }} ${show { rows([a, []], 0, whole) }} ${show { rows([a], 1, whole) }}",
+            )
+            print(show { doubled(a, whole) })
+        }
+    }
+    let a = List.generate(8) { it }
+    print(show { sum4(a, 9223372036854775800, 9223372036854775807) })
+    print(show { sum4(a, -9223372036854775807, -9223372036854775800) })
+}

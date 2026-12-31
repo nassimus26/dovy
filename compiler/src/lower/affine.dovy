@@ -1610,7 +1610,9 @@ extend FnLower {
             assign(last, Rvalue.Use(e))
         }
         let st = site(cond)
-        let begun = affineBegin(c.plan, i, last, false)
+        let twos = c.step > 1 and (c.step & (c.step - 1)) == 0
+        let hi = if wide and c.width < c.step and twos { lastTurn(i, last, c.step) } else { last }
+        let begun = affineBegin(c.plan, i, hi, false)
         var ok = begun.ok
         if wide {
             ok = compute(MTy.I8, Rvalue.Bin(BinOp.And, Num.Int(8, false), ok, inside.op, l.noSite()))
@@ -1636,6 +1638,23 @@ extend FnLower {
         }
         termTo(Terminator.Goto(done), done)
         self.endInPlace(restore)
+    }
+
+    // One past the value `i` has in the last turn of a loop that goes on by
+    // `step`, a power of two, while `i` is below `last`; `i` or less when
+    // it has no turn. In `while i < whole { ..; i += 4 }` the elements
+    // `i..<i + 4` of a list of `whole` are in range, though those from
+    // `whole - 1` on would not be. Both are far from the ends of `Int`.
+    fun lastTurn(i: Place, last: Place, step: Int): Place {
+        let num = Num.Int(64, true)
+        let s = l.noSite()
+        let past = compute(MTy.I64, Rvalue.Bin(BinOp.SubWrap, num, Operand.Copy(last), Operand.Copy(i), s))
+        let far = compute(MTy.I64, Rvalue.Bin(BinOp.SubWrap, num, past, intOp(1, MTy.I64), s))
+        let whole = compute(MTy.I64, Rvalue.Bin(BinOp.And, num, far, intOp(-step, MTy.I64), s))
+        let more = compute(MTy.I64, Rvalue.Bin(BinOp.AddWrap, num, whole, intOp(1, MTy.I64), s))
+        let hi = temp(MTy.I64)
+        assign(hi, Rvalue.Bin(BinOp.AddWrap, num, Operand.Copy(i), more, s))
+        return hi
     }
 }
 
