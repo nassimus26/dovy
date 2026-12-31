@@ -8,7 +8,7 @@
 // through a DXGI swapchain (gpu.dovy).
 
 @When(os = "windows")
-import ui.{Window, PointerShape, InputEvent, Key, KeyMods, Dropped, AmbientRoot, Device, PointerKind, FramePacer, refreshInterval, refreshRate}
+import ui.{Window, PointerShape, InputEvent, Key, KeyMods, Dropped, AmbientRoot, Device, PointerKind, Rect, FramePacer, refreshInterval, refreshRate}
 @When(os = "windows")
 import os
 @When(os = "windows")
@@ -33,10 +33,14 @@ internal shared class Inbox() {
         queue.add(m)
     }
 
-    internal fun take(): List<Message> {
-        let out = queue
-        queue = []
-        return out
+    // The messages of window `id`; those of the program's other windows
+    // wait for their own pumps.
+    internal fun take(id: Int): List<Message> {
+        let mine = queue.filter { it.hwnd == id }
+        if not mine.isEmpty {
+            queue = queue.filter { it.hwnd != id }
+        }
+        return mine
     }
 }
 
@@ -117,6 +121,7 @@ internal const HANDLED: List<u32> = [
     WM_IME_COMPOSITION,
     WM_IME_ENDCOMPOSITION,
     WM_DPICHANGED,
+    WM_DESTROY,
 ]
 
 // A window procedure, as Windows calls it.
@@ -153,8 +158,6 @@ pub class AppWindow(internal var ui: Window) {
     internal var hwnd: Ptr<Unit>? = null
     internal var msg: Ptr<u8>? = null
     internal var info: Ptr<u8>? = null
-    internal var pixels: Ptr<u8>? = null
-    internal var pixelBytes: Int = 0
     internal var drawnFrame: Int = -1
     // The GPU renderer, when it draws this window (gpu.dovy).
     internal var gpu: GpuFrames? = null
@@ -163,6 +166,17 @@ pub class AppWindow(internal var ui: Window) {
     internal var spaceKey: Bool = false
     /// Pixels per dp: 1 at 96 dpi, 1.5 at 144, 2 at 192.
     pub var scale: f32 = 1
+    // Drags out of the window and into it (dnd.dovy): the drag an element
+    // just started, the picture by the pointer, and how many ran and
+    // whether the last was taken.
+    internal var pinned: Bool = false
+    internal var pendingDrag: (Dropped, Rect)? = null
+    internal var ghost: Ptr<Unit>? = null
+    internal var dragsRun: Int = 0
+    internal var dragTaken: Bool = false
+    // Other programs' windows shown in this one (embed.dovy).
+    internal var natives: List<NativeView> = []
+    internal var embedded: Bool = false
     internal var lastBlink: Instant = Instant.now()
     internal var caretShown: Bool = true
     internal var lastTick: Instant = Instant.now()
@@ -183,21 +197,73 @@ pub class AppWindow(internal var ui: Window) {
         return if h == null then 0 else h.address
     }
 
+    /// Shows the window `window` (an HWND) of another program (a map, a
+    /// video, a web view) inside this window, over the element whose id is
+    /// `id`: kept at its place and size, hidden while the element is not
+    /// shown (30.6). False when there is no such window.
+    pub fun embedNative(window: Int, id: String): Bool {
+        let h = handleOf(window)
+        unsafe {
+            if window == 0 or hwnd == null or Int(IsWindow(h)) == 0 {
+                return false
+            }
+            let style = GetWindowLongPtrW(h, GWL_STYLE)
+            SetWindowLongPtrW(h, GWL_STYLE, (style & ~(OWN_FRAME | i64(WS_POPUP))) | i64(WS_CHILD) | i64(WS_CLIPSIBLINGS))
+            if SetParent(h, hwnd) == null {
+                SetWindowLongPtrW(h, GWL_STYLE, style)
+                return false
+            }
+            SetWindowPos(h, null, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_HIDEWINDOW)
+            natives.add(NativeView(h, id, style))
+        }
+        self.placeNatives()
+        return true
+    }
+
+    /// Stops showing the window `window` embedded by `embedNative`; it is
+    /// given back to the desktop, hidden.
+    pub fun releaseNative(window: Int) {
+        let mine = natives.filter { it.hwnd?.address == window }
+        natives = natives.filter { it.hwnd?.address != window }
+        for n in mine {
+            unsafe {
+                SetWindowPos(n.hwnd, null, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW)
+                SetParent(n.hwnd, null)
+                SetWindowLongPtrW(n.hwnd, GWL_STYLE, n.style & ~i64(WS_VISIBLE))
+            }
+        }
+    }
+
     /// Handles every message waiting, then draws if anything changed.
     /// Returns false once the window is closed.
     pub fun pump(): Bool {
+        self.takeMessages()
         unsafe {
             while open and Int(PeekMessageW(msg, null, 0, 0, PM_REMOVE)) != 0 {
                 TranslateMessage(msg)
                 DispatchMessageW(msg)
+                self.takeMessages()
             }
         }
-        for m in inbox.take() {
-            if m.hwnd == self.id {
-                self.handle(m)
-            }
-        }
+        self.syncDrops()
         self.syncAccessibility()
+        self.frame()
+        return open
+    }
+
+    // Handles what the window procedure left, and runs the drag that
+    // started: before the next message, since `DoDragDrop` reads them.
+    internal fun takeMessages() {
+        for m in inbox.take(self.id) {
+            self.handle(m)
+        }
+        if pendingDrag != null and open {
+            self.runDrag()
+        }
+    }
+
+    // Moves the window's clock on and draws, when a frame is due.
+    internal fun frame() {
         let now = Instant.now()
         if open and pacer.due(now) {
             pacer.ranAt(now)
@@ -211,8 +277,8 @@ pub class AppWindow(internal var ui: Window) {
                 caretShown = not caretShown
             }
             self.present(false)
+            self.placeNatives()
         }
-        return open
     }
 
     /// Runs until the window is closed: it sleeps until a message comes
@@ -222,6 +288,21 @@ pub class AppWindow(internal var ui: Window) {
             self.waitForInput(pacer.idleWait(ui, Instant.now()))
         }
         self.close()
+    }
+
+    /// Runs as `run` does for `d`, then returns whether the window is
+    /// still open; for tests and programs with their own loop.
+    pub fun runFor(d: Duration): Bool {
+        let end = Instant.now() + d
+        while Instant.now() < end {
+            if not self.pump() {
+                return false
+            }
+            let left = end - Instant.now()
+            let wait = pacer.idleWait(ui, Instant.now())
+            self.waitForInput(if left < wait then left else wait)
+        }
+        return open
     }
 
     // Blocks until a message is in the queue or `d` has passed.
@@ -236,8 +317,14 @@ pub class AppWindow(internal var ui: Window) {
 
     /// Closes the window.
     pub fun close() {
+        // The windows of others outlive this one.
+        for n in natives {
+            self.releaseNative(n.hwnd?.address ?? 0)
+        }
+        let id = self.id
         unsafe {
             if hwnd != null {
+                RevokeDragDrop(hwnd)
                 // Screen readers let go of the window's elements.
                 uiaReturn(hwnd, 0, 0, null)
                 gpu?.close()
@@ -246,13 +333,20 @@ pub class AppWindow(internal var ui: Window) {
                 hwnd = null
                 free(msg)
                 free(info)
-                if pixels != null {
-                    free(pixels)
-                    pixels = null
-                }
             }
         }
+        drops.closed(id)
+        let _ = inbox.take(id)
+        self.unpin()
         open = false
+    }
+
+    // The fiber may move between threads again.
+    internal fun unpin() {
+        if pinned {
+            pinned = false
+            unsafe { __pinLeave() }
+        }
     }
 
     internal fun point(lp: i64): (f32, f32) = (f32(lowWord(lp)) / scale, f32(highWord(lp)) / scale)
@@ -262,7 +356,14 @@ pub class AppWindow(internal var ui: Window) {
         match {
             k == WM_LBUTTONDOWN -> {
                 let (x, y) = self.point(m.lp)
-                unsafe { SetCapture(hwnd) }
+                unsafe {
+                    SetCapture(hwnd)
+                    // Inside another program's window, the keys come once
+                    // asked for.
+                    if embedded {
+                        SetFocus(hwnd)
+                    }
+                }
                 down = true
                 ui.send(InputEvent.PointerDown(x, y))
             }
@@ -316,6 +417,14 @@ pub class AppWindow(internal var ui: Window) {
                 }
             }
             k == WM_PAINT -> self.present(true)
+            k == WM_DESTROY -> {
+                // The program whose window this one is in closed it.
+                uiaReturn(hwnd, 0, 0, null)
+                gpu?.close()
+                gpu = null
+                hwnd = null
+                open = false
+            }
             k == WM_CLOSE -> {
                 if ui.mayClose() {
                     open = false
@@ -343,16 +452,8 @@ pub class AppWindow(internal var ui: Window) {
     // Files dropped from another application: their paths, given where
     // they were let go (30.1).
     internal fun dropFiles(drop: u64) {
-        var files: List<String> = []
+        let files = droppedFiles(drop)
         unsafe {
-            let n = DragQueryFileW(drop, 0xFFFFFFFF, null, 0)
-            for i in 0..<Int(n) {
-                let len = DragQueryFileW(drop, u32(i), null, 0)
-                let buf = calloc(u64(len) + 1, 2) ?? fail("out of memory")
-                DragQueryFileW(drop, u32(i), buf.cast<u16>(), len + 1)
-                files.add(fromUtf16(buf.cast<u16>(), Int(len)))
-                free(buf)
-            }
             let pt = calloc(1, 8) ?? fail("out of memory")
             DragQueryPoint(drop, pt)
             let x = f32(i32At(pt, 0)) / scale
@@ -436,22 +537,20 @@ pub class AppWindow(internal var ui: Window) {
             return
         }
         let img = self.frameImage(scale)
-        let bytes = img.bgra()
         unsafe {
-            if pixels == null or pixelBytes != bytes.count {
-                if pixels != null {
-                    free(pixels)
-                }
-                pixels = calloc(u64(bytes.count), 1)
-                pixelBytes = bytes.count
-            }
-            let held = __bufferHold(bytes)
-            memcpy(pixels, held, u64(bytes.count))
-            __bufferRelease(held)
             let bmi = info ?? fail("no bitmap header")
-            bitmapHeader(bmi, img.width, img.height)
             let dc = GetDC(hwnd)
-            SetDIBitsToDevice(dc, 0, 0, u32(img.width), u32(img.height), 0, 0, 0, u32(img.height), pixels, bmi, 0)
+            // A strip at a time: no second copy of the whole frame is made.
+            var y = 0
+            while y < img.height {
+                let end = min(img.height, y + STRIP)
+                let rows = img.bgraRows(y, end)
+                let held = __bufferHold(rows)
+                bitmapHeader(bmi, img.width, end - y)
+                SetDIBitsToDevice(dc, 0, i32(y), u32(img.width), u32(end - y), 0, 0, 0, u32(end - y), held?.cast<u8>(), bmi, 0)
+                __bufferRelease(held)
+                y = end
+            }
             ReleaseDC(hwnd, dc)
         }
         presented += 1
@@ -497,6 +596,9 @@ pub class AppWindow(internal var ui: Window) {
         return out
     }
 }
+
+// The rows of a frame that are turned into the screen's pixels at once.
+internal const STRIP: Int = 64
 
 // A BITMAPINFOHEADER for 32-bit top-down pixels, `w` by `h`.
 @When(os = "windows")
@@ -633,13 +735,16 @@ internal fun systemPointers(): (Bool, Bool) = unsafe {
 }
 
 /// Opens a window titled `title` showing `content`, `width` by `height`
-/// dp. `scale` is the pixels per dp; 0 reads it from the screen.
+/// dp. `scale` is the pixels per dp; 0 reads it from the screen. `parent`
+/// is another program's window (an HWND) to open inside, or the one
+/// `DOVY_UI_PARENT` names; 0 for a window of its own.
 @When(os = "windows")
 pub fun openWindow(
     title: String,
     width: Int = 800,
     height: Int = 600,
     scale: f32 = 0,
+    parent: Int = 0,
     @AmbientRoot content: () -> Unit,
 ): Result<AppWindow, ShellError> {
     let ui = Window(title, content)
@@ -647,6 +752,10 @@ pub fun openWindow(
     ui.height = f32(height)
     let app = AppWindow(ui)
     unsafe {
+        // Windows gives a window's messages, and OLE its drags, only to the
+        // thread that made it: the fiber stays on it until the window
+        // closes.
+        app.pinned = __pinEnter() == 1
         SetProcessDPIAware()
         app.scale = if scale > 0 then scale else scaleOfScreen()
         let cls = windowClass
@@ -654,7 +763,14 @@ pub fun openWindow(
         let rect = calloc(1, 16) ?? fail("out of memory")
         putI32(rect, 8, i32(Int((f32(width) * app.scale).ceil())))
         putI32(rect, 12, i32(Int((f32(height) * app.scale).ceil())))
-        AdjustWindowRect(rect, WS_OVERLAPPEDWINDOW, 0)
+        let host = parentWindow(parent)
+        app.embedded = host != 0
+        // Embedded windows are drawn by their own programs: what is drawn
+        // here leaves them out.
+        let style = if host != 0 then WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN else WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN
+        if host == 0 {
+            AdjustWindowRect(rect, style, 0)
+        }
         let outerW = i32At(rect, 8) - i32At(rect, 0)
         let outerH = i32At(rect, 12) - i32At(rect, 4)
         free(rect)
@@ -663,23 +779,25 @@ pub fun openWindow(
             0,
             cls,
             name,
-            WS_OVERLAPPEDWINDOW,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
+            style,
+            if host != 0 then 0 else CW_USEDEFAULT,
+            if host != 0 then 0 else CW_USEDEFAULT,
             i32(outerW),
             i32(outerH),
-            null,
+            handleOf(host),
             null,
             GetModuleHandleW(null),
             null,
         )
         free(name.cast<u8>())
         if app.hwnd == null {
+            app.unpin()
             return Err(ShellError("CreateWindowExW failed"))
         }
         app.msg = calloc(1, 48)
         app.info = calloc(1, 44)
         DragAcceptFiles(app.hwnd, 1)
+        app.startDrops()
         uiaTree.opened(app.hwnd, title)
         ShowWindow(app.hwnd, SW_SHOW)
         UpdateWindow(app.hwnd)
