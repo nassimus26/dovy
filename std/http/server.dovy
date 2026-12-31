@@ -38,30 +38,39 @@ internal class Connection(tcp: TcpStream, secure: TlsStream? = null) {
         }
     }
 
-    // What comes next on a connection without TLS, as the runtime gives it:
-    // bytes, that need not be UTF-8.
-    internal fun readRaw(most: Int): Result<String, HttpError> = match tcp.__readRaw(most) {
-        Ok(text) -> Ok(text)
-        Err(e) -> Err(netFailure(e))
+    // What comes next, as the runtime gives it: bytes, that need not be
+    // UTF-8, about `most` of them at most.
+    internal fun readRaw(most: Int): Result<String, HttpError> {
+        let t = secure
+        if t != null {
+            return match t.__readRaw() {
+                Ok(text) -> Ok(text)
+                Err(e) -> Err(tlsFailure(e))
+            }
+        }
+        return match tcp.__readRaw(most) {
+            Ok(text) -> Ok(text)
+            Err(e) -> Err(netFailure(e))
+        }
     }
-
-    internal get isSecure: Bool = secure != null
 
     internal fun write(data: Bytes): Result<Unit, HttpError> {
         let s = watch ?? return writeAll(data)
-        if secure == null {
-            return answer(data.toList())
-        }
+        let t = secure ?? return answer(data.toList())
         // Piece by piece: what counts is that the client reads, not how much
         // it is sent.
         var at = 0
         while true {
             let end = min(at + 65536, data.count)
             s.writing()
-            let r = writeAll(if at == 0 and end == data.count { data } else { data.slice(at, end) })
+            let r = t.__write(data.toList(), at, end)
             s.wrote()
-            if r is Err or end == data.count {
-                return r
+            match r {
+                Ok(_) -> {}
+                Err(e) -> return Err(tlsFailure(e))
+            }
+            if end == data.count {
+                return Ok(Unit)
             }
             at = end
         }
@@ -88,8 +97,18 @@ internal class Connection(tcp: TcpStream, secure: TlsStream? = null) {
         return Ok(Unit)
     }
 
-    // Sends `text`, a whole answer, without TLS.
+    // Sends `text`, a whole answer.
     fun answerText(text: String): Result<Unit, HttpError> {
+        let t = secure
+        if t != null {
+            watch?.writing()
+            let r = t.writeText(text)
+            watch?.wrote()
+            return match r {
+                Ok(_) -> Ok(Unit)
+                Err(e) -> Err(tlsFailure(e))
+            }
+        }
         match tcp.__answerText(text) {
             Ok(n) -> {
                 return if n == text.byteCount { Ok(Unit) } else { answer(text.__slice(n, text.byteCount).bytes().toList()) }
@@ -104,7 +123,7 @@ internal class Connection(tcp: TcpStream, secure: TlsStream? = null) {
         if response.body.count > KEPT_ANSWER {
             return write(encodeResponse(response, keepAlive, head))
         }
-        if keepAlive and not head and secure == null and response.status == 200 {
+        if keepAlive and not head and response.status == 200 {
             let start = plainStart(response.headers.entries)
             if start != "" {
                 return answerText("$start${response.body.count}\r\n\r\n${__string(response.body.toList())}")
@@ -230,23 +249,13 @@ internal class Wire(stream: Connection, internal limit: Int) {
             }
             at = 0
         }
-        var n = 0
-        if stream.isSecure {
-            let read = stream.read()
-            paced?.rest()
-            let bytes = (read?).toList()
-            n = bytes.count
-            pending.reserve(n)
-            pending.__appendBytes(bytes, 0, n)
-        } else {
-            let read = stream.readRaw(room)
-            paced?.rest()
-            let text = read?
-            n = text.byteCount
-            // Most requests are small, and what fills the room is not.
-            room = if n == room { 65536 } else { 8192 }
-            pending.__appendString(text)
-        }
+        let read = stream.readRaw(room)
+        paced?.rest()
+        let text = read?
+        let n = text.byteCount
+        // Most requests are small, and what fills the room is not.
+        room = if n == room { 65536 } else { 8192 }
+        pending.__appendString(text)
         if n == 0 {
             ended = true
             return Ok(false)
@@ -259,7 +268,7 @@ internal class Wire(stream: Connection, internal limit: Int) {
     // with a whole head; null when that is not so. It is not taken into the
     // buffer: `keep` does that with what is not used of it.
     internal fun fresh(): Result<String?, HttpError> {
-        if ended or stream.isSecure or pending.count > at or paced != null or watch != null {
+        if ended or pending.count > at or paced != null or watch != null {
             return Ok(null)
         }
         let text = stream.readRaw(room)?
@@ -1755,7 +1764,7 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
                 }
             }
             watch?.answering()
-            let asked: Asked = if conn.isSecure { Whole(read.request().copy(clientCertificate = conn.client())) } else { read }
+            let asked: Asked = if conn.client() == null { read } else { Whole(read.request().copy(clientCertificate = conn.client())) }
             let response = answering.answer(asked, body)
             match conn.respond(response, true, read.asksHead()) {
                 Ok(_) -> {}
@@ -1768,7 +1777,7 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
             }
             continue
         }
-        let head = if conn.isSecure { read.request().copy(clientCertificate = conn.client()) } else { read.request() }
+        let head = if conn.client() == null { read.request() } else { read.request().copy(clientCertificate = conn.client()) }
         // A streamed route reads the body itself, as it arrives.
         let streamed = if head.version == "HTTP/2.0" or router.socketFor(head) != null or router.eventsFor(head) != null { null } else { router.streamFor(head) }
         if streamed != null {

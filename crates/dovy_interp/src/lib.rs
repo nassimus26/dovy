@@ -2181,7 +2181,7 @@ impl<'p> Machine<'p> {
                 // `LENT`, 8 among the flags: `b` names bytes of a list.
                 let lent = (op / 1000) & 8 != 0;
                 let op = if lent { op - 8000 } else { op };
-                if (60..80).contains(&op) {
+                if (60..80).contains(&op) || (90..94).contains(&op) {
                     return unsupported("cryptography");
                 }
                 // `os.shutdownAsked` and `os.signals`: nothing asks an
