@@ -11283,6 +11283,8 @@ extend String {
         }
         // Accumulated as a negative number, so the smallest `Int` fits.
         let smallest = -9223372036854775807 - 1
+        // A number above this one has room for any digit.
+        let near = smallest / radix
         var value = 0
         while i < byteCount {
             let b = __byte(i)
@@ -11294,7 +11296,7 @@ extend String {
             } else {
                 return null
             }
-            if d >= radix or value < (smallest + d) / radix {
+            if d >= radix or value <= near and value < (smallest + d) / radix {
                 return null
             }
             value = value * radix - d
