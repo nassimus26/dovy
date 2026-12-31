@@ -227,8 +227,8 @@ impl FnLower<'_, '_> {
         let out = match end {
             End::Collect => {
                 let slot = self.temp(MTy::Ptr);
-                let null = self.int(0, MTy::Ptr);
-                self.assign(slot, Rvalue::Use(null));
+                let empty = self.empty_list();
+                self.assign(slot, Rvalue::Use(empty));
                 self.reserve_op(Operand::Addr(slot), self.ty(e), n);
                 // Owned from here, so that a failing stage releases it.
                 self.own(Val::Op(Operand::Copy(slot)), self.ty(e));
@@ -470,8 +470,8 @@ impl FnLower<'_, '_> {
         let out = match end {
             End::Collect => {
                 let slot = self.temp(MTy::Ptr);
-                let null = self.int(0, MTy::Ptr);
-                self.assign(slot, Rvalue::Use(null));
+                let empty = self.empty_list();
+                self.assign(slot, Rvalue::Use(empty));
                 self.reserve_op(Operand::Addr(slot), self.ty(e), n);
                 self.own(Val::Op(Operand::Copy(slot)), self.ty(e));
                 Some(slot)
