@@ -35,6 +35,7 @@ mod marks;
 mod range;
 mod rc;
 mod reduce;
+mod rooms;
 mod settled;
 mod simd;
 mod small;
@@ -1814,6 +1815,9 @@ struct FnLower<'l, 'a> {
     /// may let go of the object it is in: that object is held until the end
     /// of the statement. `Some(true)` when variables may change too.
     holding: Option<bool>,
+    /// The variables of loops whose lists take the blocks that the turn
+    /// before left ([`rooms`]).
+    rooms: HashMap<LocalId, Vec<rooms::Room>>,
     /// The locals holding cells this function owns.
     cell_locals: HashSet<LocalId>,
     /// The failure handlers made so far, by the ownership state they
@@ -2044,6 +2048,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             handlers: Default::default(),
             in_handler: false,
             uses: HashMap::new(),
+            rooms: HashMap::new(),
             forced_unwind: None,
             stage_by_stage: Vec::new(),
             viewed: None,
@@ -2752,6 +2757,16 @@ impl<'l, 'a> FnLower<'l, 'a> {
         (alone && self.l.managed(elem)).then_some((r, index))
     }
 
+    /// Whether `v`, the value of `e` in memory, is or is part of a variable
+    /// of this function that nothing reassigns: it is there unchanged until
+    /// a call that is given it returns, whatever the call changes.
+    fn stays_put(&self, v: Val, mut e: ExprId) -> bool {
+        while let ExprKind::Field { base, .. } = self.body.expr(e).kind {
+            e = base;
+        }
+        matches!(v, Val::Mem(p) if matches!(p.base, Base::Local(_))) && self.unchanging_local(e)
+    }
+
     fn snapshot(&mut self, v: Val) -> Val {
         match v {
             Val::Op(Operand::Copy(p)) if !self.is_temp(p) => {
@@ -2997,7 +3012,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                         self.open_temps();
                         self.change_element(&change);
                         self.close_temps();
-                        3
+                        change.count()
                     } else {
                         self.stmt(s);
                         1
@@ -3019,12 +3034,18 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ExprKind::While { cond, body } => {
                 if self.always(*cond, false) {
                     // No turn is ever made.
-                } else if let Some(plan) = self.small_loop(*cond, *body) {
-                    self.small_while(&plan, *cond, *body);
-                } else if let Some(counted) = self.counted_while(*cond, *body) {
-                    self.counted_loop(&counted, *cond, *body);
                 } else {
-                    self.plain_while(*cond, *body);
+                    let rooms = self.open_rooms(*body);
+                    if let Some(plan) = self.small_loop(*cond, *body) {
+                        self.small_while(&plan, *cond, *body);
+                    } else if let Some(counted) = self.counted_while(*cond, *body) {
+                        self.counted_loop(&counted, *cond, *body);
+                    } else {
+                        self.plain_while(*cond, *body);
+                    }
+                    if rooms {
+                        self.close_rooms();
+                    }
                 }
                 Val::None
             }
@@ -3039,11 +3060,19 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 }
             }
             ExprKind::ForEach { var, list, body } => {
+                let rooms = self.open_rooms(*body);
                 self.for_each(*var, *list, *body);
+                if rooms {
+                    self.close_rooms();
+                }
                 Val::None
             }
             ExprKind::ForRange { var, start, end, inclusive, body } => {
+                let rooms = self.open_rooms(*body);
                 self.for_range(*var, *start, *end, *inclusive, *body);
+                if rooms {
+                    self.close_rooms();
+                }
                 Val::None
             }
             ExprKind::Return(value) => {
@@ -3076,9 +3105,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ExprKind::Break(n) | ExprKind::Continue(n) => {
                 let at = self.loops.len().checked_sub(1 + *n as usize).expect("checked: inside the loop named");
                 let lp = self.loops[at];
-                let target = if matches!(self.body.expr(e).kind, ExprKind::Break(_)) { lp.brk } else { lp.cont };
+                let again = matches!(self.body.expr(e).kind, ExprKind::Continue(_));
+                let target = if again { lp.cont } else { lp.brk };
                 self.wait_tasks(lp.scopes);
-                self.unwind(lp.temps, lp.scopes);
+                self.unwind_to(lp.temps, lp.scopes, again);
                 self.term(Terminator::Goto(target));
                 Val::None
             }
@@ -3622,10 +3652,15 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let apart = closed && !has_inout && by_ref && receiver.is_some_and(|r| self.apart(r, &exprs));
         let vals = self.eval_args_to(&exprs, Some((by_ref || has_inout) && !apart), closed);
         // The callee may change the storage it is given: every other
-        // argument is its own copy.
-        let vals: Vec<Val> = if has_inout { vals.into_iter().map(|v| self.snapshot(v)).collect() } else { vals };
-        let vals: Vec<Val> =
-            if element.is_some() { vals.into_iter().map(|v| self.snapshot(v)).collect() } else { vals };
+        // argument is its own copy, unless nothing can change it.
+        let vals: Vec<Val> = if has_inout || element.is_some() {
+            vals.into_iter()
+                .zip(&exprs)
+                .map(|(v, e)| if self.stays_put(v, *e) { v } else { self.snapshot(v) })
+                .collect()
+        } else {
+            vals
+        };
         if let Some((at, path, indices)) = element {
             operands[at] = self.path_slot(&path, &indices, holding).expect("lists take space");
         }
@@ -5538,9 +5573,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
             hir::Stmt::Let { local, init } => {
                 let wrap = self.wrap;
                 self.wrap |= self.proven_let(*local);
-                let v = match init {
-                    Some(e) => self.expr(*e),
-                    None => Val::None,
+                let kept = match (init, self.locals[local.0 as usize]) {
+                    (Some(e), Some(l)) => self.from_rooms(l, *e, self.local_tys[local.0 as usize]),
+                    _ => None,
+                };
+                let v = match (kept, init) {
+                    (Some(v), _) => v,
+                    (None, Some(e)) => self.expr(*e),
+                    (None, None) => Val::None,
                 };
                 self.wrap = wrap;
                 if self.cells[local.0 as usize] {

@@ -163,6 +163,7 @@ impl<'a> Lower<'a> {
             handlers: Default::default(),
             in_handler: false,
             uses: HashMap::new(),
+            rooms: HashMap::new(),
             forced_unwind: None,
             stage_by_stage: Vec::new(),
             viewed: None,

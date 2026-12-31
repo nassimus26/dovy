@@ -1091,7 +1091,14 @@ impl FnLower<'_, '_> {
         // and fails if one failed (chapter 11.3).
         self.wait_tasks(self.scopes.len() - 1);
         let vars = self.scopes.pop().expect("an open scope");
-        for (l, lty) in vars.into_iter().rev() {
+        for (i, &(l, lty)) in vars.iter().enumerate().rev() {
+            if self.rooms.contains_key(&l) {
+                // What fails on the way finds it still there, and those
+                // before it.
+                self.scopes.push(vars[..=i].to_vec());
+                self.leave_rooms(l);
+                self.scopes.pop();
+            }
             self.release_var(l, lty);
         }
         v
@@ -1209,12 +1216,21 @@ impl FnLower<'_, '_> {
     /// Release the temporaries and variables of the scopes from these
     /// depths on, for code that leaves them (`return`, `break`, `?`).
     pub(super) fn unwind(&mut self, temps: usize, scopes: usize) {
+        self.unwind_to(temps, scopes, false);
+    }
+
+    /// [`Self::unwind`], for a `continue` when `again` is true: the loop's
+    /// next turn takes the blocks of its lists.
+    pub(super) fn unwind_to(&mut self, temps: usize, scopes: usize, again: bool) {
         let owned: Vec<(Place, Ty)> = self.owned[temps..].to_vec();
         for (p, ty) in owned.into_iter().rev() {
             self.release(at(p), ty);
         }
         let vars: Vec<(LocalId, Ty)> = self.scopes[scopes..].iter().flatten().copied().collect();
         for (l, ty) in vars.into_iter().rev() {
+            if again {
+                self.leave_rooms(l);
+            }
             self.release_var(l, ty);
         }
     }

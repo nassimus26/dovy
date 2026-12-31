@@ -1,0 +1,198 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A list that starts empty at each turn of a loop takes the block of the
+// turn before (chapter 27.4), and nothing can tell: not a list that
+// something else keeps, not one that is moved out, not a turn that ends
+// early or fails.
+
+value Failed(turn: Int) : Error { pub get message: String = "turn $turn" }
+
+@Soa
+value Point(x: Int, y: f64)
+
+value Bag(items: List<Int> = [], points: PointSoa = PointSoa(), seen: Int = 0) {
+    pub mut fun put(n: Int) {
+        items.add(n)
+        points.add(Point(n, f64(n) / 2.0))
+        seen += 1
+    }
+
+    pub fun total(): Int = items.sum() + points.x.sum()
+}
+
+fun fill(bag: inout Bag, n: Int) {
+    for i in 0..<n {
+        bag.put(i)
+    }
+}
+
+// A turn finds what it makes, whatever the turn before left.
+fun plain(): String {
+    var out: List<Int> = []
+    for n in [3, 0, 5, 1] {
+        var bag = Bag()
+        assert bag.items.isEmpty and bag.points.count == 0
+        fill(&bag, n)
+        out.add(bag.total() * 10 + bag.seen)
+    }
+    return "$out"
+}
+
+// Something else keeps the list of a turn: it stays as it is.
+fun shared(): String {
+    var first: List<Int> = []
+    var last: List<Int> = []
+    for i in 0..<4 {
+        var xs: List<Int> = []
+        for j in 0..i {
+            xs.add(i * 10 + j)
+        }
+        let ys = xs
+        if i == 1 {
+            first = ys
+        }
+        last = ys
+        xs.add(-1)
+    }
+    return "$first $last"
+}
+
+// Rows that go to a list of rows, each its own.
+fun rows(): String {
+    var all: List<List<Int>> = []
+    for i in 0..<3 {
+        var row: List<Int> = []
+        for j in 0..<i + 1 {
+            row.add(j * j)
+        }
+        all.add(row)
+    }
+    return "$all"
+}
+
+// `continue`, `break` and `return` in the middle of a turn, in two loops.
+fun early(stop: Int): Int {
+    var sum = 0
+    outer: for i in 0..<6 {
+        var xs: List<Int> = []
+        xs.add(i)
+        var k = 0
+        while k < 4 {
+            var ys: List<f64> = []
+            ys.add(f64(k))
+            k += 1
+            if k == 2 {
+                continue
+            }
+            if i == 3 {
+                continue outer
+            }
+            if i == stop {
+                return sum
+            }
+            ys.add(1.0)
+            sum += Int(ys[0]) + ys.count + xs[0] * xs.count
+            if i == 4 {
+                break outer
+            }
+        }
+        assert xs.count == 1
+    }
+    return sum
+}
+
+fun risky(bag: inout Bag, n: Int): Result<Int> {
+    fill(&bag, n)
+    if n == 2 {
+        return Err(Failed(n))
+    }
+    return Ok(bag.items[n - 1])
+}
+
+// `?` leaves the loop with the list of the turn.
+fun asked(): Result<Int> {
+    var sum = 0
+    for n in 1..4 {
+        var bag = Bag()
+        sum += risky(&bag, n)?
+    }
+    return Ok(sum)
+}
+
+// A turn that fails inside the loop, and one that ends it.
+fun failing(): String {
+    var got: List<Int> = []
+    for n in 1..4 {
+        var bag = Bag()
+        got.add(risky(&bag, n).ok() ?? -n)
+        got.add(bag.items.count)
+    }
+    let out = match asked() {
+        Ok(n)  -> "$n"
+        Err(e) -> e.message
+    }
+    let failed = assertFails {
+        for n in [3, 2, 1, 0] {
+            var xs: List<Int> = []
+            for i in 0..<n {
+                xs.add(i)
+            }
+            got.add(xs[n - 1])
+        }
+    }
+    return "$got $out; ${failed.message}"
+}
+
+// A value with a list of lists beside a plain one: the rows are let go of.
+value Table(rows: List<List<Int>> = [], sums: List<Int> = [])
+
+fun tables(): String {
+    var out: List<String> = []
+    for n in 1..3 {
+        var twice: List<Int> = []
+        var t = Table()
+        twice.add(2 * n)
+        for i in 0..<n {
+            t.rows.add([i, n])
+            t.sums.add(i + n)
+        }
+        out.add("${t.rows} ${t.sums} $twice")
+    }
+    return "$out"
+}
+
+// A list given in place of the empty one.
+fun given(): Int {
+    var sum = 0
+    for i in 0..<3 {
+        var bag = Bag([i, i])
+        fill(&bag, i)
+        sum = sum * 10 + bag.items.count
+    }
+    return sum
+}
+
+// A turn that needs much room, between two that need little.
+fun large(): Int {
+    var sum = 0
+    for n in [10, 100000, 10, 20] {
+        var xs: List<Int> = []
+        for i in 0..<n {
+            xs.add(i)
+        }
+        sum += xs.count + xs[n - 1]
+    }
+    return sum
+}
+
+fun main() {
+    print(plain())
+    print(shared())
+    print(rows())
+    print("${early(9)} ${early(2)}")
+    print(failing())
+    print(tables())
+    print("${given()}")
+    print("${large()}")
+}

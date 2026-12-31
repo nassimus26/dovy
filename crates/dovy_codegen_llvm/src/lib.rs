@@ -2885,13 +2885,22 @@ impl<'m, 'p> FnGen<'m, 'p> {
     }
 
     /// The parameters as the function is defined with them: what it reads
-    /// where the caller has it, nothing changes meanwhile.
+    /// where the caller has it, nothing changes meanwhile; and the storage
+    /// of the caller that it changes is there from start to end, up to the
+    /// last reference in it. A loop then reads the lists of `self` once,
+    /// before it starts, where nothing in it writes to them.
     fn param_text(&self, params: &[String]) -> Vec<String> {
         let (func, mut out) = (self.func, params.to_vec());
+        let first = usize::from(func.ret.is_some_and(MTy::is_agg));
+        for (i, p) in func.params.iter().enumerate() {
+            if let Some(last) = func.by_ref.get(p).and_then(|slots| slots.iter().map(|s| s.offset).max()) {
+                let size = last + self.m.program.ptr_bytes;
+                out[first + i] = params[first + i].replacen("ptr", &format!("ptr dereferenceable({size})"), 1);
+            }
+        }
         if !read_in_place(func).is_empty() {
             return out;
         }
-        let first = usize::from(func.ret.is_some_and(MTy::is_agg));
         for (i, _) in self.m.lent[self.index as usize].iter().enumerate().filter(|(_, l)| **l) {
             let size = self.m.program.size_of(func.locals[func.params[i].0 as usize]).max(1);
             out[first + i] =
