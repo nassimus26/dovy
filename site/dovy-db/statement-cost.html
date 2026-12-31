@@ -151,7 +151,7 @@
 </details></li>
 <li><strong>When the disk fails</strong> and the last commits are in doubt (<a href="log-sync.html">how the log is synced</a>), nothing is held until the doubt is over.</li>
 </ul>
-<p>On a <a href="clusters.html#the-catalog-on-every-node">cluster</a>, every node holds the catalog the same way, and each commit is checked against the catalog its ranges know.</p>
+<p>A cluster's transactions do not use it: they read the catalog where its range is.</p>
 </details>
 <h2 id="a-transaction-that-only-reads-is-not-started-in-the-engine">A transaction that only reads is not started in the engine</h2>
 <p>A <code>ReadCommitted</code> transaction reads what is committed at each read. The engine has nothing to keep for it until it writes. So <code>Store.beginTxn(ReadCommitted)</code> asks the engine nothing. The engine answers the reads of such a transaction as they come, and starts the transaction at its first write or savepoint. A transaction that never wrote ends without a call.</p>

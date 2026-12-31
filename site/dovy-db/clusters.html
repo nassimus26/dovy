@@ -146,31 +146,6 @@ let db = ClusterDatabase.start("/var/lib/dovydb", on, 1, peers, layout)?</code><
 </ul>
 <details class="deep"><summary>Read more</summary>
 <p><code>start</code> also takes the knobs for log compaction (<code>keepEntries</code>, <code>compactEvery</code>), for automatic splits (<code>splitAbove</code> rows, <code>splitLoad</code> requests a second, looked at every <code>splitEvery</code>); a busy range is split at the middle of the keys its leader was asked for, or, when more than half of them name one key, just before and just after that key, so the hot key has a range of its own that <code>rebalance(by: Balance.Load)</code> can move, for intent resolution (<code>resolveAfter</code>) and for the time a commit waits for a majority (<code>commitTimeout</code>).</p>
-<p><strong><code>spreadLeads</code></strong> (on in the <code>dovy-db</code> server) has a node hand the lead of a range to a replica that serves fewer requests, one range at a time.</p>
-<p>Only the leader of a range works for its reads and prepares its commits, so without it one node of three may do the work of all.</p>
-</details>
-<h2 id="what-nodes-bring">What nodes bring</h2>
-<p>A cluster keeps the data and goes on answering when a machine is lost. It does not make inserts faster: each one is copied to three nodes, and takes them together about 7 times the processor time it takes one node by itself (<a href="https://github.com/nassimus26/dovy/blob/main/bench/results/2026-12-29-dovy-db-vs-postgres-linux-x64.md">measured</a> on one computer).</p>
-<h2 id="keys-that-grow">Keys that grow</h2>
-<p>A table whose primary key is one whole number column keeps its rows in the order of that key. Other tables keep their rows in the order they were inserted, and each key in the order of its values.</p>
-<details class="more"><summary>Read more</summary>
-<p>A table that only grows, or a key that is a counter or a time, is then always written at its end: in one range, on one leader, however many nodes there are. Splitting that range does not help, since the next key goes after the last one again.</p>
-<p>As long as that leader keeps up, this costs nothing. When it does not, keys at random (<code>uuid</code>, or a number at random) share the work: on five small nodes <a href="https://github.com/nassimus26/dovy/blob/main/bench/results/2026-12-29-dovy-db-vs-postgres-linux-x64.md">measured on one computer</a>, 1,826 inserts a second against 1,097 with growing keys.</p>
-</details>
-<p>If the keys must grow, a table can be made with <code>spread</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">create table events (id bigserial primary key, at timestamptz, body text) with (spread = 16);</code></pre></div>
-<ul>
-<li><strong>What it does</strong>: rows go to 16 parts in turn, apart from their primary key, and each entry of a primary key, unique constraint or index to the part a checksum of its value gives. Each part has an end of its own, and busy parts are split onto ranges that different nodes lead.</li>
-<li><strong>What it costs</strong>: nothing for a read by key, which finds its part from the value.<details class="more"><summary>Read more</summary>
-<p>An insert writes its row and its keys in parts that may be in different ranges, and is then a two-phase commit: on five small nodes <a href="https://github.com/nassimus26/dovy/blob/main/bench/results/2026-12-29-dovy-db-vs-postgres-linux-x64.md">measured on one computer</a>, a spread table took 687 inserts a second where one that was not took 1,097.</p>
-<p>Measure before you choose it. Rows read without <code>order by</code> come part after part, not in the order they were inserted.</p>
-</details></li>
-</ul>
-<details class="deep"><summary>Read more</summary>
-<ul>
-<li><strong>How many</strong>: a few times the number of nodes, 64 at most. It is chosen when the table is created and stays. Only row tables can be spread.</li>
-<li><strong>When to leave it out</strong>: on one node it brings nothing, and on a cluster nothing as long as one leader keeps up.</li>
-</ul>
 </details>
 <h2 id="transactions-and-sql">Transactions and SQL</h2>
 <p><code>db.begin()</code> gives a <code>ClusterTransaction</code> with <code>get</code>, <code>scan</code>, <code>put</code>, <code>delete</code>, <code>commit</code> and <code>rollback</code>. <code>db.transact { t -&gt; ... }</code> runs a body and retries it on <code>40001</code>. Every cluster transaction is serializable:</p>
@@ -218,14 +193,6 @@ let db = ClusterDatabase.start("/var/lib/dovydb", on, 1, peers, layout)?</code><
 <p>Tested by a node that joins under writes and takes its share, then a node lost under writes whose ranges come back to three replicas on the others, with every acknowledged commit on every live node.</p>
 <p>A node told about a split or a move after a client used the old layout answers <code>MOVED</code>. The client learns the new layout and the transaction fails with <code>40001</code>, so <code>transact</code> runs it again.</p>
 </details>
-<h2 id="the-catalog-on-every-node">The catalog on every node</h2>
-<p>Each node holds the descriptions of the tables, the rights and the roles in memory, so a statement asks no other node for them. A change made on one node is told to the others before the statement that made it answers.</p>
-<ul>
-<li><strong>A change of the catalog</strong> (<code>create</code>, <code>alter</code>, <code>drop</code>, <code>grant</code>...) is a commit on every range, which gives the catalog a new number there. It needs a majority of every range, not only of the ranges of its table.</li>
-<li><strong>Any other commit</strong> says the number it worked with. A range that knows another one refuses it, and the statement runs again with the new catalog (in a transaction block, it fails with <code>40001</code>). A node that could not be told of a change writes nothing by the old catalog; it finds out within a second.</li>
-</ul>
-<h2 id="what-a-read-costs">What a read costs</h2>
-<p>A statement that only reads goes through no log. One key, or a scan inside one range, is one call to the leader of its range. A statement that made several calls then asks each range once whether what it read still holds, and runs again when it does not: what it answers was all true at one moment.</p>
 <h2 id="failures">Failures</h2>
 <ul>
 <li><strong>A replica's node is lost.</strong> Its ranges keep a majority as long as fewer than half of each range's replicas are gone, and with <code>rebalanceOnMembership</code> their lost replicas are made again on the live nodes.<details class="more"><summary>Read more</summary>
@@ -238,18 +205,7 @@ let db = ClusterDatabase.start("/var/lib/dovydb", on, 1, peers, layout)?</code><
 </ul>
 <p>These cases are tested on real clusters over loopback, with partitions and crashes injected, and over the simulated network and disks of chapter 29.11 (<a href="replication.html#what-is-guaranteed-and-tested">What is guaranteed and tested</a>).</p>
 <h2 id="upgrades">Upgrades</h2>
-<p>Update a cluster one node after the other: stop a node, start it with the new version on the same data and the same address, wait until it answers, then take the next one. Old and new nodes serve together meanwhile.</p>
-<ul>
-<li><strong>From 0.5 to 0.6:</strong> the new nodes write only what the older ones read.<details class="more"><summary>Read more</summary>
-<p>Within a few seconds after the last node was updated, the cluster turns on what is new in 0.6 by itself: the catalog on every node, and <a href="storage-format.html#rows-and-their-keys">rows kept by their primary key</a> in tables created from then on. All its nodes must be up for that.</p>
-<p>Until then, <code>create table ... with (spread = n)</code> is refused with <code>0A000</code>.</p>
-</details></li>
-<li><strong>Going back:</strong> a node can return to 0.5 as long as one node of the cluster still runs it. Once all of them run 0.6, none can go back, and a node of 0.5 can no longer join.</li>
-</ul>
-<details class="deep"><summary>Read more</summary>
-<p>A node refuses a call that its version cannot read as <code>Incompatible</code>, instead of misreading it.</p>
-<p>Tested by three nodes of 0.5.4 under load, replaced one at a time, with tables made, changed and dropped on nodes of both versions at each step: no acknowledged row was lost (<a href="testing.html">testing</a>).</p>
-</details>
+<p>Each binary carries its cluster manifest: the entry points, remote methods and value shapes it speaks. A node refuses a call that its build cannot read as <code>Incompatible</code>, instead of misreading it. A rolling upgrade therefore works between builds whose manifests agree. Translating between builds that disagree (field ids, 29.8) comes later.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -259,12 +215,8 @@ let db = ClusterDatabase.start("/var/lib/dovydb", on, 1, peers, layout)?</code><
 <p>On this page</p>
 <ul>
 <li><a href="#starting-nodes">Starting nodes</a></li>
-<li><a href="#what-nodes-bring">What nodes bring</a></li>
-<li><a href="#keys-that-grow">Keys that grow</a></li>
 <li><a href="#transactions-and-sql">Transactions and SQL</a></li>
 <li><a href="#growing-shrinking-and-balancing">Growing, shrinking and balancing</a></li>
-<li><a href="#the-catalog-on-every-node">The catalog on every node</a></li>
-<li><a href="#what-a-read-costs">What a read costs</a></li>
 <li><a href="#failures">Failures</a></li>
 <li><a href="#upgrades">Upgrades</a></li>
 </ul>

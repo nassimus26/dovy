@@ -129,7 +129,7 @@
 </header>
 <h2 id="statements">Statements</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">create table t (c type [column constraint ...], ... [, table constraint ...])
-  [with (storage = rows | columns [, expire_after = 'time' | expire_at = c] [, spread = n] [, fillfactor = n, ...])]
+  [with (storage = rows | columns [, expire_after = 'time' | expire_at = c] [, fillfactor = n, ...])]
 alter table t set storage = rows | columns
 alter table t set history = on | off
 alter table t set (expire_after = 'time' | expire_at = c) | reset (expire_after)

@@ -258,7 +258,6 @@
 <p>…a three-node cluster of 0.2.0 serves a bank workload over the PostgreSQL protocol while its nodes are replaced one at a time by the current build, then back to 0.2.0, with nodes of both releases serving together at each step.</p>
 <p>On 2026-12-17: 30,187 acknowledged transactions (4,501 refused attempts retried), every node's total right, no acknowledged transaction missing from the ledger. On 2026-12-30, from 0.5.6 to 0.5.7 and back: 11,841 acknowledged transactions, none missing.</p>
 <p>One server on one database, opened by 0.5.6 and 0.5.7 in turns: 14 kills under load (49,247 acknowledged statements, none missing), and 24 kills after each of which the end of the log was cut off, zeroed or changed; every statement before the damage came back, whole, and none after it.</p>
-<p>On 2026-12-29, from 0.5.4 to the current build, with tables made, changed and dropped on nodes of both at each step: three runs, 15,413 acknowledged transactions, none missing.</p>
 </details></li>
 <li><strong>Soak</strong> (<code>chaos --rounds 1500 --seed 11</code>, the default mix of faults): 74 minutes, 147,151 transactions through 748 crashes with restarts, 746 partitions, 3 joins and 3 nodes lost for good; it passes every check.<details class="more"><summary>Read more</summary>
 <p>Memory grows with the first hour of work and then levels off: 56 MB of small-block pages at round 100, 220 MB at 500, 524 MB at 1,000, 724 MB at 1,460, 728 MB at 1,480 (1.5 GB resident for the whole cluster of up to six nodes in one process).</p>
