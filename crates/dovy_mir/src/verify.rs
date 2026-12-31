@@ -1557,6 +1557,11 @@ impl<'a> Prover<'a> {
                 let own = if weak { &mut i.weak } else { &mut i.strong };
                 if *own > 0 {
                     *own -= 1;
+                } else if !weak && i.detached > 0 && i.held > 0 {
+                    // The frame let go of its own where it meant the one it
+                    // had moved out of a block: that one is left to it.
+                    i.detached -= 1;
+                    i.held -= 1;
                 } else if i.origin == Origin::Param {
                     let what = self.describe(st, s);
                     return self.fail(pos, format!("lets a callee replace {what}, which the function does not own"));
