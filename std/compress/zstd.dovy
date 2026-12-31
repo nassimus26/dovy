@@ -153,7 +153,9 @@ fun placeOf8(w: u64, spare: u64): Int
 fun placeOf5(w: u64, spare: u64): Int
     ensures 0 <= result and result < 131072
 {
-    return Int(((w << 24).wrappingMul(0xCF1BBCDCBB) / 140737488355328) >> (spare % 64)) % 131072
+    // The constant is 0xCF1BBCDCBB times 2^24, which leaves the other bytes
+    // out of the product.
+    return Int((w.wrappingMul(0xCF1BBCDCBB000000) / 140737488355328) >> (spare % 64)) % 131072
 }
 
 // How many bytes from `a` and from `b` on are the same, up to `end`.
@@ -378,6 +380,14 @@ fun putLittle(out: inout List<u8>, at: Int, n: Int, size: Int) {
 
 // How often each byte comes in the first `n`.
 fun frequencies(lits: List<u8>, n: Int): List<Int> {
+    if n < 1024 {
+        var counts: List<Int> = []
+        counts.__addCopies(0, 256)
+        for i in 0..<n {
+            counts[Int(lits[i])] += 1
+        }
+        return counts
+    }
     // Four counts, so that the same byte again need not wait for the last.
     var some: List<u32> = []
     some.__addCopies(u32(0), 1024)
@@ -399,23 +409,33 @@ fun frequencies(lits: List<u8>, n: Int): List<Int> {
     ) + Int(some[512 + it]) + Int(some[768 + it]) }
 }
 
-// How many bits the bytes take, or a huge number when one has no code.
-fun bitsWith(counts: List<Int>, sizes: List<u8>): Int {
-    var bits = 0
-    for s in 0..<256 {
-        if counts[s] > 0 and sizes[s] == 0 {
-            return 1 << 60
-        }
-        bits += counts[s] * Int(sizes[s])
+// The last symbol that comes.
+fun lastOf(counts: List<Int>): Int {
+    var last = counts.count - 1
+    while last > 0 and counts[last] == 0 {
+        last -= 1
     }
-    return bits
+    return last
+}
+
+// How many bits the bytes up to `last` take, or a huge number when one has no
+// code.
+fun bitsWith(counts: List<Int>, last: Int, sizes: List<u8>): Int {
+    var bits = 0
+    var without = 0
+    for s in 0..last {
+        let size = Int(sizes[s])
+        bits += counts[s] * size
+        without += if size == 0 then counts[s] else 0
+    }
+    return if without > 0 { 1 << 60 } else { bits }
 }
 
 // The code of `sizes`, as the reader lays out its table: the longest codes
-// first, then by symbol.
-fun wordsOf(sizes: List<u8>, longest: Int): Words {
+// first, then by symbol; `last` is the last one with a code.
+fun wordsOf(sizes: List<u8>, last: Int, longest: Int): Words {
     var places = Array<Int, 16>.filled(0)
-    for s in 0..<256 {
+    for s in 0..last {
         places[Int(sizes[s]) % 16] += 1
     }
     var code = 0
@@ -427,10 +447,13 @@ fun wordsOf(sizes: List<u8>, longest: Int): Words {
         size -= 1
     }
     var out: List<u64> = []
-    for s in 0..<256 {
+    out.__addCopies(0, 256)
+    for s in 0..last {
         let size = Int(sizes[s])
-        out.add(if size == 0 { 0 } else { u64((places[size % 16] << 8) | size) })
-        places[size % 16] += 1
+        if size > 0 {
+            out[s] = u64((places[size % 16] << 8) | size)
+            places[size % 16] += 1
+        }
     }
     return out as Words
 }
@@ -483,19 +506,25 @@ fun packLiterals(
     var words: List<Int> = []
     sizes.__addCopies(u8(0), 256)
     words.__addCopies(0, 256)
-    makeCode(counts, 256, 11, &sizes, &words)
+    let last = lastOf(counts)
+    makeCode(counts, last + 1, 11, &sizes, &words)
     let format = if n < 256 { 0 } else if n < 1024 { 1 } else if n < 16384 { 2 } else { 3 }
     let header = if format < 2 { 3 } else { format + 2 }
     let sizeBits = if format < 2 { 10 } else { 4 * format + 6 }
     // The new code with its description after the header, or the last one.
-    var at = writeWeights(&out, header, sizes)
-    let fresh = if at < 0 { 1 << 60 } else { bitsWith(counts, sizes) + (at - header) * 8 }
+    let longest = Int(sizes.max() ?? u8(0))
+    var at = writeWeights(&out, header, sizes, last, longest)
+    let bits = bitsWith(counts, last, sizes)
+    let fresh = if at < 0 { 1 << 60 } else { bits + (at - header) * 8 }
+    var least = bits
     var kind = 2
     var code: Written? = null
     let before = p.known.letters
     if before != null {
-        if bitsWith(counts, before.sizes) <= fresh {
+        let again = bitsWith(counts, last, before.sizes)
+        if again <= fresh {
             kind = 3
+            least = again
             code = before
             at = header
         }
@@ -503,8 +532,8 @@ fun packLiterals(
     if at < 0 {
         return false
     }
-    let used = code ?? Written(wordsOf(sizes, Int(sizes.max() ?? u8(0))), sizes)
-    if min(fresh, bitsWith(counts, used.sizes)) / 8 + header >= plain - n / 64 {
+    let used = code ?? Written(wordsOf(sizes, last, longest), sizes)
+    if min(fresh, least) / 8 + header >= plain - n / 64 {
         return false
     }
     if format == 0 {
@@ -586,15 +615,10 @@ fun writeLetters(
 }
 
 // Writes the description of a Huffman code at `at`: the weights of all
-// symbols but the last, coded with FSE or four bits each. Gives where it
+// symbols but the `last`, coded with FSE or four bits each. Gives where it
 // ends, or -1 when neither will do.
-fun writeWeights(out: inout List<u8>, at: Int, sizes: List<u8>): Int {
-    let longest = Int(sizes.max() ?? u8(0))
-    var last = 255
-    while last > 0 and sizes[last] == 0 {
-        last -= 1
-    }
-    var weights: List<u8> = []
+fun writeWeights(out: inout List<u8>, at: Int, sizes: List<u8>, last: Int, longest: Int): Int {
+    var weights = List<u8>.withCapacity(last)
     for s in 0..<last {
         let size = Int(sizes[s])
         weights.add(if size == 0 { 0 } else { u8(longest + 1 - size) })
@@ -638,16 +662,31 @@ fun codeWeights(out: inout List<u8>, at: Int, weights: List<u8>): Int {
     describe(&out, s, norm, log)
     var one = coder.start(Int(weights[n - 1]))
     var two = coder.start(Int(weights[n - 2]))
+    let states = coder.states
+    let moves = coder.bits
+    let places = coder.places
+    var held = s.held
+    var bits = s.bits
     var k = n - 3
     while k >= 0 {
-        let symbol = Int(weights[k])
-        let bits = coder.bitsAt(one, symbol)
-        put(&out, s, one, bits)
-        let next = coder.next(one, symbol, bits)
+        // Six bits at most.
+        let symbol = Int(weights[k]) % 64
+        let given = u64((one + moves[symbol]) >> 16) % 64
+        bits = bits | (lowest(u64(one), given) << (held % 64))
+        held += given
+        let next = Int(states[((one >> Int(given)) + places[symbol]) % 512])
         one = two
         two = next
         k -= 1
+        if held >= 32 {
+            putLittle(&out, s.to, Int(bits % 4294967296), 4)
+            s.to += 4
+            bits = bits >> 32
+            held -= 32
+        }
     }
+    s.bits = bits
+    s.held = held
     // The state of the first weight is written last.
     put(&out, s, one, log)
     put(&out, s, two, log)
@@ -694,52 +733,49 @@ fun nextPlace(state: u64, n: u64, place: Int): Int
 fun coderOf(probs: List<Int>, log: Int): Coder {
     let size = 1 << log
     let mask = size - 1
-    var symbols: List<Int> = []
-    symbols.__addCopies(0, size)
+    var symbols = Array<u8, 512>.filled(0)
+    var firsts = Array<Int, 64>.filled(0)
+    var bits: List<Int> = []
+    var places: List<Int> = []
+    bits.__addCopies(0, 64)
+    places.__addCopies(0, 64)
     var high = size - 1
+    var total = 0
     for s in 0..<probs.count {
-        if probs[s] == -1 {
-            symbols[high] = s
-            high -= 1
+        let p = probs[s]
+        firsts[s % 64] = total
+        if p == 0 {
+            bits[s] = ((log + 1) << 16) - size
+        } else if p == -1 or p == 1 {
+            bits[s] = (log << 16) - size
+            places[s] = total - 1
+            total += 1
+            if p == -1 {
+                symbols[high & 511] = u8(s)
+                high -= 1
+            }
+        } else {
+            let most = log - topBit(p - 1)
+            bits[s] = (most << 16) - (p << most)
+            places[s] = total - p
+            total += p
         }
     }
     let step = (size >> 1) + (size >> 3) + 3
     var position = 0
     for s in 0..<probs.count {
         for _ in 0..<probs[s] {
-            symbols[position] = s
+            symbols[position & 511] = u8(s)
             position = (position + step) & mask
             while position > high {
                 position = (position + step) & mask
             }
         }
     }
-    var bits: List<Int> = []
-    var places: List<Int> = []
-    var firsts: List<Int> = []
-    var total = 0
-    for p in probs {
-        firsts.add(total)
-        if p == 0 {
-            bits.add(((log + 1) << 16) - size)
-            places.add(0)
-        } else if p == -1 or p == 1 {
-            bits.add((log << 16) - size)
-            places.add(total - 1)
-            total += 1
-        } else {
-            let most = log - topBit(p - 1)
-            bits.add((most << 16) - (p << most))
-            places.add(total - p)
-            total += p
-        }
-    }
-    bits.__addCopies(0, 64 - bits.count)
-    places.__addCopies(0, 64 - places.count)
     var states: List<u16> = []
     states.__addCopies(u16(0), 512)
     for u in 0..<size {
-        let s = symbols[u]
+        let s = Int(symbols[u & 511]) % 64
         states[firsts[s]] = u16(size + u)
         firsts[s] += 1
     }
@@ -773,47 +809,28 @@ fun tableCost(counts: List<Int>, probs: List<Int>, log: Int): Int {
 // `counts` scaled to add up to 2^log, each present symbol at least 1.
 fun normalized(counts: List<Int>, total: Int, log: Int): List<Int> {
     let size = 1 << log
-    var norm: List<Int> = []
+    let last = lastOf(counts)
+    var norm = List<Int>.withCapacity(last + 1)
     var sum = 0
-    var last = 0
-    var k = 0
-    while k < counts.count {
-        var n = 0
-        if counts[k] > 0 {
-            n = (counts[k] * size + total / 2) / total
-            if n < 1 {
-                n = 1
-            }
-            last = k
-        }
+    for k in 0..last {
+        let n = if counts[k] > 0 { max((counts[k] * size + total / 2) / total, 1) } else { 0 }
         norm.add(n)
         sum += n
-        k += 1
     }
+    // The largest takes all that is missing, or gives what is over one at a
+    // time: then another may be the largest.
     while sum != size {
-        var big = -1
-        k = 0
-        while k < norm.count {
-            if norm[k] > 0 and (big < 0 or norm[k] > norm[big]) and (sum < size or norm[k] > 1) {
+        var big = 0
+        for k in 1..last {
+            if norm[k] > norm[big] {
                 big = k
             }
-            k += 1
         }
-        if sum > size {
-            norm[big] = norm[big] - 1
-            sum -= 1
-        } else {
-            norm[big] = norm[big] + 1
-            sum += 1
-        }
+        let by = if sum > size { -1 } else { size - sum }
+        norm[big] = norm[big] + by
+        sum += by
     }
-    var out: List<Int> = []
-    k = 0
-    while k <= last {
-        out.add(norm[k])
-        k += 1
-    }
-    return out
+    return norm
 }
 
 // Writes the description of an FSE table as the reader takes it.

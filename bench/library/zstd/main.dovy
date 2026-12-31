@@ -25,7 +25,9 @@ fun records(size: Int): Bytes {
         let city = cities[next() % 8]
         let state = states[next() % 4]
         let cents = next()
-        out.append("{\"id\":$id,\"name\":\"$name\",\"city\":\"$city\",\"state\":\"$state\",\"total\":${cents / 100}.${cents % 90 + 10}}\n")
+        out.append(
+            "{\"id\":$id,\"name\":\"$name\",\"city\":\"$city\",\"state\":\"$state\",\"total\":${cents / 100}.${cents % 90 + 10}}\n",
+        )
     }
     return out.build().bytes().take(size)
 }

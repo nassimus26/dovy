@@ -7,8 +7,8 @@
 // `operation orders nanoseconds check`, the same check as the others'.
 
 import json.{JsonValue}
-import yaml
 import time.{Instant}
+import yaml
 
 value Customer(name: String, city: String, vip: Bool)
 value Line(sku: String, count: Int, price: f64)
@@ -46,13 +46,13 @@ fun text(orders: Int): String {
 
 // Every number and the length of every text of the tree.
 fun check(v: JsonValue): Int = match v {
-    JsonValue.Array(items) -> items.fold(1) { n, i -> n + check(i) }
+    JsonValue.Array(items)    -> items.fold(1) { n, i -> n + check(i) }
     JsonValue.Object(members) -> members.fold(1) { n, m -> n + m.key.byteCount + check(m.value) }
-    JsonValue.Str(s) -> s.byteCount
-    JsonValue.Integer(n) -> n
-    JsonValue.Number(x) -> Int((x * 10.0).round())
-    JsonValue.Bool(b) -> if b { 1 } else { 0 }
-    JsonValue.Null -> 0
+    JsonValue.Str(s)          -> s.byteCount
+    JsonValue.Integer(n)      -> n
+    JsonValue.Number(x)       -> Int((x * 10.0).round())
+    JsonValue.Bool(b)         -> if b { 1 } else { 0 }
+    JsonValue.Null            -> 0
 }
 
 fun checkOrders(o: Orders): Int {
@@ -81,10 +81,25 @@ fun main() {
         let source = text(orders)
         let turns = max(3, 2000 / orders)
         printError("size $orders ${source.byteCount}")
-        measure<JsonValue>("parse", orders, turns, { check(it) }) { yaml.parse(source).orFail("yaml") }
-        measure<Orders>("decode", orders, turns, { checkOrders(it) }) { yaml.decode<Orders>(source).orFail("yaml") }
+        measure<JsonValue>(
+            "parse",
+            orders,
+            turns,
+            { check(it) },
+        ) { yaml.parse(source).orFail("yaml") }
+        measure<Orders>(
+            "decode",
+            orders,
+            turns,
+            { checkOrders(it) },
+        ) { yaml.decode<Orders>(source).orFail("yaml") }
         let all = yaml.decode<Orders>(source).orFail("yaml")
         // What is written need not be laid out the same, but reads the same.
-        measure<String>("encode", orders, turns, { checkOrders(yaml.decode<Orders>(it).orFail("yaml")) }) { yaml.encode(all) }
+        measure<String>(
+            "encode",
+            orders,
+            turns,
+            { checkOrders(yaml.decode<Orders>(it).orFail("yaml")) },
+        ) { yaml.encode(all) }
     }
 }

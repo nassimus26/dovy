@@ -40,7 +40,8 @@ fun main() {
         let wide = number(2 * n, 3)
         let text = digits(n, 1)
         let linear = max(20, 3000000 / (n + 60))
-        let square = max(3, if n < 1000 { 30000000 / (n * n + 600) } else { 20000000 / (n * n / 8) })
+        let square =
+            max(3, if n < 1000 { 30000000 / (n * n + 600) } else { 20000000 / (n * n / 8) })
         measure("add", n, linear) { a + b }
         measure("sub", n, linear) { a - b }
         measure("mul", n, square) { a * b }

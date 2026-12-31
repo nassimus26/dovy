@@ -1,0 +1,21 @@
+a[]'  '[] <a>  </a>
+a[]''[b[]''[]] <a><b/></a>
+a[]'  '[] <a>  </a>
+a[]'one   two'[b[]''[], c[]''[]] <a><b/><c/>one   two</a>
+a[]'one two <three>'[b[]''[]] <a><b/>one two &lt;three&gt;</a>
+a[]''[b[]' x '[]] <a><b> x </b></a>
+a[(x, 1), (y, <"A😀'), (z, )]'&'é>'[] <a x="1" y="&lt;&quot;A😀'" z="">&amp;'é&gt;</a>
+é:n[(a.b-c, 1)]''[] <é:n a.b-c="1"/>
+line 1: `</a>` closes `<ab>`
+line 1: `</ab>` closes `<a>`
+line 3: `</a>` closes `<b>`
+line 1: unknown entity `&nope;`
+line 1: bad character reference `&#0;`
+line 1: an entity is not closed with `;`
+line 1: expected `=` after the attribute `b`
+line 1: an attribute's value is in quotes
+line 1: an attribute's value is not closed
+line 1: expected `-->`
+line 1: expected `]]>`
+a[]''[] <a/>
+line 1: unexpected text after the root element

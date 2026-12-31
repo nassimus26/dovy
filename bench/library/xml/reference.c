@@ -34,7 +34,7 @@ int main(void) {
     for (int s = 0; s < 2; s++) {
         int orders = sizes[s];
         char *t = malloc(1000 + 900 * (size_t)orders);
-        size_t n = sprintf(t, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- The orders of the day -->\n<Orders>\n  <orders>\n");
+        size_t n = sprintf(t, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- The orders of the day -->\n<Orders day=\"today\">\n  <orders>\n");
         x = 42;
         for (long i = 1; i <= orders; i++) {
             n += sprintf(t + n, "    <item id=\"%ld\">\n", i * 1000 + next(1000));

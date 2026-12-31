@@ -6,14 +6,14 @@
 // `decode` a typed value, `encode` writes one. A line is `operation orders
 // nanoseconds check`, the same check as the others'.
 
+import time.{Instant}
 import xml
 import xml.{XmlElement}
-import time.{Instant}
 
 value Line(sku: String, count: Int, price: f64)
 value Customer(name: String, city: String, vip: Bool)
 value Order(id: Int, customer: Customer, note: String, lines: List<Line>)
-value Orders(orders: List<Order>)
+value Orders(day: String, orders: List<Order>)
 
 fun text(orders: Int): String {
     var x = 42
@@ -24,7 +24,9 @@ fun text(orders: Int): String {
     let names = ["Alice Martin", "Bruno Costa", "Chloé Dupont", "David Stone"]
     let cities = ["Paris", "Lyon", "Berlin", "Oslo"]
     let out = StringBuilder()
-    out.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- The orders of the day -->\n<Orders>\n  <orders>\n")
+    out.append(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- The orders of the day -->\n<Orders day=\"today\">\n  <orders>\n",
+    )
     for i in 1..orders {
         out.append("    <item id=\"${i * 1000 + next(1000)}\">\n")
         out.append("      <customer vip=\"${next(2) == 1}\">\n")
@@ -63,7 +65,7 @@ fun check(e: XmlElement): Int {
 }
 
 fun checkOrders(o: Orders): Int {
-    var n = 0
+    var n = o.day.byteCount
     for a in o.orders {
         n += a.id + a.note.byteCount + a.customer.name.byteCount + a.customer.city.byteCount
         for l in a.lines {

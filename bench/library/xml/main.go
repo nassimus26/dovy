@@ -38,6 +38,7 @@ type Order struct {
 	Lines    []Line   `xml:"lines>item"`
 }
 type Orders struct {
+	Day    string  `xml:"day,attr"`
 	Orders []Order `xml:"orders>item"`
 }
 
@@ -50,7 +51,7 @@ func text(orders int) string {
 	names := []string{"Alice Martin", "Bruno Costa", "Chloé Dupont", "David Stone"}
 	cities := []string{"Paris", "Lyon", "Berlin", "Oslo"}
 	var out strings.Builder
-	out.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- The orders of the day -->\n<Orders>\n  <orders>\n")
+	out.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- The orders of the day -->\n<Orders day=\"today\">\n  <orders>\n")
 	for i := 1; i <= orders; i++ {
 		fmt.Fprintf(&out, "    <item id=\"%d\">\n", i*1000+next(1000))
 		fmt.Fprintf(&out, "      <customer vip=\"%t\">\n", next(2) == 1)
@@ -112,7 +113,7 @@ func check(e *Element) int {
 }
 
 func checkOrders(o Orders) int {
-	n := 0
+	n := len(o.Day)
 	for _, a := range o.Orders {
 		n += a.Id + len(a.Note) + len(a.Customer.Name) + len(a.Customer.City)
 		for _, l := range a.Lines {
