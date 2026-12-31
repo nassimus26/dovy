@@ -130,7 +130,8 @@ pub class TimeSeries(let db: Database, let space: String) {
         return Ok(if one.isEmpty { null } else { one[0] })
     }
 
-    // The names of the series, in order.
+    // The names of the series, in order. A row has the one column asked for,
+    // which is checked as it is read.
     @Suppress("unproved-condition")
     pub fun series(): Result<List<String>> {
         let shown = if db.dialect() == "mysql" { "convert(series using utf8mb4)" } else { "series" }
