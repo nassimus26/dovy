@@ -2961,6 +2961,7 @@ impl<'a> BodyCk<'a> {
                     }
                     INIT_BLOCK => {
                         if let Some(b) = child(&m, BLOCK) {
+                            let b = self.unless_blank(adt, &b).unwrap_or(b);
                             let e = self.block(&b, Expect::Discard);
                             stmts.push(Stmt::Expr(e));
                         }
@@ -6523,6 +6524,11 @@ impl<'a> BodyCk<'a> {
         match found {
             Some(Item::Variant(adt, v)) => self.variant_value(adt, v, range, expect),
             Some(Item::Const(f)) => {
+                // A stubbed `lazy let` is read through its stub (19.7).
+                let f = match self.cx.hir.stub_readers.get(&f) {
+                    Some(&reader) if reader != self.func => reader,
+                    _ => f,
+                };
                 let ty = self.ret_of(f, range);
                 self.alloc(
                     ExprKind::Call { func: f, receiver: None, args: vec![], defaults: vec![], targs: vec![] },
@@ -10500,6 +10506,26 @@ impl<'a> BodyCk<'a> {
             targs: Vec::new(),
         };
         self.alloc(call, ret, range)
+    }
+
+    /// The `init` block `b` of a class that a test mocks (19.7), run only
+    /// when the object is not made for `mock<C>()`: the same block inside
+    /// `if not __makingBlank() { }`, at the place it has in its file.
+    fn unless_blank(&mut self, adt: AdtId, b: &SyntaxNode) -> Option<SyntaxNode> {
+        self.cx.tests.as_ref()?;
+        let name = self.cx.hir.adts[adt.0 as usize].name.clone();
+        let name = name.rsplit('.').next().unwrap_or(&name).to_string();
+        self.cx.lookup(self.file, &format!("__doubles_{name}"))?;
+        let prefix = "fun __init() { if not __makingBlank() ";
+        let start = usize::from(b.text_range().start());
+        let pad = start.checked_sub(prefix.len())?;
+        let text = format!("{}{prefix}{} }}\n", " ".repeat(pad), b.text());
+        let parse = dovy_syntax::parse(&text);
+        if !parse.errors().is_empty() {
+            return None;
+        }
+        let decl = parse.tree().decls().find(|d| d.kind() == FUN_DECL)?;
+        child(&child(&decl, FUN_BODY)?, BLOCK)
     }
 
     /// `spy(x)`: `x` recorded, by the function generated for its type.

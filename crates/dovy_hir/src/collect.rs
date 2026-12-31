@@ -511,6 +511,17 @@ impl Cx {
             };
             return self.pkgs.items[pkg].get(name).copied();
         }
+        // So is what sets a stub, beside the function or the `lazy let`.
+        if self.tests.is_some()
+            && let Some(of) = name.strip_prefix("__stb")
+        {
+            let f = match self.lookup(file, of)? {
+                Item::Func(f) | Item::Const(f) => f,
+                _ => return None,
+            };
+            let pkg = self.pkgs.pkg_of(self.hir.funcs[f.0 as usize].span.file);
+            return self.pkgs.items[pkg].get(name).copied();
+        }
         None
     }
 
@@ -2925,8 +2936,21 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     crate::graphql::schemas(&mut cx);
     crate::tx::transactional(&mut cx, &adts);
     crate::inject::wire(&mut cx, files);
+    // A `lazy let` that a test stubs is read through the function
+    // generated beside it (19.7).
+    if cx.tests.is_some() {
+        for i in 0..cx.hir.funcs.len() {
+            let (name, file) = (cx.hir.funcs[i].name.clone(), cx.hir.funcs[i].span.file);
+            if let Some(of) = name.strip_prefix("__stubread_")
+                && let Some(Item::Const(getter)) = cx.lookup(file, of)
+            {
+                cx.hir.stub_readers.insert(getter, FuncId(i as u32));
+            }
+        }
+    }
     crate::swaps::read(&mut cx, files);
     crate::wrap::generate(&mut cx);
+    crate::doubles::redirect(&mut cx);
     crate::quote::finish(&mut cx);
     crate::reflect::detect(&mut cx);
     cx

@@ -184,9 +184,6 @@ pub fun __doubleId<T>(x: T): Int = __address(x)
 /// belongs to the fiber that made the double, as a plain object does.
 pub shared class DoubleTable<S>() {
     var cells: Map<Int, ContextCell<S>> = [:]
-    // The doubles whose next call goes to the real method: a spy forwards.
-    var passing: Set<Int> = Set()
-
     /// Makes the object `id` a double, until the test ends.
     pub fun put(id: Int, state: S) {
         cells[id] = ContextCell(state, if __shareable<S>() { 0 } else { __ownFiberNumber() })
@@ -200,21 +197,12 @@ pub shared class DoubleTable<S>() {
         if cells.count == 0 {
             return false
         }
-        if passing.remove(id) {
-            return false
-        }
         let cell = cells[id] ?? return false
         return cell.read() != null
     }
 
-    /// The next call on `id` runs the real method.
-    pub fun pass(id: Int) {
-        passing.add(id)
-    }
-
     /// The object `id` is no double any more.
     pub fun forget(id: Int) {
-        passing.remove(id)
         cells.remove(id)?.clear()
     }
 }

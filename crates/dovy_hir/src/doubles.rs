@@ -15,7 +15,7 @@
 //! - For a class `Db`, the object stays a `Db`: `mock<Db>()` makes one
 //!   whose constructor never ran, `spy(x)` marks `x` itself, and each
 //!   method of `Db` first asks whether its object is a double
-//!   ([`class_methods`]). A class that no test doubles is left as written.
+//!   ([`redirect`]). A class that no test doubles is left as written.
 //! - `m.returns(Mailer.send, value)`, `fails`, `answers` and `calls` name
 //!   the real method: the call becomes `m.returnsMailer_send(value)`, a
 //!   member generated with the method's own types, so a wrong argument is
@@ -24,15 +24,16 @@
 //!   generated beside `f`, which the test's frame holds until the test
 //!   ends; the function asks the key first.
 //!
-//! Every edit keeps the length of what it replaces, so positions in the
-//! test's code stay those of its text.
+//! Every edit keeps the length of what it replaces, and what is generated
+//! comes after the file's own text, so positions stay those of the text.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{Parse, SyntaxNode, TextRange};
 
-use crate::collect::{child, is_type_node};
+use crate::collect::{Cx, Item, Member as Declared, Source, Vis, child, is_type_node};
+use crate::{FuncId, FuncKind};
 
 /// The methods of a double that name a method of the doubled type.
 const NAMING: [&str; 4] = ["returns", "fails", "answers", "calls"];
@@ -194,7 +195,8 @@ impl<'a> Index<'a> {
         let mut funs: HashMap<String, Vec<(usize, SyntaxNode)>> = HashMap::new();
         for (file, p) in files.iter().enumerate() {
             for d in p.tree().decls() {
-                let Some(name) = name_of(&d) else { continue };
+                let named = if d.kind() == LET_DECL { child(&d, BIND_PAT).and_then(|b| name_of(&b)) } else { name_of(&d) };
+                let Some(name) = named else { continue };
                 match d.kind() {
                     TRAIT_DECL | CLASS_DECL | VALUE_DECL | ENUM_DECL => types.entry(name).or_default().push((file, d)),
                     FUN_DECL | LET_DECL => funs.entry(name).or_default().push((file, d)),
@@ -477,6 +479,7 @@ pub(crate) fn with_doubles(files: &[Parse], packages: &[&str]) -> Option<(Vec<Pa
         let t = p.text();
         t.contains("mock<") || t.contains("spy(") || t.contains("stub(")
     };
+    let _ = |m: &Member| m.field;
     if !files.iter().any(wanted) {
         return None;
     }
@@ -492,9 +495,12 @@ pub(crate) fn with_doubles(files: &[Parse], packages: &[&str]) -> Option<(Vec<Pa
             targets.insert((file, name.to_string()), Target { file, node, name: name.to_string(), class });
         }
     };
+    // The functions and `lazy let`s stubbed.
+    let mut stubs: Vec<(usize, SyntaxNode, String)> = Vec::new();
+    let mut stubbed: HashSet<(usize, String)> = HashSet::new();
     for (file, parse) in files.iter().enumerate() {
         let text = parse.text();
-        if !(text.contains("mock<") || text.contains("spy(") || NAMING.iter().any(|n| text.contains(&format!(".{n}(")))) {
+        if !(text.contains("mock<") || text.contains("stub(") || text.contains("spy(") || NAMING.iter().any(|n| text.contains(&format!(".{n}(")))) {
             continue;
         }
         for call in parse.syntax().descendants().filter(|n| n.kind() == CALL_EXPR) {
@@ -529,6 +535,61 @@ pub(crate) fn with_doubles(files: &[Parse], packages: &[&str]) -> Option<(Vec<Pa
                         at,
                         format!("`mock<{name}>()` needs a trait or a class of the program, and `{name}` is not one"),
                     )),
+                }
+                continue;
+            }
+            // `stub(f) { ... }` and `stub(binding, value)`.
+            if callee.kind() == PATH_EXPR && callee.text() == "stub" {
+                let Some(list) = child(&call, ARG_LIST) else { continue };
+                let args: Vec<SyntaxNode> = list.children().filter(|n| n.kind() == ARG).collect();
+                let whole = TextRange::new(call.text_range().start(), list.text_range().end());
+                let named = args.first().and_then(|a| a.children().next());
+                let Some(named) = named.filter(|n| n.kind() == PATH_EXPR) else {
+                    errors.push((
+                        file,
+                        whole,
+                        "`stub` takes a top-level function or a `lazy let` by its name; a static function has no stub yet".into(),
+                    ));
+                    continue;
+                };
+                let name = named.text().to_string().trim().to_string();
+                let Some((f, d)) = ix.fun_named(&name, file) else {
+                    errors.push((
+                        file,
+                        named.text_range(),
+                        format!("`stub` replaces a top-level function or a `lazy let` of the program, and `{name}` is neither"),
+                    ));
+                    continue;
+                };
+                let lambda = child(&call, LAMBDA).is_some();
+                let fits = match (d.kind(), args.len(), lambda) {
+                    (FUN_DECL, 1, true) | (FUN_DECL, 2, false) | (LET_DECL, 2, false) => true,
+                    _ => false,
+                };
+                if !fits {
+                    let how = if d.kind() == FUN_DECL {
+                        format!("write `stub({name}) {{ ... }}`, with the function that takes its place")
+                    } else {
+                        format!("write `stub({name}, value)`, with the value that takes its place")
+                    };
+                    errors.push((file, whole, how));
+                    continue;
+                }
+                if stubbed.insert((f, name.clone())) {
+                    stubs.push((f, d, name.clone()));
+                }
+                // `stub(f)` before a block, `stub(f,` before a value.
+                let at = if args.len() == 1 {
+                    whole
+                } else {
+                    let comma = args[0].next_sibling_or_token().filter(|e| e.kind() == COMMA);
+                    let Some(comma) = comma else { continue };
+                    TextRange::new(call.text_range().start(), comma.text_range().end())
+                };
+                let new = if args.len() == 1 { format!("__stb{name} ") } else { format!("__stb{name}(") };
+                let len = usize::from(at.len());
+                if new.len() <= len {
+                    edits[file].push((at, format!("{new}{}", spaces(len - new.len()))));
                 }
                 continue;
             }
@@ -639,17 +700,21 @@ pub(crate) fn with_doubles(files: &[Parse], packages: &[&str]) -> Option<(Vec<Pa
         let mut needs = Vec::new();
         let made = if t.class { class_mock(&ix, &t, &members, &mut needs) } else { trait_mock(&ix, &t) };
         match made {
-            Ok(text) => {
-                if t.class {
-                    class_edits(&t, &members, &mut edits[t.file]);
-                }
-                extra[t.file].push_str(&text)
-            }
+            Ok(text) => extra[t.file].push_str(&text),
             Err(message) => errors.push((t.file, at, message)),
         }
         for (file, node, name) in needs {
             let class = node.kind() == CLASS_DECL;
             todo.push(Target { file, node, name, class });
+        }
+    }
+    for (file, decl, name) in stubs {
+        let at = child(&decl, NAME)
+            .or_else(|| decl.descendants().find(|n| n.kind() == NAME))
+            .map_or(decl.text_range(), |n| n.text_range());
+        match stub_of(&decl, &name) {
+            Ok(text) => extra[file].push_str(&text),
+            Err(message) => errors.push((file, at, message)),
         }
     }
     let out = files
@@ -697,57 +762,6 @@ fn blank_of(ix: &Index<'_>, file: usize, ty: &SyntaxNode, needs: &mut Vec<(usize
     }
 }
 
-/// The edits that make the members of a class ask whether their object is
-/// a double, on the line of each member's body: lines keep their numbers.
-fn class_edits(t: &Target, members: &[Member], edits: &mut Vec<(TextRange, String)>) {
-    let name = &t.name;
-    let cond = format!("__doubles_{name}.doubled(__doubleId(self))");
-    let Some(body) = child(&t.node, BODY) else { return };
-    let at = |r: dovy_syntax::TextSize| TextRange::new(r, r);
-    for m in body.children() {
-        match m.kind() {
-            INIT_BLOCK => {
-                let Some(b) = child(&m, BLOCK) else { continue };
-                let (Some(open), Some(close)) = (
-                    b.children_with_tokens().find(|e| e.kind() == L_BRACE),
-                    b.children_with_tokens().filter(|e| e.kind() == R_BRACE).last(),
-                ) else {
-                    continue;
-                };
-                edits.push((at(open.text_range().end()), " if not __makingBlank() {".into()));
-                edits.push((at(close.text_range().start()), "} ".into()));
-            }
-            FUN_DECL | PROPERTY => {
-                let Some(member) = members.iter().find(|x| x.range == m.text_range()) else { continue };
-                let n = &member.name;
-                let call =
-                    if member.property { format!("self.__dbl_{n}()") } else { format!("self.__dbl_{n}({})", passed(member)) };
-                if m.kind() == PROPERTY {
-                    // `get x: T = expr`.
-                    let Some(eq) = m.descendants_with_tokens().find(|e| e.kind() == EQ) else { continue };
-                    edits.push((at(eq.text_range().end()), format!(" if {cond} {{ {call} }} else {{")));
-                    edits.push((at(m.text_range().end()), " }".into()));
-                    continue;
-                }
-                let Some(fb) = child(&m, FUN_BODY) else { continue };
-                if let Some(eq) = fb.children_with_tokens().find(|e| e.kind() == EQ) {
-                    edits.push((at(eq.text_range().end()), format!(" if {cond} {{ {call} }} else {{")));
-                    edits.push((at(fb.text_range().end()), " }".into()));
-                } else if let Some(b) = child(&fb, BLOCK)
-                    && let (Some(open), Some(close)) = (
-                        b.children_with_tokens().find(|e| e.kind() == L_BRACE),
-                        b.children_with_tokens().filter(|e| e.kind() == R_BRACE).last(),
-                    )
-                {
-                    edits.push((at(open.text_range().end()), format!(" if {cond} {{ return {call} }} else {{")));
-                    edits.push((at(close.text_range().start()), "} ".into()));
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
 /// What is generated for a class that a test doubles: the value recording
 /// each member's calls, the state of one double, the table of the class's
 /// doubles, the members that stub and read them, and the functions behind
@@ -776,10 +790,10 @@ fn class_mock(
         ));
         let names: Vec<&str> = m.params.iter().map(|p| p.name.as_str()).collect();
         let real = if m.property {
-            format!("        if __s.core.spying {{\n            __doubles_{name}.pass(__doubleId(self))\n            return self.{n}\n        }}\n")
+            format!("        if __s.core.spying {{\n            return self.__real_{n}\n        }}\n")
         } else {
             format!(
-                "        if __s.core.spying {{\n            __doubles_{name}.pass(__doubleId(self))\n            return self.{n}({})\n        }}\n",
+                "        if __s.core.spying {{\n            return self.__real_{n}({})\n        }}\n",
                 passed(m)
             )
         };
@@ -807,4 +821,169 @@ fn class_mock(
         "\n// Generated for the doubles of `{name}` (chapter 19.7).\n{records}class __State_{name}(pub kept: {name}, relaxed: Bool, spying: Bool) {{\n    pub let core: MockCore = MockCore(\"{name}\", relaxed, spying)\n{fields}}}\nlazy let __doubles_{name}: DoubleTable<__State_{name}> = DoubleTable<__State_{name}>()\nextend {name} {{\n    fun __state(): __State_{name} = __doubles_{name}.of(__doubleId(self)) ?? fail(\"this `{name}` is neither a mock nor a spy: make one with `mock<{name}>()` or `spy(x)`\")\n{body}    pub fun calls(): List<MockCall> = __state().core.calls()\n    pub fun assertNoOtherCalls() {{\n        __state().core.assertNoOtherCalls()\n    }}\n}}\n{vis}fun __Mock{name}(relaxed: Bool = false): {name} {{\n    let made = __asBlank<{name}>({{ {name}({}) }})\n    __double<__State_{name}>(__doubles_{name}, __doubleId(made), __State_{name}(made, relaxed, false))\n    return made\n}}\n{vis}fun __spy_{name}(real: {name}): {name} {{\n    __double<__State_{name}>(__doubles_{name}, __doubleId(real), __State_{name}(real, false, true))\n    return real\n}}\n",
         blanks.join(", ")
     ))
+}
+
+/// What is generated for a function or a `lazy let` that a test stubs:
+/// the context key holding what takes its place, which the test's frame
+/// keeps until the test ends, the function that sets it, and for a
+/// function what answers in its place ([`redirect`] makes it ask first).
+fn stub_of(decl: &SyntaxNode, name: &str) -> Result<String, String> {
+    let vis = visibility(decl);
+    if decl.kind() == LET_DECL {
+        let Some(ty) = crate::collect::written_type(decl) else {
+            return Err(format!("a stub of `{name}` needs its type: write `lazy let {name}: Type = ...`"));
+        };
+        let ty = ty.text().to_string();
+        return Ok(format!(
+            "\n// Generated for `stub({name}, value)` (chapter 19.7).\nlazy let __stubkey_{name}: ContextKey<{ty}> = ContextKey<{ty}>()\n{vis}fun __stb{name}(value: {ty}) {{\n    __stubkey_{name}.setForTest(value)\n}}\nfun __stubread_{name}(): {ty} = __stubkey_{name}.get() ?? {name}\n"
+        ));
+    }
+    if child(decl, TYPE_PARAMS).is_some() || child(decl, RECEIVER).is_some() {
+        return Err(format!("`{name}` is generic or an extension, and a stub of one is not compiled yet"));
+    }
+    let mut found = Vec::new();
+    // A function is read as a member is: wrap it in a body to reuse it.
+    let Some(m) = member_of_fun(decl) else {
+        return Err(format!("a stub of `{name}` needs its result type: write `fun {name}(...): Type`"));
+    };
+    found.push(m);
+    let m = &found[0];
+    let tys: Vec<String> = m.params.iter().map(|p| p.ty.clone()).collect();
+    if m.params.iter().any(|p| p.mode != Mode::Plain) {
+        return Err(format!("`{name}` takes an `inout`, lazy or variadic parameter, and a stub of one is not compiled yet"));
+    }
+    let fty = format!("shared ({}) -> {}", tys.join(", "), m.ret);
+    let names: Vec<&str> = m.params.iter().map(|p| p.name.as_str()).collect();
+    Ok(format!(
+        "\n// Generated for `stub({name}) {{ ... }}` (chapter 19.7).\nlazy let __stubkey_{name}: ContextKey<{fty}> = ContextKey<{fty}>()\n{vis}fun __stb{name}(with: {fty}) {{\n    __stubkey_{name}.setForTest(with)\n}}\nfun __stubbed_{name}({}): {} {{\n    let __f = __stubkey_{name}.get() ?? fail(\"the stub of `{name}` is gone\")\n    return __f({})\n}}\n",
+        header(m),
+        m.ret,
+        names.join(", ")
+    ))
+}
+
+/// A top-level function read as a member: its parameters and its result.
+fn member_of_fun(decl: &SyntaxNode) -> Option<Member> {
+    let name = name_of(decl)?;
+    let ret = match child(decl, RET_TYPE) {
+        Some(r) => r.children().find(|n| is_type_node(n.kind()))?.text().to_string(),
+        None if child(decl, FUN_BODY).is_some_and(|b| b.children_with_tokens().any(|e| e.kind() == EQ)) => return None,
+        None => "Unit".to_string(),
+    };
+    Some(Member {
+        name,
+        modifiers: String::new(),
+        params: params_of(decl),
+        ret,
+        property: false,
+        field: false,
+        default: true,
+        range: decl.text_range(),
+    })
+}
+
+/// Makes the functions that have a double ask for it first, once every
+/// declaration is collected: each method `m` of a class with a generated
+/// `__dbl_m`, and each function `f` with a generated `__stubbed_f`. The
+/// body as written stays, under a name only generated code uses
+/// (`__real_m`), and the function becomes the test of its double. Nothing
+/// of the file's text moves.
+pub(crate) fn redirect(cx: &mut Cx) {
+    if cx.tests.is_none() {
+        return;
+    }
+    let mut found: Vec<(FuncId, String, String)> = Vec::new();
+    for i in 0..cx.hir.funcs.len() {
+        let def = &cx.hir.funcs[i];
+        let last = def.name.rsplit('.').next().unwrap_or(&def.name);
+        let file = def.span.file;
+        if let Some(n) = last.strip_prefix("__dbl_") {
+            // A member of the class it extends.
+            let adt = match def.kind {
+                FuncKind::Method { adt, .. } => Some(adt),
+                FuncKind::Extension { recv, .. } => cx.hir.adt_of(recv).map(|(a, _)| a),
+                _ => None,
+            };
+            let Some(adt) = adt else { continue };
+            let class = cx.hir.adts[adt.0 as usize].name.clone();
+            let class = class.rsplit('.').next().unwrap_or(&class).to_string();
+            let target = match cx.members[adt.0 as usize].get(n) {
+                Some(Declared::Method(f)) | Some(Declared::Getter(f)) => *f,
+                _ => continue,
+            };
+            found.push((target, format!("__doubles_{class}.doubled(__doubleId(self))"), format!("self.__dbl_{n}")));
+        } else if let Some(n) = last.strip_prefix("__stubbed_")
+            && def.kind == FuncKind::Free
+            && let Some(Item::Func(target)) = cx.lookup(file, n)
+        {
+            found.push((target, format!("__stubkey_{n}.get() != null"), format!("__stubbed_{n}")));
+        }
+    }
+    for (f, cond, double) in found {
+        let def = cx.hir.funcs[f.0 as usize].clone();
+        let Source::Fun { file, node } = cx.sources[f.0 as usize].clone() else { continue };
+        let Some(name) = name_of(&node) else { continue };
+        let state = cx.ret_state[f.0 as usize];
+        let mut orig = def.clone();
+        orig.name = format!("{}$body", def.name);
+        let next = cx.add_func(orig, Source::Fun { file, node: node.clone() }, state);
+        if let Some(all) = cx.hir.contracts.get(&f).filter(|all| all.iter().all(|c| c.calls.is_empty())).cloned() {
+            cx.hir.contracts.insert(next, all);
+        }
+        crate::conds::asks_too(cx, f, next);
+        let property = node.kind() == PROPERTY;
+        let real = match def.kind {
+            FuncKind::Method { adt, .. } => {
+                let member = if property { Declared::Getter(next) } else { Declared::Method(next) };
+                cx.members[adt.0 as usize].insert(format!("__real_{name}"), member);
+                cx.member_vis[adt.0 as usize].insert(format!("__real_{name}"), Vis::Pub);
+                format!("self.__real_{name}")
+            }
+            _ => {
+                cx.insert_item(file, format!("__real_{name}"), Item::Func(next));
+                format!("__real_{name}")
+            }
+        };
+        let Some(m) = (if property { members_of_property(&node) } else { member_of_fun(&node) }) else { continue };
+        let args = passed(&m);
+        let (text, kind) = if property {
+            (
+                format!("class __Doubled {{\n    get {name}: {} = if {cond} {{ {double}() }} else {{ {real} }}\n}}\n", m.ret),
+                PROPERTY,
+            )
+        } else {
+            (
+                format!(
+                    "fun {name}({}): {} = if {cond} {{ {double}({args}) }} else {{ {real}({args}) }}\n",
+                    header(&m),
+                    m.ret
+                ),
+                FUN_DECL,
+            )
+        };
+        let parse = dovy_syntax::parse(&text);
+        if !parse.errors().is_empty() {
+            cx.not_yet(file, def.span.range, &format!("the double of `{name}`, whose generated code is\n{text}"));
+            continue;
+        }
+        let Some(made) = parse.syntax().descendants().find(|n| n.kind() == kind) else { continue };
+        cx.sources[f.0 as usize] = Source::Generated { file, node: made, at: def.span.range };
+        cx.wrap_bodies.insert(f);
+    }
+}
+
+/// A `get` property read as a member.
+fn members_of_property(node: &SyntaxNode) -> Option<Member> {
+    let name = name_of(node)?;
+    let ty = node.children().find(|n| is_type_node(n.kind()))?;
+    Some(Member {
+        name,
+        modifiers: String::new(),
+        params: Vec::new(),
+        ret: ty.text().to_string(),
+        property: true,
+        field: false,
+        default: true,
+        range: node.text_range(),
+    })
 }
