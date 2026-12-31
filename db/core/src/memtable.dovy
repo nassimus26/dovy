@@ -40,24 +40,76 @@ fun commonBytes(a: Bytes, b: Bytes, most: Int): Int ensures 0 <= result {
     return i
 }
 
-// `keys` in order. The keys of a table begin alike: they are compared by
-// the first bytes that differ somewhere, as one number, and whole only when
-// these are the same.
+// `keys` in order.
 internal fun inOrder(keys: List<MemKey>): List<MemKey> {
-    if keys.count < 2 {
-        return keys
+    let all = keys.map { it.key }
+    return placesInOrder(all, List.generate(all.count) { it }).map { keys[it] }
+}
+
+// At most so many kinds of keys, by their first eight bytes, are kept apart.
+const MOST_ALIKE: Int = 64
+
+// `places`, in the order of the keys of `keys` at them. The writes of many
+// rows are some kinds of keys, one of each for every row, and often the
+// keys of a kind came in their order: the kinds are taken apart first, and
+// only those out of order are sorted.
+internal fun placesInOrder(keys: List<Bytes>, places: List<Int>): List<Int> {
+    // By kind: its first bytes, as a number, and its places.
+    var heads = List<Int>()
+    var kinds = List<List<Int>>()
+    var last = 0
+    for p in places {
+        let head = headOf(keys[p], 0)
+        if last >= heads.count or heads[last] != head {
+            last = 0
+            while last < heads.count and heads[last] != head {
+                last += 1
+            }
+            if last == heads.count {
+                if last == MOST_ALIKE {
+                    return sorted(keys, places)
+                }
+                heads.add(head)
+                kinds.add([])
+            }
+        }
+        kinds[last].add(p)
     }
-    let first = keys[0].key
+    var order = heads.indexed().map({ SortKey(it.1, it.0) })
+    order.sortWith({ a, b -> a.head.compare(b.head) })
+    var out = List<Int>()
+    out.reserve(places.count)
+    for k in order {
+        out.addAll(sorted(keys, kinds[k.at]))
+    }
+    return out
+}
+
+// The same, whatever the keys are. The keys of a table begin alike: they
+// are compared by the first bytes that differ somewhere, as one number, and
+// whole only when these are the same.
+fun sorted(keys: List<Bytes>, places: List<Int>): List<Int> {
+    var done = true
+    for i in 1..<places.count {
+        if keys[places[i]].compare(keys[places[i - 1]]) < 0 {
+            done = false
+            break
+        }
+    }
+    if done {
+        return places
+    }
+    let first = keys[places[0]]
     var same = first.count
-    for k in keys {
-        same = commonBytes(first, k.key, same)
+    for p in places {
+        same = commonBytes(first, keys[p], same)
     }
     let from = same
-    var all = List.generate(keys.count) { i -> SortKey(headOf(keys[i].key, from), i) }
+    var all = places.map { SortKey(headOf(keys[it], from), it) }
     all.sortWith({ a, b ->
-        if a.head != b.head { a.head.compare(b.head) } else { keys[a.at].key.compare(keys[b.at].key) }
+        if a.head != b.head { a.head.compare(b.head) } else { keys[a.at].compare(keys[b.at]) }
     })
-    return all.map { keys[it.at] }
+    return all.map { it.at }
 }
 
 // Keys that end in a number that grows need no hash: at most so many kinds.
@@ -791,39 +843,34 @@ internal value MemVersions(
     // What the table must hold, in order: of each key the versions an open
     // transaction may still read.
     internal fun entries(): List<Entry> {
-        var order = List<MemKey>()
+        var order = List<Int>()
         order.reserve(keys.count)
-        var sorted = true
         for i in 0..<keys.count {
             if stamps[i] != NOTHING {
-                if sorted and not order.isEmpty and keys[i].compare(order[order.count - 1].key) < 0 {
-                    sorted = false
-                }
-                order.add(MemKey(keys[i], i))
+                order.add(i)
             }
         }
-        if not sorted {
-            order = inOrder(order)
-        }
+        order = placesInOrder(keys, order)
         var out = List<Entry>()
         out.reserve(order.count)
-        for m in order {
+        for place in order {
+            let key = keys[place]
             let start = out.count
-            let every = not kept.isEmpty and keptUnder(kept, m.key)
-            let newest = newestOnly(m.key)
-            var ts = stamps[m.place]
-            var v = values[m.place]
-            var next = older[m.place]
+            let every = not kept.isEmpty and keptUnder(kept, key)
+            let newest = newestOnly(key)
+            var ts = stamps[place]
+            var v = values[place]
+            var next = older[place]
             while true {
                 if (ts <= floor or newest) and not every {
                     // The newest version at or below every snapshot: the
                     // last one anyone can read (every version of a kept key
                     // stays). Expired, it is as if it had been deleted.
                     let had = v
-                    out.add(Entry(IKey(m.key, ts), if had != null and visibleAt(had, gone) == null { null } else { had }))
+                    out.add(Entry(IKey(key, ts), if had != null and visibleAt(had, gone) == null { null } else { had }))
                     break
                 }
-                out.add(Entry(IKey(m.key, ts), v))
+                out.add(Entry(IKey(key, ts), v))
                 if next < 0 {
                     break
                 }
@@ -831,7 +878,7 @@ internal value MemVersions(
                 v = pastValues[next]
                 next = pastOlder[next]
             }
-            if bare.contains(m.place) {
+            if bare.contains(place) {
                 while out.count > start and out[out.count - 1].value == null {
                     out.removeLast()
                 }

@@ -796,6 +796,8 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
         // A small write into the page cache: run on this fiber.
     } else if matches!(op, READ_FD | READ_AT) && !job.direct && read_inline(&mut job) {
         // All of it was in the page cache.
+    } else if matches!(op, SYNC | SYNC_DATA) {
+        fiber::offload_sync(run, (&raw mut job).cast());
     } else {
         let outside = waits_outside(&job);
         fiber::offload(run, (&raw mut job).cast(), outside);
@@ -913,6 +915,10 @@ fn run(arg: *mut u8) {
         crate::net::run(job);
     } else if crate::process::owns(job.op) {
         crate::process::run(job);
+    } else if matches!(job.op, SYNC | SYNC_DATA) {
+        let since = sys::now();
+        imp::run(job);
+        fiber::sync_took(sys::now().saturating_sub(since));
     } else {
         imp::run(job);
     }

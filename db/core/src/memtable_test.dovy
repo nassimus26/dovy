@@ -166,14 +166,16 @@ test "keys are put in order whatever they begin with, and however short they are
         let rnd = math.Random(seed = seed)
         let start = rnd.bytes(rnd.below(12))
         var keys = List<MemKey>()
-        for i in 0..<rnd.between(0, 60) {
+        for i in 0..<rnd.between(0, if seed % 3 == 0 { 200 } else { 60 }) {
             // Few different bytes, some of them 0 and 255: many keys begin
             // with another whole key.
             var end = List<u8>()
             for _ in 0..<rnd.below(14) {
                 end.add([u8(0), u8(1), u8(127), u8(128), u8(255)][rnd.below(5)])
             }
-            keys.add(MemKey(start.add(Bytes(end)), i))
+            // In some rounds more kinds of keys than are kept apart.
+            let kind = if seed % 3 == 0 { "kind ${i * 37 % 97 + 100}".bytes() } else { start }
+            keys.add(MemKey(kind.add(Bytes(end)), i))
         }
         var plain = keys
         plain.sortWith({ a, b -> a.key.compare(b.key) })
