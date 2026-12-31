@@ -929,6 +929,7 @@ fun noFlags(): Flags {
 // before they are written.
 fun noRests(used: Int): Rests {
     var out: List<u64> = []
+    out.reserve(4608)
     out.__addCopies(u64(0), used)
     out.__addUnset(4608 - used, u64(0))
     return out as Rests

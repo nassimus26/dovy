@@ -37,10 +37,29 @@ fun noted(data: List<u8>, at: Int, key: u64): u64
     return word(data, at).wrappingMul(key).wrappingAdd(u64.wrapping(at))
 }
 
-type Slot = Int where 0 <= it and it < 32768
-
 @Inline
-fun slotOf(hash: u64, fewer: u64): Slot = Int(hash >> 49 >> (fewer % 64))
+fun slotOf(hash: u64, fewer: u64): Int
+    ensures 0 <= result and result < 32768
+{
+    let some = hash >> 49 >> (fewer % 64)
+    return Int(some % 32768)
+}
+
+// How far a search goes on after places that start no match.
+@Inline
+fun stepOf(wide: Bool): Int
+    ensures 2 <= result and result <= 8
+{
+    return if wide then 8 else 2
+}
+
+// 0 when `dist` leads back 32768 places at most, or else 1.
+@Inline
+fun tooFar(dist: u32): Int
+    ensures 0 <= result and result <= 1
+{
+    return if dist.wrappingSub(1) < 32768 then 0 else 1
+}
 
 // How long the match at `b` with `a` is; its first 16 bytes take no jump.
 @Inline
@@ -85,7 +104,7 @@ fun byPairs(
         return
     }
     let begun = n
-    let step = if wide then 8 else 2
+    let step = stepOf(wide)
     if at > 0 {
         let h0 = noted(data, at - 1, key)
         slots[slotOf(h0, fewer)] = u32.wrapping(h0)
@@ -97,7 +116,7 @@ fun byPairs(
     var two = u32.wrapping(h2).wrappingSub(slots[slotOf(h2, fewer)])
     slots[slotOf(h2, fewer)] = u32.wrapping(h2)
     while 0 <= at and at < stop and 0 <= n and n < 65530 {
-        var more = Int(if one.wrappingSub(1) < 32768 then u32(0) else u32(1))
+        var more = tooFar(one)
         var dist = Int(if one.wrappingSub(1) < 32768 then one else two)
         let after = two
         h1 = noted(data, at + step, key)
@@ -316,10 +335,10 @@ fun byLinks(data: List<u8>, b: Block, stop: Int, least: Int, few: Bool, reaches:
         var len = higher(nearLen, farLen)
         var dist = if farLen > nearLen then far else near
         if len < least or (few and dist > reaches[len % 32]) {
-            let c = u32(data[at])
-            tokens[lower(higher(n - open, 0), 65535)] = if open == 1 then PAIRED | held | (c << 23) else ALONE | c
-            n += 1 - open
-            open = 1 - open
+            let c = u32.wrapping(first) % 256
+            tokens[Int(u64.wrapping(n).wrappingSub(u64.wrapping(open)) % 65536)] = if open == 1 then PAIRED | held | (c << 23) else ALONE | c
+            n = n.wrappingAdd(1).wrappingSub(open)
+            open = open ^ 1
             held = c
             at += 1
             continue
@@ -545,6 +564,7 @@ lazy let NO_SLOTS: Slots = noSlots(15)
 
 fun noSlots(fewer: u64): Slots {
     var out: List<u32> = []
+    out.reserve(32768)
     out.__addCopies(u32(0), 32768 >> Int(fewer))
     out.__addUnset(32768 - out.count, u32(0))
     return out as Slots

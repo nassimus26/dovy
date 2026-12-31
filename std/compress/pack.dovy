@@ -566,7 +566,7 @@ internal fun pack(data: List<u8>, level: Int, head: List<u8>): List<u8> {
     var out = head
     let w = Writer()
     w.to = head.count
-    out.reserve(data.count / 4 + 64)
+    out.reserve(data.count / 2 + 64)
     if level <= 0 or data.isEmpty {
         writeStored(data, 0, data.count, true, &out, w)
     } else if level >= 5 and data.count >= 64 {
@@ -588,6 +588,7 @@ internal fun pack(data: List<u8>, level: Int, head: List<u8>): List<u8> {
 // never looked at, so it need not be cleared.
 internal fun noHeads(fewer: u64): Heads {
     var out: List<u16> = []
+    out.reserve(65536)
     out.__addCopies(u16(0), 65536 >> Int(fewer))
     out.__addUnset(65536 - out.count, u16(0))
     return out as Heads
