@@ -7,7 +7,7 @@
 // that is set, counted in pairs, in fours, in bytes and all together. The
 // compiler knows this way to count in a function of its own, and uses the
 // machine's instruction for it.
-fun zeroBits(x: u64): u64 {
+internal fun zeroBits(x: u64): u64 {
     let below = (x ^ 0xFFFFFFFFFFFFFFFF) & x.wrappingSub(1)
     let pairs = below.wrappingSub((below >> 1) & 0x5555555555555555)
     let fours = (pairs & 0x3333333333333333).wrappingAdd((pairs >> 2) & 0x3333333333333333)
@@ -31,8 +31,33 @@ pub fun __zeroBytes(x: u64): Int
     return zeroBytes(x)
 }
 
-// The codes of a block's symbols: for the symbol `s`, `words[s]` is its
-// code, the first bit lowest, and `sizes[s]` its number of bits.
+// The code of a symbol: its bits from bit 0 on, the first one lowest, and
+// from bit 16 on how many they are; 0 for a symbol that does not come.
+internal type CodeList = List<u32> where it.count == 1024
+
+// What `makeCode` works on, kept from one call to the next: the symbols that
+// come, twice, then the nodes of the tree and the numbers of codes.
+internal type Desk = List<Int> where it.count == 6144
+
+const WEIGHTS: Int = 2048
+const PARENTS: Int = 3072
+const KIDS: Int = 4096
+const DEPTHS: Int = 5120
+const NEXT: Int = 5184
+
+internal fun noDesk(): Desk {
+    var out: List<Int> = []
+    out.__addUnset(6144, 0)
+    return out as Desk
+}
+
+internal fun noCodes(): CodeList {
+    var out: List<u32> = []
+    out.__addUnset(1024, u32(0))
+    return out as CodeList
+}
+
+// The codes of a block's symbols, that of the symbol `s` in `codes[base + s]`.
 //
 // `freqs[s]` says how often each of the `count` symbols comes. No
 // code is longer than `most` bits. The lengths are those of Huffman's tree,
@@ -41,129 +66,143 @@ internal fun makeCode(
     freqs: List<Int>,
     count: Int,
     most: Int,
-    sizes: inout List<u8>,
-    words: inout List<Int>,
-) {
+    base: Int,
+    codes: inout CodeList,
+    desk: inout Desk,
+)
+    requires 0 <= count and count <= 1000 and count <= freqs.count and 0 <= base and base + count <= 1024
+    requires 1 <= most and most <= 15
+{
     // The symbols that come, the rarest first: 1024 times how often, and the
     // symbol.
-    var leaves: List<Int> = []
-    leaves.__addUnset(count, 0)
     var n = 0
     var highest = 0
     for s in 0..<count {
-        sizes[s] = 0
-        words[s] = 0
+        codes[base + s] = 0
         let f = freqs[s]
-        leaves[n] = f * 1024 + s
-        highest = max(highest, f)
+        desk[n % 1024] = f * 1024 + s
+        highest = higher(highest, f)
         n += if f > 0 then 1 else 0
     }
-    if n == 0 {
+    if n <= 0 or n > 1000 {
         return
     }
     if n == 1 {
-        sizes[leaves[0] % 1024] = 1
+        codes[(base + desk[0] % 1024) % 1024] = 65536
         return
     }
-    leaves = sorted(leaves, n, highest)
+    let leaves = sortLeaves(&desk, n, highest)
     // The tree: the two rarest of the leaves and the nodes become one node,
-    // again and again. The nodes come out in order, so both are queues.
-    var weights: List<Int> = []
-    var parents: List<Int> = []
-    weights.__addCopies(0, n - 1)
-    parents.__addCopies(0, n - 1)
+    // again and again. The nodes come out in order, so both are queues, with
+    // a weight at their ends that is never the least.
+    desk[leaves + n] = 1 << 60
+    for k in 0..<n {
+        desk[WEIGHTS + k] = 1 << 61
+        desk[KIDS + k] = 0
+    }
     // Whose child each leaf is does not matter, only how many leaves there
-    // are at each depth: `kids[k]` counts the leaves right below the node k.
-    var kids: List<Int> = []
-    kids.__addCopies(0, n - 1)
+    // are at each depth: `KIDS` counts those right below each node. Which of
+    // the two is taken is as good as random, so nothing jumps on it.
     var leaf = 0
     var node = 0
     for k in 0..<n - 1 {
         var weight = 0
+        var few = 0
         for _ in 0..<2 {
-            if leaf < n and (node >= k or leaves[leaf] / 1024 <= weights[node]) {
-                weight += leaves[leaf] / 1024
-                leaf += 1
-                kids[k] += 1
-            } else {
-                weight += weights[node]
-                parents[node] = k
-                node += 1
-            }
+            let one = desk[leaves + leaf % 1024] >> 10
+            let other = desk[WEIGHTS + node % 1024]
+            let taken = if one <= other then 1 else 0
+            weight = weight.wrappingAdd(if one <= other then one else other)
+            // Written again when the node is taken, if it is not now.
+            desk[PARENTS + node % 1024] = k
+            leaf += taken
+            node += 1 - taken
+            few += taken
         }
-        weights[k] = weight
+        desk[WEIGHTS + k] = weight
+        desk[KIDS + k] = few
     }
-    var counts = Array<Int, 64>.filled(0)
-    // From the root down, `weights` becomes the depth of each node.
-    weights[n - 2] = 0
-    counts[1] = kids[n - 2]
+    for d in 0..<64 {
+        desk[DEPTHS + d] = 0
+    }
+    // From the root down, `WEIGHTS` becomes the depth of each node.
+    desk[WEIGHTS + n - 2] = 0
+    desk[DEPTHS + 1] = desk[KIDS + n - 2]
     var k = n - 3
-    while k >= 0 {
-        let depth = min(weights[parents[k]] + 1, 62)
-        weights[k] = depth
-        counts[depth + 1] += kids[k]
+    while k >= 0 and k < 1000 {
+        let depth = lower(higher(desk[WEIGHTS + desk[PARENTS + k] % 1024], 0) + 1, 62)
+        desk[WEIGHTS + k] = depth
+        desk[DEPTHS + depth + 1] += desk[KIDS + k]
         k -= 1
     }
-    // Codes that are too long get `most` bits. That overfills the code:
-    // `over` counts by how many codes of `most` bits. Each time, the longest
-    // shorter one moves down one bit, which gives room for others.
-    var total = 0
-    for d in 1..63 {
-        if d > most {
-            counts[most] += counts[d]
-            counts[d] = 0
+    fit(&desk, most)
+    // The rarest symbols get the longest codes.
+    var i = 0
+    var d = most
+    while d > 0 {
+        for _ in 0..<desk[DEPTHS + d] {
+            codes[(base + desk[leaves + i % 1024] % 1024) % 1024] = u32(d)
+            i += 1
         }
+        d -= 1
     }
+    // The codes in order: by length, then by symbol. Those of no bits are 0.
+    var code = 0
+    desk[NEXT] = 0
     for d in 1..most {
-        total += counts[d] << (most - d)
+        desk[NEXT + d] = code
+        code = (code + desk[DEPTHS + d]) * 2
+    }
+    for s in 0..<count {
+        let size = codes[base + s] % 16
+        let next = desk[NEXT + Int(size)]
+        desk[NEXT + Int(size)] = next.wrappingAdd(1)
+        codes[base + s] = (reversed16(u32.wrapping(next)) >> (16 - size)) | (size << 16)
+    }
+}
+
+// CodeList that are too long get `most` bits. That overfills the code: `over`
+// counts by how many codes of `most` bits. Each time, the longest shorter one
+// moves down one bit, which gives room for others.
+fun fit(desk: inout Desk, most: Int)
+    requires 1 <= most and most <= 15
+{
+    var longer = 0
+    for d in most + 1..63 {
+        longer += desk[DEPTHS + d]
+    }
+    if longer == 0 {
+        return
+    }
+    desk[DEPTHS + most] += longer
+    var total = 0
+    for d in 1..most {
+        total += desk[DEPTHS + d] << (most - d)
     }
     var over = total - (1 << most)
     while over > 0 {
         var d = most - 1
-        while counts[d] == 0 {
+        while desk[DEPTHS + d] == 0 {
             d -= 1
         }
-        counts[d] -= 1
-        counts[d + 1] += 1
+        desk[DEPTHS + d] -= 1
+        desk[DEPTHS + d + 1] += 1
         over -= 1 << (most - d - 1)
     }
     // Room left over by the last move goes to the longest codes.
     while over < 0 {
         var d = most
-        while counts[d] == 0 or (1 << (most - d)) > -over {
+        while desk[DEPTHS + d] == 0 or (1 << (most - d)) > -over {
             d -= 1
         }
-        counts[d] -= 1
-        counts[d - 1] += 1
+        desk[DEPTHS + d] -= 1
+        desk[DEPTHS + d - 1] += 1
         over += 1 << (most - d)
-    }
-    // The rarest symbols get the longest codes.
-    var i = 0
-    var d = most
-    while d > 0 {
-        for _ in 0..<counts[d] {
-            sizes[leaves[i] % 1024] = u8(d)
-            i += 1
-        }
-        d -= 1
-    }
-    // The codes in order: by length, then by symbol.
-    var next = Array<Int, 17>.filled(0)
-    var code = 0
-    for d in 1..most {
-        next[d] = code
-        code = (code + counts[d]) * 2
-    }
-    for s in 0..<count {
-        let d = Int(sizes[s])
-        if d > 0 {
-            words[s] = reversed(next[d], d)
-            next[d] += 1
-        }
     }
 }
 
-// The same for `compress.brotli`.
+// The same for `compress.brotli`: `words[s]` is the code of the symbol `s`,
+// and `sizes[s]` its number of bits.
 pub fun __makeCode(
     freqs: List<Int>,
     count: Int,
@@ -171,7 +210,22 @@ pub fun __makeCode(
     sizes: inout List<u8>,
     words: inout List<Int>,
 ) {
-    makeCode(freqs, count, most, &sizes, &words)
+    var codes: CodeList = noCodes()
+    var desk: Desk = noDesk()
+    makeCode(freqs, count, most, 0, &codes, &desk)
+    for s in 0..<count {
+        sizes[s] = u8.wrapping(codes[s] >> 16)
+        words[s] = Int(codes[s] % 65536)
+    }
+}
+
+@Inline
+fun reversed16(x: u32): u32 {
+    var v = x
+    v = ((v & 0x5555) << 1) | ((v >> 1) & 0x5555)
+    v = ((v & 0x3333) << 2) | ((v >> 2) & 0x3333)
+    v = ((v & 0x0F0F) << 4) | ((v >> 4) & 0x0F0F)
+    return ((v & 0x00FF) << 8) | ((v >> 8) & 0x00FF)
 }
 
 // The lowest `n` bits of `x` the other way round, for `n` up to 16.
@@ -184,32 +238,39 @@ internal fun reversed(x: Int, n: Int): Int {
     return v >> (16 - n)
 }
 
-// The first `n` of `leaves` in order of how often they come, `highest` times
-// at most: once for each byte of it, the lowest first, they are put in the
-// order of that byte.
-fun sorted(leaves: List<Int>, n: Int, highest: Int): List<Int> {
-    var from = leaves
-    var to: List<Int> = []
-    to.__addUnset(leaves.count, 0)
+// Puts the first `n` leaves in order of how often they come, `highest` times
+// at most: once for each six bits of it, the lowest first, they are put in the
+// order of these. Returns where they are then.
+fun sortLeaves(desk: inout Desk, n: Int, highest: Int): Int
+    requires 0 <= n and n <= 1000
+    ensures result == 0 or result == 1024
+{
+    var from = 0
     var shift = 10
-    while highest >> (shift - 10) > 0 {
-        var places = Array<Int, 256>.filled(0)
-        for i in 0..<n {
-            places[(from[i] >> shift) % 256] += 1
+    while highest >> (shift - 10) > 0 and shift < 60 {
+        for b in 0..<64 {
+            desk[WEIGHTS + b] = 0
         }
+        for i in 0..<n {
+            let b = (desk[from + i] >> shift) % 64
+            desk[WEIGHTS + b % 64] += 1
+        }
+        let to = 1024 - from
         var sum = 0
-        for b in 0..<256 {
-            let here = places[b]
-            places[b] = sum
+        for b in 0..<64 {
+            let here = desk[WEIGHTS + b]
+            desk[WEIGHTS + b] = sum
             sum += here
         }
         for i in 0..<n {
-            let b = (from[i] >> shift) % 256
-            to[places[b]] = from[i]
-            places[b] += 1
+            let v = desk[from + i]
+            let b = (v >> shift) % 64
+            let at = desk[WEIGHTS + b]
+            desk[to + at % 1024] = v
+            desk[WEIGHTS + b] = at + 1
         }
-        (from, to) = (to, from)
-        shift += 8
+        from = to
+        shift += 6
     }
     return from
 }
