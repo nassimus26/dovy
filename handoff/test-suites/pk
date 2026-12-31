@@ -1,0 +1,1 @@
+-p dovy_syntax -p dovy_hir -p dovy_mir -p dovy_codegen -p dovy_codegen_cranelift -p dovy_codegen_llvm -p dovy_codegen_gpu -p dovy_interp -p dovy_worker -p dovy_pkg -p dovy_cli 

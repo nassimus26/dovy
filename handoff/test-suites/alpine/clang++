@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/lib/llvm-18/bin/clang --driver-mode=g++ --target=x86_64-alpine-linux-musl "$@"

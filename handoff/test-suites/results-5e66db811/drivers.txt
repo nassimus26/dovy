@@ -1,0 +1,28 @@
+all rc 0
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.29s
+
+kafka rc 0
+test result: ok. 12 passed, 0 failed; 28.05 s
+all rc 0
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 38.17s
+
+all rc 0
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 63.72s
+
+all rc 0
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 40.30s
+
+said not set:
+the_packages_keep_their_data_in_postgresql rc 0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 5.89s
+
+the_packages_keep_their_data_in_mysql rc 0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 5.88s
+
+the_packages_keep_their_data_in_mysql rc 0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 6.98s
+
+the_packages_keep_their_data_in_sqlite rc 0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 4.95s
+
+said not set:

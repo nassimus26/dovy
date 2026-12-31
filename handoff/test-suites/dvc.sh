@@ -1,0 +1,1 @@
+cd /home/user/dy; TIMEFORMAT='real %R user %U'; time DOVY_VERIFY_MIR=0 sh /home/user/runner/ov.sh /home/user/ter /home/user/ter/target/release/dovy build --release compiler -o /home/user/dy/dovyc > /tmp/dvc.log 2>&1; echo rc $? >> /tmp/dvc.log

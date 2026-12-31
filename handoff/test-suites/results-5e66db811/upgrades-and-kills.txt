@@ -1,0 +1,13 @@
+cache all everysec rc 0 8428 writes acknowledged, 0 client errors, 0 missing
+cache all always rc 0 2700 writes acknowledged, 0 client errors, 0 missing
+cache up everysec rc 0 7247 writes acknowledged, 0 client errors, 0 missing
+cache up always rc 0 2953 writes acknowledged, 0 client errors, 0 missing
+cache kill everysec rc 0 4398 writes acknowledged, 0 client errors, 0 missing
+cache kill always rc 0 1807 writes acknowledged, 0 client errors, 0 missing
+db up-and-back rc 0 [11:04:27] PASS
+stream up rc 0 PASS
+stream up kill rc 0 PASS
+full disk 0 rc 0 1
+full disk 1,2 rc 0 1
+full disk 0,1,2 rc 0 1
+stream kill rc 0 PASS

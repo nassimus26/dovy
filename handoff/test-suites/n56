@@ -1,0 +1,4 @@
+#!/bin/sh
+# ID DIR CLUSTERPORT PGPORT SEEDS N
+S=; [ "$5" = - ] || S="--seeds $5"
+exec /home/user/db56/dovy-db --data $2 --listen 127.0.0.1:$4 --node-id $1 --cluster 127.0.0.1:$3 $S --nodes $6

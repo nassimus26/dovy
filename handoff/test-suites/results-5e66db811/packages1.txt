@@ -1,0 +1,29 @@
+db_cluster | rc | 0 | 167s | test result: ok. 89 passed, 0 failed; 118.11 s
+db_stress | rc | 0 | 210s | test result: ok. 29 passed, 0 failed; 162.45 s
+stream_rdk23 | rc | 0 | 84s | test result: ok. 72 passed, 0 failed; 61.67 s | test result: ok. 0 passed, 0 failed; 0.02 s
+stream_rdk216 | rc | 0 | 149s | test result: ok. 72 passed, 0 failed; 72.39 s | test result: ok. 0 passed, 0 failed; 0.03 s
+STREAM
+cache_all | rc | 0 | 149s | test result: ok. 46 passed, 0 failed; 22.29 s | test result: ok. 9 passed, 0 failed; 5.56 s | test result: ok. 0 passed, 0 failed; 0.02 s | test result: ok. 4 passed, 0 failed; 0.02 s | test result: ok. 0 passed, 0 failed; 0.01 s
+db_bench | rc | 0 | 82s | test result: ok. 0 passed, 0 failed; 0.02 s
+db_compare | rc | 0 | 55s | test result: ok. 0 passed, 0 failed; 0.02 s
+db_core | rc | 0 | 51s | test result: ok. 170 passed, 0 failed; 24.37 s
+db_documents | rc | 0 | 19s | test result: ok. 8 passed, 0 failed; 0.07 s
+db_flow-check | rc | 0 | 41s | test result: ok. 2 passed, 0 failed; 1.32 s
+db_flow | rc | 0 | 46s | test result: ok. 12 passed, 0 failed; 4.83 s
+db_geo | rc | 0 | 26s | test result: ok. 17 passed, 0 failed; 0.48 s
+db_graph | rc | 0 | 7s | test result: ok. 7 passed, 0 failed; 0.07 s
+db_hybrid | rc | 0 | 27s | test result: ok. 2 passed, 0 failed; 0.04 s
+db_jobs | rc | 0 | 11s | test result: ok. 0 passed, 0 failed; 0.01 s
+db_keyspaces | rc | 0 | 10s | test result: ok. 4 passed, 0 failed; 0.13 s
+db_migrate | rc | 0 | 30s | test result: ok. 18 passed, 0 failed; 0.38 s
+db_node | rc | 0 | 62s | test result: ok. 0 passed, 0 failed; 0.02 s
+db_replica | rc | 0 | 31s | test result: ok. 13 passed, 0 failed; 2.94 s
+db_replicate-stream | rc | 0 | 70s | test result: ok. 2 passed, 0 failed; 4.26 s
+db_replicate | rc | 0 | 42s | test result: ok. 19 passed, 0 failed; 7.06 s
+db_s3 | rc | 0 | 16s | test result: ok. 1 passed, 0 failed; 0.15 s
+db_search | rc | 0 | 37s | test result: ok. 29 passed, 0 failed; 4.17 s
+db_server | rc | 0 | 40s | test result: ok. 22 passed, 0 failed; 0.69 s
+db_sql | rc | 0 | 68s | test result: ok. 166 passed, 0 failed; 27.60 s
+db_timeseries | rc | 0 | 12s | test result: ok. 6 passed, 0 failed; 0.08 s
+db_vectors | rc | 0 | 14s | test result: ok. 6 passed, 0 failed; 0.46 s
+ENDS11
