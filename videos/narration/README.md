@@ -666,3 +666,14 @@ HTTP and back to OpenAPI's typed clients, and so did the tints. It is now "OpenA
 checked when you compile. So are HTTP 2 and HTTP 3." (text prompt, 0.17 s of its pause removed, `atempo` 1.101,
 295.22-302.08; bed: demucs `no_vocals` of 295.14-302.32). Tints: OpenAPI 295.25-299.15, HTTP/2 · HTTP/3
 299.35-302.20. Two cues in `site/data/dovy-video.vtt`; `?v=20261231f`.
+
+### "a low-level system language" (desktop)
+
+The owner asked for "low-level system language" in place of "low-level language" in "Meet Dovy". Voice: "Simple to
+write and easy to read, with the full power of a low-level system language, and the speed of C." (text prompt, 0.10 s
+and 0.06 s of its two pauses removed, `atempo` 1.111, 13.55-18.98; bed: demucs `no_vocals` of 13.36-19.10). The
+caption drawn in the picture said the old words: frames 410-577 get a patch at (200, 885) with the two new lines in
+Red Hat Display 450 at 38 px (the size and weight that reproduce the old caption), colour (231, 240, 255) on the box's
+(6, 16, 34); the GOP of frames 366-615 is encoded again from the file of commit `d8dd61f` and joined between copied
+parts. Cue 6 of `site/data/dovy-video.vtt` has the new words; `?v=20261231g`. The `.srt` and the scene sources under
+`videos/` still say "low-level language".
