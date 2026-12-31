@@ -720,12 +720,14 @@ internal fun parsePlanned(
     dists: inout Counts,
     tokens: inout Tokens,
     fewer: u64,
-) {
-    let start = b.pos
+    out: inout List<u8>,
+    w: Writer,
+): Int {
+    var start = b.pos
     let lengthCodes = LENGTH_CODES as LitCodes8
     var firsts: Tally = noTally()
     var seconds: Tally = noTally()
-    var old = Array<Int, 10>.filled(0)
+    var known = start
     b.count = 0
     var litPrices: LitPrices = zeros64(256) as LitPrices
     var lengthPrices: Prices = zeros64(512) as Prices
@@ -835,12 +837,21 @@ internal fun parsePlanned(
             c.next = from + places
         }
         tally(tokens, counted, b.count, &firsts, &seconds)
-        counted = b.count
         spread(&firsts, &seconds, lengthCodes, &newLits, &newDists)
-        for s in 0..<288 {
-            lits[s] += newLits[s]
-            dists[s] += newDists[s]
+        if counted > 0 and differs(lits, dists, newLits, newDists) {
+            lits[256] += 1
+            writeBlock(data, start, known, false, tokens, counted, lits, dists, &out, w)
+            moveDown(&tokens, counted, b.count)
+            b.count -= counted
+            start = known
+            lits = newLits
+            dists = newDists
+        } else {
+            addTo(&lits, newLits)
+            addTo(&dists, newDists)
         }
+        counted = b.count
+        known = b.pos
         if b.pos == data.count or b.count >= MOST_TOKENS or b.pos - start >= MOST_BLOCK {
             // The next block goes on with what is known of this one.
             if b.pos < data.count {
@@ -849,15 +860,15 @@ internal fun parsePlanned(
             break
         }
         learn(c, newLits, newDists)
-        let now = kindsOf(lits)
-        if total(now) - total(old) >= FRESH {
-            if differs(old, now, b.pos - start) {
-                break
-            }
-            old = now
-        }
     }
     lits[256] += 1
+    return start
+}
+
+internal fun addTo(sum: inout Counts, more: Counts) {
+    for s in 0..<288 {
+        sum[s] = sum[s].wrappingAdd(more[s])
+    }
 }
 
 internal fun zeros64(n: Int): List<u64> {
@@ -890,8 +901,7 @@ internal fun packPlanned(data: List<u8>, effort: Effort, out: inout List<u8>, w:
     while b.pos < data.count {
         var lits: Counts = noCounts()
         var dists: Counts = noCounts()
-        let from = b.pos
-        parsePlanned(
+        let from = parsePlanned(
             data,
             b,
             costs,
@@ -908,6 +918,8 @@ internal fun packPlanned(data: List<u8>, effort: Effort, out: inout List<u8>, w:
             &dists,
             &tokens,
             fewer,
+            &out,
+            w,
         )
         writeBlock(data, from, b.pos, b.pos == data.count, tokens, b.count, lits, dists, &out, w)
     }
@@ -929,6 +941,7 @@ fun noFlags(): Flags {
 // before they are written.
 fun noRests(used: Int): Rests {
     var out: List<u64> = []
+    out.reserve(4608)
     out.__addCopies(u64(0), used)
     out.__addUnset(4608 - used, u64(0))
     return out as Rests
