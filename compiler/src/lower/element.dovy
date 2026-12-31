@@ -50,7 +50,10 @@ extend FnLower {
         let store = stmts[last].a
         let index = body.exprs[read].items[0]
         let again = self.argOf(store, 0)
-        if again < 0 or not isValue(localTys[t]) or not sameRow(list, self.mapCall(store, "List.set")) or not sameIndex(index, again) {
+        if again < 0 or not isValue(localTys[t]) or not sameRow(
+            list,
+            self.mapCall(store, "List.set"),
+        ) or not sameIndex(index, again) {
             return null
         }
         if body.locals[t].boxed or cells[t] or self.borrows(t) {
@@ -68,7 +71,9 @@ extend FnLower {
         }
         for i in last + 1..<count {
             let s = stmts[i]
-            if (s.kind != S_LET and s.kind != S_USE and not unnamed(s.a, t)) or not unnamed(s.b, t) {
+            if (
+                s.kind != S_LET and s.kind != S_USE and not unnamed(s.a, t)
+            ) or not unnamed(s.b, t) {
                 return null
             }
         }

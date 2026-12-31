@@ -304,14 +304,29 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     }
 
     // The parameters as the function is defined with them: what it reads
-    // where the caller has it, nothing changes meanwhile.
+    // where the caller has it, nothing changes meanwhile; and the storage
+    // of the caller that it changes is there from start to end, up to the
+    // last reference in it. A loop then reads the lists of `self` once,
+    // before it starts, where nothing in it writes to them.
     fun paramText(params: List<String>): List<String> {
         var out = params
+        let r = func.ret
+        let first = if r != null and isAgg(r) then 1 else 0
+        for (i, p) in func.params.indexed() {
+            for b in func.byRef {
+                if b.local == p and not b.slots.isEmpty {
+                    var last = 0
+                    for s in b.slots {
+                        last = max(last, s.offset)
+                    }
+                    let name = params[first + i]
+                    out[first + i] = "ptr dereferenceable(${last + m.program.ptrBytes})${name.__slice(3, name.byteCount)}"
+                }
+            }
+        }
         if index >= m.lent.count or not readInPlace(func).isEmpty {
             return out
         }
-        let r = func.ret
-        let first = if r != null and isAgg(r) then 1 else 0
         for (i, lent) in m.lent[index].indexed() {
             if lent {
                 let size = max(m.program.sizeOf(func.locals[func.params[i]]), 1)
@@ -1450,7 +1465,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         // the runtime's flag; elsewhere mostly objects are (`countingAs`).
         let aList = args.count > 0 and (match args[0] {
             Operand.Copy(at) -> not at.deref and at.offset == 0 and lists.contains(at.local)
-            else -> false
+            else             -> false
         })
         let own = (symbol == "dovy_rt_retain" or symbol == "dovy_rt_release" or symbol == "dovy_rt_release_into") and not aList and not ofList(textOfHex(func.symbol))
         let counted = if countsCalled and counts(symbol) then null else m.countingAs(symbol, own)

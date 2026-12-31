@@ -8,7 +8,14 @@
 
 value At(x: Int, y: Int)
 
-value Cell(name: String, seen: Int = 0, speed: f64 = 1.5, place: f64 = 0.0, at: At = At(0, 0), tags: List<String> = [])
+value Cell(
+    name: String,
+    seen: Int = 0,
+    speed: f64 = 1.5,
+    place: f64 = 0.0,
+    at: At = At(0, 0),
+    tags: List<String> = [],
+)
 
 value Twig(id: Int, twigs: List<Twig>)
 
@@ -19,17 +26,19 @@ class Board(pub var rows: List<List<Cell>> = [], pub var cells: List<Cell> = [])
         return 1
     }
 
-    // The value changes the list the element is in: the element is the one
-    // read before it, as when written in full.
+    // The value changes the list the element is in: the element stored is the
+    // one read before that, as when written in full.
     pub fun reach() {
         cells[0].place = f64(touch(0))
         rows[0][0].place = f64(touch(0))
     }
 }
 
-fun show(c: Cell): String = "${c.name} ${c.seen} ${c.speed} ${c.place} ${c.at.x},${c.at.y} ${c.tags}"
+fun show(c: Cell): String =
+    "${c.name} ${c.seen} ${c.speed} ${c.place} ${c.at.x},${c.at.y} ${c.tags}"
 
-fun showAll(rows: List<List<Cell>>): String = rows.map { it.map { c -> show(c) }.join("; ") }.join(" | ")
+fun showAll(rows: List<List<Cell>>): String =
+    rows.map { it.map { c -> show(c) }.join("; ") }.join(" | ")
 
 fun board(): List<List<Cell>> = [[Cell("a"), Cell("b")], [Cell("c")]]
 
@@ -128,7 +137,9 @@ fun made() {
     var twigs = [[Twig(1, []), Twig(2, [])]]
     twigs[0][0].twigs = twigs[0]
     twigs[0][1].twigs = twigs[0]
-    print("${twigs[0][0].twigs.count} ${twigs[0][0].twigs[0].twigs.count} ${twigs[0][1].twigs[0].twigs.count}")
+    print(
+        "${twigs[0][0].twigs.count} ${twigs[0][0].twigs[0].twigs.count} ${twigs[0][1].twigs[0].twigs.count}",
+    )
 }
 
 fun overflow(cells: inout List<Cell>, by: Int) {

@@ -233,7 +233,8 @@ impl<'a> FnLower<'_, 'a> {
     /// Whether `e` is a field of `t`, or of a value in it.
     fn part_of(&self, e: ExprId, t: hir::LocalId) -> bool {
         let ExprKind::Field { base, .. } = self.body.expr(e).kind else { return false };
-        self.in_value(base) && (matches!(self.body.expr(base).kind, ExprKind::Local(l) if l == t) || self.part_of(base, t))
+        self.in_value(base)
+            && (matches!(self.body.expr(base).kind, ExprKind::Local(l) if l == t) || self.part_of(base, t))
     }
 
     fn unnamed(&self, e: ExprId, t: hir::LocalId) -> bool {
