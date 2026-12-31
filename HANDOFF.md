@@ -5554,6 +5554,36 @@ review, and two of its findings were withdrawn). State:
     levels 5 to 9 by a third with Clang 23, whose `select-optimize` pass
     makes branches of them (`-mllvm -disable-select-optimize` undoes it).
 
+### Dovy-UI checked on a Mac (31 December, branch `claude/ui-finish-mac`)
+
+`lane9-ui-finish` with a macOS window that goes in and out of full screen from
+the program (`AppWindow.setFullScreen`). Not merged into `main`: the owner
+decides who merges lane 9.
+
+- `ui/shell-macos/hand-check.sh notch` passes on a MacBook Pro. AppKit puts the
+  full-screen window under the housing (949 of 982 points), so the safe area is
+  0, not the housing's 32: the script now accepts both, and asks for no
+  permission when `notch` is its only part.
+- `ui/shell-ios/sim-check.sh` passes in the iOS Simulator (iOS 27). The CLI
+  needs `DOVY_RUNTIME_TARGETS=aarch64-apple-ios-sim` and rustup's cargo in
+  `DOVY_RUNTIME_CARGO`.
+- `RELEASE=1 ui/shell-ios/sim-check.sh` and, on an Android 15 emulator,
+  `apk.sh -a arm64-v8a -r` then `emulator-check.sh` pass, on Vulkan and on the
+  CPU. Three faults of release builds were repaired for that: a project built
+  with `--release --target T` went to `target/T/dev/release` and goes to
+  `target/T/release`, where the scripts look (both compilers); clang refused
+  the triple `aarch64-apple-ios-sim` (both compilers); the objects of a larger
+  program for iOS were combined with `ld.lld`, which does not read Mach-O (the
+  Rust compiler). `dovy build --release --target ios-arm64` links; nothing was
+  signed or put on an iPhone.
+- `ui/shell-macos/check.sh` passes, 47 of 47 on Metal.
+- `dovyc` has no iOS toolchain: it asks for a sysroot instead of finding
+  Xcode's SDK, and given one its link misses `dovy_rt_main_closed`.
+- For Android on a Mac, `ld.lld` must be on the PATH or in `DOVY_LLD`.
+- Left on a Mac: `hand-check.sh input voiceover drag`, which needs the
+  Accessibility permission and nobody touching the machine for a minute; and
+  `device.sh`, which needs an iPhone, a team and its profiles.
+
 ## Deploying dovy.cc
 
 - **The `deploy-site` workflow is disabled (owner, 2026-12-22).** Its slow
