@@ -60,6 +60,18 @@ pub value DeviceTensor(
         return done(buffer.read(start, 1))[0]
     }
 
+    /// A copy on another device, `on`, or `self` when it is there already.
+    pub fun moved(on: Device): DeviceTensor {
+        if on.same(device) {
+            return self
+        }
+        let y = room(on.queued(), shape)
+        if count > 0 {
+            done(y.buffer.copyFrom(buffer, from = start, n = count))
+        }
+        return y
+    }
+
     pub fun show(): String = "DeviceTensor($shape on ${device.name})"
 
     // --- Shape ---

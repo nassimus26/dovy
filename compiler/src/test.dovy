@@ -34,6 +34,8 @@ class TestRequest {
     internal var skipTags: List<String> = []
     internal var coverage = false
     internal var coverageMin: f64? = null
+    // `--device cuda,metal,cpu`: the devices to run the tests on, once each.
+    internal var devices: String? = null
     internal var teamcity = false
     // `--race N` and `--schedule SEED`: the seeds each test runs under.
     internal var seeds: List<Int> = []
@@ -115,11 +117,13 @@ fun testRequest(args: List<String>): Result<TestRequest, String> {
                 r.seeds.add(seed)
                 seed += 1
             }
-        } else if a == "--jobs" or a == "--group" or a == "-p" or a == "--package" or a == "--tag" or a == "--skip-tag" or a == "--coverage-min" or a == "--format" or a == "--schedule" or a == "--std" or a == "--prelude" or a == "--runtime" or a == "--target" or a == "--member" {
+        } else if a == "--jobs" or a == "--group" or a == "-p" or a == "--package" or a == "--tag" or a == "--skip-tag" or a == "--coverage-min" or a == "--format" or a == "--schedule" or a == "--std" or a == "--prelude" or a == "--runtime" or a == "--target" or a == "--member" or a == "--device" {
             if i + 1 >= args.count {
                 return Err("`$a` needs a value")
             }
-            if a == "--member" {
+            if a == "--device" {
+                r.devices = value
+            } else if a == "--member" {
                 r.member = value
             } else if a == "--jobs" {
                 r.jobs = value.toInt(10) ?? return Err("`--jobs` takes a number, not `$value`")
@@ -159,6 +163,13 @@ fun testRequest(args: List<String>): Result<TestRequest, String> {
     }
     if r.watch and r.noRun {
         return Err("`--watch` cannot be used with `--no-run`")
+    }
+    if r.devices != null {
+        for (given, name) in [(r.noRun, "--no-run"), (r.watch, "--watch"), (r.doc, "--doc"), (r.coverage, "--coverage"), (r.coverageMin != null, "--coverage-min")] {
+            if given {
+                return Err("`--device` cannot be used with `$name`")
+            }
+        }
     }
     return Ok(r)
 }
@@ -638,188 +649,250 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     if not awaitTurn() {
         return Err("")
     }
-    let tree = if args.teamcity then TeamCity(unit, tests) else null
-    if tree != null {
-        tree.start(toRun, ignored)
-    }
-    let started = __monotonicNanos()
-    let keysFile = fs.join(outDir, "coverage.keys")
-    // What a process covered, the first of the run and those after it.
-    let keysOf = { turn: Int -> if turn == 0 then keysFile else "$keysFile$turn" }
-    var env: Map<String, String?> = [:]
-    if args.updateGoldens {
-        env["DOVY_UPDATE_GOLDENS"] = "1"
-    }
-    if args.updateSnapshots {
-        env["DOVY_UPDATE_SNAPSHOTS"] = "1"
-    }
-    // The runner's results come through a pipe, read as the tests end so
-    // a test tree fills in live; what the tests write to standard error
-    // goes straight through.
-    var started0 = exe
-    var arguments: List<String> = []
-    if not through.isEmpty {
-        started0 = through[0]
-        arguments = through.drop(1)
-        arguments.add(exe)
-    }
-    let runs = started0
-    let argv = arguments
-    let given = env
-    var limits: List<Int> = []
-    for t in tests {
-        limits.add(if t.timeout >= 0 then t.timeout else unit.testTimeout)
-    }
-    let watched = TestRun(limits, unit.testGrace, through.isEmpty, not args.failFast, { text ->
+    // One run, on the device named or on the one the program chooses.
+    let runOn = { device: String? ->
+        let tree = if args.teamcity then TeamCity(unit, tests) else null
         if tree != null {
-            tree.line(text)
+            tree.start(toRun, ignored)
         }
-    })
-    watched.run(toRun, { turn, done ->
-        var env = given
-        let _ = fs.remove(keysOf(turn))
+        let started = __monotonicNanos()
+        let keysFile = fs.join(outDir, "coverage.keys")
+        // What a process covered, the first of the run and those after it.
+        let keysOf = { turn: Int -> if turn == 0 then keysFile else "$keysFile$turn" }
+        var env: Map<String, String?> = [:]
+        if args.updateGoldens {
+            env["DOVY_UPDATE_GOLDENS"] = "1"
+        }
+        if args.updateSnapshots {
+            env["DOVY_UPDATE_SNAPSHOTS"] = "1"
+        }
+        if device != null {
+            env["DOVY_DEVICE"] = device
+        }
+        // The runner's results come through a pipe, read as the tests end so
+        // a test tree fills in live; what the tests write to standard error
+        // goes straight through.
+        var started0 = exe
+        var arguments: List<String> = []
+        if not through.isEmpty {
+            started0 = through[0]
+            arguments = through.drop(1)
+            arguments.add(exe)
+        }
+        let runs = started0
+        let argv = arguments
+        let given = env
+        var limits: List<Int> = []
+        for t in tests {
+            limits.add(if t.timeout >= 0 then t.timeout else unit.testTimeout)
+        }
+        let watched = TestRun(limits, unit.testGrace, through.isEmpty, not args.failFast, { text ->
+            if tree != null {
+                tree.line(text)
+            }
+        })
+        watched.run(toRun, { turn, done ->
+            var env = given
+            let _ = fs.remove(keysOf(turn))
+            if coverage {
+                env["DOVY_COVERAGE_OUT"] = keysOf(turn)
+            }
+            if through.isEmpty {
+                env[QUIT_ENDS] = "1"
+            }
+            env[TESTS_DONE] = done
+            match os.start(runs, argv, dir = root, env = env, stdin = os.Stdio.Null, stdout = os.Stdio.Pipe, stderr = os.Stdio.Inherit) {
+                Ok(p)  -> Ok(p)
+                Err(e) -> Err(if through.isEmpty then "cannot run $exe: ${e.message}" else "cannot run ${through[0]}, which runs the tests built for another target: ${e.message}")
+            }
+        })?
+        let elapsed = f64(__monotonicNanos() - started) / 1000000000.0
+        let stdout = watched.stdout.build()
+        let results = readResults(stdout)
+        if tree != null {
+            tree.finish(toRun, results)
+        }
+
+        var failed: List<Outcome> = []
+        var passed = 0
+        var reported: Set<Int> = []
+        for r in results {
+            reported.add(r.k)
+            if r.passed {
+                passed += 1
+            } else {
+                failed.add(r)
+            }
+        }
+        var notRun: List<Int> = []
+        for k in toRun {
+            if not reported.contains(k) {
+                notRun.add(k)
+            }
+        }
+        // A runner that ends well without running every test did not run
+        // them: another target's runner program that is not one, for example.
+        let unfinished = notRun.count > 0 and (failed.count == 0 or not args.failFast)
+        // A process ended for a test that did not stop is that test's failure.
+        let status = watched.status
+        let well = status == null or status == 0
+        let crashed = (not well and not args.failFast) or (not well and failed.count == 0) or unfinished
+
+        let other = testOutput(stdout)
+        for r in failed {
+            let t = tests[r.k]
+            printError("\nFAIL test \"${t.name}\" (${shown(unit.files[t.file])}, ${r.ms} ms)")
+            for line in r.message.lines() {
+                printError("  $line")
+            }
+        }
+        // `DOVY_TEST_SLOWEST=n`: the n slowest tests, to see where the time
+        // of a run goes on a slow machine.
+        let slowest = (os.env("DOVY_TEST_SLOWEST") ?? "").toInt(10)
+        if slowest != null {
+            let byTime = results.sortedWith({ a, b -> b.ms - a.ms })
+            var n = 0
+            while n < slowest and n < byTime.count {
+                let t = tests[byTime[n].k]
+                printError("slow: ${byTime[n].ms} ms  \"${t.name}\" (${shown(unit.files[t.file])})")
+                n += 1
+            }
+        }
+        if (failed.count > 0 or crashed) and other.trim() != "" {
+            printError("\noutput of the tests:\n$other")
+        }
+        if crashed and notRun.count > 0 {
+            var names: List<String> = []
+            for k in notRun {
+                names.add("\"${tests[k].name}\"")
+            }
+            printError("\nthe test runner stopped (${if status != null then statusOf(status) else "it was ended"}) before finishing: ${names.join(", ")}")
+        }
+        var checked = true
+        if args.bench {
+            let (tables, saved) = benchTable(stdout, tests, unit)
+            let (changes, passes) = args.against.finish(root, before, saved)?
+            checked = passes
+            let table = tables + changes
+            if table != "" {
+                print(table.__slice(0, table.byteCount - 1))
+            }
+        }
+        // Tests and benchmarks are counted apart: the others are not filtered out.
+        var kind = 0
+        for t in tests {
+            if t.bench == args.bench {
+                kind += 1
+            }
+        }
+        let skipped = kind - selected.count
+        var summary = "$passed passed, ${failed.count} failed"
+        if ignored.count > 0 {
+            summary = summary + ", ${ignored.count} ignored"
+        }
+        if skipped > 0 {
+            summary = summary + ", $skipped filtered out"
+        }
+        if args.failFast and notRun.count > 0 and not crashed {
+            summary = summary + ", ${notRun.count} not run after the first failure"
+        }
+        var ok = failed.count == 0 and not crashed
+        let what = if args.bench then "bench" else "test"
+        printError("\n$what result: ${if ok then "ok" else "FAILED"}. $summary; ${elapsed:.2} s")
+
+        ok = ok and checked
+        let report = if device == null then "junit.xml" else "junit-${device.replace(":", "-").replace("/", "-")}.xml"
+        let _ = fs.writeText(fs.join(outDir, report), junit(unit, tests, results, ignored, elapsed))
         if coverage {
-            env["DOVY_COVERAGE_OUT"] = keysOf(turn)
+            var keys = ""
+            for turn in 0..<watched.turns {
+                keys = keys + (fs.readText(keysOf(turn)).ok() ?? "")
+            }
+            var seen: List<Set<Int>> = []
+            for o in own {
+                seen.add([])
+            }
+            for line in keys.lines() {
+                let key = line.trim().toInt(10) ?? continue
+                let file = key >> 32
+                let at = own.indexOf(file) ?? continue
+                var lines = seen[at]
+                lines.add(key & 0xFFFFFFFF)
+                seen[at] = lines
+            }
+            var names: List<String> = []
+            var texts: List<String> = []
+            for o in own {
+                names.add(shown(unit.files[o]))
+                texts.add(unit.files[o].text)
+            }
+            let c = measureCoverage(names, texts, seen)
+            printError("\n" + c.text.__slice(0, c.text.byteCount - 1))
+            let _ = fs.writeText(fs.join(outDir, "lcov.info"), c.lcov)
+            let min = args.coverageMin
+            if min != null and c.percent < min {
+                printError("coverage ${c.percent:.1}% is below the minimum of $min%")
+                ok = false
+            }
         }
-        if through.isEmpty {
-            env[QUIT_ENDS] = "1"
-        }
-        env[TESTS_DONE] = done
-        match os.start(runs, argv, dir = root, env = env, stdin = os.Stdio.Null, stdout = os.Stdio.Pipe, stderr = os.Stdio.Inherit) {
-            Ok(p)  -> Ok(p)
-            Err(e) -> Err(if through.isEmpty then "cannot run $exe: ${e.message}" else "cannot run ${through[0]}, which runs the tests built for another target: ${e.message}")
-        }
-    })?
-    let elapsed = f64(__monotonicNanos() - started) / 1000000000.0
-    let stdout = watched.stdout.build()
-    let results = readResults(stdout)
-    if tree != null {
-        tree.finish(toRun, results)
+        let result: Result<Bool, String> = Ok(ok)
+        result
     }
-
-    var failed: List<Outcome> = []
-    var passed = 0
-    var reported: Set<Int> = []
-    for r in results {
-        reported.add(r.k)
-        if r.passed {
-            passed += 1
-        } else {
-            failed.add(r)
+    let devices = args.devices ?? return Ok(if runOn(null)? then 0 else 1)
+    var ran = 0
+    var ok = true
+    for part in devices.split(",") {
+        let device = part.trim()
+        if device == "" {
+            continue
         }
-    }
-    var notRun: List<Int> = []
-    for k in toRun {
-        if not reported.contains(k) {
-            notRun.add(k)
+        let why = deviceMissing(device)?
+        if why != null {
+            printError("\nskipped on $device: $why")
+            continue
         }
+        printError("\non $device:")
+        ran += 1
+        ok = runOn(device)? and ok
     }
-    // A runner that ends well without running every test did not run
-    // them: another target's runner program that is not one, for example.
-    let unfinished = notRun.count > 0 and (failed.count == 0 or not args.failFast)
-    // A process ended for a test that did not stop is that test's failure.
-    let status = watched.status
-    let well = status == null or status == 0
-    let crashed = (not well and not args.failFast) or (not well and failed.count == 0) or unfinished
-
-    let other = testOutput(stdout)
-    for r in failed {
-        let t = tests[r.k]
-        printError("\nFAIL test \"${t.name}\" (${shown(unit.files[t.file])}, ${r.ms} ms)")
-        for line in r.message.lines() {
-            printError("  $line")
-        }
+    if ran == 0 {
+        printError("\ntest result: FAILED. No device of `--device $devices` is on this machine: no test ran")
     }
-    // `DOVY_TEST_SLOWEST=n`: the n slowest tests, to see where the time
-    // of a run goes on a slow machine.
-    let slowest = (os.env("DOVY_TEST_SLOWEST") ?? "").toInt(10)
-    if slowest != null {
-        let byTime = results.sortedWith({ a, b -> b.ms - a.ms })
-        var n = 0
-        while n < slowest and n < byTime.count {
-            let t = tests[byTime[n].k]
-            printError("slow: ${byTime[n].ms} ms  \"${t.name}\" (${shown(unit.files[t.file])})")
-            n += 1
-        }
-    }
-    if (failed.count > 0 or crashed) and other.trim() != "" {
-        printError("\noutput of the tests:\n$other")
-    }
-    if crashed and notRun.count > 0 {
-        var names: List<String> = []
-        for k in notRun {
-            names.add("\"${tests[k].name}\"")
-        }
-        printError("\nthe test runner stopped (${if status != null then statusOf(status) else "it was ended"}) before finishing: ${names.join(", ")}")
-    }
-    var checked = true
-    if args.bench {
-        let (tables, saved) = benchTable(stdout, tests, unit)
-        let (changes, passes) = args.against.finish(root, before, saved)?
-        checked = passes
-        let table = tables + changes
-        if table != "" {
-            print(table.__slice(0, table.byteCount - 1))
-        }
-    }
-    // Tests and benchmarks are counted apart: the others are not filtered out.
-    var kind = 0
-    for t in tests {
-        if t.bench == args.bench {
-            kind += 1
-        }
-    }
-    let skipped = kind - selected.count
-    var summary = "$passed passed, ${failed.count} failed"
-    if ignored.count > 0 {
-        summary = summary + ", ${ignored.count} ignored"
-    }
-    if skipped > 0 {
-        summary = summary + ", $skipped filtered out"
-    }
-    if args.failFast and notRun.count > 0 and not crashed {
-        summary = summary + ", ${notRun.count} not run after the first failure"
-    }
-    var ok = failed.count == 0 and not crashed
-    let what = if args.bench then "bench" else "test"
-    printError("\n$what result: ${if ok then "ok" else "FAILED"}. $summary; ${elapsed:.2} s")
-
-    ok = ok and checked
-    let _ = fs.writeText(fs.join(outDir, "junit.xml"), junit(unit, tests, results, ignored, elapsed))
-    if coverage {
-        var keys = ""
-        for turn in 0..<watched.turns {
-            keys = keys + (fs.readText(keysOf(turn)).ok() ?? "")
-        }
-        var seen: List<Set<Int>> = []
-        for o in own {
-            seen.add([])
-        }
-        for line in keys.lines() {
-            let key = line.trim().toInt(10) ?? continue
-            let file = key >> 32
-            let at = own.indexOf(file) ?? continue
-            var lines = seen[at]
-            lines.add(key & 0xFFFFFFFF)
-            seen[at] = lines
-        }
-        var names: List<String> = []
-        var texts: List<String> = []
-        for o in own {
-            names.add(shown(unit.files[o]))
-            texts.add(unit.files[o].text)
-        }
-        let c = measureCoverage(names, texts, seen)
-        printError("\n" + c.text.__slice(0, c.text.byteCount - 1))
-        let _ = fs.writeText(fs.join(outDir, "lcov.info"), c.lcov)
-        let min = args.coverageMin
-        if min != null and c.percent < min {
-            printError("coverage ${c.percent:.1}% is below the minimum of $min%")
-            ok = false
-        }
-    }
-    return Ok(if ok then 0 else 1)
+    return Ok(if ok and ran > 0 then 0 else 1)
 }
+
+// Why this machine has no device `name`, a backend or one of its GPUs
+// (`cuda:1`), as far as its driver's library says; the program tells the
+// rest when it opens it. `null` when it has one.
+fun deviceMissing(name: String): Result<String?, String> {
+    let named = { key: String, files: List<String> ->
+        let file = os.env(key) ?? ""
+        if file != "" then driverLoads(file) else files.any { driverLoads(it) }
+    }
+    return match name.split(":")[0] {
+        "cpu"    -> Ok(null)
+        "metal"  -> Ok(if hasMetal() or (os.env("DOVY_METAL_LIBRARY") ?? "") != "" then null else "it needs a Mac with Apple silicon")
+        "cuda"   -> Ok(if named("DOVY_CUDA_LIBRARY", ["libcuda.so.1", "libcuda.so"]) then null else "libcuda, the CUDA driver, is not installed")
+        "rocm"   -> Ok(if named("DOVY_HIP_LIBRARY", ["libamdhip64.so.6", "libamdhip64.so"]) then null else "libamdhip64, ROCm's HIP, is not installed")
+        "vulkan" -> Ok(if driverLoads("libvulkan.so.1") or driverLoads("libvulkan.so") then null else "libvulkan, the Vulkan loader, is not installed")
+        else     -> Err("`--device` takes `cuda`, `rocm`, `metal`, `vulkan` and `cpu`, not `$name`")
+    }
+}
+
+@When(os == "macos" and arch == "arm64")
+fun hasMetal(): Bool = true
+@When(not (os == "macos" and arch == "arm64"))
+fun hasMetal(): Bool = false
+
+@When(os != "windows")
+@Foreign("dlopen")
+unsafe fun openDriver(path: c.Str?, flags: c.Int): Ptr<u8>?
+// Whether the library `file` loads here.
+@When(os != "windows")
+fun driverLoads(file: String): Bool = unsafe { openDriver(file.toC(), 2) } != null
+// The `gpu` package opens these drivers on Linux and macOS only.
+@When(os == "windows")
+fun driverLoads(_file: String): Bool = false
 
 // How messages name a file.
 fun shown(f: SourceFile): String = shownOf(f)

@@ -691,6 +691,10 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
         &["--jobs", "2"],
         &["--tag", "slow"],
         &["--skip-tag", "slow"],
+        // One device that is there, one that is not, and a name of none.
+        &["--device", "cpu,rocm", "double"],
+        &["--device", "rocm"],
+        &["--device", "gpu"],
         &["--coverage"],
         &["--coverage-min", "99.5"],
         // One at a time, so that the results come in one order.

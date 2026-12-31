@@ -21,4 +21,10 @@ fun looped(x: Tensor<f64>): Tensor<f64> {
     return y
 }
 
+@Fused
+fun pair(x: Tensor<f64>): (Tensor<f64>, Tensor<f64>) = x * 2.0
+
+@Fused
+fun mixed(x: Tensor<f64>, k: f64): (Tensor<f64>, Tensor<f64>) = (x, k * 2.0)
+
 fun main() {}

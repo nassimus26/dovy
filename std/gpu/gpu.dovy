@@ -24,6 +24,7 @@
 // Memory on a device is a `GpuBuffer<T>`, made by `upload` or `allocate`
 // and freed with its last reference; a kernel takes its `slice`.
 
+import fs
 import os
 import sync.{ConcurrentMap}
 
@@ -348,6 +349,23 @@ internal fun cString(text: String): Ptr<u8> {
 /// work on rows, a SIMD group each, and on windows over planes.
 pub enum OwnKernels { Simd, Cores, Rows, Windows, CoreWindows, LowWindows }
 
+/// A GPU of this machine, as `Device.all` lists it.
+pub value DeviceInfo(
+    pub backend: Backend,
+    /// Its place among the backend's GPUs, from 0, as the driver counts them
+    /// in this run (`CUDA_VISIBLE_DEVICES` and `HIP_VISIBLE_DEVICES` change
+    /// it).
+    pub index: Int,
+    pub name: String,
+    /// What stays the same from one run to the next, whatever the order: the
+    /// driver's UUID, or Metal's registry number. `backend:index` where the
+    /// driver gives none.
+    pub id: String,
+) {
+    /// Opens it.
+    pub fun open(): Result<Device, GpuError> = Device.openAt(backend, index)
+}
+
 /// A device kernels run on.
 pub class Device(pub backend: Backend, driver: Cuda?) {
     // The capability of a planned CUDA device.
@@ -504,50 +522,135 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
     /// once per thread.
     pub static fun cpu(): Device = Device(Backend.Cpu, null)
 
-    /// The first CUDA GPU, through the CUDA driver (`libcuda`), loaded
-    /// when this is called, so that a program built with kernels runs
-    /// where there is none. `Err` when there is no driver or no GPU.
-    pub static fun openCuda(): Result<Device, GpuError> {
-        let c = Cuda.open()?
+    /// The GPUs of this machine that `best` may choose: CUDA's, then ROCm's,
+    /// then Metal's, each in its driver's order. Empty when there is none.
+    /// It opens none of them.
+    pub static fun all(): List<DeviceInfo> {
+        var out: List<DeviceInfo> = []
+        for backend in [Backend.Cuda, Backend.Rocm, Backend.Metal] {
+            match Device.list(backend) {
+                Ok(found) -> out.addAll(found)
+                Err(_) -> {}
+            }
+        }
+        return out
+    }
+
+    /// The GPUs of one backend, Vulkan's too; `Err` with why there is none.
+    pub static fun list(backend: Backend): Result<List<DeviceInfo>, GpuError> = match backend {
+        Backend.Cuda -> cudaDevices(false)
+        Backend.Rocm -> cudaDevices(true)
+        Backend.Metal -> metalDevices()
+        Backend.Vulkan -> vulkanDevices()
+        Backend.Cpu -> Ok([DeviceInfo(Backend.Cpu, 0, "CPU", "cpu:0")])
+        Backend.WebGpu -> Err(GpuError("WebGPU's devices are the page's, not the machine's"))
+    }
+
+    /// The GPU of `backend` at `index`, as `list` counts them.
+    pub static fun openAt(backend: Backend, index: Int): Result<Device, GpuError> = match backend {
+        Backend.Cuda -> Device.openCuda(index)
+        Backend.Rocm -> Device.openRocm(index)
+        Backend.Metal -> Device.openMetal(index)
+        Backend.Vulkan -> Device.openVulkan(index)
+        Backend.Cpu -> if index == 0 { Ok(Device.cpu()) } else { Err(GpuError("no CPU $index: there is one")) }
+        Backend.WebGpu -> Err(GpuError("WebGPU launches are not bound yet"))
+    }
+
+    /// The GPU whose `DeviceInfo.id` is `id`, wherever it is in the order.
+    pub static fun openId(id: String): Result<Device, GpuError> {
+        for info in Device.all() {
+            if info.id == id {
+                return info.open()
+            }
+        }
+        match Device.list(Backend.Vulkan) {
+            Ok(found) -> {
+                for info in found {
+                    if info.id == id {
+                        return info.open()
+                    }
+                }
+            }
+            Err(_) -> {}
+        }
+        return Err(GpuError("no GPU here has the identifier $id"))
+    }
+
+    /// Whether `other` is this device, or its `queued` view: one queue and one
+    /// memory. Two devices opened on one GPU are two.
+    pub fun same(other: Device): Bool = work === other.work
+
+    /// The CUDA GPU at `index`, the first by default, through the CUDA driver
+    /// (`libcuda`), loaded when this is called, so that a program built with
+    /// kernels runs where there is none. `Err` when there is no driver or no
+    /// such GPU.
+    pub static fun openCuda(index: Int = 0): Result<Device, GpuError> {
+        let c = Cuda.open(index)?
         return Ok(Device(Backend.Cuda, c))
     }
 
-    /// The first AMD GPU, through HIP (`libamdhip64`), loaded when this
+    /// The AMD GPU at `index`, the first by default, through HIP (`libamdhip64`), loaded when this
     /// is called, as `openCuda` loads CUDA's driver. `Err` when ROCm is not
-    /// installed or there is no GPU.
-    pub static fun openRocm(): Result<Device, GpuError> {
-        let c = Cuda.openHip()?
+    /// installed or there is no such GPU.
+    pub static fun openRocm(index: Int = 0): Result<Device, GpuError> {
+        let c = Cuda.openHip(index)?
         return Ok(Device(Backend.Rocm, c))
     }
 
-    /// The first Vulkan device, through the Vulkan loader
+    /// The Vulkan device at `index`, the first by default, through the Vulkan loader
     /// (`libvulkan.so.1`), loaded when this is called. Its kernels are the
     /// SPIR-V the build makes from their WGSL: integers in 32 bits (an
     /// `Int` past them fails the thread), no `f64` and no `thread.sync()`,
     /// so `best` does not choose it. `Err` when there is no loader or no
     /// device.
-    pub static fun openVulkan(): Result<Device, GpuError> {
-        let v = Vulkan.open()?
+    pub static fun openVulkan(index: Int = 0): Result<Device, GpuError> {
+        let v = Vulkan.open(index)?
         let d = Device(Backend.Vulkan, null)
         d.vulkan = v
         return Ok(d)
     }
 
-    /// The default GPU of a Mac with Apple silicon, through Metal, loaded
+    /// The GPU of a Mac with Apple silicon, through Metal, loaded
     /// when this is called. A kernel's Metal source is compiled at its
     /// first launch; one that uses `f64` has none and gives an `Err`.
     /// `Err` on any other machine.
-    pub static fun openMetal(): Result<Device, GpuError> {
-        let m = Metal.open()?
+    pub static fun openMetal(index: Int = 0): Result<Device, GpuError> {
+        let m = Metal.open(index)?
         let d = Device(Backend.Metal, null)
         d.metal = m
         d.work.budget = m.workingSet()
         return Ok(d)
     }
 
+    /// The device `name` says: a backend (`cuda`, `rocm`, `metal`, `vulkan`,
+    /// `cpu`), its first GPU; one of its GPUs by its place, as `cuda:1`; or a
+    /// `DeviceInfo.id`.
+    pub static fun named(name: String): Result<Device, GpuError> {
+        let parts = name.split(":")
+        let index = if parts.count == 2 then parts[1].toInt() else 0
+        let backend = match parts[0].lower() {
+            "cuda"   -> Backend.Cuda
+            "rocm"   -> Backend.Rocm
+            "metal"  -> Backend.Metal
+            "vulkan" -> Backend.Vulkan
+            "cpu"    -> Backend.Cpu
+            else     -> return Device.openId(name)
+        }
+        // Metal's identifiers are `metal:` and a number too, a large one.
+        if parts.count > 2 or index == null or index >= 1024 {
+            return Device.openId(name)
+        }
+        return Device.openAt(backend, index)
+    }
+
     /// The fastest device here: a CUDA GPU, an AMD GPU, a Mac's GPU
-    /// through Metal, then the CPU.
+    /// through Metal, then the CPU. `DOVY_DEVICE` names another (`named`), and
+    /// it is then that one or an `Err`.
     pub static fun best(): Result<Device, GpuError> {
+        let asked = os.env("DOVY_DEVICE") ?? ""
+        if asked != "" {
+            return Device.named(asked)
+        }
         match Device.openCuda() {
             Ok(d) -> return Ok(d)
             Err(_) -> {}
@@ -561,6 +664,37 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
             Err(_) -> {}
         }
         return Ok(Device.cpu())
+    }
+
+    /// The kernels of a file the backend's own tools made: a `.metallib`, or a
+    /// `.metal` source, on Metal; a `.cubin`, a `.fatbin` or a `.ptx` on CUDA; a
+    /// `.hsaco` on ROCm. A source is compiled by the driver at each kernel's
+    /// first launch, where a mistake in it is told.
+    pub fun load(path: String): Result<KernelModule, GpuError> {
+        let dot = path.lastIndexOf(".")
+        let kind = if dot == null then "" else path.slice(dot)
+        let (of, text) = match kind {
+            ".metal"    -> (Backend.Metal, true)
+            ".metallib" -> (Backend.Metal, false)
+            ".ptx"      -> (Backend.Cuda, true)
+            ".cubin"    -> (Backend.Cuda, false)
+            ".fatbin"   -> (Backend.Cuda, false)
+            ".hsaco"    -> (Backend.Rocm, false)
+            else        -> return Err(GpuError("$path: kernels are loaded from .metal, .metallib, .ptx, .cubin, .fatbin and .hsaco files"))
+        }
+        if backend != of {
+            return Err(GpuError("$path holds kernels for ${of.show()}, and $name is a ${backend.show()} device"))
+        }
+        if not fs.exists(path) {
+            return Err(GpuError("no file $path"))
+        }
+        if not text {
+            return Ok(KernelModule(self, path, ""))
+        }
+        return match fs.readText(path) {
+            Ok(source) -> if source == "" { Err(GpuError("$path is empty")) } else { Ok(KernelModule(self, path, source)) }
+            Err(e)     -> Err(GpuError("$path: ${e.message}"))
+        }
     }
 
     /// This device with launches that do not wait: a launch on it returns
@@ -1264,6 +1398,21 @@ pub class GpuBuffer<T: CLayout>(pub device: Device, address: Int, pub count: Int
         return fill(values, from)
     }
 
+    /// Overwrites the elements from the one at `at` with `n` of `other`'s from
+    /// the one at `from`, whatever device `other` is on, once the launches
+    /// queued on both have run. Between two GPUs of one driver the bytes go
+    /// from one to the other, else through the program's memory.
+    pub fun copyFrom(other: GpuBuffer<T>, from: Int = 0, at: Int = 0, n: Int = -1): Result<Unit, GpuError> {
+        let many = if n < 0 then other.count - from else n
+        if from < 0 or at < 0 or many < 0 or from + many > other.count or at + many > count {
+            return Err(GpuError("$many elements from $from of a buffer of ${other.count} do not fit at $at in one of $count"))
+        }
+        other.device.settle()?
+        device.settle()?
+        let size = sizeOf<T>()
+        return copyBytes(device, address + at * size, other.device, other.address + from * size, many * size)
+    }
+
     internal fun fill(values: List<T>, from: Int): Result<Unit, GpuError> {
         let size = sizeOf<T>()
         if device.onDriver {
@@ -1307,6 +1456,41 @@ pub class GpuBuffer<T: CLayout>(pub device: Device, address: Int, pub count: Int
     }
 }
 
+@Foreign("memmove")
+unsafe fun moveBytes(to: Ptr<u8>, from: Ptr<u8>, n: c.Size): Ptr<u8>?
+
+// Copies `n` bytes between two devices, neither with work queued on them.
+fun copyBytes(to: Device, at: Int, from: Device, start: Int, n: Int): Result<Unit, GpuError> {
+    if n == 0 {
+        return Ok(Unit)
+    }
+    if not to.onDriver and not from.onDriver {
+        // Memory the program sees: the CPU's, Metal's, Vulkan's.
+        unsafe { _ = moveBytes(pointerAt<u8>(at), pointerAt<u8>(start), u64(n)) }
+        return Ok(Unit)
+    }
+    if not to.onDriver {
+        return toldAs(from.driverOf().toHost(at, start, n))
+    }
+    if not from.onDriver {
+        return toldAs(to.driverOf().toDevice(at, start, n))
+    }
+    if to.backend == from.backend and to.driverOf().fromPeer(at, from.driverOf(), start, n) {
+        return Ok(Unit)
+    }
+    unsafe {
+        let host = malloc(u64(n)) ?? return Err(GpuError("out of memory: $n bytes"))
+        var why = from.driverOf().toHost(host.address, start, n)
+        if why == "" {
+            why = to.driverOf().toDevice(at, host.address, n)
+        }
+        free(host)
+        return toldAs(why)
+    }
+}
+
+fun toldAs(message: String): Result<Unit, GpuError> = if message == "" { Ok(Unit) } else { Err(GpuError(message)) }
+
 /// A kernel as the compiler embeds it: its name, its PTX, its Metal
 /// source, its AMD code objects (`gfx90a:<base64>;...`, one for each
 /// architecture) and its SPIR-V for Vulkan (in base64, or `!` and why it
@@ -1316,8 +1500,9 @@ pub class GpuBuffer<T: CLayout>(pub device: Device, address: Int, pub count: Int
 ///
 /// A device keeps what it loaded by `id`, the kernel's package and name,
 /// since kernels of two packages may have one name; by its name for code
-/// written by hand, whose name is then its own.
-pub value KernelCode(pub name: String, pub ptx: String, pub msl: String, pub hsaco: String = "", pub spirv: String = "", pub id: String = "") {
+/// written by hand, whose name is then its own. `image` is a file its driver
+/// reads the kernel from (`Device.load`).
+pub value KernelCode(pub name: String, pub ptx: String, pub msl: String, pub hsaco: String = "", pub spirv: String = "", pub id: String = "", internal image: String = "") {
     internal fun key(): String = if id == "" then name else id
 }
 
@@ -1366,6 +1551,12 @@ pub class Args() : Closeable {
     pub fun slice<T: CLayout>(s: GpuSlice<T>) {
         put(s.ptr.address, -8)
         put(s.count, 8)
+    }
+
+    /// A buffer for a kernel of another language, which takes its address
+    /// alone (`Device.load`).
+    pub fun buffer<T: CLayout>(s: GpuSlice<T>) {
+        put(s.ptr.address, -8)
     }
 
     /// The address of the bytes of parameter `i`.
@@ -1419,93 +1610,192 @@ const hipNames: List<String> = [
 
 type HipErrorStringFn = @Convention(C) (c.Int) -> Ptr<u8>?
 
-// The slot of the table after the functions: 1 for HIP, 0 for CUDA.
+type CuUuidFn = @Convention(C) (Ptr<u8>, c.Int) -> c.Int
+type CuCountFn = @Convention(C) (Ptr<u8>) -> c.Int
+type CuPeerFn = @Convention(C) (u64, Ptr<Unit>?, u64, Ptr<Unit>?, c.Size) -> c.Int
+type HipPeerFn = @Convention(C) (u64, u64, c.Size) -> c.Int
+
+// The slot of the table after the functions: 1 for HIP, 0 for CUDA. Then the
+// functions a driver may be without, null where it is: how many GPUs there
+// are, a GPU's UUID, and a copy between two.
 const HIP_SLOT: Int = 16
+const COUNT_SLOT: Int = 17
+const UUID_SLOT: Int = 18
+const PEER_SLOT: Int = 19
+
+// The driver's functions, CUDA's or HIP's, the driver initialized.
+// `DOVY_CUDA_LIBRARY` and `DOVY_HIP_LIBRARY` name another library, as a
+// stand-in in tests.
+fun driverTable(hip: Bool): Result<Ptr<u8>, GpuError> {
+    let named = os.env(if hip then "DOVY_HIP_LIBRARY" else "DOVY_CUDA_LIBRARY") ?? ""
+    let files = if named != "" then [named] else if hip then ["libamdhip64.so.6", "libamdhip64.so"] else ["libcuda.so.1", "libcuda.so"]
+    let names = if hip then hipNames else cuNames
+    let more = if hip then ["hipGetDeviceCount", "hipDeviceGetUuid", "hipMemcpyDtoD"] else ["cuDeviceGetCount", "cuDeviceGetUuid", "cuMemcpyPeer"]
+    unsafe {
+        var lib: Ptr<Unit>? = null
+        for file in files {
+            if lib == null {
+                let path = cString(file)
+                lib = dlopen(path, 2)
+                free(path)
+            }
+        }
+        if lib == null {
+            return Err(GpuError(if hip then "no ROCm: libamdhip64 is not installed" else "no CUDA driver: libcuda is not installed"))
+        }
+        let table = malloc(u64(8 * (PEER_SLOT + 1))) ?? fail("out of memory")
+        for i in 0..<names.count {
+            let f = dlsym(lib, cString(names[i]))
+            if f == null {
+                free(table)
+                return Err(GpuError(if hip then "HIP has no ${names[i]}: it is older than ROCm 5" else "the CUDA driver has no ${names[i]}: it is older than CUDA 11"))
+            }
+            table.cast<Ptr<Unit>?>().offset(i).write(f)
+        }
+        table.cast<Int>().offset(HIP_SLOT).write(if hip then 1 else 0)
+        for i in 0..<more.count {
+            table.cast<Ptr<Unit>?>().offset(COUNT_SLOT + i).write(dlsym(lib, cString(more[i])))
+        }
+        let initialize = table.cast<CuInitFn>().offset(0).read()
+        check(table, initialize(u32(0)), if hip then "hipInit" else "cuInit")?
+        return Ok(table)
+    }
+}
+
+// How many GPUs the driver sees; 1 for a driver that does not say, whose
+// `cuDeviceGet` then does.
+fun countOf(table: Ptr<u8>): Result<Int, GpuError> {
+    unsafe {
+        if table.cast<Ptr<Unit>?>().offset(COUNT_SLOT).read() == null {
+            return Ok(1)
+        }
+        let cell = malloc(u64(8)) ?? fail("out of memory")
+        cell.cast<Int>().write(0)
+        let counted = table.cast<CuCountFn>().offset(COUNT_SLOT).read()
+        let status = counted(cell)
+        let n = Int(cell.cast<c.Int>().read())
+        free(cell)
+        check(table, status, "cuDeviceGetCount")?
+        return Ok(n)
+    }
+}
+
+// The driver's handle of GPU `index`, and its name.
+fun handleOf(table: Ptr<u8>, index: Int): Result<(c.Int, String), GpuError> {
+    let n = countOf(table)?
+    let hip = unsafe { table.cast<Int>().offset(HIP_SLOT).read() } == 1
+    let what = if hip then "ROCm" else "CUDA"
+    if index < 0 or index >= n {
+        return Err(GpuError(if n == 0 then "no $what GPU" else "no $what GPU $index: there ${if n == 1 then "is one" else "are $n"}"))
+    }
+    unsafe {
+        let cell = malloc(u64(272)) ?? fail("out of memory")
+        let deviceGet = table.cast<CuDeviceGetFn>().offset(1).read()
+        let got = said(table, deviceGet(cell, i32(index)), if hip then "hipDeviceGet" else "cuDeviceGet")
+        if got != "" {
+            free(cell)
+            return Err(GpuError(got))
+        }
+        let device = cell.cast<c.Int>().read()
+        let deviceName = table.cast<CuDeviceGetNameFn>().offset(2).read()
+        let told = said(table, deviceName(cell, 256, device), if hip then "hipDeviceGetName" else "cuDeviceGetName")
+        let name = String.fromC(cell)
+        free(cell)
+        return if told == "" { Ok((device, name)) } else { Err(GpuError(told)) }
+    }
+}
+
+// The GPUs of CUDA or HIP, none of them opened.
+internal fun cudaDevices(hip: Bool): Result<List<DeviceInfo>, GpuError> {
+    let table = driverTable(hip)?
+    let backend = if hip then Backend.Rocm else Backend.Cuda
+    var out: List<DeviceInfo> = []
+    for i in 0..<countOf(table)? {
+        let (device, name) = handleOf(table, i)?
+        out.add(DeviceInfo(backend, i, name, uuidOf(table, device) ?? "${if hip then "rocm" else "cuda"}:$i"))
+    }
+    unsafe { free(table) }
+    return Ok(out)
+}
+
+// A GPU's UUID, written as the vendor's own tools do: `GPU-` and hexadecimal,
+// CUDA's in groups. HIP's sixteen bytes are the digits themselves.
+fun uuidOf(table: Ptr<u8>, device: c.Int): String? {
+    unsafe {
+        if table.cast<Ptr<Unit>?>().offset(UUID_SLOT).read() == null {
+            return null
+        }
+        let cell = malloc(u64(24)) ?? fail("out of memory")
+        let uuid = table.cast<CuUuidFn>().offset(UUID_SLOT).read()
+        let status = uuid(cell, device)
+        let bytes = List.generate(16) { i -> Int(cell.offset(i).read()) }
+        free(cell)
+        if status != 0 {
+            return null
+        }
+        let written = bytes.all { it >= 48 and it < 127 }
+        if written and table.cast<Int>().offset(HIP_SLOT).read() == 1 {
+            return "GPU-" + bytes.map { "${Char(u32(it))}" }.join("")
+        }
+        return "GPU-" + hexGroups(bytes)
+    }
+}
+
+// Sixteen bytes as a UUID is written.
+internal fun hexGroups(bytes: List<Int>): String {
+    let digits = "0123456789abcdef".chars().toList()
+    var out = ""
+    for (i, b) in bytes.indexed() {
+        if i == 4 or i == 6 or i == 8 or i == 10 {
+            out += "-"
+        }
+        out += "${digits[b / 16]}${digits[b % 16]}"
+    }
+    return out
+}
 
 /// The CUDA driver, or HIP for ROCm, whose module API has the same
-/// shapes: a context on the first GPU, and the modules loaded.
+/// shapes: a context on one GPU, and the modules loaded.
 class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int, pub minor: Int) {
     var modules: Map<String, Ptr<Unit>?> = [:]
     var functions: Map<String, Ptr<Unit>?> = [:]
 
     internal get hip: Bool = unsafe { table.cast<Int>().offset(HIP_SLOT).read() } == 1
 
-    /// HIP from `libamdhip64` (`DOVY_HIP_LIBRARY` names another, as a
-    /// stand-in in tests).
-    internal static fun openHip(): Result<Cuda, GpuError> {
-        unsafe {
-            let named = os.env("DOVY_HIP_LIBRARY") ?? ""
-            var lib = if named != "" then dlopen(cString(named), 2) else dlopen(cString("libamdhip64.so.6"), 2)
-            if lib == null and named == "" {
-                lib = dlopen(cString("libamdhip64.so"), 2)
-            }
-            if lib == null {
-                return Err(GpuError("no ROCm: libamdhip64 is not installed"))
-            }
-            let table = malloc(u64(8 * (hipNames.count + 1))) ?? fail("out of memory")
-            for i in 0..<hipNames.count {
-                let f = dlsym(lib, cString(hipNames[i]))
-                if f == null {
-                    return Err(GpuError("HIP has no ${hipNames[i]}: it is older than ROCm 5"))
-                }
-                table.cast<Ptr<Unit>?>().offset(i).write(f)
-            }
-            table.cast<Int>().offset(HIP_SLOT).write(1)
-            let initialize = table.cast<CuInitFn>().offset(0).read()
-            check(table, initialize(u32(0)), "hipInit")?
-            let cell = malloc(u64(272)) ?? fail("out of memory")
-            let deviceGet = table.cast<CuDeviceGetFn>().offset(1).read()
-            check(table, deviceGet(cell, 0), "hipDeviceGet")?
-            let device = cell.cast<c.Int>().read()
-            let deviceName = table.cast<CuDeviceGetNameFn>().offset(2).read()
-            check(table, deviceName(cell, 256, device), "hipDeviceGetName")?
-            let name = String.fromC(cell)
-            let create = table.cast<CuCtxCreateFn>().offset(3).read()
-            check(table, create(cell, u32(0), device), "hipCtxCreate")?
-            let context = cell.cast<Ptr<Unit>?>().read()
-            free(cell)
-            return Ok(Cuda(table, context, name, 0, 0))
-        }
+    /// GPU `index` of HIP, from `libamdhip64`.
+    internal static fun openHip(index: Int): Result<Cuda, GpuError> {
+        let table = driverTable(true)?
+        let (device, name) = handleOf(table, index)?
+        return Ok(Cuda(table, contextOn(table, device)?, name, 0, 0))
     }
 
-    internal static fun open(): Result<Cuda, GpuError> {
+    /// GPU `index` of CUDA.
+    internal static fun open(index: Int): Result<Cuda, GpuError> {
+        let table = driverTable(false)?
+        let (device, name) = handleOf(table, index)?
+        // The compute capability: attributes 75 and 76.
+        let major = attributeOf(table, device, 75)?
+        let minor = attributeOf(table, device, 76)?
+        return Ok(Cuda(table, contextOn(table, device)?, name, major, minor))
+    }
+
+    // Copies `bytes` from `start` in the memory of `other`, a GPU of the same
+    // driver, to `at` in this one's: false when the driver has no way.
+    internal fun fromPeer(at: Int, other: Cuda, start: Int, bytes: Int): Bool {
         unsafe {
-            var lib = dlopen(cString("libcuda.so.1"), 2)
-            if lib == null {
-                lib = dlopen(cString("libcuda.so"), 2)
+            if table.cast<Ptr<Unit>?>().offset(PEER_SLOT).read() == null or current() is Err {
+                return false
             }
-            if lib == null {
-                return Err(GpuError("no CUDA driver: libcuda is not installed"))
+            if hip {
+                let copy = table.cast<HipPeerFn>().offset(PEER_SLOT).read()
+                return copy(u64(at), u64(start), u64(bytes)) == 0
             }
-            let table = malloc(u64(8 * (cuNames.count + 1))) ?? fail("out of memory")
-            table.cast<Int>().offset(HIP_SLOT).write(0)
-            for i in 0..<cuNames.count {
-                let f = dlsym(lib, cString(cuNames[i]))
-                if f == null {
-                    return Err(GpuError("the CUDA driver has no ${cuNames[i]}: it is older than CUDA 11"))
-                }
-                table.cast<Ptr<Unit>?>().offset(i).write(f)
+            let copy = table.cast<CuPeerFn>().offset(PEER_SLOT).read()
+            if copy(u64(at), context, u64(start), other.context, u64(bytes)) != 0 {
+                return false
             }
-            let initialize = table.cast<CuInitFn>().offset(0).read()
-            check(table, initialize(u32(0)), "cuInit")?
-            let cell = malloc(u64(272)) ?? fail("out of memory")
-            let deviceGet = table.cast<CuDeviceGetFn>().offset(1).read()
-            check(table, deviceGet(cell, 0), "cuDeviceGet")?
-            let device = cell.cast<c.Int>().read()
-            let deviceName = table.cast<CuDeviceGetNameFn>().offset(2).read()
-            check(table, deviceName(cell, 256, device), "cuDeviceGetName")?
-            let name = String.fromC(cell)
-            // The compute capability: attributes 75 and 76.
-            let attribute = table.cast<CuDeviceGetAttributeFn>().offset(15).read()
-            check(table, attribute(cell, 75, device), "cuDeviceGetAttribute")?
-            let major = Int(cell.cast<c.Int>().read())
-            check(table, attribute(cell, 76, device), "cuDeviceGetAttribute")?
-            let minor = Int(cell.cast<c.Int>().read())
-            let create = table.cast<CuCtxCreateFn>().offset(3).read()
-            check(table, create(cell, u32(0), device), "cuCtxCreate")?
-            let context = cell.cast<Ptr<Unit>?>().read()
-            free(cell)
-            return Ok(Cuda(table, context, name, major, minor))
+            // The copy may still be under way when the call returns.
+            return synchronize() is Ok
         }
     }
 
@@ -1613,6 +1903,43 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
         return Err(GpuError("kernel `${code.name}` did not load on $name (built for ${tried.join(", ")}): ${describeStatus(table, last)}"))
     }
 
+    // A kernel of the file `code.image`, whose module serves its others too.
+    fun imageFunction(code: KernelCode): Result<Ptr<Unit>?, GpuError> {
+        let module = modules[code.image] ?? imageModule(code.image)?
+        modules[code.image] = module
+        unsafe {
+            let cell = malloc(u64(8)) ?? fail("out of memory")
+            let get = table.cast<CuModuleGetFunctionFn>().offset(7).read()
+            let entry = cString(code.name)
+            let status = get(cell, module, entry)
+            free(entry)
+            let f = cell.cast<Ptr<Unit>?>().read()
+            free(cell)
+            return if status == 0 { Ok(f) } else { Err(GpuError("no kernel `${code.name}` in ${code.image}: ${describeStatus(table, status)}")) }
+        }
+    }
+
+    fun imageModule(path: String): Result<Ptr<Unit>?, GpuError> {
+        let bytes = match fs.readBytes(path) {
+            Ok(b)  -> b.toList()
+            Err(e) -> return Err(GpuError("$path: ${e.message}"))
+        }
+        unsafe {
+            let copy = malloc(u64(bytes.count + 1)) ?? fail("out of memory")
+            for i in 0..<bytes.count {
+                copy.offset(i).write(bytes[i])
+            }
+            copy.offset(bytes.count).write(u8(0))
+            let cell = malloc(u64(8)) ?? fail("out of memory")
+            let load = table.cast<CuModuleLoadDataFn>().offset(6).read()
+            let status = load(cell, copy)
+            let module = cell.cast<Ptr<Unit>?>().read()
+            free(copy)
+            free(cell)
+            return if status == 0 { Ok(module) } else { Err(GpuError("$path did not load on $name: ${describeStatus(table, status)}")) }
+        }
+    }
+
     // The kernel's function, its module loaded from its PTX (or its AMD
     // code object) once.
     internal fun function(code: KernelCode): Result<Ptr<Unit>?, GpuError> {
@@ -1620,6 +1947,11 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
         let found = functions[key]
         if found != null {
             return Ok(found)
+        }
+        if code.image != "" {
+            let made = imageFunction(code)?
+            functions[key] = made
+            return Ok(made)
         }
         if code.ptx == "" and not hip {
             return Err(GpuError("kernel `${code.name}` has no PTX: the build found no LLVM with the NVPTX target"))
@@ -1683,6 +2015,28 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
             free(params)
             return check(table, status, if hip then "hipModuleLaunchKernel" else "cuLaunchKernel")
         }
+    }
+}
+
+fun contextOn(table: Ptr<u8>, device: c.Int): Result<Ptr<Unit>?, GpuError> {
+    unsafe {
+        let cell = malloc(u64(8)) ?? fail("out of memory")
+        let create = table.cast<CuCtxCreateFn>().offset(3).read()
+        let told = said(table, create(cell, u32(0), device), "cuCtxCreate")
+        let context = cell.cast<Ptr<Unit>?>().read()
+        free(cell)
+        return if told == "" { Ok(context) } else { Err(GpuError(told)) }
+    }
+}
+
+fun attributeOf(table: Ptr<u8>, device: c.Int, which: Int): Result<Int, GpuError> {
+    unsafe {
+        let cell = malloc(u64(8)) ?? fail("out of memory")
+        let attribute = table.cast<CuDeviceGetAttributeFn>().offset(15).read()
+        let told = said(table, attribute(cell, i32(which), device), "cuDeviceGetAttribute")
+        let v = Int(cell.cast<c.Int>().read())
+        free(cell)
+        return if told == "" { Ok(v) } else { Err(GpuError(told)) }
     }
 }
 

@@ -1021,7 +1021,9 @@ internal class EffectsFound(internal program: Program, ends: LetGo, internal eff
     // statement `k` of the block `b` of `f`.
     fun released(f: Function, me: Int, b: Int, k: Int, symbol: String, args: List<Operand>): List<Int> {
         var out: List<Int> = []
-        if symbol == RELEASE_EXACT {
+        // Where the marks tell what a reference let go of in place runs,
+        // they are asked.
+        if symbol == RELEASE_EXACT and not markedRelease(f, args) {
             if args.count > 3 {
                 match args[3] {
                     Operand.Const(Const.FuncAddr(g)) -> out.add(g)
@@ -1042,6 +1044,12 @@ internal class EffectsFound(internal program: Program, ends: LetGo, internal eff
         }
         return if not out.isEmpty and ends.mayEnd(me, b, k, p) then out else []
     }
+}
+
+// Whether the marks of `f` know the reference `args` starts with.
+internal fun markedRelease(f: Function, args: List<Operand>): Bool {
+    let p = (if args.isEmpty then null else copiedPlace(args[0])) ?? return false
+    return f.releases.any { r -> r.deref == p.deref and r.local == p.local and r.offset == p.offset }
 }
 
 internal lazy let RELEASE_EXACT: String = runtimeSymbol(RuntimeFn.ReleaseExact)

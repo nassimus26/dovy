@@ -616,7 +616,8 @@ class LambdaFlow(program: Program, var last: LetGo) {
                 for s in block.stmts {
                     match s.kind {
                         Stmt.Call(_, Callee.Runtime(symbol), args) -> {
-                            if symbol == RELEASE_EXACT and args.count > 3 {
+                            // But for one the marks know.
+                            if symbol == RELEASE_EXACT and args.count > 3 and not markedRelease(func, args) {
                                 match args[3] {
                                     Operand.Const(Const.FuncAddr(h)) -> {
                                         if seen.add(h) {

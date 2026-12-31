@@ -10,7 +10,7 @@ import check.{Body, Expr}
 import check.{E_LOCAL, E_BLOCK, E_NEW, E_LIT, E_LIST_LIT, S_LET, L_NULL}
 import hir.{AdtKind, FuncKind}
 import mir.{Abi, BinOp, Block, Callee, Const, Function, Loc, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Statement, Stmt, Terminator, TypeInfo}
-import mir.{localPlace, runtimeSymbol, hexOf, sizeClass, OBJECT_HEADER, LIST_LEN, LIST_ELEMS}
+import mir.{localPlace, runtimeSymbol, hexOf, sizeClass, OBJECT_HEADER, LIST_LEN, LIST_ELEMS, EXACT_LIST}
 import types.{Type, TypeKind, STR}
 
 internal const WORK_DROP: Int = 2
@@ -439,7 +439,7 @@ extend Lower {
 
     // A class whose instances are released by a call that knows the
     // drop function and the size: not in a line, not `Closeable`.
-    fun exactPlainClass(ty: Type): ExactClass? {
+    internal fun exactPlainClass(ty: Type): ExactClass? {
         var c = ty
         if ty.kind == TypeKind.Nullable {
             if not niche(ty) {
@@ -503,7 +503,7 @@ extend Lower {
 
     // In a drop function: release `held`, a field of type `ty`, whose class
     // `exactPlainClass` told.
-    fun releaseExact(b: Builder, held: Operand, ty: Type, exact: ExactClass) {
+    internal fun releaseExact(b: Builder, held: Operand, ty: Type, exact: ExactClass) {
         let of = if ty.kind == TypeKind.Nullable then tys.inner(ty) ?? ty else ty
         let d = exact.drop
         let early = d != null and freesEarly(of) != 0
@@ -523,6 +523,7 @@ extend Lower {
         let b = Builder(func, 0, pos)
         let block = Place(true, 0, OBJECT_HEADER, MTy.I64)
         let elem = listElem(ty)
+        dropping = true
         if isTask(ty) {
             dropTask(b, ty)
         } else if elem != null {
@@ -578,10 +579,21 @@ extend Lower {
                 rc(b, at(Place(true, 0, OBJECT_HEADER, m)), ty, true)
             }
         }
+        dropping = false
         let end = b.newBlock()
         b.termTo(Terminator.Return, end)
         releaseIntoList(func)
         return func
+    }
+
+    // In a drop function: release `held`, a list whose elements `drop`
+    // releases (null when they hold nothing). With the only reference of any
+    // kind to its block, the list dies here: its elements are released by a
+    // direct call and its memory is freed, as for a field's instance of a
+    // class known exactly (`releaseExact`).
+    internal fun releaseList(b: Builder, held: Operand, d: Int?) {
+        let drop = if d != null then Operand.Const(Const.FuncAddr(d)) else intOp(0, MTy.Ptr)
+        b.call(RuntimeFn.ReleaseExact, [held, Operand.Copy(localPlace(1, MTy.Ptr)), Operand.Copy(localPlace(2, MTy.I64)), drop, intOp(EXACT_LIST, MTy.I64)])
     }
 
     // In a drop function, each block it releases goes to the work list

@@ -42,6 +42,7 @@ type MtSendOUO = @Convention(C) (MtId, MtId, MtId, u64, MtId) -> MtId
 type MtSendOBBUUUDD = @Convention(C) (MtId, MtId, MtId, u8, u8, u64, u64, u64, f64, f64) -> MtId
 type MtSendOOOO = @Convention(C) (MtId, MtId, MtId, MtId, MtId, MtId) -> MtId
 type MtGetD = @Convention(C) (MtId, MtId) -> f64
+type MtSendU = @Convention(C) (MtId, MtId, u64) -> MtId
 type MtAsk = @Convention(C) (MtId, MtId, u64) -> u8
 type MtGetU = @Convention(C) (MtId, MtId) -> u64
 
@@ -51,6 +52,9 @@ const mtNames: List<String> = [
     "objc_msgSend", "sel_registerName", "objc_getClass", "objc_autoreleasePoolPush", "objc_autoreleasePoolPop",
     "MTLCreateSystemDefaultDevice",
 ]
+
+// The slot after them: `MTLCopyAllDevices`, null where it is missing.
+const MT_ALL: Int = 6
 
 // `MTLCommandBufferStatusCompleted` and `MTLCommandBufferStatusError`.
 const MT_COMPLETED: u64 = 4
@@ -74,7 +78,21 @@ fun metalHere(): Bool = true
 @When(not (os == "macos" and arch == "arm64"))
 fun metalHere(): Bool = false
 
-/// The default Metal device: its queue, its buffers and the kernels'
+// Metal's GPUs, none of them opened. Every Mac with Apple silicon has one.
+internal fun metalDevices(): Result<List<DeviceInfo>, GpuError> {
+    let m = Metal.library()?
+    let pool = m.push()
+    var out: List<DeviceInfo> = []
+    for (i, gpu) in m.gpus().indexed() {
+        out.add(DeviceInfo(Backend.Metal, i, m.text(m.send(gpu, "name")), "metal:${m.registry(gpu)}"))
+        _ = m.send(gpu, "release")
+    }
+    m.pop(pool)
+    m.unload()
+    return if out.isEmpty { Err(GpuError("no Metal: the system has no Metal device")) } else { Ok(out) }
+}
+
+/// A Metal device: its queue, its buffers and the kernels'
 /// pipelines.
 internal class Metal(table: Ptr<u8>) {
     internal var name: String = "Metal"
@@ -129,7 +147,24 @@ internal class Metal(table: Ptr<u8>) {
 
     /// Metal and the Objective-C runtime (`DOVY_METAL_LIBRARY` names one
     /// library to take them from, as a stand-in in tests).
-    internal static fun open(): Result<Metal, GpuError> {
+    internal static fun open(index: Int = 0): Result<Metal, GpuError> {
+        let m = Metal.library()?
+        let pool = m.push()
+        let found = m.gpus()
+        let started = if index >= 0 and index < found.count {
+            m.startOn(found[index])
+        } else if found.isEmpty {
+            m.startOn(null)
+        } else {
+            Err(GpuError("no Metal GPU $index: there ${if found.count == 1 then "is one" else "are ${found.count}"}"))
+        }
+        m.pop(pool)
+        started?
+        return Ok(m)
+    }
+
+    // Metal loaded, on no GPU yet.
+    internal static fun library(): Result<Metal, GpuError> {
         let named = os.env("DOVY_METAL_LIBRARY") ?? ""
         if named == "" and not metalHere() {
             return Err(GpuError("no Metal: it needs a Mac with Apple silicon"))
@@ -149,7 +184,7 @@ internal class Metal(table: Ptr<u8>) {
             if objc == null or metal == null {
                 return Err(GpuError("no Metal: its framework does not load"))
             }
-            let table = malloc(u64(8 * mtNames.count)) ?? fail("out of memory")
+            let table = malloc(u64(8 * (MT_ALL + 1))) ?? fail("out of memory")
             for i in 0..<mtNames.count {
                 let f = dlsym(if i == 5 then metal else objc, cString(mtNames[i]))
                 if f == null {
@@ -157,19 +192,37 @@ internal class Metal(table: Ptr<u8>) {
                 }
                 table.cast<Ptr<Unit>?>().offset(i).write(f)
             }
-            let m = Metal(table)
-            let pool = m.push()
-            let started = m.start()
-            m.pop(pool)
-            started?
-            return Ok(m)
+            // A stand-in for Metal may have no list.
+            table.cast<Ptr<Unit>?>().offset(MT_ALL).write(dlsym(metal, cString("MTLCopyAllDevices")))
+            return Ok(Metal(table))
         }
     }
 
-    internal fun start(): Result<Unit, GpuError> {
+    // The machine's GPUs: the system's default first, then the others.
+    internal fun gpus(): List<MtId> {
         let create = unsafe { table.cast<MtCreate>().offset(5).read() }
-        return startOn(unsafe { create() })
+        let first = unsafe { create() }
+        if first == null {
+            return []
+        }
+        var out: List<MtId> = [first]
+        if unsafe { table.cast<Ptr<Unit>?>().offset(MT_ALL).read() } != null {
+            let copy = unsafe { table.cast<MtCreate>().offset(MT_ALL).read() }
+            let all = unsafe { copy() }
+            let at = unsafe { table.cast<MtSendU>().offset(0).read() }
+            for i in 0..<Int(number(all, "count")) {
+                let gpu = unsafe { at(all, sel("objectAtIndex:"), u64(i)) }
+                if registry(gpu) != registry(first) {
+                    out.add(send(gpu, "retain"))
+                }
+            }
+            _ = send(all, "release")
+        }
+        return out
     }
+
+    // The number the system gives a GPU, the same for every program.
+    internal fun registry(gpu: MtId): u64 = number(gpu, "registryID")
 
     // Starts with the GPU `on`, on a queue of its own.
     internal fun startOn(on: MtId): Result<Unit, GpuError> {
@@ -237,6 +290,14 @@ internal class Metal(table: Ptr<u8>) {
         let why = refusalOfMps(self)
         mpsWhy = why
         return why
+    }
+
+    // Gives back what `library` took, for one that opened no GPU.
+    internal fun unload() {
+        unsafe {
+            free(cell)
+            free(table)
+        }
     }
 
     internal fun push(): MtId {
@@ -372,7 +433,7 @@ internal class Metal(table: Ptr<u8>) {
         if known != null {
             return Ok(known)
         }
-        if code.msl == "" {
+        if code.image == "" and code.msl == "" {
             return Err(GpuError("kernel `${code.name}` has no Metal form (Metal has no `f64`)"))
         }
         let error = unsafe { malloc(u64(8)) ?? fail("out of memory") }
@@ -383,14 +444,24 @@ internal class Metal(table: Ptr<u8>) {
         let set = unsafe { table.cast<MtSendB>().offset(0).read() }
         _ = unsafe { set(options, sel("setFastMathEnabled:"), u8(0)) }
         let build = unsafe { table.cast<MtSendOOO>().offset(0).read() }
-        let library = unsafe { build(device, sel("newLibraryWithSource:options:error:"), string(code.msl), options, at) }
+        let library = if code.image != "" {
+            let load = unsafe { table.cast<MtSendOO>().offset(0).read() }
+            unsafe { load(device, sel("newLibraryWithURL:error:"), send1(classOf("NSURL"), "fileURLWithPath:", string(code.image)), at) }
+        } else {
+            unsafe { build(device, sel("newLibraryWithSource:options:error:"), string(code.msl), options, at) }
+        }
         _ = send(options, "release")
         if library == null {
             let why = describe(unsafe { error.cast<MtId>().read() })
             unsafe { free(error) }
-            return Err(GpuError("kernel `${code.name}` did not compile on Metal ($name): $why${kept(code)}"))
+            return Err(GpuError(if code.image != "" then "${code.image} did not load on Metal ($name): $why" else "kernel `${code.name}` did not compile on Metal ($name): $why${kept(code)}"))
         }
         let function = send1(library, "newFunctionWithName:", string(code.name))
+        if function == null {
+            _ = send(library, "release")
+            unsafe { free(error) }
+            return Err(GpuError("no kernel `${code.name}` in ${if code.image != "" then code.image else "its Metal source"}"))
+        }
         let make = unsafe { table.cast<MtSendOO>().offset(0).read() }
         let state = unsafe { make(device, sel("newComputePipelineStateWithFunction:error:"), function, at) }
         let why = if state == null { describe(unsafe { error.cast<MtId>().read() }) } else { "" }

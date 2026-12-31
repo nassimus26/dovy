@@ -224,10 +224,15 @@ fn comes_to(program: &Program, f: FuncId, closes: &HashSet<FuncId>) -> bool {
         let runs = f.marks.releases.iter().filter_map(|(_, _, k)| program.let_go.get(*k as usize)).flatten().copied();
         // A class known exactly names what lets go of its fields.
         let exact = f.blocks.iter().flat_map(|b| &b.stmts).filter_map(|s| match &s.kind {
-            Stmt::Call { callee: Callee::Runtime(RuntimeFn::ReleaseExact), args, .. } => match args.get(3) {
-                Some(Operand::Const(Const::FuncAddr(h))) => Some(*h),
-                _ => None,
-            },
+            // But for one the marks know: `runs` has what it runs.
+            Stmt::Call { callee: Callee::Runtime(RuntimeFn::ReleaseExact), args, .. }
+                if !matches!(args.first(), Some(Operand::Copy(p)) if f.marks.releases.iter().any(|(at, o, _)| *at == p.base && *o == p.offset)) =>
+            {
+                match args.get(3) {
+                    Some(Operand::Const(Const::FuncAddr(h))) => Some(*h),
+                    _ => None,
+                }
+            }
             _ => None,
         });
         todo.extend(runs.chain(exact).filter(|h| seen.insert(*h)));

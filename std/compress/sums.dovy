@@ -56,13 +56,17 @@ pub fun crc32(data: Bytes, seed: Int = 0): Int {
 }
 
 /// The Adler-32 of `data`.
-pub fun adler32(data: Bytes): Int {
-    var a: u64 = 1
-    var b: u64 = 0
-    var from = 0
-    while from < data.count {
+pub fun adler32(data: Bytes): Int = adlerOn(data.toList(), 0, data.count, 1)
+
+// The Adler-32 of `data` from `start` to `stop`, going on from `seed`, that
+// of the bytes before it.
+internal fun adlerOn(data: List<u8>, start: Int, stop: Int, seed: Int): Int {
+    var a = u64.wrapping(seed) % 65536
+    var b = u64.wrapping(seed) / 65536
+    var from = start
+    while from < stop {
         // So many bytes add up in 32 bits.
-        let end = min(from + 5552, data.count)
+        let end = min(from + 5552, stop)
         var sum: u32 = 0
         var weighted: u32 = 0
         var left = u32.wrapping(end - from)

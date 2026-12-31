@@ -354,6 +354,7 @@ bench "parsing a large document" {
 | `dovy test --tag slow`, `--skip-tag slow` | Select by `@Tag` |
 | `dovy test --format teamcity` | Results as TeamCity service messages on standard output, as each test ends, for IDE test trees |
 | `dovy test --target linux-arm64` | The tests built for another target and run through its runner program, such as qemu |
+| `dovy test --device cuda,metal,cpu` | The tests once on each device named, the one `gpu.Device.best()` then opens; a device the machine lacks is told as skipped, never as passed, and a run on none fails ([27.7](27-performance.md)) |
 | `dovy test --no-run` | Build the test runner and print its path, without running it |
 | `dovy test --update-snapshots` | Write the files that `assertSnapshot` and `assertExpands` compare with, instead of comparing (19.10) |
 | `dovy test --update-goldens` | Write the golden images that `toMatchGolden` compares with, instead of comparing ([30.12](30-user-interfaces.md#3012-testing-component-tests-and-application-tests)) |

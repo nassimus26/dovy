@@ -1,0 +1,190 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A function that gives an object its argument keeps lends it, with
+// variables of its own and fields it changes, and so does a member of a
+// trait when every type that implements it does (chapter 27.4): no
+// reference is counted.
+
+class Item(pub let name: String, pub var next: Item?) {
+    pub var seen: Int = 0
+}
+
+class Shelf {
+    pub var items: List<Item> = []
+    pub var at: Int = 0
+    pub var spare: Item? = null
+    pub var reads: Int = 0
+
+    // A variable of its own, and a field changed: lent all the same.
+    pub fun current(): Item {
+        let item = items[at]
+        item.seen += 1
+        reads += 1
+        return item
+    }
+
+    // The list changes after the reading: what it gives owns its reference.
+    pub fun takeFirst(): Item {
+        let item = items[0]
+        items = []
+        return item
+    }
+
+    // The field changes after the reading.
+    pub fun takeSpare(): Item? {
+        let item = spare
+        spare = null
+        return item
+    }
+
+    // What it was found in is let go of by the caller's own field.
+    pub fun moveOut(desk: Desk): Item {
+        let item = items[at]
+        desk.shelf = Shelf()
+        return item
+    }
+
+    pub fun pick(n: Int): Item? {
+        if n < 0 {
+            return null
+        }
+        let item = items[n % items.count]
+        return if n % 2 == 0 then item else item.next ?? item
+    }
+}
+
+class Desk(pub var shelf: Shelf)
+
+trait Chooser {
+    fun choose(shelf: Shelf, n: Int): Item?
+}
+
+class First : Chooser {
+    var calls: Int = 0
+
+    fun choose(shelf: Shelf, n: Int): Item? {
+        calls += 1
+        return shelf.pick(0)
+    }
+}
+
+class Nth : Chooser {
+    fun choose(shelf: Shelf, n: Int): Item? {
+        let item = shelf.pick(n) ?? return shelf.current()
+        item.seen += 1
+        return item
+    }
+}
+
+// One implementation makes its result: nothing is lent through this trait.
+trait Maker {
+    fun make(shelf: Shelf, n: Int): Item
+}
+
+class Reader : Maker {
+    fun make(shelf: Shelf, n: Int): Item = shelf.current()
+}
+
+class Writer : Maker {
+    fun make(shelf: Shelf, n: Int): Item = Item("made $n", null)
+}
+
+// A trait that extends one whose member is lent.
+trait Careful : Chooser {
+    fun careful(): Bool
+}
+
+class Slow : Careful {
+    fun choose(shelf: Shelf, n: Int): Item? = shelf.pick(n + 1)
+    fun careful(): Bool = true
+}
+
+class Holder {
+    pub var held: Item? = null
+    pub var all: List<Item> = []
+}
+
+fun shelf(): Shelf {
+    let s = Shelf()
+    var last: Item? = null
+    for i in 0..<5 {
+        let item = Item("item $i", last)
+        s.items.add(item)
+        last = item
+    }
+    s.spare = Item("spare", null)
+    return s
+}
+
+fun walk(shelf: Shelf, choosers: List<any Chooser>): Int {
+    var total = 0
+    var item: Item? = shelf.items[0]
+    for round in 0..<20 {
+        let now = item ?? break
+        total += now.name.byteCount + now.seen
+        item = choosers[round % choosers.count].choose(shelf, round)
+    }
+    return total
+}
+
+fun asChooser(c: any Careful): any Chooser = c
+
+fun main() {
+    let s = shelf()
+    print(s.current().name)
+    s.at = 3
+    let c = s.current()
+    print("${c.name} ${c.seen} ${s.reads}")
+
+    let choosers: List<any Chooser> = [First(), Nth(), Slow()]
+    print(walk(s, choosers))
+
+    // The result is kept after what lent it is gone.
+    let holder = Holder()
+    for round in 0..<6 {
+        let t = shelf()
+        t.at = round % 5
+        holder.held = choosers[round % 3].choose(t, round)
+        holder.all.add(t.current())
+        let got = choosers[(round + 1) % 3].choose(t, round + 7)
+        if got != null {
+            holder.all.add(got)
+        }
+        choosers[round % 3].choose(t, round)
+    }
+    print(holder.held?.name ?? "none")
+    var names = ""
+    for item in holder.all {
+        names += "${item.name}${item.seen} "
+    }
+    print(names)
+
+    let makers: List<any Maker> = [Reader(), Writer()]
+    var made: List<Item> = []
+    for i in 0..<4 {
+        made.add(makers[i % 2].make(s, i))
+    }
+    print(made.map { it.name }.join(", "))
+
+    let first = s.takeFirst()
+    print("${first.name} ${s.items.count}")
+    let spare = s.takeSpare()
+    print("${spare?.name ?? "none"} ${s.spare == null}")
+
+    let desk = Desk(shelf())
+    print(desk.shelf.moveOut(desk).name)
+    desk.shelf = shelf()
+    desk.shelf.at = 2
+    let moved = desk.shelf.moveOut(desk)
+    print("${moved.name} ${desk.shelf.items.count}")
+    desk.shelf = shelf()
+    print(desk.shelf.moveOut(desk).name.byteCount + desk.shelf.items.count)
+
+    let t = shelf()
+    let slow: any Careful = Slow()
+    let through = asChooser(slow)
+    holder.held = through.choose(t, 1)
+    let k = through.choose(t, 2)
+    print("${holder.held?.name ?? "none"} ${k?.name ?? "none"} ${slow.careful()}")
+}
