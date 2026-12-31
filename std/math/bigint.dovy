@@ -622,6 +622,10 @@ const LOW: Int = 4294967295
 // above, Karatsuba's is faster.
 const ROWS: Int = 450
 
+// Up to this many limbs of the smaller operand, eight columns at a time are
+// faster than eight limbs of it at a time.
+const LANES: Int = 20
+
 // From the first many limbs, the number-theoretic transform is faster where
 // the product fills three quarters of its length, a power of two; from the
 // second many, always.
@@ -852,38 +856,141 @@ fun subLanes(a: List<Int>, b: List<Int>, out: inout List<Int>): Int {
     return if top { 1 } else { 0 }
 }
 
-// The magnitude times a small number up to 10^9. Each product is split into
-// its two limbs by itself: only a carry of 0 or 1 waits for the limb below.
+// The magnitude times a small number up to 10^9, four limbs at a time. Each
+// product is split into its two limbs by itself, and a lane takes the high one
+// of the lane below. What that carries is 0 or 1: only a limb of 999,999,999
+// passes it on, and those are put right at the end, when there is one.
 internal fun bigMulSmall(a: List<Int>, m: Int): List<Int> {
     let n = a.count
-    var out = List<Int>.withCapacity(n + 1)
-    out.__addUnset(n + 1, 0)
-    var above = 0
-    for i in 0..<n {
-        let t = a[i] * m
-        let high = t / BASE
-        let s = t - high * BASE + above
-        let over = s >= BASE
-        out[i] = if over { s - BASE } else { s }
-        above = if over { high + 1 } else { high }
+    var out = List<Int>.withCapacity(n + 4)
+    if n < 6 {
+        var above = 0
+        for i in 0..<n {
+            let t = a[i].wrappingMul(m).wrappingAdd(above)
+            above = t / BASE
+            out.add(t.wrappingSub(above.wrappingMul(BASE)))
+        }
+        if above > 0 {
+            out.add(above)
+        }
+        return out
     }
-    out[n] = above
-    if above == 0 {
-        _ = out.removeLast()
+    out.__addUnset(n / 4 * 4 + 4, 0)
+    let mask: Simd<Int, 4> = Simd.splat(LOW)
+    let base: Simd<Int, 4> = Simd.splat(BASE)
+    let one: Simd<Int, 4> = Simd.splat(1)
+    let by: Simd<Int, 4> = Simd.splat(m)
+    // 2^61 over 10^9.
+    let inverse: Simd<Int, 4> = Simd.splat(2305843009)
+    let first: Simd<Int, 4> = Simd.of([-1, 0, 0, 0])
+    let others: Simd<Int, 4> = Simd.of([0, -1, -1, -1])
+    // What the four limbs before carry, the top one in the lowest lane.
+    var large: Simd<Int, 4> = Simd.splat(0)
+    var ones: Simd<Int, 4> = Simd.splat(0)
+    var over: Simd<Int, 4> = Simd.splat(0)
+    var k = 0
+    while k <= n {
+        let four: Simd<Int, 4> =
+            if k + 4 <= n { Simd.load(a, k) } else { Simd.loadPartial(a, k) }
+        let t = (four & mask).wrappingMul(by & mask)
+        // The quotient or one less.
+        let q = (product(t >> 28, inverse) >> 33).bits<Int>()
+        let r = t.wrappingSub((q & mask).wrappingMul(base & mask)).wrappingSub(base)
+        let less = r >> 63
+        let up = q.wrappingAdd(one).wrappingAdd(less).shuffle([3, 0, 1, 2])
+        let s = r.wrappingAdd(less & base).wrappingAdd(
+            (up & others) | (large & first),
+        ).wrappingSub(base)
+        large = up
+        let under = s >> 63
+        let next = under.wrappingAdd(one).shuffle([3, 0, 1, 2])
+        let limbs = s.wrappingAdd(under & base).wrappingAdd((next & others) | (ones & first))
+        ones = next
+        out.store(k, limbs)
+        over = over | (base.wrappingSub(one).wrappingSub(limbs) >> 63)
+        k += 4
     }
+    if over.reduceMin() < 0 {
+        _ = rippleUp(&out)
+    }
+    trim(&out)
     return out
 }
 
 // The magnitude divided by a small number up to 10^9, and the remainder.
 internal fun bigDivSmall(a: List<Int>, d: Int): (List<Int>, Int) {
-    var out = bigZeros(a.count)
+    require(d > 0 and d <= BASE, "a BigInt divided by a number out of range")
+    var out: List<Int> = []
+    out.__addUnset(a.count, 0)
     var r = 0
-    var i = a.count - 1
-    while i >= 0 {
-        let t = r * BASE + a[i]
+    var i = a.count
+    if i >= 12 {
+        // What is left after four limbs, straight from what was left before
+        // them: one division, which the next four limbs wait for. The four of
+        // the quotient's limbs need not be waited for. Four products of
+        // numbers below 10^9 and a limb fit an `Int`.
+        let c1 = BASE % d
+        let c2 = c1 * BASE % d
+        let c3 = c2 * BASE % d
+        let c4 = c3 * BASE % d
+        while i >= 4 {
+            let a3 = a[i - 1]
+            let a2 = a[i - 2]
+            let a1 = a[i - 3]
+            let a0 = a[i - 4]
+            let left = plus(plus(plus(plus(a0, a1, c1), a2, c2), a3, c3), r, c4) % d
+            let t3 = plus(a3, r, BASE)
+            let q3 = t3 / d
+            let t2 = plus(a2, t3.wrappingSub(q3.wrappingMul(d)), BASE)
+            let q2 = t2 / d
+            let t1 = plus(a1, t2.wrappingSub(q2.wrappingMul(d)), BASE)
+            let q1 = t1 / d
+            let t0 = plus(a0, t1.wrappingSub(q1.wrappingMul(d)), BASE)
+            out[i - 1] = q3
+            out[i - 2] = q2
+            out[i - 3] = q1
+            out[i - 4] = t0 / d
+            r = left
+            i -= 4
+        }
+    }
+    while i > 0 {
+        i -= 1
+        let t = plus(a[i], r, BASE)
         let q = t / d
         out[i] = q
-        r = t - q * d
+        r = t.wrappingSub(q.wrappingMul(d))
+    }
+    trim(&out)
+    return (out, r)
+}
+
+// The magnitude divided by one of two limbs, and the remainder. Each limb of
+// the quotient is estimated in `f64`, at most one too large or too small. The
+// remainder is found modulo 2^64: it lies between minus the divisor and twice
+// the divisor, which is below 10^18.
+fun bigDivPair(a: List<Int>, b: List<Int>): (List<Int>, Int) {
+    let d = smallOf(b)
+    let n = a.count
+    let inverse = 1.0 / f64(d)
+    let high = 1000000000.0 * inverse
+    var out: List<Int> = []
+    out.__addUnset(n - 1, 0)
+    var r = a[n - 1]
+    var i = n - 2
+    while i >= 0 {
+        let limb = a[i]
+        var q = Int((f64(r) * high + f64(limb) * inverse).floor())
+        var left = plus(limb, r, BASE).wrappingSub(q.wrappingMul(d))
+        if left < 0 {
+            left = left.wrappingAdd(d)
+            q -= 1
+        } else if left >= d {
+            left = left.wrappingSub(d)
+            q += 1
+        }
+        out[i] = q
+        r = left
         i -= 1
     }
     trim(&out)
@@ -911,6 +1018,83 @@ fun bigMulColumns(a: List<Int>, b: List<Int>): List<Int> {
         out.add(carry)
     }
     return out
+}
+
+// The product of `a` and `b`, which has few limbs: eight columns at
+// a time, each the sum of the products of two limbs that fall in it. Sixteen
+// products and 2^40 fit 64 bits; what a column holds above its low 40 bits is
+// then added up apart, and the end carries.
+fun bigMulLanes(a: List<Int>, b: List<Int>): List<Int> {
+    let na = a.count
+    let nb = b.count
+    let n = na + nb
+    // One list for all: the columns' low and high parts, `a` with 8 zeros on
+    // either side, and each limb of `b` four times, the highest first, so
+    // that both are read upwards.
+    let high = (n + 7) / 8 * 8 + 8
+    let pa = 2 * high
+    let pb = pa + na + 16
+    var w: List<Int> = []
+    w.__addUnset(pb + 4 * nb, 0)
+    let zeros: Simd<Int, 8> = Simd.splat(0)
+    w.store(pa, zeros)
+    w.store(pa + 8 + na, zeros)
+    w.__setRun(pa + 8, a, 0, na)
+    for j in 0..<nb {
+        w.store(pb + 4 * j, Simd<Int, 4>.splat(b[nb - 1 - j]))
+    }
+    let rest: Simd<u64, 4> = Simd.splat((1 << 40) - 1)
+    var k = 0
+    while k < n {
+        // The limbs of `b` that reach these columns.
+        let top = min(nb - 1, k + 7)
+        var left = top - max(0, k - na + 1) + 1
+        var y = pb + 4 * (nb - 1 - top)
+        var x = pa + 8 + k - top
+        var low0: Simd<u64, 4> = Simd.splat(0)
+        var low1: Simd<u64, 4> = Simd.splat(0)
+        var high0: Simd<u64, 4> = Simd.splat(0)
+        var high1: Simd<u64, 4> = Simd.splat(0)
+        while left > 0 {
+            var steps = min(left, 16)
+            left -= steps
+            while steps >= 4 and x >= 0 and x + 11 <= w.count and y >= 0 and y + 16 <= w.count {
+                let b0: Simd<Int, 4> = Simd.load(w, y)
+                let b1: Simd<Int, 4> = Simd.load(w, y + 4)
+                let b2: Simd<Int, 4> = Simd.load(w, y + 8)
+                let b3: Simd<Int, 4> = Simd.load(w, y + 12)
+                low0 = low0.wrappingAdd(product(Simd.load(w, x), b0))
+                low1 = low1.wrappingAdd(product(Simd.load(w, x + 4), b0))
+                low0 = low0.wrappingAdd(product(Simd.load(w, x + 1), b1))
+                low1 = low1.wrappingAdd(product(Simd.load(w, x + 5), b1))
+                low0 = low0.wrappingAdd(product(Simd.load(w, x + 2), b2))
+                low1 = low1.wrappingAdd(product(Simd.load(w, x + 6), b2))
+                low0 = low0.wrappingAdd(product(Simd.load(w, x + 3), b3))
+                low1 = low1.wrappingAdd(product(Simd.load(w, x + 7), b3))
+                x += 4
+                y += 16
+                steps -= 4
+            }
+            while steps > 0 {
+                let by: Simd<Int, 4> = Simd.load(w, y)
+                low0 = low0.wrappingAdd(product(Simd.load(w, x), by))
+                low1 = low1.wrappingAdd(product(Simd.load(w, x + 4), by))
+                x += 1
+                y += 4
+                steps -= 1
+            }
+            high0 = high0.wrappingAdd(low0 >> 40)
+            low0 = low0 & rest
+            high1 = high1.wrappingAdd(low1 >> 40)
+            low1 = low1 & rest
+        }
+        w.store(k, low0.bits<Int>())
+        w.store(k + 4, low1.bits<Int>())
+        w.store(high + k, high0.bits<Int>())
+        w.store(high + k + 4, high1.bits<Int>())
+        k += 8
+    }
+    return carriedLanes(w, high, n)
 }
 
 // The product of `a` and `b`, which has at most `ROWS` limbs: eight limbs
@@ -967,6 +1151,14 @@ fun bigMulRows(a: List<Int>, b: List<Int>): List<Int> {
     return carriedLanes(w, high, na + nb)
 }
 
+// The products of limbs. Both are masked, so that LLVM knows that they are
+// below 2^32: it would multiply all 64 bits.
+@Inline
+fun product(x: Simd<Int, 4>, y: Simd<Int, 4>): Simd<u64, 4> {
+    let mask: Simd<u64, 4> = Simd.splat(u64(LOW))
+    return (x.bits<u64>() & mask).wrappingMul(y.bits<u64>() & mask)
+}
+
 // The limbs of `n` columns, `w[k] + w[high + k] * 2^40` with both parts not
 // negative, the low one below 2^40 and the high one below 2^29, in a number
 // of `n` limbs at most. The columns have zeros after them, up to four lanes.
@@ -997,7 +1189,7 @@ fun carriedLanes(w: List<Int>, high: Int, n: Int): List<Int> {
     while k < n {
         let above: Simd<Int, 4> = Simd.load(w, high + k)
         let t0 = Simd<Int, 4>.load(w, k).wrappingAdd((above & mask).wrappingMul(part & mask))
-        let q0 = ((t0 >> 28) & mask).wrappingMul(inverse & mask) >> 33
+        let q0 = (product(t0 >> 28, inverse) >> 33).bits<Int>()
         let r0 = t0.wrappingSub((q0 & mask).wrappingMul(base & mask)).wrappingSub(base)
         let less0 = r0 >> 63
         let up0 = q0.wrappingAdd(one).wrappingAdd(less0).wrappingAdd(
@@ -1046,6 +1238,9 @@ internal fun bigMulFast(a: List<Int>, b: List<Int>): List<Int> {
     if b.count <= 9 and (b.count <= 4 or a.count <= 12) {
         return bigMulColumns(a, b)
     }
+    if b.count <= LANES {
+        return bigMulLanes(a, b)
+    }
     if b.count <= ROWS {
         return bigMulRows(a, b)
     }
@@ -1065,30 +1260,73 @@ internal fun bigMulFast(a: List<Int>, b: List<Int>): List<Int> {
     ) {
         return bigMulTransform(a, b)
     }
-    let m = a.count / 2
+    // With a = a1 * X + a0 and b = b1 * X + b0, the middle of the product is
+    // a0 * b0 + a1 * b1 - (a0 - a1) * (b0 - b1): three products of half the
+    // size instead of four (Karatsuba).
+    let m = (a.count + 1) / 2
     let a0 = trimmed(a.take(m))
-    let a1 = trimmed(a.drop(m))
+    let a1 = a.drop(m)
     let b0 = trimmed(b.take(m))
-    let b1 = trimmed(b.drop(m))
-    let z0 = bigMulFast(a0, b0)
-    let z2 = bigMulFast(a1, b1)
-    let mid = bigMulFast(bigAddMagnitudes(a0, a1), bigAddMagnitudes(b0, b1))
-    let z1 = bigSubMagnitudes(bigSubMagnitudes(mid, z0), z2)
-    var out = bigZeros(a.count + b.count + 1)
-    addShifted(&out, z0, 0)
-    addShifted(&out, z1, m)
-    addShifted(&out, z2, 2 * m)
+    let b1 = b.drop(m)
+    let low = bigMulFast(a0, b0)
+    let top = bigMulFast(a1, b1)
+    let (da, lessA) = bigDistance(a0, a1)
+    let (db, lessB) = bigDistance(b0, b1)
+    let part = bigMulFast(da, db)
+    let sum = bigAddMagnitudes(low, top)
+    let middle =
+        if lessA == lessB { bigSubMagnitudes(sum, part) } else { bigAddMagnitudes(sum, part) }
+    var out: List<Int> = []
+    out.__addUnset(count, 0)
+    out.__setRun(0, low, 0, low.count)
+    for k in low.count..<2 * m {
+        out[k] = 0
+    }
+    out.__setRun(2 * m, top, 0, top.count)
+    for k in 2 * m + top.count..<count {
+        out[k] = 0
+    }
+    addShifted(&out, middle, m)
     return trimmed(out)
 }
 
+// How far `a` and `b` are from each other, and whether `a` is less.
+fun bigDistance(a: List<Int>, b: List<Int>): (List<Int>, Bool) =
+    if bigCompareMagnitudes(a, b) < 0 { (bigSubMagnitudes(b, a), true) } else { (
+        bigSubMagnitudes(a, b),
+        false
+    ) }
+
 // `out += x * BASE^shift`, with room in `out`.
 fun addShifted(out: inout List<Int>, x: List<Int>, shift: Int) {
+    let base: Simd<Int, 4> = Simd.splat(BASE)
+    let one: Simd<Int, 4> = Simd.splat(1)
+    let first: Simd<Int, 4> = Simd.of([-1, 0, 0, 0])
+    let others: Simd<Int, 4> = Simd.of([0, -1, -1, -1])
+    // What the four limbs before carry, the top one in the lowest lane; a
+    // limb that this makes the base itself is put right at once.
+    var ones: Simd<Int, 4> = Simd.splat(0)
     var carry = 0
-    for i in 0..<x.count {
+    var i = 0
+    while i + 4 <= x.count {
+        let s = Simd<Int, 4>.load(out, shift + i).wrappingAdd(Simd.load(x, i)).wrappingSub(base)
+        let under = s >> 63
+        let next = under.wrappingAdd(one).shuffle([3, 0, 1, 2])
+        let limbs = s.wrappingAdd(under & base).wrappingAdd((next & others) | (ones & first))
+        if base.wrappingSub(one).wrappingSub(limbs).reduceMin() < 0 {
+            break
+        }
+        out.store(shift + i, limbs)
+        ones = next
+        carry = next.get(0)
+        i += 4
+    }
+    while i < x.count {
         let s = out[shift + i] + x[i] + carry
         let over = s >= BASE
         out[shift + i] = if over { s - BASE } else { s }
         carry = if over { 1 } else { 0 }
+        i += 1
     }
     var at = shift + x.count
     while carry > 0 {
@@ -1427,6 +1665,10 @@ internal fun bigDivKnuth(a: List<Int>, b: List<Int>): (List<Int>, List<Int>) {
         let (q, r) = bigDivSmall(a, b[0])
         return (q, if r == 0 { [] } else { [r] })
     }
+    if n == 2 {
+        let (q, r) = bigDivPair(a, b)
+        return (q, limbsOf(r))
+    }
     if n <= DIVIDE_LIMBS or a.count - n <= DIVIDE_LIMBS {
         return bigDivRows(a, b)
     }
@@ -1510,69 +1752,90 @@ fun bigDivTop(given: List<Int>, b: List<Int>, m: Int): (List<Int>, List<Int>) {
     return (quotient, bigSubMagnitudes(rest, taken))
 }
 
-// Long division, a limb of the quotient at a time from the top. The limb is
-// estimated in `f64` from the top of what is left and never too large; what
-// it takes away is not carried. A column holds a low part and, 2^40 times, a
-// high part, of any sign: what the low part has above 40 bits moves to the
-// high one every eight steps, before it leaves `Int`.
+// Long division, four limbs of the quotient at a time from the top. A limb is
+// estimated in `f64` from the top of what is left and never too large. Only the
+// top columns, which the next three estimates read, take each limb's row at
+// once; the columns below take the four rows together. Nothing is carried: a
+// column holds a low part and, 2^40 times, a high part, of any sign. What the
+// low part has above 40 bits moves to the high one every eight limbs, before it
+// leaves `Int`.
 fun bigDivRows(a: List<Int>, b: List<Int>): (List<Int>, List<Int>) {
     let n = b.count
     let m = a.count - n
     // One list for all: the columns' low and high parts, with four zeros
     // below, since the estimate reads a limb under the divisor's, the
-    // divisor likewise, and the limb of the quotient four times.
+    // divisor with eight zeros on either side, and four limbs of the quotient,
+    // each of them four times.
     let high = a.count + 12
     let pv = 2 * high
-    let fours = pv + n + 12
-    var u = bigZeros(fours + 4)
+    let fours = pv + n + 16
+    var u = bigZeros(fours + 16)
     u.__setRun(4, a, 0, a.count)
-    u.__setRun(pv + 4, b, 0, n)
+    u.__setRun(pv + 8, b, 0, n)
     // The divisor's top three limbs.
     let top =
-        (f64(u[pv + n + 3]) * 1000000000.0 + f64(u[pv + n + 2])) * 1000000000.0 + f64(u[pv + n + 1])
+        (f64(u[pv + n + 7]) * 1000000000.0 + f64(u[pv + n + 6])) * 1000000000.0 + f64(u[pv + n + 5])
     let inverse = 1.0 / top
     var quotient = bigZeros(m + 2)
     let mask: Simd<Int, 4> = Simd.splat(LOW)
     let rest: Simd<Int, 4> = Simd.splat((1 << 40) - 1)
-    var steps = 0
+    var isSecond = false
     var j = m
     while j >= 0 {
-        // What is left, in units of the limb at `j + n - 1`: small, though
-        // its two columns may be large and of opposite signs.
-        let at = (j + 4) / 4 * 4
-        let head =
-            columnOf(u, high, j + n + 4).wrappingMul(BASE).wrappingAdd(columnOf(u, high, j + n + 3))
-        let next = f64(u[j + n + 2]) + f64(u[high + j + n + 2]) * 1099511627776.0
-        let below = f64(u[j + n + 1]) + f64(u[high + j + n + 1]) * 1099511627776.0
-        let left = (f64(head) * 1000000000.0 + next) * 1000000000.0 + below
-        // A column holds up to 300 products, so rounding is below 0.0001.
-        let estimate = left * inverse - 0.0001
-        let q = if estimate > 0.0 { Int(estimate.floor()) } else { 0 }
-        u[j + n + 4] = 0
-        u[high + j + n + 4] = 0
-        u[j + n + 3] = head
-        u[high + j + n + 3] = 0
-        // `u -= q * b * BASE^j` without carries. The columns are taken from
-        // the same places at every step, so that a load finds what one store
-        // wrote, and from the top, where the next limb is estimated.
-        u.store(fours, Simd<Int, 4>.splat(q))
-        let qs: Simd<Int, 4> = Simd.load(u, fours)
-        let last = (j + n + 3 - at) / 4 * 4
-        let from = pv + at - j + last
-        let to = at + last
-        var c = 0
-        while c <= last {
-            let row = Simd<Int, 4>.load(u, from - c) & mask
-            let own: Simd<Int, 4> = Simd.load(u, to - c)
-            u.store(to - c, own.wrappingSub(row.wrappingMul(qs & mask)))
+        // The columns below `low` take the rows of `j` down to `j - 3` together.
+        let first = j
+        let low = (first + n - 2) / 4 * 4
+        for r in 0..<4 {
+            if j < 0 {
+                u.store(fours + 4 * r, Simd<Int, 4>.splat(0))
+                continue
+            }
+            // What is left, in units of the limb at `j + n - 1`: small, though
+            // its two columns may be large and of opposite signs.
+            let head = columnOf(u, high, j + n + 4).wrappingMul(BASE).wrappingAdd(
+                columnOf(u, high, j + n + 3),
+            )
+            let next = f64(u[j + n + 2]) + f64(u[high + j + n + 2]) * 1099511627776.0
+            let below = f64(u[j + n + 1]) + f64(u[high + j + n + 1]) * 1099511627776.0
+            let left = (f64(head) * 1000000000.0 + next) * 1000000000.0 + below
+            // A column holds up to 300 products, so rounding is below 0.0001.
+            let estimate = left * inverse - 0.0001
+            let q = if estimate > 0.0 { Int(estimate.floor()) } else { 0 }
+            u[j + n + 4] = 0
+            u[high + j + n + 4] = 0
+            u[j + n + 3] = head
+            u[high + j + n + 3] = 0
+            quotient[j] = q
+            u.store(fours + 4 * r, Simd<Int, 4>.splat(q))
+            let qs: Simd<Int, 4> = Simd.load(u, fours + 4 * r)
+            // `u -= q * b * BASE^j` in the top columns.
+            var c = low
+            while c < j + n + 4 {
+                let row = Simd<Int, 4>.load(u, pv + 4 + c - j) & mask
+                let own: Simd<Int, 4> = Simd.load(u, c)
+                u.store(c, own.wrappingSub(row.wrappingMul(qs & mask)))
+                c += 4
+            }
+            j -= 1
+        }
+        let q0: Simd<Int, 4> = Simd.load(u, fours)
+        let q1: Simd<Int, 4> = Simd.load(u, fours + 4)
+        let q2: Simd<Int, 4> = Simd.load(u, fours + 8)
+        let q3: Simd<Int, 4> = Simd.load(u, fours + 12)
+        var c = (first + 1) / 4 * 4
+        let from = pv + 4 - first
+        while c < low {
+            let own: Simd<Int, 4> = Simd.load(u, c)
+            let t0 = (Simd<Int, 4>.load(u, from + c) & mask).wrappingMul(q0 & mask)
+            let t1 = (Simd<Int, 4>.load(u, from + c + 1) & mask).wrappingMul(q1 & mask)
+            let t2 = (Simd<Int, 4>.load(u, from + c + 2) & mask).wrappingMul(q2 & mask)
+            let t3 = (Simd<Int, 4>.load(u, from + c + 3) & mask).wrappingMul(q3 & mask)
+            u.store(c, own.wrappingSub(t0.wrappingAdd(t1)).wrappingSub(t2.wrappingAdd(t3)))
             c += 4
         }
-        quotient[j] = q
-        steps += 1
-        if steps == 8 {
-            steps = 0
+        if isSecond {
             // The columns still to come, but the top one: it is whole.
-            c = j / 4 * 4
+            c = max(j, 0) / 4 * 4
             while c < j + n + 4 {
                 let t: Simd<Int, 4> = Simd.load(u, c)
                 let up: Simd<Int, 4> = Simd.load(u, high + c)
@@ -1581,7 +1844,7 @@ fun bigDivRows(a: List<Int>, b: List<Int>): (List<Int>, List<Int>) {
                 c += 4
             }
         }
-        j -= 1
+        isSecond = not isSecond
     }
     var left = List<Int>.withCapacity(n + 1)
     var carry = 0
