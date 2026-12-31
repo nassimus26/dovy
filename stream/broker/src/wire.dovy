@@ -281,7 +281,7 @@ internal class Writer(capacity: Int = 0) {
     internal get count: Int = out.count
 
     internal fun int8(v: Int): Writer {
-        out.add(u8.wrapping(v))
+        out.add(u8(v & 0xFF))
         return self
     }
 
@@ -305,7 +305,7 @@ internal class Writer(capacity: Int = 0) {
     internal fun uvarint(v: Int): Writer {
         var rest = v
         while rest >= 128 or rest < 0 {
-            out.add(u8.wrapping(rest | 128))
+            out.add(u8((rest & 127) | 128))
             // A logical shift: negative numbers take ten bytes.
             rest = (rest >> 7) & 0x01FFFFFFFFFFFFFF
         }
@@ -331,8 +331,7 @@ internal class Writer(capacity: Int = 0) {
 
     internal fun compactString(s: String): Writer {
         let b = s.bytes()
-        let size = sizeOf(b)
-        uvarint(size + 1)
+        uvarint(b.count + 1)
         out.addBytes(b)
         return self
     }
@@ -358,8 +357,7 @@ internal class Writer(capacity: Int = 0) {
     }
 
     internal fun compactBytes(b: Bytes): Writer {
-        let size = sizeOf(b)
-        uvarint(size + 1)
+        uvarint(b.count + 1)
         out.addBytes(b)
         return self
     }

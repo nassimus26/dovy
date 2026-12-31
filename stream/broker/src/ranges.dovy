@@ -15,27 +15,16 @@ pub type AtLeastOne = Int where it >= 1
 // a sum of two could overflow.
 internal type Place = Int where it in 0..1099511627776
 
-// The size of a record batch, header included: its length is an int32 that
-// counts from byte 12.
-internal type BatchSize = Int where it in 61..2147483659
+// The size of a record batch, header included.
+internal type BatchSize = Int where it in 61..1099511627776
 
 // How far the last record of a batch is from its first.
-internal type LastDelta = Int where it in 0..2147483647
+internal type LastDelta = Int where it >= 0
 
 // How many bytes `data` holds. Checked here, once for all: the compiler
 // knows no bounds of the count of `Bytes`.
 @Suppress("unproved-condition")
+@Inline
 @NoAlloc
 @NoSuspend
 internal fun sizeOf(data: Bytes): Place = data.count
-
-// The signed integers of four bytes, as Kafka's messages hold most numbers.
-internal type Int32 = Int where it in -2147483648..2147483647
-
-// The int32 at `at` of `data`, big-endian; fails past the end. Checked for
-// the reason `sizeOf` is: four bytes are no more than an `Int32`, which the
-// compiler cannot tell from `readI32`.
-@Suppress("unproved-condition")
-@NoAlloc
-@NoSuspend
-internal fun int32At(data: Bytes, at: Place): Int32 = data.readI32(at, true)

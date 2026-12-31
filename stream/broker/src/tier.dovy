@@ -270,12 +270,12 @@ internal fun spansOf(batches: Bytes): List<BatchSpan> {
     var at: Place = 0
     while end - at >= 61 {
         let base = batches.readI64(at, true)
-        let length = int32At(batches, at + 8)
+        let length = batches.readI32(at + 8, true)
         if length < 49 or length > end - at - 12 {
             break
         }
         let size = 12 + length
-        let last = base + int32At(batches, at + 23)
+        let last = base + batches.readI32(at + 23, true)
         out.add(BatchSpan(at, size, base, last, batches.readI64(at + 35, true)))
         at += size
     }

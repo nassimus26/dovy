@@ -81,7 +81,7 @@ internal fun readHeader(data: Bytes, at: Place, verifyCrc: Bool = true): Result<
     if left < least {
         return Err(BatchProblem.Truncated)
     }
-    let length = int32At(data, at + 8)
+    let length = data.readI32(at + 8, true)
     if length < least - 12 or length > left - 12 {
         return Err(BatchProblem.Truncated)
     }
@@ -95,7 +95,7 @@ internal fun readHeader(data: Bytes, at: Place, verifyCrc: Bool = true): Result<
             return Err(BatchProblem.Corrupt)
         }
     }
-    let delta = int32At(data, at + 23)
+    let delta = data.readI32(at + 23, true)
     if delta < 0 {
         return Err(BatchProblem.Invalid)
     }
