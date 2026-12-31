@@ -5554,8 +5554,8 @@ review, and two of its findings were withdrawn). State:
 
 ### Dovy-UI on types the compiler checks (31 Dec), lanes 6 and 7
 
-- Branches `lane6-modern-stream-ui`, then `lane7-ui` on top of it, neither
-  merged. `LANE6-README.md` and `LANE7-README.md` at the root hold the
+- Branches `lane6-modern-stream-ui`, then `lane7-ui` on top of it, both in
+  `main` through `speed-joined`. `LANE6-README.md` and `LANE7-README.md` at the root hold the
   figures, the API changes, the gaps left in the compiler and what is left.
   Lane 7 was ended by the owner with the suite `selfhost` half run: finish it
   before a merge.
@@ -5571,14 +5571,22 @@ review, and two of its findings were withdrawn). State:
   its own, which takes the lock twice; and a large value given back by a
   function that is not `@Inline`.
 
+### The joined speed work (31 Dec), `speed-joined`
+
+In `main`, with the task and lock work of `claude/project-thread-zihph5`. Lanes 1
+to 12 are in it; `SPEED-JOINED.md` has the figures, the suites and the failures
+that are open. A list is never null where it is read: whatever empties one must
+leave `empty_list()` (`emptyList()`), also after a runtime function that leaves
+null, as `dovy_rt_take_text` does.
+
 ### Numbers and vectors (31 Dec), branch `lane1-numbers`
 
-Not merged into `main`. `LANE1-README.md` on the branch has the figures, the
+In `main` through `speed-joined`. `LANE1-README.md` has the figures, the
 tests and what is left. `lower/nest.rs` and `lower/nest.dovy` prove the indices
-of short loops once, before the loop around them. `main` needs one fix of the
-branch in any case: `carry_plan` in `affine.rs` (`carryPlan` in `affine.dovy`)
+of short loops once, before the loop around them. The branch
+also repaired `carry_plan` in `affine.rs` (`carryPlan` in `affine.dovy`), which
 carried an element from turn to turn although the loop also wrote the list
-elsewhere, which gave wrong results.
+elsewhere and gave wrong results.
 
 ### Finishing 5.4 and 5.5 (31 December)
 
@@ -5591,7 +5599,8 @@ Dovy-UI is on the branch `claude/ui-finish-mac`, not merged here: it is
 the program, and the checks a Mac can run. `hand-check.sh notch` passes there
 on a MacBook with a notch (AppKit puts the full-screen window below the
 housing, so the safe area is 0), and `sim-check.sh` in the iOS Simulator.
-`lane7-ui` (the text shaper and the renderers rewritten) is apart from both.
+`lane7-ui` (the text shaper and the renderers rewritten) and `lane9-ui-finish`
+are in `main`.
 
 Blocked, with what each needs:
 
