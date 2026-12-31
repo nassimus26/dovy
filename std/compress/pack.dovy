@@ -181,6 +181,7 @@ internal fun fewerBits(count: Int): u64 = match {
 internal fun lower(a: Int, b: Int): Int
     requires 0 <= a and 0 <= b
     ensures 0 <= result and result <= a and result <= b
+    ensures result == a or result == b
 {
     return if a < b then a else b
 }
@@ -188,6 +189,7 @@ internal fun lower(a: Int, b: Int): Int
 @Inline
 internal fun higher(a: Int, b: Int): Int
     ensures a <= result and b <= result
+    ensures result == a or result == b
 {
     return if a < b then b else a
 }
