@@ -1,0 +1,172 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Test doubles (chapter 19.7): what the classes the compiler generates for
+// `mock<T>()` and `spy(x)` keep, and what `stub(f) { }` sets. Part of the
+// prelude so that tests need no import; a program that makes no mock
+// compiles none of it.
+//
+//     let mailer = mock<Mailer>()
+//     mailer.returns(Mailer.send, Ok(()))
+//     SignupService(mailer).register("ada@example.com")?
+//     assert mailer.calls(Mailer.send)[0].to == "ada@example.com"
+
+// The order of every call a mock or a spy records, across all of them.
+shared class __DoubleOrder() {
+    var last = 0
+
+    internal fun next(): Int {
+        last = last + 1
+        return last
+    }
+}
+
+lazy let __doubleOrder: __DoubleOrder = __DoubleOrder()
+
+/// One call a mock or a spy recorded, as `m.calls()` lists them: the
+/// method by its name (`Mailer.send`), its arguments as text, and its
+/// place among the calls of every mock of the test.
+pub value MockCall(pub method: String, pub arguments: String, pub order: Int) {
+    pub fun show(): String = "$method$arguments"
+}
+
+/// What one mock or spy keeps besides its methods: its calls in order, and
+/// which of them a check has looked at.
+pub class MockCore(pub name: String, pub relaxed: Bool = false, pub spying: Bool = false) {
+    var all: List<MockCall> = []
+    var looked: Set<Int> = Set()
+
+    /// Records a call; its place in the order of all calls.
+    pub fun record(method: String, shown: String): Int {
+        let order = __doubleOrder.next()
+        all.add(MockCall(method, __argumentsShown(shown), order))
+        return order
+    }
+
+    /// Every call to the mock, in order.
+    pub fun calls(): List<MockCall> {
+        for c in all {
+            looked.add(c.order)
+        }
+        return all
+    }
+
+    /// Marks calls as looked at by a check.
+    pub fun look(orders: List<Int>) {
+        for o in orders {
+            looked.add(o)
+        }
+    }
+
+    /// Fails when a call was made that no check looked at.
+    pub fun assertNoOtherCalls() {
+        var others: List<String> = []
+        for c in all {
+            if not looked.contains(c.order) {
+                others.add(c.show())
+            }
+        }
+        if others.count > 0 {
+            fail("calls to the mock of `$name` that no check looked at:\n  ${others.join("\n  ")}")
+        }
+    }
+
+    /// The failure of a call that has no stub (strict mocks).
+    pub fun unstubbed(method: String, shown: String): String {
+        return "no stub for `$method${__argumentsShown(shown)}`: give one with `returns($method, ...)`, or make the mock with `mock<$name>(relaxed = true)`"
+    }
+}
+
+// The arguments of a call record shown as text: what follows its name.
+fun __argumentsShown(shown: String): String {
+    let open = shown.indexOf("(") ?? return "()"
+    return shown.slice(open)
+}
+
+// One stub of a method: the answer it gives, and for which calls.
+class MethodStub<C, R>(only: ((C) -> Bool)?, answer: (C) -> R) {
+    internal fun takes(call: C): Bool {
+        let f = only ?? return true
+        return f(call)
+    }
+
+    internal fun answerOf(): (C) -> R = answer
+}
+
+/// The stubs and the recorded calls of one method of a mock or a spy:
+/// `C` is the method's call record, one field for each parameter, and `R`
+/// its result.
+pub class MethodDouble<C, R>(core: MockCore, method: String) {
+    var stubs: List<MethodStub<C, R>> = []
+    var seen: List<C> = []
+    var orders: List<Int> = []
+
+    /// The method gives `value`, for the calls `where = { ... }` accepts.
+    pub fun returns(value: R, given: ((C) -> Bool)? = null) {
+        stubs.add(MethodStub<C, R>(given, { _ -> value }))
+    }
+
+    /// The method fails with `message`.
+    pub fun fails(message: String, given: ((C) -> Bool)? = null) {
+        stubs.add(MethodStub<C, R>(given, { _ -> fail(message) }))
+    }
+
+    /// The method gives what `answer` computes from the call.
+    pub fun answers(given: ((C) -> Bool)? = null, answer: (C) -> R) {
+        stubs.add(MethodStub<C, R>(given, answer))
+    }
+
+    /// The calls recorded, in order.
+    pub fun calls(): List<C> {
+        core.look(orders)
+        return seen
+    }
+
+    /// The places of its calls among all calls, for `assertCallOrder`.
+    pub fun order(): List<Int> {
+        core.look(orders)
+        return orders
+    }
+
+    /// Records `call`, and gives the stub that answers it: the last one
+    /// given that accepts it, or null.
+    pub fun enter(call: C, shown: String): ((C) -> R)? {
+        orders.add(core.record(method, shown))
+        seen.add(call)
+        var i = stubs.count - 1
+        while i >= 0 {
+            if stubs[i].takes(call) {
+                return stubs[i].answerOf()
+            }
+            i -= 1
+        }
+        return null
+    }
+}
+
+/// Checks an order across mocks (19.7): every call of each group comes
+/// before every call of the next, and no group is empty.
+///
+///     assertCallOrder(a.calls(A.open), b.calls(B.write), a.calls(A.close))
+pub fun assertCallOrder(groups: List<Int>...) {
+    var before = 0
+    var k = 0
+    for g in groups {
+        k += 1
+        if g.isEmpty {
+            fail("assertCallOrder: no call in group $k")
+        }
+        for o in g {
+            if o < before {
+                fail("assertCallOrder: a call of group $k was made before one of group ${k - 1}")
+            }
+        }
+        before = g.max() ?? before
+    }
+}
+
+// The function put in the place of a top-level function by `stub(f) { }`,
+// and the value in the place of a `lazy let` by `stub(binding, value)`:
+// one key for each, generated beside the declaration, which the test's
+// frame holds until the test ends.
+pub fun __stubKey<F>(): ContextKey<F> = ContextKey<F>()

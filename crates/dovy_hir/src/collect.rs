@@ -498,6 +498,19 @@ impl Cx {
         if self.is_runner(file) {
             return self.test_items.get(name).or_else(|| self.pkgs.items[self.pkgs.prelude].get(name)).copied();
         }
+        // What is generated for a test double (19.7) is found where the
+        // type it stands for is: `__MockMailer` beside `Mailer`.
+        if self.tests.is_some()
+            && let Some(of) = name.strip_prefix("__Mock").or_else(|| name.strip_prefix("__spy_"))
+            && !of.starts_with('_')
+        {
+            let pkg = match self.lookup(file, of)? {
+                Item::Trait(t) => self.pkgs.pkg_of(self.trait_spans.get(t.0 as usize)?.file),
+                Item::Adt(a) => *self.adt_pkg.get(a.0 as usize)?,
+                _ => return None,
+            };
+            return self.pkgs.items[pkg].get(name).copied();
+        }
         None
     }
 
@@ -2218,6 +2231,15 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     let files: &[Parse] = match &fused {
         Some((out, errors)) => {
             generated_errors.extend(errors.iter().map(|(f, (r, m))| (*f, *r, m.clone())));
+            out
+        }
+        None => files,
+    };
+    // Test doubles (chapter 19.7), in test builds alone.
+    let doubled = if layout.tests.is_some() { crate::doubles::with_doubles(files, layout.packages) } else { None };
+    let files: &[Parse] = match &doubled {
+        Some((out, errors)) => {
+            generated_errors.extend(errors.iter().cloned());
             out
         }
         None => files,

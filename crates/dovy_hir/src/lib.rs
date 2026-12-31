@@ -33,6 +33,7 @@ mod derive;
 mod diff;
 mod docquery;
 mod docrepo;
+mod doubles;
 pub mod effects;
 pub mod embed;
 mod exhaust;
@@ -2219,6 +2220,8 @@ pub const PRELUDE: &str = concat!(
     include_str!("seq.dovy"),
     "\n",
     include_str!("assertions.dovy"),
+    "\n",
+    include_str!("doubles.dovy"),
     "\n",
     include_str!("reflection.dovy")
 );
