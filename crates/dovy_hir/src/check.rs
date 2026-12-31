@@ -350,7 +350,7 @@ fn check_body(cx: &mut Cx, id: FuncId) {
                 template: cx.reflect.is_template(id),
                 exports: exports(cx, id),
                 word: cx.hir.inferred.get(&id).cloned(),
-                words: words.iter().map(|g| (*g, cx.hir.inferred.get(g).cloned())).collect(),
+                words: words.iter().map(|g| (*g, cx.hir.inferred.get(g).cloned(), flow::inferred::by_const(cx, *g))).collect(),
                 left: cx.callers.get(&id).cloned(),
                 diags,
                 warnings,
@@ -472,9 +472,11 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
             return false;
         }
     }
-    for (g, want) in &c.words {
+    for (g, want, by_const) in &c.words {
         // One that calls this one makes a cycle, which is checked afresh.
-        if *g != id && !flow::inferred::ready(cx, *g) || cx.hir.inferred.get(g) != want.as_ref() {
+        if *g != id && !flow::inferred::ready(cx, *g) || cx.hir.inferred.get(g) != want.as_ref()
+            || flow::inferred::by_const(cx, *g) != *by_const
+        {
             return false;
         }
     }
@@ -508,6 +510,11 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
         Some(f) => cx.hir.inferred.insert(id, f.clone()),
         None => cx.hir.inferred.remove(&id),
     };
+    if c.word.is_some() && c.words.iter().any(|w| w.2) {
+        cx.hir.by_const.insert(id);
+    } else {
+        cx.hir.by_const.remove(&id);
+    }
     if let FuncKind::Ctor { adt } = cx.hir.funcs[i].kind {
         let fields = cx.hir.adts[adt.0 as usize].fields.len();
         for (i, (ty, inside)) in c.exports[1..].iter().enumerate().take(fields) {

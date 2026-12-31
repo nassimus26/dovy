@@ -155,7 +155,7 @@ Each has a program in `crates/dovy_cli/tests/facts/`, and `spec/32-facts.md` say
 | What `y * width`, `i % n`, `n / k`, `n & 255` or a shift of two bounded values gives is bounded; the condition of a `var` field, an element or a call is known in the middle of a sum | `ranges` |
 | The index of an `Array<T, N>` is proved by its type. The element is then read and written where the array is: a dev build copied the whole array for each read | `arrays` |
 | What `if`, `match` and `??` give keeps its condition and its range, as do a `T?` that is not null and the parameter of a lambda | `branches` |
-| A `const` is its value in the code of a function, and a list that is one has its count. The specification said so; neither compiler did it | `constants` |
+| A `const` is its value in the code of a function, and a list that is one has its count. The specification said so; neither compiler did it. The lint `known-condition` still says nothing of a test whose answer rests on one, which another build may change (32.13): such a body is read a second time without the values of its constants, for its tests alone | `constants`, `warnings/known_condition` |
 | The count of what is no variable, and of a `Bytes`, is at least 0; that of an `Array` is known | `counts` |
 | A function with `@When` takes and gives types with a condition, and has clauses | `builds` |
 

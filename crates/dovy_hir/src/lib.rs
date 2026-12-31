@@ -478,6 +478,9 @@ pub struct Hir {
     /// What each private function was found to say of its result, place 0,
     /// and of its parameters, from place 1 (32.6).
     pub(crate) inferred: std::collections::HashMap<FuncId, check::prove::Form>,
+    /// Those of them whose body reads the value of a `const`, which another
+    /// build may change.
+    pub(crate) by_const: std::collections::HashSet<FuncId>,
     /// Per extended class: the function that computes its fields for a
     /// subclass's constructor, and the value type that holds them.
     pub parent_inits: std::collections::HashMap<AdtId, (FuncId, AdtId)>,
