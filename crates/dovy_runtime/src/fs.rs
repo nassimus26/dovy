@@ -658,6 +658,14 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
             Recorded::Computed => {}
         }
     }
+    if crate::crypto::on_records(op) {
+        // Computed, from the bytes where they are.
+        let (text, status) = crate::crypto::record(op, a, b);
+        // SAFETY: `out` is writable.
+        unsafe { out.write(text) };
+        fiber::set_fs_status(status);
+        return;
+    }
     // The two steps of every small request to a server, without the memory
     // that other operations keep their arguments and results in.
     let (mut b, mut flags) = (b, flags);
@@ -691,10 +699,12 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
             return;
         }
     }
+    // What runs here at once reads `b` where it is.
+    let lent = flags & LENT != 0 || crate::crypto::owns(op);
     let mut job = Job {
         op,
         a: c_copy(a),
-        b: if flags & LENT != 0 { b.as_ptr().cast_mut() } else { c_copy(b) },
+        b: if lent { b.as_ptr().cast_mut() } else { c_copy(b) },
         b_len: b.len(),
         out: core::ptr::null_mut(),
         len: 0,
@@ -702,7 +712,7 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
         status: 0,
         binary: flags & BINARY != 0 || crate::net::binary(op) || crate::crypto::owns(op),
         direct: flags & DIRECT != 0,
-        lent: flags & LENT != 0,
+        lent,
         together: flags & TOGETHER != 0,
         string: core::ptr::null_mut(),
         kept_only: false,

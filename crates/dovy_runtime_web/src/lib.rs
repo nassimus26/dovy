@@ -647,6 +647,16 @@ pub extern "C" fn dovy_rt_split_into(block: W, s: W, needle: W) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_str_ascii_state(s: W, which: i64) -> i64 {
+    if !(0..16).contains(&which) {
+        // Where a run of bytes ends (`String.__asciiState`).
+        let t = Str::at(s).bytes();
+        let from = (if which < 0 { -1 - which } else { which - 16 } as usize).min(t.len());
+        let inside = |b: &u8| match which {
+            0.. => (0x20..0x7F).contains(b),
+            _ => b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b),
+        };
+        return t[from..].iter().position(|b| !inside(b)).map_or(t.len(), |k| from + k) as i64;
+    }
     let first = if which == 0 { b'a' } else { b'A' };
     let (mut all, mut changes) = (0u64, 0u64);
     text::each_word(Str::at(s).bytes(), |_, w| {

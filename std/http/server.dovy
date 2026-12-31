@@ -38,30 +38,39 @@ internal class Connection(tcp: TcpStream, secure: TlsStream? = null) {
         }
     }
 
-    // What comes next on a connection without TLS, as the runtime gives it:
-    // bytes, that need not be UTF-8.
-    internal fun readRaw(most: Int): Result<String, HttpError> = match tcp.__readRaw(most) {
-        Ok(text) -> Ok(text)
-        Err(e) -> Err(netFailure(e))
+    // What comes next, as the runtime gives it: bytes, that need not be
+    // UTF-8, about `most` of them at most.
+    internal fun readRaw(most: Int): Result<String, HttpError> {
+        let t = secure
+        if t != null {
+            return match t.__readRaw() {
+                Ok(text) -> Ok(text)
+                Err(e) -> Err(tlsFailure(e))
+            }
+        }
+        return match tcp.__readRaw(most) {
+            Ok(text) -> Ok(text)
+            Err(e) -> Err(netFailure(e))
+        }
     }
-
-    internal get isSecure: Bool = secure != null
 
     internal fun write(data: Bytes): Result<Unit, HttpError> {
         let s = watch ?? return writeAll(data)
-        if secure == null {
-            return answer(data.toList())
-        }
+        let t = secure ?? return answer(data.toList())
         // Piece by piece: what counts is that the client reads, not how much
         // it is sent.
         var at = 0
         while true {
             let end = min(at + 65536, data.count)
             s.writing()
-            let r = writeAll(if at == 0 and end == data.count { data } else { data.slice(at, end) })
+            let r = t.__write(data.toList(), at, end)
             s.wrote()
-            if r is Err or end == data.count {
-                return r
+            match r {
+                Ok(_) -> {}
+                Err(e) -> return Err(tlsFailure(e))
+            }
+            if end == data.count {
+                return Ok(Unit)
             }
             at = end
         }
@@ -88,11 +97,37 @@ internal class Connection(tcp: TcpStream, secure: TlsStream? = null) {
         return Ok(Unit)
     }
 
+    // Sends `text`, a whole answer.
+    fun answerText(text: String): Result<Unit, HttpError> {
+        let t = secure
+        if t != null {
+            watch?.writing()
+            let r = t.writeText(text)
+            watch?.wrote()
+            return match r {
+                Ok(_) -> Ok(Unit)
+                Err(e) -> Err(tlsFailure(e))
+            }
+        }
+        match tcp.__answerText(text) {
+            Ok(n) -> {
+                return if n == text.byteCount { Ok(Unit) } else { answer(text.__slice(n, text.byteCount).bytes().toList()) }
+            }
+            Err(e) -> return Err(netFailure(e))
+        }
+    }
+
     // Sends `response` with its length. Small ones are put together in a
     // buffer that the connection keeps.
     internal fun respond(response: Response, keepAlive: Bool, head: Bool): Result<Unit, HttpError> {
         if response.body.count > KEPT_ANSWER {
             return write(encodeResponse(response, keepAlive, head))
+        }
+        if keepAlive and not head and response.status == 200 {
+            let start = plainStart(response.headers.entries)
+            if start != "" {
+                return answerText("$start${response.body.count}\r\n\r\n${__string(response.body.toList())}")
+            }
         }
         out.clear()
         writeResponse(out, response, keepAlive, head)
@@ -214,23 +249,13 @@ internal class Wire(stream: Connection, internal limit: Int) {
             }
             at = 0
         }
-        var n = 0
-        if stream.isSecure {
-            let read = stream.read()
-            paced?.rest()
-            let bytes = (read?).toList()
-            n = bytes.count
-            pending.reserve(n)
-            pending.__appendBytes(bytes, 0, n)
-        } else {
-            let read = stream.readRaw(room)
-            paced?.rest()
-            let text = read?
-            n = text.byteCount
-            // Most requests are small, and what fills the room is not.
-            room = if n == room { 65536 } else { 8192 }
-            pending.__appendString(text)
-        }
+        let read = stream.readRaw(room)
+        paced?.rest()
+        let text = read?
+        let n = text.byteCount
+        // Most requests are small, and what fills the room is not.
+        room = if n == room { 65536 } else { 8192 }
+        pending.__appendString(text)
         if n == 0 {
             ended = true
             return Ok(false)
@@ -243,7 +268,7 @@ internal class Wire(stream: Connection, internal limit: Int) {
     // with a whole head; null when that is not so. It is not taken into the
     // buffer: `keep` does that with what is not used of it.
     internal fun fresh(): Result<String?, HttpError> {
-        if ended or stream.isSecure or pending.count > at or paced != null or watch != null {
+        if ended or pending.count > at or paced != null or watch != null {
             return Ok(null)
         }
         let text = stream.readRaw(room)?
@@ -350,11 +375,7 @@ internal class Wire(stream: Connection, internal limit: Int) {
         }
         var out = List<u8>()
         out.reserve(n)
-        var j = at
-        while j < at + n {
-            out.add(pending[j])
-            j += 1
-        }
+        out.__appendBytes(pending, at, at + n)
         at += n
         return Ok(Bytes(out))
     }
@@ -472,21 +493,7 @@ internal class Wire(stream: Connection, internal limit: Int) {
 // 5.6.2): no space, as before the colon, where another reader may see
 // another header.
 internal fun isToken(line: String, end: Int): Bool {
-    if end <= 0 {
-        return false
-    }
-    for i in 0..<end {
-        if not isTokenByte(line.__byte(i)) {
-            return false
-        }
-    }
-    return true
-}
-
-fun isTokenByte(b: Int): Bool {
-    let letter = (b | 0x20) >= 0x61 and (b | 0x20) <= 0x7A
-    let mark = b == 0x2D or b == 0x2E or b == 0x5F or b == 0x21 or (b >= 0x23 and b <= 0x27) or b == 0x2A or b == 0x2B or b == 0x5E or b == 0x60 or b == 0x7C or b == 0x7E
-    return letter or mark or (b >= 0x30 and b <= 0x39)
+    return end > 0 and line.__tokenEnd(0) >= end
 }
 
 internal fun parseHex(text: String): Int {
@@ -510,14 +517,41 @@ internal fun parseHex(text: String): Int {
 // requests.
 internal fun readRequest(wire: Wire): Result<Request?, HttpError> {
     let head = readHead(wire)? ?? return Ok(null)
-    return Ok(head.request.copy(body = wire.body(head.request.headers, false)?))
+    let request = head.request()
+    return Ok(request.copy(body = wire.body(request.headers, false)?))
 }
 
 // The first line and headers of a request, with its body still to come.
-// `isPlain`: it is of HTTP/1.1, has no body, and says nothing of its
-// connection but that it is kept. An object, handed on as one reference: a
-// `Request` copied is a count for each of its parts.
-internal class Head(internal var request: Request, internal isPlain: Bool, internal bytes: Int = 0)
+// `isPlain`: it is of HTTP/1.1, has no body or one whose `length` it says,
+// and says nothing of its connection but that it is kept.
+internal class Head(
+    method: String,
+    path: String,
+    query: String,
+    headers: Headers,
+    version: String,
+    internal isPlain: Bool,
+    internal bytes: Int = 0,
+    internal length: Int = 0,
+) : Asked() {
+    internal var body: Bytes = Bytes.empty()
+
+    // The request, with the body read so far, if any: it is made when it is handed on, as an
+    // object that held the room for a certificate too would be a large one.
+    internal override fun request(): Request = Request(method, path, query, headers, body, version = version)
+
+    internal fun asksHead(): Bool = method == "HEAD"
+}
+
+// A request to answer.
+open class Asked() {
+    internal open fun request(): Request = Request("", "")
+}
+
+// One that is there as a whole.
+internal class Whole(whole: Request) : Asked() {
+    internal override fun request(): Request = whole
+}
 
 internal fun readHead(wire: Wire): Result<Head?, HttpError> {
     // Most requests are what one read gives, whole and alone.
@@ -541,12 +575,13 @@ internal fun readHead(wire: Wire): Result<Head?, HttpError> {
         }
     }
     let request = readHeadByLine(wire)? ?? return Ok(null)
-    return Ok(Head(request, false))
+    return Ok(Head(request.method, request.path, request.query, request.headers, request.version, false))
 }
 
 fun checked(head: Head): Result<Head, HttpError> {
     if not head.isPlain {
-        checkFraming(head.request.headers, head.request.version)?
+        let request = head.request()
+        checkFraming(request.headers, request.version)?
     }
     return Ok(head)
 }
@@ -588,13 +623,15 @@ internal fun parsedHead(text: String): Head? {
     if at < 0 {
         return null
     }
-    for i in 0..<a {
-        if not isTokenByte(text.__byte(i)) {
+    let method = methodOf(text, a)
+    if method != "GET" and method != "POST" {
+        if text.__tokenEnd(0) < a {
             return null
         }
     }
     var plain = minor == 0x31
     var hosts = 0
+    var length = -1
     var entries: List<Header> = []
     while true {
         if at >= n {
@@ -609,10 +646,7 @@ internal fun parsedHead(text: String): Head? {
             break
         }
         // The name, a colon, and the value without the spaces around it.
-        var colon = at
-        while colon < n and isTokenByte(text.__byte(colon)) {
-            colon += 1
-        }
+        let colon = text.__tokenEnd(at)
         if colon == at or colon >= n or text.__byte(colon) != 0x3A or entries.count >= MAX_HEADERS {
             return null
         }
@@ -621,14 +655,7 @@ internal fun parsedHead(text: String): Head? {
             from += 1
         }
         // Other bytes are cut or refused elsewhere.
-        var end = from
-        while end < n {
-            let c = text.__byte(end)
-            if c < 0x20 or c > 0x7E {
-                break
-            }
-            end += 1
-        }
+        let end = text.__printableEnd(from)
         var until = end
         while until > from and text.__byte(until - 1) == 0x20 {
             until -= 1
@@ -646,7 +673,10 @@ internal fun parsedHead(text: String): Head? {
                 plain = plain and sameName(header.value, "keep-alive")
             }
             14 if sameName(header.name, "Content-Length") -> {
-                plain = false
+                // One, of digits alone; anything else is looked at apart.
+                plain = plain and length < 0
+                length = digitsOf(header.value)
+                plain = plain and length >= 0
             }
             17 if sameName(header.name, "Transfer-Encoding") -> {
                 plain = false
@@ -662,9 +692,14 @@ internal fun parsedHead(text: String): Head? {
     let path = text.__slice(a + 1, if q >= 0 { q } else { b })
     let query = if q >= 0 { text.__slice(q + 1, b) } else { "" }
     return Head(
-        Request(methodOf(text, a), if escaped { percentDecode(path) } else { path }, query, Headers(entries), Bytes.empty(), Map(), if minor == 0x31 { "HTTP/1.1" } else { "HTTP/1.0" }),
+        method,
+        if escaped { percentDecode(path) } else { path },
+        query,
+        Headers(entries),
+        if minor == 0x31 { "HTTP/1.1" } else { "HTTP/1.0" },
         plain and hosts <= 1,
         at,
+        max(length, 0),
     )
 }
 
@@ -746,6 +781,20 @@ internal fun encodeResponse(response: Response, keepAlive: Bool, head: Bool): By
     return out.toBytes()
 }
 
+// What the answer 200 with only one of the usual types starts with, up to
+// the number of its bytes; empty for any other headers.
+fun plainStart(headers: List<Header>): String {
+    if headers.count != 1 or headers[0].name != "Content-Type" {
+        return ""
+    }
+    return match headers[0].value {
+        "application/json"          -> "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+        "text/plain; charset=utf-8" -> "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: "
+        "text/html; charset=utf-8"  -> "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: "
+        _                           -> ""
+    }
+}
+
 fun writeResponse(out: ByteBuffer, response: Response, keepAlive: Bool, head: Bool) {
     if response.status == 200 {
         out.addText("HTTP/1.1 200 OK\r\n")
@@ -818,13 +867,19 @@ pub value Route(
     @Hidden internal gate: (shared (Request) -> Response?)? = null,
     // Whether its pattern is a path as it is, without a part that a
     // request names: `Router.adding` finds out.
-    @Hidden internal isPlain: Bool = false
+    @Hidden internal isPlain: Bool = false,
+    // What a plain path that it matches starts with: its segments before
+    // the first `{name}`.
+    @Hidden internal start: String = ""
 ) {
     // The parameters it binds in the path of a request, or null if it does
     // not match.
     internal fun matched(at: RequestPath): Map<String, String>? {
         if isPlain and at.isPlain {
             return if pattern == at.path { Map<String, String>() } else { null }
+        }
+        if at.isPlain and not at.path.startsWith(start) {
+            return null
         }
         return matchSegments(segments, at.segments())
     }
@@ -915,7 +970,7 @@ pub value Router(
             }
         }
         var out = routes
-        out.add(r.copy(isPlain = isPlain))
+        out.add(r.copy(isPlain = isPlain, start = startOf(r.segments)))
         return Router(out, middleware, isProtected, known)
     }
 
@@ -1095,7 +1150,7 @@ pub value Router(
     // told what failed.
     pub fun handle(request: Request): Response {
         let a = Answering(self)
-        return a.answer(Head(request, false)) { a.run() }
+        return a.answer(Whole(request)) { a.run() }
     }
 
     // What the middleware and the routes answer.
@@ -1158,7 +1213,12 @@ pub value Router(
         }
         let path = RequestPath(request.path)
         var allowed: List<String> = []
-        for r in routes {
+        for i in 0..<routes.count {
+            // Most routes start otherwise: they are not even copied.
+            if path.isPlain and not request.path.startsWith(routes[i].start) {
+                continue
+            }
+            let r = routes[i]
             let params = r.matched(path)
             if params != null {
                 let wanted = if request.method == "HEAD" { "GET" } else { request.method }
@@ -1180,18 +1240,18 @@ pub value Router(
 // `Router.handle` says.
 internal class Answering(router: Router) {
     // The one being answered, and its answer.
-    var asked: Head? = null
+    var asked: Asked? = null
     var given: Response? = null
 
     // The answer to `request`; `body` calls `run`.
-    internal fun answer(head: Head, body: () -> Unit): Response {
+    internal fun answer(head: Asked, body: () -> Unit): Response {
         asked = head
         let failure = __caughtRequest(body)
         asked = null
         let response = given
         given = null
         if failure != null {
-            reportFailure(head.request, failure)
+            reportFailure(head.request(), failure)
             return Response.text("internal server error", 500)
         }
         return response ?? Response.text("internal server error", 500)
@@ -1199,7 +1259,7 @@ internal class Answering(router: Router) {
 
     internal fun run() {
         let head = asked ?? return
-        given = router.answered(head.request)
+        given = router.answered(head.request())
     }
 }
 
@@ -1211,13 +1271,33 @@ internal fun refusal(gate: (shared (Request) -> Response?)?, request: Request): 
 
 internal fun segmentsOf(path: String): List<String> {
     var out: List<String> = []
-    for s in path.split("/") {
-        if s != "" {
-            out.add(s)
+    let n = path.byteCount
+    var at = 0
+    while at < n {
+        let next = path.__find("/", at)
+        let end = if next < 0 { n } else { next }
+        if end > at {
+            out.add(path.__slice(at, end))
         }
+        at = end + 1
     }
     return out
 }
+
+// What each plain path that a pattern of these segments matches starts with.
+internal fun startOf(pattern: List<String>): String {
+    var start = ""
+    for p in pattern {
+        if isNamed(p) {
+            break
+        }
+        start = "$start/$p"
+    }
+    return start
+}
+
+// Whether a segment of a pattern is a `{name}`.
+fun isNamed(p: String): Bool = p.startsWith("{") and p.endsWith("}")
 
 // The parameters a pattern's segments bind in `path`, or null if it does
 // not match.
@@ -1226,7 +1306,7 @@ internal fun matchSegments(pattern: List<String>, path: List<String>): Map<Strin
     var i = 0
     while i < pattern.count {
         let p = pattern[i]
-        let named = p.startsWith("{") and p.endsWith("}")
+        let named = isNamed(p)
         if named and p.endsWith("...}") {
             let name = p.__slice(1, p.byteCount - 4)
             var rest: List<String> = []
@@ -1668,15 +1748,25 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
                 break
             }
         } ?? break
-        if conn.isSecure {
-            read.request = read.request.copy(clientCertificate = conn.client())
-        }
-        // Without a body, on a connection that goes on, for routes that give
-        // whole answers: as most are.
+        // On a connection that goes on, for routes that take whole requests
+        // and give whole answers: as most are.
         if read.isPlain and isSimple {
+            if read.length > 0 {
+                wire.watch = watch
+                let body = wire.take(read.length)
+                wire.watch = null
+                match body {
+                    Ok(body) -> { read.body = body }
+                    Err(e) -> {
+                        refuseRequest(conn, e)
+                        break
+                    }
+                }
+            }
             watch?.answering()
-            let response = answering.answer(read, body)
-            match conn.respond(response, true, read.request.method == "HEAD") {
+            let asked: Asked = if conn.client() == null { read } else { Whole(read.request().copy(clientCertificate = conn.client())) }
+            let response = answering.answer(asked, body)
+            match conn.respond(response, true, read.asksHead()) {
                 Ok(_) -> {}
                 Err(_) -> {
                     break
@@ -1687,7 +1777,7 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
             }
             continue
         }
-        let head = read.request
+        let head = if conn.client() == null { read.request() } else { read.request().copy(clientCertificate = conn.client()) }
         // A streamed route reads the body itself, as it arrives.
         let streamed = if head.version == "HTTP/2.0" or router.socketFor(head) != null or router.eventsFor(head) != null { null } else { router.streamFor(head) }
         if streamed != null {
@@ -1802,7 +1892,7 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
             }
             break
         }
-        let response = answering.answer(Head(request, false), body)
+        let response = answering.answer(Whole(request), body)
         match conn.respond(response, keepAlive, request.method == "HEAD") {
             Ok(_) -> {}
             Err(_) -> {
