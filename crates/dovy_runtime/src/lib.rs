@@ -1911,13 +1911,33 @@ pub(crate) fn string_block(room: usize) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_concat(out: *mut Str, a: *const Str, b: *const Str) {
     // SAFETY: guaranteed by the caller.
-    let (a, b) = unsafe { ((*a).bytes(), (*b).bytes()) };
-    let s = new_str(a.len() + b.len(), |buf| {
-        buf[..a.len()].copy_from_slice(a);
-        buf[a.len()..].copy_from_slice(b);
-    });
+    let s = unsafe {
+        match joined_words(&*a, &*b) {
+            Some(s) => s,
+            None => joined(&[(*a).bytes(), (*b).bytes()]),
+        }
+    };
     // SAFETY: guaranteed by the caller.
     put(out, s);
+}
+
+/// `a + b` where both are in their own words, or empty, and so is the
+/// text of both: `"0$n"` for a digit.
+#[inline(always)]
+fn joined_words(a: &Str, b: &Str) -> Option<Str> {
+    #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+    {
+        let len = a.len + b.len;
+        let held = |s: &Str| s.inline() || s.len == 0;
+        if len.wrapping_sub(1) < INLINE && held(a) && held(b) {
+            // The bytes after a text's last are zero.
+            let bytes = |s: &Str| if s.len == 0 { 0 } else { s.word() >> 8 };
+            let word = bytes(a) | bytes(b) << (8 * a.len);
+            return Some(Str { ptr: (word << 8 | 1) as usize as *const u8, len });
+        }
+    }
+    let _ = (a, b);
+    None
 }
 
 /// `a + b` where the result takes `a`'s place in a local (`s += b`). When
@@ -2054,7 +2074,7 @@ unsafe fn few_bytes(p: *const u8, n: usize) -> u64 {
 }
 
 /// Copy `n` bytes that do not overlap. Texts are mostly a few bytes long:
-/// up to sixteen are copied as two words that may overlap, with no call.
+/// up to thirty-two are copied as two halves that may overlap, with no call.
 ///
 /// # Safety
 /// `src` has `n` readable bytes and `dst` `n` writable ones, apart.
@@ -2062,8 +2082,12 @@ unsafe fn few_bytes(p: *const u8, n: usize) -> u64 {
 unsafe fn copy_short(dst: *mut u8, src: *const u8, n: usize) {
     // SAFETY: each read and write stays within the `n` bytes.
     unsafe {
-        if n > 16 {
+        if n > 32 {
             core::ptr::copy_nonoverlapping(src, dst, n);
+        } else if n > 16 {
+            let (a, b) = (src.cast::<u128>().read_unaligned(), src.add(n - 16).cast::<u128>().read_unaligned());
+            dst.cast::<u128>().write_unaligned(a);
+            dst.add(n - 16).cast::<u128>().write_unaligned(b);
         } else if n >= 8 {
             let (a, b) = (src.cast::<u64>().read_unaligned(), src.add(n - 8).cast::<u64>().read_unaligned());
             dst.cast::<u64>().write_unaligned(a);

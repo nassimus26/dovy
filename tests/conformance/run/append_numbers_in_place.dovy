@@ -89,7 +89,9 @@ fun main() {
             } else {
                 same = same and to.build() == part
             }
-            same = same and part.byteCount == j - i and (part + long.slice(StrIndex(j))) == long.slice(StrIndex(i))
+            same = same and part.byteCount == j - i and (
+                part + long.slice(StrIndex(j))
+            ) == long.slice(StrIndex(i))
             parts += part.byteCount
         }
     }

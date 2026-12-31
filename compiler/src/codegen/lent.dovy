@@ -128,7 +128,9 @@ fun onlyRead(program: Program, func: Function): List<Bool> {
                     }
                     for (i, o) in args.indexed() {
                         let l = addressed(o)
-                        if l >= 0 and not (g >= 0 and byValue(program, g, i)) and not readsText(symbol, i) {
+                        if l >= 0 and not (
+                            g >= 0 and byValue(program, g, i)
+                        ) and not readsText(symbol, i) {
                             kept[l] = false
                         }
                     }
@@ -186,11 +188,11 @@ internal fun looped(func: Function): List<Bool> {
 // copy that reads both words at once waits until they have left the store
 // buffer.
 fun readsText(symbol: String, i: Int): Bool = match symbol {
-    "dovy_rt_print", "dovy_rt_print_error", "dovy_rt_str_count", "dovy_rt_str_ascii_state", "dovy_rt_str_to_f64", "dovy_rt_hash_str" -> i == 0
-    "dovy_rt_str_eq", "dovy_rt_str_cmp", "dovy_rt_str_find", "dovy_rt_str_cuts", "dovy_rt_str_has_at"                              -> i < 2
-    "dovy_rt_append_text", "dovy_rt_str_slice", "dovy_rt_str_ascii_case"                                                           -> i == 1
-    "dovy_rt_concat", "dovy_rt_concat3", "dovy_rt_concat4", "dovy_rt_concat_grow", "dovy_rt_concat_grow4"                          -> i > 0
-    else                                                                                                                           -> false
+    "dovy_rt_print" | "dovy_rt_print_error" | "dovy_rt_str_count" | "dovy_rt_str_ascii_state" | "dovy_rt_str_to_f64" | "dovy_rt_hash_str" -> i == 0
+    "dovy_rt_str_eq" | "dovy_rt_str_cmp" | "dovy_rt_str_find" | "dovy_rt_str_cuts" | "dovy_rt_str_has_at"                                 -> i < 2
+    "dovy_rt_append_text" | "dovy_rt_str_slice" | "dovy_rt_str_ascii_case"                                                                -> i == 1
+    "dovy_rt_concat" | "dovy_rt_concat3" | "dovy_rt_concat4" | "dovy_rt_concat_grow" | "dovy_rt_concat_grow4"                             -> i > 0
+    else                                                                                                                                  -> false
 }
 
 // The runtime functions that make, join, compare or write texts, or give a

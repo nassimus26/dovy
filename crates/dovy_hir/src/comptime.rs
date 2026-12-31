@@ -692,7 +692,9 @@ impl<'h> Interp<'h> {
                     V::Int(digits.len() as i128, IntTy::I64)
                 }
                 "__appendDigits" => {
-                    let Some(V::Int(v, _)) = arg1 else { return self.fail(at, "appending something else than a number") };
+                    let Some(V::Int(v, _)) = arg1 else {
+                        return self.fail(at, "appending something else than a number");
+                    };
                     Rc::make_mut(list).extend(v.to_string().bytes().map(|b| V::Int(i128::from(b), IntTy::U8)));
                     V::Unit
                 }

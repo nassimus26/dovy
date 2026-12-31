@@ -2541,7 +2541,9 @@ impl<'m, 'p> FnGen<'m, 'p> {
         }
         let bits = |c: &Const| match *c {
             Const::Int(v, _) => Some(v.to_string()),
-            Const::DataAt(d, off) => Some(format!("ptrtoint (ptr getelementptr (i8, ptr @.d{}, i64 {off}) to i64)", d.0)),
+            Const::DataAt(d, off) => {
+                Some(format!("ptrtoint (ptr getelementptr (i8, ptr @.d{}, i64 {off}) to i64)", d.0))
+            }
             _ => None,
         };
         let (Some(x), Some(y)) = (bits(x), bits(y)) else { return false };
