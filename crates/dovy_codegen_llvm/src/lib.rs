@@ -2526,22 +2526,20 @@ impl<'m, 'p> FnGen<'m, 'p> {
         if at == 0 { base.to_string() } else { self.ins(format!("getelementptr inbounds i8, ptr {base}, i64 {at}")) }
     }
 
-    /// Two statements that set two words of a local side by side to
-    /// constants, as a text written in the program is: one store of both,
-    /// for the reason of [`Self::give`]. False when they are not that.
+    /// Two statements that make a text written in the program: one store of
+    /// both its words, for the reason of [`Self::give`]. False when they are
+    /// not that. Numbers side by side are read one by one, so they are
+    /// written so.
     fn two_words(&mut self, a: &Stmt, b: &Stmt) -> bool {
         let (Stmt::Assign(p, Rvalue::Use(Operand::Const(x))), Stmt::Assign(q, Rvalue::Use(Operand::Const(y)))) = (a, b)
         else {
             return false;
         };
-        let word = |t: MTy| matches!(t, MTy::Ptr | MTy::I64);
+        let Base::Local(l) = p.base else { return false };
         if self.m.program.ptr_bytes != 8
-            || !matches!(p.base, Base::Local(_))
+            || self.func.locals[l.0 as usize] != MTy::Agg(dovy_mir::STRING)
             || q.base != p.base
-            || q.offset != p.offset + 8
-            || !p.offset.is_multiple_of(8)
-            || !word(p.ty)
-            || !word(q.ty)
+            || (p.offset, q.offset) != (0, 8)
         {
             return false;
         }

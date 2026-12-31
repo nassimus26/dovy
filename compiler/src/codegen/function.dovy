@@ -6,7 +6,7 @@
 // (LLVM promotes the scalars to registers), every check MIR asks for, and
 // each failure passed to the handler MIR names or out of the function.
 
-import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, VTABLE_HEADER_WORDS, PROVED, localPlace, hexOf, textOf, textOfHex, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
+import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, STRING_LAYOUT, VTABLE_HEADER_WORDS, PROVED, localPlace, hexOf, textOf, textOfHex, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
 
 // A value: its text and its LLVM type.
 internal value V(pub text: String, pub ty: String)
@@ -900,13 +900,20 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     fun wordAt(base: String, at: Int): String =
         if at == 0 { base } else { ins("getelementptr inbounds i8, ptr $base, i64 $at") }
 
-    // Two statements that set two words of a local side by side to
-    // constants, as a text written in the program is: one store of both,
-    // for the reason of `give`. False when they are not that.
+    // Two statements that make a text written in the program: one store of
+    // both its words, for the reason of `give`. False when they are not
+    // that. Numbers side by side are read one by one, so they are written so.
     fun twoWords(a: Stmt, b: Stmt): Bool {
         let (p, x) = wordSet(a) ?? return false
         let (q, y) = wordSet(b) ?? return false
-        if m.program.ptrBytes != 8 or q.local != p.local or q.offset != p.offset + 8 or p.offset % 8 != 0 {
+        if m.program.ptrBytes != 8 or q.local != p.local or p.offset != 0 or q.offset != 8 {
+            return false
+        }
+        let isText = match func.locals[p.local] {
+            MTy.Agg(l) -> l == STRING_LAYOUT
+            else       -> false
+        }
+        if not isText {
             return false
         }
         let at = addr(p)
