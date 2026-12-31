@@ -610,3 +610,20 @@ cloud session, on the two files under `site/videos/` only; the masters under `vi
   under `videos/` still have the old times.
 - Now 9 min 59.3 s (25.3 MB) and 6 min 20.3 s (16.4 MB). Checked with faster-whisper (small.en and medium.en) on the
   final files: "Mark a method as a tool, and AI agents can call it too, over MCP." in both.
+
+### Later the same day: three lines without their stop
+
+The owner asked for no stop before "over MCP" and before "behind the word unsafe", and found "HTTP 2, HTTP 3" right
+after "over MCP" confusing. Same method (demucs `no_vocals` of the span as the bed, the new voice at the old voice's
+level, 0.04 s cross-fades), on the sound of the files above; the picture is copied and no time moves.
+
+- Both videos: `mˈɑːɹk ɐ mˈɛθəd æz ɐ tˈuːl, ˈænd ˈeɪˈaɪ ˈeɪdʒənts kæn kˈɔːl ɪt tˈuː ˌoʊvɚɹ ˌɛmsˌiːpˈiː.` (phonemes, no
+  comma before "over"), from 1.58 s, `atempo` 1.07 (desktop, 292.08-295.00) and 1.03 (mobile, 240.12-243.15).
+- Desktop, the next line: "OpenAPI is built in, like HTTP 2 and HTTP 3, and typed clients are checked when you
+  compile." (text prompt, `atempo` 1.112, 295.20-302.10) for "HTTP 2, HTTP 3 and OpenAPI are built in, ...". The
+  picture of that stretch does not change, so nothing else moved.
+- Desktop, 83.42-87.10: "All of it with no garbage collector and no borrow checker, and your C and C++ libraries stay
+  behind the word unsafe." (text prompt), from 3.53 s. Without the comma Kokoro stops before "stay" instead; those
+  0.20 s of silence (5.90-6.10) are cut out, then `atempo` 1.087.
+- Subtitles: the three cues of `site/data/dovy-video.vtt` and one of `site/videos/fast-readable.vtt` have the new
+  words; `?v=20261231c`. Sizes unchanged (25.3 and 16.4 MB).

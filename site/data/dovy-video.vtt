@@ -105,7 +105,7 @@ build.
 00:01:20.521 --> 00:01:26.948
 All of it with no garbage collector and no
 borrow checker, and your C and C++
-libraries stay, behind the word unsafe.
+libraries stay behind the word unsafe.
 
 23
 00:01:27.371 --> 00:01:29.246
@@ -359,11 +359,11 @@ WebSockets and server-sent events.
 75
 00:04:50.769 --> 00:04:54.927
 Mark a method as a tool,
-and AI agents can call it too, over MCP.
+and AI agents can call it too over MCP.
 
 76
 00:04:55.215 --> 00:05:02.068
-HTTP 2, HTTP 3 and OpenAPI are built in,
+OpenAPI is built in, like HTTP 2 and HTTP 3,
 and typed clients are checked when you compile.
 
 77
