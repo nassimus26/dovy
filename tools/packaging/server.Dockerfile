@@ -61,7 +61,7 @@ EXPOSE 6379 9121
 ENTRYPOINT ["/usr/local/bin/dovy-cache"]
 CMD ["--bind", "0.0.0.0", "--port", "6379", "--metrics-port", "9121"]
 
-# The image is also published as dovy-stream, its name before 0.6, and has
+# The image is also published as dovy-stream, its name before 0.5.7, and has
 # the command under both.
 # Kafka clients on 9092 (told to connect to localhost: set --advertise to
 # the host name clients use), metrics on 9308.

@@ -127,7 +127,7 @@ test "metrics count requests and list partitions" {
     _ = s.call(API_API_VERSIONS, 3, Bytes.of([u8(0), u8(0), u8(0)]))
     let text = s.metricsText()
     assert text.contains("dovybroker_partitions 3")
-    // Their names before 0.6 go on.
+    // Their names before 0.5.7 go on.
     assert text.contains("\ndovystream_partitions 3\n") and text.contains("\n# TYPE dovystream_partitions gauge\n")
     assert text.contains("dovybroker_request_seconds_count{api=\"ApiVersions\"}")
     s.close()

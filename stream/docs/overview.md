@@ -4,7 +4,7 @@ Dovy-Broker is an event-streaming broker written in Dovy. Kafka producers and co
 
 > **Status.** The broker runs as one node or as a cluster (step 5.3 of the [roadmap](../../spec/roadmap.md)): Kafka's clients and tools produce, consume in groups, commit offsets and manage topics against it, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced, and replicas move by themselves when nodes come and go, transactions give exactly once, compacted topics keep the newest record of each key, and tiered storage keeps older records in a directory or an S3 bucket. The Kafka client for Dovy programs, the `kafka` package, works and is tested against the broker and librdkafka's mock cluster. See [Status](status.md).
 
-## Its name before 0.6
+## Its name before 0.5.7
 
 Until 0.6, Dovy-Broker was named Dovy-Stream. Only the name changes: your data, your clients and your clusters go on as they are.
 

@@ -10,7 +10,7 @@
 #   dovy-db-linux-ARCH.tar.gz     \
 #   dovy-cache-linux-ARCH.tar.gz   > static servers: any Linux, and the
 #   dovy-broker-linux-ARCH.tar.gz /  `scratch` images of server.Dockerfile
-#   dovy-stream-linux-ARCH.tar.gz   dovy-broker again, under its name before 0.6
+#   dovy-stream-linux-ARCH.tar.gz   dovy-broker again, under its name before 0.5.7
 #   dovy-serve-linux-ARCH.tar.gz    the server of `.dovy` pages (`dovy serve`,
 #                                 chapter 31.11): one static file to copy to
 #                                 a host, beside `dovy` or in a site's cgi-bin

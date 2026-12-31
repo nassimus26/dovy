@@ -5,7 +5,8 @@
 //! `DOVY_POSTGRES_URL` names one, as in
 //! `postgres://dovy:secret@127.0.0.1:5432/dovy`: repositories, errors with
 //! their SQLSTATE, transactions, the pool shared by fibers, and
-//! `LISTEN`/`NOTIFY`. `DOVY_POSTGRES_MD5_URL` names a server that asks
+//! `LISTEN`/`NOTIFY`, and an `Instant` written to `timestamptz` and
+//! `timestamp` columns. `DOVY_POSTGRES_MD5_URL` names a server that asks
 //! for MD5 passwords (`password_encryption = md5`, `md5` in `pg_hba.conf`),
 //! over which the types read in the binary format are checked. Without
 //! them the tests say so and pass; the
@@ -192,4 +193,88 @@ fn statements_of_many_fibers_share_connections() {
     let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
     assert!(out.status.success(), "{}{}", stdout, String::from_utf8_lossy(&out.stderr));
     assert_eq!(stdout, include_str!("postgres_sharing.out"));
+}
+
+const STAMPS: &str = r#"import sql
+import sql.{Crud, SqlValue, Statement}
+import postgres
+import postgres.{Config, Pool}
+import time.{Instant}
+
+@Table("dovy_test_stamps")
+value Stamp(@Id(generated = true) id: Int, name: String, @CreatedAt createdAt: Instant = Instant(0), seen: Instant? = null)
+
+@Repository
+trait StampRepo : Crud<Stamp, Int> {
+}
+
+fun main(): Result<Unit> {
+    let config = Config.url("URL")?
+    let db = postgres.connect(config)?
+    db.execute("drop table if exists dovy_test_stamps", [])?
+    db.execute("create table dovy_test_stamps (id serial primary key, name text not null, createdAt timestamptz not null, seen timestamp)", [])?
+    let repo: any StampRepo = StampRepoImpl(db)
+    let nanos = 1798753615753194999
+    // The first time the statement runs, and the second.
+    let a = repo.insert(Stamp(0, "first", seen = Instant(nanos)))?
+    let b = repo.insert(Stamp(0, "second"))?
+    print("${(repo.get(a.id)?).seen} ${(repo.get(b.id)?).seen} ${(repo.get(a.id)?).createdAt == Instant(a.createdAt.nanos / 1000 * 1000)}")
+    // In a transaction block, a statement that runs for the first time.
+    let moved: Result<Unit> = db.transaction {
+        db.execute("update dovy_test_stamps set seen = ? where id = ?", [SqlValue.Integer(-1), SqlValue.Integer(b.id)])?
+        Ok(())
+    }
+    print("$moved ${(repo.get(b.id)?).seen}")
+    // In a pipeline: the same new text twice, without a time and with one.
+    let text = "insert into dovy_test_stamps (name, createdAt, seen) values (?, ?, ?)"
+    let done = db.pipeline([
+        Statement(text, [SqlValue.Text("third"), SqlValue.Integer(0), SqlValue.Null]),
+        Statement(text, [SqlValue.Text("fourth"), SqlValue.Integer(946684800000000000), SqlValue.Integer(1000)]),
+        Statement("select count(*) from dovy_test_stamps where createdAt < ?", [SqlValue.Integer(nanos)]),
+    ])?
+    print(done[2].rows.rows)
+    // On a connection of a pool that statements share.
+    let pool = Pool(config, size = 1, pipelining = 4)
+    let shared: any StampRepo = StampRepoImpl(pool.database())
+    let c = shared.insert(Stamp(0, "fifth", seen = Instant(nanos + 1000)))?
+    print((shared.get(c.id)?).seen)
+    pool.close()
+    // What the server holds.
+    print((db.query("select name, to_char(createdAt at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US'), seen::text from dovy_test_stamps where name in ('third', 'fourth') order by id", [])?).rows)
+    print((db.query("select count(*) from dovy_test_stamps where createdAt between now() - interval '5 minutes' and now() + interval '5 minutes'", [])?).rows)
+    print((db.query("select name, seen::text from dovy_test_stamps where seen is not null order by id", [])?).rows)
+    db.execute("drop table dovy_test_stamps", [])?
+    return Ok(())
+}
+"#;
+
+const STAMPED: &str = "2026-12-31T21:46:55.753194Z null true
+Ok(()) 1969-12-31T23:59:59.999999Z
+[[2]]
+2026-12-31T21:46:55.753195Z
+[['third', '1970-01-01 00:00:00.000000', null], ['fourth', '2000-01-01 00:00:00.000000', '1970-01-01 00:00:00.000001']]
+[[3]]
+[['first', '2026-12-31 21:46:55.753194'], ['second', '1969-12-31 23:59:59.999999'], ['fourth', '1970-01-01 00:00:00.000001'], ['fifth', '2026-12-31 21:46:55.753195']]
+";
+
+/// An `Instant`, which the object mapping writes as its nanoseconds, lands
+/// in a `timestamptz` and in a `timestamp` column as that time (24.6): the
+/// first time a statement runs and after, in a transaction block, in a
+/// pipeline and on a connection that statements share.
+#[test]
+fn an_instant_lands_in_a_time_column() {
+    let Ok(url) = std::env::var("DOVY_POSTGRES_URL") else {
+        eprintln!("DOVY_POSTGRES_URL is not set: no PostgreSQL server to test against");
+        return;
+    };
+    let tmp = project(&STAMPS.replace("URL", &url));
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["run"])
+        .current_dir(tmp.path())
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("dovy runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{}{}", stdout, String::from_utf8_lossy(&out.stderr));
+    assert_eq!(stdout, STAMPED);
 }

@@ -468,7 +468,14 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
         while true {
             while next < statements.count and out.count < ROUND {
                 let s = statements[next]
-                queued.add(queue(s.text, s.params))
+                let (p, values) = statement(s.text, s.params)
+                if not p.described and hasInteger(values) {
+                    let failure = described(queued, p)
+                    if failure != null {
+                        return Err(failure)
+                    }
+                }
+                queued.add(bound(p, values))
                 next += 1
             }
             let last = next == statements.count
@@ -491,7 +498,8 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
     // own, so that each is a transaction of its own and fails alone, and
     // answers them as their answers come; how many it took. A statement run
     // for the first time ends the write: one after it may use it, and must
-    // know whether it was accepted.
+    // know whether it was accepted. One whose whole numbers wait for the
+    // types of its parameters (`described`) is run alone, as `pipeline` does.
     internal fun together(jobs: List<Job>, from: Int, answer: (Job, Answer) -> Unit): Int {
         sent = false
         fresh()
@@ -500,7 +508,7 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
         var fits = true
         while fits and next < jobs.count and out.count < ROUND {
             let job = jobs[next]
-            if not small(job.statements) {
+            if not small(job.statements) or not allKnown(job.statements) {
                 break
             }
             next += 1
@@ -511,7 +519,8 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
             }
             var group: List<Queued> = []
             for s in job.statements {
-                let q = queue(s.text, s.params)
+                let (p, values) = statement(s.text, s.params)
+                let q = bound(p, values)
                 fits = fits and q.of.ready
                 group.add(q)
             }
@@ -621,25 +630,9 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
                     forget(queued, at, e)
                     at = queued.count
                     if not whole {
-                        // The server skips to the next `Sync`.
                         t.skip()
-                        end(SYNC)
-                        let synced = t.write(out.toBytes())
-                        out.clear()
-                        if synced.ok() == null {
-                            return failure
-                        }
-                        sent = true
-                        while true {
-                            let next = t.next()
-                            if next == 90 {
-                                inTransaction = t.buffer.readU8(t.at) != 73
-                            }
-                            t.skip()
-                            if next == 90 or next < 0 {
-                                return failure
-                            }
-                        }
+                        resync()
+                        return failure
                     }
                 }
                 // ParameterStatus, NotificationResponse.
@@ -658,6 +651,122 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
             t.skip()
         }
         return failure
+    }
+
+    // After an error that came before its `Sync` was sent: the server skips
+    // to the next one, which is sent, and answers it with `ReadyForQuery`.
+    fun resync() {
+        let t = transport
+        end(SYNC)
+        let synced = t.write(out.toBytes())
+        out.clear()
+        if synced.ok() == null {
+            return
+        }
+        sent = true
+        while true {
+            let next = t.next()
+            if next == 90 {
+                inTransaction = t.buffer.readU8(t.at) != 73
+            }
+            t.skip()
+            if next == 90 or next < 0 {
+                return
+            }
+        }
+    }
+
+    // Sends what is written, with the `Parse` and `Describe` of `p`, and
+    // reads the answers of `queued` and then the types of the parameters of
+    // `p`, before its `Bind` is written: a whole number is sent as a time to
+    // a parameter that is one (`isTime`), and only the server knows which
+    // are. One more round trip, the first time a statement with a whole
+    // number among its parameters runs on a connection. The error of a
+    // statement of `queued`, or of `p`, which ends the pipeline as in
+    // `answers`.
+    fun described(queued: List<Queued>, p: Prepared): DbError? {
+        let t = transport
+        end(FLUSH)
+        let written = t.write(out.toBytes())
+        out.clear()
+        if written.ok() == null {
+            prepared.remove(p.key)
+            latest = null
+            return driverError("the server closed the connection")
+        }
+        let before = answers(queued, false)
+        if before != null {
+            if not p.ready {
+                prepared.remove(p.key)
+                latest = null
+            }
+            return before
+        }
+        // Up to `ParameterDescription`: the columns that follow it are read
+        // with the answer of the statement.
+        while not p.described {
+            let kind = if t.broken then -1 else t.next()
+            match kind {
+                // ParseComplete, a notice.
+                49 | 78 -> {
+                }
+                116     -> p.takes(Fields(t.body()))
+                69      -> {
+                    let e = serverError(t.body())
+                    prepared.remove(p.key)
+                    latest = null
+                    t.skip()
+                    resync()
+                    return e
+                }
+                83      -> {
+                    let f = Fields(t.body())
+                    let pname = f.cstring()
+                    parameters[pname] = f.cstring()
+                }
+                65      -> waiting.add(notification(Fields(t.body())))
+                -1      -> {
+                    prepared.remove(p.key)
+                    latest = null
+                    return driverError("the server closed the connection")
+                }
+                else    -> {
+                    t.broken = true
+                    return driverError("unexpected message `${Char(kind)}`")
+                }
+            }
+            t.skip()
+        }
+        return null
+    }
+
+    // Whether running `statements` waits for nothing: none of their
+    // parameters is a whole number, or the server has described them.
+    fun allKnown(statements: List<sql.Statement>): Bool {
+        for s in statements {
+            if not hasInteger(s.params) {
+                continue
+            }
+            let before = latest
+            if before != null and before.key == s.text and before.count == s.params.count {
+                if not before.described {
+                    return false
+                }
+                continue
+            }
+            var key = s.text
+            var count = s.params.count
+            if s.params.any({ it is SqlValue.Many }) {
+                let (sqlText, values) = numbered(s.text, s.params)
+                key = sqlText
+                count = values.count
+            }
+            let kept = prepared.get(key)
+            if kept == null or kept.count != count or not kept.described {
+                return false
+            }
+        }
+        return true
     }
 
     // After the error `e` of the statement `at`: the statements that were
@@ -716,13 +825,12 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
         return (made, values)
     }
 
-    // Write the messages running `text` with `params` into `out`: `Parse`
-    // and `Describe` the first time, then `Bind` and `Execute`. Parameters
-    // whose type the server described are sent in the binary format when
-    // they are integers or booleans, and columns read that way are asked
-    // for in it.
-    fun queue(text: String, params: List<SqlValue>): Queued {
-        let (p, values) = statement(text, params)
+    // Write the `Bind` and `Execute` of `p` with `values` into `out`, after
+    // the `Parse` and `Describe` that `statement` wrote the first time.
+    // Parameters whose type the server described are sent in the binary
+    // format when they are integers, booleans or times, and columns read
+    // that way are asked for in it.
+    fun bound(p: Prepared, values: List<SqlValue>): Queued {
         // Read once: each use of a field counts what it holds.
         let out = out
         let bind = out.count + 1
@@ -912,6 +1020,8 @@ class Prepared(internal key: String, internal name: String, internal count: Int)
     // to be written; and what follows them.
     internal let head: Bytes = bindHead(name)
     internal var tail: Bytes = bindTail([])
+    // Whether the server has said the types of its parameters.
+    internal var described = false
 
     internal fun kind(i: Int): Int = if i < parameters.count { parameters[i] } else { 0 }
 
@@ -922,6 +1032,7 @@ class Prepared(internal key: String, internal name: String, internal count: Int)
             all.add(f.int32())
         }
         parameters = all
+        described = true
     }
 
     // The columns that `f` describes, or none.
@@ -1007,10 +1118,41 @@ fun row(t: Transport, q: Queued): List<SqlValue> {
     return cells
 }
 
+// Whether a parameter of type `oid` is a time: `timestamptz`, `timestamp`.
+fun isTime(oid: Int): Bool = oid == 1184 or oid == 1114
+
+// Whether one of `values` is a whole number.
+fun hasInteger(values: List<SqlValue>): Bool {
+    for v in values {
+        match v {
+            SqlValue.Integer(_)  -> return true
+            SqlValue.Many(items) -> {
+                if hasInteger(items) {
+                    return true
+                }
+            }
+            else                 -> {
+            }
+        }
+    }
+    return false
+}
+
+// The microseconds after the first of January 2000 of the time `nanos`
+// after 1970, what is under one dropped: a time in the binary format.
+internal fun timeOf(nanos: Int): Int {
+    var micros = nanos / 1000
+    if micros * 1000 > nanos {
+        micros -= 1
+    }
+    return micros - 946684800000000
+}
+
 // Whether `v` is sent in the binary format of the parameter type `oid`
-// (bool, int2, int4, int8, oid), and not as text.
+// (bool, int2, int4, int8, oid; a whole number for a time, which is an
+// `Instant`, 24.6), and not as text.
 fun isBinary(v: SqlValue, oid: Int): Bool = match v {
-    SqlValue.Integer(n) -> oid == 20 or (oid == 23 and n >= -2147483648 and n <= 2147483647) or (oid == 21 and n >= -32768 and n <= 32767) or (oid == 26 and n >= 0 and n <= 4294967295)
+    SqlValue.Integer(n) -> oid == 20 or isTime(oid) or (oid == 23 and n >= -2147483648 and n <= 2147483647) or (oid == 21 and n >= -32768 and n <= 32767) or (oid == 26 and n >= 0 and n <= 4294967295)
     SqlValue.Boolean(_) -> oid == 16
     else                -> false
 }
@@ -1023,10 +1165,10 @@ fun parameter(out: ByteBuffer, v: SqlValue, oid: Int) {
             return
         }
         SqlValue.Integer(n) if isBinary(v, oid) -> {
-            let size = if oid == 20 { 8 } else if oid == 21 { 2 } else { 4 }
+            let size = if oid == 20 or isTime(oid) { 8 } else if oid == 21 { 2 } else { 4 }
             out.addU32(size, true)
             if size == 8 {
-                out.addI64(n, true)
+                out.addI64(if isTime(oid) { timeOf(n) } else { n }, true)
             } else if size == 4 {
                 out.addU32(n, true)
             } else {

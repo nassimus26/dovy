@@ -34,7 +34,7 @@ pub value StreamOptions(
     // The host clients are told to connect to; the listening host when
     // null (127.0.0.1 when listening on every interface).
     pub advertisedHost: String? = null,
-    // What clients are told is the cluster's name: the one it had before 0.6,
+    // What clients are told is the cluster's name: the one it had before 0.5.7,
     // since librdkafka warns of nodes that name different clusters.
     pub clusterId: String = "dovy-stream",
     // Create a topic a client asks the metadata of, as Kafka's

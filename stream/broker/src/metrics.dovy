@@ -169,7 +169,7 @@ internal fun brokerMetricsText(b: Broker, names: Bool = true): String {
     return out + underOldNames(out)
 }
 
-// The same metrics as `dovystream_...`, their names before 0.6, which
+// The same metrics as `dovystream_...`, their names before 0.5.7, which
 // dashboards and alerts still ask for.
 internal fun underOldNames(text: String): String {
     let old = StringBuilder()
