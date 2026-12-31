@@ -13,6 +13,7 @@ mod elements;
 pub(super) mod inferred;
 mod kinds;
 mod parts;
+mod ranges;
 mod stated;
 
 use stated::Counted;
@@ -1416,6 +1417,11 @@ impl Flow<'_, '_> {
             let given = self.opaque.given.get(&e).copied();
             self.meets_opaque(c, given, v.as_ref());
         }
+        // A `var` field or an element is no place: each time it is read, it
+        // has the condition of its type (32.5).
+        if v.is_none() && held.is_some() && matches!(self.ck.ty(e), Ty::Int(_)) {
+            v = Some(self.unnamed(e, self.ck.ty(e)));
+        }
         // A remainder is one of what the variable holds now.
         let kept = if let ExprKind::Local(l) = *self.ck.kind(e) { self.ck.kept_cond(l) } else { held };
         if let Some(v) = &v
@@ -1521,8 +1527,8 @@ impl Flow<'_, '_> {
                 self.st = self.meet(t.yes, t.no);
                 None
             }
-            ExprKind::Binary(op, a, b) => {
-                let mut v = self.values(&[a, b]);
+            ExprKind::Binary(op, x, y) => {
+                let mut v = self.values(&[x, y]);
                 let (b, a) = (v.pop()?, v.pop()?);
                 if ty == Ty::Str {
                     return Self::joined(op, a, b);
@@ -1530,7 +1536,7 @@ impl Flow<'_, '_> {
                 if !matches!(ty, Ty::Int(_)) {
                     return None;
                 }
-                self.arithmetic(e, op, a, b, ty)
+                self.arithmetic(e, op, (a, x), (b, y), ty)
             }
             ExprKind::Interp(parts) if self.tests.more() => self.interpolated(e, &parts),
             ExprKind::ListLit(items) => {
@@ -1662,6 +1668,8 @@ impl Flow<'_, '_> {
             ExprKind::Builtin(Builtin::Convert, args) if args.len() == 1 => {
                 let v = self.value(args[0]);
                 let (Ty::Int(to), Ty::Int(from)) = (ty, self.ck.ty(args[0])) else { return None };
+                // Whatever it is, it is a number of its type.
+                let v = v.or_else(|| ranges::is_narrow(from).then(|| self.unnamed(args[0], Ty::Int(from))));
                 // It fails unless the number fits.
                 if from.min() < to.min() || to.max() < from.max() {
                     let goal = v.as_ref().and_then(|v| self.between(v, to.min(), to.max()));
@@ -1768,20 +1776,27 @@ impl Flow<'_, '_> {
 
     /// What `a op b` gives, written at `e`, and whether it is proved not
     /// to fail.
-    fn arithmetic(&mut self, e: ExprId, op: BinOp, a: Option<Linear>, b: Option<Linear>, ty: Ty) -> Option<Linear> {
+    fn arithmetic(
+        &mut self,
+        e: ExprId,
+        op: BinOp,
+        (a, x): (Option<Linear>, ExprId),
+        (b, y): (Option<Linear>, ExprId),
+        ty: Ty,
+    ) -> Option<Linear> {
         let Ty::Int(t) = ty else { return None };
-        match op {
-            BinOp::Add | BinOp::Sub | BinOp::Mul => {
-                let v = a.zip(b).and_then(|(a, b)| self.sum(op, a, b, ty));
-                self.fits(e, v.as_ref(), t);
-                v
-            }
-            BinOp::Div | BinOp::Rem => {
-                self.divides(e, op, a.as_ref(), b.as_ref(), t);
-                self.sum(op, a?, b?, ty)
-            }
-            _ => None,
+        let adds = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul);
+        if matches!(op, BinOp::Div | BinOp::Rem) {
+            self.divides(e, op, a.as_ref(), b.as_ref(), t);
         }
+        let mut v = a.clone().zip(b.clone()).and_then(|(a, b)| self.sum(op, a, b, ty));
+        if v.is_none() {
+            v = self.ranged(e, op, (a.as_ref(), x), (b.as_ref(), y), t);
+        }
+        if adds {
+            self.fits(e, v.as_ref(), t);
+        }
+        v
     }
 
     /// The result `v` of the operation `e` fits its type `t`.
@@ -1993,7 +2008,7 @@ impl Flow<'_, '_> {
                 let mut v = self.values(&[target, value]);
                 let (b, a) = (v.pop().flatten(), v.pop().flatten());
                 let v = match ty {
-                    Ty::Int(_) => self.arithmetic(target, op, a, b, ty),
+                    Ty::Int(_) => self.arithmetic(target, op, (a, target), (b, value), ty),
                     Ty::Str => Self::joined(op, a, b),
                     _ => None,
                 };
@@ -2412,7 +2427,11 @@ impl Flow<'_, '_> {
     /// `var` field of a class: what its type says, and nothing more.
     fn count_at(&mut self, e: ExprId) -> Option<Linear> {
         let at = self.count_of(e);
-        let held = self.ck.held_cond(e);
+        let held = self.ck.held_cond(e).or_else(|| match self.ck.kind(e) {
+            // So does what a call or a constant gives.
+            ExprKind::Call { func, .. } => self.ck.cx.hir.ret_conds.get(func).copied(),
+            _ => None,
+        });
         at.or_else(|| held.map(|_| self.unnamed(e, self.ck.ty(e))))
     }
 

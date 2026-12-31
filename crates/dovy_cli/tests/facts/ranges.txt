@@ -1,0 +1,94 @@
+$ dovy check ranges.dovy --facts
+ranges.dovy
+  PARTS
+    13  proved   [1, 2, 3]: Three                   known while compiling
+  Image.shift$default
+    15  proved   0: Offset                          known while compiling
+  Image.place
+    16  proved   (y * width + x) * 4                0 <= x (line 16), x <= 65535 (line 16)
+    16  proved   y * width                          known while compiling
+    16  proved   y * width + x                      0 <= x (line 16), x <= 65535 (line 16)
+  Image.total
+    22  proved   (y * width + x) * 4                0 <= the start (line 21), the end <= width (line 21), the start <= x (line 21), x < the end (line 21)
+    22  proved   y * width                          known while compiling
+    22  proved   y * width + x                      the end <= width (line 21), x < the end (line 21)
+  Image.moved
+    29  proved   shift * 3                          -100 <= shift (line 29), shift <= 100 (line 29)
+    29  proved   shift * 3 - 7                      -100 <= shift (line 29), shift <= 100 (line 29)
+  blended
+    34  proved   Int(a) * by                        known while compiling
+    34  proved   Int(a) * by + Int(b) * (255 - ...  known while compiling
+    34  proved   Int(b) * (255 - by)                known while compiling
+    34  proved   255 - by                           alpha <= by (line 33)
+    35  checked  u8((mixed + 127) / 255)            needs (mixed + 127) / 255 <= 255; known: mixed + 127 == 255 * ((mixed + 127) / 255) + (mixed + 127) % 255 (line 35)
+    35  proved   mixed + 127                        mixed <= Int(a) * by + Int(b) * (255 - by) (line 34)
+  signs
+    39  proved   a * b                              known while compiling
+    40  proved   p + 10000                          p <= a * b (line 39)
+    40  checked  u8(p + 10000)                      needs p <= -9745; known: p == a * b (line 39)
+    40  proved   p + 10000                          p <= a * b (line 39)
+  turned
+    47  proved   xs[i % xs.count]                   i % xs.count < xs.count (line 47)
+    47  checked  xs[i % xs.count] + xs[(i + 1) ...  needs a result that fits the type
+    47  proved   i % xs.count                       xs.count != 0 (line 44)
+    47  proved   xs[(i + 1) % xs.count]             (i + 1) % xs.count < xs.count (line 47)
+    47  proved   (i + 1) % xs.count                 xs.count != 0 (line 44)
+    47  proved   i + 1                              0 <= i (line 43), i <= 65535 (line 43)
+  shared
+    50  proved   n / by                             1 <= by (line 50)
+    50  proved   n / by: Side                       known while compiling
+  left
+    52  proved   n % by                             1 <= by (line 52)
+    52  proved   n % by: Offset                     known while compiling
+  masked
+    54  proved   u8(n & 255)                        known while compiling
+  packed
+    56  checked  b[0]                               needs 0 <= 0 and 1 <= b.count
+    56  checked  b[1]                               needs -1 <= 0 and 2 <= b.count; known: 1 <= b.count (line 56)
+  high
+    58  proved   u8(n >> 24)                        known while compiling
+  summed
+    60  proved   sides[0]                           2 <= sides.count (line 60)
+    60  proved   sides[0] * sides[1]                known while compiling
+    60  proved   sides[0] * sides[1] + 1            known while compiling
+    60  proved   sides[1]                           2 <= sides.count (line 60)
+  last
+    62  proved   PARTS[2]                           3 <= PARTS.count (line 62)
+  open
+    65  checked  a * b                              needs a result that fits the type
+  byZero
+    67  checked  a / b                              needs b != 0; known: 0 <= a (line 67), a <= 65535 (line 67), 0 <= b (line 67), b <= 65535 (line 67)
+  negative
+    69  checked  u8(n % by)                         needs 0 <= n % by; known: n % by < by (line 69)
+    69  proved   n % by                             1 <= by (line 69)
+  cut
+    71  checked  u8(n >> 4)                         needs 0 <= n >> 4 and n >> 4 <= 255
+  grown
+    73  proved   u64(a)                             0 <= a (line 73), a <= 65535 (line 73)
+    73  checked  u64(a) * b                         needs a result that fits the type
+  past
+    75  checked  xs[i % by]                         needs 0 <= i % by and i % by < xs.count; known: xs.count == 3 (line 75), i % by < by (line 75), i % by <= i (line 75)
+    75  proved   i % by                             1 <= by (line 75)
+  main
+    78  proved   4: Side                            known while compiling
+    78  proved   3: Side                            known while compiling
+    79  proved   -100: Offset                       known while compiling
+    80  proved   1: Side                            known while compiling
+    80  proved   2: Side                            known while compiling
+    81  proved   -100: Offset                       known while compiling
+    81  proved   100: Offset                        known while compiling
+    81  proved   5: Side                            known while compiling
+    81  proved   9: Side                            known while compiling
+    81  proved   2: Way                             known while compiling
+    81  proved   -9: Offset                         known while compiling
+    81  proved   4: Way                             known while compiling
+    82  proved   3: Side                            known while compiling
+    82  proved   4: Side                            known while compiling
+    82  proved   7: Side                            known while compiling
+    82  proved   2: Side                            known while compiling
+    83  proved   4: Way                             known while compiling
+    83  proved   2: Side                            known while compiling
+    83  proved   [1, 2, 3]: Three                   known while compiling
+    83  proved   9: Side                            known while compiling
+    83  proved   8: Way                             known while compiling
+1 file: 69 conditions, 58 proved, 11 checked

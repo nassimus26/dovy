@@ -483,10 +483,10 @@ impl Near {
     }
 
     /// `parts` are no sums. The operation `e` is read all the same when one
-    /// has a field whose type has a condition, which is known wherever the
-    /// field is read.
+    /// has a field, an element or a call whose type has a condition, which is
+    /// known wherever it is read.
     fn held(&mut self, ck: &BodyCk, e: ExprId, parts: &[ExprId]) {
-        if !ck.cx.hir.field_conds {
+        if ck.cx.hir.conds.is_empty() {
             return;
         }
         let (mut todo, mut of, mut held) = (parts.to_vec(), Vec::new(), false);
@@ -494,8 +494,10 @@ impl Near {
             match ck.kind(p) {
                 ExprKind::Local(l) => of.push(*l),
                 ExprKind::Field { .. } => held |= ck.assigned_cond(p).is_some(),
+                ExprKind::Call { func, .. } => held |= ck.cx.hir.ret_conds.contains_key(func),
                 _ => {}
             }
+            held |= ck.known_of.contains_key(&p);
             todo.extend(children(&ck.body, p));
         }
         if held {
@@ -832,6 +834,12 @@ fn reads(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) -> bool {
             None => false,
         },
         ExprKind::Unary(UnOp::Neg, a) => reads(ck, *a, out),
+        // `n & 255` is known whatever `n` is.
+        ExprKind::Binary(BinOp::BitAnd, a, b) if int => {
+            reads(ck, *a, out);
+            reads(ck, *b, out);
+            true
+        }
         ExprKind::Binary(_, a, b) => (int || ty == Ty::Str) && reads(ck, *a, out) && reads(ck, *b, out),
         ExprKind::Interp(parts) => {
             for p in parts {
@@ -872,7 +880,11 @@ fn reads(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) -> bool {
         ExprKind::Builtin(Builtin::ByteCount, args) => {
             args.first().is_some_and(|a| ck.ty(*a) == Ty::Str && reads(ck, *a, out))
         }
-        ExprKind::Builtin(Builtin::Convert, args) => args.len() == 1 && reads(ck, args[0], out),
+        // The type of what is converted says what it can be.
+        ExprKind::Builtin(Builtin::Convert, args) => {
+            args.len() == 1
+                && (reads(ck, args[0], out) || matches!(ck.ty(args[0]), Ty::Int(t) if super::ranges::is_narrow(t)))
+        }
         ExprKind::Block { tail: Some(tail), .. } => reads(ck, *tail, out),
         _ => false,
     }

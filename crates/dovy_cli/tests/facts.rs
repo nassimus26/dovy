@@ -38,6 +38,12 @@ fn a_result_with_a_condition_is_known_where_it_is_used() {
     listed("results", &[&[]]);
 }
 
+/// The ends of what `y * width`, `i % n` or `n & 255` gives.
+#[test]
+fn an_operation_on_two_bounded_values_is_bounded() {
+    listed("ranges", &[&[]]);
+}
+
 /// The places of `Simd.load` and `store`, proved or checked (32.9).
 #[test]
 fn the_places_of_vectors_are_listed() {
