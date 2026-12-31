@@ -76,7 +76,15 @@ impl Read<'_> {
 fn divided<'n>(reads: &[(LocalId, bool)], c: &'n Clause) -> Vec<Read<'n>> {
     let from = |(&(local, whole), n): (&(LocalId, bool), &'n Named)| {
         let path: &[usize] = if whole { &[] } else { &n.path };
-        Read { local, path, asks: if whole { Asks::Itself } else { n.asks }, ty: n.ty, part: n.part, sum: None, counts: n.asks == Asks::Count }
+        Read {
+            local,
+            path,
+            asks: if whole { Asks::Itself } else { n.asks },
+            ty: n.ty,
+            part: n.part,
+            sum: None,
+            counts: n.asks == Asks::Count,
+        }
     };
     let mut out: Vec<Read> = reads.iter().zip(&c.named).map(from).collect();
     // The second place of each name is read by the first.
@@ -554,7 +562,15 @@ impl BodyCk<'_> {
         let mut stmts = Vec::new();
         for (n, local) in std::mem::take(&mut self.olds) {
             let Some(from) = n.param.map(|i| self.named_params()[i]) else { continue };
-            let read = Read { local: from, path: &n.path, asks: n.asks, ty: n.ty, part: None, sum: None, counts: n.asks == Asks::Count };
+            let read = Read {
+                local: from,
+                path: &n.path,
+                asks: n.asks,
+                ty: n.ty,
+                part: None,
+                sum: None,
+                counts: n.asks == Asks::Count,
+            };
             let read = self.read_named(&[read], 0, range);
             stmts.push(Stmt::Let { local, init: Some(read) });
         }
@@ -696,7 +712,15 @@ impl BodyCk<'_> {
         }
         let mut reads: Vec<Read> = Vec::new();
         for n in &names {
-            reads.push(Read { local: tmp, path: &n.path, asks: n.asks, ty: n.ty, part: None, sum: None, counts: n.asks == Asks::Count });
+            reads.push(Read {
+                local: tmp,
+                path: &n.path,
+                asks: n.asks,
+                ty: n.ty,
+                part: None,
+                sum: None,
+                counts: n.asks == Asks::Count,
+            });
         }
         self.shown_names(text, &names, &reads, range)
     }
