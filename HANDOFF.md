@@ -5584,8 +5584,9 @@ after them" (`passing_test.dovy`; thousands of small transactions). They make
 `selfhost_test` fail there, at `core`; the rest of it passes with that project
 left out.
 
-The Done figure of 5.4, 85%, is more than the weighted average of its rows
-(about 74%): the weights need setting again, with one for the several-GPUs row.
+The Done figure of 5.4 is 86%, the weighted average of the rows of its two
+tables: 74% for the first (weights of 100%), 98% for the bindings of data
+science libraries (another 100%). The several-GPUs row still has no weight.
 
 ## Deploying dovy.cc
 
