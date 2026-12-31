@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+# Stands in for the linker of `dovy build`: with $RT set, links that runtime library instead of the embedded one.
+import os, sys
+args = sys.argv[1:]
+rt = os.environ.get("RT")
+if os.environ.get("ABL_LOG"): open(os.environ["ABL_LOG"], "a").write("LINK " + " ".join(args) + "\n")
+if rt:
+    args = [rt if a.endswith(".a") and "runtime" in os.path.basename(a) else a for a in args]
+os.execvp("cc", ["cc"] + args)

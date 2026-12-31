@@ -1,0 +1,16 @@
+inventory apps/inventory 375000
+parcels apps/parcels 25000
+richards apps/richards 250
+deltablue apps/deltablue 3750
+havlak apps/havlak 250
+cd apps/cd 3
+json apps/json 12500
+logs apps/logs 62500
+hashmap general/hashmap 250000
+knucleotide general/knucleotide 125000
+words general/words 62500
+levenshtein general/levenshtein 200
+format general/format 125000
+append general/append 250000
+binary-trees general/binary_trees 15
+graph apps/graph 37500

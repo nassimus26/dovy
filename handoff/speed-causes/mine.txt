@@ -1,0 +1,12 @@
+binary-trees general/binary_trees 15
+graph apps/graph 37500
+sort general/sort 125000
+simd-clamp numeric/simd_clamp 250000
+matmul general/matmul 200
+list collections/list 2500000
+pipeline general/pipeline 125000
+spectral-norm general/spectral_norm 800
+saxpy autovec/saxpy 250000
+simd-dot numeric/simd_dot 250000
+stencil general/stencil 400
+nbody general/nbody 600000
