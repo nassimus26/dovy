@@ -2611,7 +2611,7 @@ fn emit(
     let mut libs = link_libs(unit)?;
     // A hot program (30.8) gives the patches it loads its symbols.
     if !release && hot::applies(unit) {
-        libs.push(if hot::windows() { "-Wl,--export-all-symbols" } else { "-rdynamic" }.into());
+        libs.push(hot::exporting(&obj_path, &runtime)?);
     }
     timings::time("link", || link::link(&obj_path, &[], &runtime, exe, targets::current(), &libs, recording))
         .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?;

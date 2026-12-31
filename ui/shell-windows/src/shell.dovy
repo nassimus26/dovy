@@ -237,6 +237,9 @@ pub class AppWindow(internal var ui: Window) {
     /// Handles every message waiting, then draws if anything changed.
     /// Returns false once the window is closed.
     pub fun pump(): Bool {
+        // Live reload (30.8): a patch from `dovy run --watch`, loaded
+        // between two frames.
+        let _ = ui.takePatches()
         self.takeMessages()
         unsafe {
             while open and Int(PeekMessageW(msg, null, 0, 0, PM_REMOVE)) != 0 {
@@ -311,7 +314,9 @@ pub class AppWindow(internal var ui: Window) {
             return
         }
         unsafe {
-            MsgWaitForMultipleObjects(0, null, 0, u32((d.nanos + 999999) / 1000000), QS_ALLINPUT)
+            // A watched window looks for patches while it waits.
+            let most = if ui.hotWatched and d > 200ms then 200ms else d
+            MsgWaitForMultipleObjects(0, null, 0, u32((most.nanos + 999999) / 1000000), QS_ALLINPUT)
         }
     }
 

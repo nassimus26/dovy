@@ -177,6 +177,25 @@ pub class Toolchain(pub triple: String) {
         if triple.contains("linux") {
             return ["-lpthread", "-ldl", "-lm"]
         }
+        if triple.contains("windows-msvc") {
+            // The C runtime the Dovy runtime is built for is the DLL's, not
+            // the static one that clang names by itself.
+            return [
+                "-nostdlib",
+                "-lkernel32",
+                "-lmsvcrt",
+                "-lucrt",
+                "-lvcruntime",
+                "-llegacy_stdio_definitions",
+                "-lws2_32",
+                "-luserenv",
+                "-lntdll",
+                "-lbcrypt",
+                "-ladvapi32",
+                "-lsynchronization",
+                "-lwinmm",
+            ]
+        }
         return []
     }
 
