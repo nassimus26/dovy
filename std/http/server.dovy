@@ -366,11 +366,7 @@ internal class Wire(stream: Connection, internal limit: Int) {
         }
         var out = List<u8>()
         out.reserve(n)
-        var j = at
-        while j < at + n {
-            out.add(pending[j])
-            j += 1
-        }
+        out.__appendBytes(pending, at, at + n)
         at += n
         return Ok(Bytes(out))
     }
@@ -488,24 +484,7 @@ internal class Wire(stream: Connection, internal limit: Int) {
 // 5.6.2): no space, as before the colon, where another reader may see
 // another header.
 internal fun isToken(line: String, end: Int): Bool {
-    if end <= 0 {
-        return false
-    }
-    for i in 0..<end {
-        if not isTokenByte(line.__byte(i)) {
-            return false
-        }
-    }
-    return true
-}
-
-fun isTokenByte(b: Int): Bool {
-    // Letters and the dash first: nearly all are.
-    if ((b | 0x20) >= 0x61 and (b | 0x20) <= 0x7A) or b == 0x2D {
-        return true
-    }
-    let mark = b == 0x2E or b == 0x5F or b == 0x21 or (b >= 0x23 and b <= 0x27) or b == 0x2A or b == 0x2B or b == 0x5E or b == 0x60 or b == 0x7C or b == 0x7E
-    return mark or (b >= 0x30 and b <= 0x39)
+    return end > 0 and line.__tokenEnd(0) >= end
 }
 
 internal fun parseHex(text: String): Int {
@@ -534,8 +513,8 @@ internal fun readRequest(wire: Wire): Result<Request?, HttpError> {
 }
 
 // The first line and headers of a request, with its body still to come.
-// `isPlain`: it is of HTTP/1.1, has no body, and says nothing of its
-// connection but that it is kept.
+// `isPlain`: it is of HTTP/1.1, has no body or one whose `length` it says,
+// and says nothing of its connection but that it is kept.
 internal class Head(
     method: String,
     path: String,
@@ -544,10 +523,13 @@ internal class Head(
     version: String,
     internal isPlain: Bool,
     internal bytes: Int = 0,
+    internal length: Int = 0,
 ) : Asked() {
-    // The request, without its body: it is made when it is handed on, as an
+    internal var body: Bytes = Bytes.empty()
+
+    // The request, with the body read so far, if any: it is made when it is handed on, as an
     // object that held the room for a certificate too would be a large one.
-    internal override fun request(): Request = Request(method, path, query, headers, version = version)
+    internal override fun request(): Request = Request(method, path, query, headers, body, version = version)
 
     internal fun asksHead(): Bool = method == "HEAD"
 }
@@ -634,14 +616,13 @@ internal fun parsedHead(text: String): Head? {
     }
     let method = methodOf(text, a)
     if method != "GET" and method != "POST" {
-        for i in 0..<a {
-            if not isTokenByte(text.__byte(i)) {
-                return null
-            }
+        if text.__tokenEnd(0) < a {
+            return null
         }
     }
     var plain = minor == 0x31
     var hosts = 0
+    var length = -1
     var entries: List<Header> = []
     while true {
         if at >= n {
@@ -656,10 +637,7 @@ internal fun parsedHead(text: String): Head? {
             break
         }
         // The name, a colon, and the value without the spaces around it.
-        var colon = at
-        while colon < n and isTokenByte(text.__byte(colon)) {
-            colon += 1
-        }
+        let colon = text.__tokenEnd(at)
         if colon == at or colon >= n or text.__byte(colon) != 0x3A or entries.count >= MAX_HEADERS {
             return null
         }
@@ -668,14 +646,7 @@ internal fun parsedHead(text: String): Head? {
             from += 1
         }
         // Other bytes are cut or refused elsewhere.
-        var end = from
-        while end < n {
-            let c = text.__byte(end)
-            if c < 0x20 or c > 0x7E {
-                break
-            }
-            end += 1
-        }
+        let end = text.__printableEnd(from)
         var until = end
         while until > from and text.__byte(until - 1) == 0x20 {
             until -= 1
@@ -693,7 +664,10 @@ internal fun parsedHead(text: String): Head? {
                 plain = plain and sameName(header.value, "keep-alive")
             }
             14 if sameName(header.name, "Content-Length") -> {
-                plain = false
+                // One, of digits alone; anything else is looked at apart.
+                plain = plain and length < 0
+                length = digitsOf(header.value)
+                plain = plain and length >= 0
             }
             17 if sameName(header.name, "Transfer-Encoding") -> {
                 plain = false
@@ -716,6 +690,7 @@ internal fun parsedHead(text: String): Head? {
         if minor == 0x31 { "HTTP/1.1" } else { "HTTP/1.0" },
         plain and hosts <= 1,
         at,
+        max(length, 0),
     )
 }
 
@@ -1733,9 +1708,21 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
                 break
             }
         } ?? break
-        // Without a body, on a connection that goes on, for routes that give
-        // whole answers: as most are.
+        // On a connection that goes on, for routes that take whole requests
+        // and give whole answers: as most are.
         if read.isPlain and isSimple {
+            if read.length > 0 {
+                wire.watch = watch
+                let body = wire.take(read.length)
+                wire.watch = null
+                match body {
+                    Ok(body) -> { read.body = body }
+                    Err(e) -> {
+                        refuseRequest(conn, e)
+                        break
+                    }
+                }
+            }
             watch?.answering()
             let asked: Asked = if conn.isSecure { Whole(read.request().copy(clientCertificate = conn.client())) } else { read }
             let response = answering.answer(asked, body)

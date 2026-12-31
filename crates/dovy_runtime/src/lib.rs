@@ -3230,6 +3230,10 @@ pub unsafe extern "C" fn dovy_rt_str_find(s: *const Str, needle: *const Str, fro
 pub unsafe extern "C" fn dovy_rt_str_ascii_state(s: *const Str, which: i64) -> i64 {
     // SAFETY: guaranteed by the caller.
     let s = unsafe { &*s };
+    if !(0..16).contains(&which) {
+        // SAFETY: guaranteed by the caller.
+        return run_end(unsafe { s.bytes() }, which);
+    }
     // One pass, eight bytes at a time: every byte's top bit, and whether
     // a letter of the case to change is among them.
     let first = if which == 0 { b'a' } else { b'A' };
@@ -3252,6 +3256,50 @@ pub unsafe extern "C" fn dovy_rt_str_ascii_state(s: *const Str, which: i64) -> i
         2
     }
 }
+
+/// Where the run of bytes that `which` names ends: from 16 on, of those
+/// from 0x20 to 0x7E, from byte `which - 16` on; below zero, of those of an
+/// HTTP token, from byte `-1 - which` on.
+fn run_end(t: &[u8], which: i64) -> i64 {
+    if which < 0 {
+        let from = ((-1 - which) as usize).min(t.len());
+        return (from + t[from..].iter().position(|b| !TOKEN[*b as usize]).unwrap_or(t.len() - from)) as i64;
+    }
+    let from = ((which - 16) as usize).min(t.len());
+    let mut at = from;
+    let (words, _) = t[from..].as_chunks::<8>();
+    for w in words {
+        // The top bit of a byte below 0x20, or above 0x7E; what a byte
+        // borrows or carries reaches only those after it.
+        let w = u64::from_le_bytes(*w);
+        let other = (w.wrapping_sub(0x2020_2020_2020_2020) | w.wrapping_add(0x0101_0101_0101_0101) | w) & TOPS;
+        if other != 0 {
+            return at as i64 + i64::from(other.trailing_zeros() / 8);
+        }
+        at += 8;
+    }
+    while at < t.len() && (0x20..0x7F).contains(&t[at]) {
+        at += 1;
+    }
+    at as i64
+}
+
+/// The bytes of a token (RFC 9110, 5.6.2).
+static TOKEN: [bool; 256] = {
+    let mut is = [false; 256];
+    let mut b = 0;
+    while b < 128 {
+        is[b] = (b as u8).is_ascii_alphanumeric();
+        b += 1;
+    }
+    let marks = b"!#$%&'*+-.^_`|~";
+    let mut i = 0;
+    while i < marks.len() {
+        is[marks[i] as usize] = true;
+        i += 1;
+    }
+    is
+};
 
 /// The top bit of each byte of a word.
 const TOPS: u64 = 0x8080_8080_8080_8080;

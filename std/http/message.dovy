@@ -39,7 +39,8 @@ pub value Header(pub name: String, pub value: String)
 // True when `text` can be written on one header line: no carriage return,
 // line feed or NUL.
 internal fun isOneLine(text: String): Bool {
-    for i in 0..<text.byteCount {
+    // Nearly all are only of bytes that can be printed.
+    for i in text.__printableEnd(0)..<text.byteCount {
         let b = text.__byte(i)
         if b == 13 or b == 10 or b == 0 {
             return false
@@ -126,15 +127,16 @@ internal fun sameName(a: String, b: String): Bool {
     }
     var i = 0
     while i < a.byteCount {
-        if lowerByte(a.__byte(i)) != lowerByte(b.__byte(i)) {
+        let x = a.__byte(i)
+        let y = b.__byte(i)
+        // Two letters that differ by their case alone differ by one bit.
+        if x != y and ((x | 0x20) != (y | 0x20) or (x | 0x20) < 0x61 or (x | 0x20) > 0x7A) {
             return false
         }
         i += 1
     }
     return true
 }
-
-internal fun lowerByte(b: Int): Int = if b >= 0x41 and b <= 0x5A { b + 32 } else { b }
 
 // A request: its method, path and query, headers and body; `params` holds
 // the parts of the path a route named, such as `id` in `/todos/{id}`.

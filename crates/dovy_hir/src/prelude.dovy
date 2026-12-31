@@ -9631,7 +9631,19 @@ pub fun String.__hasAt(part: String, at: Int): Int = intrinsic()
 /// What changing the case of the text takes (`which`: 0 upper, otherwise
 /// lower): 0 when a byte is not ASCII, so that the tables decide; 1 when
 /// all are ASCII and a letter changes; 2 when all are and none does.
+/// From 16 on, `which` asks something else: where the run of bytes from
+/// 0x20 to 0x7E that starts at byte `which - 16` ends; below zero, where the
+/// run of bytes of an HTTP token (RFC 9110, 5.6.2) that starts at byte
+/// `-1 - which` does (`__printableEnd`, `__tokenEnd`).
 pub fun String.__asciiState(which: Int): Int = intrinsic()
+
+/// Where the bytes that can be printed, or are a space, end: from byte
+/// `from` on, which is not below zero.
+pub fun String.__printableEnd(from: Int): Int = __asciiState(from + 16)
+
+/// Where the letters, digits and marks of an HTTP token end, from byte
+/// `from` on, which is not below zero.
+pub fun String.__tokenEnd(from: Int): Int = __asciiState(-1 - from)
 
 /// The text, all ASCII, with its letters in the other case (`which` as
 /// above).
