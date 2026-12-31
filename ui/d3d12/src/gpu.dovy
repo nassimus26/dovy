@@ -28,6 +28,66 @@ internal type FnSerializeRoot = @Convention(C) (Ptr<u8>?, u32, Ptr<u8>?, Ptr<u8>
 internal type FnCompile = @Convention(C) (Ptr<u8>?, u64, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, u32, u32, Ptr<u8>?, Ptr<u8>?) -> i32
 internal type FnCreateFactory = @Convention(C) (u32, Ptr<u8>?, Ptr<u8>?) -> i32
 
+// The device and the DXGI factory every window draws with, held while one
+// does: a second window opens faster, and Wine starts its OpenGL once.
+// Windows itself has one device per adapter, whoever asks.
+internal shared class Common {
+    var device: Com? = null
+    var factory: Com? = null
+    var users: Int = 0
+
+    // The device, with one more user of it; made by `make` when no window
+    // has one, or when the GPU was reset or taken away since.
+    internal fun take(make: () -> Result<Com, D3dError>): Result<Com, D3dError> {
+        let had = device
+        if had != null and removed(had) {
+            self.drop()
+        }
+        let d = device ?? make()?
+        device = d
+        users += 1
+        addRef(d)
+        return Ok(d)
+    }
+
+    // The DXGI factory, made by `make` the first time.
+    internal fun dxgi(make: () -> Result<Com, D3dError>): Result<Com, D3dError> {
+        let f = factory ?? make()?
+        factory = f
+        return Ok(f)
+    }
+
+    // A user of the device is gone; the last lets go of both.
+    internal fun leave() {
+        users -= 1
+        if users <= 0 {
+            self.drop()
+        }
+    }
+
+    fun drop() {
+        release(factory)
+        release(device)
+        factory = null
+        device = null
+    }
+}
+
+internal lazy let common: Common = Common()
+
+// Whether the GPU behind `device` was reset or taken away.
+internal fun removed(device: Com): Bool = unsafe {
+    let m = method(device, DEVICE_GET_REMOVED_REASON).cast<FnHr>().read()
+    m(device) != 0
+}
+
+internal fun addRef(o: Com) {
+    unsafe {
+        let m = method(o, 1).cast<FnHr>().read()
+        m(o)
+    }
+}
+
 /// A Direct3D 12 device ready to draw Dovy-UI frames.
 pub class Gpu {
     internal var device: Com? = null
@@ -73,9 +133,16 @@ pub class Gpu {
         let out = Raw(8)
         let iid = iidDevice()
         let make = unsafe { create.cast<FnCreateDevice>().read() }
-        // Feature level 11.0.
-        check("D3D12CreateDevice", unsafe { make(null, 0xb000, iid.at, out.at) })?
-        let d = out.readPtr(0) ?? return Err(D3dError("D3D12CreateDevice gave no device", -1))
+        let d = common.take {
+            // Feature level 11.0.
+            match check("D3D12CreateDevice", unsafe { make(null, 0xb000, iid.at, out.at) }) {
+                Ok(_) -> {
+                    let made = out.readPtr(0)
+                    if made == null then Err(D3dError("D3D12CreateDevice gave no device", -1)) else Ok(made)
+                }
+                Err(e) -> Err(e)
+            }
+        }?
         g.device = d
         let qd = Raw(16)
         let qi = iidCommandQueue()
@@ -338,6 +405,9 @@ pub class Gpu {
 
     /// Lets go of the device, once the GPU is done.
     pub fun close() {
+        if device == null {
+            return
+        }
         self.idle()
         for a in allocators {
             release(a)
@@ -351,5 +421,23 @@ pub class Gpu {
         fence = null
         queue = null
         device = null
+        common.leave()
+    }
+
+    // The process's DXGI factory.
+    internal fun factory(): Result<Com, D3dError> {
+        let create = createFactory ?? return Err(D3dError("no dxgi.dll", -1))
+        return common.dxgi {
+            let out = Raw(8)
+            let id = iidFactory4()
+            let made = check("CreateDXGIFactory2", unsafe { create(0, id.at, out.at) })
+            let f = out.readPtr(0)
+            out.release()
+            id.release()
+            match made {
+                Ok(_) -> if f == null then Err(D3dError("no DXGI factory", -1)) else Ok(f)
+                Err(e) -> Err(e)
+            }
+        }
     }
 }
