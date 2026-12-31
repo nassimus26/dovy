@@ -301,16 +301,14 @@ internal fun bytesOf(bits: u64): Simd<u8, 8> = Simd.of([
     u8.wrapping(bits >> 56),
 ])
 
-// Adds `n` bits, 32 at most.
+// Adds `n` bits, 32 at most, where there is room for eight bytes.
 fun addBits(out: inout List<u8>, w: Writer, value: Int, n: Int) {
-    w.bits = w.bits | (u64(value) << u64(w.held))
-    w.held += n
-    while w.held >= 8 {
-        out[w.to] = u8.wrapping(w.bits)
-        w.to += 1
-        w.bits = w.bits >> 8
-        w.held -= 8
-    }
+    let bits = w.bits | (u64.wrapping(value) << u64.wrapping(w.held % 64))
+    let held = w.held + n
+    out.store(w.to, bytesOf(bits))
+    w.to += held / 8
+    w.bits = bits >> u64.wrapping(held / 8 * 8 % 64)
+    w.held = held % 8
 }
 
 // Room for `n` more bits and the eight bytes a word may write past them, and
@@ -322,6 +320,9 @@ fun room(out: inout List<u8>, w: Writer, n: Int) {
     }
 }
 
+// Where the codes of the lengths of codes stand.
+const KIND_CODES: Int = 320
+
 // Writes the block `from..<to` of `data`, which `steps` describe, as the
 // kind of block that is shortest.
 internal fun writeBlock(data: List<u8>, from: Int, to: Int, last: Bool, tokens: Tokens, count: Int, lits: List<Int>, dists: List<Int>, out: inout List<u8>, w: Writer) {
@@ -330,94 +331,95 @@ internal fun writeBlock(data: List<u8>, from: Int, to: Int, last: Bool, tokens: 
     let extras = LENGTH_EXTRA
     let bases = LENGTH_BASE
     let farExtras = DIST_EXTRA
-    let farBases = DIST_BASE
-    var sizes: List<u8> = []
-    var words: List<Int> = []
-    var distSizes: List<u8> = []
-    var distWords: List<Int> = []
-    sizes.__addCopies(u8(0), 288)
-    words.__addCopies(0, 288)
-    distSizes.__addCopies(u8(0), 32)
-    distWords.__addCopies(0, 32)
-    makeCode(lits, 286, 14, &sizes, &words)
-    makeCode(dists, 30, 15, &distSizes, &distWords)
-    // The lengths of the codes, with their repeats, and their own code.
+    var desk: Desk = noDesk()
+    var codes: CodeList = noCodes()
+    makeCode(lits, 286, 14, 0, &codes, &desk)
+    // The codes of the distances come right after those of the literals and
+    // lengths, and then those of the lengths of codes.
     var litCount = 286
-    while sizes[litCount - 1] == 0 and litCount > 257 {
+    while litCount > 257 and codes[litCount - 1] == 0 {
         litCount -= 1
     }
+    makeCode(dists, 30, 15, litCount, &codes, &desk)
     var distCount = 30
-    while distCount > 1 and distSizes[distCount - 1] == 0 {
+    while distCount > 1 and codes[litCount + distCount - 1] == 0 {
         distCount -= 1
     }
-    var all = sizes
-    all.__addCopies(u8(0), 32)
-    all.__setRun(litCount, distSizes, 0, distCount)
+    // The lengths of the codes, with their repeats. Each item: its symbol, and
+    // its extra bits from bit 8 on.
     let allCount = litCount + distCount
     var kinds: List<Int> = []
-    kinds.__addCopies(0, 19)
-    // Each item: its symbol, and its extra bits from bit 8.
+    kinds.__addCopies(0, 32)
     var items: List<Int> = []
+    items.__addUnset(512, 0)
+    var itemCount = 0
     var i = 0
     while i < allCount {
-        let v = Int(all[i])
+        let v = Int(codes[i] >> 16) % 32
         var n = 1
-        while i + n < allCount and Int(all[i + n]) == v {
+        while i + n < allCount and Int(codes[i + n] >> 16) == v {
             n += 1
         }
         i += n
         if v == 0 {
             while n >= 11 {
-                let k = min(n, 138)
-                items.add(18 | ((k - 11) << 8))
+                let k = lower(n, 138)
+                items[itemCount % 512] = 18 | ((k - 11) << 8)
+                itemCount += 1
                 kinds[18] += 1
                 n -= k
             }
             if n >= 3 {
-                items.add(17 | ((n - 3) << 8))
+                items[itemCount % 512] = 17 | ((n - 3) << 8)
+                itemCount += 1
                 kinds[17] += 1
                 n = 0
             }
         } else if n >= 4 {
-            items.add(v)
+            items[itemCount % 512] = v
+            itemCount += 1
             kinds[v] += 1
             n -= 1
             while n >= 3 {
-                let k = min(n, 6)
-                items.add(16 | ((k - 3) << 8))
+                let k = lower(n, 6)
+                items[itemCount % 512] = 16 | ((k - 3) << 8)
+                itemCount += 1
                 kinds[16] += 1
                 n -= k
             }
         }
         for _ in 0..<n {
-            items.add(v)
+            items[itemCount % 512] = v
+            itemCount += 1
             kinds[v] += 1
         }
     }
-    var kindSizes: List<u8> = []
-    var kindWords: List<Int> = []
-    kindSizes.__addCopies(u8(0), 19)
-    kindWords.__addCopies(0, 19)
-    makeCode(kinds, 19, 7, &kindSizes, &kindWords)
+    makeCode(kinds, 19, 7, KIND_CODES, &codes, &desk)
     var kindCount = 19
-    while kindCount > 4 and kindSizes[order[kindCount - 1]] == 0 {
+    while kindCount > 4 and codes[KIND_CODES + order[kindCount - 1]] == 0 {
         kindCount -= 1
     }
     // What each kind of block takes, in bits.
     var written = 3 + 14 + kindCount * 3
     for s in 0..<19 {
-        written += kinds[s] * (Int(kindSizes[s]) + kindExtras[s])
+        written += kinds[s] * (Int(codes[KIND_CODES + s] >> 16) + kindExtras[s])
     }
     var fixed = 3
+    var extra = 0
     for s in 0..<286 {
-        let extra = if s > 256 { extras[s - 257] } else { 0 }
-        written += lits[s] * (Int(sizes[s]) + extra)
-        fixed += lits[s] * (fixedSize(s) + extra)
+        written += lits[s] * Int(codes[s] >> 16)
+        fixed += lits[s] * fixedSize(s)
+    }
+    for s in 0..<29 {
+        extra += lits[257 + s] * extras[s]
     }
     for s in 0..<30 {
-        written += dists[s] * (Int(distSizes[s]) + farExtras[s])
-        fixed += dists[s] * (5 + farExtras[s])
+        written += dists[s] * Int(codes[litCount + s] >> 16)
+        fixed += dists[s] * 5
+        extra += dists[s] * farExtras[s]
     }
+    written += extra
+    fixed += extra
     let stored = (to - from) * 8 + 40 * ((to - from + 65534) / 65535)
     if stored <= written and stored <= fixed {
         writeStored(data, from, to, last, &out, w)
@@ -427,28 +429,25 @@ internal fun writeBlock(data: List<u8>, from: Int, to: Int, last: Bool, tokens: 
     addBits(&out, w, if last { 1 } else { 0 }, 1)
     if fixed <= written {
         addBits(&out, w, 1, 2)
+        litCount = 286
         for s in 0..<286 {
-            sizes[s] = u8(fixedSize(s))
-            words[s] = fixedWord(s)
+            codes[s] = u32.wrapping(fixedWord(s) | (fixedSize(s) << 16))
         }
         for s in 0..<30 {
-            distSizes[s] = 5
-            distWords[s] = reversed(s, 5)
+            codes[litCount + s] = u32.wrapping(reversed(s, 5) | (5 << 16))
         }
     } else {
         addBits(&out, w, 2, 2)
-        addBits(&out, w, litCount - 257, 5)
-        addBits(&out, w, distCount - 1, 5)
-        addBits(&out, w, kindCount - 4, 4)
+        addBits(&out, w, (litCount - 257) | ((distCount - 1) << 5) | ((kindCount - 4) << 10), 14)
         for i in 0..<kindCount {
-            addBits(&out, w, Int(kindSizes[order[i]]), 3)
+            addBits(&out, w, Int(codes[KIND_CODES + order[i]] >> 16), 3)
         }
-        for item in items {
-            let s = item % 256
-            addBits(&out, w, kindWords[s], Int(kindSizes[s]))
-            if kindExtras[s] > 0 {
-                addBits(&out, w, item >> 8, kindExtras[s])
-            }
+        for i in 0..<lower(itemCount, 512) {
+            let item = items[i]
+            let s = item % 32
+            let code = Int(codes[KIND_CODES + s])
+            let size = code >> 16
+            addBits(&out, w, (code % 65536) | ((item >> 8) << (size % 32)), size + kindExtras[s % 19])
         }
     }
     // What the low and the high bits of a token are written as. A literal, or
@@ -456,11 +455,13 @@ internal fun writeBlock(data: List<u8>, from: Int, to: Int, last: Bool, tokens: 
     var firsts: List<u32> = []
     firsts.__addUnset(512, u32(0))
     for s in 0..<256 {
-        firsts[s] = u32.wrapping((words[s] << 8) | Int(sizes[s]))
+        let code = codes[s]
+        firsts[s] = ((code % 65536) << 8) | (code >> 16)
     }
     for s in 0..<29 {
-        let size = Int(sizes[257 + s])
-        let word = (words[257 + s] << 8) | (size + extras[s])
+        let code = Int(codes[257 + s])
+        let size = code >> 16
+        let word = ((code % 65536) << 8) | (size + extras[s])
         // The last symbol is for the longest length only.
         let first = 256 + bases[s] - 3
         let more = if s == 27 { 31 } else { 1 << extras[s] }
@@ -472,19 +473,23 @@ internal fun writeBlock(data: List<u8>, from: Int, to: Int, last: Bool, tokens: 
     // on, the number of all its bits from bit 24 on, and from bit 32 on which
     // bits of the distance less 1 follow the code.
     var seconds: List<u64> = []
-    seconds.__addCopies(u64(0), 256)
+    seconds.__addUnset(512, u64(0))
     for s in 0..<30 {
-        let size = Int(distSizes[s])
-        let entry = u64(distWords[s] | (size << 16) | ((size + farExtras[s]) << 24) | (((1 << farExtras[s]) - 1) << 32))
+        let code = u64(codes[litCount + s])
+        let entry = code | ((code >> 16).wrappingAdd(u64.wrapping(farExtras[s])) << 24)
+            | (u64.wrapping((1 << farExtras[s]) - 1) << 32)
         seconds[s * 2] = entry
         seconds[s * 2 + 1] = entry
     }
+    for s in 60..<256 {
+        seconds[s] = 0
+    }
     for s in 0..<256 {
-        let size = Int(sizes[s])
-        seconds.add(u64(words[s] | (size << 16) | (size << 24)))
+        let code = u64(codes[s])
+        seconds[256 + s] = code | ((code >> 16) << 24)
     }
     writeTokens(tokens, count, firsts as Firsts, seconds as Seconds, &out, w)
-    addBits(&out, w, words[256], Int(sizes[256]))
+    addBits(&out, w, Int(codes[256] % 65536), Int(codes[256] >> 16))
 }
 
 fun fixedSize(s: Int): Int = if s < 144 { 8 } else if s < 256 { 9 } else if s < 280 { 7 } else { 8 }

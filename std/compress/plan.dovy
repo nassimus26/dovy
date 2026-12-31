@@ -548,14 +548,17 @@ internal class Costs() {
     // A guess for the first part, from how often each byte comes in it.
     internal fun guess(data: List<u8>) {
         let some = min(data.count, PART)
-        lately.__addCopies(8, 288)
+        var counts: List<Int> = []
+        counts.__addCopies(8, 288)
         for i in 0..<some {
-            lately[Int(data[i])] += 2
+            let c = Int(data[i]) % 256
+            counts[c] = counts[c].wrappingAdd(2)
         }
         for s in 0..<30 {
-            lately[257 + s] = (some + 1024) / (3 * s + 3)
+            counts[257 + s] = (some + 1024) / (3 * s + 3)
             far.add(s + 10)
         }
+        lately = counts
         far.add(0)
         far.add(0)
     }
@@ -571,20 +574,21 @@ internal fun setPrices(
     dists: inout Prices,
 ) {
     let logs = LOGS
+    let lately = c.lately
     let extras = LENGTH_EXTRA
     let bases = LENGTH_BASE
     let farExtras = DIST_EXTRA
     let farBases = DIST_BASE
     var sum = 0
     for s in 0..<286 {
-        sum += c.lately[s]
+        sum += lately[s]
     }
     let all = logOf(logs, sum)
     for s in 0..<256 {
-        lits[s] = priceOf(logs, all, c.lately[s], 0) | u64(s)
+        lits[s] = priceOf(logs, all, lately[s], 0) | u64(s)
     }
     for s in 0..<29 {
-        let p = priceOf(logs, all, c.lately[257 + s], extras[s])
+        let p = priceOf(logs, all, lately[257 + s], extras[s])
         for n in bases[s]..<bases[s] + (1 << extras[s]) {
             if n < 258 or s == 28 {
                 lengths[n + 253] = p | u64(n + 253)
@@ -616,9 +620,12 @@ internal fun setPrices(
 
 // Adds the symbols of the last part, and lets the others fade.
 internal fun learn(c: Costs, lits: Counts, dists: Counts) {
+    var lately = c.lately
+    c.lately = []
     for s in 0..<286 {
-        c.lately[s] = c.lately[s] * 3 / 4 + lits[s] * 8 + 1
+        lately[s] = lately[s] * 3 / 4 + lits[s] * 8 + 1
     }
+    c.lately = lately
     for s in 0..<30 {
         c.far[s] = c.far[s] * 3 / 4 + dists[s] * 8 + 1
     }
@@ -746,14 +753,18 @@ internal fun parsePlanned(
         tally(tokens, counted, b.count, &firsts, &seconds)
         counted = b.count
         spread(&firsts, &seconds, lengthCodes, &newLits, &newDists)
-        learn(c, newLits, newDists)
         for s in 0..<288 {
             lits[s] += newLits[s]
             dists[s] += newDists[s]
         }
         if b.pos == data.count or b.count >= MOST_TOKENS or b.pos - start >= MOST_BLOCK {
+            // The next block goes on with what is known of this one.
+            if b.pos < data.count {
+                learn(c, newLits, newDists)
+            }
             break
         }
+        learn(c, newLits, newDists)
         let now = kindsOf(lits)
         if total(now) - total(old) >= FRESH {
             if differs(old, now, b.pos - start) {
