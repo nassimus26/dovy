@@ -642,3 +642,19 @@ names them. Times in the published files:
 The scene is encoded again from the files of commit `d8dd61f` (2% faster and the tints in one pass: PNG patches with
 `fade ... alpha=1` and `overlay ... enable=between(t,a,b)`), with the same x264 settings as above, and joined between
 the copied parts. The sound is the one of the entry above; the pages' videos are `?v=20261231d`.
+
+### MCP is named right after gRPC (desktop)
+
+The owner asked for MCP after gRPC, the order of the boxes on screen (REST, GraphQL, gRPC, MCP, then WebSockets · SSE,
+OpenAPI, HTTP/2 · HTTP/3). In the desktop video the voice now says: "... gRPC from your proto files," 286.64-288.38,
+"Mark a method as a tool, and AI agents can call it too over MCP." 288.70-292.98 (the phoneme prompt above, whole
+line, `atempo` 1.09), "WebSockets, and server-sent events." 293.28-295.04 (voiced alone from that text, `atempo`
+1.10), then the OpenAPI line as before. Bed: demucs `no_vocals` of 288.52-295.14.
+
+Picture: the `@Tool(...)` annotation in the code and the tint of the MCP box come 3.2 s earlier (the code panel and
+the MCP box are taken from later frames of the same scene: frame i shows i+96 from 288.3, holds frame 462 from 291.6,
+then i+71 from 292.9), and WebSockets · SSE is tinted 293.35-295.15. Nothing else moves and the length is the same;
+`site/data/dovy-video.vtt` has the three cues in the new order, `?v=20261231e`.
+
+The phone's video is not changed: its sentence lists "REST, GraphQL, gRPC, WebSockets, and generated OpenAPI docs"
+in one breath and its MCP box is the last one on screen.
