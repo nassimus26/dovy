@@ -5657,9 +5657,15 @@ Not blocked and not done: MLIR's `dovy.kernel` dialect, fusion without
 operations on a device; the per-backend packages, `[gpu] sources`, mixed
 precision for what the backward pass keeps, each variant compared with the
 portable result under `--device`; the benchmark's accuracy and largest batch on
-Metal; genta's text tasks; in Dovy-UI, animations of a
-value and a scroll begun while the program is busy, and the same on the other
-systems than the Mac.
+Metal; genta's text tasks; in Dovy-UI, a scroll begun while
+the program is busy, and motion that goes on meanwhile on the other systems
+than the Mac.
+
+A scroll begun while the program is busy needs the program's handlers off the
+main thread: AppKit gives an application's events to that thread alone, and
+what reads them elsewhere (an event tap) needs a permission. It is a change of
+the whole macOS shell, whose text input and accessibility answer AppKit at
+once from the window's tree.
 
 Indic, Khmer and Myanmar shaping is on `claude/ui-complex-scripts` (made on
 `release-0.5.7`, kept out of 0.5.7, for 0.6). `ui/core/tools/compare_shaping.sh

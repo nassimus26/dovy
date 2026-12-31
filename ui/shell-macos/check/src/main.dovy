@@ -924,7 +924,17 @@ fun Wait(busy: State<Int>) {
     }
 }
 
-// The list glides on, and a spinner turns, while the program is busy.
+@View
+fun Slide(busy: State<Int>, far: State<Bool>) {
+    let width = animate(if far.value then f32(280) else f32(20), Motion.Tween(600ms, Easing.EaseInOut))
+    Column {
+        Slow(busy)
+        Box(modifier = Modifier.width(Dp(width)) + Modifier.height(40.dp) + Modifier.background(Color(20, 90, 200, 255)) + Modifier.id("slide")) {}
+    }
+}
+
+// The list glides on, a spinner turns and an animated width grows while the
+// program is busy.
 fun checkGliding(b: Bench) {
     var held: State<Int>? = null
     let open = { title: String, spins: Bool ->
@@ -984,10 +994,41 @@ fun checkGliding(b: Bench) {
         app.runFor(50ms)
         let frames = app.carriedFrames
         busy.value = 400
-        app.pump()
+        // Until a frame is due.
+        app.runFor(20ms)
         let carried = app.carriedFrames - frames
         print("  $carried frames in 400 ms")
         b.r.that(if app.renderer == "metal" then carried >= 8 else carried == 0, "$carried frames while busy")
+        app.close()
+    }
+    b.r.check("an animated width grows while the program is busy, and does not go back") {
+        var cells: (State<Int>, State<Bool>)? = null
+        let app = uishellmac.openWindow("Dovy animation check", width = 300, height = 400) {
+            let busy = state(0)
+            let far = state(false)
+            cells = cells ?? (busy, far)
+            Slide(busy, far)
+        }.ok() ?? fail("no window")
+        let (busy, far) = cells ?? fail("no state")
+        let wide = { -> (app.window.find(byId("slide")).first() ?? fail("no box")).bounds.w }
+        app.runFor(50ms)
+        far.value = true
+        app.runFor(150ms)
+        let before = wide()
+        let frames = app.carriedFrames
+        busy.value = 250
+        app.runFor(20ms)
+        let carried = app.carriedFrames - frames
+        busy.value = 0
+        app.runFor(20ms)
+        let after = wide()
+        print("  $carried frames in 250 ms, from $before dp wide to $after")
+        if app.renderer == "metal" {
+            b.r.that(carried >= 6, "$carried frames while busy")
+            b.r.that(after > 180, "the window went on from $after dp")
+        } else {
+            b.r.that(carried == 0, "the CPU carried $carried frames")
+        }
         app.close()
     }
 }
