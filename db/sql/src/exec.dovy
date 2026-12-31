@@ -939,6 +939,10 @@ fun spanOf(value: String): Duration? {
     return if n >= 0 { Duration(nanos = n * 1000000) } else { null }
 }
 
+// A sequence: the commit of the catalog it was read at, its first value, its
+// step and its definition.
+internal value Counting(internal at: Int, internal start: Int, internal step: Int, internal of: Bytes)
+
 // One connection's session.
 //
 // `role` is the one its client proved it is, whose rights every statement
@@ -974,6 +978,8 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     internal var inserting = Map<String, Inserting>()
     // Statements by their text without its values (forms.dovy).
     internal var forms = Map<String, Form>()
+    // Sequences as the catalog has them, and at which commit of it.
+    internal var counting = Map<String, Counting>()
     // A transaction that only looked, for the next read by key (point.dovy).
     internal var looker: (any StoreTxn)? = null
     // Whether a table's rows never expire, and at which commit of the
@@ -4096,6 +4102,24 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         return Ok((parts[0].toInt() ?? 1, (if parts.count > 1 { parts[1] } else { "1" }).toInt() ?? 1))
     }
 
+    // The sequence `name`, read again once the catalog changed.
+    fun countingOf(t: any StoreTxn, name: String): Result<Counting, SqlError> {
+        let at = t.kvCatalog()?.at
+        let kept = counting[name]
+        if kept != null and at != null and kept.at == at {
+            return Ok(kept)
+        }
+        let (start, step) = sequenceOf(t, name)?
+        let c = Counting(at ?? -1, start, step, (lift(catalog.find(t, name))?)?.definition ?? Bytes.empty())
+        if at != null {
+            if counting.count > 1000 {
+                counting = Map()
+            }
+            counting[name] = c
+        }
+        return Ok(c)
+    }
+
     // The next value of a sequence, given for good whatever becomes of the
     // transaction, as PostgreSQL does: a caller that waited for the commit
     // of the one before would wait for the disk each time. In a
@@ -4107,9 +4131,11 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             currvals[name] = left.next
             return Ok(left.next)
         }
-        let (start, step) = sequenceOf(t, name)?
+        let c = countingOf(t, name)?
+        let start = c.start
+        let step = c.step
+        let of = c.of
         let count = if rowsLeft > 1 { rowsLeft } else { 1 }
-        let of = (lift(catalog.find(t, name))?)?.definition ?? Bytes.empty()
         let first = taken(name, Numbers(start, step, count, of, alone and waitsForDisk))?
         if first != null {
             ahead[name] = Numbers(first, step, count, of).after(1)

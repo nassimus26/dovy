@@ -75,7 +75,11 @@ extend Session {
             return null
         }
         let t = begun(Isolation.ReadCommitted)
-        let r = self.writeKeyed(t, ready, insert, params)
+        var r = self.writeKeyed(t, ready, insert, params)
+        if r == null and ready.writePlan == null {
+            // Nothing was asked of `t` yet.
+            r = self.insertIn(t, insert, params)
+        }
         // The step committed by itself: only the locks are left to end.
         t.txnRollback()
         return r

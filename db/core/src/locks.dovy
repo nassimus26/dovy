@@ -86,6 +86,9 @@ internal fun tableMode(m: TableLock): Int = match m {
 // One lock a transaction holds.
 internal value Grant(internal txn: Int, internal resource: Bytes, internal kind: Int, internal mode: Int)
 
+// Who holds a resource, and how.
+internal value Holder(internal txn: Int, internal mode: Int)
+
 // Whether nobody else may read the table while `g` is held.
 fun shuts(g: Grant): Bool = g.kind == TABLE_KIND and g.mode == 7
 
@@ -116,7 +119,7 @@ internal value Request(internal resource: Bytes, internal kind: Int, internal mo
 pub shared class Locks() {
     // The grants on each resource, and each transaction's grants in the
     // order they were granted, so a savepoint can release the newer.
-    var byResource: Map<Bytes, List<Grant>> = Map()
+    var byResource: Map<Bytes, List<Holder>> = Map()
     var byTxn: Map<Int, List<Grant>> = Map()
     var waiting: Map<Int, Request> = Map()
     // The transactions waiting for each resource, first come first: a
@@ -166,7 +169,7 @@ pub shared class Locks() {
         let g = Grant(txn, resource, ROW_KIND, m)
         if not byResource.containsKey(resource) and queues.isEmpty {
             // Most rows are held by nobody.
-            byResource[resource] = [g]
+            byResource[resource] = [Holder(txn, m)]
             holds(g)
             return true
         }
@@ -280,13 +283,13 @@ pub shared class Locks() {
     // that mode. Lists are taken out of their maps while they grow, so
     // adding to them copies nothing.
     internal fun grant(g: Grant) {
-        var on = byResource[g.resource] ?? []
-        for h in on {
-            if h.txn == g.txn and h.mode == g.mode {
-                return
-            }
+        let held = Holder(g.txn, g.mode)
+        var on = byResource.remove(g.resource) ?? []
+        if on.contains(held) {
+            byResource[g.resource] = on
+            return
         }
-        on.add(g)
+        on.add(held)
         byResource[g.resource] = on
         if shuts(g) {
             _ = shut.update({ it + 1 })
@@ -301,7 +304,7 @@ pub shared class Locks() {
         byTxn[g.txn] = mine
     }
 
-    internal fun grantsOn(resource: Bytes): List<Grant> = byResource[resource] ?? []
+    internal fun grantsOn(resource: Bytes): List<Holder> = byResource[resource] ?? []
 
     internal fun abandon(txn: Int) {
         let r = waiting[txn]
@@ -433,10 +436,13 @@ pub shared class Locks() {
                 _ = shut.update({ it - 1 })
             }
             var on = byResource.remove(g.resource) ?? continue
-            if on.count == 1 and on[0] == g {
-                continue
+            let held = Holder(txn, g.mode)
+            let at = on.indexOf(held)
+            if at != null {
+                // In any order: no one asks who came first.
+                on[at] = on[on.count - 1]
+                on.removeLast()
             }
-            on.removeWhere { it == g }
             if not on.isEmpty {
                 byResource[g.resource] = on
             }

@@ -48,12 +48,30 @@ extend Session {
             return null
         }
         let t = begun(Isolation.ReadCommitted)
+        let r = self.insertSingle(t, name, columns, rows, returning, params)
+        // The step committed by itself: only the locks are left to end.
+        t.txnRollback()
+        return r
+    }
+
+    // The same in `t`, begun for this statement and not used so far.
+    internal fun insertIn(t: any StoreTxn, insert: Statement, params: List<Datum>): Result<ResultSet, SqlError>? = match insert {
+        Statement.Insert(name, columns, rows, conflict, returning) if conflict == null and rows.count <= STEP_ROWS -> self.insertSingle(t, name, columns, rows, returning, params)
+        else -> null
+    }
+
+    fun insertSingle(
+        t: any StoreTxn,
+        name: String,
+        columns: List<String>,
+        rows: List<List<Expr>>,
+        returning: List<SelectItem>,
+        params: List<Datum>,
+    ): Result<ResultSet, SqlError>? {
         // A failure in a check or a default rolls it back.
         single = t
         let r = self.insertStepped(t, name, columns, rows, returning, params)
         single = null
-        // The step committed by itself: only the locks are left to end.
-        t.txnRollback()
         return r
     }
 
