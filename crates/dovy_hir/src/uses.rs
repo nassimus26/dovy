@@ -16,7 +16,7 @@ fn lent(
     p: usize,
     ok: &dyn Fn(&FuncDef, &[(usize, ExprId)]) -> bool,
 ) -> bool {
-    if def.name == "Simd.load" {
+    if def.name == "Simd.load" || def.name == "Simd.loadPartial" {
         return p == 0 && ok(def, args);
     }
     let Some(body) = def.body.as_ref().filter(|_| matches!(def.kind, crate::FuncKind::Free)) else { return false };

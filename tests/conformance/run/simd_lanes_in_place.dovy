@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A loop over the vectors of a list that stores each one back where it
+// came from works on the list itself: whether something else holds the
+// list is asked once, before the loop, and what else holds it keeps the
+// elements it had (27.5, 14.5).
+
+fun clampAll(xs: inout List<f32>, lo: f32, hi: f32) {
+    for (i, v) in xs.lanes(Simd<f32, 8>.splat(0.0)).indexed() {
+        xs.storePartial(i, v.max(Simd.splat(lo)).min(Simd.splat(hi)))
+    }
+}
+
+fun doubled(xs: List<Int>): List<Int> {
+    var out = xs
+    for (i, v) in out.lanes(Simd<Int, 4>.splat(0)).indexed() {
+        out.storePartial(i, v + v)
+    }
+    return out
+}
+
+// Starts before the list and ends after it: the lanes outside read as
+// zero and are not written.
+fun shifted(xs: inout List<Int>, from: Int, until: Int) {
+    var at = from
+    while at < until {
+        let v: Simd<Int, 4> = Simd.loadPartial(xs, at)
+        xs.storePartial(at, v + Simd.splat(100))
+        at += 4
+    }
+}
+
+fun main() {
+    var xs: List<f32> = []
+    for i in 0..<19 {
+        xs.add(f32(i) - 9.0)
+    }
+    let before = xs
+    clampAll(&xs, -3.0, 4.0)
+    print(xs)
+    print(before)
+    clampAll(&xs, -1.0, 1.0)
+    print(xs)
+
+    var none: List<f32> = []
+    clampAll(&none, 0.0, 1.0)
+    print(none)
+
+    print(doubled([]))
+    print(doubled([1, 2, 3]))
+    print(doubled([1, 2, 3, 4]))
+    print(doubled([1, 2, 3, 4, 5, 6, 7, 8, 9]))
+
+    var ys = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    let held = ys
+    shifted(&ys, -6, 13)
+    print(ys)
+    print(held)
+    shifted(&ys, 3, 4)
+    print(ys)
+    var short = [7]
+    shifted(&short, -3, 5)
+    print(short)
+    var empty: List<Int> = []
+    shifted(&empty, -4, 4)
+    print(empty)
+}
