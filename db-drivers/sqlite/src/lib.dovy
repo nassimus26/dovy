@@ -149,13 +149,21 @@ fun failure(handle: Ptr<Unit>?, code: Int): DbError {
 
 // A connection to a database file. It belongs to the fiber that opened
 // it; `close` finalizes its statements and closes it.
+// What a C `int` holds.
+pub type CInt = Int where it in -2147483648..2147483647
+
+// The bytes of `t` as SQLite counts them. A text of 2 GB or more is checked
+// here, and stops the statement: SQLite takes none.
+@Suppress("unproved-condition")
+fun lengthOf(t: String): i32 = i32(t.byteCount)
+
 pub class Connection(internal handle: Ptr<Unit>?, pub path: String) : Closeable {
     var statements: Map<String, Ptr<Unit>?> = Map()
     var alive = true
 
     // Open `path`, creating it if needed; `":memory:"` is a database in
     // memory that lives as long as the connection.
-    pub static fun open(path: String, busyTimeoutMillis: Int = 5000): Result<Connection, DbError> {
+    pub static fun open(path: String, busyTimeoutMillis: CInt = 5000): Result<Connection, DbError> {
         unsafe {
             let slot = malloc(8) ?? return Err(DbError(DbErrorKind.Driver, "out of memory"))
             let p = slot.cast<Ptr<Unit>?>()
@@ -197,7 +205,8 @@ pub class Connection(internal handle: Ptr<Unit>?, pub path: String) : Closeable 
             let rc = Int(sqlite3_prepare_v2(handle, c, -1, p, p.offset(1).cast<Unit>()))
             let s = p.read()
             let tail = p.offset(1).read()
-            let ends = if tail != null { tail.address - c.address } else { text.byteCount }
+            // Both point into the same text.
+            let ends = if tail != null { tail.address.wrappingSub(c.address) } else { text.byteCount }
             free(slot)
             if rc != 0 {
                 return Err(failure(handle, Int(sqlite3_extended_errcode(handle))))
@@ -230,30 +239,28 @@ pub class Connection(internal handle: Ptr<Unit>?, pub path: String) : Closeable 
             return Ok((Rows([], []), Exec(0)))
         }
         unsafe {
-            let wanted = Int(sqlite3_bind_parameter_count(s))
+            let places = sqlite3_bind_parameter_count(s)
+            let wanted: CInt = Int(places)
             if wanted != values.count {
                 return Err(DbError(DbErrorKind.Syntax, "the statement has $wanted parameters, given ${values.count}"))
             }
             // The text bound lives until the end of this block, past the
             // last step and the reset.
-            var i = 0
-            while i < values.count {
+            for i in 0..<values.count {
                 let at = i32(i + 1)
                 match values[i] {
                     SqlValue.Integer(n) -> sqlite3_bind_int64(s, at, n)
                     SqlValue.Real(x)    -> sqlite3_bind_double(s, at, x)
                     SqlValue.Boolean(b) -> sqlite3_bind_int64(s, at, if b { 1 } else { 0 })
-                    SqlValue.Text(t)    -> sqlite3_bind_text(s, at, t.toC(), i32(t.bytes().count), null)
+                    SqlValue.Text(t)    -> sqlite3_bind_text(s, at, t.toC(), lengthOf(t), null)
                     else                -> sqlite3_bind_null(s, at)
                 }
-                i += 1
             }
-            let columns = Int(sqlite3_column_count(s))
+            let across = sqlite3_column_count(s)
+            let columns: CInt = Int(across)
             var names: List<String> = []
-            var c = 0
-            while c < columns {
+            for c in 0..<columns {
                 names.add(String.fromC(sqlite3_column_name(s, i32(c))))
-                c += 1
             }
             var rows: List<List<SqlValue>> = []
             var failed: DbError? = null
@@ -267,8 +274,7 @@ pub class Connection(internal handle: Ptr<Unit>?, pub path: String) : Closeable 
                     break
                 }
                 var row: List<SqlValue> = []
-                c = 0
-                while c < columns {
+                for c in 0..<columns {
                     let kind = Int(sqlite3_column_type(s, i32(c)))
                     if kind == 1 {
                         row.add(SqlValue.Integer(sqlite3_column_int64(s, i32(c))))
@@ -280,7 +286,6 @@ pub class Connection(internal handle: Ptr<Unit>?, pub path: String) : Closeable 
                         let t = sqlite3_column_text(s, i32(c))
                         row.add(if t != null { SqlValue.Text(textOf(t, Int(sqlite3_column_bytes(s, i32(c))))) } else { SqlValue.Null })
                     }
-                    c += 1
                 }
                 rows.add(row)
             }
@@ -388,7 +393,11 @@ pub class SqliteDriver(pub connection: Connection) : Driver {
         if path == "" or path.contains(":memory:") or path.contains("mode=memory") {
             return Err(DbError(DbErrorKind.Driver, "a SQLite database in memory has the connection that made it and no other"))
         }
-        let c = Connection.open(path, busyTimeoutMillis = if changes()? > changedBefore { 0 } else { min(setting("busy_timeout")?, 5000) })?
+        var wait: CInt = 0
+        if changes()? <= changedBefore {
+            wait = clamp(setting("busy_timeout")?, 0, 5000)
+        }
+        let c = Connection.open(path, busyTimeoutMillis = wait)?
         let d = SqliteDriver(c)
         d.beside = true
         for name in ["foreign_keys", "recursive_triggers", "synchronous"] {

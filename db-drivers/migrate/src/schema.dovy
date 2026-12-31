@@ -220,7 +220,7 @@ fun apply(tables: inout Map<String, List<String>>, w: List<String>) {
             return
         }
         i += 1
-        if i + 2 < w.count and w[i] == "if" {
+        if i < w.count - 2 and w[i] == "if" {
             i += 3
         }
         if i >= w.count {
@@ -238,6 +238,7 @@ fun apply(tables: inout Map<String, List<String>>, w: List<String>) {
         while i < w.count {
             let t = w[i]
             if t == "(" {
+                assert depth <= i
                 depth += 1
             } else if t == ")" {
                 if depth == 0 {
@@ -292,10 +293,11 @@ fun apply(tables: inout Map<String, List<String>>, w: List<String>) {
             if w[i] == "column" {
                 i += 1
             }
-            if i + 2 < w.count and w[i + 1] == "to" {
-                let at = cols.indexOf(w[i]) ?? return
-                cols[at] = w[i + 2]
-                tables[name] = cols
+            if i < w.count - 2 and w[i + 1] == "to" {
+                let (was, now) = (w[i], w[i + 2])
+                if cols.contains(was) {
+                    tables[name] = cols.map { if it == was then now else it }
+                }
             }
             return
         }
@@ -320,7 +322,8 @@ fun apply(tables: inout Map<String, List<String>>, w: List<String>) {
                 i += 2
             }
             if i < w.count and not NOT_COLUMNS.contains(w[i]) {
-                cols.removeWhere { it == w[i] }
+                let gone = w[i]
+                cols.removeWhere { it == gone }
                 tables[name] = cols
             }
             return
@@ -385,9 +388,9 @@ pub fun Database.schema(
             let given = tables
             if given != null {
                 var made: List<String> = []
-                for (i, statement) in given.ddl(d).indexed() {
+                for (statement, table) in given.ddl(d).zip(given.defs) {
                     primary().execute(statement, [])?
-                    made.add(given.defs[i].name)
+                    made.add(table.name)
                 }
                 return Ok(SchemaSession(self, mode, made))
             }
