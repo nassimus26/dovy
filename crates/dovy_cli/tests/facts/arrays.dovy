@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // An index of an `Array<T, N>` is proved by the length its type says (32.3),
 // and is then read and written where the array is, with no check (32.10).
 

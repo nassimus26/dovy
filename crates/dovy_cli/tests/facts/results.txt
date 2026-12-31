@@ -1,27 +1,27 @@
 $ dovy check results.dovy --facts
 results.dovy
   HEAD
-     8  proved   61: Head              known while compiling
+    11  proved   61: Head              known while compiling
   head
-    10  proved   HEAD: Head            known while compiling
+    13  proved   HEAD: Head            known while compiling
   Reader.next
-    13  proved   61: Head              known while compiling
-    13  proved   61: Head              known while compiling
+    16  proved   61: Head              known while compiling
+    16  proved   61: Head              known while compiling
   Reader.after
-    15  proved   at + next(at)         0 <= at (line 15), at <= 1000000 (line 15), next(at) == 61 (line 15)
-    15  proved   at: Place             0 <= at (line 15), at <= 1000000 (line 15)
+    18  proved   at + next(at)         0 <= at (line 18), at <= 1000000 (line 18), next(at) == 61 (line 18)
+    18  proved   at: Place             0 <= at (line 18), at <= 1000000 (line 18)
   called
-    18  proved   at + head()           0 <= at (line 18), at <= 1000000 (line 18), head() == 61 (line 18)
+    21  proved   at + head()           0 <= at (line 21), at <= 1000000 (line 21), head() == 61 (line 21)
   named
-    20  proved   at + HEAD             0 <= at (line 20), at <= 1000000 (line 20)
+    23  proved   at + HEAD             0 <= at (line 23), at <= 1000000 (line 23)
   tested
-    26  proved   xs[60]                61 <= xs.count (line 23)
+    29  proved   xs[60]                61 <= xs.count (line 26)
   unknown
-    34  checked  at + plain()          needs a result that fits the type
-    34  checked  at + plain() + PLAIN  needs a result that fits the type
+    37  checked  at + plain()          needs a result that fits the type
+    37  checked  at + plain() + PLAIN  needs a result that fits the type
   main
-    37  proved   1: Place              known while compiling
-    37  proved   1: Place              known while compiling
-    37  proved   1: Place              known while compiling
-    37  proved   1: Place              known while compiling
+    40  proved   1: Place              known while compiling
+    40  proved   1: Place              known while compiling
+    40  proved   1: Place              known while compiling
+    40  proved   1: Place              known while compiling
 1 file: 15 conditions, 13 proved, 2 checked

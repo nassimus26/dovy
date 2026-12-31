@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // What a branch gives, and what is in a value that can be null, has the
 // condition of its type (32.2, 32.9): `a ?? b`, `if`, `match`, a name that
 // was found not to be null, and the parameter of a lambda.
