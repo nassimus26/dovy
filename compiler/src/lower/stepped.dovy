@@ -62,7 +62,7 @@ extend FnLower {
         }
         let asked = body.exprs[body.exprs[next.a].b]
         let left = body.exprs[next.b]
-        if asked.kind != E_LOCAL or asked.a != cursor or left.kind != E_BREAK or left.a != 0 {
+        if asked.kind != E_LOCAL or asked.a != cursor or left.kind != E_BREAK or left.a > 0 {
             return null
         }
         let v = turn.stmts[0].a
