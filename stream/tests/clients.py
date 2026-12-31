@@ -1,11 +1,11 @@
 # Copyright (c) 2026 Nassim MOUALEK
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Dovy-Stream against Kafka clients other than the `kafka` package.
+"""Dovy-Broker against Kafka clients other than the `kafka` package.
 
 Run a broker, then this script:
 
-    dovy-stream --data /tmp/ds --listen 127.0.0.1:19092 &
+    dovy-broker --data /tmp/ds --listen 127.0.0.1:19092 &
     python3 stream/tests/clients.py 127.0.0.1:19092
 
 It drives the broker with kafka-python (a client written from Kafka's

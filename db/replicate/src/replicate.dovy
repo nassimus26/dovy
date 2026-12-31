@@ -1201,7 +1201,7 @@ pub fun targetOf(d: ReplicationDef, locals: Map<String, Database>, kinds: List<T
     return Ok(SqlTarget(PgLink.url(d.target, passwordOf(d)?)?))
 }
 
-// A kind of target that another package provides, such as Dovy-Stream
+// A kind of target that another package provides, such as Dovy-Broker
 // topics (package `dovydb_replicate_stream`): the targets whose URL starts
 // with `scheme://` are opened by `open`.
 pub value TargetKind(pub scheme: String, pub open: shared (ReplicationDef) -> Result<any ReplicationTarget, ReplicateError>)

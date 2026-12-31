@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Dovy-Stream's broker: Kafka's wire protocol over partitions stored in
+// Dovy-Broker: Kafka's wire protocol over partitions stored in
 // Dovy-DB, so Kafka's clients and tools work against it unchanged.
 //
 // One fiber per connection reads a request, answers it, and reads the
@@ -34,6 +34,8 @@ pub value StreamOptions(
     // The host clients are told to connect to; the listening host when
     // null (127.0.0.1 when listening on every interface).
     pub advertisedHost: String? = null,
+    // What clients are told is the cluster's name: the one it had before 0.6,
+    // since librdkafka warns of nodes that name different clusters.
     pub clusterId: String = "dovy-stream",
     // Create a topic a client asks the metadata of, as Kafka's
     // `auto.create.topics.enable` does.
@@ -1456,7 +1458,7 @@ internal fun localMaxTimestamp(b: Broker, topic: String, p: Partition): (Int, In
     return localOffsetForTime(b, topic, p, best)
 }
 
-// The Raft settings of a Dovy-Stream node (a tick is 20 ms): heartbeats
+// The Raft settings of a Dovy-Broker node (a tick is 20 ms): heartbeats
 // every 100 ms, an election after 1 to 2 s without one, as Kafka's KRaft
 // (a node busy syncing its disk under load does not lose its groups'
 // leadership), and since a record batch can be a megabyte, a slow

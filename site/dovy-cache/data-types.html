@@ -103,7 +103,7 @@
 <p class="side-group">Ecosystem products</p>
 <ul>
 <li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
-<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
@@ -137,7 +137,7 @@
 <h2 id="blocking-commands">Blocking commands</h2>
 <p><code>BLPOP</code>, <code>BRPOP</code>, <code>BLMOVE</code>, <code>BZPOPMIN</code> and <code>XREAD BLOCK</code> park the client's fiber on the server, not a thread, so a node holds tens of thousands of waiting clients at the cost of their memory alone. In a cluster, a blocked client waits on the node that owns its key, and is redirected if the key's slot moves.</p>
 <h2 id="pubsub">Pub/sub</h2>
-<p><code>SUBSCRIBE</code>, <code>PSUBSCRIBE</code>, <code>PUBLISH</code> and sharded pub/sub (<code>SSUBSCRIBE</code>, <code>SPUBLISH</code>) work as in Redis. Messages are not stored: a subscriber gets the messages published while it listens. For messages that must be kept, use a stream here, or <a href="../dovy-stream/overview.html">Dovy-Stream</a>.</p>
+<p><code>SUBSCRIBE</code>, <code>PSUBSCRIBE</code>, <code>PUBLISH</code> and sharded pub/sub (<code>SSUBSCRIBE</code>, <code>SPUBLISH</code>) work as in Redis. Messages are not stored: a subscriber gets the messages published while it listens. For messages that must be kept, use a stream here, or <a href="../dovy-broker/overview.html">Dovy-Broker</a>.</p>
 <h2 id="how-values-are-stored">How values are stored</h2>
 <p>Each node keeps its keys in a hash table sharded by slot, with small hashes, lists, sets and sorted sets in compact encodings that convert to full ones as they grow, as Redis does. Memory is accounted per key, so eviction can keep a node under its budget (<a href="expiry-and-eviction.html">Expiry and eviction</a>).</p>
 <aside class="licence" aria-label="Licence">

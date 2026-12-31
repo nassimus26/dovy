@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Nassim MOUALEK
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-# Dovy-Stream's broker (roadmap 5.3): Kafka's wire protocol over
+# Dovy-Broker (roadmap 5.3): Kafka's wire protocol over
 # partitions stored in Dovy-DB.
 [package]
 name = "dovystream"

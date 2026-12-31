@@ -1617,7 +1617,7 @@ const MODULE_DEPENDENCIES: &[(&str, &[&str])] = &[
 
 /// The modules a module's tests may use besides those: only as
 /// `[dev-dependencies]`, so that building the module never builds them.
-/// Dovy-Stream is built on Dovy-DB, and the database's replication into
+/// Dovy-Broker is built on Dovy-DB, and the database's replication into
 /// Kafka topics is tested against it. Dovy-Flow's web pages and its editor
 /// are tested with the flows of a SQLite file.
 const MODULE_TEST_DEPENDENCIES: &[(&str, &[&str])] = &[("db", &["stream"]), ("packages", &["db-drivers"])];

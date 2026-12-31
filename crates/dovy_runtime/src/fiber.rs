@@ -4101,7 +4101,7 @@ static SPINNING: Apart<AtomicUsize> = Apart(AtomicUsize::new(0));
 /// How often a spinning carrier looks at the sockets, in nanoseconds:
 /// each look is a system call, and spinning carriers that made one every
 /// few hundred nanoseconds spent most of their spin in the kernel (a
-/// 3-node Dovy-Stream cluster made 780,000 a second).
+/// 3-node Dovy-Broker cluster made 780,000 a second).
 const SPIN_POLL_NANOS: u64 = 5_000;
 
 /// A spinning carrier is looking at the sockets: the others need not.
@@ -4129,7 +4129,7 @@ static SPIN_POLLING: Apart<AtomicBool> = Apart(AtomicBool::new(false));
 /// ended with a new task). A server that starts a task for each request, all
 /// the time, is in a burst all the time, and its carriers spun to the
 /// burst's end to find nothing, or a fiber woken by another (which a
-/// short spin finds as well): 90% of that time, half of a Dovy-Stream
+/// short spin finds as well): 90% of that time, half of a Dovy-Broker
 /// node's processor time. So each carrier keeps the time of its burst
 /// spins that ended with a new task and of the others, both decaying
 /// ([`Worker::burst_found`], [`Worker::burst_missed`]), and spins to a

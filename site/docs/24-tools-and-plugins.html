@@ -116,7 +116,7 @@
 <ul>
 <li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
-<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
@@ -196,7 +196,7 @@ scoop install dovy</code></pre></div>
 nix run github:nassimus26/dovy-packages -- --version     # without installing</code></pre></div>
 <p>The flake in <a href="https://github.com/nassimus26/dovy-packages">nassimus26/dovy-packages</a> installs the release's binary, checked against its SHA-256; on Linux it is patched for the Nix store and finds the C compiler it links programs with. <code>nix profile upgrade</code> picks up new releases. It needs flakes enabled (<code>experimental-features = nix-command flakes</code>).</p>
 <h3 id="container-images">Container images</h3>
-<p><strong>Every build of Dovy and of its products runs on the smallest Linux image</strong>: <code>dovy</code>, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you build are static on musl, so they run on Alpine or on an empty image. The images <code>dovy</code>, <code>dovy:alpine</code>, <code>dovy-db</code>, <code>dovy-cache</code> and <code>dovy-stream</code>, for amd64 and arm64 on ghcr.io, Quay.io and Docker Hub, have their own page: <a href="25-container-images.html">Container images</a>.</p>
+<p><strong>Every build of Dovy and of its products runs on the smallest Linux image</strong>: <code>dovy</code>, Dovy-DB, Dovy-Cache, Dovy-Broker and the programs you build are static on musl, so they run on Alpine or on an empty image. The images <code>dovy</code>, <code>dovy:alpine</code>, <code>dovy-db</code>, <code>dovy-cache</code> and <code>dovy-broker</code>, for amd64 and arm64 on ghcr.io, Quay.io and Docker Hub, have their own page: <a href="25-container-images.html">Container images</a>.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run</code></pre></div>
 <h3 id="by-hand">By hand</h3>
 <p>Unpack the archive and put <code>dovy</code> on your <code>PATH</code>; <code>~/.dovy/bin</code> is a good place for it, and the IntelliJ plugin looks there even when it is not on the <code>PATH</code>:</p>

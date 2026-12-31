@@ -3,10 +3,10 @@
 
 // What an operator watches, in the Prometheus text format (OpenMetrics
 // compatible), as `StreamServer.metricsText()` writes it and
-// `dovy-stream --metrics HOST:PORT` serves it at `/metrics`:
+// `dovy-broker --metrics HOST:PORT` serves it at `/metrics`:
 //
-// - per API: requests and their latency (`dovystream_request_seconds`, a
-//   histogram), bytes in and out (`dovystream_request_bytes_total`);
+// - per API: requests and their latency (`dovybroker_request_seconds`, a
+//   histogram), bytes in and out (`dovybroker_request_bytes_total`);
 // - connections open and accepted, SASL authentications refused;
 // - topics, partitions, the partitions this node leads, those whose
 //   leader is unknown (offline), the Raft log bytes held;
@@ -108,9 +108,9 @@ internal fun makeApiMetrics(registry: Registry): Map<Int, ApiMetrics> {
     for a in apis() {
         let labels = [("api", apiName(a.key))]
         out[a.key] = ApiMetrics(
-            registry.histogram("dovystream_request_seconds", "Time to answer a request, by API", labels, latencyBuckets()),
-            registry.counter("dovystream_request_bytes_in_total", "Bytes of requests read, by API", labels),
-            registry.counter("dovystream_request_bytes_out_total", "Bytes of responses written, by API", labels),
+            registry.histogram("dovybroker_request_seconds", "Time to answer a request, by API", labels, latencyBuckets()),
+            registry.counter("dovybroker_request_bytes_in_total", "Bytes of requests read, by API", labels),
+            registry.counter("dovybroker_request_bytes_out_total", "Bytes of responses written, by API", labels),
         )
     }
     return out
@@ -127,9 +127,9 @@ internal fun brokerMetricsText(b: Broker, names: Bool = true): String {
     let gauge = { name: String, help: String, value: Int ->
         "# HELP $name $help\n# TYPE $name gauge\n$name $value\n"
     }
-    out += gauge("dovystream_connections", "Client connections open", m.open.load())
-    out += "# HELP dovystream_connections_accepted_total Client connections accepted\n# TYPE dovystream_connections_accepted_total counter\ndovystream_connections_accepted_total ${m.accepted.load()}\n"
-    out += "# HELP dovystream_sasl_authentication_failures_total SASL authentications refused\n# TYPE dovystream_sasl_authentication_failures_total counter\ndovystream_sasl_authentication_failures_total ${m.authFailures.load()}\n"
+    out += gauge("dovybroker_connections", "Client connections open", m.open.load())
+    out += "# HELP dovybroker_connections_accepted_total Client connections accepted\n# TYPE dovybroker_connections_accepted_total counter\ndovybroker_connections_accepted_total ${m.accepted.load()}\n"
+    out += "# HELP dovybroker_sasl_authentication_failures_total SASL authentications refused\n# TYPE dovybroker_sasl_authentication_failures_total counter\ndovybroker_sasl_authentication_failures_total ${m.authFailures.load()}\n"
     let link = b.link()
     var partitions = 0
     var led = 0
@@ -150,21 +150,37 @@ internal fun brokerMetricsText(b: Broker, names: Bool = true): String {
             }
         }
     }
-    out += gauge("dovystream_topics", "Topics", topics.count)
-    out += gauge("dovystream_partitions", "Partitions of every topic", partitions)
-    out += gauge("dovystream_partitions_led", "Partitions this node leads", led)
-    out += gauge("dovystream_partitions_offline", "Partitions with no known leader", offline)
-    out += gauge("dovystream_raft_log_bytes", "Bytes of Raft log entries this node's partitions hold until their snapshots", b.raftLogBytes.load())
-    out += gauge("dovystream_metadata_leader", "1 when this node leads the metadata and coordinates the groups", if b.coordinates() { 1 } else { 0 })
+    out += gauge("dovybroker_topics", "Topics", topics.count)
+    out += gauge("dovybroker_partitions", "Partitions of every topic", partitions)
+    out += gauge("dovybroker_partitions_led", "Partitions this node leads", led)
+    out += gauge("dovybroker_partitions_offline", "Partitions with no known leader", offline)
+    out += gauge("dovybroker_raft_log_bytes", "Bytes of Raft log entries this node's partitions hold until their snapshots", b.raftLogBytes.load())
+    out += gauge("dovybroker_metadata_leader", "1 when this node leads the metadata and coordinates the groups", if b.coordinates() { 1 } else { 0 })
     if names and b.coordinates() {
-        out += "# HELP dovystream_consumer_group_lag Records between a group's committed offset and the end of the partition\n# TYPE dovystream_consumer_group_lag gauge\n"
+        out += "# HELP dovybroker_consumer_group_lag Records between a group's committed offset and the end of the partition\n# TYPE dovybroker_consumer_group_lag gauge\n"
         for group in b.offsets.groupNames() {
             for (topic, index, c) in b.offsets.ofGroup(group) {
                 let p = b.topics.get(topic)?.partitions?.getOrNull(index) ?? continue
                 let lag = if c.offset < 0 { p.logEnd - p.logStart } else { p.logEnd - c.offset }
-                out += "dovystream_consumer_group_lag{group=\"${labelValue(group)}\",topic=\"${labelValue(topic)}\",partition=\"$index\"} ${if lag < 0 { 0 } else { lag }}\n"
+                out += "dovybroker_consumer_group_lag{group=\"${labelValue(group)}\",topic=\"${labelValue(topic)}\",partition=\"$index\"} ${if lag < 0 { 0 } else { lag }}\n"
             }
         }
     }
-    return out
+    return out + underOldNames(out)
+}
+
+// The same metrics as `dovystream_...`, their names before 0.6, which
+// dashboards and alerts still ask for.
+internal fun underOldNames(text: String): String {
+    let old = StringBuilder()
+    for line in text.split("\n") {
+        for start in ["# HELP dovybroker_", "# TYPE dovybroker_", "dovybroker_"] {
+            if line.startsWith(start) {
+                old.append(start.replace("dovybroker_", "dovystream_"))
+                old.append(line.drop(start.byteCount))
+                old.append("\n")
+            }
+        }
+    }
+    return old.build()
 }

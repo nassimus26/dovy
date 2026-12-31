@@ -3,17 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Status · Dovy-Stream documentation</title>
-<meta name="description" content="Dovy-Stream works today, on one machine or as a cluster. The existing Kafka clients and tools connect to it without any change.">
-<link rel="canonical" href="https://dovy.cc/dovy-stream/status.html">
-<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-stream/status.md">
+<title>Status · Dovy-Broker documentation</title>
+<meta name="description" content="Dovy-Broker works today, on one machine or as a cluster. The existing Kafka clients and tools connect to it without any change.">
+<link rel="canonical" href="https://dovy.cc/dovy-broker/status.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-broker/status.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
-<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Stream documentation, Status">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Broker documentation, Status">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
-<meta property="og:title" content="Status · Dovy-Stream documentation">
-<meta property="og:description" content="Dovy-Stream works today, on one machine or as a cluster. The existing Kafka clients and tools connect to it without any change.">
-<meta property="og:url" content="https://dovy.cc/dovy-stream/status.html">
+<meta property="og:title" content="Status · Dovy-Broker documentation">
+<meta property="og:description" content="Dovy-Broker works today, on one machine or as a cluster. The existing Kafka clients and tools connect to it without any change.">
+<meta property="og:url" content="https://dovy.cc/dovy-broker/status.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="512">
@@ -27,15 +27,15 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Status",
-  "description": "Dovy-Stream works today, on one machine or as a cluster. The existing Kafka clients and tools connect to it without any change.",
-  "url": "https://dovy.cc/dovy-stream/status.html",
+  "description": "Dovy-Broker works today, on one machine or as a cluster. The existing Kafka clients and tools connect to it without any change.",
+  "url": "https://dovy.cc/dovy-broker/status.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
   "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
-  "about": {"@type": "SoftwareApplication", "name": "Dovy-Stream", "url": "https://dovy.cc/dovy-stream/index.html"}
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-Broker", "url": "https://dovy.cc/dovy-broker/index.html"}
   }, {
   "@type": "BreadcrumbList",
-  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Stream documentation", "item": "https://dovy.cc/dovy-stream/index.html"}, {"@type": "ListItem", "position": 3, "name": "Status", "item": "https://dovy.cc/dovy-stream/status.html"}]
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Broker documentation", "item": "https://dovy.cc/dovy-broker/index.html"}, {"@type": "ListItem", "position": 3, "name": "Status", "item": "https://dovy.cc/dovy-broker/status.html"}]
   }]
 }
 </script>
@@ -68,10 +68,10 @@
   </nav>
 </header>
 <div class="docs-shell">
-<aside class="side" aria-label="Dovy-Stream documentation">
+<aside class="side" aria-label="Dovy-Broker documentation">
 <nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
 <details class="side-menu" open>
-<summary>Dovy-Stream</summary>
+<summary>Dovy-Broker</summary>
 <a class="side-home" href="index.html">Overview</a>
 <p class="side-group">Start here</p>
 <ul>
@@ -109,12 +109,12 @@
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-stream.html">Dovy-Stream</a> / <a href="index.html">Documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-broker.html">Dovy-Broker</a> / <a href="index.html">Documentation</a></p>
 <h1>Status</h1>
-<p class="hero-lead">Dovy-Stream works today, on one machine or as a cluster. The existing Kafka clients and tools connect to it without any change.</p>
+<p class="hero-lead">Dovy-Broker works today, on one machine or as a cluster. The existing Kafka clients and tools connect to it without any change.</p>
 </header>
 <details class="deep"><summary>Read more</summary>
-<p>Dovy-Stream, step 5.3 of the <a href="../roadmap.html">roadmap</a>, is done (checked on 2026-12-18).</p>
+<p>Dovy-Broker, step 5.3 of the <a href="../roadmap.html">roadmap</a>, is done (checked on 2026-12-18).</p>
 <p>Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged record, replicas move by themselves when a node joins or is lost, transactions give exactly once, compacted topics keep the newest record of each key, every API is served in Kafka's flexible versions, with fetch sessions, tiered storage keeps older records in a directory or an S3 bucket while the nodes keep only the recent ones, and it runs secured as Kafka does (TLS, SASL with SCRAM or PLAIN, ACLs on every request), with Prometheus metrics and an orderly stop that hands leadership to the other nodes for rolling upgrades.</p>
 <p>Simulated fault runs replayable from a seed check that no acknowledged record is lost through cuts, crashes and a new node, and Kafka clients' own test suites (librdkafka's and franz-go's) run against three nodes, one of them killed partway.</p>
 </details>
@@ -131,16 +131,16 @@
 <tr><th>Feature</th><th>Where</th><th>Tested by</th></tr>
 <tr><td>Consumer groups: the classic protocol (join, sync, heartbeat, leave), rebalancing when members come and go or miss their session, committed offsets kept in Dovy-DB</td><td><code>stream/broker/src/groups.dovy</code>, <code>offsets.dovy</code></td><td>two consumers sharing four partitions, then one taking all; Kafka's <code>kafka-consumer-groups.sh</code></td></tr>
 <tr><td>Topics: created by the admin API or on first use, deleted with their data; retention by time and size; <code>DeleteRecords</code></td><td><code>stream/broker/src/topics.dovy</code>, <code>server.dovy</code></td><td><code>server_test.dovy</code>, kafka-python's admin client, <code>kafka-topics.sh</code></td></tr>
-<tr><td>Clusters: each partition a Raft group on its replicas, the metadata (topics, offsets, producer ids, brokers) a Raft group on every node, the group coordinator on the metadata leader, leaders announced to the nodes that keep no replica</td><td><code>stream/broker/src/cluster.dovy</code></td><td><code>stream/broker/src/cluster_test.dovy</code>: three brokers in one process serving a group, a partition's leader lost while producers and consumers go on, partitions with one replica found through any broker; three <code>dovy-stream</code> processes with one killed (<code>kill -9</code>) under load and restarted</td></tr>
-<tr><td>Replicas moved when a node joins (it becomes a metadata voter and takes replicas from the busiest nodes, replaying their logs) or is lost past a grace (its replicas go to the live nodes keeping fewest); <code>--join</code> and <code>--reassign-after</code></td><td><code>stream/broker/src/cluster.dovy</code></td><td><code>cluster_test.dovy</code>: a fourth node joining, a node lost for good; four <code>dovy-stream</code> processes, one killed under load, its replicas moved and all records read, then restarted and given replicas again</td></tr>
+<tr><td>Clusters: each partition a Raft group on its replicas, the metadata (topics, offsets, producer ids, brokers) a Raft group on every node, the group coordinator on the metadata leader, leaders announced to the nodes that keep no replica</td><td><code>stream/broker/src/cluster.dovy</code></td><td><code>stream/broker/src/cluster_test.dovy</code>: three brokers in one process serving a group, a partition's leader lost while producers and consumers go on, partitions with one replica found through any broker; three <code>dovy-broker</code> processes with one killed (<code>kill -9</code>) under load and restarted</td></tr>
+<tr><td>Replicas moved when a node joins (it becomes a metadata voter and takes replicas from the busiest nodes, replaying their logs) or is lost past a grace (its replicas go to the live nodes keeping fewest); <code>--join</code> and <code>--reassign-after</code></td><td><code>stream/broker/src/cluster.dovy</code></td><td><code>cluster_test.dovy</code>: a fourth node joining, a node lost for good; four <code>dovy-broker</code> processes, one killed under load, its replicas moved and all records read, then restarted and given replicas again</td></tr>
 <tr><td>Transactions and exactly once: the broker as transaction coordinator (state in Dovy-DB, replicated through the metadata group), producers fenced by epoch, commit and abort markers, <code>read_committed</code> reads up to the last stable offset with aborted transactions listed, timeouts</td><td><code>stream/broker/src/txn.dovy</code>, <code>log.dovy</code></td><td><code>txn_test.dovy</code>, <code>cluster_test.dovy</code>; <code>stream/tests/transactions.py</code> (confluent-kafka copier, exactly once with the coordinator killed); Kafka's transactional perf producer</td></tr>
 <tr><td>Log compaction: the newest record of each key kept, offsets unchanged, tombstones dropped after <code>delete.retention.ms</code>, batches of every codec read (gzip, Snappy, LZ4, zstd)</td><td><code>stream/broker/src/compact.dovy</code>, <code>codecs.dovy</code></td><td><code>compact_test.dovy</code></td></tr>
-<tr><td>Tiered storage: closed runs of batches copied to a directory or an S3 bucket by the partition's leader and recorded through Raft, local copies dropped past <code>local.retention.ms</code>, old records read back from the store, retention deleting segments<details class="more"><summary>Read more</summary><ul><li>partitions' Raft logs replaced by snapshots, so a new replica copies only the recent batches</li></ul></details></td><td><code>stream/broker/src/tier.dovy</code>, <code>snapshot.dovy</code></td><td><code>tier_test.dovy</code>, <code>cluster_test.dovy</code>; three <code>dovy-stream</code> processes with Kafka's tools, a node killed and one joining</td></tr>
+<tr><td>Tiered storage: closed runs of batches copied to a directory or an S3 bucket by the partition's leader and recorded through Raft, local copies dropped past <code>local.retention.ms</code>, old records read back from the store, retention deleting segments<details class="more"><summary>Read more</summary><ul><li>partitions' Raft logs replaced by snapshots, so a new replica copies only the recent batches</li></ul></details></td><td><code>stream/broker/src/tier.dovy</code>, <code>snapshot.dovy</code></td><td><code>tier_test.dovy</code>, <code>cluster_test.dovy</code>; three <code>dovy-broker</code> processes with Kafka's tools, a node killed and one joining</td></tr>
 <tr><td>Simulated fault runs replayable from a seed: three brokers on a simulated network and disks under a virtual clock, a node cut off, crashed with torn writes and replaced while producers write, every acknowledged record checked; moves left halfway finished later, voters kept in line with the metadata</td><td><code>stream/broker/src/sim_test.dovy</code>, <code>cluster.dovy</code></td><td><code>sim_test.dovy</code>, six seeds, and 36 more runs in a sweep</td></tr>
 <tr><td>Kafka clients' own test suites: librdkafka 2.16's (one node and three, a node killed partway and a fourth joining) and franz-go's (three nodes)<details class="more"><summary>Read more</summary><ul><li>they found and drove the fixes listed in <a href="clusters.html">Clusters</a>: consumer groups stored through the metadata so a new coordinator carries on, leaders kept under load (logs synced side by side, a Raft loop that never waits for its appliers), new leaders that serve only once caught up, a node-wide memory budget for Raft logs, an exactly-once bug in transaction markers, placement on live nodes only</li></ul></details></td><td><code>stream/broker/src/groups.dovy</code>, <code>txn.dovy</code>, <code>log.dovy</code>, <code>cluster.dovy</code>; <code>std/cluster/consensus/service.dovy</code></td><td>the suites, see <a href="compatibility.html">Compatibility</a></td></tr>
 <tr><td>Security: TLS 1.3 on the client port; SASL authentication with SCRAM-SHA-256, SCRAM-SHA-512 and PLAIN against the SCRAM credentials (handshake versions 0 and 1)<details class="more"><summary>Read more</summary><ul><li>ACLs checked on every API as Kafka's authorizer checks them, for the authenticated principal; super users; a resource no ACL names closed by default with SASL; the first administrator from the command line (<code>--user</code>)</li></ul></details></td><td><code>stream/broker/src/sasl.dovy</code>, <code>acl.dovy</code>, <code>scram.dovy</code>, <code>server.dovy</code>; <code>stream/server</code></td><td><code>stream/broker/src/security_test.dovy</code> (librdkafka 2.3, the SCRAM exchange step by step)<details class="more"><summary>Read more</summary><ul><li><code>rights_test.dovy</code> (every request sent by a user without rights); <code>stream/tests/rights.py</code> against one node and against three; <code>wire_test.dovy</code> and <code>stream/tests/malformed.py</code> (requests with false lengths and counts, before and after sign-in); Kafka 4.1's <code>kafka-acls.sh</code>, <code>kafka-configs.sh</code>, <code>kafka-topics.sh</code> and <code>kafka-consumer-groups.sh</code>; confluent-kafka over <code>SASL_PLAINTEXT</code> and <code>SASL_SSL</code>; <code>kcat</code></li></ul></details></td></tr>
-<tr><td>Operations: Prometheus metrics (per-API latency and bytes, connections, partitions led and offline, Raft log, consumer lag) at <code>--metrics</code>; <code>SIGTERM</code> hands the leadership of every Raft group the node leads to another replica before an orderly stop</td><td><code>stream/broker/src/metrics.dovy</code>, <code>server.dovy</code> (<code>drain</code>); <code>stream/server</code></td><td><code>security_test.dovy</code>; three <code>dovy-stream</code> processes, one stopped under 5,000 records a second: no producer error, every record read back (<a href="operations.html">Operations</a>)</td></tr>
-<tr><td>The <code>dovy-stream</code> command, alone or as a cluster node</td><td><code>stream/server</code></td><td><code>stream/tests/clients.py</code> against one node and against three</td></tr>
+<tr><td>Operations: Prometheus metrics (per-API latency and bytes, connections, partitions led and offline, Raft log, consumer lag) at <code>--metrics</code>; <code>SIGTERM</code> hands the leadership of every Raft group the node leads to another replica before an orderly stop</td><td><code>stream/broker/src/metrics.dovy</code>, <code>server.dovy</code> (<code>drain</code>); <code>stream/server</code></td><td><code>security_test.dovy</code>; three <code>dovy-broker</code> processes, one stopped under 5,000 records a second: no producer error, every record read back (<a href="operations.html">Operations</a>)</td></tr>
+<tr><td>The <code>dovy-broker</code> command, alone or as a cluster node</td><td><code>stream/server</code></td><td><code>stream/tests/clients.py</code> against one node and against three</td></tr>
 <tr><td>The Kafka client for Dovy programs: producers with idempotence and transactions, consumers in groups with committed offsets, topic administration, librdkafka's mock cluster</td><td><code>packages/kafka</code></td><td><code>packages/kafka/src/lib_test.dovy</code>, and the broker's own tests</td></tr>
 <tr><td>What the cluster will run on: SWIM membership, Raft with thousands of groups per node (<code>cluster.consensus</code>, <code>RaftHost</code>), replicated state machines, <code>cluster.rebalancing</code>, deterministic simulation, the <code>objectstore</code> package</td><td><code>std/cluster</code>, <code>std/objectstore</code></td><td>Dovy-DB's cluster tests and the conformance suite</td></tr>
 </table></div>

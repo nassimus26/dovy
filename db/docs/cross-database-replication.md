@@ -1,6 +1,6 @@
 # Replicating between databases
 
-> **What works today.** `create replication` copies whole tables, columns, computed columns, filters, joins and groups to another Dovy-DB database or a PostgreSQL server, exactly once through crashes of either side. Publications speak PostgreSQL's logical replication protocol, so **PostgreSQL's own `CREATE SUBSCRIPTION`** and **Debezium** can follow a Dovy-DB publication. A replication can also feed a Dovy-Stream or Kafka topic. `@Replicated` and `@Published` declare both sides on types, checked against each other at compile time. [Status](status.md) keeps the full list.
+> **What works today.** `create replication` copies whole tables, columns, computed columns, filters, joins and groups to another Dovy-DB database or a PostgreSQL server, exactly once through crashes of either side. Publications speak PostgreSQL's logical replication protocol, so **PostgreSQL's own `CREATE SUBSCRIPTION`** and **Debezium** can follow a Dovy-DB publication. A replication can also feed a Dovy-Broker or Kafka topic. `@Replicated` and `@Published` declare both sides on types, checked against each other at compile time. [Status](status.md) keeps the full list.
 
 A service that owns its database often needs data that another service owns: the billing service needs the customers of the accounts service, the search service needs the products of the catalogue service. With one database per service, the same table ends up copied into several databases, and each team writes its own copier: a job that polls for changes, a queue that loses an event when a consumer crashes, a nightly full copy. Dovy-DB does this once, inside the database: a **replication** keeps a table of another database equal to the result of a query over this one, continuously, without losing or repeating a change.
 
@@ -29,7 +29,7 @@ A replication has four parts:
 | A **source** | The database the replication is created in and reads from: a Dovy-DB database, embedded or served |
 | A **query** | A `select` over the source's tables: the whole table (`select * from t`), a few columns, computed columns, a filter, joins of several tables, or groups with aggregates |
 | A **key** | The columns of the query's result that name each of its rows (`key (id)`); every row of the result has a different key |
-| A **target** | A table in another database: a Dovy-DB database, in this program or reached over PostgreSQL's protocol, or a PostgreSQL database. Other kinds of target (a Dovy-Stream topic, a Dovy-Cache, a program's own code) implement one trait |
+| A **target** | A table in another database: a Dovy-DB database, in this program or reached over PostgreSQL's protocol, or a PostgreSQL database. Other kinds of target (a Dovy-Broker topic, a Dovy-Cache, a program's own code) implement one trait |
 
 Whatever the query, the guarantee is the same: after each commit on the target, the target table holds the result the query gave on the source at one of the source's commits, and the commits it shows only move forward.
 
@@ -314,7 +314,7 @@ The server answers the catalog questions the connector asks from the publication
 
 How Dovy-DB's model maps onto it: a publication version is a PostgreSQL publication named `<name>_v<version>`, its key the replica identity; a commit token is the LSN (the token itself, as a 64-bit position, so it only grows); a batch is one `Begin` ... `Commit`, holding the rows the recomputation found, sent as `Insert` for a new key, `Update` for a changed row and `Delete` for a key that left; a slot is a PostgreSQL logical replication slot (`pg_create_logical_replication_slot`, `pg_replication_slots` list them). A Dovy-DB source sends results, so a subscriber never sees a source table's own rows, only the publication's.
 
-For one source and many consumers, or consumers that want to replay from the start, the target can be **a Dovy-Stream topic** or any Kafka topic: `to 'dovy-stream://broker:9092' into topic customers_v1 as select ...` (or `kafka://`).
+For one source and many consumers, or consumers that want to replay from the start, the target can be **a Dovy-Broker topic** or any Kafka topic: `to 'dovy-broker://broker:9092' into topic customers_v1 as select ...` (or `kafka://`).
 
 - Each key of the result is one record: the key's columns as JSON for the key, the row as a JSON object for the value, and a tombstone when a key leaves the result.
 - The topic is compacted, so it always holds the whole current result and any Kafka consumer can rebuild a copy from it.
@@ -568,7 +568,7 @@ fun main(): Result<Unit> {
 
 - **Not two-way.** A target table is written by its replication only; a write to it from its own service is overwritten when the source changes that key. A service that must change shared data asks the owner's service to change it.
 - **Not distributed transactions.** The target follows the source a short time behind, consistently; a transaction on the target never waits for the source, and the source never waits for the target.
-- **Not a message queue.** It keeps a table equal to a query. To react to each event, follow the source's [change feed](reactive.md) or publish to Dovy-Stream.
+- **Not a message queue.** It keeps a table equal to a query. To react to each event, follow the source's [change feed](reactive.md) or publish to Dovy-Broker.
 
 ## Later
 
