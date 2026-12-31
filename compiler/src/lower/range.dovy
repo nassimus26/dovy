@@ -36,10 +36,13 @@ const BOTTOM: Int = -9223372036854775807 - 1
 // An interval of `Int`, both ends included.
 internal value Rg(pub lo: Int, pub hi: Int)
 
-const ALL: Rg = Rg(BOTTOM, TOP)
+internal const ALL: Rg = Rg(BOTTOM, TOP)
+
+// No list has more elements: what the release backend says of a count too.
+const MOST_ELEMENTS: Int = 72057594037927935
 
 // Sums, differences and products cut at the ends of `Int`.
-fun addCut(a: Int, b: Int): Int {
+internal fun addCut(a: Int, b: Int): Int {
     if b > 0 and a > TOP - b {
         return TOP
     }
@@ -49,16 +52,16 @@ fun addCut(a: Int, b: Int): Int {
     return a + b
 }
 
-fun negCut(a: Int): Int = if a == BOTTOM then TOP else -a
+internal fun negCut(a: Int): Int = if a == BOTTOM then TOP else -a
 
-fun subCut(a: Int, b: Int): Int {
+internal fun subCut(a: Int, b: Int): Int {
     if b == BOTTOM {
         return if a >= 0 then TOP else a + TOP + 1
     }
     return addCut(a, -b)
 }
 
-fun mulCut(a: Int, b: Int): Int {
+internal fun mulCut(a: Int, b: Int): Int {
     if a == 0 or b == 0 {
         return 0
     }
@@ -78,8 +81,8 @@ fun mulCut(a: Int, b: Int): Int {
     return a * b
 }
 
-fun least(a: Int, b: Int): Int = if a < b then a else b
-fun most(a: Int, b: Int): Int = if a > b then a else b
+internal fun least(a: Int, b: Int): Int = if a < b then a else b
+internal fun most(a: Int, b: Int): Int = if a > b then a else b
 
 fun joinRg(a: Rg?, b: Rg?): Rg? {
     if a != null and b != null {
@@ -89,7 +92,7 @@ fun joinRg(a: Rg?, b: Rg?): Rg? {
 }
 
 // The interval of `a op b` when it does not fail.
-fun binaryRg(op: Int, a: Rg, b: Rg): Rg {
+internal fun binaryRg(op: Int, a: Rg, b: Rg): Rg {
     if op == B_ADD {
         return Rg(addCut(a.lo, b.lo), addCut(a.hi, b.hi))
     }
@@ -167,6 +170,10 @@ internal class Analysis(pub hir: Hir, pub list: Int, pub body: Body, pub bodyOf:
     pub var ints: List<Bool> = []
     // The lists whose every element the function's statements give.
     pub var lists: List<Bool> = []
+    // The loops by steps, by their block, and whether a local is the
+    // variable of one.
+    pub var stepped: List<Stepped?> = []
+    pub var walked: List<Bool> = []
     pub var intRange: List<Rg?> = []
     pub var elemRange: List<Rg?> = []
 
@@ -200,6 +207,9 @@ internal class Analysis(pub hir: Hir, pub list: Int, pub body: Body, pub bodyOf:
 
     internal fun localOf(e: Int): Int = if body.exprs[e].kind == E_LOCAL then body.exprs[e].a else -1
 
+    // The interval of the local `x`, when it has one.
+    internal fun int(x: Int): Rg? = if ints[x] then intRange[x] else null
+
     fun isInt(e: Int): Bool = body.exprs[e].ty == INT
 
     internal fun eval(e: Int): Rg? {
@@ -232,6 +242,9 @@ internal class Analysis(pub hir: Hir, pub list: Int, pub body: Body, pub bodyOf:
             let m = listMethod(e)
             if m != null and m.name == "get" and lists[m.xs] {
                 return elemRange[m.xs]
+            }
+            if m != null and m.name == "count" and not m.mutates {
+                return Rg(0, MOST_ELEMENTS)
             }
             let v = constant(e)
             if v != null {
@@ -311,7 +324,17 @@ internal class Analysis(pub hir: Hir, pub list: Int, pub body: Body, pub bodyOf:
         while e < body.exprs.count {
             let x = body.exprs[e]
             if x.kind == E_BLOCK {
+                // `for x in (a..<b).step(k)`: `x` goes from `a` up to `b`.
+                let walk = stepped[e]
+                if walk != null and ints[walk.v] {
+                    let a = eval(walk.start)
+                    let b = eval(walk.end)
+                    give(newInts, walk.v, if a != null and b != null then Rg(a.lo, most(b.hi, a.lo)) else null)
+                }
                 for s in x.stmts {
+                    if s.kind == S_LET and walked[s.a] {
+                        continue
+                    }
                     var target = -1
                     var elems = false
                     var value: Rg? = null
@@ -607,7 +630,18 @@ extend FnLower {
             listOfInt.add(elem != null and elem == INT)
         }
         let low = l
-        return analysisOf(Analysis(l.hir, l.list, body, { low.bodyOf(it) }), listOfInt, numbers)
+        let a = Analysis(l.hir, l.list, body, { low.bodyOf(it) })
+        for _ in body.locals {
+            a.walked.add(false)
+        }
+        for x in body.exprs {
+            let walk = if x.kind == E_BLOCK then self.steppedParts(x) else null
+            a.stepped.add(walk)
+            if walk != null {
+                a.walked[walk.v] = true
+            }
+        }
+        return analysisOf(a, listOfInt, numbers)
     }
 
     // Whether the variables of the `Int` expression `e` are plain ones
@@ -616,15 +650,20 @@ extend FnLower {
         if not plainVars(e) {
             return false
         }
+        let a = numbersOf() ?? return false
+        return a.stays(e)
+    }
+
+    // The intervals of the function's `Int` variables, if they are found.
+    internal fun numbersOf(): Analysis? {
         if not numbersMade {
             numbersMade = true
             numbers = analysed(true)
         }
-        let a = numbers ?? return false
-        return a.stays(e)
+        return numbers
     }
 
-    fun plainVars(e: Int): Bool {
+    internal fun plainVars(e: Int): Bool {
         let x = body.exprs[e]
         if x.kind == E_LOCAL {
             return not body.locals[x.a].boxed and not cells[x.a]

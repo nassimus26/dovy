@@ -12,15 +12,25 @@
 
 import check.{E_LIT, E_LOCAL, E_CALL, E_LIFT, E_WHILE, E_BLOCK, E_ELVIS, E_BREAK, S_LET, S_EXPR, L_BOOL, Expr}
 import types.{INT}
-import mir.{BinOp, Callee, MTy, Num, Operand, Rvalue, Stmt, Terminator, localPlace}
+import mir.{BinOp, Callee, MTy, Num, Operand, Place, PROVED, Rvalue, Stmt, Terminator, localPlace}
 
 // The parts of such a loop. `refuse` is the prelude's function that fails
 // for a step that is not positive.
 internal value Stepped(pub start: Int, pub end: Int, pub inclusive: Bool, pub by: Int, pub refuse: Int, pub v: Int, pub loopE: Int)
 
 extend FnLower {
-    // The loop that the block `x` is, if it is one.
+    // The loop that the block `x` is, if it is one whose variable is a
+    // plain one.
     internal fun stepped(x: Expr): Stepped? {
+        let s = steppedParts(x) ?? return null
+        if body.locals[s.v].boxed or cells[s.v] or not (localTys[s.v] == INT) or locals[s.v] < 0 {
+            return null
+        }
+        return s
+    }
+
+    // The loop that the block `x` is, if it is one.
+    internal fun steppedParts(x: Expr): Stepped? {
         if x.stmts.count != 1 or x.a < 0 or x.stmts[0].kind != S_LET {
             return null
         }
@@ -66,9 +76,6 @@ extend FnLower {
             return null
         }
         let v = turn.stmts[0].a
-        if body.locals[v].boxed or cells[v] or not (localTys[v] == INT) or locals[v] < 0 {
-            return null
-        }
         let b = l.bodyOf(body.exprs[step].a) ?? return null
         for e in b.exprs {
             if e.kind == E_CALL and l.hir.funcs[e.a].name == "__noStep" {
@@ -127,6 +134,24 @@ extend FnLower {
             assign(last, Rvalue.Bin(BinOp.Sub, num, Operand.Copy(last), intOp(1, MTy.I64), st))
         }
         let restore = self.beginInPlace([s.loopE], [])
+        let nest = self.nestOf(s.v, s.loopE)
+        if nest != null {
+            // The last turn's integer: as many steps as there is room for.
+            let first = compute(MTy.I64, Rvalue.Use(Operand.Copy(i)))
+            let room = compute(MTy.I64, Rvalue.Bin(BinOp.SubWrap, num, Operand.Copy(last), first, l.noSite()))
+            let left = compute(MTy.I64, Rvalue.Bin(BinOp.Rem, Num.Int(64, false), room, Operand.Copy(by), PROVED))
+            let end = compute(MTy.I64, Rvalue.Bin(BinOp.SubWrap, num, Operand.Copy(last), left, l.noSite()))
+            let ok = self.nestTest(nest, s.v, first, end)
+            self.nestTwice(nest, ok, { eachStep(s, i, last, by, st) })
+        } else {
+            eachStep(s, i, last, by, st)
+        }
+        self.endInPlace(restore)
+    }
+
+    // The loop from `i` up to `last` by `by`, more than zero.
+    fun eachStep(s: Stepped, i: Place, last: Place, by: Place, st: Int) {
+        let num = Num.Int(64, true)
         let turn = newBlock()
         let latch = newBlock()
         let step = newBlock()
@@ -144,6 +169,5 @@ extend FnLower {
         termTo(Terminator.Branch(more, step, exit), step)
         assign(i, Rvalue.Bin(BinOp.AddWrap, num, Operand.Copy(i), Operand.Copy(by), st))
         termTo(Terminator.Goto(turn), exit)
-        self.endInPlace(restore)
     }
 }

@@ -31,6 +31,9 @@ type Range = (i64, i64);
 
 const ALL: Range = (i64::MIN, i64::MAX);
 
+/// No list has more elements: what the release backend says of a count too.
+const MOST_ELEMENTS: i64 = (1 << 56) - 1;
+
 fn cut(lo: i128, hi: i128) -> Range {
     let c = |v: i128| v.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
     (c(lo), c(hi))
@@ -105,6 +108,16 @@ fn list_method<'a>(hir: &'a Hir, body: &hir::Body, e: ExprId) -> Option<(LocalId
 }
 
 impl Analysis<'_> {
+    /// The interval of the local `l`, when it has one.
+    pub(super) fn int(&self, l: LocalId) -> Option<Range> {
+        self.ints.contains(&l).then(|| self.int_range.get(&l).copied()).flatten()
+    }
+
+    /// The interval of the `Int` expression `e`.
+    pub(super) fn of(&self, e: ExprId) -> Option<Range> {
+        self.eval(e)
+    }
+
     fn eval(&self, e: ExprId) -> Option<Range> {
         let expr = self.body.expr(e);
         if expr.ty != Ty::INT {
@@ -126,6 +139,7 @@ impl Analysis<'_> {
             ExprKind::Block { tail: Some(t), .. } => self.eval(*t),
             ExprKind::Call { .. } => match list_method(self.hir, self.body, e) {
                 Some((xs, "get", _, _)) if self.lists.contains(&xs) => self.elem_range.get(&xs).copied(),
+                Some((_, "count", false, _)) => Some((0, MOST_ELEMENTS)),
                 _ => Some(self.constant(e).map_or(ALL, |v| (v, v))),
             },
             _ => Some(ALL),
@@ -175,6 +189,17 @@ impl Analysis<'_> {
     fn round(&self) -> (HashMap<LocalId, Range>, HashMap<LocalId, Range>) {
         let mut ints: HashMap<LocalId, Option<Range>> = HashMap::new();
         let mut elems: HashMap<LocalId, Option<Range>> = HashMap::new();
+        let stepped: Vec<LocalId> = self
+            .body
+            .exprs
+            .iter()
+            .filter_map(|x| match &x.kind {
+                ExprKind::Block { stmts, tail } => {
+                    super::stepped::parts(self.hir, self.body, stmts, *tail).map(|s| s.var)
+                }
+                _ => None,
+            })
+            .collect();
         let local = |e: ExprId| match self.body.expr(e).kind {
             ExprKind::Local(l) => Some(l),
             _ => None,
@@ -182,9 +207,21 @@ impl Analysis<'_> {
         for (i, expr) in self.body.exprs.iter().enumerate() {
             let e = ExprId(i as u32);
             match &expr.kind {
-                ExprKind::Block { stmts, .. } => {
+                ExprKind::Block { stmts, tail } => {
+                    // `for x in (a..<b).step(k)`: `x` goes from `a` up to `b`.
+                    if let Some(s) = super::stepped::parts(self.hir, self.body, stmts, *tail)
+                        && self.ints.contains(&s.var)
+                    {
+                        let r = match (self.eval(s.start), self.eval(s.end)) {
+                            (Some(a), Some(b)) => Some((a.0, b.1.max(a.0))),
+                            _ => None,
+                        };
+                        let slot = ints.entry(s.var).or_default();
+                        *slot = join(*slot, r);
+                    }
                     for s in stmts {
                         let (target, value) = match s {
+                            Stmt::Let { local, .. } if stepped.contains(local) => continue,
                             Stmt::Let { local, init: Some(init) } => (Some(*local), self.eval_any(*init)),
                             Stmt::Assign { target, value } => (local(*target), self.eval_any(*value)),
                             Stmt::CompoundAssign { target, op, value } => {

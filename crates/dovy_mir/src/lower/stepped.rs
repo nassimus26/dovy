@@ -13,73 +13,80 @@ use dovy_hir as hir;
 use dovy_hir::{ExprId, ExprKind, Ty};
 
 use super::FnLower;
-use crate::{BinOp, Callee, MTy, Num, Operand, Place, Rvalue, Stmt, Terminator};
+use crate::{BinOp, Callee, MTy, Num, Operand, Place, Rvalue, Site, Stmt, Terminator};
 
 /// The parts of such a loop.
 pub(super) struct Stepped {
-    start: ExprId,
-    end: ExprId,
+    pub(super) start: ExprId,
+    pub(super) end: ExprId,
     inclusive: bool,
     by: ExprId,
     /// The prelude's function that fails for a step that is not positive.
     refuse: hir::FuncId,
-    var: hir::LocalId,
+    pub(super) var: hir::LocalId,
     body: ExprId,
 }
 
-impl FnLower<'_, '_> {
-    /// The loop that the block of `stmts` and `tail` is, if it is one.
-    pub(super) fn stepped(&self, stmts: &[hir::Stmt], tail: Option<ExprId>) -> Option<Stepped> {
-        let [hir::Stmt::Let { local: cursor, init: Some(made) }] = stmts else { return None };
-        let (from, _) = self.prelude_call(*made, "RangeIterator.iterator")?;
-        let (range, given) = self.prelude_call(from?, "Range<Int>.step")?;
-        let [by] = given[..] else { return None };
-        let (None, given) = self.prelude_call(range?, "Range")? else { return None };
-        let [start, end, inclusive] = given[..] else { return None };
-        // A bound left out is null, and one that is there a value made one
-        // that may be null.
-        let bound = |e: ExprId| match self.body.expr(e).kind {
-            ExprKind::Lift(x) if self.body.expr(x).ty == Ty::INT => Some(x),
-            _ => None,
-        };
-        let (start, end) = (bound(start)?, bound(end)?);
-        let ExprKind::Lit(hir::Lit::Bool(inclusive)) = self.body.expr(inclusive).kind else { return None };
-        let ExprKind::While { cond, body } = self.body.expr(tail?).kind else { return None };
-        if !matches!(self.body.expr(cond).kind, ExprKind::Lit(hir::Lit::Bool(true))) {
-            return None;
-        }
-        let ExprKind::Block { stmts: ref turn, tail: None } = self.body.expr(body).kind else { return None };
-        let [hir::Stmt::Let { local: var, init: Some(next) }, hir::Stmt::Expr(body)] = turn[..] else { return None };
-        let ExprKind::Elvis { value, default } = self.body.expr(next).kind else { return None };
-        let (Some(asked), _) = self.prelude_call(value, "RangeIterator.next")? else { return None };
-        if !matches!(self.body.expr(asked).kind, ExprKind::Local(l) if l == *cursor)
-            || !matches!(self.body.expr(default).kind, ExprKind::Break(0))
-        {
-            return None;
-        }
-        let def = self.body.local(var);
-        if def.boxed || self.cells[var.0 as usize] || self.local_tys[var.0 as usize] != Ty::INT {
-            return None;
-        }
-        self.locals[var.0 as usize]?;
-        let ExprKind::Call { func, .. } = self.body.expr(range_step(self.body, *made)?).kind else { return None };
-        let refuse = self.l.hir.func(func).body.as_ref()?.exprs.iter().find_map(|x| match x.kind {
-            ExprKind::Call { func, .. } if self.l.hir.func(func).name == "__noStep" => Some(func),
-            _ => None,
-        })?;
-        Some(Stepped { start, end, inclusive, by, refuse, var, body })
+/// The loop that the block of `stmts` and `tail` of `body` is, if it is one.
+pub(super) fn parts(hir: &hir::Hir, body: &hir::Body, stmts: &[hir::Stmt], tail: Option<ExprId>) -> Option<Stepped> {
+    let [hir::Stmt::Let { local: cursor, init: Some(made) }] = stmts else { return None };
+    let (from, _) = prelude_call(hir, body, *made, "RangeIterator.iterator")?;
+    let (range, given) = prelude_call(hir, body, from?, "Range<Int>.step")?;
+    let [by] = given[..] else { return None };
+    let (None, given) = prelude_call(hir, body, range?, "Range")? else { return None };
+    let [start, end, inclusive] = given[..] else { return None };
+    // A bound left out is null, and one that is there a value made one
+    // that may be null.
+    let bound = |e: ExprId| match body.expr(e).kind {
+        ExprKind::Lift(x) if body.expr(x).ty == Ty::INT => Some(x),
+        _ => None,
+    };
+    let (start, end) = (bound(start)?, bound(end)?);
+    let ExprKind::Lit(hir::Lit::Bool(inclusive)) = body.expr(inclusive).kind else { return None };
+    let ExprKind::While { cond, body: turn } = body.expr(tail?).kind else { return None };
+    if !matches!(body.expr(cond).kind, ExprKind::Lit(hir::Lit::Bool(true))) {
+        return None;
     }
+    let ExprKind::Block { stmts: ref turn, tail: None } = body.expr(turn).kind else { return None };
+    let [hir::Stmt::Let { local: var, init: Some(next) }, hir::Stmt::Expr(inner)] = turn[..] else { return None };
+    let ExprKind::Elvis { value, default } = body.expr(next).kind else { return None };
+    let (Some(asked), _) = prelude_call(hir, body, value, "RangeIterator.next")? else { return None };
+    if !matches!(body.expr(asked).kind, ExprKind::Local(l) if l == *cursor)
+        || !matches!(body.expr(default).kind, ExprKind::Break(0))
+    {
+        return None;
+    }
+    let ExprKind::Call { func, .. } = body.expr(range_step(body, *made)?).kind else { return None };
+    let refuse = hir.func(func).body.as_ref()?.exprs.iter().find_map(|x| match x.kind {
+        ExprKind::Call { func, .. } if hir.func(func).name == "__noStep" => Some(func),
+        _ => None,
+    })?;
+    Some(Stepped { start, end, inclusive, by, refuse, var, body: inner })
+}
 
-    /// The receiver and the arguments, in their order, of the call `e` of
-    /// the prelude's function `name`.
-    fn prelude_call(&self, e: ExprId, name: &str) -> Option<(Option<ExprId>, Vec<ExprId>)> {
-        let ExprKind::Call { func, receiver, ref args, ref defaults, .. } = self.body.expr(e).kind else { return None };
-        let f = self.l.hir.func(func);
-        if f.name != name || f.span.file != self.l.hir.prelude_file || !defaults.is_empty() {
+/// The receiver and the arguments, in their order, of the call `e` of the
+/// prelude's function `name`.
+fn prelude_call(hir: &hir::Hir, body: &hir::Body, e: ExprId, name: &str) -> Option<(Option<ExprId>, Vec<ExprId>)> {
+    let ExprKind::Call { func, receiver, ref args, ref defaults, .. } = body.expr(e).kind else { return None };
+    let f = hir.func(func);
+    if f.name != name || f.span.file != hir.prelude_file || !defaults.is_empty() {
+        return None;
+    }
+    let in_order = args.iter().enumerate().all(|(i, a)| a.0 == i);
+    in_order.then(|| (receiver, args.iter().map(|a| a.1).collect()))
+}
+
+impl FnLower<'_, '_> {
+    /// The loop that the block of `stmts` and `tail` is, if it is one whose
+    /// variable is a plain one.
+    pub(super) fn stepped(&self, stmts: &[hir::Stmt], tail: Option<ExprId>) -> Option<Stepped> {
+        let s = parts(self.l.hir, self.body, stmts, tail)?;
+        let i = s.var.0 as usize;
+        if self.body.local(s.var).boxed || self.cells[i] || self.local_tys[i] != Ty::INT {
             return None;
         }
-        let in_order = args.iter().enumerate().all(|(i, a)| a.0 == i);
-        in_order.then(|| (receiver, args.iter().map(|a| a.1).collect()))
+        self.locals[i]?;
+        Some(s)
     }
 
     pub(super) fn stepped_loop(&mut self, s: &Stepped) {
@@ -105,6 +112,27 @@ impl FnLower<'_, '_> {
             self.assign(last, Rvalue::Bin(BinOp::Sub, int, Operand::Copy(last), one, site));
         }
         let restore = self.begin_in_place(&[s.body], &[]);
+        match self.nest(s.var, s.body) {
+            Some(nest) => {
+                // The last turn's integer: as many steps as there is room for.
+                let unsigned = Num::Int { bits: 64, signed: false };
+                let none = self.l.program.add_data(Vec::new());
+                let first = self.compute(MTy::I64, Rvalue::Use(Operand::Copy(i)));
+                let room = self.compute(MTy::I64, Rvalue::Bin(BinOp::SubWrap, int, Operand::Copy(last), first, none));
+                let left =
+                    self.compute(MTy::I64, Rvalue::Bin(BinOp::Rem, unsigned, room, Operand::Copy(by), crate::PROVED));
+                let end = self.compute(MTy::I64, Rvalue::Bin(BinOp::SubWrap, int, Operand::Copy(last), left, none));
+                let ok = self.nest_test(&nest, s.var, first, end);
+                self.nest_twice(nest, ok, &mut |f| f.each_step(s, i, last, by, site));
+            }
+            None => self.each_step(s, i, last, by, site),
+        }
+        self.end_in_place(restore);
+    }
+
+    /// The loop from `i` up to `last` by `by`, more than zero.
+    fn each_step(&mut self, s: &Stepped, i: Place, last: Place, by: Place, site: Site) {
+        let int = Num::Int { bits: 64, signed: true };
         let [body, latch, step, exit] = [0; 4].map(|_| self.new_block());
         let some = self.compute(MTy::I8, Rvalue::Bin(BinOp::Le, int, Operand::Copy(i), Operand::Copy(last), site));
         self.term_to(Terminator::Branch { cond: some, then: body, els: exit }, body);
@@ -122,7 +150,6 @@ impl FnLower<'_, '_> {
         self.term_to(Terminator::Branch { cond: more, then: step, els: exit }, step);
         self.assign(i, Rvalue::Bin(BinOp::AddWrap, int, Operand::Copy(i), Operand::Copy(by), site));
         self.term_to(Terminator::Goto(body), exit);
-        self.end_in_place(restore);
     }
 }
 

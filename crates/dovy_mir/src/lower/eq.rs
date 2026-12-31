@@ -171,6 +171,8 @@ impl<'a> Lower<'a> {
             ranges: None,
             alone: Vec::new(),
             alone_before: Vec::new(),
+            nested: false,
+            trusted: Vec::new(),
             list_counts: HashMap::new(),
             texts: HashSet::new(),
             text_data: HashMap::new(),

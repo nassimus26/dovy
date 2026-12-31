@@ -31,7 +31,10 @@ internal value InPlace(pub local: Int, pub block: Operand)
 internal value Restore(pub local: Int, pub count: Operand?)
 
 // Whether something was seen.
-internal class Flag(pub var set: Bool)
+internal class Flag(pub var set: Bool) {
+    // Whether it is, or also, by `swap`.
+    pub var swapped: Bool = false
+}
 
 // The lists on the way to an element, each with its index.
 internal value Step(pub list: Int, pub index: Int)
@@ -530,6 +533,9 @@ extend FnLower {
     // when a `set` is met. (`uses::only` of crates/dovy_hir/src/uses.rs.)
     internal fun usesOnly(e: Int, x: Int, members: Bool, wrote: Flag): Bool = usesIn(body, e, x, members, wrote)
 
+    // `List.swap`, which changes neither the block nor the count.
+    internal fun isSwap(f: Int): Bool = l.hir.funcs[f].name == "List.swap" and l.funcFile(f) == l.preludeFile
+
     // Whether `f` is `Simd.load` with a body the compiler provides.
     internal fun isLoad(f: Int): Bool = l.hir.funcs[f].name == "Simd.load" and l.isIntrinsicFn(f)
 
@@ -588,10 +594,12 @@ extend FnLower {
                 let name = lastName(def.name)
                 let onList = def.owner == l.list and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod)
                 let ours = l.isIntrinsicFn(ex.a)
-                if onList and (name == "set" or name == "store") and ours {
+                let swap = isSwap(ex.a)
+                if (onList and (name == "set" or name == "store") and ours) or swap {
                     wrote.set = true
+                    wrote.swapped = wrote.swapped or swap
                 }
-                if not (onList and ours and (name == "get" or name == "set" or name == "count" or name == "store"
+                if not swap and not (onList and ours and (name == "get" or name == "set" or name == "count" or name == "store"
                         or name == "__prefetch")) {
                             return false
                         }
@@ -962,6 +970,58 @@ extend FnLower {
         let p = elemPlace(block, index, elem)
         if p != null {
             replace(p, v, elem)
+        }
+        return true
+    }
+
+    // `y.swap(i, j)` for a list a loop writes in place: the two indices
+    // checked against the count read before the loop, as `swap` checks
+    // them, then the elements exchanged. False when `e` is not one.
+    internal fun swapInPlace(e: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b < 0 or body.exprs[x.b].kind != E_LOCAL {
+            return false
+        }
+        let y = body.exprs[x.b].a
+        let block = inPlaceBlock(y) ?? return false
+        let n = listCounts[y] ?? return false
+        if x.items.count != 2 or x.places[0] != 0 or x.places[1] != 1 or not isSwap(x.a) or not x.more.isEmpty {
+            return false
+        }
+        let b = l.bodyOf(x.a) ?? return false
+        var refuse = -1
+        for at in b.exprs {
+            if refuse < 0 and at.kind == E_CALL and l.hir.funcs[at.a].name == "__noElement" {
+                refuse = at.a
+            }
+        }
+        if refuse < 0 {
+            return false
+        }
+        let elem = l.listElem(ty(x.b)) ?? return false
+        var index: List<Operand> = []
+        for item in x.items {
+            let v = expr(item)
+            let o = op(v, MTy.I64)
+            index.add(compute(MTy.I64, Rvalue.Use(o)))
+        }
+        for i in index {
+            // Counted without a sign, one below zero is past every count.
+            let ok = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, Num.Int(64, false), i, n, l.noSite()))
+            let fine = newBlock()
+            let refused = newBlock()
+            termTo(Terminator.Branch(ok, fine, refused), refused)
+            let f = l.funcId(refuse, [])
+            push(Stmt.Call(null, Callee.Func(f), [i, n]))
+            termTo(Terminator.Goto(fine), fine)
+        }
+        let a = elemPlace(block, index[0], elem)
+        let c = elemPlace(block, index[1], elem)
+        if a != null and c != null {
+            let t = temp(a.ty)
+            store(t, at(a))
+            store(a, at(c))
+            store(c, at(t))
         }
         return true
     }

@@ -9,7 +9,7 @@
 //! `store` and `count`, and as the list of a `Simd.load`, nothing in the
 //! loop can share or resize the list: it is made unique and its count read
 //! once, before the loop, and each `set` or `store`
-//! inside is a checked store.
+//! inside is a checked store. So is `swap`, which reads and writes two.
 //!
 //! Two lists that such a loop also makes trade places, `let t = prev;
 //! prev = curr; curr = t`, as the rows of a table filled row by row, stay
@@ -19,8 +19,9 @@
 use dovy_hir as hir;
 use dovy_hir::{ExprId, ExprKind, FuncKind};
 
+use super::rc::at;
 use super::{FnLower, Val};
-use crate::{MTy, Operand};
+use crate::{BinOp, Callee, MTy, Num, Operand, Rvalue, Stmt, Terminator};
 
 impl FnLower<'_, '_> {
     /// Before a loop whose condition and body are `parts`: make unique each
@@ -46,11 +47,13 @@ impl FnLower<'_, '_> {
             let ok = |f: &hir::FuncDef, _: &[(usize, ExprId)]| {
                 let list = matches!(f.kind, FuncKind::Method { adt, .. } if Some(adt) == self.l.hir.list);
                 let name = f.name.rsplit('.').next().unwrap_or("");
-                if list && matches!(name, "set" | "store") && is_intrinsic(f) {
+                let swap = self.is_swap(f);
+                if list && matches!(name, "set" | "store") && is_intrinsic(f) || swap {
                     wrote.set(true);
                 }
                 (list && matches!(name, "get" | "set" | "count" | "store" | "__prefetch") || f.name == "Simd.load")
                     && is_intrinsic(f)
+                    || swap
             };
             let used = parts.iter().all(|p| hir::uses::only(self.l.hir, self.body, *p, y, false, &ok));
             let none = |f: &hir::FuncDef, _: &[(usize, ExprId)]| {
@@ -130,11 +133,13 @@ impl FnLower<'_, '_> {
         let ok = |f: &hir::FuncDef, _: &[(usize, ExprId)]| {
             let list = matches!(f.kind, FuncKind::Method { adt, .. } if Some(adt) == self.l.hir.list);
             let name = f.name.rsplit('.').next().unwrap_or("");
-            if list && matches!(name, "set" | "store") {
+            let swap = self.is_swap(f);
+            if list && matches!(name, "set" | "store") || swap {
                 wrote.set(true);
             }
             (list && matches!(name, "get" | "set" | "count" | "store" | "__prefetch") || f.name == "Simd.load")
                 && is_intrinsic(f)
+                || swap
         };
         let trades = |stmts: &[hir::Stmt]| stmts.first().is_some_and(|s| first.contains(&std::ptr::from_ref(s)));
         let mut writes: Vec<hir::LocalId> = Vec::new();
@@ -243,6 +248,56 @@ impl FnLower<'_, '_> {
         let start = self.op(start, MTy::I64);
         let start = self.compute(MTy::I64, crate::Rvalue::Use(start));
         self.vector_in_place(e, block, n, start)
+    }
+
+    /// `y.swap(i, j)` for a list a loop writes in place: the two indices
+    /// checked against the count read before the loop, as `swap` checks
+    /// them, then the elements exchanged.
+    pub(super) fn swap_in_place(&mut self, e: ExprId) -> Option<Val> {
+        let ExprKind::Call { func, receiver: Some(r), ref args, ref defaults, .. } = self.body.expr(e).kind else {
+            return None;
+        };
+        let ExprKind::Local(y) = self.body.expr(r).kind else { return None };
+        let block = self.in_place_block(y)?;
+        let n = self.list_counts.get(&y).cloned()?;
+        let f = self.l.hir.func(func);
+        let [(0, i), (1, j)] = args[..] else { return None };
+        if !self.is_swap(f) || !defaults.is_empty() {
+            return None;
+        }
+        let refuse = f.body.as_ref()?.exprs.iter().find_map(|x| match x.kind {
+            ExprKind::Call { func, .. } if self.l.hir.func(func).name == "__noElement" => Some(func),
+            _ => None,
+        })?;
+        let elem = self.l.list_elem(self.ty(r))?;
+        let index = [i, j].map(|x| {
+            let v = self.expr(x);
+            let v = self.op(v, MTy::I64);
+            self.compute(MTy::I64, Rvalue::Use(v))
+        });
+        // Counted without a sign, one below zero is past every count.
+        let unsigned = Num::Int { bits: 64, signed: false };
+        for i in index {
+            let site = self.l.program.add_data(Vec::new());
+            let ok = self.compute(MTy::I8, Rvalue::Bin(BinOp::Lt, unsigned, i, n, site));
+            let (fine, refused) = (self.new_block(), self.new_block());
+            self.term_to(Terminator::Branch { cond: ok, then: fine, els: refused }, refused);
+            let refuse = self.l.func_id(refuse, Vec::new());
+            self.push(Stmt::Call { dest: None, callee: Callee::Func(refuse), args: vec![i, n] });
+            self.term_to(Terminator::Goto(fine), fine);
+        }
+        if let (Some(a), Some(b)) = (self.elem_place(block, index[0], elem), self.elem_place(block, index[1], elem)) {
+            let t = self.temp(a.ty);
+            self.store(t, at(a));
+            self.store(a, at(b));
+            self.store(b, at(t));
+        }
+        Some(Val::None)
+    }
+
+    /// `List.swap`, which changes neither the block nor the count.
+    fn is_swap(&self, f: &hir::FuncDef) -> bool {
+        f.name == "List.swap" && f.span.file == self.l.hir.prelude_file
     }
 
     /// The block of a list a loop writes in place, read before the loop.

@@ -215,13 +215,18 @@ impl<'a> FnLower<'_, 'a> {
         if !self.plain_vars(e) {
             return false;
         }
+        self.numbers().is_some_and(|r| r.stays(e))
+    }
+
+    /// The intervals of the function's `Int` variables, if they are found.
+    pub(super) fn numbers(&mut self) -> Option<&super::range::Analysis<'_>> {
         if self.ranges.is_none() {
             self.ranges = Some(super::range::analysis(self.l.hir, self.body, true));
         }
-        self.ranges.as_ref().and_then(|r| r.as_ref()).is_some_and(|r| r.stays(e))
+        self.ranges.as_ref().and_then(|r| r.as_ref())
     }
 
-    fn plain_vars(&self, e: ExprId) -> bool {
+    pub(super) fn plain_vars(&self, e: ExprId) -> bool {
         match self.body.expr(e).kind {
             ExprKind::Local(l) => !self.body.local(l).boxed && !self.cells[l.0 as usize],
             ExprKind::Unary(_, a) => self.plain_vars(a),

@@ -354,6 +354,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ranges: None,
             alone: Vec::new(),
             alone_before: Vec::new(),
+            nested: false,
+            trusted: Vec::new(),
             list_counts: std::collections::HashMap::new(),
             texts: std::collections::HashSet::new(),
             text_data: std::collections::HashMap::new(),
