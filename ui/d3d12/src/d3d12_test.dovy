@@ -33,6 +33,26 @@ test "a Direct3D 12 device opens and an offscreen target is cleared and read bac
     gpu.close()
 }
 
+// Two windows of a program: one device, which stays while either is open.
+test "two windows draw with one device, and the second goes on when the first closes" {
+    let one = gpuOrSkip() ?? return Ok(())
+    let two = Gpu.open().ok() ?? fail("no second device")
+    assert(one.device == two.device and one.queue != two.queue)
+    let factory = one.factory().ok()
+    assert(factory != null and factory == two.factory().ok())
+    let t = Target.open(two, 16, 16).ok() ?? fail("no target")
+    one.close()
+    // Closed twice is closed once.
+    one.close()
+    t.clear(Color(200, 100, 50, 255)).ok() ?? fail("clear failed")
+    assert((t.read().ok() ?? fail("read failed")).at(15, 15) == Color(200, 100, 50, 255))
+    t.close()
+    two.close()
+    // And the next window starts again.
+    let three = Gpu.open().ok() ?? fail("no device after the last closed")
+    three.close()
+}
+
 // How a GPU frame differs from the reference rasterizer's: the pixels that
 // differ, and the largest difference of a channel.
 class Difference(var pixels: Int = 0, var most: Int = 0) {}
