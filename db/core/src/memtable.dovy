@@ -1002,7 +1002,15 @@ internal value WriteSet(
     }
 
     // The writes, in the order their keys came.
-    internal get asCame: List<(Bytes, Slot)> = keys.zip(slots)
+    internal get asCame: List<(Bytes, Slot)> {
+        require(keys.count == slots.count)
+        var out = List<(Bytes, Slot)>()
+        out.reserve(keys.count)
+        for i in 0..<keys.count {
+            out.add((keys[i], slots[i]))
+        }
+        return out
+    }
 
     // The writes by key.
     internal get entries: List<(Bytes, Slot)> {
