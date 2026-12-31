@@ -14,107 +14,132 @@ internal const LARGEST_INT: Int = 0x7FFFFFFFFFFFFFFF
 internal const SMALLEST_INT: Int = -0x7FFFFFFFFFFFFFFF - 1
 
 // The fields of a request body, read in order.
-internal class Reader(internal body: Bytes, internal var at: Int = 0) {
+internal class Reader(internal body: Bytes, internal var at: Place = 0) {
     internal var bad = false
+    let end: Place = sizeOf(body)
 
-    internal get left: Int = body.count - at
-
-    fun need(n: Int): Bool {
-        if n < 0 or n > body.count - at {
-            at = body.count
-            bad = true
-            return false
-        }
-        return true
+    internal get left: Int {
+        let here = at
+        return end - here
     }
 
+    // The body is malformed: nothing more is read of it.
+    @NoAlloc
+    @NoSuspend
+    @NoFail
+    fun spoil() {
+        at = end
+        bad = true
+    }
+
+    @NoAlloc
+    @NoSuspend
     internal fun int8(): Int {
-        if not need(1) {
+        let here = at
+        if end - here < 1 {
+            spoil()
             return 0
         }
-        let v = body.readI8(at)
-        at += 1
-        return v
+        at = here + 1
+        return body.readI8(here)
     }
 
+    @NoAlloc
+    @NoSuspend
     internal fun bool(): Bool = int8() != 0
 
+    @NoAlloc
+    @NoSuspend
     internal fun int16(): Int {
-        if not need(2) {
+        let here = at
+        if end - here < 2 {
+            spoil()
             return 0
         }
-        let v = body.readI16(at, true)
-        at += 2
-        return v
+        at = here + 2
+        return body.readI16(here, true)
     }
 
+    @NoAlloc
+    @NoSuspend
     internal fun int32(): Int {
-        if not need(4) {
+        let here = at
+        if end - here < 4 {
+            spoil()
             return 0
         }
-        let v = body.readI32(at, true)
-        at += 4
-        return v
+        at = here + 4
+        return body.readI32(here, true)
     }
 
+    @NoAlloc
+    @NoSuspend
     internal fun int64(): Int {
-        if not need(8) {
+        let here = at
+        if end - here < 8 {
+            spoil()
             return 0
         }
-        let v = body.readI64(at, true)
-        at += 8
-        return v
+        at = here + 8
+        return body.readI64(here, true)
     }
 
     // An unsigned varint (protobuf's encoding: seven bits a byte, low
     // bits first): a length, a count or a tag, so one past the largest
     // Int is malformed.
-    internal fun uvarint(): Int {
+    @NoAlloc
+    @NoSuspend
+    internal fun uvarint(): Int
+        ensures result >= 0
+    {
         let v = varintBits()
         if v < 0 {
-            at = body.count
-            bad = true
+            spoil()
             return 0
         }
         return v
     }
 
     // The 64 bits of a varint.
+    @NoAlloc
+    @NoSuspend
     fun varintBits(): Int {
         var v = 0
         var shift = 0
-        while true {
-            if not need(1) {
+        while shift <= 63 {
+            let here = at
+            if here >= end {
+                spoil()
                 return 0
             }
-            let b = body.readU8(at)
-            at += 1
+            let b = body.readU8(here)
+            at = here + 1
             v = v | ((b & 0x7F) << shift)
             if b < 0x80 {
                 return v
             }
             shift += 7
-            if shift > 63 {
-                bad = true
-                return 0
-            }
         }
-        return v
+        bad = true
+        return 0
     }
 
     // A signed varint, zigzag encoded.
+    @NoAlloc
+    @NoSuspend
     internal fun varint(): Int {
         let u = varintBits()
-        return ((u >> 1) & 0x7FFFFFFFFFFFFFFF) ^ (0 - (u & 1))
+        return ((u >> 1) & 0x7FFFFFFFFFFFFFFF) ^ 0.wrappingSub(u & 1)
     }
 
     internal fun take(n: Int): Bytes {
-        if not need(n) {
+        let here = at
+        if n < 0 or n > end - here {
+            spoil()
             return Bytes.empty()
         }
-        let b = body.slice(at, at + n)
-        at += n
-        return b
+        at = here + n
+        return body.slice(here, here + n)
     }
 
     fun text(n: Int): String = take(n).decodeUtf8() ?? ""
@@ -165,8 +190,7 @@ internal class Reader(internal body: Bytes, internal var at: Int = 0) {
     internal fun arrayCount(compact: Bool = false): Int {
         let n = if compact { uvarint() - 1 } else { int32() }
         if n > left {
-            bad = true
-            at = body.count
+            spoil()
             return 0
         }
         return n
@@ -175,7 +199,7 @@ internal class Reader(internal body: Bytes, internal var at: Int = 0) {
     // Skip a structure's tagged fields: none of them is needed yet.
     internal fun taggedFields() {
         let n = uvarint()
-        for i in 0..<n {
+        for _ in 0..<n {
             _ = uvarint()
             _ = take(uvarint())
             if bad {
@@ -186,34 +210,46 @@ internal class Reader(internal body: Bytes, internal var at: Int = 0) {
 
     // The length of a record, then where the record ends; null when the
     // body does not hold it.
-    internal fun recordEnd(): Int? {
+    @NoSuspend
+    internal fun recordEnd(): Place? {
         let length = varint()
-        if bad or not need(length) {
+        let here = at
+        if bad {
             return null
         }
-        return at + length
+        if length < 0 or length > end - here {
+            spoil()
+            return null
+        }
+        return here + length
     }
 
     // Where a tagged field of `size` bytes ends.
-    internal fun tagEnd(size: Int): Int {
-        if not need(size) {
-            return at
+    @NoAlloc
+    @NoSuspend
+    internal fun tagEnd(size: Int): Place {
+        let here = at
+        if size < 0 or size > end - here {
+            spoil()
+            return end
         }
-        return at + size
+        return here + size
     }
 
     // Go to the end of a tagged field; false when the body is malformed
     // (a field cut short, or longer than its size said), so that a false
     // count of fields ends there.
-    internal fun tagDone(end: Int): Bool {
-        if at > end {
+    @NoAlloc
+    @NoSuspend
+    internal fun tagDone(until: Place): Bool {
+        if at > until {
             bad = true
         }
         if bad {
-            at = body.count
+            at = end
             return false
         }
-        at = end
+        at = until
         return true
     }
 
@@ -245,7 +281,7 @@ internal class Writer(capacity: Int = 0) {
     internal get count: Int = out.count
 
     internal fun int8(v: Int): Writer {
-        out.add(u8(v & 0xFF))
+        out.add(u8.wrapping(v))
         return self
     }
 
@@ -269,7 +305,7 @@ internal class Writer(capacity: Int = 0) {
     internal fun uvarint(v: Int): Writer {
         var rest = v
         while rest >= 128 or rest < 0 {
-            out.add(u8((rest & 127) | 128))
+            out.add(u8.wrapping(rest | 128))
             // A logical shift: negative numbers take ten bytes.
             rest = (rest >> 7) & 0x01FFFFFFFFFFFFFF
         }
@@ -295,7 +331,8 @@ internal class Writer(capacity: Int = 0) {
 
     internal fun compactString(s: String): Writer {
         let b = s.bytes()
-        uvarint(b.count + 1)
+        let size = sizeOf(b)
+        uvarint(size + 1)
         out.addBytes(b)
         return self
     }
@@ -321,7 +358,8 @@ internal class Writer(capacity: Int = 0) {
     }
 
     internal fun compactBytes(b: Bytes): Writer {
-        uvarint(b.count + 1)
+        let size = sizeOf(b)
+        uvarint(size + 1)
         out.addBytes(b)
         return self
     }

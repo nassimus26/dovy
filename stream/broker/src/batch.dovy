@@ -24,15 +24,15 @@
 // The CRC does not cover the base offset or the leader epoch, so the
 // broker sets both without computing it again.
 
-internal const HEADER_BYTES: Int = 61
+internal const HEADER_BYTES: BatchSize = 61
 
 // What the broker needs from a batch's header.
 internal value BatchHeader(
     internal baseOffset: Int,
     // The whole batch, header included.
-    internal size: Int,
+    internal size: BatchSize,
     internal attributes: Int,
-    internal lastOffsetDelta: Int,
+    internal lastOffsetDelta: LastDelta,
     internal baseTimestamp: Int,
     internal maxTimestamp: Int,
     internal producerId: Int,
@@ -46,18 +46,18 @@ internal value BatchHeader(
     internal get lastSequence: Int = if baseSequence < 0 { -1 } else { (baseSequence + lastOffsetDelta) % 2147483648 }
 
     // Whether the batch takes the offset `delta` past its first one.
+    @NoAlloc
+    @NoSuspend
+    @NoFail
     internal fun holds(delta: Int): Bool = delta >= 0 and delta <= lastOffsetDelta
 
     // The time of a record `delta` past the batch's base time. A client
     // writes both, so the sum stays within the range of Int.
+    @NoAlloc
+    @NoSuspend
+    @NoFail
     internal fun timeOf(delta: Int): Int {
-        if delta > 0 and baseTimestamp > LARGEST_INT - delta {
-            return LARGEST_INT
-        }
-        if delta < 0 and baseTimestamp < SMALLEST_INT - delta {
-            return SMALLEST_INT
-        }
-        return baseTimestamp + delta
+        return baseTimestamp.saturatingAdd(delta)
     }
 }
 
@@ -73,15 +73,19 @@ internal enum BatchProblem {
 }
 
 // The header of the batch at `at` in `data`, checked.
-internal fun readHeader(data: Bytes, at: Int, verifyCrc: Bool = true): Result<BatchHeader, BatchProblem> {
-    if at + HEADER_BYTES > data.count {
+@NoSuspend
+internal fun readHeader(data: Bytes, at: Place, verifyCrc: Bool = true): Result<BatchHeader, BatchProblem> {
+    let end = sizeOf(data)
+    let left = end - at
+    let least = HEADER_BYTES
+    if left < least {
         return Err(BatchProblem.Truncated)
     }
-    let length = data.readI32(at + 8, true)
+    let length = int32At(data, at + 8)
+    if length < least - 12 or length > left - 12 {
+        return Err(BatchProblem.Truncated)
+    }
     let size = 12 + length
-    if length < HEADER_BYTES - 12 or at + size > data.count {
-        return Err(BatchProblem.Truncated)
-    }
     if data.readI8(at + 16) != 2 {
         return Err(BatchProblem.OldFormat)
     }
@@ -91,11 +95,15 @@ internal fun readHeader(data: Bytes, at: Int, verifyCrc: Bool = true): Result<Ba
             return Err(BatchProblem.Corrupt)
         }
     }
+    let delta = int32At(data, at + 23)
+    if delta < 0 {
+        return Err(BatchProblem.Invalid)
+    }
     let h = BatchHeader(
         data.readI64(at, true),
         size,
         data.readI16(at + 21, true),
-        data.readI32(at + 23, true),
+        delta,
         data.readI64(at + 27, true),
         data.readI64(at + 35, true),
         data.readI64(at + 43, true),
@@ -103,25 +111,30 @@ internal fun readHeader(data: Bytes, at: Int, verifyCrc: Bool = true): Result<Ba
         data.readI32(at + 53, true),
         data.readI32(at + 57, true),
     )
-    if h.lastOffsetDelta < 0 or (not h.control and h.recordCount != h.lastOffsetDelta + 1 and h.compression == 0) {
+    if not h.control and h.recordCount != h.lastOffsetDelta + 1 and h.compression == 0 {
         return Err(BatchProblem.Invalid)
     }
     return Ok(h)
 }
 
 // The batches of a produce request's records, each checked.
+@NoSuspend
 internal fun splitBatches(data: Bytes): Result<List<(BatchHeader, Bytes)>, BatchProblem> {
     var out = List<(BatchHeader, Bytes)>()
-    var at = 0
-    while at < data.count {
+    let end = sizeOf(data)
+    var at: Place = 0
+    while at < end {
         let h = readHeader(data, at)?
-        out.add((h, data.slice(at, at + h.size)))
-        at += h.size
+        // `readHeader` found the whole batch in `data`.
+        let next = min(at + h.size, end)
+        out.add((h, data.slice(at, next)))
+        at = next
     }
     return Ok(out)
 }
 
 // `batch` with its base offset and leader epoch set.
+@NoSuspend
 internal fun placed(batch: Bytes, baseOffset: Int, leaderEpoch: Int): Bytes {
     if batch.readI64(0, true) == baseOffset and batch.readU32(12, true) == leaderEpoch {
         return batch
@@ -164,9 +177,8 @@ internal fun buildBatch(
     deltas: List<Int> = [],
 ): Bytes {
     let body = Writer()
-    var i = 0
     var newest = timestamp
-    for (key, value) in records {
+    for (i, (key, value)) in records.indexed() {
         let r = Writer()
         let delta = if i < deltas.count { deltas[i] } else { 0 }
         newest = max(newest, timestamp + delta)
@@ -189,7 +201,6 @@ internal fun buildBatch(
         let rb = r.toBytes()
         body.varint(rb.count)
         body.raw(rb)
-        i += 1
     }
     let tail = Writer()
     tail.int16(attributes)
@@ -204,7 +215,8 @@ internal fun buildBatch(
     let afterCrc = tail.toBytes()
     let w = Writer()
     w.int64(baseOffset)
-    w.int32(afterCrc.count + 9)
+    let size = sizeOf(afterCrc)
+    w.int32(size + 9)
     w.int32(0)
     w.int8(2)
     w.int32(afterCrc.crc32c())
@@ -228,7 +240,7 @@ internal fun recordAtTime(batch: Bytes, timestamp: Int): (Int, Int)? {
     }
     let body = decompress(h.compression, batch.drop(HEADER_BYTES)).ok() ?? return null
     let r = Reader(body)
-    for i in 0..<h.recordCount {
+    for _ in 0..<h.recordCount {
         let end = r.recordEnd() ?? return null
         _ = r.int8()
         let stamp = h.timeOf(r.varint())
@@ -251,7 +263,7 @@ internal fun recordsOf(batch: Bytes): List<StoredRecord>? {
     }
     let r = Reader(batch, HEADER_BYTES)
     var out = List<StoredRecord>()
-    for i in 0..<h.recordCount {
+    for _ in 0..<h.recordCount {
         let end = r.recordEnd() ?? return null
         _ = r.int8()
         let stamp = h.timeOf(r.varint())

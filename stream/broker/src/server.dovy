@@ -30,7 +30,7 @@ pub value StreamOptions(
     pub nodeId: Int = 0,
     pub host: String = "127.0.0.1",
     // 0 picks a free port.
-    pub port: Int = 0,
+    pub port: ListenPort = 0,
     // The host clients are told to connect to; the listening host when
     // null (127.0.0.1 when listening on every interface).
     pub advertisedHost: String? = null,
@@ -38,7 +38,7 @@ pub value StreamOptions(
     // Create a topic a client asks the metadata of, as Kafka's
     // `auto.create.topics.enable` does.
     pub autoCreateTopics: Bool = true,
-    pub defaultPartitions: Int = 1,
+    pub defaultPartitions: AtLeastOne = 1,
     // Sync the database's log before a produce is acknowledged.
     pub syncWrites: Bool = true,
     // How often retention runs.
@@ -50,7 +50,7 @@ pub value StreamOptions(
     pub maxRequestBytes: Int = 104857600,
     // In a cluster: the replicas of a topic made with replication factor
     // -1 (Kafka's `default.replication.factor`), at most the nodes there are.
-    pub defaultReplicas: Int = 3,
+    pub defaultReplicas: AtLeastOne = 3,
     // In a cluster: how long a node may be lost before its replicas move
     // to the others.
     pub reassignAfter: Duration = 30s,
@@ -775,7 +775,7 @@ internal class Conn(internal tcp: TcpStream, internal tls: TlsStream? = null) {
         if t == null and body.count >= LARGE_ANSWER {
             // A write more costs less than copying the records behind the
             // few bytes before them.
-            if tcp.write(responseHead(correlation, flexibleHeader, body.count)).ok() == null {
+            if tcp.write(responseHead(correlation, flexibleHeader, sizeOf(body))).ok() == null {
                 return false
             }
             return tcp.write(body).ok() != null
@@ -791,7 +791,7 @@ internal class Conn(internal tcp: TcpStream, internal tls: TlsStream? = null) {
 // An answer as it goes on the connection: its size, its header, its body.
 internal fun responseFrame(correlation: Int, flexibleHeader: Bool, body: Bytes): Bytes {
     let w = Writer(capacity = body.count + 9)
-    w.raw(responseHead(correlation, flexibleHeader, body.count))
+    w.raw(responseHead(correlation, flexibleHeader, sizeOf(body)))
     w.raw(body)
     return w.toBytes()
 }
@@ -800,7 +800,7 @@ internal fun responseFrame(correlation: Int, flexibleHeader: Bool, body: Bytes):
 const LARGE_ANSWER: Int = 65536
 
 // What goes before an answer's body of `count` bytes.
-fun responseHead(correlation: Int, flexibleHeader: Bool, count: Int): Bytes {
+fun responseHead(correlation: Int, flexibleHeader: Bool, count: Place): Bytes {
     let w = Writer(capacity = 9)
     w.int32(count + 4 + (if flexibleHeader { 1 } else { 0 }))
     w.int32(correlation)
@@ -1313,7 +1313,7 @@ internal fun startProduce(b: Broker, h: Header, r: Reader): Producing {
                 parts.add(Produced(index, ERR_INVALID_REQUIRED_ACKS, -1, -1))
                 continue
             }
-            let part = if topic != null and index >= 0 and index < topic.partitions.count { topic.partitions[index] } else { null }
+            let part = topic?.partitions?.getOrNull(index)
             if part == null {
                 parts.add(Produced(index, ERR_UNKNOWN_TOPIC_OR_PARTITION, -1, -1))
                 continue

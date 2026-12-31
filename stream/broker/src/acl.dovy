@@ -356,7 +356,7 @@ internal fun createAcls(b: Broker, h: Header, r: Reader): Bytes {
     var good = List<Acl>()
     if not permitsCluster(b, h, OP_ALTER) {
         let w = Writer()
-        writeCreateAclsResponse(w, v, CreateAclsResponse(results = req.creations.map({ c -> CreateAclsResponseAclCreationResult(errorCode = ERR_CLUSTER_AUTHORIZATION_FAILED, errorMessage = "Cluster authorization failed.") })))
+        writeCreateAclsResponse(w, v, CreateAclsResponse(results = req.creations.map({ _ -> CreateAclsResponseAclCreationResult(errorCode = ERR_CLUSTER_AUTHORIZATION_FAILED, errorMessage = "Cluster authorization failed.") })))
         return w.toBytes()
     }
     for c in req.creations {
@@ -385,7 +385,7 @@ internal fun deleteAcls(b: Broker, h: Header, r: Reader): Bytes {
     var results = List<DeleteAclsResponseDeleteAclsFilterResult>()
     if not permitsCluster(b, h, OP_ALTER) {
         let w = Writer()
-        writeDeleteAclsResponse(w, v, DeleteAclsResponse(filterResults = req.filters.map({ f -> DeleteAclsResponseDeleteAclsFilterResult(errorCode = ERR_CLUSTER_AUTHORIZATION_FAILED, errorMessage = "Cluster authorization failed.") })))
+        writeDeleteAclsResponse(w, v, DeleteAclsResponse(filterResults = req.filters.map({ _ -> DeleteAclsResponseDeleteAclsFilterResult(errorCode = ERR_CLUSTER_AUTHORIZATION_FAILED, errorMessage = "Cluster authorization failed.") })))
         return w.toBytes()
     }
     for f in req.filters {
@@ -399,7 +399,7 @@ internal fun deleteAcls(b: Broker, h: Header, r: Reader): Bytes {
     if not gone.isEmpty {
         let error = updateAcls(b, [], gone)
         if error != ERR_NONE {
-            results = results.map({ res -> DeleteAclsResponseDeleteAclsFilterResult(errorCode = error, errorMessage = null) })
+            results = results.map({ _ -> DeleteAclsResponseDeleteAclsFilterResult(errorCode = error, errorMessage = null) })
         }
     }
     let w = Writer()

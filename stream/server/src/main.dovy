@@ -54,7 +54,7 @@ import cluster
 import cluster.{ClusterConfig}
 import cluster.consensus.{RaftPeer}
 import dovydb.{Database, Options}
-import dovystream.{StreamServer, StreamOptions, TierStore, streamLabels, saslMechanisms}
+import dovystream.{StreamServer, StreamOptions, ListenPort, AtLeastOne, TierStore, streamLabels, saslMechanisms}
 import objectstore.{StoreAt}
 
 fun usage(): String = r"""
@@ -105,6 +105,20 @@ Security and operations:
                          nodes before stopping (30)
 """
 
+// A time given on the command line, in seconds.
+type Seconds = Int where it in 0..1000000000
+
+// `text` as a port, or why not.
+fun portOf(text: String, from: String): Result<ListenPort, UsageError> {
+    let n = text.toInt() ?? -1
+    return if n is ListenPort { Ok(n) } else { Err(UsageError("not a port: $from")) }
+}
+
+fun secondsOf(text: String): Result<Seconds, UsageError> {
+    let n = text.toInt() ?? -1
+    return if n is Seconds { Ok(n) } else { Err(UsageError("not a number of seconds: $text")) }
+}
+
 value UsageError(text: String) : Error {
     get message = text
 }
@@ -114,19 +128,19 @@ fun onLoopback(host: String): Bool = host == "localhost" or host.startsWith("127
 
 fun main(args: List<String>): Result<Unit> {
     var host = "127.0.0.1"
-    var port = 9092
+    var port: ListenPort = 9092
     var data: String? = null
     var advertise: String? = null
-    var partitions = 1
+    var partitions: AtLeastOne = 1
     var autoCreate = true
     var sync = true
     var nodeId = 0
     var clusterHost = "127.0.0.1"
-    var clusterPort = 7000
+    var clusterPort: ListenPort = 7000
     var seeds = List<String>()
     var expected = 3
     var join = false
-    var reassign = 30
+    var reassign: Seconds = 30
     var tier: TierStore? = null
     var tlsCert: String? = null
     var tlsKey: String? = null
@@ -136,8 +150,8 @@ fun main(args: List<String>): Result<Unit> {
     var administrators = List<String>()
     var aclDefault: String? = null
     var scramUsers = List<(String, String)>()
-    var metricsAt: (String, Int)? = null
-    var drainSecs = 30
+    var metricsAt: (String, ListenPort)? = null
+    var drainSecs: Seconds = 30
     var i = 0
     while i < args.count {
         let a = args[i]
@@ -153,7 +167,7 @@ fun main(args: List<String>): Result<Unit> {
                     return Err(UsageError("--listen takes HOST:PORT"))
                 }
                 host = parts[0]
-                port = parts[1].toInt() ?? return Err(UsageError("not a port: $next"))
+                port = portOf(parts[1], next)?
                 i += 1
             }
             "--data" -> {
@@ -165,7 +179,11 @@ fun main(args: List<String>): Result<Unit> {
                 i += 1
             }
             "--partitions" -> {
-                partitions = next.toInt() ?? return Err(UsageError("not a number: $next"))
+                let n = next.toInt() ?? return Err(UsageError("not a number: $next"))
+                if n < 1 {
+                    return Err(UsageError("a topic has at least one partition, not $n"))
+                }
+                partitions = n
                 i += 1
             }
             "--no-auto-create" -> {
@@ -184,7 +202,7 @@ fun main(args: List<String>): Result<Unit> {
                     return Err(UsageError("--cluster takes HOST:PORT"))
                 }
                 clusterHost = parts[0]
-                clusterPort = parts[1].toInt() ?? return Err(UsageError("not a port: $next"))
+                clusterPort = portOf(parts[1], next)?
                 i += 1
             }
             "--seeds" -> {
@@ -195,7 +213,7 @@ fun main(args: List<String>): Result<Unit> {
                 join = true
             }
             "--reassign-after" -> {
-                reassign = next.toInt() ?? return Err(UsageError("not a number of seconds: $next"))
+                reassign = secondsOf(next)?
                 i += 1
             }
             "--tier-dir" -> {
@@ -262,11 +280,11 @@ fun main(args: List<String>): Result<Unit> {
                 if parts.count != 2 {
                     return Err(UsageError("--metrics takes HOST:PORT"))
                 }
-                metricsAt = (parts[0], parts[1].toInt() ?? return Err(UsageError("not a port: $next")))
+                metricsAt = (parts[0], portOf(parts[1], next)?)
                 i += 1
             }
             "--drain-timeout" -> {
-                drainSecs = next.toInt() ?? return Err(UsageError("not a number of seconds: $next"))
+                drainSecs = secondsOf(next)?
                 i += 1
             }
             "--nodes" -> {
@@ -348,7 +366,7 @@ fun main(args: List<String>): Result<Unit> {
 }
 
 // The first users and the metrics endpoint, once the broker serves.
-fun setUp(server: StreamServer, users: List<(String, String)>, metricsAt: (String, Int)?, tasks: TaskScope): Result<Listening?> {
+fun setUp(server: StreamServer, users: List<(String, String)>, metricsAt: (String, ListenPort)?, tasks: TaskScope): Result<Listening?> {
     for (name, password) in users {
         match server.addScramUser(name, password) {
             Ok(true) -> print("SCRAM credentials made for $name")
@@ -376,7 +394,7 @@ fun setUp(server: StreamServer, users: List<(String, String)>, metricsAt: (Strin
 
 // An orderly stop: leadership handed to the other nodes, connections
 // closed, the database's log synced.
-fun stop(server: StreamServer, db: Database, drainSecs: Int, served: Listening?, tasks: TaskScope) {
+fun stop(server: StreamServer, db: Database, drainSecs: Seconds, served: Listening?, tasks: TaskScope) {
     print("stopping: handing leadership to the other nodes")
     let left = server.drain(Duration(drainSecs * 1000000000))
     if left > 0 {
