@@ -173,6 +173,28 @@ fun checker(w: Int, h: Int): Image {
     return Image.fromRgba(w, h, px)
 }
 
+test "a frame with more glyphs than the atlas holds is the reference rasterizer's pixels, whatever the frame before left there" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let ink = Color(17, 24, 39, 255)
+    let blue = Color(37, 99, 235, 255)
+    // Capitals fill most of the atlas and small letters no longer fit
+    // beside them; then a frame that alone has more than it holds.
+    let frames = [
+        [Op.Glyphs(0, 0, "ABCDEFGHIJKLM", 150, ink)],
+        [Op.Glyphs(0, 0, "ABC", 150, ink), Op.Glyphs(0, 180, "nopqrstuvwxyz", 150, blue)],
+        [Op.Glyphs(0, 0, "ABCDEFGHIJKLM", 250, ink), Op.Glyphs(0, 300, "NOPQRSTUVWXYZ", 250, blue)],
+    ]
+    for ops in frames {
+        let g = gpuDrawing(gpu, r, ops, 2400, 620, 2)
+        let d = compare(g, Image.drawing(g.width, g.height, ops, 2))
+        print("${d.pixels} pixels differ, by at most ${d.most}")
+        assert(d.pixels == 0)
+    }
+    r.close()
+    gpu.close()
+}
+
 test "pictures on the GPU, scaled up, down and to fractional boxes, are the reference rasterizer's pixels, to one level where blended over colour" {
     let gpu = gpuOrSkip() ?? return Ok(())
     let r = Renderer.open(gpu).ok() ?? fail("no renderer")

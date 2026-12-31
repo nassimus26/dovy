@@ -17,11 +17,8 @@ pub class Swapchain(pub gpu: Gpu, internal chain: Com) {
 
     /// A swapchain of the window `hwnd`, `width` by `height` pixels.
     pub static fun hwnd(gpu: Gpu, hwnd: Ptr<Unit>?, width: Int, height: Int): Result<Swapchain, D3dError> {
-        let make = gpu.createFactory ?? return Err(D3dError("no dxgi.dll", -1))
+        let factory = gpu.factory()?
         let out = Raw(8)
-        let fi = iidFactory4()
-        check("CreateDXGIFactory2", unsafe { make(0, fi.at, out.at) })?
-        let factory = out.readPtr(0) ?? return Err(D3dError("no DXGI factory", -1))
         let desc = Raw(48).u32At(0, u32(width)).u32At(4, u32(height)).u32At(8, FORMAT_R8G8B8A8_UNORM)
             .u32At(16, 1).u32At(24, 0x20).u32At(28, u32(SWAP_BUFFERS)).u32At(32, 0).u32At(36, 4)
         let hr = unsafe {
@@ -30,7 +27,6 @@ pub class Swapchain(pub gpu: Gpu, internal chain: Com) {
         m(factory, gpu.queue, hwnd?.cast<u8>(), desc.at, null, null, out.at)
     }
         }
-        release(factory)
         check("CreateSwapChainForHwnd", hr)?
         let one = out.readPtr(0) ?? return Err(D3dError("no swapchain", -1))
         let si = iidSwapChain3()
@@ -41,7 +37,7 @@ pub class Swapchain(pub gpu: Gpu, internal chain: Com) {
         release(one)
         check("QueryInterface IDXGISwapChain3", q)?
         let c = Swapchain(gpu, out.readPtr(0) ?? fail("no IDXGISwapChain3"))
-        for raw in [out, fi, desc, si] {
+        for raw in [out, desc, si] {
             raw.release()
         }
         c.width = width

@@ -106,6 +106,11 @@ struct Ctx {
     data_len: Vec<usize>,
     /// The cells of `lazy let`s, [`Const::Global`].
     globals: Vec<ClDataId>,
+    /// In a patch for a program MSVC's linker made (30.8): the program's
+    /// data, which a DLL reaches only through a pointer the loader fills,
+    /// `__imp_<name>`. These are the pointers.
+    imported: std::collections::HashSet<ClDataId>,
+    pointers: bool,
     /// One read-only object per method table.
     vtables: Vec<ClDataId>,
     /// One read-only object per type information: drop, trace, flags.
@@ -132,6 +137,17 @@ struct Ctx {
 }
 
 impl Ctx {
+    /// Data the running program holds, for a patch: under its name, or the
+    /// pointer to it where `pointers` says so.
+    fn program_data(&mut self, name: &str) -> Result<ClDataId, cranelift_module::ModuleError> {
+        if !self.pointers {
+            return self.module.declare_data(name, Linkage::Import, true, false);
+        }
+        let id = self.module.declare_data(&format!("__imp_{name}"), Linkage::Import, true, false)?;
+        self.imported.insert(id);
+        Ok(id)
+    }
+
     fn cl(&self, ty: MTy) -> Type {
         match ty {
             MTy::I8 => types::I8,
@@ -412,6 +428,9 @@ pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codeg
         data: Vec::new(),
         data_len: Vec::new(),
         globals: Vec::new(),
+        imported: std::collections::HashSet::new(),
+        pointers: matches!(hot, dovy_codegen::Hot::Patch { .. })
+            && triple.environment == target_lexicon::Environment::Msvc,
         vtables: Vec::new(),
         type_infos: Vec::new(),
         funcs: Vec::new(),
@@ -432,6 +451,9 @@ pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codeg
                 (true, dovy_codegen::Hot::Exports) => Linkage::Export,
                 (true, _) => Linkage::Hidden,
             };
+            if !primary && cx.pointers {
+                return cx.program_data(&name).map_err(|e| err("declaring data")(&e));
+            }
             cx.module.declare_data(&name, linkage, writable, false)
         } else {
             cx.module.declare_anonymous_data(writable, false)
@@ -1110,7 +1132,11 @@ impl<'c, 'b> FnGen<'c, 'b> {
         {
             *colocated = false;
         }
-        self.b.ins().symbol_value(self.cx.ptr, gv)
+        let at = self.b.ins().symbol_value(self.cx.ptr, gv);
+        if self.cx.imported.contains(&id) {
+            return self.b.ins().load(self.cx.ptr, MemFlagsData::trusted(), at, 0);
+        }
+        at
     }
 
     /// A preemption poll (chapter 11.1): read the runtime's flag, and
@@ -1150,11 +1176,7 @@ impl<'c, 'b> FnGen<'c, 'b> {
         let id = match self.cx.preempt {
             Some(id) => id,
             None => {
-                let id = self
-                    .cx
-                    .module
-                    .declare_data(PREEMPT_SYMBOL, Linkage::Import, true, false)
-                    .map_err(|e| err("declaring the preemption flag")(&e))?;
+                let id = self.cx.program_data(PREEMPT_SYMBOL).map_err(|e| err("declaring the preemption flag")(&e))?;
                 self.cx.preempt = Some(id);
                 id
             }

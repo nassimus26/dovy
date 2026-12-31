@@ -16,6 +16,29 @@ pub value AtlasSlot(pub x: Int, pub y: Int, pub w: Int, pub h: Int, pub left: In
 /// screen, in pixels.
 pub value GlyphQuad(pub atlas: AtlasSlot, pub x: Int, pub y: Int) {}
 
+/// One glyph that is not in the atlas, which has no room for it: its
+/// coverage, and where that goes on the screen, in pixels.
+pub value LooseGlyph(pub mask: Mask, pub x: Int, pub y: Int) {
+    /// The glyph as a picture in `c`, for a back end to draw at its size.
+    pub fun picture(c: Color): Image {
+        let img = Image(mask.w, mask.h)
+        for i in 0..<(mask.w * mask.h) {
+            img.px[i * 4] = c.r
+            img.px[i * 4 + 1] = c.g
+            img.px[i * 4 + 2] = c.b
+            img.px[i * 4 + 3] = u8((Int(mask.alpha[i]) * Int(c.a) + 127) / 255)
+        }
+        return img
+    }
+}
+
+/// A run of text for a GPU: its glyphs in the atlas, and those it had no
+/// room for.
+pub class PlacedText {
+    pub var quads: List<GlyphQuad> = []
+    pub var loose: List<LooseGlyph> = []
+}
+
 /// Glyph masks packed into one image of `width` by `height` coverage
 /// values.
 pub class GlyphAtlas(pub width: Int = 1024, pub height: Int = 1024) {
@@ -43,8 +66,9 @@ pub class GlyphAtlas(pub width: Int = 1024, pub height: Int = 1024) {
     pub get filledTo: Int = shelfY + shelfH
 
     /// The slot of the glyph keyed `key`, placing `m` when it is not there
-    /// yet; null when the mask is larger than the whole atlas.
-    pub fun place(key: Int, m: Mask): AtlasSlot? {
+    /// yet; null when the mask is larger than the whole atlas, or, with
+    /// `keep`, when it takes the place of glyphs that are there.
+    pub fun place(key: Int, m: Mask, keep: Bool = false): AtlasSlot? {
         let known = slots[key]
         if known != null {
             return known
@@ -55,13 +79,16 @@ pub class GlyphAtlas(pub width: Int = 1024, pub height: Int = 1024) {
         if w > width or h > height {
             return null
         }
-        if penX + w > width {
+        let wraps = penX + w > width
+        if (if wraps then shelfY + shelfH else shelfY) + h > height {
+            if keep {
+                return null
+            }
+            empty()
+        } else if wraps {
             shelfY += shelfH
             shelfH = 0
             penX = 0
-        }
-        if shelfY + h > height {
-            empty()
         }
         if pixels.isEmpty {
             pixels = filledBytes(u8(0), width * height)
@@ -110,10 +137,27 @@ pub fun textQuads(
     size: f32,
     weight: Weight = Weight.Regular,
     scale: f32 = 1,
-): List<GlyphQuad> {
+): List<GlyphQuad> = placedText(atlas, x, y, text, size, weight, scale).quads
+
+/// The text of `textQuads`, with the glyphs the atlas has no room for
+/// apart. With `keep` the atlas keeps the glyphs it holds, for a frame
+/// that already draws from it; otherwise it starts again when it is full,
+/// and the run is placed again, so that every quad is in the atlas as it
+/// is now.
+pub fun placedText(
+    atlas: GlyphAtlas,
+    x: f32,
+    y: f32,
+    text: String,
+    size: f32,
+    weight: Weight = Weight.Regular,
+    scale: f32 = 1,
+    keep: Bool = false,
+): PlacedText {
     let before = atlas.generation
-    let first = quadsOnce(atlas, x, y, text, size, weight, scale)
-    return if atlas.generation == before then first else quadsOnce(atlas, x, y, text, size, weight, scale)
+    let first = placedOnce(atlas, x, y, text, size, weight, scale, keep)
+    // A run that alone fills more than the atlas keeps what fits of it.
+    return if atlas.generation == before then first else placedOnce(atlas, x, y, text, size, weight, scale, true)
 }
 
 extend Window {
@@ -134,7 +178,7 @@ extend Window {
     ): List<GlyphQuad> = textQuads(atlas, x, y, text, size, weight, scale)
 }
 
-internal fun quadsOnce(
+internal fun placedOnce(
     atlas: GlyphAtlas,
     x: f32,
     y: f32,
@@ -142,8 +186,9 @@ internal fun quadsOnce(
     size: f32,
     weight: Weight,
     scale: f32,
-): List<GlyphQuad> {
-    var out: List<GlyphQuad> = []
+    keep: Bool,
+): PlacedText {
+    let out = PlacedText()
     let s = f64(scale)
     let px = f64(size) * s
     let lineH = f64(size * LINE_HEIGHT)
@@ -163,13 +208,14 @@ internal fun quadsOnce(
             if m.w > 0 {
                 let size64 = Int((px * 64).floor())
                 let key = ((fi * 65536 + g) * 1048576 + size64) * 4 + sub
-                var slot = atlas.place(key, m)
-                if slot == null {
-                    atlas.empty()
-                    slot = atlas.place(key, m)
+                let at = atlas.place(key, m, keep)
+                let left = Int(whole) + m.left
+                let top = baseY - Int((f64(sh.dy) * em + 0.5).floor()) + m.top
+                if at != null {
+                    out.quads.add(GlyphQuad(at, left, top))
+                } else {
+                    out.loose.add(LooseGlyph(m, left, top))
                 }
-                let at = slot ?? fail("a glyph larger than the atlas")
-                out.add(GlyphQuad(at, Int(whole) + at.left, baseY - Int((f64(sh.dy) * em + 0.5).floor()) + at.top))
             }
         }
         pen += f64(sh.advance) * em

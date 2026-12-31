@@ -205,6 +205,71 @@ jobs:
         timeout-minutes: 90
         run: cargo test -p dovy_cli --test conformance programs_run_as_specified
 
+  # Dovy-UI (chapter 30): each member's own tests, on this machine. The
+  # Linux shell's run against a real X server and Wayland compositor (sway,
+  # with a headless output), driven by their input; the page's in Chromium
+  # and Firefox; the Windows shell's and Direct3D's under Wine; the GPU's
+  # on Mesa's Vulkan on the CPU.
+  ui:
+    name: Dovy-UI on linux-x64
+    if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && !inputs.probe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      DOVY_RUNTIME_TARGETS: x86_64-pc-windows-gnu
+      DOVY_WEB_REQUIRED: "1"
+      # The machine's own Firefox, as people have it.
+      DOVY_FIREFOX: /usr/bin/firefox
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld llvm mingw-w64 wine64 mesa-vulkan-drivers libvulkan-dev libgl1-mesa-dri \
+            libx11-dev libxi-dev libxtst-dev libwayland-dev libxkbcommon-dev libdbus-1-dev \
+            xvfb sway grim xclip dbus python3-gi zip >/dev/null
+          npm install -g playwright@1
+          playwright install --with-deps chromium
+          firefox --version
+      - name: Build
+        run: cargo build --release -p dovy_cli
+      - name: Displays
+        run: |
+          Xvfb :99 -screen 0 1280x1024x24 +extension GLX >/dev/null 2>&1 &
+          mkdir -m 700 "$RUNNER_TEMP/wayland"
+          printf 'output * resolution 1280x720\nfocus_follows_mouse no\nxwayland disable\n' > "$RUNNER_TEMP/sway.conf"
+          XDG_RUNTIME_DIR="$RUNNER_TEMP/wayland" WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
+            sway -c "$RUNNER_TEMP/sway.conf" >"$RUNNER_TEMP/sway.log" 2>&1 &
+          for i in $(seq 50); do [ -S "$RUNNER_TEMP/wayland/wayland-1" ] && break; sleep 0.2; done
+          test -S "$RUNNER_TEMP/wayland/wayland-1"
+          echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+          echo "$PWD/target/release" >> "$GITHUB_PATH"
+      - name: The toolkit and the Vulkan renderer
+        run: |
+          (cd ui/core && dovy test)
+          (cd ui/vulkan && dovy test)
+      - name: The Linux shell
+        run: cd ui/shell-linux && XDG_RUNTIME_DIR="$RUNNER_TEMP/wayland" WAYLAND_DISPLAY=wayland-1 dovy test
+      - name: The page
+        if: ${{ !cancelled() }}
+        run: cd ui/shell-web && dovy test
+      # Wine 9 aborts at start when TMPDIR is set.
+      - name: The Windows shell and Direct3D 12 under Wine
+        if: ${{ !cancelled() }}
+        env:
+          DOVY_TEST_RUNNER: env -u TMPDIR WINEDEBUG=-all /usr/lib/wine/wine64
+        run: |
+          (cd ui/d3d12 && dovy test --target windows-x64-gnu)
+          (cd ui/shell-windows && dovy test --target windows-x64-gnu)
+      - name: Signing and packing for phones
+        if: ${{ !cancelled() }}
+        run: cargo test --release -p dovy_cli --test ui_store
+
   # Builds for other targets (chapter 23.4): a dovy carrying the runtimes
   # of 64-bit Arm Linux, musl and MinGW builds programs and C libraries
   # for them, run under qemu and Wine, and one carrying the page's
@@ -224,7 +289,7 @@ jobs:
       - name: Toolchains
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm cmake meson ninja-build gcc-aarch64-linux-gnu qemu-user musl-tools mingw-w64 wine64
+          sudo apt-get install -y clang lld llvm cmake meson ninja-build gcc-aarch64-linux-gnu qemu-user musl-tools mingw-w64 wine64 xvfb mesa-vulkan-drivers libgl1-mesa-dri
       - name: Test
         run: cargo test -p dovy_cli --test cross -- --nocapture
       # Node 26 is the first whose fibers park (JavaScript Promise
@@ -235,12 +300,14 @@ jobs:
           node-version: 26
       - name: Web
         if: ${{ !cancelled() }}
-        # A missing wasm-ld, Node or Chrome fails the tests instead of
-        # skipping them.
+        # A missing wasm-ld, Node, Chrome or Firefox fails the tests
+        # instead of skipping them. Firefox draws with a GPU (here Mesa's
+        # drivers on the CPU) only in a window, so there is a display.
         env:
           DOVY_WEB_REQUIRED: "1"
         run: |
           wasm-ld --version
           node --version
           google-chrome --version
-          cargo test --release -p dovy_cli --test web --test wasi --test selfhost_wasm -- --nocapture
+          firefox --version
+          xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --release -p dovy_cli --test web --test wasi --test selfhost_wasm -- --nocapture

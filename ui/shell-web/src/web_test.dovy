@@ -2,9 +2,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // The web host: the semantic DOM layer, its changes, frame messages and
-// prerendered pages; and the real page in Chromium (Playwright, when
-// `node` and `playwright` are there), driven like a person and like a
-// screen reader.
+// prerendered pages; and the real page in Chromium and in Firefox
+// (Playwright, when `node` and `playwright` are there), driven like a
+// person and like a screen reader.
+//
+// Firefox is the one `DOVY_FIREFOX` names, else Playwright's own, else the
+// `firefox` of the PATH; an ordinary Firefox is driven over WebDriver
+// BiDi. It draws with a GPU only in a window, so those tests want a
+// `DISPLAY` (Xvfb will do) there. `DOVY_WEB_REQUIRED=1` makes a browser
+// that is missing a failure.
 
 import ui.{InputEvent, Scroll, Column, Row, Button, TextField, Switch, Text, Avatar, LazyColumn, Modifier, dp, state, View, Window, Screen, byText, ContextMenu, MenuItem, Insets, PointerKind}
 import os
@@ -171,14 +177,57 @@ test "a prerendered page shows the first frame and its DOM before any script run
     assert(quoted("a\"<b") == "\"a\\\"\\u003cb\"")
 }
 
-// The page, driven in Chromium: a person's click on the button, a screen
+// Opens the browser named by the first argument, "chromium" or "firefox".
+const LAUNCH: String = """
+const fs = require('fs');
+const playwright = require('playwright');
+const firefoxPath = () => {
+  if (process.env.DOVY_FIREFOX) return process.env.DOVY_FIREFOX;
+  if (fs.existsSync(playwright.firefox.executablePath())) return '';
+  return (process.env.PATH || '').split(':').map((d) => d + '/firefox').find((p) => fs.existsSync(p));
+};
+const launch = async (name) => {
+  if (name === 'chromium') return playwright.chromium.launch({ args: ['--enable-unsafe-webgpu'] });
+  const own = firefoxPath();
+  return playwright.firefox.launch({
+    ...(own ? { channel: 'moz-firefox', executablePath: own } : {}),
+    headless: !process.env.DISPLAY,
+    firefoxUserPrefs: {
+      // WebGPU and WebGL on the drivers of a machine without a GPU.
+      'dom.webgpu.enabled': true, 'gfx.webgpu.ignore-blocklist': true, 'webgl.force-enabled': true,
+      // Nothing is looked for on the network.
+      'app.update.disabledForTesting': true, 'services.settings.server': 'data:,#remote-settings-dummy/v1',
+    },
+  });
+};
+const [browserName, url, query] = process.argv.slice(1);
+"""
+
+const PROBE: String = """
+let ok = false;
+try { ok = browserName === 'firefox' ? firefoxPath() !== undefined : fs.existsSync(playwright.chromium.executablePath()); } catch {}
+process.exit(ok ? 0 : 1);
+"""
+
+// Whether `browser` can be driven here; says so when it cannot.
+fun hasBrowser(browser: String): Bool {
+    let node = os.run("node", ["-e", LAUNCH + PROBE, browser], timeout = 30s).ok()
+    if node != null and node.status == 0 {
+        return true
+    }
+    if os.env("DOVY_WEB_REQUIRED") != null {
+        fail("DOVY_WEB_REQUIRED is set, but node with playwright and $browser is not here")
+    }
+    print("node with playwright and $browser not found: browser test skipped")
+    return false
+}
+
+// The page, driven in a browser: a person's click on the button, a screen
 // reader's activation of it, the canvas's pixels against the frame the
 // program drew, typing in the field, and find-in-page text.
 const DRIVER: String = """
-const { chromium } = require('playwright');
 (async () => {
-  const url = process.argv[1];
-  const browser = await chromium.launch();
+  const browser = await launch(browserName);
   const page = await browser.newPage({ viewport: { width: 400, height: 300 } });
   const out = {};
   try {
@@ -236,16 +285,24 @@ shared class Finished(var done: Bool = false) {
 
 @Serial
 test "in Chromium the page shows the program, takes a person's input and a screen reader's" {
-    let node = os.run("node", ["-e", "require('playwright')"], timeout = 30s).ok()
-    if node == null or node.status != 0 {
-        print("node with playwright not found: browser test skipped")
+    return counterPage("chromium")
+}
+
+@Serial
+test "in Firefox the page shows the program, takes a person's input and a screen reader's" {
+    return counterPage("firefox")
+}
+
+// The Counter on a page of `browser` that shows the program's pixels.
+fun counterPage(browser: String): Result<Unit, any Error> {
+    if not hasBrowser(browser) {
         return Ok(())
     }
     let host = startWeb("Counter", port = 0, hashFrames = true) { Counter() }?
     let finished = Finished()
     let url = "http://127.0.0.1:${host.port}/"
     let driver = async {
-        let out = os.run("node", ["-e", DRIVER, url], timeout = 90s)
+        let out = os.run("node", ["-e", LAUNCH + DRIVER, browser, url], timeout = 90s)
         finished.set()
         out
     }
@@ -277,6 +334,7 @@ test "in Chromium the page shows the program, takes a person's input and a scree
         else -> -1
     }
     assert(host.sentHash(hash))
+    return Ok(())
 }
 
 // The header's `i`th 32-bit value.
@@ -325,13 +383,11 @@ test "a GPU frame carries only the glyph atlas rows that changed" {
 }
 
 // The page drawing GPU frames with WebGPU (SwiftShader in headless
-// Chromium): its kept frame after the first frame and after a click,
+// Chromium, lavapipe in Firefox): its kept frame after the first frame and after a click,
 // read back as hex, and whether the canvas shows it.
 const GPU_DRIVER: String = """
-const { chromium } = require('playwright');
 (async () => {
-  const url = process.argv[1], query = process.argv[2];
-  const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu'] });
+  const browser = await launch(browserName);
   const page = await browser.newPage({ viewport: { width: 400, height: 300 } });
   const out = { console: [] };
   page.on('console', (m) => out.console.push(m.text().slice(0, 300)));
@@ -344,6 +400,23 @@ const { chromium } = require('playwright');
       await page.waitForTimeout(200);
     }
   };
+  // How many channels of a page's canvas, as a screenshot shows it, are
+  // not the kept frame's.
+  const seen = async (page) => page.evaluate(async (png) => {
+    const img = new Image();
+    img.src = 'data:image/png;base64,' + png;
+    await img.decode();
+    const d = document.createElement('canvas');
+    d.width = img.width; d.height = img.height;
+    const x = d.getContext('2d');
+    x.drawImage(img, 0, 0);
+    const a = x.getImageData(0, 0, d.width, d.height).data;
+    const b = await window.dovyUi.readGpu();
+    if (a.length !== b.length) return 'sizes ' + a.length + ' ' + b.length;
+    let differ = 0;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) differ++;
+    return differ;
+  }, (await page.locator('#dovy-ui canvas').screenshot()).toString('base64'));
   const hex = () => page.evaluate(async () => {
     const px = await window.dovyUi.readGpu();
     let s = '';
@@ -358,21 +431,7 @@ const { chromium } = require('playwright');
     out.first = await hex();
     // What the canvas shows is the kept frame (a WebGL canvas is copied
     // as the page shows it).
-    out.shown = query.includes('webgl') ? await page.evaluate(async (png) => {
-      const img = new Image();
-      img.src = 'data:image/png;base64,' + png;
-      await img.decode();
-      const d = document.createElement('canvas');
-      d.width = img.width; d.height = img.height;
-      const x = d.getContext('2d');
-      x.drawImage(img, 0, 0);
-      const a = x.getImageData(0, 0, d.width, d.height).data;
-      const b = await window.dovyUi.readGpu();
-      if (a.length !== b.length) return 'sizes ' + a.length + ' ' + b.length;
-      let differ = 0;
-      for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) differ++;
-      return differ;
-    }, (await page.locator('#dovy-ui canvas').screenshot()).toString('base64')) : await page.evaluate(async () => {
+    out.shown = query.includes('webgl') ? await seen(page) : await page.evaluate(async () => {
       const c = document.querySelector('#dovy-ui canvas');
       const d = document.createElement('canvas');
       d.width = c.width; d.height = c.height;
@@ -400,6 +459,10 @@ const { chromium } = require('playwright');
     await other.getByRole('button', { name: 'Clicked 1' }).waitFor({ timeout: 5000 });
     out.canvasRenderer = await other.evaluate(() => window.dovyUi.renderer);
     out.canvasFrames = await other.evaluate(() => window.dovyUi.frames);
+    if (out.canvasRenderer === 'webgpu') {
+      await other.waitForTimeout(500);
+      out.canvasShown = await seen(other);
+    }
   } catch (e) {
     if (e !== 'done') out.error = String(e);
   }
@@ -444,27 +507,35 @@ fun hexOf(out: json.JsonValue, key: String): List<u8> = match out.get(key) {
 
 @Serial
 test "with WebGPU the page draws the program's GPU frames, the reference rasterizer's pixels" {
-    return gpuPage("?present=readback", "webgpu")
+    return gpuPage("chromium", "?present=readback", "webgpu")
+}
+
+@Serial
+test "with WebGPU in Firefox the page draws the program's GPU frames, the reference rasterizer's pixels" {
+    return gpuPage("firefox", "?present=readback", "webgpu")
 }
 
 @Serial
 test "with WebGL 2 the page draws the program's GPU frames, the reference rasterizer's pixels, and shows them" {
-    return gpuPage("?renderer=webgl", "webgl")
+    return gpuPage("chromium", "?renderer=webgl", "webgl")
+}
+
+@Serial
+test "with WebGL 2 in Firefox the page draws the program's GPU frames, the reference rasterizer's pixels, and shows them" {
+    return gpuPage("firefox", "?renderer=webgl", "webgl")
 }
 
 // The Counter on a page with `query`, drawn by the `renderer` back end
 // when the browser has it: the kept frame before and after a click.
-fun gpuPage(query: String, renderer: String): Result<Unit, any Error> {
-    let node = os.run("node", ["-e", "require('playwright')"], timeout = 30s).ok()
-    if node == null or node.status != 0 {
-        print("node with playwright not found: browser test skipped")
+fun gpuPage(browser: String, query: String, renderer: String): Result<Unit, any Error> {
+    if not hasBrowser(browser) {
         return Ok(())
     }
     let host = startWeb("Counter", port = 0, hashFrames = true) { Counter() }?
     let finished = Finished()
     let url = "http://127.0.0.1:${host.port}/"
     let driver = async {
-        let out = os.run("node", ["-e", GPU_DRIVER, url, query], timeout = 120s)
+        let out = os.run("node", ["-e", LAUNCH + GPU_DRIVER, browser, url, query], timeout = 120s)
         finished.set()
         out
     }
@@ -476,12 +547,14 @@ fun gpuPage(query: String, renderer: String): Result<Unit, any Error> {
     let run = (await driver)?
     host.stop()
     printError(run.stderr)
-    print(run.stdout.take(600))
     let out = json.parse(run.stdout.trim()).ok() ?? fail("no result")
-    assert(out.get("error") == null)
     print("console: ${out.get("console")}")
+    if out.get("error") != null {
+        print("error: ${out.get("error")}")
+    }
+    assert(out.get("error") == null)
     if out.get("renderer") != json.JsonValue.Str(renderer) {
-        print("no $renderer in this Chromium: GPU test skipped")
+        print("no $renderer in this $browser: GPU test skipped")
         return Ok(())
     }
     assert(host.gpuFrames > 0)
@@ -497,6 +570,11 @@ fun gpuPage(query: String, renderer: String): Result<Unit, any Error> {
         // pixels.
         let r = out.get("canvasRenderer")
         assert(r == json.JsonValue.Str("webgpu") or r == json.JsonValue.Str("cpu"))
+        if r == json.JsonValue.Str("webgpu") {
+            assert(out.get("canvasShown") == json.JsonValue.Integer(0))
+        }
+        // Firefox in a window shows it.
+        assert(browser != "firefox" or r == json.JsonValue.Str("webgpu"))
         assert(host.tabs == 2)
     }
     return Ok(())
@@ -528,10 +606,8 @@ fun ScrollingList(items: List<Item>) {
 // A list scrolled by the wheel on a page drawing GPU frames: hex of the
 // kept frame once it settled.
 const SCROLL_DRIVER: String = """
-const { chromium } = require('playwright');
 (async () => {
-  const url = process.argv[1], query = process.argv[2];
-  const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu'] });
+  const browser = await launch(browserName);
   const page = await browser.newPage({ viewport: { width: 320, height: 240 } });
   const out = {};
   const settle = async () => {
@@ -571,26 +647,34 @@ const { chromium } = require('playwright');
 
 @Serial
 test "with WebGPU a scrolled list's pixels are moved on the page, and the frame is the reference rasterizer's" {
-    return scrollPage("?present=readback", "webgpu")
+    return scrollPage("chromium", "?present=readback", "webgpu")
+}
+
+@Serial
+test "with WebGPU in Firefox a scrolled list's pixels are moved on the page, and the frame is the reference rasterizer's" {
+    return scrollPage("firefox", "?present=readback", "webgpu")
 }
 
 @Serial
 test "with WebGL 2 a scrolled list's pixels are moved on the page, and the frame is the reference rasterizer's" {
-    return scrollPage("?renderer=webgl", "webgl")
+    return scrollPage("chromium", "?renderer=webgl", "webgl")
+}
+
+@Serial
+test "with WebGL 2 in Firefox a scrolled list's pixels are moved on the page, and the frame is the reference rasterizer's" {
+    return scrollPage("firefox", "?renderer=webgl", "webgl")
 }
 
 // The scrolling list on a page with `query`, drawn by `renderer`.
-fun scrollPage(query: String, renderer: String): Result<Unit, any Error> {
-    let node = os.run("node", ["-e", "require('playwright')"], timeout = 30s).ok()
-    if node == null or node.status != 0 {
-        print("node with playwright not found: browser test skipped")
+fun scrollPage(browser: String, query: String, renderer: String): Result<Unit, any Error> {
+    if not hasBrowser(browser) {
         return Ok(())
     }
     let host = startWeb("List", port = 0, hashFrames = true) { ScrollingList(listItems()) }?
     let finished = Finished()
     let url = "http://127.0.0.1:${host.port}/"
     let driver = async {
-        let out = os.run("node", ["-e", SCROLL_DRIVER, url, query], timeout = 120s)
+        let out = os.run("node", ["-e", LAUNCH + SCROLL_DRIVER, browser, url, query], timeout = 120s)
         finished.set()
         out
     }
@@ -605,7 +689,7 @@ fun scrollPage(query: String, renderer: String): Result<Unit, any Error> {
     let out = json.parse(run.stdout.trim()).ok() ?? fail("no result")
     assert(out.get("error") == null)
     if out.get("renderer") != json.JsonValue.Str(renderer) {
-        print("no $renderer in this Chromium: GPU test skipped")
+        print("no $renderer in this $browser: GPU test skipped")
         return Ok(())
     }
     print("GPU frames ${host.gpuFrames}, moved ${host.gpuMoves}")

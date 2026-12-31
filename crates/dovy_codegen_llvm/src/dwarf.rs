@@ -20,6 +20,9 @@ use object::{Object, ObjectSection, ObjectSymbol};
 pub(crate) struct Code {
     pub symbol: String,
     pub size: u64,
+    /// Its section, by the object's index, and where it starts there.
+    pub section: usize,
+    pub start: u64,
     /// Offset in the function, file (an index into `Program::files`),
     /// line, and inlined frame (1 for the first of [`Info::inlined`], 0
     /// for none).
@@ -311,7 +314,8 @@ pub(crate) fn read(program: &Program, bytes: &[u8]) -> Result<Info, Error> {
                 rows.push(row);
             }
         }
-        codes.push(Code { symbol: name.to_string(), size, rows });
+        let section = s.section_index().map_or(0, |i| i.0);
+        codes.push(Code { symbol: name.to_string(), size, section, start, rows });
     }
     Ok(Info { codes, inlined })
 }

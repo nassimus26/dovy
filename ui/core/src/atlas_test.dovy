@@ -61,3 +61,44 @@ test "a full atlas starts again, and the run is placed in it whole" {
     fromAtlas.drawQuads(atlas, quads, ink)
     assert(direct.rgba() == fromAtlas.rgba())
 }
+
+test "a glyph larger than the atlas, or one it has no room for, is given apart" {
+    let screen = render(width = 300, height = 80) { Text("") }
+    let atlas = GlyphAtlas(64, 64)
+    let one = placedText(atlas, 0, 0, "i", 20)
+    assert(one.quads.count == 1 and one.loose.isEmpty)
+    // 100 pixels tall, in an atlas of 64.
+    let big = placedText(atlas, 0, 0, "W", 100)
+    assert(big.quads.isEmpty and big.loose.count == 1)
+    // What the atlas holds stays while a frame draws from it.
+    let before = atlas.generation
+    let rest = placedText(atlas, 0, 0, "ABCDEFGHJKLMNOPQRSTUVWXYZ", 20, keep = true)
+    assert(atlas.generation == before and not rest.quads.isEmpty and not rest.loose.isEmpty)
+    // The two together are the run.
+    let ink = Color(20, 90, 160, 255)
+    let direct = Image(500, 80)
+    direct.draw([Op.Glyphs(0, 0, "ABCDEFGHJKLMNOPQRSTUVWXYZ", 20, ink)])
+    let parts = Image(500, 80)
+    parts.drawQuads(atlas, rest.quads, ink)
+    for g in rest.loose {
+        parts.draw([Op.Picture(Rect(f32(g.x), f32(g.y), f32(g.mask.w), f32(g.mask.h)), g.picture(ink))])
+    }
+    assert(direct.rgba() == parts.rgba())
+    let _ = screen
+}
+
+test "a frame that fills the glyph atlas is built again on its own glyphs" {
+    let ink = Color(0, 0, 0, 255)
+    let f = GpuFrame()
+    // Most of the atlas with capitals; then small letters over the rest.
+    f.build([Op.Glyphs(0, 0, "ABCDEFGHIJKLM", 300, ink)], 3000, 900, 1)
+    assert(f.restarts == 0)
+    let first = f.atlas.count
+    f.build([Op.Glyphs(0, 0, "ABC", 300, ink), Op.Glyphs(0, 400, "nopqrstuvwxyz", 300, ink)], 3000, 900, 1)
+    assert(f.restarts == 1 and f.pictures.isEmpty)
+    assert(first == 13 and f.atlas.count == 16 and f.instances.count == 16 * GPU_INSTANCE_FLOATS)
+    // Every glyph of a frame too large for the atlas is drawn all the same.
+    f.build([Op.Glyphs(0, 0, "ABCDEFGHIJKLMNOPQRSTUVWXYZ", 500, ink)], 10000, 700, 1)
+    assert(f.restarts == 2 and f.pictures.count > 5)
+    assert(f.instances.count == 26 * GPU_INSTANCE_FLOATS)
+}

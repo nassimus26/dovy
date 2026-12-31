@@ -121,6 +121,10 @@ pub class GpuFrame {
     // then compared again.
     var wholeRun: Int = 0
     var pauseLeft: Int = 0
+    /// Frames whose glyphs filled the atlas, which started again for them.
+    pub var restarts: Int = 0
+    // Whether the frame keeps the atlas's glyphs as it adds its own.
+    var crowded: Bool = false
     /// Frames drawn whole without comparing display lists, as frames kept
     /// changing over most of the window.
     pub var untracked: Int = 0
@@ -253,6 +257,24 @@ pub class GpuFrame {
         self.width = width
         self.height = height
         self.scale = scale
+        crowded = false
+        let before = atlas.generation
+        self.compose(ops, window, damageDp, pieces)
+        if atlas.generation != before {
+            // The atlas filled up and started again in the middle of the
+            // frame, over the glyphs of the text before: all of it once
+            // more, on an atlas of this frame's glyphs alone. Those it has
+            // no room for go in as pictures.
+            atlas.empty()
+            crowded = true
+            restarts += 1
+            self.compose(ops, window, damageDp, pieces)
+        }
+    }
+
+    // Records the operations that reach into what is drawn again: all of
+    // the frame, or `damageDp`, or each of `pieces`.
+    fun compose(ops: List<Op>, window: Window?, damageDp: Rect?, pieces: List<GpuClip>) {
         instances = []
         lines = []
         pictures = []
@@ -415,14 +437,20 @@ pub class GpuFrame {
         )
     }
 
-    // A run of text: a quad of the atlas per glyph. When the atlas fills
-    // up and starts again during a frame, the frame's earlier glyphs read
-    // what replaced them: at 1024 by 1024 texels that takes thousands of
-    // distinct glyphs in one frame (not handled yet).
+    // A run of text: a quad of the atlas per glyph, and a picture of each
+    // glyph a crowded atlas has no room for.
     fun text(x: f32, y: f32, t: String, size: f32, weight: Weight, c: Color) {
-        for q in textQuads(atlas, x, y, t, size, weight, f32(scale)) {
+        let run = placedText(atlas, x, y, t, size, weight, f32(scale), crowded)
+        for q in run.quads {
             let s = q.atlas
             self.quad(f32(q.x), f32(q.y), f32(q.x + s.w), f32(q.y + s.h), c, [f32(q.x), f32(q.y), f32(s.x), f32(s.y), 0, 4, 0, 0])
+        }
+        for g in run.loose {
+            let img = g.picture(c)
+            let at = self.place(img) ?? continue
+            let w = f32(img.width)
+            let h = f32(img.height)
+            self.quad(f32(g.x), f32(g.y), f32(g.x) + w, f32(g.y) + h, Color(0, 0, 0, 255), [f32(g.x), f32(g.y), w, h, f32(at), 5, w, h])
         }
     }
 

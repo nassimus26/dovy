@@ -11,7 +11,7 @@
 // to one dispatcher, which finds the window it belongs to through a context
 // key set around each dispatch.
 
-import ui.{InputEvent, KeyMods, FrameWork, WindowAction}
+import ui.{InputEvent, KeyMods, FrameWork, WindowAction, Dropped}
 import time.{Instant}
 
 // libwayland-client.
@@ -364,6 +364,20 @@ internal class Wayland(internal var app: AppWindow) {
     internal var readBytes: List<u8> = []
     internal var sourceText: String = ""
     internal var ownSource: Ptr<u8>? = null
+    // A drag out of the window: its source, what it carries, the surface
+    // that shows it by the pointer, and whether a program took it.
+    internal var dragSource: Ptr<u8>? = null
+    internal var dragCarried: Dropped? = null
+    internal var dragIcon: Ptr<u8>? = null
+    internal var dragIconBuffer: WlBuffer? = null
+    internal var dragDropped: Bool = false
+    internal var dragTaken: Bool = false
+    // Whether what is under the pointer takes one of the drag's types.
+    internal var dragAccepted: Bool = false
+    // The press a drag answers.
+    internal var pressSerial: u32 = 0
+    // Data on its way to other programs, through their pipes.
+    internal var writing: List<PipeWrite> = []
     // The serial of the last input event, which a new selection answers.
     internal var lastSerial: u32 = 0
 
@@ -562,6 +576,7 @@ internal class Wayland(internal var app: AppWindow) {
                 // BTN_LEFT is 0x110, BTN_RIGHT 0x111.
                 if argU32(args, 2) == 0x110 {
                     if argU32(args, 3) == 1 {
+                        pressSerial = lastSerial
                         ui.send(InputEvent.PointerDown(pointerX, pointerY))
                     } else {
                         ui.send(InputEvent.PointerUp(pointerX, pointerY))
@@ -735,8 +750,14 @@ internal class Wayland(internal var app: AppWindow) {
             }
         }
         self.pumpDrop()
+        self.pumpWrites()
         self.syncTextInput()
         self.repeat()
+        // What the events above were answered with goes now, not when the
+        // window next waits.
+        unsafe {
+            wl_display_flush(d)
+        }
     }
 
     // A buffer of the frame's size the compositor is not reading.
@@ -763,6 +784,13 @@ internal class Wayland(internal var app: AppWindow) {
         if buffers.count >= 3 {
             return null
         }
+        let b = self.makeBuffer(w, h) ?? return null
+        buffers.add(b)
+        return b
+    }
+
+    // A shared-memory buffer of `w` by `h` pixels.
+    internal fun makeBuffer(w: Int, h: Int): WlBuffer? {
         let size = w * h * 4
         unsafe {
             let fd = memfd_create("dovy-ui".toC(), MFD_CLOEXEC)
@@ -795,7 +823,6 @@ internal class Wayland(internal var app: AppWindow) {
             closeFd(fd)
             let made = buffer ?? return null
             let b = WlBuffer(made, memory, size, w, h)
-            buffers.add(b)
             self.note(made, WlKind.Buffer)
             return b
         }
@@ -875,11 +902,16 @@ internal class Wayland(internal var app: AppWindow) {
         let img = app.frameImage(app.scale)
         let b = self.freeBuffer(img.width, img.height) ?? return
         app.drawnFrame = ui.paintCount
-        let bytes = img.bgra()
         unsafe {
-            let held = __bufferHold(bytes)
-            memcpy(b.memory, held, u64(bytes.count))
-            __bufferRelease(held)
+            var y = 0
+            while y < img.height {
+                let end = min(img.height, y + STRIP)
+                let rows = img.bgraRows(y, end)
+                let held = __bufferHold(rows)
+                memcpy(b.memory.offset(y * img.width * 4), held, u64(rows.count))
+                __bufferRelease(held)
+                y = end
+            }
             b.busy = true
             shown = b
             let s = surface
@@ -933,6 +965,11 @@ internal class Wayland(internal var app: AppWindow) {
     internal fun close() {
         let d = display ?? return
         unsafe {
+            self.endDrag()
+            for w in writing {
+                closeFd(i32(w.fd))
+            }
+            writing = []
             for b in buffers {
                 wl_proxy_marshal_flags(b.buffer, 0, null, 1, WL_MARSHAL_FLAG_DESTROY)
                 munmap(b.memory, u64(b.size))

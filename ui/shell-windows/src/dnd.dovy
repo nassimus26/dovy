@@ -1,0 +1,823 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Drag and drop with other programs on Windows (30.1), through OLE. The
+// window is a drop target (`IDropTarget`) for files and text, and a drag of
+// an element out of it (`Modifier.onDrag`) is `DoDragDrop` with a data
+// object (`IDataObject`) of its files (`CF_HDROP`) or its text
+// (`CF_UNICODETEXT`) and a drop source (`IDropSource`).
+//
+// The COM objects are blocks made here: a table of functions, the count of
+// references, the first word of the interface's id, then what it holds.
+// Windows calls the functions as C callbacks that capture nothing: a drop
+// target answers from what the pump last left in `dropPlaces` and leaves
+// what happened there, as the window procedure leaves its messages.
+// `DoDragDrop` keeps the thread until the drop, so the window draws its
+// frames from the source's callback meanwhile.
+
+@When(os = "windows")
+import ui.{Dropped, InputEvent, Rect}
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun OleInitialize(reserved: Ptr<u8>?): i32
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun RegisterDragDrop(hwnd: Ptr<Unit>?, target: Ptr<u8>?): i32
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun RevokeDragDrop(hwnd: Ptr<Unit>?): i32
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun DoDragDrop(
+    data: Ptr<u8>?,
+    source: Ptr<u8>?,
+    allowed: u32,
+    effect: Ptr<u8>?,
+): i32
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun ReleaseStgMedium(medium: Ptr<u8>?)
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun SHCreateStdEnumFmtEtc(count: u32, formats: Ptr<u8>?, out: Ptr<u8>?): i32
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun GlobalSize(mem: Ptr<Unit>?): c.Size
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun GetCursorPos(point: Ptr<u8>?): c.Int
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun UpdateLayeredWindow(
+    hwnd: Ptr<Unit>?,
+    screen: Ptr<Unit>?,
+    to: Ptr<u8>?,
+    size: Ptr<u8>?,
+    from: Ptr<Unit>?,
+    at: Ptr<u8>?,
+    key: u32,
+    blend: Ptr<u8>?,
+    flags: u32,
+): c.Int
+
+@When(os = "windows")
+internal const CF_HDROP: Int = 15
+@When(os = "windows")
+internal const DROPEFFECT_COPY: u32 = 1
+@When(os = "windows")
+internal const DRAGDROP_S_DROP: i32 = 0x00040100
+@When(os = "windows")
+internal const DRAGDROP_S_CANCEL: i32 = 0x00040101
+@When(os = "windows")
+internal const DRAGDROP_S_USEDEFAULTCURSORS: i32 = 0x00040102
+@When(os = "windows")
+internal const DATA_S_SAMEFORMATETC: i32 = 0x00040130
+@When(os = "windows")
+internal const DV_E_FORMATETC: i32 = -2147221404
+@When(os = "windows")
+internal const OLE_E_ADVISENOTSUPPORTED: i32 = -2147221501
+@When(os = "windows")
+internal const E_NOTIMPL: i32 = -2147467263
+@When(os = "windows")
+internal const E_NOINTERFACE_OLE: i32 = -2147467262
+@When(os = "windows")
+internal const TYMED_HGLOBAL: u32 = 1
+@When(os = "windows")
+internal const MK_LBUTTON: u32 = 1
+
+// The first words of the interfaces' ids: the rest is the same for all of
+// OLE's (`-0000-0000-C000-000000000046`).
+@When(os = "windows")
+internal const ID_UNKNOWN: u32 = 0
+@When(os = "windows")
+internal const ID_DATA_OBJECT: u32 = 0x10E
+@When(os = "windows")
+internal const ID_DROP_SOURCE: u32 = 0x121
+@When(os = "windows")
+internal const ID_DROP_TARGET: u32 = 0x122
+
+// Where what an object holds starts, after its table, count and id.
+@When(os = "windows")
+internal const OWN: Int = 24
+
+// Something a drag did over a window: `kind` is 0 when it moved, 1 when it
+// left, 2 when it dropped its files or its text.
+@When(os = "windows")
+internal value DropEvent(hwnd: Int, kind: Int, x: f32, y: f32, files: List<String>, text: String) {}
+
+// Where a window takes drops, in its pixels.
+@When(os = "windows")
+internal value DropPlaces(boxes: List<Rect>) {}
+
+// Where the windows take drops, as their last pumps left it, and what
+// drags did since.
+@When(os = "windows")
+internal shared class Drops() {
+    var places: Map<Int, DropPlaces> = [:]
+    var events: List<DropEvent> = []
+    // The windows a drag with files or text is over.
+    var over: Set<Int> = Set()
+
+    internal fun leave(id: Int, boxes: List<Rect>) {
+        places[id] = DropPlaces(boxes)
+    }
+
+    internal fun closed(id: Int) {
+        places.remove(id)
+        over.remove(id)
+        events = events.filter { it.hwnd != id }
+    }
+
+    internal fun carries(id: Int, data: Bool) {
+        if data {
+            over.add(id)
+        } else {
+            over.remove(id)
+        }
+    }
+
+    internal fun takesAt(id: Int, x: f32, y: f32): Bool {
+        if not over.contains(id) {
+            return false
+        }
+        for b in (places[id] ?? return false).boxes {
+            if x >= b.x and y >= b.y and x < b.x + b.w and y < b.y + b.h {
+                return true
+            }
+        }
+        return false
+    }
+
+    internal fun note(e: DropEvent) {
+        // Only where the drag is now matters of its movements.
+        let last = events.last
+        if last != null and last.hwnd == e.hwnd and last.kind == 0 and e.kind == 0 {
+            events.removeLast()
+        }
+        events.add(e)
+    }
+
+    internal fun take(id: Int): List<DropEvent> {
+        let mine = events.filter { it.hwnd == id }
+        if not mine.isEmpty {
+            events = events.filter { it.hwnd != id }
+        }
+        return mine
+    }
+}
+
+@When(os = "windows")
+internal lazy let drops: Drops = Drops()
+
+// The window whose drag `DoDragDrop` runs.
+@When(os = "windows")
+internal lazy let draggingApp: ContextKey<AppWindow> = ContextKey<AppWindow>()
+
+// ---- objects
+
+// `riid` names the interface whose first word is `first`.
+@When(os = "windows")
+internal fun isOle(riid: Ptr<u8>, first: u32): Bool = unsafe {
+    riid.cast<u32>().read() == first and riid.offset(4).cast<u32>().read() == 0
+        and riid.offset(8).cast<u64>().read() == 0x46000000000000C0
+}
+
+@When(os = "windows")
+internal fun oleQuery(this: Ptr<u8>?, riid: Ptr<u8>?, out: Ptr<u8>?): i32 {
+    let o = this ?? return E_INVALIDARG
+    let id = riid ?? return E_INVALIDARG
+    let to = out ?? return E_INVALIDARG
+    unsafe {
+        if isOle(id, ID_UNKNOWN) or isOle(id, o.offset(16).cast<u32>().read()) {
+            oleAddRef(this)
+            to.cast<Ptr<u8>?>().write(this)
+            return 0
+        }
+        to.cast<Ptr<u8>?>().write(null)
+    }
+    return E_NOINTERFACE_OLE
+}
+
+@When(os = "windows")
+internal fun oleAddRef(this: Ptr<u8>?): u32 {
+    let o = this ?? return 0
+    unsafe {
+        let n = o.offset(8).cast<i64>().read() + 1
+        o.offset(8).cast<i64>().write(n)
+        return u32(n)
+    }
+}
+
+@When(os = "windows")
+internal fun oleRelease(this: Ptr<u8>?): u32 {
+    let o = this ?? return 0
+    unsafe {
+        let n = o.offset(8).cast<i64>().read() - 1
+        o.offset(8).cast<i64>().write(n)
+        if n == 0 {
+            if o.offset(16).cast<u32>().read() == ID_DATA_OBJECT {
+                for i in 0..<i32At(o, OWN) {
+                    free(o.offset(OWN + 8 + i * 16 + 8).cast<Ptr<u8>?>().read())
+                }
+            }
+            // The table is part of the block.
+            free(o)
+        }
+        return u32(n)
+    }
+}
+
+// An object of the interface `id` holding `own` bytes, with a table of
+// `slots` functions after them, IUnknown's three written.
+@When(os = "windows")
+internal fun oleObject(id: u32, own: Int, slots: Int): (Ptr<u8>, Ptr<u8>) = unsafe {
+    let o = calloc(1, u64(OWN + own + slots * 8)) ?? fail("out of memory")
+    let t = o.offset(OWN + own)
+    o.cast<Ptr<u8>>().write(t)
+    o.offset(8).cast<i64>().write(1)
+    o.offset(16).cast<u32>().write(id)
+    t.offset(0).cast<QueryFn>().write(oleQuery)
+    t.offset(8).cast<CountFn>().write(oleAddRef)
+    t.offset(16).cast<CountFn>().write(oleRelease)
+    (o, t)
+}
+
+// ---- IDropTarget
+
+@When(os = "windows")
+internal type EnterFn = @Convention(C) (Ptr<u8>?, Ptr<u8>?, u32, i64, Ptr<u8>?) -> i32
+@When(os = "windows")
+internal type OverFn = @Convention(C) (Ptr<u8>?, u32, i64, Ptr<u8>?) -> i32
+
+@When(os = "windows")
+internal fun targetOf(hwnd: Ptr<Unit>?): Ptr<u8> {
+    let (o, t) = oleObject(ID_DROP_TARGET, 8, 7)
+    unsafe {
+        o.offset(OWN).cast<Ptr<Unit>?>().write(hwnd)
+        t.offset(24).cast<EnterFn>().write(dragEnter)
+        t.offset(32).cast<OverFn>().write(dragOver)
+        t.offset(40).cast<VoidFn>().write(dragLeave)
+        t.offset(48).cast<EnterFn>().write(dragDrop)
+    }
+    return o
+}
+
+// A point of the screen, as OLE gives it in one word, in the pixels of the
+// target's window, and the window's id.
+@When(os = "windows")
+internal fun targetPoint(o: Ptr<u8>, at: i64): (Int, f32, f32) = unsafe {
+    let hwnd = o.offset(OWN).cast<Ptr<Unit>?>().read()
+    let pt = calloc(1, 8) ?? fail("out of memory")
+    pt.cast<i64>().write(at)
+    ScreenToClient(hwnd, pt)
+    let p = (if hwnd == null then 0 else hwnd.address, f32(i32At(pt, 0)), f32(i32At(pt, 4)))
+    free(pt)
+    p
+}
+
+// Says what a drop there would do: copy, where the source allows it and an
+// element takes it.
+@When(os = "windows")
+internal fun answer(effect: Ptr<u8>?, takes: Bool): i32 {
+    let e = effect ?? return E_INVALIDARG
+    unsafe {
+        let allowed = e.cast<u32>().read()
+        e.cast<u32>().write(if takes then allowed & DROPEFFECT_COPY else 0)
+    }
+    return 0
+}
+
+@When(os = "windows")
+internal fun dragEnter(this: Ptr<u8>?, data: Ptr<u8>?, keys: u32, at: i64, effect: Ptr<u8>?): i32 {
+    let o = this ?? return E_INVALIDARG
+    let (id, x, y) = targetPoint(o, at)
+    drops.carries(
+        id,
+        data != null and (offers(data, CF_HDROP) or offers(data, Int(CF_UNICODETEXT))),
+    )
+    drops.note(DropEvent(id, 0, x, y, [], ""))
+    return answer(effect, drops.takesAt(id, x, y))
+}
+
+@When(os = "windows")
+internal fun dragOver(this: Ptr<u8>?, keys: u32, at: i64, effect: Ptr<u8>?): i32 {
+    let o = this ?? return E_INVALIDARG
+    let (id, x, y) = targetPoint(o, at)
+    drops.note(DropEvent(id, 0, x, y, [], ""))
+    return answer(effect, drops.takesAt(id, x, y))
+}
+
+@When(os = "windows")
+internal fun dragLeave(this: Ptr<u8>?): i32 {
+    let o = this ?? return E_INVALIDARG
+    let (id, _, _) = targetPoint(o, 0)
+    drops.carries(id, false)
+    drops.note(DropEvent(id, 1, 0, 0, [], ""))
+    return 0
+}
+
+@When(os = "windows")
+internal fun dragDrop(this: Ptr<u8>?, data: Ptr<u8>?, keys: u32, at: i64, effect: Ptr<u8>?): i32 {
+    let o = this ?? return E_INVALIDARG
+    let (id, x, y) = targetPoint(o, at)
+    let takes = drops.takesAt(id, x, y)
+    drops.carries(id, false)
+    if takes and data != null {
+        let files = filesIn(data)
+        drops.note(DropEvent(id, 2, x, y, files, if files.isEmpty then textIn(data) else ""))
+    } else {
+        drops.note(DropEvent(id, 1, x, y, [], ""))
+    }
+    return answer(effect, takes)
+}
+
+// ---- what another program's data object holds
+
+@When(os = "windows")
+internal type FormatFn = @Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> i32
+
+// Writes a FORMATETC: format `cf`, its content, in global memory.
+@When(os = "windows")
+internal fun formatOf(p: Ptr<u8>, cf: Int) {
+    putU16(p, 0, u16(cf))
+    putU32(p, 16, 1)
+    putI32(p, 20, -1)
+    putU32(p, 24, TYMED_HGLOBAL)
+}
+
+@When(os = "windows")
+internal fun offers(data: Ptr<u8>, cf: Int): Bool = unsafe {
+    let f = calloc(1, 32) ?? fail("out of memory")
+    formatOf(f, cf)
+    // QueryGetData, after GetData and GetDataHere.
+    let ask = data.cast<Ptr<u8>>().read().offset(40).cast<OutFn>().read()
+    let ok = Int(ask(data, f)) == 0
+    free(f)
+    ok
+}
+
+// Runs `read` on the global memory of format `cf` of `data`, if it gives it.
+@When(os = "windows")
+internal fun withData(data: Ptr<u8>, cf: Int, read: (Ptr<Unit>?) -> Unit) {
+    unsafe {
+        let f = calloc(1, 32) ?? fail("out of memory")
+        let medium = calloc(1, 24) ?? fail("out of memory")
+        formatOf(f, cf)
+        let get = data.cast<Ptr<u8>>().read().offset(24).cast<FormatFn>().read()
+        if Int(get(data, f, medium)) == 0 {
+            if medium.cast<u32>().read() == TYMED_HGLOBAL {
+                read(medium.offset(8).cast<Ptr<Unit>?>().read())
+            }
+            ReleaseStgMedium(medium)
+        }
+        free(f)
+        free(medium)
+    }
+}
+
+@When(os = "windows")
+internal fun filesIn(data: Ptr<u8>): List<String> {
+    var out: List<String> = []
+    withData(data, CF_HDROP) { mem ->
+        if mem != null {
+            out = droppedFiles(u64(mem.address))
+        }
+    }
+    return out
+}
+
+@When(os = "windows")
+internal fun textIn(data: Ptr<u8>): String {
+    var out = ""
+    withData(data, Int(CF_UNICODETEXT)) { mem ->
+        unsafe {
+            let p = GlobalLock(mem)
+            if p != null {
+                // To its zero, or to the end of the block.
+                let most = Int(GlobalSize(mem)) / 2
+                var n = 0
+                while n < most and p.cast<u16>().offset(n).read() != 0 {
+                    n += 1
+                }
+                out = fromUtf16(p.cast<u16>(), n)
+                GlobalUnlock(mem)
+            }
+        }
+    }
+    return out
+}
+
+// The paths in a `DROPFILES` block.
+@When(os = "windows")
+internal fun droppedFiles(drop: u64): List<String> {
+    var files: List<String> = []
+    unsafe {
+        let n = DragQueryFileW(drop, 0xFFFFFFFF, null, 0)
+        for i in 0..<Int(n) {
+            let len = DragQueryFileW(drop, u32(i), null, 0)
+            let buf = calloc(u64(len) + 1, 2) ?? fail("out of memory")
+            DragQueryFileW(drop, u32(i), buf.cast<u16>(), len + 1)
+            files.add(fromUtf16(buf.cast<u16>(), Int(len)))
+            free(buf)
+        }
+    }
+    return files
+}
+
+// ---- IDataObject
+
+@When(os = "windows")
+internal type GiveFn = @Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, i32) -> i32
+@When(os = "windows")
+internal type EnumFn = @Convention(C) (Ptr<u8>?, u32, Ptr<u8>?) -> i32
+@When(os = "windows")
+internal type AdviseFn = @Convention(C) (Ptr<u8>?, Ptr<u8>?, u32, Ptr<u8>?, Ptr<u8>?) -> i32
+@When(os = "windows")
+internal type UnadviseFn = @Convention(C) (Ptr<u8>?, u32) -> i32
+
+// The bytes of `files` as Explorer gives them: a `DROPFILES` header, then
+// each path in UTF-16 with its zero, and one more.
+@When(os = "windows")
+internal fun dropFilesBlock(files: List<String>, x: Int = 0, y: Int = 0): List<u8> {
+    var units: List<u16> = []
+    for f in files {
+        units.addAll(utf16(f))
+        units.add(0)
+    }
+    units.add(0)
+    var out: List<u8> = []
+    for v in [20, x, y, 0, 1] {
+        for k in 0..<4 {
+            out.add(u8((v >> (k * 8)) & 0xFF))
+        }
+    }
+    out.addAll(bytesOfUnits(units))
+    return out
+}
+
+@When(os = "windows")
+internal fun bytesOfUnits(units: List<u16>): List<u8> {
+    var out: List<u8> = []
+    out.reserve(units.count * 2)
+    for u in units {
+        out.add(u8(u & 0xFF))
+        out.add(u8(u >> 8))
+    }
+    return out
+}
+
+// The data object of a drag that carries `d`: its files, its text, or both,
+// each a format with its bytes.
+@When(os = "windows")
+internal fun dataOf(d: Dropped): Ptr<u8> {
+    var formats: List<(Int, List<u8>)> = []
+    if not d.files.isEmpty {
+        formats.add((CF_HDROP, dropFilesBlock(d.files)))
+    }
+    if d.text != "" {
+        var units = utf16(d.text)
+        units.add(0)
+        formats.add((Int(CF_UNICODETEXT), bytesOfUnits(units)))
+    }
+    let (o, t) = oleObject(ID_DATA_OBJECT, 8 + 2 * 16, 12)
+    unsafe {
+        putI32(o, OWN, i32(formats.count))
+        for (i, (cf, bytes)) in formats.indexed() {
+            let e = o.offset(OWN + 8 + i * 16)
+            putI32(e, 0, i32(cf))
+            putI32(e, 4, i32(bytes.count))
+            let copy = calloc(1, u64(bytes.count)) ?? fail("out of memory")
+            let held = __bufferHold(bytes)
+            memcpy(copy, held?.cast<u8>(), u64(bytes.count))
+            __bufferRelease(held)
+            e.offset(8).cast<Ptr<u8>>().write(copy)
+        }
+        t.offset(24).cast<FormatFn>().write(getData)
+        t.offset(32).cast<FormatFn>().write(getDataHere)
+        t.offset(40).cast<OutFn>().write(queryGetData)
+        t.offset(48).cast<FormatFn>().write(canonicalFormat)
+        t.offset(56).cast<GiveFn>().write(setData)
+        t.offset(64).cast<EnumFn>().write(enumFormats)
+        t.offset(72).cast<AdviseFn>().write(advise)
+        t.offset(80).cast<UnadviseFn>().write(unadvise)
+        t.offset(88).cast<OutFn>().write(enumAdvise)
+    }
+    return o
+}
+
+// The entry of the format a FORMATETC asks for, or null.
+@When(os = "windows")
+internal fun entryFor(o: Ptr<u8>, format: Ptr<u8>?): Ptr<u8>? {
+    let f = format ?? return null
+    unsafe {
+        let cf = Int(f.cast<u16>().read())
+        if i32At(f, 16) != 1 or (f.offset(24).cast<u32>().read() & TYMED_HGLOBAL) == 0 {
+            return null
+        }
+        for i in 0..<i32At(o, OWN) {
+            let e = o.offset(OWN + 8 + i * 16)
+            if i32At(e, 0) == cf {
+                return e
+            }
+        }
+    }
+    return null
+}
+
+@When(os = "windows")
+internal fun getData(this: Ptr<u8>?, format: Ptr<u8>?, medium: Ptr<u8>?): i32 {
+    let o = this ?? return E_INVALIDARG
+    let to = medium ?? return E_INVALIDARG
+    let e = entryFor(o, format) ?? return DV_E_FORMATETC
+    unsafe {
+        let n = i32At(e, 4)
+        let mem = GlobalAlloc(GMEM_MOVEABLE, u64(n))
+        let p = GlobalLock(mem) ?? return -2147024882
+        memcpy(p, e.offset(8).cast<Ptr<u8>>().read(), u64(n))
+        GlobalUnlock(mem)
+        to.cast<u64>().write(u64(TYMED_HGLOBAL))
+        to.offset(8).cast<Ptr<Unit>?>().write(mem)
+        to.offset(16).cast<u64>().write(0)
+    }
+    return 0
+}
+
+@When(os = "windows")
+internal fun getDataHere(this: Ptr<u8>?, format: Ptr<u8>?, medium: Ptr<u8>?): i32 = E_NOTIMPL
+
+@When(os = "windows")
+internal fun queryGetData(this: Ptr<u8>?, format: Ptr<u8>?): i32 =
+    if entryFor(this ?? return E_INVALIDARG, format) != null then 0 else DV_E_FORMATETC
+
+@When(os = "windows")
+internal fun canonicalFormat(this: Ptr<u8>?, format: Ptr<u8>?, out: Ptr<u8>?): i32 {
+    let to = out ?? return E_INVALIDARG
+    unsafe {
+        to.offset(8).cast<u64>().write(0)
+    }
+    return DATA_S_SAMEFORMATETC
+}
+
+@When(os = "windows")
+internal fun setData(this: Ptr<u8>?, format: Ptr<u8>?, medium: Ptr<u8>?, mine: i32): i32 = E_NOTIMPL
+
+@When(os = "windows")
+internal fun enumFormats(this: Ptr<u8>?, direction: u32, out: Ptr<u8>?): i32 {
+    let o = this ?? return E_INVALIDARG
+    // What it gives (DATADIR_GET); it takes nothing.
+    if direction != 1 {
+        return E_NOTIMPL
+    }
+    unsafe {
+        let n = i32At(o, OWN)
+        let list = calloc(u64(max(1, n)), 32) ?? fail("out of memory")
+        for i in 0..<n {
+            formatOf(list.offset(i * 32), i32At(o, OWN + 8 + i * 16))
+        }
+        let hr = SHCreateStdEnumFmtEtc(u32(n), list, out)
+        free(list)
+        return hr
+    }
+}
+
+@When(os = "windows")
+internal fun advise(
+    this: Ptr<u8>?,
+    format: Ptr<u8>?,
+    flags: u32,
+    sink: Ptr<u8>?,
+    out: Ptr<u8>?,
+): i32 =
+    OLE_E_ADVISENOTSUPPORTED
+@When(os = "windows")
+internal fun unadvise(this: Ptr<u8>?, connection: u32): i32 = OLE_E_ADVISENOTSUPPORTED
+@When(os = "windows")
+internal fun enumAdvise(this: Ptr<u8>?, out: Ptr<u8>?): i32 = OLE_E_ADVISENOTSUPPORTED
+
+// ---- IDropSource
+
+@When(os = "windows")
+internal type ContinueFn = @Convention(C) (Ptr<u8>?, c.Int, u32) -> i32
+@When(os = "windows")
+internal type FeedbackFn = @Convention(C) (Ptr<u8>?, u32) -> i32
+
+@When(os = "windows")
+internal fun dropSource(): Ptr<u8> {
+    let (o, t) = oleObject(ID_DROP_SOURCE, 0, 5)
+    unsafe {
+        t.offset(24).cast<ContinueFn>().write(continueDrag)
+        t.offset(32).cast<FeedbackFn>().write(giveFeedback)
+    }
+    return o
+}
+
+// Escape gives the drag up, the button let go drops it; else it goes on,
+// and the window it comes from draws what changed.
+@When(os = "windows")
+internal fun continueDrag(this: Ptr<u8>?, escape: c.Int, keys: u32): i32 {
+    draggingApp.get()?.duringDrag()
+    if Int(escape) != 0 {
+        return DRAGDROP_S_CANCEL
+    }
+    return if (keys & MK_LBUTTON) == 0 then DRAGDROP_S_DROP else 0
+}
+
+@When(os = "windows")
+internal fun giveFeedback(this: Ptr<u8>?, effect: u32): i32 = DRAGDROP_S_USEDEFAULTCURSORS
+
+// Pixels between the pointer and the picture of what it drags.
+@When(os = "windows")
+internal const GHOST_GAP: Int = 12
+
+@When(os = "windows")
+extend AppWindow {
+    // The window takes drops of files and text from any program, and its
+    // elements can be dragged to them.
+    internal fun startDrops() {
+        unsafe {
+            OleInitialize(null)
+            let target = targetOf(hwnd)
+            RegisterDragDrop(hwnd, target)
+            // The registration holds it now.
+            oleRelease(target)
+        }
+        ui.dragOut = { d, box ->
+            // From the pump, once the event that starts it is handled:
+            // `DoDragDrop` handles messages of its own.
+            if d.files.isEmpty and d.text == "" {
+                false
+            } else {
+                pendingDrag = (d, box)
+                true
+            }
+        }
+    }
+
+    // What drags did over the window, and where it takes them now.
+    internal fun syncDrops() {
+        for e in drops.take(self.id) {
+            let x = e.x / scale
+            let y = e.y / scale
+            match e.kind {
+                0    -> ui.send(InputEvent.DragOver(x, y))
+                1    -> ui.send(InputEvent.DragLeave)
+                else -> {
+                    ui.send(InputEvent.DragOver(x, y))
+                    ui.send(InputEvent.Drop(x, y, Dropped(files = e.files, text = e.text)))
+                }
+            }
+        }
+        drops.leave(
+            self.id,
+            ui.dropBoxes().map { Rect(it.x * scale, it.y * scale, it.w * scale, it.h * scale) },
+        )
+    }
+
+    // Runs the drag an element started, until its drop.
+    internal fun runDrag() {
+        let (d, box) = pendingDrag ?? return
+        pendingDrag = null
+        down = false
+        dragTaken = false
+        self.showGhost(box)
+        unsafe {
+            ReleaseCapture()
+            let data = dataOf(d)
+            let source = dropSource()
+            let effect = calloc(1, 4) ?? fail("out of memory")
+            draggingApp.with(self) {
+                let end = DoDragDrop(data, source, DROPEFFECT_COPY, effect)
+                dragTaken = end == DRAGDROP_S_DROP and effect.cast<u32>().read() != 0
+            }
+            free(effect)
+            oleRelease(source)
+            oleRelease(data)
+            if ghost != null {
+                DestroyWindow(ghost)
+                ghost = null
+            }
+        }
+        dragsRun += 1
+        self.syncDrops()
+    }
+
+    // The window while its drag runs: the picture by the pointer, the drop
+    // target outlined, and the frame when it is due.
+    internal fun duringDrag() {
+        self.moveGhost()
+        self.syncDrops()
+        self.frame()
+    }
+
+    // A window with the picture of the element at `box`, at most 320 by 240
+    // dp of it, that the pointer passes through.
+    internal fun showGhost(box: Rect) {
+        let w = min(box.w, f32(320)).floor()
+        let h = min(box.h, f32(240)).floor()
+        let cut = ui.drawn(scale).crop(Rect(box.x * scale, box.y * scale, w * scale, h * scale))
+        if cut.width == 0 or cut.height == 0 {
+            return
+        }
+        unsafe {
+            ghost = CreateWindowExW(
+                GHOST_STYLE,
+                windowClass,
+                null,
+                WS_POPUP,
+                0,
+                0,
+                i32(cut.width),
+                i32(cut.height),
+                null,
+                null,
+                GetModuleHandleW(null),
+                null,
+            )
+            if ghost == null {
+                return
+            }
+            let screen = GetDC(null)
+            let mem = CreateCompatibleDC(screen)
+            let bmp = CreateCompatibleBitmap(screen, i32(cut.width), i32(cut.height))
+            let old = SelectObject(mem, bmp)
+            let header = calloc(1, 44) ?? fail("out of memory")
+            bitmapHeader(header, cut.width, cut.height)
+            let rows = cut.bgra()
+            let held = __bufferHold(rows)
+            SetDIBitsToDevice(
+                mem,
+                0,
+                0,
+                u32(cut.width),
+                u32(cut.height),
+                0,
+                0,
+                0,
+                u32(cut.height),
+                held?.cast<u8>(),
+                header,
+                0,
+            )
+            __bufferRelease(held)
+            // The size, the corner to copy from, and the blend: the whole
+            // picture at 80%.
+            let args = calloc(1, 24) ?? fail("out of memory")
+            putI32(args, 0, i32(cut.width))
+            putI32(args, 4, i32(cut.height))
+            args.offset(18).write(u8(204))
+            UpdateLayeredWindow(
+                ghost,
+                screen,
+                null,
+                args,
+                mem,
+                args.offset(8),
+                0,
+                args.offset(16),
+                ULW_ALPHA,
+            )
+            free(args)
+            free(header)
+            SelectObject(mem, old)
+            DeleteObject(bmp)
+            DeleteDC(mem)
+            ReleaseDC(null, screen)
+        }
+        self.moveGhost()
+    }
+
+    internal fun moveGhost() {
+        if ghost == null {
+            return
+        }
+        unsafe {
+            let pt = calloc(1, 8) ?? fail("out of memory")
+            GetCursorPos(pt)
+            SetWindowPos(
+                ghost,
+                handleOf(HWND_TOPMOST),
+                i32(i32At(pt, 0) + GHOST_GAP),
+                i32(i32At(pt, 4) + GHOST_GAP),
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+            free(pt)
+        }
+    }
+}
+
+// Layered, transparent to the pointer, in no task bar, never active.
+@When(os = "windows")
+internal const GHOST_STYLE: u32 = 0x00080000 | 0x00000020 | 0x00000080 | 0x08000000
+@When(os = "windows")
+internal const ULW_ALPHA: u32 = 2

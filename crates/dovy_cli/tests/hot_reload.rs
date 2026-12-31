@@ -83,21 +83,38 @@ fn a_changed_function_is_loaded_into_the_running_program() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn a_changed_function_is_loaded_into_a_windows_program_under_wine() {
+    under_wine("windows-x64-gnu", "windows-gnu");
+}
+
+/// And for one linked by MSVC's conventions, whose patches reach the
+/// program's data through pointers: with that runtime
+/// (`x86_64-pc-windows-msvc`), and the Windows SDK's and the C runtime's
+/// import libraries where `DOVY_SYSROOT_WINDOWS_X64` and `LIB` say.
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn a_changed_function_is_loaded_into_a_program_linked_as_msvc_does_under_wine() {
+    if std::env::var_os("DOVY_SYSROOT_WINDOWS_X64").is_none() {
+        eprintln!("skipped: no MSVC libraries (DOVY_SYSROOT_WINDOWS_X64 names them)");
+        return;
+    }
+    under_wine("windows-x64", "windows-msvc");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn under_wine(target: &str, runtime: &str) {
     let wine = "/usr/lib/wine/wine64";
-    if !option_env!("DOVY_RUNTIME_TARGETS").unwrap_or("").contains("windows-gnu")
-        || !std::path::Path::new(wine).is_file()
-    {
-        eprintln!("skipped: needs the Windows runtime in this dovy and {wine}");
+    if !option_env!("DOVY_RUNTIME_TARGETS").unwrap_or("").contains(runtime) || !std::path::Path::new(wine).is_file() {
+        eprintln!("skipped: needs the runtime of {target} in this dovy and {wine}");
         return;
     }
     let program = PROGRAM.replace(
         "@Foreign(\"getpid\")\nunsafe fun getpid(): c.Int",
         "@Foreign(\"GetCurrentProcessId\")\nunsafe fun getpid(): u32",
     );
-    let prefix = std::env::temp_dir().join(format!("dovy-hot-wine-{}", std::process::id()));
+    let prefix = std::env::temp_dir().join(format!("dovy-hot-wine-{target}-{}", std::process::id()));
     // Wine 9 aborts at start when TMPDIR is set.
     let runner = format!("env -u TMPDIR WINEDEBUG=-all WINEPREFIX={} {wine}", prefix.display());
-    scenario(&program, Some("windows-x64-gnu"), &[("DOVY_TEST_RUNNER", runner.as_str())]);
+    scenario(&program, Some(target), &[("DOVY_TEST_RUNNER", runner.as_str())]);
     let _ = std::fs::remove_dir_all(&prefix);
 }
 

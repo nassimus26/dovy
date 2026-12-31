@@ -4,15 +4,18 @@
 //! Builds for the page (`wasm32-web`, chapter 23.5): programs of the
 //! conformance suite run in Node and compared with their recorded output,
 //! exported functions called from JavaScript, and a Dovy-UI application
-//! (30.7) used in a headless Chrome, in the page and from a server, and
-//! on a Mac in a window of WebKit, the engine of Safari. `tests/web/` holds the scripts.
+//! (30.7) used in a headless Chrome, in the page and from a server, in
+//! Firefox, and on a Mac in a window of WebKit, the engine of Safari.
+//! `tests/web/` holds the scripts.
 //!
 //! The target is tested when this `dovy` carries its runtime
 //! (`DOVY_RUNTIME_TARGETS=wasm32-unknown-unknown`) and `wasm-ld`, Node 22
-//! or later, and for the application Chrome are installed; otherwise the
-//! test says what it skipped, or fails when `DOVY_WEB_REQUIRED` is set, as
-//! in CI. Chrome is looked for in its usual places, or named by
-//! `DOVY_CHROME`.
+//! or later, and for the application Chrome and Firefox are installed;
+//! otherwise the test says what it skipped, or fails when
+//! `DOVY_WEB_REQUIRED` is set, as in CI. The browsers are looked for in
+//! their usual places, or named by `DOVY_CHROME` and `DOVY_FIREFOX`.
+//! Firefox draws with a GPU only in a window: on Linux those runs want a
+//! `DISPLAY` (Xvfb will do).
 
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
@@ -218,18 +221,27 @@ fn a_page_calls_exports() {
     assert!(types.contains("  nap(ms_: number): number;\n"), "{types}");
 }
 
-fn chrome() -> Option<PathBuf> {
-    if let Some(c) = std::env::var_os("DOVY_CHROME") {
+/// The browser that `variable` names, or the one at `mac`, or the first of
+/// `names` on the PATH.
+fn browser(variable: &str, mac: &str, names: &[&str]) -> Option<PathBuf> {
+    if let Some(c) = std::env::var_os(variable) {
         return Some(c.into());
     }
-    let mac = Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+    let mac = Path::new(mac);
     if mac.is_file() {
         return Some(mac.into());
     }
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .flat_map(|d| ["google-chrome", "chromium", "chromium-browser"].map(|n| d.join(n)))
-        .find(|p| p.is_file())
+    std::env::split_paths(&path).flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.is_file())
+}
+
+fn chrome() -> Option<PathBuf> {
+    let mac = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+    browser("DOVY_CHROME", mac, &["google-chrome", "chromium", "chromium-browser"])
+}
+
+fn firefox() -> Option<PathBuf> {
+    browser("DOVY_FIREFOX", "/Applications/Firefox.app/Contents/MacOS/firefox", &["firefox"])
 }
 
 /// The window of WebKit that `page.mjs` drives, built in `dir`: the engine
@@ -289,8 +301,37 @@ fn an_application_runs_in_the_page() {
         .chain(&[(dir.to_str().unwrap(), "?renderer=cpu&nopark"), (dir.to_str().unwrap(), "?renderer=webgl")])
         .map(|(at, query)| node("page.mjs", &[chrome.to_str().unwrap(), at, query], true))
         .collect();
+    let firefox = firefox();
+    if firefox.is_none() {
+        skipped("Firefox is not installed (DOVY_FIREFOX names it)");
+    }
+    let window = cfg!(target_os = "macos") || std::env::var_os("DISPLAY").is_some();
+    let in_firefox: Vec<(String, &str, Output)> = firefox
+        .iter()
+        .flat_map(|f| {
+            let page = dir.to_str().unwrap();
+            let mut runs = vec![(page, "?renderer=cpu", "cpu"), (&*address, "?renderer=cpu", "cpu")];
+            if window {
+                runs.extend([(page, "", "webgpu"), (page, "?renderer=webgl", "webgl")]);
+            } else {
+                skipped("Firefox's GPU renderers, as there is no DISPLAY");
+            }
+            runs.into_iter().map(|(at, query, renderer)| {
+                (format!("Firefox {at}{query}"), renderer, node("page.mjs", &[f.to_str().unwrap(), at, query], true))
+            })
+        })
+        .collect();
     let _ = server.kill();
     let _ = server.wait();
+    for (at, renderer, o) in in_firefox {
+        let got = text(&o.stdout);
+        eprintln!("{at}\n{got}");
+        assert!(o.status.success(), "{at}: {got}{}", text(&o.stderr));
+        for want in [&*format!("renderer {renderer}\n"), "title Hello", "used yes", "waited yes", "errors 0"] {
+            assert!(got.contains(want), "{at}: no {want:?} in\n{got}");
+        }
+        assert!(renderer != "cpu" || got.contains(&pixels), "{at}: not the native frame ({pixels}):\n{got}");
+    }
     for (query, o) in
         ["?renderer=cpu", "", "?renderer=cpu (server)", "?renderer=cpu&nopark", "?renderer=webgl"].iter().zip(seen)
     {

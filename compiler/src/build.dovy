@@ -1206,6 +1206,9 @@ fun link(objects: List<String>, runtime: String, output: String, triple: String,
         if triple.contains("windows") and not triple.contains("msvc") {
             args.add("-Wl,--stack,$MAIN_STACK")
         }
+        if triple.contains("msvc") {
+            args.add("-Wl,/STACK:$MAIN_STACK,/SUBSYSTEM:CONSOLE")
+        }
         for l in tc.systemLibs() {
             if not libs.contains(l) {
                 tail.add(l)

@@ -109,7 +109,8 @@ pub fn emit_ir_with(program: &Program, triple: &Triple, options: &Options) -> Re
     }
     let mut m = Module::new(program, triple, options);
     m.globals();
-    for (index, func) in program.functions.iter().enumerate() {
+    for index in dovy_mir::reach::layout(program) {
+        let func = &program.functions[index];
         if m.twice(func, index) {
             FnGen::run(&mut m, func, index as u32, Form::Base)?;
             FnGen::run(&mut m, func, index as u32, Form::Wide)?;
@@ -662,7 +663,7 @@ impl<'p> Module<'p> {
         }
         let first = m.files.first().copied().unwrap_or(m.no_file);
         m.unit = m.md(format!(
-            "distinct !DICompileUnit(language: DW_LANG_C99, file: !{first}, producer: \"dovy\", isOptimized: true, runtimeVersion: 0, emissionKind: LineTablesOnly)"
+            "distinct !DICompileUnit(language: DW_LANG_C99, file: !{first}, producer: \"dovy\", isOptimized: true, runtimeVersion: 0, emissionKind: LineTablesOnly, nameTableKind: None)"
         ));
         m.sub_ty = m.md("!DISubroutineType(types: !{})".into());
         m.unlikely = m.md("!{!\"branch_weights\", i32 1, i32 2000}".into());
