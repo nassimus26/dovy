@@ -1305,7 +1305,7 @@ test "a hot pair of rows on two ranges, written in opposite orders from every no
     // rounds of the ranges' logs, each on the disks of a majority, which is
     // under a millisecond on one machine and over 100 ms on another.
     let before = __monotonicNanos()
-    for i in 0..<5 {
+    for _ in 0..<5 {
         _ = db0.transact<Unit> { t ->
             t.put(ck("ant"), ck("1000"))
             t.put(ck("zoo"), ck("1000"))

@@ -66,6 +66,9 @@ pub shared class CatalogCache() {
 
     // The catalog changed at commit `at`; -1 while what was committed is
     // in doubt, when nothing is held.
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     pub fun changed(at: Int) {
         if at != version {
             version = at
@@ -77,13 +80,21 @@ pub shared class CatalogCache() {
     pub get at: Int = version
 
     // The catalog as it is held now, null while nothing is.
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     pub fun view(): CatalogView? {
         let at = version
         return if at < 0 { null } else { CatalogView(self, at) }
     }
 
+    @NoSuspend
+    @NoAlloc
     internal fun entry(at: Int, name: String): HeldEntry? = if at == version { entries[name] } else { null }
 
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     internal fun list(at: Int): List<CatalogEntry>? = if at == version { all } else { null }
 
     // What a read found. One that was overtaken by a change is not kept:

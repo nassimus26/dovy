@@ -16,9 +16,14 @@ pub fun text(b: Bytes): String = b.decodeUtf8() ?? ""
 
 pub fun intBytes(n: Int): Bytes = "$n".bytes()
 
+// A place in a list or a string, or a count.
+pub type Natural = Int where it >= 0
+
 // Redis's range rule: negative indexes count from the end, and the range
 // is cut to the list. Null when it is empty.
-pub fun clampRange(start: Int, stop: Int, n: Int): (Int, Int)? {
+@NoSuspend
+@NoAlloc
+pub fun clampRange(start: Int, stop: Int, n: Int): (Natural, Natural)? {
     var s = if start < 0 { n + start } else { start }
     var e = if stop < 0 { n + stop } else { stop }
     if s < 0 {
@@ -27,7 +32,7 @@ pub fun clampRange(start: Int, stop: Int, n: Int): (Int, Int)? {
     if e >= n {
         e = n - 1
     }
-    if s > e or s >= n {
+    if s > e {
         return null
     }
     return (s, e)
@@ -35,10 +40,17 @@ pub fun clampRange(start: Int, stop: Int, n: Int): (Int, Int)? {
 
 // Whether `s` matches the glob `p`: `*`, `?`, `[abc]`, `[^a]`, `[a-z]`
 // and `\x`, as Redis's stringmatchlen.
+@NoSuspend
+@NoAlloc
 pub fun globMatch(p: Bytes, s: Bytes, nocase: Bool = false): Bool = globFrom(p, 0, s, 0, nocase, 0)
 
+@NoSuspend
+@NoAlloc
+@NoFail
 fun fold(c: u8, nocase: Bool): u8 = if nocase and c >= 0x41 and c <= 0x5A { c + 32 } else { c }
 
+@NoSuspend
+@NoAlloc
 fun globFrom(p: Bytes, pi: Int, s: Bytes, si: Int, nocase: Bool, depth: Int): Bool {
     if depth > 1000 {
         return false

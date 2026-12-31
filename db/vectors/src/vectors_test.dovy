@@ -115,10 +115,10 @@ test "filters, removal and replacement" {
         index.add(t, "i$i", points.vector(4), (if i % 10 == 0 { "rare" } else { "common" }).bytes()).got()
     }
     let q = points.vector(4)
-    let rare = index.search(t, q, 5, filter = { id, payload -> (payload.decodeUtf8() ?? "") == "rare" }).got()
+    let rare = index.search(t, q, 5, filter = { _, payload -> (payload.decodeUtf8() ?? "") == "rare" }).got()
     assert rare.count == 5
     assert rare.all { (it.payload.decodeUtf8() ?? "") == "rare" }
-    assert ids(rare) == ids(index.exact(t, q, 5, filter = { id, payload -> (payload.decodeUtf8() ?? "") == "rare" }).got())
+    assert ids(rare) == ids(index.exact(t, q, 5, filter = { _, payload -> (payload.decodeUtf8() ?? "") == "rare" }).got())
     // A removed vector is never found, and its id can come back.
     let nearest = index.search(t, q, 1).got()[0].id
     assert index.remove(t, nearest).got()

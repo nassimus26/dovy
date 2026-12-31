@@ -36,6 +36,7 @@ fun setReply(c: Cx, items: List<Bytes>): Reply = Reply.SetReply(items.map { Repl
 // ---- Sets ----
 
 pub fun cmdSAdd(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 3)
     let s = match setAt(c, a[1], true) {
         Ok(s) -> s ?? return Reply.Integer(0)
         Err(e) -> return e
@@ -50,6 +51,7 @@ pub fun cmdSAdd(c: Cx, a: List<Bytes>): Reply {
 }
 
 pub fun cmdSRem(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 3)
     let s = match setAt(c, a[1], false) {
         Ok(s) -> s ?? return Reply.Integer(0)
         Err(e) -> return e
@@ -63,28 +65,41 @@ pub fun cmdSRem(c: Cx, a: List<Bytes>): Reply {
     return Reply.Integer(n)
 }
 
-pub fun cmdSMembers(c: Cx, a: List<Bytes>): Reply = match setAt(c, a[1], false) {
-    Ok(s) -> setReply(c, s?.members() ?? [])
-    Err(e) -> e
+pub fun cmdSMembers(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 2)
+    return match setAt(c, a[1], false) {
+        Ok(s) -> setReply(c, s?.members() ?? [])
+        Err(e) -> e
+    }
 }
 
-pub fun cmdSIsMember(c: Cx, a: List<Bytes>): Reply = match setAt(c, a[1], false) {
-    Ok(s) -> Reply.Integer(if s?.contains(a[2]) ?? false { 1 } else { 0 })
-    Err(e) -> e
+pub fun cmdSIsMember(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 3)
+    return match setAt(c, a[1], false) {
+        Ok(s) -> Reply.Integer(if s?.contains(a[2]) ?? false { 1 } else { 0 })
+        Err(e) -> e
+    }
 }
 
-pub fun cmdSMIsMember(c: Cx, a: List<Bytes>): Reply = match setAt(c, a[1], false) {
-    Ok(s) -> Reply.Array(a.drop(2).map { Reply.Integer(if s?.contains(it) ?? false { 1 } else { 0 }) })
-    Err(e) -> e
+pub fun cmdSMIsMember(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 3)
+    return match setAt(c, a[1], false) {
+        Ok(s) -> Reply.Array(a.drop(2).map { Reply.Integer(if s?.contains(it) ?? false { 1 } else { 0 }) })
+        Err(e) -> e
+    }
 }
 
-pub fun cmdSCard(c: Cx, a: List<Bytes>): Reply = match setAt(c, a[1], false) {
-    Ok(s) -> Reply.Integer(s?.count ?? 0)
-    Err(e) -> e
+pub fun cmdSCard(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 2)
+    return match setAt(c, a[1], false) {
+        Ok(s) -> Reply.Integer(s?.count ?? 0)
+        Err(e) -> e
+    }
 }
 
 // `SPOP key [count]`
 pub fun cmdSPop(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 2)
     if a.count > 3 {
         return syntaxError()
     }
@@ -120,6 +135,7 @@ pub fun cmdSPop(c: Cx, a: List<Bytes>): Reply {
 
 // `SRANDMEMBER key [count]`
 pub fun cmdSRandMember(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 2)
     if a.count > 3 {
         return syntaxError()
     }
@@ -145,6 +161,7 @@ pub fun cmdSRandMember(c: Cx, a: List<Bytes>): Reply {
 }
 
 pub fun cmdSMove(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 4)
     let from = match setAt(c, a[1], false) {
         Ok(s) -> s
         Err(e) -> return e
@@ -229,6 +246,7 @@ fun Set<Bytes>.also(items: List<Bytes>): Set<Bytes> {
 }
 
 pub fun cmdSCombine(c: Cx, a: List<Bytes>, op: Int, store: Bool): Reply {
+    require(a.count >= 2)
     let keys = if store { a.drop(2) } else { a.drop(1) }
     let sets = match setsOf(c, keys) {
         Ok(s) -> s
@@ -251,6 +269,7 @@ pub fun cmdSCombine(c: Cx, a: List<Bytes>, op: Int, store: Bool): Reply {
 
 // `SINTERCARD numkeys key... [LIMIT n]`
 pub fun cmdSInterCard(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 3)
     let n = parseInt(a[1]) ?? return err("numkeys should be greater than 0")
     if n <= 0 {
         return err("numkeys should be greater than 0")
@@ -281,6 +300,7 @@ pub fun cmdSInterCard(c: Cx, a: List<Bytes>): Reply {
 }
 
 pub fun cmdSScan(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 3)
     _ = parseCursor(a[2]) ?? return err("invalid cursor")
     let pattern = match scanOptions(a, 3) {
         Ok(p) -> p
@@ -317,6 +337,7 @@ fun withScores(c: Cx, items: List<ZKey>, scores: Bool): Reply {
 
 // `ZADD key [NX | XX] [GT | LT] [CH] [INCR] score member ...`
 pub fun cmdZAdd(c: Cx, a: List<Bytes>, incrOnly: Bool): Reply {
+    require(a.count >= 4)
     var nx = false
     var xx = false
     var gt = false
@@ -427,9 +448,13 @@ pub fun cmdZAdd(c: Cx, a: List<Bytes>, incrOnly: Bool): Reply {
     return Reply.Integer(if ch { added + changed } else { added })
 }
 
-pub fun cmdZIncrBy(c: Cx, a: List<Bytes>): Reply = cmdZAdd(c, [a[0], a[1], a[2], a[3]], true)
+pub fun cmdZIncrBy(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 4)
+    return cmdZAdd(c, [a[0], a[1], a[2], a[3]], true)
+}
 
 pub fun cmdZRem(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 3)
     let z = match zsetAt(c, a[1], false) {
         Ok(z) -> z ?? return Reply.Integer(0)
         Err(e) -> return e
@@ -443,29 +468,39 @@ pub fun cmdZRem(c: Cx, a: List<Bytes>): Reply {
     return Reply.Integer(n)
 }
 
-pub fun cmdZCard(c: Cx, a: List<Bytes>): Reply = match zsetAt(c, a[1], false) {
-    Ok(z) -> Reply.Integer(z?.count ?? 0)
-    Err(e) -> e
-}
-
-pub fun cmdZScore(c: Cx, a: List<Bytes>): Reply = match zsetAt(c, a[1], false) {
-    Ok(z) -> {
-        let s = z?.score(a[2])
-        if s != null { scoreReply(s) } else { Reply.Nil }
+pub fun cmdZCard(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 2)
+    return match zsetAt(c, a[1], false) {
+        Ok(z) -> Reply.Integer(z?.count ?? 0)
+        Err(e) -> e
     }
-    Err(e) -> e
 }
 
-pub fun cmdZMScore(c: Cx, a: List<Bytes>): Reply = match zsetAt(c, a[1], false) {
-    Ok(z) -> Reply.Array(a.drop(2).map { m ->
-        let s = z?.score(m)
-        if s != null { scoreReply(s) } else { Reply.Nil }
-    })
-    Err(e) -> e
+pub fun cmdZScore(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 3)
+    return match zsetAt(c, a[1], false) {
+        Ok(z) -> {
+            let s = z?.score(a[2])
+            if s != null { scoreReply(s) } else { Reply.Nil }
+        }
+        Err(e) -> e
+    }
+}
+
+pub fun cmdZMScore(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 3)
+    return match zsetAt(c, a[1], false) {
+        Ok(z) -> Reply.Array(a.drop(2).map { m ->
+            let s = z?.score(m)
+            if s != null { scoreReply(s) } else { Reply.Nil }
+        })
+        Err(e) -> e
+    }
 }
 
 // `ZRANK key member [WITHSCORE]` and `ZREVRANK`.
 pub fun cmdZRank(c: Cx, a: List<Bytes>, reverse: Bool): Reply {
+    require(a.count >= 3)
     if a.count > 4 {
         return syntaxError()
     }
@@ -538,6 +573,7 @@ fun lexSpan(z: ZSetObj, lo: LexBound, hi: LexBound): (Int, Int) {
 }
 
 pub fun cmdZCount(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 4)
     let lo = parseScoreBound(a[2]) ?? return err("min or max is not a float")
     let hi = parseScoreBound(a[3]) ?? return err("min or max is not a float")
     let z = match zsetAt(c, a[1], false) {
@@ -549,6 +585,7 @@ pub fun cmdZCount(c: Cx, a: List<Bytes>): Reply {
 }
 
 pub fun cmdZLexCount(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 4)
     let lo = parseLexBound(a[2]) ?? return err("min or max not valid string range item")
     let hi = parseLexBound(a[3]) ?? return err("min or max not valid string range item")
     let z = match zsetAt(c, a[1], false) {
@@ -614,6 +651,7 @@ fun selectRange(z: ZSetObj, startArg: Bytes, stopArg: Bytes, q: RangeQuery): Res
 // [WITHSCORES]`, and the older forms as `ZRANGE` with their options
 // set: `by` and `reverse` are what the command's name implies.
 pub fun cmdZRange(c: Cx, a: List<Bytes>, by0: Int, reverse0: Bool, store: Bool): Reply {
+    require(a.count >= 4)
     let base = if store { 2 } else { 1 }
     var by = by0
     var reverse = reverse0
@@ -699,6 +737,7 @@ pub fun cmdZRange(c: Cx, a: List<Bytes>, by0: Int, reverse0: Bool, store: Bool):
 
 // `ZREMRANGEBYRANK`, `ZREMRANGEBYSCORE` and `ZREMRANGEBYLEX`.
 pub fun cmdZRemRange(c: Cx, a: List<Bytes>, by: Int): Reply {
+    require(a.count >= 4)
     let z = match zsetAt(c, a[1], false) {
         Ok(z) -> z
         Err(e) -> return e
@@ -716,6 +755,7 @@ pub fun cmdZRemRange(c: Cx, a: List<Bytes>, by: Int): Reply {
 
 // `ZPOPMIN key [count]` and `ZPOPMAX key [count]`.
 pub fun cmdZPop(c: Cx, a: List<Bytes>, max: Bool): Reply {
+    require(a.count >= 2)
     if a.count > 3 {
         return syntaxError()
     }
@@ -749,6 +789,7 @@ pub fun cmdZPop(c: Cx, a: List<Bytes>, max: Bool): Reply {
 // `BZPOPMIN`/`BZPOPMAX` tried once: `[key, member, score]` or the null
 // array.
 pub fun cmdBZPop(c: Cx, a: List<Bytes>, max: Bool): Reply {
+    require(a.count >= 3)
     for k in a.slice(1, a.count - 1) {
         let z = match zsetAt(c, k, false) {
             Ok(z) -> z ?? continue
@@ -766,6 +807,7 @@ pub fun cmdBZPop(c: Cx, a: List<Bytes>, max: Bool): Reply {
 
 // `ZMPOP numkeys key... MIN|MAX [COUNT n]`, and `BZMPOP` tried once.
 pub fun cmdZMPop(c: Cx, a: List<Bytes>, at: Int): Reply {
+    require(a.count >= 4)
     let numKeys = parseInt(a[at]) ?? return err("numkeys should be greater than 0")
     if numKeys <= 0 {
         return err("numkeys should be greater than 0")
@@ -829,6 +871,7 @@ fun zsourceOf(c: Cx, k: Bytes): Result<List<ZKey>, Reply> {
 // `ZUNION`, `ZINTER` and `ZDIFF` (op 0, 1, 2) with `WEIGHTS`,
 // `AGGREGATE` and `WITHSCORES`, and their `STORE` forms.
 pub fun cmdZCombine(c: Cx, a: List<Bytes>, op: Int, store: Bool): Reply {
+    require(a.count >= 3)
     let at = if store { 2 } else { 1 }
     let n = parseInt(a[at]) ?? return err("numkeys should be greater than 0")
     if n <= 0 {
@@ -961,6 +1004,7 @@ fun aggregateScores(a: f64, b: f64, how: String): f64 = match how {
 
 // `ZINTERCARD numkeys key... [LIMIT n]`
 pub fun cmdZInterCard(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 3)
     let n = parseInt(a[1]) ?? return err("numkeys should be greater than 0")
     if n <= 0 {
         return err("at least 1 input key is needed for 'zintercard' command")
@@ -994,6 +1038,7 @@ pub fun cmdZInterCard(c: Cx, a: List<Bytes>): Reply {
 }
 
 pub fun cmdZScan(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 3)
     _ = parseCursor(a[2]) ?? return err("invalid cursor")
     let pattern = match scanOptions(a, 3) {
         Ok(p) -> p
@@ -1020,6 +1065,7 @@ pub fun cmdZScan(c: Cx, a: List<Bytes>): Reply {
 
 // `ZRANDMEMBER key [count [WITHSCORES]]`
 pub fun cmdZRandMember(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 2)
     if a.count > 4 {
         return syntaxError()
     }

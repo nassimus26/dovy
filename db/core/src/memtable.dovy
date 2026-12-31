@@ -19,7 +19,8 @@ internal value MemKey(internal key: Bytes, internal place: Int)
 // is the key at `at` of those sorted: two numbers, cheap to move.
 value SortKey(head: Int, at: Int)
 
-fun headOf(key: Bytes, from: Int): Int requires 0 <= from {
+@NoSuspend
+fun headOf(key: Bytes, from: Natural): Int {
     if from + 8 <= key.count {
         return key.readI64(from, bigEndian = true) ^ (1 << 63)
     }
@@ -31,7 +32,9 @@ fun headOf(key: Bytes, from: Int): Int requires 0 <= from {
 }
 
 // How many bytes `a` and `b` have in common at the start, `most` at most.
-fun commonBytes(a: Bytes, b: Bytes, most: Int): Int ensures 0 <= result {
+@NoSuspend
+@NoAlloc
+fun commonBytes(a: Bytes, b: Bytes, most: Int): Natural {
     let end = max(min(most, min(a.count, b.count)), 0)
     var i = 0
     while i < end and a[i] == b[i] {
@@ -48,7 +51,7 @@ internal fun inOrder(keys: List<MemKey>): List<MemKey> {
         return keys
     }
     let first = keys[0].key
-    var same = first.count
+    var same: Natural = first.count
     for k in keys {
         same = commonBytes(first, k.key, same)
     }
@@ -74,14 +77,19 @@ internal class RowRun(internal prefix: Bytes, internal first: Int) {
     let padded: Bytes = prefix.add(beKey(0))
 
     // The place of the row `id`, or -1.
+    @NoSuspend
+    @NoAlloc
     internal fun placeOf(id: Int): Int {
         // As a difference, a distant id would overflow.
         return if id >= first and id < first + places.count { places[id - first] } else { -1 }
     }
 
     // Whether `id` could be given its place here.
+    @NoSuspend
+    @NoAlloc
     internal fun reaches(id: Int): Bool = id >= first and id < first + places.count + RUN_GAP
 
+    @NoSuspend
     internal fun put(id: Int, place: Int) {
         while first + places.count <= id {
             places.add(-1)
@@ -90,6 +98,7 @@ internal class RowRun(internal prefix: Bytes, internal first: Int) {
     }
 
     // Whether `key` is of a row of this table.
+    @NoSuspend
     internal fun owns(key: Bytes): Bool {
         let n = prefix.count
         if key.count != n + 8 {
@@ -109,6 +118,8 @@ internal class RowRun(internal prefix: Bytes, internal first: Int) {
 // Whether `key` is as those of the rows of a table: `R/`, a name, `/` and
 // eight bytes; or as the entries of a unique whole number: `U/`, names, `/`,
 // the length and the kind of the value, and eight bytes.
+@NoSuspend
+@NoAlloc
 internal fun isOfRow(key: Bytes): Bool {
     let n = key.count
     if n < 12 or Int(key[1]) != 47 {
@@ -121,12 +132,15 @@ internal fun isOfRow(key: Bytes): Bool {
 }
 
 // The number at the end of such a key.
+@NoSuspend
 internal fun idOf(key: Bytes): Int {
     let n = key.readI64(key.count - 8, bigEndian = true)
     return if Int(key[0]) == 82 { n } else { n ^ (-9223372036854775807 - 1) }
 }
 
 // Whether `prefix` holds names alone, and no value of another column.
+@NoSuspend
+@NoAlloc
 fun isNamed(prefix: Bytes): Bool {
     let names = if Int(prefix[0]) == 82 { prefix.count } else { prefix.count - 5 }
     for i in 0..<names {
@@ -170,6 +184,9 @@ internal class MemTable() {
     internal get isEmpty: Bool = living == 0
 
     // The run of the rows whose keys begin with `prefix`.
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     internal fun runOf(prefix: Bytes): RowRun? {
         for r in runs {
             if r.prefix == prefix {
@@ -194,6 +211,7 @@ internal class MemTable() {
     }
 
     // The place of `key`, or -1.
+    @NoSuspend
     fun placeOf(key: Bytes): Int {
         if isOfRow(key) {
             let r = runFor(key)
@@ -210,6 +228,7 @@ internal class MemTable() {
     internal fun has(key: Bytes): Bool = placeOf(key) >= 0
 
     // Give `key`, which has none, its place.
+    @NoSuspend
     fun place(key: Bytes, at: Int) {
         living += 1
         if isOfRow(key) {
@@ -234,6 +253,7 @@ internal class MemTable() {
     }
 
     // Take the place of `key` away; -1 when it had none.
+    @NoSuspend
     fun unplace(key: Bytes): Int {
         let had = placeOf(key)
         if had < 0 {
@@ -253,6 +273,7 @@ internal class MemTable() {
     }
 
     // Add the version of `key` written at `ts`.
+    @NoSuspend
     internal fun set(key: Bytes, ts: Int, value: Bytes?) {
         if value == null {
             mayEnd = true
@@ -301,6 +322,7 @@ internal class MemTable() {
     }
 
     // Make the version written at `ts` the only one of `key`.
+    @NoSuspend
     internal fun replace(key: Bytes, ts: Int, value: Bytes?) {
         if value == null {
             mayEnd = true
@@ -315,6 +337,7 @@ internal class MemTable() {
         older[had] = -1
     }
 
+    @NoSuspend
     internal fun remove(key: Bytes) {
         let had = unplace(key)
         if had < 0 {
@@ -329,6 +352,7 @@ internal class MemTable() {
     }
 
     // Whether the newest version of `key` is a deletion, written at `ts`.
+    @NoSuspend
     internal fun endsWith(key: Bytes, ts: Int): Bool {
         let at = placeOf(key)
         if at < 0 {
@@ -339,6 +363,7 @@ internal class MemTable() {
 
     // Forget the versions of `key` that no snapshot from `floor` on reads:
     // those behind the newest one at or before it. Whether there were any.
+    @NoSuspend
     internal fun forgetPast(key: Bytes, floor: Int): Bool {
         let at = placeOf(key)
         if at < 0 {
@@ -363,6 +388,7 @@ internal class MemTable() {
 
     // The newest versions of the rows `ids` whose keys begin with `prefix`, null
     // for each that is not here, was written after `ts` or bears a stamp.
+    @NoSuspend
     internal fun valuesNear(prefix: Bytes, ids: List<Int>, ts: Int): List<Bytes?>? {
         let run = runOf(prefix) ?? return null
         var found = List<Bytes?>()
@@ -382,6 +408,7 @@ internal class MemTable() {
     // The newest versions of the rows `from..to` whose keys begin with
     // `prefix`, without keys; null when one is not here, was written after
     // `ts` or bears a stamp.
+    @NoSuspend
     internal fun valuesAlong(prefix: Bytes, from: Int, to: Int, ts: Int): List<(Bytes, Bytes)>? {
         let run = runOf(prefix) ?? return null
         let none = Bytes.empty()
@@ -402,6 +429,7 @@ internal class MemTable() {
     }
 
     // The newest version of `key` at or before `ts`.
+    @NoSuspend
     internal fun find(key: Bytes, ts: Int): Slot? {
         let at = placeOf(key)
         if at < 0 {
@@ -421,6 +449,7 @@ internal class MemTable() {
     }
 
     // Put the keys that came, and went, since the last time in order.
+    @NoSuspend
     internal fun settle() {
         if not gone.isEmpty {
             soughtChunk = -1
@@ -494,6 +523,8 @@ internal class MemTable() {
 
     // Find where the first key at or after `key` is, for `soughtChunk` and
     // `soughtAt`; the keys are in order.
+    @NoSuspend
+    @NoAlloc
     fun seek(key: Bytes) {
         if soughtChunk >= 0 and sought == key {
             return
@@ -504,12 +535,15 @@ internal class MemTable() {
     }
 
     // The first chunk that has a key at or after `key`.
-    internal fun chunkOf(key: Bytes): Int {
+    @NoSuspend
+    @NoAlloc
+    internal fun chunkOf(key: Bytes): Natural {
+        let all = chunks
         var low = 0
-        var high = chunks.count
+        var high = all.count
         while low < high {
-            let mid = (low + high) / 2
-            let c = chunks[mid]
+            let mid = low + (high - low) / 2
+            let c = all[mid]
             if c.keys[c.keys.count - 1].compare(key) < 0 {
                 low = mid + 1
             } else {
@@ -520,12 +554,15 @@ internal class MemTable() {
     }
 
     // The first key of `c` at or after `key`.
-    internal fun within(c: MemChunk, key: Bytes): Int {
+    @NoSuspend
+    @NoAlloc
+    internal fun within(c: MemChunk, key: Bytes): Natural {
+        let keys = c.keys
         var low = 0
-        var high = c.keys.count
+        var high = keys.count
         while low < high {
-            let mid = (low + high) / 2
-            if c.keys[mid].compare(key) < 0 {
+            let mid = low + (high - low) / 2
+            if keys[mid].compare(key) < 0 {
                 low = mid + 1
             } else {
                 high = mid
@@ -590,6 +627,7 @@ internal class MemTable() {
     }
 
     // The `n`th key back from `high`, null when fewer lie in `low..<high`.
+    @NoSuspend
     internal fun back(low: Bytes, high: Bytes, n: Int): Bytes? {
         settle()
         var i = chunkOf(high)
@@ -608,6 +646,7 @@ internal class MemTable() {
     }
 
     // The `n`th key from `low` on, null when fewer lie in `low..<high`.
+    @NoSuspend
     internal fun ahead(low: Bytes, high: Bytes, n: Int): Bytes? {
         settle()
         seek(low)
@@ -646,6 +685,7 @@ internal class MemTable() {
     // How many keys in `low..<high` have a value, with the first and the last
     // of them and their values; null for none, or when one was written after
     // `ts`.
+    @NoSuspend
     internal fun ends(low: Bytes, high: Bytes, ts: Int): Ends? {
         settle()
         seek(low)
@@ -733,6 +773,7 @@ internal class MemTable() {
     }
 
     // Whether it has a key in `low..<high`.
+    @NoSuspend
     internal fun holds(low: Bytes, high: Bytes?): Bool {
         if isEmpty {
             return false
@@ -790,6 +831,7 @@ internal value MemVersions(
 ) {
     // What the table must hold, in order: of each key the versions an open
     // transaction may still read.
+    @NoSuspend
     internal fun entries(): List<Entry> {
         var order = List<MemKey>()
         order.reserve(keys.count)
@@ -852,6 +894,8 @@ internal class MemCursor(internal let table: MemTable, internal var chunk: Int, 
     internal var past = -1
 
     // Be on the newest version of the key it points at.
+    @NoSuspend
+    @NoAlloc
     internal fun enter() {
         past = -1
         place = -1
@@ -867,6 +911,8 @@ internal class MemCursor(internal let table: MemTable, internal var chunk: Int, 
     }
 
     // The version under the cursor, or null at the end.
+    @NoSuspend
+    @NoAlloc
     internal fun peek(): Entry? {
         if place < 0 {
             return null
@@ -877,6 +923,8 @@ internal class MemCursor(internal let table: MemTable, internal var chunk: Int, 
         return Entry(IKey(table.keys[place], table.stamps[place]), table.values[place])
     }
 
+    @NoSuspend
+    @NoAlloc
     internal fun advance() {
         if place < 0 {
             return
@@ -888,6 +936,8 @@ internal class MemCursor(internal let table: MemTable, internal var chunk: Int, 
     }
 
     // Past every version of this key.
+    @NoSuspend
+    @NoAlloc
     internal fun nextKey() {
         index += 1
         enter()
@@ -905,6 +955,8 @@ internal value WriteSet(
 ) {
     internal get count: Int = keys.count
 
+    @NoSuspend
+    @NoAlloc
     fun find(key: Bytes): Int {
         if keys.count > 8 {
             return at[key] ?? -1
@@ -917,13 +969,18 @@ internal value WriteSet(
         return -1
     }
 
+    @NoSuspend
+    @NoAlloc
     internal fun get(key: Bytes): Slot? {
         let i = find(key)
         return if i < 0 { null } else { slots[i] }
     }
 
+    @NoSuspend
+    @NoAlloc
     internal fun containsKey(key: Bytes): Bool = find(key) >= 0
 
+    @NoSuspend
     internal mut fun set(key: Bytes, slot: Slot) {
         let i = find(key)
         if i >= 0 {
@@ -946,6 +1003,7 @@ internal value WriteSet(
 
     // The writes, in the order their keys came.
     internal get asCame: List<(Bytes, Slot)> {
+        require(keys.count == slots.count)
         var out = List<(Bytes, Slot)>()
         out.reserve(keys.count)
         for i in 0..<keys.count {

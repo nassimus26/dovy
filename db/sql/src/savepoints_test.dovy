@@ -4,7 +4,6 @@
 // A transaction whose statement failed takes nothing but its end or a
 // return to a savepoint made before.
 
-import dovydb.*
 
 test "a savepoint made after a failure keeps none of the failed statement" {
     let db = open("savepoints_failed")

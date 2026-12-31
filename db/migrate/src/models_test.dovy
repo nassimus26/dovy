@@ -15,7 +15,7 @@ import dovydb
 import dovydb.{Options, Encryption, MasterKey}
 import dovydb_geo.{GeoPoint, Shape, geoIndex}
 import dovydb_vectors.{VectorConfig, Metric}
-import dovydb_graph.{NodeType, EdgeType}
+import dovydb_graph.{EdgeType}
 import dovydb_timeseries.{Rollup, Aggregate}
 import migrate.{Mode}
 
@@ -94,7 +94,7 @@ value PlaceWide(@Id id: Int, name: String, @Vector(dims = 3, m = 8) embedding: L
 
 fun embedWide(db: sql.Database): Result<Unit> {
     let m = models(db)?
-    m.reembed("places_embedding", VectorConfig(3, Metric.Cosine, m = 8)) { id, payload -> Ok([1.0, 2.0, f64(payload.count)]) }?
+    m.reembed("places_embedding", VectorConfig(3, Metric.Cosine, m = 8)) { _, payload -> Ok([1.0, 2.0, f64(payload.count)]) }?
     return Ok(())
 }
 

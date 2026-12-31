@@ -7,7 +7,6 @@
 import cluster
 import cluster.{Cluster, ClusterConfig}
 import cluster.consensus.{RaftConfig, RaftPeer}
-import dovydb.*
 import fs.{SimDisk, DiskFaults}
 
 // Three nodes with one range on all of them, each on a disk of its own.

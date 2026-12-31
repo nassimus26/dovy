@@ -25,9 +25,13 @@ pub fun backend(client: CacheClient): Backend = Backend(
     claim = { queue, lease, limit ->
         let got = items(run(client, queue, CLAIM, [text(millis(lease)), text(limit)])?)
         var out = List<Claimed>()
-        for i in 0..<got.count / 7 {
-            let j = got.drop(7 * i)
-            out.add(Claimed(str(j[0]), queue, str(j[1]), j[2], int(j[3]), int(j[4]), int(j[5]), int(j[6]) * 1000000))
+        for j in got.chunked(7) {
+            match j {
+                [id, name, payload, attempt, attempts, fence, deadline] -> {
+                    out.add(Claimed(str(id), queue, str(name), payload, int(attempt), int(attempts), int(fence), int(deadline).saturatingMul(1000000)))
+                }
+                else -> {}
+            }
         }
         Ok(out)
     },
@@ -48,9 +52,13 @@ pub fun backend(client: CacheClient): Backend = Backend(
     dead = { queue, limit ->
         let got = items(run(client, queue, DEAD, [text(limit)], again = true)?)
         var out = List<DeadJob>()
-        for i in 0..<got.count / 6 {
-            let j = got.drop(6 * i)
-            out.add(DeadJob(str(j[0]), queue, str(j[1]), j[2], int(j[3]), str(j[4]), int(j[5]) * 1000000))
+        for j in got.chunked(6) {
+            match j {
+                [id, name, payload, attempts, error, at] -> {
+                    out.add(DeadJob(str(id), queue, str(name), payload, int(attempts), str(error), int(at).saturatingMul(1000000)))
+                }
+                else -> {}
+            }
         }
         Ok(out)
     },
@@ -63,6 +71,8 @@ fun words(j: NewJob): List<Bytes> =
 
 fun holder(c: Claimed): List<Bytes> = [c.id.bytes(), text(c.fence)]
 
+// Checked: that a place kept in `at` is one of `list`.
+@Suppress("unproved-condition")
 fun renewed(client: CacheClient, list: List<Claimed>, lease: Duration): Result<List<Int?>> {
     var out = List<Int?>()
     for _ in list {
@@ -88,7 +98,7 @@ fun renewed(client: CacheClient, list: List<Claimed>, lease: Duration): Result<L
             if n >= at.count {
                 return Err(CacheJobsError("the server renewed more jobs than it was asked to"))
             }
-            out[at[n]] = if b.count == 0 { null } else { int(b) * 1000000 }
+            out[at[n]] = if b.count == 0 { null } else { int(b).saturatingMul(1000000) }
         }
     }
     return Ok(out)
@@ -119,7 +129,7 @@ fun waitFor(client: CacheClient, queue: String, most: Duration) {
     let seconds = "${pause / 1000}.${"${pause % 1000}".padStart(3, '0')}"
     // The answer has its time after the wait.
     let patience = client.patience
-    let within = if patience == null { null } else { Duration(pause * 1000000 + patience.nanos) }
+    let within = if patience == null { null } else { Duration(pause.saturatingMul(1000000).saturatingAdd(patience.nanos)) }
     match send(client, ["BLPOP".bytes(), bell, seconds.bytes()], bell, within = within) {
         Reply.Error(_) -> sleep(200ms)
         else -> {}
@@ -138,7 +148,7 @@ fun run(client: CacheClient, queue: String, script: String, args: List<Bytes>, a
     for p in ["j", "r", "l", "x", "u", "m", "b"] {
         tail.add(keyOf(queue, p))
     }
-    let slot = tail[1]
+    let slot = keyOf(queue, "j")
     tail.addAll(args)
     var r = send(client, both(["EVALSHA".bytes(), hashOf(script)], tail), slot, again = again)
     match r {
@@ -198,7 +208,7 @@ fun both(a: List<Bytes>, b: List<Bytes>): List<Bytes> {
     return out
 }
 
-fun millis(d: Duration): Int = (d.nanos + 999999) / 1000000
+fun millis(d: Duration): Int = d.nanos.saturatingAdd(999999) / 1000000
 
 fun text(n: Int): Bytes = "$n".bytes()
 

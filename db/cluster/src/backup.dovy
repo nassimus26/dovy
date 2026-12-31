@@ -40,6 +40,8 @@ pub value ClusterIncrement(pub wall: Int, pub baseWall: Int, pub keys: List<Byte
 // The increment from `base` to `later`: both are in key order, so one
 // pass over the two finds what was added, changed or removed.
 pub fun ClusterBackup.since(base: ClusterBackup): ClusterIncrement {
+    // Each key has its value: tested once here, for all reads.
+    require(self.keys.count == self.values.count and base.keys.count == base.values.count)
     var keys = List<Bytes>()
     var values = List<Bytes>()
     var deleted = List<Bytes>()
@@ -72,6 +74,7 @@ pub fun ClusterBackup.plus(inc: ClusterIncrement): Result<ClusterBackup, DbError
     if inc.baseWall != self.wall {
         return Err(DbError(DbErrorKind.Schema, "the increment was taken over the backup of ${inc.baseWall}, not this one of ${self.wall}", "22023"))
     }
+    require(self.keys.count == self.values.count and inc.keys.count == inc.values.count)
     var keys = List<Bytes>()
     var values = List<Bytes>()
     var i = 0
@@ -160,10 +163,13 @@ pub fun ClusterDatabase.backup(attempts: Int = 20, readFor: Duration = Duration(
     return Err(DbError(DbErrorKind.Conflict, "gave up"))
 }
 
+// How many keys one transaction writes.
+pub type KeysAtOnce = Int where it >= 1
+
 // Make the cluster's rows those of `b`: keys it lacks are deleted, the
 // others written, `batch` keys per transaction. Run it while no one else
 // writes: the restore as a whole is not one transaction.
-pub fun ClusterDatabase.restore(b: ClusterBackup, batch: Int = 256): Result<Int, DbError> {
+pub fun ClusterDatabase.restore(b: ClusterBackup, batch: KeysAtOnce = 256): Result<Int, DbError> {
     let now = transact<List<KeyValue>> { t -> t.scanStored(Bytes.empty(), null) }?
     var kept = Set<String>()
     for k in b.keys {
@@ -172,11 +178,11 @@ pub fun ClusterDatabase.restore(b: ClusterBackup, batch: Int = 256): Result<Int,
     var gone = now.filter({ not kept.contains(it.key.hex()) }).map({ it.key })
     var at = 0
     while at < gone.count {
-        let until = if at + batch < gone.count { at + batch } else { gone.count }
-        let from = at
+        let until = at + min(batch, gone.count - at)
+        let part = gone.slice(at, until)
         _ = transact<Unit> { t ->
-            for i in from..<until {
-                t.delete(gone[i])
+            for k in part {
+                t.delete(k)
             }
             Ok(Unit)
         }?
@@ -184,11 +190,11 @@ pub fun ClusterDatabase.restore(b: ClusterBackup, batch: Int = 256): Result<Int,
     }
     at = 0
     while at < b.keys.count {
-        let until = if at + batch < b.keys.count { at + batch } else { b.keys.count }
-        let from = at
+        let until = at + min(batch, b.keys.count - at)
+        let part = b.keys.slice(at, until).zip(b.values.slice(at, until))
         _ = transact<Unit> { t ->
-            for i in from..<until {
-                t.put(b.keys[i], b.values[i])
+            for (k, v) in part {
+                t.put(k, v)
             }
             Ok(Unit)
         }?

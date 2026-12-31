@@ -36,6 +36,8 @@ fun checkCounter(name: String): Result<Unit, DbError> {
 const MOST: Int = 9223372036854775807
 
 // `a + b`, held at the ends of what a counter can hold.
+@NoSuspend
+@NoAlloc
 fun plus(a: Int, b: Int): Int {
     if b > 0 and a > MOST - b {
         return MOST
@@ -97,6 +99,8 @@ pub fun countersIn(kv: any Kv, start: String): Result<List<(String, Int)>, DbErr
 }
 
 // Where the name in the key of a counter ends.
+@NoSuspend
+@NoAlloc
 fun nameEnd(k: Bytes): Int {
     var i = 2
     while i < k.count and Int(k[i]) != 47 {
@@ -119,6 +123,7 @@ shared class Sums() {
     var problem: DbError? = null
 
     // Add to the batch being gathered, whose number it gives.
+    @NoSuspend
     internal fun put(name: String, by: Int, hurry: Bool): Int {
         sums[name] = plus(sums[name] ?? 0, by)
         if hurry {
@@ -153,6 +158,8 @@ shared class Sums() {
         waitUntil { urgent or closing }
     }
 
+    @NoSuspend
+    @NoAlloc
     internal fun take(): Map<String, Int> {
         let out = sums
         sums = Map<String, Int>()
@@ -161,6 +168,8 @@ shared class Sums() {
         return out
     }
 
+    @NoSuspend
+    @NoAlloc
     internal fun settle() {
         settled = gathering - 1
         problem = null

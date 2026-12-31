@@ -407,18 +407,26 @@ internal class TsVector(internal var lexemes: List<Lexeme> = [], internal let wh
         return TsVector(keys.map({ Lexeme(it, at[it] ?? []) }))
     }
 
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     internal fun find(text: String): Lexeme? {
+        let all = lexemes
         let i = self.first(text)
-        return if i < lexemes.count and lexemes[i].text == text { lexemes[i] } else { null }
+        return if i < all.count and all[i].text == text { all[i] } else { null }
     }
 
     // The first lexeme that is not before `text`.
-    internal fun first(text: String): Int {
+    @NoSuspend
+    @NoAlloc
+    @NoFail
+    internal fun first(text: String): Natural {
+        let all = lexemes
         var low = 0
-        var high = lexemes.count
+        var high = all.count
         while low < high {
-            let mid = (low + high) / 2
-            if lexemes[mid].text < text {
+            let mid = low + (high - low) / 2
+            if all[mid].text < text {
                 low = mid + 1
             } else {
                 high = mid
@@ -427,8 +435,13 @@ internal class TsVector(internal var lexemes: List<Lexeme> = [], internal let wh
         return low
     }
 
+    @NoSuspend
+    @NoAlloc
     internal fun places(): Int = whole?.1 ?? lexemes.fold(0) { n, l -> n + max(1, l.places.count) }
 
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     internal fun size(): Int = whole?.0 ?? lexemes.count
 
     // The value SQL keeps (packed.dovy in the core), and back.
@@ -1037,9 +1050,10 @@ internal value Places(internal at: List<Int>, internal not_: Bool, internal widt
 internal fun placesOf(v: TsVector, text: String, weights: Int, prefix: Bool): (Bool, List<Int>) {
     var found = false
     var at = List<Int>()
+    let all = v.lexemes
     var i = v.first(text)
-    while i < v.lexemes.count and (if prefix { v.lexemes[i].text.startsWith(text) } else { v.lexemes[i].text == text }) {
-        let l = v.lexemes[i]
+    while i < all.count and (if prefix { all[i].text.startsWith(text) } else { all[i].text == text }) {
+        let l = all[i]
         if weights == 0 {
             found = true
         }
@@ -1057,6 +1071,7 @@ internal fun placesOf(v: TsVector, text: String, weights: Int, prefix: Bool): (B
     return (found, at)
 }
 
+@NoSuspend
 internal fun matchesVector(q: TsQuery, v: TsVector): Bool = match q {
     TsQuery.Gone                        -> false
     TsQuery.Word(text, weights, prefix) -> placesOf(v, text, weights, prefix).0
@@ -1163,7 +1178,10 @@ internal fun together(l: Places, r: Places, ls: Int, rs: Int, w: Int): Places? {
 
 // ---------------------------------------------------------------- ranks
 
-internal const WEIGHTS: List<f64> = [0.1, 0.2, 0.4, 1.0]
+// What a place of each weight counts: D, C, B, A.
+internal type Weights = List<f64> where it.count == 4
+
+internal const WEIGHTS: Weights = [0.1, 0.2, 0.4, 1.0]
 
 // The distinct words of a query, in order.
 internal fun distinctWords(q: TsQuery): List<(String, Bool, Int)> {
@@ -1199,19 +1217,21 @@ internal fun soughtWords(q: TsQuery): List<QueryWord> {
 
 // The lexemes of `v` that a query's word stands for.
 internal fun entriesOf(v: TsVector, word: (String, Bool, Int)): List<Lexeme> {
+    let all = v.lexemes
     var out = List<Lexeme>()
     var i = v.first(word.0)
-    while i < v.lexemes.count and (if word.1 { v.lexemes[i].text.startsWith(word.0) } else { v.lexemes[i].text == word.0 }) {
-        out.add(v.lexemes[i])
+    while i < all.count and (if word.1 { all[i].text.startsWith(word.0) } else { all[i].text == word.0 }) {
+        out.add(all[i])
         i += 1
     }
     return out
 }
 
 // PostgreSQL's `ts_rank`, with its normalization flags.
-internal fun tsRank(w: List<f64>, v: TsVector, q: TsQuery, method: Int): f64 = rankOf(w, v, q, distinctWords(q), method)
+internal fun tsRank(w: Weights, v: TsVector, q: TsQuery, method: Int): f64 = rankOf(w, v, q, distinctWords(q), method)
 
-internal fun rankOf(w: List<f64>, v: TsVector, q: TsQuery, words: List<(String, Bool, Int)>, method: Int): f64 {
+@NoSuspend
+internal fun rankOf(w: Weights, v: TsVector, q: TsQuery, words: List<(String, Bool, Int)>, method: Int): f64 {
     if v.size() == 0 or words.isEmpty {
         return 0.0
     }
@@ -1219,6 +1239,9 @@ internal fun rankOf(w: List<f64>, v: TsVector, q: TsQuery, words: List<(String, 
     return rounded(normalized(notNegative(res), v, method))
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun notNegative(rank: f64): f64 = if rank < 0.0 { 1.0e-20 } else { rank }
 
 // Whether a query's words are ranked by how close they stand.
@@ -1229,6 +1252,9 @@ internal fun ranksTogether(q: TsQuery, words: List<(String, Bool, Int)>): Bool =
 
 internal fun normalized(rank: f64, v: TsVector, method: Int): f64 = normalizedBy(rank, v.size(), v.places(), method)
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun normalizedBy(rank: f64, lexemes: Int, places: Int, method: Int): f64 {
     var res = rank
     if method == 0 {
@@ -1257,9 +1283,12 @@ internal fun normalizedBy(rank: f64, lexemes: Int, places: Int, method: Int): f6
 // PostgreSQL ranks in single precision: the same digits as it shows.
 internal fun rounded(x: f64): f64 = "${f32(x)}".toFloat() ?? x
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun wordDistance(d: Int): f64 = if d > 100 { 1.0e-30 } else { 1.0 / (1.005 + 0.05 * (f64(d) / 1.5 - 2.0).exp()) }
 
-internal fun rankAnd(w: List<f64>, v: TsVector, words: List<(String, Bool, Int)>): f64 {
+internal fun rankAnd(w: Weights, v: TsVector, words: List<(String, Bool, Int)>): f64 {
     var res = -1.0
     var before = List<List<Int>>()
     // A lexeme without places stands past every other.
@@ -1291,7 +1320,7 @@ internal fun rankAnd(w: List<f64>, v: TsVector, words: List<(String, Bool, Int)>
     return res
 }
 
-internal fun rankOr(w: List<f64>, v: TsVector, words: List<(String, Bool, Int)>): f64 {
+internal fun rankOr(w: Weights, v: TsVector, words: List<(String, Bool, Int)>): f64 {
     var res = 0.0
     for word in words {
         for e in entriesOf(v, word) {
@@ -1314,7 +1343,8 @@ internal fun rankOr(w: List<f64>, v: TsVector, words: List<(String, Bool, Int)>)
 }
 
 // `rankOr` over a packed vector, read where it is.
-internal fun rankPacked(w: List<f64>, v: Lexemes, words: List<QueryWord>): f64 {
+@NoSuspend
+internal fun rankPacked(w: Weights, v: Lexemes, words: List<QueryWord>): f64 {
     var res = 0.0
     var from = 0
     for word in words {
@@ -1349,7 +1379,7 @@ internal fun rankPacked(w: List<f64>, v: Lexemes, words: List<QueryWord>): f64 {
 
 // PostgreSQL's `ts_rank_cd`: how close together the words that satisfy
 // the query stand (cover density).
-internal fun tsRankCover(w: List<f64>, v: TsVector, q: TsQuery, method: Int): f64 {
+internal fun tsRankCover(w: Weights, v: TsVector, q: TsQuery, method: Int): f64 {
     var marks = List<(Int, String)>()
     var seen = Set<(Int, String)>()
     for word in q.words() {

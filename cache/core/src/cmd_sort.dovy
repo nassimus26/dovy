@@ -10,6 +10,7 @@ value SortItem(element: Bytes, score: f64, weight: Bytes?)
 // `SORT key [BY pattern] [LIMIT offset count] [GET pattern ...]
 // [ASC|DESC] [ALPHA] [STORE destination]`
 pub fun cmdSort(c: Cx, a: List<Bytes>, readOnly: Bool): Reply {
+    require(a.count >= 2)
     var by: Bytes? = null
     var dontSort = false
     var offset = 0

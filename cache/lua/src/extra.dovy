@@ -641,7 +641,7 @@ fun packValue(v: LuaValue, out: inout ByteBuffer, depth: Int) {
                         bigEndian(&out, i, 8)
                     }
                 } else if i >= -32 {
-                    _ = out.add(u8(i & 0xFF))
+                    _ = out.add(u8.wrapping(i))
                 } else if i >= -128 {
                     _ = out.add(u8(0xD0))
                     bigEndian(&out, i, 1)

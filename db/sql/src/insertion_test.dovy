@@ -165,7 +165,7 @@ test "random inserts of one row leave what the ordinary way leaves" {
     }
     var x = 54321
     var (steps, refused) = (0, 0)
-    for i in 0..<800 {
+    for _ in 0..<800 {
         x = (x * 1103 + 12347) % 1000003
         let who = if x % 7 == 0 { "null" } else { "${x % 7}" }
         let code = if x % 5 == 0 { "null" } else { "'c${x % 700}'" }

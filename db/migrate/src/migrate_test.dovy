@@ -11,7 +11,6 @@ import fs
 import json
 import json.{JsonValue, JsonMember}
 import sql
-import sql.{SqlValue}
 import dovydb
 import dovydb_documents
 import migrate.{Migrator, Mode, State, Kind}

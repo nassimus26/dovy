@@ -1376,7 +1376,7 @@ pub shared class ClusterDatabase(
         let now = wall()
         let t = local.begin(Isolation.ReadCommitted)
         var stale = Map<String, StaleTxn>()
-        for (k, v) in t.scan("Q/i/".bytes(), upTo("Q/i/".bytes())).ok() ?? [] {
+        for (_, v) in t.scan("Q/i/".bytes(), upTo("Q/i/".bytes())).ok() ?? [] {
             let i = binary.decode<Intent>(v).ok() ?? continue
             // Older than the records kept, its outcome may be forgotten:
             // left as it is rather than guessed.

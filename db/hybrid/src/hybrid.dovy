@@ -47,7 +47,7 @@ pub fun fused(text: List<String>, vectors: List<String>, limit: Int, textWeight:
 // The best `limit` documents of both. Each index gives its best `depth`
 // (five times the limit, at least 50, unless given).
 pub fun hybridSearch(kv: any Kv, text: SearchIndex, query: Query, vectors: VectorIndex, vector: List<f64>, limit: Int = 10, depth: Int = 0, textWeight: f64 = 1.0, vectorWeight: f64 = 1.0): Result<List<HybridHit>, DbError> {
-    let deep = if depth > 0 { depth } else { max(50, limit * 5) }
+    let deep = if depth > 0 { depth } else { max(50, limit.saturatingMul(5)) }
     let words = text.search(kv, query, deep)?
     let near = vectors.search(kv, vector, deep, max(64, deep))?
     return Ok(fused(words.hits.map({ it.id }), near.map({ it.id }), limit, textWeight, vectorWeight))
