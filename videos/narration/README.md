@@ -582,3 +582,31 @@ shorten.py LONG.mp4 LONG.srt SHORT.mp4 SHORT.srt 599.8 0.5 61.1-67.3667 637-648.
 ```
 
 The one under ten minutes stays under them because its pauses are 0.5 s, not 0.57 s.
+
+## "and AI agents" said clearly, and the web-services scene 2% faster (31 December 2026)
+
+The owner heard "an AI agents" in "Mark a method as a tool, and AI agents can call it too, over MCP." (both site
+videos): "and" lasted 0.14 s with no "d" and ran into "AI" (faster-whisper read "iAgents" and "I agents"). Done in a
+cloud session, on the two files under `site/videos/` only; the masters under `videos/` are not changed.
+
+- Voice: Kokoro `af_heart`, speed 1.0, `is_phonemes=True`, the phonemes Kokoro gives for the sentence with the stress
+  changed on two words (`ˈænd ˈeɪˈaɪ` for `ænd ˌeɪˈaɪ`):
+  `mˈɑːɹk ɐ mˈɛθəd æz ɐ tˈuːl, ˈænd ˈeɪˈaɪ ˈeɪdʒənts kæn kˈɔːl ɪt tˈuː, ˌoʊvɚɹ ˌɛmsˌiːpˈiː.`
+  "and" is now about 0.26 s with its "d". Twenty prompts were compared (commas, dashes, "A.I.", "A I", stress marks);
+  a comma after "and" is clearer still but 0.15 s longer, too long for the desktop's gap.
+- Only "and AI agents can call it too, over MCP." is replaced (from 1.50 s of that file), with the pause before "over"
+  cut to 0.20 s (desktop) and 0.22 s (mobile), `atempo` 1.091 (desktop, to end 0.25 s before the next line) and 1.03
+  (mobile), at the level of the old voice (+7 to +8 dB on the Kokoro file).
+- Bed: demucs `htdemucs --two-stems vocals` on the span of the video itself, its `no_vocals` under the new voice
+  (desktop 292.24-295.46, mobile 240.14-243.80, 0.06 s cross-fades). A second demucs pass on that bed gives vocals /
+  total 0.14 and 0.09, even over the span and not word-shaped, and faster-whisper hears no word in it.
+- Then the owner asked for the web-services scene to play 2% faster. Desktop: frames 8382-9088 (279.400-302.967 s)
+  become 693 frames; mobile: frames 7016-7432 (230.411-244.105 s) become 409. Only that stretch is encoded again
+  (to the next keyframe in the mobile file), with `-preset slow -crf 28 -x264-params zones=0,100000,b=1.5 -level 5.0`
+  so that its SPS and PPS equal the file's own; the parts before and after are copied and joined with the concat
+  demuxer. Sound of the scene: `atempo` 1.0202 / 1.0196 with 0.02 s cross-fades, then AAC 72 kbps for the whole file.
+- Everything after the scene comes 0.467 s (desktop) and 0.263 s (mobile) earlier: `site/data/dovy-video.vtt` and
+  `site/videos/fast-readable.vtt` are shifted the same way, and the pages' `?v=` is `20261231b`. The `.srt` files
+  under `videos/` still have the old times.
+- Now 9 min 59.3 s (25.3 MB) and 6 min 20.3 s (16.4 MB). Checked with faster-whisper (small.en and medium.en) on the
+  final files: "Mark a method as a tool, and AI agents can call it too, over MCP." in both.
