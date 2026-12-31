@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Gives the release build of an Android application the upload key that
+// store.sh names, from the environment: the project's files hold no key and
+// no password, and neither does the command line.
+allprojects {
+    plugins.withId("com.android.application") {
+        def android = project.extensions.getByName("android")
+        def key = android.signingConfigs.maybeCreate("dovyStore")
+        key.storeFile = new File(System.getenv("DOVY_STORE_KEY"))
+        key.keyAlias = System.getenv("DOVY_STORE_ALIAS")
+        key.storePassword = System.getenv("DOVY_ANDROID_STORE_PASS")
+        key.keyPassword = System.getenv("DOVY_ANDROID_KEY_PASS")
+        android.buildTypes.getByName("release").signingConfig = key
+    }
+}

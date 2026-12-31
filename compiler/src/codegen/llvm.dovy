@@ -20,7 +20,7 @@
 // scalar result and `ptr` (the failure) otherwise. Functions the runtime
 // or C calls use the C convention.
 
-import mir.{Abi, CType, Export, Foreign, Inline, Function, MTy, Program, TableEntry, GLOBAL_BYTES}
+import mir.{Abi, CType, Export, Foreign, Inline, Function, MTy, Program, TableEntry, GLOBAL_BYTES, layout}
 
 pub const ENTRY_SYMBOL: String = "dovy_entry"
 
@@ -928,8 +928,9 @@ pub fun emitPart(program: Program, triple: String, dot: DotFeatures, part: Split
     }
     m.start()
     m.globals()
-    var i = 0
-    while i < program.functions.count {
+    // In the order of the code (`layout`), but as the program lists them for
+    // a part the build cache keeps, whose IR another part's change leaves.
+    for i in if dataNames == null then layout(program) else (0..<program.functions.count).toList() {
         let func = program.functions[i]
         for form in if m.twice(func, i) then [Form.Base, Form.Wide] else [Form.Only] {
             match runFunction(m, func, i, form) {
@@ -937,7 +938,6 @@ pub fun emitPart(program: Program, triple: String, dot: DotFeatures, part: Split
                 Err(e) -> return Err(e)
             }
         }
-        i += 1
     }
     if m.primary() {
         m.entryPoints()

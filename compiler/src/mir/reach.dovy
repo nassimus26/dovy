@@ -75,55 +75,7 @@ pub fun reach(program: Program): Reach {
         let f = queue[head]
         head += 1
         var found: List<Int> = []
-        for block in program.functions[f].blocks {
-            for s in block.stmts {
-                match s.kind {
-                    Stmt.Assign(_, rv) -> match rv {
-                        Rvalue.Use(o) -> reachOperand(program, out, o, &found)
-                        Rvalue.Splat(o) -> reachOperand(program, out, o, &found)
-                        Rvalue.Un(_, _, o, _) -> reachOperand(program, out, o, &found)
-                        Rvalue.Cast(_, _, o, _) -> reachOperand(program, out, o, &found)
-                        Rvalue.Bin(_, _, a, b, _) -> {
-                            reachOperand(program, out, a, &found)
-                            reachOperand(program, out, b, &found)
-                        }
-                        Rvalue.Offset(a, b, _) -> {
-                            reachOperand(program, out, a, &found)
-                            reachOperand(program, out, b, &found)
-                        }
-                        Rvalue.Fma(_, a, b, c) -> {
-                            reachOperand(program, out, a, &found)
-                            reachOperand(program, out, b, &found)
-                            reachOperand(program, out, c, &found)
-                        }
-                        Rvalue.Select(_, a, b, c) -> {
-                            reachOperand(program, out, a, &found)
-                            reachOperand(program, out, b, &found)
-                            reachOperand(program, out, c, &found)
-                        }
-                    }
-                    Stmt.Copy(_, _) -> {}
-                    Stmt.Call(_, callee, args) -> {
-                        match callee {
-                            Callee.Func(g) -> found.add(g)
-                            Callee.Runtime(symbol) -> {
-                                if not out.runtime.containsKey(symbol) {
-                                    out.runtime[symbol] = f
-                                }
-                            }
-                            else -> {}
-                        }
-                        for a in args {
-                            reachOperand(program, out, a, &found)
-                        }
-                    }
-                }
-            }
-            match block.term {
-                Terminator.Branch(cond, _, _) -> reachOperand(program, out, cond, &found)
-                else -> {}
-            }
-        }
+        namedIn(program, out, f, &found)
         for g in found {
             if not out.parent.containsKey(g) {
                 out.parent[g] = f
@@ -132,4 +84,105 @@ pub fun reach(program: Program): Reach {
         }
     }
     return out
+}
+
+// Everything the code of `f` names, in order: what it calls, and what the
+// constants it uses hold.
+fun namedIn(program: Program, reach: Reach, f: Int, found: inout List<Int>) {
+    for block in program.functions[f].blocks {
+        for s in block.stmts {
+            match s.kind {
+                Stmt.Assign(_, rv) -> match rv {
+                    Rvalue.Use(o) -> reachOperand(program, reach, o, &found)
+                    Rvalue.Splat(o) -> reachOperand(program, reach, o, &found)
+                    Rvalue.Un(_, _, o, _) -> reachOperand(program, reach, o, &found)
+                    Rvalue.Cast(_, _, o, _) -> reachOperand(program, reach, o, &found)
+                    Rvalue.Bin(_, _, a, b, _) -> {
+                        reachOperand(program, reach, a, &found)
+                        reachOperand(program, reach, b, &found)
+                    }
+                    Rvalue.Offset(a, b, _) -> {
+                        reachOperand(program, reach, a, &found)
+                        reachOperand(program, reach, b, &found)
+                    }
+                    Rvalue.Fma(_, a, b, c) -> {
+                        reachOperand(program, reach, a, &found)
+                        reachOperand(program, reach, b, &found)
+                        reachOperand(program, reach, c, &found)
+                    }
+                    Rvalue.Select(_, a, b, c) -> {
+                        reachOperand(program, reach, a, &found)
+                        reachOperand(program, reach, b, &found)
+                        reachOperand(program, reach, c, &found)
+                    }
+                }
+                Stmt.Copy(_, _) -> {}
+                Stmt.Call(_, callee, args) -> {
+                    match callee {
+                        Callee.Func(g) -> found.add(g)
+                        Callee.Runtime(symbol) -> {
+                            if not reach.runtime.containsKey(symbol) {
+                                reach.runtime[symbol] = f
+                            }
+                        }
+                        else -> {}
+                    }
+                    for a in args {
+                        reachOperand(program, reach, a, &found)
+                    }
+                }
+            }
+        }
+        match block.term {
+            Terminator.Branch(cond, _, _) -> reachOperand(program, reach, cond, &found)
+            else -> {}
+        }
+    }
+}
+
+// The program's functions in the order their code is laid out: each one
+// followed by those it names, in the order it names them, from the entry
+// points on, then what nothing names. What runs together lies together, so
+// a program that uses a part of its code reads that part of its file.
+pub fun layout(program: Program): List<Int> {
+    let n = program.functions.count
+    let names = Reach()
+    var seen: List<Bool> = []
+    for _ in 0..<n {
+        seen.add(false)
+    }
+    var firsts: List<Int> = []
+    let entry = program.entry
+    if entry != null {
+        firsts.add(entry)
+    }
+    for e in program.exports {
+        firsts.add(e.func)
+    }
+    for f in 0..<n {
+        firsts.add(f)
+    }
+    var order: List<Int> = []
+    var stack: List<Int> = []
+    for first in firsts {
+        stack.add(first)
+        while not stack.isEmpty {
+            let f = stack.removeLast() ?? break
+            if seen[f] {
+                continue
+            }
+            seen[f] = true
+            order.add(f)
+            var found: List<Int> = []
+            namedIn(program, names, f, &found)
+            var k = found.count - 1
+            while k >= 0 {
+                if not seen[found[k]] {
+                    stack.add(found[k])
+                }
+                k -= 1
+            }
+        }
+    }
+    return order
 }

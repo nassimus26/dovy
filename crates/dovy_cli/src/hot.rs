@@ -15,13 +15,13 @@
 //!   built alone into a patch (`Hot::Patch`), a shared library beside the
 //!   build; anything else restarts the program as before.
 //! - The running program, told by the file in `DOVY_UI_HOT`, loads the
-//!   patch and writes a jump to the new code over the entry of each old
-//!   function (`ui/core/src/hotpatch.dovy`), then answers in the file
+//!   patch and puts the new code of each old function in the slot it is
+//!   called through (`ui/core/src/hotpatch.dovy`), then answers in the file
 //!   beside it. A Dovy-UI window then runs every component again, its
 //!   state kept in memory. Without an answer the program is restarted,
 //!   with its state saved as before.
-//! - Linux on x86-64 for now, where a function starts on 16 bytes and the
-//!   14-byte jump always fits; elsewhere a change restarts the program.
+//! - On Linux, macOS and Windows ([`supported`]); elsewhere a change
+//!   restarts the program.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -113,14 +113,11 @@ pub(crate) fn applies(unit: &crate::project::Unit) -> bool {
 /// Linux and macOS, on any processor: a patch writes the slots the
 /// functions are called through, never code (`ui/core/src/hotpatch.dovy`).
 /// And Windows programs linked by MinGW's conventions (`windows-*-gnu`,
-/// from any system, run under Wine elsewhere): the program exports its
-/// symbols and the patch, a DLL, imports them from it by name. MSVC's
-/// linker binds a DLL's references to another module's data only through
-/// `__imp_` names the code generator does not write yet.
+/// And Windows, from any system, run under Wine elsewhere: the program
+/// exports its symbols and the patch, a DLL, imports them from it by name.
 fn supported() -> bool {
-    let target = crate::targets::current();
-    if target.contains("windows") {
-        return target.ends_with("windows-gnu");
+    if windows() {
+        return true;
     }
     cfg!(any(target_os = "linux", target_os = "macos")) && !crate::targets::cross()
 }
@@ -128,6 +125,50 @@ fn supported() -> bool {
 /// Whether hot programs are built for Windows.
 pub(crate) fn windows() -> bool {
     crate::targets::current().contains("windows")
+}
+
+/// What the linker is told so that a hot program gives the patches it
+/// loads its symbols. MSVC's has no word for all of them: it reads their
+/// names from a definition file, written here beside `object`.
+pub(crate) fn exporting(object: &Path, runtime: &Path) -> Result<String, String> {
+    if !crate::targets::msvc(crate::targets::current()) {
+        return Ok(if windows() { "-Wl,--export-all-symbols" } else { "-rdynamic" }.into());
+    }
+    let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
+    let mut names = std::collections::BTreeMap::new();
+    defined(&read(object)?, "", &mut names);
+    // Of the runtime, what compiled code may name.
+    let archive = read(runtime)?;
+    let members = object::read::archive::ArchiveFile::parse(&*archive)
+        .map_err(|e| format!("cannot read {}: {e}", runtime.display()))?;
+    for bytes in members.members().filter_map(Result::ok).filter_map(|m| m.data(&*archive).ok()) {
+        defined(bytes, "dovy_rt_", &mut names);
+    }
+    let flag = definition(&names, &object.with_extension("def"))?;
+    Ok(if crate::targets::cross() { format!("-Wl,{flag}") } else { flag })
+}
+
+/// Adds the names an object defines for others that start with `prefix`,
+/// and whether each is data.
+fn defined(bytes: &[u8], prefix: &str, names: &mut std::collections::BTreeMap<String, bool>) {
+    use object::{Object, ObjectSymbol, SymbolKind};
+    let Ok(file) = object::File::parse(bytes) else { return };
+    for sym in file.symbols().filter(|s| s.is_global() && s.is_definition()) {
+        if let Some(name) = sym.name().ok().filter(|n| n.starts_with(prefix)) {
+            names.insert(name.to_string(), sym.kind() != SymbolKind::Text);
+        }
+    }
+}
+
+/// Writes the definition file `path`, which exports `names`: what MSVC's
+/// linker is told to read it.
+fn definition(names: &std::collections::BTreeMap<String, bool>, path: &Path) -> Result<String, String> {
+    let mut def = String::from("EXPORTS\n");
+    for (name, data) in names {
+        def.push_str(&format!("  \"{name}\"{}\n", if *data { " DATA" } else { "" }));
+    }
+    std::fs::write(path, def).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(format!("/DEF:{}", path.display()))
 }
 
 /// The last build's outcome, once.
@@ -450,7 +491,8 @@ fn link_patch(obj: &Path, lib: &Path) -> Result<(), String> {
 /// undefined names the program exports, through an import library made
 /// for the occasion, and the rest (the C library, the system) as any DLL
 /// does. References to the program's data are bound when the patch
-/// loads, by MinGW's runtime pseudo-relocations.
+/// loads: by MinGW's runtime pseudo-relocations, or, linked by MSVC's
+/// conventions, through the `__imp_` pointers its code reads.
 fn link_windows_patch(obj: &Path, lib: &Path, exe: Option<&Path>) -> Result<(), String> {
     use object::{Object, ObjectSymbol};
     let exe = exe.ok_or("the program that runs is not known")?;
@@ -472,37 +514,78 @@ fn link_windows_patch(obj: &Path, lib: &Path, exe: Option<&Path>) -> Result<(), 
     let mut seen = std::collections::HashSet::new();
     for sym in obj_file.symbols().filter(|s| s.is_undefined()) {
         let name = sym.name_bytes().unwrap_or_default();
+        let data = name.strip_prefix(b"__imp_");
+        let name = data.unwrap_or(name);
         if exported.contains(name) && seen.insert(name.to_vec()) {
-            def.push_str(&format!("  {}\n", String::from_utf8_lossy(name)));
+            // Quoted: a name may hold what a definition file reads otherwise.
+            let data = if data.is_some() { " DATA" } else { "" };
+            def.push_str(&format!("  \"{}\"{data}\n", String::from_utf8_lossy(name)));
         }
     }
     let def_path = obj.with_extension("def");
     let implib = obj.with_extension("imp.a");
     std::fs::write(&def_path, def).map_err(|e| format!("cannot write {}: {e}", def_path.display()))?;
-    let dlltool =
-        crate::toolchain::tool("llvm-dlltool").ok_or("making the patch's import library needs `llvm-dlltool`")?;
-    let machine = if crate::targets::current().starts_with("aarch64") { "arm64" } else { "i386:x86-64" };
-    let out = std::process::Command::new(dlltool)
-        .args(["-m", machine, "-d"])
-        .arg(&def_path)
-        .arg("-l")
-        .arg(&implib)
-        .output()
-        .map_err(|e| format!("cannot run llvm-dlltool: {e}"))?;
+    let msvc = crate::targets::msvc(crate::targets::current());
+    // On Windows, MSVC's own tools; elsewhere, and for MinGW, LLVM's.
+    let own = |exe: &str, var: &str| match std::env::var_os(var) {
+        Some(tool) => Ok(std::process::Command::new(tool)),
+        None => crate::clib::find_msvc_tool(crate::targets::current(), exe),
+    };
+    let arm = crate::targets::current().starts_with("aarch64");
+    let mut making = if msvc && !crate::targets::cross() {
+        let mut lib = own("lib.exe", "DOVY_AR")?;
+        lib.args(["/NOLOGO", if arm { "/MACHINE:ARM64" } else { "/MACHINE:X64" }])
+            .arg(format!("/DEF:{}", def_path.display()))
+            .arg(format!("/OUT:{}", implib.display()));
+        lib
+    } else {
+        let dlltool =
+            crate::toolchain::tool("llvm-dlltool").ok_or("making the patch's import library needs `llvm-dlltool`")?;
+        let mut tool = std::process::Command::new(dlltool);
+        tool.args(["-m", if arm { "arm64" } else { "i386:x86-64" }, "-d"]).arg(&def_path).arg("-l").arg(&implib);
+        tool
+    };
+    let out = making.output().map_err(|e| format!("cannot make the patch's import library: {e}"))?;
     if !out.status.success() {
         return Err(format!(
-            "making the patch's import library failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            "making the patch's import library failed: {}{}",
+            String::from_utf8_lossy(&out.stderr).trim(),
+            String::from_utf8_lossy(&out.stdout).trim()
         ));
     }
-    let tc = crate::toolchain::current()?;
-    let mut cmd = tc.linker();
-    cmd.arg("-shared").arg("-o").arg(lib).arg(obj).arg(&implib).args(tc.system_libs());
+    // MSVC's linker exports what it is told: the patch's new functions,
+    // their slots and its trace table, which the program looks for.
+    let own_def = obj.with_extension("own.def");
+    let exports = if msvc {
+        let mut names = std::collections::BTreeMap::new();
+        defined(&obj_bytes, "", &mut names);
+        Some(definition(&names, &own_def)?)
+    } else {
+        None
+    };
+    let mut cmd = if msvc && !crate::targets::cross() {
+        let mut link = own("link.exe", "DOVY_LINKER")?;
+        link.args(["/NOLOGO", "/DLL", "/INCREMENTAL:NO"]).arg(format!("/OUT:{}", lib.display())).args(exports);
+        link.arg(obj).arg(&implib).args(crate::clib::MSVC_SYSTEM_LIBS);
+        link
+    } else {
+        let tc = crate::toolchain::current()?;
+        let mut cmd = tc.linker();
+        cmd.arg("-shared").arg("-o").arg(lib).arg(obj).arg(&implib).args(tc.system_libs());
+        cmd.args(exports.map(|e| format!("-Wl,{e}")));
+        cmd
+    };
     let out = cmd.output().map_err(|e| format!("cannot link the patch: {e}"))?;
     let _ = std::fs::remove_file(&def_path);
     let _ = std::fs::remove_file(&implib);
+    let _ = std::fs::remove_file(&own_def);
     if !out.status.success() {
-        return Err(format!("linking the patch failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        // MSVC's linker says why on its standard output.
+        return Err(format!(
+            "linking the patch failed: {}{}",
+            String::from_utf8_lossy(&out.stderr).trim(),
+            String::from_utf8_lossy(&out.stdout).trim()
+        ));
     }
     Ok(())
 }

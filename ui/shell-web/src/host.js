@@ -180,6 +180,24 @@
         fragment: { module, entryPoint: "ps", targets: [{ format: "rgba8unorm", blend }] },
         primitive: { topology: "triangle-list" },
       });
+      // The canvas takes the format its browser shows: another one costs a
+      // conversion, or in Firefox may end the browser. Where it is not the
+      // kept frame's, a pass writes the frame there instead of a copy.
+      const shows = navigator.gpu.getPreferredCanvasFormat();
+      let present = null;
+      if (shows !== "rgba8unorm" && !readback) {
+        const code = "@group(0) @binding(0) var t: texture_2d<f32>;" +
+          "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {" +
+          " return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0); }" +
+          "@fragment fn ps(@builtin(position) p: vec4f) -> @location(0) vec4f { return textureLoad(t, vec2u(p.xy), 0); }";
+        const copy = device.createShaderModule({ code });
+        present = device.createRenderPipeline({
+          layout: "auto",
+          vertex: { module: copy, entryPoint: "vs" },
+          fragment: { module: copy, entryPoint: "ps", targets: [{ format: shows }] },
+          primitive: { topology: "triangle-list" },
+        });
+      }
       const tex = (w, h, format, usage) => device.createTexture({ size: [w, h], format, usage });
       const T = GPUTextureUsage, B = GPUBufferUsage;
       const g = {
@@ -202,9 +220,12 @@
           if (!readback) g.context = ctx;
         }
         if (g.width !== W || g.height !== H || !g.target) {
-          if (g.context) g.context.configure({ device, format: "rgba8unorm", usage: T.RENDER_ATTACHMENT | T.COPY_DST, alphaMode: "opaque" });
+          if (g.context) g.context.configure({ device, format: shows, usage: T.RENDER_ATTACHMENT | T.COPY_DST, alphaMode: "opaque" });
           if (g.target) g.target.destroy();
-          g.target = tex(W, H, "rgba8unorm", T.RENDER_ATTACHMENT | T.COPY_SRC | T.COPY_DST);
+          g.target = tex(W, H, "rgba8unorm", T.RENDER_ATTACHMENT | T.COPY_SRC | T.COPY_DST | T.TEXTURE_BINDING);
+          g.kept = present && device.createBindGroup({
+            layout: present.getBindGroupLayout(0), entries: [{ binding: 0, resource: g.target.createView() }],
+          });
           g.width = W;
           g.height = H;
         }
@@ -250,7 +271,14 @@
         }
         pass.end();
         if (g.context) {
-          enc.copyTextureToTexture({ texture: g.target }, { texture: g.context.getCurrentTexture() }, [W, H]);
+          const to = g.context.getCurrentTexture();
+          if (present) {
+            const pass = enc.beginRenderPass({ colorAttachments: [{ view: to.createView(), loadOp: "clear", storeOp: "store" }] });
+            pass.setPipeline(present);
+            pass.setBindGroup(0, g.kept);
+            pass.draw(3);
+            pass.end();
+          } else enc.copyTextureToTexture({ texture: g.target }, { texture: to }, [W, H]);
           q.submit([enc.finish()]);
           shown();
           return;

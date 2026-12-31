@@ -7,10 +7,13 @@
 // (files, as paths) or UTF-8 text, and follows the pointer with
 // `DragOver`; on `drop` it asks for the data through a pipe it reads
 // without blocking, then hands `Drop` to the window and tells the source
-// the drop is finished. A data source of the window's own offers text to
-// the selection, which the tests use to make a real offer.
+// the drop is finished. Data sources of the window's own offer text to the
+// selection, and what an element carries (`Modifier.onDrag`) to a drag out
+// of the window: the compositor has the pointer from `start_drag` until the
+// drop, and the program that takes it, this window included, asks for the
+// data through a pipe, written without blocking.
 
-import ui.{InputEvent, Dropped, Clipboard}
+import ui.{InputEvent, Dropped, Clipboard, Rect}
 
 @Foreign("pipe2")
 internal unsafe fun pipeFds(fds: Ptr<u8>?, flags: c.Int): c.Int
@@ -21,10 +24,33 @@ internal unsafe fun readFd(fd: c.Int, buf: Ptr<u8>?, count: c.Size): i64
 @Foreign("write")
 internal unsafe fun writeFd(fd: c.Int, buf: Ptr<u8>?, count: c.Size): i64
 
+@Foreign("fcntl")
+internal unsafe fun fcntlFd(fd: c.Int, command: c.Int, args: c.Arg...): c.Int
+
+@Foreign
+internal unsafe fun sigemptyset(set: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun sigaddset(set: Ptr<u8>?, signal: c.Int): c.Int
+
+@Foreign
+internal unsafe fun pthread_sigmask(how: c.Int, set: Ptr<u8>?, before: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun sigtimedwait(set: Ptr<u8>?, info: Ptr<u8>?, timeout: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun __errno_location(): Ptr<i32>
+
+const EAGAIN: i32 = 11
+const F_SETFL: c.Int = 4
+const SIGPIPE: c.Int = 13
+const SIG_BLOCK: c.Int = 0
+const SIG_SETMASK: c.Int = 2
 const O_NONBLOCK: c.Int = 0x800
 const O_CLOEXEC: c.Int = 0x80000
-const URI_LIST: String = "text/uri-list"
-const UTF8_TEXT: String = "text/plain;charset=utf-8"
+internal const URI_LIST: String = "text/uri-list"
+internal const UTF8_TEXT: String = "text/plain;charset=utf-8"
 
 extend Wayland {
     // The seat's data device, once both the seat and the manager are bound.
@@ -62,7 +88,6 @@ extend Wayland {
     }
 
     internal fun dataDeviceEvent(opcode: u32, args: Ptr<u8>) {
-        let scale = app.scale
         match Int(opcode) {
             0    -> {
                 // A new offer: its types follow as `offer` events.
@@ -73,8 +98,8 @@ extend Wayland {
             1    -> {
                 // enter(serial, surface, x, y, offer)
                 dragSerial = argU32(args, 0)
-                dragX = argFixed(args, 2) / scale
-                dragY = argFixed(args, 3) / scale
+                dragX = argFixed(args, 2)
+                dragY = argFixed(args, 3)
                 dragOffer = argObject(args, 4)
                 let offer = dragOffer ?? return
                 let wanted = self.wantedOf(offer)
@@ -106,8 +131,8 @@ extend Wayland {
                 }
             }
             3    -> {
-                dragX = argFixed(args, 1) / scale
-                dragY = argFixed(args, 2) / scale
+                dragX = argFixed(args, 1)
+                dragY = argFixed(args, 2)
                 if dragOffer != null {
                     app.ui.send(InputEvent.DragOver(dragX, dragY))
                 }
@@ -241,21 +266,14 @@ extend Wayland {
         }
     }
 
-    // The window's own source: `send(mime, fd)` writes its text and closes.
+    // The window's own sources: `send(mime, fd)` asks for the data.
     internal fun dataSourceEvent(proxy: Ptr<u8>, opcode: u32, args: Ptr<u8>) {
+        if same(proxy, dragSource) {
+            self.dragSourceEvent(opcode, args)
+            return
+        }
         if opcode == 1 {
-            let fd = argI32(args, 1)
-            unsafe {
-                let bytes = sourceText.bytes()
-                let buf = calloc(u64(max(1, bytes.count)), 1) ?? fail("out of memory")
-                for i in 0..<bytes.count {
-                    let b = bytes[i]
-                    buf.offset(i).write(b)
-                }
-                writeFd(i32(fd), buf, u64(bytes.count))
-                free(buf)
-                closeFd(i32(fd))
-            }
+            self.writeTo(argI32(args, 1), bytesOf(sourceText))
         } else if opcode == 2 {
             // Another program took the selection.
             if same(proxy, ownSource) {
@@ -320,6 +338,166 @@ extend Wayland {
             closeFd(r)
         }
         return if done then bytes.decodeUtf8() else null
+    }
+}
+
+// What another program reads from a pipe: the bytes, from `at` on, not
+// written yet.
+internal class PipeWrite(internal let fd: Int, internal let bytes: List<u8>, internal var at: Int = 0) {}
+
+extend Wayland {
+    // Gives `bytes` to the program that reads `fd`, as fast as it reads:
+    // a pipe holds only 64 KiB, and the window does not wait for it.
+    internal fun writeTo(fd: Int, bytes: List<u8>) {
+        unsafe {
+            fcntlFd(i32(fd), F_SETFL, O_NONBLOCK)
+        }
+        writing.add(PipeWrite(fd, bytes))
+        self.pumpWrites()
+    }
+
+    internal fun pumpWrites() {
+        if not writing.isEmpty {
+            writing = writing.filter { not self.written(it) }
+        }
+    }
+
+    // Writes what the pipe takes; whether it is done, or its reader gone.
+    internal fun written(w: PipeWrite): Bool {
+        var done = false
+        unsafe {
+            // A reader that left is an error here, not the signal that
+            // ends the program: it is held back, and taken if it came.
+            let set = calloc(3, 128) ?? fail("out of memory")
+            let before = set.offset(128)
+            sigemptyset(set)
+            sigaddset(set, SIGPIPE)
+            pthread_sigmask(SIG_BLOCK, set, before)
+            let held = __bufferHold(w.bytes)
+            while w.at < w.bytes.count {
+                let n = writeFd(i32(w.fd), held?.cast<u8>()?.offset(w.at), u64(w.bytes.count - w.at))
+                if n <= 0 {
+                    done = n < 0 and __errno_location().read() != EAGAIN
+                    break
+                }
+                w.at += Int(n)
+            }
+            __bufferRelease(held)
+            if done {
+                sigtimedwait(set, null, set.offset(256))
+            }
+            pthread_sigmask(SIG_SETMASK, before, null)
+            free(set)
+            done = done or w.at >= w.bytes.count
+            if done {
+                closeFd(i32(w.fd))
+            }
+        }
+        return done
+    }
+
+    // Starts a drag of `d` from the element at `box`: the compositor has
+    // the pointer from here to the drop. False when it cannot.
+    internal fun startDrag(d: Dropped, box: Rect): Bool {
+        let manager = dataManager ?? return false
+        self.ensureDataDevice()
+        if dataDevice == null or pressSerial == 0 or (d.files.isEmpty and d.text == "") {
+            return false
+        }
+        self.endDrag()
+        let version = unsafe { wl_proxy_get_version(manager) }
+        let source = unsafe { wl_proxy_marshal_flags(manager, 0, coreInterface("data_source"), version, 0, NULL) } ?? return false
+        self.note(source, WlKind.DataSource)
+        dragSource = source
+        dragCarried = d
+        dragDropped = false
+        dragTaken = false
+        dragAccepted = false
+        unsafe {
+            for t in typesOffered(d) {
+                wl_proxy_marshal_flags(source, 0, null, version, 0, t.toC())
+            }
+            if version >= 3 {
+                // A copy: what is dragged stays here.
+                wl_proxy_marshal_flags(source, 2, null, version, 0, u32(1))
+            }
+            // The element's picture, beside the pointer, in as many pixels
+            // per dp as a surface may have: a whole number.
+            let whole = app.scale.ceil()
+            let picture = ghostOf(app, box, whole)
+            let b = if picture == null then null else self.makeBuffer(picture.width, picture.height)
+            if picture != null and b != null {
+                let icon = wl_proxy_marshal_flags(compositor, 0, coreInterface("surface"), wl_proxy_get_version(compositor), 0, NULL)
+                dragIcon = icon
+                dragIconBuffer = b
+                let bytes = picture.bgra()
+                let held = __bufferHold(bytes)
+                memcpy(b.memory, held, u64(bytes.count))
+                __bufferRelease(held)
+                wl_proxy_marshal_flags(dataDevice, 0, null, wl_proxy_get_version(dataDevice), 0, source, surface, icon, pressSerial)
+                let v = wl_proxy_get_version(icon)
+                if whole >= 2 {
+                    wl_proxy_marshal_flags(icon, 8, null, v, 0, i32(whole))
+                }
+                wl_proxy_marshal_flags(icon, 1, null, v, 0, b.buffer, i32(GHOST_GAP), i32(GHOST_GAP))
+                wl_proxy_marshal_flags(icon, 2, null, v, 0, i32(0), i32(0), i32(0x7fffffff), i32(0x7fffffff))
+                wl_proxy_marshal_flags(icon, 6, null, v, 0)
+            } else {
+                wl_proxy_marshal_flags(dataDevice, 0, null, wl_proxy_get_version(dataDevice), 0, source, surface, NULL, pressSerial)
+            }
+            wl_display_flush(display)
+        }
+        return true
+    }
+
+    // The drag's source: asked for its data, given up (`cancelled`: nothing
+    // took it, or Escape), dropped, or finished with.
+    internal fun dragSourceEvent(opcode: u32, args: Ptr<u8>) {
+        match Int(opcode) {
+            0    -> {
+                dragAccepted = argObject(args, 0) != null
+            }
+            1    -> {
+                let d = dragCarried
+                let bytes = if d == null then null else dataOf(d, argString(args, 0))
+                self.writeTo(argI32(args, 1), bytes ?? [])
+            }
+            2    -> self.endDrag()
+            3    -> {
+                dragDropped = true
+            }
+            4    -> {
+                dragTaken = true
+                self.endDrag()
+            }
+            else -> {}
+        }
+    }
+
+    // Destroys what the drag out of the window used.
+    internal fun endDrag() {
+        let source = dragSource
+        if source != null {
+            kinds.remove(source.address)
+            unsafe {
+                wl_proxy_marshal_flags(source, 1, null, wl_proxy_get_version(source), WL_MARSHAL_FLAG_DESTROY)
+            }
+        }
+        dragSource = null
+        dragCarried = null
+        unsafe {
+            if dragIcon != null {
+                wl_proxy_marshal_flags(dragIcon, 0, null, 1, WL_MARSHAL_FLAG_DESTROY)
+                dragIcon = null
+            }
+            let b = dragIconBuffer
+            if b != null {
+                kinds.remove(b.buffer.address)
+                wl_proxy_marshal_flags(b.buffer, 0, null, 1, WL_MARSHAL_FLAG_DESTROY)
+                munmap(b.memory, u64(b.size))
+                dragIconBuffer = null
+            }
+        }
     }
 }
 

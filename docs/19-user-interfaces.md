@@ -297,10 +297,10 @@ wrote phone.png, tablet.png, desktop.png and dark.png
 
 | Device | Shell | Drawing | Accessibility | Status |
 |---|---|---|---|---|
-| Linux | `ui/shell-linux` | X11, Wayland next | AT-SPI next | Runs |
-| Windows | `ui/shell-windows` | GDI | UI Automation next | Runs |
-| macOS | | Metal | NSAccessibility | Next |
-| The web | `--target wasm32-web`, with `--prerender` for a page that shows its first frame before the program loads | WebGPU, or WebGL 2, in a canvas | ARIA through a semantic DOM layer | Tested in Chrome; tried in Safari on iOS (the Simulator, drawing on the processor) |
+| Linux | `ui/shell-linux` | Vulkan, or the processor, on X11 and Wayland | AT-SPI | Runs |
+| Windows | `ui/shell-windows` | Direct3D 12, or the processor | UI Automation | Tested under Wine |
+| macOS | `ui/shell-macos` | Metal, or the processor | NSAccessibility | Runs |
+| The web | `--target wasm32-web`, with `--prerender` for a page that shows its first frame before the program loads | WebGPU, or WebGL 2, in a canvas | ARIA through a semantic DOM layer | Tested in Chrome and Firefox; tried in Safari on iOS (the Simulator, drawing on the processor) |
 | iOS, Android | | Metal, Vulkan | the platform's | Run in the iOS Simulator and the Android emulator, not yet on a phone |
 
 ## Performance targets

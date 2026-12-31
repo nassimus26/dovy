@@ -9,12 +9,12 @@
 // `ui/vulkan/src/renderer.dovy`: boxes on whole pixels with their edges
 // rounded to the nearest one; shapes as the very lines the reference
 // rasterizer fills (`Image.shapeLines`); text as quads of the glyph atlas
-// (`textQuads`); pictures scaled in its integer arithmetic; clips as
+// (`placedText`); pictures scaled in its integer arithmetic; clips as
 // scissor boxes on whole pixels, nested by intersection. This is the
 // "begin frame, upload, draw batches" half of the renderer interface; the
 // Metal half is `renderer.dovy`.
 
-import ui.{Op, Rect, Color, Image, GlyphAtlas, Weight, textQuads, sceneImage}
+import ui.{Op, Rect, Color, Image, GlyphAtlas, Weight, placedText, sceneImage}
 
 /// The side of the pictures' texture.
 pub const PICTURES_SIDE: Int = 2048
@@ -59,9 +59,28 @@ pub class Frame(pub atlas: GlyphAtlas) {
     /// How many instances the frame has.
     pub get count: Int = instances.count / INSTANCE_FLOATS
 
+    // Whether the frame keeps the atlas's glyphs as it adds its own.
+    internal var crowded: Bool = false
+
     /// Builds the frame of `ops`, `width` by `height` pixels at `s`
     /// pixels per dp.
     pub fun build(ops: List<Op>, width: Int, height: Int, s: f64) {
+        crowded = false
+        let before = atlas.generation
+        self.compose(ops, width, height, s)
+        if atlas.generation != before {
+            // The atlas filled up and started again in the middle of the
+            // frame, over the glyphs of the text before: all of it once
+            // more, on an atlas of this frame's glyphs alone. Those it has
+            // no room for go in as pictures.
+            atlas.empty()
+            crowded = true
+            self.compose(ops, width, height, s)
+        }
+    }
+
+    // Records the operations of the frame.
+    internal fun compose(ops: List<Op>, width: Int, height: Int, s: f64) {
         instances = []
         lines = []
         pictures = []
@@ -201,20 +220,26 @@ pub class Frame(pub atlas: GlyphAtlas) {
         )
     }
 
-    // A run of text: an instance of the atlas per glyph. When the atlas
-    // fills up and starts again during a frame, the frame's earlier glyphs
-    // read what replaced them (thousands of distinct glyphs in one frame;
-    // not handled yet).
+    // A run of text: an instance of the atlas per glyph, and a picture of
+    // each glyph a crowded atlas has no room for.
     internal fun text(x: f32, y: f32, t: String, size: f32, weight: Weight, c: Color) {
-        for q in textQuads(atlas, x, y, t, size, weight, f32(scale)) {
+        let run = placedText(atlas, x, y, t, size, weight, f32(scale), crowded)
+        for q in run.quads {
             let s = q.atlas
             self.quad(f32(q.x), f32(q.y), f32(q.x + s.w), f32(q.y + s.h), c, [f32(q.x), f32(q.y), f32(s.x), f32(s.y)], [0, 4, 0, 0])
+        }
+        for g in run.loose {
+            self.pictureAtPixels(g.x, g.y, g.x + g.mask.w, g.y + g.mask.h, g.picture(c))
         }
     }
 
     // A picture scaled into `r`: packed into the frame's texture on
     // shelves; one that does not fit is left out.
     internal fun picture(r: Rect, img: Image) {
+        self.pictureAtPixels(self.edge(r.x), self.edge(r.y), self.edge(r.x + r.w), self.edge(r.y + r.h), img)
+    }
+
+    internal fun pictureAtPixels(x0: Int, y0: Int, x1: Int, y1: Int, img: Image) {
         if img.width == 0 or img.height == 0 or img.width > PICTURES_SIDE {
             return
         }
@@ -231,10 +256,6 @@ pub class Frame(pub atlas: GlyphAtlas) {
         pictureAt.add(at)
         shelfX += img.width
         shelfH = max(shelfH, img.height)
-        let x0 = self.edge(r.x)
-        let y0 = self.edge(r.y)
-        let x1 = self.edge(r.x + r.w)
-        let y1 = self.edge(r.y + r.h)
         self.quad(
             f32(x0),
             f32(y0),

@@ -1,0 +1,173 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Embedding both ways on Windows (30.6): a Dovy-UI window inside another
+// program's window (`openWindow(parent = ...)`, or `DOVY_UI_PARENT` for a
+// program another starts), and another program's window, such as a map
+// or a video, inside a Dovy-UI tree (`AppWindow.embedNative`), kept over
+// the element it stands for.
+
+@When(os = "windows")
+import os
+@When(os = "windows")
+import ui.{Screen, byId}
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun SetParent(child: Ptr<Unit>?, parent: Ptr<Unit>?): Ptr<Unit>?
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun GetParent(hwnd: Ptr<Unit>?): Ptr<Unit>?
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun IsWindow(hwnd: Ptr<Unit>?): c.Int
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun SetFocus(hwnd: Ptr<Unit>?): Ptr<Unit>?
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun SetWindowPos(
+    hwnd: Ptr<Unit>?,
+    after: Ptr<Unit>?,
+    x: c.Int,
+    y: c.Int,
+    w: c.Int,
+    h: c.Int,
+    flags: u32,
+): c.Int
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun GetWindowLongPtrW(hwnd: Ptr<Unit>?, index: c.Int): i64
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun SetWindowLongPtrW(hwnd: Ptr<Unit>?, index: c.Int, value: i64): i64
+
+@When(os = "windows")
+internal const WS_CHILD: u32 = 0x40000000
+@When(os = "windows")
+internal const WS_POPUP: u32 = 0x80000000
+@When(os = "windows")
+internal const WS_VISIBLE: u32 = 0x10000000
+@When(os = "windows")
+internal const WS_CLIPSIBLINGS: u32 = 0x04000000
+@When(os = "windows")
+internal const WS_CLIPCHILDREN: u32 = 0x02000000
+// WS_CAPTION, WS_THICKFRAME, WS_SYSMENU and the two boxes: what a window
+// of its own has and one inside another does not.
+@When(os = "windows")
+internal const OWN_FRAME: i64 = 0x00CF0000
+@When(os = "windows")
+internal const GWL_STYLE: c.Int = -16
+@When(os = "windows")
+internal const SWP_NOSIZE: u32 = 0x0001
+@When(os = "windows")
+internal const SWP_NOZORDER: u32 = 0x0004
+@When(os = "windows")
+internal const SWP_NOACTIVATE: u32 = 0x0010
+@When(os = "windows")
+internal const SWP_FRAMECHANGED: u32 = 0x0020
+@When(os = "windows")
+internal const SWP_SHOWWINDOW: u32 = 0x0040
+@When(os = "windows")
+internal const SWP_HIDEWINDOW: u32 = 0x0080
+// The handle that puts a window above all others.
+@When(os = "windows")
+internal const HWND_TOPMOST: Int = -1
+
+// A place in the window, in pixels.
+@When(os = "windows")
+internal value Place(x: Int, y: Int, w: Int, h: Int)
+
+// Another program's window shown over the element with id `id`; `style` is
+// what it had of its own.
+@When(os = "windows")
+internal class NativeView(
+    internal let hwnd: Ptr<Unit>?,
+    internal let id: String,
+    internal let style: i64,
+) {
+    internal var shown: Bool = false
+    internal var place: Place? = null
+}
+
+// The window to open inside: `parent`, else `DOVY_UI_PARENT` (decimal or
+// `0x` hexadecimal), else none.
+@When(os = "windows")
+internal fun parentWindow(parent: Int): Int {
+    if parent != 0 {
+        return parent
+    }
+    let text = (os.env("DOVY_UI_PARENT") ?? "").trim()
+    if text.startsWith("0x") {
+        return text.drop(2).toInt(16) ?? 0
+    }
+    return text.toInt() ?? 0
+}
+
+// The window whose handle is `id`.
+@When(os = "windows")
+internal fun handleOf(id: Int): Ptr<Unit>? = unsafe {
+    let slot = calloc(1, 8) ?? fail("out of memory")
+    slot.cast<i64>().write(i64(id))
+    let h = slot.cast<Ptr<Unit>?>().read()
+    free(slot)
+    h
+}
+
+@When(os = "windows")
+extend AppWindow {
+    // Puts each embedded window over its element, at its size, and hides
+    // those whose element is not shown.
+    internal fun placeNatives() {
+        if natives.isEmpty {
+            return
+        }
+        let screen = Screen(ui)
+        for n in natives {
+            let b = screen.find(byId(n.id)).first()?.bounds
+            unsafe {
+                if b == null {
+                    if n.shown {
+                        SetWindowPos(
+                            n.hwnd,
+                            null,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW,
+                        )
+                        n.shown = false
+                        n.place = null
+                    }
+                    continue
+                }
+                let place = Place(
+                    Int((b.x * scale).round()),
+                    Int((b.y * scale).round()),
+                    max(1, Int((b.w * scale).round())),
+                    max(1, Int((b.h * scale).round())),
+                )
+                if place != n.place or not n.shown {
+                    SetWindowPos(
+                        n.hwnd,
+                        null,
+                        i32(place.x),
+                        i32(place.y),
+                        i32(place.w),
+                        i32(place.h),
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    )
+                    n.place = place
+                    n.shown = true
+                }
+            }
+        }
+    }
+}

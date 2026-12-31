@@ -9,7 +9,9 @@
 #   bundle.sh [project-dir] [target]     default: ../examples/hello-ios, ios-arm64-sim
 #
 # Prints the .app's path. BUNDLE_ID sets CFBundleIdentifier
-# (default cc.dovy.<package name>).
+# (default cc.dovy.<package name>), VERSION and BUILD_NUMBER the versions
+# (default 0.1.0 and 1); RELEASE=1 builds the Dovy code with --release.
+# device.sh signs it for a device or for the App Store.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 project=$(cd "${1:-$here/../examples/hello-ios}" && pwd)
@@ -17,10 +19,16 @@ target=${2:-ios-arm64-sim}
 DOVY=${DOVY:-dovy}
 name=$(sed -n 's/^name = "\(.*\)"/\1/p' "$project/dovy.toml" | head -1)
 id=${BUNDLE_ID:-cc.dovy.$name}
+profile=dev
+release=
+if [ -n "${RELEASE:-}" ]; then
+    profile=release
+    release=--release
+fi
 cd "$project"
-bin="$project/target/$target/dev/$name"
+bin="$project/target/$target/$profile/$name"
 rm -f "$bin"
-"$DOVY" build --target "$target" 2>&1 | grep -v 'MIR verifier' >&2 || true
+"$DOVY" build --target "$target" $release 2>&1 | grep -v 'MIR verifier' >&2 || true
 [ -x "$bin" ] || { echo "bundle.sh: the build failed" >&2; exit 1; }
 app="$project/target/$target/$name.app"
 rm -rf "$app"
@@ -40,8 +48,8 @@ cat > "$app/Info.plist" <<PLIST
     <key>CFBundleName</key><string>$name</string>
     <key>CFBundleDisplayName</key><string>$name</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>1</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleVersion</key><string>${BUILD_NUMBER:-1}</string>
+    <key>CFBundleShortVersionString</key><string>${VERSION:-0.1.0}</string>
     <key>CFBundleSupportedPlatforms</key><array><string>$platform</string></array>
     <key>MinimumOSVersion</key><string>16.0</string>
     <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>

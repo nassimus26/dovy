@@ -2,16 +2,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Opens the application of `app/` in a headless Chrome, driven over its
-// debugging protocol, or in a window of WebKit, the engine of Safari
-// (`webkit.swift`, built as `webkit`), and uses it like a person and like a
-// screen reader: `node page.mjs BROWSER DIR [QUERY]`, where DIR may be the
+// debugging protocol, in Firefox, driven over WebDriver BiDi (in a window
+// where there is a DISPLAY, since it draws with a GPU only there), or in a
+// window of WebKit, the engine of Safari (`webkit.swift`, built as
+// `webkit`), and uses it like a person and like a screen reader: `node page.mjs BROWSER DIR [QUERY]`, where DIR may be the
 // address of a server instead. Prints `KEY VALUE` lines.
 // A browser is a function that opens it and gives `load(url)`, `js(code)`,
 // `click(x, y)`, `text(s)`, `compose(s)`, `backspace()`, `errors()`, `close()`.
 // With `nopark` in the query the program runs as in an engine whose fibers
 // cannot park.
 import { createServer } from "node:http";
-import { readFile, mkdtemp, rm } from "node:fs/promises";
+import { readFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { basename, join, extname } from "node:path";
@@ -113,6 +114,117 @@ async function openChrome() {
   }
 }
 
+// Firefox, over WebDriver BiDi. A composition has no command there: it is
+// made in the browser's own process, by the interface its tests of input
+// methods use.
+async function openFirefox() {
+  const profile = await mkdtemp(join(tmpdir(), "dovy-firefox-"));
+  const prefs = {
+    // WebGPU and WebGL on the drivers of a machine without a GPU.
+    "dom.webgpu.enabled": true, "gfx.webgpu.ignore-blocklist": true, "webgl.force-enabled": true,
+    "browser.shell.checkDefaultBrowser": false, "browser.startup.page": 0, "browser.aboutwelcome.enabled": false,
+    "datareporting.policy.dataSubmissionEnabled": false, "app.update.disabledForTesting": true,
+    "app.normandy.enabled": false, "services.settings.server": "data:,#remote-settings-dummy/v1",
+  };
+  await writeFile(join(profile, "user.js"),
+    Object.entries(prefs).map(([k, v]) => `user_pref(${JSON.stringify(k)}, ${JSON.stringify(v)});\n`).join(""));
+  const browser = spawn(
+    program,
+    [...(process.env.DISPLAY || process.platform === "darwin" ? [] : ["--headless"]), "--no-remote", "--remote-debugging-port=0",
+      "--remote-allow-system-access", "--profile", profile, "--width", "900", "--height", "800", "about:blank"],
+    { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: "1" } },
+  );
+  const gone = new Promise((go) => browser.on("exit", go));
+  const close = async () => {
+    browser.kill();
+    await gone;
+    await rm(profile, { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
+  };
+  try {
+    const address = await new Promise((go, no) => {
+      let text = "";
+      browser.stderr.on("data", (d) => {
+        text += d;
+        const m = /WebDriver BiDi listening on (ws:\S+)/.exec(text);
+        if (m) go(m[1]);
+      });
+      gone.then(() => no(new Error("the browser ended: " + text)));
+    });
+    const socket = new WebSocket(address + "/session");
+    await new Promise((go, no) => { socket.onopen = go; socket.onerror = no; });
+    const asked = new Map();
+    const errors = [];
+    gone.then(() => asked.forEach(([, no]) => no(new Error("the browser ended"))));
+    socket.onmessage = (e) => {
+      const m = JSON.parse(e.data);
+      if (m.type === "event") {
+        if (m.method === "log.entryAdded" && m.params.level === "error") errors.push(m.params.text);
+        return;
+      }
+      const [go, no] = asked.get(m.id);
+      asked.delete(m.id);
+      if (m.type === "error") no(new Error(m.message));
+      else go(m.result);
+    };
+    let id = 0;
+    const send = (method, params = {}) =>
+      new Promise((go, no) => {
+        asked.set(++id, [go, no]);
+        socket.send(JSON.stringify({ id, method, params }));
+      });
+    await send("session.new", { capabilities: {} });
+    const top = async (more) => (await send("browsingContext.getTree", { maxDepth: 0, ...more })).contexts[0].context;
+    const page = await top();
+    const chrome = await top({ "moz:scope": "chrome" });
+    await send("session.subscribe", { events: ["log.entryAdded"], contexts: [page] });
+    await send("browsingContext.setViewport", { context: page, viewport: { width: 800, height: 600 } });
+    const value = (v) => (v.type === "array" ? v.value.map(value) : v.type === "undefined" ? undefined : v.type === "null" ? null : v.value);
+    const run = async (context, expression) => {
+      const r = await send("script.evaluate", { expression, target: { context }, awaitPromise: true });
+      if (r.type === "exception") throw new Error(r.exceptionDetails.text);
+      return value(r.result);
+    };
+    const act = (source) => send("input.performActions", { context: page, actions: [{ id: source.type, ...source }] });
+    const press = (...keys) =>
+      act({ type: "key", actions: keys.flatMap((value) => [{ type: "keyDown", value }, { type: "keyUp", value }]) });
+    // The input method's side of a text: `does` with its processor `t`.
+    const method = (does) => run(chrome, `(async () => {
+      Services.focus.activeWindow = window;
+      gBrowser.selectedBrowser.focus();
+      const t = window.dovyInput ??= Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
+      if (!t.hasComposition && !t.beginInputTransactionForTests(window, () => true)) throw new Error("no input transaction");
+      ${does}
+      return t.hasComposition;
+    })()`);
+    let composing = false;
+    return {
+      close,
+      errors: async () => errors,
+      load: (url) => send("browsingContext.navigate", { context: page, url, wait: "complete" }),
+      js: (expression) => run(page, expression),
+      click: (x, y) => act({ type: "pointer", actions: [
+        { type: "pointerMove", x: Math.round(x), y: Math.round(y) }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 },
+      ] }),
+      text: async (text) => {
+        if (composing) await method(`t.commitCompositionWith(${JSON.stringify(text)});`);
+        else await press(...text);
+        composing = false;
+      },
+      compose: async (text) => {
+        composing = await method(`t.setPendingCompositionString(${JSON.stringify(text)});
+          t.appendClauseToPendingComposition(${text.length}, t.ATTR_RAW_CLAUSE);
+          t.setCaretInPendingComposition(${text.length});
+          t.flushPendingComposition();`);
+        if (!composing) throw new Error("no composition");
+      },
+      backspace: () => press("\uE003"),
+    };
+  } catch (e) {
+    await close();
+    throw e;
+  }
+}
+
 // A window of WebKit, by the lines `webkit.swift` reads.
 async function openWebKit() {
   const browser = spawn(program, ["800", "600"], { stdio: ["pipe", "pipe", "inherit"] });
@@ -148,7 +260,7 @@ async function openWebKit() {
 let browser = null;
 let failed = null;
 try {
-  browser = await (basename(program) === "webkit" ? openWebKit() : openChrome());
+  browser = await (basename(program) === "webkit" ? openWebKit() : /firefox/i.test(basename(program)) ? openFirefox() : openChrome());
   const { js } = browser;
   const until = async (expression) => {
     for (const end = Date.now() + 15000; ; await wait(20)) {

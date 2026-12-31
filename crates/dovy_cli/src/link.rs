@@ -46,6 +46,9 @@ pub fn link(
         if triple.contains("windows") && !triple.contains("msvc") {
             cmd.arg(format!("-Wl,--stack,{MAIN_STACK}"));
         }
+        if triple.contains("msvc") {
+            cmd.arg(format!("-Wl,/STACK:{MAIN_STACK},/SUBSYSTEM:CONSOLE"));
+        }
         cmd.args(libs).args(tc.system_libs());
         cmd
     } else {

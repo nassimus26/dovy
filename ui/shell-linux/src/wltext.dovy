@@ -142,11 +142,11 @@ extend Wayland {
                 return
             }
             let b = field.bounds
-            let scale = app.scale
-            let x = Int((b.x * scale).round())
-            let y = Int((b.y * scale).round())
-            let w = Int((b.w * scale).round())
-            let h = Int((b.h * scale).round())
+            // In the surface's own coordinates, which are dp.
+            let x = Int(b.x.round())
+            let y = Int(b.y.round())
+            let w = Int(b.w.round())
+            let h = Int(b.h.round())
             let area = "${x} ${y} ${w} ${h}"
             let key = field.identity
             if s.enabled and s.field == key and s.area == area {
