@@ -19,7 +19,7 @@ import check.{S_LET, S_EXPR, S_USE}
 import hir.{AdtKind, FuncKind, FuncDef, decidedByTypes, heldBy}
 import types.{Type, TypeKind}
 import mir.{BinOp, Callee, Const, Inline, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind}
-import mir.{localPlace, runtimeSymbol, hexOf, littleHex, STRING_LAYOUT, LIST_LEN, LIST_ROOM, LIST_ELEMS}
+import mir.{localPlace, runtimeSymbol, hexOf, littleHex, STRING_LAYOUT, LIST_LEN, LIST_CAP, LIST_ELEMS}
 
 // The bits of a block's count that say how many hold it.
 internal const LIST_UNIQUE_MASK: Int = -4035225266123964417
@@ -273,7 +273,7 @@ extend FnLower {
     fun growAlone(slot: Operand, lt: Type, p: Operand) {
         let n = blockLen(p)
         let block = ptrLocal(p)
-        let room = compute(MTy.I64, Rvalue.Use(Operand.Copy(Place(true, block, LIST_ROOM, MTy.I64))))
+        let room = compute(MTy.I64, Rvalue.Use(Operand.Copy(Place(true, block, LIST_CAP, MTy.I64))))
         let full = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, Num.Int(64, false), n, room, l.noSite()))
         let more = newBlock()
         let done = newBlock()

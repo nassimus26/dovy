@@ -18,7 +18,7 @@ use dovy_hir::{ExprId, ExprKind, FuncKind, Ty};
 use super::rc::at;
 use super::{FnLower, Val};
 use crate::{
-    Base, BinOp, Callee, Const, LIST_ELEMS, LIST_LEN, LIST_ROOM, LIST_UNIQUE_MASK, LocalId, MTy, Num, Operand, Place,
+    Base, BinOp, Callee, Const, LIST_ELEMS, LIST_LEN, LIST_CAP, LIST_UNIQUE_MASK, LocalId, MTy, Num, Operand, Place,
     RuntimeFn, Rvalue, Stmt, Terminator, TrapKind,
 };
 
@@ -1237,7 +1237,7 @@ impl FnLower<'_, '_> {
     fn grow_alone(&mut self, slot: Operand, lt: Ty, p: Operand) {
         let n = self.block_len(p);
         let block = self.ptr_local(p);
-        let room = Place { base: Base::Deref(block), offset: LIST_ROOM, ty: MTy::I64 };
+        let room = Place { base: Base::Deref(block), offset: LIST_CAP, ty: MTy::I64 };
         let room = self.compute(MTy::I64, Rvalue::Use(Operand::Copy(room)));
         let site = self.l.program.add_data(Vec::new());
         let full = self.compute(MTy::I8, Rvalue::Bin(BinOp::Eq, Num::Int { bits: 64, signed: false }, n, room, site));
