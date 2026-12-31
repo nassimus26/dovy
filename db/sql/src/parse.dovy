@@ -1501,7 +1501,7 @@ internal fun select(p: Parser): Result<Select, SqlError> {
     var joins = List<Join>()
     var fromArgs: List<Expr>? = null
     if p.eatWord("from") {
-        let table = p.name()?
+        let table = relationName(p)?
         from = table
         fromArgs = functionArgs(p)?
         let versions = systemTime(p, table)?
@@ -1527,8 +1527,12 @@ internal fun select(p: Parser): Result<Select, SqlError> {
             } else if not p.eatWord("join") {
                 break
             }
-            let t = p.name()?
-            let jargs = functionArgs(p)?
+            let t = relationName(p)?
+            // A view of `information_schema` is read as the function it is.
+            var jargs = functionArgs(p)?
+            if jargs == null and t.startsWith("information_schema.") {
+                jargs = List<Expr>()
+            }
             let a = tableAlias(p, t)
             if cross {
                 joins.add(Join(t, a, Expr.Lit(Datum.B(true)), false, jargs))
@@ -1639,6 +1643,25 @@ internal fun parameterName(p: Parser): Result<String, SqlError> {
         name = "$name.${p.name()?}"
     }
     return Ok(name)
+}
+
+// The relation `from` or `join` names. One schema holds every table:
+// `public.t` is `t`, and `information_schema.columns` is the view of that
+// name (rights.dovy).
+internal fun relationName(p: Parser): Result<String, SqlError> {
+    let name = p.name()?
+    if not p.isSym(".") {
+        return Ok(name)
+    }
+    _ = p.next()
+    let inner = p.name()?
+    if name == "public" {
+        return Ok(inner)
+    }
+    if name == "information_schema" {
+        return Ok("$name.$inner")
+    }
+    return Err(SqlError("schema \"$name\" does not exist", "3F000"))
 }
 
 internal fun tableAlias(p: Parser, table: String): String {

@@ -545,6 +545,8 @@ extend Session {
             // Its targets are addresses, which can hold passwords.
             "dovy_replications" -> return mustBeSuper("read dovy_replications")
             "dovy_publications" | "dovy_roles" | "dovy_grants" -> return Ok(Unit)
+            // Their rows are those of the tables the role may read.
+            SCHEMA_COLUMNS | SCHEMA_TABLES -> return Ok(Unit)
             // Its rows are those of the counters the role may read.
             "counters" -> return Ok(Unit)
             else -> {}
@@ -588,6 +590,16 @@ extend Session {
             permitNamed(kv, who, COUNTER_ENTRY, n, if function == "counter_get" { SELECT } else { UPDATE }, "counter")?
         }
         return Ok(Unit)
+    }
+
+    // Whether the role may read the table `name`: what
+    // `information_schema` shows it.
+    internal fun seesTable(kv: any Kv, name: String): Bool {
+        let who = acting ?? return true
+        return match rightsOf(kv, name) {
+            Ok(r) -> who.has(r, SELECT)
+            Err(_) -> false
+        }
     }
 
     // The rows of `counters()` the role may read.
@@ -1224,6 +1236,9 @@ extend Session {
         Expr.Call(f, args, star) -> if args.isEmpty and not star and isUserName(f) {
             let who = if f == "session_user" { role } else { roleNow }
             Expr.Lit(Datum.S(if who == "" { "dovy" } else { who }))
+        } else if args.isEmpty and not star and f == SERVER_ADDRESS {
+            let at = serverAddress
+            Expr.Lit(if at == null { Datum.Null } else { Datum.S(at) })
         } else {
             Expr.Call(f, args.map({ named(it) }), star)
         }
@@ -1245,7 +1260,7 @@ extend Session {
         return Checked(c.table, c.meta, c.notNull, c.defaults.map({ (it.0, named(it.1)) }), c.checks.map({ (it.0, named(it.1)) }), c.keys, c.fks, c.always, c.blind, c.generated.map({ (it.0, named(it.1)) }), c.spread, c.rows)
     }
 
-    internal fun asksName(s: Select): Bool = roleNow != "" and selectAsksUser(s)
+    internal fun asksName(s: Select): Bool = (roleNow != "" or serverAddress != null) and selectAsksUser(s)
 
     internal fun namedSelect(s: Select): Select {
         if not asksName(s) {
@@ -1339,7 +1354,7 @@ internal fun shownEntry(name: String): String {
 
 // The relations every database has, unless one of its own has the name.
 internal fun isSystemView(name: String): Bool = match name {
-    "dovy_replications" | "dovy_publications" | "dovy_roles" | "dovy_grants" -> true
+    "dovy_replications" | "dovy_publications" | "dovy_roles" | "dovy_grants" | SCHEMA_COLUMNS | SCHEMA_TABLES -> true
     else -> false
 }
 
@@ -1354,8 +1369,13 @@ internal fun readsAny(e: Expr?): Bool = match e {
 
 internal fun isUserName(f: String): Bool = f == "current_user" or f == "session_user" or f == "user" or f == "current_role"
 
+// `inet_server_addr()`: the address a client reached the server at, which
+// the session of a connection knows; null in a program that embeds the
+// database, as in PostgreSQL over a socket of the machine.
+internal const SERVER_ADDRESS: String = "inet_server_addr"
+
 internal fun asksUser(e: Expr): Bool = match e {
-    Expr.Call(f, args, _) -> args.isEmpty and isUserName(f) or args.any({ asksUser(it) })
+    Expr.Call(f, args, _) -> args.isEmpty and (isUserName(f) or f == SERVER_ADDRESS) or args.any({ asksUser(it) })
     Expr.Op(_, args)      -> args.any({ asksUser(it) })
     Expr.Ext(_, args)     -> args.any({ asksUser(it) })
     else                  -> false
@@ -1410,6 +1430,50 @@ internal class GrantsView() : TableFunction {
             }
             for (role, bits) in r.grants {
                 out.add([shown, Datum.S(role), Datum.S(rightsWords(bits))])
+            }
+        }
+        return Ok(out)
+    }
+}
+
+// `information_schema.columns` and `information_schema.tables`, as far as
+// a program that reads a schema asks (a migration tool, an ORM): the
+// tables of the one schema, `public`, that `sees` lets the role read, and
+// their columns in order with the type each is kept as. Views are not
+// listed.
+internal const SCHEMA_COLUMNS: String = "information_schema.columns"
+internal const SCHEMA_TABLES: String = "information_schema.tables"
+
+internal fun schemaTypeName(t: ColumnType): String = match t {
+    ColumnType.Integer -> "bigint"
+    ColumnType.Float -> "double precision"
+    ColumnType.Boolean -> "boolean"
+    ColumnType.Text -> "text"
+}
+
+internal class SchemaView(let columns: Bool, let sees: (any Kv, String) -> Bool, let columnsOf: (any Kv, String) -> List<Column>?) : TableFunction {
+    fun functionName(): String = if columns { SCHEMA_COLUMNS } else { SCHEMA_TABLES }
+
+    fun functionColumns(): List<Column> =
+        if columns {
+            [Column("table_schema", ColumnType.Text), Column("table_name", ColumnType.Text), Column("column_name", ColumnType.Text), Column("ordinal_position", ColumnType.Integer), Column("data_type", ColumnType.Text)]
+        } else {
+            [Column("table_schema", ColumnType.Text), Column("table_name", ColumnType.Text), Column("table_type", ColumnType.Text)]
+        }
+
+    fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
+        var out = List<List<Datum>>()
+        for e in (Catalog([]).list(kv)?).sortedBy({ it.name }) {
+            if e.model != "table" or not sees(kv, e.name) {
+                continue
+            }
+            if not columns {
+                out.add([Datum.S("public"), Datum.S(e.name), Datum.S("BASE TABLE")])
+                continue
+            }
+            let found = columnsOf(kv, e.name) ?? continue
+            for (i, c) in found.indexed() {
+                out.add([Datum.S("public"), Datum.S(e.name), Datum.S(c.name), Datum.I(i + 1), Datum.S(schemaTypeName(c.type))])
             }
         }
         return Ok(out)
