@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Device.load`: kernels a vendor's own tools compiled, launched by name on
+// the buffers and in the order of the device's other launches.
+// crates/dovy_cli/tests/gpu.rs runs it with the files `DOVY_TEST_MODULES` names: on
+// Metal ones of `axpy.metal`, elsewhere those the compiler made of `axpy` here.
+
+import gpu.{Args, Backend, Device, GpuSlice, Thread}
+import os
+
+@Kernel
+fun axpy(thread: Thread, a: f32, x: GpuSlice<f32>, y: GpuSlice<f32>) {
+    let i = thread.global.x
+    y[i] = a * x[i] + y[i]
+}
+
+fun main() {
+    let on = Device.named(os.env("DOVY_TEST_DEVICE") ?? "cpu").orFail("a device")
+    for path in (os.env("DOVY_TEST_MODULES") ?? "").split(":") {
+        let file = on.load(path).orFail(path)
+        let x = on.upload<f32>([1.0, 2.0, 3.0, 4.0]).orFail("x")
+        let y = on.upload<f32>([10.0, 20.0, 30.0, 40.0]).orFail("y")
+        // Twice: the second launch finds the kernel made, and follows the first.
+        for a in [f32(2.0), f32(0.5)] {
+            use args = Args()
+            args.value(a)
+            if on.backend == Backend.Metal {
+                args.buffer(x.slice)
+                args.buffer(y.slice)
+            } else {
+                args.slice(x.slice)
+                args.slice(y.slice)
+            }
+            file.launch("axpy", args, blocks = 2, block = 2).orFail("launch")
+        }
+        print("${y.download().orFail("y")}")
+        use none = Args()
+        print("no such kernel: ${file.launch("missing", none, blocks = 1, block = 1) is Err}, no blocks: ${file.launch("axpy", none, blocks = 0, block = 1) is Err}")
+    }
+    for wrong in ["none.metal", "none.ptx", "none.hsaco", "none.txt", "none"] {
+        print("$wrong refused: ${on.load(wrong) is Err}")
+    }
+}

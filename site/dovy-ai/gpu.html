@@ -176,6 +176,22 @@ fun main() {
 reference hopper
 42</div></div>
 <p><code>Device.planned</code> makes a device that answers but runs nothing, to test the choice on a machine without it.</p>
+<h2 id="kernels-from-a-vendors-tools">Kernels from a vendor's tools</h2>
+<p><code>dev.load(path)</code> takes a file of kernels written in the vendor's own language: a <code>.metal</code> source or a <code>.metallib</code> on Metal, a <code>.ptx</code>, <code>.cubin</code> or <code>.fatbin</code> on CUDA, a <code>.hsaco</code> on ROCm. A kernel is launched by its name, on the same buffers as Dovy's:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Args, Device, GpuError}
+
+fun main(): Result&lt;Unit, GpuError&gt; {
+    let dev = Device.openMetal()?
+    let x = dev.upload&lt;f32&gt;([1.0, 2.0, 3.0, 4.0])?
+    let kernels = dev.load("kernels/scale.metal")?
+    use args = Args()
+    args.value(f32(0.5))                         // a scalar
+    args.buffer(x.slice)                         // the address of a buffer
+    kernels.launch("scale", args, blocks = 1, block = 4)?
+    print(x.download()?)
+    Ok(Unit)
+}</code></pre></div>
+<p>The arguments are bound in the order the kernel declares them. Nothing checks them against the kernel, and nothing keeps it within its buffers: a <code>@Kernel</code> does both.</p>
 <h2 id="mathematical-functions-in-kernels">Mathematical functions in kernels</h2>
 <p>A kernel calls the mathematical functions of <code>f32</code> and <code>f64</code> as any code does: <code>exp</code>, <code>log</code>, <code>tanh</code>, <code>pow</code>, <code>erf</code>, <code>atan2</code>, <code>floor</code> and the others the C library has, but <code>gamma</code> and <code>lnGamma</code>.</p>
 <details class="more"><summary>Read more</summary>
@@ -317,6 +333,7 @@ reference twiceHopper
 <li><a href="#how-it-is-built">How it is built</a></li>
 <li><a href="#targets">Targets</a></li>
 <li><a href="#choosing-code-for-the-device">Choosing code for the device</a></li>
+<li><a href="#kernels-from-a-vendors-tools">Kernels from a vendor's tools</a></li>
 <li><a href="#mathematical-functions-in-kernels">Mathematical functions in kernels</a></li>
 <li><a href="#the-packages-own-kernels">The package's own kernels</a></li>
 <li><a href="#shared-memory-and-barriers">Shared memory and barriers</a></li>

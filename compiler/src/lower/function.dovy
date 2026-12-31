@@ -2243,6 +2243,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         // A trait member called on a trait type goes through the table.
         var dynSlot = -1
+        var lentSlot = false
         if l.hir.funcs[f].kind == FuncKind.Member {
             let g = l.hir.traits[l.hir.funcs[f].owner].generics.count
             if g < targs.count and targs[g].kind == TypeKind.Dyn {
@@ -2250,6 +2251,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 if dynSlot < 0 {
                     return unported("a member the trait type does not reach")
                 }
+                lentSlot = not l.lentSlot(f, targs[0..<g]).from.isEmpty
             }
         }
         if l.hir.funcs[f].kind == FuncKind.Member and dynSlot < 0 {
@@ -2519,7 +2521,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if lent {
             return resultOf(dest)
         }
-        let v = own(resultOf(dest), retTy)
+        // The entries of the table count no reference for what they give
+        // (`lentSlot`): this caller keeps it, and counts.
+        let v = if lentSlot then pin(resultOf(dest), retTy) else own(resultOf(dest), retTy)
         let wanted = boxedAs
         if wanted != null {
             return self.boxVal(v, retTy, wanted)

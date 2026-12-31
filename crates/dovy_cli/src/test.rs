@@ -61,6 +61,11 @@ pub struct TestArgs {
     /// no operating system (chapter 23.8), instead of that of `dovy.toml`.
     #[arg(long, value_name = "NAME")]
     pub chip: Option<String>,
+    /// Run the tests once on each of these devices, such as
+    /// `cuda,metal,cpu`: the one `gpu.Device.best()` opens (chapter 27.7). A
+    /// device this machine does not have is said to be skipped.
+    #[arg(long, value_name = "DEVICE[,DEVICE]", conflicts_with_all = ["no_run", "watch", "doc", "coverage", "coverage_min"])]
+    pub device: Option<String>,
     /// Build the test runner and stop: its path is printed.
     #[arg(long)]
     pub no_run: bool,
@@ -143,6 +148,7 @@ pub fn bench(args: &BenchArgs, offline: bool) -> Result<ExitCode, Failure> {
         changed: false,
         coverage: false,
         coverage_min: None,
+        device: None,
         doc: false,
         target: None,
         chip: None,
@@ -552,177 +558,250 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     if !crate::members::await_turn() {
         return Err(Failure::Reported);
     }
-    let tree = (args.format == Format::Teamcity).then(|| Tree::start(&unit, &tests, &to_run, &ignored));
-    let started = std::time::Instant::now();
-    let keys_file = out_dir.join("coverage.keys");
-    // What a process covered, the first of the run and those after it.
-    let keys_of =
-        |turn: usize| if turn == 0 { keys_file.clone() } else { keys_file.with_extension(format!("keys{turn}")) };
-    let mut start = |turn: usize, done: &[usize]| {
-        let _ = std::fs::remove_file(keys_of(turn));
-        let mut command = match through.split_first() {
-            Some((program, arguments)) => {
-                let mut c = std::process::Command::new(program);
-                c.args(arguments).arg(&exe);
-                c
-            }
-            None => std::process::Command::new(&exe),
-        };
-        if coverage {
-            command.env("DOVY_COVERAGE_OUT", keys_of(turn));
-        }
-        if args.update_goldens {
-            command.env("DOVY_UPDATE_GOLDENS", "1");
-        }
-        if args.update_snapshots {
-            command.env("DOVY_UPDATE_SNAPSHOTS", "1");
-        }
-        if through.is_empty() {
-            command.env(testrun::QUIT_ENDS, "1");
-        }
-        command.env(testrun::DONE, done.iter().map(usize::to_string).collect::<Vec<_>>().join(" "));
-        command
-            .current_dir(&root)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::inherit())
-            .spawn()
-            .map_err(|e| match through.first() {
-                Some(program) => format!("cannot run {program}, which runs the tests built for another target: {e}"),
-                None => format!("cannot run {}: {e}", exe.display()),
-            })
-    };
-    // Read the results as the tests end, so a test tree fills in live.
-    let mut pending = String::new();
-    let mut line = |text: &str| {
-        let Some(tree) = &tree else { return };
-        let bare = text.trim_end_matches(['\n', '\r']);
-        if pending.is_empty() && bare.starts_with(&format!("{MARK}begin ")) {
-            return;
-        }
-        if bare.starts_with(MARK) || !pending.is_empty() {
-            pending.push_str(text);
-            let done = bare.starts_with(&format!("{MARK}pass ")) || bare == format!("{MARK}end");
-            if done {
-                for r in read_results(&pending) {
-                    tree.result(&unit, &tests, &r);
+    // One run, on the device named or on the one the program chooses.
+    let run_on = |device: Option<&str>| -> Result<bool, Failure> {
+        let tree = (args.format == Format::Teamcity).then(|| Tree::start(&unit, &tests, &to_run, &ignored));
+        let started = std::time::Instant::now();
+        let keys_file = out_dir.join("coverage.keys");
+        // What a process covered, the first of the run and those after it.
+        let keys_of =
+            |turn: usize| if turn == 0 { keys_file.clone() } else { keys_file.with_extension(format!("keys{turn}")) };
+        let mut start = |turn: usize, done: &[usize]| {
+            let _ = std::fs::remove_file(keys_of(turn));
+            let mut command = match through.split_first() {
+                Some((program, arguments)) => {
+                    let mut c = std::process::Command::new(program);
+                    c.args(arguments).arg(&exe);
+                    c
                 }
-                pending.clear();
+                None => std::process::Command::new(&exe),
+            };
+            if coverage {
+                command.env("DOVY_COVERAGE_OUT", keys_of(turn));
             }
-        } else {
-            tree.output(text);
+            if args.update_goldens {
+                command.env("DOVY_UPDATE_GOLDENS", "1");
+            }
+            if args.update_snapshots {
+                command.env("DOVY_UPDATE_SNAPSHOTS", "1");
+            }
+            if let Some(device) = device {
+                command.env("DOVY_DEVICE", device);
+            }
+            if through.is_empty() {
+                command.env(testrun::QUIT_ENDS, "1");
+            }
+            command.env(testrun::DONE, done.iter().map(usize::to_string).collect::<Vec<_>>().join(" "));
+            command
+                .current_dir(&root)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::inherit())
+                .spawn()
+                .map_err(|e| match through.first() {
+                    Some(program) => {
+                        format!("cannot run {program}, which runs the tests built for another target: {e}")
+                    }
+                    None => format!("cannot run {}: {e}", exe.display()),
+                })
+        };
+        // Read the results as the tests end, so a test tree fills in live.
+        let mut pending = String::new();
+        let mut line = |text: &str| {
+            let Some(tree) = &tree else { return };
+            let bare = text.trim_end_matches(['\n', '\r']);
+            if pending.is_empty() && bare.starts_with(&format!("{MARK}begin ")) {
+                return;
+            }
+            if bare.starts_with(MARK) || !pending.is_empty() {
+                pending.push_str(text);
+                let done = bare.starts_with(&format!("{MARK}pass ")) || bare == format!("{MARK}end");
+                if done {
+                    for r in read_results(&pending) {
+                        tree.result(&unit, &tests, &r);
+                    }
+                    pending.clear();
+                }
+            } else {
+                tree.output(text);
+            }
+        };
+        let nanos = |n: i64| std::time::Duration::from_nanos(n.max(0) as u64);
+        let watch = testrun::Watch {
+            limit: &|k| tests.get(k).map_or(std::time::Duration::MAX, |t| nanos(t.timeout_nanos.unwrap_or(timeout))),
+            grace: nanos(unit.test_grace),
+            direct: through.is_empty(),
+            again: !args.fail_fast,
+        };
+        let watched = testrun::run(&to_run, &watch, &mut start, &mut line)?;
+        let stdout = &watched.stdout;
+        let elapsed = started.elapsed();
+        let results = read_results(stdout);
+        if let Some(tree) = &tree {
+            tree.finish(&unit, &tests, &to_run, &results);
         }
-    };
-    let nanos = |n: i64| std::time::Duration::from_nanos(n.max(0) as u64);
-    let watch = testrun::Watch {
-        limit: &|k| tests.get(k).map_or(std::time::Duration::MAX, |t| nanos(t.timeout_nanos.unwrap_or(timeout))),
-        grace: nanos(unit.test_grace),
-        direct: through.is_empty(),
-        again: !args.fail_fast,
-    };
-    let watched = testrun::run(&to_run, &watch, &mut start, &mut line)?;
-    let stdout = &watched.stdout;
-    let elapsed = started.elapsed();
-    let results = read_results(stdout);
-    if let Some(tree) = &tree {
-        tree.finish(&unit, &tests, &to_run, &results);
-    }
 
-    let mut failed = Vec::new();
-    let mut passed = 0;
-    for r in &results {
-        if r.passed {
-            passed += 1;
-        } else {
-            failed.push(r);
+        let mut failed = Vec::new();
+        let mut passed = 0;
+        for r in &results {
+            if r.passed {
+                passed += 1;
+            } else {
+                failed.push(r);
+            }
         }
-    }
-    let ran: Vec<usize> = results.iter().map(|r| r.k).collect();
-    let not_run: Vec<usize> = to_run.iter().copied().filter(|k| !ran.contains(k)).collect();
-    // A runner that ends well without running every test did not run
-    // them: another target's runner program that is not one, for example.
-    let unfinished = !not_run.is_empty() && (failed.is_empty() || !args.fail_fast);
-    // A process ended for a test that did not stop is that test's failure.
-    let well = watched.status.is_none_or(|s| s.success());
-    let crashed = !well && !args.fail_fast || (!well && failed.is_empty()) || unfinished;
+        let ran: Vec<usize> = results.iter().map(|r| r.k).collect();
+        let not_run: Vec<usize> = to_run.iter().copied().filter(|k| !ran.contains(k)).collect();
+        // A runner that ends well without running every test did not run
+        // them: another target's runner program that is not one, for example.
+        let unfinished = !not_run.is_empty() && (failed.is_empty() || !args.fail_fast);
+        // A process ended for a test that did not stop is that test's failure.
+        let well = watched.status.is_none_or(|s| s.success());
+        let crashed = !well && !args.fail_fast || (!well && failed.is_empty()) || unfinished;
 
-    let other = test_output(stdout);
-    for r in &failed {
-        let t = &tests[r.k];
-        let file = &unit.files[t.file].display;
-        eprintln!("\nFAIL test \"{}\" ({file}, {} ms)", t.name, r.ms);
-        for line in r.message.lines() {
-            eprintln!("  {line}");
-        }
-    }
-    // `DOVY_TEST_SLOWEST=n`: the n slowest tests, to see where the time
-    // of a run goes on a slow machine.
-    if let Some(n) = std::env::var("DOVY_TEST_SLOWEST").ok().and_then(|v| v.parse::<usize>().ok()) {
-        let mut by_time: Vec<_> = results.iter().collect();
-        by_time.sort_by_key(|r| std::cmp::Reverse(r.ms));
-        for r in by_time.into_iter().take(n) {
+        let other = test_output(stdout);
+        for r in &failed {
             let t = &tests[r.k];
-            eprintln!("slow: {} ms  \"{}\" ({})", r.ms, t.name, unit.files[t.file].display);
-        }
-    }
-    if (!failed.is_empty() || crashed) && !other.trim().is_empty() {
-        eprintln!("\noutput of the tests:\n{other}");
-    }
-    if crashed && !not_run.is_empty() {
-        let names: Vec<String> = not_run.iter().map(|k| format!("\"{}\"", tests[*k].name)).collect();
-        let how = watched.status.map_or("it was ended".to_string(), |s| s.to_string());
-        eprintln!("\nthe test runner stopped ({how}) before finishing: {}", names.join(", "));
-    }
-    let mut checked = true;
-    if args.bench {
-        let (tables, results) = bench_table(stdout, &tests, &unit);
-        let (changes, passes) = args.against.finish(&root, before.as_deref(), &results)?;
-        print!("{tables}{changes}");
-        checked = passes;
-    }
-    // Tests and benchmarks are counted apart: the others are not filtered out.
-    let skipped = tests.iter().filter(|t| t.bench == args.bench).count() - selected.len();
-    let mut summary = format!("{passed} passed, {} failed", failed.len());
-    if !ignored.is_empty() {
-        write!(summary, ", {} ignored", ignored.len()).unwrap();
-    }
-    if skipped > 0 {
-        write!(summary, ", {skipped} filtered out").unwrap();
-    }
-    if args.fail_fast && !not_run.is_empty() && !crashed {
-        write!(summary, ", {} not run after the first failure", not_run.len()).unwrap();
-    }
-    let verdict = if failed.is_empty() && !crashed { "ok" } else { "FAILED" };
-    let what = if args.bench { "bench" } else { "test" };
-    eprintln!("\n{what} result: {verdict}. {summary}; {:.2} s", elapsed.as_secs_f64());
-
-    let xml = junit(&unit, &tests, &results, &ignored, elapsed.as_secs_f64());
-    let _ = std::fs::write(out_dir.join("junit.xml"), xml);
-    let mut ok = verdict == "ok" && checked;
-    if coverage {
-        let keys: String =
-            (0..watched.turns).map(|t| std::fs::read_to_string(keys_of(t)).unwrap_or_default()).collect();
-        let mut seen = vec![std::collections::HashSet::new(); own.len()];
-        for (file, line) in crate::coverage::read_keys(&keys) {
-            if let Some(Some(i)) = measured.get(file as usize) {
-                let k = own.iter().position(|o| o == i).expect("a measured file is one of the project's own");
-                seen[k].insert(line);
+            let file = &unit.files[t.file].display;
+            eprintln!("\nFAIL test \"{}\" ({file}, {} ms)", t.name, r.ms);
+            for line in r.message.lines() {
+                eprintln!("  {line}");
             }
         }
-        let files: Vec<crate::coverage::Measured<'_>> = own
-            .iter()
-            .map(|i| crate::coverage::Measured { display: &unit.files[*i].display, text: &unit.files[*i].text })
-            .collect();
-        let c = crate::coverage::measure(&files, &seen);
-        eprint!("\n{}", c.text);
-        let _ = std::fs::write(out_dir.join("lcov.info"), &c.lcov);
-        if let Some(min) = args.coverage_min
-            && c.percent < min
-        {
-            eprintln!("coverage {:.1}% is below the minimum of {min}%", c.percent);
-            ok = false;
+        // `DOVY_TEST_SLOWEST=n`: the n slowest tests, to see where the time
+        // of a run goes on a slow machine.
+        if let Some(n) = std::env::var("DOVY_TEST_SLOWEST").ok().and_then(|v| v.parse::<usize>().ok()) {
+            let mut by_time: Vec<_> = results.iter().collect();
+            by_time.sort_by_key(|r| std::cmp::Reverse(r.ms));
+            for r in by_time.into_iter().take(n) {
+                let t = &tests[r.k];
+                eprintln!("slow: {} ms  \"{}\" ({})", r.ms, t.name, unit.files[t.file].display);
+            }
         }
+        if (!failed.is_empty() || crashed) && !other.trim().is_empty() {
+            eprintln!("\noutput of the tests:\n{other}");
+        }
+        if crashed && !not_run.is_empty() {
+            let names: Vec<String> = not_run.iter().map(|k| format!("\"{}\"", tests[*k].name)).collect();
+            let how = watched.status.map_or("it was ended".to_string(), |s| s.to_string());
+            eprintln!("\nthe test runner stopped ({how}) before finishing: {}", names.join(", "));
+        }
+        let mut checked = true;
+        if args.bench {
+            let (tables, results) = bench_table(stdout, &tests, &unit);
+            let (changes, passes) = args.against.finish(&root, before.as_deref(), &results)?;
+            print!("{tables}{changes}");
+            checked = passes;
+        }
+        // Tests and benchmarks are counted apart: the others are not filtered out.
+        let skipped = tests.iter().filter(|t| t.bench == args.bench).count() - selected.len();
+        let mut summary = format!("{passed} passed, {} failed", failed.len());
+        if !ignored.is_empty() {
+            write!(summary, ", {} ignored", ignored.len()).unwrap();
+        }
+        if skipped > 0 {
+            write!(summary, ", {skipped} filtered out").unwrap();
+        }
+        if args.fail_fast && !not_run.is_empty() && !crashed {
+            write!(summary, ", {} not run after the first failure", not_run.len()).unwrap();
+        }
+        let verdict = if failed.is_empty() && !crashed { "ok" } else { "FAILED" };
+        let what = if args.bench { "bench" } else { "test" };
+        eprintln!("\n{what} result: {verdict}. {summary}; {:.2} s", elapsed.as_secs_f64());
+
+        let xml = junit(&unit, &tests, &results, &ignored, elapsed.as_secs_f64());
+        let report = device.map_or("junit.xml".to_string(), |d| format!("junit-{}.xml", d.replace([':', '/'], "-")));
+        let _ = std::fs::write(out_dir.join(report), xml);
+        let mut ok = verdict == "ok" && checked;
+        if coverage {
+            let keys: String =
+                (0..watched.turns).map(|t| std::fs::read_to_string(keys_of(t)).unwrap_or_default()).collect();
+            let mut seen = vec![std::collections::HashSet::new(); own.len()];
+            for (file, line) in crate::coverage::read_keys(&keys) {
+                if let Some(Some(i)) = measured.get(file as usize) {
+                    let k = own.iter().position(|o| o == i).expect("a measured file is one of the project's own");
+                    seen[k].insert(line);
+                }
+            }
+            let files: Vec<crate::coverage::Measured<'_>> = own
+                .iter()
+                .map(|i| crate::coverage::Measured { display: &unit.files[*i].display, text: &unit.files[*i].text })
+                .collect();
+            let c = crate::coverage::measure(&files, &seen);
+            eprint!("\n{}", c.text);
+            let _ = std::fs::write(out_dir.join("lcov.info"), &c.lcov);
+            if let Some(min) = args.coverage_min
+                && c.percent < min
+            {
+                eprintln!("coverage {:.1}% is below the minimum of {min}%", c.percent);
+                ok = false;
+            }
+        }
+        Ok(ok)
+    };
+    let Some(devices) = &args.device else {
+        return Ok(if run_on(None)? { ExitCode::SUCCESS } else { ExitCode::from(1) });
+    };
+    let (mut ran, mut ok) = (0, true);
+    for device in devices.split(',').map(str::trim).filter(|d| !d.is_empty()) {
+        if let Some(why) = device_missing(device)? {
+            eprintln!("\nskipped on {device}: {why}");
+            continue;
+        }
+        eprintln!("\non {device}:");
+        ran += 1;
+        ok &= run_on(Some(device))?;
     }
-    Ok(if ok { ExitCode::SUCCESS } else { ExitCode::from(1) })
+    if ran == 0 {
+        eprintln!("\ntest result: FAILED. No device of `--device {devices}` is on this machine: no test ran");
+    }
+    Ok(if ok && ran > 0 { ExitCode::SUCCESS } else { ExitCode::from(1) })
+}
+
+/// Why this machine has no device `name`, a backend or one of its GPUs
+/// (`cuda:1`), as far as its driver's library says; the program tells the rest
+/// when it opens it.
+fn device_missing(name: &str) -> Result<Option<String>, Failure> {
+    let backend = name.split(':').next().unwrap_or(name);
+    let named = |var: &str, files: &[&str]| -> bool {
+        match std::env::var(var) {
+            Ok(file) if !file.is_empty() => loads(&file),
+            _ => files.iter().any(|f| loads(f)),
+        }
+    };
+    let there = match backend {
+        "cpu" => true,
+        "metal" => {
+            cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                || std::env::var("DOVY_METAL_LIBRARY").is_ok_and(|f| !f.is_empty())
+        }
+        "cuda" => named("DOVY_CUDA_LIBRARY", &["libcuda.so.1", "libcuda.so"]),
+        "rocm" => named("DOVY_HIP_LIBRARY", &["libamdhip64.so.6", "libamdhip64.so"]),
+        "vulkan" => loads("libvulkan.so.1") || loads("libvulkan.so"),
+        _ => {
+            return Err(format!("`--device` takes `cuda`, `rocm`, `metal`, `vulkan` and `cpu`, not `{name}`").into());
+        }
+    };
+    Ok((!there).then(|| match backend {
+        "metal" => "it needs a Mac with Apple silicon".to_string(),
+        "cuda" => "libcuda, the CUDA driver, is not installed".to_string(),
+        "rocm" => "libamdhip64, ROCm's HIP, is not installed".to_string(),
+        _ => "libvulkan, the Vulkan loader, is not installed".to_string(),
+    }))
+}
+
+/// Whether the library `file` loads here.
+#[cfg(unix)]
+fn loads(file: &str) -> bool {
+    let Ok(file) = std::ffi::CString::new(file) else { return false };
+    // SAFETY: a NUL-terminated name; what the library does when it loads is
+    // what it does in the tests that are about to use it.
+    !unsafe { libc::dlopen(file.as_ptr(), libc::RTLD_NOW) }.is_null()
+}
+
+/// The `gpu` package opens these drivers on Linux and macOS only.
+#[cfg(not(unix))]
+fn loads(_: &str) -> bool {
+    false
 }
 
 /// The results of `dovy bench`, from the runner's `\x01bench K` lines and

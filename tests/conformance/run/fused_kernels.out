@@ -8,4 +8,11 @@ true
 exp and tanh as tensor's: true
 log within 1 ulp: true, log1p within 3: true
 [-inf, NaN, 0, inf, NaN] [0, -inf, 0.6931472, inf, -0.6931472]
+sin within 1 ulp: true, cos: true, over true
+beyond: true true true, the others the same: true, -0
+[NaN, NaN, NaN, 0] [NaN, NaN, NaN, 1]
+[1.3754, -2.1163, 99.1379]
+[0.8776, -0.4794, 0.715] [0.4794, 0.8776, 4.9486]
+beyond: true 1
+[0, 1, -1, 2] true [0, 2, -2, 4] [2, 2]
 0
