@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The text of a large builder takes the builder's memory (17.4). The
+// builder goes on as if it were a copy, and no text made before changes.
+
+fun filled(n: Int): StringBuilder {
+    let sb = StringBuilder()
+    for i in 0..<n {
+        sb.append("line $i\n")
+    }
+    return sb
+}
+
+fun hash(s: String): Int {
+    var h = 7
+    for i in 0..<s.byteCount {
+        h = (h * 31 + Int(s.byteAt(i))) % 1000000007
+    }
+    return h
+}
+
+fun main() {
+    // Sizes on both sides of what is taken.
+    for n in [0, 1, 1000, 6000, 7000, 50000] {
+        let sb = filled(n)
+        let first = sb.build()
+        let mark = hash(first)
+        let twice = sb.build()
+        print("$n ${first.byteCount} ${sb.byteCount} ${first == twice} $mark")
+
+        // More after the text was made, in each way there is.
+        sb.append("")
+        sb.appendChar('é')
+        sb.append("$n")
+        sb.append(first.slice(StrIndex(0), StrIndex(min(3, first.byteCount))))
+        let more = sb.build()
+        print(
+            "${more.byteCount - first.byteCount} ${more.startsWith(first)} ${hash(first) == mark} ${twice == first}",
+        )
+        print(more.slice(StrIndex(first.byteCount)))
+    }
+
+    // Cleared, and used again, while the text before is kept.
+    let sb = filled(20000)
+    var kept: List<String> = []
+    for turn in 0..<3 {
+        kept.add(sb.build())
+        sb.clear()
+        print("${sb.byteCount} [${sb.build()}]")
+        for i in 0..<20000 {
+            sb.append("turn $turn $i;")
+        }
+    }
+    kept.add(sb.build())
+    print(kept.map { hash(it) })
+
+    // Much room and little text.
+    let wide = StringBuilder(capacity = 1000000)
+    for i in 0..<9000 {
+        wide.append("12345678")
+    }
+    let some = wide.build()
+    wide.append("9")
+    print("${some.byteCount} ${wide.build().byteCount} ${hash(some) == hash(wide.build().dropLast(1))}")
+
+    // A text made longer in place leaves the builder's as it was.
+    let base = filled(9000)
+    var grown = base.build()
+    let size = grown.byteCount
+    grown += "x"
+    base.append("y")
+    print("${grown.byteCount - size} ${base.byteCount - size} ${grown.endsWith("x")} ${base.build().endsWith("y")}")
+}

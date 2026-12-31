@@ -790,6 +790,21 @@ pub extern "C" fn dovy_rt_append_text(at: W, s: W, from: i64, until: i64) {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_take_text(out: W, at: W) {
+    // SAFETY: the list's variable; its block, null when it never held a
+    // byte, has its length in its head.
+    unsafe {
+        let block = *(at as usize as *const W);
+        if block == 0 {
+            return dovy_rt_str_from_bytes(out, 0, 0);
+        }
+        dovy_rt_str_from_bytes(out, block + LIST_HEAD as W, list(block).len as i64);
+        dovy_rt_list_reserve(at, 1 << 63 | 1, 0, 0, 0);
+        list(*(at as usize as *const W)).len = 0;
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_append_int(at: W, v: i64) {
     let mut buf = [0u8; 21];
     let from = text::decimal(v.unsigned_abs(), v < 0, &mut buf);

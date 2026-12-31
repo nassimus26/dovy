@@ -1405,6 +1405,40 @@ pub unsafe extern "C" fn dovy_rt_append_text(slot: *mut *mut u8, s: *const Str, 
     }
 }
 
+/// The text of the bytes of the `List<u8>` whose variable is at `slot`,
+/// which holds none afterwards: `StringBuilder.build()` of a large text. The
+/// string takes the list's block, its bytes moved up by what a list's head
+/// is longer than a string's, when nothing else holds it and the text is
+/// most of what it has room for: memory never written costs none.
+///
+/// # Safety
+/// `slot` must hold a list of bytes, which are UTF-8, and `out` be a
+/// writable string slot apart from it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_take_text(out: *mut Str, slot: *mut *mut u8) {
+    const STRING_HEAD: usize = core::mem::size_of::<Header>();
+    // SAFETY: guaranteed by the caller: a block has its length and its room
+    // in its head, and a string of more than a word has the same header.
+    unsafe {
+        let block = *slot;
+        if block.is_null() {
+            return put(out, Str { ptr: core::ptr::null(), len: 0 });
+        }
+        let head = block.cast::<ListHead>();
+        let (len, cap) = ((*head).len, (*head).cap);
+        let alone = load(block.cast()) & (STRONG | WEAK | IMMORTAL | BUFFERED) == 1;
+        if alone && !record::on() && len > INLINE && cap / 2 <= len {
+            core::ptr::copy(block.add(LIST_HEAD), block.add(STRING_HEAD), len);
+            block.cast::<Header>().write(Header { count: 1 | ATOMIC, info: core::ptr::null() });
+            *slot = core::ptr::null_mut();
+            return put(out, Str { ptr: block.add(STRING_HEAD), len });
+        }
+        put(out, Str::piece(core::slice::from_raw_parts(block.add(LIST_HEAD), len), 0, len));
+        *slot = core::ptr::null_mut();
+        dovy_rt_release(block);
+    }
+}
+
 /// The most bytes of an integer's text: 19 digits and a sign.
 const LONGEST_INT: usize = 20;
 

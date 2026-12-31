@@ -2084,15 +2084,20 @@ impl<'a> Prover<'a> {
                 }
                 return Ok(true);
             }
-            R::ListReserve | R::AppendText | R::AppendInt => match vals[0] {
-                Av::Sym(b) => self.clobber(st, Region::Obj(b), 0, self.program.ptr_bytes),
-                Av::Ptr(r, off) => {
-                    let one = [RefSlot { offset: 0, kind: RcKind::Strong, guards: Vec::new() }];
-                    self.materialize(st, r, off, &one, born);
-                    self.replace_owned(st, r, off, &one, self.program.ptr_bytes, pos, born)?;
+            R::ListReserve | R::AppendText | R::AppendInt | R::TakeText => {
+                match vals[usize::from(rt == R::TakeText)] {
+                    Av::Sym(b) => self.clobber(st, Region::Obj(b), 0, self.program.ptr_bytes),
+                    Av::Ptr(r, off) => {
+                        let one = [RefSlot { offset: 0, kind: RcKind::Strong, guards: Vec::new() }];
+                        self.materialize(st, r, off, &one, born);
+                        self.replace_owned(st, r, off, &one, self.program.ptr_bytes, pos, born)?;
+                    }
+                    _ => return self.fail(pos, "makes a list unique without the address of its slot".into()),
                 }
-                _ => return self.fail(pos, "makes a list unique without the address of its slot".into()),
-            },
+                if rt == R::TakeText {
+                    string_out(self, st, vals[0]);
+                }
+            }
             // Borrowed, as what is read from a block is.
             R::WeakPeek => {
                 let d = dest.expect("the runtime function has a result");

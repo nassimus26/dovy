@@ -607,6 +607,17 @@ impl FnLower<'_, '_> {
                 });
                 Val::None
             }
+            // `bytes.__takeText()`: the bytes as a string, and none left
+            // (`StringBuilder.build`, 17.4).
+            "__takeText" => {
+                let out = self.temp(MTy::Agg(crate::STRING));
+                self.push(Stmt::Call {
+                    dest: None,
+                    callee: Callee::Runtime(RuntimeFn::TakeText),
+                    args: vec![Operand::Addr(out), slot],
+                });
+                at(out)
+            }
             // `bytes.__appendDigits(n)`: the digits of `n`, with no string
             // made of them (`StringBuilder.append("$n")`, 17.4).
             "__appendDigits" => {

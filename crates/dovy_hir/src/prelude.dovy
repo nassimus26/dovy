@@ -379,6 +379,10 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// list grows by no more than it takes.
     pub mut fun __appendDigits(n: Int): Unit = intrinsic()
 
+    /// On a `List<u8>` whose bytes are UTF-8: their text, with none left. The
+    /// text of a large list that nothing else holds takes its memory.
+    pub mut fun __takeText(): String = intrinsic()
+
     /// Writes the lanes of `v` to the elements from `start` (27.5). Fails
     /// unless all of them exist.
     pub mut fun store<N: Int>(start: Int, v: Simd<T, N>): Unit = intrinsic()
@@ -10919,17 +10923,31 @@ pub class ByteBuffer(capacity: Int = 0) {
 }
 
 /// Text made piece by piece in a loop (2.3): appends are amortized O(1),
-/// and `build()` copies the bytes once.
+/// and `build()` copies the bytes once at most.
 pub class StringBuilder(capacity: Int = 0) {
     var bytes: List<u8> = List()
 
+    // The text `build()` made of `bytes`, whose memory it took: one of them
+    // is always empty.
+    var made: String = ""
+
     /// How many bytes so far.
-    pub get byteCount: Int = bytes.count
+    pub get byteCount: Int = bytes.count + made.byteCount
+
+    // Before the first byte, or the first after `build()` took them.
+    fun start() {
+        if made.byteCount > 0 {
+            bytes.__appendString(made)
+            made = ""
+        } else if capacity > 0 {
+            bytes.reserve(capacity)
+        }
+    }
 
     @Inline
     pub fun append(text: String): StringBuilder {
-        if bytes.count == 0 and capacity > 0 {
-            bytes.reserve(capacity)
+        if bytes.count == 0 and (capacity > 0 or made.byteCount > 0) {
+            start()
         }
         bytes.__appendString(text)
         return self
@@ -10938,8 +10956,8 @@ pub class StringBuilder(capacity: Int = 0) {
     /// `append("$n")`, the digits written where they go: the compiler writes
     /// that call so (17.4).
     pub fun __appendInt(n: Int): StringBuilder {
-        if bytes.count == 0 and capacity > 0 {
-            bytes.reserve(capacity)
+        if bytes.count == 0 and (capacity > 0 or made.byteCount > 0) {
+            start()
         }
         bytes.__appendDigits(n)
         return self
@@ -10953,8 +10971,8 @@ pub class StringBuilder(capacity: Int = 0) {
             __onBoundary(text, from.byte) and __onBoundary(text, end) and from.byte <= end,
             "slice ${from.byte}..<$end is not on character boundaries of a ${text.byteCount}-byte string",
         )
-        if bytes.count == 0 and capacity > 0 {
-            bytes.reserve(capacity)
+        if bytes.count == 0 and (capacity > 0 or made.byteCount > 0) {
+            start()
         }
         bytes.__appendStringPart(text, from.byte, end)
         return self
@@ -10964,6 +10982,9 @@ pub class StringBuilder(capacity: Int = 0) {
     pub fun __appendSliceToEnd(text: String, from: StrIndex): StringBuilder = __appendSlice(text, from, null)
 
     pub fun appendChar(c: Char): StringBuilder {
+        if bytes.count == 0 and (capacity > 0 or made.byteCount > 0) {
+            start()
+        }
         let v = Int(c)
         if v < 0x80 {
             bytes.add(u8(v))
@@ -10988,9 +11009,21 @@ pub class StringBuilder(capacity: Int = 0) {
 
     pub fun clear() {
         bytes.clear()
+        if made.byteCount > 0 {
+            bytes.reserve(made.byteCount)
+            made = ""
+        }
     }
 
-    pub fun build(): String = __string(bytes)
+    /// The text so far. That of a small builder is copied. That of a large
+    /// one takes the builder's memory, and is copied back only if more is
+    /// appended.
+    pub fun build(): String {
+        if bytes.count >= 65536 {
+            made = bytes.__takeText()
+        }
+        return if made.byteCount > 0 { made } else { __string(bytes) }
+    }
 
     pub fun show(): String = build()
 }

@@ -18,7 +18,7 @@ import check.{S_LET, S_EXPR, S_USE}
 import hir.{AdtKind, FuncKind, FuncDef}
 import types.{Type, TypeKind}
 import mir.{BinOp, Callee, Const, Inline, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind}
-import mir.{localPlace, runtimeSymbol, hexOf, littleHex, LIST_LEN, LIST_ELEMS}
+import mir.{localPlace, runtimeSymbol, hexOf, littleHex, STRING_LAYOUT, LIST_LEN, LIST_ELEMS}
 
 // The bits of a block's count that say how many hold it.
 const LIST_UNIQUE_MASK: Int = -4035225266123964417
@@ -1769,6 +1769,10 @@ extend FnLower {
             let from = if part then Operand.Copy(params[1]) else intOp(0, MTy.I64)
             let until = Operand.Copy(if part then params[2] else text.field(l.program.ptrBytes, MTy.I64))
             push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.AppendText)), [slot, Operand.Addr(text), from, until]))
+        } else if name == "__takeText" {
+            let out = temp(MTy.Agg(STRING_LAYOUT))
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.TakeText)), [Operand.Addr(out), slot]))
+            result = at(out)
         } else if name == "__appendDigits" {
             push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.AppendInt)), [slot, Operand.Copy(params[0])]))
         } else if name == "__appendQuoted" or name == "__appendInt" {
