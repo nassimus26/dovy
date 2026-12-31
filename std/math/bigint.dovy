@@ -855,18 +855,21 @@ fun subLanes(a: List<Int>, b: List<Int>, out: inout List<Int>): Int {
 // The magnitude times a small number up to 10^9. Each product is split into
 // its two limbs by itself: only a carry of 0 or 1 waits for the limb below.
 internal fun bigMulSmall(a: List<Int>, m: Int): List<Int> {
-    var out = List<Int>.withCapacity(a.count + 1)
+    let n = a.count
+    var out = List<Int>.withCapacity(n + 1)
+    out.__addUnset(n + 1, 0)
     var above = 0
-    for limb in a {
-        let t = limb * m
+    for i in 0..<n {
+        let t = a[i] * m
         let high = t / BASE
         let s = t - high * BASE + above
         let over = s >= BASE
-        out.add(if over { s - BASE } else { s })
+        out[i] = if over { s - BASE } else { s }
         above = if over { high + 1 } else { high }
     }
-    if above > 0 {
-        out.add(above)
+    out[n] = above
+    if above == 0 {
+        _ = out.removeLast()
     }
     return out
 }
@@ -910,10 +913,10 @@ fun bigMulColumns(a: List<Int>, b: List<Int>): List<Int> {
     return out
 }
 
-// The product of `a` and `b`, which has at most `ROWS` limbs: sixteen limbs
-// of `b` at a time are multiplied by all of `a`, four columns at once.
-// Sixteen products of two limbs and 2^40 fit a `u64`; what a column holds
-// above its low 40 bits is then added up apart, and the end carries.
+// The product of `a` and `b`, which has at most `ROWS` limbs: eight limbs
+// of `b` at a time are multiplied by all of `a`, four columns at once. Eight
+// products of two limbs and 2^40 fit an `Int`; what a column holds above its
+// low 40 bits is then added up apart, and the end carries.
 fun bigMulRows(a: List<Int>, b: List<Int>): List<Int> {
     let na = a.count
     let nb = b.count
@@ -1537,17 +1540,13 @@ fun bigDivRows(a: List<Int>, b: List<Int>): (List<Int>, List<Int>) {
         // What is left, in units of the limb at `j + n - 1`: small, though
         // its two columns may be large and of opposite signs.
         let at = (j + 4) / 4 * 4
-        let above = u[high + j + n + 2]
-        let next = u[j + n + 2] + above * 511627776
-        let carried = next / BASE
         let head =
             columnOf(u, high, j + n + 4).wrappingMul(BASE).wrappingAdd(columnOf(u, high, j + n + 3))
-        let left = (
-            f64(
-                head.wrappingAdd(carried).wrappingAdd(above * 1099),
-            ) * 1000000000.0 + f64(next - carried * BASE)
-        ) * 1000000000.0 + f64(u[j + n + 1]) + f64(u[high + j + n + 1]) * 1099511627776.0
-        let estimate = left * inverse - 0.00001
+        let next = f64(u[j + n + 2]) + f64(u[high + j + n + 2]) * 1099511627776.0
+        let below = f64(u[j + n + 1]) + f64(u[high + j + n + 1]) * 1099511627776.0
+        let left = (f64(head) * 1000000000.0 + next) * 1000000000.0 + below
+        // A column holds up to 300 products, so rounding is below 0.0001.
+        let estimate = left * inverse - 0.0001
         let q = if estimate > 0.0 { Int(estimate.floor()) } else { 0 }
         u[j + n + 4] = 0
         u[high + j + n + 4] = 0
@@ -1957,6 +1956,8 @@ fun bigModPowOdd(base: BigInt, exponent: BigInt, modulus: BigInt): BigInt {
             w.store(fours + 20, Simd<Int, 4>.splat(m2))
             w.store(fours + 24, Simd<Int, 4>.splat(x3))
             w.store(fours + 28, Simd<Int, 4>.splat(m3))
+            // Read back, and masked in the loop, so that LLVM keeps them in
+            // registers and knows that they are below 2^32.
             let xs0: Simd<Int, 4> = Simd.load(w, fours + 0)
             let ms0: Simd<Int, 4> = Simd.load(w, fours + 4)
             let xs1: Simd<Int, 4> = Simd.load(w, fours + 8)

@@ -50,8 +50,7 @@ def programs(subject):
         return out
     if os.path.exists(f"{src}/main.go"):
         exe = os.path.join(work, f"{subject}_go")
-        what = "." if os.path.exists(f"{src}/go.mod") else "main.go"
-        run(["go", "build", "-o", exe, what], cwd=src, env={**os.environ, "GOAMD64": "v3"})
+        run(["go", "build", "-o", exe, "main.go"], cwd=src, env={**os.environ, "GOAMD64": "v3"})
         out.append(("Go", [exe]))
     if os.path.exists(f"{src}/reference.c"):
         exe = os.path.join(work, f"{subject}_c")
