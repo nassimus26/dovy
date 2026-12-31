@@ -173,7 +173,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     pub var gpuDrawn: Bool = false
     set gpuDrawn(v) {
         if v != field {
-            repaints += 1
+            needsPaint()
         }
         field = v
     }
@@ -191,17 +191,17 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     // Whether the last frame drawn holds a spinner, which turns with time.
     internal var spinning: Bool = false
     // When the pointer came over `hovered`, on the window's clock.
-    internal var hoverSince: Int = 0
+    internal var hoverSince: ClockTime = 0
     internal let lazies: Slab<LazyProps> = Slab<LazyProps>()
     // Lazy items being built, and the keyed slots made inside them, which
     // outlive their item's recycling (30.10).
     internal var lazyDepth: Int = 0
     // The window's clock in nanoseconds, the components with an animation
     // running, and the system's reduced-motion setting (animate.dovy).
-    pub var clock: Int = 0
+    pub var clock: ClockTime = 0
     // Today, and the clock when it was read (datepicker.dovy).
     internal var todayCache: (Int, Date)? = null
-    internal var animating: Set<Element> = []
+    internal var animating: Set<u32> = []
     pub var reducedMotion: Bool = false
     /// The system clipboard (30.1): a shell gives the platform's own; tests
     /// and windows without a shell keep one in memory.
@@ -303,6 +303,11 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             fail("a scope that was never made is written")
         }
         scopes[at] = sc
+    }
+
+    // The next frame is painted again.
+    internal fun needsPaint() {
+        repaints += 1
     }
 
     fun newScopeAt(id: u32, name: String, identity: u64, parent: u32): u32 {
@@ -1143,7 +1148,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal fun noticeWrites() {
         if tracker.writes != writesSeen {
             writesSeen = tracker.writes
-            repaints += 1
+            needsPaint()
         }
     }
 
@@ -1240,7 +1245,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     /// its type and size above it; null takes the highlight away.
     pub fun highlight(h: Handle?) {
         inspected = h
-        repaints += 1
+        needsPaint()
     }
 
     /// The element highlighted, as the inspector shows it.
@@ -1288,7 +1293,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             self.advance(d)
             toastList = toastList.filter { it.until > clock }
             if toastList.count != before or hovered != 0 or spinning {
-                repaints += 1
+                needsPaint()
             }
         }
     }
@@ -1299,7 +1304,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         if caretOn != on {
             caretOn = on
             if focusedEl != 0 and arena.kind(focusedEl) == K_FIELD {
-                repaints += 1
+                needsPaint()
             }
         }
     }

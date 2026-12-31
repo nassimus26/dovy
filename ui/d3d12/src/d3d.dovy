@@ -82,6 +82,8 @@ internal fun closeEvent(e: Ptr<Unit>?) {}
 internal type Com = Ptr<u8>
 
 // The address of method `index` in the table of `obj`, for `.cast<F?>()`.
+@Suppress("unproved-condition") // Checked: the place of a method is the caller's.
+@NoAlloc @NoSuspend
 internal fun method(obj: Com, index: Int): Ptr<u8> =
     unsafe { obj.cast<Ptr<u8>>().read().offset(index * 8) }
 
@@ -91,6 +93,7 @@ internal type FnU64 = @Convention(C) (Com) -> u64
 internal type FnPtrOf = @Convention(C) (Com) -> Ptr<u8>?
 
 // Lets go of a COM object.
+@NoAlloc @NoSuspend
 internal fun release(obj: Com?) {
     let o = obj ?? return
     let f = unsafe { method(o, 2).cast<FnRelease?>().read() } ?? return
@@ -100,6 +103,7 @@ internal fun release(obj: Com?) {
 }
 
 // A 16-byte GUID from its text form's parts.
+@Suppress("unproved-condition") // Checked: a place in the eight bytes.
 internal fun guid(a: u32, b: u32, c: u32, d: List<u8>): Raw {
     let r = Raw(16).u32At(0, a).u32At(4, b & 0xFFFF | ((c & 0xFFFF) << 16))
     for (i, x) in d.indexed() {
@@ -198,6 +202,7 @@ internal const TEXTURE_PITCH_ALIGNMENT: Int = 256
 internal class Raw(internal let size: Int) {
     internal let at: Ptr<u8> = unsafe { calloc(u64(max(size, 8)), 1) ?? fail("out of memory") }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun u32At(off: Int, v: u32): Raw {
         unsafe {
             at.offset(off).cast<u32>().write(v)
@@ -205,6 +210,8 @@ internal class Raw(internal let size: Int) {
         return self
     }
 
+    @Suppress("unproved-condition") // Checked: what Direct3D is given fits its 32 bits.
+    @NoAlloc @NoSuspend
     internal fun i32At(off: Int, v: Int): Raw {
         unsafe {
             at.offset(off).cast<i32>().write(i32(v))
@@ -212,6 +219,7 @@ internal class Raw(internal let size: Int) {
         return self
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun u16At(off: Int, v: u16): Raw {
         unsafe {
             at.offset(off).cast<u16>().write(v)
@@ -219,6 +227,7 @@ internal class Raw(internal let size: Int) {
         return self
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun u64At(off: Int, v: u64): Raw {
         unsafe {
             at.offset(off).cast<u64>().write(v)
@@ -226,6 +235,7 @@ internal class Raw(internal let size: Int) {
         return self
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun f32At(off: Int, v: f32): Raw {
         unsafe {
             at.offset(off).cast<f32>().write(v)
@@ -233,6 +243,7 @@ internal class Raw(internal let size: Int) {
         return self
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun ptrAt(off: Int, p: Ptr<u8>?): Raw {
         unsafe {
             at.offset(off).cast<Ptr<u8>?>().write(p)
@@ -240,12 +251,16 @@ internal class Raw(internal let size: Int) {
         return self
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun readU32(off: Int): u32 = unsafe { at.offset(off).cast<u32>().read() }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun readU64(off: Int): u64 = unsafe { at.offset(off).cast<u64>().read() }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun readPtr(off: Int): Ptr<u8>? = unsafe { at.offset(off).cast<Ptr<u8>?>().read() }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun release() {
         unsafe {
             free(at)
@@ -268,10 +283,12 @@ internal fun hex8(v: Int): String {
 }
 
 // Fails with the call's name unless it returned S_OK (or another success).
+@NoFail @NoSuspend
 internal fun check(call: String, hr: i32): Result<Unit, D3dError> =
     if Int(hr) >= 0 then Ok(()) else Err(D3dError(call, Int(hr) & 0xFFFFFFFF))
 
 // A NUL-ended copy of the ASCII text `s`, kept until released.
+@Suppress("unproved-condition") // Checked: the size of a text.
 internal fun cText(s: String): Raw {
     let r = Raw(s.byteCount + 1)
     unsafe {
@@ -316,11 +333,13 @@ internal type FnPP = @Convention(C) (Com, Ptr<u8>?) -> Ptr<u8>?
 
 
 // The bytes of a blob, and how many.
+@NoAlloc @NoSuspend
 internal fun blobAt(b: Com): Ptr<u8>? = unsafe {
     let m = method(b, BLOB_GET_BUFFER_POINTER).cast<FnPtrOf>().read()
     m(b)
 }
 
+@NoAlloc @NoSuspend
 internal fun blobSize(b: Com): u64 = unsafe {
     let m = method(b, BLOB_GET_BUFFER_SIZE).cast<FnU64>().read()
     m(b)

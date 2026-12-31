@@ -90,7 +90,7 @@ extend Window {
                 if over != hovered {
                     hovered = over
                     hoverSince = clock
-                    repaints += 1
+                    needsPaint()
                 }
                 if pressed != 0 {
                     if arena.kind(pressed) == K_FIELD {
@@ -129,7 +129,7 @@ extend Window {
                         scrollElementBy(c, dy)
                         buildNow()
                         // Rebuilt outside a frame: the shells draw again.
-                        repaints += 1
+                        needsPaint()
                         return
                     }
                     c = arena.parent(c)

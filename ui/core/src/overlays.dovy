@@ -179,13 +179,21 @@ pub fun MenuDivider(modifier: Modifier = Modifier.NONE, @CallSite site: Int = 0)
 pub fun toast(message: String, duration: Duration = 4s) {
     let w = currentWindow.get() ?? fail("`toast` is called outside a window")
     w.toastList.add(Toast(message, w.clock + duration.nanos))
-    w.repaints += 1
+    w.needsPaint()
 }
 
 internal value Toast(message: String, until: Int) {}
 
 /// Finds elements by their tooltip.
 pub fun byTooltip(text: String): Finder = Finder([Cond.Tooltip(text)])
+
+// Where the focus goes in a popup.
+internal enum Step {
+    First
+    Before
+    Next
+    Last
+}
 
 extend Window {
     /// The toasts shown now, oldest first.
@@ -325,7 +333,7 @@ extend Window {
     }
 
     // Moves focus among the items of the popup holding `e`.
-    internal fun moveInPopup(e: Element, by: Int) {
+    internal fun moveInPopup(e: Element, by: Step) {
         let pop = popupOf(e)
         let items = findIn(pop, Finder([Cond.RoleIs(Role.MenuItem)])).filter { isEnabled(it) }
         if items.isEmpty {
@@ -333,8 +341,13 @@ extend Window {
         }
         let i = items.indexOf(e) ?? 0
         let n = items.count
-        let to = if by == 0 then 0 else if by >= n then n - 1 else (i + by + n) % n
-        focusElement(items[to], true)
+        let to = match by {
+            Step.First  -> 0
+            Step.Last   -> n - 1
+            Step.Next   -> itemAfter(i, n)
+            Step.Before -> itemBefore(i, n)
+        }
+        focusElement(items[clamp(to, 0, n - 1)], true)
     }
 
     // The keys of a select, a menu button and a menu item.
@@ -365,10 +378,10 @@ extend Window {
         }
         if p.style == C_MENU_ITEM {
             match k {
-                Key.Down   -> moveInPopup(e, 1)
-                Key.Up     -> moveInPopup(e, -1)
-                Key.Home   -> moveInPopup(e, 0)
-                Key.End    -> moveInPopup(e, 1000000)
+                Key.Down   -> moveInPopup(e, Step.Next)
+                Key.Up     -> moveInPopup(e, Step.Before)
+                Key.Home   -> moveInPopup(e, Step.First)
+                Key.End    -> moveInPopup(e, Step.Last)
                 Key.Enter  -> activateControl(e)
                 Key.Space  -> activateControl(e)
                 Key.Escape -> {

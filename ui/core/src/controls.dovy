@@ -189,7 +189,26 @@ pub fun Link(
     p.onClick = onClick
 }
 
+// The item after `i` of `n`, and the one before it: round from the last to
+// the first and back.
+@NoFail @NoAlloc @NoSuspend
+internal fun itemAfter(i: Int, n: Int): Int
+    requires n >= 1
+    ensures 0 <= result and result < n
+{
+    return if i >= 0 and i < n - 1 then i + 1 else 0
+}
+
+@NoFail @NoAlloc @NoSuspend
+internal fun itemBefore(i: Int, n: Int): Int
+    requires n >= 1
+    ensures 0 <= result and result < n
+{
+    return if i >= 1 and i < n then i - 1 else n - 1
+}
+
 extend Window {
+    @NoAlloc @NoSuspend
     internal fun controlRole(e: Element): Role = match controls.get(arena.props(e)).style {
         C_SWITCH   -> Role.Switch
         C_SLIDER   -> Role.Slider
@@ -220,6 +239,7 @@ extend Window {
     }
 
     // Whether a control is on: a switch on, a radio or tab chosen.
+    @NoAlloc @NoSuspend
     internal fun controlChecked(e: Element): Bool? {
         let p = controls.get(arena.props(e))
         if p.style == C_SWITCH or p.style == C_CHIP {
@@ -232,6 +252,7 @@ extend Window {
     }
 
     // A slider's or a progress bar's value.
+    @NoAlloc @NoSuspend
     internal fun controlValue(e: Element): f64? {
         let p = controls.get(arena.props(e))
         if p.style == C_SLIDER {
@@ -273,14 +294,16 @@ extend Window {
         }
     }
 
-    internal fun siblingCount(e: Element): Int {
+    internal fun siblingCount(e: Element): Int
+        ensures result >= 1
+    {
         var n = 0
         for c in arena.children(arena.parent(e)) {
             if arena.kind(c) == K_CONTROL {
                 n += 1
             }
         }
-        return n
+        return max(1, n)
     }
 
     internal fun activateControl(e: Element) {
@@ -357,9 +380,9 @@ extend Window {
             let back = if rtl then Key.Right else Key.Left
             var to = -1
             if k == forward or (k == Key.Down and p.style == C_RADIO) {
-                to = (p.index + 1) % n
+                to = itemAfter(p.index, n)
             } else if k == back or (k == Key.Up and p.style == C_RADIO) {
-                to = (p.index + n - 1) % n
+                to = itemBefore(p.index, n)
             } else if k == Key.Home {
                 to = 0
             } else if k == Key.End {

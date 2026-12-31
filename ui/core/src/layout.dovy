@@ -16,7 +16,28 @@ internal class Wrapped(internal lines: List<String>, internal size: Size)
 internal value WrapKey(text: String, size: Int, width: Int, weight: Weight)
 
 // A length to 1/65536 dp, as a key.
+@NoAlloc @NoSuspend
 fun exact(v: f32): Int = Int((f64(v) * 65536).round())
+
+// A column of a grid that is laid out: how wide it is and where it starts.
+value GridColumn(track: Track, size: f32 = 0, at: f32 = 0) {}
+
+value GridLine(size: f32, at: f32) {}
+
+// A child of a grid in its cell, with the rows and columns it spans.
+value GridCell(of: Element, row: GridRow, column: TrackCount, down: GridRow, across: TrackCount, width: f32 = 0) {}
+
+@NoAlloc @NoSuspend
+fun isTaken(taken: Set<Int>, row: Int, column: TrackCount, across: TrackCount): Bool
+    requires row <= 1125899906842624
+{
+    for dc in 0..<across {
+        if taken.contains(row + column + dc) {
+            return true
+        }
+    }
+    return false
+}
 
 extend Window {
     internal fun layoutWindow() {
@@ -79,10 +100,12 @@ extend Window {
 
     // A dialog shown as a full-screen sheet: on a compact width, unless it
     // asked not to be.
+    @NoAlloc @NoSuspend
     internal fun isSheet(e: Element): Bool =
         arena.kind(e) == K_DIALOG and sizeClassOf(width) == SizeClass.Compact
             and dialogs.get(arena.props(e)).sheet
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun isTransparent(e: Element): Bool =
         arena.kind(e) == K_GROUP or arena.kind(e) == K_FRAGMENT
 
@@ -144,6 +167,7 @@ extend Window {
     // Undoes `groupBoxes` before a layout, outermost first, so members are
     // placed relative to the container that lays them out, with the group
     // at its origin, whether or not this layout reaches them.
+    @NoFail @NoAlloc @NoSuspend
     internal fun ungroupBoxes(e: Element) {
         if isTransparent(e) {
             let gx = arena.x(e)
@@ -374,6 +398,7 @@ extend Window {
         return Size(w, h)
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun alignIn(a: Align, space: f32, size: f32): f32 = match a {
         Align.Center -> (space - size) / 2
         Align.End    -> space - size
@@ -383,6 +408,7 @@ extend Window {
     // The share of a line's free space a child takes: its weight, or 1 for
     // a `Spacer` given neither a weight nor a size, which pushes what
     // follows it to the far end, as people expect of a spacer.
+    @NoAlloc @NoSuspend
     internal fun weightOf(k: Element): f32 {
         let m = modsOf(k)
         if m != null and m.weight > 0 {
@@ -508,146 +534,138 @@ extend Window {
     internal fun measureGrid(e: Element, c: Constraints): Size {
         let p = grids.get(arena.props(e))
         let kids = layoutKids(e)
-        let cols = if p.columns.isEmpty then [Track.Fr(1)] else p.columns
-        let n = cols.count
+        let given = p.columns
+        var columns: List<GridColumn> = (if given.isEmpty then [Track.Fr(1)] else given).map { t -> GridColumn(t) }
+        let n = columns.count
+        require(n >= 1 and n <= 1048576, "a grid has at most 1048576 columns, not $n")
         // Place children in cells.
         var taken: Set<Int> = []
-        var cellR: List<Int> = []
-        var cellC: List<Int> = []
-        var spanR: List<Int> = []
-        var spanC: List<Int> = []
-        var cursor = 0
+        var cells: List<GridCell> = []
+        // The next cell to fill.
+        var row: GridRow = 0
+        var column: TrackCount = 0
         for k in kids {
             let m = modsOf(k)
-            let sc = min(n, if m == null then 1 else max(1, m.spanC))
-            let sr = if m == null then 1 else max(1, m.spanR)
-            var r = 0
-            var col = 0
-            if m != null and m.atRow >= 0 and m.atColumn >= 0 {
-                r = m.atRow
-                col = min(m.atColumn, n - 1)
+            let across: TrackCount = min(n, if m == null then 1 else max(1, m.spanC))
+            let down: GridRow = if m == null then 1 else clamp(m.spanR, 1, 1073741824)
+            let atRow = if m == null then -1 else m.atRow
+            let atColumn = if m == null then -1 else m.atColumn
+            if atRow >= 0 and atColumn >= 0 {
+                row = min(atRow, 1073741824)
+                column = min(atColumn, n - 1)
+                require(column + across <= n, "a cell at column $column that spans $across does not fit in $n columns")
             } else {
-                while true {
-                    r = cursor / n
-                    col = cursor % n
-                    var free = col + sc <= n
-                    if free {
-                        for dc in 0..<sc {
-                            if taken.contains(r * n + col + dc) {
-                                free = false
-                            }
-                        }
+                while column + across > n or isTaken(taken, row * n, column, across) {
+                    if column + 1 >= n {
+                        column = 0
+                        row += 1
+                    } else {
+                        column += 1
                     }
-                    if free {
-                        break
-                    }
-                    cursor += 1
                 }
             }
-            for dr in 0..<sr {
-                for dc in 0..<sc {
-                    taken.add((r + dr) * n + col + dc)
+            for dr in 0..<down {
+                for dc in 0..<across {
+                    taken.add((row + dr) * n + column + dc)
                 }
             }
-            cursor = r * n + col + sc
-            cellR.add(r)
-            cellC.add(col)
-            spanR.add(sr)
-            spanC.add(sc)
+            cells.add(GridCell(k, row, column, down, across))
+            column += across
+            if column >= n {
+                column = 0
+                row += 1
+            }
         }
         // Column widths: fixed, then automatic from single-column cells,
         // then fractions share what is left.
-        var widths: List<f32> = []
         var frTotal: f32 = 0
-        for t in cols {
-            match t {
-                Track.Fixed(v) -> widths.add(v)
+        for i in 0..<columns.count {
+            match columns[i].track {
+                Track.Fixed(v) -> {
+                    columns[i].size = v
+                }
                 Track.Fr(s)    -> {
-                    widths.add(0)
                     frTotal += s
                 }
-                Track.Auto     -> widths.add(0)
+                Track.Auto     -> {}
             }
         }
-        for i in 0..<kids.count {
-            if spanC[i] == 1 {
-                let t = cols[cellC[i]]
-                if t is Track.Auto {
-                    let s = measureEl(kids[i], Constraints(0, INF, 0, INF))
-                    widths[cellC[i]] = max(widths[cellC[i]], s.w)
-                }
+        for cell in cells {
+            let i = cell.column
+            if cell.across == 1 and i < columns.count and columns[i].track is Track.Auto {
+                let s = measureEl(cell.of, Constraints(0, INF, 0, INF))
+                columns[i].size = max(columns[i].size, s.w)
             }
         }
-        let gaps = p.gap * f32(n - 1)
-        var fixedUsed: f32 = gaps
-        for i in 0..<n {
-            fixedUsed += widths[i]
+        var fixedUsed: f32 = p.gap * f32(n - 1)
+        for t in columns {
+            fixedUsed += t.size
         }
         if frTotal > 0 {
             let space: f32 = if c.boundedW then max(f32(0), c.maxW - fixedUsed) else 0
-            for i in 0..<n {
-                match cols[i] {
+            for i in 0..<columns.count {
+                match columns[i].track {
                     Track.Fr(s) -> {
-                        widths[i] = space * s / frTotal
+                        columns[i].size = space * s / frTotal
                     }
                     else        -> {}
                 }
             }
         }
-        var colX: List<f32> = []
         var x: f32 = 0
-        for i in 0..<n {
-            colX.add(x)
-            x += widths[i] + p.gap
+        for i in 0..<columns.count {
+            columns[i].at = x
+            x += columns[i].size + p.gap
         }
         let totalW = x - p.gap
         // Rows: measure each cell at its width; a row is as tall as its
         // tallest single-row cell.
         var rows = 0
-        for i in 0..<kids.count {
-            rows = max(rows, cellR[i] + spanR[i])
+        for cell in cells {
+            rows = max(rows, cell.row + cell.down)
         }
-        var heights: List<f32> = []
+        var lines: List<GridLine> = []
         for _ in 0..<rows {
-            heights.add(0)
+            lines.add(GridLine(0, 0))
         }
-        var cellW: List<f32> = []
-        for i in 0..<kids.count {
-            var w = widths[cellC[i]]
-            for dc in 1..<spanC[i] {
-                w += p.gap + widths[cellC[i] + dc]
+        for i in 0..<cells.count {
+            let cell = cells[i]
+            var w: f32 = 0
+            for at in cell.column..<min(columns.count, cell.column + cell.across) {
+                w = if at == cell.column then columns[at].size else w + (p.gap + columns[at].size)
             }
-            cellW.add(w)
-            let s = measureEl(kids[i], Constraints(w, w, 0, INF))
-            if spanR[i] == 1 {
-                heights[cellR[i]] = max(heights[cellR[i]], s.h)
+            cells[i].width = w
+            let s = measureEl(cell.of, Constraints(w, w, 0, INF))
+            if cell.down == 1 and cell.row < lines.count {
+                lines[cell.row].size = max(lines[cell.row].size, s.h)
             }
         }
-        var rowY: List<f32> = []
         var y: f32 = 0
-        for r in 0..<rows {
-            rowY.add(y)
-            y += heights[r] + p.rowGap
+        for i in 0..<lines.count {
+            lines[i].at = y
+            y += lines[i].size + p.rowGap
         }
         let totalH: f32 = if rows == 0 then 0 else y - p.rowGap
         p.cellRow = [:]
         p.cellColumn = [:]
         p.rowCount = rows
-        for i in 0..<kids.count {
-            let k = kids[i]
-            var h = heights[cellR[i]]
-            for dr in 1..<spanR[i] {
-                h += p.rowGap + heights[cellR[i] + dr]
+        for cell in cells {
+            if cell.column >= columns.count or cell.row >= lines.count {
+                continue
             }
-            let s = measureEl(k, Constraints(cellW[i], cellW[i], h, h))
-            var kx = colX[cellC[i]]
+            var h: f32 = 0
+            for at in cell.row..<min(lines.count, cell.row + cell.down) {
+                h = if at == cell.row then lines[at].size else h + (p.rowGap + lines[at].size)
+            }
+            let s = measureEl(cell.of, Constraints(cell.width, cell.width, h, h))
+            var kx = columns[cell.column].at
             if rtl {
                 kx = totalW - kx - s.w
             }
-            arena.setX(k, kx)
-            arena.setY(k, rowY[cellR[i]])
-            p.cellRow[k] = cellR[i]
-            p.cellColumn[k] = cellC[i]
+            arena.setX(cell.of, kx)
+            arena.setY(cell.of, lines[cell.row].at)
+            p.cellRow[cell.of] = cell.row
+            p.cellColumn[cell.of] = cell.column
         }
         return Size(c.clampW(totalW), c.clampH(totalH))
     }
@@ -700,12 +718,12 @@ extend Window {
         let h = if c.boundedH then c.maxH else c.minH
         let main = if p.vertical then h else w
         let firstSize = main * p.ratio
-        var i = 0
+        var isFirst = true
         for k in kids {
-            let size = if i == 0 then firstSize else main - firstSize
+            let size = if isFirst then firstSize else main - firstSize
             let kc = if p.vertical then tight(w, size) else tight(size, h)
             measureEl(k, kc)
-            let off: f32 = if i == 0 then 0 else firstSize
+            let off: f32 = if isFirst then 0 else firstSize
             if p.vertical {
                 arena.setX(k, 0)
                 arena.setY(k, off)
@@ -713,7 +731,7 @@ extend Window {
                 arena.setX(k, if rtl then w - off - arena.w(k) else off)
                 arena.setY(k, 0)
             }
-            i += 1
+            isFirst = false
         }
         return Size(w, h)
     }
@@ -747,6 +765,7 @@ extend Window {
     }
 
     // The box of `e` in window coordinates.
+    @NoFail @NoAlloc @NoSuspend
     internal fun boundsOf(e: Element): Rect {
         let own = arena.at(e)
         // From 0, so that a place is never -0.

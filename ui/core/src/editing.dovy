@@ -16,21 +16,47 @@ pub value TextRange(start: Int, end: Int) {
 }
 
 /// An edit kept for undo: the text and selection before it.
-internal value Undo(text: String, caret: Int, anchor: Int) {}
+// A line of a multi-line field, with the index of its first character. There
+// is always one.
+internal value FieldLine(start: CharPlace, text: String) {}
+
+internal type FieldLines = List<FieldLine> where it.count >= 1
+
+// The line that holds the caret `at`: the last that starts no later.
+@NoFail @NoAlloc @NoSuspend
+fun lineHolding(lines: FieldLines, at: Int): Int
+    ensures 0 <= result and result < lines.count
+{
+    var n = lines.count - 1
+    while n > 0 and lines[n].start > at {
+        n -= 1
+    }
+    return max(n, 0)
+}
+
+// The characters of a field.
+type Chars = List<Char> where it.count <= 1152921504606846975
+
+internal value Undo(text: String, caret: CharPlace, anchor: CharPlace) {}
 
 extend Window {
     // The field's caret and selection, put back at the end when its text
     // was changed from outside (by the program writing the state).
-    internal fun synced(p: FieldProps): List<Char> {
+    internal fun synced(p: FieldProps): Chars {
         let t = p.value.peek()
-        let cs = t.chars().toList()
+        let cs: Chars = t.chars().toList()
         if t != p.seen {
             p.seen = t
+            let end: CharPlace = cs.count
+            p.caret = end
+            p.anchor = end
+        }
+        if p.caret > cs.count {
             p.caret = cs.count
+        }
+        if p.anchor > cs.count {
             p.anchor = cs.count
         }
-        p.caret = clamp(p.caret, 0, cs.count)
-        p.anchor = clamp(p.anchor, 0, cs.count)
         return cs
     }
 
@@ -57,7 +83,7 @@ extend Window {
             inserted = text.replace("\n", " ").replace("\r", "")
         }
         let next = joinChars(cs, 0, lo) + inserted + joinChars(cs, hi, cs.count)
-        let caret = lo + inserted.charCount()
+        let caret: CharPlace = lo + inserted.charCount()
         p.seen = next
         p.caret = caret
         p.anchor = caret
@@ -73,7 +99,7 @@ extend Window {
         synced(p)
         p.composing = ""
         replaceIn(p, p.anchor, p.caret, text, text.charCount() == 1 and text != " ")
-        repaints += 1
+        needsPaint()
     }
 
     // The input method's text being composed, shown at the caret and not
@@ -84,7 +110,7 @@ extend Window {
         }
         let p = fields.get(arena.props(e))
         p.composing = text
-        repaints += 1
+        needsPaint()
     }
 
     // The editing keys of a focused text field. Returns false for a key
@@ -105,18 +131,18 @@ extend Window {
                 Key.A -> {
                     p.anchor = 0
                     p.caret = cs.count
-                    repaints += 1
+                    needsPaint()
                     return true
                 }
                 Key.C -> {
                     if not p.secure and p.anchor != p.caret {
-                        clipboard.write(joinChars(cs, min(p.anchor, p.caret), max(p.anchor, p.caret)))
+                        clipboard.write(selected(p, cs))
                     }
                     return true
                 }
                 Key.X -> {
                     if not p.secure and p.anchor != p.caret and editable {
-                        clipboard.write(joinChars(cs, min(p.anchor, p.caret), max(p.anchor, p.caret)))
+                        clipboard.write(selected(p, cs))
                         replaceIn(p, p.anchor, p.caret, "", false)
                     }
                     return true
@@ -144,12 +170,13 @@ extend Window {
             }
         }
         let move = { to: Int ->
-            p.caret = clamp(to, 0, cs.count)
+            let at: CharPlace = clamp(to, 0, cs.count)
+            p.caret = at
             if not m.shift {
-                p.anchor = p.caret
+                p.anchor = at
             }
             p.lastTyping = false
-            repaints += 1
+            needsPaint()
         }
         // The space bar types a space in a field: shells send it as a key,
         // since elsewhere it presses buttons and toggles.
@@ -169,11 +196,11 @@ extend Window {
                 return true
             }
             Key.Home      -> {
-                move(if m.primary or not p.multiline then 0 else lineStart(cs, p.caret))
+                move(if m.primary or not p.multiline then 0 else lineStart(cs, min(p.caret, cs.count)))
                 return true
             }
             Key.End       -> {
-                move(if m.primary or not p.multiline then cs.count else lineEnd(cs, p.caret))
+                move(if m.primary or not p.multiline then cs.count else lineEnd(cs, min(p.caret, cs.count)))
                 return true
             }
             Key.Up        -> {
@@ -195,7 +222,7 @@ extend Window {
                     if p.anchor != p.caret {
                         replaceIn(p, p.anchor, p.caret, "", false)
                     } else if p.caret > 0 {
-                        replaceIn(p, if word then wordStart(cs, p.caret) else p.caret - 1, p.caret, "", false)
+                        replaceIn(p, if word then wordStart(cs, min(p.caret, cs.count)) else p.caret - 1, p.caret, "", false)
                     }
                 }
                 return true
@@ -205,7 +232,7 @@ extend Window {
                     if p.anchor != p.caret {
                         replaceIn(p, p.anchor, p.caret, "", false)
                     } else if p.caret < cs.count {
-                        replaceIn(p, p.caret, if word then wordEnd(cs, p.caret) else p.caret + 1, "", false)
+                        replaceIn(p, p.caret, if word then wordEnd(cs, min(p.caret, cs.count)) else p.caret + 1, "", false)
                     }
                 }
                 return true
@@ -254,42 +281,41 @@ extend Window {
         p.value.value = u.text
     }
 
+    // The characters selected.
+    fun selected(p: FieldProps, cs: Chars): String {
+        let caret = p.caret
+        let anchor = p.anchor
+        return joinChars(cs, min(caret, anchor), min(cs.count, max(caret, anchor)))
+    }
+
     // The text as shown: dots for a secure field.
-    internal fun shownChars(p: FieldProps, cs: List<Char>): List<Char> {
+    internal fun shownChars(p: FieldProps, cs: Chars): Chars {
         if not p.secure {
             return cs
         }
-        var out: List<Char> = []
-        for _ in cs {
-            out.add('\u{2022}')
-        }
-        return out
+        return cs.map { _ -> '\u{2022}' }
     }
 
     // The lines a multi-line field shows: hard lines wrapped at the
     // field's width, each with the index of its first character.
-    internal fun fieldLines(p: FieldProps, cs: List<Char>, width: f32): List<(Int, String)> {
-        var out: List<(Int, String)> = []
+    internal fun fieldLines(p: FieldProps, cs: Chars, width: f32): FieldLines {
+        var out: List<FieldLine> = []
         var start = 0
-        var i = 0
-        while i <= cs.count {
-            if i == cs.count or cs[i] == '\n' {
-                let hard = joinChars(cs, start, i)
-                var at = start
-                for line in textLines(hard, 14, width) {
-                    out.add((at, line))
-                    at += line.charCount()
-                    // The space a wrap ate belongs to the line before.
-                    if at < i and cs[at] == ' ' {
-                        at += 1
-                    }
+        while start <= cs.count {
+            let end = lineEnd(cs, start)
+            var at = start
+            for line in textLines(joinChars(cs, start, end), 14, width) {
+                out.add(FieldLine(min(at, end), line))
+                at = min(at, end) + line.charCount()
+                // The space a wrap ate belongs to the line before.
+                if at < end and cs[at] == ' ' {
+                    at += 1
                 }
-                start = i + 1
             }
-            i += 1
+            start = end + 1
         }
         if out.isEmpty {
-            out.add((0, ""))
+            return [FieldLine(0, "")]
         }
         return out
     }
@@ -299,24 +325,22 @@ extend Window {
     // (a word with `word`), a selection collapsing to its side; with
     // right-to-left text in the line, to the next place on screen in that
     // direction, words read in the line's direction.
-    internal fun sideways(e: Element, p: FieldProps, cs: List<Char>, dir: Int, word: Bool, shift: Bool): Int {
+    internal fun sideways(e: Element, p: FieldProps, cs: Chars, dir: Way, word: Bool, shift: Bool): Int {
         let shown = shownChars(p, cs)
-        var start = 0
+        var start: CharPlace = 0
         var line = joinChars(shown, 0, shown.count)
         if p.multiline {
             let lines = fieldLines(p, shown, boundsOf(e).w - 24 - barWidth(e))
-            for (s0, t) in lines {
-                if s0 <= p.caret {
-                    start = s0
-                    line = t
-                }
-            }
+            let held = lines[lineHolding(lines, p.caret)]
+            start = held.start
+            line = held.text
         }
         let lineChars = line.chars().toList()
         let bidi = needsShaping(lineChars) and not p.secure
         let back = if bidi and readsRightToLeft(line) then dir > 0 else dir < 0
         if word {
-            return if back then wordStart(cs, p.caret) else wordEnd(cs, p.caret)
+            let caret = min(p.caret, cs.count)
+            return if back then wordStart(cs, caret) else wordEnd(cs, caret)
         }
         if not bidi {
             if p.anchor != p.caret and not shift {
@@ -327,8 +351,8 @@ extend Window {
         let stops = caretStops(line, 14)
         if p.anchor != p.caret and not shift and p.anchor >= start and p.anchor - start < stops.count {
             // The end of the selection on that side of the screen.
-            let a = stops[p.anchor - start]
-            let c = stops[p.caret - start]
+            let a = stopAt(stops, p.anchor - start)
+            let c = stopAt(stops, p.caret - start)
             return if (a < c) == (dir < 0) then p.anchor else p.caret
         }
         let at = p.caret - start
@@ -346,17 +370,12 @@ extend Window {
 
     // Where the caret goes from `p.caret` one line up (-1) or down (1),
     // keeping its x.
-    internal fun verticalMove(e: Element, p: FieldProps, cs: List<Char>, dir: Int): Int {
+    internal fun verticalMove(e: Element, p: FieldProps, cs: Chars, dir: Way): Int {
         let b = boundsOf(e)
         let lines = fieldLines(p, cs, b.w - 24 - barWidth(e))
-        var li = 0
-        for (n, (start, _)) in lines.indexed() {
-            if start <= p.caret {
-                li = n
-            }
-        }
-        let (start, text) = lines[li]
-        let x = caretStops(text, 14)[clamp(p.caret - start, 0, text.charCount())]
+        let li = lineHolding(lines, p.caret)
+        let held = lines[li]
+        let x = caretStop(held.text, p.caret - held.start, 14)
         let target = li + dir
         if target < 0 {
             return 0
@@ -364,8 +383,7 @@ extend Window {
         if target >= lines.count {
             return cs.count
         }
-        let (s2, t2) = lines[target]
-        return s2 + caretIndexAt(t2, x)
+        return lines[target].start + caretIndexAt(lines[target].text, x)
     }
 
     // A pointer at (x, y) in a field: the caret there, or the selection
@@ -375,12 +393,11 @@ extend Window {
         let cs = synced(p)
         let b = boundsOf(e)
         let shown = shownChars(p, cs)
-        var at = 0
+        var at: CharPlace = 0
         if p.multiline {
             let lines = fieldLines(p, shown, b.w - 24 - barWidth(e))
-            let li = clamp(Int(((y - b.y - 10) / 17.5).floor()) + p.scrollLine, 0, lines.count - 1)
-            let (start, text) = lines[li]
-            at = start + caretIndexAt(text, x - b.x - 12)
+            let line = lines[clamp(Int(((y - b.y - 10) / 17.5).floor()) + p.scrollLine, 0, lines.count - 1)]
+            at = line.start + caretIndexAt(line.text, x - b.x - 12)
         } else {
             at = caretIndexAt(joinChars(shown, 0, shown.count), x - b.x - 12 + p.scrollX)
         }
@@ -389,7 +406,7 @@ extend Window {
             p.anchor = at
         }
         p.lastTyping = false
-        repaints += 1
+        needsPaint()
     }
 
     // Where field `e` draws the caret before character `index`, as the
@@ -402,24 +419,19 @@ extend Window {
         let i = clamp(index, 0, shown.count)
         if p.multiline {
             let lines = fieldLines(p, shown, b.w - 24 - barWidth(e))
-            var li = 0
-            for (n, (start, _)) in lines.indexed() {
-                if start <= i {
-                    li = n
-                }
-            }
-            let (start, text) = lines[li]
-            let x = b.x + 12 + caretStops(text, 14)[clamp(i - start, 0, text.charCount())].round()
+            let li = lineHolding(lines, i)
+            let line = lines[li]
+            let x = b.x + 12 + caretStop(line.text, i - line.start, 14).round()
             let y = b.y + 10 + f32(li - p.scrollLine) * 17.5
             return Rect(x, y, 2, 17.5)
         }
-        let x = b.x + 12 - p.scrollX + caretStops(joinChars(shown, 0, shown.count), 14)[i].round()
+        let x = b.x + 12 - p.scrollX + caretStop(joinChars(shown, 0, shown.count), i, 14).round()
         return Rect(x, b.y + ((b.h - 17.5) / 2).floor(), 2, 17.5)
     }
 
     // Keeps the caret of a one-line field inside its box.
     internal fun scrollToCaret(p: FieldProps, shown: List<Char>, inner: f32) {
-        let x = caretStops(joinChars(shown, 0, shown.count), 14)[p.caret]
+        let x = caretStop(joinChars(shown, 0, shown.count), p.caret, 14)
         if x - p.scrollX > inner {
             p.scrollX = x - inner
         }
@@ -455,7 +467,7 @@ extend Window {
         let whole = Int(if p.wheelRest < 0 then p.wheelRest.ceil() else p.wheelRest.floor())
         p.wheelRest -= f32(whole)
         p.scrollLine = clamp(p.scrollLine + whole, 0, lines - visible)
-        repaints += 1
+        needsPaint()
         return true
     }
 
@@ -486,12 +498,7 @@ extend Window {
                 ops.add(Op.Glyphs(b.x + 12, b.y + 10, p.label, 14, pal.muted))
             }
             // Keep the caret's line in view.
-            var caretLine = 0
-            for (n, (start, _)) in lines.indexed() {
-                if start <= p.caret {
-                    caretLine = n
-                }
-            }
+            let caretLine = lineHolding(lines, p.caret)
             // When the caret moved or the text changed: a wheel or the bar may
             // leave it out of view.
             let visible = max(1, Int(((b.h - 20) / 17.5).floor()))
@@ -501,13 +508,15 @@ extend Window {
                 if caretLine < p.scrollLine {
                     p.scrollLine = caretLine
                 }
-                if caretLine >= p.scrollLine + visible {
+                if caretLine - visible >= p.scrollLine {
                     p.scrollLine = caretLine - visible + 1
                 }
             }
             p.scrollLine = clamp(p.scrollLine, 0, max(0, lines.count - visible))
             var y = b.y + 10 - f32(p.scrollLine) * 17.5
-            for (n, (start, text)) in lines.indexed() {
+            for (n, line) in lines.indexed() {
+                let start = line.start
+                let text = line.text
                 let end = start + text.charCount()
                 if focused and hi > start and lo <= end and lo != hi {
                     let spans = selectionSpans(text, lo - start, hi - start, 14)
@@ -516,13 +525,13 @@ extend Window {
                     }
                     // The line break selected after the text.
                     if spans.isEmpty {
-                        let x0 = caretStops(text, 14)[text.charCount()]
+                        let x0 = caretStop(text, text.charCount(), 14)
                         ops.add(Op.Fill(Rect(b.x + 12 + x0, y, 2, 17.5), selection))
                     }
                 }
                 ops.add(Op.Glyphs(b.x + 12, y, text, 14, if enabled then pal.ink else pal.muted))
                 if focused and n == caretLine {
-                    let cx = b.x + 12 + caretStops(text, 14)[clamp(p.caret - start, 0, text.charCount())].round()
+                    let cx = b.x + 12 + caretStop(text, p.caret - start, 14).round()
                     self.paintComposition(p, cx, y, &ops)
                 }
                 y += 17.5
@@ -547,7 +556,7 @@ extend Window {
             if not cs.isEmpty {
                 // The composition is shown inside the text, at the caret.
                 if focused and not p.composing.isEmpty {
-                    let before = joinChars(shown, 0, p.caret)
+                    let before = joinChars(shown, 0, min(p.caret, shown.count))
                     ops.add(Op.Glyphs(x, textY, before, 14, pal.ink))
                     let cx = x + textWidth(before, 14)
                     let w = textWidth(p.composing, 14)
@@ -559,7 +568,7 @@ extend Window {
                 }
             }
             if focused {
-                let cx = x + caretStops(joinChars(shown, 0, shown.count), 14)[p.caret].round()
+                let cx = x + caretStop(joinChars(shown, 0, shown.count), p.caret, 14).round()
                 self.paintComposition(p, cx, textY, &ops)
             }
         }
@@ -583,26 +592,35 @@ extend Window {
 }
 
 // Characters `a` to `b` of `cs` as a string.
-internal fun joinChars(cs: List<Char>, a: Int, b: Int): String {
+internal fun joinChars(cs: List<Char>, a: Int, b: Int): String
+    requires 0 <= a and b <= cs.count
+{
     let out = StringBuilder()
-    var i = a
-    while i < b {
+    for i in a..<b {
         out.appendChar(cs[i])
-        i += 1
     }
     return out.build()
 }
 
 // The caret index in `text` drawn nearest to `x` dp from its start, in
 // lines of either direction.
-internal fun caretIndexAt(text: String, x: f32): Int = caretNear(text, x, 14)
+internal fun caretIndexAt(text: String, x: f32): Int
+    ensures result >= 0
+{
+    return caretNear(text, x, 14)
+}
 
 // Letters (any character with a case, or beyond ASCII), digits and `_`.
+@NoAlloc @NoSuspend
 internal fun isWordChar(c: Char): Bool =
     c.isDigit or c == '_' or c.lower() != c.upper() or (Int(c) > 127 and not c.isWhitespace)
 
 // The start of the word before `at`, skipping spaces first.
-internal fun wordStart(cs: List<Char>, at: Int): Int {
+@NoAlloc @NoSuspend
+internal fun wordStart(cs: List<Char>, at: Int): Int
+    requires at <= cs.count
+    ensures result <= cs.count
+{
     var i = at
     while i > 0 and not isWordChar(cs[i - 1]) {
         i -= 1
@@ -614,7 +632,11 @@ internal fun wordStart(cs: List<Char>, at: Int): Int {
 }
 
 // The end of the word after `at`, skipping spaces first.
-internal fun wordEnd(cs: List<Char>, at: Int): Int {
+@NoAlloc @NoSuspend
+internal fun wordEnd(cs: List<Char>, at: Int): Int
+    requires 0 <= at and at <= cs.count
+    ensures at <= result and result <= cs.count
+{
     var i = at
     while i < cs.count and not isWordChar(cs[i]) {
         i += 1
@@ -622,10 +644,14 @@ internal fun wordEnd(cs: List<Char>, at: Int): Int {
     while i < cs.count and isWordChar(cs[i]) {
         i += 1
     }
-    return i
+    return min(i, cs.count)
 }
 
-internal fun lineStart(cs: List<Char>, at: Int): Int {
+@NoFail @NoAlloc @NoSuspend
+internal fun lineStart(cs: List<Char>, at: Int): Int
+    requires at <= cs.count
+    ensures result <= cs.count
+{
     var i = at
     while i > 0 and cs[i - 1] != '\n' {
         i -= 1
@@ -633,10 +659,14 @@ internal fun lineStart(cs: List<Char>, at: Int): Int {
     return i
 }
 
-internal fun lineEnd(cs: List<Char>, at: Int): Int {
+@NoFail @NoAlloc @NoSuspend
+internal fun lineEnd(cs: List<Char>, at: Int): Int
+    requires 0 <= at and at <= cs.count
+    ensures at <= result and result <= cs.count
+{
     var i = at
     while i < cs.count and cs[i] != '\n' {
         i += 1
     }
-    return i
+    return min(i, cs.count)
 }

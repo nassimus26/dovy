@@ -34,7 +34,7 @@ extend Window {
         let over = self.dropTargetAt(x, y)
         if over != dropOver {
             dropOver = over
-            repaints += 1
+            needsPaint()
         }
     }
 
@@ -43,7 +43,7 @@ extend Window {
         let at = self.dropTargetAt(x, y)
         if dropOver != 0 {
             dropOver = 0
-            repaints += 1
+            needsPaint()
         }
         if at != 0 {
             let f = dropCallbacks[at] ?? return

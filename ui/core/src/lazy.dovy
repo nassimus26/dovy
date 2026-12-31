@@ -61,7 +61,7 @@ pub fun LazyGrid<T, K: Hash>(
     @CallSite site: Int = 0,
     content: (T) -> Unit,
 ) {
-    lazyContainer(items, key, label, true, max(1, columns), gap, estimate, Modifier.component("LazyGrid") + modifier, site, content)
+    lazyContainer(items, key, label, true, clamp(columns, 1, 1048576), gap, estimate, Modifier.component("LazyGrid") + modifier, site, content)
 }
 
 internal fun lazyContainer<T, K: Hash>(
@@ -69,7 +69,7 @@ internal fun lazyContainer<T, K: Hash>(
     key: (T) -> K,
     label: ((T) -> String)?,
     vertical: Bool,
-    columns: Int,
+    columns: LineItems,
     gap: f32,
     estimate: f32,
     modifier: Modifier,
@@ -78,33 +78,32 @@ internal fun lazyContainer<T, K: Hash>(
 ) {
     let w = win()
     let e = w.emit(K_LAZY, modifier, site)
+    let count: ItemCount = items.count
     let keyAt: (Int) -> u64 = { i -> bitsOf(key(items[i]).hash()) }
     var p = w.lazies.find(w.arena.props(e))
     if p == null {
         // A first guess at what fills the window; layout corrects it.
         let span = if vertical then w.height else w.width
-        let lines = Int((span / max(estimate, f32(1))).floor()) + 1
-        let end = min(items.count, lines * 2 * columns)
+        let lines = linesIn(span, estimate) + 1
+        let end = min(count, lines * 2 * columns)
         let st = lazyRangeState(w, end)
-        let np = LazyProps(vertical, columns, items.count, keyAt, estimate, gap, st)
+        let np = LazyProps(vertical, columns, count, keyAt, estimate, gap, st)
         w.arena.setProps(e, w.lazies.put(np))
         p = np
     }
     let props = p ?? fail("lost")
     props.vertical = vertical
     props.columns = columns
-    props.count = items.count
+    props.count = count
     props.keyAt = keyAt
     props.estimate = estimate
     props.gap = gap
     // The anchor follows its item's key when items come or go above it.
-    let cols = props.columns
-    if props.anchorKey != 0 and props.anchor * cols < items.count and keyAt(
-        props.anchor * cols,
-    ) != props.anchorKey {
-        for i in 0..<items.count {
+    let top = props.anchor * columns
+    if props.anchorKey != 0 and top < count and keyAt(top) != props.anchorKey {
+        for i in 0..<count {
             if keyAt(i) == props.anchorKey {
-                props.anchor = i / cols
+                props.anchor = i / columns
                 props.sizes = [:]
                 w.needsLayout = true
                 break
@@ -118,41 +117,60 @@ internal fun lazyContainer<T, K: Hash>(
         props.labelAt = null
     }
     let r = props.range.value
-    var built: List<Int> = []
-    if r.pinned >= 0 and r.pinned < r.first and r.pinned < items.count {
-        built.add(r.pinned)
-    }
-    for i in r.first..<min(r.end, items.count) {
-        built.add(i)
-    }
-    if r.pinned >= r.end and r.pinned < items.count {
-        built.add(r.pinned)
-    }
+    let pinned = r.pinned
     w.open(e)
-    for i in built {
-        w.pushKey(keyAt(i))
-        let it = w.emit(K_LAZY_ITEM, Modifier.NONE)
-        w.arena.setProps(it, u32(i))
-        w.lazyDepth += 1
-        w.open(it)
-        content(items[i])
-        w.close(it)
-        w.lazyDepth -= 1
-        w.popKey()
+    if pinned >= 0 and pinned < r.first and pinned < items.count {
+        lazyItemOf(w, items, pinned, keyAt, content)
+    }
+    for i in r.first..<min(r.end, count) {
+        lazyItemOf(w, items, i, keyAt, content)
+    }
+    if pinned >= r.end and pinned < items.count {
+        lazyItemOf(w, items, pinned, keyAt, content)
     }
     w.close(e)
 }
 
+// Builds the item `i`.
+internal fun lazyItemOf<T>(w: Window, items: List<T>, i: ItemCount, keyAt: (Int) -> u64, content: (T) -> Unit)
+    requires i < items.count
+{
+    w.pushKey(keyAt(i))
+    let it = w.emit(K_LAZY_ITEM, Modifier.NONE)
+    w.arena.setProps(it, u32(i))
+    w.lazyDepth += 1
+    w.open(it)
+    content(items[i])
+    w.close(it)
+    w.lazyDepth -= 1
+    w.popKey()
+}
+
+// How many lines of `size` fill `span`: none of what is no length.
+@NoAlloc @NoSuspend
+internal fun linesIn(span: f32, size: f32): LineCount = clamp(Int((span / max(size, f32(1))).floor()), 0, 4294967295)
+
 // Kept out of the generic functions, which would otherwise reflect.
-internal fun lazyRangeState(w: Window, end: Int): State<LazyRange> =
+@NoFail @NoSuspend
+internal fun lazyRangeState(w: Window, end: ItemCount): State<LazyRange> =
     State<LazyRange>(LazyRange(0, end, -1), w.tracker, { a, b -> a == b })
+
+// From an item to the next one in a direction.
+type LineStep = Int where it in -1048576..1048576
 
 extend Window {
     // ---- layout ----
 
-    internal fun lineCount(p: LazyProps): Int = (p.count + p.columns - 1) / p.columns
+    @NoFail @NoAlloc @NoSuspend
+    internal fun lineCount(p: LazyProps): LineCount {
+        let count = p.count
+        let columns = p.columns
+        let whole = count / columns
+        return if count % columns == 0 then whole else whole + 1
+    }
 
     // A line's size: measured when it was built once, else the estimate.
+    @NoAlloc @NoSuspend
     internal fun lineSize(p: LazyProps, line: Int): f32 = p.sizes[line] ?? p.estimate
 
     // Moves the anchor so that it stays on a line and inside the content.
@@ -171,41 +189,49 @@ extend Window {
         p.anchorKey = p.keyAt(p.anchor * p.columns)
     }
 
-    internal fun normalizeInside(p: LazyProps, lines: Int) {
-        while p.offset < 0 and p.anchor > 0 {
-            p.anchor -= 1
-            p.offset += lineSize(p, p.anchor) + p.gap
+    @NoAlloc @NoSuspend
+    internal fun normalizeInside(p: LazyProps, lines: LineCount) {
+        let gap = p.gap
+        let viewport = p.viewport
+        var at: LineCount = p.anchor
+        var offset = p.offset
+        while offset < 0 and at > 0 {
+            at -= 1
+            offset += lineSize(p, at) + gap
         }
-        if p.offset < 0 {
-            p.offset = 0
+        if offset < 0 {
+            offset = 0
         }
-        while p.anchor < lines - 1 and p.offset >= lineSize(p, p.anchor) + p.gap {
-            p.offset -= lineSize(p, p.anchor) + p.gap
-            p.anchor += 1
+        while at < lines - 1 and offset >= lineSize(p, at) + gap {
+            offset -= lineSize(p, at) + gap
+            at += 1
         }
         // Never past the end: the last line ends at the bottom at most.
-        var rest: f32 = 0 - p.offset
-        var l = p.anchor
-        while l < lines and rest < p.viewport {
-            rest += lineSize(p, l) + (if l < lines - 1 then p.gap else f32(0))
+        var rest: f32 = 0 - offset
+        var l = at
+        while l < lines and rest < viewport {
+            rest += lineSize(p, l) + (if l < lines - 1 then gap else f32(0))
             l += 1
         }
-        if rest < p.viewport {
-            p.offset -= p.viewport - rest
-            while p.offset < 0 and p.anchor > 0 {
-                p.anchor -= 1
-                p.offset += lineSize(p, p.anchor) + p.gap
+        if rest < viewport {
+            offset -= viewport - rest
+            while offset < 0 and at > 0 {
+                at -= 1
+                offset += lineSize(p, at) + gap
             }
-            if p.offset < 0 {
-                p.offset = 0
+            if offset < 0 {
+                offset = 0
             }
         }
+        p.anchor = at
+        p.offset = offset
     }
 
     // Where `line` starts, from the top of the viewport.
-    internal fun linePos(p: LazyProps, line: Int): f32 {
+    @NoAlloc @NoSuspend
+    internal fun linePos(p: LazyProps, line: LineCount): f32 {
         var pos: f32 = 0 - p.offset
-        var l = p.anchor
+        var l: LineCount = p.anchor
         while l < line {
             pos += lineSize(p, l) + p.gap
             l += 1
@@ -233,12 +259,13 @@ extend Window {
         p.viewport = main
         // Measure the built items, a line at a time.
         let kids = layoutKids(e)
-        let cellCross = (cross - p.gap * f32(p.columns - 1)) / f32(p.columns)
-        var lineOf: Map<Element, Int> = [:]
+        let columns = p.columns
+        let cellCross = (cross - p.gap * f32(columns - 1)) / f32(columns)
+        var lineOf: Map<Element, ItemCount> = [:]
         var measured: Map<Int, f32> = [:]
         for k in kids {
             let i = Int(arena.props(k))
-            let line = i / p.columns
+            let line = i / columns
             lineOf[k] = line
             let kc =
                 if p.vertical then Constraints(
@@ -259,9 +286,9 @@ extend Window {
         for k in kids {
             let i = Int(arena.props(k))
             let pos = linePos(p, lineOf[k] ?? 0)
-            let at = f32(i % p.columns) * (cellCross + p.gap)
+            let at = f32(i % columns) * (cellCross + p.gap)
             if p.vertical {
-                arena.setX(k, side + (if rtl and p.columns > 1 then cross - at - cellCross else at))
+                arena.setX(k, side + (if rtl and columns > 1 then cross - at - cellCross else at))
                 arena.setY(k, pos)
             } else {
                 arena.setX(k, if rtl then main - pos - arena.w(k) else pos)
@@ -270,24 +297,24 @@ extend Window {
         }
         // The lines wanted: the viewport and one viewport each side.
         let lines = lineCount(p)
-        var first = p.anchor
+        var first: LineCount = p.anchor
         var back: f32 = p.offset
         while first > 0 and back < main {
             first -= 1
             back += lineSize(p, first) + p.gap
         }
-        var end = p.anchor
+        var end: LineCount = p.anchor
         var ahead: f32 = 0 - p.offset
         while end < lines and ahead < main * 2 {
             ahead += lineSize(p, end) + p.gap
             end += 1
         }
-        var pinned = -1
+        var pinned: ItemOrNone = -1
         let f = lazyIndexOf(e, focusedEl)
-        if f >= 0 and (f / p.columns < first or f / p.columns >= end) {
+        if f >= 0 and (f / columns < first or f / columns >= end) {
             pinned = f
         }
-        let want = LazyRange(first * p.columns, min(p.count, end * p.columns), pinned)
+        let want = LazyRange(min(p.count, first * columns), min(p.count, end * columns), pinned)
         if want != p.range.peek() {
             p.range.value = want
         }
@@ -296,11 +323,13 @@ extend Window {
         return Size(w, h)
     }
 
+    @NoAlloc @NoSuspend
     internal fun isLazyGrid(e: Element): Bool =
         arena.kind(e) == K_LAZY and lazies.get(arena.props(e)).columns > 1
 
     // The index of the item of lazy `lazy` that holds `e`, or -1.
-    internal fun lazyIndexOf(lazy: Element, e: Element): Int {
+    @NoFail @NoAlloc @NoSuspend
+    internal fun lazyIndexOf(lazy: Element, e: Element): ItemOrNone {
         var c: Element = e
         while c != 0 {
             let up = arena.parent(c)
@@ -313,6 +342,7 @@ extend Window {
     }
 
     // The built item element of `index`, or 0.
+    @NoFail @NoAlloc @NoSuspend
     internal fun lazyItem(lazy: Element, index: Int): Element {
         var k: Element = arena.first(lazy)
         while k != 0 {
@@ -339,7 +369,7 @@ extend Window {
     }
 
     // Moves the anchor the least that shows `index` whole.
-    internal fun scrollIntoView(lazy: Element, index: Int) {
+    internal fun scrollIntoView(lazy: Element, index: ItemCount) {
         let p = lazies.get(arena.props(lazy))
         let line = index / p.columns
         let pos = linePos(p, line)
@@ -392,6 +422,7 @@ extend Window {
     }
 
     // The nearest lazy container at or below `e`, or 0.
+    @NoFail @NoAlloc @NoSuspend
     internal fun lazyOf(e: Element): Element {
         if arena.kind(e) == K_LAZY {
             return e
@@ -457,18 +488,20 @@ extend Window {
             let p = lazies.get(arena.props(lazy))
             let anchor = p.anchor
             let offset = p.offset
-            let lines = Int((p.viewport / max(p.estimate, f32(1))).floor())
-            let step = max(1, lines * p.columns)
+            let step = max(1, linesIn(p.viewport, p.estimate) * p.columns)
+            // As many as there are now: reaching one builds, and cannot
+            // change them.
+            let count = p.count
             var i = 0
-            while i < p.count {
+            while i < count {
                 reachLazy(lazy, i)
                 if found() {
                     return true
                 }
                 i += step
             }
-            if p.count > 0 {
-                reachLazy(lazy, p.count - 1)
+            if count > 0 {
+                reachLazy(lazy, count - 1)
                 if found() {
                     return true
                 }
@@ -503,30 +536,33 @@ extend Window {
         if i < 0 {
             return 0
         }
-        var step = 0
+        let columns = p.columns
+        var step: LineStep = 0
         let back = if rtl then 1 else -1
         match d {
             Direction.Up    -> {
-                step = if p.vertical then 0 - p.columns else 0
+                step = if p.vertical then 0 - columns else 0
             }
             Direction.Down  -> {
-                step = if p.vertical then p.columns else 0
+                step = if p.vertical then columns else 0
             }
             Direction.Left  -> {
-                step = if p.vertical and p.columns == 1 then 0 else back
+                step = if p.vertical and columns == 1 then 0 else back
             }
             Direction.Right -> {
-                step = if p.vertical and p.columns == 1 then 0 else 0 - back
+                step = if p.vertical and columns == 1 then 0 else 0 - back
             }
         }
         if step == 0 {
             return 0
         }
         var j = i + step
-        var tries = 0
-        while j >= 0 and j < p.count and tries < 1000 {
+        for _ in 0..<1000 {
+            if j < 0 or j > 4294967295 or j >= p.count {
+                return 0
+            }
             // Left and right stay inside a grid's line.
-            if p.columns > 1 and (step == 1 or step == -1) and j / p.columns != i / p.columns {
+            if columns > 1 and (step == 1 or step == -1) and j / columns != i / columns {
                 return 0
             }
             let item = reachLazy(lazy, j)
@@ -534,7 +570,6 @@ extend Window {
                 return item
             }
             j += step
-            tries += 1
         }
         return 0
     }
@@ -556,8 +591,7 @@ extend Window {
                 }
             }
         }
-        var i = p.anchor * p.columns
-        while i < p.count {
+        for i in (p.anchor * p.columns)..<p.count {
             let item = lazyItem(lazy, i)
             if item == 0 {
                 return 0
@@ -566,7 +600,6 @@ extend Window {
             if x != 0 {
                 return x
             }
-            i += 1
         }
         return 0
     }

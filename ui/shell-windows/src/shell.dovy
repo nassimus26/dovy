@@ -8,7 +8,7 @@
 // through a DXGI swapchain (gpu.dovy).
 
 @When(os = "windows")
-import ui.{Window, PointerShape, InputEvent, Key, KeyMods, Dropped, AmbientRoot, Device, PointerKind, FramePacer, refreshInterval, refreshRate}
+import ui.{Window, ImageSide, PointerShape, InputEvent, Key, KeyMods, Dropped, AmbientRoot, Device, PointerKind, FramePacer, refreshInterval, refreshRate, pixelSide}
 @When(os = "windows")
 import os
 @When(os = "windows")
@@ -158,7 +158,7 @@ pub class AppWindow(internal var ui: Window) {
     internal var drawnFrame: Int = -1
     // The GPU renderer, when it draws this window (gpu.dovy).
     internal var gpu: GpuFrames? = null
-    internal var highSurrogate: Int = 0
+    internal var highSurrogate: Word = 0
     internal var down: Bool = false
     internal var spaceKey: Bool = false
     /// Pixels per dp: 1 at 96 dpi, 1.5 at 144, 2 at 192.
@@ -467,8 +467,8 @@ pub class AppWindow(internal var ui: Window) {
             return direct
         }
         var out: List<u8> = []
-        let w = Int((ui.width * scale).ceil())
-        let h = Int((ui.height * scale).ceil())
+        let w = pixelSide(ui.width, scale)
+        let h = pixelSide(ui.height, scale)
         unsafe {
             let dc = GetDC(hwnd)
             let mem = CreateCompatibleDC(dc)
@@ -500,7 +500,7 @@ pub class AppWindow(internal var ui: Window) {
 
 // A BITMAPINFOHEADER for 32-bit top-down pixels, `w` by `h`.
 @When(os = "windows")
-internal fun bitmapHeader(p: Ptr<u8>, w: Int, h: Int) {
+internal fun bitmapHeader(p: Ptr<u8>, w: ImageSide, h: ImageSide) {
     putU32(p, 0, 40)
     putI32(p, 4, i32(w))
     putI32(p, 8, i32(-h))
@@ -515,8 +515,7 @@ internal fun letterKey(vk: Int): Key? {
     if vk < 0x41 or vk > 0x5A {
         return null
     }
-    let name = "A B C D E F G H I J K L M N O P Q R S T U V W X Y Z".split(" ")
-    return Key.parse(name[vk - 0x41])
+    return Key.parse("${Char(vk)}")
 }
 
 // The key a virtual-key code names, for the keys that are not text.
@@ -652,8 +651,8 @@ pub fun openWindow(
         let cls = windowClass
         // The outer size that gives the asked client size.
         let rect = calloc(1, 16) ?? fail("out of memory")
-        putI32(rect, 8, i32(Int((f32(width) * app.scale).ceil())))
-        putI32(rect, 12, i32(Int((f32(height) * app.scale).ceil())))
+        putI32(rect, 8, i32(pixelSide(f32(width), app.scale)))
+        putI32(rect, 12, i32(pixelSide(f32(height), app.scale)))
         AdjustWindowRect(rect, WS_OVERLAPPEDWINDOW, 0)
         let outerW = i32At(rect, 8) - i32At(rect, 0)
         let outerH = i32At(rect, 12) - i32At(rect, 4)

@@ -170,9 +170,9 @@ extend Window {
             let bar = p.fixed == 1
             let forward = if rtl then Key.Left else Key.Right
             let back = if rtl then Key.Right else Key.Left
-            let to = if bar and k == forward then (p.index + 1) % n else if bar and k == back then (p.index + n - 1) % n else match k {
-                Key.Down -> (p.index + 1) % n
-                Key.Up   -> (p.index + n - 1) % n
+            let to = if bar and k == forward then itemAfter(p.index, n) else if bar and k == back then itemBefore(p.index, n) else match k {
+                Key.Down -> itemAfter(p.index, n)
+                Key.Up   -> itemBefore(p.index, n)
                 Key.Home -> 0
                 Key.End  -> n - 1
                 Key.Enter -> p.index

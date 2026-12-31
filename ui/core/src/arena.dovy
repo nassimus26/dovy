@@ -74,73 +74,99 @@ internal class Arena() {
 
     // The whole record of `e`, for a reader of several of its fields: one
     // look in the pages.
+    @NoFail @NoAlloc @NoSuspend
     internal fun at(e: Element): Record = pages[Int(e) / 1024].at[Int(e) % 1024]
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun kind(e: Element): u16 = pages[Int(e) / 1024].at[Int(e) % 1024].kind
+    @NoFail @NoAlloc @NoSuspend
     internal fun flags(e: Element): u16 = pages[Int(e) / 1024].at[Int(e) % 1024].flags
+    @NoFail @NoAlloc @NoSuspend
     internal fun gen(e: Element): u32 = pages[Int(e) / 1024].at[Int(e) % 1024].gen
+    @NoFail @NoAlloc @NoSuspend
     internal fun parent(e: Element): Element = pages[Int(e) / 1024].at[Int(e) % 1024].parent
+    @NoFail @NoAlloc @NoSuspend
     internal fun first(e: Element): Element = pages[Int(e) / 1024].at[Int(e) % 1024].first
+    @NoFail @NoAlloc @NoSuspend
     internal fun next(e: Element): Element = pages[Int(e) / 1024].at[Int(e) % 1024].next
+    @NoFail @NoAlloc @NoSuspend
     internal fun prev(e: Element): Element = pages[Int(e) / 1024].at[Int(e) % 1024].prev
+    @NoFail @NoAlloc @NoSuspend
     internal fun x(e: Element): f32 = pages[Int(e) / 1024].at[Int(e) % 1024].x
+    @NoFail @NoAlloc @NoSuspend
     internal fun y(e: Element): f32 = pages[Int(e) / 1024].at[Int(e) % 1024].y
+    @NoFail @NoAlloc @NoSuspend
     internal fun w(e: Element): f32 = pages[Int(e) / 1024].at[Int(e) % 1024].w
+    @NoFail @NoAlloc @NoSuspend
     internal fun h(e: Element): f32 = pages[Int(e) / 1024].at[Int(e) % 1024].h
+    @NoFail @NoAlloc @NoSuspend
     internal fun scope(e: Element): u32 = pages[Int(e) / 1024].at[Int(e) % 1024].scope
+    @NoFail @NoAlloc @NoSuspend
     internal fun props(e: Element): u32 = pages[Int(e) / 1024].at[Int(e) % 1024].props
+    @NoFail @NoAlloc @NoSuspend
     internal fun identity(e: Element): u64 = pages[Int(e) / 1024].at[Int(e) % 1024].identity
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun setFlags(e: Element, v: u16) {
         let page = pages[Int(e) / 1024]
         page.at[Int(e) % 1024].flags = v
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun setParent(e: Element, v: Element) {
         let page = pages[Int(e) / 1024]
         page.at[Int(e) % 1024].parent = v
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun setFirst(e: Element, v: Element) {
         let page = pages[Int(e) / 1024]
         page.at[Int(e) % 1024].first = v
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun setNext(e: Element, v: Element) {
         let page = pages[Int(e) / 1024]
         page.at[Int(e) % 1024].next = v
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun setPrev(e: Element, v: Element) {
         let page = pages[Int(e) / 1024]
         page.at[Int(e) % 1024].prev = v
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun setX(e: Element, v: f32) {
         let page = pages[Int(e) / 1024]
         page.at[Int(e) % 1024].x = v
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun setY(e: Element, v: f32) {
         let page = pages[Int(e) / 1024]
         page.at[Int(e) % 1024].y = v
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun setW(e: Element, v: f32) {
         let page = pages[Int(e) / 1024]
         page.at[Int(e) % 1024].w = v
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun setH(e: Element, v: f32) {
         let page = pages[Int(e) / 1024]
         page.at[Int(e) % 1024].h = v
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun setScope(e: Element, v: u32) {
         let page = pages[Int(e) / 1024]
         page.at[Int(e) % 1024].scope = v
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun setProps(e: Element, v: u32) {
         let page = pages[Int(e) / 1024]
         page.at[Int(e) % 1024].props = v
@@ -178,6 +204,7 @@ internal class Arena() {
         live -= 1
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun lastChild(p: Element): Element {
         let f = first(p)
         if f == 0 {
@@ -186,9 +213,11 @@ internal class Arena() {
         return prev(f)
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun nextSibling(e: Element): Element = next(e)
 
     // Inserts `e` into `p` after `after` (0: as the first child).
+    @NoFail @NoAlloc @NoSuspend
     internal fun insertAfter(p: Element, after: Element, e: Element) {
         setParent(e, p)
         let f = first(p)
@@ -218,6 +247,7 @@ internal class Arena() {
     }
 
     // Takes `e` out of its parent's children, keeping its own subtree.
+    @NoFail @NoAlloc @NoSuspend
     internal fun detach(e: Element) {
         let p = parent(e)
         if p == 0 {
@@ -245,6 +275,7 @@ internal class Arena() {
     }
 
     // The previous sibling, or 0 for the first child.
+    @NoFail @NoAlloc @NoSuspend
     internal fun prevSibling(e: Element): Element {
         let p = parent(e)
         if p == 0 or first(p) == e {
@@ -284,13 +315,16 @@ internal class Arena() {
         }
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun has(e: Element, f: u16): Bool = (flags(e) & f) != 0
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun set(e: Element, f: u16, on: Bool) {
         setFlags(e, if on then flags(e) | f else flags(e) & ~f)
     }
 
     // The element in use whose identity is `id`, or 0.
+    @NoFail @NoAlloc @NoSuspend
     internal fun withIdentity(id: u64): Element {
         for i in 1..slots {
             let e = Element(i)
@@ -317,9 +351,11 @@ internal class Slab<T>() {
         return u32(items.count - 1)
     }
 
+    @NoAlloc @NoSuspend
     internal fun get(i: u32): T = find(i) ?? fail("an empty property slot was read")
 
     // Slot 0 is always empty.
+    @NoAlloc @NoSuspend
     internal fun find(i: u32): T? {
         let at = Int(i)
         return if at < items.count then items[at] else null

@@ -319,12 +319,15 @@ internal fun wide(s: String): Ptr<u16> {
     return q
 }
 
+@When(os = "windows")
+type CodePoint = Int where it in 0..1114111
+
 // The UTF-16 code units of `s`.
 @When(os = "windows")
 internal fun utf16(s: String): List<u16> {
     var out: List<u16> = []
     for ch in s.chars() {
-        let v = Int(ch)
+        let v: CodePoint = Int(ch)
         if v >= 0x10000 {
             let w = v - 0x10000
             out.add(u16(0xD800 + (w >> 10)))
@@ -374,17 +377,25 @@ internal fun putU16(p: Ptr<u8>, at: Int, v: u16) {
 }
 
 @When(os = "windows")
-internal fun i32At(p: Ptr<u8>, at: Int): Int = Int(unsafe { p.offset(at).cast<i32>().read() })
+internal fun i32At(p: Ptr<u8>, at: Int): Int32 = Int(unsafe { p.offset(at).cast<i32>().read() })
+
+// A number Windows gives, by its size.
+@When(os = "windows")
+internal type Int32 = Int where it in -2147483648..2147483647
+@When(os = "windows")
+internal type Int16 = Int where it in -32768..32767
+@When(os = "windows")
+internal type Word = Int where it in 0..65535
 
 // The signed low and high words of an LPARAM: client coordinates.
 @When(os = "windows")
-internal fun lowWord(v: i64): Int = signed16(Int(v & 0xFFFF))
+internal fun lowWord(v: i64): Int16 = signed16(Int(v & 0xFFFF))
 
 @When(os = "windows")
-internal fun highWord(v: i64): Int = signed16(Int((v >> 16) & 0xFFFF))
+internal fun highWord(v: i64): Int16 = signed16(Int((v >> 16) & 0xFFFF))
 
 @When(os = "windows")
-internal fun signed16(w: Int): Int = if w >= 0x8000 then w - 0x10000 else w
+internal fun signed16(w: Word): Int16 = if w >= 0x8000 then w - 0x10000 else w
 
 @When(os = "windows")
 @Foreign

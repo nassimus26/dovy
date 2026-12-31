@@ -107,6 +107,7 @@ internal fun dayName(name: String, short: String, site: Int) {
 }
 
 // The day a date picker's popup shows, as days since 1970, made once.
+@NoFail @NoSuspend
 internal fun viewedOf(w: Window, p: ControlProps): State<Int> {
     let made = p.viewed
     if made != null {
@@ -129,17 +130,33 @@ internal fun todayIn(w: Window): Date {
 }
 
 // The same day `by` months later, on the last day of a shorter month.
-internal fun monthMoved(d: Date, by: Int): Date {
-    let total = d.year * 12 + (d.month - 1) + by
-    let month = wrapped(total, 12) + 1
-    let year = (total - month + 1) / 12
-    return Date(year, month, min(d.day, daysInMonth(year, month)))
+@NoAlloc @NoSuspend
+internal fun monthMoved(d: Date, by: Months): Date {
+    let year: CalendarYear = d.year
+    let total = year * 12 + (clamp(d.month, 1, 12) - 1) + by
+    let month = inTurn(total, 12) + 1
+    let moved = (total - month + 1) / 12
+    return Date(moved, month, min(d.day, daysInMonth(moved, month)))
 }
 
-// `a` modulo `b`, from 0 to b - 1 also when `a` is negative.
-internal fun wrapped(a: Int, b: Int): Int = ((a % b) + b) % b
+// A year the calendar shows, and months to move by.
+internal type Months = Int where it in -12000..12000
+
+type CalendarYear = Int where it in -1000000000..1000000000
+
+// Where `a` is in a turn of `n`, months or days, from 0 on also when `a` is
+// negative.
+@NoAlloc @NoSuspend
+fun inTurn(a: Int, n: Int): Int
+    requires n >= 1
+    ensures 0 <= result and result < n
+{
+    let r = a % n
+    return clamp(if r < 0 then r + n else r, 0, n - 1)
+}
 
 // The first day of the week holding `d`, weeks starting on `first`.
+@NoAlloc @NoSuspend
 internal fun weekStart(d: Date, first: DayOfWeek): Date {
     let f = match first {
         DayOfWeek.Monday    -> 0
@@ -150,8 +167,9 @@ internal fun weekStart(d: Date, first: DayOfWeek): Date {
         DayOfWeek.Saturday  -> 5
         DayOfWeek.Sunday    -> 6
     }
-    let mondayBased = wrapped(d.epochDay() + 3, 7)
-    return d.plusDays(-wrapped(mondayBased - f, 7))
+    // 1970 began on a Thursday.
+    let mondayBased = inTurn(d.epochDay() % 7 + 3, 7)
+    return d.plusDays(-inTurn(mondayBased - f, 7))
 }
 
 extend Window {
@@ -166,6 +184,7 @@ extend Window {
         focusDay(e, day.epochDay())
     }
 
+    @NoFail @NoAlloc @NoSuspend
     internal fun clampDay(p: ControlProps, d: Date): Date {
         let low = p.from
         let high = p.until
@@ -235,7 +254,10 @@ extend Window {
     }
 
     // The place of `e` among its siblings.
-    internal fun rowIndexOf(e: Element): Int {
+    @NoAlloc @NoSuspend
+    internal fun rowIndexOf(e: Element): Int
+        ensures result >= 0
+    {
         var i = 0
         var c: Element = arena.first(arena.parent(e))
         while c != 0 and c != e {

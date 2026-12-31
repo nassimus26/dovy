@@ -7,7 +7,7 @@
 // is drawn by the reference rasterizer, or by the Vulkan renderer when the
 // build and the run ask for it (gpu.dovy), and put on the screen.
 
-import ui.{Window, PointerShape, InputEvent, Key, KeyMods, AmbientRoot, FrameWork, Device, PointerKind, FramePacer}
+import ui.{Window, ImageSide, PointerShape, InputEvent, Key, KeyMods, AmbientRoot, FrameWork, Device, PointerKind, FramePacer, pixelSide}
 import os
 import time.{Instant}
 
@@ -245,8 +245,8 @@ pub class AppWindow(internal var ui: Window) {
             // min_width, min_height, in pixels.
             let h = calloc(1, 96) ?? fail("out of memory")
             h.cast<u64>().write(16)
-            h.offset(24).cast<i32>().write(i32(Int((minSize.0 * scale).ceil())))
-            h.offset(28).cast<i32>().write(i32(Int((minSize.1 * scale).ceil())))
+            h.offset(24).cast<i32>().write(i32(pixelSide(minSize.0, scale)))
+            h.offset(28).cast<i32>().write(i32(pixelSide(minSize.1, scale)))
             XSetWMNormalHints(display, xid, h)
             free(h)
         }
@@ -434,8 +434,8 @@ pub class AppWindow(internal var ui: Window) {
             match ui.lastFrameWork {
                 FrameWork.Kept -> return
                 FrameWork.Partial(d) -> {
-                    let y0 = Int(d.y)
-                    let y1 = Int(d.y + d.h)
+                    let y0: ImageSide = Int(d.y)
+                    let y1: ImageSide = Int(d.y + d.h)
                     self.putRows(img.bgraRows(y0, y1), img.width, y0, Int(d.x), Int(d.w))
                     presented += 1
                     return
@@ -452,9 +452,12 @@ pub class AppWindow(internal var ui: Window) {
     // Sends `rows`, whole rows of BGRA pixels `width` wide, to the window
     // from row `y`, the columns from `x` for `w`: an X image made over
     // them for the call, so no copy of the frame stays in the shell.
-    internal fun putRows(rows: List<u8>, width: Int, y: Int, x: Int, w: Int) {
-        let h = rows.count / (width * 4)
-        if h == 0 or w <= 0 {
+    internal fun putRows(rows: List<u8>, width: ImageSide, y: ImageSide, x: ImageSide, w: ImageSide) {
+        if width == 0 or w == 0 {
+            return
+        }
+        let h: ImageSide = rows.count / (width * 4)
+        if h == 0 {
             return
         }
         unsafe {
@@ -484,8 +487,8 @@ pub class AppWindow(internal var ui: Window) {
         var out: List<u8> = []
         unsafe {
             XSync(display, 0)
-            let w = Int((ui.width * scale).ceil())
-            let h = Int((ui.height * scale).ceil())
+            let w = pixelSide(ui.width, scale)
+            let h = pixelSide(ui.height, scale)
             let got =
                 XGetImage(display, xid, 0, 0, u32(w), u32(h), 0xffffffff, Z_PIXMAP) ?? return out
             let data = got.offset(16).cast<Ptr<u8>>().read()
@@ -718,8 +721,8 @@ pub fun openWindow(
             if host != 0 then u64(host) else XRootWindow(d, app.screen),
             0,
             0,
-            u32(Int((f32(width) * app.scale).ceil())),
-            u32(Int((f32(height) * app.scale).ceil())),
+            u32(pixelSide(f32(width), app.scale)),
+            u32(pixelSide(f32(height), app.scale)),
             0,
             0,
             0xffffff,

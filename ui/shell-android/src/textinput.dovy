@@ -88,33 +88,37 @@ pub value TextModel(
 
 /// UTF-16 units of `s`: two for a character beyond the Basic Multilingual
 /// Plane, the ones UTF-8 writes in four bytes.
-pub fun utf16Count(s: String): Int {
+pub fun utf16Count(s: String): UnitCount {
     let cs = s.chars().toList()
     return units(cs, 0, cs.count)
 }
 
-internal fun units(cs: List<Char>, a: Int, b: Int): Int {
-    var n = 0
-    var i = max(0, a)
-    let last = min(b, cs.count)
-    while i < last {
-        n += if "${cs[i]}".byteCount == 4 then 2 else 1
-        i += 1
+internal fun units(cs: List<Char>, a: Int, b: Int): UnitCount {
+    var n: UnitCount = 0
+    for i in max(0, a)..<min(b, cs.count) {
+        n += unitsOf(cs[i])
     }
     return n
 }
 
+/// A number of UTF-16 units: a text has fewer.
+pub type UnitCount = Int where it in 0..2305843009213693951
+
+fun unitsOf(c: Char): Int
+    ensures 1 <= result and result <= 2
+{
+    return if Int(c) > 0xffff then 2 else 1
+}
+
 // The character index at UTF-16 offset `u`, rounded down to a character.
 internal fun charAt(cs: List<Char>, u: Int): Int {
-    var n = 0
-    var i = 0
-    while i < cs.count {
-        let w = if "${cs[i]}".byteCount == 4 then 2 else 1
-        if n + w > u {
+    var left = u
+    for i in 0..<cs.count {
+        let w = unitsOf(cs[i])
+        if left < w {
             return i
         }
-        n += w
-        i += 1
+        left -= w
     }
     return cs.count
 }

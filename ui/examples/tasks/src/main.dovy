@@ -6,7 +6,11 @@
 import ui.*
 import uishell
 
-pub value Task(title: String, owner: String, priority: Int, done: Bool)
+// The place of a priority in `PRIORITIES`: what a task holds is always one of
+// them, so its name is found without a check.
+pub type Priority = Int where it in 0..2
+
+pub value Task(title: String, owner: String, priority: Priority, done: Bool)
 
 pub const PRIORITIES: List<String> = ["Low", "Normal", "High"]
 
@@ -17,6 +21,10 @@ pub fun sampleTasks(): List<Task> = [
     Task("Fix the flaky test", "Grace Hopper", 2, false),
 ]
 
+const PEOPLE: List<String> = ["Ada Lovelace", "Grace Hopper", "Alan Turing"]
+
+fun ownerAt(i: Int): String = PEOPLE.getOrNull(i) ?? PEOPLE[0]
+
 // The tasks, kept by the window and changed by the form and the menu.
 @View
 pub fun TaskBoard(tasks: State<List<Task>>) {
@@ -25,7 +33,6 @@ pub fun TaskBoard(tasks: State<List<Task>>) {
     let priority = state(1)
     let urgent = state(false)
     let chosen: State<String?> = state(null)
-    let people = ["Ada Lovelace", "Grace Hopper", "Alan Turing"]
     Column(gap = 16.dp, modifier = Modifier.padding(20.dp) + Modifier.fill()) {
         Row(gap = 12.dp, align = Align.Center, modifier = Modifier.fillWidth()) {
             Icon(Icons.Check, label = "Tasks")
@@ -48,12 +55,12 @@ pub fun TaskBoard(tasks: State<List<Task>>) {
         Card(elevated = true, modifier = Modifier.fillWidth()) {
             Text("New task", style = Type.Title)
             Row(gap = 12.dp, align = Align.Center) {
-                TextField(title, label = "Title", onSubmit = { add(tasks, title, people[owner.peek()], priority.peek(), urgent.peek()) }, modifier = Modifier.weight(1))
-                Select(owner, people, label = "Owner")
+                TextField(title, label = "Title", onSubmit = { add(tasks, title, ownerAt(owner.peek()), priority.peek(), urgent.peek()) }, modifier = Modifier.weight(1))
+                Select(owner, PEOPLE, label = "Owner")
                 Select(priority, PRIORITIES, label = "Priority")
                 Switch(urgent, label = "Urgent")
                 Button("Add", enabled = title.value.trim() != "", modifier = Modifier.tooltip("Add the task to the board")) {
-                    add(tasks, title, people[owner.peek()], priority.peek(), urgent.peek())
+                    add(tasks, title, ownerAt(owner.peek()), priority.peek(), urgent.peek())
                 }
             }
         }
@@ -80,7 +87,7 @@ fun add(tasks: State<List<Task>>, title: State<String>, owner: String, priority:
     if text == "" {
         return
     }
-    let level = if urgent then 2 else priority
+    let level: Priority = if urgent then 2 else clamp(priority, 0, 2)
     var next = tasks.peek()
     next.add(Task(text, owner, level, false))
     tasks.value = next

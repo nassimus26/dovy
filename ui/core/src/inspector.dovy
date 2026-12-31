@@ -280,7 +280,7 @@ extend Window {
                 if not inspecting {
                     inspected = null
                 }
-                repaints += 1
+                needsPaint()
                 return true
             }
             else -> {}
@@ -291,13 +291,13 @@ extend Window {
         match event {
             InputEvent.PointerMove(x, y) -> {
                 inspected = self.inspectPointNow(x, y)?.handle
-                repaints += 1
+                needsPaint()
                 return true
             }
             InputEvent.PointerDown(x, y) -> {
                 let n = self.inspectPointNow(x, y)
                 inspected = n?.handle
-                repaints += 1
+                needsPaint()
                 if n != null {
                     let told: (InspectNode) -> Unit = onInspect ?? { _ -> }
                     told(n)
@@ -309,7 +309,7 @@ extend Window {
             InputEvent.KeyDown(k, _) if k == Key.Escape -> {
                 inspecting = false
                 inspected = null
-                repaints += 1
+                needsPaint()
                 return true
             }
             else -> return false

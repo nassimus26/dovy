@@ -145,7 +145,7 @@ extend Window {
         if arena.kind(e) == K_FIELD {
             let (lines, visible) = self.fieldSpan(e)
             fields.get(arena.props(e)).scrollLine = clamp(Int(at.round()), 0, max(0, lines - visible))
-            repaints += 1
+            needsPaint()
             return
         }
         if arena.kind(e) == K_LAZY {
@@ -158,6 +158,6 @@ extend Window {
         }
         needsLayout = true
         buildNow()
-        repaints += 1
+        needsPaint()
     }
 }

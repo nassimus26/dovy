@@ -836,7 +836,7 @@ pub value Handle(window: Window, index: Element, gen: u32, identity: u64) {
         let cs = window.synced(p)
         p.anchor = clamp(start, 0, cs.count)
         p.caret = clamp(end, 0, cs.count)
-        window.repaints += 1
+        window.needsPaint()
     }
 
     /// Replaces the text of a text field; the bound state changes with it.
