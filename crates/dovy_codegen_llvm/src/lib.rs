@@ -2491,10 +2491,16 @@ impl<'m, 'p> FnGen<'m, 'p> {
     /// `copy` of a result to where the caller asked for it. One of a few
     /// words, such as a `String` or an enum with a payload, is stored two
     /// words at a time, as the caller mostly loads it: it would wait until
-    /// two stores of a word have left the store buffer.
+    /// two stores of a word have left the store buffer. A larger one that
+    /// holds no reference is numbers, such as a vector, which stay in the
+    /// registers they are in.
     fn give(&mut self, dst: &str, src: &str, t: MTy) {
         let size = self.m.program.size_of(t);
-        if !(16..=GIVEN_WHOLE).contains(&size) || !size.is_multiple_of(8) {
+        let mixed = match t {
+            MTy::Agg(l) => size == 16 || !self.m.program.layout(l).refs.is_empty(),
+            _ => false,
+        };
+        if !mixed || !(16..=GIVEN_WHOLE).contains(&size) || !size.is_multiple_of(8) {
             return self.copy(dst, src, t);
         }
         let mut at = 0;

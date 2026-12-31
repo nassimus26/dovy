@@ -864,10 +864,16 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     // `copy` of a result to where the caller asked for it. One of a few
     // words, such as a `String` or an enum with a payload, is stored two
     // words at a time, as the caller mostly loads it: it would wait until
-    // two stores of a word have left the store buffer.
+    // two stores of a word have left the store buffer. A larger one that
+    // holds no reference is numbers, such as a vector, which stay in the
+    // registers they are in.
     fun give(dst: String, src: String, t: MTy) {
         let size = m.program.sizeOf(t)
-        if size < 16 or size > GIVEN_WHOLE or size % 8 != 0 {
+        let mixed = match t {
+            MTy.Agg(l) -> size == 16 or not m.program.layouts[l].refs.isEmpty
+            else       -> false
+        }
+        if not mixed or size < 16 or size > GIVEN_WHOLE or size % 8 != 0 {
             copy(dst, src, t)
             return
         }
