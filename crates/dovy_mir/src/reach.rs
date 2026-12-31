@@ -76,12 +76,17 @@ pub fn of_a_system(program: &Program) -> Vec<(Vec<FuncId>, String)> {
 }
 
 pub fn reach(program: &Program) -> Reach {
+    reach_from(program, roots(program))
+}
+
+/// [`reach`], from the functions `roots`.
+pub fn reach_from(program: &Program, roots: impl Iterator<Item = FuncId>) -> Reach {
     let mut parent: HashMap<FuncId, Option<FuncId>> = HashMap::new();
     let mut runtime = HashMap::new();
     let mut foreigns = HashMap::new();
     let mut type_infos = HashSet::new();
     let mut queue = VecDeque::new();
-    for r in roots(program) {
+    for r in roots {
         if parent.insert(r, None).is_none() {
             queue.push_back(r);
         }

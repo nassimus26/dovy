@@ -16,7 +16,7 @@ import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_TEST, SOURCE_LAZY_GETTER, SOURCE_PAR
 import syntax.Tree
 import types.{Type, TypeKind, Bind, UNIT, ERROR, adtType, intBits, intSigned}
 import mir.{Block, Function, Inline, Loc, LocalKind, MTy, Operand, Place, Program, RcKind, SourceFile, Terminator, Var, ByRef}
-import mir.{LAZY, writeMir, hexOf, localPlace, Rvalue, OBJECT_HEADER, effectBreaches, moveReferences, effectsSaid, textOf}
+import mir.{reach, LAZY, writeMir, hexOf, localPlace, Rvalue, OBJECT_HEADER, effectBreaches, moveReferences, effectsSaid, textOf}
 import os
 
 // A function and the type arguments it is called with.
@@ -497,6 +497,68 @@ extend Lower {
         }
         let name = hir.funcs[f].name
         return if name == "List.get" then uncheckedGet else if name == "List.set" then uncheckedSet else if name == "Simd.load" then uncheckedLoad else f
+    }
+
+    // For `List.get` and the like, the form for a list that only the field
+    // it is in refers to: `List.__getAlone`.
+    internal fun aloneOps(): Map<Int, Int> {
+        if aloneForms.isEmpty {
+            let names = ["count", "__countAlone", "get", "__getAlone", "set", "__setAlone", "__setUnchecked", "__setAloneUnchecked", "add", "__addAlone", "removeLast", "__removeLastAlone", "clear", "__clearAlone"]
+            var at: Map<String, Int> = [:]
+            for (i, def) in hir.funcs.indexed() {
+                if def.owner == list and def.name.startsWith("List.") {
+                    at[def.name] = i
+                }
+            }
+            for i in 0..<names.count / 2 {
+                aloneForms[at["List.${names[2 * i]}"] ?? -1] = at["List.${names[2 * i + 1]}"] ?? -1
+            }
+        }
+        return aloneForms
+    }
+
+    // The fields and `inout` parameters whose list nothing else refers to.
+    internal fun aloneLists(): OwnLists {
+        let known = alone
+        if known != null {
+            return known
+        }
+        let found = findAlone(self)
+        alone = found
+        return found
+    }
+
+    // What finds the variables whose list nothing else refers to.
+    internal fun ownLocals(): Alone {
+        let known = aloneLocals
+        if known != null {
+            return known
+        }
+        let made = Alone(self)
+        aloneLocals = made
+        return made
+    }
+
+    // Whether a function was made that the program may run and that the
+    // search for lists that only their field has did not read.
+    internal fun missedOne(): Bool {
+        let found = alone ?? return false
+        if found.fields.isEmpty and found.params.isEmpty {
+            return false
+        }
+        var roots: List<Int> = []
+        for (i, w) in queue.indexed() {
+            if w.kind == WORK_HIR and hir.funcs[w.func].kind == FuncKind.Free {
+                roots.add(i)
+            }
+        }
+        let run = reach(program, roots)
+        for (i, w) in queue.indexed() {
+            if w.kind == WORK_HIR and run.parent.containsKey(i) and found.missed(self, w.func) {
+                return true
+            }
+        }
+        return false
     }
 
     // Whether the body of `f` is `intrinsic()`, made by the compiler.
@@ -1027,74 +1089,13 @@ fun inOrder(errors: List<Problem>): List<Problem> {
 fun loweredOnUse(package: String): Bool =
     package.startsWith("std.") or package.startsWith("__rust_") or package.contains(".__rust_")
 
-fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name: String, stop: Bool, lower: Bool = true, session: LiveCell? = null): Checked {
-    var t = __monotonicNanos()
-    let ck = Checker(cx)
-    ck.start()
-    // Every body, in the order the compiler written in Rust checks them:
-    // the expansions they ask for are numbered in that order.
-    let declared = cx.program.funcs.count
-    var f = 0
-    while f < declared {
-        if cx.source(f).kind != SOURCE_NONE {
-            ck.ensure(f)
-        }
-        f += 1
-    }
-    expandLate(ck)
-    lap("check bodies", t)
-    t = __monotonicNanos()
-    remoteDispatch(ck)
-    settleFields(cx)
-    // Constants and `comptime` blocks are computed when nothing is wrong
-    // so far, as in the compiler written in Rust.
-    var computed = false
-    let report = Checked()
-    report.checker = ck
-    if stop {
-        // Every error, as `check_parses` collects them: the first pass's
-        // (with the syntax errors), the bodies', then those of the checks
-        // that need every body.
-        lintOpen(ck)
-        for p in cx.program.problems {
-            report.errors.add(p)
-        }
-        for e in ck.errors {
-            report.errors.add(Problem(e.file, e.start, e.end, e.message, e.help))
-        }
-        let known = report.errors.count
-        let found = afterBodies(ck, known, not cx.library)
-        for e in found {
-            report.errors.add(Problem(e.file, e.start, e.end, e.message, e.help))
-        }
-        computed = known == 0 and found.count == 0
-        report.errors = inOrder(report.errors)
-        report.warnings = finishWarnings(ck, report.errors.count)
-        if report.errors.isEmpty {
-            let unproved = unprovedConditions(ck, texts)
-            if cx.unproved == "deny" {
-                report.errors = unproved
-            } else {
-                for p in unproved {
-                    report.warnings.add(p)
-                }
-            }
-        }
-        report.hints = cx.program.hints
-        if session != null and session.refuses(report.errors) {
-            return report
-        }
-        if report.errors.count > 0 or not lower {
-            lap("check", t)
-            return report
-        }
-    } else if cx.program.problems.count == 0 and ck.errors.count == 0 {
-        computed = afterBodies(ck, 0, false).count == 0
-    }
-    lap("comptime", t)
-    t = __monotonicNanos()
+// The program `ck` checked, lowered; null when the session refuses it.
+// With `sharedLists` every list may be shared.
+fun lowerAll(texts: List<String>, cx: Collected, ck: Checker, shown: List<String>, name: String, computed: Bool, session: LiveCell?, sharedLists: Bool): Lower? {
+    let t = __monotonicNanos()
     let l = Lower(cx, ck, [name])
     l.constsComputed = computed
+    l.sharedLists = sharedLists
     l.texts = texts
     for display in shown {
         l.program.files.add(SourceFile(hexOf(display), hexOf(display)))
@@ -1105,7 +1106,7 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
     l.start()
     if session != null {
         if not session.accepts(l) {
-            return report
+            return null
         }
         l.session = session
     }
@@ -1119,7 +1120,7 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         }
         id += 1
     }
-    f = 0
+    var f = 0
     while f < l.hir.funcs.count {
         let def = l.hir.funcs[f]
         // `Ptr` and `c.Str` are never constructed: C gives them.
@@ -1142,7 +1143,6 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         f += 1
     }
     lap("lower start", t)
-    t = __monotonicNanos()
     l.exportAll()
     while l.nextWork < l.queue.count and l.endless == null {
         let work = l.queue[l.nextWork]
@@ -1228,6 +1228,90 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
             }
         }
     }
+    if l.endless != null {
+        return l
+    }
+    // Classes named only in debug information get their layouts now.
+    while l.pendingClasses.count > 0 {
+        let ty = l.pendingClasses.removeLast() ?? break
+        l.layout(ty)
+    }
+    if l.hir.entry >= 0 {
+        l.program.entry = l.funcs[fkey(l.hir.entry, [])]
+        if session != null {
+            l.registerClasses()
+        }
+    }
+    return if l.missedOne() then lowerAll(texts, cx, ck, shown, name, computed, session, true) else l
+}
+
+fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name: String, stop: Bool, lower: Bool = true, session: LiveCell? = null): Checked {
+    var t = __monotonicNanos()
+    let ck = Checker(cx)
+    ck.start()
+    // Every body, in the order the compiler written in Rust checks them:
+    // the expansions they ask for are numbered in that order.
+    let declared = cx.program.funcs.count
+    var f = 0
+    while f < declared {
+        if cx.source(f).kind != SOURCE_NONE {
+            ck.ensure(f)
+        }
+        f += 1
+    }
+    expandLate(ck)
+    lap("check bodies", t)
+    t = __monotonicNanos()
+    remoteDispatch(ck)
+    settleFields(cx)
+    // Constants and `comptime` blocks are computed when nothing is wrong
+    // so far, as in the compiler written in Rust.
+    var computed = false
+    let report = Checked()
+    report.checker = ck
+    if stop {
+        // Every error, as `check_parses` collects them: the first pass's
+        // (with the syntax errors), the bodies', then those of the checks
+        // that need every body.
+        lintOpen(ck)
+        for p in cx.program.problems {
+            report.errors.add(p)
+        }
+        for e in ck.errors {
+            report.errors.add(Problem(e.file, e.start, e.end, e.message, e.help))
+        }
+        let known = report.errors.count
+        let found = afterBodies(ck, known, not cx.library)
+        for e in found {
+            report.errors.add(Problem(e.file, e.start, e.end, e.message, e.help))
+        }
+        computed = known == 0 and found.count == 0
+        report.errors = inOrder(report.errors)
+        report.warnings = finishWarnings(ck, report.errors.count)
+        if report.errors.isEmpty {
+            let unproved = unprovedConditions(ck, texts)
+            if cx.unproved == "deny" {
+                report.errors = unproved
+            } else {
+                for p in unproved {
+                    report.warnings.add(p)
+                }
+            }
+        }
+        report.hints = cx.program.hints
+        if session != null and session.refuses(report.errors) {
+            return report
+        }
+        if report.errors.count > 0 or not lower {
+            lap("check", t)
+            return report
+        }
+    } else if cx.program.problems.count == 0 and ck.errors.count == 0 {
+        computed = afterBodies(ck, 0, false).count == 0
+    }
+    lap("comptime", t)
+    t = __monotonicNanos()
+    let l = lowerAll(texts, cx, ck, shown, name, computed, session, false) ?? return report
     // Nothing of a program whose instances have no end is kept: what was
     // lowered calls functions that never were (chapter 2.13).
     let grown = l.endless
@@ -1242,17 +1326,6 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         l.program.exports = []
         report.program = l.program
         return report
-    }
-    // Classes named only in debug information get their layouts now.
-    while l.pendingClasses.count > 0 {
-        let ty = l.pendingClasses.removeLast() ?? break
-        l.layout(ty)
-    }
-    if l.hir.entry >= 0 {
-        l.program.entry = l.funcs[fkey(l.hir.entry, [])]
-        if session != null {
-            l.registerClasses()
-        }
     }
     if stop {
         l.findLetGo()

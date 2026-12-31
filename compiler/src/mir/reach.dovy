@@ -56,7 +56,8 @@ fun reachOperand(program: Program, reach: Reach, o: Operand, found: inout List<I
     }
 }
 
-pub fun reach(program: Program): Reach {
+// `roots`: functions that something else may run too.
+pub fun reach(program: Program, roots: List<Int> = []): Reach {
     let out = Reach()
     var queue: List<Int> = []
     let entry = program.entry
@@ -68,6 +69,12 @@ pub fun reach(program: Program): Reach {
         if not out.parent.containsKey(e.func) {
             out.parent[e.func] = -1
             queue.add(e.func)
+        }
+    }
+    for f in roots {
+        if not out.parent.containsKey(f) {
+            out.parent[f] = -1
+            queue.add(f)
         }
     }
     var head = 0

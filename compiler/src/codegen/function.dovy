@@ -513,7 +513,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         let copied = m.copies(func, index)
         let held = copied or m.holds(index)
         // In a split build the parts call each other's functions by name.
-        let linkage = if copied then "available_externally " else if export != null then "" else if m.part != null then "hidden " else "internal "
+        let linkage = if form == Form.Again then "internal " else if copied then "available_externally " else if export != null then "" else if m.part != null then "hidden " else "internal "
         var params: List<String> = []
         var incoming: List<V> = []
         var n = 0
@@ -572,14 +572,15 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         // symbol, and a part with one would be compiled a second time.
         let ownWay = dotAccumulate(linkage, retText)
         let symbol = ownWay ?? match form {
-            Form.Only -> symHex(func.symbol)
-            Form.Base -> formName("base")
-            Form.Wide -> formName("wide")
+            Form.Only  -> symHex(func.symbol)
+            Form.Base  -> formName("base")
+            Form.Wide  -> formName("wide")
+            Form.Again -> formName("again")
         }
         if form == Form.Base {
             choose(linkage, retText, joined(params, ", "))
         }
-        let attr = if ownWay != null then 6 else if form == Form.Base then 5 else if form == Form.Wide then 10 else match func.inline {
+        let attr = if ownWay != null then 6 else if form == Form.Base then 5 else if form == Form.Wide then 10 else if form == Form.Again then 4 else match func.inline {
             Inline.Default | Inline.Lambda -> 0
             Inline.Always                  -> 4
             Inline.Never                   -> 5
@@ -1303,7 +1304,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
                 for l in c.params {
                     ps.add(ty(c.locals[l]))
                 }
-                target = if form == Form.Wide and m.dotWide(c) then nameWith("wide", c) else symHex(c.symbol)
+                target = if form == Form.Wide and m.dotWide(c) then nameWith("wide", c) else if form == Form.Only and f == index and m.unfolds(c, index) then nameWith("again", c) else symHex(c.symbol)
                 params = ps
                 ret = c.ret
             }

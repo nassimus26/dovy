@@ -1968,6 +1968,9 @@ pub class Collected(c: Collector) {
         return out
     }
 
+    // The functions a microcontroller's runtime calls (chapter 23.8).
+    pub fun runtimeCalls(): List<Int> = c.runtimeCalls.values
+
     // Whether the `@Foreign` function `f` takes C's variable arguments:
     // its last parameter is `rest: c.Arg...`.
     pub fun cVariadic(f: Int): Bool {
