@@ -37,6 +37,15 @@ fn moves_kept(target: &str) -> &'static [&'static str] {
     if target.starts_with("x86_64") { &["-mllvm", "-x86-cmov-converter=false"] } else { &[] }
 }
 
+/// A function begins at a multiple of 64 bytes, a cache line. LLVM asks for
+/// 16 on x86-64 and 4 on Arm: a change of 16 bytes in a function before it
+/// could then make a loop take 1.5 times as long. Code gets less than 1%
+/// longer. Not on WebAssembly and microcontrollers.
+fn on_lines(target: &str) -> &'static [&'static str] {
+    let wide = target.starts_with("x86_64") || target.starts_with("aarch64") || target.starts_with("arm64");
+    if wide { &["-mllvm", "-align-all-functions=6"] } else { &[] }
+}
+
 /// A function is written into its callers up to a size of 450, where LLVM
 /// stops at 250: LLVM counts the code of each check's failure, which never
 /// runs in a program that works, as much as the rest, and a check is a third
@@ -286,6 +295,7 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
         optimize.args(["-target", &target, "-x", "ir", "-S", if release { "-O3" } else { "-O1" }]);
         optimize.args(whole_functions(&target));
         optimize.args(moves_kept(&target));
+        optimize.args(on_lines(&target));
         if release {
             optimize.args(inlined(ir.len()));
         }
@@ -327,6 +337,7 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
                 if release { "-O3" } else { "-O1" },
             ])
             .args(moves_kept(&target))
+            .args(on_lines(&target))
             .args(&cpu)
             .args(stamp)
             .args(["-Xclang", "-disable-llvm-passes"])

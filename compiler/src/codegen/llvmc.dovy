@@ -424,8 +424,8 @@ fun loadLlvm(major: Int?, inlines: Bool): LlvmC? {
     return null
 }
 
-// Give LLVM the options of `movesKept`, which only the X86 target reads,
-// and, if it `inlines`, those of `inlined`. False when the library cannot
+// Give LLVM the options of `movesKept`, which only the X86 target reads, and
+// `onLines` and, if it `inlines`, those of `inlined`. False when the library cannot
 // take them, or has the others: it takes options once in a process.
 fun giveOptions(lib: Ptr<u8>?, inlines: Bool): Bool {
     let wanted = if inlines then 2 else 1
@@ -433,18 +433,20 @@ fun giveOptions(lib: Ptr<u8>?, inlines: Bool): Bool {
         return optionsGiven.load() == wanted
     }
     let parse = unsafe { symOptions(lib, "LLVMParseCommandLineOptions".toC()) } ?? return false
-    let arguments = unsafe { malloc(32) } ?? return false
+    let arguments = unsafe { malloc(40) } ?? return false
     unsafe {
         let name = "dovyc".toC()
         let moves = KEEP_MOVES.toC()
+        let placing = FUNCTIONS_AT.toC()
         let inlining = INLINED.toC()
         let cold = INLINED_COLD.toC()
         let slots = arguments.cast<Ptr<u8>?>()
         slots.write(name.bytes())
         slots.offset(1).write(moves.bytes())
-        slots.offset(2).write(inlining.bytes())
-        slots.offset(3).write(cold.bytes())
-        parse(i32(if inlines then 4 else 2), arguments, "".toC().bytes())
+        slots.offset(2).write(placing.bytes())
+        slots.offset(3).write(inlining.bytes())
+        slots.offset(4).write(cold.bytes())
+        parse(i32(if inlines then 5 else 3), arguments, "".toC().bytes())
         free(arguments)
     }
     return true
