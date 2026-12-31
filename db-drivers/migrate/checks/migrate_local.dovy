@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Where a database is (24.6): `Create` and `CreateDrop` build a schema
+// from scratch, so they take a database of this machine only. A file and
+// memory are; a server says the address it was reached at, and one that
+// does not answer is taken as remote.
+
+import migrate
+import migrate.{Mode, Tables, LockRow, Postgres, dialectFor, schema}
+import sql
+import sql.{Database, Driver, DbError, DbErrorKind, SqlValue, Rows, Exec}
+
+@Table("notes")
+value Note(@Id id: Int, title: String)
+
+// A server of the dialect `kind` that answers `inet_server_addr()` with
+// `address`: null for a socket of the machine, "" for a server that does
+// not know the function.
+class Server(kind: String, address: String?) : Driver {
+    pub var made: List<String> = []
+
+    pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
+        made.add(text)
+        return Ok(Exec(0))
+    }
+
+    pub fun query(text: String, params: List<SqlValue>): Result<Rows, DbError> {
+        if not text.contains("inet_server_addr()") {
+            return Ok(Rows([], []))
+        }
+        if address == "" {
+            return Err(
+                DbError(DbErrorKind.Driver, "function inet_server_addr does not exist [42883]"),
+            )
+        }
+        return Ok(Rows(["coalesce"], [[SqlValue.Text(address ?? "local")]]))
+    }
+
+    pub fun returnsKeys(): Bool = true
+
+    override fun dialect(): String = kind
+}
+
+fun main(): Result<Unit> {
+    for kind in ["dovydb", "postgres"] {
+        let addresses: List<String?> = [
+            "127.0.0.1",
+            "::1",
+            null,
+            "10.1.2.3",
+            "192.168.1.20",
+            "2001:db8::7",
+            "localhost.example.com",
+            "",
+        ]
+        for address in addresses {
+            let server = Server(kind, address)
+            let db = Database(server)
+            let local = dialectFor(server).isLocal(server)
+            let made = db.schema(Mode.CreateDrop, tables = Tables().add<Note>())
+            let allowed = db.schema(Mode.Create, tables = Tables().add<Note>(), allowRemote = true)
+            let place = if address == "" { "no address it gives" } else { address ?? "a socket" }
+            print(
+                "$kind at $place: local $local, create-drop ${made.ok() != null}, allowed ${allowed.ok() != null}",
+            )
+            match made {
+                Err(e) -> {
+                    if not e.detail.contains("not on this machine") {
+                        print("  ${e.detail}")
+                    }
+                }
+                Ok(_)  -> {}
+            }
+        }
+    }
+    // The others are where the program is, or are not asked.
+    let anywhere = Server("sql", "127.0.0.1")
+    print("sqlite ${LockRow("sqlite").isLocal(anywhere)}, memory ${LockRow("memory").isLocal(anywhere)}, another ${LockRow("sql").isLocal(anywhere)}")
+    print("memory: ${sql.memory().schema(Mode.Create, tables = Tables().add<Note>()).ok() != null}")
+    return Ok(())
+}

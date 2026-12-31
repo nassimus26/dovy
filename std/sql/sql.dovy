@@ -1894,6 +1894,13 @@ pub fun fromValue<T>(v: SqlValue, column: String): Result<T, DbError> {
             SqlValue.Integer(n) -> return Ok(n != 0)
             else -> return Err(mismatch(v, column, "a boolean"))
         }
+    } else if T.name == "Instant" {
+        // Written as its nanoseconds; a time column gives its text back.
+        match v {
+            SqlValue.Integer(n) -> return Ok(Instant(n))
+            SqlValue.Text(s) -> return Ok(instantOf(s) ?? return Err(mismatch(v, column, "a time")))
+            else -> return Err(mismatch(v, column, "a time"))
+        }
     } else if T.kind == Enum {
         let name = match v {
             SqlValue.Text(s) -> s
@@ -1914,6 +1921,50 @@ pub fun fromValue<T>(v: SqlValue, column: String): Result<T, DbError> {
     } else {
         compileError("a column is read as a number, `Bool`, `String`, an enum or a one-field value, not a `${T.name}`")
     }
+}
+
+// The instant the text of a column holds: the nanoseconds since 1970 as a
+// text column keeps them (SQLite's `text`, a time column of Dovy-DB), or a
+// time as a database writes it, `2026-12-09 10:15:30.25+00` (PostgreSQL's
+// `timestamptz`), `2026-12-09 10:15:30.250000` (MySQL's `datetime`, in
+// UTC as every time without an offset here) and ISO 8601.
+fun instantOf(text: String): Instant? {
+    let t = text.trim()
+    let nanos = t.toInt()
+    if nanos != null {
+        return Instant(nanos)
+    }
+    let n = t.byteCount
+    if n < 16 {
+        return null
+    }
+    let between = t.__byte(10)
+    if between != 0x20 and between != 0x54 and between != 0x74 {
+        return null
+    }
+    var clock = t.__slice(11, n)
+    var offset = "Z"
+    if clock.endsWith("Z") or clock.endsWith("z") {
+        clock = clock.__slice(0, clock.byteCount - 1)
+    } else {
+        // `+hh`, `+hhmm` or `+hh:mm` after the time.
+        var at = clock.byteCount - 1
+        while at > 0 and clock.__byte(at) != 0x2B and clock.__byte(at) != 0x2D {
+            at -= 1
+        }
+        if at > 0 {
+            let given = clock.__slice(at + 1, clock.byteCount)
+            let sign = clock.__slice(at, at + 1)
+            clock = clock.__slice(0, at)
+            offset = match given.byteCount {
+                2 -> "$sign$given:00"
+                4 -> "$sign${given.__slice(0, 2)}:${given.__slice(2, 4)}"
+                5 -> "$sign$given"
+                else -> return null
+            }
+        }
+    }
+    return Instant.parse("${t.__slice(0, 10)}T$clock$offset")
 }
 
 fun mismatch(v: SqlValue, column: String, wanted: String): DbError =

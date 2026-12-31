@@ -110,7 +110,7 @@ Roles, rights on queues and counters, [replications](cross-database-replication.
 
 - No rights on single columns: grant `select` on a view of them.
 - No `with grant option`, `createrole`, `createdb` or `valid until`; one schema, `public`.
-- Every role can see the names in `dovy_roles`, `dovy_grants` and `dovy_publications`, and an error can tell that a table exists. `LISTEN` and `NOTIFY` are open to all.
+- Every role can see the names in `dovy_roles`, `dovy_grants` and `dovy_publications`, and an error can tell that a table exists. `information_schema.tables` and `information_schema.columns` show a role the tables it may read. `LISTEN` and `NOTIFY` are open to all.
 - A `repeatable read` or `serializable` transaction keeps the rights it started with until it ends.
 - On a cluster, a change of a role itself (its groups, `superuser`) reaches the other nodes within a second; a right on a table, at once. The port the nodes talk to each other on (`--cluster`) asks for no password: keep it on a private network.
 - Rights protect a database behind its server. Who can read its files, or a backup, can read its data: see [encryption at rest](security.md). Backups hold the roles and their password keys.

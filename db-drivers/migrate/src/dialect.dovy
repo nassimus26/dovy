@@ -114,6 +114,16 @@ fun commonType(dovy: String): String = match dovy {
     else -> "text"
 }
 
+// Whether the server says the connection reached it on this machine: at
+// a loopback address, or over a socket of the machine, which has no
+// address. PostgreSQL and a Dovy-DB server both answer; a server that
+// does not is taken as remote.
+fun reachedHere(d: any Driver): Bool {
+    let r = d.query("select coalesce(host(inet_server_addr()), 'local')", []).ok() ?? return false
+    let h = firstText(r)
+    return h == "local" or h == "127.0.0.1" or h == "::1"
+}
+
 // PostgreSQL: a transaction-level advisory lock, taken at the start of
 // each step's transaction and freed by its commit, so it holds on a pooled
 // connection too.
@@ -146,11 +156,7 @@ pub class Postgres() : Dialect {
         return Ok(columnsFrom(r))
     }
 
-    pub fun isLocal(d: any Driver): Bool {
-        let r = d.query("select coalesce(host(inet_server_addr()), 'local')", []).ok() ?? return false
-        let h = firstText(r)
-        return h == "local" or h == "127.0.0.1" or h == "::1"
-    }
+    pub fun isLocal(d: any Driver): Bool = reachedHere(d)
 
     pub fun columnType(dovy: String): String = match dovy {
         "Instant" -> "timestamptz"
@@ -307,8 +313,8 @@ pub class LockRow(kind: String, pub staleAfter: Duration = 10min, pub timeout: D
         }
     }
 
-    // Dovy-DB has no `information_schema`: each table is read with no
-    // rows, for its columns.
+    // An older Dovy-DB server has no `information_schema`: each
+    // table is read with no rows, for its columns, which every one answers.
     override fun liveColumns(d: any Driver, tables: List<String>): Result<Map<String, List<String>>, DbError> {
         if kind != "dovydb" {
             return liveSchema(d)
@@ -323,7 +329,9 @@ pub class LockRow(kind: String, pub staleAfter: Duration = 10min, pub timeout: D
         return Ok(out)
     }
 
-    pub fun isLocal(d: any Driver): Bool = kind == "sqlite" or kind == "memory"
+    // A file and memory are here; a Dovy-DB server says where it was
+    // reached.
+    pub fun isLocal(d: any Driver): Bool = kind == "sqlite" or kind == "memory" or (kind == "dovydb" and reachedHere(d))
 
     pub fun columnType(dovy: String): String = match kind {
         "sqlite" -> match dovy {

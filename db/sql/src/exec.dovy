@@ -692,6 +692,8 @@ internal fun call(name: String, v: List<Datum>): Result<Datum, SqlError> {
             "current_database" | "current_catalog" -> return Ok(Datum.S("dovy"))
             "current_schema" -> return Ok(Datum.S("public"))
             "current_user" | "session_user" | "user" | "current_role" -> return Ok(Datum.S("dovy"))
+            // A session of a connection gives its address (rights.dovy).
+            SERVER_ADDRESS -> return Ok(Datum.Null)
             else -> {}
         }
     }
@@ -709,6 +711,10 @@ internal fun call(name: String, v: List<Datum>): Result<Datum, SqlError> {
     let x = v[0]
     if x.isNull {
         return Ok(Datum.Null)
+    }
+    // An address without its netmask, as text.
+    if name == "host" {
+        return Ok(Datum.S(text(x).split("/")[0]))
     }
     if name == "lower" {
         return Ok(Datum.S(text(x).lower()))
@@ -949,6 +955,9 @@ fun spanOf(value: String): Duration? {
 pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: Isolation = Isolation.ReadCommitted, pub functions: List<any TableFunction> = [], pub extensions: List<any SqlExtension> = [], pub role: String = "", pub users: List<String> = [], pub trusted: Bool = false) {
     // Shared by every session on the same database unless one is given.
     pub let schema: Schema = given ?? Schema.of(db)
+    // The address the session's client reached the server at, which
+    // `inet_server_addr()` gives; null for a session of the program itself.
+    pub var serverAddress: String? = null
     internal var txn: (any StoreTxn)? = null
     internal var failed = false
     // The open transaction's own `idle_in_transaction_session_timeout`.
@@ -1809,6 +1818,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         if name == "dovy_grants" {
             return Ok(GrantsView())
         }
+        if name == SCHEMA_COLUMNS or name == SCHEMA_TABLES {
+            return Ok(SchemaView(name == SCHEMA_COLUMNS, { kv, n -> self.seesTable(kv, n) }, { kv, n -> self.schemaColumns(kv, n) }))
+        }
         let q = queueFunction(name)
         if q != null {
             return Ok(q)
@@ -1906,6 +1918,10 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         }
         return Ok((tableNamed(t, name)?).columns)
     }
+
+    // The columns of the table `name`, for `information_schema`; null for
+    // one that cannot be read now.
+    internal fun schemaColumns(kv: any Kv, name: String): List<Column>? = catalog.table(kv, name).ok()?.columns
 
     internal fun tableNamed(t: any StoreTxn, name: String): Result<Table, SqlError> {
         let entry = lift(catalog.find(t, name))? ?? return Err(SqlError("relation \"$name\" does not exist", "42P01"))

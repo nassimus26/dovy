@@ -3,8 +3,8 @@
 
 // An embedded Dovy-DB as a `sql.Driver`, so that the `migrate` package's
 // `Migrator` (its history table, its lock, its commands) runs on it
-// unchanged, and its dialect: the live schema read from the catalog, since
-// Dovy-DB has no `information_schema`.
+// unchanged, and its dialect: the live schema read from the catalog
+// itself, without a query.
 
 import dovydb
 import sql.{levelText, Driver, DbError, DbErrorKind, SqlValue, Rows, Exec}
