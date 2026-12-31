@@ -6535,152 +6535,340 @@ pub fun __fsNow(op: Int, a: String, b: String): String = intrinsic()
 /// The status of this fiber's last `__fs`: 0, or kind * 10000 + errno.
 pub fun __fsStatus(): Int = intrinsic()
 
-// A channel is about to clear `items`, all received. The last one is still
-// held by the `receive` that returns it; the program may have let go of the
-// others.
-fun __emptied<T>(items: List<T>) {
-    if items.count > 1 {
-        __letGo(items)
+// What `ChannelItems` answers: whether the operation was done, and what its
+// caller has to do then, outside the short lock. 0 is "no: full, or empty",
+// and -1 is "no: closed".
+const CHANNEL_DONE: Int = 1
+// A fiber waits for what this operation made: an item, or room.
+const CHANNEL_WAKE: Int = 2
+// There is more of it: another item, or more room.
+const CHANNEL_MORE: Int = 4
+// A `select` watches the channel.
+const CHANNEL_PING: Int = 8
+
+// The items of a channel, in a ring that grows up to `limit`. Its lock is a
+// short one: a fiber that finds it taken turns until it is free, and one that
+// holds it isn't stopped (both compilers' lowering and `HANDS_ITEMS` know
+// the class by its name). So its methods never wait, never call a method of
+// `self`, and never let go of an item, whose `close()` could take any lock.
+//
+// `wantsItem` and `wantsRoom` say that a fiber waits in `ChannelWaits`. A
+// fiber sets them in the operation that finds nothing, and the operation
+// that makes an item or room takes them down and has the waits told, so
+// nothing can come between the two.
+shared class ChannelItems<T>(let limit: Int) {
+    var slots: List<T?> = []
+    var head = 0
+    var count = 0
+    var closed = false
+    var wantsItem = false
+    var wantsRoom = false
+    var watched = false
+
+    // `wants`: the fiber waits if there is no room; `others`: it waited, and
+    // others may wait behind it.
+    pub fun put(item: T, wants: Bool, others: Bool): Int {
+        if closed {
+            return -1
+        }
+        if count >= limit {
+            if wants {
+                wantsRoom = true
+            }
+            return 0
+        }
+        if count == slots.count {
+            // In order from the front, with room for as many again.
+            var larger: List<T?> = []
+            for k in 0..<count {
+                let at = head + k
+                larger.add(slots[if at >= count { at - count } else { at }])
+            }
+            for _ in 0..<max(min(count, limit - count), 1) {
+                larger.add(null)
+            }
+            slots = larger
+            head = 0
+        }
+        let at = head + count
+        slots[if at >= slots.count { at - slots.count } else { at }] = item
+        count += 1
+        var answer = CHANNEL_DONE
+        if wantsItem {
+            wantsItem = false
+            answer += CHANNEL_WAKE
+        }
+        if watched {
+            answer += CHANNEL_PING
+        }
+        if count < limit {
+            answer += CHANNEL_MORE
+        } else if others {
+            wantsRoom = true
+        }
+        return answer
+    }
+
+    pub fun take(wants: Bool, others: Bool): (T?, Int) {
+        if count == 0 {
+            if closed {
+                return (null, -1)
+            }
+            if wants {
+                wantsItem = true
+            }
+            return (null, 0)
+        }
+        let item = slots[head]
+        slots[head] = null
+        head += 1
+        if head == slots.count {
+            head = 0
+        }
+        count -= 1
+        var answer = CHANNEL_DONE
+        if wantsRoom {
+            wantsRoom = false
+            answer += CHANNEL_WAKE
+        }
+        if count > 0 or closed {
+            answer += CHANNEL_MORE
+        } else if others {
+            wantsItem = true
+        }
+        return (item, answer)
+    }
+
+    pub fun close() {
+        closed = true
+    }
+
+    pub fun drained(): Bool = closed and count == 0
+
+    pub fun watch(on: Bool) {
+        watched = on
+    }
+}
+
+// The fibers that wait for a channel. `some` and `room` are what they wait
+// for: set when an item or room is made, and taken down by a fiber that
+// finds nothing.
+shared class ChannelWaits<T>(let items: ChannelItems<T>) {
+    var some = false
+    var room = true
+    // Of a channel without capacity, where all goes through this lock.
+    var closed = false
+    var sent = 0
+    var received = 0
+    // The `select`s waiting for this channel to change.
+    var selectors = List<Selector>()
+
+    // Puts `item` once there is room; what is left to do is done here.
+    pub fun send(item: T): Int {
+        waitUntil { room }
+        while true {
+            let did = items.put(item, wants = true, others = true)
+            if did == 0 {
+                room = false
+                waitUntil { room }
+                continue
+            }
+            if did > 0 {
+                room = did & CHANNEL_MORE != 0
+                if did & CHANNEL_WAKE != 0 {
+                    some = true
+                }
+            }
+            return did
+        }
+        return 0
+    }
+
+    pub fun receive(): T? {
+        waitUntil { some }
+        while true {
+            let (item, did) = items.take(wants = true, others = true)
+            if did == 0 {
+                some = false
+                waitUntil { some }
+                continue
+            }
+            if did > 0 {
+                some = did & CHANNEL_MORE != 0
+                if did & CHANNEL_WAKE != 0 {
+                    room = true
+                }
+            }
+            return item
+        }
+        return null
+    }
+
+    pub fun madeItem() {
+        some = true
+    }
+
+    pub fun madeRoom() {
+        room = true
+    }
+
+    // Capacity 0: puts `item`, and waits until a `receive` took it.
+    pub fun meet(item: T): Int {
+        waitUntil { room }
+        while items.put(item, wants = false, others = false) == 0 {
+            room = false
+            waitUntil { room }
+        }
+        if closed {
+            return -1
+        }
+        room = false
+        some = true
+        sent += 1
+        let ticket = sent
+        for s in selectors {
+            s.ping()
+        }
+        let stopped = runCaught { waitUntil { received >= ticket or closed } }
+        // Stopped before a `receive` took the item, the only one here: it is
+        // not sent. After one took it, it is.
+        if stopped != null and received < ticket {
+            let (back, _) = items.take(wants = false, others = false)
+            __letGo(back)
+            sent -= 1
+            some = closed
+            room = true
+            raise(stopped)
+        }
+        return CHANNEL_DONE
+    }
+
+    // Capacity 0: takes an item, waiting for it or not.
+    pub fun met(wait: Bool): T? {
+        if wait {
+            waitUntil { some }
+        }
+        let (item, did) = items.take(wants = false, others = false)
+        if did > 0 {
+            received += 1
+            some = closed
+            room = true
+        }
+        return item
+    }
+
+    pub fun close() {
+        closed = true
+        items.close()
+        some = true
+        room = true
+        for s in selectors {
+            s.ping()
+        }
+    }
+
+    pub fun ping() {
+        for s in selectors {
+            s.ping()
+        }
+    }
+
+    pub fun watch(selector: Selector) {
+        selectors.add(selector)
+        items.watch(true)
+    }
+
+    pub fun unwatch(selector: Selector) {
+        selectors.removeWhere { it === selector }
+        items.watch(selectors.count > 0)
     }
 }
 
 pub shared class Channel<T>(pub let capacity: Int = 0) {
-    var items: List<T> = []
-    // Items before `head` have been received.
-    var head = 0
-    var sent = 0
-    var received = 0
-    var closed = false
-    // The `select`s waiting for this channel to change.
-    var selectors = List<Selector>()
+    let items = ChannelItems<T>(max(capacity, 1))
+    let waits = ChannelWaits<T>(items)
 
     pub fun send(item: T) {
-        waitUntil { closed or items.count - head < (if capacity > 0 then capacity else 1) }
-        require(not closed, "send on a closed channel")
         __handOver(item)
-        items.add(item)
-        sent += 1
-        // Written out, not a call of `ping`: a method called on `self`
-        // takes the lock again, which the send already holds.
-        if selectors.count > 0 {
-            for s in selectors {
-                s.ping()
-            }
+        let did = if capacity > 0 { items.put(item, wants = true, others = false) } else { 0 }
+        if did & ~(CHANNEL_DONE | CHANNEL_MORE) == 0 and did != 0 {
+            return
         }
-        if capacity == 0 {
-            let ticket = sent
-            let stopped = runCaught { waitUntil { received >= ticket or closed } }
-            // Stopped before a `receive` took the item, the only one here:
-            // it is not sent. After one took it, it is.
-            if stopped != null and received < ticket {
-                items.clear()
-                head = 0
-                sent -= 1
-                raise(stopped)
-            }
+        let done = if did != 0 { did } else if capacity > 0 { waits.send(item) } else { waits.meet(item) }
+        require(done >= 0, "send on a closed channel")
+        if did & CHANNEL_WAKE != 0 {
+            waits.madeItem()
+        }
+        if done & CHANNEL_PING != 0 {
+            waits.ping()
         }
     }
 
     /// Sends unless the channel is full or closed; whether it sent.
     pub fun trySend(item: T): Bool {
-        if closed or items.count - head >= (if capacity > 0 then capacity else 0) {
+        if capacity <= 0 {
             return false
         }
         __handOver(item)
-        items.add(item)
-        sent += 1
-        ping()
+        let did = items.put(item, wants = false, others = false)
+        if did <= 0 {
+            return false
+        }
+        if did & CHANNEL_WAKE != 0 {
+            waits.madeItem()
+        }
+        if did & CHANNEL_PING != 0 {
+            waits.ping()
+        }
         return true
     }
 
     pub fun receive(): T? {
-        waitUntil { items.count > head or closed }
-        // `tryReceive`, written out for the same reason as in `send`.
-        if items.count == head {
-            return null
+        if capacity <= 0 {
+            return waits.met(wait = true)
         }
-        let item = items[head]
-        head += 1
-        received += 1
-        if head == items.count {
-            __emptied(items)
-            items.clear()
-            head = 0
-        } else if head >= 32 and head * 2 >= items.count {
-            __letGo(items)
-            items = items.drop(head)
-            head = 0
+        let (item, did) = items.take(wants = true, others = false)
+        if did == 0 {
+            return waits.receive()
+        }
+        if did > 0 and did & CHANNEL_WAKE != 0 {
+            waits.madeRoom()
         }
         return item
     }
 
     /// The next item if one is waiting, without parking.
     pub fun tryReceive(): T? {
-        if items.count == head {
-            return null
+        if capacity <= 0 {
+            return waits.met(wait = false)
         }
-        let item = items[head]
-        head += 1
-        received += 1
-        if head == items.count {
-            // Empty: start again at the front, keeping the buffer.
-            __emptied(items)
-            items.clear()
-            head = 0
-        } else if head >= 32 and head * 2 >= items.count {
-            __letGo(items)
-            items = items.drop(head)
-            head = 0
+        let (item, did) = items.take(wants = false, others = false)
+        if did > 0 and did & CHANNEL_WAKE != 0 {
+            waits.madeRoom()
         }
         return item
     }
 
     /// No more sends; the items already sent can still be received.
     pub fun close() {
-        closed = true
-        ping()
+        waits.close()
     }
 
     /// Closed, and every item received: a `select` arm for it is done.
-    pub get isDrained: Bool = closed and items.count == head
+    pub get isDrained: Bool = items.drained()
 
     pub fun watch(selector: Selector) {
-        selectors.add(selector)
+        waits.watch(selector)
     }
 
     pub fun unwatch(selector: Selector) {
-        selectors.removeWhere { it === selector }
-    }
-
-    fun ping() {
-        for s in selectors {
-            s.ping()
-        }
+        waits.unwatch(selector)
     }
 
     /// `for item in channel` receives until the channel is closed and empty.
     pub fun iterator(): Channel<T> = self
 
-    pub fun next(): T? {
-        waitUntil { items.count > head or closed }
-        // `receive`, written out for the same reason as in `send`.
-        if items.count == head {
-            return null
-        }
-        let item = items[head]
-        head += 1
-        received += 1
-        if head == items.count {
-            __emptied(items)
-            items.clear()
-            head = 0
-        } else if head >= 32 and head * 2 >= items.count {
-            __letGo(items)
-            items = items.drop(head)
-            head = 0
-        }
-        return item
-    }
+    pub fun next(): T? = receive()
 }
 
 /// Runs `body` holding the locks of `a` and `b`, two instances of `shared

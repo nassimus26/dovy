@@ -605,6 +605,107 @@ pub(crate) fn settle(program: &mut Program, firsts: &Firsts) {
     }
 }
 
+/// The most statements a method has that a short lock is held for, with what
+/// it calls.
+const SHORT: usize = 48;
+
+/// Give a short lock ([`RuntimeFn::ShortEnter`]) to the classes whose every
+/// method is a few plain steps: a counter, the totals of a shop. Its fiber
+/// keeps the processor while it holds one, and those that find it taken wait
+/// on theirs, so nothing done under it may wait, take a lock, go round a loop
+/// or let go of an object, whose `close()` may do any of it. Not for a class
+/// whose objects `locked` takes, for as long as its body runs.
+///
+/// In release builds only: a program whose code is replaced while it runs
+/// must not have two kinds of lock for one object.
+pub(crate) fn shorten(program: &mut Program) {
+    let mut long: BTreeSet<u32> = program.functions.iter().flat_map(|f| &f.marks.both).flatten().copied().collect();
+    let enters =
+        |s: &crate::Statement| matches!(s.kind, Stmt::Call { callee: Callee::Runtime(RuntimeFn::MonitorEnter), .. });
+    let locked = |f: &Function| f.blocks.first().and_then(|b| b.stmts.first()).is_some_and(enters);
+    // A `show()` that nothing asks for is lowered too.
+    let reached = crate::reach::reach(program).parent;
+    let mut methods = Vec::new();
+    for (i, f) in program.functions.iter().enumerate().filter(|(_, f)| locked(f)) {
+        // Every method with a lock says whose; one that didn't could be of any.
+        let Some(class) = f.marks.locked else { return };
+        methods.push((i, class));
+        let runs = reached.contains_key(&FuncId(i as u32));
+        if runs && !long.contains(&class) && plain(program, f, true, 3).is_none_or(|n| n > SHORT) {
+            long.insert(class);
+        }
+    }
+    for (i, class) in methods {
+        if long.contains(&class) {
+            continue;
+        }
+        for s in program.functions[i].blocks.iter_mut().flat_map(|b| &mut b.stmts) {
+            if let Stmt::Call { callee: Callee::Runtime(rt), .. } = &mut s.kind {
+                match rt {
+                    RuntimeFn::MonitorEnter => *rt = RuntimeFn::ShortEnter,
+                    RuntimeFn::MonitorExit => *rt = RuntimeFn::ShortExit,
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// How many statements `f` runs at most, with those of what it calls, `deep`
+/// calls down; `None` if it does anything but compute, read, write and fail.
+/// `method`: the lock of `f` itself is taken and given back.
+fn plain(program: &Program, f: &Function, method: bool, deep: u32) -> Option<usize> {
+    if f.abi != crate::Abi::Dovy {
+        return None;
+    }
+    let mut count = 0;
+    for (b, block) in f.blocks.iter().enumerate() {
+        for (n, s) in block.stmts.iter().enumerate() {
+            count += 1;
+            let Stmt::Call { callee, .. } = &s.kind else { continue };
+            match callee {
+                Callee::Func(g) if deep > 0 => {
+                    count += plain(program, &program.functions[g.0 as usize], false, deep - 1)?;
+                }
+                Callee::Runtime(RuntimeFn::MonitorEnter) if method && b == 0 && n == 0 => {}
+                Callee::Runtime(RuntimeFn::MonitorExit) if method => {}
+                // A poll gives no other fiber its turn while a short lock is
+                // held.
+                Callee::Runtime(RuntimeFn::Rethrow | RuntimeFn::Retain | RuntimeFn::RetainStr | RuntimeFn::Poll) => {}
+                _ => return None,
+            }
+        }
+    }
+    (!turns(f)).then_some(count)
+}
+
+/// Whether a block of `f` can come back to itself.
+fn turns(f: &Function) -> bool {
+    // How many ways into each block are left; without a loop, taking away the
+    // blocks that have none takes them all.
+    let next = |b: &crate::Block| match b.term {
+        crate::Terminator::Goto(a) => [Some(a), None],
+        crate::Terminator::Branch { then, els, .. } => [Some(then), Some(els)],
+        _ => [None, None],
+    };
+    let mut ways = vec![0; f.blocks.len()];
+    for to in f.blocks.iter().flat_map(next).flatten() {
+        ways[to.0 as usize] += 1;
+    }
+    let mut free: Vec<usize> = (0..ways.len()).filter(|b| ways[*b] == 0).collect();
+    let mut left = ways.len();
+    while let Some(b) = free.pop() {
+        left -= 1;
+        for to in next(&f.blocks[b]).into_iter().flatten() {
+            ways[to.0 as usize] -= 1;
+            if ways[to.0 as usize] == 0 {
+                free.push(to.0 as usize);
+            }
+        }
+    }
+    left > 0
+}
+
 /// The end of the help under a cycle that may be none.
 const MAY_BE: &str = "\nit is not known here which function or object that is: where it is never the one of the cycle, the program is right";
 

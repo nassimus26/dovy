@@ -2442,11 +2442,11 @@ impl<'p> Machine<'p> {
                 self.sleep(arg(0)? as i64)?;
                 None
             }
-            R::MonitorEnter => {
+            R::MonitorEnter | R::ShortEnter => {
                 self.monitor_enter(arg(0)?)?;
                 None
             }
-            R::MonitorExit => {
+            R::MonitorExit | R::ShortExit => {
                 self.monitor_exit(arg(0)?)?;
                 None
             }

@@ -1300,7 +1300,7 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         if said != null {
             said.lowered(effectsSaid(l.program, said.asked(), not said.project))
         }
-        for b in effectBreaches(l.program, l.cx.bareMain) {
+        for b in effectBreaches(l.program, l.cx.bareMain, l.cx.release) {
             let func = l.program.functions[b.func]
             let file = func.loc.file
             let text = if file < texts.count then texts[file] else ""

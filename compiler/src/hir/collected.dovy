@@ -2055,6 +2055,9 @@ pub class Collected(c: Collector) {
     pub get targetOs: String = c.layout.targetOs
     pub get runtime: String = c.layout.runtime
 
+    // Whether the build is optimized (`--release`).
+    pub get release: Bool = c.layout.release
+
     // Whether `main` starts a program with no heap and no tasks (chapter
     // 23.8): not when the program is its tests.
     pub get bareMain: Bool = c.layout.runtime == "freestanding" and not c.layout.tests
