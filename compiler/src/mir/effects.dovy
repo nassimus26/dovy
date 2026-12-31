@@ -99,10 +99,13 @@ fun takesLocks(program: Program): Bool =
 // to show.
 //
 // The order in which `locked` takes two locks is settled here, once those
-// of the whole program are known.
-pub fun effectBreaches(program: Program, bare: Bool): List<Breach> {
+// of the whole program are known, and which classes have a short one.
+pub fun effectBreaches(program: Program, bare: Bool, release: Bool): List<Breach> {
     let out = breachesFound(program, bare)
     settlePairs(program)
+    if release {
+        shortenLocks(program)
+    }
     return out
 }
 

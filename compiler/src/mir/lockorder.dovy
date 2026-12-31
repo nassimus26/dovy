@@ -864,3 +864,153 @@ internal fun settlePairs(program: Program) {
         }
     }
 }
+
+// The most statements a method has that a short lock is held for, with what
+// it calls.
+const SHORT: Int = 48
+
+// Give a short lock (`RuntimeFn.ShortEnter`) to the classes whose every method
+// is a few plain steps: a counter, the totals of a shop. Its fiber keeps the
+// processor while it holds one, and those that find it taken wait on theirs,
+// so nothing done under it may wait, take a lock, go round a loop or let go of
+// an object, whose `close()` may do any of it. Not for a class whose objects
+// `locked` takes, for as long as its body runs.
+//
+// In release builds only: a program whose code is replaced while it runs must
+// not have two kinds of lock for one object.
+internal fun shortenLocks(program: Program) {
+    var long: Set<Int> = Set()
+    for f in program.functions {
+        for c in f.both {
+            long.add(c)
+        }
+    }
+    let enter = runtimeSymbol(RuntimeFn.MonitorEnter)
+    let exit = runtimeSymbol(RuntimeFn.MonitorExit)
+    // A `show()` that nothing asks for is lowered too.
+    let reached = reach(program).parent
+    var methods: List<Function> = []
+    for i in 0..<program.functions.count {
+        let f = program.functions[i]
+        if not takesLock(f, enter) {
+            continue
+        }
+        // Every method with a lock says whose; one that didn't could be of
+        // any.
+        if f.locked < 0 {
+            return
+        }
+        methods.add(f)
+        if reached.containsKey(i) and not long.contains(f.locked) {
+            let n = plainSteps(program, f, true, 3)
+            if n == null or n > SHORT {
+                long.add(f.locked)
+            }
+        }
+    }
+    let shortEnter = runtimeSymbol(RuntimeFn.ShortEnter)
+    let shortExit = runtimeSymbol(RuntimeFn.ShortExit)
+    for f in methods {
+        if long.contains(f.locked) {
+            continue
+        }
+        for block in f.blocks {
+            for s in block.stmts {
+                match s.kind {
+                    Stmt.Call(dest, Callee.Runtime(symbol), args) -> {
+                        if symbol == enter {
+                            s.kind = Stmt.Call(dest, Callee.Runtime(shortEnter), args)
+                        } else if symbol == exit {
+                            s.kind = Stmt.Call(dest, Callee.Runtime(shortExit), args)
+                        }
+                    }
+                    else                                          -> {}
+                }
+            }
+        }
+    }
+}
+
+fun takesLock(f: Function, enter: String): Bool {
+    if f.blocks.isEmpty or f.blocks[0].stmts.isEmpty {
+        return false
+    }
+    return match f.blocks[0].stmts[0].kind {
+        Stmt.Call(_, Callee.Runtime(symbol), _) -> symbol == enter
+        else                                    -> false
+    }
+}
+
+// How many statements `f` runs at most, with those of what it calls, `deep`
+// calls down; null if it does anything but compute, read, write and fail.
+// `method`: the lock of `f` itself is taken and given back.
+fun plainSteps(program: Program, f: Function, method: Bool, deep: Int): Int? {
+    if f.abi != Abi.Dovy {
+        return null
+    }
+    var count = 0
+    for b in 0..<f.blocks.count {
+        let stmts = f.blocks[b].stmts
+        for n in 0..<stmts.count {
+            count += 1
+            match stmts[n].kind {
+                Stmt.Call(_, callee, _) -> match callee {
+                    Callee.Func(g)         -> {
+                        if deep <= 0 {
+                            return null
+                        }
+                        count += plainSteps(program, program.functions[g], false, deep - 1) ?? return null
+                    }
+                    Callee.Runtime(symbol) -> {
+                        let rt = runtimeNamed(symbol)
+                        let own = method and (rt == RuntimeFn.MonitorExit or (rt == RuntimeFn.MonitorEnter and b == 0 and n == 0))
+                        // A poll gives no other fiber its turn while a short
+                        // lock is held.
+                        let poll = rt == RuntimeFn.Poll
+                        if not own and not poll and rt != RuntimeFn.Rethrow and rt != RuntimeFn.Retain and rt != RuntimeFn.RetainStr {
+                            return null
+                        }
+                    }
+                    else                   -> return null
+                }
+                else                    -> {}
+            }
+        }
+    }
+    return if turnsBack(f) then null else count
+}
+
+// Whether a block of `f` can come back to itself: without a loop, taking away
+// the blocks that no block leads to takes them all.
+fun turnsBack(f: Function): Bool {
+    var ways = List.generate(f.blocks.count) { _ -> 0 }
+    for b in f.blocks {
+        for to in follows(b) {
+            ways[to] += 1
+        }
+    }
+    var free: List<Int> = []
+    for b in 0..<ways.count {
+        if ways[b] == 0 {
+            free.add(b)
+        }
+    }
+    var left = ways.count
+    while not free.isEmpty {
+        let b = free.removeLast() ?? break
+        left -= 1
+        for to in follows(f.blocks[b]) {
+            ways[to] -= 1
+            if ways[to] == 0 {
+                free.add(to)
+            }
+        }
+    }
+    return left > 0
+}
+
+fun follows(b: Block): List<Int> = match b.term {
+    Terminator.Goto(to)           -> [to]
+    Terminator.Branch(_, yes, no) -> [yes, no]
+    else                          -> []
+}

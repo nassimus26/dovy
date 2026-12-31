@@ -1015,9 +1015,14 @@ unsafe fn release(block: *mut u8, list: *mut cycles::Blocks) {
     }
     let last = if in_order(c, info) {
         record::step(record::GIVE_UP, block, || give_up(h, load(h)))
-    } else if atomic(c) {
+    } else if atomic(c) && c & (STRONG | WEAK) != 1 {
         give_up(h, c)
     } else {
+        if c & ATOMIC != 0 {
+            // The only reference of any kind, so no other thread reaches the
+            // block; what those that gave up the others wrote is seen here.
+            core::sync::atomic::fence(Ordering::Acquire);
+        }
         // SAFETY: guaranteed by the caller; only this thread uses the block.
         unsafe {
             (*h).count = c - 1;
@@ -1105,7 +1110,12 @@ unsafe fn weak_release(block: *mut u8) {
     if c & IMMORTAL != 0 {
         return;
     }
-    let gone = if atomic(c) {
+    let gone = if c & (STRONG | WEAK) == WEAK_ONE {
+        // The last reference of any kind: no other thread reaches the block,
+        // so it needs no change of its count.
+        core::sync::atomic::fence(Ordering::Acquire);
+        true
+    } else if atomic(c) {
         let old = count_of(h).fetch_sub(WEAK_ONE, Ordering::Release);
         let gone = old & (STRONG | WEAK) == WEAK_ONE;
         if gone {

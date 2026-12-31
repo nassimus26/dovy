@@ -6454,9 +6454,15 @@ pub unsafe extern "C" fn dovy_rt_monitor_enter(obj: *mut u8) {
 /// processor to other threads between two looks: the one with the lock may
 /// have lost its processor.
 const SHORT_SPINS: usize = 4096;
+/// The most pauses between two looks at a short lock. Longer than for other
+/// locks, which a fiber queues for after a while: with several fibers doing
+/// nothing but calling one object, each look costs the one that holds it.
+const SHORT_PAUSE: usize = 1024;
 
 /// The lock of an object whose methods are a few instructions long, never
-/// wait and call nothing that takes a lock (the prelude's `ChannelItems`).
+/// wait and call nothing that takes a lock: the prelude's `ChannelItems`, and
+/// in release builds the classes the compiler finds (`dovy_mir`'s
+/// `lockorder::shorten`).
 /// The fiber that holds it keeps its carrier, so one that finds it taken
 /// waits for it on its processor, and never in a queue: giving it back is a
 /// single store. Not taken twice by one fiber.
@@ -6491,19 +6497,30 @@ pub unsafe extern "C" fn dovy_rt_short_enter(obj: *mut u8) {
 #[inline(never)]
 unsafe fn short_wait(m: *mut Monitor, me: *mut Fiber) {
     let (mut waited, mut pause) = (0, 4);
+    // When it became long enough to be counted (chapter 20.10).
+    let mut since = 0;
     loop {
         for _ in 0..pause {
             core::hint::spin_loop();
         }
         waited += pause;
-        pause = (pause * 2).min(LOCK_PAUSE);
+        pause = (pause * 2).min(SHORT_PAUSE);
+        if since == 0 && waited >= LOCK_SPINS {
+            since = sys::now();
+        }
         if waited >= SHORT_SPINS {
             sys::yield_thread();
         }
         // SAFETY: guaranteed by the caller.
         if unsafe { owner(m).load(Ordering::Relaxed).is_null() && try_take(m, me) } {
-            return;
+            break;
         }
+    }
+    if since != 0 {
+        crate::counters::count(C::LockWaits);
+        let waited = sys::now().saturating_sub(since);
+        crate::counters::add(C::LockWaitNanos, waited);
+        crate::watch::waited(crate::watch::Kind::Lock, waited);
     }
 }
 
@@ -8051,12 +8068,7 @@ unsafe fn wake_taken(mut f: *mut Fiber, here: *mut Worker, locked: bool) {
     unsafe {
         while !f.is_null() {
             let next = core::mem::replace(&mut (*f).next, null_mut());
-            if !here.is_null()
-                && !(*here).pinned
-                && !(*(*f).worker).pinned
-                && (*f).worker != here
-                && can_move(f)
-            {
+            if !here.is_null() && !(*here).pinned && !(*(*f).worker).pinned && (*f).worker != here && can_move(f) {
                 (*f).worker = here;
             }
             ready(f, locked);
@@ -8250,8 +8262,11 @@ pub fn wait_fd(waits: &mut Waits, write: bool) -> FdReady {
     let me = current();
     let w = worker();
     // SAFETY: this thread's worker.
-    let locked =
-        cfg!(windows) || outside_pool(w) || unsafe { !(*w).sim.is_null() } || GROUPS.load(Ordering::Relaxed) || crate::record::on();
+    let locked = cfg!(windows)
+        || outside_pool(w)
+        || unsafe { !(*w).sim.is_null() }
+        || GROUPS.load(Ordering::Relaxed)
+        || crate::record::on();
     if locked {
         lock();
     }
