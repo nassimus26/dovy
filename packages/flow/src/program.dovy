@@ -19,11 +19,14 @@ class Started(p: Process, scope: TaskScope) : Closeable {
     }
 }
 
+// A program and its arguments.
+pub type Command = List<String> where it.count > 0
+
 // Run `command` for a step, as `Flow.program` does, and give the last line it
 // prints. `item` is the item the step is for, as JSON, or empty.
-pub fun runProgram(run: StepRun, command: List<String>, dir: String = "", env: Map<String, String> = Map(), item: String = ""): Result<String> = ran(run, command, dir, env, item)
+pub fun runProgram(run: StepRun, command: Command, dir: String = "", env: Map<String, String> = Map(), item: String = ""): Result<String> = ran(run, command, dir, env, item)
 
-internal fun ran(run: StepRun, command: List<String>, dir: String, env: Map<String, String>, item: String = ""): Result<String> {
+internal fun ran(run: StepRun, command: Command, dir: String, env: Map<String, String>, item: String = ""): Result<String> {
     var all: Map<String, String?> = Map()
     for (k, v) in env {
         all[k] = v
