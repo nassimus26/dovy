@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A list that starts empty at each turn of a loop takes the block of the
 // turn before (chapter 27.4), and nothing can tell: not a list that
 // something else keeps, not one that is moved out, not a turn that ends
