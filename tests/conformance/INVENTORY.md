@@ -284,7 +284,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 26.7 Licence | none |
 | 27.1 The rule | none |
 | 27.2 Targets | none |
-| 27.3 The release backend | run/int_sum_blocks.dovy |
+| 27.3 The release backend | run/calls_itself.dovy, run/int_sum_blocks.dovy |
 | 27.4 Checks that cost nothing in hot loops | run/bounded_counters.dovy, run/bytes_ends.dovy, run/bytes_in_loops.dovy, run/carried_elements.dovy, run/counted_while.dovy, run/elements_changed_in_place.dovy, run/fixed_lists.dovy, run/functions_that_lend.dovy, run/generic_for.dovy, run/index_helpers.dovy, run/known_values.dovy, run/least_of_three.dovy, run/lent_then_kept.dovy, run/list_add_moves.dovy, run/list_element_ranges.dovy, run/lists_filled_by_loops.dovy, run/loop_index_proven.dovy, run/loops_by_multiples.dovy, run/loops_compiled_twice.dovy, run/loops_over_kept_lists.dovy, run/map_update.dovy, run/map_updates_of_ordered_keys.dovy, run/map_values_moved.dovy, run/match_kept.dovy, run/match_lets_go.dovy, run/results_of_two_words.dovy, run/rows_walked.dovy, run/simd_dot_loops.dovy, run/simd_loops_proved.dovy, run/small_loops.dovy, run/string_append.dovy, run/sum_blocks.dovy, run/swap_moves.dovy |
 | 27.5 SIMD: portable vectors, first class from the first release | run/edit_distance_recognised.dovy, run/extend_traits.dovy, run/simd.dovy, run/simd_auto.dovy, run/simd_bits.dovy, run/simd_choose.dovy, run/simd_compare.dovy, run/simd_convert_lossy.dovy, run/simd_dot_exact.dovy, run/simd_dot_loops.dovy, run/simd_dot_width.dovy, run/simd_fma.dovy, run/simd_gather.dovy, run/simd_gather_outside.dovy, run/simd_lanes.dovy, run/simd_live_lanes.dovy, run/simd_loops_proved.dovy, run/simd_scalar.dovy, run/simd_shuffle_outside.dovy, run/tensor_gemm.dovy, run/tensor_shared_parts.dovy, run/wavefront.dovy, errors/simd.dovy |
 | 27.6 Tensors | run/fused_kernels.dovy, errors/fused.dovy |
@@ -386,4 +386,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-198 of 379 sections named; 234 programs name no section.
+198 of 379 sections named; 236 programs name no section.

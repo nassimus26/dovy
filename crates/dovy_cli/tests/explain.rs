@@ -373,6 +373,36 @@ fun main() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A short function that calls itself has those calls compiled in place,
+/// once, with the results and the failure of a build that does not.
+#[test]
+fn a_function_that_calls_itself_is_inlined_into_itself() {
+    if dovy_codegen_llvm::find_clang().is_err() {
+        eprintln!("skipped: needs clang 15 or later");
+        return;
+    }
+    let run = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance/run");
+    let dir = scratch("itself");
+    std::fs::copy(run.join("calls_itself.dovy"), dir.join("calls_itself.dovy")).unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["build", "--release", "--explain", "calls_itself.dovy"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let report = std::fs::read_to_string(dir.join("release/calls_itself.explain.txt")).unwrap();
+    for name in ["fib", "ackermann", "names", "fill"] {
+        let line = format!("inlined `{name}` into `{name}`");
+        assert!(report.contains(&line), "{line}:\n{report}");
+    }
+    let expected = std::fs::read_to_string(run.join("calls_itself.out")).unwrap().replace("\r\n", "\n");
+    let ran = Command::new(dir.join("release/calls_itself")).output().unwrap();
+    let out = String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n");
+    assert!(expected.starts_with(&out) && out.ends_with("4\n"), "{out}");
+    let frames = String::from_utf8_lossy(&ran.stderr).lines().filter(|l| l.contains("at at ")).count();
+    assert_eq!(frames, 3, "{}", String::from_utf8_lossy(&ran.stderr));
+}
+
 /// A function compiled twice (27.4) runs either copy, chosen when the
 /// program starts, with the same results and failures. A processor with
 /// AVX2 takes the other copy with `DOVY_VECTORS=base`.
