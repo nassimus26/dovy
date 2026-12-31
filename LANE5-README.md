@@ -2,6 +2,8 @@
 
 Branch `lane5-modern-db-cache`, on top of `perf-base` (5e66db811). Each commit is one step in one product and can be taken or left on its own, with two exceptions: the commits on `db/geo` and `db/search` that give functions their arguments by name need the commit before them on `db/core` (the adapters `ofOne` to `ofFive`), and the commits that only add marks come after those that change the same files.
 
+Two commits need the one that corrects them: `4960b8894` (the arguments of Dovy-Cache's commands) is a fifth slower without `9ebddd553`, and `1c8d8a634` (the types of `db/core`) copies more without `4cc6eb34e`.
+
 This is not a rewrite of every module. The conditions that could be proved with the language as it is were proved, module by module, starting where the most were; what is left, and why, is at the end.
 
 ## Figures
