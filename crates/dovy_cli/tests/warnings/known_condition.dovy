@@ -549,3 +549,15 @@ fun sameMood(m: Mood): Int {
     }
     return 2
 }
+
+// What is computed from values written in the source is one of them: a hint
+// in an editor, as for the value itself. What a type says is a warning.
+fun order(port: Port, isMember: Bool) {
+    let price = 8
+    let count = 3
+    print(price * count + 2 > 25 or isMember)
+    let twice = count
+    if not isMember and price * twice > 20 { print("large") }
+    if not isMember and port * count > 2 { print("a port") }
+    if port * port > 0 { print("a type") } // warned
+}

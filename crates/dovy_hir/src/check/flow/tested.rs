@@ -16,7 +16,7 @@ use super::near::{self, Near};
 use super::parts::question;
 use super::{BodyCk, Flow, Key, Linear, Place, Stamps, State, Test, Unnamed, inferred, is_temp, stated};
 use crate::check::opaque::{is_opaque, shown_text};
-use crate::check::prove::{BY_TYPE, Exact, Form, Ineq};
+use crate::check::prove::{BY_TYPE, Exact, Fact, Form, Ineq};
 use crate::contracts::Asks;
 use crate::facts_report;
 use crate::tested::{Kind, Tested, Verdict};
@@ -57,6 +57,8 @@ pub(super) struct Tests {
     pub matters: Vec<bool>,
     /// Where a `let` was given a value written in the source.
     written: HashSet<u32>,
+    /// The places of what was computed from such values: `price * count`.
+    computed: HashSet<usize>,
 }
 
 /// What was found of the tests read since some point.
@@ -288,8 +290,7 @@ impl Flow<'_, '_> {
             let known = if yes.proved && exact { Some((Verdict::Always, yes, f)) } else { None };
             if let Some((v, proof, goal)) = known.or_else(|| no.proved.then_some((Verdict::Never, no, &not))) {
                 verdict = v;
-                let used = proof.used.iter().map(|&n| self.st.facts.list[n].at).filter(|&at| at != BY_TYPE);
-                written = used.into_iter().any(|at| self.tests.written.contains(&at));
+                written = proof.used.iter().any(|&n| self.is_from_written(&self.st.facts.list[n]));
                 facts = self.as_written(self.reasons(Some(goal)).1);
                 leave_nameless(&mut facts);
             }
@@ -580,6 +581,40 @@ impl Flow<'_, '_> {
                 self.forget(l);
             }
             self.holds(l, value);
+        }
+    }
+
+    /// Whether `f` says what a value written in the source is, or what one
+    /// computed from such values lies between.
+    fn is_from_written(&self, f: &Fact) -> bool {
+        if f.at == BY_TYPE {
+            f.form.places().iter().any(|p| self.tests.computed.contains(p))
+        } else {
+            self.tests.written.contains(&f.at)
+        }
+    }
+
+    /// `v` was computed from `from`: what a test says of it rests on the
+    /// values written in the source that these are known by, if any is.
+    pub(super) fn computes(&mut self, v: &Linear, from: [Option<&Linear>; 2]) {
+        if !self.tests.wanted || (self.tests.written.is_empty() && self.tests.computed.is_empty()) {
+            return;
+        }
+        let mut of: Vec<usize> = from.into_iter().flatten().flat_map(|l| l.terms.iter().map(|t| t.0)).collect();
+        let mut next = 0;
+        while let Some(&p) = of.get(next) {
+            next += 1;
+            for f in self.st.facts.list.iter() {
+                let places = f.form.places();
+                if !places.contains(&p) {
+                    continue;
+                }
+                if self.is_from_written(f) {
+                    self.tests.computed.extend(v.terms.iter().map(|t| t.0));
+                    return;
+                }
+                of.extend(places.iter().filter(|q| !of.contains(q)).copied().collect::<Vec<_>>());
+            }
         }
     }
 

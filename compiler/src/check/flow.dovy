@@ -64,7 +64,7 @@ const K_LOW = 8
 const THE_START = -2
 const THE_END = -3
 // Where a fact stands that a place's integer type gives.
-const BY_TYPE = -1
+internal const BY_TYPE = -1
 
 internal value PlaceKey(
     internal kind: Int,
