@@ -12,26 +12,30 @@ import json
 import json.{JsonValue, JsonMember, DecodeError}
 
 pub fun parse(text: String): Result<JsonValue, DecodeError> {
+    let source = text.replace("\r\n", "\n")
     var lines: List<Line> = []
+    var start = 0
     var n = 0
-    for raw in text.replace("\r\n", "\n").split("\n") {
+    while start <= source.byteCount {
         n += 1
-        let body = withoutComment(raw)
-        if body.trim() == "" or (lines.count == 0 and body.trim() == "---") {
+        let found = source.__find("\n", start)
+        let rawEnd = if found < 0 { source.byteCount } else { found }
+        let end = trimmedEnd(source, start, commentStart(source, start, rawEnd))
+        if end == start or (
+            lines.isEmpty and source.__slice(trimmedStart(source, start, end), end) == "---"
+        ) {
             // Blank lines still belong to block scalars.
-            lines.add(Line(n, -1, raw, raw))
+            lines.add(Line(n, -1, start, end, rawEnd))
         } else {
-            var indent = 0
-            for c in body.chars() {
-                if c != ' ' {
-                    break
-                }
-                indent += 1
+            var at = start
+            while at < end and source.__byte(at) == SPACE {
+                at += 1
             }
-            lines.add(Line(n, indent, body.trimEnd(), raw))
+            lines.add(Line(n, at - start, start, end, rawEnd))
         }
+        start = rawEnd + 1
     }
-    let r = Reader(lines)
+    let r = Reader(source, lines)
     r.skipBlank()
     if r.k >= lines.count {
         return Ok(JsonValue.Null)
@@ -58,28 +62,81 @@ pub fun write(tree: JsonValue): String {
     return out.build()
 }
 
-// A line without its comment, and as written, for block scalars.
-internal value Line(internal number: Int, internal indent: Int, internal text: String, internal raw: String)
+// The bytes the reader looks for.
+const SPACE: Int = 0x20
+const TAB: Int = 0x09
+const QUOTE: Int = 0x22
+const APOSTROPHE: Int = 0x27
+const HASH: Int = 0x23
+const COMMA: Int = 0x2C
+const DASH: Int = 0x2D
+const COLON: Int = 0x3A
+const OPEN_LIST: Int = 0x5B
+const BACKSLASH: Int = 0x5C
+const CLOSE_LIST: Int = 0x5D
+const OPEN_MAP: Int = 0x7B
+const CLOSE_MAP: Int = 0x7D
 
-// The text before a comment: a `#` at the start or after a space, outside
-// quotes.
-fun withoutComment(s: String): String {
+// A line of the source: from the byte `start` to `end` without its comment and
+// the whitespace before it, and to `rawEnd` as written, for block scalars. A
+// blank one has the indentation -1.
+internal value Line(
+    internal number: Int,
+    internal indent: Int,
+    internal start: Int,
+    internal end: Int,
+    internal rawEnd: Int,
+)
+
+// Where the comment of the line `start..<end` begins, or `end`: a `#` at the
+// start or after a space, outside quotes.
+fun commentStart(s: String, start: Int, end: Int): Int {
     var single = false
     var double = false
-    var prev = ' '
-    var at = 0
-    for c in s.chars() {
-        if c == '\'' and not double {
+    var prev = SPACE
+    for at in start..<end {
+        let c = s.__byte(at)
+        if c == APOSTROPHE and not double {
             single = not single
-        } else if c == '"' and not single and prev != '\\' {
+        } else if c == QUOTE and not single and prev != BACKSLASH {
             double = not double
-        } else if c == '#' and not single and not double and (prev == ' ' or prev == '\t' or at == 0) {
-            return s.take(at)
+        } else if c == HASH and not single and not double and (prev == SPACE or prev == TAB) {
+            return at
         }
         prev = c
+    }
+    return end
+}
+
+// `start..<end` without the whitespace at its start, or at its end.
+fun trimmedStart(s: String, start: Int, end: Int): Int {
+    var at = start
+    while at < end {
+        let c = s.__byte(at)
+        if c >= 0x80 {
+            return end - s.__slice(at, end).trimStart().byteCount
+        }
+        if c != SPACE and (c < 0x09 or c > 0x0D) {
+            break
+        }
         at += 1
     }
-    return s
+    return at
+}
+
+fun trimmedEnd(s: String, start: Int, end: Int): Int {
+    var at = end
+    while at > start {
+        let c = s.__byte(at - 1)
+        if c >= 0x80 {
+            return start + s.__slice(start, at).trimEnd().byteCount
+        }
+        if c != SPACE and (c < 0x09 or c > 0x0D) {
+            break
+        }
+        at -= 1
+    }
+    return at
 }
 
 // Whether `t` is digits alone, after a sign or not: a number too large for
@@ -94,10 +151,43 @@ fun isWhole(t: String): Bool {
     return t.byteCount > from
 }
 
-fun scalar(text: String, quoted: Bool): JsonValue {
-    if quoted {
-        return JsonValue.Str(text)
+// The plain scalar `start..<end`, which has no whitespace at its ends: most are
+// words or short whole numbers.
+fun plainScalar(s: String, start: Int, end: Int): JsonValue {
+    if start >= end {
+        return JsonValue.Null
     }
+    let first = s.__byte(start)
+    if isWord(first) {
+        return JsonValue.Str(s.__slice(start, end))
+    }
+    let digits = if first == DASH { start + 1 } else { start }
+    if digits < end and end - digits <= 18 {
+        var n = 0
+        var at = digits
+        while at < end {
+            let d = s.__byte(at) - 0x30
+            if d < 0 or d > 9 {
+                break
+            }
+            n = n * 10 + d
+            at += 1
+        }
+        if at == end and (n > 0 or first != DASH) {
+            return JsonValue.Integer(if first == DASH { -n } else { n })
+        }
+    }
+    return scalar(s.__slice(start, end))
+}
+
+// Whether a plain scalar that starts with this byte is a text: a letter, but
+// for those that `true`, `false` and `null` start with. No number starts so.
+fun isWord(first: Int): Bool {
+    let c = first | 0x20
+    return (first >= 0x80 or (c >= 0x61 and c <= 0x7A)) and c != 0x74 and c != 0x66 and c != 0x6E
+}
+
+fun scalar(text: String): JsonValue {
     let t = text.trim()
     if t == "" or t == "~" or t == "null" or t == "Null" or t == "NULL" {
         return JsonValue.Null
@@ -135,9 +225,11 @@ fun scalar(text: String, quoted: Bool): JsonValue {
 // text of a few kilobytes could ask for thousands.
 const DEEPEST: Int = 512
 
-internal class Reader(var lines: List<Line>) {
+internal class Reader(source: String, var lines: List<Line>) {
     var depth: Int = 0
     internal var k: Int = 0
+    // The one that reads each value on a line.
+    let flow: Flow = Flow(source)
 
     internal fun skipBlank() {
         while k < lines.count and lines[k].indent < 0 {
@@ -163,69 +255,97 @@ internal class Reader(var lines: List<Line>) {
 
     fun nodeHere(indent: Int): Result<JsonValue, DecodeError> {
         skipBlank()
-        let content = lines[k].text.drop(indent)
-        if content == "-" or content.startsWith("- ") {
+        let l = lines[k]
+        let start = l.start + indent
+        if isItem(start, l.end) {
             return sequence(indent)
         }
-        if keyOf(content) != null {
+        if keyEnd(start, l.end) >= 0 {
             return mapping(indent)
         }
-        // A scalar or flow node over one or more lines.
-        let first = k
-        let f = Flow(joined(content, indent).trim(), lines[first].number)
-        let v = f.value()?
-        f.space()
-        if f.i < f.cs.count {
-            return Err(DecodeError("", "line ${lines[first].number}: unexpected text after the value"))
+        return scalarOrFlow(trimmedStart(source, start, l.end), indent)
+    }
+
+    // `-` alone or before a space.
+    fun isItem(start: Int, end: Int): Bool =
+        start < end and source.__byte(start) == DASH and (
+            start + 1 == end or source.__byte(start + 1) == SPACE
+        )
+
+    // A scalar or flow node over one or more lines, from the byte `start` of
+    // the current one; the lines under it are indented more than `indent`.
+    fun scalarOrFlow(start: Int, indent: Int): Result<JsonValue, DecodeError> {
+        let l = lines[k]
+        k += 1
+        var more: StringBuilder? = null
+        while k < lines.count and (lines[k].indent < 0 or lines[k].indent > indent) {
+            let next = lines[k]
+            if next.indent >= 0 {
+                // All of them as one line.
+                let out = more ?? StringBuilder().append(source.__slice(start, l.end))
+                out.append(" ")
+                out.append(source.__slice(trimmedStart(source, next.start, next.end), next.end))
+                more = out
+            }
+            k += 1
+        }
+        let joined = more?.build()
+        if joined != null {
+            flow.read(joined, 0, joined.byteCount, l.number)
+        } else {
+            flow.read(source, start, l.end, l.number)
+        }
+        let v = flow.value()?
+        flow.space()
+        if flow.i < flow.end {
+            return Err(DecodeError("", "line ${l.number}: unexpected text after the value"))
         }
         return Ok(v)
     }
 
-    // `start`, from the current line, and the lines under it, which are
-    // indented more than `indent`, as one line.
-    fun joined(start: String, indent: Int): String {
-        let out = StringBuilder()
-        out.append(start)
-        k += 1
-        while k < lines.count and (lines[k].indent < 0 or lines[k].indent > indent) {
-            if lines[k].indent >= 0 {
-                out.append(" ")
-                out.append(lines[k].text.trim())
-            }
-            k += 1
+    // Where the colon after the key that starts `start..<end` is, or -1 when
+    // there is no key.
+    fun keyEnd(start: Int, end: Int): Int {
+        if start >= end {
+            return -1
         }
-        return out.build()
-    }
-
-    // `key:` at the start of `s`: the key, and what follows the colon.
-    fun keyOf(s: String): (String, String)? {
-        let cs = s.chars().toList()
-        if cs.count == 0 or cs[0] == '[' or cs[0] == '{' {
-            return null
+        let first = source.__byte(start)
+        if first == OPEN_LIST or first == OPEN_MAP {
+            return -1
         }
-        if cs[0] == '"' or cs[0] == '\'' {
-            var j = 1
-            while j < cs.count and cs[j] != cs[0] {
-                if cs[j] == '\\' and cs[0] == '"' {
+        var j = start
+        if first == QUOTE or first == APOSTROPHE {
+            j += 1
+            while j < end and source.__byte(j) != first {
+                if source.__byte(j) == BACKSLASH and first == QUOTE {
                     j += 1
                 }
                 j += 1
             }
-            if j + 1 < cs.count and cs[j + 1] == ':' and (j + 2 == cs.count or cs[j + 2] == ' ') {
-                let f = Flow(s, 0)
-                let key = (f.quoted().ok() ?? "")
-                return (key, s.drop(j + 2))
-            }
-            return null
+            j += 1
+            let isKey = j < end and source.__byte(j) == COLON and (
+                j + 1 == end or source.__byte(j + 1) == SPACE
+            )
+            return if isKey { j } else { -1 }
         }
-        var j = 0
-        while j < cs.count {
-            if cs[j] == ':' and (j + 1 == cs.count or cs[j + 1] == ' ') {
-                return (s.take(j).trim(), s.drop(j + 1))
+        while j < end {
+            if source.__byte(j) == COLON and (j + 1 == end or source.__byte(j + 1) == SPACE) {
+                return j
             }
             j += 1
         }
-        return null
+        return -1
+    }
+
+    // The key that starts at `start` and ends before the colon at `colon`.
+    fun keyAt(start: Int, colon: Int): String {
+        let first = source.__byte(start)
+        if first == QUOTE or first == APOSTROPHE {
+            flow.read(source, start, colon, 0)
+            return flow.quoted().ok() ?? ""
+        }
+        let from = trimmedStart(source, start, colon)
+        return source.__slice(from, trimmedEnd(source, from, colon))
     }
 
     fun sequence(indent: Int): Result<JsonValue, DecodeError> {
@@ -235,13 +355,13 @@ internal class Reader(var lines: List<Line>) {
             if k >= lines.count or lines[k].indent != indent {
                 break
             }
-            let content = lines[k].text.drop(indent)
-            if not (content == "-" or content.startsWith("- ")) {
+            let l = lines[k]
+            let dash = l.start + indent
+            if not isItem(dash, l.end) {
                 break
             }
-            let rest = content.drop(1)
-            let inner = rest.trim()
-            if inner == "" {
+            let inner = trimmedStart(source, dash + 1, l.end)
+            if inner == l.end {
                 k += 1
                 skipBlank()
                 if k < lines.count and lines[k].indent > indent {
@@ -251,8 +371,8 @@ internal class Reader(var lines: List<Line>) {
                 }
             } else {
                 // `- key: v` starts a mapping indented past the dash.
-                let at = indent + 1 + (rest.byteCount - rest.trimStart().byteCount)
-                lines[k] = Line(lines[k].number, at, lines[k].text.take(indent) + " " + rest, lines[k].raw)
+                let at = inner - l.start
+                lines[k] = Line(l.number, at, l.start, l.end, l.rawEnd)
                 items.add(node(at)?)
             }
         }
@@ -267,37 +387,48 @@ internal class Reader(var lines: List<Line>) {
             if k >= lines.count or lines[k].indent != indent {
                 break
             }
-            let content = lines[k].text.drop(indent)
-            let pair = keyOf(content) ?? return Err(fail("expected `key: value`"))
-            let key = pair.0
-            if not keys.add(key) {
+            let l = lines[k]
+            let start = l.start + indent
+            let colon = keyEnd(start, l.end)
+            if colon < 0 {
+                return Err(fail("expected `key: value`"))
+            }
+            let key = keyAt(start, colon)
+            if isGiven(members, &keys, key) {
                 return Err(fail("the key `$key` is given twice"))
             }
-            let rest = pair.1.trim()
-            if rest == "" {
+            let rest = trimmedStart(source, colon + 1, l.end)
+            if rest == l.end {
                 k += 1
                 skipBlank()
                 // A sequence may sit at the key's own indentation.
-                if k < lines.count and (lines[k].indent > indent or (lines[k].indent == indent and lines[k].text.drop(indent).startsWith("- "))) {
+                if k < lines.count and (
+                    lines[k].indent > indent or (
+                        lines[k].indent == indent and isBeforeText(lines[k], indent)
+                    )
+                ) {
                     members.add(JsonMember(key, node(lines[k].indent)?))
                 } else {
                     members.add(JsonMember(key, JsonValue.Null))
                 }
-            } else if rest == "|" or rest == ">" or rest == "|-" or rest == ">-" {
-                members.add(JsonMember(key, JsonValue.Str(blockScalar(indent, rest))))
-            } else {
-                let first = k
-                let f = Flow(joined(rest, indent), lines[first].number)
-                let v = f.value()?
-                f.space()
-                if f.i < f.cs.count {
-                    return Err(DecodeError("", "line ${lines[first].number}: unexpected text after the value"))
-                }
-                members.add(JsonMember(key, v))
+                continue
             }
+            let first = source.__byte(rest)
+            if l.end - rest <= 2 and (first == 0x7C or first == 0x3E) {
+                let style = source.__slice(rest, l.end)
+                if style == "|" or style == ">" or style == "|-" or style == ">-" {
+                    members.add(JsonMember(key, JsonValue.Str(blockScalar(indent, style))))
+                    continue
+                }
+            }
+            members.add(JsonMember(key, scalarOrFlow(rest, indent)?))
         }
         return Ok(JsonValue.Object(members))
     }
+
+    // An item with something after its dash.
+    fun isBeforeText(l: Line, indent: Int): Bool =
+        isItem(l.start + indent, l.end) and l.start + indent + 1 < l.end
 
     fun blockScalar(indent: Int, style: String): String {
         k += 1
@@ -308,7 +439,7 @@ internal class Reader(var lines: List<Line>) {
             if inner < 0 and l.indent >= 0 {
                 inner = l.indent
             }
-            parts.add(if l.indent < 0 or inner < 0 { "" } else { l.raw.drop(inner) })
+            parts.add(if l.indent < 0 { "" } else { source.__slice(l.start, l.rawEnd).drop(inner) })
             k += 1
         }
         while parts.count > 0 and parts[parts.count - 1] == "" {
@@ -319,16 +450,49 @@ internal class Reader(var lines: List<Line>) {
     }
 }
 
-// A flow node: `[a, b]`, `{k: v}`, a quoted or a plain scalar.
-internal class Flow(text: String, line: Int) {
+// Whether `members` has the key already. The first few are looked through; from
+// then on `keys` holds them all.
+fun isGiven(members: List<JsonMember>, keys: inout Set<String>, key: String): Bool {
+    if members.count < 8 {
+        for m in members {
+            if m.key == key {
+                return true
+            }
+        }
+        return false
+    }
+    if keys.isEmpty {
+        for m in members {
+            keys.add(m.key)
+        }
+    }
+    return not keys.add(key)
+}
+
+// A flow node: `[a, b]`, `{k: v}`, a quoted or a plain scalar, in the bytes up
+// to `end` of a text.
+internal class Flow(var text: String) {
     var depth: Int = 0
-    internal let cs: List<Char> = text.chars().toList()
+    var line: Int = 0
     internal var i: Int = 0
+    internal var end: Int = 0
+
+    // Goes to `start..<end` of `from`, which is on the line `line`.
+    internal fun read(from: String, start: Int, end: Int, line: Int) {
+        text = from
+        i = start
+        self.end = end
+        self.line = line
+        depth = 0
+    }
 
     fun fail(reason: String): DecodeError = DecodeError("", "line $line: $reason")
 
+    // Whether the next byte is `c`.
+    fun isAt(c: Int): Bool = i < end and text.__byte(i) == c
+
     internal fun space() {
-        while i < cs.count and (cs[i] == ' ' or cs[i] == '\t') {
+        while i < end and (text.__byte(i) == SPACE or text.__byte(i) == TAB) {
             i += 1
         }
     }
@@ -345,29 +509,29 @@ internal class Flow(text: String, line: Int) {
 
     fun valueHere(): Result<JsonValue, DecodeError> {
         space()
-        if i >= cs.count {
+        if i >= end {
             return Ok(JsonValue.Null)
         }
-        let c = cs[i]
-        if c == '[' {
+        let c = text.__byte(i)
+        if c == OPEN_LIST {
             i += 1
             var items: List<JsonValue> = []
             space()
-            if i < cs.count and cs[i] == ']' {
+            if isAt(CLOSE_LIST) {
                 i += 1
                 return Ok(JsonValue.Array(items))
             }
             while true {
                 items.add(value()?)
                 space()
-                if i < cs.count and cs[i] == ',' {
+                if isAt(COMMA) {
                     i += 1
                     space()
-                    if i < cs.count and cs[i] == ']' {
+                    if isAt(CLOSE_LIST) {
                         i += 1
                         return Ok(JsonValue.Array(items))
                     }
-                } else if i < cs.count and cs[i] == ']' {
+                } else if isAt(CLOSE_LIST) {
                     i += 1
                     return Ok(JsonValue.Array(items))
                 } else {
@@ -375,32 +539,31 @@ internal class Flow(text: String, line: Int) {
                 }
             }
         }
-        if c == '{' {
+        if c == OPEN_MAP {
             i += 1
             var members: List<JsonMember> = []
             var keys = Set<String>()
             space()
-            if i < cs.count and cs[i] == '}' {
+            if isAt(CLOSE_MAP) {
                 i += 1
                 return Ok(JsonValue.Object(members))
             }
             while true {
                 space()
-                let key = if i < cs.count and (cs[i] == '"' or cs[i] == '\'') { quoted()? } else { plain(true) }
+                let key = if isAt(QUOTE) or isAt(APOSTROPHE) { quoted()? } else { plainKey() }
                 space()
-                if i >= cs.count or cs[i] != ':' {
+                if not isAt(COLON) {
                     return Err(fail("expected `:` in a flow mapping"))
                 }
                 i += 1
-                if keys.contains(key) {
+                if isGiven(members, &keys, key) {
                     return Err(fail("the key `$key` is given twice"))
                 }
-                keys.add(key)
                 members.add(JsonMember(key, value()?))
                 space()
-                if i < cs.count and cs[i] == ',' {
+                if isAt(COMMA) {
                     i += 1
-                } else if i < cs.count and cs[i] == '}' {
+                } else if isAt(CLOSE_MAP) {
                     i += 1
                     return Ok(JsonValue.Object(members))
                 } else {
@@ -408,34 +571,42 @@ internal class Flow(text: String, line: Int) {
                 }
             }
         }
-        if c == '"' or c == '\'' {
+        if c == QUOTE or c == APOSTROPHE {
             return Ok(JsonValue.Str(quoted()?))
         }
-        return Ok(scalar(plain(false), false))
+        let start = i
+        skipPlain(false)
+        let from = trimmedStart(text, start, i)
+        return Ok(plainScalar(text, from, trimmedEnd(text, from, i)))
     }
 
-    fun plain(inKey: Bool): String {
-        let out = StringBuilder()
-        while i < cs.count {
-            let c = cs[i]
-            if c == ',' or c == ']' or c == '}' or (inKey and c == ':') {
+    // Goes to the end of a plain scalar.
+    fun skipPlain(inKey: Bool) {
+        while i < end {
+            let c = text.__byte(i)
+            if c == COMMA or c == CLOSE_LIST or c == CLOSE_MAP or (inKey and c == COLON) {
                 break
             }
-            out.appendChar(c)
             i += 1
         }
-        return out.build().trim()
+    }
+
+    fun plainKey(): String {
+        let start = i
+        skipPlain(true)
+        return text.__slice(start, i).trim()
     }
 
     // The number that the next four hexadecimal digits write.
     fun hex4(): Int? {
-        if i + 4 > cs.count {
+        if i + 4 > end {
             return null
         }
         var v = 0
         for _ in 0..<4 {
-            let h = Int(cs[i])
-            let d = if h >= 48 and h <= 57 { h - 48 } else if h >= 97 and h <= 102 { h - 87 } else if h >= 65 and h <= 70 { h - 55 } else { return null }
+            let h = text.__byte(i)
+            let d =
+                if h >= 48 and h <= 57 { h - 48 } else if h >= 97 and h <= 102 { h - 87 } else if h >= 65 and h <= 70 { h - 55 } else { return null }
             v = v * 16 + d
             i += 1
         }
@@ -443,59 +614,74 @@ internal class Flow(text: String, line: Int) {
     }
 
     internal fun quoted(): Result<String, DecodeError> {
-        let q = cs[i]
+        let q = text.__byte(i)
         i += 1
-        let out = StringBuilder()
-        while i < cs.count {
-            let c = cs[i]
-            if c == q {
-                if q == '\'' and i + 1 < cs.count and cs[i + 1] == '\'' {
-                    out.appendChar(c)
-                    i += 2
-                    continue
-                }
+        // What comes before the first escape, and the whole when there is none.
+        var start = i
+        var out: StringBuilder? = null
+        while i < end {
+            let c = text.__byte(i)
+            if c != q and (c != BACKSLASH or q == APOSTROPHE) {
                 i += 1
-                return Ok(out.build())
-            }
-            if c == '\\' and q == '"' and i + 1 < cs.count {
-                let e = cs[i + 1]
-                i += 2
-                if e == 'n' {
-                    out.append("\n")
-                } else if e == 't' {
-                    out.append("\t")
-                } else if e == 'r' {
-                    out.append("\r")
-                } else if e == 'b' {
-                    out.append("\u{8}")
-                } else if e == 'f' {
-                    out.append("\u{C}")
-                } else if e == '0' {
-                    out.append("\0")
-                } else if e == '"' or e == '\\' or e == '/' {
-                    out.appendChar(e)
-                } else if e == 'u' {
-                    var v = hex4() ?? return Err(fail("expected four hexadecimal digits after `\\u`"))
-                    if v >= 0xD800 and v <= 0xDBFF and i + 1 < cs.count and cs[i] == '\\' and cs[i + 1] == 'u' {
-                        // The second half of a pair, as JSON writes them.
-                        i += 2
-                        let low = hex4() ?? 0
-                        if low < 0xDC00 or low > 0xDFFF {
-                            return Err(fail("half a character in a string"))
-                        }
-                        v = 0x10000 + ((v - 0xD800) << 10) + (low - 0xDC00)
-                    }
-                    if v >= 0xD800 and v <= 0xDFFF {
-                        return Err(fail("half a character in a string"))
-                    }
-                    out.appendChar(Char(v))
-                } else {
-                    return Err(fail("unknown escape in a string"))
-                }
                 continue
             }
-            out.appendChar(c)
-            i += 1
+            if c == q {
+                if q == APOSTROPHE and i + 1 < end and text.__byte(i + 1) == APOSTROPHE {
+                    // The first of the two belongs to the text.
+                    out = (out ?? StringBuilder()).append(text.__slice(start, i + 1))
+                    i += 2
+                    start = i
+                    continue
+                }
+                let last = text.__slice(start, i)
+                i += 1
+                return Ok(out?.append(last)?.build() ?? last)
+            }
+            if i + 1 >= end {
+                i += 1
+                continue
+            }
+            let to = (out ?? StringBuilder()).append(text.__slice(start, i))
+            out = to
+            let e = text.__byte(i + 1)
+            i += 2
+            if e == 0x6E {
+                to.append("\n")
+            } else if e == 0x74 {
+                to.append("\t")
+            } else if e == 0x72 {
+                to.append("\r")
+            } else if e == 0x62 {
+                to.append("\u{8}")
+            } else if e == 0x66 {
+                to.append("\u{C}")
+            } else if e == 0x30 {
+                to.append("\0")
+            } else if e == QUOTE {
+                to.append("\"")
+            } else if e == BACKSLASH {
+                to.append("\\")
+            } else if e == 0x2F {
+                to.append("/")
+            } else if e == 0x75 {
+                var v = hex4() ?? return Err(fail("expected four hexadecimal digits after `\\u`"))
+                if v >= 0xD800 and v <= 0xDBFF and i + 1 < end and text.__byte(i) == BACKSLASH and text.__byte(i + 1) == 0x75 {
+                    // The second half of a pair, as JSON writes them.
+                    i += 2
+                    let low = hex4() ?? 0
+                    if low < 0xDC00 or low > 0xDFFF {
+                        return Err(fail("half a character in a string"))
+                    }
+                    v = 0x10000 + ((v - 0xD800) << 10) + (low - 0xDC00)
+                }
+                if v >= 0xD800 and v <= 0xDFFF {
+                    return Err(fail("half a character in a string"))
+                }
+                to.appendChar(Char(v))
+            } else {
+                return Err(fail("unknown escape in a string"))
+            }
+            start = i
         }
         return Err(fail("the string is not closed"))
     }
@@ -505,33 +691,37 @@ fun needsQuotes(s: String): Bool {
     if s == "" {
         return true
     }
-    let v = scalar(s, false)
-    let isText = match v {
-        JsonValue.Str(_) -> true
-        else -> false
-    }
-    if not isText {
-        return true
-    }
-    // The reader leaves out the blanks around a plain text.
-    if s.trim() != s {
-        return true
-    }
-    for c in s.chars() {
-        if c < ' ' or c == ':' or c == '#' or c == '\n' or c == '"' or c == '\'' or c == '[' or c == ']' or c == '{' or c == '}' or c == ',' {
+    let first = s.__byte(0)
+    if not isWord(first) {
+        let isText = match scalar(s) {
+            JsonValue.Str(_) -> true
+            else             -> false
+        }
+        if not isText {
+            return true
+        }
+        // What starts a list, an alias, a tag, a block or a directive: `-`,
+        // `&`, `*`, `!`, `|`, `>`, `%`, `@`.
+        if first == DASH or first == 0x26 or first == 0x2A or first == 0x21 or first == 0x7C or first == 0x3E or first == 0x25 or first == 0x40 {
             return true
         }
     }
-    let first = s.chars().toList()[0]
-    return first == ' ' or first == '-' or first == '&' or first == '*' or first == '!' or first == '|' or first == '>' or first == '%' or first == '@'
+    for at in 0..<s.byteCount {
+        let c = s.__byte(at)
+        if c < SPACE or c == COLON or c == HASH or c == QUOTE or c == APOSTROPHE or c == OPEN_LIST or c == CLOSE_LIST or c == OPEN_MAP or c == CLOSE_MAP or c == COMMA {
+            return true
+        }
+    }
+    // The reader leaves out the blanks around a plain text.
+    return s.trim().byteCount != s.byteCount
 }
 
 fun scalarText(v: JsonValue): String = match v {
-    JsonValue.Str(s) -> if needsQuotes(s) { v.show() } else { s }
+    JsonValue.Str(s)    -> if needsQuotes(s) { v.show() } else { s }
     JsonValue.Number(x) -> if x != x { ".nan" } else if x == 1.0 / 0.0 { ".inf" } else if x == -1.0 / 0.0 { "-.inf" } else { "$x" }
-    JsonValue.Array(_) -> "[]"
+    JsonValue.Array(_)  -> "[]"
     JsonValue.Object(_) -> "{}"
-    else -> v.show()
+    else                -> v.show()
 }
 
 fun pad(out: StringBuilder, n: Int) {
@@ -543,9 +733,9 @@ fun pad(out: StringBuilder, n: Int) {
 }
 
 fun isEmptyCollection(v: JsonValue): Bool = match v {
-    JsonValue.Array(items) -> items.count == 0
+    JsonValue.Array(items)    -> items.count == 0
     JsonValue.Object(members) -> members.count == 0
-    else -> true
+    else                      -> true
 }
 
 fun block(v: JsonValue, indent: Int, out: StringBuilder) {
@@ -569,7 +759,7 @@ fun block(v: JsonValue, indent: Int, out: StringBuilder) {
                 }
             }
         }
-        JsonValue.Array(items) -> {
+        JsonValue.Array(items)    -> {
             if items.count == 0 {
                 pad(out, indent)
                 out.append("[]\n")
@@ -587,7 +777,7 @@ fun block(v: JsonValue, indent: Int, out: StringBuilder) {
                 }
             }
         }
-        else -> {
+        else                      -> {
             pad(out, indent)
             out.append(scalarText(v))
             out.append("\n")

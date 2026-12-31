@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The pieces an element's text is read in (24.2): between children, comments
+// and CDATA, with its blanks trimmed where there are children, and entities.
+
+import xml
+import xml.{XmlElement}
+
+fun seen(e: XmlElement): String =
+    "${e.name}${e.attributes}'${e.text}'${e.children.map { seen(it) }}"
+
+fun show(text: String) {
+    match xml.parse(text) {
+        Ok(e)  -> print("${seen(e)} ${e.show()}")
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    show("<a>  </a>")
+    show("<a>  <b/>  </a>")
+    show("<a> <!-- c --> </a>")
+    show("<a>one <b/> <c/> two</a>")
+    show("<a><b/>one<!-- c --> two<![CDATA[ <three> ]]></a>")
+    show("<a> <![CDATA[]]><b> x </b></a>")
+    show("<a x='1' y = \"&lt;&quot;&#65;&#x1F600;'\" z=''>&amp;&apos;é&gt;</a>")
+    show("<é:n a.b-c='1'/>")
+    show("<ab></a>")
+    show("<a></ab>")
+    show("<a>\n<b>\n</a>")
+    show("<a>&nope;</a>")
+    show("<a>&#0;</a>")
+    show("<a>&lt</a>")
+    show("<a b></a>")
+    show("<a b=1/>")
+    show("<a b='1")
+    show("<a><!-- ")
+    show("<a><![CDATA[ ]]")
+    show("<?xml version='1.0'?><!DOCTYPE a> <!-- b --> <a/> <!-- c -->")
+    show("<a/>b")
+}

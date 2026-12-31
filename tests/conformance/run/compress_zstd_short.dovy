@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Zstandard frames of short texts (17.2), where the tables of codes are most
+// of the frame: every length up to 700 bytes, and lengths about 1,024
+// literals, come back equal.
+
+import compress
+
+fun records(size: Int, seed: Int): Bytes {
+    var x = seed
+    let out = StringBuilder()
+    while out.byteCount < size {
+        x = (x * 1103515245 + 12345) % 2147483648
+        out.append(
+            "{\"id\":${x / 65536},\"name\":\"${["ada", "bea", "carl"][x / 1024 % 3]}\",\"ok\":${x / 4096 % 2 == 0}}\n",
+        )
+    }
+    return out.build().bytes().take(size)
+}
+
+fun main() {
+    var written = 0
+    for size in 0..700 {
+        let data = records(size, size)
+        let frame = compress.zstd(data)
+        assert compress.unzstd(frame).orFail("a frame of $size bytes") == data
+        written += frame.count
+    }
+    print(written < 100000)
+    for size in [1000, 1023, 1024, 1025, 4000, 4100, 9000] {
+        // Letters without repeats, so that all of them are literals.
+        var x = size
+        let data = Bytes.of(List.generate(size) {
+            x = (x * 1103515245 + 12345) % 2147483648
+            u8(97 + min(x / 65536 % 26, x / 1024 % 26))
+        })
+        let frame = compress.zstd(data)
+        print("$size ${compress.unzstd(frame).orFail("$size letters") == data} ${frame.count < size * 3 / 4}")
+    }
+}

@@ -809,6 +809,8 @@ compat/truthy	pub fun truthy < T > ( x : T ) : Bool
 compat/zfill	pub fun zfill ( s : String , width : Int ) : String
 compress/CompressError	pub value CompressError ( pub detail : String ) : Error
 compress/CompressError.message	pub get message : String
+compress/ZstdWriter	pub class ZstdWriter ( checksum : Bool = true )
+compress/ZstdWriter.frame	pub fun frame ( data : Bytes ) : Bytes
 compress/adler32	pub fun adler32 ( data : Bytes ) : Int
 compress/brotli/decode	pub fun decode ( data : Bytes , limit : Int ? = null ) : Result < Bytes , CompressError >
 compress/brotli/encode	pub fun encode ( data : Bytes ) : Bytes

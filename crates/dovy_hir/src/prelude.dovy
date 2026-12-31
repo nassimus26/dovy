@@ -6876,6 +6876,9 @@ fun __exactSum(hi: Int, lo: Int): __Exact = __Exact(hi + (lo >> 32), lo & 0xFFFF
 // -1, 0 or 1, as the sum is below, at or above zero.
 fun __exactSign(s: __Exact): Int = if s.hi < 0 { -1 } else if s.hi == 0 and s.lo == 0 { 0 } else { 1 }
 
+// `n + k`, where the check of a clause knows that it is an `Int`.
+fun __exactMoved(n: Int, k: Int): Int = n.wrappingAdd(k)
+
 // The sum without its sign.
 fun __exactSize(s: __Exact): __Exact =
     if s.hi >= 0 { s } else if s.lo == 0 { __Exact(-s.hi, 0) } else { __Exact(-s.hi - 1, 0x1_0000_0000 - s.lo) }

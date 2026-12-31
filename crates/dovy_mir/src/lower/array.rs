@@ -77,15 +77,12 @@ impl FnLower<'_, '_> {
         }
     }
 
-    /// Where element `index` of the array at `base` is; `None` when the
-    /// elements take no space.
+    /// Where element `index` of the array at `base` is, the index being
+    /// checked; `None` when the elements take no space.
     fn elem_at(&mut self, base: Operand, index: Operand, elem: Ty) -> Option<Place> {
         let emty = self.l.mty(elem)?;
-        let size = self.int(i64::from(self.l.program.size_of(emty)), MTy::Ptr);
-        let num = self.l.ptr_num();
-        let site = self.l.program.add_data(Vec::new());
-        let off = self.compute(MTy::Ptr, Rvalue::Bin(BinOp::Mul, num, index, size, site));
-        let addr = self.compute(MTy::Ptr, Rvalue::Bin(BinOp::Add, num, base, off, site));
+        let size = self.l.program.size_of(emty);
+        let addr = self.compute(MTy::Ptr, Rvalue::Offset(base, index, size));
         let l = self.ptr_local(addr);
         Some(Place { base: Base::Deref(l), offset: 0, ty: emty })
     }

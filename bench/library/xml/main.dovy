@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Reading and writing XML: orders with attributes, nested elements,
+// entities, comments and CDATA, 10 and 2,000 of them. `parse` makes a tree,
+// `decode` a typed value, `encode` writes one. A line is `operation orders
+// nanoseconds check`, the same check as the others'.
+
+import time.{Instant}
+import xml
+import xml.{XmlElement}
+
+value Line(sku: String, count: Int, price: f64)
+value Customer(name: String, city: String, vip: Bool)
+value Order(id: Int, customer: Customer, note: String, lines: List<Line>)
+value Orders(day: String, orders: List<Order>)
+
+fun text(orders: Int): String {
+    var x = 42
+    let next = { n: Int ->
+        x = (x * 1103515245 + 12345) % 2147483648
+        x / 65536 % n
+    }
+    let names = ["Alice Martin", "Bruno Costa", "Chloé Dupont", "David Stone"]
+    let cities = ["Paris", "Lyon", "Berlin", "Oslo"]
+    let out = StringBuilder()
+    out.append(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- The orders of the day -->\n<Orders day=\"today\">\n  <orders>\n",
+    )
+    for i in 1..orders {
+        out.append("    <item id=\"${i * 1000 + next(1000)}\">\n")
+        out.append("      <customer vip=\"${next(2) == 1}\">\n")
+        out.append("        <name>${names[next(4)]}</name>\n")
+        out.append("        <city>${cities[next(4)]}</city>\n")
+        out.append("      </customer>\n")
+        if next(4) == 0 {
+            out.append("      <note><![CDATA[Leave at door ${next(100)}: ring & wait]]></note>\n")
+        } else {
+            out.append("      <note>Leave at door ${next(100)}: ring &amp; wait &lt;twice&gt;</note>\n")
+        }
+        out.append("      <lines>\n")
+        for _ in 0..next(3) {
+            out.append("        <item><sku>A${next(9000) + 1000}</sku><count>${next(20) + 1}</count><price>${next(300)}.${next(9) + 1}</price></item>\n")
+        }
+        out.append("      </lines>\n    </item>\n")
+    }
+    out.append("  </orders>\n</Orders>\n")
+    return out.build()
+}
+
+// The length of every name, attribute and text; the blanks around the
+// children of an element do not count.
+fun check(e: XmlElement): Int {
+    var n = 1 + e.name.byteCount
+    if e.children.isEmpty {
+        n += e.text.byteCount
+    }
+    for (k, v) in e.attributes {
+        n += k.byteCount + v.byteCount
+    }
+    for c in e.children {
+        n += check(c)
+    }
+    return n
+}
+
+fun checkOrders(o: Orders): Int {
+    var n = o.day.byteCount
+    for a in o.orders {
+        n += a.id + a.note.byteCount + a.customer.name.byteCount + a.customer.city.byteCount
+        for l in a.lines {
+            n += l.count + l.sku.byteCount + Int((l.price * 10.0).round())
+        }
+    }
+    return n
+}
+
+fun measure<T>(name: String, size: Int, turns: Int, check: (T) -> Int, work: () -> T) {
+    var last = work()
+    let start = Instant.now()
+    for _ in 0..<turns {
+        last = work()
+    }
+    let ns = f64(start.elapsed().nanos) / f64(turns)
+    print("$name $size $ns ${check(last)}")
+}
+
+fun main() {
+    for orders in [10, 2000] {
+        let source = text(orders)
+        let turns = max(3, 5000 / orders)
+        printError("size $orders ${source.byteCount}")
+        measure<XmlElement>("parse", orders, turns, { check(it) }) { xml.parse(source).orFail("xml") }
+        measure<Orders>("decode", orders, turns, { checkOrders(it) }) { xml.decode<Orders>(source).orFail("xml") }
+        let all = xml.decode<Orders>(source).orFail("xml")
+        measure<String>("encode", orders, turns, { checkOrders(xml.decode<Orders>(it).orFail("xml")) }) { xml.encode(all) }
+    }
+}

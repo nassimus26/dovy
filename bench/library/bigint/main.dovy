@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What each operation of `math.BigInt` takes on numbers of 9 to 30,000
+// decimal digits. A line is `operation digits nanoseconds check`; `check`
+// must be the same as main.go's, which does the same work with `math/big`.
+
+import math.{BigInt}
+import time.{Instant}
+
+fun digits(n: Int, seed: Int): String {
+    var x = seed
+    var out = ""
+    for i in 0..<n {
+        x = (x * 1103515245 + 12345) % 2147483648
+        let d = x / 65536 % 10
+        out += "${if i == 0 and d == 0 { 7 } else { d }}"
+    }
+    return out
+}
+
+fun number(n: Int, seed: Int): BigInt = BigInt.parse(digits(n, seed)) ?? BigInt.of(0)
+
+fun check(x: BigInt): Int = (x % BigInt.of(1000000007)).toInt() ?? -1
+
+fun measure(name: String, n: Int, turns: Int, work: () -> BigInt) {
+    var last = work()
+    let start = Instant.now()
+    for _ in 0..<turns {
+        last = work()
+    }
+    let ns = f64(start.elapsed().nanos) / f64(turns)
+    print("$name $n $ns ${check(last)}")
+}
+
+fun main() {
+    for n in [9, 18, 40, 100, 300, 1000, 3000, 10000, 30000] {
+        let a = number(n, 1)
+        let b = number(n, 2)
+        let wide = number(2 * n, 3)
+        let text = digits(n, 1)
+        let linear = max(20, 3000000 / (n + 60))
+        let square =
+            max(3, if n < 1000 { 30000000 / (n * n + 600) } else { 20000000 / (n * n / 8) })
+        measure("add", n, linear) { a + b }
+        measure("sub", n, linear) { a - b }
+        measure("mul", n, square) { a * b }
+        measure("div", n, square) { wide / b }
+        measure("mul_small", n, linear) { a * 7 }
+        measure("div_small", n, linear) { a / BigInt.of(7) }
+        measure("parse", n, max(3, linear / 10)) { BigInt.parse(text) ?? a }
+        measure("show", n, max(3, linear / 10)) { BigInt.of(a.show().byteCount) }
+    }
+    for bits in [256, 1024, 2048] {
+        let n = bits * 30103 / 100000
+        let m = number(n, 5) * 10 + 7
+        let e = number(n, 6)
+        let g = number(n, 7)
+        measure("modpow", n, max(3, 300000000 / (bits * bits * bits))) { g.modPow(e, m) }
+        measure("gcd", n, max(3, 3000000 / (bits * bits / 16))) { g.gcd(e) }
+    }
+    measure("factorial", 2000, 5) {
+        var f = BigInt.of(1)
+        for i in 1..2000 {
+            f = f * i
+        }
+        f
+    }
+    measure("fibonacci", 20000, 5) {
+        var x = BigInt.of(0)
+        var y = BigInt.of(1)
+        for _ in 0..<20000 {
+            let z = x + y
+            x = y
+            y = z
+        }
+        x
+    }
+    measure("pidigits", 1000, 3) { pi(1000) }
+}
+
+// The first `n` digits of pi, as the Benchmarks Game's program finds them,
+// folded into one number.
+fun pi(n: Int): BigInt {
+    var num = BigInt.of(1)
+    var acc = BigInt.of(0)
+    var den = BigInt.of(1)
+    var sum = BigInt.of(0)
+    var i = 0
+    var k = 0
+    while i < n {
+        k += 1
+        let k2 = 2 * k + 1
+        acc = (acc + num * 2) * k2
+        den = den * k2
+        num = num * k
+        if num > acc {
+            continue
+        }
+        let d = (num * 3 + acc) / den
+        if d != (num * 4 + acc) / den {
+            continue
+        }
+        sum = sum + d * (i + 1)
+        i += 1
+        acc = (acc - den * d) * 10
+        num = num * 10
+    }
+    return sum
+}

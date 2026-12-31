@@ -93,10 +93,7 @@ extend FnLower {
     // elements take no space.
     fun elemAt(base: Operand, index: Operand, elem: Type): Place? {
         let emty = l.mty(elem) ?? return null
-        let num = l.ptrNum()
-        let st = l.noSite()
-        let off = compute(MTy.Ptr, Rvalue.Bin(BinOp.Mul, num, index, intOp(l.program.sizeOf(emty), MTy.Ptr), st))
-        let addr = compute(MTy.Ptr, Rvalue.Bin(BinOp.Add, num, base, off, st))
+        let addr = compute(MTy.Ptr, Rvalue.Offset(base, index, l.program.sizeOf(emty)))
         let p = self.ptrLocal(addr)
         return Place(true, p, 0, emty)
     }
