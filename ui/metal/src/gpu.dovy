@@ -45,7 +45,7 @@ pub class Gpu(pub rt: Objc) {
     pub static fun open(): Result<Gpu, MetalError> {
         let rt = loadObjc()?
         let g = Gpu(rt)
-        rt.heldPool {
+        rt.pool {
             g.start()
         }?
         return Ok(g)

@@ -47,7 +47,7 @@ pub fun drawWhileBusy(stage: Stage, layer: Int) {
     var hand: StandIn? = null
     var failed = false
     while not failed and stage.awaitMotion() {
-        let step = stage.interval
+        let step = clamp(stage.interval, 1, 1000000000)
         // Late by half a frame, the program is busy.
         let turn = stage.takeTurn(__monotonicNanos(), step + step / 2)
         if turn == null {
@@ -63,7 +63,8 @@ pub fun drawWhileBusy(stage: Stage, layer: Int) {
         }
         failed = failure is Err or hand == null
         stage.drew(turn, shown)
-        let left = step - (__monotonicNanos() - began)
+        let spent = clamp(__monotonicNanos().wrappingSub(began), 0, 1000000000)
+        let left = step - spent
         sleep(Duration(max(left, step / 4)))
     }
     hand?.close()
