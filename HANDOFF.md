@@ -5542,19 +5542,18 @@ review, and two of its findings were withdrawn). State:
     levels 5 to 9 by a third with Clang 23, whose `select-optimize` pass
     makes branches of them (`-mllvm -disable-select-optimize` undoes it).
 
-### Finishing 5.4 and 5.5 (31 December, branch `claude/ui-ai-finish-cee496`)
+### Finishing 5.4 and 5.5 (31 December)
 
-Done here: a macOS window goes in and out of full screen from the program;
-several GPUs in one program and replicas of a model on them; `device.load`
-for a vendor's kernels; `dovy test --device`; `sin` and `cos` on vector lanes
-and several results in `@Fused` functions. Dovy-UI's other rows were being
-finished on two branches not merged here, `lane9-ui-finish` (5.5 at 98%
-there) and `lane7-ui` (the text shaper and the renderers rewritten): whoever
-merges them brings them up to date with `main` first. `hand-check.sh notch` on
-`lane9-ui-finish` expects the safe area to be the housing's height; on a
-MacBook with one, AppKit puts the full-screen window below it (949 of 982
-points) and the safe area is 0, so check the window's position instead, as
-`checkFullScreen` does.
+Done, Dovy-AI: several GPUs in one program and replicas of a model on them;
+`device.load` for a vendor's kernels; `dovy test --device`; `sin` and `cos` on
+vector lanes and several results in `@Fused` functions.
+
+Dovy-UI is on the branch `claude/ui-finish-mac`, not merged here: it is
+`lane9-ui-finish` with a macOS window that goes in and out of full screen from
+the program, and the checks a Mac can run. `hand-check.sh notch` passes there
+on a MacBook with a notch (AppKit puts the full-screen window below the
+housing, so the safe area is 0), and `sim-check.sh` in the iOS Simulator.
+`lane7-ui` (the text shaper and the renderers rewritten) is apart from both.
 
 Blocked, with what each needs:
 
