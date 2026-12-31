@@ -13,4 +13,16 @@ In progress. This file is filled step by step by the measuring session of lane 1
 
 ## Step 3: the run
 
-Running.
+Nine rounds (31 for `mapreduce`), 16:58 to 17:10 UTC, no restart. Full table: [bench/results/2026-12-31-speed-joined-linux-x64.md](bench/results/2026-12-31-speed-joined-linux-x64.md).
+
+| | now / 0.5.7 | now / C | 0.5.7 / C | Instructions, now / 0.5.7 |
+|---|---|---|---|---|
+| All 38 (38) | 0.913 | 1.013 | 1.110 | |
+| 25 kernels (25) | 0.929 | 0.902 | 0.971 | |
+| 13 whole programs (13) | 0.882 | 1.267 | 1.437 | |
+
+The machine is noisy (spreads of 10 to 40% inside nine rounds), so single rows wait for the instruction counts and the longer runs. Over 3% slower at the median of nine rounds: raytracer 1.44, binary-trees 1.16, richards 1.09, montecarlo 1.06, fannkuch 1.04 (and the forms matmul_fiber 1.15, matmul_while 1.10, matmul_value 1.05). These are being repeated with 41 rounds.
+
+## Steps 4 to 6
+
+In progress.
