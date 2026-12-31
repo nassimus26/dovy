@@ -62,6 +62,28 @@ the median went from 466 ms to 431 ms, the least time from 407 ms to
 375 ms, 8 % less. On four carriers over four cores the difference is
 inside the noise (medians of 394 ms and 392 ms).
 
+### The answer of a statement is left in one object
+
+`db-drivers/postgres/src/lib.dovy`. A fiber that runs a statement on a
+pooled connection waited for its answer at a `Channel<Answer>` of one item
+made for that statement: five objects (the channel, its items, its
+waiting fibers and two lists) made and given back for each statement. It
+is now one shared object, `Reply`, with the same three operations (`put`
+keeps the first answer, `take` waits and can be cancelled, `close`). No
+check is removed, and what a cancelled caller does is unchanged.
+
+One query of the web service: 29,823 instructions for each request instead
+of 31,602 (callgrind, 5.6 % less), and 77,082 requests per second instead
+of 74,346 (median of 5 runs of each in turns, same compiler; least 72,391
+against 66,296). 20 queries and 20 updates are unchanged (17,057 against
+16,671 and 7,256 against 7,229 at the median, inside the noise). Tested
+with the driver's suites against a PostgreSQL 16 server (`postgres`:
+`the_driver_talks_to_a_real_server`,
+`statements_of_many_fibers_share_connections` with the leak check;
+`db_drivers` with `DOVY_DRIVERS=postgres`) and the answers that
+`bench/web/web.py` checks. This change came after the table of section 4,
+whose "Dovy after" row does not have it.
+
 ### What was tried and not kept
 
 - **A shorter pause between two looks at a short lock** (`SHORT_PAUSE`
@@ -184,9 +206,10 @@ only); GitHub CI was not used (`[skip ci]`); the `db/` suites, since
   ranges of values, which belong to the lane of checks (lane 12).
 - **The web server against C on one query** (9 % behind). The server's own
   code is flat (no function above 5 %); a quarter of the instructions is
-  objects given back. Fewer objects for each statement in
-  `db-drivers/postgres` (a channel of three objects and two lists is made
-  for each answer) and cheaper ends of objects (lane 10) are what is left.
+  objects given back. The channel made for each answer is gone
+  (section 3); about 55 objects still die for each query (the statement,
+  its values, the rows, the response), and cheaper ends of objects
+  (lane 10) are what is left.
 - **The `db/` part of `after-057-dovy-db-one-row-writes`**: for lane 5.
 - **`Random()` without a seed** costs about 1,600 instructions (5 % of a
   one-query request, which makes one): 440 to ask whether a test gave a
