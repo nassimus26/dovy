@@ -71,7 +71,7 @@ pub fun decode<T>(text: String): Result<T, DecodeError> {
     return validation.decode<T, DecodeError>({ found ->
         let (path, reason) = validation.located(found.map { placedIn(root, it) }, "")
         DecodeError(path, reason)
-    }) { fromElement(root, "/${root.name}") }
+    }) { placed(fromElement(root), "/", root.name) }
 }
 
 // `v`, at the place in the document of the value it is about: `/M/l/L[1]/p`
@@ -617,18 +617,31 @@ fun codedDatum(e: XmlElement, shape: codec.Shape): codec.Datum = match shape {
     else                          -> codec.Datum.Text(e.text)
 }
 
-fun coded<T>(r: Result<T, codec.CodecError>, path: String): Result<T, DecodeError> = match r {
+fun coded<T>(r: Result<T, codec.CodecError>): Result<T, DecodeError> = match r {
     Ok(x)  -> Ok(x)
-    Err(e) -> Err(DecodeError(path, e.reason))
+    Err(e) -> Err(DecodeError("", e.reason))
 }
 
-fun scalarFrom<T>(text: String, path: String): Result<T, DecodeError> {
+// What a reader of a part gave, its error placed under `mark` and `name`: parts
+// are read as if they were the root, and the path is written only for an error.
+fun placed<T>(r: Result<T, DecodeError>, mark: String, name: String): Result<T, DecodeError> = match r {
+    Ok(x)  -> Ok(x)
+    Err(e) -> Err(DecodeError("$mark$name${e.path}", e.reason))
+}
+
+// The same for the element `k` of a list.
+fun indexed<T>(r: Result<T, DecodeError>, name: String, k: Int): Result<T, DecodeError> = match r {
+    Ok(x)  -> Ok(x)
+    Err(e) -> Err(DecodeError("/$name[$k]${e.path}", e.reason))
+}
+
+fun scalarFrom<T>(text: String): Result<T, DecodeError> {
     comptime if T.name == "String" {
         return Ok(text)
     } else if T.name == "Int" {
-        return Ok(text.trim().toInt() ?? return Err(DecodeError(path, "`$text` is not a whole number")))
+        return Ok(text.trim().toInt() ?? return Err(DecodeError("", "`$text` is not a whole number")))
     } else if T.name == "f64" {
-        return Ok(text.trim().toFloat() ?? return Err(DecodeError(path, "`$text` is not a number")))
+        return Ok(text.trim().toFloat() ?? return Err(DecodeError("", "`$text` is not a number")))
     } else if T.name == "Bool" {
         let t = text.trim()
         if t == "true" {
@@ -637,11 +650,11 @@ fun scalarFrom<T>(text: String, path: String): Result<T, DecodeError> {
         if t == "false" {
             return Ok(false)
         }
-        return Err(DecodeError(path, "`$text` is not `true` or `false`"))
+        return Err(DecodeError("", "`$text` is not `true` or `false`"))
     } else if T.name == "Char" {
         let cs = text.chars().toList()
         if cs.count != 1 {
-            return Err(DecodeError(path, "expected one character"))
+            return Err(DecodeError("", "expected one character"))
         }
         return Ok(cs[0])
     } else if T.kind == Enum {
@@ -652,11 +665,11 @@ fun scalarFrom<T>(text: String, path: String): Result<T, DecodeError> {
                 }
             }
         }
-        return Err(DecodeError(path, "`$text` is not a `${T.name}`"))
+        return Err(DecodeError("", "`$text` is not a `${T.name}`"))
     } else if T.asText {
         match T.fromText(text.trim()) {
             Ok(x)       -> return Ok(x)
-            Err(reason) -> return Err(DecodeError(path, reason))
+            Err(reason) -> return Err(DecodeError("", reason))
         }
     } else {
         compileError("XML does not read a `${T.name}` from text")
@@ -677,40 +690,40 @@ fun under<T>(name: lazy String, read: () -> Result<T, DecodeError>): Result<T, D
     }
 }
 
-fun fromElement<T>(e: XmlElement, path: String): Result<T, DecodeError> {
+fun fromElement<T>(e: XmlElement): Result<T, DecodeError> {
     comptime if T.kind == Nullable {
-        let inner: T.inner = fromElement(e, path)?
+        let inner: T.inner = fromElement(e)?
         return Ok(inner)
     } else if T.hasCodec(Format.Xml) {
-        return coded(T.readWith(Format.Xml, codec.Reader(Format.Xml, codedDatum(e, T.codecShape(Format.Xml)))), path)
+        return coded(T.readWith(Format.Xml, codec.Reader(Format.Xml, codedDatum(e, T.codecShape(Format.Xml)))))
     } else if T.kind == Primitive or T.kind == Enum or T.asText {
-        return scalarFrom(e.text, path)
+        return scalarFrom(e.text)
     } else if T.name == "List" {
         var out: T = []
         var k = 0
         for c in e.children {
-            out.add(under("[$k]") { fromElement(c, "$path/${c.name}[$k]") }?)
+            out.add(indexed(under("[$k]") { fromElement(c) }, c.name, k)?)
             k += 1
         }
         return Ok(out)
     } else if T.name == "Array" {
-        let items: List<T.inner> = fromElement(e, path)?
-        let out: T = __arrayOf(items) ?? return Err(DecodeError(path, "${items.count} items do not fill a `${T.name}`"))
+        let items: List<T.inner> = fromElement(e)?
+        let out: T = __arrayOf(items) ?? return Err(DecodeError("", "${items.count} items do not fill a `${T.name}`"))
         return Ok(out)
     } else if T.name == "Set" {
         var out: T = Set()
         var k = 0
         for c in e.children {
-            out.add(under("[$k]") { fromElement(c, "$path/${c.name}") }?)
+            out.add(placed(under("[$k]") { fromElement(c) }, "/", c.name)?)
             k += 1
         }
         return Ok(out)
     } else if T.kind == Value and T.fields.count == 1 {
         return Ok(T.construct { f ->
             comptime if f.hasCodec(Format.Xml) {
-                readOf(coded(f.readWith(Format.Xml, codec.Reader(Format.Xml, codedDatum(e, f.codecShape(Format.Xml)))), path), f.annotation<Hidden>() != null)?
+                readOf(coded(f.readWith(Format.Xml, codec.Reader(Format.Xml, codedDatum(e, f.codecShape(Format.Xml))))), f.annotation<Hidden>() != null)?
             } else {
-                readOf(under(f.name) { fromElement(e, path) }, f.annotation<Hidden>() != null)?
+                readOf(under(f.name) { fromElement(e) }, f.annotation<Hidden>() != null)?
             }
         })
     } else if T.kind == Value or T.kind == Class {
@@ -720,18 +733,18 @@ fun fromElement<T>(e: XmlElement, path: String): Result<T, DecodeError> {
             } else {
                 let key = fieldName<T>(f.annotation<Name>()?.name ?? f.name)
                 let c = e.child(key)
-                let attr = e.attribute(key)
+                let attr = if c != null { null } else { e.attribute(key) }
                 if c != null {
                     comptime if f.hasCodec(Format.Xml) {
-                        readOf(coded(f.readWith(Format.Xml, codec.Reader(Format.Xml, codedDatum(c, f.codecShape(Format.Xml)))), "$path/$key"), f.annotation<Hidden>() != null)?
+                        readOf(placed(coded(f.readWith(Format.Xml, codec.Reader(Format.Xml, codedDatum(c, f.codecShape(Format.Xml))))), "/", key), f.annotation<Hidden>() != null)?
                     } else {
-                        readOf(under(f.name) { fromElement(c, "$path/$key") }, f.annotation<Hidden>() != null)?
+                        readOf(placed(under(f.name) { fromElement(c) }, "/", key), f.annotation<Hidden>() != null)?
                     }
                 } else if attr != null {
                     comptime if f.hasCodec(Format.Xml) {
-                        readOf(coded(f.readWith(Format.Xml, codec.Reader(Format.Xml, codec.Datum.Text(attr))), "$path/@$key"), f.annotation<Hidden>() != null)?
+                        readOf(placed(coded(f.readWith(Format.Xml, codec.Reader(Format.Xml, codec.Datum.Text(attr)))), "/@", key), f.annotation<Hidden>() != null)?
                     } else {
-                        readOf(fromAttribute<f.type>(attr, "$path/@$key"), f.annotation<Hidden>() != null)?
+                        readOf(placed(fromAttribute<f.type>(attr), "/@", key), f.annotation<Hidden>() != null)?
                     }
                 } else {
                     comptime if f.hasDefault {
@@ -740,7 +753,7 @@ fun fromElement<T>(e: XmlElement, path: String): Result<T, DecodeError> {
                         comptime if f.type.kind == Nullable {
                             null
                         } else {
-                            return Err(DecodeError("$path/$key", "missing"))
+                            return Err(DecodeError("/$key", "missing"))
                         }
                     }
                 }
@@ -758,17 +771,17 @@ fun readOf<T>(r: Result<T, DecodeError>, hidden: Bool): Result<T, DecodeError> =
     Err(e) -> Err(if hidden and e.reason != "missing" then DecodeError(e.path, "the value cannot be read") else e)
 }
 
-fun fromAttribute<T>(text: String, path: String): Result<T, DecodeError> {
+fun fromAttribute<T>(text: String): Result<T, DecodeError> {
     comptime if T.kind == Nullable {
-        let inner: T.inner = fromAttribute(text, path)?
+        let inner: T.inner = fromAttribute(text)?
         return Ok(inner)
     } else if T.hasCodec(Format.Xml) {
-        return coded(T.readWith(Format.Xml, codec.Reader(Format.Xml, codec.Datum.Text(text))), path)
+        return coded(T.readWith(Format.Xml, codec.Reader(Format.Xml, codec.Datum.Text(text))))
     } else if T.kind == Value and T.fields.count == 1 {
-        return Ok(T.construct { f -> readOf(fromAttribute(text, path), f.annotation<Hidden>() != null)? })
+        return Ok(T.construct { f -> readOf(fromAttribute(text), f.annotation<Hidden>() != null)? })
     } else if T.kind == Primitive or T.kind == Enum {
-        return scalarFrom(text, path)
+        return scalarFrom(text)
     } else {
-        return Err(DecodeError(path, "an attribute does not hold a `${T.name}`"))
+        return Err(DecodeError("", "an attribute does not hold a `${T.name}`"))
     }
 }
