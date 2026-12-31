@@ -1970,7 +1970,7 @@ pub unsafe extern "C" fn dovy_rt_concat(out: *mut Str, a: *const Str, b: *const 
     let s = unsafe {
         match joined_words(&*a, &*b) {
             Some(s) => s,
-            None => joined(&[(*a).bytes(), (*b).bytes()]),
+            None => joined(&[&*a, &*b]),
         }
     };
     // SAFETY: guaranteed by the caller.
@@ -2009,7 +2009,7 @@ fn joined_words(a: &Str, b: &Str) -> Option<Str> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_concat_grow(out: *mut Str, a: *const Str, b: *const Str) {
     // SAFETY: guaranteed by the caller.
-    unsafe { concat_grow(out, a, &[(*b).bytes()]) };
+    unsafe { concat_grow(out, a, &[&*b]) };
 }
 
 /// `a + b + c + d` where the result takes `a`'s place in a local, as
@@ -2027,16 +2027,16 @@ pub unsafe extern "C" fn dovy_rt_concat_grow4(
     d: *const Str,
 ) {
     // SAFETY: guaranteed by the caller.
-    unsafe { concat_grow(out, a, &[(*b).bytes(), (*c).bytes(), (*d).bytes()]) };
+    unsafe { concat_grow(out, a, &[&*b, &*c, &*d]) };
 }
 
 /// # Safety
 /// `a` must point to a valid string and `out` to writable memory.
 #[inline(always)]
-unsafe fn concat_grow<const N: usize>(out: *mut Str, a: *const Str, more: &[&[u8]; N]) {
+unsafe fn concat_grow<const N: usize>(out: *mut Str, a: *const Str, more: &[&Str; N]) {
     // SAFETY: guaranteed by the caller.
     let text = unsafe { (*a).bytes() };
-    let added: usize = more.iter().map(|m| m.len()).sum();
+    let added: usize = more.iter().map(|m| m.len).sum();
     let len = text.len() + added;
     if !text.is_empty() && added > 0 && len > INLINE && unsafe { !(*a).inline() } {
         // SAFETY: a string that is not empty and not inline has its
@@ -2046,11 +2046,12 @@ unsafe fn concat_grow<const N: usize>(out: *mut Str, a: *const Str, more: &[&[u8
             let block = (*a).ptr.sub(16).cast_mut();
             let head = block.cast::<Header>();
             let alone = load(head) & (STRONG | WEAK | IMMORTAL | BUFFERED) == 1 && (*head).info.is_null();
-            if alone && 16 + len <= pool::room(block) {
+            let room = if alone { pool::room(block) } else { 0 };
+            if 16 + len <= room {
                 let mut at = 16 + text.len();
                 for m in more {
-                    copy_short(block.add(at), m.as_ptr(), m.len());
-                    at += m.len();
+                    put_text(block.add(at), m, room - at);
+                    at += m.len;
                 }
                 dovy_rt_retain_str((*a).ptr);
                 put(out, Str { ptr: (*a).ptr, len });
@@ -2069,8 +2070,8 @@ unsafe fn concat_grow<const N: usize>(out: *mut Str, a: *const Str, more: &[&[u8
             unsafe {
                 copy_short(buf.as_mut_ptr(), text.as_ptr(), text.len());
                 for m in more {
-                    copy_short(buf.as_mut_ptr().add(at), m.as_ptr(), m.len());
-                    at += m.len();
+                    put_text(buf.as_mut_ptr().add(at), m, len - at);
+                    at += m.len;
                 }
             }
         });
@@ -2087,24 +2088,48 @@ unsafe fn concat_grow<const N: usize>(out: *mut Str, a: *const Str, more: &[&[u8
         core::ptr::copy_nonoverlapping(text.as_ptr(), p, text.len());
         let mut at = text.len();
         for m in more {
-            core::ptr::copy_nonoverlapping(m.as_ptr(), p.add(at), m.len());
-            at += m.len();
+            put_text(p.add(at), m, len - at);
+            at += m.len;
         }
         put(out, Str { ptr: p, len });
     }
 }
 
-/// Counts bytes, then writes them: formatting needs no buffer of a fixed size.
 /// The texts joined in one new string.
-fn joined(parts: &[&[u8]]) -> Str {
-    new_str(parts.iter().map(|p| p.len()).sum(), |buf| {
+///
+/// # Safety
+/// They must be valid strings.
+#[inline(always)]
+unsafe fn joined<const N: usize>(parts: &[&Str; N]) -> Str {
+    let len = parts.iter().map(|p| p.len).sum();
+    new_str(len, |buf| {
         let mut at = 0;
         for p in parts {
             // SAFETY: the buffer holds the parts' lengths together.
-            unsafe { copy_short(buf.as_mut_ptr().add(at), p.as_ptr(), p.len()) };
-            at += p.len();
+            unsafe { put_text(buf.as_mut_ptr().add(at), p, len - at) };
+            at += p.len;
         }
     })
+}
+
+/// The bytes of `s` written at `to`, where `room` bytes may be. A text held
+/// in its own word is one store where a whole word fits: the bytes after its
+/// last go where nothing is yet.
+///
+/// # Safety
+/// `s` must be a valid string of at most `room` bytes, and `to` point to
+/// `room` writable ones, apart from it.
+#[inline(always)]
+unsafe fn put_text(to: *mut u8, s: &Str, room: usize) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+        if s.inline() && room >= 8 {
+            to.cast::<u64>().write_unaligned(s.word() >> 8);
+            return;
+        }
+        copy_short(to, s.data(), s.len);
+    }
 }
 
 /// The `n` bytes at `p`, one to seven, as the lowest of a word, read by
@@ -2205,7 +2230,7 @@ pub unsafe extern "C" fn dovy_rt_str_join(out: *mut Str, list: *const u8, separa
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_concat3(out: *mut Str, a: *const Str, b: *const Str, c: *const Str) {
     // SAFETY: guaranteed by the caller.
-    unsafe { put(out, joined(&[(*a).bytes(), (*b).bytes(), (*c).bytes()])) };
+    unsafe { put(out, joined(&[&*a, &*b, &*c])) };
 }
 
 /// `a + b + c + d` in one allocation.
@@ -2215,7 +2240,7 @@ pub unsafe extern "C" fn dovy_rt_concat3(out: *mut Str, a: *const Str, b: *const
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_concat4(out: *mut Str, a: *const Str, b: *const Str, c: *const Str, d: *const Str) {
     // SAFETY: guaranteed by the caller.
-    unsafe { put(out, joined(&[(*a).bytes(), (*b).bytes(), (*c).bytes(), (*d).bytes()])) };
+    unsafe { put(out, joined(&[&*a, &*b, &*c, &*d])) };
 }
 
 /// A text of at most 64 bytes; writing more to it fails.
