@@ -9,7 +9,7 @@ The products of this branch need the compiler of this branch: an older one refus
 - **`ui/core`: 1705 conditions checked at run time became 301; 926 proved became 3851.**
 - **Every read of the element tree is proved.** `arena.column[Int(e)]`, which lane 6 left as a fact about two objects that no condition can state, is gone: an `Element` is a number that every arena has.
 - **Six members refuse an unproved condition** (`unproved-condition = "deny"`): `ui/vulkan`, `ui/d3d12`, `ui/metal`, `ui/shell-web`, `ui/examples/tasks`, `3d/ui`. Each function that still checks one says why beside it.
-- **No benchmark is more than 3% slower.** Queries are 36% faster, scaled pictures 48%, 3D scenes 14%, painting 9%.
+- **No `ui/core` benchmark is more than 3% slower at the median; one row of the GPU benchmark is (a paced dashboard at 1080p, 5% on a frame of 0.3 ms).** Queries are 36% faster, scaled pictures 48%, 3D scenes 14%, painting 9%.
 - **The compiler learned six things, in both compilers with equal output**: they are general, and other lanes gain from them.
 
 ## The arena: how an element is proved to be in it
@@ -268,7 +268,7 @@ A regression of this lane was found late, and mended: `known-condition` had begu
 **Not finished, or not run:**
 
 - The rest of `selfhost`, among them `the_dovy_compiler_warns_as_the_rust_compiler_does`, which covers the last compiler commit. Run it before merging: `cargo test --release -p dovy_cli --test selfhost`.
-- `selfhost_mir`, `selfhost_fmt`, `selfhost_unit`, `selfhost_lsp`, `ui_previews`, `snapshots` and `size`. The tests of `dovy_mir` built, and their result was not read.
+- `selfhost_mir`, `selfhost_fmt`, `selfhost_unit`, `selfhost_lsp`, `ui_previews`, `snapshots` and `size`. The tests of `dovy_mir` did not run.
 - The other shards of the release and mixed conformance runs.
 - The macOS, iOS, Android and Windows shells, which cannot run here: they were type-checked only.
 - `cargo fmt --check` reports line breaks in `check.rs`, `flow/near.rs`, `flow/ranges.rs` (`dovy_hir`) and `lower/array.rs` (`dovy_mir`). `dovy fmt --check` reports 53 files in `ui/core`, 14 in `ui/shell-linux` and 3 in `3d/ui`; it was not compared with the base.
