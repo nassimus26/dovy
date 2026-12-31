@@ -110,9 +110,8 @@ fun geoPoint(z: ZSetObj?, m: Bytes): (f64, f64)? {
     return geoDecode(Int(s))
 }
 
-pub fun cmdGeoAdd(c: Cx, a: List<Bytes>): Reply
-    requires a.count >= 5
-{
+pub fun cmdGeoAdd(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 5)
     var i = 2
     var opts: List<Bytes> = []
     while i < a.count {
@@ -147,9 +146,8 @@ pub fun cmdGeoAdd(c: Cx, a: List<Bytes>): Reply
     return cmdZAdd(c, z, false)
 }
 
-pub fun cmdGeoPos(c: Cx, a: List<Bytes>): Reply
-    requires a.count >= 2
-{
+pub fun cmdGeoPos(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 2)
     let z = match zsetAt(c, a[1], false) {
         Ok(z) -> z
         Err(e) -> return e
@@ -167,9 +165,8 @@ pub fun cmdGeoPos(c: Cx, a: List<Bytes>): Reply
     return Reply.Array(out)
 }
 
-pub fun cmdGeoDist(c: Cx, a: List<Bytes>): Reply
-    requires a.count >= 4
-{
+pub fun cmdGeoDist(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 4)
     if a.count > 5 {
         return syntaxError()
     }
@@ -183,9 +180,8 @@ pub fun cmdGeoDist(c: Cx, a: List<Bytes>): Reply
     return Reply.Bulk(fixed4(geoDistance(lon1, lat1, lon2, lat2) / unit))
 }
 
-pub fun cmdGeoHash(c: Cx, a: List<Bytes>): Reply
-    requires a.count >= 2
-{
+pub fun cmdGeoHash(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 2)
     let z = match zsetAt(c, a[1], false) {
         Ok(z) -> z
         Err(e) -> return e
@@ -215,9 +211,8 @@ value GeoHit(member: Bytes, dist: f64, score: f64, lon: f64, lat: f64)
 
 // GEOSEARCH, GEOSEARCHSTORE, GEORADIUS and GEORADIUSBYMEMBER (and their
 // _RO forms): `kind` is the command's name in lower case.
-pub fun cmdGeoSearch(c: Cx, a: List<Bytes>, kind: String): Reply
-    requires a.count >= 5
-{
+pub fun cmdGeoSearch(c: Cx, a: List<Bytes>, kind: String): Reply {
+    require(a.count >= 5)
     let storeCmd = kind == "geosearchstore"
     let src = if storeCmd { a[2] } else { a[1] }
     var i = if storeCmd { 3 } else { 2 }

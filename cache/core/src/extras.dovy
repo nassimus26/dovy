@@ -175,9 +175,8 @@ fun hllAt(c: Cx, k: Bytes): Result<List<u8>?, Reply> = match hllBytes(c, k) {
     Err(e) -> Err(e)
 }
 
-pub fun cmdPfAdd(c: Cx, a: List<Bytes>): Reply
-    requires a.count >= 2
-{
+pub fun cmdPfAdd(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 2)
     let existing = match hllAt(c, a[1]) {
         Ok(r) -> r
         Err(e) -> return e
@@ -205,9 +204,8 @@ fun mergeInto(regs: inout List<u8>, other: List<u8>) {
     }
 }
 
-pub fun cmdPfCount(c: Cx, a: List<Bytes>): Reply
-    requires a.count >= 2
-{
+pub fun cmdPfCount(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 2)
     if a.count == 2 {
         // One key: its registers are read where they are.
         return match hllBytes(c, a[1]) {
@@ -228,9 +226,8 @@ pub fun cmdPfCount(c: Cx, a: List<Bytes>): Reply
     return Reply.Integer(hllEstimate(Bytes.of(regs)))
 }
 
-pub fun cmdPfMerge(c: Cx, a: List<Bytes>): Reply
-    requires a.count >= 2
-{
+pub fun cmdPfMerge(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 2)
     var regs = emptyHll()
     for k in a.drop(1) {
         match hllAt(c, k) {
@@ -452,17 +449,15 @@ pub fun deserialize(payload: Bytes): Obj? {
     return o
 }
 
-pub fun cmdDump(c: Cx, a: List<Bytes>): Reply
-    requires a.count >= 2
-{
+pub fun cmdDump(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 2)
     let o = c.db.get(a[1], c.now) ?? return Reply.Nil
     return Reply.Bulk(serialize(o))
 }
 
 // `RESTORE key ttl payload [REPLACE] [ABSTTL] [IDLETIME s] [FREQ f]`
-pub fun cmdRestore(c: Cx, a: List<Bytes>): Reply
-    requires a.count >= 4
-{
+pub fun cmdRestore(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 4)
     let ttl = parseInt(a[2]) ?? return notInteger()
     var replace = false
     var absolute = false
