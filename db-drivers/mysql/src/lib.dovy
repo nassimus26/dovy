@@ -212,13 +212,7 @@ internal fun encryptedPassword(password: String, nonce: Bytes, pem: String): Res
         return Err(driverError("the server's public key is not a PEM `PUBLIC KEY`"))
     }
     let plain = password.bytes().add(Bytes.of([u8(0)]))
-    var mixed = List<u8>()
-    var i = 0
-    while i < plain.count {
-        mixed.add(plain.get(i) ^ nonce.get(i % nonce.count))
-        i += 1
-    }
-    return match crypto.rsaEncrypt(blocks[0], Bytes.of(mixed), crypto.RsaOaep.Sha1) {
+    return match crypto.rsaEncrypt(blocks[0], xor(plain, nonce), crypto.RsaOaep.Sha1) {
         Ok(b) -> Ok(b)
         Err(e) -> Err(driverError("the server's public key: ${e.message}"))
     }
