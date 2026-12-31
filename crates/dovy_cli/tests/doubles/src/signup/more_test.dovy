@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 class Smtp() : Mailer {
     var sent = 0
     pub fun send(to: String): Result<Unit> {

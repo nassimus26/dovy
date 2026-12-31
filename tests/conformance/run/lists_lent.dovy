@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A list that one variable alone has stays so when it is lent, as it is,
 // to a function that only reads it and changes nothing others see. Where
 // the function keeps it, or something changes it meanwhile, each holder

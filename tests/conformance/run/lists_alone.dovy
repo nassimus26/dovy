@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A list that only its variable has, or that every caller gives a function
 // to change, is written, filled and emptied without a test whether something
 // shares it. Each function here gets its list in one way, and what was

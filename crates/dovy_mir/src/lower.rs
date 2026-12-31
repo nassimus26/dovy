@@ -5820,7 +5820,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let wrap = self.wrap;
                 self.wrap |= self.proven_let(*local);
                 let kept = match (init, self.locals[local.0 as usize]) {
-                    (Some(e), Some(l)) => self.from_rooms(l, *e, self.local_tys[local.0 as usize]),
+                    (Some(e), Some(l)) => self.build_from_rooms(l, *e, self.local_tys[local.0 as usize]),
                     _ => None,
                 };
                 let v = match (kept, init) {
