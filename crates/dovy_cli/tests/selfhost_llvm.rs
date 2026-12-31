@@ -360,7 +360,9 @@ fn behaves_as_specified(program: &Path, out: &std::process::Output) -> Result<()
     let file = |ext: &str| {
         std::fs::read_to_string(program.with_extension(ext)).map(|s| {
             let s = s.replace("\r\n", "\n");
-            if !s.starts_with("warning: ") {
+            // The compiler says where: a program may write warnings too.
+            let placed = s.lines().nth(1).is_some_and(|l| l.trim_start().starts_with("--> "));
+            if !s.starts_with("warning: ") || !placed {
                 return s;
             }
             let at = s.find("\nfailure:").map_or(s.len(), |i| i + 1);
