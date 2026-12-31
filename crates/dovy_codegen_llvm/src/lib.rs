@@ -878,7 +878,10 @@ impl<'p> Module<'p> {
                      \x20 ret void\n\
                      load:\n\
                      \x20 %c = load i64, ptr %p, align 8\n\
-                     \x20 %one = icmp eq i64 %c, 1\n\
+                     \x20 %lst = icmp eq i64 %class, 4294967296\n\
+                     \x20 %m = and i64 %c, -4035225266123964417\n\
+                     \x20 %own = select i1 %lst, i64 %m, i64 %c\n\
+                     \x20 %one = icmp eq i64 %own, 1\n\
                      \x20 %shallow = icmp ult i64 %depth, 48\n\
                      \x20 %ok = and i1 %one, %shallow\n\
                      \x20 br i1 %ok, label %direct, label %generic\n\
@@ -891,7 +894,8 @@ impl<'p> Module<'p> {
                      \x20 %gone = icmp slt i64 %class, 0\n\
                      \x20 br i1 %gone, label %done, label %free\n\
                      free:\n\
-                     \x20 %sized = icmp ne i64 %class, 0\n\
+                     \x20 %low = and i64 %class, 4294967295\n\
+                     \x20 %sized = icmp ne i64 %low, 0\n\
                      \x20 br i1 %sized, label %pooled, label %any\n\
                      pooled:\n\
                      {push}\

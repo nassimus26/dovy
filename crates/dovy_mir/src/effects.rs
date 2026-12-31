@@ -1113,7 +1113,11 @@ fn read(
                         Callee::Runtime(rt) => {
                             // A `close()` that fails is reported, and the
                             // code that let go of the object goes on.
-                            if matches!(rt, RuntimeFn::Release | RuntimeFn::ReleaseInto | RuntimeFn::ReleaseDyn) {
+                            // Where the marks tell what a reference
+                            // let go of in place runs, they are asked.
+                            let marked = *rt == RuntimeFn::ReleaseExact
+                                && matches!(args.first(), Some(Operand::Copy(p)) if f.marks.releases.iter().any(|(at, o, _)| *at == p.base && *o == p.offset));
+                            if marked || matches!(rt, RuntimeFn::Release | RuntimeFn::ReleaseInto | RuntimeFn::ReleaseDyn) {
                                 mine.extend(
                                     released((b, k), args)
                                         .into_iter()
@@ -1121,6 +1125,7 @@ fn read(
                                 );
                             }
                             if *rt == RuntimeFn::ReleaseExact
+                                && !marked
                                 && effect != Effect::Fail
                                 && let Some(Operand::Const(Const::FuncAddr(g))) = args.get(3)
                             {
