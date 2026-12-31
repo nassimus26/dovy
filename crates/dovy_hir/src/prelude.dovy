@@ -3291,6 +3291,7 @@ pub value Map<K: Hash, V>(
     }
 
     // `remove` in a map with an index.
+    @Inline
     mut fun removeKey(key: K): V? {
         let removed = takeKey(key)
         if live * 2 < pairs.count and pairs.count > 8 {
@@ -3323,33 +3324,55 @@ pub value Map<K: Hash, V>(
         return takeKey(key)
     }
 
-    // `__take` in a map with an index.
-    mut fun takeKey(key: K): V? {
+    // `__take` in a map with an index. A number is taken out where that is
+    // asked for, as `find` finds it.
+    @Inline
+    mut fun takeKey(key: K): V? = if narrow<K>() { takeNumber(key) } else { takeEntry(key) }
+
+    @Inline
+    mut fun takeNumber(key: K): V? {
         let tag = mapTag<K>(key)
-        let at = locate(key, tag)
+        let size = slots.count * 2
+        let upper = halfNaming(tag, -1, size)
+        var i = mapStart(tag, size)
+        while true {
+            let slotValue = halfOf(slots, i)
+            if slotValue == 0 {
+                return null
+            }
+            let at = slotValue ^ upper
+            if at < size - 1 and pairs[at - 1].0 == key {
+                setHalf(&slots, i, size - 1)
+                return takeAt(at - 1)
+            }
+            i = (i + 1) & 4611686018427387903
+        }
+    }
+
+    // `takeKey` of the other types of keys, by a call.
+    mut fun takeEntry(key: K): V? {
+        let tag = mapTag<K>(key)
+        let at = locateEntry(key, tag)
         if at < 0 {
             return null
         }
         // The slot that names the entry, on the way the search took.
-        if narrow<K>() {
-            let size = slots.count * 2
-            let named = halfNaming(tag, at, size)
-            var i = mapStart(tag, size)
-            while halfOf(slots, i) != named {
-                i = (i + 1) & 4611686018427387903
-            }
-            setHalf(&slots, i, size - 1)
-        } else {
-            let named = (tag << 32) | at
-            var i = mapStart(tag, slots.count)
-            while slots.__masked(i) != named {
-                i = (i + 1) & 4611686018427387903
-            }
-            slots.__setMasked(i, 1)
+        let named = (tag << 32) | at
+        var i = mapStart(tag, slots.count)
+        while slots.__masked(i) != named {
+            i = (i + 1) & 4611686018427387903
         }
+        slots.__setMasked(i, 1)
+        return takeAt(at)
+    }
+
+    // Marks the entry at `at`, which no slot names any more, as removed, and
+    // gives its value.
+    @Inline
+    mut fun takeAt(at: Int): V? {
         let word = at >> 6
         if word >= gone.count {
-            gone.appendCopies(0, (pairs.count >> 6) + 1 - gone.count)
+            widenGone()
         }
         gone[word] = gone[word] | (1 << (at & 63))
         live -= 1
@@ -3357,6 +3380,11 @@ pub value Map<K: Hash, V>(
         // is the caller's alone, and goes when the caller lets it go.
         let removed = if __countsNothing<V>() { pairs[at].1 } else { __secondOf<K, V>(&pairs, at) }
         return removed
+    }
+
+    // Bits for all entries.
+    mut fun widenGone() {
+        gone.appendCopies(0, (pairs.count >> 6) + 1 - gone.count)
     }
 
     /// Removes every element.
