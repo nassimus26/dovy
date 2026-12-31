@@ -20,9 +20,10 @@ internal const LOW: u64 = 0xFFFFFFFF
 internal const HIGH: u64 = 0xFFFFFFFF00000000
 
 // The plan of a part: for each place what the rest costs, in 256ths of a
-// bit from bit 32 on, and below it the step to take: how many bytes it is,
-// and from bit 16 on its distance less 1.
-internal type Plan = List<u64> where it.count == 8192
+// bit from bit 32 on, and below it the token to take.
+internal type Plan = List<u32> where it.count == 4608
+// What the rest of a part costs from the place before, in the upper half.
+internal type Rests = List<u64> where it.count == 4608
 // The prices of the lengths, and of the distances by `distPlace`.
 internal type Prices = List<u64> where it.count == 512
 internal type LitPrices = List<u64> where it.count == 256
@@ -83,6 +84,16 @@ internal fun linkAll(
     requires 0 <= from and to + 8 <= data.count
 {
     var pos = from
+    // At first most hashes are new, and lead before the start of the data.
+    while 0 <= pos and pos < to and pos < 32776 {
+        let near = u16.wrapping(pos)
+        let h = hashOf(word(data, pos), shift, fewer)
+        let back = u64(near.wrappingSub(heads[h]))
+        heads[h] = near
+        let known = back.wrappingSub(1) < u64.wrapping(higher(pos - 8, 0))
+        links[slot(pos)] = u16.wrapping(if known then back else 1)
+        pos += 1
+    }
     while pos < to {
         let near = u16.wrapping(pos)
         let h = hashOf(word(data, pos), shift, fewer)
@@ -90,6 +101,42 @@ internal fun linkAll(
         heads[h] = near
         links[slot(pos)] = near16(back)
         pos += 1
+    }
+}
+
+// The same for two tables at once, of longer and of shorter beginnings.
+internal fun linkBoth(
+    data: List<u8>,
+    from: Int,
+    to: Int,
+    shift: u64,
+    shortShift: u64,
+    fewer: u64,
+    heads: inout Heads,
+    links: inout Links,
+    shortHeads: inout Heads,
+    shorts: inout Links,
+)
+    requires 0 <= from and to + 8 <= data.count
+{
+    var pos = from
+    while 0 <= pos and pos < to and pos < 32776 {
+        let near = u16.wrapping(pos)
+        let some = word(data, pos)
+        let reach = u64.wrapping(higher(pos - 8, 0))
+        let h = hashOf(some, shift, fewer)
+        let back = u64(near.wrappingSub(heads[h]))
+        heads[h] = near
+        links[slot(pos)] = u16.wrapping(if back.wrappingSub(1) < reach then back else 1)
+        let g = hashOf(some, shortShift, fewer)
+        let back2 = u64(near.wrappingSub(shortHeads[g]))
+        shortHeads[g] = near
+        shorts[slot(pos)] = u16.wrapping(if back2.wrappingSub(1) < reach then back2 else 1)
+        pos += 1
+    }
+    if pos < to {
+        linkAll(data, pos, to, shift, fewer, &heads, &links)
+        linkAll(data, pos, to, shortShift, fewer, &shortHeads, &shorts)
     }
 }
 
@@ -109,7 +156,7 @@ fun hashOf(w: u64, shift: u64, fewer: u64): Int
 
 // The distance that a link stands for, or 1 where that is before the start.
 @Inline
-fun reached(back: Int, pos: Int): Int
+internal fun reached(back: Int, pos: Int): Int
     requires 9 <= pos
     ensures 1 <= result and result + 8 <= pos and result <= 32768
 {
@@ -155,7 +202,14 @@ fun sameBefore(data: List<u8>, a: Int, b: Int, most: Int): Int
 // `depth` places that the links lead to: 65536 times its length, and its
 // distance; or 0.
 @Suppress("known-condition")
-fun longest(data: List<u8>, links: inout Links, pos: Int, least: Int, most: Int, depth: Int): Int
+internal fun longest(
+    data: List<u8>,
+    links: inout Links,
+    pos: Int,
+    least: Int,
+    most: Int,
+    depth: Int,
+): Int
     requires 9 <= pos and 3 <= least and least <= most and most <= 258 and pos + most <= data.count
 {
     var best = least
@@ -185,155 +239,354 @@ fun longest(data: List<u8>, links: inout Links, pos: Int, least: Int, most: Int,
     return found
 }
 
-// Plans the part of `count` places from `from` on.
-internal fun planPart(
+// What is known of a match at a place, in one number: from bit 24 on how many
+// bytes before it are the same too, from bit 16 on how many from it on, 8 at
+// most of each, and below how near it is, 32768 less its distance. After
+// `chooseSteps` bit 31 is set as well, until the match is measured in full.
+internal type Keys = List<u32> where it.count == 4352
+
+// The lowest number of a match of eight bytes or more that is not measured.
+const LONG: u32 = 0x80080000
+
+// A place of `best` is 16 after its place in the part.
+const FRONT: Int = 16
+
+// Stands in `best` where there is no match of three bytes: a length that costs
+// too much. With 0 there, each place would wait for the cost of the next.
+const NONE: u32 = 0x80FE0000
+
+internal type Flags = List<u8> where it.count == 4624
+
+// Measures what the link of each place leads to.
+fun measure(data: List<u8>, from: Int, count: Int, links: Links, keys: inout Keys)
+    requires 9 <= from and 0 <= count and count <= 4096 and from + count + 8 <= data.count
+{
+    for i in 0..<count {
+        let pos = from + i
+        let dist = reached(Int(links[slot(pos)]), pos)
+        let there = pos - dist
+        let ahead = zeroBytes(word(data, there) ^ word(data, pos))
+        let behind = zeroBytes(before(data, there) ^ before(data, pos))
+        keys[i] = u32.wrapping((behind << 24) + (ahead << 16) + 32768 - dist)
+    }
+    for i in count..<count + 16 {
+        keys[i] = 0
+    }
+}
+
+// Gives each place the longest of its own match and those that the next three
+// places have, where they reach back to it.
+// Says in `flags` which are of eight bytes or more.
+fun chooseSteps(count: Int, keys: Keys, best: inout Keys, flags: inout Flags)
+    requires 0 <= count and count <= 4096
+{
+    let known: Simd<u32, 16> = Simd.splat(0x80FFFFFF)
+    let none: Simd<u32, 16> = Simd.splat(0x80000000)
+    let one: Simd<u32, 16> = Simd.splat(0x7F010000)
+    let two: Simd<u32, 16> = Simd.splat(0x7E020000)
+    let three: Simd<u32, 16> = Simd.splat(0x7D030000)
+    let long: Simd<u32, 16> = Simd.splat(LONG)
+    let short: Simd<u32, 16> = Simd.splat(0x80030000)
+    let apart: Simd<u32, 16> = Simd.splat(NONE)
+    var i = 0
+    while i < count {
+        let a: Simd<u32, 16> = Simd.load(keys, i)
+        let b: Simd<u32, 16> = Simd.load(keys, i + 1)
+        let c: Simd<u32, 16> = Simd.load(keys, i + 2)
+        let d: Simd<u32, 16> = Simd.load(keys, i + 3)
+        // Bit 31 stays where a match reaches back far enough.
+        let near = (a.wrappingAdd(none) & known).max(b.wrappingAdd(one) & known)
+        let far = (c.wrappingAdd(two) & known).max(d.wrappingAdd(three) & known)
+        let most = near.max(far)
+        best.store(i + 16, most.lt(short).select(apart, most))
+        let ones: Simd<u8, 16> = Simd.splat(1)
+        let zeros: Simd<u8, 16> = Simd.splat(0)
+        flags.store(i, most.ge(long).select(ones, zeros))
+        i += 16
+    }
+}
+
+// Spells the matches of a part as `addUp` wants them: the length in the low 8
+// bits, `farPlace` of the distance less 1 from bit 8 on, and that itself from
+// bit 17 on.
+fun tokensOf(count: Int, best: inout Keys)
+    requires 0 <= count and count <= 4096
+{
+    let far: Simd<u32, 16> = Simd.splat(32767)
+    let lengths: Simd<u32, 16> = Simd.splat(255)
+    let few: Simd<u32, 16> = Simd.splat(256)
+    var i = 0
+    while i < count {
+        let key: Simd<u32, 16> = Simd.load(best, i + 16)
+        let back = (key ^ far) & far
+        let place = back.lt(few).select(back, back.shr(7) | few)
+        best.store(i + 16, (key.shr(16) & lengths) | place.shl(8) | back.shl(17))
+        i += 16
+    }
+}
+
+// How far back a match is, less 1.
+type Back = Int where 0 <= it and it < 32768
+
+@Inline
+fun backOf(key: u32): Back = Int(key % 32768 ^ 32767)
+
+// Where the price of a distance is.
+@Inline
+fun farPlace(back: Back): Int
+    ensures 0 <= result and result < 512
+{
+    return if back < 256 then back else 256 + back / 128
+}
+
+// Adds up from the end what the rest of the part costs from each place, and
+// notes the step to take there.
+fun addUp(
     data: List<u8>,
     from: Int,
     count: Int,
-    depth: Int,
-    links: inout Links,
-    shorts: inout Links,
-    hasShorts: Bool,
     lits: LitPrices,
     lengths: Prices,
     dists: Prices,
+    best: Keys,
+    covers: List<u64>,
+    costs: inout Rests,
     plan: inout Plan,
 )
     requires 9 <= from and 0 <= count and count <= 4096 and from + count + 8 <= data.count
 {
     for k in count..count + 258 {
-        plan[k % 8192] = 0
+        costs[k + 1] = 0
     }
-    // The match that is carried back: its length and how much further back
-    // it goes in one number, and its price with its distance.
-    var held: u64 = 0
-    var price: u64 = 0
     var rest: u64 = 0
+    var turn = 0
+    while turn < covers.count and Int(covers[turn] >> 48) >= count {
+        turn += 1
+    }
     var i = count
-    // The eight bytes from the place on, and those before it.
-    var next = word(data, from + count)
-    var past = before(data, from + count)
-    while i > 0 {
-        i -= 1
-        let pos = from + i
-        let c = data[pos]
-        next = (next << 8) | u64(c)
-        past = (past >> 8) | (u64(data[pos - 8]) << 56)
-        let dist = reached(Int(links[slot(pos)]), pos)
-        let there = pos - dist
-        let ahead = zeroBytes(word(data, there) ^ next)
-        let behind = zeroBytes(before(data, there) ^ past)
-        let found = u64.wrapping(ahead * 256 + behind)
-        held = if held & 255 == 0 then 0 else held.wrappingAdd(255)
-        if held < found {
-            held = found
-            price = dists[distPlace(dist)] | (u64.wrapping(dist - 1) << 16)
+    while 0 < i and i <= 4096 {
+        // The places down to the next that a match covers with those before.
+        let next = if turn < covers.count { Int(covers[turn] >> 48) + 1 } else { 0 }
+        while next < i and 0 < i and i <= 4096 {
+            i -= 1
+            let key = best[i + FRONT]
+            // The match, or the same with a byte less, or a literal.
+            let len = Int(key % 256)
+            let far = key / 256
+            let price = dists[Int(far % 512)] | u64(far & 0xFFFFFE00)
+            let whole = costs[i + 1 + len].wrappingAdd(lengths[len + 1])
+            let less = costs[i + len].wrappingAdd(lengths[len])
+            let cost = cheaper(
+                cheaper(whole, less).wrappingAdd(price),
+                rest.wrappingAdd(lits[Int(data[from + i]) % 256]),
+            )
+            plan[i] = u32.wrapping(cost)
+            rest = cost & HIGH
+            costs[i + 1] = rest
         }
-        var len = Int(held / 256 % 512)
-        if len == 8 {
-            // Perhaps longer: measured in full, and, with `depth`, against
-            // the places before.
-            let most = lower(data.count - pos, 258)
-            var far = Int(price / 65536 % 32768) + 1
-            if far > pos or most < 8 {
-                // Neither can be; asked here, both are known below.
-                far = 1
-                price = dists[distPlace(1)]
-            }
-            len = same(data, pos - far, pos, 0, most)
-            if depth > 0 and len >= 3 and len < most {
-                let more = longest(data, &links, pos, len, most, depth)
-                if more > 0 {
-                    len = more / 65536
-                    far = more % 65536
-                    price = dists[distPlace(far)] | (u64.wrapping(far - 1) << 16)
-                }
-            }
-            let back = sameBefore(data, pos - far, pos, i)
-            if back > 8 {
-                // It covers the places before too, in full.
-                var k = 0
-                let end = i + len
-                while k <= back and k <= i {
-                    let n = lower(end - i + k, 258)
-                    plan[(i - k) % 8192] = (
-                        plan[after(i - k, n)] & HIGH
-                    ).wrappingAdd(lengths[lengthAt(n)]).wrappingAdd(price)
-                    k += 1
-                }
-                i -= back
-                next = word(data, from + lower(i, count))
-                past = before(data, from + lower(i, count))
-                held = 0
-                rest = plan[lower(i, 8191)] & HIGH
-                continue
-            }
-            held = u64.wrapping(len) * 256 % 262144 + u64.wrapping(back) % 256
+        if 0 < i and i <= 4096 and turn < covers.count {
+            i = cover(i - 1, covers[turn], lengths, dists, &costs, &plan)
+            turn += 1
+            rest = costs[i + 1]
         }
-        var best = cheaper(
-            (plan[after(i, len)] & HIGH).wrappingAdd(lengths[lengthAt(len)]),
-            (
-                plan[after(i, len.wrappingSub(1))] & HIGH
-            ).wrappingAdd(lengths[lengthAt(len.wrappingSub(1))]),
-        ).wrappingAdd(price)
-        if hasShorts {
-            // What the last place with the same three or four bytes gives.
-            let near = reached(Int(shorts[slot(pos)]), pos)
-            let n = zeroBytes(word(data, pos - near) ^ next)
-            let price = dists[distPlace(near)] | (u64.wrapping(near - 1) << 16)
-            best = cheaper(best, cheaper(
-                (plan[after(i, n)] & HIGH).wrappingAdd(lengths[lengthAt(n)]),
-                (
-                    plan[after(i, n.wrappingSub(1))] & HIGH
-                ).wrappingAdd(lengths[lengthAt(n.wrappingSub(1))]),
-            ).wrappingAdd(price))
-        }
-        best = cheaper(best, rest.wrappingAdd(lits[Int(c)]))
-        plan[i % 8192] = best
-        rest = best & HIGH
     }
 }
 
-// Takes the planned steps up to `to` or beyond.
-internal fun follow(
+// The same with a second match at each place: what the last place with the
+// same three or four bytes gives.
+fun addUpBoth(
     data: List<u8>,
-    b: Block,
     from: Int,
-    to: Int,
-    plan: Plan,
-    lengthCodes: LitCodes8,
-    distCodes: DistCodes,
-    steps: inout StepList,
-    lits: inout Counts,
-    dists: inout Counts,
+    count: Int,
+    shorts: Links,
+    lits: LitPrices,
+    lengths: Prices,
+    dists: Prices,
+    best: Keys,
+    covers: List<u64>,
+    costs: inout Rests,
+    plan: inout Plan,
 )
-    requires 0 <= from and to <= data.count
+    requires 9 <= from and 0 <= count and count <= 4096 and from + count + 8 <= data.count
 {
-    var pos = b.pos
-    var start = b.from
-    var count = b.steps
-    while 0 <= pos and pos < to {
-        let step = plan[after(pos, from.wrappingMul(-1))]
-        let len = Int(step % 512)
-        if len > 1 {
-            let dist = Int(step / 65536 % 32768) + 1
-            let l = Int(lengthCodes[lengthPlace(len)] % 32)
-            lits[257 + l] = lits[257 + l].wrappingAdd(1)
-            let d = distCodes[distPlace(dist)]
-            dists[Int(d)] = dists[Int(d)].wrappingAdd(1)
-            steps[lower(count, 65535)] = stepOf(pos - start, len, dist, d)
-            count += 1
-            pos += len
-            start = pos
-        } else {
-            let c = data[pos]
-            lits[Int(c)] = lits[Int(c)].wrappingAdd(1)
-            pos += 1
+    for k in count..count + 258 {
+        costs[k + 1] = 0
+    }
+    var rest: u64 = 0
+    var turn = 0
+    while turn < covers.count and Int(covers[turn] >> 48) >= count {
+        turn += 1
+    }
+    var i = count
+    while 0 < i and i <= 4096 {
+        // The places down to the next that a match covers with those before.
+        let next = if turn < covers.count { Int(covers[turn] >> 48) + 1 } else { 0 }
+        while next < i and 0 < i and i <= 4096 {
+            i -= 1
+            let key = best[i + FRONT]
+            // The match, or the same with a byte less, or a literal.
+            let len = Int(key % 256)
+            let far = key / 256
+            let price = dists[Int(far % 512)] | u64(far & 0xFFFFFE00)
+            let whole = costs[i + 1 + len].wrappingAdd(lengths[len + 1])
+            let less = costs[i + len].wrappingAdd(lengths[len])
+            let pos = from + i
+            let near = reached(Int(shorts[slot(pos)]), pos)
+            let n = zeroBytes(word(data, pos - near) ^ word(data, pos))
+            let price2 = dists[farPlace(near - 1)] | (u64.wrapping(near - 1) << 9)
+            let whole2 = costs[i + 1 + n].wrappingAdd(lengths[n + 1])
+            let less2 = costs[i + n].wrappingAdd(lengths[n])
+            let cost = cheaper(
+                cheaper(
+                    cheaper(whole, less).wrappingAdd(price),
+                    cheaper(whole2, less2).wrappingAdd(price2),
+                ),
+                rest.wrappingAdd(lits[Int(data[from + i]) % 256]),
+            )
+            plan[i] = u32.wrapping(cost)
+            rest = cost & HIGH
+            costs[i + 1] = rest
+        }
+        if 0 < i and i <= 4096 and turn < covers.count {
+            i = cover(i - 1, covers[turn], lengths, dists, &costs, &plan)
+            turn += 1
+            rest = costs[i + 1]
         }
     }
-    b.pos = pos
-    b.from = start
-    b.steps = count
+}
+
+// The flags of a part as bits, the last place of 4096 lowest.
+fun packFlags(count: Int, flags: Flags, bits: inout Flags)
+    requires 0 <= count and count <= 4096
+{
+    let first = (4096 - count) / 8
+    for b in first..<512 {
+        // Each byte of the product's top one adds its bit.
+        let eight = word(flags, 4088 - b * 8)
+        bits[b] = u8.wrapping(eight.wrappingMul(0x8040201008040201) >> 56)
+    }
+    for b in 512..<520 {
+        bits[b] = 0
+    }
+}
+
+// Measures the matches of eight bytes or more in full, from the end of the
+// part, and, with `depth`, against the places before their own. Each is given
+// to the places that it reaches back to, or goes to `covers` when these are
+// many.
+@Suppress("known-condition")
+fun lengthen(
+    data: List<u8>,
+    from: Int,
+    count: Int,
+    depth: Int,
+    links: inout Links,
+    bits: Flags,
+    best: inout Keys,
+    covers: inout List<u64>,
+)
+    requires 9 <= from and 0 <= count and count <= 4096 and from + count + 8 <= data.count
+{
+    let steps: Simd<u32, 8> =
+        Simd.of([0x70000, 0x60000, 0x50000, 0x40000, 0x30000, 0x20000, 0x10000, 0])
+    let lanes: Simd<u32, 8> = Simd.of([7, 6, 5, 4, 3, 2, 1, 0])
+    covers.clear()
+    var to = count
+    while to > 0 and to <= 4096 {
+        // At least 57 places before `to`, the nearest lowest.
+        let r = 4096 - to
+        let flagged = word(bits, r / 8) >> u64.wrapping(r % 8)
+        if flagged == 0 {
+            to -= 57
+            continue
+        }
+        let i = to - 1 - Int(zeroBits(flagged) % 64)
+        if i < 0 {
+            break
+        }
+        let pos = from + i
+        let most = lower(data.count - pos, 258)
+        var far = backOf(best[i + FRONT]) + 1
+        if far > pos or most < 8 {
+            // Neither can be; asked here, both are known below.
+            far = 1
+        }
+        var len = same(data, pos - far, pos, 0, most)
+        if depth > 0 and len >= 3 and len < most {
+            let more = longest(data, &links, pos, len, most, depth)
+            if more > 0 {
+                len = more / 65536
+                far = higher(lower(more % 65536, 32768), 1)
+            }
+        }
+        let back = sameBefore(data, pos - far, pos, i)
+        if back >= 8 or len > 240 {
+            covers.add(
+                u64.wrapping(len) | (
+                    u64.wrapping(back) << 16
+                ) | (u64.wrapping(far) << 32) | (u64.wrapping(i) << 48),
+            )
+        } else {
+            // Eight places at once: those out of reach keep what they have.
+            let key = u32.wrapping((len << 16) + 32768 - far)
+            let had: Simd<u32, 8> = Simd.load(best, i + FRONT - 7)
+            let has = lanes.le(Simd.splat(u32.wrapping(back)))
+            best.store(i + FRONT - 7, has.select(steps.wrappingAdd(Simd.splat(key)), had))
+        }
+        to = i - back
+    }
+}
+
+// Plans the `back` places before `i` and `i` itself by the match that covers
+// them all. Returns the first of them.
+fun cover(
+    i: Int,
+    match0: u64,
+    lengths: Prices,
+    dists: Prices,
+    costs: inout Rests,
+    plan: inout Plan,
+): Int
+    requires 0 <= i and i < 4096
+    ensures 0 <= result and result <= i
+{
+    let len = Int(match0 % 512)
+    let back = lower(Int((match0 >> 16) % 4096), i)
+    let far = Int((match0 >> 32) % 65536)
+    let price = dists[farPlace(clamp(far - 1, 0, 32767))] | (u64.wrapping(far - 1) << 9)
+    let end = i + len
+    for k in 0..back {
+        let n = lower(len + k, 258)
+        let cost = costs[i - k + n + 1].wrappingAdd(lengths[lower(n + 253, 511)]).wrappingAdd(price)
+        costs[i - k + 1] = cost & HIGH
+        plan[i - k] = u32.wrapping(cost)
+    }
+    return i - back
+}
+
+// Writes the planned tokens of a part of `count` bytes from the place `at` in
+// it on, and returns where they end. Two literals become one token.
+internal fun follow(at: Int, count: Int, plan: inout Plan, b: Block, tokens: inout Tokens): Int
+    requires 0 <= at and 0 <= count and count <= 4096
+{
+    // No literal stands after the last place.
+    plan[count] = REPEAT
+    var i = at
+    var n = b.count
+    while 0 <= i and i < count and 0 <= n and n < 65536 {
+        let one = plan[i]
+        let two = plan[i + 1]
+        // Whether each is a match, and all bits set where it is.
+        let repeats = one / 256 % 2
+        let all = u32(0).wrappingSub(repeats)
+        let both = (one | two) / 256 % 2 ^ 1
+        let second = if both != 0 then PAIRED | (two << 23) else ALONE
+        tokens[n] = one | (second & (all ^ 0xFFFFFFFF))
+        n += 1
+        i += Int(u32(1).wrappingAdd(both).wrappingAdd((one % 256).wrappingAdd(2) & all))
+    }
+    b.count = n
+    return i
 }
 
 // What the symbols cost, by how often they came lately.
@@ -343,8 +596,30 @@ internal class Costs() {
     // Where the next part starts, and how far the links go.
     internal var next: Int = 9
     internal var linked: Int = 9
-    internal var lately: List<Int> = List.generate(288) { i -> if i < 256 { 16 } else { 64 } }
-    internal var far: List<Int> = List.generate(32) { i -> i + 10 }
+    internal var lately: List<Int> = []
+    internal var far: List<Int> = []
+
+    // A guess for the first part, from how often each byte comes in it: from
+    // one of four when it is `rough`, for the part is then planned again.
+    internal fun guess(data: List<u8>, rough: Bool) {
+        let some = min(data.count, PART)
+        var counts: List<Int> = []
+        counts.__addCopies(8, 288)
+        let step = if rough { 4 } else { 1 }
+        var i = 0
+        while i >= 0 and i < some {
+            let c = Int(data[i]) % 256
+            counts[c] = counts[c].wrappingAdd(2 * step)
+            i += step
+        }
+        for s in 0..<30 {
+            counts[257 + s] = (some + 1024) / (3 * s + 3)
+            far.add(s + 10)
+        }
+        lately = counts
+        far.add(0)
+        far.add(0)
+    }
 }
 
 internal fun priceOf(logs: List<Int>, all: Int, count: Int, extra: Int): u64 =
@@ -357,23 +632,27 @@ internal fun setPrices(
     dists: inout Prices,
 ) {
     let logs = LOGS
+    let lately = c.lately
     let extras = LENGTH_EXTRA
     let bases = LENGTH_BASE
     let farExtras = DIST_EXTRA
     let farBases = DIST_BASE
     var sum = 0
     for s in 0..<286 {
-        sum += c.lately[s]
+        sum += lately[s]
     }
     let all = logOf(logs, sum)
     for s in 0..<256 {
-        lits[s] = priceOf(logs, all, c.lately[s], 0) | 1
+        lits[s] = priceOf(logs, all, lately[s], 0) | u64(s)
     }
     for s in 0..<29 {
-        let p = priceOf(logs, all, c.lately[257 + s], extras[s])
+        let p = priceOf(logs, all, lately[257 + s], extras[s])
         for n in bases[s]..<bases[s] + (1 << extras[s]) {
             if n < 258 or s == 28 {
-                lengths[n] = p | u64(n)
+                lengths[n + 253] = p | u64(n + 253)
+                if n < 250 {
+                    lengths[n + 1] = p | u64(n + 253)
+                }
             }
         }
     }
@@ -383,7 +662,7 @@ internal fun setPrices(
     }
     let near = logOf(logs, sum)
     for s in 0..<30 {
-        let p = priceOf(logs, near, c.far[s], farExtras[s])
+        let p = priceOf(logs, near, c.far[s], farExtras[s]) | u64(s << 24)
         let base = farBases[s]
         if base <= 256 {
             for d in base..<base + (1 << farExtras[s]) {
@@ -399,27 +678,31 @@ internal fun setPrices(
 
 // Adds the symbols of the last part, and lets the others fade.
 internal fun learn(c: Costs, lits: Counts, dists: Counts) {
+    var lately = c.lately
+    c.lately = []
     for s in 0..<286 {
-        c.lately[s] = c.lately[s] * 3 / 4 + lits[s] * 8 + 1
+        lately[s] = lately[s] * 3 / 4 + lits[s] * 8 + 1
     }
+    c.lately = lately
     for s in 0..<30 {
         c.far[s] = c.far[s] * 3 / 4 + dists[s] * 8 + 1
     }
 }
 
-// Whether literals are many, and would take over about 6.4 bits each.
-internal fun areDear(c: Costs): Bool {
+// Whether literals are many, `least` or more, and would take over about 6.4
+// bits each; it was so before if `was`.
+internal fun areDear(counts: List<Int>, least: Int, was: Bool): Bool {
     let logs = LOGS
     var all = 0
     var less = 0
     for s in 0..<256 {
-        all += c.lately[s]
-        less += c.lately[s] * logOf(logs, c.lately[s])
+        all += counts[s]
+        less += counts[s] * logOf(logs, counts[s])
     }
-    return all > 8192 and all * logOf(logs, all) - less > all * (if c.dear { 1600 } else { 1664 })
+    return all > least and all * logOf(logs, all) - less > all * (if was { 1600 } else { 1664 })
 }
 
-// Reads a block, as `parse` does, by plans.
+// Reads a block by plans.
 internal fun parsePlanned(
     data: List<u8>,
     b: Block,
@@ -429,40 +712,45 @@ internal fun parsePlanned(
     links: inout Links,
     shortHeads: inout Heads,
     shorts: inout Links,
+    keys: inout Keys,
+    best: inout Keys,
+    costs: inout Rests,
     plan: inout Plan,
     lits: inout Counts,
     dists: inout Counts,
-    steps: inout StepList,
+    tokens: inout Tokens,
     fewer: u64,
 ) {
     let start = b.pos
     let lengthCodes = LENGTH_CODES as LitCodes8
-    let distCodes = DIST_CODES as DistCodes
+    var firsts: Tally = noTally()
+    var seconds: Tally = noTally()
     var old = Array<Int, 10>.filled(0)
-    b.begin()
+    b.count = 0
     var litPrices: LitPrices = zeros64(256) as LitPrices
     var lengthPrices: Prices = zeros64(512) as Prices
     var distPrices: Prices = zeros64(512) as Prices
     for n in 0..<512 {
         lengthPrices[n] = NEVER
     }
+    var flags: Flags = noFlags()
+    var bits: Flags = noFlags()
+    var covers: List<u64> = []
     let end = data.count - 8
     // The first bytes start no match, for the plan looks back from a place.
-    while b.pos < c.next {
-        lits[Int(data[b.pos])] += 1
-        b.pos += 1
-    }
+    b.literals(data, c.next, &tokens)
+    var counted = 0
     while true {
         var newLits: Counts = zeros(288) as Counts
         var newDists: Counts = zeros(288) as Counts
         let from = c.next
         let places = min(PART, end - from)
         if places <= 0 {
-            b.end(data, b.pos, b.from, b.steps, &newLits, whole = true)
+            b.literals(data, data.count, &tokens)
         } else {
             if from / PART % 4 == 2 {
                 let was = c.dear
-                c.dear = areDear(c)
+                c.dear = areDear(c.lately, 8192, c.dear)
                 if c.dear != was {
                     c.linked = max(9, from - REACH)
                 }
@@ -486,42 +774,81 @@ internal fun parsePlanned(
                 )
             }
             c.linked = from + places
-            setPrices(c, &litPrices, &lengthPrices, &distPrices)
-            planPart(
-                data,
-                from,
-                places,
-                effort.tries,
-                &links,
-                &shorts,
-                effort.shorts,
-                litPrices,
-                lengthPrices,
-                distPrices,
-                &plan,
-            )
-            follow(
-                data,
-                b,
-                from,
-                from + places,
-                plan,
-                lengthCodes,
-                distCodes,
-                &steps,
-                &newLits,
-                &newDists,
-            )
+            measure(data, from, places, links, &keys)
+            chooseSteps(places, keys, &best, &flags)
+            packFlags(places, flags, &bits)
+            lengthen(data, from, places, effort.tries, &links, bits, &best, &covers)
+            tokensOf(places, &best)
+            // The first part is planned again with the prices of its own plan.
+            let turns = if from == 9 { effort.turns } else { 1 }
+            let at = b.pos
+            let had = b.count
+            for turn in 1..turns {
+                // The early turns only find the prices: some of the places do.
+                let some =
+                    if turn == turns { places } else if effort.shorts { places / 2 } else { places / 4 }
+                setPrices(c, &litPrices, &lengthPrices, &distPrices)
+                if effort.shorts {
+                    addUpBoth(
+                        data,
+                        from,
+                        some,
+                        shorts,
+                        litPrices,
+                        lengthPrices,
+                        distPrices,
+                        best,
+                        covers,
+                        &costs,
+                        &plan,
+                    )
+                } else {
+                    addUp(
+                        data,
+                        from,
+                        some,
+                        litPrices,
+                        lengthPrices,
+                        distPrices,
+                        best,
+                        covers,
+                        &costs,
+                        &plan,
+                    )
+                }
+                b.pos = from + follow(at - from, some, &plan, b, &tokens)
+                if turn < turns {
+                    tally(tokens, 0, b.count, &firsts, &seconds)
+                    spread(&firsts, &seconds, lengthCodes, &newLits, &newDists)
+                    for s in 0..<286 {
+                        c.lately[s] = newLits[s] * 8 + 2
+                        newLits[s] = 0
+                    }
+                    for s in 0..<30 {
+                        c.far[s] = newDists[s] * 8 + 2
+                        newDists[s] = 0
+                    }
+                    b.count = had
+                    b.pos = at
+                }
+            }
             c.next = from + places
         }
-        learn(c, newLits, newDists)
+        tally(tokens, counted, b.count, &firsts, &seconds)
+        counted = b.count
+        spread(&firsts, &seconds, lengthCodes, &newLits, &newDists)
         for s in 0..<288 {
             lits[s] += newLits[s]
             dists[s] += newDists[s]
         }
-        if b.pos == data.count or b.steps >= MOST_STEPS or b.pos - start >= MOST_BLOCK {
+        if b.pos == data.count or b.count >= MOST_TOKENS or b.pos - start >= MOST_BLOCK {
+            // The next block goes on with what is known of this one.
+            if b.pos < data.count {
+                learn(c, newLits, newDists)
+            }
             break
         }
+        learn(c, newLits, newDists)
         let now = kindsOf(lits)
         if total(now) - total(old) >= FRESH {
             if differs(old, now, b.pos - start) {
@@ -530,8 +857,6 @@ internal fun parsePlanned(
             old = now
         }
     }
-    steps[b.steps % 65536] = u64(b.pos - b.from)
-    b.steps += 1
     lits[256] += 1
 }
 
@@ -550,14 +875,18 @@ internal fun zeros(n: Int): List<Int> {
 internal fun packPlanned(data: List<u8>, effort: Effort, out: inout List<u8>, w: Writer) {
     let b = Block()
     let costs = Costs()
-    var plan: Plan = zeros64(8192) as Plan
+    costs.guess(data, effort.turns > 1)
+    var plan: Plan = noPlan()
+    var rests: Rests = noRests(if effort.shorts { min(data.count, PART) + 1 } else { 0 })
+    var keys: Keys = noKeys()
+    var best: Keys = noKeys()
     let fewer = fewerBits(data.count)
     var heads: Heads = noHeads(fewer)
-    var links: Links = noLinks(data.count)
+    var links: Links = noLinks()
     // Without `shorts` nothing reads or writes these two.
     var shortHeads: Heads = if effort.shorts { noHeads(fewer) } else { unusedHeads() }
-    var shorts: Links = noLinks(if effort.shorts { data.count } else { 0 })
-    var steps: StepList = noStepsYet()
+    var shorts: Links = noLinks()
+    var tokens: Tokens = noTokens()
     while b.pos < data.count {
         var lits: Counts = noCounts()
         var dists: Counts = noCounts()
@@ -571,18 +900,48 @@ internal fun packPlanned(data: List<u8>, effort: Effort, out: inout List<u8>, w:
             &links,
             &shortHeads,
             &shorts,
+            &keys,
+            &best,
+            &rests,
             &plan,
             &lits,
             &dists,
-            &steps,
+            &tokens,
             fewer,
         )
-        writeBlock(data, from, b.pos, b.pos == data.count, steps, b.steps, lits, dists, &out, w)
+        writeBlock(data, from, b.pos, b.pos == data.count, tokens, b.count, lits, dists, &out, w)
     }
 }
 
-fun unusedHeads(): Heads {
+internal fun unusedHeads(): Heads {
     var out: List<u16> = []
     out.__addUnset(65536, u16(0))
     return out as Heads
+}
+
+fun noFlags(): Flags {
+    var out: List<u8> = []
+    out.__addUnset(4624, u8(0))
+    return out as Flags
+}
+
+// The first `used` are read with a length of 0, whose price is never paid,
+// before they are written.
+fun noRests(used: Int): Rests {
+    var out: List<u64> = []
+    out.__addCopies(u64(0), used)
+    out.__addUnset(4608 - used, u64(0))
+    return out as Rests
+}
+
+fun noKeys(): Keys {
+    var out: List<u32> = []
+    out.__addUnset(4352, u32(0))
+    return out as Keys
+}
+
+fun noPlan(): Plan {
+    var out: List<u32> = []
+    out.__addUnset(4608, u32(0))
+    return out as Plan
 }

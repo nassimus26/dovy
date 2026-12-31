@@ -1,0 +1,551 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The searches of the levels 1 to 4, which take the matches as they come.
+//
+// Level 1 keeps the last place of each hash in one table and looks at two
+// places at a time. Level 2 has a second table for longer beginnings, and
+// takes the match of the next place when it is longer. Levels 3 and 4 have a
+// link for each place instead, as the higher levels do. An entry of a table is a place
+// plus other bits of its hash, so that a place with another hash seems too far
+// away; how many bytes are hashed follows the data. These are ideas of the
+// zlib of Rattle (Apache-2.0), and the second match of levels 3 and 4 is weighed as
+// in libdeflate (MIT).
+
+// A table of the last places.
+type Slots = List<u32> where it.count == 32768
+
+// A search leaves so many bytes at the end, since it reads ahead.
+const TAIL: Int = 24
+const STRETCH: Int = 2048
+// Data of so many bytes at most is searched at levels 3 and 4 with what its
+// first literals say a match saves; in more, matches make their codes cheap.
+const FEW: Int = 65536
+
+// Data with so many tokens in 256 bytes has hardly any matches: with none it
+// has 128.
+const SPARSE: Int = 121
+
+// The factor that hashes the first `n` bytes of a word.
+fun factor(n: Int): u64 = u64(0x9E3779B185EBCA87) << u64(64 - 8 * n)
+
+// The place `at` hashed: the high bits choose a slot, the low 32 are its entry.
+@Inline
+fun noted(data: List<u8>, at: Int, key: u64): u64
+    requires 0 <= at and at + 8 <= data.count
+{
+    return word(data, at).wrappingMul(key).wrappingAdd(u64.wrapping(at))
+}
+
+type Slot = Int where 0 <= it and it < 32768
+
+@Inline
+fun slotOf(hash: u64, fewer: u64): Slot = Int(hash >> 49 >> (fewer % 64))
+
+// How long the match at `b` with `a` is; its first 16 bytes take no jump.
+@Inline
+fun lengthFrom(data: List<u8>, a: Int, b: Int): Int
+    requires 0 <= a and a <= b and b + 16 <= data.count
+    ensures 0 <= result and result <= 258 and b + result <= data.count
+{
+    let x = word(data, a) ^ word(data, b)
+    let y = word(data, a + 8) ^ word(data, b + 8)
+    let first = zeroBits(x) / 8 % 16
+    let second = zeroBits(y) / 8 % 16
+    if (x | y) == 0 {
+        return same(data, a, b, 16, lower(data.count - b, 258))
+    }
+    return lower(Int(if x != 0 then first else second.wrappingAdd(8)), 16)
+}
+
+@Inline
+fun repeatToken(length: Int, dist: Int, codes: DistCodes): u32 =
+    repeatOf(length, dist, codes[distPlace(dist)])
+
+// Finds tokens as far as `stop` or a little further. The next two places are
+// noted before it is known what these two are. With `wide` it goes on by eight
+// places after two that start no match.
+@Suppress("known-condition")
+fun byPairs(
+    data: List<u8>,
+    b: Block,
+    stop: Int,
+    wide: Bool,
+    key: u64,
+    fewer: u64,
+    codes: DistCodes,
+    slots: inout Slots,
+    tokens: inout Tokens,
+)
+    requires stop + 24 <= data.count
+{
+    var at = b.pos
+    var n = b.count
+    if at < 0 or at >= stop {
+        return
+    }
+    let begun = n
+    let step = if wide then 8 else 2
+    if at > 0 {
+        let h0 = noted(data, at - 1, key)
+        slots[slotOf(h0, fewer)] = u32.wrapping(h0)
+    }
+    var h1 = noted(data, at, key)
+    var h2 = noted(data, at + 1, key)
+    var one = u32.wrapping(h1).wrappingSub(slots[slotOf(h1, fewer)])
+    slots[slotOf(h1, fewer)] = u32.wrapping(h1)
+    var two = u32.wrapping(h2).wrappingSub(slots[slotOf(h2, fewer)])
+    slots[slotOf(h2, fewer)] = u32.wrapping(h2)
+    while 0 <= at and at < stop and 0 <= n and n < 65530 {
+        var more = Int(if one.wrappingSub(1) < 32768 then u32(0) else u32(1))
+        var dist = Int(if one.wrappingSub(1) < 32768 then one else two)
+        let after = two
+        h1 = noted(data, at + step, key)
+        h2 = noted(data, at + step + 1, key)
+        one = u32.wrapping(h1).wrappingSub(slots[slotOf(h1, fewer)])
+        slots[slotOf(h1, fewer)] = u32.wrapping(h1)
+        two = u32.wrapping(h2).wrappingSub(slots[slotOf(h2, fewer)])
+        slots[slotOf(h2, fewer)] = u32.wrapping(h2)
+        var place = at + more
+        if dist >= 1 and dist <= 32768 and dist <= place {
+            var len = lengthFrom(data, place - dist, place)
+            if len >= 4 {
+                if more == 0 and len < 16 and after.wrappingSub(1) < 32768 and Int(after) != dist and Int(after) <= at {
+                    let len2 = lengthFrom(data, at + 1 - Int(after), at + 1)
+                    if len2 > len {
+                        len = len2
+                        dist = Int(after)
+                        more = 1
+                        place = at + 1
+                    }
+                }
+                // The match may start earlier, among the last literals.
+                if place > dist and data[place - 1] == data[place - 1 - dist] and len < 250 {
+                    if more == 1 {
+                        more = 0
+                        place -= 1
+                        len += 1
+                    } else if n > begun and tokens[n - 1] >= PAIRED {
+                        if place - 1 > dist and data[place - 2] == data[place - 2 - dist] {
+                            n -= 1
+                            place -= 2
+                            len += 2
+                        } else {
+                            tokens[n - 1] = tokens[n - 1] % 256 | ALONE
+                            place -= 1
+                            len += 1
+                        }
+                    }
+                }
+                tokens[n] = ALONE | u32(data[at])
+                n += more
+                tokens[n] = repeatToken(len, dist, codes)
+                n += 1
+                at = place + len
+                if at >= stop {
+                    break
+                }
+                let h0 = noted(data, at - 1, key)
+                slots[slotOf(h0, fewer)] = u32.wrapping(h0)
+                h1 = noted(data, at, key)
+                h2 = noted(data, at + 1, key)
+                one = u32.wrapping(h1).wrappingSub(slots[slotOf(h1, fewer)])
+                slots[slotOf(h1, fewer)] = u32.wrapping(h1)
+                two = u32.wrapping(h2).wrappingSub(slots[slotOf(h2, fewer)])
+                slots[slotOf(h2, fewer)] = u32.wrapping(h2)
+                // The match may go on, though its places were not noted.
+                if len == 258 {
+                    one = u32.wrapping(dist)
+                }
+                continue
+            }
+        }
+        tokens[n] = PAIRED | u32(data[at]) | (u32(data[at + 1]) << 23)
+        n += 1
+        if wide {
+            tokens[n] = PAIRED | u32(data[at + 2]) | (u32(data[at + 3]) << 23)
+            tokens[n + 1] = PAIRED | u32(data[at + 4]) | (u32(data[at + 5]) << 23)
+            tokens[n + 2] = PAIRED | u32(data[at + 6]) | (u32(data[at + 7]) << 23)
+            n += 3
+        }
+        at += step
+    }
+    b.pos = at
+    b.count = n
+}
+
+// The same by two tables, that of the longer beginnings first.
+@Suppress("known-condition")
+fun byTwo(data: List<u8>, b: Block, stop: Int, key: u64, longKey: u64, fewer: u64, codes: DistCodes, slots: inout Slots, longs: inout Slots, tokens: inout Tokens)
+    requires stop + 24 <= data.count
+{
+    var at = b.pos
+    var n = b.count
+    // Whether the token before is a literal alone, and which.
+    var open = 0
+    var held: u32 = 0
+    while 0 <= at and at < stop and 1 <= n + 1 and n < 65530 {
+        let h1 = noted(data, at, key)
+        let h2 = noted(data, at, longKey)
+        let short = u32.wrapping(h1).wrappingSub(slots[slotOf(h1, fewer)])
+        slots[slotOf(h1, fewer)] = u32.wrapping(h1)
+        let long = u32.wrapping(h2).wrappingSub(longs[slotOf(h2, fewer)])
+        longs[slotOf(h2, fewer)] = u32.wrapping(h2)
+        var dist = Int(if long.wrappingSub(1) < 32768 then long else short)
+        if dist >= 1 and dist <= 32768 and dist <= at {
+            var len = lengthFrom(data, at - dist, at)
+            let h3 = noted(data, at + 1, longKey)
+            let next = Int(u32.wrapping(h3).wrappingSub(longs[slotOf(h3, fewer)]))
+            longs[slotOf(h3, fewer)] = u32.wrapping(h3)
+            if next >= 1 and next <= 32768 and next != dist and len < 32 and next <= at {
+                let more = lengthFrom(data, at + 1 - next, at + 1)
+                if more > len {
+                    let c = u32(data[at])
+                    tokens[lower(higher(n - open, 0), 65535)] = if open == 1 then PAIRED | held | (c << 23) else ALONE | c
+                    n += 1 - open
+                    open = 0
+                    at += 1
+                    dist = next
+                    len = more
+                    let h4 = noted(data, at, key)
+                    slots[slotOf(h4, fewer)] = u32.wrapping(h4)
+                }
+            }
+            if len >= 3 {
+                tokens[lower(higher(n, 0), 65535)] = repeatToken(len, dist, codes)
+                n += 1
+                open = 0
+                let end = at + len
+                if data.count - end >= 8 {
+                    let s0 = noted(data, at + 1, key)
+                    slots[slotOf(s0, fewer)] = u32.wrapping(s0)
+                    let s1 = noted(data, at + 2, key)
+                    slots[slotOf(s1, fewer)] = u32.wrapping(s1)
+                    let s2 = noted(data, end - 2, key)
+                    slots[slotOf(s2, fewer)] = u32.wrapping(s2)
+                    let s3 = noted(data, end - 1, key)
+                    slots[slotOf(s3, fewer)] = u32.wrapping(s3)
+                    let l0 = noted(data, at + 2, longKey)
+                    longs[slotOf(l0, fewer)] = u32.wrapping(l0)
+                    let l1 = noted(data, at + 3, longKey)
+                    longs[slotOf(l1, fewer)] = u32.wrapping(l1)
+                    let l2 = noted(data, end - 3, longKey)
+                    longs[slotOf(l2, fewer)] = u32.wrapping(l2)
+                    let l3 = noted(data, end - 2, longKey)
+                    longs[slotOf(l3, fewer)] = u32.wrapping(l3)
+                    let l4 = noted(data, end - 1, longKey)
+                    longs[slotOf(l4, fewer)] = u32.wrapping(l4)
+                }
+                at = end
+                continue
+            }
+        }
+        let c = u32(data[at])
+        tokens[lower(higher(n - open, 0), 65535)] = if open == 1 then PAIRED | held | (c << 23) else ALONE | c
+        n += 1 - open
+        open = 1 - open
+        held = c
+        at += 1
+    }
+    b.pos = at
+    b.count = n
+}
+
+// Whether a match is worth more than one a place before it.
+@Inline
+fun isBetter(next: Int, nextDist: Int, len: Int, dist: Int): Bool =
+    (next > len and (next > len + 1 or nextDist < dist * 32)) or (next == len and nextDist * 8 < dist)
+
+// How far back a match of so many bytes may be, and still take fewer bits
+// than its literals.
+type Reaches = List<Int> where it.count == 32
+
+// The codes of a match, its distance's extra bits aside, in 256ths of a bit.
+const PAIR_COST: Int = 2304
+
+// The reaches when a literal takes `lit` 256ths of a bit: a distance takes a
+// bit more each time it doubles.
+fun reachesAt(lit: Int): Reaches {
+    var out = zeros(32)
+    for len in 3..<32 {
+        let spare = (len * lit - PAIR_COST) / 256
+        out[len] = if len >= 8 { REACH } else if spare < 0 { 0 } else { min(REACH, 1 << min(spare, 15)) }
+    }
+    return out as Reaches
+}
+
+// What a literal takes on average, in 256ths of a bit.
+fun literalCost(counts: List<Int>): Int {
+    let logs = LOGS
+    var all = 0
+    var less = 0
+    for s in 0..<256 {
+        all += counts[s]
+        less += counts[s] * logOf(logs, counts[s])
+    }
+    return if all == 0 { 2048 } else { logOf(logs, all) - less / all }
+}
+
+// The same as a guess from the start of the data: one of four of its bytes.
+fun firstCost(data: List<u8>): Int {
+    var counts = zeros(256)
+    var i = 0
+    while i >= 0 and i < data.count and i < 4096 {
+        counts[Int(data[i])] += 1
+        i += 4
+    }
+    return literalCost(counts)
+}
+
+// Finds tokens as far as `stop` or a little further by the links of each
+// place: those of its first few bytes, and of more.
+@Suppress("known-condition")
+fun byLinks(data: List<u8>, b: Block, stop: Int, least: Int, few: Bool, reaches: Reaches, depth: Int, codes: DistCodes, links: inout Links, shorts: Links, tokens: inout Tokens)
+    requires stop + 24 <= data.count
+{
+    var at = b.pos
+    var n = b.count
+    var open = 0
+    var held: u32 = 0
+    while 9 <= at and at < stop and n < 65530 {
+        let first = word(data, at)
+        let near = reached(Int(shorts[slot(at)]), at)
+        let far = reached(Int(links[slot(at)]), at)
+        let nearLen = zeroBytes(word(data, at - near) ^ first)
+        let farLen = zeroBytes(word(data, at - far) ^ first)
+        var len = higher(nearLen, farLen)
+        var dist = if farLen > nearLen then far else near
+        if len < least or (few and dist > reaches[len % 32]) {
+            let c = u32(data[at])
+            tokens[lower(higher(n - open, 0), 65535)] = if open == 1 then PAIRED | held | (c << 23) else ALONE | c
+            n += 1 - open
+            open = 1 - open
+            held = c
+            at += 1
+            continue
+        }
+        while len < 8 and at + 1 < stop and 9 <= at {
+            let first = word(data, at + 1)
+            let near = reached(Int(shorts[slot(at + 1)]), at + 1)
+            let far = reached(Int(links[slot(at + 1)]), at + 1)
+            let nearLen = zeroBytes(word(data, at + 1 - near) ^ first)
+            let farLen = zeroBytes(word(data, at + 1 - far) ^ first)
+            let next = higher(nearLen, farLen)
+            let nextDist = if farLen > nearLen then far else near
+            if not isBetter(next, nextDist, len, dist) {
+                break
+            }
+            let c = u32(data[at])
+            tokens[lower(higher(n - open, 0), 65535)] = if open == 1 then PAIRED | held | (c << 23) else ALONE | c
+            n += 1 - open
+            open = 1 - open
+            held = c
+            at += 1
+            len = next
+            dist = nextDist
+        }
+        if (len >= 8 or (few and depth > 0)) and 9 <= at and dist <= at and dist >= 1 {
+            let most = lower(data.count - at, 258)
+            len = same(data, at - dist, at, 0, most)
+            if depth > 0 and len >= 3 and len < most {
+                let more = longest(data, &links, at, len, most, depth)
+                if more > 0 {
+                    len = more / 65536
+                    dist = more % 65536
+                }
+            }
+        }
+        tokens[lower(higher(n, 0), 65535)] = repeatToken(len, dist, codes)
+        n += 1
+        open = 0
+        at += len
+    }
+    b.pos = at
+    b.count = n
+}
+
+// Finds the tokens of the last bytes, which the searches above leave, one
+// place at a time by a table.
+fun endBySlots(data: List<u8>, b: Block, key: u64, fewer: u64, codes: DistCodes, slots: Slots, tokens: inout Tokens) {
+    while 0 <= b.pos and b.pos <= data.count - 8 {
+        let at = b.pos
+        let h = noted(data, at, key)
+        let dist = Int(u32.wrapping(h).wrappingSub(slots[slotOf(h, fewer)]))
+        endStep(data, b, dist, 4, codes, &tokens)
+    }
+}
+
+// The same by the links.
+fun endByLinks(data: List<u8>, b: Block, least: Int, codes: DistCodes, links: Links, shorts: Links, tokens: inout Tokens) {
+    while 9 <= b.pos and b.pos <= data.count - 8 {
+        let at = b.pos
+        let far = reached(Int(links[slot(at)]), at)
+        let near = reached(Int(shorts[slot(at)]), at)
+        let first = word(data, at)
+        let isFar = zeroBytes(word(data, at - far) ^ first) > zeroBytes(word(data, at - near) ^ first)
+        endStep(data, b, if isFar { far } else { near }, least, codes, &tokens)
+    }
+}
+
+// Takes the match of `dist` when it has `least` bytes, or else a literal.
+fun endStep(data: List<u8>, b: Block, dist: Int, least: Int, codes: DistCodes, tokens: inout Tokens) {
+    let at = b.pos
+    if dist >= 1 and dist <= 32768 and dist <= at and at < data.count {
+        let len = same(data, at - dist, at, 0, lower(data.count - at, 258))
+        if len >= least {
+            tokens[b.count] = repeatToken(len, dist, codes)
+            b.count += 1
+            b.pos = at + len
+            return
+        }
+    }
+    b.literals(data, at + 1, &tokens)
+}
+
+internal fun packFast(data: List<u8>, level: Int, out: inout List<u8>, w: Writer) {
+    let b = Block()
+    let lengthCodes = LENGTH_CODES as LitCodes8
+    let codes = DIST_CODES as DistCodes
+    var tokens: Tokens = noTokens()
+    var firsts: Tally = noTally()
+    var seconds: Tally = noTally()
+    // How many bytes are hashed, and since when, with how many tokens.
+    var size = if data.count <= 32768 { 5 } else if level > 1 { 4 } else { 6 }
+    var since = 0
+    var found = 0
+    var rate = 0
+    var wide = false
+    let fewer = fewerBits(data.count)
+    let linking = level > 2
+    var slots: Slots = if linking { NO_SLOTS } else { noSlots(fewer) }
+    var longs: Slots = if level == 2 { noSlots(fewer) } else { NO_SLOTS }
+    var dear = true
+    var heads: Heads = if linking { noHeads(fewer) } else { NO_HEADS }
+    var shortHeads: Heads = if linking { noHeads(fewer) } else { NO_HEADS }
+    var links: Links = if linking { noLinks() } else { NO_LINKS }
+    var shorts: Links = if linking { noLinks() } else { NO_LINKS }
+    var linked = 9
+    let tries = if level == 4 { 8 } else { 3 }
+    var reaches: Reaches = reachesAt(if linking { firstCost(data) } else { 2048 })
+    while b.pos < data.count {
+        var lits: Counts = noCounts()
+        var dists: Counts = noCounts()
+        var old = Array<Int, 10>.filled(0)
+        let start = b.pos
+        b.count = 0
+        var counted = 0
+        while true {
+            if data.count - b.pos <= TAIL {
+                // The bytes before were searched, so the tables know them.
+                if b.pos > 9 and linking {
+                    linkBoth(data, linked, data.count - 8, if dear { 24 } else { 8 }, if dear { 40 } else { 32 }, fewer, &heads, &links, &shortHeads, &shorts)
+                    endByLinks(data, b, if dear { 3 } else { 4 }, codes, links, shorts, &tokens)
+                } else if b.pos > 9 {
+                    endBySlots(data, b, factor(size), fewer, codes, slots, &tokens)
+                }
+                b.literals(data, data.count, &tokens)
+            } else {
+                if not linking and b.pos - since >= REACH {
+                    let few = found * 256 / (b.pos - since)
+                    let was = size
+                    if level > 1 {
+                        size = sizeOfTwo(few, was)
+                    } else {
+                        size = sizeFor(few, was)
+                    }
+                    if size != was {
+                        renote(data, b.pos, factor(size), fewer, &slots)
+                        if level > 1 {
+                            renote(data, b.pos, factor(min(size * 2 - 1, 8)), fewer, &longs)
+                        }
+                    }
+                    since = b.pos
+                    found = 0
+                }
+                let from = b.pos
+                let had = b.count
+                if linking {
+                    b.literals(data, max(b.pos, 9), &tokens)
+                    let stop = min(from + STRETCH, data.count - TAIL)
+                    linkBoth(data, linked, stop + 1, if dear { 24 } else { 8 }, if dear { 40 } else { 32 }, fewer, &heads, &links, &shortHeads, &shorts)
+                    linked = stop + 1
+                    byLinks(data, b, stop, if dear { 3 } else { 4 }, data.count <= FEW, reaches, tries, codes, &links, shorts, &tokens)
+                } else if level > 1 {
+                    let stop = min(from + STRETCH, data.count - TAIL)
+                    byTwo(data, b, stop, factor(size), factor(min(size * 2 - 1, 8)), fewer, codes, &slots, &longs, &tokens)
+                } else {
+                    // Long steps miss most distances: a few short ones come
+                    // between them.
+                    wide = rate >= SPARSE and not wide
+                    let most = if wide { 256 } else if rate >= SPARSE { 16 } else { STRETCH }
+                    let stop = min(from + most, data.count - TAIL)
+                    byPairs(data, b, stop, wide, factor(size), fewer, codes, &slots, &tokens)
+                }
+                rate = (b.count - had) * 256 / (b.pos - from)
+                found += b.count - had
+            }
+            let done = b.pos == data.count
+            if not done and b.count - counted < 2048 and b.count < MOST_TOKENS and b.pos - start < MOST_BLOCK {
+                continue
+            }
+            tally(tokens, counted, b.count, &firsts, &seconds)
+            spread(&firsts, &seconds, lengthCodes, &lits, &dists)
+            counted = b.count
+            if done or b.count >= MOST_TOKENS or b.pos - start >= MOST_BLOCK {
+                break
+            }
+            if linking {
+                reaches = reachesAt(literalCost(lits))
+                let was = dear
+                dear = areDear(lits, 1024, was)
+                if dear != was {
+                    linked = max(9, b.pos - REACH)
+                }
+            }
+            let now = kindsOf(lits)
+            if differs(old, now, b.pos - start) {
+                break
+            }
+            old = now
+        }
+        lits[256] += 1
+        writeBlock(data, start, b.pos, b.pos == data.count, tokens, b.count, lits, dists, &out, w)
+    }
+}
+
+// Data with few tokens in 256 bytes has more of them hashed.
+fun sizeFor(rate: Int, was: Int): Int = match {
+    rate > (if was <= 5 { 56 } else { 70 }) -> 5
+    rate > (if was == 7 { 37 } else { 28 }) -> 6
+    else                                    -> 7
+}
+
+const RATES: List<Int> = [110, 70, 33]
+
+fun sizeOfTwo(rate: Int, was: Int): Int = match {
+    was > 3 and rate > RATES[was - 4] * 9 / 8 -> was - 1
+    was < 6 and rate < RATES[was - 3] * 7 / 8 -> was + 1
+    else                                      -> was
+}
+
+// Notes the places before `to` anew, after another number of bytes is hashed.
+fun renote(data: List<u8>, to: Int, key: u64, fewer: u64, slots: inout Slots)
+    requires to + 8 <= data.count
+{
+    for at in max(to - 32768, 0)..<to {
+        let h = noted(data, at, key)
+        slots[slotOf(h, fewer)] = u32.wrapping(h)
+    }
+}
+
+// What a level has no use for: made once, and never written.
+lazy let NO_HEADS: Heads = unusedHeads()
+lazy let NO_LINKS: Links = noLinks()
+lazy let NO_SLOTS: Slots = noSlots(15)
+
+fun noSlots(fewer: u64): Slots {
+    var out: List<u32> = []
+    out.__addCopies(u32(0), 32768 >> Int(fewer))
+    out.__addUnset(32768 - out.count, u32(0))
+    return out as Slots
+}

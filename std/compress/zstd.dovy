@@ -483,7 +483,7 @@ fun packLiterals(
     var words: List<Int> = []
     sizes.__addCopies(u8(0), 256)
     words.__addCopies(0, 256)
-    makeCode(counts, 256, 11, &sizes, &words)
+    __makeCode(counts, 256, 11, &sizes, &words)
     let format = if n < 256 { 0 } else if n < 1024 { 1 } else if n < 16384 { 2 } else { 3 }
     let header = if format < 2 { 3 } else { format + 2 }
     let sizeBits = if format < 2 { 10 } else { 4 * format + 6 }
