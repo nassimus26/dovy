@@ -222,7 +222,8 @@ fun main(args: List<String>): Result<Unit> {
     let wanted = if join { 1 } else { expected }
     print("node $nodeId waiting for $wanted nodes on ${on.node.host}:${on.node.port}")
     var peers = List<RaftPeer>()
-    while peers.count < wanted + (if join { 1 } else { 0 }) {
+    let enough = if join { 2 } else { expected }
+    while peers.count < enough {
         peers = []
         for n in on.nodes() {
             for l in n.labels {
@@ -237,7 +238,7 @@ fun main(args: List<String>): Result<Unit> {
         if not peers.any({ it.id == nodeId }) {
             peers.add(RaftPeer(nodeId, on.node))
         }
-        if peers.count < wanted + (if join { 1 } else { 0 }) {
+        if peers.count < enough {
             sleep(200ms)
         }
     }
@@ -252,7 +253,7 @@ fun main(args: List<String>): Result<Unit> {
             return Err(UsageError("could not start the database: ${e.message}"))
         }
     }
-    let watch = db.rebalanceOnMembership(grace = Duration(lostAfter * 1000000000))
+    let watch = db.rebalanceOnMembership(grace = Duration(lostAfter.saturatingMul(1000000000)))
     let server = match PgServer.start(db, host = host, port = port, users = users, tls = tls, requireTls = requireTls, extensions = { [TextSearch(), Hybrid(), Gis()] }) {
         Ok(s) -> s
         Err(e) -> {
