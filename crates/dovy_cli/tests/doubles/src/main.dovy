@@ -1,0 +1,13 @@
+import mail.{Mailer, Letter, Store}
+import rates.{convert, Currency}
+
+pub fun deliver(m: any Mailer, to: String): Result<Int> = m.send(Letter(to, "hello"))
+
+pub fun keep(s: any Store<Int>, n: Int): Int? {
+    s.put("n", n)
+    return s.find("n")
+}
+
+fun main() {
+    print(convert(10, Currency.Usd))
+}

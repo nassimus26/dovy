@@ -2988,7 +2988,14 @@ that compares their dumps.
    New `math.Random` (xoshiro256**, `run/math_random.dovy`; runtime op 56 = entropy).
    Then `test.network` (only loopback by default), `test.http` (rules answered in
    `http.send`/`Client`/h3, `fakedResponse`), `test.disk` in `fs` (SimDisk set with the new
-   `ContextKey.setForTest`). Left for 19.7: `select` deadlines under `test.clock`. Relations to and from composite-key rows (`by` names an `@Embedded` field;
+   `ContextKey.setForTest`). Left for 19.7: `select` deadlines under `test.clock`. 31 Dec: test doubles (19.7) in the Rust
+   compiler: `crates/dovy_hir/src/doubles.rs` (a pass of the test view that rewrites `mock<T>()`,
+   `stub(...)` and member-naming calls to same-length names and appends generated source; `redirect`
+   swaps a doubled method for a dispatcher and keeps the body as `__real_<name>`), the prelude's
+   `doubles.dovy`, `spy` in `check.rs`, `where =` as a named argument in the parser, and
+   `std/http/stub.dovy` (`http.StubServer`); tests `build.rs` `dovy_test_makes_mocks_spies_and_stubs`
+   over `tests/doubles/`. Left: the same pass in the Dovy-written compiler (`compiler/src` only lists
+   the new prelude and std files), and the "Not yet" list of the status paragraph of 19.7. Relations to and from composite-key rows (`by` names an `@Embedded` field;
    `run/orm_composite_relations.dovy`; owned/@ManyToMany still refused). `@Filter` conditions checked against the migrations; `@On(phase = Phase.X)`
    (`run/events_phases.dovy`). Mappers are components of `wire` (`run/mappers_wire.dovy`). Left for the ORM: `groupBy` keys typed as `K`
    (tried 17 Dec: blocked on `fromValue<K>` inside a generic type's method, "expanded for each

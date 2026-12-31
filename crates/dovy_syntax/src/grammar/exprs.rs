@@ -565,7 +565,7 @@ fn call_tail(p: &mut Parser<'_>) {
 
 pub(crate) fn arg_list(p: &mut Parser<'_>) {
     let m = p.start();
-    delimited(p, L_PAREN, R_PAREN, "an argument", EXPR_FIRST.union(TokenSet::new(&[DOT3, AMP])), arg);
+    delimited(p, L_PAREN, R_PAREN, "an argument", EXPR_FIRST.union(TokenSet::new(&[DOT3, AMP, WHERE_KW])), arg);
     m.complete(p, ARG_LIST);
 }
 
@@ -574,6 +574,13 @@ fn arg(p: &mut Parser<'_>) {
     let m = p.start();
     if p.at(IDENT) && p.nth_at(1, EQ) {
         name(p);
+        p.bump(EQ);
+    } else if p.at(WHERE_KW) && p.nth_at(1, EQ) {
+        // `where = { ... }` limits a stub to some calls (19.7): the one
+        // keyword that names an argument.
+        let n = p.start();
+        p.bump_remap(IDENT);
+        n.complete(p, NAME);
         p.bump(EQ);
     }
     if !p.eat(DOT3) {

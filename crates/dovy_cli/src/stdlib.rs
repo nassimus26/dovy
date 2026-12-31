@@ -122,6 +122,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("http", "http/hpack.dovy", include_str!("../../../std/http/hpack.dovy")),
     ("http", "http/message.dovy", include_str!("../../../std/http/message.dovy")),
     ("http", "http/server.dovy", include_str!("../../../std/http/server.dovy")),
+    ("http", "http/stub.dovy", include_str!("../../../std/http/stub.dovy")),
     ("http", "http/websocket.dovy", include_str!("../../../std/http/websocket.dovy")),
     ("http.compat.httpx", "http/compat/httpx.dovy", include_str!("../../../std/http/compat/httpx.dovy")),
     ("http.compat.requests", "http/compat/requests.dovy", include_str!("../../../std/http/compat/requests.dovy")),

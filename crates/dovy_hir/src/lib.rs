@@ -33,6 +33,7 @@ mod derive;
 mod diff;
 mod docquery;
 mod docrepo;
+mod doubles;
 pub mod effects;
 pub mod embed;
 mod exhaust;
@@ -451,6 +452,9 @@ pub struct Hir {
     /// Each `lazy let`'s getter, and the initializer it runs once
     /// (chapter 3.1).
     pub lazy_lets: std::collections::HashMap<FuncId, FuncId>,
+    /// In a test build, each `lazy let` that a test stubs, by its getter,
+    /// and the function its readers call instead (chapter 19.7).
+    pub stub_readers: std::collections::HashMap<FuncId, FuncId>,
     /// The prelude's `Lazy<T>`, the type of a `lazy` parameter.
     pub lazy: Option<AdtId>,
     /// The prelude's `Provider<T>` (chapter 24.4): it holds only a shared
@@ -2265,6 +2269,8 @@ pub const PRELUDE: &str = concat!(
     include_str!("seq.dovy"),
     "\n",
     include_str!("assertions.dovy"),
+    "\n",
+    include_str!("doubles.dovy"),
     "\n",
     include_str!("reflection.dovy")
 );
