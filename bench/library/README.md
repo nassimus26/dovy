@@ -11,6 +11,6 @@ The programs take turns, nine rounds after one that is not counted, and the figu
 
 What to read with care:
 
-- `zstd`: Dovy's functions, like libzstd's `write` and `read` here, make what they need for each frame. `write_kept` and `read_kept` keep libzstd's context from frame to frame, which Dovy has no way to ask for.
+- `zstd`: `write` and `read` make what they need for each frame, in libzstd too. `write_kept` keeps Dovy's `ZstdWriter` or libzstd's context from frame to frame; `read_kept` is libzstd's alone.
 - `yaml`: libyaml and yaml.v3 read all of YAML (anchors, tags, several documents). Dovy's reader reads the part that configuration and data files use, and looks for keys given twice, which libyaml leaves to the program.
 - `xml`: libxml2 reads namespaces, DTDs and other encodings too, and Go's decoder namespaces.

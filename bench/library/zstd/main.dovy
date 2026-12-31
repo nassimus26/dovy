@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Writing and reading Zstandard frames of 100 bytes to 1 MB, with their
-// checksum. A line is `operation size nanoseconds check`; `check` is the
+// checksum; `write_kept` keeps one writer for all. A line is `operation size nanoseconds check`; `check` is the
 // checksum of what was read back, the same as reference.c's.
 
 import compress
@@ -43,6 +43,7 @@ fun measure(name: String, size: Int, turns: Int, work: () -> Int) {
 }
 
 fun main() {
+    let writer = compress.ZstdWriter()
     for size in [100, 300, 1000, 3000, 10000, 100000, 1000000] {
         let data = records(size)
         let packed = compress.zstd(data)
@@ -51,6 +52,7 @@ fun main() {
         let sum = Int(compress.xxh64(back) % 1000000007)
         printError("size $size ${packed.count}")
         measure("write", size, turns) { if compress.zstd(data).count > 0 { sum } else { 0 } }
+        measure("write_kept", size, turns) { if writer.frame(data).count > 0 { sum } else { 0 } }
         measure("read", size, turns) { if (compress.unzstd(packed).ok() ?? Bytes.empty()).count == size { sum } else { 0 } }
     }
 }

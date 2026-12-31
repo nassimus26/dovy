@@ -31,62 +31,54 @@ class Packer {
 value Known(
     last1: Int = 1,
     last2: Int = 4,
-    letters: Written? = null,
+    letters: Words? = null,
     literals: Chosen? = null,
     offsets: Chosen? = null,
     matches: Chosen? = null,
 )
 
-// Places for hashes of as many bits as data of `size` bytes needs.
-fun noPlaces(size: Int): List<u32> {
-    var out: List<u32> = []
-    out.__addCopies(u32(0), 131072 >> Int(spare(size)))
-    return out
-}
-
 // How many bits less than 17 will do for the hashes of `size` bytes.
-fun spare(size: Int): u64 {
+fun spare(size: Int): Int {
     var n = 0
     while n < 9 and size <= 65536 >> n {
         n += 1
     }
-    return u64(n)
+    return n
 }
 
-// A Zstandard frame of `data`: blocks of at most 128 KiB; one that would not
-// get smaller is stored as it is, one of a single byte as that byte. The
-// frame gives its content size and, with `checksum`, ends with the low 32
-// bits of the content's XXH64.
-pub fun zstd(data: Bytes, checksum: Bool = true): Bytes {
-    let input = data.toList()
-    let n = input.count
-    var out: List<u8> = []
-    out.reserve(min(n, n / 3 + 64) + 32)
-    addLittle(&out, 0xFD2FB528, 4)
-    let sumFlag = if checksum { 4 } else { 0 }
-    // Up to the size of the window, the content is the window.
-    if n < 256 {
-        out.add(u8(0x20 | sumFlag))
-        out.add(u8(n))
-    } else if n < 65536 + 256 {
-        out.add(u8(0x60 | sumFlag))
-        addLittle(&out, n - 256, 2)
-    } else if n <= WINDOW {
-        out.add(u8(0xA0 | sumFlag))
-        addLittle(&out, n, 4)
-    } else {
-        let large = n >= 0x100000000
-        out.add(u8((if large { 0xC0 } else { 0x80 }) | sumFlag))
-        out.add(u8((topBit(WINDOW) - 10) << 3))
-        addLittle(&out, n, if large { 8 } else { 4 })
-    }
-    if n == 0 {
-        addLittle(&out, 1, 3)
-    }
-    let p = Packer()
-    let most = min(n, BLOCK_MOST)
-    var longs = noPlaces(n)
-    var shorts = noPlaces(n)
+/// A Zstandard frame of `data`: blocks of at most 128 KiB; one that would not
+/// get smaller is stored as it is, one of a single byte as that byte. The
+/// frame gives its content size and, with `checksum`, ends with the low 32
+/// bits of the content's XXH64.
+///
+/// To write many frames, make one `ZstdWriter`: it keeps its tables.
+pub fun zstd(data: Bytes, checksum: Bool = true): Bytes = ZstdWriter(checksum).frame(data)
+
+/// Writes Zstandard frames, one for each call of `frame`, and keeps its tables
+/// and buffers from one to the next: for messages of a few kilobytes, making
+/// them takes longer than the search. A frame depends on its data alone, not
+/// on those written before, and is the one that `zstd` gives.
+///
+/// It holds up to 2 MB once it has written a long frame, a few kilobytes as
+/// long as all are short. Each task needs its own.
+///
+/// ```dovy
+/// import compress
+///
+/// fun main() {
+///     let writer = compress.ZstdWriter()
+///     for text in ["one message", "another message"] {
+///         let frame = writer.frame(text.bytes())
+///         assert compress.unzstd(frame).orFail("frame") == text.bytes()
+///     }
+/// }
+/// ```
+pub class ZstdWriter(checksum: Bool = true) {
+    // Where the next eight bytes came last, by their hash, then the same for
+    // the next five. Bytes are numbered through all frames, so that a place
+    // of a frame before is known by its number, and nothing is cleared.
+    var places: List<u32> = []
+    var next: Int = 1
     // The literals of a block, and its sequences: the length of the run, the
     // match's length from bit 20, and from bit 40 its offset plus 3, or 1
     // for the offset that comes first among the last ones.
@@ -94,41 +86,99 @@ pub fun zstd(data: Bytes, checksum: Bool = true): Bytes {
     var seqs: List<u64> = []
     // The bytes of the block.
     var body: List<u8> = []
-    lits.__addUnset(most + SPARE, u8(0))
-    seqs.__addUnset(most / 4 + 1, u64(0))
-    body.__addUnset(3 * most + 2048, u8(0))
-    var start = 0
-    while start < n {
-        let end = min(start + BLOCK_MOST, n)
-        let last = if end == n { 1 } else { 0 }
-        let size = end - start
-        if size > 8 and matching(input, start + 1, start, end) == size - 1 {
-            addLittle(&out, last | 2 | (size << 3), 3)
-            out.add(input[start])
+
+    /// The frame of `data`.
+    pub fun frame(data: Bytes): Bytes {
+        let input = data.toList()
+        let n = input.count
+        var out: List<u8> = []
+        out.reserve(min(n, n / 3 + 64) + 32)
+        addLittle(&out, 0xFD2FB528, 4)
+        let sumFlag = if checksum { 4 } else { 0 }
+        // Up to the size of the window, the content is the window.
+        if n < 256 {
+            out.add(u8(0x20 | sumFlag))
+            out.add(u8(n))
+        } else if n < 65536 + 256 {
+            out.add(u8(0x60 | sumFlag))
+            addLittle(&out, n - 256, 2)
+        } else if n <= WINDOW {
+            out.add(u8(0xA0 | sumFlag))
+            addLittle(&out, n, 4)
         } else {
-            let before = p.known
-            search(input, start, end, p, &longs, &shorts, &lits, &seqs)
-            p.to = 0
-            writeLiterals(p, lits, &body)
-            writeSequences(p, seqs, &body)
-            if p.to < size {
-                addLittle(&out, last | 4 | (p.to << 3), 3)
-                out.reserve(p.to)
-                out.__appendBytes(body, 0, p.to)
-            } else {
-                // The reader learns nothing from a block that is stored.
-                p.known = before
-                addLittle(&out, last | (size << 3), 3)
-                out.reserve(size)
-                out.__appendBytes(input, start, end)
-            }
+            let large = n >= 0x100000000
+            out.add(u8((if large { 0xC0 } else { 0x80 }) | sumFlag))
+            out.add(u8((topBit(WINDOW) - 10) << 3))
+            addLittle(&out, n, if large { 8 } else { 4 })
         }
-        start = end
+        if n == 0 {
+            addLittle(&out, 1, 3)
+        }
+        let first = prepare(n)
+        // Held here while the frame is written.
+        var tables = places
+        var letters = lits
+        var steps = seqs
+        var bytes = body
+        places = []
+        lits = []
+        seqs = []
+        body = []
+        let p = Packer()
+        var start = 0
+        while start < n {
+            let end = min(start + BLOCK_MOST, n)
+            let last = if end == n { 1 } else { 0 }
+            let size = end - start
+            if size > 8 and matching(input, start + 1, 1, end) == size - 1 {
+                addLittle(&out, last | 2 | (size << 3), 3)
+                out.add(input[start])
+            } else {
+                let before = p.known
+                search(input, start, end, first, p, &tables, &letters, &steps)
+                p.to = 0
+                writeLiterals(p, letters, &bytes)
+                writeSequences(p, steps, &bytes)
+                if p.to < size {
+                    addLittle(&out, last | 4 | (p.to << 3), 3)
+                    out.reserve(p.to)
+                    out.__appendBytes(bytes, 0, p.to)
+                } else {
+                    // The reader learns nothing from a block that is stored.
+                    p.known = before
+                    addLittle(&out, last | (size << 3), 3)
+                    out.reserve(size)
+                    out.__appendBytes(input, start, end)
+                }
+            }
+            start = end
+        }
+        places = tables
+        lits = letters
+        seqs = steps
+        body = bytes
+        if checksum {
+            addLittle(&out, Int(xxhOf(input, 0, n, 0) % 4294967296), 4)
+        }
+        return Bytes.of(out)
     }
-    if checksum {
-        addLittle(&out, Int(xxhOf(input, 0, n, 0) % 4294967296), 4)
+
+    // Makes room for a frame of `n` bytes; gives the number of its first one.
+    fun prepare(n: Int): Int {
+        let most = min(n, BLOCK_MOST)
+        lits.__addUnset(most + SPARE - lits.count, u8(0))
+        seqs.__addUnset(most / 4 + 1 - seqs.count, u64(0))
+        body.__addUnset(3 * most + 2048 - body.count, u8(0))
+        if next + n > 4294967295 {
+            // The numbers have 32 bits.
+            places = []
+            next = 1
+        }
+        places.__addCopies(u32(0), (262144 >> spare(n)) - places.count)
+        let first = next
+        next += n
+        return first
     }
-    return Bytes.of(out)
 }
 
 // Adds the `size` lowest bytes of `n`, the lowest first.
@@ -141,62 +191,54 @@ fun addLittle(out: inout List<u8>, n: Int, size: Int) {
 // ---------------------------------------------------------------------
 // Searching
 
+// The hash of the eight bytes `w`, in the highest `64 - away` bits.
 @Inline
-fun placeOf8(w: u64, spare: u64): Int
-    ensures 0 <= result and result < 131072
-{
-    return Int((w.wrappingMul(0xCF1BBCDCB7A56463) / 140737488355328) >> (spare % 64)) % 131072
-}
+fun placeOf8(w: u64, away: u64): Int =
+    Int.wrapping(w.wrappingMul(0xCF1BBCDCB7A56463) >> (away % 64))
 
-// The place of the lowest five bytes.
+// The hash of the lowest five bytes of `w`. The constant is 0xCF1BBCDCBB times
+// 2^24, which leaves the other bytes out of the product.
 @Inline
-fun placeOf5(w: u64, spare: u64): Int
-    ensures 0 <= result and result < 131072
-{
-    // The constant is 0xCF1BBCDCBB times 2^24, which leaves the other bytes
-    // out of the product.
-    return Int((w.wrappingMul(0xCF1BBCDCBB000000) / 140737488355328) >> (spare % 64)) % 131072
-}
+fun placeOf5(w: u64, away: u64): Int =
+    Int.wrapping(w.wrappingMul(0xCF1BBCDCBB000000) >> (away % 64))
 
-// How many bytes from `a` and from `b` on are the same, up to `end`.
+// How many bytes from `b` on are the same as those `back` before, up to `end`.
 @Inline
-fun matching(data: List<u8>, a: Int, b: Int, end: Int): Int {
-    let from = min(a, b)
-    var near = max(a, b)
-    let back = near - from
-    let start = near
-    if from < 0 or end > data.count or back < 0 {
-        return 0
-    }
-    while near + 8 <= end {
-        let x = word(data, near) ^ word(data, near - back)
+fun matching(data: List<u8>, b: Int, back: Int, end: Int): Int {
+    var near = b
+    while near < end.wrappingSub(7) {
+        let x = word(data, near) ^ word(data, near.wrappingSub(back))
         if x != 0 {
-            return near - start + zeroBytes(x)
+            return near.wrappingSub(b).wrappingAdd(zeroBytes(x))
         }
-        near += 8
+        near = near.wrappingAdd(8)
     }
-    while near < end and data[near] == data[near - back] {
-        near += 1
+    while near < end and data[near] == data[near.wrappingSub(back)] {
+        near = near.wrappingAdd(1)
     }
-    return near - start
+    return near.wrappingSub(b)
 }
 
 @Inline
 fun sequenceOf(run: Int, length: Int, offset: Int): u64 =
     u64.wrapping(run) | (u64.wrapping(length) << 20) | (u64.wrapping(offset) << 40)
 
-// Cuts `start..<end` into sequences and the literals after the last one.
+// Cuts `start..<end` into sequences and the literals after the last one. The
+// number of the frame's first byte is `first`.
 fun search(
     data: List<u8>,
     start: Int,
     end: Int,
+    first: Int,
     p: Packer,
-    longs: inout List<u32>,
-    shorts: inout List<u32>,
+    places: inout List<u32>,
     lits: inout List<u8>,
     seqs: inout List<u64>,
 ) {
     let fewer = spare(data.count)
+    let away = u64(47 + fewer)
+    // The places of five bytes come after those of eight.
+    let fives = 131072 >> fewer
     var last1 = p.known.last1
     var last2 = p.known.last2
     // The literals not written yet start at `from`.
@@ -208,124 +250,112 @@ fun search(
     if start < 0 or end > data.count or last1 < 1 or last2 < 1 or lits.count < end - start + SPARE {
         fail("zstd: a block out of range")
     }
-    while i >= 0 and i < stop {
+    let base = u32.wrapping(first)
+    while i < stop {
         let w = word(data, i)
-        let now = u32.wrapping(i)
-        let h8 = placeOf8(w, fewer)
-        let h5 = placeOf5(w, fewer)
-        let far8 = Int(now.wrappingSub(longs[h8]))
-        let far5 = Int(now.wrappingSub(shorts[h5]))
-        longs[h8] = now
-        shorts[h5] = now
-        var at = i + 1
-        var offset = 0
+        let now = base.wrappingAdd(u32.wrapping(i))
+        let h8 = placeOf8(w, away)
+        let h5 = fives.wrappingAdd(placeOf5(w, away))
+        // How far back they came last: more than `i` for those of a frame
+        // before and for places never used.
+        let far8 = Int(now.wrappingSub(places[h8]))
+        let far5 = Int(now.wrappingSub(places[h5]))
+        places[h8] = now
+        places[h5] = now
+        let reach = min(i, WINDOW)
+        // The match: where it starts, how far back its bytes are, and what
+        // stands for that in the sequence.
+        var at = i.wrappingAdd(1)
+        var offset = last1
         var length = 0
-        let again = at - last1
-        if again >= 0 and half(data, again) == half(data, at) {
-            length = 4 + matching(data, again + 4, at + 4, end)
+        var code = 1
+        if at >= last1 and half(data, at) == half(data, at.wrappingSub(last1)) {
+            length = matching(data, at.wrappingAdd(4), last1, end).wrappingAdd(4)
         } else {
-            let c8 = i - far8
-            let c5 = i - far5
             at = i
-            if far8 >= 1 and far8 <= WINDOW and c8 >= 0 and word(data, c8) == w {
+            if far8 <= reach and word(data, i.wrappingSub(far8)) == w {
                 offset = far8
-                length = 8 + matching(data, c8 + 8, i + 8, end)
-                if length < 40 {
-                    let next = word(data, i + 1)
-                    let h = placeOf8(next, fewer)
-                    let far = Int(now.wrappingSub(longs[h])) + 1
-                    let c = i + 1 - far
-                    longs[h] = now.wrappingAdd(1)
-                    if far >= 1 and far <= WINDOW and c >= 0 and word(data, c) == next {
-                        let n = 8 + matching(data, c + 8, i + 9, end)
-                        if n > length + 1 {
-                            length = n
-                            offset = far
-                            at = i + 1
-                        }
-                    }
-                }
-            } else if far5 >= 1 and far5 <= WINDOW and c5 >= 0 and half(
-                data,
-                c5,
-            ) == w % 4294967296 {
+                length = matching(data, i.wrappingAdd(8), far8, end).wrappingAdd(8)
+            } else if far5 <= reach and half(data, i.wrappingSub(far5)) == half(data, i) {
                 offset = far5
-                length = 4 + matching(data, c5 + 4, i + 4, end)
-                // A long match one byte later is better.
-                let next = word(data, i + 1)
-                let h = placeOf8(next, fewer)
-                let far = Int(now.wrappingSub(longs[h])) + 1
-                let c = i + 1 - far
-                longs[h] = now.wrappingAdd(1)
-                if far >= 1 and far <= WINDOW and c >= 0 and word(data, c) == next {
-                    let n = 8 + matching(data, c + 8, i + 9, end)
-                    if n > length {
-                        length = n
-                        offset = far
-                        at = i + 1
-                    }
-                }
+                length = matching(data, i.wrappingAdd(4), far5, end).wrappingAdd(4)
             } else {
-                i += 1 + (i - from) / 256
+                i = i.wrappingAdd(1).wrappingAdd(i.wrappingSub(from) / 256)
                 continue
             }
-            while at > from and at - offset > 0 and data[at - 1] == data[at - offset - 1] {
-                at -= 1
-                length += 1
+            if length < 40 {
+                // A longer match one byte later is better.
+                let after = word(data, i.wrappingAdd(1))
+                let h = placeOf8(after, away)
+                let far = Int(now.wrappingSub(places[h])).wrappingAdd(1)
+                places[h] = now.wrappingAdd(1)
+                if far <= reach and far != offset and word(
+                    data,
+                    i.wrappingAdd(1).wrappingSub(far),
+                ) == after {
+                    let n = matching(data, i.wrappingAdd(9), far, end).wrappingAdd(8)
+                    if n > length {
+                        at = i.wrappingAdd(1)
+                        offset = far
+                        length = n
+                    }
+                }
             }
-        }
-        // The literals before the match.
-        let run = at - from
-        var k = 0
-        while k < run {
-            if from + k + 32 <= data.count {
-                let v: Simd<u8, 32> = Simd.load(data, from + k)
-                lits.store(litCount + k, v)
-                k += 32
-            } else {
-                lits[litCount + k] = data[from + k]
-                k += 1
+            while at > from and at > offset and data[at.wrappingSub(1)] == data[
+                at.wrappingSub(offset).wrappingSub(1)
+            ] {
+                at = at.wrappingSub(1)
+                length = length.wrappingAdd(1)
             }
-        }
-        litCount += run
-        if offset > 0 {
-            seqs[count] = sequenceOf(run, length, offset + 3)
+            code = offset.wrappingAdd(3)
             last2 = last1
             last1 = offset
-        } else {
-            seqs[count] = sequenceOf(run, length, 1)
         }
+        // The literals before the match.
+        let run = at.wrappingSub(from)
+        var k = 0
+        while k < run {
+            let next = from.wrappingAdd(k)
+            if next <= data.count - 32 {
+                let v: Simd<u8, 32> = Simd.load(data, next)
+                lits.store(litCount.wrappingAdd(k), v)
+                k = k.wrappingAdd(32)
+            } else {
+                lits[litCount.wrappingAdd(k)] = data[next]
+                k = k.wrappingAdd(1)
+            }
+        }
+        litCount = litCount.wrappingAdd(run)
+        seqs[count] = sequenceOf(run, length, code)
         count += 1
-        let before = i
-        i = at + length
+        let before = now.wrappingAdd(2)
+        var q = i.wrappingAdd(2)
+        i = at.wrappingAdd(length)
         from = i
         if i < stop {
-            // Two places inside the match, and the one before its end.
-            let w2 = word(data, before + 2)
-            longs[placeOf8(w2, fewer)] = u32.wrapping(before + 2)
-            shorts[placeOf5(w2, fewer)] = u32.wrapping(before + 2)
-            let w3 = word(data, i - 2)
-            longs[placeOf8(w3, fewer)] = u32.wrapping(i - 2)
-            shorts[placeOf5(word(data, i - 1), fewer)] = u32.wrapping(i - 1)
-            var q = before + 3
-            while q < i - 2 {
-                let wq = word(data, q)
-                longs[placeOf8(wq, fewer)] = u32.wrapping(q)
-                shorts[placeOf5(wq, fewer)] = u32.wrapping(q)
-                q += 2
-            }
+            // Places inside the match, and those before its end.
+            places[fives.wrappingAdd(placeOf5(word(data, q), away))] = before
+            let last = i.wrappingSub(3)
+            places[placeOf8(word(data, q), away)] = before
+            let at2 = min(q.wrappingAdd(2), last)
+            places[placeOf8(word(data, at2), away)] = base.wrappingAdd(u32.wrapping(at2))
+            let at5 = min(q.wrappingAdd(5), last)
+            places[placeOf8(word(data, at5), away)] = base.wrappingAdd(u32.wrapping(at5))
+            let w3 = word(data, i.wrappingSub(2))
+            let end3 = base.wrappingAdd(u32.wrapping(i))
+            places[placeOf8(w3, away)] = end3.wrappingSub(2)
+            places[fives.wrappingAdd(placeOf5(w3 >> 8, away))] = end3.wrappingSub(1)
             // The offset before the last one, right after the match.
-            while i < stop and i - last2 >= 0 and half(data, i - last2) == half(data, i) {
-                let n = 4 + matching(data, i - last2 + 4, i + 4, end)
-                let other = last2
-                last2 = last1
-                last1 = other
+            while i < stop and i >= last2 and half(data, i.wrappingSub(last2)) == half(data, i) {
+                let n = matching(data, i.wrappingAdd(4), last2, end).wrappingAdd(4)
+                (last1, last2) = (last2, last1)
                 seqs[count] = sequenceOf(0, n, 1)
                 count += 1
                 let w4 = word(data, i)
-                longs[placeOf8(w4, fewer)] = u32.wrapping(i)
-                shorts[placeOf5(w4, fewer)] = u32.wrapping(i)
-                i += n
+                let here = base.wrappingAdd(u32.wrapping(i))
+                places[placeOf8(w4, away)] = here
+                places[fives.wrappingAdd(placeOf5(w4, away))] = here
+                i = i.wrappingAdd(n)
                 from = i
             }
         }
@@ -344,7 +374,6 @@ fun search(
 // A Huffman code: for each byte its code from bit 8 and its number of bits
 // in the lowest byte.
 type Words = List<u64> where it.count == 256
-value Written(words: Words, sizes: List<u8>)
 
 // The bits of a stream that is read from its end: `bits` holds the `held`
 // ones not written yet.
@@ -353,16 +382,16 @@ class Stream(internal var to: Int) {
     internal var held: u64 = 0
 }
 
-// Adds the `n` lowest bits of `value`, 32 at most.
+// Adds the `n` lowest bits of `value`, 32 at most. The eight bytes from
+// `s.to` on are written over.
+@Inline
 fun put(out: inout List<u8>, s: Stream, value: Int, n: Int) {
-    s.bits = s.bits | ((u64.wrapping(value) & ((u64(1) << u64(n)) - 1)) << s.held)
-    s.held += u64(n)
-    while s.held >= 8 {
-        out[s.to] = u8.wrapping(s.bits)
-        s.to += 1
-        s.bits = s.bits >> 8
-        s.held -= 8
-    }
+    let bits = s.bits | (lowest(u64.wrapping(value), u64.wrapping(n)) << (s.held % 64))
+    let held = s.held.wrappingAdd(u64.wrapping(n)) % 64
+    out.store(s.to, bytesOf(bits))
+    s.to += Int(held / 8)
+    s.bits = bits >> (held & 56)
+    s.held = held % 8
 }
 
 // Fills the last byte.
@@ -378,84 +407,183 @@ fun putLittle(out: inout List<u8>, at: Int, n: Int, size: Int) {
     }
 }
 
+type ByteCounts = Array<Int, 256>
+
 // How often each byte comes in the first `n`.
-fun frequencies(lits: List<u8>, n: Int): List<Int> {
+fun frequencies(lits: List<u8>, n: Int): ByteCounts {
+    var counts = ByteCounts.filled(0)
     if n < 1024 {
-        var counts: List<Int> = []
-        counts.__addCopies(0, 256)
         for i in 0..<n {
-            counts[Int(lits[i])] += 1
+            let b = Int(lits[i])
+            counts[b] = counts[b].wrappingAdd(1)
         }
         return counts
     }
     // Four counts, so that the same byte again need not wait for the last.
-    var some: List<u32> = []
-    some.__addCopies(u32(0), 1024)
+    var some = Array<u32, 1024>.filled(0)
     var i = 0
-    while i + 4 <= n {
+    while i < n - 3 {
         let w = Int(half(lits, i))
-        some[w % 256] = some[w % 256].wrappingAdd(1)
-        some[256 + w / 256 % 256] = some[256 + w / 256 % 256].wrappingAdd(1)
-        some[512 + w / 65536 % 256] = some[512 + w / 65536 % 256].wrappingAdd(1)
-        some[768 + w / 16777216 % 256] = some[768 + w / 16777216 % 256].wrappingAdd(1)
+        some[w & 255] = some[w & 255].wrappingAdd(1)
+        some[256 + ((w >> 8) & 255)] = some[256 + ((w >> 8) & 255)].wrappingAdd(1)
+        some[512 + ((w >> 16) & 255)] = some[512 + ((w >> 16) & 255)].wrappingAdd(1)
+        some[768 + ((w >> 24) & 255)] = some[768 + ((w >> 24) & 255)].wrappingAdd(1)
         i += 4
     }
     while i < n {
-        some[Int(lits[i])] += 1
+        some[Int(lits[i])] = some[Int(lits[i])].wrappingAdd(1)
         i += 1
     }
-    return List.generate(256) { Int(some[it]) + Int(
-        some[256 + it],
-    ) + Int(some[512 + it]) + Int(some[768 + it]) }
-}
-
-// The last symbol that comes.
-fun lastOf(counts: List<Int>): Int {
-    var last = counts.count - 1
-    while last > 0 and counts[last] == 0 {
-        last -= 1
+    for s in 0..<256 {
+        counts[s] = Int(
+            some[s].wrappingAdd(
+                some[256 + s],
+            ).wrappingAdd(some[512 + s]).wrappingAdd(some[768 + s]),
+        )
     }
-    return last
+    return counts
 }
 
 // How many bits the bytes up to `last` take, or a huge number when one has no
 // code.
-fun bitsWith(counts: List<Int>, last: Int, sizes: List<u8>): Int {
+fun bitsWith(counts: ByteCounts, last: Int, words: Words): Int {
     var bits = 0
     var without = 0
     for s in 0..last {
-        let size = Int(sizes[s])
-        bits += counts[s] * size
-        without += if size == 0 then counts[s] else 0
+        let size = Int(words[s & 255] % 256)
+        bits = plus(bits, counts[s & 255], size)
+        without = without.wrappingAdd(if size == 0 { counts[s & 255] } else { 0 })
     }
     return if without > 0 { 1 << 60 } else { bits }
 }
 
-// The code of `sizes`, as the reader lays out its table: the longest codes
-// first, then by symbol; `last` is the last one with a code.
-fun wordsOf(sizes: List<u8>, last: Int, longest: Int): Words {
-    var places = Array<Int, 16>.filled(0)
+// The most bits of a Huffman code in Zstandard.
+const MOST_BITS: Int = 11
+
+// The Huffman code of the bytes that come `counts` times, `highest` times at
+// most; two of them come at least, and `last` is the last one. The reader
+// lays out its table with the longest codes first, then by symbol.
+fun wordsOf(counts: ByteCounts, last: Int, highest: Int): Words {
+    // The bytes that come, the rarest first: 256 times how often, and the
+    // byte. They are put in the order of one byte of their counts after the
+    // other, from one half of `leaves` to the other.
+    var leaves = Array<Int, 512>.filled(0)
+    var n = 0
     for s in 0..last {
-        places[Int(sizes[s]) % 16] += 1
+        let c = counts[s & 255]
+        leaves[n & 255] = (c << 8) | s
+        n = n.wrappingAdd(if c > 0 { 1 } else { 0 })
     }
+    var from = 0
+    var shift = 8
+    while highest >> (shift - 8) > 0 {
+        let most = min(highest >> (shift - 8), 255)
+        var places = ByteCounts.filled(0)
+        for i in 0..<n {
+            let b = (leaves[from + (i & 255)] >> shift) & 255
+            places[b] = places[b].wrappingAdd(1)
+        }
+        var sum = 0
+        for b in 0..most {
+            let here = places[b & 255]
+            places[b & 255] = sum
+            sum = sum.wrappingAdd(here)
+        }
+        for i in 0..<n {
+            let leaf = leaves[from + (i & 255)]
+            let b = (leaf >> shift) & 255
+            leaves[(256 - from) + (places[b] & 255)] = leaf
+            places[b] = places[b].wrappingAdd(1)
+        }
+        from = 256 - from
+        shift += 8
+    }
+    // The tree: the two rarest of the leaves and the nodes become one node,
+    // again and again. The nodes come out in order, so both are queues. Only
+    // how many leaves there are right below a node matters: `kids`.
+    var weights = ByteCounts.filled(0)
+    var parents = ByteCounts.filled(0)
+    var kids = ByteCounts.filled(0)
+    var leaf = 0
+    var node = 0
+    for k in 0..<n - 1 {
+        var weight = 0
+        for _ in 0..<2 {
+            let rare = if leaf < n { leaves[from + (leaf & 255)] >> 8 } else { 1 << 40 }
+            let made = if node < k { weights[node & 255] } else { 1 << 41 }
+            if rare <= made {
+                weight = weight.wrappingAdd(rare)
+                leaf = leaf.wrappingAdd(1)
+                kids[k & 255] = kids[k & 255].wrappingAdd(1)
+            } else {
+                weight = weight.wrappingAdd(made)
+                parents[node & 255] = k
+                node = node.wrappingAdd(1)
+            }
+        }
+        weights[k & 255] = weight
+    }
+    // From the root down, `weights` becomes the depth of each node, and
+    // `sized` says how many codes there are of each length. Those that are
+    // too long get `MOST_BITS` bits. That overfills the code: `over` counts by
+    // how many codes of that length.
+    var sized = Array<Int, 16>.filled(0)
+    weights[(n - 2) & 255] = 0
+    var over = -(1 << MOST_BITS)
+    var k = n - 2
+    while k >= 0 {
+        let depth = if k == n - 2 { 0 } else { weights[parents[k & 255] & 255] + 1 }
+        weights[k & 255] = depth
+        let size = min(depth + 1, MOST_BITS) & 15
+        sized[size] = sized[size] + kids[k & 255]
+        over += kids[k & 255] << (MOST_BITS - size)
+        k -= 1
+    }
+    // Each time, the longest shorter code moves down one bit, which gives
+    // room for others.
+    while over > 0 {
+        var d = MOST_BITS - 1
+        while sized[d & 15] == 0 {
+            d -= 1
+        }
+        sized[d & 15] = sized[d & 15] - 1
+        sized[(d + 1) & 15] = sized[(d + 1) & 15] + 1
+        over -= 1 << (MOST_BITS - d - 1)
+    }
+    // Room left over by the last move goes to the longest codes.
+    while over < 0 {
+        var d = MOST_BITS
+        while sized[d & 15] == 0 or (1 << (MOST_BITS - d)) > -over {
+            d -= 1
+        }
+        sized[d & 15] = sized[d & 15] - 1
+        sized[(d - 1) & 15] = sized[(d - 1) & 15] + 1
+        over += 1 << (MOST_BITS - d)
+    }
+    // The rarest bytes get the longest codes.
+    var words: List<u64> = []
+    words.__addCopies(u64(0), 256)
+    var starts = Array<Int, 16>.filled(0)
     var code = 0
-    var size = longest
-    while size > 0 {
-        let n = places[size % 16]
-        places[size % 16] = code
-        code = (code + n) / 2
-        size -= 1
+    var i = 0
+    var d = MOST_BITS
+    while d > 0 {
+        starts[d & 15] = code
+        code = (code + sized[d & 15]) / 2
+        for _ in 0..<sized[d & 15] {
+            words[leaves[from + (i & 255)] & 255] = u64(d)
+            i += 1
+        }
+        d -= 1
     }
-    var out: List<u64> = []
-    out.__addCopies(0, 256)
     for s in 0..last {
-        let size = Int(sizes[s])
+        let size = Int(words[s & 255]) & 15
         if size > 0 {
-            out[s] = u64((places[size % 16] << 8) | size)
-            places[size % 16] += 1
+            words[s & 255] = u64((starts[size] << 8) | size)
+            starts[size] = starts[size] + 1
         }
     }
-    return out as Words
+    return words as Words
 }
 
 // Writes the literals section to the front of `out`.
@@ -464,7 +592,14 @@ fun writeLiterals(p: Packer, lits: List<u8>, out: inout List<u8>) {
     let plain = n + (if n < 32 { 1 } else if n < 4096 { 2 } else { 3 })
     if n >= 32 {
         let counts = frequencies(lits, n)
-        let most = counts.max() ?? 0
+        var last = 255
+        while last > 0 and counts[last & 255] == 0 {
+            last -= 1
+        }
+        var most = 0
+        for s in 0..last {
+            most = max(most, counts[s & 255])
+        }
         if most == n {
             let header = literalsHeader(&out, 1, n)
             out[header] = lits[0]
@@ -472,7 +607,7 @@ fun writeLiterals(p: Packer, lits: List<u8>, out: inout List<u8>) {
             return
         }
         // Bytes that come about as often as each other stay as they are.
-        if most > n / 128 + 4 and packLiterals(p, lits, counts, plain, &out) {
+        if most > n / 128 + 4 and packLiterals(p, lits, counts, last, most, plain, &out) {
             return
         }
     }
@@ -497,31 +632,27 @@ fun literalsHeader(out: inout List<u8>, kind: Int, n: Int): Int {
 fun packLiterals(
     p: Packer,
     lits: List<u8>,
-    counts: List<Int>,
+    counts: ByteCounts,
+    last: Int,
+    most: Int,
     plain: Int,
     out: inout List<u8>,
 ): Bool {
     let n = p.litCount
-    var sizes: List<u8> = []
-    var words: List<Int> = []
-    sizes.__addCopies(u8(0), 256)
-    words.__addCopies(0, 256)
-    let last = lastOf(counts)
-    makeCode(counts, last + 1, 11, &sizes, &words)
+    let words = wordsOf(counts, last, most)
     let format = if n < 256 { 0 } else if n < 1024 { 1 } else if n < 16384 { 2 } else { 3 }
     let header = if format < 2 { 3 } else { format + 2 }
     let sizeBits = if format < 2 { 10 } else { 4 * format + 6 }
     // The new code with its description after the header, or the last one.
-    let longest = Int(sizes.max() ?? u8(0))
-    var at = writeWeights(&out, header, sizes, last, longest)
-    let bits = bitsWith(counts, last, sizes)
+    var at = writeWeights(&out, header, words, last)
+    let bits = bitsWith(counts, last, words)
     let fresh = if at < 0 { 1 << 60 } else { bits + (at - header) * 8 }
     var least = bits
     var kind = 2
-    var code: Written? = null
+    var code: Words? = null
     let before = p.known.letters
     if before != null {
-        let again = bitsWith(counts, last, before.sizes)
+        let again = bitsWith(counts, last, before)
         if again <= fresh {
             kind = 3
             least = again
@@ -532,19 +663,19 @@ fun packLiterals(
     if at < 0 {
         return false
     }
-    let used = code ?? Written(wordsOf(sizes, last, longest), sizes)
+    let used = code ?? words
     if min(fresh, least) / 8 + header >= plain - n / 64 {
         return false
     }
     if format == 0 {
-        at = writeLetters(lits, 0, n, used.words, &out, at)
+        at = writeLetters(lits, 0, n, used, &out, at)
     } else {
         let each = (n + 3) / 4
         let jumps = at
         at += 6
         for k in 0..<4 {
             let from = at
-            at = writeLetters(lits, k * each, min((k + 1) * each, n), used.words, &out, at)
+            at = writeLetters(lits, k * each, min((k + 1) * each, n), used, &out, at)
             if k < 3 {
                 putLittle(&out, jumps + 2 * k, at - from, 2)
             }
@@ -617,13 +748,19 @@ fun writeLetters(
 // Writes the description of a Huffman code at `at`: the weights of all
 // symbols but the `last`, coded with FSE or four bits each. Gives where it
 // ends, or -1 when neither will do.
-fun writeWeights(out: inout List<u8>, at: Int, sizes: List<u8>, last: Int, longest: Int): Int {
-    var weights = List<u8>.withCapacity(last)
-    for s in 0..<last {
-        let size = Int(sizes[s])
-        weights.add(if size == 0 { 0 } else { u8(longest + 1 - size) })
+fun writeWeights(out: inout List<u8>, at: Int, words: Words, last: Int): Int {
+    var longest: u64 = 0
+    for s in 0..last {
+        longest = max(longest, words[s & 255] % 256)
     }
-    let end = codeWeights(&out, at + 1, weights)
+    var weights = Array<u8, 256>.filled(0)
+    for s in 0..<last {
+        let size = words[s & 255] % 256
+        weights[s & 255] = u8.wrapping(
+            if size == 0 { u64(0) } else { longest.wrappingAdd(1).wrappingSub(size) },
+        )
+    }
+    let end = codeWeights(&out, at + 1, weights, last)
     let plain = (last + 1) / 2
     if end > 0 and end - at - 1 < 128 and (end - at - 1 < plain or last > 128) {
         out[at] = u8(end - at - 1)
@@ -634,47 +771,47 @@ fun writeWeights(out: inout List<u8>, at: Int, sizes: List<u8>, last: Int, longe
     }
     out[at] = u8(127 + last)
     for k in 0..<plain {
-        let low = if 2 * k + 1 < last { Int(weights[2 * k + 1]) } else { 0 }
-        out[at + 1 + k] = u8((Int(weights[2 * k]) << 4) | low)
+        out[at + 1 + k] = (weights[(2 * k) & 255] << 4) | weights[(2 * k + 1) & 255]
     }
     return at + 1 + plain
 }
 
-// Writes weights with FSE: two states take turns. Gives where they end, or
-// 0 when they are too few or all the same.
-fun codeWeights(out: inout List<u8>, at: Int, weights: List<u8>): Int {
-    let n = weights.count
+// Writes the first `n` weights with FSE: two states take turns. Gives where
+// they end, or 0 when they are too few or all the same.
+fun codeWeights(out: inout List<u8>, at: Int, weights: Array<u8, 256>, n: Int): Int {
     if n < 3 {
         return 0
     }
-    var counts: List<Int> = []
-    counts.__addCopies(0, 64)
-    for w in weights {
-        counts[Int(w)] += 1
+    var counts = CodeCounts.filled(0)
+    for k in 0..<n {
+        let w = Int(weights[k & 255]) & 15
+        counts[w] = counts[w].wrappingAdd(1)
     }
-    if (counts.max() ?? 0) >= n - 1 {
+    var most = 0
+    for w in 0..<16 {
+        most = max(most, counts[w])
+    }
+    if most >= n - 1 {
         return 0
     }
     let log = clamp(topBit(n - 1) - 1, 5, 6)
-    let norm = normalized(counts, n, log)
+    let norm = normalized(counts, 0, 16, n, log)
     let coder = coderOf(norm, log)
-    let s = Stream(at)
-    describe(&out, s, norm, log)
-    var one = coder.start(Int(weights[n - 1]))
-    var two = coder.start(Int(weights[n - 2]))
+    let s = Stream(describe(&out, at, norm, log))
+    var one = coder.start(Int(weights[(n - 1) & 255]))
+    var two = coder.start(Int(weights[(n - 2) & 255]))
     let states = coder.states
-    let moves = coder.bits
-    let places = coder.places
-    var held = s.held
-    var bits = s.bits
+    let moves = coder.moves
+    var held: u64 = 0
+    var bits: u64 = 0
     var k = n - 3
     while k >= 0 {
         // Six bits at most.
-        let symbol = Int(weights[k]) % 64
-        let given = u64((one + moves[symbol]) >> 16) % 64
-        bits = bits | (lowest(u64(one), given) << (held % 64))
-        held += given
-        let next = Int(states[((one >> Int(given)) + places[symbol]) % 512])
+        let move = moves[Int(weights[k & 255]) & 63]
+        let gone = given(one, move)
+        bits = bits | (lowest(one, gone) << (held % 64))
+        held = held.wrappingAdd(gone)
+        let next = u64(states[nextPlace(one, gone, move)])
         one = two
         two = next
         k -= 1
@@ -688,8 +825,8 @@ fun codeWeights(out: inout List<u8>, at: Int, weights: List<u8>): Int {
     s.bits = bits
     s.held = held
     // The state of the first weight is written last.
-    put(&out, s, one, log)
-    put(&out, s, two, log)
+    put(&out, s, Int(one), log)
+    put(&out, s, Int(two), log)
     put(&out, s, 1, 1)
     close(&out, s)
     return s.to
@@ -699,73 +836,77 @@ fun codeWeights(out: inout List<u8>, at: Int, weights: List<u8>): Int {
 // FSE
 
 type States = List<u16> where it.count == 512
-type Moves = List<Int> where it.count == 64
+type Moves = List<u64> where it.count == 64
 
 // The writer's side of an FSE table: the states in the order of their
-// symbols, and for each symbol the two numbers that give how many bits a
-// state gives up and where the next one is.
-value Coder(log: Int, states: States, bits: Moves, places: Moves) {
+// symbols, and for each symbol one number that says all of it. Its lowest 20
+// bits added to a state give, from bit 16, how many bits the state gives up;
+// the next nine say where the state after it is among the states. For the
+// codes of runs and lengths, bits 29 to 33 are the number of extra bits, and
+// from bit 34 comes the least number of the code.
+value Coder(log: Int, states: States, moves: Moves) {
     // The first state, for the last symbol: one that takes bits to leave.
-    internal fun start(symbol: Int): Int {
-        let n = (bits[symbol] + 32768) >> 16
-        return next((n << 16) - bits[symbol], symbol, n)
+    internal fun start(symbol: Int): u64 {
+        if log == 0 {
+            return 1
+        }
+        let move = moves[symbol]
+        let add = move % 1048576
+        let n = (add + 32768) / 65536
+        return u64(states[nextPlace((n * 65536).wrappingSub(add), n, move)])
     }
-
-    internal fun bitsAt(state: Int, symbol: Int): Int = (state + bits[symbol]) >> 16
-
-    internal fun next(state: Int, symbol: Int, n: Int): Int =
-        Int(states[(state >> n) + places[symbol]])
 }
 
-// What `state` gives up for a symbol with the number `bits`: how many of
-// its lowest bits.
+// How many of its lowest bits `state` gives up for a symbol with `move`.
 @Inline
-fun given(state: u64, bits: Int): u64 = state.wrappingAdd(u64.wrapping(bits)) / 65536 % 64
+fun given(state: u64, move: u64): u64 = state.wrappingAdd(move % 1048576) / 65536 % 64
 
 // Where the state after `state` is among the states.
 @Inline
-fun nextPlace(state: u64, n: u64, place: Int): Int
+fun nextPlace(state: u64, n: u64, move: u64): Int
     ensures 0 <= result and result < 512
 {
-    return Int((state >> n).wrappingAdd(u64.wrapping(place)) % 512)
+    return Int((state >> (n % 64)).wrappingAdd(move / 1048576) % 512)
 }
 
-fun coderOf(probs: List<Int>, log: Int): Coder {
+// The table of `probs`, which add up to 2^log; `least` and `extra` say of each
+// code its least number and its number of extra bits, where it has some.
+fun coderOf(probs: List<Int>, log: Int, least: List<Int> = [], extra: List<Int> = []): Coder {
     let size = 1 << log
     let mask = size - 1
     var symbols = Array<u8, 512>.filled(0)
     var firsts = Array<Int, 64>.filled(0)
-    var bits: List<Int> = []
-    var places: List<Int> = []
-    bits.__addCopies(0, 64)
-    places.__addCopies(0, 64)
+    var moves: List<u64> = []
+    moves.__addCopies(u64(0), 64)
     var high = size - 1
     var total = 0
     for s in 0..<probs.count {
         let p = probs[s]
         firsts[s % 64] = total
-        if p == 0 {
-            bits[s] = ((log + 1) << 16) - size
-        } else if p == -1 or p == 1 {
-            bits[s] = (log << 16) - size
-            places[s] = total - 1
+        var add = ((log + 1) << 16) - size
+        var place = 0
+        if p == -1 or p == 1 {
+            add = if log == 0 { 0 } else { (log << 16) - size }
+            place = total - 1
             total += 1
             if p == -1 {
                 symbols[high & 511] = u8(s)
                 high -= 1
             }
-        } else {
+        } else if p > 1 {
             let most = log - topBit(p - 1)
-            bits[s] = (most << 16) - (p << most)
-            places[s] = total - p
+            add = (most << 16) - (p << most)
+            place = total - p
             total += p
         }
+        let kind = if s < least.count { (least[s] << 5) | extra[s] } else { 0 }
+        moves[s] = u64(add | ((place & 511) << 20) | (kind << 29))
     }
     let step = (size >> 1) + (size >> 3) + 3
     var position = 0
     for s in 0..<probs.count {
         for _ in 0..<probs[s] {
-            symbols[position & 511] = u8(s)
+            symbols[position & 511] = u8.wrapping(s)
             position = (position + step) & mask
             while position > high {
                 position = (position + step) & mask
@@ -773,13 +914,14 @@ fun coderOf(probs: List<Int>, log: Int): Coder {
         }
     }
     var states: List<u16> = []
-    states.__addCopies(u16(0), 512)
+    states.__addUnset(512, u16(0))
     for u in 0..<size {
         let s = Int(symbols[u & 511]) % 64
-        states[firsts[s]] = u16(size + u)
-        firsts[s] += 1
+        let at = firsts[s]
+        states[at] = u16.wrapping(size + u)
+        firsts[s] = at + 1
     }
-    return Coder(log, states as States, bits as Moves, places as Moves)
+    return Coder(log, states as States, moves as Moves)
 }
 
 // About log2(x) times 256.
@@ -788,88 +930,117 @@ fun log256(x: Int): Int {
     return hb * 256 + ((x << 8) >> hb) - 256
 }
 
-// About how many bits (times 256) `counts` take with table `probs`, or a
-// huge number when a symbol has no place in it.
-fun tableCost(counts: List<Int>, probs: List<Int>, log: Int): Int {
+// About how many bits (times 256) the counts from place `from` on, of `size`
+// symbols, take with the table `probs`; a huge number when one that comes has
+// no place in it.
+fun tableCost(counts: CodeCounts, from: Int, size: Int, probs: List<Int>, log: Int): Int {
     var cost = 0
-    var s = 0
-    while s < counts.count {
-        if counts[s] > 0 {
-            if s >= probs.count or probs[s] == 0 {
+    for s in 0..<size {
+        let c = counts[(from + s) & 255]
+        if c > 0 {
+            let p = if s < probs.count { probs[s] } else { 0 }
+            if p == 0 {
                 return 1 << 60
             }
-            let p = if probs[s] < 0 { 1 } else { probs[s] }
-            cost += counts[s] * (log * 256 - log256(p))
+            cost = plus(cost, c, log * 256 - log256(max(p, 1)))
         }
-        s += 1
     }
     return cost
 }
 
-// `counts` scaled to add up to 2^log, each present symbol at least 1.
-fun normalized(counts: List<Int>, total: Int, log: Int): List<Int> {
-    let size = 1 << log
-    let last = lastOf(counts)
+// `t + x * y`, far below 2^63.
+@Inline
+fun plus(t: Int, x: Int, y: Int): Int = t.wrappingAdd(x.wrappingMul(y))
+
+// The counts of up to three kinds of codes.
+type CodeCounts = Array<Int, 256>
+
+// The counts from place `from` on, of `size` symbols that come `total` times
+// in all, scaled to add up to 2^log, each present symbol at least 1.
+fun normalized(counts: CodeCounts, from: Int, size: Int, total: Int, log: Int): List<Int> {
+    let whole = 1 << log
+    var last = size - 1
+    while last > 0 and counts[(from + last) & 255] == 0 {
+        last -= 1
+    }
+    let scale = f64(whole) / f64(total)
     var norm = List<Int>.withCapacity(last + 1)
     var sum = 0
     for k in 0..last {
-        let n = if counts[k] > 0 { max((counts[k] * size + total / 2) / total, 1) } else { 0 }
+        let c = counts[(from + k) & 255]
+        let n = if c > 0 { max(Int((f64(c) * scale + 0.5).floor()), 1) } else { 0 }
         norm.add(n)
         sum += n
     }
     // The largest takes all that is missing, or gives what is over one at a
     // time: then another may be the largest.
-    while sum != size {
+    while sum != whole {
         var big = 0
         for k in 1..last {
             if norm[k] > norm[big] {
                 big = k
             }
         }
-        let by = if sum > size { -1 } else { size - sum }
+        let by = if sum > whole { -1 } else { whole - sum }
         norm[big] = norm[big] + by
         sum += by
     }
     return norm
 }
 
-// Writes the description of an FSE table as the reader takes it.
-fun describe(out: inout List<u8>, w: Stream, norm: List<Int>, log: Int) {
-    put(&out, w, log - 5, 4)
-    let size = 1 << log
-    var remaining = size + 1
-    var threshold = size
-    var nbBits = log + 1
+// Writes the description of an FSE table at `start`, as the reader takes it;
+// gives where it ends.
+fun describe(out: inout List<u8>, start: Int, norm: List<Int>, log: Int): Int {
+    var at = start
+    var bits = u64(log - 5)
+    var held: u64 = 4
+    var remaining = (1 << log) + 1
+    var threshold = 1 << log
+    var size: u64 = u64(log + 1)
     var symbol = 0
-    var previousZero = false
     while symbol < norm.count and remaining > 1 {
-        if previousZero {
-            var start = symbol
+        // Ten bits for each at most.
+        if held >= 32 {
+            out.store(at, bytesOf(bits))
+            at += 4
+            bits = bits >> 32
+            held -= 32
+        }
+        let p = norm[symbol]
+        symbol += 1
+        let spare = 2 * threshold - 1 - remaining
+        remaining -= if p < 0 { -p } else { p }
+        let value = p + 1 + (if p + 1 >= threshold { spare } else { 0 })
+        bits = bits | (u64.wrapping(value) << (held % 64))
+        held = held.wrappingAdd(if value < spare { size.wrappingSub(1) } else { size })
+        if p == 0 {
+            // How many more do not come: two bits for each three of them.
+            var more = 0
             while symbol < norm.count and norm[symbol] == 0 {
                 symbol += 1
+                more += 1
+                if more == 3 {
+                    more = 0
+                    bits = bits | (u64(3) << (held % 64))
+                    held = held.wrappingAdd(2)
+                    if held >= 32 {
+                        out.store(at, bytesOf(bits))
+                        at += 4
+                        bits = bits >> 32
+                        held -= 32
+                    }
+                }
             }
-            while symbol >= start + 3 {
-                start += 3
-                put(&out, w, 3, 2)
-            }
-            put(&out, w, symbol - start, 2)
+            bits = bits | (u64.wrapping(more) << (held % 64))
+            held = held.wrappingAdd(2)
         }
-        var count = norm[symbol]
-        symbol += 1
-        let max = (2 * threshold - 1) - remaining
-        remaining -= if count < 0 { -count } else { count }
-        count += 1
-        if count >= threshold {
-            count += max
-        }
-        put(&out, w, count, if count < max { nbBits - 1 } else { nbBits })
-        previousZero = count == 1
         while remaining < threshold {
-            nbBits -= 1
+            size = size.wrappingSub(1)
             threshold = threshold >> 1
         }
     }
-    close(&out, w)
+    out.store(at, bytesOf(bits))
+    return at + Int((held + 7) / 8)
 }
 
 // ---------------------------------------------------------------------
@@ -878,13 +1049,23 @@ fun describe(out: inout List<u8>, w: Stream, norm: List<Int>, log: Int) {
 // A table for one kind of code, with how often it takes each symbol to come.
 value Chosen(probs: List<Int>, coder: Coder)
 
-lazy let LL_CODER: Chosen = Chosen(LL_USUAL, coderOf(LL_USUAL, 6))
-lazy let ML_CODER: Chosen = Chosen(ML_USUAL, coderOf(ML_USUAL, 6))
-lazy let OF_CODER: Chosen = Chosen(OF_USUAL, coderOf(OF_USUAL, 5))
+// The kinds of codes: their usual table, the least number of each code and
+// its number of extra bits, and the most bits of a table's states.
+value Kind(usual: Chosen, least: List<Int>, extra: List<Int>, mostLog: Int)
+
+lazy let RUNS: Kind = Kind(chosen(LL_USUAL, 6, LL_LEAST, LL_EXTRA), LL_LEAST, LL_EXTRA, 9)
+lazy let LENGTHS: Kind = Kind(chosen(ML_USUAL, 6, ML_LEAST, ML_EXTRA), ML_LEAST, ML_EXTRA, 9)
+lazy let OFFSETS: Kind = Kind(chosen(OF_USUAL, 5, [], []), [], [], 8)
+
+fun chosen(probs: List<Int>, log: Int, least: List<Int>, extra: List<Int>): Chosen =
+    Chosen(probs, coderOf(probs, log, least, extra))
 
 // The codes of the runs below 64 and of the matches below 128 + 3.
-lazy let LL_CODES: List<u8> = List.generate(64) { codeOf(LL_LEAST, it) }
-lazy let ML_CODES: List<u8> = List.generate(128) { codeOf(ML_LEAST, it + 3) }
+type RunCodes = List<u8> where it.count == 64
+type LengthCodes = List<u8> where it.count == 128
+
+lazy let LL_CODES: RunCodes = List.generate(64) { codeOf(LL_LEAST, it) } as RunCodes
+lazy let ML_CODES: LengthCodes = List.generate(128) { codeOf(ML_LEAST, it + 3) } as LengthCodes
 
 // The code of `value`: the last one whose least number is not above it.
 fun codeOf(least: List<Int>, value: Int): u8 {
@@ -895,35 +1076,46 @@ fun codeOf(least: List<Int>, value: Int): u8 {
     return u8(s)
 }
 
-// The table for codes that come `counts` times, `total` in all: the one of
-// the block before, the usual one, a single code or a new one, whichever
-// takes the fewest bits. Writes its description at `p.to`; gives the table
-// and its mode.
+// The table for the codes that come as often as `counts` says from place `from`
+// on, `total` in all: the one of the block before, the usual one, a single
+// code or a new one, whichever takes the fewest bits. Writes its description
+// at `p.to`; gives the table and its mode.
 fun choose(
     p: Packer,
     out: inout List<u8>,
-    counts: List<Int>,
+    counts: CodeCounts,
+    from: Int,
     total: Int,
-    usual: Chosen,
+    kind: Kind,
     before: Chosen?,
-    mostLog: Int,
 ): (Chosen, Int) {
+    let usual = kind.usual
+    let size = usual.probs.count
     var mode = 0
     var best = usual
-    var cost = tableCost(counts, usual.probs, usual.coder.log)
+    var cost = tableCost(counts, from, size, usual.probs, usual.coder.log)
     if before != null {
-        let c = tableCost(counts, before.probs, before.coder.log)
+        let c = tableCost(counts, from, size, before.probs, before.coder.log)
         if c < cost {
             best = before
             cost = c
             mode = 3
         }
     }
+    // The fewest bits that any table takes, and how many codes there are.
+    var fewest = 0
+    var distinct = 0
     var only = 0
-    while counts[only] == 0 {
-        only += 1
+    let whole = log256(total)
+    for s in 0..<size {
+        let c = counts[(from + s) & 255]
+        if c > 0 {
+            fewest = plus(fewest, c, whole - log256(c))
+            distinct += 1
+            only = s
+        }
     }
-    if counts[only] == total {
+    if distinct == 1 {
         if total <= 2 or cost <= 8 * 256 {
             return (best, mode)
         }
@@ -932,22 +1124,21 @@ fun choose(
         var probs: List<Int> = []
         probs.__addCopies(0, only)
         probs.add(1)
-        return (Chosen(probs, coderOf(probs, 0)), 1)
+        return (chosen(probs, 0, kind.least, kind.extra), 1)
     }
-    if total < 16 {
+    // A new table takes two bits for each code at least to describe.
+    if total < 16 or fewest + (distinct * 2 + 8) * 256 >= cost {
         return (best, mode)
     }
-    var distinct = 0
-    for c in counts {
-        distinct += if c > 0 { 1 } else { 0 }
-    }
-    let log = clamp(topBit(total - 1) + 1, max(5, topBit(distinct) + 2), mostLog)
-    let norm = normalized(counts, total, log)
-    let s = Stream(p.to)
-    describe(&out, s, norm, log)
-    if tableCost(counts, norm, log) + (s.to - p.to) * 8 * 256 < cost {
-        p.to = s.to
-        return (Chosen(norm, coderOf(norm, log)), 2)
+    let log = clamp(topBit(total - 1) + 1, max(5, topBit(distinct) + 2), kind.mostLog)
+    let norm = normalized(counts, from, size, total, log)
+    let used = tableCost(counts, from, size, norm, log)
+    if used < cost {
+        let end = describe(&out, p.to, norm, log)
+        if used + (end - p.to) * 8 * 256 < cost {
+            p.to = end
+            return (chosen(norm, log, kind.least, kind.extra), 2)
+        }
     }
     return (best, mode)
 }
@@ -972,52 +1163,36 @@ fun writeSequences(p: Packer, seqs: List<u64>, out: inout List<u8>) {
     }
     let runCodes = LL_CODES
     let lengthCodes = ML_CODES
-    // The three codes of each sequence, in one number.
+    // The three codes of each sequence, in one number, and how often each
+    // comes: those of runs from 0, of offsets from 64, of lengths from 128.
     var codes: List<u32> = []
     codes.__addUnset(n, u32(0))
-    var lls: List<Int> = []
-    var mls: List<Int> = []
-    var ofs: List<Int> = []
-    lls.__addCopies(0, 64)
-    mls.__addCopies(0, 64)
-    ofs.__addCopies(0, 64)
+    var counts = CodeCounts.filled(0)
     for i in 0..<n {
         let q = seqs[i]
         let run = Int(q % 1048576)
-        let length = Int(q / 1048576 % 1048576) - 3
-        let ll = if run < 64 { Int(runCodes[run]) } else { topBit(run) + 19 }
-        let ml = if length < 128 { Int(lengthCodes[length]) } else { topBit(length) + 36 }
-        let of = topBit(Int(q >> 40))
-        lls[ll % 64] += 1
-        mls[ml % 64] += 1
-        ofs[of % 64] += 1
+        let length = Int(q / 1048576 % 1048576).wrappingSub(3)
+        let ll = if run < 64 { Int(runCodes[run & 63]) } else { topBit(run).wrappingAdd(19) } & 63
+        let ml =
+            if length < 128 { Int(
+                lengthCodes[length & 127],
+            ) } else { topBit(length).wrappingAdd(36) } & 63
+        let of = topBit(Int(q >> 40)) & 63
+        counts[ll] = counts[ll].wrappingAdd(1)
+        counts[64 + of] = counts[64 + of].wrappingAdd(1)
+        counts[128 + ml] = counts[128 + ml].wrappingAdd(1)
         codes[i] = u32.wrapping(ll | (ml << 8) | (of << 16))
     }
     let modes = p.to
     p.to += 1
-    let (llTable, llMode) = choose(p, &out, lls, n, LL_CODER, p.known.literals, 9)
-    let (ofTable, ofMode) = choose(p, &out, ofs, n, OF_CODER, p.known.offsets, 8)
-    let (mlTable, mlMode) = choose(p, &out, mls, n, ML_CODER, p.known.matches, 9)
+    let (llTable, llMode) = choose(p, &out, counts, 0, n, RUNS, p.known.literals)
+    let (ofTable, ofMode) = choose(p, &out, counts, 64, n, OFFSETS, p.known.offsets)
+    let (mlTable, mlMode) = choose(p, &out, counts, 128, n, LENGTHS, p.known.matches)
     out[modes] = u8((llMode << 6) | (ofMode << 4) | (mlMode << 2))
     p.known.literals = llTable
     p.known.offsets = ofTable
     p.known.matches = mlTable
     p.to = putSequences(seqs, codes, n, llTable.coder, ofTable.coder, mlTable.coder, &out, p.to)
-}
-
-type Kinds = List<u64> where it.count == 64
-
-// For each code its number of bits, and from bit 8 its least number.
-lazy let LL_KINDS: Kinds = kindBits(LL_LEAST, LL_EXTRA)
-lazy let ML_KINDS: Kinds = kindBits(ML_LEAST, ML_EXTRA)
-
-fun kindBits(least: List<Int>, extra: List<Int>): Kinds {
-    var out: List<u64> = []
-    for s in 0..<least.count {
-        out.add(u64((least[s] << 8) | extra[s]))
-    }
-    out.__addCopies(u64(0), 64 - out.count)
-    return out as Kinds
 }
 
 // Writes the stream of the sequences, the last one first; gives where it
@@ -1032,60 +1207,53 @@ fun putSequences(
     out: inout List<u8>,
     start: Int,
 ): Int {
-    // What the bits of a run and of a match's length are, by their codes:
-    // how many there are, and the least number.
-    let llKinds = LL_KINDS
-    let mlKinds = ML_KINDS
     let llStates = lls.states
     let mlStates = mls.states
     let ofStates = ofs.states
-    let llBits = lls.bits
-    let mlBits = mls.bits
-    let ofBits = ofs.bits
-    let llPlaces = lls.places
-    let mlPlaces = mls.places
-    let ofPlaces = ofs.places
+    let llMoves = lls.moves
+    let mlMoves = mls.moves
+    let ofMoves = ofs.moves
     let lastOut = out.count - 8
     var at = start
     var bits: u64 = 0
     var held: u64 = 0
     let last = Int(codes[n - 1])
-    var ll = u64(lls.start(last % 64))
-    var ml = u64(mls.start(last / 256 % 64))
-    var of = u64(ofs.start(last / 65536 % 64))
+    var ll = lls.start(last % 64)
+    var ml = mls.start(last / 256 % 64)
+    var of = ofs.start(last / 65536 % 64)
     var i = n - 1
     require(at >= 0)
     while i >= 0 {
         let q = seqs[i]
         let c = Int(codes[i])
-        let llCode = c % 64
-        let mlCode = c / 256 % 64
+        let llMove = llMoves[c % 64]
+        let mlMove = mlMoves[c / 256 % 64]
         let ofCode = c / 65536 % 64
         if i < n - 1 {
-            let n1 = given(of, ofBits[ofCode])
+            let ofMove = ofMoves[ofCode]
+            let n1 = given(of, ofMove)
             bits = bits | (lowest(of, n1) << (held % 64))
             held = held.wrappingAdd(n1)
-            of = u64(ofStates[nextPlace(of, n1, ofPlaces[ofCode])])
-            let n2 = given(ml, mlBits[mlCode])
+            of = u64(ofStates[nextPlace(of, n1, ofMove)])
+            let n2 = given(ml, mlMove)
             bits = bits | (lowest(ml, n2) << (held % 64))
             held = held.wrappingAdd(n2)
-            ml = u64(mlStates[nextPlace(ml, n2, mlPlaces[mlCode])])
-            let n3 = given(ll, llBits[llCode])
+            ml = u64(mlStates[nextPlace(ml, n2, mlMove)])
+            let n3 = given(ll, llMove)
             bits = bits | (lowest(ll, n3) << (held % 64))
             held = held.wrappingAdd(n3)
-            ll = u64(llStates[nextPlace(ll, n3, llPlaces[llCode])])
+            ll = u64(llStates[nextPlace(ll, n3, llMove)])
         }
-        let run = llKinds[llCode]
-        bits = bits | ((q % 1048576).wrappingSub(run / 256) << (held % 64))
-        held = held.wrappingAdd(run % 64)
+        // 33 bits so far, and 16 for a run at most.
+        bits = bits | ((q % 1048576).wrappingSub(llMove >> 34) << (held % 64))
+        held = held.wrappingAdd(llMove / 536870912 % 32)
         require(at <= lastOut, "no room")
         out.store(at, bytesOf(bits))
         at += Int(held % 64 / 8)
         bits = bits >> (held & 56)
         held = held % 8
-        let length = mlKinds[mlCode]
-        bits = bits | ((q / 1048576 % 1048576).wrappingSub(length / 256) << held)
-        held = held.wrappingAdd(length % 64)
+        bits = bits | ((q / 1048576 % 1048576).wrappingSub(mlMove >> 34) << held)
+        held = held.wrappingAdd(mlMove / 536870912 % 32)
         bits = bits | (lowest(q >> 40, u64(ofCode)) << (held % 64))
         held = held.wrappingAdd(u64(ofCode))
         require(at <= lastOut, "no room")
