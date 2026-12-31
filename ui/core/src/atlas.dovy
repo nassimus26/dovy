@@ -51,11 +51,9 @@ pub class GlyphAtlas(pub width: ImageSide = 1024, pub height: ImageSide = 1024) 
 
     /// The slot of the glyph keyed `key`, placing `m` when it is not there
     /// yet; null when the mask is larger than the whole atlas.
-    pub fun place(key: Int, m: Mask): AtlasSlot? {
-        let known = slots[key]
-        if known != null {
-            return known
-        }
+    pub fun place(key: Int, m: Mask): AtlasSlot? = slots[key] ?? placeNew(key, m)
+
+    fun placeNew(key: Int, m: Mask): AtlasSlot? {
         // One empty pixel between glyphs, so sampling never bleeds.
         let w = m.w + 1
         let h = m.h + 1

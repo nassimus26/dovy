@@ -26,11 +26,13 @@ internal type Quarter = Int where it in 0..3
 
 // The quarter that `v`, from 0 up to 1, is in.
 @NoAlloc @NoSuspend
+@Inline
 internal fun quarterOf(v: f64): Quarter = clamp(Int((v * 4).floor()), 0, 3)
 
 // The name of a glyph's mask: its face, its glyph, its size to 1/64 of a
 // pixel and where its pen is.
 @NoAlloc @NoSuspend
+@Inline
 internal fun glyphKey(face: FaceNumber, glyph: GlyphNumber, px: f64, sub: Quarter): Int {
     let which = face * 65536 + glyph
     let sized = which * 1048576 + floorPixel(px * 64)
@@ -73,6 +75,7 @@ internal shared class FontSet() {
 
     // The weight's own face.
     @NoAlloc @NoSuspend
+    @Inline
     fun own(weight: Weight): FaceNumber = match weight {
         Weight.Regular  -> 0
         Weight.SemiBold -> 1
@@ -81,7 +84,7 @@ internal shared class FontSet() {
 
     internal fun base(weight: Weight): Font {
         load()
-        return face(own(weight))
+        return faces[own(weight)]
     }
 
     // The face that draws `c`: the weight's own, else the first added font
@@ -89,11 +92,12 @@ internal shared class FontSet() {
     internal fun faceFor(c: Char, weight: Weight): FaceNumber {
         load()
         let own = self.own(weight)
-        if face(own).has(c) {
+        // Not through `face`: a call of a shared class takes its lock again.
+        if faces[own].has(c) {
             return own
         }
         for i in 2..<faces.count {
-            if face(i).has(c) {
+            if faces[i].has(c) {
                 return i
             }
         }
@@ -112,7 +116,7 @@ internal shared class FontSet() {
         if known != null {
             return known
         }
-        let f = face(fi)
+        let f = faces[fi]
         let scale = px / f64(f.unitsPerEm)
         let dx = f64(sub) / 4
         let p = Path()
