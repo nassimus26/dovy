@@ -2530,23 +2530,39 @@ pub unsafe extern "C" fn dovy_rt_str_eq(a: *const Str, b: *const Str) -> u8 {
 pub unsafe extern "C" fn dovy_rt_str_cmp(a: *const Str, b: *const Str) -> i32 {
     // SAFETY: guaranteed by the caller.
     let (a, b) = unsafe { (&*a, &*b) };
-    // Most texts differ in their first bytes: no call for those.
+    // Eight bytes at a time, the first of them the highest: no call for
+    // texts that differ early, as most do.
     #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
     {
-        let start = |s: &Str| {
-            if s.inline() {
-                Some((s.word() >> 8).swap_bytes())
-            } else if s.len >= 8 {
-                // SAFETY: a text of eight bytes at least, in its block.
-                Some(unsafe { s.ptr.cast::<u64>().read_unaligned() }.swap_bytes())
-            } else {
-                None
+        let order = |x: u64, y: u64| if x.swap_bytes() < y.swap_bytes() { -1 } else { 1 };
+        let n = a.len.min(b.len);
+        if n >= 8 {
+            // SAFETY: both texts have `n` bytes, in blocks.
+            unsafe {
+                let word = |s: &Str, at: usize| s.ptr.add(at).cast::<u64>().read_unaligned();
+                let mut at = 0;
+                while at + 8 <= n && at < 64 {
+                    let (x, y) = (word(a, at), word(b, at));
+                    if x != y {
+                        return order(x, y);
+                    }
+                    at += 8;
+                }
+                // The last ones by a word that ends with them: what it
+                // holds before them is equal.
+                if at < 64 {
+                    let (x, y) = (word(a, n - 8), word(b, n - 8));
+                    return if x != y { order(x, y) } else { i32::from(a.len > b.len) - i32::from(a.len < b.len) };
+                }
             }
-        };
-        if let (Some(x), Some(y)) = (start(a), start(b))
-            && x != y
-        {
-            return if x < y { -1 } else { 1 };
+        } else if (a.inline() || a.len >= 8) && (b.inline() || b.len >= 8) {
+            // SAFETY: a text of eight bytes at least has them in a block.
+            let first =
+                |s: &Str| if s.inline() { s.word() >> 8 } else { unsafe { s.ptr.cast::<u64>().read_unaligned() } };
+            let (x, y) = (first(a), first(b));
+            if x != y {
+                return order(x, y);
+            }
         }
     }
     // SAFETY: guaranteed by the caller.
