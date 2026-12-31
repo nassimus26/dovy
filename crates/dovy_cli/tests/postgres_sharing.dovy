@@ -121,6 +121,8 @@ fun cancelled(pool: Pool) {
     }
 }
 
+// The connections are cut one after the other: a fiber whose statement was
+// lost with the first may take one that is cut a moment later.
 fun lost(pool: Pool) {
     let good = Atomic(0)
     let failed = Atomic(0)
@@ -147,7 +149,7 @@ fun lost(pool: Pool) {
         }
         on.store(false)
     }
-    say("lost: some good ${good.load() > 100}, wrong ${wrong.load()}, failed at most 32 a time ${failed.load() <= 330}, open ${pool.open <= pool.size}, idle = open ${pool.idle == pool.open}")
+    say("lost: some good ${good.load() > 100}, wrong ${wrong.load()}, failed at most twice a fiber and cut ${failed.load() <= 640}, open ${pool.open <= pool.size}, idle = open ${pool.idle == pool.open}")
     say("after: ${show(pool.database().query("select 7", []))}")
 }
 

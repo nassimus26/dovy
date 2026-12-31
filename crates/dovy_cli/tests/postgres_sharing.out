@@ -3,7 +3,7 @@ cancelled: null
 late: null
 late rows: 0
 transaction under load: 1
-lost: some good true, wrong 0, failed at most 32 a time true, open true, idle = open true
+lost: some good true, wrong 0, failed at most twice a fiber and cut true, open true, idle = open true
 after: 7
 large: 60000 59999
 large: division by zero [22012]
