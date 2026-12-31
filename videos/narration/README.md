@@ -658,3 +658,11 @@ then i+71 from 292.9), and WebSockets · SSE is tinted 293.35-295.15. Nothing el
 
 The phone's video is not changed: its sentence lists "REST, GraphQL, gRPC, WebSockets, and generated OpenAPI docs"
 in one breath and its MCP box is the last one on screen.
+
+### OpenAPI with its typed clients, then HTTP 2 and HTTP 3 (desktop)
+
+"OpenAPI is built in, like HTTP 2 and HTTP 3, and typed clients are checked when you compile." went from OpenAPI to
+HTTP and back to OpenAPI's typed clients, and so did the tints. It is now "OpenAPI is built in, and typed clients are
+checked when you compile. So are HTTP 2 and HTTP 3." (text prompt, 0.17 s of its pause removed, `atempo` 1.101,
+295.22-302.08; bed: demucs `no_vocals` of 295.14-302.32). Tints: OpenAPI 295.25-299.15, HTTP/2 · HTTP/3
+299.35-302.20. Two cues in `site/data/dovy-video.vtt`; `?v=20261231f`.
