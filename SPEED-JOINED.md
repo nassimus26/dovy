@@ -252,3 +252,11 @@ Findings that are not repaired here:
 
 - **Mocks, spies and stubs exist in the Rust compiler only** (`crates/dovy_hir/src/doubles.rs`). Nothing in `compiler/` makes them, so a test with `mock<T>()` does not build with the compiler written in Dovy. The rule that a feature goes into both compilers is not met; this is new work, not a repair, and is left to its lane.
 - Full conformance was not run by lane 13 on the release sum. The last full runs here: development builds and release shards 0 to 5 and 12 to 18 on `fa259ee`; error programs, `selfhost_lower` and release shards 0 to 3 and 12 to 15 on `fdd0b9e`. Mixed builds with the MIR verifier were never run on any sum.
+
+What the release should know from the measuring (details above, under "Slower than 0.5.7"; figures at `80da1cc`, which the release branch holds):
+
+- `nbody` is 12% slower than 0.5.7 since lane 7 (see "Kept in although a program is slower").
+- `pipeline` runs 12.6% more instructions and takes about 3% more time since `f2789e36b` on `main`, "Every empty list has a block". The same commit lowers `richards` by 14% and `sort` by 2.4%. It was not taken out: it came with `main`, and its sum over the programs is a gain.
+- `binary-trees` runs 27% fewer instructions than 0.5.7 but takes 4% more time over 41 rounds: for lane 10 to look at.
+- `dispatch` and `sort` are level with 0.5.7 when the same code is built in another folder: placement, not a join.
+- The 64-byte start of functions from `speed-next` is not joined: no gain, `dispatch` 4 to 6% slower.
