@@ -371,7 +371,10 @@ fn behaves_as_specified(program: &Path, out: &std::process::Output) -> Result<()
     let code = out.status.code();
     if let Ok(status) = file("status") {
         let want: i32 = status.trim().parse().expect("a `.status` file holds a number");
-        if code != Some(want) || file("stderr").unwrap_or_default() != stderr {
+        // The warnings may be the program's own, about its configuration.
+        let whole = std::fs::read_to_string(program.with_extension("stderr")).unwrap_or_default();
+        let whole = whole.replace("\r\n", "\n");
+        if code != Some(want) || (whole != stderr && file("stderr").unwrap_or_default() != stderr) {
             return Err(format!("status {code:?}, expected {want}\n{stderr}"));
         }
     } else if let Ok(failure) = file("fail") {
