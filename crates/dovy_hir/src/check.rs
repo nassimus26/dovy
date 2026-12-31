@@ -1075,7 +1075,13 @@ impl<'a> BodyCk<'a> {
                 };
                 ck.cx.hir.funcs[func.0 as usize].ret = ty;
                 unwritten::keep_as(ck.cx, func, init);
-                if ty != Ty::Error && !ck.cx.hir.shareable(ty) {
+                // The cache of a `@Cached` function keeps less than its type
+                // says: `sharing` asks what it does.
+                let cache =
+                    ck.cx.hir.adt_of(ty).is_some_and(|(a, _)| {
+                        ck.cx.pkgs.names[ck.cx.adt_pkg[a.0 as usize]] == crate::sharing::KEEPS_OK.0
+                    });
+                if ty != Ty::Error && !cache && !ck.cx.hir.shareable(ty) {
                     let name = ck.cx.hir.funcs[func.0 as usize].name.clone();
                     let shown = ck.show(ty);
                     let range = ck.cx.hir.funcs[func.0 as usize].span.range;

@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// As `shared_words`, for the collections of `std.sync` whose fields have no
+// written type: what they are is known once every body is checked (chapters
+// 11.6 and 28.4).
+
+import sync
+
+class Tally() {
+    pub var n: Int = 0
+}
+
+shared class Box(pub let n: Int)
+
+lazy let all = sync.ConcurrentMap<String, Tally>()
+lazy let boxes = sync.ConcurrentMap<String, Box>()
+
+fun take<T>(x: T, f: shared (T) -> Unit) {
+    let k = async { f(x) }
+    await k
+}
+
+fun main() {
+    let map = sync.ConcurrentMap<Int, Tally>()
+    map.put(1, Tally())
+    let a = async { (map.get(1) ?? Tally()).n += 1 }
+    let list = sync.CopyOnWriteList<Tally>()
+    let b = async { list.count }
+    let c = async {
+        let t = Tally()
+        map.put(2, t)
+        t
+    }
+    take(map) { print(it.count) }
+    // These are fine.
+    let ok = async { boxes.put("a", Box(1)) }
+    take(sync.CopyOnWriteList<Box>()) { print(it.count) }
+}

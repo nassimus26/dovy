@@ -1,7 +1,7 @@
 // `async` blocks (chapter 11): the task a block becomes, and what it may
 // capture (`async_expr` of check.rs, `shareable` of lib.rs).
 
-import hir.{AdtKind, holdsGo, GO_HELP}
+import hir.{AdtKind, decidedByTypes, heldBy, holdsGo, GO_HELP}
 import syntax.{Kind}
 import types.{Type, TypeKind, Bind, BOOL, UNIT, NEVER, ERROR, SHARED}
 
@@ -41,27 +41,26 @@ extend BodyCk {
         if id == self.preludeAdt("Provider") or id == self.preludeAdt("CFunction") {
             return true
         }
-        var subst: List<Bind> = []
-        var i = 0
-        while i < def.generics.count and i < args.count {
-            subst.add(Bind(def.generics[i], args[i]))
-            i += 1
-        }
         if def.kind == AdtKind.Class {
             // A `shared class` that holds a type parameter in a field is
             // safe to share only when the type given for it is (11.6).
             if not def.shared or def.confined {
                 return false
             }
-            if def.trusted or args.count == 0 {
-                return true
-            }
-            for f in def.fields {
-                if not self.shareable(self.types.subst(f.ty, subst), now) {
-                    return false
+            if decidedByTypes(program, t) {
+                for x in heldBy(program, t) {
+                    if not self.shareable(x, now) {
+                        return false
+                    }
                 }
             }
             return true
+        }
+        var subst: List<Bind> = []
+        var i = 0
+        while i < def.generics.count and i < args.count {
+            subst.add(Bind(def.generics[i], args[i]))
+            i += 1
         }
         // A value is copied, so it is safe when what it holds is.
         for a in args {

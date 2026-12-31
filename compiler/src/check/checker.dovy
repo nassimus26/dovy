@@ -1696,7 +1696,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if inside != null {
             program.retParts[func] = inside
         }
-        if t != ERROR and not self.shareable(t, []) {
+        // The cache of a `@Cached` function keeps less than its type says:
+        // `late` of sharing.dovy asks what it does.
+        let adt = types.adtOf(t)
+        let cache = adt >= 0 and ck.cx.pkgName(ck.cx.adtPkg(adt)) == "std.cache"
+        if t != ERROR and not cache and not self.shareable(t, []) {
             let help = self.shareHelp(t, "use a value type or a `shared class`")
             errorAt(at, "`${def.name}` is read from any fiber, so its type must be safe to share, and `${show(t)}` is not", help)
         }

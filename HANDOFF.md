@@ -5025,9 +5025,19 @@ it once per function, or keep it in a `lazy let`). `pub(read)` on one field of
 a `value` does not stop `d.percent = 300` through a `var` outside the type,
 though 6.2 says it does, and assigning a field does not run `init` again.
 
-Not detected yet: a task that keeps another reference to an object it
-returns, and plain objects captured by the closures of a `Seq` handed to
-`buffer` or `merge`.
+Closed on 31 Dec for 0.5.7, in both compilers (0.5.6 had them; lane 8,
+`LANE8-README.md`): plain objects captured by the closures of a `Seq`
+handed to a concurrent stage, and the `Seq` used again (`pulled.rs`,
+`check/pulled.dovy`); an object seen as its shareable superclass, and
+overriding methods that hand a `T` over (`made` in `sharing`); `std.sync`
+collections of plain objects (`shared_parts`, `hir/shareable.dovy`: a type
+parameter no field names counts as held); types known only late. The
+prelude's public functions that hand elements over are found from the five
+in `HANDS_T`, not listed by name. A task that keeps another reference to
+what it returns is refused by the other checks
+(`errors/task_result_kept.dovy`). Not followed yet: a `Seq` that a field
+keeps and that also goes to a stage, and a second variable that holds the
+same `Seq`.
 
 ### Jobs, expiry and counters lane (24 Dec), roadmap 5.6
 

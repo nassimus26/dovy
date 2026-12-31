@@ -1,0 +1,92 @@
+error: `Seq.buffer` pulls a sequence in another fiber, so its functions can use only what is safe to share between fibers, and `self` is a `Feed`
+  --> shared_pulled.dovy:34:31
+   |
+34 |     pub fun own(): Seq<Int> = [1].lazy().map { it + t.n }.buffer(2)
+   |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or make the object in a function that returns the sequence
+error: `Seq.buffer` pulls a sequence in another fiber, so its functions can use only what is safe to share between fibers, and `t` is a `Tally`
+  --> shared_pulled.dovy:41:13
+   |
+41 |     let a = [1, 2].lazy().onEach { t.n += it }.buffer(2)
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or make the object in a function that returns the sequence
+error: `Seq.merge` pulls a sequence in another fiber, so its functions can use only what is safe to share between fibers, and `t` is a `Tally`
+  --> shared_pulled.dovy:44:13
+   |
+44 |     let b = positive.merge([4].lazy())
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or make the object in a function that returns the sequence
+error: `Seq.merge` gives the sequence `up` to another fiber, so it cannot be used again here
+  --> shared_pulled.dovy:44:13
+   |
+44 |     let b = positive.merge([4].lazy())
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: use what the call returns, or make a sequence for each
+error: `Seq.merge` pulls a sequence in another fiber, so its functions can use only what is safe to share between fibers, and `t` is a `Tally`
+  --> shared_pulled.dovy:45:13
+   |
+45 |     let c = [4].lazy().merge(counted([1, 2], t))
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or make the object in a function that returns the sequence
+error: `ahead` pulls a sequence in another fiber, so its functions can use only what is safe to share between fibers, and `t` is a `Tally`
+  --> shared_pulled.dovy:46:13
+   |
+46 |     let d = ahead(counted([1], t))
+   |             ^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or make the object in a function that returns the sequence
+error: `mapped` pulls a sequence in another fiber, so its functions can use only what is safe to share between fibers, and `t` is a `Tally`
+  --> shared_pulled.dovy:47:13
+   |
+47 |     let e = mapped { x -> x + t.n }
+   |             ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or make the object in a function that returns the sequence
+error: `pulled` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_pulled.dovy:48:13
+   |
+48 |     let f = pulled(t) { it.n }
+   |             ^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `Seq.mapConcurrent` pulls a sequence in another fiber, so its functions can use only what is safe to share between fibers, and `t` is a `Tally`
+  --> shared_pulled.dovy:50:13
+   |
+50 |     let g = source.items().mapConcurrent(2) { it }
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or make the object in a function that returns the sequence
+error: `Seq.mapConcurrent` pulls a sequence in another fiber, so its functions can use only what is safe to share between fibers, and `source` is a `any Source`
+  --> shared_pulled.dovy:50:13
+   |
+50 |     let g = source.items().mapConcurrent(2) { it }
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or make the object in a function that returns the sequence
+error: `Feed.stepped` pulls a sequence in another fiber, so its functions can use only what is safe to share between fibers, and `t` is a `Tally`
+  --> shared_pulled.dovy:52:13
+   |
+52 |     let h = feed.stepped()
+   |             ^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or make the object in a function that returns the sequence
+error: `Seq.batch` pulls a sequence in another fiber, so its functions cannot use the `var` `n`: two fibers would use it at once
+  --> shared_pulled.dovy:54:13
+   |
+54 |     let i = [1, 2].lazy().onEach { n += it }.batch(2, 1ms)
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: copy it into a `let` first, or keep it in a `shared class`
+error: `Seq.buffer` pulls a sequence in another fiber, so its functions can use only what is safe to share between fibers, and `t` is a `Tally`
+  --> shared_pulled.dovy:55:24
+   |
+55 |     let j = if n > 0 { up.buffer(1) } else { [1].lazy() }
+   |                        ^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or make the object in a function that returns the sequence
+error: could not compile `shared_pulled`: 13 errors

@@ -1,0 +1,29 @@
+error: `Seq.buffer` gives the sequence `a` to another fiber, so it cannot be used again here
+  --> shared_pulled_again.dovy:12:14
+   |
+12 |     let a2 = a.buffer(2)
+   |              ^^^^^^^^^^^
+   |
+help: use what the call returns, or make a sequence for each
+error: `ahead` gives the sequence `b` to another fiber, so it cannot be used again here
+  --> shared_pulled_again.dovy:15:14
+   |
+15 |     let b2 = ahead(b.map { it + 1 })
+   |              ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: use what the call returns, or make a sequence for each
+error: `Seq.buffer` gives the sequence `c` to another fiber, so it cannot be used again here
+  --> shared_pulled_again.dovy:19:15
+   |
+19 |         print(c.buffer(2).first())
+   |               ^^^^^^^^^^^
+   |
+help: use what the call returns, or make a sequence for each
+error: `Seq.buffer` gives the sequence `d` to another fiber, so it cannot be used again here
+  --> shared_pulled_again.dovy:22:16
+   |
+22 |     let both = d.buffer(1).merge(d)
+   |                ^^^^^^^^^^^
+   |
+help: use what the call returns, or make a sequence for each
+error: could not compile `shared_pulled_again`: 4 errors

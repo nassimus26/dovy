@@ -2,16 +2,19 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // A concurrent stage hands its source to a task (chapter 28.7), and the
-// fiber that made the source lets go of it at about the time the task
-// does, on another thread: the source, its lambdas and what they captured
-// are freed once, neither twice nor never. So are the plain objects a task
+// fiber that made the source, which may not use it any more (11.5), lets go
+// of it at about the time the task does, on another thread: the source, its
+// lambdas and what they captured are freed once, neither twice nor never. So are the plain objects a task
 // of the library sends: a produced element, an error, a result.
 
 class Step(by: Int) {
     internal fun of(n: Int): Int = n + by
 }
 
-fun source(n: Int, step: Step): Seq<Int> = [n, n + 1].lazy().map { step.of(it) }
+fun source(n: Int): Seq<Int> {
+    let step = Step(1)
+    return [n, n + 1].lazy().map { step.of(it) }
+}
 
 fun spin(n: Int): Int {
     var x = n
@@ -24,16 +27,16 @@ fun spin(n: Int): Int {
 // The stage number `which` on a source this function holds, with its
 // lambda's `Step`, for a while after the stage has started.
 fun started(n: Int, which: Int): Seq<Int> {
-    let step = Step(1)
-    let s = source(n, step)
+    let s = source(n)
+    var held = [s]
     let made = match which {
         0    -> s.buffer(4)
         1    -> s.mapConcurrent(2) { it }
         2    -> s.mapUnordered(2) { it }
-        else -> s.merge(source(n, step))
+        else -> s.merge(source(n))
     }
-    if spin(n % 2000) < 0 or step.of(0) != 1 {
-        s.close()
+    if spin(n % 2000) >= 0 {
+        held = []
     }
     return made
 }
