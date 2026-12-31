@@ -54,7 +54,7 @@ pub(crate) struct Cached {
     /// What its body says of its result (32.6), and what those of the
     /// functions it calls said to it.
     pub word: Option<Form>,
-    pub words: Vec<(FuncId, Option<Form>)>,
+    pub words: Vec<(FuncId, Option<Form>, bool)>,
     /// The checks it leaves to the calls of its function, and what is known
     /// at those it makes (32.6).
     pub left: Option<Left>,
