@@ -9,7 +9,7 @@
 
 /// The operations a scrolling container painted: its clip at `first`,
 /// its end at `end`, in a display list.
-pub value ScrollRun(pub element: u32, pub clip: Rect, pub first: Int, pub end: Int)
+pub value ScrollRun(pub element: Element, pub clip: Rect, pub first: Int, pub end: Int)
 
 /// A move of pixels inside a frame: the box `from` (in pixels) goes
 /// `dx`, `dy` pixels further.

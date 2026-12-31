@@ -75,8 +75,8 @@ pub enum Key {
 
 extend Window {
     // Whether `e` can hold focus now.
-    internal fun isFocusable(e: u32): Bool {
-        if arena.kind[Int(e)] == 0 or isHidden(e) {
+    internal fun isFocusable(e: Element): Bool {
+        if arena.kind(e) == 0 or isHidden(e) {
             return false
         }
         let m = modsOf(e)
@@ -86,9 +86,9 @@ extend Window {
 
     // Whether `e` is one Tab stop with arrows inside: a `Tab.Single`
     // group, or an element with a composite role (30.9).
-    internal fun isSingleStop(e: u32): Bool {
-        if arena.kind[Int(e)] == K_GROUP {
-            if groups.get(arena.props[Int(e)]).tab == Tab.Single {
+    internal fun isSingleStop(e: Element): Bool {
+        if arena.kind(e) == K_GROUP {
+            if groups.get(arena.props(e)).tab == Tab.Single {
                 return true
             }
         }
@@ -97,7 +97,7 @@ extend Window {
         return r.isComposite()
     }
 
-    internal fun focusOrderOf(e: u32): Int? {
+    internal fun focusOrderOf(e: Element): Int? {
         let o = layered(e)
         if o != null and o.focusOrder != null {
             return o.focusOrder
@@ -108,11 +108,11 @@ extend Window {
 
     // The direct focus stops of a group: focusable elements and nested
     // groups, looking through elements that are neither (30.9).
-    internal fun memberStops(e: u32, out: inout List<u32>) {
-        var c = arena.first[Int(e)]
+    internal fun memberStops(e: Element, out: inout List<Element>) {
+        var c: Element = arena.first(e)
         while c != 0 {
             if not isHidden(c) {
-                if isFocusable(c) or arena.kind[Int(c)] == K_GROUP or isSingleStop(c) {
+                if isFocusable(c) or arena.kind(c) == K_GROUP or isSingleStop(c) {
                     out.add(c)
                 } else if focusOrderOf(c) != null {
                     // A numbered component moves as a unit.
@@ -121,18 +121,18 @@ extend Window {
                     memberStops(c, &out)
                 }
             }
-            c = arena.next[Int(c)]
+            c = arena.next(c)
         }
     }
 
     // The members of a group in focus order: numbered first by number,
     // then the rest in source order.
-    internal fun orderedMembers(e: u32): List<u32> {
-        var members: List<u32> = []
+    internal fun orderedMembers(e: Element): List<Element> {
+        var members: List<Element> = []
         memberStops(e, &members)
-        var numbered: List<(Int, Int, u32)> = []
-        var rest: List<u32> = []
-        var seen: Map<Int, u32> = [:]
+        var numbered: List<(Int, Int, Element)> = []
+        var rest: List<Element> = []
+        var seen: Map<Int, Element> = [:]
         var i = 0
         for m in members {
             let n = focusOrderOf(m)
@@ -152,7 +152,7 @@ extend Window {
             i += 1
         }
         numbered.sortBy { it.0 * 1000000 + it.1 }
-        var out: List<u32> = []
+        var out: List<Element> = []
         for (_, _, m) in numbered {
             out.add(m)
         }
@@ -163,7 +163,7 @@ extend Window {
     }
 
     // Appends the Tab stops of stop `s` (an element or a group) to `out`.
-    internal fun expandStop(s: u32, out: inout List<u32>) {
+    internal fun expandStop(s: Element, out: inout List<Element>) {
         if isSingleStop(s) {
             let entry = entryOf(s)
             if entry != 0 {
@@ -182,7 +182,7 @@ extend Window {
 
     // Where focus goes when it enters `container`: the member remembered
     // there, else the first stop in its order.
-    internal fun entryOf(container: u32): u32 {
+    internal fun entryOf(container: Element): Element {
         let rem = remembered[container] ?? 0
         if rem != 0 {
             let r = byIdentity(rem)
@@ -193,18 +193,16 @@ extend Window {
         if isFocusable(container) {
             return container
         }
-        if arena.kind[Int(container)] == K_LAZY {
+        if arena.kind(container) == K_LAZY {
             return self.lazyEntry(container)
         }
         // A radio group or tab list is entered at its chosen member.
         for c in arena.children(container) {
-            if arena.kind[
-                Int(c)
-            ] == K_CONTROL and isFocusable(c) and self.controlChecked(c) == true {
+            if arena.kind(c) == K_CONTROL and isFocusable(c) and self.controlChecked(c) == true {
                 return c
             }
         }
-        var inner: List<u32> = []
+        var inner: List<Element> = []
         for m in orderedMembers(container) {
             if isSingleStop(m) {
                 let x = entryOf(m)
@@ -221,21 +219,21 @@ extend Window {
         return 0
     }
 
-    internal fun isBelow(e: u32, ancestor: u32): Bool {
-        var c = e
+    internal fun isBelow(e: Element, ancestor: Element): Bool {
+        var c: Element = e
         while c != 0 {
             if c == ancestor {
                 return true
             }
-            c = arena.parent[Int(c)]
+            c = arena.parent(c)
         }
         return false
     }
 
     /// The elements Tab visits, in order: inside the topmost modal surface
     /// when one is open.
-    internal fun tabStops(): List<u32> {
-        var out: List<u32> = []
+    internal fun tabStops(): List<Element> {
+        var out: List<Element> = []
         if root == 0 {
             return out
         }
@@ -246,7 +244,7 @@ extend Window {
     }
 
     // The open modal surfaces, in tree order.
-    internal fun openTraps(): List<u32> {
+    internal fun openTraps(): List<Element> {
         if trapOpeners.isEmpty and dialogs.used == 0 {
             return []
         }
@@ -254,51 +252,51 @@ extend Window {
     }
 
     // What focus is confined to: the topmost modal surface, or the window.
-    internal fun trapRoot(): u32 {
+    internal fun trapRoot(): Element {
         let traps = openTraps()
         return if traps.isEmpty then root else traps[traps.count - 1]
     }
 
     // Whether `e` can be reached now: not behind a modal surface.
-    internal fun reachable(e: u32): Bool {
+    internal fun reachable(e: Element): Bool {
         let t = trapRoot()
         return t == root or isBelow(e, t)
     }
 
     // The single-stop container `e` belongs to, if any (the outermost).
-    internal fun singleStopOf(e: u32): u32 {
-        var found: u32 = 0
-        var c = arena.parent[Int(e)]
+    internal fun singleStopOf(e: Element): Element {
+        var found: Element = 0
+        var c: Element = arena.parent(e)
         while c != 0 {
             if isSingleStop(c) {
                 found = c
             }
-            c = arena.parent[Int(c)]
+            c = arena.parent(c)
         }
         return found
     }
 
-    internal fun focusElement(e: u32, keyboard: Bool) {
+    internal fun focusElement(e: Element, keyboard: Bool) {
         if not isFocusable(e) or not reachable(e) {
             return
         }
-        if keyboard and focusedEl != e and arena.kind[Int(e)] == K_FIELD {
+        if keyboard and focusedEl != e and arena.kind(e) == K_FIELD {
             // A field reached by the keyboard has its text selected.
-            let p = fields.get(arena.props[Int(e)])
+            let p = fields.get(arena.props(e))
             let cs = synced(p)
             p.anchor = 0
             p.caret = cs.count
         }
         focusedEl = e
-        focusedIdentity = arena.identity[Int(e)]
+        focusedIdentity = arena.identity(e)
         keyboardModality = keyboard
         // Groups and single stops remember their last focused member.
-        var c = arena.parent[Int(e)]
+        var c: Element = arena.parent(e)
         while c != 0 {
-            if arena.kind[Int(c)] == K_GROUP or isSingleStop(c) {
-                remembered[c] = arena.identity[Int(e)]
+            if arena.kind(c) == K_GROUP or isSingleStop(c) {
+                remembered[c] = arena.identity(e)
             }
-            c = arena.parent[Int(c)]
+            c = arena.parent(c)
         }
         self.noteLazyFocus(e, keyboard)
         lastStopIndex = tabStops().indexOf(e) ?? lastStopIndex
@@ -306,7 +304,7 @@ extend Window {
 
     // Focus leaves `e` (removed or disabled): the next stop in the order,
     // else the previous; never nowhere while a stop exists (30.9).
-    internal fun focusFallback(e: u32) {
+    internal fun focusFallback(e: Element) {
         let stops = tabStops().filter { it != e }
         focusedEl = 0
         if stops.isEmpty {
@@ -332,7 +330,7 @@ extend Window {
             }
         }
         if restoreTo != 0 {
-            let back: u32 = if restoreTo == 1 then 0 else byIdentity(restoreTo)
+            let back: Element = if restoreTo == 1 then 0 else byIdentity(restoreTo)
             restoreTo = 0
             if back != 0 and isFocusable(back) and reachable(back) {
                 focusElement(back, keyboardModality)
@@ -342,7 +340,7 @@ extend Window {
             }
         }
         if focusedEl != 0 and (
-            arena.kind[Int(focusedEl)] == 0 or arena.identity[Int(focusedEl)] != focusedIdentity
+            arena.kind(focusedEl) == 0 or arena.identity(focusedEl) != focusedIdentity
         ) {
             focusedEl = 0
             removedFocus = true
@@ -366,7 +364,7 @@ extend Window {
             if focusedEl == 0 {
                 // The first in tree order wins.
                 let stops = tabStops()
-                var chosen: u32 = 0
+                var chosen: Element = 0
                 for s in stops {
                     if pending.contains(s) {
                         chosen = s
@@ -421,7 +419,7 @@ extend Window {
             return
         }
         var child = focusedEl
-        var c = arena.parent[Int(focusedEl)]
+        var c: Element = arena.parent(focusedEl)
         while c != 0 {
             let target = neighbour(c, child, d)
             if target != 0 {
@@ -433,25 +431,25 @@ extend Window {
             }
             // A single stop keeps arrows inside it, and so does a trap.
             if (
-                isSingleStop(c) and arena.kind[Int(c)] != K_GRID and not self.isLazyGrid(c)
-            ) or arena.kind[Int(c)] == K_DIALOG {
+                isSingleStop(c) and arena.kind(c) != K_GRID and not self.isLazyGrid(c)
+            ) or arena.kind(c) == K_DIALOG {
                 return
             }
             child = c
-            c = arena.parent[Int(c)]
+            c = arena.parent(c)
         }
     }
 
     // The member of `container` next to the member holding `from`, in
     // direction `d`, or 0 at an edge or where the container has no such
     // axis.
-    internal fun neighbour(container: u32, from: u32, d: Direction): u32 {
-        let k = arena.kind[Int(container)]
+    internal fun neighbour(container: Element, from: Element, d: Direction): Element {
+        let k = arena.kind(container)
         if k == K_LAZY {
             return self.lazyNeighbour(container, from, d)
         }
         if k == K_GRID {
-            let g = grids.get(arena.props[Int(container)])
+            let g = grids.get(arena.props(container))
             let holder = memberHolding(container, from)
             if holder == 0 {
                 return 0
@@ -492,7 +490,7 @@ extend Window {
         } else {
             return 0
         }
-        if k == K_SCROLL and not scrolls.get(arena.props[Int(container)]).vertical {
+        if k == K_SCROLL and not scrolls.get(arena.props(container)).vertical {
             horizontal = true
         }
         var step = 0
@@ -528,14 +526,14 @@ extend Window {
     }
 
     // The layout child of `container` that `e` is in.
-    internal fun memberHolding(container: u32, e: u32): u32 {
+    internal fun memberHolding(container: Element, e: Element): Element {
         let kids = layoutKids(container)
-        var c = e
+        var c: Element = e
         while c != 0 {
             if kids.contains(c) {
                 return c
             }
-            c = arena.parent[Int(c)]
+            c = arena.parent(c)
         }
         return 0
     }
@@ -543,7 +541,7 @@ extend Window {
     // Entering `target` from `from` (30.9): the member remembered there,
     // else the one at the same index when both are siblings of the same
     // kind and size, else the first in tree order.
-    internal fun enterFrom(target: u32, from: u32): u32 {
+    internal fun enterFrom(target: Element, from: Element): Element {
         if isFocusable(target) {
             return target
         }
@@ -554,7 +552,7 @@ extend Window {
                 return r
             }
         }
-        if arena.kind[Int(target)] == arena.kind[Int(from)] {
+        if arena.kind(target) == arena.kind(from) {
             let a = layoutKids(target)
             let b = layoutKids(from)
             if a.count == b.count {
@@ -572,19 +570,19 @@ extend Window {
 
     // Presses or activates `e`: a button runs its action, a checkbox
     // flips.
-    internal fun activate(e: u32) {
+    internal fun activate(e: Element) {
         if not isEnabled(e) or isHidden(e) or not reachable(e) {
             return
         }
-        match arena.kind[Int(e)] {
+        match arena.kind(e) {
             K_BUTTON  -> {
                 focusElement(e, false)
-                let action = buttons.get(arena.props[Int(e)]).onClick
+                let action = buttons.get(arena.props(e)).onClick
                 inWindow(action)
             }
             K_CHECK   -> {
                 focusElement(e, false)
-                let v = checks.get(arena.props[Int(e)]).value
+                let v = checks.get(arena.props(e)).value
                 v.value = not v.peek()
             }
             K_FIELD   -> focusElement(e, false)
@@ -604,7 +602,7 @@ extend Window {
             return true
         }
         let plain = not s.mods.primary and not s.mods.alt
-        if focusedEl != 0 and arena.kind[Int(focusedEl)] == K_FIELD and self.fieldKey(focusedEl, s) {
+        if focusedEl != 0 and arena.kind(focusedEl) == K_FIELD and self.fieldKey(focusedEl, s) {
             return true
         }
         if plain and ownKey(s.key) {
@@ -624,7 +622,7 @@ extend Window {
         if focusedEl == 0 {
             return false
         }
-        let kind = arena.kind[Int(focusedEl)]
+        let kind = arena.kind(focusedEl)
         if kind == K_CONTROL {
             return self.controlKey(focusedEl, k)
         }
@@ -645,12 +643,12 @@ extend Window {
             Key.Up     -> arrow(Direction.Up)
             Key.Down   -> arrow(Direction.Down)
             Key.Space  -> {
-                if focusedEl != 0 and arena.kind[Int(focusedEl)] != K_FIELD {
+                if focusedEl != 0 and arena.kind(focusedEl) != K_FIELD {
                     activate(focusedEl)
                 }
             }
             Key.Enter  -> {
-                if focusedEl != 0 and arena.kind[Int(focusedEl)] == K_BUTTON {
+                if focusedEl != 0 and arena.kind(focusedEl) == K_BUTTON {
                     activate(focusedEl)
                     return
                 }
@@ -666,7 +664,7 @@ extend Window {
                 let traps = openTraps()
                 if not traps.isEmpty {
                     let d = traps[traps.count - 1]
-                    inWindow(dialogs.get(arena.props[Int(d)]).onDismiss)
+                    inWindow(dialogs.get(arena.props(d)).onDismiss)
                     return
                 }
                 let c = buttonWithRole(ButtonRole.Cancel)
@@ -690,9 +688,9 @@ extend Window {
         }
     }
 
-    internal fun buttonWithRole(r: ButtonRole): u32 {
+    internal fun buttonWithRole(r: ButtonRole): Element {
         for e in findIn(trapRoot(), byRole(Role.Button)) {
-            if buttons.get(arena.props[Int(e)]).role == r and isEnabled(e) and not isHidden(e) {
+            if buttons.get(arena.props(e)).role == r and isEnabled(e) and not isHidden(e) {
                 return e
             }
         }

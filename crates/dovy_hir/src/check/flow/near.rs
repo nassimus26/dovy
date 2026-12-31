@@ -430,6 +430,14 @@ impl Near {
                     // It says one thing itself, once it is done.
                     self.operation(ck, e, &[*r, args[0].1], (0, matches!(ck.kind(*r), ExprKind::ListLit(_))), own);
                 }
+                // How many an array has is said by its type.
+                ExprKind::Call { func, receiver: Some(r), args, .. }
+                    if super::is_indexed(ck, *func)
+                        && super::array_len(ck, ck.ty(*r)).is_some()
+                        && !args.is_empty() =>
+                {
+                    self.operation(ck, e, &[args[0].1], (0, true), own);
+                }
                 ExprKind::Call { func, receiver, args, .. } if super::is_vector(ck, *func) && args.len() == 2 => {
                     let at = usize::from(receiver.is_none());
                     let list = receiver.unwrap_or(args.iter().find(|a| a.0 == 0).map_or(args[0].1, |a| a.1));

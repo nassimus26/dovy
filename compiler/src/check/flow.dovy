@@ -25,6 +25,9 @@ const INT_LEAST: Exact = Exact(-1, 4294967295, 2147483648, 0)
 const MOST_ROUNDS = 4
 const MOST_DEPTH = 3
 
+// Whether the function named `name` reads or writes one element: `xs[i]`.
+fun isIndexed(name: String): Bool = ["List.get", "List.set", "Array.get", "Array.set"].contains(name)
+
 // What a place of the body is: a local; the count of the list a local
 // holds, or the `byteCount` of its string; the quotient or the remainder of a sum by a constant, with the
 // stamps the places of the sum had; a value written once that is none of
@@ -595,7 +598,7 @@ extend BodyCk {
         for x in body.exprs {
             if x.kind == E_CALL {
                 let name = program.funcs[x.a].name
-                if (x.b >= 0 and (name == "List.get" or name == "List.set")) or isVector(x.a) or ck.asksCallers(x.a) {
+                if (x.b >= 0 and isIndexed(name)) or isVector(x.a) or ck.asksCallers(x.a) {
                     return true
                 }
             } else if x.kind == E_BLOCK {
@@ -1156,6 +1159,16 @@ internal class FactFlow(internal ck: BodyCk) {
             at = of.base
         }
         return PartOf(l, path.reversed(), true)
+    }
+
+    // How many elements an `Array<T, N>` has, or -1.
+    fun arrayLen(t: Type): Int {
+        let adt = ck.types.adtOf(t)
+        if adt < 0 or adt != ck.preludeAdt("Array") {
+            return -1
+        }
+        let size = ck.types.argsOf(t)[1]
+        return if size.kind == TypeKind.Size then size.id else -1
     }
 
     internal fun isListType(t: Type): Bool {
@@ -1799,6 +1812,11 @@ internal class FactFlow(internal ck: BodyCk) {
         }
         if onList and parts.count > 1 and ["get", "set"].contains(memberName(x.a)) {
             indexed(e, v[0], v[1], 1)
+        }
+        // An array has as many elements as its type says.
+        let fixed = if x.b >= 0 and parts.count > 1 and isIndexed(def.name) then arrayLen(body.exprs[x.b].ty) else -1
+        if fixed >= 0 {
+            indexed(e, constantSum(exact(fixed)), v[1], 1)
         }
         if parts.count == (if onList then 3 else 2) and ck.isVector(x.a) {
             let vector = if onList then body.exprs[parts[2]].ty else x.ty

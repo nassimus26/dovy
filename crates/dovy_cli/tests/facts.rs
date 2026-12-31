@@ -44,6 +44,32 @@ fn an_operation_on_two_bounded_values_is_bounded() {
     listed("ranges", &[&[]]);
 }
 
+/// An `Array<T, N>` has `N` elements.
+#[test]
+fn an_index_of_an_array_is_proved_by_its_type() {
+    listed("arrays", &[&[]]);
+    // The program does the same without the checks, in both builds, and frees
+    // what the elements held.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/facts");
+    for build in [&["run"][..], &["run", "--release"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(build)
+            .arg("arrays.dovy")
+            .current_dir(&dir)
+            .env("DOVY_CHECK_LEAKS", "1")
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "41 42 [0, 0, 41, 0, 0, 1, 0, 0]\n\
+             [Point(x=3, y=1, name=de), Point(x=0, y=1, name=after de), Point(x=0, y=0, name=), \
+             Point(x=0, y=0, name=abc)]\n\
+             77 15 [3, 1, 2] 41\n5 2\n"
+        );
+    }
+}
+
 /// The places of `Simd.load` and `store`, proved or checked (32.9).
 #[test]
 fn the_places_of_vectors_are_listed() {

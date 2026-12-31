@@ -65,11 +65,11 @@ extend Window {
     }
 
     // Replaces the selection with `text` (typing, pasting, committing).
-    internal fun insertText(e: u32, text: String) {
-        if e == 0 or arena.kind[Int(e)] != K_FIELD or not isEnabled(e) {
+    internal fun insertText(e: Element, text: String) {
+        if e == 0 or arena.kind(e) != K_FIELD or not isEnabled(e) {
             return
         }
-        let p = fields.get(arena.props[Int(e)])
+        let p = fields.get(arena.props(e))
         synced(p)
         p.composing = ""
         replaceIn(p, p.anchor, p.caret, text, text.charCount() == 1 and text != " ")
@@ -78,19 +78,19 @@ extend Window {
 
     // The input method's text being composed, shown at the caret and not
     // yet in the value; empty when the composition ends.
-    internal fun compose(e: u32, text: String) {
-        if e == 0 or arena.kind[Int(e)] != K_FIELD or not isEnabled(e) {
+    internal fun compose(e: Element, text: String) {
+        if e == 0 or arena.kind(e) != K_FIELD or not isEnabled(e) {
             return
         }
-        let p = fields.get(arena.props[Int(e)])
+        let p = fields.get(arena.props(e))
         p.composing = text
         repaints += 1
     }
 
     // The editing keys of a focused text field. Returns false for a key
     // it leaves to commands, Tab and the default buttons.
-    internal fun fieldKey(e: u32, s: Shortcut): Bool {
-        let p = fields.get(arena.props[Int(e)])
+    internal fun fieldKey(e: Element, s: Shortcut): Bool {
+        let p = fields.get(arena.props(e))
         let cs = synced(p)
         let k = s.key
         let m = s.mods
@@ -299,7 +299,7 @@ extend Window {
     // (a word with `word`), a selection collapsing to its side; with
     // right-to-left text in the line, to the next place on screen in that
     // direction, words read in the line's direction.
-    internal fun sideways(e: u32, p: FieldProps, cs: List<Char>, dir: Int, word: Bool, shift: Bool): Int {
+    internal fun sideways(e: Element, p: FieldProps, cs: List<Char>, dir: Int, word: Bool, shift: Bool): Int {
         let shown = shownChars(p, cs)
         var start = 0
         var line = joinChars(shown, 0, shown.count)
@@ -346,7 +346,7 @@ extend Window {
 
     // Where the caret goes from `p.caret` one line up (-1) or down (1),
     // keeping its x.
-    internal fun verticalMove(e: u32, p: FieldProps, cs: List<Char>, dir: Int): Int {
+    internal fun verticalMove(e: Element, p: FieldProps, cs: List<Char>, dir: Int): Int {
         let b = boundsOf(e)
         let lines = fieldLines(p, cs, b.w - 24 - barWidth(e))
         var li = 0
@@ -370,8 +370,8 @@ extend Window {
 
     // A pointer at (x, y) in a field: the caret there, or the selection
     // grown to there when `grow`.
-    internal fun fieldPointer(e: u32, x: f32, y: f32, grow: Bool) {
-        let p = fields.get(arena.props[Int(e)])
+    internal fun fieldPointer(e: Element, x: f32, y: f32, grow: Bool) {
+        let p = fields.get(arena.props(e))
         let cs = synced(p)
         let b = boundsOf(e)
         let shown = shownChars(p, cs)
@@ -394,8 +394,8 @@ extend Window {
 
     // Where field `e` draws the caret before character `index`, as the
     // painter below places it (shown characters: a password's dots).
-    internal fun caretRectOf(e: u32, index: Int): Rect {
-        let p = fields.get(arena.props[Int(e)])
+    internal fun caretRectOf(e: Element, index: Int): Rect {
+        let p = fields.get(arena.props(e))
         let cs = synced(p)
         let b = boundsOf(e)
         let shown = shownChars(p, cs)
@@ -434,16 +434,16 @@ extend Window {
 
     // A text field drawn: box, selection, text, composition and caret.
     // How many lines multiline field `e` has, and how many it shows.
-    internal fun fieldSpan(e: u32): (Int, Int) {
-        let p = fields.get(arena.props[Int(e)])
+    internal fun fieldSpan(e: Element): (Int, Int) {
+        let p = fields.get(arena.props(e))
         let b = boundsOf(e)
         let lines = fieldLines(p, shownChars(p, synced(p)), b.w - 24 - barWidth(e))
         return (lines.count, max(1, Int(((b.h - 20) / 17.5).floor())))
     }
 
     // The wheel over a multiline field that has more lines than it shows.
-    internal fun wheelField(e: u32, dy: f32): Bool {
-        let p = fields.get(arena.props[Int(e)])
+    internal fun wheelField(e: Element, dy: f32): Bool {
+        let p = fields.get(arena.props(e))
         if not p.multiline {
             return false
         }
@@ -459,8 +459,8 @@ extend Window {
         return true
     }
 
-    internal fun paintField(e: u32, b: Rect, ops: inout List<Op>) {
-        let p = fields.get(arena.props[Int(e)])
+    internal fun paintField(e: Element, b: Rect, ops: inout List<Op>) {
+        let p = fields.get(arena.props(e))
         let pal = palette()
         let radius = themeNow().radius
         let enabled = isEnabled(e)

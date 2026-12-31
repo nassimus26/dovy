@@ -156,8 +156,8 @@ internal class GridProps(
     internal var rowGap: f32,
 ) {
     // Laid out: the column and row of each child, for focus and `cell`.
-    internal var cellRow: Map<u32, Int> = [:]
-    internal var cellColumn: Map<u32, Int> = [:]
+    internal var cellRow: Map<Element, Int> = [:]
+    internal var cellColumn: Map<Element, Int> = [:]
     internal var rowCount: Int = 0
 }
 

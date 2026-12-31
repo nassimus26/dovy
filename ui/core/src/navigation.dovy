@@ -163,7 +163,7 @@ pub fun IconButton(
 
 extend Window {
     // The keys of a place, a chip and an icon button.
-    internal fun navKey(e: u32, p: ControlProps, k: Key): Bool {
+    internal fun navKey(e: Element, p: ControlProps, k: Key): Bool {
         if p.style == C_NAV_ITEM {
             let n = siblingCount(e)
             // Along a bar, Left and Right too, in the reading direction.
@@ -213,7 +213,7 @@ extend Window {
         return Size(c.clampW(size), c.clampH(size))
     }
 
-    internal fun paintNavPart(e: u32, p: ControlProps, b: Rect, ops: inout List<Op>) {
+    internal fun paintNavPart(e: Element, p: ControlProps, b: Rect, ops: inout List<Op>) {
         let pal = palette()
         let enabled = isEnabled(e)
         let hot = hovered == e and enabled

@@ -2094,6 +2094,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if vector != null {
             return vector
         }
+        let inArray = self.arrayInPlace(e)
+        if inArray != null {
+            return inArray
+        }
         let known = self.knownGet(e)
         if known != null {
             return self.getKnown(e, known)

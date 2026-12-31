@@ -737,13 +737,26 @@ fn is_list(ck: &BodyCk, ty: Ty) -> bool {
     ck.cx.hir.adt_of(ty).is_some_and(|(a, _)| Some(a) == ck.cx.hir.list)
 }
 
+/// How many elements an `Array<T, N>` has, where that is a number.
+fn array_len(ck: &BodyCk, ty: Ty) -> Option<u32> {
+    match ck.cx.hir.adt_of(ty)? {
+        (a, &[_, Ty::Size(n)]) if Some(a) == ck.cx.hir.array => Some(n),
+        _ => None,
+    }
+}
+
+/// Whether `func` reads or writes one element: `xs[i]`.
+fn is_indexed(ck: &BodyCk, func: FuncId) -> bool {
+    matches!(ck.cx.hir.funcs[func.0 as usize].name.as_str(), "List.get" | "List.set" | "Array.get" | "Array.set")
+}
+
 /// Whether the body has an operation that a proof can keep from being
 /// checked: an element of a list, arithmetic, a conversion. So can what is
 /// known at the call of a private function.
 fn can_fail(ck: &BodyCk) -> bool {
     ck.body.exprs.iter().any(|e| match e.kind {
         ExprKind::Call { func, receiver, .. } => {
-            receiver.is_some() && matches!(ck.cx.hir.funcs[func.0 as usize].name.as_str(), "List.get" | "List.set")
+            receiver.is_some_and(|r| is_list(ck, ck.ty(r)) || array_len(ck, ck.ty(r)).is_some()) && is_indexed(ck, func)
                 || is_vector(ck, func)
                 || callers::asks_callers(ck.cx, func)
         }
@@ -1716,6 +1729,13 @@ impl Flow<'_, '_> {
         self.constructed(e, func, args, &v[parts.len() - args.len()..]);
         if on_list && matches!(self.member(func), "get" | "set") && parts.len() > 1 {
             self.index(e, v[0].clone(), v[1].clone(), 1);
+        }
+        // An array has as many elements as its type says.
+        if let Some(n) = receiver.and_then(|r| array_len(self.ck, self.ck.ty(r)))
+            && parts.len() > 1
+            && is_indexed(self.ck, func)
+        {
+            self.index(e, Some(Linear::constant(n.into())), v[1].clone(), 1);
         }
         if parts.len() == 3 - usize::from(!on_list) && is_vector(self.ck, func) {
             let vector = if on_list { self.ck.ty(parts[2]) } else { ty };

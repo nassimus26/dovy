@@ -79,7 +79,7 @@ internal fun lazyContainer<T, K: Hash>(
     let w = win()
     let e = w.emit(K_LAZY, modifier, site)
     let keyAt: (Int) -> u64 = { i -> bitsOf(key(items[i]).hash()) }
-    var p = w.lazies.find(w.arena.props[Int(e)])
+    var p = w.lazies.find(w.arena.props(e))
     if p == null {
         // A first guess at what fills the window; layout corrects it.
         let span = if vertical then w.height else w.width
@@ -87,7 +87,7 @@ internal fun lazyContainer<T, K: Hash>(
         let end = min(items.count, lines * 2 * columns)
         let st = lazyRangeState(w, end)
         let np = LazyProps(vertical, columns, items.count, keyAt, estimate, gap, st)
-        w.arena.props[Int(e)] = w.lazies.put(np)
+        w.arena.setProps(e, w.lazies.put(np))
         p = np
     }
     let props = p ?? fail("lost")
@@ -132,7 +132,7 @@ internal fun lazyContainer<T, K: Hash>(
     for i in built {
         w.pushKey(keyAt(i))
         let it = w.emit(K_LAZY_ITEM, Modifier.NONE)
-        w.arena.props[Int(it)] = u32(i)
+        w.arena.setProps(it, u32(i))
         w.lazyDepth += 1
         w.open(it)
         content(items[i])
@@ -217,8 +217,8 @@ extend Window {
         return pos
     }
 
-    internal fun measureLazy(e: u32, c: Constraints): Size {
-        let p = lazies.get(arena.props[Int(e)])
+    internal fun measureLazy(e: Element, c: Constraints): Size {
+        let p = lazies.get(arena.props(e))
         let main =
             if p.vertical then (
                 if c.boundedH then c.maxH else height
@@ -234,10 +234,10 @@ extend Window {
         // Measure the built items, a line at a time.
         let kids = layoutKids(e)
         let cellCross = (cross - p.gap * f32(p.columns - 1)) / f32(p.columns)
-        var lineOf: Map<u32, Int> = [:]
+        var lineOf: Map<Element, Int> = [:]
         var measured: Map<Int, f32> = [:]
         for k in kids {
-            let i = Int(arena.props[Int(k)])
+            let i = Int(arena.props(k))
             let line = i / p.columns
             lineOf[k] = line
             let kc =
@@ -257,15 +257,15 @@ extend Window {
         normalize(p)
         // Place them.
         for k in kids {
-            let i = Int(arena.props[Int(k)])
+            let i = Int(arena.props(k))
             let pos = linePos(p, lineOf[k] ?? 0)
             let at = f32(i % p.columns) * (cellCross + p.gap)
             if p.vertical {
-                arena.x[Int(k)] = side + (if rtl and p.columns > 1 then cross - at - cellCross else at)
-                arena.y[Int(k)] = pos
+                arena.setX(k, side + (if rtl and p.columns > 1 then cross - at - cellCross else at))
+                arena.setY(k, pos)
             } else {
-                arena.x[Int(k)] = if rtl then main - pos - arena.w[Int(k)] else pos
-                arena.y[Int(k)] = 0
+                arena.setX(k, if rtl then main - pos - arena.w(k) else pos)
+                arena.setY(k, 0)
             }
         }
         // The lines wanted: the viewport and one viewport each side.
@@ -296,16 +296,16 @@ extend Window {
         return Size(w, h)
     }
 
-    internal fun isLazyGrid(e: u32): Bool =
-        arena.kind[Int(e)] == K_LAZY and lazies.get(arena.props[Int(e)]).columns > 1
+    internal fun isLazyGrid(e: Element): Bool =
+        arena.kind(e) == K_LAZY and lazies.get(arena.props(e)).columns > 1
 
     // The index of the item of lazy `lazy` that holds `e`, or -1.
-    internal fun lazyIndexOf(lazy: u32, e: u32): Int {
-        var c = e
+    internal fun lazyIndexOf(lazy: Element, e: Element): Int {
+        var c: Element = e
         while c != 0 {
-            let up = arena.parent[Int(c)]
-            if up == lazy and arena.kind[Int(c)] == K_LAZY_ITEM {
-                return Int(arena.props[Int(c)])
+            let up = arena.parent(c)
+            if up == lazy and arena.kind(c) == K_LAZY_ITEM {
+                return Int(arena.props(c))
             }
             c = up
         }
@@ -313,13 +313,13 @@ extend Window {
     }
 
     // The built item element of `index`, or 0.
-    internal fun lazyItem(lazy: u32, index: Int): u32 {
-        var k = arena.first[Int(lazy)]
+    internal fun lazyItem(lazy: Element, index: Int): Element {
+        var k: Element = arena.first(lazy)
         while k != 0 {
-            if arena.kind[Int(k)] == K_LAZY_ITEM and Int(arena.props[Int(k)]) == index {
+            if arena.kind(k) == K_LAZY_ITEM and Int(arena.props(k)) == index {
                 return k
             }
-            k = arena.next[Int(k)]
+            k = arena.next(k)
         }
         return 0
     }
@@ -328,8 +328,8 @@ extend Window {
 
     // Builds item `index` and scrolls it into view, inside this frame:
     // the action that follows sees it built (30.10).
-    internal fun reachLazy(lazy: u32, index: Int): u32 {
-        let p = lazies.get(arena.props[Int(lazy)])
+    internal fun reachLazy(lazy: Element, index: Int): Element {
+        let p = lazies.get(arena.props(lazy))
         if index < 0 or index >= p.count {
             return 0
         }
@@ -339,8 +339,8 @@ extend Window {
     }
 
     // Moves the anchor the least that shows `index` whole.
-    internal fun scrollIntoView(lazy: u32, index: Int) {
-        let p = lazies.get(arena.props[Int(lazy)])
+    internal fun scrollIntoView(lazy: Element, index: Int) {
+        let p = lazies.get(arena.props(lazy))
         let line = index / p.columns
         let pos = linePos(p, line)
         let size = lineSize(p, line)
@@ -377,32 +377,32 @@ extend Window {
     }
 
     /// Scrolls a lazy container or a `Scroll` by `delta` dp.
-    internal fun scrollElementBy(e: u32, delta: f32) {
-        let k = arena.kind[Int(e)]
+    internal fun scrollElementBy(e: Element, delta: f32) {
+        let k = arena.kind(e)
         if k == K_LAZY {
-            let p = lazies.get(arena.props[Int(e)])
+            let p = lazies.get(arena.props(e))
             p.offset += delta
             normalize(p)
             needsLayout = true
         } else if k == K_SCROLL {
-            let p = scrolls.get(arena.props[Int(e)])
+            let p = scrolls.get(arena.props(e))
             p.offset = max(f32(0), p.offset + delta)
             needsLayout = true
         }
     }
 
     // The nearest lazy container at or below `e`, or 0.
-    internal fun lazyOf(e: u32): u32 {
-        if arena.kind[Int(e)] == K_LAZY {
+    internal fun lazyOf(e: Element): Element {
+        if arena.kind(e) == K_LAZY {
             return e
         }
-        var k = arena.first[Int(e)]
+        var k: Element = arena.first(e)
         while k != 0 {
             let g = lazyOf(k)
             if g != 0 {
                 return g
             }
-            k = arena.next[Int(k)]
+            k = arena.next(k)
         }
         return 0
     }
@@ -410,7 +410,7 @@ extend Window {
     // Lazy search (30.10): an item that is not built is found by the label
     // its container declares from the data, then built. Returns whether
     // one was built.
-    internal fun reachByLabel(root: u32, f: Finder): Bool {
+    internal fun reachByLabel(root: Element, f: Finder): Bool {
         var texts: List<String> = []
         for c in f.conds {
             match c {
@@ -426,7 +426,7 @@ extend Window {
         var found = false
         self.eachLazy(root) { lazy ->
             if not found {
-                let p = lazies.get(arena.props[Int(lazy)])
+                let p = lazies.get(arena.props(lazy))
                 if p.labelAt != null {
                     let labelAt: (Int) -> String = p.labelAt ?? fail("lost")
                     for i in 0..<p.count {
@@ -447,14 +447,14 @@ extend Window {
     // `Reach.Scroll` (30.10): builds through the lazy containers under
     // `root`, in tree order, a viewport at a time, until `found()` holds.
     // A container left without a match goes back to where it was.
-    internal fun reachByScroll(root: u32, found: () -> Bool): Bool {
-        var all: List<u32> = []
+    internal fun reachByScroll(root: Element, found: () -> Bool): Bool {
+        var all: List<Element> = []
         self.eachLazy(root) { all.add(it) }
         for lazy in all {
-            if arena.kind[Int(lazy)] != K_LAZY {
+            if arena.kind(lazy) != K_LAZY {
                 continue
             }
-            let p = lazies.get(arena.props[Int(lazy)])
+            let p = lazies.get(arena.props(lazy))
             let anchor = p.anchor
             let offset = p.offset
             let lines = Int((p.viewport / max(p.estimate, f32(1))).floor())
@@ -481,14 +481,14 @@ extend Window {
         return false
     }
 
-    internal fun eachLazy(e: u32, f: (u32) -> Unit) {
-        if arena.kind[Int(e)] == K_LAZY {
+    internal fun eachLazy(e: Element, f: (Element) -> Unit) {
+        if arena.kind(e) == K_LAZY {
             f(e)
         }
-        var k = arena.first[Int(e)]
+        var k: Element = arena.first(e)
         while k != 0 {
             self.eachLazy(k, f)
-            k = arena.next[Int(k)]
+            k = arena.next(k)
         }
     }
 
@@ -497,8 +497,8 @@ extend Window {
     // The item next to the one holding `from`, by index: up and down by a
     // line, left and right inside a line, mirrored right to left. The item
     // is built if it is not.
-    internal fun lazyNeighbour(lazy: u32, from: u32, d: Direction): u32 {
-        let p = lazies.get(arena.props[Int(lazy)])
+    internal fun lazyNeighbour(lazy: Element, from: Element, d: Direction): Element {
+        let p = lazies.get(arena.props(lazy))
         let i = lazyIndexOf(lazy, from)
         if i < 0 {
             return 0
@@ -542,8 +542,8 @@ extend Window {
     // Entering a lazy container: the item focus was last in while it is
     // built, else the first item on screen. Builds nothing: the Tab order
     // is computed from it.
-    internal fun lazyEntry(lazy: u32): u32 {
-        let p = lazies.get(arena.props[Int(lazy)])
+    internal fun lazyEntry(lazy: Element): Element {
+        let p = lazies.get(arena.props(lazy))
         if p.count == 0 {
             return 0
         }
@@ -573,13 +573,13 @@ extend Window {
 
     // Focus moved to `e`: the lazy containers above it remember the item,
     // and scroll it into view when the keyboard moved it there.
-    internal fun noteLazyFocus(e: u32, keyboard: Bool) {
-        var c = e
+    internal fun noteLazyFocus(e: Element, keyboard: Bool) {
+        var c: Element = e
         while c != 0 {
-            let up = arena.parent[Int(c)]
-            if up != 0 and arena.kind[Int(up)] == K_LAZY and arena.kind[Int(c)] == K_LAZY_ITEM {
-                let index = Int(arena.props[Int(c)])
-                lazies.get(arena.props[Int(up)]).focusIndex = index
+            let up = arena.parent(c)
+            if up != 0 and arena.kind(up) == K_LAZY and arena.kind(c) == K_LAZY_ITEM {
+                let index = Int(arena.props(c))
+                lazies.get(arena.props(up)).focusIndex = index
                 if keyboard {
                     scrollIntoView(up, index)
                 }

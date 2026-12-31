@@ -1,15 +1,56 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The element arena of one window (30.13): one record per element, stored
-// as columns (structure of arrays) and addressed by a 32-bit index, with no
-// object and no pointer per element. Index 0 means "none". Siblings form a
-// ring through `prev`, so the last child of `p` is `prev[first[p]]`.
+// The element arena of one window (30.13): one record per element, in
+// pages of records, addressed by a 32-bit index, with no object and no
+// pointer per element. Index 0 means "none". Siblings form a ring through
+// `prev`, so the last child of `p` is `prev(first(p))`.
+//
+// That an index is one of the arena's is proved when compiling: an
+// `Element` is below the most an arena holds, and an arena has a page for
+// each of these from the start. The pages no element was made in are one
+// page, `Arena.unused`, whose records are all empty: an index that no
+// `alloc` gave reads an element that is not there.
 
-// The bytes of one element's record across the columns below: kind 2,
-// flags 2, gen 4, parent 4, first 4, next 4, prev 4, box 16, scope 4,
-// props 4, identity 8. Gated at 56 or less (30.13).
+// The numbers are written where they are used: a proof does not look at the
+// value of a constant.
+
+/// The number of an element in its window's tree, 0 for none: 4096 pages of
+/// 1024 elements.
+pub type Element = u32 where it < 4194304
+
+// How many elements an arena has made.
+internal type Slots = Int where it in 0..4194303
+
+// The bytes of one record: kind 2, flags 2, gen 4, parent 4, first 4,
+// next 4, prev 4, box 16, scope 4, props 4, identity 8. Gated at 56 or
+// less (30.13).
 internal const RECORD_BYTES: Int = 56
+
+internal value Record(
+    kind: u16 = 0,
+    flags: u16 = 0,
+    gen: u32 = 0,
+    parent: Element = 0,
+    first: Element = 0,
+    next: Element = 0,
+    prev: Element = 0,
+    x: f32 = 0,
+    y: f32 = 0,
+    w: f32 = 0,
+    h: f32 = 0,
+    scope: u32 = 0,
+    props: u32 = 0,
+    identity: u64 = 0,
+)
+
+// An object, so that a record is changed in its place, without asking
+// whether another list shares it.
+internal class RecordPage {
+    internal var at: Array<Record, 1024> = Array.filled(Record())
+}
+
+internal type Pages = List<RecordPage> where it.count == 4096
 
 // Element flags.
 internal const F_FOCUSABLE: u16 = 1
@@ -20,174 +61,242 @@ internal const F_DIRTY_LAYOUT: u16 = 16
 internal const F_KEYED: u16 = 32
 
 internal class Arena() {
-    internal var kind: List<u16> = [0]
-    internal var flags: List<u16> = [0]
-    internal var gen: List<u32> = [0]
-    internal var parent: List<u32> = [0]
-    internal var first: List<u32> = [0]
-    internal var next: List<u32> = [0]
-    internal var prev: List<u32> = [0]
-    internal var x: List<f32> = [0]
-    internal var y: List<f32> = [0]
-    internal var w: List<f32> = [0]
-    internal var h: List<f32> = [0]
-    internal var scope: List<u32> = [0]
-    internal var props: List<u32> = [0]
-    internal var identity: List<u64> = [0]
-    internal var free: List<u32> = []
+    let unused: RecordPage = RecordPage()
+    var pages: Pages = List.generate(4096) { _ -> unused }
+    internal var free: List<Element> = []
     internal var live: Int = 0
+    // Slots ever made, including free ones: the arena's capacity.
+    internal var slots: Slots = 0
+
+    init {
+        pages[0] = RecordPage()
+    }
+
+    // The whole record of `e`, for a reader of several of its fields: one
+    // look in the pages.
+    internal fun at(e: Element): Record = pages[Int(e) / 1024].at[Int(e) % 1024]
+
+    internal fun kind(e: Element): u16 = pages[Int(e) / 1024].at[Int(e) % 1024].kind
+    internal fun flags(e: Element): u16 = pages[Int(e) / 1024].at[Int(e) % 1024].flags
+    internal fun gen(e: Element): u32 = pages[Int(e) / 1024].at[Int(e) % 1024].gen
+    internal fun parent(e: Element): Element = pages[Int(e) / 1024].at[Int(e) % 1024].parent
+    internal fun first(e: Element): Element = pages[Int(e) / 1024].at[Int(e) % 1024].first
+    internal fun next(e: Element): Element = pages[Int(e) / 1024].at[Int(e) % 1024].next
+    internal fun prev(e: Element): Element = pages[Int(e) / 1024].at[Int(e) % 1024].prev
+    internal fun x(e: Element): f32 = pages[Int(e) / 1024].at[Int(e) % 1024].x
+    internal fun y(e: Element): f32 = pages[Int(e) / 1024].at[Int(e) % 1024].y
+    internal fun w(e: Element): f32 = pages[Int(e) / 1024].at[Int(e) % 1024].w
+    internal fun h(e: Element): f32 = pages[Int(e) / 1024].at[Int(e) % 1024].h
+    internal fun scope(e: Element): u32 = pages[Int(e) / 1024].at[Int(e) % 1024].scope
+    internal fun props(e: Element): u32 = pages[Int(e) / 1024].at[Int(e) % 1024].props
+    internal fun identity(e: Element): u64 = pages[Int(e) / 1024].at[Int(e) % 1024].identity
+
+    internal fun setFlags(e: Element, v: u16) {
+        let page = pages[Int(e) / 1024]
+        page.at[Int(e) % 1024].flags = v
+    }
+
+    internal fun setParent(e: Element, v: Element) {
+        let page = pages[Int(e) / 1024]
+        page.at[Int(e) % 1024].parent = v
+    }
+
+    internal fun setFirst(e: Element, v: Element) {
+        let page = pages[Int(e) / 1024]
+        page.at[Int(e) % 1024].first = v
+    }
+
+    internal fun setNext(e: Element, v: Element) {
+        let page = pages[Int(e) / 1024]
+        page.at[Int(e) % 1024].next = v
+    }
+
+    internal fun setPrev(e: Element, v: Element) {
+        let page = pages[Int(e) / 1024]
+        page.at[Int(e) % 1024].prev = v
+    }
+
+    internal fun setX(e: Element, v: f32) {
+        let page = pages[Int(e) / 1024]
+        page.at[Int(e) % 1024].x = v
+    }
+
+    internal fun setY(e: Element, v: f32) {
+        let page = pages[Int(e) / 1024]
+        page.at[Int(e) % 1024].y = v
+    }
+
+    internal fun setW(e: Element, v: f32) {
+        let page = pages[Int(e) / 1024]
+        page.at[Int(e) % 1024].w = v
+    }
+
+    internal fun setH(e: Element, v: f32) {
+        let page = pages[Int(e) / 1024]
+        page.at[Int(e) % 1024].h = v
+    }
+
+    internal fun setScope(e: Element, v: u32) {
+        let page = pages[Int(e) / 1024]
+        page.at[Int(e) % 1024].scope = v
+    }
+
+    internal fun setProps(e: Element, v: u32) {
+        let page = pages[Int(e) / 1024]
+        page.at[Int(e) % 1024].props = v
+    }
 
     // A fresh element of `kind`, not yet in the tree.
-    internal fun alloc(k: u16, sc: u32, id: u64): u32 {
+    internal fun alloc(k: u16, sc: u32, id: u64): Element {
         live += 1
-        if free.count > 0 {
-            let i = free[free.count - 1]
-            free.removeLast()
-            let n = Int(i)
-            kind[n] = k
-            flags[n] = 0
-            parent[n] = 0
-            first[n] = 0
-            next[n] = 0
-            prev[n] = 0
-            x[n] = 0
-            y[n] = 0
-            w[n] = 0
-            h[n] = 0
-            scope[n] = sc
-            props[n] = 0
-            identity[n] = id
-            return i
+        let again = free.removeLast()
+        if again != null {
+            let page = pages[Int(again) / 1024]
+            page.at[Int(again) % 1024] = Record(kind = k, gen = gen(again), scope = sc, identity = id)
+            return again
         }
-        kind.add(k)
-        flags.add(0)
-        gen.add(1)
-        parent.add(0)
-        first.add(0)
-        next.add(0)
-        prev.add(0)
-        x.add(0)
-        y.add(0)
-        w.add(0)
-        h.add(0)
-        scope.add(sc)
-        props.add(0)
-        identity.add(id)
-        return u32(kind.count - 1)
+        if slots == 4194303 {
+            fail("a window has at most 4194303 elements")
+        }
+        slots += 1
+        let e = Element(slots)
+        if slots % 1024 == 0 {
+            pages[slots / 1024] = RecordPage()
+        }
+        let page = pages[slots / 1024]
+        page.at[slots % 1024] = Record(kind = k, gen = 1, scope = sc, identity = id)
+        return e
     }
 
     // Gives the slot back; a handle to it is stale from now on.
-    internal fun release(e: u32) {
-        let n = Int(e)
-        gen[n] = gen[n].wrappingAdd(1)
-        kind[n] = 0
+    internal fun release(e: Element) {
+        let page = pages[Int(e) / 1024]
+        page.at[Int(e) % 1024].gen = gen(e).wrappingAdd(1)
+        page.at[Int(e) % 1024].kind = 0
         free.add(e)
         live -= 1
     }
 
-    internal fun lastChild(p: u32): u32 {
-        let f = first[Int(p)]
+    internal fun lastChild(p: Element): Element {
+        let f = first(p)
         if f == 0 {
             return 0
         }
-        return prev[Int(f)]
+        return prev(f)
     }
 
-    internal fun nextSibling(e: u32): u32 {
-        let n = next[Int(e)]
-        return n
-    }
+    internal fun nextSibling(e: Element): Element = next(e)
 
     // Inserts `e` into `p` after `after` (0: as the first child).
-    internal fun insertAfter(p: u32, after: u32, e: u32) {
-        let n = Int(e)
-        parent[n] = p
-        let f = first[Int(p)]
+    internal fun insertAfter(p: Element, after: Element, e: Element) {
+        setParent(e, p)
+        let f = first(p)
         if f == 0 {
-            first[Int(p)] = e
-            next[n] = 0
-            prev[n] = e
+            setFirst(p, e)
+            setNext(e, 0)
+            setPrev(e, e)
             return
         }
         if after == 0 {
-            let last = prev[Int(f)]
-            next[n] = f
-            prev[n] = last
-            prev[Int(f)] = e
-            first[Int(p)] = e
+            let last = prev(f)
+            setNext(e, f)
+            setPrev(e, last)
+            setPrev(f, e)
+            setFirst(p, e)
             return
         }
-        let nx = next[Int(after)]
-        next[n] = nx
-        prev[n] = after
-        next[Int(after)] = e
+        let nx = next(after)
+        setNext(e, nx)
+        setPrev(e, after)
+        setNext(after, e)
         if nx == 0 {
-            prev[Int(f)] = e
+            setPrev(f, e)
         } else {
-            prev[Int(nx)] = e
+            setPrev(nx, e)
         }
     }
 
     // Takes `e` out of its parent's children, keeping its own subtree.
-    internal fun detach(e: u32) {
-        let n = Int(e)
-        let p = parent[n]
+    internal fun detach(e: Element) {
+        let p = parent(e)
         if p == 0 {
             return
         }
-        let f = first[Int(p)]
-        let nx = next[n]
-        let pv = prev[n]
+        let f = first(p)
+        let nx = next(e)
+        let pv = prev(e)
         if f == e {
-            first[Int(p)] = nx
+            setFirst(p, nx)
             if nx != 0 {
-                prev[Int(nx)] = pv
+                setPrev(nx, pv)
             }
         } else {
-            next[Int(pv)] = nx
+            setNext(pv, nx)
             if nx == 0 {
-                prev[Int(f)] = pv
+                setPrev(f, pv)
             } else {
-                prev[Int(nx)] = pv
+                setPrev(nx, pv)
             }
         }
-        parent[n] = 0
-        next[n] = 0
-        prev[n] = 0
+        setParent(e, 0)
+        setNext(e, 0)
+        setPrev(e, 0)
     }
 
     // The previous sibling, or 0 for the first child.
-    internal fun prevSibling(e: u32): u32 {
-        let p = parent[Int(e)]
-        if p == 0 or first[Int(p)] == e {
+    internal fun prevSibling(e: Element): Element {
+        let p = parent(e)
+        if p == 0 or first(p) == e {
             return 0
         }
-        return prev[Int(e)]
+        return prev(e)
     }
 
-    internal fun children(p: u32): List<u32> {
-        var out: List<u32> = []
-        var c = first[Int(p)]
-        while c != 0 {
-            out.add(c)
-            c = next[Int(c)]
-        }
+    internal fun children(p: Element): List<Element> {
+        var out: List<Element> = []
+        addChildren(p, &out)
         return out
     }
 
-    internal fun has(e: u32, f: u16): Bool = (flags[Int(e)] & f) != 0
-
-    internal fun set(e: u32, f: u16, on: Bool) {
-        let n = Int(e)
-        if on {
-            flags[n] = flags[n] | f
-        } else {
-            flags[n] = flags[n] & ~f
+    // Adds the children of `p` to `out`, in order.
+    internal fun addChildren(p: Element, out: inout List<Element>) {
+        var c: Element = first(p)
+        while c != 0 {
+            out.add(c)
+            c = next(c)
         }
     }
 
-    // Slots ever made, including free ones: the arena's capacity.
-    internal get slots: Int = kind.count - 1
+    // Adds the children of `p` to `out`, the last first.
+    internal fun addLastFirst(p: Element, out: inout List<Element>) {
+        let f = first(p)
+        if f == 0 {
+            return
+        }
+        var c: Element = prev(f)
+        while c != f {
+            out.add(c)
+            c = prev(c)
+        }
+        out.add(f)
+    }
+
+    internal fun has(e: Element, f: u16): Bool = (flags(e) & f) != 0
+
+    internal fun set(e: Element, f: u16, on: Bool) {
+        setFlags(e, if on then flags(e) | f else flags(e) & ~f)
+    }
+
+    // The element in use whose identity is `id`, or 0.
+    internal fun withIdentity(id: u64): Element {
+        for i in 1..slots {
+            let e = Element(i)
+            if identity(e) == id and kind(e) != 0 {
+                return e
+            }
+        }
+        return 0
+    }
 }
 
 // A pool of property records of one type, addressed like the arena.

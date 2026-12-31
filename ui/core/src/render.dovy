@@ -65,7 +65,7 @@ extend Window {
         return ops
     }
 
-    internal fun paint(e: u32, ops: inout List<Op>) {
+    internal fun paint(e: Element, ops: inout List<Op>) {
         let provided = elTheme[e]
         if provided == null {
             self.paintElement(e, &ops)
@@ -77,8 +77,8 @@ extend Window {
         paintTheme = saved
     }
 
-    internal fun paintElement(e: u32, ops: inout List<Op>) {
-        let k = arena.kind[Int(e)]
+    internal fun paintElement(e: Element, ops: inout List<Op>) {
+        let k = arena.kind(e)
         if isHidden(e) {
             return
         }
@@ -103,11 +103,11 @@ extend Window {
         }
         let enabled = isEnabled(e)
         if k == K_TEXT {
-            let p = texts.get(arena.props[Int(e)])
+            let p = texts.get(arena.props(e))
             let ink = if m != null and m.role == Role.Alert then pal.error else if m != null and m.ink != null then m.ink ?? pal.ink else pal.ink
             self.paintText(p.text, p.size * textScale(), b, ink, p.weight, &ops)
         } else if k == K_BUTTON {
-            let p = buttons.get(arena.props[Int(e)])
+            let p = buttons.get(arena.props(e))
             let primary = p.role == ButtonRole.Default
             let pressedNow = pressed == e
             let hot = hovered == e and enabled
@@ -134,7 +134,7 @@ extend Window {
             self.paintField(e, b, &ops)
             self.paintBar(e, &ops)
         } else if k == K_CHECK {
-            let p = checks.get(arena.props[Int(e)])
+            let p = checks.get(arena.props(e))
             let box = Rect(b.x + 3, b.y + ((b.h - 18) / 2).floor(), 18, 18)
             if p.value.peek() {
                 ops.add(Op.Round(box, 5, if enabled then pal.accent else pal.line))
@@ -168,12 +168,12 @@ extend Window {
         if clips {
             ops.add(Op.Clip(seen))
         }
-        var c = arena.first[Int(e)]
+        var c: Element = arena.first(e)
         while c != 0 {
-            if arena.kind[Int(c)] != K_DIALOG and arena.kind[Int(c)] != K_POPUP {
+            if arena.kind(c) != K_DIALOG and arena.kind(c) != K_POPUP {
                 self.paint(c, &ops)
             }
-            c = arena.next[Int(c)]
+            c = arena.next(c)
         }
         if clips {
             scrollRuns.add(ScrollRun(e, seen, runAt, ops.count))

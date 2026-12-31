@@ -136,14 +136,14 @@ pub value RuleHandle(window: Window, id: Int) {
 extend Window {
     // ---- semantics ----
 
-    internal fun roleOf(e: u32): Role {
+    internal fun roleOf(e: Element): Role {
         let m = modsOf(e)
         if m != null and m.role != null {
             return m.role ?? Role.None
         }
-        return match arena.kind[Int(e)] {
+        return match arena.kind(e) {
             K_TEXT      -> if texts.get(
-                arena.props[Int(e)],
+                arena.props(e),
             ).heading then Role.Heading else Role.Text
             K_BUTTON    -> Role.Button
             K_FIELD     -> Role.Input
@@ -154,7 +154,7 @@ extend Window {
             K_ROOT      -> Role.Window
             K_DIALOG    -> Role.Dialog
             K_LAZY      -> if lazies.get(
-                arena.props[Int(e)],
+                arena.props(e),
             ).columns > 1 then Role.Grid else Role.List
             K_LAZY_ITEM -> Role.ListItem
             K_CONTROL   -> self.controlRole(e)
@@ -162,7 +162,7 @@ extend Window {
         }
     }
 
-    internal fun labelOf(e: u32): String? {
+    internal fun labelOf(e: Element): String? {
         if arena.has(e, F_HAS_OVERRIDE) {
             let o = overrides[e]
             if o != null and o.label != null {
@@ -173,27 +173,27 @@ extend Window {
         if m != null and m.label != null {
             return m.label
         }
-        return match arena.kind[Int(e)] {
-            K_BUTTON  -> buttons.get(arena.props[Int(e)]).label
-            K_FIELD   -> fields.get(arena.props[Int(e)]).label
-            K_CHECK   -> checks.get(arena.props[Int(e)]).label
-            K_TEXT    -> texts.get(arena.props[Int(e)]).text
-            K_DIALOG  -> dialogs.get(arena.props[Int(e)]).title
-            K_CONTROL -> controls.get(arena.props[Int(e)]).label
+        return match arena.kind(e) {
+            K_BUTTON  -> buttons.get(arena.props(e)).label
+            K_FIELD   -> fields.get(arena.props(e)).label
+            K_CHECK   -> checks.get(arena.props(e)).label
+            K_TEXT    -> texts.get(arena.props(e)).text
+            K_DIALOG  -> dialogs.get(arena.props(e)).title
+            K_CONTROL -> controls.get(arena.props(e)).label
             else      -> null
         }
     }
 
-    internal fun textOf(e: u32): String? = match arena.kind[Int(e)] {
+    internal fun textOf(e: Element): String? = match arena.kind(e) {
         K_CONTROL -> {
-            let p = controls.get(arena.props[Int(e)])
+            let p = controls.get(arena.props(e))
             let c = p.choice?.peek() ?? -1
             if p.style == C_LINK or p.style == C_TAB or p.style == C_MENU_ITEM or p.style == C_NAV_ITEM or p.style == C_CHIP or p.style == C_BADGE or p.style == C_TABLE_HEAD then p.label else if p.style == C_SELECT and c >= 0 and c < p.options.count then p.options[c] else if p.style == C_DATE and not p.hint.isEmpty then p.hint else null
         }
-        K_TEXT    -> texts.get(arena.props[Int(e)]).text
-        K_BUTTON  -> buttons.get(arena.props[Int(e)]).label
+        K_TEXT    -> texts.get(arena.props(e)).text
+        K_BUTTON  -> buttons.get(arena.props(e)).label
         K_FIELD   -> {
-            let p = fields.get(arena.props[Int(e)])
+            let p = fields.get(arena.props(e))
             if p.secure then null else p.value.peek()
         }
         else      -> null
@@ -201,15 +201,15 @@ extend Window {
 
     // ---- the effective properties: declared, then rules, then overrides ----
 
-    internal fun declaredEnabled(e: u32): Bool = match arena.kind[Int(e)] {
-        K_BUTTON  -> buttons.get(arena.props[Int(e)]).enabled
-        K_FIELD   -> fields.get(arena.props[Int(e)]).enabled
-        K_CHECK   -> checks.get(arena.props[Int(e)]).enabled
-        K_CONTROL -> controls.get(arena.props[Int(e)]).enabled
+    internal fun declaredEnabled(e: Element): Bool = match arena.kind(e) {
+        K_BUTTON  -> buttons.get(arena.props(e)).enabled
+        K_FIELD   -> fields.get(arena.props(e)).enabled
+        K_CHECK   -> checks.get(arena.props(e)).enabled
+        K_CONTROL -> controls.get(arena.props(e)).enabled
         else      -> true
     }
 
-    internal fun layered(e: u32): Override? {
+    internal fun layered(e: Element): Override? {
         var out: Override? = null
         if not rules.isEmpty {
             for r in rules {
@@ -237,7 +237,7 @@ extend Window {
         return out
     }
 
-    internal fun isEnabled(e: u32): Bool {
+    internal fun isEnabled(e: Element): Bool {
         let o = layered(e)
         if o != null and o.enabled != null {
             return o.enabled ?? true
@@ -245,7 +245,7 @@ extend Window {
         return declaredEnabled(e)
     }
 
-    internal fun isHidden(e: u32): Bool {
+    internal fun isHidden(e: Element): Bool {
         if rules.isEmpty and not arena.has(e, F_HAS_OVERRIDE) {
             return false
         }
@@ -253,23 +253,23 @@ extend Window {
         return o != null and o.hidden == true
     }
 
-    internal fun insideIdentity(e: u32, within: u64): Bool {
+    internal fun insideIdentity(e: Element, within: u64): Bool {
         if within == 0 {
             return true
         }
-        var c = arena.parent[Int(e)]
+        var c: Element = arena.parent(e)
         while c != 0 {
-            if arena.identity[Int(c)] == within {
+            if arena.identity(c) == within {
                 return true
             }
-            c = arena.parent[Int(c)]
+            c = arena.parent(c)
         }
         return false
     }
 
     // ---- matching ----
 
-    internal fun matches(e: u32, f: Finder): Bool {
+    internal fun matches(e: Element, f: Finder): Bool {
         for c in f.conds {
             if not matchOne(e, c) {
                 return false
@@ -278,7 +278,7 @@ extend Window {
         return true
     }
 
-    internal fun matchOne(e: u32, c: Cond): Bool = match c {
+    internal fun matchOne(e: Element, c: Cond): Bool = match c {
         Id(name)          -> ids[name] == e
         RoleIs(r)         -> roleOf(e) == r
         Label(t)          -> labelOf(e) == t
@@ -290,19 +290,19 @@ extend Window {
         }
         View(name)        -> isViewRoot(e, name) or isBuiltin(e, name)
         Inside(outer)     -> {
-            var p = arena.parent[Int(e)]
+            var p: Element = arena.parent(e)
             var found = false
             while p != 0 {
                 if matches(p, outer) {
                     found = true
                     break
                 }
-                p = arena.parent[Int(p)]
+                p = arena.parent(p)
             }
             found
         }
         Containing(inner) -> findIn(e, inner).count > 0
-        Kind(k)           -> arena.kind[Int(e)] == k
+        Kind(k)           -> arena.kind(e) == k
         Tooltip(t)        -> tooltipOf(e) == t
     }
 
@@ -310,21 +310,21 @@ extend Window {
     // into its parent.
     // Whether `e` is the root of the built-in component `name` (a
     // `@Component`), by its kind, its style or the name it carries.
-    internal fun isBuiltin(e: u32, name: String): Bool {
-        let kind = arena.kind[Int(e)]
+    internal fun isBuiltin(e: Element, name: String): Bool {
+        let kind = arena.kind(e)
         let m = modsOf(e)
         let tagged = if m == null then "" else m.component
         if tagged != "" {
             return tagged == name
         }
-        let style: Int = if kind == K_CONTROL then Int(controls.get(arena.props[Int(e)]).style) else -1
+        let style: Int = if kind == K_CONTROL then Int(controls.get(arena.props(e)).style) else -1
         return match name {
             "Text"        -> kind == K_TEXT
             "Button"      -> kind == K_BUTTON
             "Checkbox"    -> kind == K_CHECK
-            "TextField"   -> kind == K_FIELD and not fields.get(arena.props[Int(e)]).multiline and not fields.get(arena.props[Int(e)]).secure
-            "TextArea"    -> kind == K_FIELD and fields.get(arena.props[Int(e)]).multiline
-            "SecureField" -> kind == K_FIELD and fields.get(arena.props[Int(e)]).secure
+            "TextField"   -> kind == K_FIELD and not fields.get(arena.props(e)).multiline and not fields.get(arena.props(e)).secure
+            "TextArea"    -> kind == K_FIELD and fields.get(arena.props(e)).multiline
+            "SecureField" -> kind == K_FIELD and fields.get(arena.props(e)).secure
             "Row"         -> kind == K_ROW
             "Column"      -> kind == K_COLUMN
             "Stack"       -> kind == K_STACK
@@ -343,7 +343,7 @@ extend Window {
             "MenuItem"    -> style == Int(C_MENU_ITEM)
             "DatePicker"  -> style == Int(C_DATE)
             "Chip"        -> style == Int(C_CHIP)
-            "IconButton"  -> style == Int(C_ICON_BUTTON) and not controls.get(arena.props[Int(e)]).flagged
+            "IconButton"  -> style == Int(C_ICON_BUTTON) and not controls.get(arena.props(e)).flagged
             "Divider"     -> style == Int(C_DIVIDER_LINE)
             "Badge"       -> style == Int(C_BADGE)
             "Avatar"      -> style == Int(C_AVATAR)
@@ -355,40 +355,31 @@ extend Window {
         }
     }
 
-    internal fun isViewRoot(e: u32, name: String): Bool {
-        let s = arena.scope[Int(e)]
+    internal fun isViewRoot(e: Element, name: String): Bool {
+        let s = arena.scope(e)
         let sc = scopes[Int(s)] ?? return false
         if sc.name != name and not sc.name.endsWith(".$name") {
             return false
         }
-        return arena.parent[Int(e)] == sc.parentEl
+        return arena.parent(e) == sc.parentEl
     }
 
     // Every element below `root` that `f` matches, in tree order.
-    internal fun findIn(root: u32, f: Finder): List<u32> {
-        var out: List<u32> = []
-        var stack: List<u32> = []
-        var c = arena.lastChild(root)
-        while c != 0 {
-            stack.add(c)
-            c = arena.prevSibling(c)
-        }
-        while not stack.isEmpty {
-            let e = stack[stack.count - 1]
-            stack.removeLast()
+    internal fun findIn(root: Element, f: Finder): List<Element> {
+        var out: List<Element> = []
+        var stack: List<Element> = []
+        arena.addLastFirst(root, &stack)
+        while true {
+            let e = stack.removeLast() ?? break
             if matches(e, f) {
                 out.add(e)
             }
-            var k = arena.lastChild(e)
-            while k != 0 {
-                stack.add(k)
-                k = arena.prevSibling(k)
-            }
+            arena.addLastFirst(e, &stack)
         }
         return out
     }
 
-    internal fun handle(e: u32): Handle = Handle(self, e, arena.gen[Int(e)], arena.identity[Int(e)])
+    internal fun handle(e: Element): Handle = Handle(self, e, arena.gen(e), arena.identity(e))
 
     /// Every element of the window that `f` finds (30.10), reaching into
     /// lazy containers as far as `reach` says.
@@ -404,14 +395,14 @@ pub fun find(f: Finder, reach: Reach = Reach.Built): Query {
 
 /// A lazy search, evaluated again each time it is used. Acting on it
 /// directly is strict: exactly one element must match.
-pub value Query(window: Window, root: u32, rootGen: u32, finder: Finder, reach: Reach = Reach.Built) : Expectable {
+pub value Query(window: Window, root: Element, rootGen: u32, finder: Finder, reach: Reach = Reach.Built) : Expectable {
     fun expectation(): QueryExpectation = QueryExpectation(self)
 
     pub fun show(): String = "Query($finder)"
 
-    internal fun elements(): List<u32> = reaching(reach)
+    internal fun elements(): List<Element> = reaching(reach)
 
-    internal fun reaching(how: Reach): List<u32> {
+    internal fun reaching(how: Reach): List<Element> {
         if window.busy or window.root == 0 {
             window.frame()
         }
@@ -429,9 +420,9 @@ pub value Query(window: Window, root: u32, rootGen: u32, finder: Finder, reach: 
         return xs
     }
 
-    internal fun evaluate(): List<u32> {
+    internal fun evaluate(): List<Element> {
         var r = if root == 0 then window.root else root
-        if root != 0 and window.arena.gen[Int(root)] != rootGen {
+        if root != 0 and window.arena.gen(root) != rootGen {
             return []
         }
         if r == 0 {
@@ -511,14 +502,14 @@ pub value Query(window: Window, root: u32, rootGen: u32, finder: Finder, reach: 
             return Query(window, 0, 0, Finder([Cond.Id("\u{0}none")]))
         }
         let e = h.index
-        return Query(window, e, window.arena.gen[Int(e)], f, reach)
+        return Query(window, e, window.arena.gen(e), f, reach)
     }
 
     /// One stored entry applied to every match, now and to elements built
     /// later (30.10).
     pub fun rule(f: Finder, enabled: Bool? = null, hidden: Bool? = null, label: String? = null): RuleHandle {
         let h = first()
-        let within: u64 = if h == null then 1 else window.arena.identity[Int(h.index)]
+        let within: u64 = if h == null then 1 else window.arena.identity(h.index)
         return window.addRule(within, f, enabled, hidden, label)
     }
 }
@@ -526,7 +517,7 @@ pub value Query(window: Window, root: u32, rootGen: u32, finder: Finder, reach: 
 /// A handle to one element (30.10): the window, the element's slot and
 /// generation, and the identity it follows. A handle taken by key, id or
 /// `ref` finds its element again when it is built again.
-pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
+pub value Handle(window: Window, index: Element, gen: u32, identity: u64) {
     pub fun show(): String {
         let e = live()
         return if e == 0 then "Handle(gone)" else "Handle(${window.describe(e)})"
@@ -540,7 +531,7 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
         if e == 0 {
             return null
         }
-        var s = window.arena.scope[Int(e)]
+        var s = window.arena.scope(e)
         while s != 0 {
             let sc = window.scopes[Int(s)] ?? return null
             let h = sc.exposed
@@ -557,7 +548,7 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
 
     /// The element now, or `null` while it is not in the tree.
     pub get current: Handle? {
-        if Int(index) < window.arena.gen.count and window.arena.gen[Int(index)] == gen and window.arena.kind[Int(index)] != 0 {
+        if Int(index) <= window.arena.slots and window.arena.gen(index) == gen and window.arena.kind(index) != 0 {
             return self
         }
         if identity == 0 {
@@ -567,7 +558,7 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
         return if found == 0 then null else window.handle(found)
     }
 
-    internal fun live(): u32 {
+    internal fun live(): Element {
         let c = current
         return if c == null then 0 else c.index
     }
@@ -599,7 +590,7 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
         if e == 0 {
             return null
         }
-        let p = window.arena.parent[Int(e)]
+        let p = window.arena.parent(e)
         return if p == 0 then null else window.handle(p)
     }
 
@@ -612,12 +603,12 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
     /// Whether it takes typed text, and whether over several lines.
     pub get editable: Bool {
         let e = live()
-        return e != 0 and window.arena.kind[Int(e)] == K_FIELD
+        return e != 0 and window.arena.kind(e) == K_FIELD
     }
 
     pub get multiline: Bool {
         let e = live()
-        return e != 0 and window.arena.kind[Int(e)] == K_FIELD and window.fields.get(window.arena.props[Int(e)]).multiline
+        return e != 0 and window.arena.kind(e) == K_FIELD and window.fields.get(window.arena.props(e)).multiline
     }
 
     /// The element's box in the window, in dp.
@@ -671,8 +662,8 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
         if e == 0 {
             return null
         }
-        return match window.arena.kind[Int(e)] {
-            K_CHECK   -> window.checks.get(window.arena.props[Int(e)]).value.peek()
+        return match window.arena.kind(e) {
+            K_CHECK   -> window.checks.get(window.arena.props(e)).value.peek()
             K_CONTROL -> window.controlChecked(e)
             else      -> null
         }
@@ -682,14 +673,14 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
     /// `null` for other elements.
     pub get value: f64? {
         let e = live()
-        return if e != 0 and window.arena.kind[Int(e)] == K_CONTROL then window.controlValue(e) else null
+        return if e != 0 and window.arena.kind(e) == K_CONTROL then window.controlValue(e) else null
     }
 
     /// Sets a slider's value, kept in its range and on its steps, as the
     /// person would by dragging it.
     pub fun setValue(v: f64) {
         let e = live()
-        if e != 0 and window.arena.kind[Int(e)] == K_CONTROL and window.isEnabled(e) {
+        if e != 0 and window.arena.kind(e) == K_CONTROL and window.isEnabled(e) {
             window.inWindow { window.setControlValue(e, v) }
         }
     }
@@ -702,8 +693,8 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
             return
         }
         for c in window.descendantsOf(e) {
-            if window.arena.kind[Int(c)] == K_CONTROL {
-                let q = window.controls.get(window.arena.props[Int(c)])
+            if window.arena.kind(c) == K_CONTROL {
+                let q = window.controls.get(window.arena.props(c))
                 if (q.style == C_RADIO or q.style == C_TAB) and q.index == index {
                     window.activate(c)
                     return
@@ -790,11 +781,11 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
     /// it is bound to changes with it.
     pub fun type(text: String) {
         let e = live()
-        if e == 0 or window.arena.kind[Int(e)] != K_FIELD or not window.isEnabled(e) {
+        if e == 0 or window.arena.kind(e) != K_FIELD or not window.isEnabled(e) {
             return
         }
         window.focusElement(e, true)
-        let p = window.fields.get(window.arena.props[Int(e)])
+        let p = window.fields.get(window.arena.props(e))
         let cs = window.synced(p)
         p.caret = cs.count
         p.anchor = cs.count
@@ -805,7 +796,7 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
     /// after it.
     pub fun insert(text: String) {
         let e = live()
-        if e != 0 and window.arena.kind[Int(e)] == K_FIELD {
+        if e != 0 and window.arena.kind(e) == K_FIELD {
             window.insertText(e, text)
         }
     }
@@ -813,10 +804,10 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
     /// The selection of a text field, in characters; a caret when empty.
     pub get selection: TextRange? {
         let e = live()
-        if e == 0 or window.arena.kind[Int(e)] != K_FIELD {
+        if e == 0 or window.arena.kind(e) != K_FIELD {
             return null
         }
-        let p = window.fields.get(window.arena.props[Int(e)])
+        let p = window.fields.get(window.arena.props(e))
         window.synced(p)
         return TextRange(min(p.anchor, p.caret), max(p.anchor, p.caret))
     }
@@ -826,7 +817,7 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
     /// place its candidates and its dictation cursor (iOS `caretRectForPosition:`).
     pub fun caretRect(index: Int): Rect? {
         let e = live()
-        if e == 0 or window.arena.kind[Int(e)] != K_FIELD {
+        if e == 0 or window.arena.kind(e) != K_FIELD {
             return null
         }
         return window.caretRectOf(e, index)
@@ -836,10 +827,10 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
     /// `end`).
     pub fun selectText(start: Int, end: Int) {
         let e = live()
-        if e == 0 or window.arena.kind[Int(e)] != K_FIELD {
+        if e == 0 or window.arena.kind(e) != K_FIELD {
             return
         }
-        let p = window.fields.get(window.arena.props[Int(e)])
+        let p = window.fields.get(window.arena.props(e))
         let cs = window.synced(p)
         p.anchor = clamp(start, 0, cs.count)
         p.caret = clamp(end, 0, cs.count)
@@ -849,16 +840,16 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
     /// Replaces the text of a text field; the bound state changes with it.
     pub fun setText(text: String) {
         let e = live()
-        if e == 0 or window.arena.kind[Int(e)] != K_FIELD {
+        if e == 0 or window.arena.kind(e) != K_FIELD {
             return
         }
-        window.fields.get(window.arena.props[Int(e)]).value.value = text
+        window.fields.get(window.arena.props(e)).value.value = text
     }
 
     /// Searches inside this element.
     pub fun find(f: Finder, reach: Reach = Reach.Built): Query {
         let e = live()
-        return Query(window, if e == 0 then u32(0) else e, if e == 0 then u32(0) else window.arena.gen[Int(e)], f, reach)
+        return Query(window, if e == 0 then u32(0) else e, if e == 0 then u32(0) else window.arena.gen(e), f, reach)
     }
 
     /// The child at `index`, counting from 0.
@@ -867,7 +858,7 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
         if e == 0 {
             return null
         }
-        if window.arena.kind[Int(e)] == K_LAZY {
+        if window.arena.kind(e) == K_LAZY {
             // Built, and scrolled into view, if it is not (30.10).
             let item = window.reachLazy(e, index)
             return if item == 0 then null else window.handle(item)
@@ -880,10 +871,10 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
     /// into view if it is not. Without an index by key this is a scan.
     pub fun itemByKey<K: Hash>(key: K): Handle? {
         let e = live()
-        if e == 0 or window.arena.kind[Int(e)] != K_LAZY {
+        if e == 0 or window.arena.kind(e) != K_LAZY {
             return null
         }
-        let p = window.lazies.get(window.arena.props[Int(e)])
+        let p = window.lazies.get(window.arena.props(e))
         let want = bitsOf(key.hash())
         for i in 0..<p.count {
             if p.keyAt(i) == want {
@@ -905,7 +896,7 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
     /// Scrolls a lazy container until item `index` is in view.
     pub fun scrollTo(index: Int) {
         let e = live()
-        if e != 0 and window.arena.kind[Int(e)] == K_LAZY {
+        if e != 0 and window.arena.kind(e) == K_LAZY {
             window.reachLazy(e, index)
         }
     }
@@ -923,7 +914,7 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
             if lz == 0 or column < 0 {
                 return null
             }
-            let p = window.lazies.get(window.arena.props[Int(lz)])
+            let p = window.lazies.get(window.arena.props(lz))
             if p.columns < 2 or column >= p.columns {
                 return null
             }
@@ -941,16 +932,9 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
 }
 
 extend Window {
-    internal fun byIdentity(id: u64): u32 {
-        for i in 1..<arena.identity.count {
-            if arena.identity[i] == id and arena.kind[i] != 0 {
-                return u32(i)
-            }
-        }
-        return 0
-    }
+    internal fun byIdentity(id: u64): Element = arena.withIdentity(id)
 
-    internal fun describe(e: u32): String {
+    internal fun describe(e: Element): String {
         let r = roleOf(e)
         let l = labelOf(e)
         return if l == null then r.name else "${r.name} \"$l\""
@@ -973,23 +957,23 @@ extend Window {
     }
 
     // The grid an element is, or the grid its role says it is.
-    internal fun gridOf(e: u32): u32 {
-        if arena.kind[Int(e)] == K_GRID {
+    internal fun gridOf(e: Element): Element {
+        if arena.kind(e) == K_GRID {
             return e
         }
-        var k = arena.first[Int(e)]
+        var k: Element = arena.first(e)
         while k != 0 {
             let g = gridOf(k)
             if g != 0 {
                 return g
             }
-            k = arena.next[Int(k)]
+            k = arena.next(k)
         }
         return 0
     }
 
-    internal fun gridCell(g: u32, row: Int, column: Int): u32 {
-        let p = grids.get(arena.props[Int(g)])
+    internal fun gridCell(g: Element, row: Int, column: Int): Element {
+        let p = grids.get(arena.props(g))
         for k in layoutKids(g) {
             let r = p.cellRow[k] ?? -1
             let c = p.cellColumn[k] ?? -1
