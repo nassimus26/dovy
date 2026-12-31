@@ -6,7 +6,8 @@
 //! `y[i] = a * x[i] + y[i]` calls `set`, which makes the list its block's
 //! only user before each write, a call the optimizer cannot move out of
 //! the loop. When a loop uses a list variable only through `get`, `set`,
-//! `store` and `count`, and as the list of a `Simd.load`, nothing in the
+//! `store`, `storePartial` and `count`, and as the list of a `Simd.load`
+//! or `Simd.loadPartial`, nothing in the
 //! loop can share or resize the list: it is made unique and its count read
 //! once, before the loop, and each `set` or `store`
 //! inside is a checked store.
@@ -41,10 +42,11 @@ impl FnLower<'_, '_> {
             let ok = |f: &hir::FuncDef, _: &[(usize, ExprId)]| {
                 let list = matches!(f.kind, FuncKind::Method { adt, .. } if Some(adt) == self.l.hir.list);
                 let name = f.name.rsplit('.').next().unwrap_or("");
-                if list && matches!(name, "set" | "store") && is_intrinsic(f) {
+                if list && matches!(name, "set" | "store" | "storePartial") && is_intrinsic(f) {
                     wrote.set(true);
                 }
-                (list && matches!(name, "get" | "set" | "count" | "store" | "__prefetch") || f.name == "Simd.load")
+                (list && matches!(name, "get" | "set" | "count" | "store" | "storePartial" | "__prefetch")
+                    || matches!(f.name.as_str(), "Simd.load" | "Simd.loadPartial"))
                     && is_intrinsic(f)
             };
             let used = parts.iter().all(|p| hir::uses::only(self.l.hir, self.body, *p, y, false, &ok));
@@ -100,13 +102,18 @@ impl FnLower<'_, '_> {
         let ExprKind::Local(y) = self.body.expr(r).kind else { return None };
         let block = self.in_place_block(y)?;
         let f = self.l.hir.func(func);
-        let vector = f.name.rsplit('.').next() == Some("store");
-        if !(vector || f.name.rsplit('.').next() == Some("set")) || args.len() != 2 {
+        let name = f.name.rsplit('.').next();
+        let partial = name == Some("storePartial");
+        let vector = partial || name == Some("store");
+        if !(vector || name == Some("set")) || args.len() != 2 {
             return None;
         }
         let n = self.list_counts.get(&y).cloned()?;
         let elem = self.l.list_elem(self.ty(r))?;
         let (index, value) = (args.iter().find(|a| a.0 == 0)?.1, args.iter().find(|a| a.0 == 1)?.1);
+        if partial {
+            return Some(self.store_part_in_place(block, n, index, value));
+        }
         if vector {
             return Some(self.store_in_place(e, block, n, index, value));
         }
@@ -132,7 +139,8 @@ impl FnLower<'_, '_> {
     pub(super) fn load_in_place(&mut self, e: ExprId) -> Option<Val> {
         let ExprKind::Call { func, receiver: None, ref args, .. } = self.body.expr(e).kind else { return None };
         let f = self.l.hir.func(func);
-        if args.len() != 2 || f.name != "Simd.load" {
+        let partial = f.name == "Simd.loadPartial";
+        if args.len() != 2 || !(partial || f.name == "Simd.load") {
             return None;
         }
         let (list, start) = (args.iter().find(|a| a.0 == 0)?.1, args.iter().find(|a| a.0 == 1)?.1);
@@ -142,6 +150,9 @@ impl FnLower<'_, '_> {
         let start = self.expr(start);
         let start = self.op(start, MTy::I64);
         let start = self.compute(MTy::I64, crate::Rvalue::Use(start));
+        if partial {
+            return self.load_part_in_place(e, block, n, start);
+        }
         self.vector_in_place(e, block, n, start)
     }
 

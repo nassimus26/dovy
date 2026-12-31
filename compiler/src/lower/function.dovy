@@ -418,6 +418,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     pub var cellLocals: Map<Int, Bool> = [:]
     // The lists the loops around write in place.
     pub var inPlace: List<InPlace> = []
+    // While `beginInPlace` looks at a loop: a partial vector read or
+    // store of the list counts as in place too.
+    pub var partLanes: Bool = false
     // For generated code: where what asked for it is written, or -1.
     pub var fixedAt: Int = -1
     pub var fixedEnd: Int = -1
