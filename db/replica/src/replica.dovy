@@ -189,7 +189,7 @@ pub shared class ReplicatedDatabase(
         progress.close()
         // From now on a commit here is refused: it must never reach the
         // local engine without the group's agreement.
-        database.commitThrough { txn -> Err(stopped()) }
+        database.commitThrough { _ -> Err(stopped()) }
         service.close()
         feed.close()
         applier.close()

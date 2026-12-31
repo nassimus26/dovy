@@ -20,10 +20,8 @@
 // `dovy db migrate|status|validate|baseline|repair|undo --url ...` runs the
 // same code against a database from the command line.
 
-import fs
 import sql
 import sql.{Database, Driver, DbError, DbErrorKind, SqlValue, Rows}
-import config
 
 
 // A row of the history table.

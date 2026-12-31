@@ -529,7 +529,7 @@ test "an aggregate folded from the stored bytes is the one of the rows a scan gi
         t.commit().must()
         let table = Table("f${key + 1}", wide, Storage.Rows, key = key)
         let bounds = [Datum.Null, Datum.I(-61), Datum.I(-3), Datum.I(0), Datum.I(50), Datum.I(179), Datum.F(2.5), Datum.S("a")]
-        for round in 0..<400 {
+        for _ in 0..<400 {
             var ranges = List<Range>()
             for _ in 0..<next(4) {
                 let c = if next(2) == 0 { 0 } else { next(5) }

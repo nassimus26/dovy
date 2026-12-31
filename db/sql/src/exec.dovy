@@ -874,7 +874,7 @@ internal fun foldable(e: Expr, tbl: Table, alias: String, groupBy: List<Int>, st
             }
             return true
         }
-        Expr.Col(t, n) -> {
+        Expr.Col(t, _) -> {
             let c = columnOf(e, tbl, alias)
             if c != null {
                 return groupBy.contains(c)

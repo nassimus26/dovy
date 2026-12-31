@@ -349,7 +349,7 @@ test "compaction keeps the versions an open snapshot reads" {
     _ = db.flush().must()
     _ = db.compact().must()
     var versions = 0
-    for e in db.tables[0].range(b("x"), b("y")).ok() ?? List<Entry>() {
+    for _ in db.tables[0].range(b("x"), b("y")).ok() ?? List<Entry>() {
         versions += 1
     }
     assert versions == 1

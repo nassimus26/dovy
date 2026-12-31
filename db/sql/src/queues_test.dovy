@@ -3,7 +3,6 @@
 
 // Job queues through SQL.
 
-import dovydb.*
 
 fun cells(s: Session, sql: String): List<String> {
     let rows = q(s, sql)

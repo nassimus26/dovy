@@ -4,7 +4,6 @@
 // Rows kept by their key whose key changes and comes back, sequences at
 // their end, and the key that `on conflict` names.
 
-import dovydb.*
 
 test "a row whose key left and came back is deleted for good" {
     let db = open("moved_back")

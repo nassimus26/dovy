@@ -1536,7 +1536,7 @@ pub fun decodeBase64(text: String): Bytes? {
         bits += 6
         if bits >= 8 {
             bits -= 8
-            out.add(u8((acc >> bits) & 255))
+            out.add(u8.wrapping(acc >> bits))
         }
     }
     return Bytes.of(out)

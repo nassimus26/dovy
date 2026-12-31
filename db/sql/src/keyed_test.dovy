@@ -5,7 +5,6 @@
 // whole number column, whose value is where the row is.
 
 import dovydb.*
-import sync.*
 
 fun keyOfTable(s: Session, name: String): Int {
     let t = s.db.beginTxn(Isolation.ReadCommitted)

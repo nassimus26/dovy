@@ -5,7 +5,6 @@
 // the ordinary way leaves, which one inside `begin` takes.
 
 import dovydb.*
-import sync.*
 
 fun stepped(s: Session, sql: String, params: List<Datum> = []): String {
     let r = match parse(sql).ok() ?? fail("does not parse: $sql") {
