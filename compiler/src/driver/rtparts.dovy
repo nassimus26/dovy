@@ -70,6 +70,8 @@ internal const RUNTIME_PARTS: List<String> = [
     "dovy_rt_monitor_enter_order fiber",
     "dovy_rt_monitor_exit_pair fiber",
     "dovy_rt_monitor_enter fiber",
+    "dovy_rt_short_enter fiber",
+    "dovy_rt_short_exit fiber",
     "dovy_rt_monitor_exit fiber",
     "dovy_rt_once_begin fiber",
     "dovy_rt_once_done fiber",

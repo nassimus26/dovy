@@ -108,6 +108,8 @@ pub enum RuntimeFn {
     Sleep
     MonitorEnter
     MonitorExit
+    ShortEnter
+    ShortExit
     MonitorWait
     MonitorRewait
     MonitorEnterPair
@@ -278,6 +280,8 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.Sleep -> "dovy_rt_sleep"
     RuntimeFn.MonitorEnter -> "dovy_rt_monitor_enter"
     RuntimeFn.MonitorExit -> "dovy_rt_monitor_exit"
+    RuntimeFn.ShortEnter -> "dovy_rt_short_enter"
+    RuntimeFn.ShortExit -> "dovy_rt_short_exit"
     RuntimeFn.MonitorWait -> "dovy_rt_monitor_wait"
     RuntimeFn.MonitorRewait -> "dovy_rt_monitor_rewait"
     RuntimeFn.MonitorEnterPair -> "dovy_rt_monitor_enter_pair"
@@ -446,6 +450,8 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_sleep"] = RuntimeFn.Sleep
     out["dovy_rt_monitor_enter"] = RuntimeFn.MonitorEnter
     out["dovy_rt_monitor_exit"] = RuntimeFn.MonitorExit
+    out["dovy_rt_short_enter"] = RuntimeFn.ShortEnter
+    out["dovy_rt_short_exit"] = RuntimeFn.ShortExit
     out["dovy_rt_monitor_wait"] = RuntimeFn.MonitorWait
     out["dovy_rt_monitor_rewait"] = RuntimeFn.MonitorRewait
     out["dovy_rt_monitor_enter_pair"] = RuntimeFn.MonitorEnterPair
@@ -623,6 +629,8 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_sleep"] = signature([MTy.I64], null)
     out["dovy_rt_monitor_enter"] = signature([MTy.Ptr], null)
     out["dovy_rt_monitor_exit"] = signature([MTy.Ptr], null)
+    out["dovy_rt_short_enter"] = signature([MTy.Ptr], null)
+    out["dovy_rt_short_exit"] = signature([MTy.Ptr], null)
     out["dovy_rt_monitor_wait"] = signature([MTy.Ptr, MTy.I64], null)
     out["dovy_rt_monitor_rewait"] = signature([MTy.Ptr, MTy.I64], null)
     out["dovy_rt_monitor_enter_pair"] = signature([MTy.Ptr, MTy.Ptr], null)

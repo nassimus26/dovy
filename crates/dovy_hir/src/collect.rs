@@ -2912,8 +2912,17 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
 
 /// The prelude's shared classes that give the items they are sent to other
 /// fibers, with the ones they keep them in.
-const HANDS_ITEMS: [&str; 7] =
-    ["Channel", "Broadcast", "BroadcastSubs", "SubBuffer", "Signal", "SignalState", "SignalView"];
+const HANDS_ITEMS: [&str; 9] = [
+    "Channel",
+    "ChannelItems",
+    "ChannelWaits",
+    "Broadcast",
+    "BroadcastSubs",
+    "SubBuffer",
+    "Signal",
+    "SignalState",
+    "SignalView",
+];
 
 /// The fields of a `shared class` must be safe to share, and its `var`
 /// fields are reached only through its methods, which hold its lock
