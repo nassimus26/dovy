@@ -601,6 +601,7 @@ fun main() {
 <tr><td><code>timeout(d)</code></td><td><code>Seq&lt;T, Join&lt;E, Timeout&gt;&gt;</code>: fail with <code>Timeout</code> if no element arrives in time</td></tr>
 <tr><td><code>Seq.retrying(policy) { makeSource() }</code></td><td>Retry a source made by a factory, with the policies of <a href="24-conveniences.html#247-caching-scheduling-and-resilience">chapter 24</a></td></tr>
 </table></div>
+<p>Each of these pulls its upstream in a task, so the elements, and what the functions before the stage use, must be shareable, and the upstream is not used again by the fiber that gave it (<a href="11-concurrency.html#115-what-may-cross-fibers">11.5</a>).</p>
 <p>A failure in any stage cancels the other stages and reaches the consumer as an <code>Err</code> of the sequence's error type (28.6).</p>
 <p><strong>Errors in a stream loop.</strong> An <code>Err</code> of a <code>Seq&lt;T, E&gt;</code> ends it: <code>for x in seq? { }</code> leaves at the first one, like <code>?</code> in a sequential loop (<a href="08-control-flow.html#83-loops">8.3</a>), and the stages are cancelled.</p>
 <p>When an element's error must not end the stream (Dart's <code>cancelOnError: false</code>), the error is part of the element instead: a <code>Seq&lt;Result&lt;T, F&gt;&gt;</code> (from <code>mapConcurrent(n) { tryIt(it) }</code>) carries every element's outcome, and the loop matches each one.</p>
