@@ -21,9 +21,6 @@ type Table = Int where it in -1..4294967295
 // where a sum could overflow, and `Font.u16` checks that it is in the file.
 type Spot = Int where it in -1..1099511627776
 
-// The bytes of a value record: two for each bit of its format.
-type ValueSize = Int where it in 0..32
-
 // Where a subtable of a lookup starts.
 type Subtable = Int where it in -1..68719476736
 
@@ -157,16 +154,19 @@ pub shared class Font(pub name: String, data: Bytes) {
     // The numbers at `at`, which fail outside the file. What two or four
     // bytes can hold is checked here, once for all: `Bytes` does not say it.
     @Suppress("unproved-condition")
+    @Inline
     @NoAlloc
     @NoSuspend
     fun u16(at: Int): U16 = data.readU16(at, bigEndian = true)
 
     @Suppress("unproved-condition")
+    @Inline
     @NoAlloc
     @NoSuspend
     fun i16(at: Int): I16 = data.readI16(at, bigEndian = true)
 
     @Suppress("unproved-condition")
+    @Inline
     @NoAlloc
     @NoSuspend
     fun u32(at: Int): U32 = data.readU32(at, bigEndian = true)
@@ -624,7 +624,7 @@ pub shared class Font(pub name: String, data: Bytes) {
         var hi = n - 1
         if format == 1 {
             while lo <= hi {
-                let mid = lo + (hi - lo) / 2
+                let mid = (lo + hi) / 2
                 let v = u16(at + 4 + mid * 2)
                 if v == g {
                     return mid
@@ -638,7 +638,7 @@ pub shared class Font(pub name: String, data: Bytes) {
             return -1
         }
         while lo <= hi {
-            let mid = lo + (hi - lo) / 2
+            let mid = (lo + hi) / 2
             let rec = at + 4 + mid * 6
             let start = u16(rec)
             let end = u16(rec + 2)
@@ -668,7 +668,7 @@ pub shared class Font(pub name: String, data: Bytes) {
         var lo = 0
         var hi = n - 1
         while lo <= hi {
-            let mid = lo + (hi - lo) / 2
+            let mid = (lo + hi) / 2
             let rec = at + 4 + mid * 6
             let start = u16(rec)
             let end = u16(rec + 2)
@@ -684,16 +684,14 @@ pub shared class Font(pub name: String, data: Bytes) {
     }
 
     // The size of a value record of `format`, and the x advance in it.
-    fun valueSize(format: U16): ValueSize {
+    fun valueSize(format: U16): Int {
         var n = 0
-        for bit in 0..<16 {
-            let rest = format >> bit
-            if rest == 0 {
-                break
-            }
-            n += (rest & 1) * 2
+        var f: Int = format
+        while f != 0 {
+            n += f & 1
+            f = f >> 1
         }
-        return min(n, 32)
+        return n * 2
     }
 
     fun xAdvance(at: Int, format: U16): Int {
@@ -857,7 +855,7 @@ pub shared class Font(pub name: String, data: Bytes) {
             var lo = 0
             var hi = n - 1
             while lo <= hi {
-                let mid = lo + (hi - lo) / 2
+                let mid = (lo + hi) / 2
                 let at = set + 2 + mid * rec
                 let g = u16(at)
                 if g == right {
@@ -899,7 +897,7 @@ pub shared class Font(pub name: String, data: Bytes) {
                 var hi = pairs - 1
                 let key = left * 65536 + right
                 while lo <= hi {
-                    let mid = lo + (hi - lo) / 2
+                    let mid = (lo + hi) / 2
                     let at = sub + 14 + mid * 6
                     let k = u32(at)
                     if k == key {
