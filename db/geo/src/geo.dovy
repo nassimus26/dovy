@@ -251,17 +251,15 @@ internal fun coverBox(box: GeoBox): List<(Int, Int)> {
 // counting the crossings of a ray, in degrees as on a flat map.
 pub fun insidePolygon(p: GeoPoint, ring: List<GeoPoint>): Bool {
     var inside = false
-    var j = ring.count - 1
-    for i in 0..<ring.count {
-        let a = ring[i]
-        let b = ring[j]
+    var b = ring.last ?? return false
+    for a in ring {
         if (a.lat > p.lat) != (b.lat > p.lat) {
             let x = (b.lng - a.lng) * (p.lat - a.lat) / (b.lat - a.lat) + a.lng
             if p.lng < x {
                 inside = not inside
             }
         }
-        j = i
+        b = a
     }
     return inside
 }

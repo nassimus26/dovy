@@ -356,10 +356,12 @@ internal class Side(internal let dim: Int, internal let parts: List<Geometry>) {
     }
 
     internal fun path(points: List<Position>, left: Bool) {
-        for (i, p) in points.indexed() {
+        for p in points {
             _ = vertices.add(p)
-            if i > 0 and points[i - 1] != p {
-                edges.add(Edge(points[i - 1], p, left))
+        }
+        for i in 1..<points.count {
+            if points[i - 1] != points[i] {
+                edges.add(Edge(points[i - 1], points[i], left))
             }
         }
     }
@@ -395,11 +397,14 @@ internal class Side(internal let dim: Int, internal let parts: List<Geometry>) {
     }
 }
 
+// Three rows of three.
+internal type Cells = List<Int> where it.count == 9
+
 // The dimensionally extended nine-intersection matrix of two geometries,
 // by rows: the inside, border and outside of `a` against those of `b`.
 // -1 where they share nothing, else the dimension of what they share.
 pub class Matrix() {
-    internal var cells: List<Int> = [-1, -1, -1, -1, -1, -1, -1, -1, 2]
+    internal var cells: Cells = [-1, -1, -1, -1, -1, -1, -1, -1, 2]
 
     internal fun raise(row: Int, column: Int, dim: Int) {
         let i = row * 3 + column
@@ -415,13 +420,14 @@ pub class Matrix() {
     // dimension.
     pub fun matches(pattern: String): Bool {
         let want = pattern.bytes()
+        let held: Cells = cells
         for i in 0..<9 {
             let c = Int(want[i])
             let ok = match c {
-                84 | 116 -> cells[i] >= 0
-                70 | 102 -> cells[i] < 0
+                84 | 116 -> held[i] >= 0
+                70 | 102 -> held[i] < 0
                 42 -> true
-                else -> cells[i] == c - 48
+                else -> held[i] == c - 48
             }
             if not ok {
                 return false
@@ -888,14 +894,13 @@ internal fun isConvex(ring: List<Position>): Bool {
 // Fewer positions, none left out farther than `tolerance` from what stays
 // (Douglas and Peucker).
 pub fun simplified(g: Geometry, tolerance: f64): Geometry {
-    fun path(points: List<Position>, least: Int): List<Position> {
+    fun path(points: List<Position>, least: Natural): List<Position> {
         if points.count <= least {
             return points
         }
-        var keep = List<Bool>()
-        for i in 0..<points.count {
-            keep.add(i == 0 or i == points.count - 1)
-        }
+        var keep = points.map { false }
+        keep[0] = true
+        keep[points.count - 1] = true
         var stack = [(0, points.count - 1)]
         while not stack.isEmpty {
             let (from, to) = stack.removeLast() ?? (0, 0)
@@ -915,9 +920,9 @@ pub fun simplified(g: Geometry, tolerance: f64): Geometry {
             }
         }
         var out = List<Position>()
-        for (i, p) in points.indexed() {
+        for i in 0..<points.count {
             if keep[i] {
-                out.add(p)
+                out.add(points[i])
             }
         }
         return out
