@@ -109,12 +109,16 @@ pub fn emit_ir_with(program: &Program, triple: &Triple, options: &Options) -> Re
     }
     let mut m = Module::new(program, triple, options);
     m.globals();
-    for (index, func) in program.functions.iter().enumerate() {
+    for index in dovy_mir::reach::layout(program) {
+        let func = &program.functions[index];
         if m.twice(func, index) {
             FnGen::run(&mut m, func, index as u32, Form::Base)?;
             FnGen::run(&mut m, func, index as u32, Form::Wide)?;
         } else {
             FnGen::run(&mut m, func, index as u32, Form::Only)?;
+            if m.unfolds(func, index as u32) {
+                FnGen::run(&mut m, func, index as u32, Form::Again)?;
+            }
         }
     }
     if options.primary() {
@@ -258,6 +262,10 @@ fn read_in_place(func: &Function) -> Vec<dovy_mir::LocalId> {
     }
     kept
 }
+
+/// The bytes of the largest result that is stored two words at a time
+/// (`FnGen::give`).
+const GIVEN_WHOLE: u32 = 64;
 
 /// The attributes of a call that a Dovy function makes to `symbol` of the C
 /// math library: its result depends on its arguments alone. LLVM may
@@ -662,7 +670,7 @@ impl<'p> Module<'p> {
         }
         let first = m.files.first().copied().unwrap_or(m.no_file);
         m.unit = m.md(format!(
-            "distinct !DICompileUnit(language: DW_LANG_C99, file: !{first}, producer: \"dovy\", isOptimized: true, runtimeVersion: 0, emissionKind: LineTablesOnly)"
+            "distinct !DICompileUnit(language: DW_LANG_C99, file: !{first}, producer: \"dovy\", isOptimized: true, runtimeVersion: 0, emissionKind: LineTablesOnly, nameTableKind: None)"
         ));
         m.sub_ty = m.md("!DISubroutineType(types: !{})".into());
         m.unlikely = m.md("!{!\"branch_weights\", i32 1, i32 2000}".into());
@@ -1020,7 +1028,9 @@ impl<'p> Module<'p> {
     /// variable whose own address goes nowhere stays in a register. A text
     /// held in its own word (2.3), which most of what a program puts
     /// between two numbers is, is one store when the list has room for it:
-    /// the bytes after its last go where nothing is yet.
+    /// the bytes after its last go where nothing is yet. The runtime gets
+    /// a copy of the text's two words, so that one whose own address goes
+    /// nowhere, such as one written in the program, stays in registers.
     fn appending(&mut self, rt: RuntimeFn) -> Option<&'static str> {
         if rt != RuntimeFn::AppendText || dovy_codegen::recorded_build() {
             return None;
@@ -1035,11 +1045,14 @@ impl<'p> Module<'p> {
             format!(
                 "define internal void {name}(ptr %slot, ptr %s, i64 %from, i64 %until) #3 {{\n\
                  entry:\n\
+                 \x20 %own = alloca [16 x i8], align 8\n\
+                 \x20 %word = load i64, ptr %s, align 8\n\
+                 \x20 %sp = getelementptr i8, ptr %s, i64 8\n\
+                 \x20 %size = load i64, ptr %sp, align 8\n\
                  \x20 %old = load ptr, ptr %slot, align 8, !tbaa !{slot}\n\
                  \x20 %null = icmp eq ptr %old, null\n\
                  \x20 br i1 %null, label %slow, label %short\n\
                  short:\n\
-                 \x20 %word = load i64, ptr %s, align 8\n\
                  \x20 %low = and i64 %word, 1\n\
                  \x20 %inline = icmp ne i64 %low, 0\n\
                  \x20 br i1 %inline, label %head, label %slow\n\
@@ -1069,7 +1082,10 @@ impl<'p> Module<'p> {
                  \x20 store i64 %now, ptr %lp, align 8, !tbaa !{len}\n\
                  \x20 ret void\n\
                  slow:\n\
-                 \x20 %new = call ptr @\"dovy_rt_append_text_to\"(ptr %old, ptr %s, i64 %from, i64 %until)\n\
+                 \x20 store i64 %word, ptr %own, align 8\n\
+                 \x20 %op = getelementptr i8, ptr %own, i64 8\n\
+                 \x20 store i64 %size, ptr %op, align 8\n\
+                 \x20 %new = call ptr @\"dovy_rt_append_text_to\"(ptr %old, ptr %own, i64 %from, i64 %until)\n\
                  \x20 store ptr %new, ptr %slot, align 8, !tbaa !{slot}\n\
                  \x20 ret void\n\
                  }}",
@@ -1371,6 +1387,25 @@ impl<'p> Module<'p> {
                 func.blocks.iter().map(|b| b.stmts.len() + 1).sum::<usize>() <= COPY_LIMIT
             }
         }
+    }
+
+    /// Whether the calls `func` makes to itself are compiled in place, once:
+    /// each frame then does the work of two levels, and a function such as
+    /// one that walks a tree makes a third of the calls. For short functions
+    /// with few such calls, whose code stays small.
+    fn unfolds(&self, func: &Function, index: u32) -> bool {
+        let itself =
+            |s: &dovy_mir::Statement| matches!(&s.kind, Stmt::Call { callee: Callee::Func(f), .. } if f.0 == index);
+        let calls = func.blocks.iter().flat_map(|b| &b.stmts).filter(|s| itself(s)).count();
+        !self.small
+            && (1..=UNFOLDED_CALLS).contains(&calls)
+            && func.blocks.iter().map(|b| b.stmts.len() + 1).sum::<usize>() <= UNFOLDED_LENGTH
+            && func.abi == Abi::Dovy
+            && func.inline == dovy_mir::Inline::Default
+            && func.idiom.is_none()
+            && self.is_export(index as usize).is_none()
+            && (self.copies(func, index) || self.part.as_ref().is_none_or(|(fs, _)| fs[index as usize]))
+            && !self.twice(func, index as usize)
     }
 
     /// Whether `func` is compiled twice (see [`wide`]): in a build for any
@@ -1743,13 +1778,20 @@ impl V {
     }
 }
 
-/// Which code of a function is written: the only one, or one of the two of
-/// a function compiled twice (see [`wide`]).
+/// The most calls of itself, and the most statements, terminators included,
+/// of a function whose calls of itself are compiled in place once.
+const UNFOLDED_CALLS: usize = 3;
+const UNFOLDED_LENGTH: usize = 100;
+
+/// Which code of a function is written: the only one, one of the two of
+/// a function compiled twice (see [`wide`]), or the copy that a function
+/// which calls itself has in place of those calls ([`Module::unfolds`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Form {
     Only,
     Base,
     Wide,
+    Again,
 }
 
 struct FnGen<'m, 'p> {
@@ -2115,6 +2157,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
             (false, Some(_)) => "hidden ",
             (false, None) => "internal ",
         };
+        let linkage = if self.form == Form::Again { "internal " } else { linkage };
         let mut params: Vec<String> = Vec::new();
         // The incoming values, for the prologue.
         let mut incoming: Vec<V> = Vec::new();
@@ -2187,6 +2230,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 format!("{}.base", func.symbol)
             }
             None if self.form == Form::Wide => format!("{}.wide", func.symbol),
+            None if self.form == Form::Again => format!("{}.again", func.symbol),
             None => func.symbol.clone(),
         };
         let _ = writeln!(
@@ -2198,6 +2242,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 (_, true) => 6,
                 _ if self.form == Form::Base => 5,
                 _ if self.form == Form::Wide => 10,
+                _ if self.form == Form::Again => 4,
                 (dovy_mir::Inline::Default | dovy_mir::Inline::Lambda, _) => 0,
                 (dovy_mir::Inline::Always, _) => 4,
                 (dovy_mir::Inline::Never, _) => 5,
@@ -2310,9 +2355,16 @@ impl<'m, 'p> FnGen<'m, 'p> {
         for (i, block) in func.blocks.iter().enumerate() {
             self.start(&format!("b{i}"));
             self.counts_called = seldom[i];
-            for s in &block.stmts {
+            let mut stmts = block.stmts.iter().peekable();
+            while let Some(s) = stmts.next() {
                 self.set_loc(s.loc);
                 self.unwind = s.unwind;
+                if let Some(next) = stmts.peek()
+                    && self.two_words(&s.kind, &next.kind)
+                {
+                    stmts.next();
+                    continue;
+                }
                 self.stmt(&s.kind)?;
             }
             self.set_loc(block.term_loc);
@@ -2469,20 +2521,79 @@ impl<'m, 'p> FnGen<'m, 'p> {
         }
     }
 
-    /// `copy` of a result to where the caller asked for it. One of two
-    /// words, such as a `String`, is stored whole: a caller that loads it
-    /// whole would wait until two stores of a word have left the store
-    /// buffer.
+    /// `copy` of a result to where the caller asked for it. One of a few
+    /// words, such as a `String` or an enum that may hold one, is stored two
+    /// words at a time, as the caller mostly loads it: it would wait until
+    /// two stores of a word have left the store buffer. A larger one that
+    /// holds no reference is numbers, such as a vector, which stay in the
+    /// registers they are in.
     fn give(&mut self, dst: &str, src: &str, t: MTy) {
-        if self.m.program.size_of(t) != 16 {
+        let size = self.m.program.size_of(t);
+        let mixed = match t {
+            MTy::Agg(l) => size == 16 || !self.m.program.layout(l).refs.is_empty(),
+            _ => false,
+        };
+        if !mixed || !(16..=GIVEN_WHOLE).contains(&size) || !size.is_multiple_of(8) {
             return self.copy(dst, src, t);
         }
-        let first = self.ins(format!("load i64, ptr {src}, align 8"));
-        let next = self.ins(format!("getelementptr inbounds i8, ptr {src}, i64 8"));
-        let second = self.ins(format!("load i64, ptr {next}, align 8"));
-        let half = self.ins(format!("insertelement <2 x i64> poison, i64 {first}, i32 0"));
-        let whole = self.ins(format!("insertelement <2 x i64> {half}, i64 {second}, i32 1"));
-        self.emit(format!("store <2 x i64> {whole}, ptr {dst}, align 8"));
+        let mut at = 0;
+        while at < size {
+            let (from, to) = (self.word_at(src, at), self.word_at(dst, at));
+            let first = self.ins(format!("load i64, ptr {from}, align 8"));
+            at += 8;
+            if at == size {
+                self.emit(format!("store i64 {first}, ptr {to}, align 8"));
+                break;
+            }
+            let next = self.word_at(src, at);
+            at += 8;
+            let second = self.ins(format!("load i64, ptr {next}, align 8"));
+            let half = self.ins(format!("insertelement <2 x i64> poison, i64 {first}, i32 0"));
+            let whole = self.ins(format!("insertelement <2 x i64> {half}, i64 {second}, i32 1"));
+            self.emit(format!("store <2 x i64> {whole}, ptr {to}, align 8"));
+        }
+    }
+
+    /// The address `at` bytes from `base`.
+    fn word_at(&mut self, base: &str, at: u32) -> String {
+        if at == 0 { base.to_string() } else { self.ins(format!("getelementptr inbounds i8, ptr {base}, i64 {at}")) }
+    }
+
+    /// Two statements that make a text written in the program: a copy of both
+    /// its words from the program's data, which is one store in memory, for
+    /// the reason of [`Self::give`]. LLVM splits the copy into the words
+    /// where the local stays in registers. False when they are not that.
+    /// Numbers side by side are read one by one, so they are written so.
+    fn two_words(&mut self, a: &Stmt, b: &Stmt) -> bool {
+        let (Stmt::Assign(p, Rvalue::Use(Operand::Const(x))), Stmt::Assign(q, Rvalue::Use(Operand::Const(y)))) = (a, b)
+        else {
+            return false;
+        };
+        let Base::Local(l) = p.base else { return false };
+        if self.m.program.ptr_bytes != 8
+            || self.func.locals[l.0 as usize] != MTy::Agg(dovy_mir::STRING)
+            || q.base != p.base
+            || (p.offset, q.offset) != (0, 8)
+        {
+            return false;
+        }
+        let bits = |c: &Const| match *c {
+            Const::Int(v, _) => Some((v.to_string(), format!("i64 {v}"))),
+            Const::DataAt(d, off) => {
+                let d = format!("@.d{}", d.0);
+                Some((format!("{}+{off}", &d[1..]), format!("ptr getelementptr (i8, ptr {d}, i64 {off})")))
+            }
+            _ => None,
+        };
+        let (Some((x, first)), Some((y, second))) = (bits(x), bits(y)) else { return false };
+        let words = format!("@\".w.{x}.{y}\"");
+        let (one, two) = (&first[..3], &second[..3]);
+        let line =
+            format!("{words} = private unnamed_addr constant {{ {one}, {two} }} {{ {first}, {second} }}, align 16");
+        self.m.declare(&words, line);
+        let at = self.addr(*p);
+        self.emit(format!("call void @llvm.memmove.p0.p0.i64(ptr {at}, ptr {words}, i64 16, i1 false)"));
+        true
     }
 
     /// A stack slot for a C struct, at least 16 bytes and a multiple of 8,
@@ -2812,6 +2923,8 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 let params = func.params.iter().map(|l| ty(func.locals[l.0 as usize])).collect();
                 if self.form == Form::Wide && self.m.dot_wide(func) {
                     (sym(&format!("{}.wide", func.symbol)), Some(params))
+                } else if self.form == Form::Only && f.0 == self.index && self.m.unfolds(func, self.index) {
+                    (sym(&format!("{}.again", func.symbol)), Some(params))
                 } else {
                     (sym(&func.symbol), Some(params))
                 }
@@ -2884,13 +2997,22 @@ impl<'m, 'p> FnGen<'m, 'p> {
     }
 
     /// The parameters as the function is defined with them: what it reads
-    /// where the caller has it, nothing changes meanwhile.
+    /// where the caller has it, nothing changes meanwhile; and the storage
+    /// of the caller that it changes is there from start to end, up to the
+    /// last reference in it. A loop then reads the lists of `self` once,
+    /// before it starts, where nothing in it writes to them.
     fn param_text(&self, params: &[String]) -> Vec<String> {
         let (func, mut out) = (self.func, params.to_vec());
+        let first = usize::from(func.ret.is_some_and(MTy::is_agg));
+        for (i, p) in func.params.iter().enumerate() {
+            if let Some(last) = func.by_ref.get(p).and_then(|slots| slots.iter().map(|s| s.offset).max()) {
+                let size = last + self.m.program.ptr_bytes;
+                out[first + i] = params[first + i].replacen("ptr", &format!("ptr dereferenceable({size})"), 1);
+            }
+        }
         if !read_in_place(func).is_empty() {
             return out;
         }
-        let first = usize::from(func.ret.is_some_and(MTy::is_agg));
         for (i, _) in self.m.lent[self.index as usize].iter().enumerate().filter(|(_, l)| **l) {
             let size = self.m.program.size_of(func.locals[func.params[i].0 as usize]).max(1);
             out[first + i] =

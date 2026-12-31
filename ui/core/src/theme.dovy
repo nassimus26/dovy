@@ -176,9 +176,9 @@ pub fun ErrorBoundary(
 ) {
     let w = win()
     let e = w.emit(K_BOX, modifier, site)
-    let p = w.lines.find(w.arena.props[Int(e)])
+    let p = w.lines.find(w.arena.props(e))
     if p == null {
-        w.arena.props[Int(e)] = w.lines.put(LineProps(0, Align.Start, 0))
+        w.arena.setProps(e, w.lines.put(LineProps(0, Align.Start, 0)))
     }
     w.open(e)
     let mark = w.boundaryMark()
@@ -211,7 +211,7 @@ extend Window {
         BoundaryMark(composing, cursorStack.count, keyStack, lazyDepth, tracker.readers.count, tracker.frozen, ordinals, ambients)
 
     // Unwinds what the failed content left open, and empties the boundary.
-    internal fun restoreBoundary(m: BoundaryMark, e: u32) {
+    internal fun restoreBoundary(m: BoundaryMark, e: Element) {
         composing = m.composing
         while cursorStack.count > m.stack {
             cursorStack.removeLast()

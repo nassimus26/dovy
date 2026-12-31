@@ -76,89 +76,35 @@ pub fn of_a_system(program: &Program) -> Vec<(Vec<FuncId>, String)> {
 }
 
 pub fn reach(program: &Program) -> Reach {
+    reach_from(program, roots(program))
+}
+
+/// [`reach`], from the functions `roots`.
+pub fn reach_from(program: &Program, from: impl Iterator<Item = FuncId>) -> Reach {
     let mut parent: HashMap<FuncId, Option<FuncId>> = HashMap::new();
     let mut runtime = HashMap::new();
     let mut foreigns = HashMap::new();
     let mut type_infos = HashSet::new();
     let mut queue = VecDeque::new();
-    let roots = program.entry.into_iter().chain(program.exports.iter().map(|e| e.func));
-    for r in roots {
+    for r in from {
         if parent.insert(r, None).is_none() {
             queue.push_back(r);
         }
     }
     while let Some(f) = queue.pop_front() {
         let mut found: Vec<FuncId> = Vec::new();
-        let mut foreign = |id: crate::ForeignId| {
-            foreigns.entry(program.foreigns[id.0 as usize].symbol.clone()).or_insert(f);
-        };
-        let mut operand = |o: &Operand, found: &mut Vec<FuncId>| {
-            if let Operand::Const(c) = o {
-                match c {
-                    Const::FuncAddr(g) => found.push(*g),
-                    Const::ForeignAddr(id) => foreign(*id),
-                    Const::VTable(v) => found.extend(program.vtables[v.0 as usize].funcs.iter().copied()),
-                    Const::TypeInfo(t) => {
-                        type_infos.insert(*t);
-                        let info = &program.type_infos[t.0 as usize];
-                        found.extend([info.drop, info.trace, info.close].into_iter().flatten());
-                        for e in &info.methods {
-                            match e {
-                                crate::TableEntry::Func(g) => found.push(*g),
-                                crate::TableEntry::VTable(v) => {
-                                    found.extend(program.vtables[v.0 as usize].funcs.iter().copied())
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                }
+        named_in(program, f, &mut |n| match n {
+            Named::Func(g) => found.push(g),
+            Named::Runtime(symbol) => {
+                runtime.entry(symbol).or_insert(f);
             }
-        };
-        let mut called = Vec::new();
-        for block in &program.functions[f.0 as usize].blocks {
-            for s in &block.stmts {
-                match &s.kind {
-                    Stmt::Assign(_, rv) => match rv {
-                        Rvalue::Use(o) | Rvalue::Splat(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => {
-                            operand(o, &mut found)
-                        }
-                        Rvalue::Bin(_, _, a, b, _) | Rvalue::Offset(a, b, _) => {
-                            operand(a, &mut found);
-                            operand(b, &mut found);
-                        }
-                        Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c) => {
-                            operand(a, &mut found);
-                            operand(b, &mut found);
-                            operand(c, &mut found);
-                        }
-                    },
-                    Stmt::Copy { .. } => {}
-                    Stmt::Call { callee, args, .. } => {
-                        match callee {
-                            Callee::Func(g) => found.push(*g),
-                            Callee::Runtime(r) => {
-                                runtime.entry(r.symbol()).or_insert(f);
-                            }
-                            Callee::Foreign(id) => {
-                                let symbol = program.foreigns[id.0 as usize].symbol.clone();
-                                called.push((symbol, f));
-                            }
-                            _ => {}
-                        }
-                        for a in args {
-                            operand(a, &mut found);
-                        }
-                    }
-                }
+            Named::Foreign(id) => {
+                foreigns.entry(program.foreigns[id.0 as usize].symbol.clone()).or_insert(f);
             }
-            if let crate::Terminator::Branch { cond, .. } = &block.term {
-                operand(cond, &mut found);
+            Named::Type(t) => {
+                type_infos.insert(t);
             }
-        }
-        for (symbol, f) in called {
-            foreigns.entry(symbol).or_insert(f);
-        }
+        });
         for g in found {
             if let std::collections::hash_map::Entry::Vacant(e) = parent.entry(g) {
                 e.insert(Some(f));
@@ -167,4 +113,104 @@ pub fn reach(program: &Program) -> Reach {
         }
     }
     Reach { parent, runtime, foreigns, type_infos }
+}
+
+/// The program's functions in the order their code is laid out: each one
+/// followed by those it names, in the order it names them, from the entry
+/// points on, then what nothing names. What runs together lies together, so
+/// a program that uses a part of its code reads that part of its file.
+pub fn layout(program: &Program) -> Vec<usize> {
+    let n = program.functions.len();
+    let mut seen = vec![false; n];
+    let mut order = Vec::with_capacity(n);
+    let mut stack: Vec<usize> = Vec::new();
+    let firsts: Vec<usize> = roots(program).map(|f| f.0 as usize).chain(0..n).collect();
+    for first in firsts {
+        stack.push(first);
+        while let Some(f) = stack.pop() {
+            if std::mem::replace(&mut seen[f], true) {
+                continue;
+            }
+            order.push(f);
+            let from = stack.len();
+            named_in(program, FuncId(f as u32), &mut |n| {
+                if let Named::Func(g) = n
+                    && !seen[g.0 as usize]
+                {
+                    stack.push(g.0 as usize);
+                }
+            });
+            stack[from..].reverse();
+        }
+    }
+    order
+}
+
+/// The entry points: `main`, then the exported functions.
+fn roots(program: &Program) -> impl Iterator<Item = FuncId> {
+    program.entry.into_iter().chain(program.exports.iter().map(|e| e.func))
+}
+
+/// What the code of a function names.
+enum Named {
+    Func(FuncId),
+    Runtime(&'static str),
+    Foreign(crate::ForeignId),
+    Type(TypeInfoId),
+}
+
+/// Everything the code of `f` names, in order: what it calls, and what the
+/// constants it uses hold.
+fn named_in(program: &Program, f: FuncId, out: &mut dyn FnMut(Named)) {
+    let operand = |o: &Operand, out: &mut dyn FnMut(Named)| {
+        let table = |v: crate::VTableId, out: &mut dyn FnMut(Named)| {
+            program.vtables[v.0 as usize].funcs.iter().for_each(|g| out(Named::Func(*g)));
+        };
+        let Operand::Const(c) = o else { return };
+        match c {
+            Const::FuncAddr(g) => out(Named::Func(*g)),
+            Const::ForeignAddr(id) => out(Named::Foreign(*id)),
+            Const::VTable(v) => table(*v, out),
+            Const::TypeInfo(t) => {
+                out(Named::Type(*t));
+                let info = &program.type_infos[t.0 as usize];
+                [info.drop, info.trace, info.close].into_iter().flatten().for_each(|g| out(Named::Func(g)));
+                for e in &info.methods {
+                    match e {
+                        crate::TableEntry::Func(g) => out(Named::Func(*g)),
+                        crate::TableEntry::VTable(v) => table(*v, out),
+                    }
+                }
+            }
+            _ => {}
+        }
+    };
+    for block in &program.functions[f.0 as usize].blocks {
+        for s in &block.stmts {
+            match &s.kind {
+                Stmt::Assign(_, rv) => match rv {
+                    Rvalue::Use(o) | Rvalue::Splat(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => {
+                        operand(o, out)
+                    }
+                    Rvalue::Bin(_, _, a, b, _) | Rvalue::Offset(a, b, _) => [a, b].iter().for_each(|o| operand(o, out)),
+                    Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c) => {
+                        [a, b, c].iter().for_each(|o| operand(o, out))
+                    }
+                },
+                Stmt::Copy { .. } => {}
+                Stmt::Call { callee, args, .. } => {
+                    match callee {
+                        Callee::Func(g) => out(Named::Func(*g)),
+                        Callee::Runtime(r) => out(Named::Runtime(r.symbol())),
+                        Callee::Foreign(id) => out(Named::Foreign(*id)),
+                        _ => {}
+                    }
+                    args.iter().for_each(|a| operand(a, out));
+                }
+            }
+        }
+        if let crate::Terminator::Branch { cond, .. } = &block.term {
+            operand(cond, out);
+        }
+    }
 }

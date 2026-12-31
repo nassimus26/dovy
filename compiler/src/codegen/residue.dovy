@@ -83,7 +83,7 @@ fun classify(callee: String, first: Int?): (Kind, String)? {
     if callee == "dovy_rt_alloc" or callee == "dovy_rt_alloc_class" {
         return (Kind.Alloc, "allocation")
     }
-    if callee == "dovy_rt_list_reserve" or callee == "dovy.list.reserve" or callee.startsWith("dovy_rt_append_text") or callee == "dovy.list.append_text" {
+    if callee == "dovy_rt_list_reserve" or callee == "dovy.list.reserve" or callee.startsWith("dovy_rt_append_text") or callee == "dovy_rt_append_int" or callee == "dovy.list.append_text" {
         return (Kind.Alloc, "list growth, which may allocate")
     }
     if callee == "dovy_rt_concat" or callee == "dovy_rt_from_c" or callee.startsWith("dovy_rt_fmt_") {

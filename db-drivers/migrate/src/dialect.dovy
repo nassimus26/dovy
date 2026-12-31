@@ -61,27 +61,21 @@ pub fun dialectFor(d: any Driver): any Dialect = match d.dialect() {
 const ADVISORY_KEY: Int = 1685026425
 
 fun firstText(r: Rows): String {
-    if r.rows.count == 0 or r.rows[0].count == 0 {
-        return ""
-    }
-    return match r.rows[0][0] {
+    let v = r.rows.first?.first ?? return ""
+    return match v {
         SqlValue.Text(t) -> t
         SqlValue.Integer(n) -> "$n"
         SqlValue.Boolean(b) -> "$b"
         SqlValue.Null -> ""
-        else -> r.rows[0][0].show()
+        else -> v.show()
     }
 }
 
 fun columnsFrom(r: Rows): Map<String, List<String>> {
     var out: Map<String, List<String>> = Map()
     for row in r.rows {
-        let t = match row[0] {
-            SqlValue.Text(s) -> s.lower()
-            else -> continue
-        }
-        let c = match row[1] {
-            SqlValue.Text(s) -> s.lower()
+        let (t, c) = match row {
+            [SqlValue.Text(table), SqlValue.Text(column), ..._] -> (table.lower(), column.lower())
             else -> continue
         }
         if t.startsWith("dovy_migrations") {
@@ -244,14 +238,14 @@ pub class LockRow(kind: String, pub staleAfter: Duration = 10min, pub timeout: D
             match d.query("select since from dovy_migrations_lock where id = 1", []) {
                 Ok(r) -> {
                     let since = (firstText(r)).toInt() ?? now
-                    if now - since > staleAfter.nanos {
+                    if now.saturatingSub(since) > staleAfter.nanos {
                         _ = d.execute("delete from dovy_migrations_lock where id = 1 and since = ?", [SqlValue.Integer(since)])
                         continue
                     }
                 }
                 Err(_) -> {}
             }
-            if now - started > timeout.nanos {
+            if now.saturatingSub(started) > timeout.nanos {
                 return Err(DbError(DbErrorKind.Driver, "the migrations' lock (the row of dovy_migrations_lock) was held for longer than $timeout; delete it if no instance is migrating"))
             }
             sleep(wait)
@@ -294,7 +288,7 @@ pub class LockRow(kind: String, pub staleAfter: Duration = 10min, pub timeout: D
             let tables = d.query("select name from sqlite_master where type = 'table' and name not like 'sqlite_%' order by name", [])?
             var out: Map<String, List<String>> = Map()
             for row in tables.rows {
-                let t = match row[0] {
+                let t = match row.first {
                     SqlValue.Text(s) -> s
                     else -> continue
                 }
@@ -359,7 +353,7 @@ fun memoryTables(d: any Driver): Result<Map<String, List<String>>, DbError> {
     let names = d.query("show tables", [])?
     var out: Map<String, List<String>> = Map()
     for row in names.rows {
-        let t = match row[0] {
+        let t = match row.first {
             SqlValue.Text(s) -> s
             else -> continue
         }

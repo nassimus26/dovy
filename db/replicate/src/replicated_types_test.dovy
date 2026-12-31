@@ -6,7 +6,6 @@
 // keeps the copy and reports its health; a changed type replaces the
 // subscription and the copy is made again.
 
-import dovydb.*
 import dovydb_sql.*
 import dovydb_server.{PgServer}
 

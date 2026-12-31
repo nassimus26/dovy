@@ -29,7 +29,7 @@
 
 import check.children
 import check.{Body}
-import check.{E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_NEW, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_RETURN, E_BREAK, E_CONTINUE, E_LIFT, E_NON_NULL, E_IS_NULL, E_CAST, E_ELVIS}
+import check.{E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_NEW, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_RETURN, E_BREAK, E_CONTINUE, E_LIFT, E_NON_NULL, E_IS_NULL, E_CAST, E_ELVIS, E_LIST_LIT}
 import check.{S_LET, S_EXPR, S_USE, S_ASSIGN, S_COMPOUND, B_ADD, B_SUB, B_MUL, B_LT, B_LE, L_INT}
 import hir.{AdtKind, FuncKind, SOURCE_NONE}
 import mir.{BinOp, Callee, Const, MTy, Num, Operand, Place, Rvalue, Stmt, Terminator}
@@ -59,6 +59,16 @@ fun steadyBin(op: Int, a: Steady, b: Steady): Steady {
     return s
 }
 
+// Whether every number written in it is small.
+internal fun smallLiterals(s: Steady): Bool {
+    let a = s.a
+    let b = s.b
+    if a != null and b != null {
+        return smallLiterals(a) and smallLiterals(b)
+    }
+    return s.kind != ST_LIT or (s.value > -SMALL and s.value < SMALL)
+}
+
 fun steadySize(s: Steady): Int {
     let a = s.a
     let b = s.b
@@ -68,7 +78,7 @@ fun steadySize(s: Steady): Int {
     return 1
 }
 
-fun samePath(a: List<Int>, b: List<Int>): Bool {
+internal fun samePath(a: List<Int>, b: List<Int>): Bool {
     if a.count != b.count {
         return false
     }
@@ -198,17 +208,83 @@ const SRC_PATH: Int = 2
 internal class SourceAt(pub kind: Int, pub at: Int, pub path: List<Int>, pub block: Operand, pub count: Operand)
 
 // What the test before the loop computes of an index: what to multiply the
-// variable by, what to add, and the indices to test, when they are not the
-// variable's own ends plus `base`.
-internal class ShiftAt(pub shift: Lin, pub times: Operand?, pub base: Operand?, pub ends: List<Operand>)
+// variable by, what to add, and what to test of an index when it is not
+// the variable plus `base`: the values that must not be below zero, and
+// those that must be below the count.
+internal class ShiftAt(pub shift: Lin, pub times: Operand?, pub base: Operand?, pub least: List<Operand>, pub most: List<Operand>)
+
+// What a loop's test adds up: values below this, either way, of which an
+// index has at most `LARGEST`. Their sum, and a list's count less that
+// sum, are far inside `Int`. (An interval of the sums is cut at the ends
+// of `Int`, which none of them reaches.)
+internal const SMALL: Int = 144115188075855872
+
+// The test before a loop as it is made: what it says so far, and the
+// variables it has read, each tested once.
+internal class Test(pub var ok: Operand) {
+    pub var read: List<ReadAt> = []
+    // All it would ask was proven before a loop around: only what the loop
+    // reads its elements with is computed.
+    pub var trusted: Bool = false
+}
+
+internal class ReadAt(pub e: Steady, pub at: Exact)
+
+// The value of an `Int` before the loop, and where it lies.
+internal class Exact(pub v: Operand, pub lies: Rg)
+
+// A sum of steady values, each so many times, and a number.
+internal class Sum(pub var plus: Int) {
+    pub var parts: List<SoMany> = []
+
+    internal fun add(e: Steady, times: Int) {
+        let a = e.a
+        let b = e.b
+        if e.kind == ST_LIT {
+            plus = addCut(plus, mulCut(times, e.value))
+        } else if a != null and b != null and (e.op == B_ADD or e.op == B_SUB) {
+            add(a, times)
+            add(b, if e.op == B_ADD then times else -times)
+        } else {
+            for p in parts {
+                if steadySame(p.e, e) {
+                    p.times += times
+                    return
+                }
+            }
+            parts.add(SoMany(e, times))
+        }
+    }
+
+    // This sum less another.
+    internal fun less(other: Sum): Sum {
+        let out = Sum(subCut(plus, other.plus))
+        for p in parts {
+            out.parts.add(SoMany(p.e, p.times))
+        }
+        for p in other.parts {
+            out.add(p.e, -p.times)
+        }
+        return out
+    }
+}
+
+internal class SoMany(pub e: Steady, pub var times: Int)
+
+fun isSmall(r: Rg): Bool = r.lo > -SMALL and r.hi < SMALL
+
+// What is left of an interval once a test has said that the value is
+// small.
+fun madeSmall(r: Rg): Rg = Rg(most(r.lo, 1 - SMALL), least(r.hi, SMALL - 1))
+
+// Whether an access is asked for its first index and for its last.
+internal value Need(pub low: Bool, pub high: Bool)
 
 internal class RowSource(pub list: Int, pub e: Int, pub receiver: Int, pub written: Bool, pub index: Operand)
 internal class RowAt(pub list: Int, pub e: Int, pub block: Operand, pub count: Operand)
 internal class ListOk(pub list: Int, pub ok: Bool)
 internal class RowsOf(pub list: Int, pub state: Int)
 internal class Helper(pub body: Body, pub args: List<Arg>)
-internal class Exact(pub v: Operand, pub f: Operand)
-internal class OkCell(pub var op: Operand)
 internal class Begun(pub ok: Operand, pub proven: List<Proven>)
 
 // `while j < end { ..; j += 1 }`, or `while j + width <= end { ..;
@@ -226,9 +302,9 @@ const WIDEST: Int = 1048576
 // At most this many accesses are tested before a loop.
 const MOST: Int = 24
 
-// 2^52 as an `f64`, and its opposite.
-const EXACT_LIMIT: String = "4841369599423283200"
-const EXACT_LOW: String = "14064741636278059008"
+// Half of `SMALL` as an `f64`, and its opposite.
+const HALF_SMALL: String = "4859383997932765184"
+const HALF_SMALL_LOW: String = "14082756034787540992"
 
 // The one expression the body of a function gives back, or -1.
 internal fun single(body: Body): Int {
@@ -423,7 +499,15 @@ extend FnLower {
             return none
         }
         if not parts.continues and counted <= 1 {
-            carryPlan(loopBody0, kept)
+            // The lists the body writes, once for each place that does.
+            var writes: List<Int> = []
+            for c in parts.calls {
+                let to = elementUse(body, c, true)
+                if to != null and to.write and body.exprs[to.list].kind == E_LOCAL {
+                    writes.add(body.exprs[to.list].a)
+                }
+            }
+            carryPlan(loopBody0, kept, writes)
         }
         return kept
     }
@@ -434,8 +518,10 @@ extend FnLower {
     // reads of the element one before the one written (`curr[j - 1]`
     // against `curr[j]`) that come before that statement or in it. In a
     // turn such a read gives what the write stored in the turn before;
-    // the first turn reads the list. The body has no `continue`.
-    fun carryPlan(loopBody0: Int, found: List<Access>) {
+    // the first turn reads the list. The body has no `continue`. A list
+    // also written elsewhere (`written`), `curr[at[j]] = 0`, may have lost
+    // that element since.
+    fun carryPlan(loopBody0: Int, found: List<Access>, written: List<Int>) {
         let bx = body.exprs[loopBody0]
         if bx.kind != E_BLOCK {
             return
@@ -449,8 +535,8 @@ extend FnLower {
                 continue
             }
             var writes = 0
-            for b in found {
-                if b.list == a.list and b.write {
+            for y in written {
+                if y == a.list {
                     writes += 1
                 }
             }
@@ -653,19 +739,24 @@ extend FnLower {
     // without references, only through `get`, `set` and `count`, and its
     // block is known when it writes it. `y` may be passed `inout`: no
     // other code reaches it while this function runs.
-    fun steadyList(y: Int, loopBody0: Int): Bool {
+    internal fun steadyList(y: Int, loopBody0: Int): Bool {
         let def = body.locals[y]
         let elem = l.listElem(localTys[y]) ?? return false
         if l.managed(elem) or l.mty(elem) == null or def.boxed or def.isSelf or cells[y] or locals[y] < 0 {
             return false
         }
         let wrote = Flag(false)
-        if not self.usesOnly(loopBody0, y, true, wrote) {
+        if not self.usesOnly(loopBody0, y, true, wrote) or wrote.swapped {
             return false
         }
         // A list written here was made its block's only user before the
-        // loop (14.5); one only read is whatever it is when the loop starts.
-        return not wrote.set or (self.inPlaceBlock(y) != null and listCounts[y] != null)
+        // loop (14.5), or is once a counted `while` is found to be worth
+        // writing twice (`countedLoop`); one only read is whatever it is
+        // when the loop starts.
+        if not wrote.set or (self.inPlaceBlock(y) != null and listCounts[y] != null) {
+            return true
+        }
+        return (skipLast == loopBody0 and (def.mutable or def.isInout)) or alone.contains(y)
     }
 
     // Whether `e` is code a loop can hold twice: no loop, no lambda and
@@ -700,7 +791,8 @@ extend FnLower {
         if k == E_IF {
             return plainBody(x.a, parts) and plainBody(x.b, parts) and (x.c < 0 or plainBody(x.c, parts))
         }
-        if k == E_BUILTIN or k == E_NEW {
+        // A list too: `v.shuffle([1, 0, 3, 2])` is written with one.
+        if k == E_BUILTIN or k == E_NEW or k == E_LIST_LIT {
             for a in x.items {
                 if not plainBody(a, parts) {
                     return false
@@ -784,7 +876,7 @@ extend FnLower {
     }
 
     // The variable a place expression is in: `p` for `p.x.y`; or -1.
-    fun rootOf(e: Int): Int {
+    internal fun rootOf(e: Int): Int {
         let x = body.exprs[e]
         if x.kind == E_LOCAL {
             return x.a
@@ -881,7 +973,7 @@ extend FnLower {
     // a list's index, nothing `e` computes on the way overflows: its
     // parts are those values, and at most `LARGEST` of them are added to
     // the variable.
-    fun lin(view: View, e: Int, v: Int, lets: List<Int>, depth: Int): Lin? {
+    internal fun lin(view: View, e: Int, v: Int, lets: List<Int>, depth: Int): Lin? {
         let args = view.args
         let x = view.body.exprs[e]
         let t = if args != null then x.ty else ty(e)
@@ -986,7 +1078,7 @@ extend FnLower {
     // Whether nothing changes the variable `x` while the loop over `v`
     // runs: the body, which declares and assigns `lets`, does not, and
     // no other code can reach it.
-    fun unchanged(x: Int, v: Int, lets: List<Int>): Bool {
+    internal fun unchanged(x: Int, v: Int, lets: List<Int>): Bool {
         let def = body.locals[x]
         return x != v and not lets.contains(x) and not (def.boxed or def.isInout or (def.isSelf and selfByRef)) and not cells[x] and locals[x] >= 0
     }
@@ -1041,7 +1133,7 @@ extend FnLower {
     }
 
     // Where the field `path` leads to from the variable `root` is.
-    fun pathPlace(root: Int, path: List<Int>): Place {
+    internal fun pathPlace(root: Int, path: List<Int>): Place {
         var place = varPlace(root) ?? temp(MTy.I64)
         var t = localTys[root]
         for index in path {
@@ -1211,19 +1303,21 @@ extend FnLower {
     // Before the loop over `lo..<hi` (`v` holds `lo`): whether every
     // access of `plan` is in range in every turn, and what the loop
     // without their checks reads them with.
-    internal fun affineBegin(plan: List<Access>, v: Place, hi: Place, inclusive: Bool): Begun {
+    internal fun affineBegin(plan: List<Access>, of: Int, v: Place, hi: Place, hiIn: Rg, inclusive: Bool): Begun {
         let int = Num.Int(64, true)
         let byte = Num.Int(8, false)
         let below = if inclusive then BinOp.Le else BinOp.Lt
         let inside = if inclusive then BinOp.Lt else BinOp.Le
         let st = l.noSite()
-        let ok = OkCell(intOp(1, MTy.I8))
+        let test = Test(intOp(1, MTy.I8))
+        test.trusted = self.trusts(plan)
+        let varIn = intSpan(of)
+        let needs: List<Need> = if test.trusted then [] else needed(plan, varIn)
         // Each list's block and count, each shift's value: computed once.
         var lists: List<SourceAt> = []
         var shifts: List<ShiftAt> = []
         // The variable in the first turn and in the last, once.
         var turns: List<Exact> = []
-        var tested: List<Int> = []
         var proven: List<Proven> = []
         var carries: List<Place> = []
         // Rows first: each `rows[e]` is found once, before the loop. Its
@@ -1241,7 +1335,7 @@ extend FnLower {
         }
         if anyRow {
             let runs = compute(MTy.I8, Rvalue.Bin(below, int, Operand.Copy(v), Operand.Copy(hi), st))
-            ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, runs, st))
+            test.ok = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, test.ok, runs, st))
             var sources: List<RowSource> = []
             for a in plan {
                 if a.row < 0 {
@@ -1254,23 +1348,23 @@ extend FnLower {
                 if seen {
                     continue
                 }
-                let index = exact(tree(a.row), ok).v
+                let index = exact(tree(a.row), test)
                 let outerV = expr(a.receiver)
                 let outer = op(outerV, MTy.Ptr)
                 let n = self.listLen(outer)
                 let zero = intOp(0, MTy.I64)
-                let least = compute(MTy.I8, Rvalue.Bin(BinOp.Ge, int, index, zero, st))
-                ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, least, st))
-                let most = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, int, index, n, st))
-                ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, most, st))
-                sources.add(RowSource(a.list, a.row, a.receiver, a.rowWritten, index))
+                if index.lies.lo < 0 {
+                    holds(Rvalue.Bin(BinOp.Ge, int, index.v, zero, st), test)
+                }
+                holds(Rvalue.Bin(BinOp.Lt, int, index.v, n, st), test)
+                sources.add(RowSource(a.list, a.row, a.receiver, a.rowWritten, index.v))
             }
             result = temp(MTy.I8)
             assign(result, Rvalue.Use(intOp(0, MTy.I8)))
             let ready = newBlock()
             join = newBlock()
-            termTo(Terminator.Branch(ok.op, ready, join), ready)
-            ok.op = intOp(1, MTy.I8)
+            termTo(Terminator.Branch(test.ok, ready, join), ready)
+            test.ok = intOp(1, MTy.I8)
             var unique: List<Int> = []
             for s in sources {
                 if not s.written {
@@ -1306,7 +1400,8 @@ extend FnLower {
             lists.add(SourceAt(SRC_ROW, i, [], rows[i].block, rows[i].count))
             i += 1
         }
-        for a in plan {
+        for (nth, a) in plan.indexed() {
+            let need = if test.trusted then Need(false, false) else needs[nth]
             var kind = SRC_LIST
             var at = a.list
             if a.row >= 0 {
@@ -1343,8 +1438,15 @@ extend FnLower {
                     // Read where it is: the loop does not change it.
                     let held = pathPlace(a.list, a.path)
                     block = compute(MTy.Ptr, Rvalue.Use(Operand.Copy(held)))
-                    let n = self.listLen(block)
-                    count = compute(MTy.I64, Rvalue.Use(n))
+                    // A parameter's count was read when the function
+                    // started.
+                    let read = listCounts[a.list]
+                    if read != null and a.path.isEmpty {
+                        count = read
+                    } else {
+                        let n = self.listLen(block)
+                        count = compute(MTy.I64, Rvalue.Use(n))
+                    }
                 } else {
                     let rv = expr(a.receiver)
                     let p = op(rv, MTy.Ptr)
@@ -1369,72 +1471,84 @@ extend FnLower {
                 let n = sh.times
                 var times: Operand? = null
                 var base: Operand? = null
-                var ends: List<Operand> = []
+                var low: List<Operand> = []
+                var high: List<Operand> = []
                 if n != null {
-                    let by = exact(n, ok)
+                    let by = exact(n, test)
                     times = by.v
-                    if sb != null {
-                        base = exact(sb, ok).v
-                    }
+                    let plus = if sb != null then exact(sb, test) else null
                     if turns.isEmpty {
                         let first = compute(MTy.I64, Rvalue.Use(Operand.Copy(v)))
                         let last = compute(MTy.I64, if inclusive then Rvalue.Use(Operand.Copy(hi)) else Rvalue.Bin(BinOp.SubWrap, int, Operand.Copy(hi), intOp(1, MTy.I64), st))
-                        turns = [small(first, ok), small(last, ok)]
+                        let lastIn = if inclusive then hiIn else Rg(subCut(hiIn.lo, 1), subCut(hiIn.hi, 1))
+                        let firstAt = Exact(first, small(first, varIn, test))
+                        turns = [firstAt, Exact(last, small(last, lastIn, test))]
                     }
-                    let plus = base
+                    var ends: List<Exact> = []
                     for t in turns {
-                        let of = compute(MTy.I64, Rvalue.Bin(BinOp.MulWrap, int, by.v, t.v, st))
-                        let f = compute(MTy.F64, Rvalue.Bin(BinOp.Mul, Num.Float(64), by.f, t.f, st))
-                        belowLimit(f, ok)
-                        ends.add(if plus != null then compute(MTy.I64, Rvalue.Bin(BinOp.AddWrap, int, plus, of, st)) else of)
+                        let of = product(by, t, test)
+                        if plus != null {
+                            base = plus.v
+                            ends.add(Exact(compute(MTy.I64, Rvalue.Bin(BinOp.AddWrap, int, plus.v, of.v, st)), binaryRg(B_ADD, of.lies, plus.lies)))
+                        } else {
+                            ends.add(of)
+                        }
+                    }
+                    // Upward from the first turn to the last, or downward,
+                    // when the sign of `n` is known.
+                    let up = by.lies.lo >= 0
+                    let down = not up and by.lies.hi <= 0
+                    for (k, end) in ends.indexed() {
+                        if (if k == 0 then not down else not up) and end.lies.lo < 0 {
+                            low.add(end.v)
+                        }
+                        if if k == 0 then not up else not down {
+                            high.add(end.v)
+                        }
                     }
                 } else if sb != null {
-                    let at = exact(sb, ok).v
-                    base = at
+                    let at = exact(sb, test)
+                    base = at.v
                     if not sh.hasVar {
-                        ends = [at]
+                        if at.lies.lo < 0 {
+                            low.add(at.v)
+                        }
+                        high.add(at.v)
                     }
                 }
-                shifts.add(ShiftAt(sh, times, base, ends))
+                shifts.add(ShiftAt(sh, times, base, low, high))
                 atShift = shifts.count - 1
             }
             let block = lists[atList].block
             var count = lists[atList].count
             let base = shifts[atShift].base
-            let ends = shifts[atShift].ends
-            let key = (atList * 1000 + atShift) * WIDEST + a.lanes
-            if a.lanes > 0 and not tested.contains(key) {
+            if a.lanes > 0 and need.high {
                 // A vector's first element is as far from the end as it is
                 // long.
                 count = compute(MTy.I64, Rvalue.Bin(BinOp.SubWrap, int, count, intOp(a.lanes - 1, MTy.I64), st))
             }
-            if not tested.contains(key) and not ends.isEmpty {
-                // Every index is between the first and the last, a sum of
-                // two values below 2^52 either way.
-                let zero = intOp(0, MTy.I64)
-                for at in ends {
-                    let low = compute(MTy.I8, Rvalue.Bin(BinOp.Ge, int, at, zero, st))
-                    ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, low, st))
-                    let high = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, int, at, count, st))
-                    ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, high, st))
-                }
-                tested.add(key)
-            } else if not tested.contains(key) {
-                tested.add(key)
+            let zero = intOp(0, MTy.I64)
+            if a.shift.plain() {
                 // `base + lo >= 0` and `base + hi <= count`, written so
-                // that nothing can overflow: `base` is below 2^52 either
-                // way and the count is a list's.
-                let zero = intOp(0, MTy.I64)
-                var least = zero
-                var most = count
-                if base != null {
-                    least = compute(MTy.I64, Rvalue.Bin(BinOp.SubWrap, int, zero, base, st))
-                    most = compute(MTy.I64, Rvalue.Bin(BinOp.SubWrap, int, count, base, st))
+                // that nothing can overflow: `base` is a sum of small
+                // values and the count is a list's.
+                if need.low {
+                    let low = if base != null then compute(MTy.I64, Rvalue.Bin(BinOp.SubWrap, int, zero, base, st)) else zero
+                    holds(Rvalue.Bin(BinOp.Ge, int, Operand.Copy(v), low, st), test)
                 }
-                let low = compute(MTy.I8, Rvalue.Bin(BinOp.Ge, int, Operand.Copy(v), least, st))
-                ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, low, st))
-                let high = compute(MTy.I8, Rvalue.Bin(inside, int, Operand.Copy(hi), most, st))
-                ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, high, st))
+                if need.high {
+                    let high = if base != null then compute(MTy.I64, Rvalue.Bin(BinOp.SubWrap, int, count, base, st)) else count
+                    holds(Rvalue.Bin(inside, int, Operand.Copy(hi), high, st), test)
+                }
+            } else if need.high {
+                // Every index is between the first and the last, sums of
+                // small values.
+                for at in shifts[atShift].least {
+                    holds(Rvalue.Bin(BinOp.Ge, int, at, zero, st), test)
+                }
+                for at in shifts[atShift].most {
+                    holds(Rvalue.Bin(BinOp.Lt, int, at, count, st), test)
+                }
             }
             let list = if a.hasPath then pathTy(a.list, a.path) else localTys[a.list]
             var elem = l.listElem(list) ?? list
@@ -1457,72 +1571,185 @@ extend FnLower {
         // then run for that read to be in range.
         if not carries.isEmpty {
             let runs = compute(MTy.I8, Rvalue.Bin(below, int, Operand.Copy(v), Operand.Copy(hi), st))
-            ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, runs, st))
+            test.ok = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, test.ok, runs, st))
         }
         if staged {
-            assign(result, Rvalue.Use(ok.op))
+            assign(result, Rvalue.Use(test.ok))
             termTo(Terminator.Goto(join), join)
-            ok.op = Operand.Copy(result)
+            test.ok = Operand.Copy(result)
         }
-        return Begun(ok.op, proven)
+        return Begun(test.ok, proven)
     }
 
-    // The value of the steady expression `e`, computed without failing,
-    // as an `Int` and as an `f64`; `ok` is cleared unless the value and
-    // everything it was computed from are below 2^52 either way. Below
-    // that every `f64` here is exact, so the test is exact too, and the
-    // `Int` computed with wrapping operators did not wrap.
-    fun exact(e: Steady, ok: OkCell): Exact {
-        let int = Num.Int(64, true)
-        let float = Num.Float(64)
-        let st = l.noSite()
-        var v = intOp(0, MTy.I64)
-        var f = v
+    fun oneList(a: Access, b: Access): Bool = a.list == b.list
+        and a.hasPath == b.hasPath and samePath(a.path, b.path)
+        and (a.row >= 0) == (b.row >= 0) and (a.row < 0 or alike(a.row, b.row))
+
+    // For each access of `plan`, whether the test before the loop has to
+    // ask that its first index is not below zero and that its last is
+    // below the count. What is known of the loop's variable (`varIn`) and
+    // of the others says some of it; of two indices that follow the
+    // variable, and for the count in one list, the further one says it of
+    // the other.
+    fun needed(plan: List<Access>, varIn: Rg): List<Need> {
+        var out: List<Need> = []
+        for (i, a) in plan.indexed() {
+            if not a.shift.plain() {
+                // Tested once for each list.
+                var before = false
+                for j in 0..<i {
+                    let b = plan[j]
+                    before = before or (oneList(b, a) and shiftSame(b.shift, a.shift) and b.lanes == a.lanes)
+                }
+                out.add(Need(not before, not before))
+                continue
+            }
+            var low = addCut(varIn.lo, ahead(a.shift.base, null).lo) < 0
+            var high = true
+            for (j, b) in plan.indexed() {
+                if i == j or not b.shift.plain() {
+                    continue
+                }
+                // Of two that say the same, the first is asked.
+                let first = if j > i then 1 else 0
+                let apart = ahead(a.shift.base, b.shift.base)
+                low = low and apart.lo < first
+                let further = addCut(negCut(apart.hi), most(b.lanes, 1) - most(a.lanes, 1))
+                high = high and (not oneList(a, b) or further < first)
+            }
+            out.add(Need(low, high))
+        }
+        return out
+    }
+
+    // Where `x - y` lies, two steady values or zero.
+    internal fun ahead(x: Steady?, y: Steady?): Rg {
+        let sum = Sum(0)
+        if x != null {
+            sum.add(x, 1)
+        }
+        if y != null {
+            sum.add(y, -1)
+        }
+        return sumSpan(sum)
+    }
+
+    // Where a sum lies.
+    internal fun sumSpan(sum: Sum): Rg {
+        var out = Rg(sum.plus, sum.plus)
+        for p in sum.parts {
+            out = binaryRg(B_ADD, out, binaryRg(B_MUL, span(p.e), Rg(p.times, p.times)))
+        }
+        return out
+    }
+
+    // Where the steady value `e` lies, once the test before the loop has
+    // said that what it is made of is small.
+    fun span(e: Steady): Rg {
+        let a = e.a
+        let b = e.b
+        if e.kind == ST_LIT {
+            return Rg(e.value, e.value)
+        }
+        if a != null and b != null {
+            let r = binaryRg(e.op, span(a), span(b))
+            return if e.op == B_MUL then madeSmall(r) else r
+        }
+        return madeSmall(if e.path.isEmpty then intSpan(e.root) else ALL)
+    }
+
+    // Where every value of the `Int` variable `x` lies.
+    internal fun intSpan(x: Int): Rg {
+        let a = self.numbersOf() ?? return ALL
+        return a.int(x) ?? ALL
+    }
+
+    // Where the value of the `Int` expression `e` lies.
+    internal fun exprSpan(e: Int): Rg {
+        if not self.plainVars(e) {
+            return ALL
+        }
+        let a = self.numbersOf() ?? return ALL
+        return a.eval(e) ?? ALL
+    }
+
+    // Adds `what` to what the test before a loop asks.
+    internal fun holds(what: Rvalue, test: Test) {
+        if test.trusted {
+            return
+        }
+        let held = compute(MTy.I8, what)
+        test.ok = compute(MTy.I8, Rvalue.Bin(BinOp.And, Num.Int(8, false), test.ok, held, l.noSite()))
+    }
+
+    // The value of the steady expression `e`, computed without failing, and
+    // where it lies. The test fails unless each variable and each product
+    // in it is small (`SMALL`), so that what is computed with wrapping
+    // operators did not wrap; what is known to be small is not tested.
+    internal fun exact(e: Steady, test: Test): Exact {
         let a = e.a
         let b = e.b
         if e.kind == ST_BIN and a != null and b != null {
-            let x = exact(a, ok)
-            let y = exact(b, ok)
-            var wrapping = BinOp.MulWrap
-            var plain = BinOp.Mul
-            if e.op == B_ADD {
-                wrapping = BinOp.AddWrap
-                plain = BinOp.Add
-            } else if e.op == B_SUB {
-                wrapping = BinOp.SubWrap
-                plain = BinOp.Sub
+            let x = exact(a, test)
+            let y = exact(b, test)
+            if e.op != B_ADD and e.op != B_SUB {
+                return product(x, y, test)
             }
-            v = compute(MTy.I64, Rvalue.Bin(wrapping, int, x.v, y.v, st))
-            f = compute(MTy.F64, Rvalue.Bin(plain, float, x.f, y.f, st))
-        } else if e.kind == ST_LIT {
-            v = intOp(e.value, MTy.I64)
-            f = Operand.Const(Const.F64(unsignedText(__f64Bits(f64(e.value)))))
-        } else {
-            let at = pathPlace(e.root, e.path)
-            v = compute(MTy.I64, Rvalue.Use(Operand.Copy(at)))
-            f = compute(MTy.F64, Rvalue.Cast(int, float, v, st))
+            let wrapping = if e.op == B_ADD then BinOp.AddWrap else BinOp.SubWrap
+            return Exact(compute(MTy.I64, Rvalue.Bin(wrapping, Num.Int(64, true), x.v, y.v, l.noSite())), binaryRg(e.op, x.lies, y.lies))
         }
-        belowLimit(f, ok)
-        return Exact(v, f)
+        if e.kind == ST_LIT {
+            let v = intOp(e.value, MTy.I64)
+            return Exact(v, small(v, Rg(e.value, e.value), test))
+        }
+        for r in test.read {
+            if steadySame(r.e, e) {
+                return r.at
+            }
+        }
+        let at = pathPlace(e.root, e.path)
+        let v = compute(MTy.I64, Rvalue.Use(Operand.Copy(at)))
+        let found = Exact(v, small(v, if e.path.isEmpty then intSpan(e.root) else ALL, test))
+        test.read.add(ReadAt(e, found))
+        return found
     }
 
-    // `v` as an `Int` and as an `f64`, `ok` cleared unless it is below
-    // 2^52 either way.
-    fun small(v: Operand, ok: OkCell): Exact {
-        let f = compute(MTy.F64, Rvalue.Cast(Num.Int(64, true), Num.Float(64), v, l.noSite()))
-        belowLimit(f, ok)
-        return Exact(v, f)
-    }
-
-    // Clears `ok` unless `f` is below 2^52 either way.
-    fun belowLimit(f: Operand, ok: OkCell) {
+    // `x * y`, small, as `exact` gives it. Where that is not known, it is
+    // tested on the product of the two as `f64`s, which is within a few
+    // units in the last place of the exact one: below half of `SMALL`, the
+    // exact one is below it.
+    fun product(x: Exact, y: Exact, test: Test): Exact {
+        let int = Num.Int(64, true)
         let float = Num.Float(64)
-        let byte = Num.Int(8, false)
         let st = l.noSite()
-        let below = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, float, f, Operand.Const(Const.F64(EXACT_LIMIT)), st))
-        ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, below, st))
-        let above = compute(MTy.I8, Rvalue.Bin(BinOp.Gt, float, f, Operand.Const(Const.F64(EXACT_LOW)), st))
-        ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, above, st))
+        let v = compute(MTy.I64, Rvalue.Bin(BinOp.MulWrap, int, x.v, y.v, st))
+        let lies = binaryRg(B_MUL, x.lies, y.lies)
+        if isSmall(lies) {
+            return Exact(v, lies)
+        }
+        let a = compute(MTy.F64, Rvalue.Cast(int, float, x.v, st))
+        let b = compute(MTy.F64, Rvalue.Cast(int, float, y.v, st))
+        let f = compute(MTy.F64, Rvalue.Bin(BinOp.Mul, float, a, b, st))
+        if lies.hi >= SMALL {
+            holds(Rvalue.Bin(BinOp.Lt, float, f, Operand.Const(Const.F64(HALF_SMALL)), st), test)
+        }
+        if lies.lo <= -SMALL {
+            holds(Rvalue.Bin(BinOp.Gt, float, f, Operand.Const(Const.F64(HALF_SMALL_LOW)), st), test)
+        }
+        return Exact(v, madeSmall(lies))
+    }
+
+    // Asks that `v`, which lies in `lies`, is small, unless that says so.
+    internal fun small(v: Operand, lies: Rg, test: Test): Rg {
+        if isSmall(lies) or test.trusted {
+            return lies
+        }
+        // One comparison for both ends: from `1 - SMALL` on, or from zero.
+        let from = if lies.lo >= 0 then 0 else SMALL - 1
+        let upTo = if lies.lo >= 0 then SMALL else 2 * SMALL - 1
+        let moved = compute(MTy.I64, Rvalue.Bin(BinOp.AddWrap, Num.Int(64, true), v, intOp(from, MTy.I64), l.noSite()))
+        holds(Rvalue.Bin(BinOp.Lt, Num.Int(64, false), moved, intOp(upTo, MTy.I64), l.noSite()), test)
+        return madeSmall(lies)
     }
 
     // Whether `x` is a `let` that an index proven in range is made with:
@@ -1601,23 +1828,33 @@ extend FnLower {
         let e = op(ev, MTy.I64)
         let last = temp(MTy.I64)
         let wide = c.width >= 0
-        let inside = OkCell(intOp(1, MTy.I8))
+        var lastIn = exprSpan(c.end)
         if wide {
             assign(last, Rvalue.Bin(BinOp.SubWrap, num, e, intOp(c.width - 1, MTy.I64), l.noSite()))
-            small(e, inside)
-            small(Operand.Copy(i), inside)
+            lastIn = binaryRg(B_SUB, lastIn, Rg(c.width - 1, c.width - 1))
         } else {
             assign(last, Rvalue.Use(e))
         }
         let st = site(cond)
-        let begun = affineBegin(c.plan, i, last, false)
-        var ok = begun.ok
-        if wide {
-            ok = compute(MTy.I8, Rvalue.Bin(BinOp.And, Num.Int(8, false), ok, inside.op, l.noSite()))
+        if self.trusts(c.plan) {
+            let outerSkip = skipLast
+            skipLast = loopBody0
+            trustedLoop(c.plan, c.j, i, last, num, st, false, if wide then c.step else 1, loopBody0)
+            skipLast = outerSkip
+            self.endInPlace(restore)
+            return
         }
+        // Where `end` is so low that `last` wrapped, it is above every
+        // count, and the tests, which ask of some index that follows `j`
+        // that `last` is not, send it to the loop as written. Below `last`,
+        // `j` is then far from the end of `Int` too.
+        let none = self.ifATurn(i, last)
+        let begun = affineBegin(c.plan, c.j, i, last, lastIn, false)
+        let ok = begun.ok
         let fast = newBlock()
-        let slow = newBlock()
-        let done = newBlock()
+        let other = newBlock()
+        let slow = if wide then none else other
+        let done = if wide then other else none
         termTo(Terminator.Branch(ok, fast, slow), fast)
         let outerSkip = skipLast
         skipLast = loopBody0

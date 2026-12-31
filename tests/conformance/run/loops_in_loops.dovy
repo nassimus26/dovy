@@ -1,0 +1,247 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spec: 27.4
+// Loops inside a loop whose indices are proven in range once, before the
+// outer one (27.4): the results, the loops without a turn, the lists that
+// are too short for some turn, which fail at that turn after the turns
+// before it, and those that trade places.
+
+fun passes(re: inout List<f64>, w: List<f64>) {
+    let n = re.count
+    var half = 1
+    while half < n {
+        for start in (0..<n).step(2 * half) {
+            var k = 0
+            while k + 4 <= half {
+                let a: Simd<f64, 4> = Simd.load(re, start + k)
+                let b: Simd<f64, 4> = Simd.load(re, start + k + half)
+                let c: Simd<f64, 4> = Simd.load(w, half + k)
+                re.store(start + k, a + b * c)
+                re.store(start + k + half, a - b * c)
+                k += 4
+            }
+            while k < half {
+                let a = re[start + k]
+                let b = re[start + k + half] * w[half + k]
+                re[start + k] = a + b
+                re[start + k + half] = a - b
+                k += 1
+            }
+        }
+        half *= 2
+    }
+}
+
+fun rows(m: Int, n: Int): Int {
+    var prev = List<Int>()
+    var curr = List<Int>()
+    for j in 0..m {
+        prev.add(j)
+        curr.add(0)
+    }
+    for i in 1..n {
+        curr[0] = i
+        for j in 1..m {
+            curr[j] = min(min(prev[j] + 1, curr[j - 1] + 1), prev[j - 1] + (i * j) % 3)
+        }
+        let t = prev
+        prev = curr
+        curr = t
+    }
+    return prev[m]
+}
+
+// What a function did before it failed.
+class Seen {
+    pub var done: Int = 0
+    pub var sum: Int = 0
+}
+
+// The second list may be shorter: the row that goes past its end fails.
+fun unequal(m: Int, n: Int, short: Int, seen: Seen) {
+    var prev = List.generate(m + 1) { it }
+    var curr = List.generate(short) { 0 }
+    for i in 0..<n {
+        for j in 0..<m - 2 + i {
+            curr[j] = prev[j] + i
+            seen.done += 1
+            seen.sum += curr[j]
+        }
+        let t = prev
+        prev = curr
+        curr = t
+    }
+}
+
+fun triangle(n: Int, room: Int, seen: Seen) {
+    var out = List.generate(room) { 0 }
+    for i in 0..<n {
+        for j in 0..<i {
+            out[i + j] = out[i + j] + i * j
+            seen.done += 1
+            seen.sum += out[i + j]
+        }
+    }
+}
+
+// Indices that go down as the outer variable goes up, and below zero.
+fun downward(n: Int, from: Int, seen: Seen) {
+    var out = List.generate(n + 4) { 0 }
+    for i in 0..<n {
+        for j in 0..<4 {
+            out[from - i + j] = out[from - i + j] + 1
+            seen.done += 1
+            seen.sum += out[from - i + j]
+        }
+    }
+}
+
+fun far(base: Int, xs: List<Int>, seen: Seen) {
+    for i in 0..<3 {
+        for j in 0..<3 {
+            seen.sum += xs[base + i + j]
+            seen.done += 1
+        }
+    }
+}
+
+fun trying(what: (Seen) -> Unit): String {
+    let seen = Seen()
+    let r = catchFailure { what(seen) }
+    return "${seen.done} ${seen.sum} ${r is Err}"
+}
+
+// A bound that the loop changes, and a list it makes longer.
+fun moving(): Int {
+    var xs: List<Int> = List.generate(40) { it }
+    var sum = 0
+    var m = 3
+    for i in 0..<5 {
+        for j in 0..<m {
+            sum += xs[i + j]
+        }
+        m += i
+    }
+    var ys: List<Int> = [1, 2, 3]
+    for i in 0..<4 {
+        for j in 0..<ys.count {
+            sum += ys[j] * i
+        }
+        ys.add(i)
+    }
+    return sum
+}
+
+fun turned(n: Int): List<Int> {
+    var xs: List<Int> = List.generate(n) { it }
+    for i in 0..<n / 2 {
+        xs.swap(i, n - 1 - i)
+    }
+    for i in 0..<n {
+        xs[i] = xs[i] * 2
+        xs.swap(i, (i * 3) % n)
+    }
+    return xs
+}
+
+fun outside(xs: inout List<Int>, by: Int) {
+    for i in 0..<xs.count {
+        xs[i] = xs[i] + 1
+        xs.swap(i, i + by)
+    }
+}
+
+// An element that a turn wrote, written again before the next reads it.
+fun again(at: List<Int>): List<Int> {
+    var xs: List<Int> = List.generate(at.count) { 0 }
+    for j in 1..<at.count {
+        xs[j] = xs[j - 1] + 1
+        xs[at[j]] = 100 * j
+    }
+    return xs
+}
+
+// The same in a `while`, counted up and counted down.
+fun againWhile(at: List<Int>): List<Int> {
+    var xs: List<Int> = List.generate(at.count) { 0 }
+    var j = 1
+    while j < at.count {
+        xs[j] = xs[j - 1] + 1
+        xs[at[j]] = 100 * j
+        j += 1
+    }
+    return xs
+}
+
+// With the count read once, before the loop.
+fun againCounted(at: List<Int>): List<Int> {
+    var xs: List<Int> = List.generate(at.count) { 0 }
+    let n = at.count
+    var j = 1
+    while j < n {
+        xs[j] = xs[j - 1] + 1
+        xs[at[j]] = 100 * j
+        j += 1
+    }
+    return xs
+}
+
+fun againDown(at: List<Int>): List<Int> {
+    var xs: List<Int> = List.generate(at.count) { 0 }
+    var j = at.count - 2
+    while j >= 0 {
+        xs[j] = xs[j + 1] + 1
+        xs[at[j]] = 100 * j
+        j -= 1
+    }
+    return xs
+}
+
+// The second write lands on the element the next turn reads, in a list
+// that the caller lent.
+fun againLent(xs: inout List<Int>, by: Int) {
+    var j = 1
+    while j < xs.count {
+        xs[j] = xs[j - 1] + 1
+        xs[(j / by) * by] = 100 * j
+        j += 1
+    }
+}
+
+fun main() {
+    for n in [1, 2, 4, 32] {
+        var re: List<f64> = List.generate(n) { f64(it % 7) - 2.0 }
+        let w: List<f64> = List.generate(n) { 1.0 / f64(it + 1) }
+        passes(&re, w)
+        print("$n ${re[0]} ${re[n - 1]}")
+    }
+    // A table that is too short for the last pass.
+    let re: List<f64> = List.generate(16) { f64(it) }
+    let w: List<f64> = List.generate(12) { 0.5 }
+    let r = catchFailure {
+        var mine = re
+        passes(&mine, w)
+    }
+    print("${r is Err}")
+    print("${rows(12, 9)} ${rows(0, 5)} ${rows(5, 0)} ${rows(1, 1)}")
+    print("${trying { unequal(9, 3, 12, it) }} ${trying { unequal(9, 3, 8, it) }} ${trying { unequal(9, 4, 12, it) }} ${trying { unequal(2, 1, 0, it) }}")
+    print("${trying { triangle(6, 10, it) }} ${trying { triangle(6, 9, it) }} ${trying { triangle(0, 0, it) }} ${trying { triangle(1, 0, it) }}")
+    print("${trying { downward(5, 5, it) }} ${trying { downward(5, 3, it) }} ${trying { downward(5, 6, it) }}")
+    let xs = List.generate(6) { it }
+    print("${trying { far(0, xs, it) }} ${trying { far(1, xs, it) }} ${trying { far(2, xs, it) }} ${trying { far(-1, xs, it) }} ${trying { far(9223372036854775800, xs, it) }} ${trying { far(-9223372036854775807, xs, it) }}")
+    print("${moving()} ${turned(9)} ${turned(1)} ${turned(0)}")
+    print("${again([0, 0, 2, 0, 4, 0, 6, 0])}")
+    print("${againWhile([0, 0, 2, 0, 4, 0, 6, 0])} ${againWhile([])} ${againWhile([0])}")
+    print("${againCounted([0, 0, 2, 0, 4, 0, 6, 0])}")
+    print("${againDown([7, 1, 2, 7, 4, 7, 6, 0])}")
+    var zs = [0, 0, 0, 0, 0, 0, 0]
+    againLent(&zs, 2)
+    print(zs)
+    againLent(&zs, 1)
+    print(zs)
+    var ys = [1, 2, 3, 4]
+    outside(&ys, 0)
+    print(ys)
+    outside(&ys, -1)
+}

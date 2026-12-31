@@ -116,6 +116,26 @@ internal value HeldTest(
 )
 
 extend BodyCk {
+    // Whether a variable is moved by what branches give, `i += if c then 2
+    // else 1`. What a loop keeps of it can hang on all that the body says: a
+    // reading of its group alone could prove less, or more.
+    internal fun stepsByBranches(): Bool {
+        for x in body.exprs {
+            if x.kind != E_BLOCK {
+                continue
+            }
+            for s in x.stmts {
+                if s.kind == S_COMPOUND and s.b >= 0 {
+                    let v = body.exprs[s.b]
+                    if v.ty.kind == TypeKind.Int and (v.kind == E_IF or v.kind == E_MATCH) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
     // The groups of the body, or null where a call says something of its
     // result, which is then followed whole.
     internal fun nearTests(forWord: Bool = false): Near? {

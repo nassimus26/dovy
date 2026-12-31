@@ -62,6 +62,7 @@ pub mod named;
 mod names;
 pub mod native;
 mod packages;
+mod pulled;
 mod quote;
 mod reflect;
 pub mod replicated;
@@ -478,6 +479,9 @@ pub struct Hir {
     /// What each private function was found to say of its result, place 0,
     /// and of its parameters, from place 1 (32.6).
     pub(crate) inferred: std::collections::HashMap<FuncId, check::prove::Form>,
+    /// Those of them whose body reads the value of a `const`, which another
+    /// build may change.
+    pub(crate) by_const: std::collections::HashSet<FuncId>,
     /// Per extended class: the function that computes its fields for a
     /// subclass's constructor, and the value type that holds them.
     pub parent_inits: std::collections::HashMap<AdtId, (FuncId, AdtId)>,
@@ -835,6 +839,21 @@ impl TyTable {
         }
     }
 
+    /// Whether `ty` names the type parameter `p`.
+    pub fn names(&self, ty: Ty, p: ParamId) -> bool {
+        match ty {
+            Ty::Param(q) => q == p,
+            Ty::Nullable(_) => self.names(self.inner(ty).unwrap(), p),
+            Ty::App(_) => self.adt_of(ty).unwrap().1.iter().any(|a| self.names(*a, p)),
+            Ty::Dyn(_) => self.dyn_of(ty).unwrap().args.iter().any(|a| self.names(*a, p)),
+            Ty::Fn(_) => {
+                let (params, ret) = self.fn_of(ty).unwrap();
+                params.iter().any(|a| self.names(*a, p)) || self.names(ret, p)
+            }
+            _ => false,
+        }
+    }
+
     /// Whether `ty` mentions a type parameter.
     pub fn has_params(&self, ty: Ty) -> bool {
         match ty {
@@ -1004,7 +1023,7 @@ impl Hir {
     /// `shareable`, where the answer needs no type the table lacks: a
     /// copy of the table for each capture of each closure was a tenth of
     /// the time taken to check a small program.
-    fn shareable_at_sight(&self, ty: Ty) -> Option<bool> {
+    pub(crate) fn shareable_at_sight(&self, ty: Ty) -> Option<bool> {
         match ty {
             Ty::Nullable(_) => self.shareable_at_sight(self.tys.inner(ty)?),
             Ty::Dyn(_) => Some(false),
@@ -1020,7 +1039,7 @@ impl Hir {
                 }
                 match def.kind {
                     AdtKind::Class if !def.shared || def.confined => Some(false),
-                    AdtKind::Class if def.trusted || args.is_empty() => Some(true),
+                    AdtKind::Class if def.trusted || (args.is_empty() && !self.given_above(id)) => Some(true),
                     _ => None,
                 }
             }
@@ -1076,7 +1095,7 @@ impl Hir {
                     // `Node`, counted without atomics, to every fiber
                     // (chapter 11.6).
                     AdtKind::Class if !def.shared || def.confined => false,
-                    AdtKind::Class if def.trusted || args.is_empty() => true,
+                    AdtKind::Class if def.trusted || (args.is_empty() && !self.given_above(id)) => true,
                     // A value is copied, so it is safe when what it holds is.
                     _ => {
                         let parts = self.shared_parts(tys, ty).unwrap_or_default();
@@ -1149,10 +1168,37 @@ impl Hir {
             return None;
         }
         let subst: Vec<(ParamId, Ty)> = def.generics.iter().copied().zip(args.iter().copied()).collect();
+        if class {
+            // What it takes from its superclass is asked of that class with
+            // the types it is given: `Named : Store<Node>` holds a `Node`.
+            let own = &def.fields[def.inherited.min(def.fields.len())..];
+            let held: Vec<Ty> = def.parent.iter().copied().chain(own.iter().map(|f| f.ty)).collect();
+            // A parameter that nothing in the class names is kept where the
+            // types do not show it, as `ConcurrentMap` keeps its values in
+            // words of its own: it counts as held.
+            let known = !held.contains(&Ty::Error);
+            let unseen = subst.iter().filter(|(p, _)| known && !held.iter().any(|t| tys.names(*t, *p)));
+            let mut parts: Vec<Ty> = unseen.map(|(_, t)| *t).collect();
+            parts.extend(held.iter().map(|t| tys.subst(*t, &subst)));
+            return Some(parts);
+        }
         let fields = def.fields.iter().chain(def.variants.iter().flat_map(|v| v.fields.iter()));
-        let mut parts = if class { Vec::new() } else { args };
+        let mut parts = args;
         parts.extend(fields.map(|f| tys.subst(f.ty, &subst)));
         Some(parts)
+    }
+
+    /// Whether a superclass of `id` is given types: `Named : Store<Node>`,
+    /// which holds what a `Store<Node>` does.
+    fn given_above(&self, id: AdtId) -> bool {
+        let mut at = self.adt(id).parent;
+        while let Some((up, args)) = at.and_then(|t| self.tys.adt_of(t)) {
+            if !args.is_empty() {
+                return true;
+            }
+            at = self.adt(up).parent;
+        }
+        false
     }
 
     /// `ty` seen as an instance of its ancestor class `owner`: `Base<Int>`
@@ -2982,6 +3028,8 @@ fn after_bodies(cx: &mut collect::Cx, all: &[Parse], diags: &mut Vec<Diagnostic>
     // What generic code hands to other fibers (chapter 11.5).
     if diags.is_empty() {
         sharing::check(&cx.hir, diags);
+    } else {
+        sharing::late(&cx.hir, diags);
     }
     // Ambient values and child modifiers of Dovy-UI (spec 30.11).
     if diags.is_empty() {

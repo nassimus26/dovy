@@ -950,7 +950,7 @@ impl Machine<'_> {
             return Ok(false);
         }
         let drop = self.load(info, MTy::Ptr)?;
-        Ok(drop != 0 && self.p.functions[self.func_of(drop)?.0 as usize].name.starts_with("drop Channel<"))
+        Ok(drop != 0 && self.p.functions[self.func_of(drop)?.0 as usize].name.starts_with("drop ChannelWaits<"))
     }
 
     pub(crate) fn monitor_wait(&mut self, obj: u64, again: bool) -> Result<(), Raise> {

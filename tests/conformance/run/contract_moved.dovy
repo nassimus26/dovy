@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A clause that compares two places and a constant is exact (32.1) wherever
+// the constant is written, up to the ends of `Int` and for every type of
+// number: `at + 8 <= xs.count` does not hold for the largest `at`.
+
+fun after(xs: List<u8>, at: Int): Int
+    requires at + 8 <= xs.count
+{
+    return at
+}
+
+fun before(xs: List<u8>, at: Int): Int
+    requires xs.count > at - 8
+{
+    return at
+}
+
+fun near(a: Int, b: Int): Int
+    requires a - 3 < b
+{
+    return 1
+}
+
+fun apart(a: Int, b: Int): Int
+    requires a != b + 5
+{
+    return 1
+}
+
+fun small(a: i32, b: u8): Int
+    requires a + 100 >= b
+{
+    return Int(a)
+}
+
+fun wide(a: u64, b: Int): Int
+    requires a <= b + 1
+{
+    return b
+}
+
+fun only(a: Int): Int
+    requires a + 9 > 2
+{
+    return a
+}
+
+fun half(xs: List<u8>, at: Int): Int
+    requires at + 1 <= xs.count / 2
+{
+    return at
+}
+
+fun text(s: String, n: Int): Int
+    ensures result + 2 <= s.byteCount
+{
+    return n
+}
+
+fun holds(f: () -> Int): String = if catchFailure(f).ok() != null { "yes" } else { "no" }
+
+fun main() {
+    let most = 9223372036854775807
+    let least = -most - 1
+    let xs: List<u8> = List.generate(10) { u8(it) }
+    for at in [least, -1, 0, 2, 3, most - 8, most - 7, most] {
+        print(
+            "$at ${holds { after(xs, at) }} ${holds { before(xs, at) }} ${holds { after([], at) }} ${holds { half(xs, at) }}",
+        )
+    }
+    for a in [least, least + 2, least + 3, -5, 0, 5, most - 5, most] {
+        for b in [least, least + 5, 0, most - 3, most] {
+            print("$a $b ${holds { near(a, b) }} ${holds { apart(a, b) }}")
+        }
+        print("${holds { only(a) }} ${holds { text("dovy", a) }}")
+    }
+    for a in [i32(-2147483647 - 1), -101, -100, 0, 155, 2147483647] {
+        for b in [u8(0), 1, 255] {
+            print("$a $b ${holds { small(a, b) }}")
+        }
+    }
+    for a in [u64(0), 1, 9223372036854775808, 18446744073709551615] {
+        for b in [least, -1, 0, most] {
+            print("$a $b ${holds { wide(a, b) }}")
+        }
+    }
+}

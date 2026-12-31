@@ -30,7 +30,7 @@ test "the links of pages, and the header" {
     fun rels(page: Int, total: Int): List<String> = pageLinks("/o", page, 10, total).map { "${it.rel} ${it.href}" }
     assert rels(0, 0) == ["self /o?page=0&size=10", "first /o?page=0&size=10", "last /o?page=0&size=10"]
     assert rels(1, 30) == ["self /o?page=1&size=10", "first /o?page=0&size=10", "prev /o?page=0&size=10", "next /o?page=2&size=10", "last /o?page=2&size=10"]
-    assert rels(9, 11)[2] == "prev /o?page=1&size=10"
-    assert pageLinks("/o?q=a", 0, 10, 5)[0].href == "/o?q=a&page=0&size=10"
+    assert rels(9, 11).getOrNull(2) == "prev /o?page=1&size=10"
+    assert pageLinks("/o?q=a", 0, 10, 5).first?.href == "/o?q=a&page=0&size=10"
     assert linkHeader([Link("next", "/o?page=2", title = "a \"b\""), Link("t", "/x{y}", templated = true), Link("last", "/z")]) == "</o?page=2>; rel=\"next\"; title=\"a \\\"b\\\"\", </z>; rel=\"last\""
 }

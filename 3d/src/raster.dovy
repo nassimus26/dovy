@@ -222,6 +222,10 @@ internal fun edgeAt(a: Vec4, b: Vec4, x: f64, y: f64): f64 {
     return -((a.x - b.x) * (y - b.y) - (a.y - b.y) * (x - b.x))
 }
 
+// Where a pixel is in a frame: far below where its colour's place, three
+// times that, could overflow.
+type PixelAt = Int where it in 0..1099511627776
+
 // What every triangle of a frame shares, and its buffers.
 internal class Frame(
     internal let w: Int,
@@ -251,10 +255,11 @@ internal class Frame(
                 let nx = (f64(x) + 0.5) / f64(w) * 2 - 1
                 let d = (inv.point(Vec3(nx, ny, 1)) - inv.point(Vec3(nx, ny, -1))).normalized()
                 let c = env.background(d)
-                let i = y * w + x
-                color[i * 3] = c.x
-                color[i * 3 + 1] = c.y
-                color[i * 3 + 2] = c.z
+                let i: PixelAt = y * w + x
+                let at = i * 3
+                color[at] = c.x
+                color[at + 1] = c.y
+                color[at + 2] = c.z
                 alpha[i] = 1
             }
         }
@@ -264,18 +269,19 @@ internal class Frame(
     // depth from -1 to 1, w its 1/w.
     internal fun screen(c: Vec4): Vec4 = Vec4((c.x / c.w + 1) / 2 * f64(w), (1 - c.y / c.w) / 2 * f64(h), c.z / c.w, 1 / c.w)
 
-    internal fun put(i: Int, c: Vec3, a: f64) {
+    internal fun put(i: PixelAt, c: Vec3, a: f64) {
+        let at = i * 3
         // Source-over: a surface with alpha below 1 lets what is behind
         // it show (drawn earlier; no sorting).
         if a >= 1 {
-            color[i * 3] = c.x
-            color[i * 3 + 1] = c.y
-            color[i * 3 + 2] = c.z
+            color[at] = c.x
+            color[at + 1] = c.y
+            color[at + 2] = c.z
             alpha[i] = 1
         } else {
-            color[i * 3] = c.x * a + color[i * 3] * (1 - a)
-            color[i * 3 + 1] = c.y * a + color[i * 3 + 1] * (1 - a)
-            color[i * 3 + 2] = c.z * a + color[i * 3 + 2] * (1 - a)
+            color[at] = c.x * a + color[at] * (1 - a)
+            color[at + 1] = c.y * a + color[at + 1] * (1 - a)
+            color[at + 2] = c.z * a + color[at + 2] * (1 - a)
             alpha[i] = a + alpha[i] * (1 - a)
         }
     }
@@ -515,10 +521,11 @@ internal fun downsample(f: Frame, s: Int, ow: Int, oh: Int): Image {
             var a = 0.0
             for dy in 0..<s {
                 for dx in 0..<s {
-                    let i = (y * s + dy) * f.w + x * s + dx
-                    r += f.color[i * 3]
-                    g += f.color[i * 3 + 1]
-                    b += f.color[i * 3 + 2]
+                    let i: PixelAt = (y * s + dy) * f.w + x * s + dx
+                    let at = i * 3
+                    r += f.color[at]
+                    g += f.color[at + 1]
+                    b += f.color[at + 2]
                     a += f.alpha[i]
                 }
             }

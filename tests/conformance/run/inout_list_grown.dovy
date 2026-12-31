@@ -1,0 +1,25 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A list given `inout` holds a list that goes on growing in a loop: each
+// keeps what it had.
+
+fun f1(ys0: List<Int>, p: inout List<Int>, k: Int): Int {
+    var ys = ys0
+    for v9 in ys {
+        if k > 0 {
+            ys.add(7)
+        }
+        p = ys
+    }
+    return ys.sum()
+}
+
+fun main() {
+    let xs = [1, 2, 3]
+    var p = [4]
+    print(f1(xs, &p, 2))
+    print(p)
+    print(f1(xs, &p, 0))
+    print("$xs $p")
+}

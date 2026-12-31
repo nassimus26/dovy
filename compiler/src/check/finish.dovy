@@ -45,6 +45,7 @@ pub fun afterBodies(ck: Checker, known: Int, needsMain: Bool): List<BodyError> {
         )
     }
     if known > 0 or found.count > 0 {
+        sayLate(ck, &found)
         return found
     }
     found = unreportedError(ck)
@@ -81,12 +82,26 @@ pub fun afterBodies(ck: Checker, known: Int, needsMain: Bool): List<BodyError> {
     // What generic code hands to other fibers (chapter 11.5).
     if found.count == 0 {
         found = sharedParams(ck)
+    } else {
+        sayLate(ck, &found)
     }
     // Ambient values and child modifiers of Dovy-UI (spec 30.11).
     if found.count == 0 {
         found = viewChecks(ck)
     }
     return found
+}
+
+// What is found unsafe to share only now that every body is checked is
+// said beside the other errors of a program, once (`late` of sharing.rs).
+fun sayLate(ck: Checker, found: inout List<BodyError>) {
+    for e in sharedLate(ck) {
+        let said = ck.errors.any { it.file == e.file and it.start == e.start and it.message == e.message }
+            or found.any { it.file == e.file and it.start == e.start and it.message == e.message }
+        if not said {
+            found.add(e)
+        }
+    }
 }
 
 // A call whose result is dropped, when the function or the type of its

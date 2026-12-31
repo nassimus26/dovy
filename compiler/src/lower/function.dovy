@@ -327,6 +327,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     pub var cells: List<Bool> = []
     // Whether each local borrows what it holds (`findBorrowers`).
     pub var borrowed: List<Bool> = []
+    // Whether nothing but a variable refers to its list, once asked.
+    pub var ownLists: Map<Int, Bool> = [:]
     // The `var` fields this function, or one it calls, may assign, once
     // asked for (`keepsField`).
     internal var written: Written? = null
@@ -351,6 +353,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     pub var forcedUnwind: Int = -1
     // The `use` bindings: per local, the expression that closes it.
     pub var uses: Map<Int, Int> = [:]
+    // The variables of loops whose lists take the blocks that the turn
+    // before left (`rooms.dovy`).
+    internal var rooms: Map<Int, List<Room>> = [:]
     pub var listCounts: Map<Int, Operand> = [:]
     // The strings a loop reads byte by byte, and where the bytes of those
     // that have their value already are (lower/texts.dovy).
@@ -373,6 +378,20 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // The ranges of the elements of the local lists of integers, once
     // asked for.
     pub var rangesMade: Bool = false
+    // The intervals of its `Int` locals, for loops that only fill lists,
+    // once asked for.
+    pub var numbersMade: Bool = false
+    internal var numbers: Analysis? = null
+    // The lists that trade places in a loop around and are each their
+    // block's only user in it, how many there were before each loop, and
+    // while they are looked for the `t` of each trade (lists.dovy).
+    pub var alone: List<Int> = []
+    pub var aloneBefore: List<Int> = []
+    // While a loop is written twice for the loops inside it (nest.dovy),
+    // and in the copy where they are proven in range, their accesses.
+    pub var nested: Bool = false
+    pub var trusted: List<Int> = []
+    pub var tradeTemps: List<Int> = []
     // While the stage-by-stage form of a chain whose fused loop failed
     // is written: no chain is fused, and these expressions, computed
     // before the loop, are not computed again.
@@ -400,6 +419,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // method table.
     pub var retDyn: Type? = null
     pub var dropped: Int = -1
+    // The block, `if` or `match` evaluated next whose value is dropped, and
+    // so that of what it ends with (`unread`).
+    var unreadOne: Int = -1
     pub var growing: Int = -1
     // The lists written in the body that it only reads, once one is asked
     // for (`readOnlyList`).
@@ -792,6 +814,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // temporaries before it joins the others.
     internal fun branchInto(result: Place?, t: Type, e: Int) {
         openTemps()
+        if result == null {
+            unread(e)
+        }
         let v = expr(e)
         branchEnd(result, t, v)
     }
@@ -854,7 +879,22 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             let x = vars.removeLast() ?? fail("lowering: no variable")
             gone.add(x)
         }
-        for x in gone {
+        for (k, x) in gone.indexed() {
+            if rooms[x.local] != null {
+                // What fails on the way finds it still there, and those
+                // before it.
+                scopeStarts.add(vars.count)
+                var i = gone.count - 1
+                while i >= k {
+                    vars.add(gone[i])
+                    i -= 1
+                }
+                self.leaveRooms(x.local)
+                while vars.count > start {
+                    let _ = vars.removeLast()
+                }
+                scopeStarts.removeLast()
+            }
             releaseVar(x.local, x.ty)
         }
         return v
@@ -1008,6 +1048,12 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // Release the temporaries and variables of the scopes from these
     // depths on, for code that leaves them (`return`, `break`, `?`).
     internal fun unwind(fromTemps: Int, fromScopes: Int) {
+        unwindTo(fromTemps, fromScopes, false)
+    }
+
+    // `unwind`, for a `continue` when `again` is true: the loop's next turn
+    // takes the blocks of its lists.
+    internal fun unwindTo(fromTemps: Int, fromScopes: Int, again: Bool) {
         var i = owned.count - 1
         while i >= fromTemps {
             release(at(owned[i].place), owned[i].ty)
@@ -1016,6 +1062,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         let first = if fromScopes < scopeStarts.count then scopeStarts[fromScopes] else vars.count
         i = vars.count - 1
         while i >= first {
+            if again {
+                self.leaveRooms(vars[i].local)
+            }
             releaseVar(vars[i].local, vars[i].ty)
             i -= 1
         }
@@ -1363,6 +1412,20 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
 
     internal fun isTemp(p: Place): Bool = not p.deref and (temps[p.local] ?? false)
 
+    // Whether `v`, the value of `e` in memory, is or is part of a variable
+    // of this function that nothing reassigns: it is there unchanged until
+    // a call that is given it returns, whatever the call changes.
+    internal fun staysPut(v: Val, e: Int): Bool {
+        var root = e
+        while body.exprs[root].kind == E_FIELD {
+            root = body.exprs[root].a
+        }
+        return match v {
+            Val.Mem(p) -> not p.deref and unchangingLocal(root)
+            else       -> false
+        }
+    }
+
     internal fun snapshot(v: Val): Val {
         let p = placeOf(v) ?? return v
         if isTemp(p) {
@@ -1558,10 +1621,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 self.forEach(it[0], it[1], it[2])
                 return Val.None
             }
-            return block(e, x, t)
+            return block(e, x, t, isUnread(e))
         }
         if k == E_IF {
-            return ifExpr(t, x.a, x.b, x.c)
+            return ifExpr(if isUnread(e) then UNIT else t, x.a, x.b, x.c)
         }
         if k == E_WHILE {
             return whileLoop(x)
@@ -1576,7 +1639,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return self.callValue(x.a, x.items, t)
         }
         if k == E_MATCH {
-            return self.matchExpr(t, x)
+            return self.matchExpr(if isUnread(e) then UNIT else t, x)
         }
         if k == E_MATCHES {
             return self.matches(x.a, x.b)
@@ -1614,7 +1677,11 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return self.listLit(x.items, t)
         }
         if k == E_FOR_EACH {
+            let opened = self.openRooms(x.b)
             self.forEach(x.c, x.a, x.b)
+            if opened {
+                self.closeRooms()
+            }
             return Val.None
         }
         if k == E_ASYNC {
@@ -1629,7 +1696,11 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return self.boxVal(v, concrete, t)
         }
         if k == E_FOR_RANGE {
+            let opened = self.openRooms(x.d)
             self.forRange(x.c, x.a, x.b, x.flag, x.d)
+            if opened {
+                self.closeRooms()
+            }
             return Val.None
         }
         if k == E_RETURN {
@@ -1664,7 +1735,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             let out = if x.a > 0 then x.a else 0
             let lp = loops[loops.count - 1 - out]
             waitTasks(lp.scopes)
-            unwind(lp.temps, lp.scopes)
+            unwindTo(lp.temps, lp.scopes, k == E_CONTINUE)
             term(Terminator.Goto(if k == E_BREAK then lp.brk else lp.cont))
             return Val.None
         }
@@ -2094,6 +2165,13 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if vector != null {
             return vector
         }
+        if self.swapInPlace(e) {
+            return Val.None
+        }
+        let inArray = self.arrayInPlace(e)
+        if inArray != null {
+            return inArray
+        }
         let known = self.knownGet(e)
         if known != null {
             return self.getKnown(e, known)
@@ -2125,7 +2203,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return closeScope(Val.None, retTy)
         }
         let direct = body.direct.contains(e)
-        let callee = if isProved(e) then l.withoutCheck(x.a) else self.updateAlone(x.a, x.items)
+        let callee = self.listAlone(if isProved(e) then l.withoutCheck(x.a) else self.updateAlone(x.a, x.items), x.b)
         return callWith(callee, substAll(x.tys), x.b, x.items, x.places, x.more, retTy, direct)
     }
 
@@ -2256,21 +2334,16 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         // variable of this function alone, what the arguments read stays.
         let apart = closed and not hasInout and recvByRef and receiver >= 0 and self.isApart(receiver, exprs)
         var vals = evalArgs(exprs, if (recvByRef or hasInout) and not apart then 2 else 1, closed)
-        if hasInout {
+        if hasInout or path.count > 0 {
             // The callee may change the storage it is given: every other
-            // argument is its own copy.
+            // argument is its own copy, unless nothing can change it.
             var copies: List<Val> = []
-            for v in vals {
-                copies.add(snapshot(v))
+            for k in 0..<vals.count {
+                copies.add(if self.staysPut(vals[k], exprs[k]) then vals[k] else snapshot(vals[k]))
             }
             vals = copies
         }
         if path.count > 0 {
-            var copies: List<Val> = []
-            for v in vals {
-                copies.add(snapshot(v))
-            }
-            vals = copies
             operands[0] = self.pathSlot(path, indices, how) ?? return unported("a list that takes no space")
         }
         var next = 0
@@ -2816,6 +2889,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         loops.add(Loop(cont, brk, owned.count, scopeStarts.count))
         poll()
         openTemps()
+        unread(e)
         expr(e)
         closeTemps()
         loops.removeLast()
@@ -2825,6 +2899,16 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if self.always(x.a, 0) {
             return Val.None
         }
+        let opened = self.openRooms(x.b)
+        let v = turns(x)
+        if opened {
+            self.closeRooms()
+        }
+        return v
+    }
+
+    // The turns of a `while` whose condition may hold.
+    fun turns(x: Expr): Val {
         let plan = self.smallLoop(x.a, x.b)
         if plan != null {
             self.smallWhile(plan, x.a, x.b)
@@ -2859,7 +2943,32 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         self.endInPlace(restore)
     }
 
-    fun block(e: Int, x: Expr, t: Type): Val {
+    // Notes that nothing reads the value of `e`, which is evaluated next: a
+    // method that returns `self` then counts nothing for it.
+    internal fun unread(e: Int) {
+        let x = body.exprs[e]
+        if x.kind == E_CALL and x.b >= 0 {
+            dropped = x.b
+        } else if (x.kind == E_BLOCK and x.a >= 0) or x.kind == E_IF or x.kind == E_MATCH {
+            unreadOne = e
+        }
+    }
+
+    // Whether nothing reads the value of `e`, as `unread` noted.
+    fun isUnread(e: Int): Bool {
+        if unreadOne != e {
+            return false
+        }
+        unreadOne = -1
+        return true
+    }
+
+    fun block(e: Int, x: Expr, t: Type, dropsValue: Bool): Val {
+        let steps = self.stepped(x)
+        if steps != null {
+            self.steppedLoop(steps)
+            return Val.None
+        }
         openScope()
         // The step of a counted `while` is not part of its body.
         let count = if skipLast == e then x.stmts.count - 1 else x.stmts.count
@@ -2885,14 +2994,17 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 openTemps()
                 self.changeElement(change)
                 closeTemps()
-                i += 3
+                i += change.steps.count + 2
             } else {
                 stmt(x.stmts[i])
                 i += 1
             }
         }
         var v = Val.None
-        if x.a >= 0 {
+        if x.a >= 0 and dropsValue {
+            unread(x.a)
+            expr(x.a)
+        } else if x.a >= 0 {
             v = expr(x.a)
         }
         if body.root == e and isEntry() {
@@ -2900,7 +3012,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             // variables.
             push(Stmt.Call(null, rt(RuntimeFn.MainEnd), []))
         }
-        return closeScope(v, t)
+        return closeScope(v, if x.a >= 0 and dropsValue then UNIT else t)
     }
 
     // ------------------------------------------------------------ statements
@@ -2908,7 +3020,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // Whether the statements from `at` on are `let t = a; a = b; b = t`,
     // two variables that trade what they refer to: each reference then
     // only moves, and none is counted. Nothing else reads `t`.
-    fun swaps(stmts: List<HStmt>, at: Int, count: Int): Bool {
+    internal fun swaps(stmts: List<HStmt>, at: Int, count: Int): Bool {
         if at + 3 > count or stmts[at].kind != S_LET or stmts[at + 1].kind != S_ASSIGN or stmts[at + 2].kind != S_ASSIGN {
             return false
         }
@@ -3001,7 +3113,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             if s.b >= 0 {
                 let checked = wrap
                 wrap = wrap or self.provenLet(s.a)
-                v = expr(s.b)
+                let kept = if locals[s.a] >= 0 then self.fromRooms(locals[s.a], s.b, localTys[s.a]) else null
+                v = kept ?? expr(s.b)
                 wrap = checked
             }
             if cells[s.a] {
@@ -3042,12 +3155,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return
         }
         if s.kind == S_EXPR {
-            let x = body.exprs[s.a]
-            if x.kind == E_CALL and x.b >= 0 {
-                dropped = x.b
-            }
+            unread(s.a)
             expr(s.a)
             dropped = -1
+            unreadOne = -1
             return
         }
         if s.kind == S_ASSIGN and body.exprs[s.a].kind == E_LOCAL and self.borrows(body.exprs[s.a].a) {

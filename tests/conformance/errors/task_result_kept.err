@@ -1,0 +1,36 @@
+error: a field of the `shared class` `Slot` must be safe to share, and `Tally?` is not
+  --> task_result_kept.dovy:22:9
+   |
+22 |     var t: Tally? = null
+   |         ^
+   |
+help: use a `shared class`, a value, or a collection of them
+error: `global` is read from any fiber, so its type must be safe to share, and `List<Tally>` is not
+  --> task_result_kept.dovy:29:10
+   |
+29 | lazy let global: List<Tally> = []
+   |          ^^^^^^
+   |
+help: use a value type or a `shared class`
+error: a `shared` function can capture only what is safe to share between fibers, and `t` is a `Tally`
+  --> task_result_kept.dovy:37:21
+   |
+37 |         scope.spawn { t.n += 1 }
+   |                     ^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or pass what it needs as a parameter
+error: a `shared` function can capture only what is safe to share between fibers, and `t` is a `Tally`
+  --> task_result_kept.dovy:42:19
+   |
+42 |         last.keep { t.n += 1 }
+   |                   ^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or pass what it needs as a parameter
+error: an `async` block can use only what is safe to share between fibers, and `items` is a `Channel<Tally>`
+  --> task_result_kept.dovy:45:13
+   |
+45 |     let c = async {
+   |             ^^^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: could not compile `task_result_kept`: 5 errors

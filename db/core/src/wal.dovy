@@ -25,6 +25,7 @@ pub value Change(pub key: Bytes, pub value: Bytes?)
 // point-in-time recovery.
 internal value Commit(internal ts: Int, internal changes: List<Change>, internal wall: Int = 0)
 
+@NoSuspend
 internal fun encodeCommit(c: Commit): Bytes {
     let out = ByteBuffer(capacity = commitSize(c))
     putCommit(out, c)
@@ -33,6 +34,8 @@ internal fun encodeCommit(c: Commit): Bytes {
 
 // About the bytes `putCommit` adds for `c` (varints counted at their
 // longest).
+@NoSuspend
+@NoAlloc
 internal fun commitSize(c: Commit): Int {
     var n = 26
     for ch in c.changes {
@@ -41,6 +44,7 @@ internal fun commitSize(c: Commit): Int {
     return n
 }
 
+@NoSuspend
 internal fun putCommit(out: ByteBuffer, c: Commit) {
     putFixed(out, c.ts, 8)
     putFixed(out, c.wall, 8)
@@ -57,13 +61,14 @@ internal fun putCommit(out: ByteBuffer, c: Commit) {
     }
 }
 
+@NoSuspend
 internal fun decodeCommit(data: Bytes): Commit? {
     let r = Reader(data)
     let ts = r.fixed(8)
     let wall = r.fixed(8)
     let n = r.varint()
     var changes = List<Change>()
-    for i in 0..<n {
+    for _ in 0..<n {
         let kind = r.fixed(1)
         let key = r.take(r.varint())
         let value: Bytes? = if kind == 1 { r.take(r.varint()) } else { null }
@@ -86,19 +91,23 @@ internal fun segmentName(dir: String, n: Int): String {
 // What a segment holds: the records written whole, the bytes they take
 // from the start, and the segment's size. `whole < size` means the last
 // write was torn, or the bytes after `whole` were damaged.
-internal value SegmentScan(internal records: List<Bytes>, internal whole: Int, internal size: Int, internal offsets: List<Int> = [])
+internal value SegmentScan(internal placed: List<PlacedRecord>, internal whole: Int, internal size: Int) {
+    internal get records: List<Bytes> = placed.map { it.bytes }
+}
+
+// A record as written, and the byte of its segment it begins at.
+internal value PlacedRecord(internal bytes: Bytes, internal at: Int)
 
 internal fun scanSegment(path: String): Result<SegmentScan, IoError> {
     let data = fs.readBytes(path)?
-    var out = List<Bytes>()
-    var offsets = List<Int>()
+    var out = List<PlacedRecord>()
     var at = 0
     while at + 8 <= data.count {
         let length = fixedAt(data, at, 4)
         let sum = fixedAt(data, at + 4, 4)
         if length == 0 and sum == 0 {
             if zerosFrom(data, at) {
-                return Ok(SegmentScan(out, at, at, offsets))
+                return Ok(SegmentScan(out, at, at))
             }
             break
         }
@@ -109,15 +118,16 @@ internal fun scanSegment(path: String): Result<SegmentScan, IoError> {
         if crc32c(record) != sum {
             break
         }
-        out.add(record)
-        offsets.add(at)
+        out.add(PlacedRecord(record, at))
         at += 8 + length
     }
-    return Ok(SegmentScan(out, at, data.count, offsets))
+    return Ok(SegmentScan(out, at, data.count))
 }
 
 // Whether every byte of `data` from `at` on is zero: the padding a direct
 // log leaves after its last record.
+@NoSuspend
+@NoAlloc
 internal fun zerosFrom(data: Bytes, at: Int): Bool {
     for i in at..<data.count {
         if data[i] != u8(0) {
@@ -249,6 +259,7 @@ internal class Wal(internal file: File, internal number: Int, internal ring: Key
     // null when there are none. A direct segment is written in whole
     // blocks: the kept tail, the records, then zeros to the end of the
     // last block.
+    @NoSuspend
     internal fun cut(): LogWrite? {
         if held.count == 0 {
             return null
@@ -258,6 +269,7 @@ internal class Wal(internal file: File, internal number: Int, internal ring: Key
         return cutOf(bytes)
     }
 
+    @NoSuspend
     internal fun cutOf(bytes: Bytes): LogWrite {
         if handed.count > 1 {
             _ = handed.removeAt(0)
@@ -283,6 +295,7 @@ internal class Wal(internal file: File, internal number: Int, internal ring: Key
 
     // The last `cut` was not written: its records are held again, before
     // those that came since.
+    @NoSuspend
     internal fun uncut() {
         let c = handed.last ?? return
         _ = handed.removeAt(handed.count - 1)
@@ -320,6 +333,9 @@ internal const FRAME_SEED = 3753373677
 // Apart from `appendCommit`, so that the bytes shared to read them are let
 // go before the header is written over: writing them while shared would
 // copy the buffer.
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun frameSum(out: ByteBuffer): Int = crc32c(out.toBytes(), FRAME_SEED)
 
 internal fun recordAad(segment: Int, offset: Int): Bytes = "wal $segment $offset".bytes()

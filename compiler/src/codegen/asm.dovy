@@ -587,22 +587,64 @@ internal fun writeTraceTable(program: Program, info: DebugInfo, out: inout Table
     }
     let inlinesOff = rowsOff + totalRows * ROW
     let handlersOff = inlinesOff + info.inlined.count * INLINE
-    let namesOff = handlersOff
+    // On ELF, in the place of the handlers: for each section of the code,
+    // which the linker keeps in one piece, its first and its last entry by
+    // address, from which the runtime knows where the code lies without
+    // reading every entry.
+    var ends: List<(Int, Int, Int)> = []
+    if out.distances {
+        for (i, e) in entries.indexed() {
+            let c = e.code
+            if c == null {
+                continue
+            }
+            var known = false
+            for (k, (section, low, high)) in ends.indexed() {
+                if section == c.section {
+                    known = true
+                    let first = entries[low].code
+                    let last = entries[high].code
+                    let l = if first != null and c.start < first.start then i else low
+                    let h = if last != null and c.start + c.size > last.start + last.size then i else high
+                    ends[k] = (section, l, h)
+                }
+            }
+            if not known {
+                ends.add((c.section, i, i))
+            }
+        }
+    }
+    let namesOff = handlersOff + ends.count * 8
 
     out.section()
     out.label(symbol)
     for v in [n, fileNames.count, filesOff, rowsOff, namesOff, handlersOff, inlinesOff, built + program.recorder * 256] {
         out.long(v)
     }
+    // On ELF an address is written as its distance from its entry, which
+    // the entry's last word says: an absolute one is a relocation, for
+    // which the loader writes to the page of every entry as the program
+    // starts. A library's exported function may be another's by then, and
+    // `dovy_entry` is found by its name: theirs stay absolute.
+    var exported: Set<Int> = Set()
+    for e in program.exports {
+        exported.add(e.func)
+    }
     var firstRow = 0
     for e in entries {
         let c = e.code
         if c != null {
-            out.quadSymbol(c.symbol)
+            let f = bySymbol[c.symbol] ?? bySymbol[c.symbol.split(".")[0]]
+            let near = out.distances and f != null and not exported.contains(f)
+            if near {
+                out.quadDistance(c.symbol)
+            } else {
+                out.quadSymbol(c.symbol)
+            }
             // A part LLVM split off as cold (`f.cold.1`) runs in a frame
             // of its own, called from its function: traces fold the two.
             let cold = if c.symbol.contains(".cold.") then 1 else 0
-            for v in [c.size, e.nameOff, e.nameLen, firstRow, c.rows.count, cold, 0, 0] {
+            for v in [c.size, e.nameOff, e.nameLen, firstRow, c.rows.count, cold, 0, if near then 1 else 0] {
                 out.long(v)
             }
             firstRow += c.rows.count
@@ -635,6 +677,10 @@ internal fun writeTraceTable(program: Program, info: DebugInfo, out: inout Table
         out.long(inl.line)
         out.long(inl.parent)
     }
+    for (_, low, high) in ends {
+        out.long(low)
+        out.long(high)
+    }
     let text = names.build()
     if text.byteCount > 0 {
         out.ascii(text)
@@ -658,6 +704,14 @@ internal class TableSink(binary: Bool, darwin: Bool, coff: Bool) {
     pub var defined: List<(String, Int)> = []
     // Where a symbol's address goes.
     pub var refs: List<(Int, String)> = []
+
+    // Whether the assembler writes the distance to a symbol.
+    internal get distances: Bool = not binary and not darwin and not coff
+
+    // How far `symbol` is from here.
+    internal fun quadDistance(symbol: String) {
+        text.append("\t.quad\t${quotedSymbol(symbol, darwin)}-.\n")
+    }
 
     internal fun section() {
         if binary {

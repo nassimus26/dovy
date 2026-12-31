@@ -68,6 +68,24 @@ fun sceneOps(w: Int, h: Int, shading: SceneShading): List<Op> {
     return [Op.Fill(Rect(0, 0, f32(w), f32(h)), Color(255, 255, 255, 255)), Op.Scene(Rect(10, 10, 140, 100), s)]
 }
 
+// The most that each `n` channels of two images differ by.
+fun apart(a: List<u8>, b: List<u8>, n: Int): List<Int>
+    requires 1 <= n and n <= 4
+{
+    assert(a.count == b.count)
+    var out: List<Int> = []
+    var most = 0
+    for i in 0..<min(a.count, b.count) {
+        let d = Int(a[i]) - Int(b[i])
+        most = max(most, if d < 0 then -d else d)
+        if i % n == n - 1 {
+            out.add(most)
+            most = 0
+        }
+    }
+    return out
+}
+
 test "a scene with faces cutting through each other is drawn on Vulkan as the reference rasterizer draws it" {
     let gpu = gpuOrSkip() ?? return Ok(())
     for shading in [SceneShading.Pbr, SceneShading.Lambert, SceneShading.Unlit] {
@@ -87,25 +105,13 @@ test "a scene with faces cutting through each other is drawn on Vulkan as the re
         // their crossing, and behind it on the other.
         let a = onGpu.rgba()
         let b = reference.rgba()
-        var differ = 0
-        var worst = 0
-        var i = 0
-        while i < a.count {
-            var w = 0
-            for k in 0..<4 {
-                let d = Int(a[i + k]) - Int(b[i + k])
-                w = max(w, if d < 0 then -d else d)
-            }
-            if w > 12 {
-                differ += 1
-            }
-            worst = max(worst, w)
-            i += 4
-        }
+        let off = apart(a, b, 4)
+        let differ = off.filter { w -> w > 12 }.count
+        let worst = off.max() ?? 0
         print("${shading.name}: $differ pixels differ by more than 12 levels (of ${a.count / 4}), worst $worst")
         // The same pixels, within rounding: lavapipe and the reference
         // rasterizer agree on every edge and every depth test.
-        assert differ * 1000 <= a.count / 4, "$differ pixels differ"
+        assert differ <= a.count / 4 / 1000, "$differ pixels differ"
         assert worst <= 24, "a channel differs by $worst"
         // Outside the scene's rectangle, the display list as usual.
         assert(onGpu.at(2, 2) == Color(255, 255, 255, 255))
@@ -165,21 +171,10 @@ test "a textured mesh is painted on Vulkan as the reference rasterizer paints it
     let reference = Image.drawing(96, 96, ops)
     let a = onGpu.rgba()
     let b = reference.rgba()
-    var differ = 0
-    var worst = 0
-    var i = 0
-    while i < a.count {
-        for k in 0..<4 {
-            let d = Int(a[i + k]) - Int(b[i + k])
-            let ad = if d < 0 then -d else d
-            worst = max(worst, ad)
-            if ad > 3 {
-                differ += 1
-            }
-        }
-        i += 4
-    }
-    assert differ * 200 <= a.count, "$differ channels differ by more than 3 (largest $worst)"
+    let off = apart(a, b, 1)
+    let differ = off.filter { d -> d > 3 }.count
+    let worst = off.max() ?? 0
+    assert differ <= a.count / 200, "$differ channels differ by more than 3 (largest $worst)"
     t.close()
     r.close()
     gpu.close()

@@ -1,0 +1,42 @@
+$ dovy check branches.dovy --facts
+branches.dovy
+  need
+     8  proved   e: El                             e <= 99 (line 8)
+  needP
+     9  proved   e: Pt                             0 <= e (line 9), e <= 9 (line 9)
+  S
+    11  proved   1: El                             known while compiling
+  popped
+    16  proved   a: El                             a <= 99 (line 16)
+  orZero
+    17  proved   s.xs.removeLast() ?? 0: El        known while compiling
+  either
+    18  proved   if c then a else b: El            known while compiling
+  kept
+    19  proved   it: El                            it <= 99 (line 19)
+  found
+    21  proved   r: El                             r <= 99 (line 21)
+  held
+    23  proved   r: El                             r <= 99 (line 23)
+  orNone
+    24  proved   a ?? 0: Pt                        known while compiling
+  firstOf
+    26  proved   f: Pt                             0 <= f (line 26), f <= 9 (line 26)
+  other
+    27  proved   match p { 0 -> 1 else -> p }: Pt  known while compiling
+  lastOf
+    30  proved   x: Pt                             x == xs.last ?? 0 (line 29)
+  past
+    31  checked  (a ?? 3) + 1                      needs a ?? 3 <= 9223372036854775806
+  less
+    32  proved   5 - (a ?? 3)                      known while compiling
+  divided
+    33  proved   100 / (if c then x + 1 else 3)    known while compiling
+    33  proved   x + 1                             0 <= x (line 33), x <= 9 (line 33)
+  byZero
+    34  checked  100 / (if c then x else 3)        needs if c then x else 3 != 0
+  unknown
+    36  checked  v: Pt                             needs it in 0..9
+  squared
+    40  proved   v * v                             known while compiling
+1 file: 20 conditions, 17 proved, 3 checked

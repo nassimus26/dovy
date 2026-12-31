@@ -1557,6 +1557,11 @@ impl<'a> Prover<'a> {
                 let own = if weak { &mut i.weak } else { &mut i.strong };
                 if *own > 0 {
                     *own -= 1;
+                } else if !weak && i.detached > 0 && i.held > 0 {
+                    // The frame let go of its own where it meant the one it
+                    // had moved out of a block: that one is left to it.
+                    i.detached -= 1;
+                    i.held -= 1;
                 } else if i.origin == Origin::Param {
                     let what = self.describe(st, s);
                     return self.fail(pos, format!("lets a callee replace {what}, which the function does not own"));
@@ -1882,6 +1887,8 @@ impl<'a> Prover<'a> {
                     | R::Sleep
                     | R::MonitorEnter
                     | R::MonitorExit
+                    | R::ShortEnter
+                    | R::ShortExit
                     | R::MonitorWait
                     | R::MonitorRewait
                     | R::MonitorEnterPair
@@ -2084,15 +2091,20 @@ impl<'a> Prover<'a> {
                 }
                 return Ok(true);
             }
-            R::ListReserve | R::AppendText => match vals[0] {
-                Av::Sym(b) => self.clobber(st, Region::Obj(b), 0, self.program.ptr_bytes),
-                Av::Ptr(r, off) => {
-                    let one = [RefSlot { offset: 0, kind: RcKind::Strong, guards: Vec::new() }];
-                    self.materialize(st, r, off, &one, born);
-                    self.replace_owned(st, r, off, &one, self.program.ptr_bytes, pos, born)?;
+            R::ListReserve | R::AppendText | R::AppendInt | R::TakeText => {
+                match vals[usize::from(rt == R::TakeText)] {
+                    Av::Sym(b) => self.clobber(st, Region::Obj(b), 0, self.program.ptr_bytes),
+                    Av::Ptr(r, off) => {
+                        let one = [RefSlot { offset: 0, kind: RcKind::Strong, guards: Vec::new() }];
+                        self.materialize(st, r, off, &one, born);
+                        self.replace_owned(st, r, off, &one, self.program.ptr_bytes, pos, born)?;
+                    }
+                    _ => return self.fail(pos, "makes a list unique without the address of its slot".into()),
                 }
-                _ => return self.fail(pos, "makes a list unique without the address of its slot".into()),
-            },
+                if rt == R::TakeText {
+                    string_out(self, st, vals[0]);
+                }
+            }
             // Borrowed, as what is read from a block is.
             R::WeakPeek => {
                 let d = dest.expect("the runtime function has a result");
@@ -2130,12 +2142,12 @@ impl<'a> Prover<'a> {
                 }
                 return Ok(false);
             }
-            R::MonitorEnter => {
+            R::MonitorEnter | R::ShortEnter => {
                 if let Av::Sym(s) = vals[0] {
                     self.info(st, s).locks += 1;
                 }
             }
-            R::MonitorExit => {
+            R::MonitorExit | R::ShortExit => {
                 if let Av::Sym(s) = vals[0] {
                     let what = self.describe(st, s);
                     let i = self.info(st, s);

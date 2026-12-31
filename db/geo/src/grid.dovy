@@ -23,12 +23,17 @@ import dovydb.*
 internal const SIDE: Int = 0x80000000
 internal const MAX_RANGES: Int = 32
 
+@NoSuspend
+@NoAlloc
 internal fun cellAt(v: f64, extent: f64): Int {
     let at = (v + extent) / (2.0 * extent) * f64(SIDE)
     return if at <= 0.0 { 0 } else if at >= f64(SIDE - 1) { SIDE - 1 } else { Int(at.floor()) }
 }
 
 // The bits of a 31-bit number with a zero before each.
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun spread(v: Int): Int {
     var x = v
     x = (x | (x << 16)) & 0x0000FFFF0000FFFF
@@ -38,6 +43,9 @@ internal fun spread(v: Int): Int {
     return (x | (x << 1)) & 0x5555555555555555
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun curve(x: Int, y: Int): Int = spread(x) | (spread(y) << 1)
 
 // Ranges of the curve, few and in order, that hold every cell of a box.
@@ -80,6 +88,8 @@ internal fun rangesOver(x0: Int, y0: Int, x1: Int, y1: Int): List<(Int, Int)> {
 internal class Grid(internal let root: Bytes, internal let extent: f64) {
     internal fun entries(): Bytes = root.add("e/".bytes())
 
+    @NoSuspend
+    @NoAlloc
     internal fun sizeOf(b: Bounds): Int {
         let x = cellAt(b.maxX, extent) - cellAt(b.minX, extent)
         let y = cellAt(b.maxY, extent) - cellAt(b.minY, extent)

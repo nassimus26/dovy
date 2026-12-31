@@ -136,6 +136,7 @@ pub fn size_class(size: u32) -> u32 {
 
 /// The offsets in a list's block of its length and of its first element.
 pub const LIST_LEN: u32 = 16;
+pub const LIST_CAP: u32 = 24;
 /// The bits of a block's count that say whether anything but one strong
 /// reference holds it (strong and weak counts, buffered for the cycle
 /// collector, immortal), as the runtime reads them: masked, a list block
@@ -1105,6 +1106,13 @@ pub enum RuntimeFn {
     /// added to the `List<u8>` whose variable is at `list`, which is made
     /// its block's only holder and grows for them as `ListReserve` does.
     AppendText,
+    /// `(list, number)`: the digits of an integer added as `AppendText` adds a
+    /// text.
+    AppendInt,
+    /// `(out, list)`: the text of the bytes of the `List<u8>` whose variable is
+    /// at `list`, which is empty afterwards: the string takes a large list's
+    /// block when nothing else holds it.
+    TakeText,
     /// `(out, src, at, count)`: `count` little-endian 8-byte integers of
     /// the bytes `src` from `at` added at the end of the list of `Int`
     /// `out`, which has room for them.
@@ -1232,6 +1240,10 @@ pub enum RuntimeFn {
     /// instance, which is the first `MONITOR` bytes of its fields.
     MonitorEnter,
     MonitorExit,
+    /// `(object)`: the same for a class whose methods are a few instructions
+    /// long and never wait: the lock is never waited for in a queue.
+    ShortEnter,
+    ShortExit,
     /// `(object, key)`: `waitUntil` parking. Fibers waiting on one object
     /// with the same key, when it is not 0, wait on the same condition
     /// (one that reads only the object): the runtime wakes one of them at
@@ -1419,6 +1431,19 @@ pub fn recorded_build() -> bool {
     RECORDED_BUILD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether the running program may be given functions compiled later, by
+/// `dovy run --watch`: what holds of all the code of the program today may
+/// not hold of theirs.
+static PATCHED_BUILD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_patched_build(on: bool) {
+    PATCHED_BUILD.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn patched_build() -> bool {
+    PATCHED_BUILD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The bytes of a `shared class` instance's lock, before its fields.
 pub const MONITOR: u32 = 32;
 
@@ -1482,6 +1507,8 @@ impl RuntimeFn {
             RuntimeFn::CompareBytes => "dovy_rt_compare_bytes",
             RuntimeFn::AppendBytes => "dovy_rt_append_bytes",
             RuntimeFn::AppendText => "dovy_rt_append_text",
+            RuntimeFn::AppendInt => "dovy_rt_append_int",
+            RuntimeFn::TakeText => "dovy_rt_take_text",
             RuntimeFn::AppendWords => "dovy_rt_append_words",
             RuntimeFn::ReadBytes => "dovy_rt_read_bytes",
             RuntimeFn::AddBytes => "dovy_rt_add_bytes",
@@ -1530,6 +1557,8 @@ impl RuntimeFn {
             RuntimeFn::Sleep => "dovy_rt_sleep",
             RuntimeFn::MonitorEnter => "dovy_rt_monitor_enter",
             RuntimeFn::MonitorExit => "dovy_rt_monitor_exit",
+            RuntimeFn::ShortEnter => "dovy_rt_short_enter",
+            RuntimeFn::ShortExit => "dovy_rt_short_exit",
             RuntimeFn::MonitorWait => "dovy_rt_monitor_wait",
             RuntimeFn::MonitorRewait => "dovy_rt_monitor_rewait",
             RuntimeFn::MonitorEnterPair => "dovy_rt_monitor_enter_pair",
@@ -1643,6 +1672,8 @@ impl RuntimeFn {
             RuntimeFn::CompareBytes => (&[Ptr, Ptr], Some(I64)),
             RuntimeFn::AppendBytes => (&[Ptr, Ptr, I64, I64], None),
             RuntimeFn::AppendText => (&[Ptr, Ptr, I64, I64], None),
+            RuntimeFn::AppendInt => (&[Ptr, I64], None),
+            RuntimeFn::TakeText => (&[Ptr, Ptr], None),
             RuntimeFn::AppendWords => (&[Ptr, Ptr, I64, I64], None),
             RuntimeFn::ReadBytes => (&[Ptr, I64, I64], Some(I64)),
             RuntimeFn::AddBytes => (&[Ptr, I64, I64], None),
@@ -1683,7 +1714,9 @@ impl RuntimeFn {
             RuntimeFn::CatchLeave | RuntimeFn::Shield => (&[I64], None),
             RuntimeFn::FiberWait | RuntimeFn::FiberJoin => (&[Ptr], None),
             RuntimeFn::Sleep => (&[I64], None),
-            RuntimeFn::MonitorEnter | RuntimeFn::MonitorExit => (&[Ptr], None),
+            RuntimeFn::MonitorEnter | RuntimeFn::MonitorExit | RuntimeFn::ShortEnter | RuntimeFn::ShortExit => {
+                (&[Ptr], None)
+            }
             RuntimeFn::MonitorWait | RuntimeFn::MonitorRewait => (&[Ptr, I64], None),
             RuntimeFn::MonitorEnterPair | RuntimeFn::MonitorEnterOrder | RuntimeFn::MonitorExitPair => {
                 (&[Ptr, Ptr], None)

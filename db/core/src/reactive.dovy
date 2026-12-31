@@ -346,7 +346,7 @@ pub value LiveOrder(pub column: Int, pub descending: Bool = false)
 //
 // It keeps every matching row in memory, in order, so that a row leaving
 // the window lets the next one in without reading the table again.
-pub class LiveTopN(internal live: any LiveRows, internal order: List<LiveOrder>, internal limit: Int, internal offset: Int, internal select: List<Int>?) : LiveRows {
+pub class LiveTopN(internal live: any LiveRows, internal order: List<LiveOrder>, internal limit: Natural, internal offset: Natural, internal select: List<Int>?) : LiveRows {
     // Every row in the result, in order, with all its columns.
     internal var sorted = List<Row>()
     internal var values = Map<Int, List<Datum>>()
@@ -366,14 +366,13 @@ pub class LiveTopN(internal live: any LiveRows, internal order: List<LiveOrder>,
 
     // The window now, in order.
     pub fun rows(): List<Row> {
-        var out = List<Row>()
-        let end = if offset + limit < sorted.count { offset + limit } else { sorted.count }
-        var i = offset
-        while i < end {
-            out.add(project(sorted[i].id, sorted[i].values))
-            i += 1
-        }
-        return out
+        return shown().map { project(it.id, it.values) }
+    }
+
+    // The same with all their columns.
+    fun shown(): List<Row> {
+        let all = sorted
+        return if offset < all.count { all.slice(offset, offset + min(limit, all.count - offset)) } else { [] }
     }
 
     internal fun compare(a: Row, b: Row): Int {
@@ -402,7 +401,7 @@ pub class LiveTopN(internal live: any LiveRows, internal order: List<LiveOrder>,
         var lo = 0
         var hi = sorted.count
         while lo < hi {
-            let mid = (lo + hi) / 2
+            let mid = lo + (hi - lo) / 2
             if compare(sorted[mid], r) < 0 {
                 lo = mid + 1
             } else {
@@ -429,26 +428,21 @@ pub class LiveTopN(internal live: any LiveRows, internal order: List<LiveOrder>,
     // for the reader; `touched` is the row the commit wrote.
     internal fun settle(touched: Int, token: Int) {
         var next = Map<Int, List<Datum>>()
-        let end = if offset + limit < sorted.count { offset + limit } else { sorted.count }
-        var i = offset
-        while i < end {
-            next[sorted[i].id] = sorted[i].values
-            i += 1
+        let inside = shown()
+        for r in inside {
+            next[r.id] = r.values
         }
         for (id, _) in window.entries {
             if not next.containsKey(id) {
                 queue.add(LiveEvent.Removed(id, token))
             }
         }
-        i = offset
-        while i < end {
-            let r = sorted[i]
+        for r in inside {
             if not window.containsKey(r.id) {
                 queue.add(LiveEvent.Added(project(r.id, r.values), token))
             } else if r.id == touched {
                 queue.add(LiveEvent.Changed(project(r.id, r.values), token))
             }
-            i += 1
         }
         window = next
     }
@@ -468,11 +462,11 @@ pub class LiveTopN(internal live: any LiveRows, internal order: List<LiveOrder>,
                         values[row.id] = row.values
                     }
                     sorted = all.sortedWith({ a, b -> compare(a, b) })
-                    let shown = rows()
-                    for row in shown {
+                    let first = rows()
+                    for row in first {
                         window[row.id] = values[row.id] ?? row.values
                     }
-                    return Ok(LiveEvent.Snapshot(shown, t))
+                    return Ok(LiveEvent.Snapshot(first, t))
                 }
                 LiveEvent.Added(row, t) -> {
                     put(row)

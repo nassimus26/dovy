@@ -1,0 +1,294 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Many senders and receivers of one channel with a capacity (11.7): each
+// item arrives once and in its sender's order, a full channel takes no more
+// than its capacity, and nobody waits for ever, also when some of those who
+// wait are stopped, when a `select` watches or when the channel closes.
+
+import sync.*
+
+value Parcel(from: Int, number: Int)
+
+fun main() {
+    for capacity in [1, 2, 3, 64] {
+        crowd(capacity)
+    }
+    oneRoom()
+    grows()
+    stopped()
+    stoppedMeanwhile()
+    closing()
+    watched()
+    itemsClosed()
+}
+
+fun crowd(capacity: Int) {
+    let line = Channel<Parcel>(capacity)
+    var senders: List<Task<Unit>> = []
+    for from in 0..<20 {
+        senders.add(async {
+            for number in 0..<200 {
+                line.send(Parcel(from, number))
+            }
+        })
+    }
+    var receivers: List<Task<(Int, Int, Bool)>> = []
+    for _ in 0..<5 {
+        receivers.add(async {
+            var last: List<Int> = []
+            for _ in 0..<20 {
+                last.add(-1)
+            }
+            var (count, sum, ordered) = (0, 0, true)
+            for p in line {
+                ordered = ordered and p.number > last[p.from]
+                last[p.from] = p.number
+                count += 1
+                sum += p.from * 1000 + p.number
+            }
+            (count, sum, ordered)
+        })
+    }
+    for s in senders {
+        await s
+    }
+    line.close()
+    var (count, sum, ordered) = (0, 0, true)
+    for r in receivers {
+        let (c, s, o) = await r
+        count += c
+        sum += s
+        ordered = ordered and o
+    }
+    print("$capacity: $count items, sum $sum, in order $ordered, drained ${line.isDrained}")
+}
+
+// A sender that waits goes on after exactly one `receive`.
+fun oneRoom() {
+    let line = Channel<Int>(capacity = 2)
+    print("${line.trySend(1)} ${line.trySend(2)} ${line.trySend(3)}")
+    let sent = Atomic<Int>(0)
+    let sender = async {
+        for i in 3..6 {
+            line.send(i)
+            sent.add(1)
+        }
+    }
+    sleep(3ms)
+    print("sent while full: ${sent.load()}")
+    print(line.receive())
+    sleep(3ms)
+    print("after one receive: ${sent.load()}")
+    print([line.receive(), line.receive(), line.receive(), line.receive(), line.receive()])
+    await sender
+    print(line.tryReceive())
+}
+
+// The ring grows while its first item is in the middle.
+fun grows() {
+    let line = Channel<String>(capacity = 1000)
+    var (next, wanted, right) = (0, 0, true)
+    for round in 1..40 {
+        for _ in 0..<round {
+            line.send("item $next")
+            next += 1
+        }
+        for _ in 0..<(round * 2 / 3) {
+            right = right and line.receive() == "item $wanted"
+            wanted += 1
+        }
+    }
+    line.close()
+    for item in line {
+        right = right and item == "item $wanted"
+        wanted += 1
+    }
+    print("$next sent, $wanted received, in order $right")
+}
+
+// Of those who wait, some are stopped: the others get their turn.
+fun stopped() {
+    let line = Channel<Int>(capacity = 1)
+    let got = Atomic<Int>(0)
+    var (stay, leave) = (List<Task<Unit>>(), List<Task<Unit>>())
+    for i in 0..<60 {
+        if i % 3 == 0 {
+            leave.add(async {
+                let _ = timeout(1ms) { line.receive() }
+            })
+        } else {
+            stay.add(async {
+                if line.receive() != null {
+                    got.add(1)
+                }
+            })
+        }
+    }
+    for t in leave {
+        await t
+    }
+    for i in 0..<40 {
+        line.send(i)
+    }
+    for t in stay {
+        await t
+    }
+    print("received by those who stayed: ${got.load()}")
+
+    line.send(0)
+    let sent = Atomic<Int>(0)
+    stay = []
+    leave = []
+    for i in 0..<60 {
+        if i % 3 == 0 {
+            leave.add(async {
+                let _ = timeout(1ms) { line.send(1000) }
+            })
+        } else {
+            stay.add(async {
+                line.send(i)
+                sent.add(1)
+            })
+        }
+    }
+    for t in leave {
+        await t
+    }
+    for _ in 0..<41 {
+        let _ = line.receive()
+    }
+    for t in stay {
+        await t
+    }
+    print("sent by those who stayed: ${sent.load()}, left ${line.tryReceive()}")
+}
+
+// Limits of time that end while items come and go: each item that was sent
+// is received, once, and those without a limit still get theirs.
+fun stoppedMeanwhile() {
+    let line = Channel<Int>(capacity = 2)
+    let (sent, got) = (Atomic<Int>(0), Atomic<Int>(0))
+    var (senders, receivers) = (List<Task<Unit>>(), List<Task<Unit>>())
+    for s in 0..<8 {
+        senders.add(async {
+            for i in 1..300 {
+                if s % 2 == 0 {
+                    line.send(i)
+                    sent.add(i)
+                } else {
+                    let told = timeout(Duration((i * 7 + s) % 40 * 1000)) {
+                        line.send(i)
+                        true
+                    }
+                    if told ?? false {
+                        sent.add(i)
+                    }
+                }
+            }
+        })
+        receivers.add(async {
+            var i = s
+            while true {
+                checkCancelled()
+                i += 1
+                if s % 2 == 0 {
+                    got.add(line.receive() ?? break)
+                } else {
+                    let item = timeout(Duration(i * 11 % 40 * 1000)) { line.receive() ?? 0 } ?? 0
+                    got.add(item)
+                    if item == 0 and line.isDrained {
+                        break
+                    }
+                }
+            }
+        })
+    }
+    for t in senders {
+        await t
+    }
+    line.close()
+    for t in receivers {
+        await t
+    }
+    print("all that was sent arrived: ${sent.load() == got.load()}, ${sent.load() >= 4 * 45150}")
+}
+
+fun closing() {
+    let empty = Channel<Int>(capacity = 1)
+    var waiting: List<Task<Bool>> = []
+    for _ in 0..<10 {
+        waiting.add(async { empty.receive() == null })
+    }
+    sleep(2ms)
+    empty.close()
+    print(waiting.map { await it })
+
+    let full = Channel<Int>(capacity = 1)
+    full.send(1)
+    var senders: List<Task<Bool>> = []
+    for _ in 0..<3 {
+        senders.add(async { catchFailure { full.send(2) }.ok() == null })
+    }
+    sleep(2ms)
+    full.close()
+    print(senders.map { await it })
+    print(
+        "${full.trySend(3)} ${full.isDrained} ${full.receive()} ${full.receive()} ${full.isDrained}",
+    )
+}
+
+fun watched() {
+    let (a, b) = (Channel<Int>(capacity = 1), Channel<Int>(capacity = 100))
+    let senders = [
+        async {
+            for i in 0..<1000 {
+                a.send(i)
+            }
+        },
+        async {
+            for i in 0..<1000 {
+                b.send(i)
+            }
+        },
+    ]
+    var (sum, count) = (0, 0)
+    while count < 2000 {
+        select {
+            x from a -> { sum += x }
+            y from b -> { sum += y }
+        }
+        count += 1
+    }
+    for s in senders {
+        await s
+    }
+    print("select received $count, sum $sum")
+}
+
+shared class Handle(pub let name: String, let log: Channel<String>) : Closeable {
+    pub fun close() {
+        log.send(name)
+    }
+}
+
+// Items with a `close()` that sends: received, left in the channel, and
+// given back with it.
+fun itemsClosed() {
+    let log = Channel<String>(capacity = 10)
+    leave(log)
+    print([log.receive(), log.receive(), log.tryReceive()])
+}
+
+fun leave(log: Channel<String>) {
+    let line = Channel<Handle>(capacity = 4)
+    for name in ["a", "b", "c"] {
+        line.send(Handle(name, log))
+    }
+    print("received ${firstOf(line)}, closed so far ${log.tryReceive()} ${log.tryReceive()}")
+}
+
+fun firstOf(line: Channel<Handle>): String {
+    let first = line.receive()
+    return first?.name ?? "none"
+}

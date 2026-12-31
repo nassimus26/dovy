@@ -101,12 +101,12 @@ internal fun matched(vector: Datum, query: Datum): Result<Datum, DbError> {
     return Ok(Datum.B(matchesVector(asked.query, vectorFor(vector, asked)?)))
 }
 
-internal fun rankedCover(w: List<f64>, vector: Datum, query: Datum, method: Int): Result<Datum, DbError> {
+internal fun rankedCover(w: Weights, vector: Datum, query: Datum, method: Int): Result<Datum, DbError> {
     let asked = askedOf(query)?
     return Ok(Datum.F(tsRankCover(w, vectorFor(vector, asked)?, asked.query, method)))
 }
 
-internal fun ranked(w: List<f64>, vector: Datum, query: Datum, method: Int): Result<Datum, DbError> {
+internal fun ranked(w: Weights, vector: Datum, query: Datum, method: Int): Result<Datum, DbError> {
     let asked = askedOf(query)?
     match vector {
         Datum.P(b) -> {
@@ -133,7 +133,7 @@ internal fun kept(v: TsVector): Result<Datum, DbError> = Ok(v.packed())
 internal fun shownQuery(q: TsQuery): Result<Datum, DbError> = Ok(Datum.S(q.written()))
 
 // `{0.1, 0.2, 0.4, 1.0}`: the weights of D, C, B and A.
-internal fun weightsOf(d: Datum): Result<List<f64>, DbError> {
+internal fun weightsOf(d: Datum): Result<Weights, DbError> {
     var out = List<f64>()
     for p in plainText(d).replace("{", "").replace("}", "").split(",") {
         out.add(
@@ -300,47 +300,47 @@ pub class TextSearch() : SqlExtension {
             "to_tsvector",
             ["text"],
             v,
-            { a -> Ok(TsVector.packedOf(configuration(plainText(a[0]))?, plainText(a[1]))) },
+            ofTwo({ a, b -> Ok(TsVector.packedOf(configuration(plainText(a))?, plainText(b))) }),
         )
         configured(
             "to_tsquery",
             ["text"],
             q,
-            { a -> shownQuery(operatorQuery(configuration(plainText(a[0]))?, plainText(a[1]))?) },
+            ofTwo({ a, b -> shownQuery(operatorQuery(configuration(plainText(a))?, plainText(b))?) }),
         )
         configured(
             "plainto_tsquery",
             ["text"],
             q,
-            { a -> shownQuery(plainQuery(configuration(plainText(a[0]))?, plainText(a[1]))?) },
+            ofTwo({ a, b -> shownQuery(plainQuery(configuration(plainText(a))?, plainText(b))?) }),
         )
         configured(
             "phraseto_tsquery",
             ["text"],
             q,
-            { a -> shownQuery(
-                phraseQuery(configuration(plainText(a[0]))?, plainText(a[1]))?,
-            ) },
+            ofTwo({ a, b -> shownQuery(
+                phraseQuery(configuration(plainText(a))?, plainText(b))?,
+            ) }),
         )
         configured(
             "websearch_to_tsquery",
             ["text"],
             q,
-            { a -> shownQuery(webQuery(configuration(plainText(a[0]))?, plainText(a[1]))?) },
+            ofTwo({ a, b -> shownQuery(webQuery(configuration(plainText(a))?, plainText(b))?) }),
         )
-        configured("ts_headline", ["text", q], "text", { a -> headline(a[0], a[1], a[2], "") })
+        configured("ts_headline", ["text", q], "text", ofThree({ a, b, c -> headline(a, b, c, "") }))
         configured(
             "ts_headline",
             ["text", q, "text"],
             "text",
-            { a -> headline(a[0], a[1], a[2], plainText(a[3])) },
+            ofFour({ a, b, c, d -> headline(a, b, c, plainText(d)) }),
         )
         out.add(
             SqlFunction(
                 "get_current_ts_config",
                 [],
                 "text",
-                { a -> Ok(Datum.S(plainText(a[0]).replace("pg_catalog.", ""))) },
+                ofOne({ a -> Ok(Datum.S(plainText(a).replace("pg_catalog.", ""))) }),
                 setting = CONFIG,
             ),
         )
@@ -350,7 +350,7 @@ pub class TextSearch() : SqlExtension {
                 "@@",
                 [v, q],
                 "boolean",
-                { a -> matched(a[0], a[1]) },
+                ofTwo({ a, b -> matched(a, b) }),
             ),
         )
         out.add(
@@ -358,7 +358,7 @@ pub class TextSearch() : SqlExtension {
                 "@@",
                 [q, v],
                 "boolean",
-                { a -> matched(a[1], a[0]) },
+                ofTwo({ a, b -> matched(b, a) }),
             ),
         )
         out.add(
@@ -366,14 +366,14 @@ pub class TextSearch() : SqlExtension {
                 "@@",
                 ["text", q],
                 "boolean",
-                { a -> Ok(
+                ofThree({ a, b, c -> Ok(
                     Datum.B(
                         matchesVector(
-                            queryOf(a[2])?,
-                            TsVector.of(configuration(plainText(a[0]))?, plainText(a[1])),
+                            queryOf(c)?,
+                            TsVector.of(configuration(plainText(a))?, plainText(b)),
                         ),
                     ),
-                ) },
+                ) }),
                 setting = CONFIG,
             ),
         )
@@ -393,7 +393,7 @@ pub class TextSearch() : SqlExtension {
                         name,
                         [v, q],
                         "float",
-                        { a -> rankedCover(WEIGHTS, a[0], a[1], 0) },
+                        ofTwo({ a, b -> rankedCover(WEIGHTS, a, b, 0) }),
                     ),
                 )
                 out.add(
@@ -401,7 +401,7 @@ pub class TextSearch() : SqlExtension {
                         name,
                         [v, q, "integer"],
                         "float",
-                        { a -> rankedCover(WEIGHTS, a[0], a[1], intOf(a[2])) },
+                        ofThree({ a, b, c -> rankedCover(WEIGHTS, a, b, intOf(c)) }),
                     ),
                 )
                 out.add(
@@ -409,7 +409,7 @@ pub class TextSearch() : SqlExtension {
                         name,
                         ["text", v, q],
                         "float",
-                        { a -> rankedCover(weightsOf(a[0])?, a[1], a[2], 0) },
+                        ofThree({ a, b, c -> rankedCover(weightsOf(a)?, b, c, 0) }),
                     ),
                 )
                 out.add(
@@ -417,7 +417,7 @@ pub class TextSearch() : SqlExtension {
                         name,
                         ["text", v, q, "integer"],
                         "float",
-                        { a -> rankedCover(weightsOf(a[0])?, a[1], a[2], intOf(a[3])) },
+                        ofFour({ a, b, c, d -> rankedCover(weightsOf(a)?, b, c, intOf(d)) }),
                     ),
                 )
             } else {
@@ -426,7 +426,7 @@ pub class TextSearch() : SqlExtension {
                         name,
                         [v, q],
                         "float",
-                        { a -> ranked(WEIGHTS, a[0], a[1], 0) },
+                        ofTwo({ a, b -> ranked(WEIGHTS, a, b, 0) }),
                     ),
                 )
                 out.add(
@@ -434,7 +434,7 @@ pub class TextSearch() : SqlExtension {
                         name,
                         [v, q, "integer"],
                         "float",
-                        { a -> ranked(WEIGHTS, a[0], a[1], intOf(a[2])) },
+                        ofThree({ a, b, c -> ranked(WEIGHTS, a, b, intOf(c)) }),
                     ),
                 )
                 out.add(
@@ -442,7 +442,7 @@ pub class TextSearch() : SqlExtension {
                         name,
                         ["text", v, q],
                         "float",
-                        { a -> ranked(weightsOf(a[0])?, a[1], a[2], 0) },
+                        ofThree({ a, b, c -> ranked(weightsOf(a)?, b, c, 0) }),
                     ),
                 )
                 out.add(
@@ -450,36 +450,36 @@ pub class TextSearch() : SqlExtension {
                         name,
                         ["text", v, q, "integer"],
                         "float",
-                        { a -> ranked(weightsOf(a[0])?, a[1], a[2], intOf(a[3])) },
+                        ofFour({ a, b, c, d -> ranked(weightsOf(a)?, b, c, intOf(d)) }),
                     ),
                 )
             }
         }
 
-        out.add(SqlFunction("setweight", [v, "text"], v, { a ->
-            let w = match plainText(a[1]).upper() {
+        out.add(SqlFunction("setweight", [v, "text"], v, ofTwo({ a, b ->
+            let w = match plainText(b).upper() {
                 "A"  -> 3
                 "B"  -> 2
                 "C"  -> 1
                 "D"  -> 0
                 else -> return Err(
-                    searchError("unrecognized weight: \"${plainText(a[1])}\"", "22023"),
+                    searchError("unrecognized weight: \"${plainText(b)}\"", "22023"),
                 )
             }
             kept(
                 TsVector(
-                    (vectorOf(a[0])?).lexemes.map(
+                    (vectorOf(a)?).lexemes.map(
                         { l -> Lexeme(l.text, l.places.map({ it / 4 * 4 + w })) },
                     ),
                 ),
             )
-        }))
+        })))
         out.add(
             SqlFunction(
                 "strip",
                 [v],
                 v,
-                { a -> kept(TsVector((vectorOf(a[0])?).lexemes.map({ Lexeme(it.text, []) }))) },
+                ofOne({ a -> kept(TsVector((vectorOf(a)?).lexemes.map({ Lexeme(it.text, []) }))) }),
             ),
         )
         out.add(
@@ -487,22 +487,22 @@ pub class TextSearch() : SqlExtension {
                 "length",
                 [v],
                 "integer",
-                { a -> Ok(Datum.I((vectorOf(a[0])?).lexemes.count)) },
+                ofOne({ a -> Ok(Datum.I((vectorOf(a)?).lexemes.count)) }),
             ),
         )
-        out.add(SqlFunction("ts_delete", [v, "text"], v, { a ->
-            let gone = plainText(a[1])
-            kept(TsVector((vectorOf(a[0])?).lexemes.filter({ it.text != gone })))
-        }))
+        out.add(SqlFunction("ts_delete", [v, "text"], v, ofTwo({ a, b ->
+            let gone = plainText(b)
+            kept(TsVector((vectorOf(a)?).lexemes.filter({ it.text != gone })))
+        })))
         out.add(
-            SqlFunction("||", [v, v], v, { a -> kept((vectorOf(a[0])?).joined(vectorOf(a[1])?)) }),
+            SqlFunction("||", [v, v], v, ofTwo({ a, b -> kept((vectorOf(a)?).joined(vectorOf(b)?)) })),
         )
         out.add(
             SqlFunction(
                 "&&",
                 [q, q],
                 q,
-                { a -> shownQuery(combined(queryOf(a[0])?, queryOf(a[1])?, 0)) },
+                ofTwo({ a, b -> shownQuery(combined(queryOf(a)?, queryOf(b)?, 0)) }),
             ),
         )
         out.add(
@@ -510,7 +510,7 @@ pub class TextSearch() : SqlExtension {
                 "||",
                 [q, q],
                 q,
-                { a -> shownQuery(combined(queryOf(a[0])?, queryOf(a[1])?, -1)) },
+                ofTwo({ a, b -> shownQuery(combined(queryOf(a)?, queryOf(b)?, -1)) }),
             ),
         )
         out.add(
@@ -518,7 +518,7 @@ pub class TextSearch() : SqlExtension {
                 "<->",
                 [q, q],
                 q,
-                { a -> shownQuery(combined(queryOf(a[0])?, queryOf(a[1])?, 1)) },
+                ofTwo({ a, b -> shownQuery(combined(queryOf(a)?, queryOf(b)?, 1)) }),
             ),
         )
         out.add(
@@ -526,7 +526,7 @@ pub class TextSearch() : SqlExtension {
                 "tsquery_phrase",
                 [q, q],
                 q,
-                { a -> shownQuery(combined(queryOf(a[0])?, queryOf(a[1])?, 1)) },
+                ofTwo({ a, b -> shownQuery(combined(queryOf(a)?, queryOf(b)?, 1)) }),
             ),
         )
         out.add(
@@ -534,31 +534,31 @@ pub class TextSearch() : SqlExtension {
                 "tsquery_phrase",
                 [q, q, "integer"],
                 q,
-                { a -> shownQuery(combined(queryOf(a[0])?, queryOf(a[1])?, max(1, intOf(a[2])))) },
+                ofThree({ a, b, c -> shownQuery(combined(queryOf(a)?, queryOf(b)?, max(1, intOf(c)))) }),
             ),
         )
         out.add(
-            SqlFunction("numnode", [q], "integer", { a -> Ok(Datum.I(nodesOf(queryOf(a[0])?))) }),
+            SqlFunction("numnode", [q], "integer", ofOne({ a -> Ok(Datum.I(nodesOf(queryOf(a)?))) })),
         )
         out.add(
             SqlFunction(
                 "unaccent",
                 ["text"],
                 "text",
-                { a -> Ok(Datum.S(foldAccents(plainText(a[0])))) },
+                ofOne({ a -> Ok(Datum.S(foldAccents(plainText(a)))) }),
             ),
         )
 
-        out.add(SqlFunction("search_match", ["text", "text"], "boolean", { a ->
+        out.add(SqlFunction("search_match", ["text", "text"], "boolean", ofOne({ a ->
             Err(
                 searchError(
-                    "search_match(\"${plainText(a[0])}\", ...) is a condition of its own on the table of that index, joined to others by AND",
+                    "search_match(\"${plainText(a)}\", ...) is a condition of its own on the table of that index, joined to others by AND",
                     "0A000",
                 ),
             )
-        }, volatile = true))
-        out.add(SqlFunction("search_snippet", ["text", "text", "text"], "text", { a -> snippet(a[0], a[1], a[2], 30) }))
-        out.add(SqlFunction("search_snippet", ["text", "text", "text", "integer"], "text", { a -> snippet(a[0], a[1], a[2], intOf(a[3])) }))
+        }), volatile = true))
+        out.add(SqlFunction("search_snippet", ["text", "text", "text"], "text", ofThree({ a, b, c -> snippet(a, b, c, 30) })))
+        out.add(SqlFunction("search_snippet", ["text", "text", "text", "integer"], "text", ofFour({ a, b, c, d -> snippet(a, b, c, intOf(d)) })))
         return out
     }
 }

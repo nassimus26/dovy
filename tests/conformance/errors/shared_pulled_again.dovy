@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A sequence given to a concurrent stage belongs to the task that pulls
+// it: a second fiber that pulls or closes it would race with that task
+// (chapters 11.5 and 28.7).
+
+fun ahead(s: Seq<Int>): Seq<Int> = s.buffer(2)
+
+fun main() {
+    let a = [1, 2, 3].lazy()
+    let a2 = a.buffer(2)
+    print(a.next())
+    let b = [1, 2, 3].lazy()
+    let b2 = ahead(b.map { it + 1 })
+    b.close()
+    let c = [1, 2, 3].lazy()
+    for i in 0..2 {
+        print(c.buffer(2).first())
+    }
+    let d = [1, 2, 3].lazy()
+    let both = d.buffer(1).merge(d)
+    // These are fine.
+    var e = [1, 2, 3].lazy()
+    e = e.buffer(2)
+    print(e.next())
+    let f = [1, 2, 3].lazy()
+    let g = if a2.isOver { f.buffer(1) } else { f.map { it + 1 } }
+}

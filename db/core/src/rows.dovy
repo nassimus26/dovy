@@ -54,8 +54,11 @@ shared class RowPart() {
     var tops: Map<Bytes, Int> = Map()
     var bytes = 0
 
+    @NoSuspend
+    @NoAlloc
     internal fun top(base: Bytes): Int? = tops[base]
 
+    @NoSuspend
     internal fun setTop(base: Bytes, top: Int, budget: Int) {
         if tops[base] == null {
             let size = base.count + 8 + ROW_OVERHEAD
@@ -67,17 +70,23 @@ shared class RowPart() {
         tops[base] = top
     }
 
+    @NoSuspend
     internal fun dropTop(base: Bytes) {
         if tops.remove(base) != null {
             bytes -= base.count + 8 + ROW_OVERHEAD
         }
     }
 
+    @NoSuspend
+    @NoAlloc
     internal fun get(key: Bytes): HeldRow? = known[key]
 
+    @NoSuspend
+    @NoAlloc
     internal fun block(first: Bytes): HeldBlock? = blocks[first]
 
     // Hold `row`, the one at `at` of the block that begins at `first`.
+    @NoSuspend
     internal fun keepIn(first: Bytes, at: Int, row: HeldRow, budget: Int) {
         let size = (row.stored?.count ?? 0) + ROW_OVERHEAD
         let whole = first.count + BLOCK_IDS * SLOT_BYTES + ROW_OVERHEAD
@@ -95,6 +104,7 @@ shared class RowPart() {
         bytes += size + if had == null { whole } else { 0 }
     }
 
+    @NoSuspend
     fun dropIn(first: Bytes, at: Int) {
         let had = blocks[first] ?? return
         let row = had.rows[at] ?? return
@@ -109,6 +119,7 @@ shared class RowPart() {
         blocks[first] = HeldBlock(rows, had.count - 1)
     }
 
+    @NoSuspend
     internal fun changeIn(first: Bytes, at: Int, row: HeldRow?, budget: Int) {
         let held = (blocks[first] ?? return).rows[at]
         if held == null {
@@ -121,8 +132,11 @@ shared class RowPart() {
         }
     }
 
+    @NoSuspend
+    @NoAlloc
     internal fun span(low: Bytes): HeldSpan? = spans[low]
 
+    @NoSuspend
     internal fun keepSpan(low: Bytes, span: HeldSpan, budget: Int) {
         dropSpan(low)
         let size = sizeOf(low, span)
@@ -136,11 +150,14 @@ shared class RowPart() {
         bytes += size
     }
 
+    @NoSuspend
     internal fun dropSpan(low: Bytes) {
         let had = spans.remove(low) ?? return
         bytes -= sizeOf(low, had)
     }
 
+    @NoSuspend
+    @NoAlloc
     internal fun dropSpans() {
         for (low, span) in spans {
             bytes -= sizeOf(low, span)
@@ -151,6 +168,7 @@ shared class RowPart() {
     fun sizeOf(low: Bytes, span: HeldSpan): Int = low.count + span.high.count + 8 * span.ids.count + ROW_OVERHEAD
 
     // Full, the part forgets everything: what is hot comes back at once.
+    @NoSuspend
     internal fun keep(key: Bytes, row: HeldRow, budget: Int) {
         let size = key.count + (row.stored?.count ?? 0) + ROW_OVERHEAD
         if size > budget {
@@ -163,6 +181,7 @@ shared class RowPart() {
         bytes += size
     }
 
+    @NoSuspend
     internal fun change(key: Bytes, row: HeldRow?) {
         let had = known[key] ?? return
         bytes -= key.count + (had.stored?.count ?? 0) + ROW_OVERHEAD
@@ -174,6 +193,9 @@ shared class RowPart() {
         }
     }
 
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     internal fun clear() {
         known = Map()
         spans = Map()
@@ -196,8 +218,11 @@ internal shared class RowCache(internal budget: Int) {
 
     fun part(key: Bytes): RowPart = parts[crc32c(key) & (ROW_PARTS - 1)]
 
+    @NoSuspend
+    @NoFail
     internal fun now(): Int = turn.load()
 
+    @NoSuspend
     internal fun get(key: Bytes): HeldRow? {
         if isOfRow(key) {
             let first = blockOf(key)
@@ -208,11 +233,13 @@ internal shared class RowCache(internal budget: Int) {
 
     // The rows whose keys begin with `base` and end with `id`, a multiple of
     // `BLOCK_IDS`, and those after it.
+    @NoSuspend
     internal fun block(base: Bytes, id: Int): HeldBlock? {
         let first = base.add(beKey(id))
         return if isOfRow(first) { part(first).block(first) } else { null }
     }
 
+    @NoSuspend
     fun change(key: Bytes, row: HeldRow?) {
         if isOfRow(key) {
             let first = blockOf(key)
@@ -223,8 +250,11 @@ internal shared class RowCache(internal budget: Int) {
     }
 
     // The number kept that is above every id that follows `base` in a key.
+    @NoSuspend
+    @NoAlloc
     internal fun top(base: Bytes): Int? = part(base).top(base)
 
+    @NoSuspend
     internal fun keepTop(base: Bytes, top: Int) {
         if budget > 0 {
             part(base).setTop(base, top, budget / ROW_PARTS)
@@ -235,6 +265,7 @@ internal shared class RowCache(internal budget: Int) {
 
     // `key` is written: the number above the ids of its kind goes over it.
     // Whether it does, so that it is one of the last.
+    @NoSuspend
     fun rise(key: Bytes): Bool {
         if not isOfRow(key) {
             return false
@@ -254,6 +285,7 @@ internal shared class RowCache(internal budget: Int) {
     }
 
     // From the engine's fiber only, as the rest below.
+    @NoSuspend
     internal fun keep(key: Bytes, stored: Bytes?) {
         if budget <= 0 {
             return
@@ -269,8 +301,11 @@ internal shared class RowCache(internal budget: Int) {
         }
     }
 
+    @NoSuspend
+    @NoAlloc
     internal fun span(low: Bytes): HeldSpan? = part(low).span(low)
 
+    @NoSuspend
     internal fun keepSpan(low: Bytes, span: HeldSpan) {
         part(low).keepSpan(low, span, budget / ROW_PARTS)
         if not used.load() {
@@ -282,6 +317,7 @@ internal shared class RowCache(internal budget: Int) {
     }
 
     // The span that `key` is an entry of, if one is held.
+    @NoSuspend
     fun leave(key: Bytes) {
         if isEntry(key) {
             let low = key.slice(0, key.count - 8)
@@ -290,6 +326,7 @@ internal shared class RowCache(internal budget: Int) {
     }
 
     // An index may be another one now, or none.
+    @NoSuspend
     internal fun dropSpans() {
         if spanned.load() {
             let at = turn.load()
@@ -304,6 +341,7 @@ internal shared class RowCache(internal budget: Int) {
 
     // `changes` are shown to readers from now on. Without `plain` some may
     // be sealed, and none is held.
+    @NoSuspend
     internal fun changed(changes: List<Change>, plain: Bool) {
         if not used.load() {
             return
@@ -325,6 +363,7 @@ internal shared class RowCache(internal budget: Int) {
         turn.store(at + 2)
     }
 
+    @NoSuspend
     internal fun forget(changes: List<Change>) {
         if used.load() {
             let spans = spanned.load()
@@ -342,6 +381,7 @@ internal shared class RowCache(internal budget: Int) {
     }
 
     // Hold nothing and answer nobody, until `open`.
+    @NoSuspend
     internal fun shut() {
         if turn.load() & 1 == 0 {
             _ = turn.update({ it + 1 })
@@ -354,6 +394,7 @@ internal shared class RowCache(internal budget: Int) {
         }
     }
 
+    @NoSuspend
     internal fun open() {
         if turn.load() & 1 == 1 {
             _ = turn.update({ it + 1 })
@@ -362,8 +403,12 @@ internal shared class RowCache(internal budget: Int) {
 }
 
 // Whether `key` may be an entry of an index that ends with the row's id.
+@NoSuspend
+@NoAlloc
 internal fun isEntry(key: Bytes): Bool = key.count > 10 and inIndex(key)
 
+@NoSuspend
+@NoAlloc
 internal fun inIndex(key: Bytes): Bool = key.count > 2 and Int(key[0]) == 73 and Int(key[1]) == 47
 
 // Which spans were asked for lately: one asked for again is worth holding.
@@ -373,6 +418,7 @@ internal class SpansAsked {
     var places = List<Int>()
 
     // Whether `low` was asked for before, and may be worth it.
+    @NoSuspend
     internal fun again(low: Bytes): Bool {
         if places.isEmpty {
             places = (0..<SPANS_ASKED).toList().map({ _ -> 0 })
@@ -389,6 +435,7 @@ internal class SpansAsked {
         return false
     }
 
+    @NoSuspend
     internal fun never(low: Bytes) {
         let sum = crc32c(low) + 1
         places[sum & (SPANS_ASKED - 1)] = -sum
@@ -396,9 +443,12 @@ internal class SpansAsked {
 }
 
 // The key of the first id of the block that holds the row with `key`.
+@NoSuspend
 fun blockOf(key: Bytes): Bytes {
     let last = Int(key[key.count - 1])
     return if last % BLOCK_IDS == 0 { key } else { key.slice(0, key.count - 1).add(Bytes([u8(last - last % BLOCK_IDS)])) }
 }
 
+@NoSuspend
+@NoAlloc
 fun placeIn(key: Bytes): Int = Int(key[key.count - 1]) % BLOCK_IDS

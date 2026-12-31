@@ -144,7 +144,7 @@ fun main(args: List<String>): Result<Unit> {
             }
             "--lost-after" -> {
                 let secs = value.toInt() ?? return Err(BadOption(opt))
-                options = options.copy(lostAfter = Duration(secs * 1000000000))
+                options = options.copy(lostAfter = Duration(secs.saturatingMul(1000000000)))
             }
             "--tls-port" -> {
                 tlsPort = value.toInt() ?? return Err(BadOption(opt))
@@ -188,7 +188,7 @@ fun main(args: List<String>): Result<Unit> {
         for n in on.nodes(CACHE_LABEL) {
             for l in n.labels {
                 if l.startsWith("dovy-cache-node=") {
-                    let id = l.split("=")[1].toInt() ?? 0
+                    let id = l.split("=").drop(1).first?.toInt() ?? 0
                     if id > 0 {
                         peers.add(RaftPeer(id, n, isReaderNode(n)))
                     }

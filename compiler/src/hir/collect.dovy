@@ -5110,7 +5110,7 @@ internal fun Collector.holdsValue(id: Int, target: Int, throughEnums: Bool, seen
 
 // The prelude's shared classes that give the items they are sent to other
 // fibers, with the ones they keep them in.
-const HANDS_ITEMS: List<String> = ["Channel", "Broadcast", "BroadcastSubs", "SubBuffer", "Signal", "SignalState", "SignalView"]
+const HANDS_ITEMS: List<String> = ["Channel", "ChannelItems", "ChannelWaits", "Broadcast", "BroadcastSubs", "SubBuffer", "Signal", "SignalState", "SignalView"]
 
 // The fields of a `shared class` are safe to share, and its `var` fields
 // are changed only by its methods, which hold its lock.
@@ -5139,7 +5139,12 @@ internal fun Collector.checkShared() {
             } else {
                 let heldTask = isPrelude(a.file) and def.name == "ScopeTasks"
                 var seen: List<Type> = []
-                if not heldTask and not self.shareable(f.ty, provider, seen) {
+                let safe = heldTask or self.shareable(f.ty, provider, seen)
+                if safe and not heldTask and (f.ty.isBuilt or program.types.adtOf(f.ty) >= 0) {
+                    // What it holds may have a field without a written type.
+                    program.lateShared.add(LateShared(a.id, index, a.file, a.tree.starts[at], a.tree.ends[at]))
+                }
+                if not safe {
                     problem(a.file, a.tree, at, "a field of the `shared class` `${def.name}` must be safe to share, and `${program.types.show(f.ty, program.names())}` is not", if holdsGo(program, f.ty) then GO_HELP else "use a `shared class`, a value, or a collection of them")
                 }
             }
@@ -5187,11 +5192,18 @@ internal fun Collector.shareable(ty: Type, provider: Int, seen: List<Type>): Boo
         return false
     }
     // A generic `shared class` is safe when what it holds is (11.6).
-    if isClass and (not def.shared or def.trusted or args.count == 0) {
+    if isClass {
+        if def.shared and decidedByTypes(program, ty) {
+            for x in heldBy(program, ty) {
+                if not self.shareable(x, provider, now) {
+                    return false
+                }
+            }
+        }
         return def.shared
     }
     for x in args {
-        if not isClass and not self.shareable(x, provider, now) {
+        if not self.shareable(x, provider, now) {
             return false
         }
     }

@@ -1,0 +1,310 @@
+// A list that only its variable has, or that every caller gives a function
+// to change, is written, filled and emptied without a test whether something
+// shares it. Each function here gets its list in one way, and what was
+// shared must stay as it was.
+
+import collections.{BitSet, Deque, PriorityQueue}
+
+value Pair(pub let key: Int, pub let at: Int)
+
+// Only `heap` ever has the list.
+fun push(heap: inout List<Pair>, p: Pair) {
+    heap.add(p)
+    var i = heap.count - 1
+    while i > 0 {
+        let up = (i - 1) / 2
+        if heap[up].key <= p.key {
+            break
+        }
+        heap[i] = heap[up]
+        i = up
+    }
+    heap[i] = p
+}
+
+fun pop(heap: inout List<Pair>): Pair? {
+    let last = heap.removeLast() ?? return null
+    if heap.count == 0 {
+        return last
+    }
+    let first = heap[0]
+    var i = 0
+    while 2 * i + 1 < heap.count {
+        var c = 2 * i + 1
+        if c + 1 < heap.count and heap[c + 1].key < heap[c].key {
+            c += 1
+        }
+        if heap[c].key >= last.key {
+            break
+        }
+        heap[i] = heap[c]
+        i = c
+    }
+    heap[i] = last
+    return first
+}
+
+// It calls itself with the list it was given.
+fun quick(xs: inout List<Int>, from: Int, until: Int) {
+    if until - from < 2 {
+        return
+    }
+    let pivot = xs[(from + until) / 2]
+    var i = from
+    var j = until - 1
+    while i <= j {
+        while xs[i] < pivot {
+            i += 1
+        }
+        while xs[j] > pivot {
+            j -= 1
+        }
+        if i <= j {
+            let t = xs[i]
+            xs[i] = xs[j]
+            xs[j] = t
+            i += 1
+            j -= 1
+        }
+    }
+    quick(&xs, from, j + 1)
+    quick(&xs, i, until)
+}
+
+// One caller gives a list that another variable has too.
+fun bump(xs: inout List<Int>) {
+    xs[0] = xs[0] + 100
+    xs.add(xs.count)
+}
+
+// The loop keeps the list it began with.
+fun twice(xs: inout List<Int>): Int {
+    var sum = 0
+    for x in xs {
+        xs[xs.count - 1] = 50
+        xs.add(x)
+        sum += x
+    }
+    return sum
+}
+
+fun made(n: Int): List<Int> {
+    var out: List<Int> = []
+    for i in 1..n {
+        out.add(i)
+    }
+    return out
+}
+
+fun stack(): Int {
+    var stack: List<Int> = []
+    var sum = 0
+    for i in 0..<100 {
+        stack.add(i)
+        if i % 3 == 2 {
+            sum += (stack.removeLast() ?? 0) * (stack.removeLast() ?? 0)
+        }
+    }
+    // Emptied twice: the second time it is the list without elements.
+    stack.clear()
+    stack.clear()
+    let none = stack.removeLast()
+    stack.add(7)
+    return sum * 10 + stack[0] + (none ?? 0)
+}
+
+fun fresh(): List<Int> {
+    var empty: List<Int> = []
+    empty.clear()
+    return empty
+}
+
+fun looped(): String {
+    var xs = made(3)
+    var seen = ""
+    for x in xs {
+        xs.clear()
+        xs.add(x * 10)
+        seen += "$x "
+    }
+    return "$seen${xs[0]} ${xs.count}"
+}
+
+fun argument(): String {
+    var xs = made(3)
+    // The value is read before the list changes.
+    xs[0] = xs.removeLast() ?? 0
+    xs.add(xs.removeLast() ?? 0)
+    return "${xs[0]} ${xs[1]} ${xs.count}"
+}
+
+fun shared(): String {
+    var xs = made(3)
+    let before = xs
+    bump(&xs)
+    var ys = made(2)
+    bump(&ys)
+    return "${before[0]} ${before.count} ${xs[0]} ${xs.count} ${ys[0]} ${ys.count}"
+}
+
+fun captured(): String {
+    var xs = made(3)
+    let read = { -> xs[0] + xs.count }
+    let before = read()
+    xs[0] = 40
+    xs.add(1)
+    return "$before ${read()}"
+}
+
+value InTuple(xs: List<Int>) {
+    pub mut fun put(x: Int) {
+        xs[0] = x
+        xs.add(x)
+    }
+
+    pub fun code(): Int {
+        var sum = 0
+        for i in 0..<xs.count {
+            sum = sum * 10 + xs[i]
+        }
+        return sum
+    }
+}
+
+fun tuple(): String {
+    var t = (InTuple(made(3)), 1)
+    var u = t
+    u.0.put(9)
+    t.0.put(8)
+    return "${t.0.code()} ${u.0.code()}"
+}
+
+// An object that the loop lets go of changes the list the loop is over.
+class Board {
+    var cells: List<Int> = []
+
+    pub fun fill() {
+        for i in 0..<4 {
+            cells.add(i)
+        }
+    }
+
+    pub fun mark(v: Int) {
+        cells[3] = v
+        cells.add(v)
+    }
+
+    pub fun run(): String {
+        var last = [Marker(self), Marker(self)]
+        var seen = 0
+        for c in cells {
+            seen = seen * 10 + c
+            last.removeLast()
+        }
+        return "$seen ${cells.count} ${cells[3]}"
+    }
+}
+
+class Marker(board: Board) : Closeable {
+    fun close() {
+        board.mark(9)
+    }
+}
+
+// Nothing copies a value of this type.
+value Single(xs: List<Pair> = []) {
+    pub mut fun put(x: Int) {
+        xs.add(Pair(x, xs.count))
+        xs[0] = Pair(x, 0)
+    }
+
+    pub fun code(): Int = xs[0].key * 100 + xs[xs.count - 1].at
+}
+
+value Pack<T>(items: List<T> = []) {
+    pub mut fun put(x: T) {
+        items.add(x)
+        items[0] = x
+    }
+
+    pub fun first(): T = items[0]
+
+    pub fun size(): Int = items.count
+}
+
+fun generic(): String {
+    var numbers = Pack<Int>()
+    var words = Pack<String>()
+    for i in 0..<20 {
+        numbers.put(i)
+        words.put("w$i")
+    }
+    return "${numbers.first()} ${numbers.size()} ${words.first()} ${words.size()}"
+}
+
+fun queues(): String {
+    var q = PriorityQueue<Pair>(order = { a, b -> a.key - b.key })
+    for i in 0..<50 {
+        q.push(Pair(i * 37 % 50, i))
+    }
+    var sum = 0
+    for _ in 0..<49 {
+        sum = (sum * 3 + (q.pop()?.key ?? 0)) % 1000003
+    }
+    var d = Deque<Int>()
+    for i in 0..<100 {
+        d.addLast(i)
+        if i % 2 == 0 {
+            sum += d.removeFirst() ?? 0
+        }
+    }
+    return "$sum ${q.count} ${d.count} ${d[0]}"
+}
+
+fun bits(): String {
+    var b = BitSet()
+    b.add(3)
+    b.add(70)
+    let c = b
+    b.remove(3)
+    return "${b.count} ${c.count} ${c.contains(3)}"
+}
+
+fun main() {
+    var heap: List<Pair> = []
+    for i in 0..<40 {
+        push(&heap, Pair(i * 17 % 41, i))
+    }
+    var out = ""
+    while true {
+        let p = pop(&heap) ?? break
+        out += "${p.key} "
+    }
+    print(out)
+    var xs = made(30)
+    for i in 0..<30 {
+        xs[i] = xs[i] * 7 % 31
+    }
+    let n = xs.count
+    quick(&xs, 0, n)
+    print(xs)
+    print(stack())
+    print(fresh())
+    print(looped())
+    print(argument())
+    print(shared())
+    print(captured())
+    var grown = made(3)
+    print("${twice(&grown)} $grown")
+    print(tuple())
+    var single = Single()
+    single.put(4)
+    single.put(5)
+    print(single.code())
+    print(generic())
+    print(queues())
+    print(bits())
+    let board = Board()
+    board.fill()
+    print(board.run())
+}

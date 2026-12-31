@@ -5,7 +5,6 @@
 // they still wait for a table locked against readers, and never read a row
 // with the columns of an older or a newer table.
 
-import dovydb.*
 import sync.{Atomic}
 
 test "a read by key waits for a table locked against readers" {

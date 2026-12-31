@@ -449,6 +449,11 @@ impl Toolchain {
             ["-ldl", "-lm", "-llog"].iter().map(|s| s.to_string()).collect()
         } else if self.triple.contains("linux") {
             ["-lpthread", "-ldl", "-lm"].iter().map(|s| s.to_string()).collect()
+        } else if crate::targets::msvc(&self.triple) {
+            // The C runtime the Dovy runtime is built for is the DLL's, not
+            // the static one that clang names by itself.
+            let libs = crate::clib::MSVC_SYSTEM_LIBS.iter().map(|l| format!("-l{}", l.trim_end_matches(".lib")));
+            std::iter::once("-nostdlib".to_string()).chain(libs).collect()
         } else {
             Vec::new()
         }

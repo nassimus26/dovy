@@ -809,6 +809,8 @@ compat/truthy	pub fun truthy < T > ( x : T ) : Bool
 compat/zfill	pub fun zfill ( s : String , width : Int ) : String
 compress/CompressError	pub value CompressError ( pub detail : String ) : Error
 compress/CompressError.message	pub get message : String
+compress/ZstdWriter	pub class ZstdWriter ( checksum : Bool = true )
+compress/ZstdWriter.frame	pub fun frame ( data : Bytes ) : Bytes
 compress/adler32	pub fun adler32 ( data : Bytes ) : Int
 compress/brotli/decode	pub fun decode ( data : Bytes , limit : Int ? = null ) : Result < Bytes , CompressError >
 compress/brotli/encode	pub fun encode ( data : Bytes ) : Bytes
@@ -2801,7 +2803,7 @@ http/Response.notFound	pub static fun notFound ( message : String = " not found 
 http/Response.redirect	pub static fun redirect ( location : String , status : Int = 302 ) : Response
 http/Response.text	pub static fun text ( text : String , status : Int = 200 ) : Response
 http/Response.withHeader	pub fun withHeader ( name : String , value : String ) : Response
-http/Route	pub value Route ( pub method : String , pub pattern : String , internal segments : List < String > , internal handler : shared ( Request ) -> Response , @ Hidden internal socket : ( shared ( WebSocket ) -> Unit ) ? = null , @ Hidden internal events : ( shared ( EventSink ) -> Unit ) ? = null , @ Hidden internal streaming : ( shared ( Exchange ) -> Unit ) ? = null , @ Hidden internal protocols : List < String > = [ ] , pub rule : String = " " , @ Hidden internal gate : ( shared ( Request ) -> Response ? ) ? = null , @ Hidden internal isPlain : Bool = false )
+http/Route	pub value Route ( pub method : String , pub pattern : String , internal segments : List < String > , internal handler : shared ( Request ) -> Response , @ Hidden internal socket : ( shared ( WebSocket ) -> Unit ) ? = null , @ Hidden internal events : ( shared ( EventSink ) -> Unit ) ? = null , @ Hidden internal streaming : ( shared ( Exchange ) -> Unit ) ? = null , @ Hidden internal protocols : List < String > = [ ] , pub rule : String = " " , @ Hidden internal gate : ( shared ( Request ) -> Response ? ) ? = null , @ Hidden internal isPlain : Bool = false , @ Hidden internal start : String = " " )
 http/Router	pub value Router ( internal routes : List < Route > = [ ] , internal middleware : List < shared ( Request , shared ( Request ) -> Response ) -> Response > = [ ] , internal isProtected : Bool = false , @ Hidden internal direct : Map < String , Int > = Map ( ) )
 http/Router.allRoutes	pub get allRoutes : List < Route >
 http/Router.delete	pub fun delete ( pattern : String , handler : shared ( Request ) -> Response ) : Router

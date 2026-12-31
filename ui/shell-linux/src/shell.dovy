@@ -7,7 +7,7 @@
 // is drawn by the reference rasterizer, or by the Vulkan renderer when the
 // build and the run ask for it (gpu.dovy), and put on the screen.
 
-import ui.{Window, PointerShape, InputEvent, Key, KeyMods, AmbientRoot, FrameWork, Device, PointerKind, FramePacer}
+import ui.{Window, ImageSide, PointerShape, InputEvent, Key, KeyMods, AmbientRoot, FrameWork, Device, PointerKind, FramePacer, pixelSide}
 import os
 import time.{Instant}
 
@@ -41,6 +41,7 @@ pub class AppWindow(internal var ui: Window) {
     // desktop runs one.
     internal var im: Ptr<Unit>? = null
     internal var ic: Ptr<Unit>? = null
+    internal var imAsked: Bool = false
     internal var status: Ptr<u8>? = null
     // The size of the last whole frame sent to the X server: later frames
     // of that size send only the rows that changed. The X server keeps
@@ -57,6 +58,8 @@ pub class AppWindow(internal var ui: Window) {
     internal var gpuLater: Bool = false
     internal var clip: XClipboard? = null
     internal var dnd: XDnd? = null
+    // Drags out to other programs (dragout.dovy).
+    internal var drag: XDragOut? = null
     // The Wayland connection, when the window is on a compositor.
     internal var wl: Wayland? = null
     // The bridge to screen readers, when an accessibility bus runs.
@@ -71,7 +74,7 @@ pub class AppWindow(internal var ui: Window) {
     var minSize: (f32, f32) = (0, 0)
     // The pointer shown (X11), and the cursors made, by their font shape.
     var shownShape: PointerShape = PointerShape.Arrow
-    var cursors: Map<u32, u64> = [:]
+    internal var cursors: Map<u32, u64> = [:]
     /// How many frames were put on the screen.
     pub var presented: Int = 0
     /// When frames run: on the display's grid, none while nothing changes.
@@ -139,6 +142,9 @@ pub class AppWindow(internal var ui: Window) {
             }
             return open
         }
+        if not imAsked and ui.focusedElement?.editable == true {
+            self.openInputMethod()
+        }
         unsafe {
             while open and Int(XPending(display)) > 0 {
                 XNextEvent(display, event)
@@ -149,6 +155,7 @@ pub class AppWindow(internal var ui: Window) {
                 self.handle(event ?? fail("no event buffer"))
             }
         }
+        drag?.pump()
         let now = Instant.now()
         if open and pacer.due(now) {
             self.tick()
@@ -178,8 +185,8 @@ pub class AppWindow(internal var ui: Window) {
             if way != null {
                 wl_display_flush(way.display)
                 fds.add(Int(wl_display_get_fd(way.display)))
-                // A drop or a paste read from a pipe: look again soon.
-                if way.reading != null {
+                // A drop or a paste in a pipe: look again soon.
+                if way.reading != null or not way.writing.isEmpty {
                     most = pacer.inputStep
                 }
             } else {
@@ -245,8 +252,8 @@ pub class AppWindow(internal var ui: Window) {
             // min_width, min_height, in pixels.
             let h = calloc(1, 96) ?? fail("out of memory")
             h.cast<u64>().write(16)
-            h.offset(24).cast<i32>().write(i32(Int((minSize.0 * scale).ceil())))
-            h.offset(28).cast<i32>().write(i32(Int((minSize.1 * scale).ceil())))
+            h.offset(24).cast<i32>().write(i32(pixelSide(minSize.0, scale)))
+            h.offset(28).cast<i32>().write(i32(pixelSide(minSize.1, scale)))
             XSetWMNormalHints(display, xid, h)
             free(h)
         }
@@ -327,6 +334,10 @@ pub class AppWindow(internal var ui: Window) {
     }
 
     internal fun handle(ev: Ptr<u8>) {
+        // A drag out of the window has the pointer until it ends.
+        if drag?.event(ev) == true {
+            return
+        }
         let kind = intAt(ev, 0)
         match {
             kind == BUTTON_PRESS     -> {
@@ -381,7 +392,40 @@ pub class AppWindow(internal var ui: Window) {
         }
     }
 
+    // The desktop's input method, for composed scripts and dead keys,
+    // opened when a text field is focused or a first key comes: it reads
+    // the locale's table of composed characters, which takes time and half
+    // a megabyte that a window without text does not need.
+    internal fun openInputMethod() {
+        if imAsked {
+            return
+        }
+        imAsked = true
+        unsafe {
+            setlocale(LC_CTYPE, "".toC())
+            XSetLocaleModifiers("".toC())
+            im = XOpenIM(display, null, null, null)
+            if im == null {
+                return
+            }
+            ic = XCreateIC(
+                im,
+                "inputStyle".toC(),
+                XIM_PREEDIT_NOTHING | XIM_STATUS_NOTHING,
+                "clientWindow".toC(),
+                xid,
+                "focusWindow".toC(),
+                xid,
+                0,
+            )
+            if ic != null {
+                XSetICFocus(ic)
+            }
+        }
+    }
+
     internal fun key(ev: Ptr<u8>) {
+        self.openInputMethod()
         // Through the input method when there is one: it gives UTF-8 text,
         // composed characters included.
         let n = unsafe {
@@ -434,8 +478,8 @@ pub class AppWindow(internal var ui: Window) {
             match ui.lastFrameWork {
                 FrameWork.Kept -> return
                 FrameWork.Partial(d) -> {
-                    let y0 = Int(d.y)
-                    let y1 = Int(d.y + d.h)
+                    let y0: ImageSide = Int(d.y)
+                    let y1: ImageSide = Int(d.y + d.h)
                     self.putRows(img.bgraRows(y0, y1), img.width, y0, Int(d.x), Int(d.w))
                     presented += 1
                     return
@@ -443,7 +487,13 @@ pub class AppWindow(internal var ui: Window) {
                 else -> {}
             }
         }
-        self.putRows(img.bgra(), img.width, 0, 0, img.width)
+        // A strip at a time: no second copy of the whole frame is made.
+        var y = 0
+        while y < img.height {
+            let end = min(img.height, y + STRIP)
+            self.putRows(img.bgraRows(y, end), img.width, y, 0, img.width)
+            y = end
+        }
         imageW = img.width
         imageH = img.height
         presented += 1
@@ -452,9 +502,12 @@ pub class AppWindow(internal var ui: Window) {
     // Sends `rows`, whole rows of BGRA pixels `width` wide, to the window
     // from row `y`, the columns from `x` for `w`: an X image made over
     // them for the call, so no copy of the frame stays in the shell.
-    internal fun putRows(rows: List<u8>, width: Int, y: Int, x: Int, w: Int) {
-        let h = rows.count / (width * 4)
-        if h == 0 or w <= 0 {
+    internal fun putRows(rows: List<u8>, width: ImageSide, y: ImageSide, x: ImageSide, w: ImageSide) {
+        if width == 0 or w == 0 {
+            return
+        }
+        let h: ImageSide = rows.count / (width * 4)
+        if h == 0 {
             return
         }
         unsafe {
@@ -484,8 +537,8 @@ pub class AppWindow(internal var ui: Window) {
         var out: List<u8> = []
         unsafe {
             XSync(display, 0)
-            let w = Int((ui.width * scale).ceil())
-            let h = Int((ui.height * scale).ceil())
+            let w = pixelSide(ui.width, scale)
+            let h = pixelSide(ui.height, scale)
             let got =
                 XGetImage(display, xid, 0, 0, u32(w), u32(h), 0xffffffff, Z_PIXMAP) ?? return out
             let data = got.offset(16).cast<Ptr<u8>>().read()
@@ -506,6 +559,9 @@ pub class AppWindow(internal var ui: Window) {
         return out
     }
 }
+
+// The rows of a frame that are turned into the screen's pixels at once.
+internal const STRIP: Int = 64
 
 // The key a keysym names, for the keys that are not text.
 // A letter held with a modifier is a shortcut (30.9): `Key.A` to `Key.Z`.
@@ -691,6 +747,7 @@ pub fun openWindow(
                 }
                 ui.fileDialogs = PortalDialogs(app)
                 ui.clipboard = WlClipboard(way)
+                ui.dragOut = { d, box -> way.startDrag(d, box) }
                 ui.settle()
                 app.present(true)
                 app.a11y = accessibility(app)
@@ -718,8 +775,8 @@ pub fun openWindow(
             if host != 0 then u64(host) else XRootWindow(d, app.screen),
             0,
             0,
-            u32(Int((f32(width) * app.scale).ceil())),
-            u32(Int((f32(height) * app.scale).ceil())),
+            u32(pixelSide(f32(width), app.scale)),
+            u32(pixelSide(f32(height), app.scale)),
             0,
             0,
             0xffffff,
@@ -739,25 +796,6 @@ pub fun openWindow(
         app.keysym = calloc(1, 8)
         app.chars = calloc(1, 256)
         app.status = calloc(1, 8)
-        // The desktop's input method, for composed scripts and dead keys.
-        setlocale(LC_CTYPE, "".toC())
-        XSetLocaleModifiers("".toC())
-        app.im = XOpenIM(d, null, null, null)
-        if app.im != null {
-            app.ic = XCreateIC(
-                app.im,
-                "inputStyle".toC(),
-                XIM_PREEDIT_NOTHING | XIM_STATUS_NOTHING,
-                "clientWindow".toC(),
-                app.xid,
-                "focusWindow".toC(),
-                app.xid,
-                0,
-            )
-            if app.ic != null {
-                XSetICFocus(app.ic)
-            }
-        }
         XMapWindow(d, app.xid)
         XSync(d, 0)
     }
@@ -767,6 +805,9 @@ pub fun openWindow(
     let drops = XDnd(app)
     drops.start()
     app.dnd = drops
+    let drag = XDragOut(app, drops)
+    app.drag = drag
+    ui.dragOut = { d, box -> drag.start(d, box) }
     ui.fileDialogs = PortalDialogs(app)
     ui.clipboard = cb
     ui.settle()

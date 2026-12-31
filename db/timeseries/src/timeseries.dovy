@@ -27,6 +27,18 @@ import dovydb.*
 // Points a chunk holds at most, and a head before it is sealed.
 pub const CHUNK: Int = 1024
 
+// Points with at least one among them: what a chunk is made of.
+pub type SomePoints = List<(Int, f64)> where it.count > 0
+
+// The values of a bucket, which is made for the first one it has.
+internal type SomeValues = List<f64> where it.count > 0
+
+// The length of a bucket, in nanoseconds.
+internal type Every = Int where it > 0
+
+// What a varint holds: a number that is not negative.
+internal type Natural = Int where it >= 0
+
 pub enum Aggregate { Avg, Min, Max, Sum, Count, First, Last }
 
 // Every series' points aggregated by `by`, one a bucket of `every`, kept
@@ -129,7 +141,8 @@ pub fun timeSeries(catalog: Catalog, kv: any Kv, name: String): Result<TimeSerie
 
 // ------------------------------------------------------------ encoding
 
-internal fun putUvarint(out: ByteBuffer, v: Int) {
+@NoSuspend
+internal fun putUvarint(out: ByteBuffer, v: Natural) {
     var x = v
     while x >= 128 {
         out.add(u8(x % 128 + 128))
@@ -138,15 +151,20 @@ internal fun putUvarint(out: ByteBuffer, v: Int) {
     out.add(u8(x))
 }
 
-internal fun zigzag(v: Int): Int = if v >= 0 { v * 2 } else { -v * 2 - 1 }
+@NoSuspend
+@NoAlloc
+internal fun zigzag(v: Int): Natural = if v >= 0 { v * 2 } else { -v * 2 - 1 }
 
+@NoSuspend
+@NoAlloc
 internal fun unzigzag(v: Int): Int = if v % 2 == 0 { v / 2 } else { -(v + 1) / 2 }
 
 internal class ChunkReader(internal data: Bytes, internal var at: Int = 0) {
     internal fun uvarint(): Int {
+        let end = data.count
         var out = 0
         var scale = 1
-        while at < data.count {
+        while at < end {
             let b = data.readU8(at)
             at += 1
             out += (b % 128) * scale
@@ -166,32 +184,14 @@ internal class ChunkReader(internal data: Bytes, internal var at: Int = 0) {
 }
 
 // Whether `x` is a whole number small enough to keep as a varint.
-internal fun whole(x: f64): Bool = x >= -1.0e15 and x <= 1.0e15 and f64(floorWhole(x)) == x
-
-// The integer part of a whole `x` within +-1e15, by halving (the language
-// has no float truncation yet).
-internal fun floorWhole(x: f64): Int {
-    if x < 0.0 {
-        return -floorWhole(-x)
-    }
-    var lo = 0
-    var hi = 1
-    while f64(hi) <= x {
-        hi *= 2
-    }
-    while hi - lo > 1 {
-        let mid = lo + (hi - lo) / 2
-        if f64(mid) <= x {
-            lo = mid
-        } else {
-            hi = mid
-        }
-    }
-    return lo
-}
+@NoSuspend
+@NoAlloc
+@NoFail
+internal fun whole(x: f64): Bool = x >= -1.0e15 and x <= 1.0e15 and x.floor() == x
 
 // A chunk: its count, last timestamp, value kind, then the columns.
-pub fun encodeChunk(points: List<(Int, f64)>): Bytes {
+@NoSuspend
+pub fun encodeChunk(points: SomePoints): Bytes {
     let out = ByteBuffer()
     putUvarint(out, points.count)
     putUvarint(out, points[points.count - 1].0)
@@ -208,7 +208,7 @@ pub fun encodeChunk(points: List<(Int, f64)>): Bytes {
     var last = 0
     for (_, v) in points {
         if integral {
-            let n = floorWhole(v)
+            let n = Int(v)
             putUvarint(out, zigzag(n - last))
             last = n
         } else {
@@ -218,6 +218,7 @@ pub fun encodeChunk(points: List<(Int, f64)>): Bytes {
     return out.toBytes()
 }
 
+@NoSuspend
 pub fun decodeChunk(data: Bytes): List<(Int, f64)> {
     let r = ChunkReader(data)
     let count = r.uvarint()
@@ -232,17 +233,14 @@ pub fun decodeChunk(data: Bytes): List<(Int, f64)> {
         prev += delta
         stamps.add(prev)
     }
-    var out = List<(Int, f64)>()
-    var last = 0
-    for i in 0..<count {
-        if integral {
+    if integral {
+        var last = 0
+        return stamps.map { ts ->
             last += unzigzag(r.uvarint())
-            out.add((stamps[i], f64(last)))
-        } else {
-            out.add((stamps[i], __f64FromBits(r.fixed8())))
+            (ts, f64(last))
         }
     }
-    return out
+    return stamps.map { ts -> (ts, __f64FromBits(r.fixed8())) }
 }
 
 internal fun chunkLast(data: Bytes): Int {
@@ -251,6 +249,9 @@ internal fun chunkLast(data: Bytes): Int {
     return r.uvarint()
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun byTime(a: (Int, f64), b: (Int, f64)): Int = if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { 0 }
 
 // What a series holds, to show and test the compression.
@@ -293,7 +294,7 @@ pub value TimeSeries(pub name: String, pub physical: String, pub retention: Dura
     internal fun comeLate(kv: any Kv, series: String, points: List<(Int, f64)>): Result<Unit, DbError> {
         let cut = markOf(kv, "t/$series")?
         for r in rollups {
-            let every = r.every.nanos
+            let every: Every = r.every.nanos
             let done = markOf(kv, "w/$series/${r.name}")?
             var from = done
             for (ts, _) in points {
@@ -360,11 +361,9 @@ pub value TimeSeries(pub name: String, pub physical: String, pub retention: Dura
     // Move the head into chunks, merged with the chunks it overlaps.
     pub fun seal(kv: any Kv, series: String): Result<Unit, DbError> {
         let fresh = head(kv, series)?
-        if fresh.isEmpty {
-            return Ok(Unit)
-        }
-        let from = fresh[0].0
-        let to = fresh[fresh.count - 1].0 + 1
+        let (from, _) = fresh.first ?? return Ok(Unit)
+        let (last, _) = fresh.last ?? return Ok(Unit)
+        let to = last + 1
         var merged: Map<Int, f64> = Map()
         for (_, k, data) in chunks(kv, series, from, to)? {
             for (ts, v) in decodeChunk(data) {
@@ -381,14 +380,15 @@ pub value TimeSeries(pub name: String, pub physical: String, pub retention: Dura
             all.add((ts, v))
         }
         all = all.sortedWith { a, b -> byTime(a, b) }
-        var i = 0
-        while i < all.count {
-            let part = all.drop(i).take(CHUNK)
-            kv.kvPut(chunkKey(series, part[0].0), encodeChunk(part))?
-            i += CHUNK
+        for part in all.chunked(CHUNK) {
+            putChunk(kv, series, part)?
         }
         return Ok(Unit)
     }
+
+    // Write `points`, in time order, as a chunk.
+    internal fun putChunk(kv: any Kv, series: String, points: SomePoints): Result<Unit, DbError> =
+        kv.kvPut(chunkKey(series, points[0].0), encodeChunk(points))
 
     // The points of `series` at `from` or later and before `to`, in time
     // order.
@@ -413,13 +413,7 @@ pub value TimeSeries(pub name: String, pub physical: String, pub retention: Dura
     }
 
     // The newest point, or null.
-    pub fun latest(kv: any Kv, series: String): Result<(Int, f64)?, DbError> {
-        let all = range(kv, series)?
-        if all.isEmpty {
-            return Ok(null)
-        }
-        return Ok(all[all.count - 1])
-    }
+    pub fun latest(kv: any Kv, series: String): Result<(Int, f64)?, DbError> = Ok((range(kv, series)?).last)
 
     // One point a bucket of `bucket` nanoseconds (buckets start at
     // multiples of it), aggregated by `fn`, for the buckets with points.
@@ -473,7 +467,7 @@ pub value TimeSeries(pub name: String, pub physical: String, pub retention: Dura
             removed += points.count - kept.count
             kv.kvDelete(k)?
             if not kept.isEmpty {
-                kv.kvPut(chunkKey(s, kept[0].0), encodeChunk(kept))?
+                putChunk(kv, s, kept)?
             }
         }
         let low = key("h/$s/")
@@ -498,7 +492,7 @@ pub value TimeSeries(pub name: String, pub physical: String, pub retention: Dura
                 continue
             }
             for r in rollups {
-                let every = r.every.nanos
+                let every: Every = r.every.nanos
                 var from = markOf(kv, "w/$s/${r.name}")?
                 if from == 0 {
                     // From the first bucket whose points are all there.
@@ -587,7 +581,10 @@ pub value TimeSeries(pub name: String, pub physical: String, pub retention: Dura
     }
 }
 
-internal fun fold(values: List<f64>, fn: Aggregate): f64 {
+@NoSuspend
+@NoAlloc
+@NoFail
+internal fun fold(values: SomeValues, fn: Aggregate): f64 {
     match fn {
         Aggregate.Count -> return f64(values.count)
         Aggregate.First -> return values[0]

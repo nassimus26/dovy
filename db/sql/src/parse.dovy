@@ -406,7 +406,7 @@ internal fun tooComplex(): SqlError = SqlError("the statement is too complex: an
 // gives the same answer from a tree that is not tall.
 internal fun joined(op: String, parts: List<Expr>, from: Int = 0, to: Int = parts.count): Expr {
     if to - from > 100 {
-        let middle = (from + to) / 2
+        let middle = from + (to - from) / 2
         return Expr.Op(op, [joined(op, parts, from, middle), joined(op, parts, middle, to)])
     }
     var e = parts[from]

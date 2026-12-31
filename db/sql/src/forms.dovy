@@ -179,7 +179,7 @@ fun formStatement(text: String, count: Int): Statement? {
     let (toks, _) = lexAt(text).ok() ?? return null
     var marked = List<Tok>()
     var n = 0
-    for (i, t) in toks.indexed() {
+    for t in toks {
         match t {
             Tok.Num(_) | Tok.Str(_) -> {
                 n += 1

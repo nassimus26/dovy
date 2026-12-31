@@ -6,7 +6,6 @@
 // publication's name keeps its copy, through changes, restarts, a new
 // query behind the publication, and refuses what it was not granted.
 
-import dovydb.*
 import dovydb_sql.*
 import dovydb_server.{PgServer, PgUser}
 

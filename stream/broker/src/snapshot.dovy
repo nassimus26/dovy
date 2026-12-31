@@ -224,9 +224,8 @@ internal fun installSnapshot(b: Broker, link: Replication, c: Committed, job: In
         if not job.write(b.db, old) {
             return false
         }
-        for i in 0..<snap.entries.count {
-            let e = snap.entries[i]
-            writes.add(Change(batchKey(topic, index, e.base), snap.batches[i]))
+        for (e, batch) in snap.entries.zip(snap.batches) {
+            writes.add(Change(batchKey(topic, index, e.base), batch))
             writes.add(Change(indexKey(topic, index, e.base), encodeEntry(e)))
         }
     }

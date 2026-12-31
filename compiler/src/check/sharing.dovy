@@ -10,35 +10,43 @@
 // safe to share.
 
 import types.{Type, TypeKind, TypeTable, Bind}
-import hir.{AdtKind, FuncDef, FuncKind, Program, Collected, holdsGo, GO_HELP}
+import hir.{AdtKind, FuncDef, FuncKind, Program, Collected, SOURCE_LAZY_GETTER, decidedByTypes, heldBy, holdsGo, GO_HELP}
 
 // The prelude's functions that run their function argument, or what
 // follows them, in other fibers, on elements the caller may still hold:
-// each hands its `T` over. Its other functions only hand over what a task
-// made and gave up.
-const HANDS_T: List<String> = [
-    "List.parMap",
-    "List<T>.tryParMap",
-    "List<T>.parEach",
-    "List<T>.tryParEach",
-    "Seq.mapConcurrent",
-    "Seq.mapUnordered",
-    "Seq.buffer",
-    "Seq.merge",
-]
+// each hands over its first type parameter, and so does each public one
+// that calls it, such as `List.parMap` and `Seq.buffer`. The prelude's
+// other functions only hand over what a task made and gave up.
+const HANDS_T: List<String> = ["__parMap", "__tryParMap", "pump", "mapInOrder", "mapAsReady"]
 
 // What `@Cached` keeps its results with, in `std/cache`: of a function
 // returning a `Result` only the `Ok`s are kept, and a fiber that waited
 // for a load that failed makes its own, so no error reaches another fiber.
 const KEEPS_OK: String = "keptCache"
 
-// A type whose methods may be called through a trait from here on.
-value Behind(ty: Type, seenAs: Int)
+// A method that may run from here on without being named, with what its
+// type is given.
+value Behind(func: Int, binds: List<Bind>)
 
 // One place where types are given to parameters: a call of `callee` (or
-// -1) with `targs`, or a value put behind a trait. `func` is the function
-// it is in, and `at` the expression.
+// -1) with `targs`, a value put behind a trait, or an object made whose
+// methods replace its superclass's. `func` is the function it is in, and
+// `at` the expression.
 value ShareSite(func: Int, at: Int, callee: Int, targs: List<Type>, behind: List<Behind>)
+
+// An object of a `shared class` that is not safe to share, made here,
+// while its superclass is.
+value Above(func: Int, at: Int, ty: Type, superclass: Type)
+
+// What a fiber takes, for the message of a type found out late: the block
+// of a task, of a `seq`, or a `shared` function.
+const TAKEN_ASYNC: Int = 0
+const TAKEN_SEQ: Int = 1
+const TAKEN_SHARED: Int = 2
+
+// A capture whose type was not known to be unsafe to share when the body
+// was checked: it has a field without a written type.
+value LateTaken(func: Int, at: Int, taken: Int, name: String, ty: Type)
 
 // A needed parameter of a place: the function needing it, and its type.
 value Asked(func: Int, param: Int, ty: Type)
@@ -47,6 +55,17 @@ value Asked(func: Int, param: Int, ty: Type)
 internal fun sharedParams(ck: Checker): List<BodyError> {
     let pass = SharePass(ck)
     pass.run()
+    return pass.errors
+}
+
+// The part of `sharedParams` that a program with other errors still gets:
+// what its tasks and `shared` functions take and what its `lazy let`s hold,
+// where the type was found unsafe to share only once every body was checked
+// (a class with a field whose type is not written). Left out, the errors
+// of a program hid one another. As `late` of sharing.rs.
+internal fun sharedLate(ck: Checker): List<BodyError> {
+    let pass = SharePass(ck)
+    pass.runLate()
     return pass.errors
 }
 
@@ -77,7 +96,7 @@ internal fun sharedFields(ck: Checker) {
     program.lateShared = []
 }
 
-class SharePass(ck: Checker) {
+internal class SharePass(ck: Checker) {
     let cx: Collected = ck.cx
     let program: Program = ck.program
     let types: TypeTable = ck.program.types
@@ -87,30 +106,329 @@ class SharePass(ck: Checker) {
     // The type parameters each function hands to another fiber.
     var needs: Map<Int, List<Int>> = [:]
     var given: List<ShareSite> = []
+    var above: List<Above> = []
+    var taken: List<LateTaken> = []
+    // The methods of each class that replace one of its superclass's.
+    var replacing: Map<Int, List<Int>> = [:]
     // The parameters `holds` found.
     var found: List<Int> = []
     pub var errors: List<BodyError> = []
+    // Only the captures are asked for (`runLate`): the program has errors,
+    // and what its generic code hands over waits until they are gone.
+    var onlyLate = false
+
+    pub fun runLate() {
+        onlyLate = true
+        var f = 0
+        while f < program.funcs.count {
+            let b = ck.bodies[f]
+            if b != null and b.root >= 0 and not cx.isPrelude(cx.source(f).file) {
+                collect(f, b, b.root, -1)
+            }
+            f += 1
+        }
+        late()
+    }
 
     pub fun run() {
+        for f in program.overrides.keys.sorted() {
+            let def = program.funcs[f]
+            if def.kind == FuncKind.Method and def.owner >= 0 {
+                var all = replacing[def.owner] ?? []
+                all.add(f)
+                replacing[def.owner] = all
+            }
+        }
         var f = 0
         while f < program.funcs.count {
             let def = program.funcs[f]
-            if cx.isPrelude(cx.source(f).file) {
-                if HANDS_T.contains(def.name) and def.generics.count > 0 {
-                    // `T` is the first type parameter of `List` and `Seq`.
-                    let _ = need(f, def.generics[0])
-                }
-            } else {
-                let b = ck.bodies[f]
-                if b != null and b.root >= 0 {
-                    collect(f, b, b.root, false)
+            let prelude = cx.isPrelude(cx.source(f).file)
+            if prelude and def.kind == FuncKind.Free and HANDS_T.contains(def.name) and def.generics.count > 0 {
+                let _ = need(f, def.generics[0])
+            }
+            let b = ck.bodies[f]
+            if b != null and b.root >= 0 {
+                if prelude {
+                    calls(f, b, b.root)
+                } else {
+                    collect(f, b, b.root, -1)
                 }
             }
             f += 1
         }
+        late()
+        let first = errors
+        errors = []
+        let pulled = pulledBy(ck, self)
         while spread() {
         }
         report()
+        // Elements that are not safe to share are said once, not again as
+        // what the functions of their sequence use.
+        let handed = errors
+        errors = first
+        for p in pulled {
+            let said = handed.any { it.file == p.file and it.start == p.start and it.end == p.end }
+            if not said {
+                errors.add(p)
+            }
+        }
+        errors.addAll(handed)
+    }
+
+    // The calls of a body of the prelude, whose tasks take only what they
+    // may, so that what its functions hand over is known of their callers.
+    fun calls(f: Int, b: Body, e: Int) {
+        let x = b.exprs[e]
+        if x.kind == E_CALL and x.tys.count > 0 {
+            given.add(ShareSite(f, e, x.a, x.tys, []))
+        }
+        for c in children(b, e) {
+            calls(f, b, c)
+        }
+    }
+
+    // Whether the end of a Go channel goes with what takes it (`moves` of
+    // gohandles.rs).
+    fun moves(f: Int, t: Type): Bool {
+        if types.adtOf(t) != cx.preludeAdt("Channel") {
+            return false
+        }
+        let parts = cx.pkgName(cx.pkgOf(cx.source(f).file)).split(".")
+        let args = types.argsOf(t)
+        let id = if args.count > 0 then types.adtOf(args[0]) else -1
+        return parts[parts.count - 1].startsWith("__go_") and id >= 0 and program.adts[id].confined
+    }
+
+    // Whether `t` is safe to share, whatever the type parameters are.
+    internal fun decided(t: Type): Bool {
+        let before = found
+        found = []
+        let safe = holds(t, []) and found.isEmpty
+        found = before
+        return safe
+    }
+
+    // Whether a value of `t` may go from `f` to another fiber: what it
+    // depends on is asked of the callers.
+    internal fun safe(f: Int, t: Type): Bool {
+        found = []
+        let safe = holds(t, [])
+        if safe {
+            for p in found {
+                let _ = need(f, p)
+            }
+        }
+        return safe or moves(f, t)
+    }
+
+    // The help for a value of `t` that is not safe to share (`share_help`).
+    internal fun helpFor(t: Type, plain: String): String {
+        if holdsGo(program, t) {
+            return GO_HELP
+        }
+        let id = types.adtOf(t)
+        if id >= 0 and program.adts[id].shared {
+            return "a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances"
+        }
+        return plain
+    }
+
+    // The types found out only now that every body is checked, where a
+    // class has a field without a written type.
+    fun late() {
+        for l in taken {
+            // In a program with errors, what is refused at sight was the
+            // bodies' to say, here or in other words where it came from.
+            if onlyLate and refusedAtSight(l.ty) {
+                continue
+            }
+            let x = (ck.bodies[l.func] ?? continue).exprs[l.at]
+            let (what, plain) = match l.taken {
+                TAKEN_ASYNC -> ("an `async` block can use", "make the class a `shared class`, or give the task a value with what it needs")
+                TAKEN_SEQ   -> ("a `seq` block can use", "make the class a `shared class`, or pass the block a value with what it needs")
+                else        -> ("a `shared` function can capture", "make the class a `shared class`, or pass what it needs as a parameter")
+            }
+            errors.add(BodyError(cx.source(l.func).file, x.start, "$what only what is safe to share between fibers, and `${l.name}` is a `${types.show(l.ty, ck.names)}`", end = x.end, help = helpFor(l.ty, plain)))
+        }
+        for f in 0..<program.funcs.count {
+            let source = cx.source(f)
+            if source.kind != SOURCE_LAZY_GETTER {
+                continue
+            }
+            let def = program.funcs[f]
+            // What `@Cached` keeps is asked where it is made.
+            if holds(def.ret, []) or madeToKeepOk(f - 1) {
+                continue
+            }
+            if onlyLate and refusedAtSight(def.ret) {
+                continue
+            }
+            let (start, end) = (source.tree.starts[source.node], source.tree.ends[source.node])
+            errors.add(BodyError(source.file, start, "`${def.name}` is read from any fiber, so its type must be safe to share, and `${types.show(def.ret, ck.names)}` is not", end = end, help = helpFor(def.ret, "use a value type or a `shared class`")))
+        }
+    }
+
+    // Whether `t` is refused without a look at what it holds: `Some(false)`
+    // of `shareable_at_sight` in lib.rs.
+    fun refusedAtSight(t: Type): Bool {
+        if t.kind == TypeKind.Nullable {
+            let inner = types.inner(t) ?? return false
+            return refusedAtSight(inner)
+        }
+        if t.kind == TypeKind.Dyn {
+            return true
+        }
+        if t.kind == TypeKind.Fn {
+            return not types.isShared(t)
+        }
+        if t.kind != TypeKind.Adt and t.kind != TypeKind.App {
+            return false
+        }
+        let id = types.adtOf(t)
+        if id < 0 {
+            return false
+        }
+        if id == task {
+            return true
+        }
+        if id == provider or id == cfn {
+            return false
+        }
+        let def = program.adts[id]
+        return def.kind == AdtKind.Class and (not def.shared or def.confined)
+    }
+
+    // Whether the value of the initializer `init` is the cache of a
+    // `@Cached` function, made by the functions generated for it.
+    fun madeToKeepOk(init: Int): Bool {
+        var f = init
+        for _ in 0..<4 {
+            let b = ck.bodies[f] ?? return false
+            var at = b.root
+            while at >= 0 and (b.exprs[at].kind == E_BLOCK or b.exprs[at].kind == E_RETURN) {
+                at = b.exprs[at].a
+            }
+            if at < 0 or b.exprs[at].kind != E_CALL {
+                return false
+            }
+            f = b.exprs[at].a
+            if keepsOk(f) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun keepsOk(f: Int): Bool = program.funcs[f].name == KEEPS_OK and cx.pkgName(cx.pkgOf(cx.source(f).file)) == "std.cache"
+
+    // `t` and the classes it extends, each with the types it is given.
+    fun line(t: Type): List<Type> {
+        var all = [t]
+        while true {
+            let id = types.adtOf(all[all.count - 1])
+            if id < 0 {
+                return all
+            }
+            let up = program.adts[id].parent ?? return all
+            if types.adtOf(up) < 0 {
+                return all
+            }
+            all.add(types.subst(up, bindsOf(all[all.count - 1])))
+        }
+        return all
+    }
+
+    // The type parameters of the type of `t`, with what each is given.
+    fun bindsOf(t: Type): List<Bind> {
+        let id = types.adtOf(t)
+        var all: List<Bind> = []
+        if id >= 0 {
+            let args = types.argsOf(t)
+            let own = program.adts[id].generics
+            for i in 0..<own.count {
+                if i < args.count {
+                    all.add(Bind(own[i], args[i]))
+                }
+            }
+        }
+        return all
+    }
+
+    // An object of the class `t`, made at `at`. It may be used as one of
+    // its superclasses, whose type does not say what `t` holds, nor what
+    // its methods hand over (chapter 11.6): both are asked here, once.
+    fun made(f: Int, at: Int, t: Type) {
+        let all = line(t)
+        if all.count < 2 {
+            return
+        }
+        var behind: List<Behind> = []
+        for each in all {
+            let binds = bindsOf(each)
+            if not binds.isEmpty {
+                for g in replacing[types.adtOf(each)] ?? [] {
+                    behind.add(Behind(g, binds))
+                }
+            }
+        }
+        if not behind.isEmpty {
+            given.add(ShareSite(f, at, -1, [], behind))
+        }
+        if not program.adts[types.adtOf(t)].shared {
+            return
+        }
+        found = []
+        let safe = holds(t, [])
+        let held = found
+        for i in 1..<all.count {
+            found = []
+            let over = holds(all[i], [])
+            for p in held {
+                if not found.contains(p) {
+                    let _ = need(f, p)
+                }
+            }
+            if over and not safe {
+                above.add(Above(f, at, t, all[i]))
+                return
+            }
+        }
+    }
+
+    // Adds the methods that run for `t` seen as a trait `seenAs`, its own
+    // or those of a class it extends, where their type is given any.
+    fun behind(t: Type, seenAs: Int, into: List<Behind>): List<Behind> {
+        var out = into
+        if types.adtOf(t) < 0 {
+            return out
+        }
+        let all = line(t)
+        for each in all {
+            let id = types.adtOf(each)
+            for imp in program.adts[id].impls {
+                if not reaches(seenAs, imp.traitRef.id) {
+                    continue
+                }
+                for g in imp.funcs {
+                    let def = program.funcs[g]
+                    let known = out.any { it.func == g }
+                    if known or def.kind != FuncKind.Method and def.kind != FuncKind.MutMethod {
+                        continue
+                    }
+                    for from in all {
+                        if types.adtOf(from) == def.owner {
+                            let binds = bindsOf(from)
+                            if not binds.isEmpty {
+                                out.add(Behind(g, binds))
+                            }
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        return out
     }
 
     // Records that `f` needs `param`; whether that is new.
@@ -126,56 +444,62 @@ class SharePass(ck: Checker) {
 
     // The parameters captured by the tasks and `shared` functions of a
     // body, and the places in it that give types to parameters. `runs`:
-    // `e` is a lambda that another fiber runs.
-    fun collect(f: Int, b: Body, e: Int, runs: Bool) {
+    // what `e` is, a lambda that another fiber runs, or -1, for the block
+    // written at `from`.
+    fun collect(f: Int, b: Body, e: Int, runs: Int, from: Int = -1) {
         let x = b.exprs[e]
-        if x.kind == E_LAMBDA and (runs or types.isShared(x.ty)) {
+        if x.kind == E_LAMBDA and (runs >= 0 or types.isShared(x.ty)) {
             for c in x.places {
+                let l = b.locals[c]
                 found = []
-                let _ = holds(b.locals[c].ty, [])
+                if not holds(l.ty, []) and not moves(f, l.ty) {
+                    taken.add(LateTaken(f, if runs >= 0 then from else e, if runs >= 0 then runs else TAKEN_SHARED, l.name, l.ty))
+                }
                 for p in found {
                     let _ = need(f, p)
                 }
             }
         }
         if x.kind == E_ASYNC {
-            collect(f, b, x.a, true)
+            collect(f, b, x.a, TAKEN_ASYNC, e)
             return
         }
         if x.kind == E_CALL {
             let def = program.funcs[x.a]
-            if x.tys.count > 0 {
-                var behind: List<Behind> = []
+            if x.tys.count > 0 and not onlyLate {
+                var hidden: List<Behind> = []
                 var i = 0
                 while i < def.generics.count and i < x.tys.count {
                     for bound in program.params[def.generics[i]].bounds {
-                        if types.argsOf(x.tys[i]).count > 0 and types.adtOf(x.tys[i]) >= 0 {
-                            behind.add(Behind(x.tys[i], bound.id))
-                        }
+                        hidden = behind(x.tys[i], bound.id, hidden)
                     }
                     i += 1
                 }
-                given.add(ShareSite(f, e, x.a, x.tys, behind))
+                given.add(ShareSite(f, e, x.a, x.tys, hidden))
             }
             // A `seq` block runs in a task of its own (chapter 8.6).
             let seq = (def.name == "__seqBlock" or def.name == "__trySeqBlock") and cx.isPrelude(cx.source(x.a).file)
             if x.b >= 0 {
-                collect(f, b, x.b, false)
+                collect(f, b, x.b, -1)
             }
             for a in x.items {
-                collect(f, b, a, seq)
+                collect(f, b, a, if seq then TAKEN_SEQ else -1, e)
             }
             return
         }
-        if x.kind == E_TO_DYN {
+        if x.kind == E_TO_DYN and not onlyLate {
             let of = b.exprs[x.a].ty
             let tr = types.dynOf(x.ty)
-            if tr != null and types.adtOf(of) >= 0 and types.argsOf(of).count > 0 {
-                given.add(ShareSite(f, e, -1, [], [Behind(of, tr.id)]))
+            let hidden = if tr != null then behind(of, tr.id, []) else []
+            if not hidden.isEmpty {
+                given.add(ShareSite(f, e, -1, [], hidden))
             }
         }
+        if x.kind == E_NEW and not onlyLate {
+            made(f, e, x.ty)
+        }
         for c in children(b, e) {
-            collect(f, b, c, false)
+            collect(f, b, c, -1)
         }
     }
 
@@ -212,38 +536,41 @@ class SharePass(ck: Checker) {
             return true
         }
         let def = program.adts[id]
-        let args = types.argsOf(t)
         let isClass = def.kind == AdtKind.Class
         if def.confined {
             return false
         }
-        if isClass and (not def.shared or def.trusted or args.count == 0) {
+        if isClass and (not def.shared or not decidedByTypes(program, t)) {
             return def.shared
         }
         var now = seen
         now.add(t)
-        var subst: List<Bind> = []
-        var i = 0
-        while i < def.generics.count and i < args.count {
-            subst.add(Bind(def.generics[i], args[i]))
-            i += 1
-        }
         // Every part, so that each parameter is found.
         var ok = true
-        if not isClass {
-            for a in args {
-                ok = holds(a, now) and ok
-            }
+        for p in partsOf(t) {
+            ok = holds(p, now) and ok
         }
+        return ok
+    }
+
+    // The types that decide whether `t` is safe to share: what a value or a
+    // `shared class` holds, and what a value is given (`shared_parts`).
+    internal fun partsOf(t: Type): List<Type> {
+        let def = program.adts[types.adtOf(t)]
+        if def.kind == AdtKind.Class {
+            return heldBy(program, t)
+        }
+        var out = types.argsOf(t)
+        let binds = bindsOf(t)
         for f in def.fields {
-            ok = holds(types.subst(f.ty, subst), now) and ok
+            out.add(types.subst(f.ty, binds))
         }
         for v in def.variants {
             for f in v.fields {
-                ok = holds(types.subst(f.ty, subst), now) and ok
+                out.add(types.subst(f.ty, binds))
             }
         }
-        return ok
+        return out
     }
 
     // The type each needed parameter of a place is given.
@@ -254,7 +581,7 @@ class SharePass(ck: Checker) {
             if wanted != null {
                 let def = program.funcs[g.callee]
                 let generics = def.generics
-                let oks = def.name == KEEPS_OK and cx.pkgName(cx.pkgOf(cx.source(g.callee).file)) == "std.cache"
+                let oks = keepsOk(g.callee)
                 var i = 0
                 while i < generics.count and i < g.targs.count {
                     if wanted.contains(generics[i]) {
@@ -267,21 +594,10 @@ class SharePass(ck: Checker) {
             }
         }
         for b in g.behind {
-            let def = program.adts[types.adtOf(b.ty)]
-            let args = types.argsOf(b.ty)
-            for imp in def.impls {
-                if not reaches(b.seenAs, imp.traitRef.id) {
-                    continue
-                }
-                for f in imp.funcs {
-                    let wanted = needs[f] ?? continue
-                    var i = 0
-                    while i < def.generics.count and i < args.count {
-                        if wanted.contains(def.generics[i]) {
-                            out.add(Asked(f, def.generics[i], args[i]))
-                        }
-                        i += 1
-                    }
+            let wanted = needs[b.func] ?? continue
+            for bind in b.binds {
+                if wanted.contains(bind.param) {
+                    out.add(Asked(b.func, bind.param, bind.ty))
                 }
             }
         }
@@ -363,7 +679,14 @@ class SharePass(ck: Checker) {
     // An error for each place that gives a needed parameter a type that is
     // not safe to share.
     fun report() {
+        for a in above {
+            let x = (ck.bodies[a.func] ?? continue).exprs[a.at]
+            errors.add(BodyError(cx.source(a.func).file, x.start, "a `${types.show(a.superclass, ck.names)}` may be used from any fiber, so the `${types.show(a.ty, ck.names)}` that extends it must be safe to share, and it is not", end = x.end, help = "give the classes it extends values or `shared class` instances"))
+        }
         for g in given {
+            if cx.isPrelude(cx.source(g.func).file) {
+                continue
+            }
             var said: List<(Int, Type)> = []
             for a in asked(g) {
                 if holds(a.ty, []) or said.contains((a.func, a.ty)) {
@@ -372,8 +695,7 @@ class SharePass(ck: Checker) {
                 said.add((a.func, a.ty))
                 let b = ck.bodies[g.func] ?? continue
                 let x = b.exprs[g.at]
-                let id = types.adtOf(a.ty)
-                let help = if holdsGo(program, a.ty) then GO_HELP else if id >= 0 and program.adts[id].shared then "a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances" else "make the class a `shared class`, or give a value with what is needed"
+                let help = helpFor(a.ty, "make the class a `shared class`, or give a value with what is needed")
                 errors.add(BodyError(cx.source(g.func).file, x.start, "`${program.funcs[a.func].name}` hands its `${program.params[a.param].name}` to other fibers, so it must be safe to share, and `${types.show(a.ty, ck.names)}` is not", end = x.end, help = help))
             }
         }

@@ -13,6 +13,8 @@ const HLL_BITS: Int = 14
 const HLL_Q: Int = 50
 const HLL_HEADER: Int = 4
 
+@NoSuspend
+@NoAlloc
 internal fun isHll(b: Bytes): Bool = b.count == HLL_HEADER + HLL_REGISTERS and b[0] == 0x48 and b[1] == 0x59 and b[2] == 0x4C and b[3] == 0x4C
 
 // A HyperLogLog in Redis's own dense form, for a Redis replica: a 16-byte
@@ -48,6 +50,8 @@ fun emptyHll(): List<u8> {
 }
 
 // MurmurHash64A with Redis's seed.
+@NoSuspend
+@NoAlloc
 pub fun murmur64(key: Bytes): u64 {
     let m: u64 = 14313749767032793493
     let r: u64 = 47
@@ -81,6 +85,8 @@ pub fun murmur64(key: Bytes): u64 {
 }
 
 // The register an element falls in and the run of zeros it shows.
+@NoSuspend
+@NoAlloc
 fun hllPosition(element: Bytes): (Int, Int) {
     let h = murmur64(element)
     let index = Int(h & u64(HLL_REGISTERS - 1))
@@ -131,6 +137,7 @@ fun hllTau(x0: f64): f64 {
     return z / 3.0
 }
 
+@NoSuspend
 fun hllEstimate(regs: Bytes): Int {
     var histogram: List<Int> = []
     for _ in 0..<(HLL_Q + 2) {
@@ -169,6 +176,7 @@ fun hllAt(c: Cx, k: Bytes): Result<List<u8>?, Reply> = match hllBytes(c, k) {
 }
 
 pub fun cmdPfAdd(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 2)
     let existing = match hllAt(c, a[1]) {
         Ok(r) -> r
         Err(e) -> return e
@@ -197,6 +205,7 @@ fun mergeInto(regs: inout List<u8>, other: List<u8>) {
 }
 
 pub fun cmdPfCount(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 2)
     if a.count == 2 {
         // One key: its registers are read where they are.
         return match hllBytes(c, a[1]) {
@@ -218,6 +227,7 @@ pub fun cmdPfCount(c: Cx, a: List<Bytes>): Reply {
 }
 
 pub fun cmdPfMerge(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 2)
     var regs = emptyHll()
     for k in a.drop(1) {
         match hllAt(c, k) {
@@ -440,12 +450,14 @@ pub fun deserialize(payload: Bytes): Obj? {
 }
 
 pub fun cmdDump(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 2)
     let o = c.db.get(a[1], c.now) ?? return Reply.Nil
     return Reply.Bulk(serialize(o))
 }
 
 // `RESTORE key ttl payload [REPLACE] [ABSTTL] [IDLETIME s] [FREQ f]`
 pub fun cmdRestore(c: Cx, a: List<Bytes>): Reply {
+    require(a.count >= 4)
     let ttl = parseInt(a[2]) ?? return notInteger()
     var replace = false
     var absolute = false

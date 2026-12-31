@@ -12,10 +12,11 @@
 
 #![cfg_attr(not(feature = "crypto"), allow(dead_code))]
 
+use crate::Str;
 use crate::fs::Job;
 
-pub const FIRST: i64 = 60;
-pub const LAST: i64 = 79;
+const FIRST: i64 = 60;
+const LAST: i64 = 79;
 
 const DIGEST: i64 = 60;
 const HMAC_OP: i64 = 61;
@@ -37,6 +38,24 @@ const DECAPSULATE: i64 = 76;
 const HEADER_MASK: i64 = 77;
 const ENCRYPT: i64 = 78;
 const DECRYPT: i64 = 79;
+/// The records of one direction of a TLS 1.3 connection (RFC 8446, 5). A
+/// key is made ready once: `a` names its algorithm, `b` is the key, then the
+/// 12 bytes of its IV, neither with a length; the result is its number, that
+/// the other three take first in `a`.
+const RECORD_KEY: i64 = 90;
+/// `b` as records of a type: `a` is the key's number, the number of the
+/// first record and the type. The result is what goes to the peer.
+const SEAL_RECORDS: i64 = 91;
+/// What is in the record `b`, its header with it: `a` is the key's number
+/// and the record's. Its type is the status.
+const OPEN_RECORD: i64 = 92;
+/// The key is no longer used.
+const DROP_RECORD_KEY: i64 = 93;
+
+/// The most a record holds (RFC 8446, 5.1).
+const MOST: usize = 16384;
+/// What a sealed record has beyond that: its header, its type, its tag.
+const AROUND: usize = 5 + 1 + 16;
 
 /// What failed: data that does not authenticate or parse, or an algorithm
 /// this build does not have.
@@ -45,8 +64,23 @@ const UNSUPPORTED: i64 = 8;
 
 /// Whether `op` is one of these.
 pub fn owns(op: i64) -> bool {
-    (FIRST..=LAST).contains(&op)
+    (FIRST..=LAST).contains(&op) || (RECORD_KEY..=DROP_RECORD_KEY).contains(&op)
 }
+
+/// Whether `op` is one of those on records, which [`record`] does.
+pub fn on_records(op: i64) -> bool {
+    (RECORD_KEY..=DROP_RECORD_KEY).contains(&op)
+}
+
+/// An operation on records: what it gives, and the status.
+pub fn record(op: i64, a: &[u8], b: &[u8]) -> (Str, i64) {
+    match imp::record(op, a, b) {
+        Ok(done) => done,
+        Err(kind) => (NOTHING, kind * 10000),
+    }
+}
+
+const NOTHING: Str = Str { ptr: core::ptr::null(), len: 0 };
 
 /// Whether `op` takes bytes from the system's random source, so that a
 /// recorded run (33.4) keeps its result: the others compute theirs from
@@ -147,6 +181,7 @@ mod imp {
         fn EVP_AEAD_CTX_new(aead: *const Aead, key: *const u8, key_len: usize, tag_len: usize) -> *mut c_void;
         fn EVP_AEAD_CTX_free(ctx: *mut c_void);
         fn EVP_AEAD_CTX_seal(ctx: *const c_void, out: *mut u8, out_len: *mut usize, max_out: usize, nonce: *const u8, nonce_len: usize, input: *const u8, in_len: usize, ad: *const u8, ad_len: usize) -> c_int;
+        fn EVP_AEAD_CTX_seal_scatter(ctx: *const c_void, out: *mut u8, out_tag: *mut u8, out_tag_len: *mut usize, max_out_tag: usize, nonce: *const u8, nonce_len: usize, input: *const u8, in_len: usize, extra: *const u8, extra_len: usize, ad: *const u8, ad_len: usize) -> c_int;
         fn EVP_AEAD_CTX_open(ctx: *const c_void, out: *mut u8, out_len: *mut usize, max_out: usize, nonce: *const u8, nonce_len: usize, input: *const u8, in_len: usize, ad: *const u8, ad_len: usize) -> c_int;
         fn RAND_bytes(buf: *mut u8, len: usize) -> c_int;
         fn X25519_keypair(public: *mut u8, private: *mut u8);
@@ -355,6 +390,168 @@ mod imp {
                 b"sha3-512" => EVP_sha3_512(),
                 _ => return Err(UNSUPPORTED),
             })
+        }
+    }
+
+    /// The key of a direction of a connection, ready to use, and its IV.
+    struct RecordKey {
+        ctx: *mut c_void,
+        iv: [u8; 12],
+    }
+
+    impl RecordKey {
+        /// The nonce of the record `number`.
+        fn nonce(&self, number: u64) -> [u8; 12] {
+            let mut nonce = self.iv;
+            for (n, b) in nonce[4..].iter_mut().zip(number.to_be_bytes()) {
+                *n ^= b;
+            }
+            nonce
+        }
+    }
+
+    /// The `N` numbers in `a`, zero for those that are not there.
+    fn numbers<const N: usize>(a: &[u8]) -> [usize; N] {
+        let mut out = [0; N];
+        for (n, part) in out.iter_mut().zip(a.split(|b| *b == b' ')) {
+            *n = part.iter().fold(0usize, |v, b| v.wrapping_mul(10).wrapping_add(usize::from(b.wrapping_sub(b'0'))));
+        }
+        out
+    }
+
+    /// The operations on records: [`RECORD_KEY`] and those after it.
+    pub fn record(op: i64, a: &[u8], b: &[u8]) -> Result<(Str, i64), i64> {
+        // SAFETY: AWS-LC's functions take the lengths given; the key's
+        // number is one that `RECORD_KEY` gave, which `crypto.dovy` keeps
+        // to itself and drops once, when nothing uses it.
+        unsafe {
+            if op == RECORD_KEY {
+                let kind = aead(a)?;
+                let n = EVP_AEAD_key_length(kind);
+                if b.len() != n + 12 || EVP_AEAD_nonce_length(kind) != 12 {
+                    return Err(INVALID_DATA);
+                }
+                let ctx = EVP_AEAD_CTX_new(kind, b.as_ptr(), n, 0);
+                if ctx.is_null() {
+                    return Err(INVALID_DATA);
+                }
+                let mut iv = [0u8; 12];
+                iv.copy_from_slice(&b[n..]);
+                let key = crate::sys::alloc(size_of::<RecordKey>()).cast::<RecordKey>();
+                key.write(RecordKey { ctx, iv });
+                return Ok((crate::number_text(key as u64), 0));
+            }
+            let [key, number, kind] = numbers::<3>(a);
+            if key == 0 {
+                return Err(INVALID_DATA);
+            }
+            let key = key as *mut RecordKey;
+            match op {
+                SEAL_RECORDS => seal(&*key, number as u64, kind as u8, b),
+                OPEN_RECORD => open(&*key, number as u64, b),
+                _ => {
+                    EVP_AEAD_CTX_free((*key).ctx);
+                    crate::sys::dealloc(key.cast());
+                    Ok((NOTHING, 0))
+                }
+            }
+        }
+    }
+
+    /// `b` in records of the type `kind`, the first with the number `number`.
+    ///
+    /// # Safety
+    /// The key is alive.
+    unsafe fn seal(key: &RecordKey, mut number: u64, kind: u8, b: &[u8]) -> Result<(Str, i64), i64> {
+        let block = crate::string_block(b.len() + b.len().div_ceil(MOST).max(1) * AROUND);
+        let mut rest = b;
+        let mut len = 0;
+        loop {
+            let (now, later) = rest.split_at(rest.len().min(MOST));
+            let size = now.len() + 1 + 16;
+            // Application data, of what was once version 1.2.
+            let header = [23, 3, 3, (size >> 8) as u8, size as u8];
+            let nonce = key.nonce(number);
+            let mut tail = 0usize;
+            // SAFETY: guaranteed by the caller; the block has room for the
+            // records, of which this one takes 5 + `size` bytes at `len`.
+            let ok = unsafe {
+                let out = block.add(16 + len);
+                core::ptr::copy_nonoverlapping(header.as_ptr(), out, 5);
+                EVP_AEAD_CTX_seal_scatter(
+                    key.ctx,
+                    out.add(5),
+                    out.add(5 + now.len()),
+                    &mut tail,
+                    17,
+                    nonce.as_ptr(),
+                    12,
+                    now.as_ptr(),
+                    now.len(),
+                    &kind,
+                    1,
+                    header.as_ptr(),
+                    5,
+                )
+            };
+            if ok != 1 || tail != 17 {
+                // SAFETY: nothing else has the block.
+                unsafe { crate::dovy_rt_free_dead(block) };
+                return Err(INVALID_DATA);
+            }
+            len += 5 + size;
+            number += 1;
+            rest = later;
+            if rest.is_empty() {
+                // SAFETY: `len` bytes of the block are written.
+                return Ok((Str { ptr: unsafe { block.add(16) }, len }, 0));
+            }
+        }
+    }
+
+    /// What is in the record `b`, and its type.
+    ///
+    /// # Safety
+    /// The key is alive.
+    unsafe fn open(key: &RecordKey, number: u64, b: &[u8]) -> Result<(Str, i64), i64> {
+        let Some((header, body)) = b.split_at_checked(5) else { return Err(INVALID_DATA) };
+        let nonce = key.nonce(number);
+        let block = crate::string_block(body.len());
+        let mut n = 0usize;
+        // SAFETY: guaranteed by the caller; the block has room for `body`,
+        // and what is opened is shorter. Nothing else has it, and it is
+        // freed where it is not given back.
+        unsafe {
+            let out = block.add(16);
+            let ok = EVP_AEAD_CTX_open(
+                key.ctx,
+                out,
+                &mut n,
+                body.len(),
+                nonce.as_ptr(),
+                12,
+                body.as_ptr(),
+                body.len(),
+                header.as_ptr(),
+                5,
+            );
+            // The type is the last byte that is not zero.
+            while ok == 1 && n > 0 && *out.add(n - 1) == 0 {
+                n -= 1;
+            }
+            if ok != 1 || n == 0 {
+                crate::dovy_rt_free_dead(block);
+                return Err(if ok == 1 { UNSUPPORTED } else { INVALID_DATA });
+            }
+            let kind = i64::from(*out.add(n - 1));
+            if n > 16 {
+                return Ok((Str { ptr: out, len: n - 1 }, kind));
+            }
+            // Short texts are in no block.
+            let bytes = core::slice::from_raw_parts(out, n - 1);
+            let text = crate::new_str(n - 1, |dst| dst.copy_from_slice(bytes));
+            crate::dovy_rt_free_dead(block);
+            Ok((text, kind))
         }
     }
 
@@ -841,6 +1038,10 @@ mod imp {
     use super::*;
 
     pub fn run(_: &mut Job, _: &[u8], _: [&[u8]; 4]) -> Result<(), i64> {
+        Err(UNSUPPORTED)
+    }
+
+    pub fn record(_: i64, _: &[u8], _: &[u8]) -> Result<(Str, i64), i64> {
         Err(UNSUPPORTED)
     }
 }

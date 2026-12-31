@@ -30,7 +30,10 @@ pub enum Aggregate {
 
 pub value Sample(pub at: Instant, pub value: f64)
 
-const MAX_NAME: Int = 255
+// A length a column is made for, in characters.
+type Width = Int where it in 1..1024
+
+const MAX_NAME: Width = 255
 
 // How many points one statement writes.
 const PAGE: Int = 500
@@ -43,9 +46,10 @@ pub value SeriesError(pub detail: String) : Error {
 // Make the table if it is missing. Call it once, outside a transaction.
 pub fun prepare(db: Database): Result<Unit> {
     // Names are compared byte by byte in every database (as in `kv`).
+    let longest = MAX_NAME
     let (name, real) = match db.dialect() {
         "postgres" -> ("varchar($MAX_NAME) collate \"C\"", "double precision")
-        "mysql"    -> ("varbinary(${MAX_NAME * 4})", "double")
+        "mysql"    -> ("varbinary(${longest * 4})", "double")
         else       -> ("varchar($MAX_NAME)", "real")
     }
     db.execute("create table if not exists dovy_points (space $name not null, series $name not null, at bigint not null, amount $real not null, primary key (space, series, at))")?
@@ -77,11 +81,8 @@ pub class TimeSeries(let db: Database, let space: String) {
         }
         let times = byTime.keys.sorted()
         return db.transaction {
-            var i = 0
-            while i < times.count {
-                let some = times.slice(i, if i + PAGE < times.count { i + PAGE } else { times.count })
+            for some in times.chunked(PAGE) {
                 write(series, some.map { t -> (t, byTime[t] ?? 0.0) })?
-                i += PAGE
             }
             Ok(Unit)
         }
@@ -129,7 +130,9 @@ pub class TimeSeries(let db: Database, let space: String) {
         return Ok(if one.isEmpty { null } else { one[0] })
     }
 
-    // The names of the series, in order.
+    // The names of the series, in order. A row has the one column asked for,
+    // which is checked as it is read.
+    @Suppress("unproved-condition")
     pub fun series(): Result<List<String>> {
         let shown = if db.dialect() == "mysql" { "convert(series using utf8mb4)" } else { "series" }
         let rows = db.query("select $shown from dovy_points where space = ? group by series order by series", [SqlValue.Text(space)])?
@@ -189,10 +192,15 @@ pub class TimeSeries(let db: Database, let space: String) {
     fun bounds(series: String, from: Instant, until: Instant): List<SqlValue> =
         [SqlValue.Text(space), SqlValue.Text(series), SqlValue.Integer(from.nanos), SqlValue.Integer(until.nanos)]
 
+    // A row has the two columns of `text`, which is checked as it is read.
+    @Suppress("unproved-condition")
     fun samples(text: String, params: List<SqlValue>): Result<List<Sample>> =
         Ok((db.query(text, params)?).rows.map { Sample(Instant(wholeIn(it[0])), realIn(it[1])) })
 }
 
+// The buckets of `points`, which are in order. A time near the ends of `Int`
+// is checked, and fails.
+@Suppress("unproved-condition")
 fun folded(points: List<Sample>, span: Int, by: Aggregate): List<Sample> {
     var out = List<Sample>()
     var i = 0

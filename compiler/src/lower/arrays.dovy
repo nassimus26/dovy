@@ -5,6 +5,7 @@
 // lower/array.rs): a value of `N` elements, laid out as fields are.
 
 import types.{Type}
+import check.{E_CALL, E_FIELD, E_LOCAL}
 import mir.{BinOp, MTy, Num, Operand, Place, Rvalue, Terminator, TrapKind}
 import mir.{localPlace}
 
@@ -85,6 +86,55 @@ extend FnLower {
         term(Terminator.Return)
     }
 
+    // `a[i]`, or `a[i] = v`, for an array that a variable or a field holds
+    // and an index proved to be in it: the element is read or written where
+    // it is, with no check and no copy of the array. Null when `e` is none.
+    internal fun arrayInPlace(e: Int): Val? {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b < 0 or not isProved(e) {
+            return null
+        }
+        let name = l.hir.funcs[x.a].name
+        let writes = name == "Array.set" and x.items.count == 2
+        if not writes and (name != "Array.get" or x.items.count != 1) {
+            return null
+        }
+        // What is computed after the array was found must leave it there.
+        if not isHeldArray(x.b, writes) or x.items.any({ a -> self.mayWrite(a) }) {
+            return null
+        }
+        if l.arrayLen(ty(x.b)) < 0 {
+            return null
+        }
+        let elem = l.arrayElem(ty(x.b))
+        if l.mty(elem) == null {
+            return null
+        }
+        let array = (if writes then self.place(x.b) else self.readPlace(x.b)) ?? return null
+        let found = expr(x.items[x.places.indexOf(0) ?? 0])
+        let index = op(found, MTy.I64)
+        let value = if writes then expr(x.items[x.places.indexOf(1) ?? 1]) else Val.None
+        let place = elemAt(Operand.Addr(array), index, elem) ?? return null
+        if writes {
+            replace(place, value, elem)
+            return Val.None
+        }
+        // Read once into a temporary, which owns what it counts.
+        let t = temp(place.ty)
+        store(t, at(place))
+        if l.managed(elem) {
+            self.retain(at(t), elem)
+        }
+        return own(at(t), elem)
+    }
+
+    // Whether `e` is a variable or a field: to write in it, one reached from
+    // a variable by fields alone, or it may be the copy of a list.
+    fun isHeldArray(e: Int, writes: Bool): Bool {
+        let x = body.exprs[e]
+        return x.kind == E_LOCAL or (x.kind == E_FIELD and (not writes or isHeldArray(x.a, true)))
+    }
+
     // The address of the array `self`: the caller's in a `mut fun`.
     fun arrayBase(me: Int): Operand =
         if selfByRef then Operand.Copy(localPlace(me, MTy.Ptr)) else Operand.Addr(localPlace(me, func.locals[me]))
@@ -93,10 +143,7 @@ extend FnLower {
     // elements take no space.
     fun elemAt(base: Operand, index: Operand, elem: Type): Place? {
         let emty = l.mty(elem) ?? return null
-        let num = l.ptrNum()
-        let st = l.noSite()
-        let off = compute(MTy.Ptr, Rvalue.Bin(BinOp.Mul, num, index, intOp(l.program.sizeOf(emty), MTy.Ptr), st))
-        let addr = compute(MTy.Ptr, Rvalue.Bin(BinOp.Add, num, base, off, st))
+        let addr = compute(MTy.Ptr, Rvalue.Offset(base, index, l.program.sizeOf(emty)))
         let p = self.ptrLocal(addr)
         return Place(true, p, 0, emty)
     }

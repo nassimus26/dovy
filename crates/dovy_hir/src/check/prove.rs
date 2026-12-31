@@ -423,6 +423,56 @@ impl Search {
     }
 }
 
+/// The place that stands for the sum whose range is asked, a number no other
+/// place has.
+pub(crate) const ASKED: usize = CALLED - 1;
+
+/// The least and the greatest of the numbers found so far, each `None` when
+/// there is no end.
+type Ends = Option<(Option<i128>, Option<i128>)>;
+
+/// Adds to `found` the ends of [`ASKED`] in every case of the forms still
+/// to split, the last taken first, as [`Search::closed`] reads them. False
+/// when a limit is passed.
+fn ends(mut todo: Vec<&Form>, mut held: Vec<Held>, found: &mut Ends) -> bool {
+    while let Some(f) = todo.pop() {
+        match f {
+            Form::One(i) => hold(i, 0, &mut held),
+            Form::All(parts) => todo.extend(parts.iter().rev()),
+            Form::Any(parts) => {
+                return parts.iter().all(|p| {
+                    let mut inner = todo.clone();
+                    inner.push(p);
+                    ends(inner, held.clone(), found)
+                });
+            }
+        }
+    }
+    let other = |h: &Held| h.ineq.terms.iter().rev().map(|t| t.0).find(|&p| p != ASKED);
+    loop {
+        // A case that cannot be has no numbers.
+        if contradiction(&held).is_some() {
+            return true;
+        }
+        if held.len() > MOST_INEQS {
+            return false;
+        }
+        let Some(last) = held.iter().filter_map(other).max() else { break };
+        held = without(&held, last);
+    }
+    // In normal form the coefficient of a place alone is 1 or -1.
+    let end = |sign: i64| {
+        let of = held.iter().find(|h| h.ineq.terms.as_slice() == [(ASKED, sign)]);
+        of.and_then(|h| h.ineq.k.number()).map(|k| k * i128::from(sign))
+    };
+    let (least, most) = (end(-1), end(1));
+    *found = Some(match *found {
+        None => (least, most),
+        Some((l, m)) => (l.zip(least).map(|(a, b)| a.min(b)), m.zip(most).map(|(a, b)| a.max(b))),
+    });
+    true
+}
+
 /// How often the numbers of an example are looked at again.
 const MOST_TRIES: usize = 6;
 
@@ -838,6 +888,17 @@ impl Facts {
     /// The same, and the limit that stopped it, if one did.
     pub(crate) fn prove_or_limit(&self, goal: &Form) -> Proof {
         self.prove_goal(goal, false)
+    }
+
+    /// The least and the greatest of [`ASKED`], which `same` says is a sum of
+    /// places, where the facts hold (32.9, 12): each `None` when nothing
+    /// bounds it.
+    pub(crate) fn range(&self, same: &Form) -> (Option<i128>, Option<i128>) {
+        let Ok((taken, _)) = collect(same, self) else { return (None, None) };
+        let mut todo: Vec<&Form> = taken.iter().rev().map(|&k| &self.list[k].form).collect();
+        todo.push(same);
+        let mut found = None;
+        if ends(todo, Vec::new(), &mut found) { found.unwrap_or_default() } else { (None, None) }
     }
 
     fn prove_goal(&self, goal: &Form, quick: bool) -> Proof {

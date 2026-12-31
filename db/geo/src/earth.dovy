@@ -17,23 +17,44 @@ import dovydb.*
 // --------------------------------------------------------- the sphere
 
 internal value Vec(internal x: f64, internal y: f64, internal z: f64) {
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     internal fun dot(o: Vec): f64 = x * o.x + y * o.y + z * o.z
 
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     internal fun cross(o: Vec): Vec = Vec(y * o.z - z * o.y, z * o.x - x * o.z, x * o.y - y * o.x)
 
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     internal fun size(): f64 = self.dot(self).sqrt()
 
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     internal fun scaled(by: f64): Vec = Vec(x * by, y * by, z * by)
 
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     internal fun minus(o: Vec): Vec = Vec(x - o.x, y - o.y, z - o.z)
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun vecOf(p: Position): Vec {
     let lat = radians(p.y)
     let lng = radians(p.x)
     return Vec(lat.cos() * lng.cos(), lat.cos() * lng.sin(), lat.sin())
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun arcBetween(a: Position, b: Position): f64 {
     let s1 = (radians(b.y - a.y) / 2.0).sin()
     let s2 = (radians(b.x - a.x) / 2.0).sin()
@@ -43,9 +64,15 @@ internal fun arcBetween(a: Position, b: Position): f64 {
 
 // The great-circle distance in metres; `x` is the longitude and `y` the
 // latitude, in degrees.
+@NoSuspend
+@NoAlloc
+@NoFail
 pub fun sphereDistance(a: Position, b: Position): f64 = EARTH_RADIUS * arcBetween(a, b)
 
 // The angle from `p` to the arc `ab`.
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun toArc(p: Position, a: Position, b: Position): f64 {
     let ends = min(arcBetween(p, a), arcBetween(p, b))
     let va = vecOf(a)
@@ -97,6 +124,9 @@ internal fun ringAround(ring: List<Position>, p: Position): Bool {
     return turn.abs() > PI and middle.dot(v) > 0.0
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun insideOnSphere(rings: List<List<Position>>, p: Position): Bool {
     for (i, r) in rings.indexed() {
         if ringAround(r, p) != (i == 0) {
@@ -232,6 +262,9 @@ pub fun geodeticArea(g: Geometry): f64 {
     return sum
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun ringArea(ring: List<Position>): f64 {
     var excess = 0.0
     var around = 0.0

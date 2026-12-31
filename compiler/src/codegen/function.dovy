@@ -6,7 +6,7 @@
 // (LLVM promotes the scalars to registers), every check MIR asks for, and
 // each failure passed to the handler MIR names or out of the function.
 
-import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, VTABLE_HEADER_WORDS, PROVED, localPlace, hexOf, textOf, textOfHex, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
+import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, STRING_LAYOUT, VTABLE_HEADER_WORDS, PROVED, localPlace, hexOf, textOf, textOfHex, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
 
 // A value: its text and its LLVM type.
 internal value V(pub text: String, pub ty: String)
@@ -14,6 +14,10 @@ internal value V(pub text: String, pub ty: String)
 // The runtime's four hash keys (chapter 28.3): the start of every hash,
 // the two of its last step, and the key of string hashes.
 const HASH_KEYS = "dovy_rt_hash_keys"
+
+// The bytes of the largest result that is stored two words at a time
+// (`give`).
+const GIVEN_WHOLE = 64
 
 const INT_MIN = -9223372036854775807 - 1
 
@@ -304,14 +308,29 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     }
 
     // The parameters as the function is defined with them: what it reads
-    // where the caller has it, nothing changes meanwhile.
+    // where the caller has it, nothing changes meanwhile; and the storage
+    // of the caller that it changes is there from start to end, up to the
+    // last reference in it. A loop then reads the lists of `self` once,
+    // before it starts, where nothing in it writes to them.
     fun paramText(params: List<String>): List<String> {
         var out = params
+        let r = func.ret
+        let first = if r != null and isAgg(r) then 1 else 0
+        for (i, p) in func.params.indexed() {
+            for b in func.byRef {
+                if b.local == p and not b.slots.isEmpty {
+                    var last = 0
+                    for s in b.slots {
+                        last = max(last, s.offset)
+                    }
+                    let name = params[first + i]
+                    out[first + i] = "ptr dereferenceable(${last + m.program.ptrBytes})${name.__slice(3, name.byteCount)}"
+                }
+            }
+        }
         if index >= m.lent.count or not readInPlace(func).isEmpty {
             return out
         }
-        let r = func.ret
-        let first = if r != null and isAgg(r) then 1 else 0
         for (i, lent) in m.lent[index].indexed() {
             if lent {
                 let size = max(m.program.sizeOf(func.locals[func.params[i]]), 1)
@@ -494,7 +513,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         let copied = m.copies(func, index)
         let held = copied or m.holds(index)
         // In a split build the parts call each other's functions by name.
-        let linkage = if copied then "available_externally " else if export != null then "" else if m.part != null then "hidden " else "internal "
+        let linkage = if form == Form.Again then "internal " else if copied then "available_externally " else if export != null then "" else if m.part != null then "hidden " else "internal "
         var params: List<String> = []
         var incoming: List<V> = []
         var n = 0
@@ -553,14 +572,15 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         // symbol, and a part with one would be compiled a second time.
         let ownWay = dotAccumulate(linkage, retText)
         let symbol = ownWay ?? match form {
-            Form.Only -> symHex(func.symbol)
-            Form.Base -> formName("base")
-            Form.Wide -> formName("wide")
+            Form.Only  -> symHex(func.symbol)
+            Form.Base  -> formName("base")
+            Form.Wide  -> formName("wide")
+            Form.Again -> formName("again")
         }
         if form == Form.Base {
             choose(linkage, retText, joined(params, ", "))
         }
-        let attr = if ownWay != null then 6 else if form == Form.Base then 5 else if form == Form.Wide then 10 else match func.inline {
+        let attr = if ownWay != null then 6 else if form == Form.Base then 5 else if form == Form.Wide then 10 else if form == Form.Again then 4 else match func.inline {
             Inline.Default | Inline.Lambda -> 0
             Inline.Always                  -> 4
             Inline.Never                   -> 5
@@ -705,9 +725,16 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             let block = func.blocks[i]
             start("b$i")
             countsCalled = rarely[i]
-            for s in block.stmts {
+            var k = 0
+            while k < block.stmts.count {
+                let s = block.stmts[k]
                 setLoc(s.loc)
                 unwind = s.unwind
+                k += 1
+                if k < block.stmts.count and twoWords(s.kind, block.stmts[k].kind) {
+                    k += 1
+                    continue
+                }
                 match stmt(s.kind) {
                     Ok(_)  -> {}
                     Err(e) -> return Err(e)
@@ -850,21 +877,80 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         }
     }
 
-    // `copy` of a result to where the caller asked for it. One of two
-    // words, such as a `String`, is stored whole: a caller that loads it
-    // whole would wait until two stores of a word have left the store
-    // buffer.
+    // `copy` of a result to where the caller asked for it. One of a few
+    // words, such as a `String` or an enum that may hold one, is stored two
+    // words at a time, as the caller mostly loads it: it would wait until
+    // two stores of a word have left the store buffer. A larger one that
+    // holds no reference is numbers, such as a vector, which stay in the
+    // registers they are in.
     fun give(dst: String, src: String, t: MTy) {
-        if m.program.sizeOf(t) != 16 {
+        let size = m.program.sizeOf(t)
+        let mixed = match t {
+            MTy.Agg(l) -> size == 16 or not m.program.layouts[l].refs.isEmpty
+            else       -> false
+        }
+        if not mixed or size < 16 or size > GIVEN_WHOLE or size % 8 != 0 {
             copy(dst, src, t)
             return
         }
-        let first = ins("load i64, ptr $src, align 8")
-        let next = ins("getelementptr inbounds i8, ptr $src, i64 8")
-        let second = ins("load i64, ptr $next, align 8")
-        let half = ins("insertelement <2 x i64> poison, i64 $first, i32 0")
-        let whole = ins("insertelement <2 x i64> $half, i64 $second, i32 1")
-        emit("store <2 x i64> $whole, ptr $dst, align 8")
+        var at = 0
+        while at < size {
+            let from = wordAt(src, at)
+            let to = wordAt(dst, at)
+            let first = ins("load i64, ptr $from, align 8")
+            at += 8
+            if at == size {
+                emit("store i64 $first, ptr $to, align 8")
+                break
+            }
+            let next = wordAt(src, at)
+            at += 8
+            let second = ins("load i64, ptr $next, align 8")
+            let half = ins("insertelement <2 x i64> poison, i64 $first, i32 0")
+            let whole = ins("insertelement <2 x i64> $half, i64 $second, i32 1")
+            emit("store <2 x i64> $whole, ptr $to, align 8")
+        }
+    }
+
+    // The address `at` bytes from `base`.
+    fun wordAt(base: String, at: Int): String =
+        if at == 0 { base } else { ins("getelementptr inbounds i8, ptr $base, i64 $at") }
+
+    // Two statements that make a text written in the program: a copy of both
+    // its words from the program's data, which is one store in memory, for
+    // the reason of `give`. LLVM splits the copy into the words where the
+    // local stays in registers. False when they are not that. Numbers side by
+    // side are read one by one, so they are written so.
+    fun twoWords(a: Stmt, b: Stmt): Bool {
+        let (p, c) = wordSet(a) ?? return false
+        let (q, d) = wordSet(b) ?? return false
+        if m.program.ptrBytes != 8 or q.local != p.local or p.offset != 0 or q.offset != 8 {
+            return false
+        }
+        let isText = match func.locals[p.local] {
+            MTy.Agg(l) -> l == STRING_LAYOUT
+            else       -> false
+        }
+        if not isText {
+            return false
+        }
+        let (x, first) = word(c)
+        let (y, second) = word(d)
+        let words = "@\".w.$x.$y\""
+        m.declare(words, "$words = private unnamed_addr constant { ${first.take(3)}, ${second.take(3)} } { $first, $second }, align 16")
+        let at = addr(p)
+        emit("call void @llvm.memmove.p0.p0.i64(ptr $at, ptr $words, i64 16, i1 false)")
+        return true
+    }
+
+    // A constant of a word, as `twoWords` names it and as LLVM writes it.
+    fun word(c: Const): (String, String) = match c {
+        Const.DataAt(d, off) -> {
+            let data = m.dataName(d)
+            ("${data.drop(1)}+$off", "ptr getelementptr (i8, ptr $data, i64 $off)")
+        }
+        Const.Int(v, _)      -> ("$v", "i64 $v")
+        else                 -> fail("a constant of a word is a number or an address")
     }
 
     // A stack slot for a C struct, at least 16 bytes and a multiple of 8.
@@ -1218,7 +1304,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
                 for l in c.params {
                     ps.add(ty(c.locals[l]))
                 }
-                target = if form == Form.Wide and m.dotWide(c) then nameWith("wide", c) else symHex(c.symbol)
+                target = if form == Form.Wide and m.dotWide(c) then nameWith("wide", c) else if form == Form.Only and f == index and m.unfolds(c, index) then nameWith("again", c) else symHex(c.symbol)
                 params = ps
                 ret = c.ret
             }
@@ -1450,7 +1536,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         // the runtime's flag; elsewhere mostly objects are (`countingAs`).
         let aList = args.count > 0 and (match args[0] {
             Operand.Copy(at) -> not at.deref and at.offset == 0 and lists.contains(at.local)
-            else -> false
+            else             -> false
         })
         let own = (symbol == "dovy_rt_retain" or symbol == "dovy_rt_release" or symbol == "dovy_rt_release_into") and not aList and not ofList(textOfHex(func.symbol))
         let counted = if countsCalled and counts(symbol) then null else m.countingAs(symbol, own)
@@ -2168,6 +2254,27 @@ internal fun trapCode(kind: TrapKind): Int = match kind {
 fun mathCall(symbol: String): String {
     let base = if symbol.endsWith("f") then symbol.__slice(0, symbol.byteCount - 1) else symbol
     return if EXACT_MATH.contains(symbol) or EXACT_MATH.contains(base) then " #12" else " #13"
+}
+
+// The word of a local that `s` sets to a constant, and that constant.
+fun wordSet(s: Stmt): (Place, Const)? = match s {
+    Stmt.Assign(p, rv) -> {
+        if p.deref or not (isPtr(p.ty) or isI64(p.ty)) {
+            return null
+        }
+        match rv {
+            Rvalue.Use(o) -> match o {
+                Operand.Const(c) -> match c {
+                    Const.Int(_, _)    -> (p, c)
+                    Const.DataAt(_, _) -> (p, c)
+                    else               -> null
+                }
+                else             -> null
+            }
+            else          -> null
+        }
+    }
+    else               -> null
 }
 
 const EXACT_MATH: List<String> = ["floor", "ceil", "round", "trunc", "fabs", "fma"]

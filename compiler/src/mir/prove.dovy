@@ -1679,6 +1679,11 @@ class Prover(program: Program, func: Function, pass: String) {
                     i.weakOwned -= 1
                 } else if slot.kind != RcKind.Weak and i.strong > 0 {
                     i.strong -= 1
+                } else if slot.kind != RcKind.Weak and i.detached > 0 and i.held > 0 {
+                    // The frame let go of its own where it meant the one it
+                    // had moved out of a block: that one is left to it.
+                    i.detached -= 1
+                    i.held -= 1
                 } else if i.origin == Origin.Param {
                     refuse(pos, "lets a callee replace ${describe(st, s)}, which the function does not own")
                 }
@@ -2005,7 +2010,7 @@ class Prover(program: Program, func: Function, pass: String) {
         match callee {
             Callee.Runtime(symbol) -> {
                 let rt = runtimeNamed(symbol) ?? RuntimeFn.Print
-                return rt == RuntimeFn.FiberStart or rt == RuntimeFn.FiberWait or rt == RuntimeFn.TaskWait or rt == RuntimeFn.TaskFailed or rt == RuntimeFn.CatchEnter or rt == RuntimeFn.CatchLeave or rt == RuntimeFn.FiberJoin or rt == RuntimeFn.Sleep or rt == RuntimeFn.MonitorEnter or rt == RuntimeFn.MonitorExit or rt == RuntimeFn.MonitorWait or rt == RuntimeFn.MonitorRewait or rt == RuntimeFn.MonitorEnterPair or rt == RuntimeFn.MonitorEnterOrder or rt == RuntimeFn.MonitorExitPair or rt == RuntimeFn.TaskFailure or rt == RuntimeFn.TaskDropFailure or rt == RuntimeFn.TaskCancel or rt == RuntimeFn.CheckCancelled or rt == RuntimeFn.Poll
+                return rt == RuntimeFn.FiberStart or rt == RuntimeFn.FiberWait or rt == RuntimeFn.TaskWait or rt == RuntimeFn.TaskFailed or rt == RuntimeFn.CatchEnter or rt == RuntimeFn.CatchLeave or rt == RuntimeFn.FiberJoin or rt == RuntimeFn.Sleep or rt == RuntimeFn.MonitorEnter or rt == RuntimeFn.MonitorExit or rt == RuntimeFn.ShortEnter or rt == RuntimeFn.ShortExit or rt == RuntimeFn.MonitorWait or rt == RuntimeFn.MonitorRewait or rt == RuntimeFn.MonitorEnterPair or rt == RuntimeFn.MonitorEnterOrder or rt == RuntimeFn.MonitorExitPair or rt == RuntimeFn.TaskFailure or rt == RuntimeFn.TaskDropFailure or rt == RuntimeFn.TaskCancel or rt == RuntimeFn.CheckCancelled or rt == RuntimeFn.Poll
             }
             else -> return true
         }
@@ -2217,8 +2222,8 @@ class Prover(program: Program, func: Function, pass: String) {
                 else -> {}
             }
             return true
-        } else if rt == RuntimeFn.ListReserve or rt == RuntimeFn.AppendText {
-            match vals[0] {
+        } else if rt == RuntimeFn.ListReserve or rt == RuntimeFn.AppendText or rt == RuntimeFn.AppendInt or rt == RuntimeFn.TakeText {
+            match vals[if rt == RuntimeFn.TakeText then 1 else 0] {
                 Av.Sym(b) -> clobber(st, objRegion(b), 0, program.ptrBytes)
                 Av.Ptr(r, off) -> {
                     let one = [RefSlot(0, RcKind.Strong)]
@@ -2226,6 +2231,9 @@ class Prover(program: Program, func: Function, pass: String) {
                     replaceOwned(st, r, off, one, program.ptrBytes, pos, born)
                 }
                 else -> refuse(pos, "makes a list unique without the address of its slot")
+            }
+            if rt == RuntimeFn.TakeText {
+                stringOut(st, vals[0], born)
             }
         } else if rt == RuntimeFn.WeakPeek {
             // Borrowed, as what is read from a block is.
@@ -2259,12 +2267,12 @@ class Prover(program: Program, func: Function, pass: String) {
                 exit(st, pos, "a failure leaves the function")
             }
             return false
-        } else if rt == RuntimeFn.MonitorEnter {
+        } else if rt == RuntimeFn.MonitorEnter or rt == RuntimeFn.ShortEnter {
             let s = symOf(vals[0])
             if s != null {
                 info(st, s).locks += 1
             }
-        } else if rt == RuntimeFn.MonitorExit {
+        } else if rt == RuntimeFn.MonitorExit or rt == RuntimeFn.ShortExit {
             let s = symOf(vals[0])
             if s != null {
                 let what = describe(st, s)

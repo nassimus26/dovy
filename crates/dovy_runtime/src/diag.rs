@@ -345,7 +345,6 @@ mod os {
         }
         WAKE[0].store(fds[0], Ordering::SeqCst);
         WAKE[1].store(fds[1], Ordering::SeqCst);
-        crate::trace::find_code();
         // Not `sys::thread_spawn`: this thread touches no object of the
         // program, whose counts may stay as they are for one thread.
         let mut t = 0;
@@ -417,7 +416,6 @@ mod os {
             if fd < 0 {
                 return;
             }
-            crate::trace::find_code();
             write(&mut Text::to_file((&raw mut ROOM).cast(), 4096, fd));
             close(fd);
         }

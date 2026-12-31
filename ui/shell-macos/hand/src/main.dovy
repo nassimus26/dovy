@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A window that says what reached it, one line each: a press, the text of
+// its field, a drop, its safe area. `hand-check.sh` acts on it from other
+// processes and reads the lines.
+
+import ui.{Column, Button, TextField, Text, Modifier, Dropped, View, state, dp}
+import uishellmac
+
+@View
+fun Bench() {
+    let presses = state(0)
+    let name = state("")
+    Column(gap = 12.dp, modifier = Modifier.padding(24.dp)) {
+        Text("The top of the content")
+        Button("Press me") {
+            presses.value = presses.peek() + 1
+            print("pressed ${presses.peek()}")
+        }
+        TextField(name, label = "Name")
+        Button("Drag text", modifier = Modifier.onDrag { Dropped(text = "a book, « un livre »") }) { print("clicked the text") }
+        Button("Drag files", modifier = Modifier.onDrag { Dropped(files = ["/tmp/dovy hand.txt"]) }) { print("clicked the files") }
+        let take = Modifier.onDrop { d -> print("dropped ${d.files.join(",")}|${d.text}") }
+        Column(modifier = Modifier.size(240.dp, 60.dp) + Modifier.label("Inbox") + take) {
+            Text("Drop here")
+        }
+    }
+    let typed = name.value
+    if typed != "" {
+        print("text $typed")
+    }
+}
+
+fun main(): Result<Unit> {
+    let app = uishellmac.openWindow("Dovy hand check", width = 420, height = 420) { Bench() }?
+    let _ = app.runFor(300ms)
+    print("ready")
+    var safe: f32 = -1
+    // It ends by itself after five minutes, whatever happens to the script.
+    for _ in 0..<3000 {
+        if not app.runFor(100ms) {
+            break
+        }
+        let d = app.window.deviceFacts
+        if d.safeArea.top != safe {
+            safe = d.safeArea.top
+            let top = app.window.inspect().find { it.text == "The top of the content" }?.handle?.bounds?.y ?? 0
+            print("safe area $safe, window ${d.width}x${d.height}, content at $top")
+        }
+    }
+    app.close()
+    return Ok(())
+}

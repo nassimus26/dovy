@@ -1,0 +1,24 @@
+["null and more",{"*z":1},"a"]
+{"its":"a'b","q\"r":"é😀\n/","k#1":"v#2"}
+{"a":"one two three","b":[1,{"c":"d"},"e"],"f":-0,"g":7,"h":1000,"i":7,"j":1000,"k":null,"l":"nullify","m":"Falsehood"}
+{"t":"un\n deux # reste\n\ntrois","v":"a b\n","w":"|x"}
+{"key0":0,"key1":1,"key2":2,"key3":3,"key4":4,"key5":5,"key6":6,"key7":7,"key8":8,"key9":9,"key10":10,"key11":11}
+line 13: the key `key3` is given twice
+line 1: the key `k11` is given twice
+line 2: the key `a` is given twice
+line 1: unexpected text after the value
+line 1: the string is not closed
+line 1: unknown escape in a string
+line 1: half a character in a string
+line 3: unexpected indentation
+{"a":1,"b":[2]}
+null
+a: "true"
+b: " x"
+c: "a: b"
+d: é
+e: "-"
+f:
+  g: []
+  h: "12"
+

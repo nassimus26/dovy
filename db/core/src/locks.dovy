@@ -56,6 +56,8 @@ const TABLE_CONFLICTS: List<Int> = [
     0b11101100, 0b11111100, 0b11111110, 0b11111111
 ]
 
+@NoSuspend
+@NoAlloc
 internal fun conflicts(kind: Int, a: Int, b: Int): Bool {
     if kind == ROW_KIND {
         // KeyShare 0, Share 1, NoKeyUpdate 2, Update 3: PostgreSQL's
@@ -65,6 +67,9 @@ internal fun conflicts(kind: Int, a: Int, b: Int): Bool {
     return (TABLE_CONFLICTS[a] & (1 << b)) != 0
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun rowMode(m: RowLock): Int = match m {
     RowLock.KeyShare -> 0
     RowLock.Share -> 1
@@ -72,6 +77,9 @@ internal fun rowMode(m: RowLock): Int = match m {
     RowLock.Update -> 3
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun tableMode(m: TableLock): Int = match m {
     TableLock.AccessShare -> 0
     TableLock.RowShare -> 1
@@ -87,6 +95,9 @@ internal fun tableMode(m: TableLock): Int = match m {
 internal value Grant(internal txn: Int, internal resource: Bytes, internal kind: Int, internal mode: Int)
 
 // Whether nobody else may read the table while `g` is held.
+@NoSuspend
+@NoAlloc
+@NoFail
 fun shuts(g: Grant): Bool = g.kind == TABLE_KIND and g.mode == 7
 
 // The resource that the row `key` of `table` is.
@@ -138,6 +149,7 @@ pub shared class Locks() {
 
     // Lock the rows `keys`, which no table names, for `txn` in one call: all
     // of them, or none when another transaction holds or awaits one.
+    @NoSuspend
     internal fun lockRows(txn: Int, keys: List<Bytes>, mode: RowLock): Bool {
         let before = mark(txn)
         let m = rowMode(mode)
@@ -153,6 +165,7 @@ pub shared class Locks() {
     }
 
     // `txn` is done but for the answer: nothing it holds changes any more.
+    @NoSuspend
     internal fun settles(txn: Int) {
         settling.add(txn)
     }
@@ -160,6 +173,7 @@ pub shared class Locks() {
     // Lock a row for a step of `txn` that commits at once: also beside
     // holders that settle, whose changes it sees, and which are on disk when
     // its own are. Behind a transaction that waits, it takes its turn.
+    @NoSuspend
     internal fun lockRowInStep(txn: Int, table: String, key: Bytes, mode: RowLock): Bool {
         let resource = rowName(table, key)
         let m = rowMode(mode)
@@ -184,6 +198,7 @@ pub shared class Locks() {
 
     // Whether a transaction holds a lock on the row that a writer of it
     // would wait for.
+    @NoSuspend
     pub fun rowIsLocked(table: String, key: Bytes): Bool {
         let held = byResource[rowName(table, key)] ?? return false
         return not held.isEmpty
@@ -221,6 +236,7 @@ pub shared class Locks() {
     // Grant at once when nothing conflicts; otherwise refuse, skip, or
     // register the wait, choosing a deadlock victim if the wait closes a
     // cycle. Ok(false) with `Block` means: wait.
+    @NoSuspend
     internal fun tryGrant(txn: Int, resource: Bytes, kind: Int, mode: Int, wait: LockWait): Result<Bool, LockError> {
         if free(txn, resource, kind, mode) {
             grant(Grant(txn, resource, kind, mode))
@@ -279,6 +295,7 @@ pub shared class Locks() {
     // Record `g`, unless its transaction already holds the resource in
     // that mode. Lists are taken out of their maps while they grow, so
     // adding to them copies nothing.
+    @NoSuspend
     internal fun grant(g: Grant) {
         var on = byResource[g.resource] ?? []
         for h in on {
@@ -301,8 +318,11 @@ pub shared class Locks() {
         byTxn[g.txn] = mine
     }
 
+    @NoSuspend
+    @NoAlloc
     internal fun grantsOn(resource: Bytes): List<Grant> = byResource[resource] ?? []
 
+    @NoSuspend
     internal fun abandon(txn: Int) {
         let r = waiting[txn]
         if r != null {
@@ -312,12 +332,14 @@ pub shared class Locks() {
         victims.remove(txn)
     }
 
+    @NoSuspend
     internal fun enqueue(txn: Int, resource: Bytes) {
         var q = queues[resource] ?? []
         q.add(txn)
         queues[resource] = q
     }
 
+    @NoSuspend
     internal fun dequeue(txn: Int, resource: Bytes) {
         let q = queues[resource] ?? return
         let rest = q.filter { it != txn }
@@ -348,6 +370,7 @@ pub shared class Locks() {
     // conflicts, and no earlier waiter does, unless `txn` already holds
     // the resource (strengthening a lock goes first, as in PostgreSQL,
     // since waiting behind a waiter that waits for it would deadlock).
+    @NoSuspend
     internal fun free(txn: Int, resource: Bytes, kind: Int, mode: Int): Bool {
         var holds = false
         for g in grantsOn(resource) {
@@ -361,6 +384,7 @@ pub shared class Locks() {
     }
 
     // The transactions `txn` waits for.
+    @NoSuspend
     internal fun blockers(txn: Int): List<Int> {
         var out = List<Int>()
         // A chosen victim is about to fail, so its waits lead nowhere.
@@ -388,23 +412,21 @@ pub shared class Locks() {
     }
 
     // The transactions of a cycle of waits through `start`, or none.
+    @NoSuspend
     internal fun cycleThrough(start: Int): List<Int> {
         // Depth-first, with the path kept so the cycle can be named.
         var path: List<Int> = [start]
         var next: List<List<Int>> = [blockers(start)]
         var seen = Set<Int>()
         seen.add(start)
-        while path.count > 0 {
-            let top = next.count - 1
-            if next[top].isEmpty {
-                path.removeAt(path.count - 1)
-                next.removeAt(top)
+        while true {
+            var rest = next.removeLast() ?? return []
+            let t = rest.removeLast()
+            if t == null {
+                path.removeLast()
                 continue
             }
-            let t = next[top][next[top].count - 1]
-            var rest = next[top]
-            rest.removeAt(rest.count - 1)
-            next[top] = rest
+            next.add(rest)
             if t == start {
                 return path
             }
@@ -419,16 +441,18 @@ pub shared class Locks() {
     }
 
     // The number of locks granted so far to `txn`: a mark for `releaseSince`.
+    @NoSuspend
+    @NoAlloc
     pub fun mark(txn: Int): Int = (byTxn[txn] ?? []).count
 
     // Release the locks `txn` took after `mark`: rollback to a savepoint.
+    @NoSuspend
     pub fun releaseSince(txn: Int, mark: Int) {
         let held = byTxn[txn] ?? return
         if mark >= held.count {
             return
         }
-        for i in mark..<held.count {
-            let g = held[i]
+        for g in held.drop(mark) {
             if shuts(g) {
                 _ = shut.update({ it - 1 })
             }
@@ -449,6 +473,7 @@ pub shared class Locks() {
     }
 
     // Release every lock of `txn`: commit or rollback.
+    @NoSuspend
     pub fun releaseAll(txn: Int) {
         releaseSince(txn, 0)
         abandon(txn)

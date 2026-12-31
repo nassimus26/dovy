@@ -62,7 +62,7 @@ fun main() {
     let room = Room("hall", [7], 0.5, Length.Metre, true, "x")
     print("${first(room)} ${room is Full}")
     print("${Room("hall", [], 0.5, Length.Metre, true, "x") is Full}")
-    print("${Room("hall", [1], 0.5, Length.Foot, true, "x") is Full} ${Room("hall", [1], 0.5, Length.Metre, true, null) is Full}")
+    print("${hall(Length.Foot, "x") is Full} ${hall(Length.Metre, null) is Full}")
     print(json.decodeChecked<Doc>("{\"span\": {\"lo\": 1, \"hi\": 2}}"))
     print(json.decodeChecked<Doc>("{\"span\": {\"lo\": 3, \"hi\": 2}}"))
     let plain: Span = s
@@ -71,3 +71,6 @@ fun main() {
     print(size(s))
     s.lo = 20
 }
+
+// Made elsewhere, so that the tests above are made as the program runs.
+fun hall(unit: Length, note: String?): Room = Room("hall", [1], 0.5, unit, true, note)

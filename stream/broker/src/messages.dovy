@@ -30,8 +30,8 @@ internal fun readApiVersionsRequest(r: Reader, v: Int): ApiVersionsRequest {
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -96,7 +96,7 @@ internal fun readApiVersionsResponse(r: Reader, v: Int): ApiVersionsResponse {
     m.errorCode = r.int16()
     let nApiKeys = r.arrayCount(flex)
     var itemsApiKeys = List<ApiVersionsResponseApiVersion>()
-    for i in 0..<nApiKeys {
+    for _ in 0..<nApiKeys {
         itemsApiKeys.add(readApiVersionsResponseApiVersion(r, v, flex))
     }
     m.apiKeys = itemsApiKeys
@@ -105,39 +105,31 @@ internal fun readApiVersionsResponse(r: Reader, v: Int): ApiVersionsResponse {
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
+        for _ in 0..<count {
             let tag = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             match tag {
                 0 -> {
-                    if v >= 3 {
-                        let nSupportedFeatures = r.arrayCount(flex)
-                        var itemsSupportedFeatures = List<ApiVersionsResponseSupportedFeatureKey>()
-                        for i in 0..<nSupportedFeatures {
-                            itemsSupportedFeatures.add(readApiVersionsResponseSupportedFeatureKey(r, v, flex))
-                        }
-                        m.supportedFeatures = itemsSupportedFeatures
+                    let nSupportedFeatures = r.arrayCount(flex)
+                    var itemsSupportedFeatures = List<ApiVersionsResponseSupportedFeatureKey>()
+                    for _ in 0..<nSupportedFeatures {
+                        itemsSupportedFeatures.add(readApiVersionsResponseSupportedFeatureKey(r, v, flex))
                     }
+                    m.supportedFeatures = itemsSupportedFeatures
                 }
                 1 -> {
-                    if v >= 3 {
-                        m.finalizedFeaturesEpoch = r.int64()
-                    }
+                    m.finalizedFeaturesEpoch = r.int64()
                 }
                 2 -> {
-                    if v >= 3 {
-                        let nFinalizedFeatures = r.arrayCount(flex)
-                        var itemsFinalizedFeatures = List<ApiVersionsResponseFinalizedFeatureKey>()
-                        for i in 0..<nFinalizedFeatures {
-                            itemsFinalizedFeatures.add(readApiVersionsResponseFinalizedFeatureKey(r, v, flex))
-                        }
-                        m.finalizedFeatures = itemsFinalizedFeatures
+                    let nFinalizedFeatures = r.arrayCount(flex)
+                    var itemsFinalizedFeatures = List<ApiVersionsResponseFinalizedFeatureKey>()
+                    for _ in 0..<nFinalizedFeatures {
+                        itemsFinalizedFeatures.add(readApiVersionsResponseFinalizedFeatureKey(r, v, flex))
                     }
+                    m.finalizedFeatures = itemsFinalizedFeatures
                 }
                 3 -> {
-                    if v >= 3 {
-                        m.zkMigrationReady = r.bool()
-                    }
+                    m.zkMigrationReady = r.bool()
                 }
                 else -> {}
             }
@@ -156,8 +148,8 @@ internal fun readApiVersionsResponseApiVersion(r: Reader, v: Int, flex: Bool): A
     m.maxVersion = r.int16()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -180,8 +172,8 @@ internal fun readApiVersionsResponseSupportedFeatureKey(r: Reader, v: Int, flex:
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -204,8 +196,8 @@ internal fun readApiVersionsResponseFinalizedFeatureKey(r: Reader, v: Int, flex:
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -227,7 +219,7 @@ internal fun writeApiVersionsResponse(w: Writer, v: Int, m: ApiVersionsResponse)
     }
     if flex {
         var tags = List<(Int, Bytes)>()
-        if (v >= 3) and m.supportedFeatures != ApiVersionsResponse().supportedFeatures {
+        if m.supportedFeatures != ApiVersionsResponse().supportedFeatures {
             let t = Writer()
             t.flexCount(m.supportedFeatures.count, flex)
             for item in m.supportedFeatures {
@@ -235,12 +227,12 @@ internal fun writeApiVersionsResponse(w: Writer, v: Int, m: ApiVersionsResponse)
             }
             tags.add((0, t.toBytes()))
         }
-        if (v >= 3) and m.finalizedFeaturesEpoch != ApiVersionsResponse().finalizedFeaturesEpoch {
+        if m.finalizedFeaturesEpoch != ApiVersionsResponse().finalizedFeaturesEpoch {
             let t = Writer()
             t.int64(m.finalizedFeaturesEpoch)
             tags.add((1, t.toBytes()))
         }
-        if (v >= 3) and m.finalizedFeatures != ApiVersionsResponse().finalizedFeatures {
+        if m.finalizedFeatures != ApiVersionsResponse().finalizedFeatures {
             let t = Writer()
             t.flexCount(m.finalizedFeatures.count, flex)
             for item in m.finalizedFeatures {
@@ -248,7 +240,7 @@ internal fun writeApiVersionsResponse(w: Writer, v: Int, m: ApiVersionsResponse)
             }
             tags.add((2, t.toBytes()))
         }
-        if (v >= 3) and m.zkMigrationReady != ApiVersionsResponse().zkMigrationReady {
+        if m.zkMigrationReady != ApiVersionsResponse().zkMigrationReady {
             let t = Writer()
             t.bool(m.zkMigrationReady)
             tags.add((3, t.toBytes()))
@@ -320,10 +312,10 @@ internal fun readMetadataRequest(r: Reader, v: Int): MetadataRequest {
     var m = MetadataRequest()
     let nTopics = r.arrayCount(flex)
     var itemsTopics = List<MetadataRequestMetadataRequestTopic>()
-    for i in 0..<nTopics {
+    for _ in 0..<nTopics {
         itemsTopics.add(readMetadataRequestMetadataRequestTopic(r, v, flex))
     }
-    m.topics = if nTopics < 0 and (v >= 1) { null } else { itemsTopics }
+    m.topics = if nTopics < 0 and v >= 1 { null } else { itemsTopics }
     if v >= 4 {
         m.allowAutoTopicCreation = r.bool()
     }
@@ -335,8 +327,8 @@ internal fun readMetadataRequest(r: Reader, v: Int): MetadataRequest {
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -354,8 +346,8 @@ internal fun readMetadataRequestMetadataRequestTopic(r: Reader, v: Int, flex: Bo
     m.name = r.flexNullableString(flex)
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -446,7 +438,7 @@ internal fun readMetadataResponse(r: Reader, v: Int): MetadataResponse {
     }
     let nBrokers = r.arrayCount(flex)
     var itemsBrokers = List<MetadataResponseMetadataResponseBroker>()
-    for i in 0..<nBrokers {
+    for _ in 0..<nBrokers {
         itemsBrokers.add(readMetadataResponseMetadataResponseBroker(r, v, flex))
     }
     m.brokers = itemsBrokers
@@ -458,7 +450,7 @@ internal fun readMetadataResponse(r: Reader, v: Int): MetadataResponse {
     }
     let nTopics = r.arrayCount(flex)
     var itemsTopics = List<MetadataResponseMetadataResponseTopic>()
-    for i in 0..<nTopics {
+    for _ in 0..<nTopics {
         itemsTopics.add(readMetadataResponseMetadataResponseTopic(r, v, flex))
     }
     m.topics = itemsTopics
@@ -470,8 +462,8 @@ internal fun readMetadataResponse(r: Reader, v: Int): MetadataResponse {
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -491,8 +483,8 @@ internal fun readMetadataResponseMetadataResponseBroker(r: Reader, v: Int, flex:
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -514,7 +506,7 @@ internal fun readMetadataResponseMetadataResponseTopic(r: Reader, v: Int, flex: 
     }
     let nPartitions = r.arrayCount(flex)
     var itemsPartitions = List<MetadataResponseMetadataResponsePartition>()
-    for i in 0..<nPartitions {
+    for _ in 0..<nPartitions {
         itemsPartitions.add(readMetadataResponseMetadataResponsePartition(r, v, flex))
     }
     m.partitions = itemsPartitions
@@ -523,8 +515,8 @@ internal fun readMetadataResponseMetadataResponseTopic(r: Reader, v: Int, flex: 
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -544,28 +536,28 @@ internal fun readMetadataResponseMetadataResponsePartition(r: Reader, v: Int, fl
     }
     let nReplicaNodes = r.arrayCount(flex)
     var itemsReplicaNodes = List<Int>()
-    for i in 0..<nReplicaNodes {
+    for _ in 0..<nReplicaNodes {
         itemsReplicaNodes.add(r.int32())
     }
     m.replicaNodes = itemsReplicaNodes
     let nIsrNodes = r.arrayCount(flex)
     var itemsIsrNodes = List<Int>()
-    for i in 0..<nIsrNodes {
+    for _ in 0..<nIsrNodes {
         itemsIsrNodes.add(r.int32())
     }
     m.isrNodes = itemsIsrNodes
     if v >= 5 {
         let nOfflineReplicas = r.arrayCount(flex)
         var itemsOfflineReplicas = List<Int>()
-        for i in 0..<nOfflineReplicas {
+        for _ in 0..<nOfflineReplicas {
             itemsOfflineReplicas.add(r.int32())
         }
         m.offlineReplicas = itemsOfflineReplicas
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -694,14 +686,14 @@ internal fun readProduceRequest(r: Reader, v: Int): ProduceRequest {
     m.timeoutMs = r.int32()
     let nTopicData = r.arrayCount(flex)
     var itemsTopicData = List<ProduceRequestTopicProduceData>()
-    for i in 0..<nTopicData {
+    for _ in 0..<nTopicData {
         itemsTopicData.add(readProduceRequestTopicProduceData(r, v, flex))
     }
     m.topicData = itemsTopicData
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -721,14 +713,14 @@ internal fun readProduceRequestTopicProduceData(r: Reader, v: Int, flex: Bool): 
     }
     let nPartitionData = r.arrayCount(flex)
     var itemsPartitionData = List<ProduceRequestPartitionProduceData>()
-    for i in 0..<nPartitionData {
+    for _ in 0..<nPartitionData {
         itemsPartitionData.add(readProduceRequestPartitionProduceData(r, v, flex))
     }
     m.partitionData = itemsPartitionData
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -744,8 +736,8 @@ internal fun readProduceRequestPartitionProduceData(r: Reader, v: Int, flex: Boo
     m.records = r.flexNullableBytes(flex)
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -842,7 +834,7 @@ internal fun readProduceResponse(r: Reader, v: Int): ProduceResponse {
     var m = ProduceResponse()
     let nResponses = r.arrayCount(flex)
     var itemsResponses = List<ProduceResponseTopicProduceResponse>()
-    for i in 0..<nResponses {
+    for _ in 0..<nResponses {
         itemsResponses.add(readProduceResponseTopicProduceResponse(r, v, flex))
     }
     m.responses = itemsResponses
@@ -851,7 +843,7 @@ internal fun readProduceResponse(r: Reader, v: Int): ProduceResponse {
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
+        for _ in 0..<count {
             let tag = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             match tag {
@@ -859,7 +851,7 @@ internal fun readProduceResponse(r: Reader, v: Int): ProduceResponse {
                     if v >= 10 {
                         let nNodeEndpoints = r.arrayCount(flex)
                         var itemsNodeEndpoints = List<ProduceResponseNodeEndpoint>()
-                        for i in 0..<nNodeEndpoints {
+                        for _ in 0..<nNodeEndpoints {
                             itemsNodeEndpoints.add(readProduceResponseNodeEndpoint(r, v, flex))
                         }
                         m.nodeEndpoints = itemsNodeEndpoints
@@ -885,14 +877,14 @@ internal fun readProduceResponseTopicProduceResponse(r: Reader, v: Int, flex: Bo
     }
     let nPartitionResponses = r.arrayCount(flex)
     var itemsPartitionResponses = List<ProduceResponsePartitionProduceResponse>()
-    for i in 0..<nPartitionResponses {
+    for _ in 0..<nPartitionResponses {
         itemsPartitionResponses.add(readProduceResponsePartitionProduceResponse(r, v, flex))
     }
     m.partitionResponses = itemsPartitionResponses
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -916,7 +908,7 @@ internal fun readProduceResponsePartitionProduceResponse(r: Reader, v: Int, flex
     if v >= 8 {
         let nRecordErrors = r.arrayCount(flex)
         var itemsRecordErrors = List<ProduceResponseBatchIndexAndErrorMessage>()
-        for i in 0..<nRecordErrors {
+        for _ in 0..<nRecordErrors {
             itemsRecordErrors.add(readProduceResponseBatchIndexAndErrorMessage(r, v, flex))
         }
         m.recordErrors = itemsRecordErrors
@@ -926,7 +918,7 @@ internal fun readProduceResponsePartitionProduceResponse(r: Reader, v: Int, flex
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
+        for _ in 0..<count {
             let tag = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             match tag {
@@ -955,8 +947,8 @@ internal fun readProduceResponseBatchIndexAndErrorMessage(r: Reader, v: Int, fle
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -976,8 +968,8 @@ internal fun readProduceResponseLeaderIdAndEpoch(r: Reader, v: Int, flex: Bool):
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -1003,8 +995,8 @@ internal fun readProduceResponseNodeEndpoint(r: Reader, v: Int, flex: Bool): Pro
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -1202,14 +1194,14 @@ internal fun readFetchRequest(r: Reader, v: Int): FetchRequest {
     }
     let nTopics = r.arrayCount(flex)
     var itemsTopics = List<FetchRequestFetchTopic>()
-    for i in 0..<nTopics {
+    for _ in 0..<nTopics {
         itemsTopics.add(readFetchRequestFetchTopic(r, v, flex))
     }
     m.topics = itemsTopics
     if v >= 7 {
         let nForgottenTopicsData = r.arrayCount(flex)
         var itemsForgottenTopicsData = List<FetchRequestForgottenTopic>()
-        for i in 0..<nForgottenTopicsData {
+        for _ in 0..<nForgottenTopicsData {
             itemsForgottenTopicsData.add(readFetchRequestForgottenTopic(r, v, flex))
         }
         m.forgottenTopicsData = itemsForgottenTopicsData
@@ -1219,14 +1211,12 @@ internal fun readFetchRequest(r: Reader, v: Int): FetchRequest {
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
+        for _ in 0..<count {
             let tag = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             match tag {
                 0 -> {
-                    if v >= 12 {
-                        m.clusterId = r.flexNullableString(flex)
-                    }
+                    m.clusterId = r.flexNullableString(flex)
                 }
                 1 -> {
                     if v >= 15 {
@@ -1253,8 +1243,8 @@ internal fun readFetchRequestReplicaState(r: Reader, v: Int, flex: Bool): FetchR
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -1274,14 +1264,14 @@ internal fun readFetchRequestFetchTopic(r: Reader, v: Int, flex: Bool): FetchReq
     }
     let nPartitions = r.arrayCount(flex)
     var itemsPartitions = List<FetchRequestFetchPartition>()
-    for i in 0..<nPartitions {
+    for _ in 0..<nPartitions {
         itemsPartitions.add(readFetchRequestFetchPartition(r, v, flex))
     }
     m.partitions = itemsPartitions
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -1307,7 +1297,7 @@ internal fun readFetchRequestFetchPartition(r: Reader, v: Int, flex: Bool): Fetc
     m.partitionMaxBytes = r.int32()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
+        for _ in 0..<count {
             let tag = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             match tag {
@@ -1342,15 +1332,15 @@ internal fun readFetchRequestForgottenTopic(r: Reader, v: Int, flex: Bool): Fetc
     if v >= 7 {
         let nPartitions = r.arrayCount(flex)
         var itemsPartitions = List<Int>()
-        for i in 0..<nPartitions {
+        for _ in 0..<nPartitions {
             itemsPartitions.add(r.int32())
         }
         m.partitions = itemsPartitions
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -1394,7 +1384,7 @@ internal fun writeFetchRequest(w: Writer, v: Int, m: FetchRequest) {
     }
     if flex {
         var tags = List<(Int, Bytes)>()
-        if (v >= 12) and m.clusterId != FetchRequest().clusterId {
+        if m.clusterId != FetchRequest().clusterId {
             let t = Writer()
             t.flexNullableString(m.clusterId, flex)
             tags.add((0, t.toBytes()))
@@ -1564,13 +1554,13 @@ internal fun readFetchResponse(r: Reader, v: Int): FetchResponse {
     }
     let nResponses = r.arrayCount(flex)
     var itemsResponses = List<FetchResponseFetchableTopicResponse>()
-    for i in 0..<nResponses {
+    for _ in 0..<nResponses {
         itemsResponses.add(readFetchResponseFetchableTopicResponse(r, v, flex))
     }
     m.responses = itemsResponses
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
+        for _ in 0..<count {
             let tag = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             match tag {
@@ -1578,7 +1568,7 @@ internal fun readFetchResponse(r: Reader, v: Int): FetchResponse {
                     if v >= 16 {
                         let nNodeEndpoints = r.arrayCount(flex)
                         var itemsNodeEndpoints = List<FetchResponseNodeEndpoint>()
-                        for i in 0..<nNodeEndpoints {
+                        for _ in 0..<nNodeEndpoints {
                             itemsNodeEndpoints.add(readFetchResponseNodeEndpoint(r, v, flex))
                         }
                         m.nodeEndpoints = itemsNodeEndpoints
@@ -1604,14 +1594,14 @@ internal fun readFetchResponseFetchableTopicResponse(r: Reader, v: Int, flex: Bo
     }
     let nPartitions = r.arrayCount(flex)
     var itemsPartitions = List<FetchResponsePartitionData>()
-    for i in 0..<nPartitions {
+    for _ in 0..<nPartitions {
         itemsPartitions.add(readFetchResponsePartitionData(r, v, flex))
     }
     m.partitions = itemsPartitions
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -1635,10 +1625,10 @@ internal fun readFetchResponsePartitionData(r: Reader, v: Int, flex: Bool): Fetc
     if v >= 4 {
         let nAbortedTransactions = r.arrayCount(flex)
         var itemsAbortedTransactions = List<FetchResponseAbortedTransaction>()
-        for i in 0..<nAbortedTransactions {
+        for _ in 0..<nAbortedTransactions {
             itemsAbortedTransactions.add(readFetchResponseAbortedTransaction(r, v, flex))
         }
-        m.abortedTransactions = if nAbortedTransactions < 0 and (v >= 4) { null } else { itemsAbortedTransactions }
+        m.abortedTransactions = if nAbortedTransactions < 0 { null } else { itemsAbortedTransactions }
     }
     if v >= 11 {
         m.preferredReadReplica = r.int32()
@@ -1646,7 +1636,7 @@ internal fun readFetchResponsePartitionData(r: Reader, v: Int, flex: Bool): Fetc
     m.records = r.flexNullableBytes(flex)
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
+        for _ in 0..<count {
             let tag = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             match tag {
@@ -1685,8 +1675,8 @@ internal fun readFetchResponseEpochEndOffset(r: Reader, v: Int, flex: Bool): Fet
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -1706,8 +1696,8 @@ internal fun readFetchResponseLeaderIdAndEpoch(r: Reader, v: Int, flex: Bool): F
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -1723,8 +1713,8 @@ internal fun readFetchResponseSnapshotId(r: Reader, v: Int, flex: Bool): FetchRe
     m.epoch = r.int32()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -1744,8 +1734,8 @@ internal fun readFetchResponseAbortedTransaction(r: Reader, v: Int, flex: Bool):
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -1771,8 +1761,8 @@ internal fun readFetchResponseNodeEndpoint(r: Reader, v: Int, flex: Bool): Fetch
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -1974,7 +1964,7 @@ internal fun readListOffsetsRequest(r: Reader, v: Int): ListOffsetsRequest {
     }
     let nTopics = r.arrayCount(flex)
     var itemsTopics = List<ListOffsetsRequestListOffsetsTopic>()
-    for i in 0..<nTopics {
+    for _ in 0..<nTopics {
         itemsTopics.add(readListOffsetsRequestListOffsetsTopic(r, v, flex))
     }
     m.topics = itemsTopics
@@ -1983,8 +1973,8 @@ internal fun readListOffsetsRequest(r: Reader, v: Int): ListOffsetsRequest {
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -1999,14 +1989,14 @@ internal fun readListOffsetsRequestListOffsetsTopic(r: Reader, v: Int, flex: Boo
     m.name = r.flexString(flex)
     let nPartitions = r.arrayCount(flex)
     var itemsPartitions = List<ListOffsetsRequestListOffsetsPartition>()
-    for i in 0..<nPartitions {
+    for _ in 0..<nPartitions {
         itemsPartitions.add(readListOffsetsRequestListOffsetsPartition(r, v, flex))
     }
     m.partitions = itemsPartitions
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -2025,8 +2015,8 @@ internal fun readListOffsetsRequestListOffsetsPartition(r: Reader, v: Int, flex:
     m.timestamp = r.int64()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -2104,14 +2094,14 @@ internal fun readListOffsetsResponse(r: Reader, v: Int): ListOffsetsResponse {
     }
     let nTopics = r.arrayCount(flex)
     var itemsTopics = List<ListOffsetsResponseListOffsetsTopicResponse>()
-    for i in 0..<nTopics {
+    for _ in 0..<nTopics {
         itemsTopics.add(readListOffsetsResponseListOffsetsTopicResponse(r, v, flex))
     }
     m.topics = itemsTopics
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -2126,14 +2116,14 @@ internal fun readListOffsetsResponseListOffsetsTopicResponse(r: Reader, v: Int, 
     m.name = r.flexString(flex)
     let nPartitions = r.arrayCount(flex)
     var itemsPartitions = List<ListOffsetsResponseListOffsetsPartitionResponse>()
-    for i in 0..<nPartitions {
+    for _ in 0..<nPartitions {
         itemsPartitions.add(readListOffsetsResponseListOffsetsPartitionResponse(r, v, flex))
     }
     m.partitions = itemsPartitions
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -2158,8 +2148,8 @@ internal fun readListOffsetsResponseListOffsetsPartitionResponse(r: Reader, v: I
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -2231,15 +2221,15 @@ internal fun readFindCoordinatorRequest(r: Reader, v: Int): FindCoordinatorReque
     if v >= 4 {
         let nCoordinatorKeys = r.arrayCount(flex)
         var itemsCoordinatorKeys = List<String>()
-        for i in 0..<nCoordinatorKeys {
+        for _ in 0..<nCoordinatorKeys {
             itemsCoordinatorKeys.add(r.flexString(flex))
         }
         m.coordinatorKeys = itemsCoordinatorKeys
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -2313,15 +2303,15 @@ internal fun readFindCoordinatorResponse(r: Reader, v: Int): FindCoordinatorResp
     if v >= 4 {
         let nCoordinators = r.arrayCount(flex)
         var itemsCoordinators = List<FindCoordinatorResponseCoordinator>()
-        for i in 0..<nCoordinators {
+        for _ in 0..<nCoordinators {
             itemsCoordinators.add(readFindCoordinatorResponseCoordinator(r, v, flex))
         }
         m.coordinators = itemsCoordinators
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -2353,8 +2343,8 @@ internal fun readFindCoordinatorResponseCoordinator(r: Reader, v: Int, flex: Boo
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -2428,7 +2418,6 @@ internal value DescribeClusterRequest(
 )
 
 internal fun readDescribeClusterRequest(r: Reader, v: Int): DescribeClusterRequest {
-    let flex = true
     var m = DescribeClusterRequest()
     m.includeClusterAuthorizedOperations = r.bool()
     if v >= 1 {
@@ -2437,21 +2426,18 @@ internal fun readDescribeClusterRequest(r: Reader, v: Int): DescribeClusterReque
     if v >= 2 {
         m.includeFencedBrokers = r.bool()
     }
-    if flex {
-        let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
-            let end = r.tagEnd(r.uvarint())
-            if not r.tagDone(end) {
-                break
-            }
+    let count = r.uvarint()
+    for _ in 0..<count {
+        _ = r.uvarint()
+        let end = r.tagEnd(r.uvarint())
+        if not r.tagDone(end) {
+            break
         }
     }
     return m
 }
 
 internal fun writeDescribeClusterRequest(w: Writer, v: Int, m: DescribeClusterRequest) {
-    let flex = true
     w.bool(m.includeClusterAuthorizedOperations)
     if v >= 1 {
         w.int8(m.endpointType)
@@ -2459,9 +2445,7 @@ internal fun writeDescribeClusterRequest(w: Writer, v: Int, m: DescribeClusterRe
     if v >= 2 {
         w.bool(m.includeFencedBrokers)
     }
-    if flex {
-        w.uvarint(0)
-    }
+    w.uvarint(0)
 }
 
 // DescribeClusterResponse: versions 0-2, flexible 0+.
@@ -2498,19 +2482,17 @@ internal fun readDescribeClusterResponse(r: Reader, v: Int): DescribeClusterResp
     m.controllerId = r.int32()
     let nBrokers = r.arrayCount(flex)
     var itemsBrokers = List<DescribeClusterResponseDescribeClusterBroker>()
-    for i in 0..<nBrokers {
+    for _ in 0..<nBrokers {
         itemsBrokers.add(readDescribeClusterResponseDescribeClusterBroker(r, v, flex))
     }
     m.brokers = itemsBrokers
     m.clusterAuthorizedOperations = r.int32()
-    if flex {
-        let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
-            let end = r.tagEnd(r.uvarint())
-            if not r.tagDone(end) {
-                break
-            }
+    let count = r.uvarint()
+    for _ in 0..<count {
+        _ = r.uvarint()
+        let end = r.tagEnd(r.uvarint())
+        if not r.tagDone(end) {
+            break
         }
     }
     return m
@@ -2527,8 +2509,8 @@ internal fun readDescribeClusterResponseDescribeClusterBroker(r: Reader, v: Int,
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -2553,9 +2535,7 @@ internal fun writeDescribeClusterResponse(w: Writer, v: Int, m: DescribeClusterR
         writeDescribeClusterResponseDescribeClusterBroker(w, v, flex, item)
     }
     w.int32(m.clusterAuthorizedOperations)
-    if flex {
-        w.uvarint(0)
-    }
+    w.uvarint(0)
 }
 
 internal fun writeDescribeClusterResponseDescribeClusterBroker(w: Writer, v: Int, flex: Bool, m: DescribeClusterResponseDescribeClusterBroker) {
@@ -2585,13 +2565,13 @@ internal fun readListTransactionsRequest(r: Reader, v: Int): ListTransactionsReq
     var m = ListTransactionsRequest()
     let nStateFilters = r.arrayCount(flex)
     var itemsStateFilters = List<String>()
-    for i in 0..<nStateFilters {
+    for _ in 0..<nStateFilters {
         itemsStateFilters.add(r.flexString(flex))
     }
     m.stateFilters = itemsStateFilters
     let nProducerIdFilters = r.arrayCount(flex)
     var itemsProducerIdFilters = List<Int>()
-    for i in 0..<nProducerIdFilters {
+    for _ in 0..<nProducerIdFilters {
         itemsProducerIdFilters.add(r.int64())
     }
     m.producerIdFilters = itemsProducerIdFilters
@@ -2601,14 +2581,12 @@ internal fun readListTransactionsRequest(r: Reader, v: Int): ListTransactionsReq
     if v >= 2 {
         m.transactionalIdPattern = r.flexNullableString(flex)
     }
-    if flex {
-        let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
-            let end = r.tagEnd(r.uvarint())
-            if not r.tagDone(end) {
-                break
-            }
+    let count = r.uvarint()
+    for _ in 0..<count {
+        _ = r.uvarint()
+        let end = r.tagEnd(r.uvarint())
+        if not r.tagDone(end) {
+            break
         }
     }
     return m
@@ -2630,9 +2608,7 @@ internal fun writeListTransactionsRequest(w: Writer, v: Int, m: ListTransactions
     if v >= 2 {
         w.flexNullableString(m.transactionalIdPattern, flex)
     }
-    if flex {
-        w.uvarint(0)
-    }
+    w.uvarint(0)
 }
 
 // ListTransactionsResponse: versions 0-2, flexible 0+.
@@ -2657,24 +2633,22 @@ internal fun readListTransactionsResponse(r: Reader, v: Int): ListTransactionsRe
     m.errorCode = r.int16()
     let nUnknownStateFilters = r.arrayCount(flex)
     var itemsUnknownStateFilters = List<String>()
-    for i in 0..<nUnknownStateFilters {
+    for _ in 0..<nUnknownStateFilters {
         itemsUnknownStateFilters.add(r.flexString(flex))
     }
     m.unknownStateFilters = itemsUnknownStateFilters
     let nTransactionStates = r.arrayCount(flex)
     var itemsTransactionStates = List<ListTransactionsResponseTransactionState>()
-    for i in 0..<nTransactionStates {
+    for _ in 0..<nTransactionStates {
         itemsTransactionStates.add(readListTransactionsResponseTransactionState(r, v, flex))
     }
     m.transactionStates = itemsTransactionStates
-    if flex {
-        let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
-            let end = r.tagEnd(r.uvarint())
-            if not r.tagDone(end) {
-                break
-            }
+    let count = r.uvarint()
+    for _ in 0..<count {
+        _ = r.uvarint()
+        let end = r.tagEnd(r.uvarint())
+        if not r.tagDone(end) {
+            break
         }
     }
     return m
@@ -2687,8 +2661,8 @@ internal fun readListTransactionsResponseTransactionState(r: Reader, v: Int, fle
     m.transactionState = r.flexString(flex)
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -2710,9 +2684,7 @@ internal fun writeListTransactionsResponse(w: Writer, v: Int, m: ListTransaction
     for item in m.transactionStates {
         writeListTransactionsResponseTransactionState(w, v, flex, item)
     }
-    if flex {
-        w.uvarint(0)
-    }
+    w.uvarint(0)
 }
 
 internal fun writeListTransactionsResponseTransactionState(w: Writer, v: Int, flex: Bool, m: ListTransactionsResponseTransactionState) {
@@ -2735,18 +2707,16 @@ internal fun readDescribeTransactionsRequest(r: Reader, v: Int): DescribeTransac
     var m = DescribeTransactionsRequest()
     let nTransactionalIds = r.arrayCount(flex)
     var itemsTransactionalIds = List<String>()
-    for i in 0..<nTransactionalIds {
+    for _ in 0..<nTransactionalIds {
         itemsTransactionalIds.add(r.flexString(flex))
     }
     m.transactionalIds = itemsTransactionalIds
-    if flex {
-        let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
-            let end = r.tagEnd(r.uvarint())
-            if not r.tagDone(end) {
-                break
-            }
+    let count = r.uvarint()
+    for _ in 0..<count {
+        _ = r.uvarint()
+        let end = r.tagEnd(r.uvarint())
+        if not r.tagDone(end) {
+            break
         }
     }
     return m
@@ -2758,9 +2728,7 @@ internal fun writeDescribeTransactionsRequest(w: Writer, v: Int, m: DescribeTran
     for item in m.transactionalIds {
         w.flexString(item, flex)
     }
-    if flex {
-        w.uvarint(0)
-    }
+    w.uvarint(0)
 }
 
 // DescribeTransactionsResponse: versions 0, flexible 0+.
@@ -2792,18 +2760,16 @@ internal fun readDescribeTransactionsResponse(r: Reader, v: Int): DescribeTransa
     m.throttleTimeMs = r.int32()
     let nTransactionStates = r.arrayCount(flex)
     var itemsTransactionStates = List<DescribeTransactionsResponseTransactionState>()
-    for i in 0..<nTransactionStates {
+    for _ in 0..<nTransactionStates {
         itemsTransactionStates.add(readDescribeTransactionsResponseTransactionState(r, v, flex))
     }
     m.transactionStates = itemsTransactionStates
-    if flex {
-        let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
-            let end = r.tagEnd(r.uvarint())
-            if not r.tagDone(end) {
-                break
-            }
+    let count = r.uvarint()
+    for _ in 0..<count {
+        _ = r.uvarint()
+        let end = r.tagEnd(r.uvarint())
+        if not r.tagDone(end) {
+            break
         }
     }
     return m
@@ -2820,14 +2786,14 @@ internal fun readDescribeTransactionsResponseTransactionState(r: Reader, v: Int,
     m.producerEpoch = r.int16()
     let nTopics = r.arrayCount(flex)
     var itemsTopics = List<DescribeTransactionsResponseTopicData>()
-    for i in 0..<nTopics {
+    for _ in 0..<nTopics {
         itemsTopics.add(readDescribeTransactionsResponseTopicData(r, v, flex))
     }
     m.topics = itemsTopics
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -2842,14 +2808,14 @@ internal fun readDescribeTransactionsResponseTopicData(r: Reader, v: Int, flex: 
     m.topic = r.flexString(flex)
     let nPartitions = r.arrayCount(flex)
     var itemsPartitions = List<Int>()
-    for i in 0..<nPartitions {
+    for _ in 0..<nPartitions {
         itemsPartitions.add(r.int32())
     }
     m.partitions = itemsPartitions
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -2866,9 +2832,7 @@ internal fun writeDescribeTransactionsResponse(w: Writer, v: Int, m: DescribeTra
     for item in m.transactionStates {
         writeDescribeTransactionsResponseTransactionState(w, v, flex, item)
     }
-    if flex {
-        w.uvarint(0)
-    }
+    w.uvarint(0)
 }
 
 internal fun writeDescribeTransactionsResponseTransactionState(w: Writer, v: Int, flex: Bool, m: DescribeTransactionsResponseTransactionState) {
@@ -2915,18 +2879,16 @@ internal fun readDescribeProducersRequest(r: Reader, v: Int): DescribeProducersR
     var m = DescribeProducersRequest()
     let nTopics = r.arrayCount(flex)
     var itemsTopics = List<DescribeProducersRequestTopicRequest>()
-    for i in 0..<nTopics {
+    for _ in 0..<nTopics {
         itemsTopics.add(readDescribeProducersRequestTopicRequest(r, v, flex))
     }
     m.topics = itemsTopics
-    if flex {
-        let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
-            let end = r.tagEnd(r.uvarint())
-            if not r.tagDone(end) {
-                break
-            }
+    let count = r.uvarint()
+    for _ in 0..<count {
+        _ = r.uvarint()
+        let end = r.tagEnd(r.uvarint())
+        if not r.tagDone(end) {
+            break
         }
     }
     return m
@@ -2937,14 +2899,14 @@ internal fun readDescribeProducersRequestTopicRequest(r: Reader, v: Int, flex: B
     m.name = r.flexString(flex)
     let nPartitionIndexes = r.arrayCount(flex)
     var itemsPartitionIndexes = List<Int>()
-    for i in 0..<nPartitionIndexes {
+    for _ in 0..<nPartitionIndexes {
         itemsPartitionIndexes.add(r.int32())
     }
     m.partitionIndexes = itemsPartitionIndexes
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -2960,9 +2922,7 @@ internal fun writeDescribeProducersRequest(w: Writer, v: Int, m: DescribeProduce
     for item in m.topics {
         writeDescribeProducersRequestTopicRequest(w, v, flex, item)
     }
-    if flex {
-        w.uvarint(0)
-    }
+    w.uvarint(0)
 }
 
 internal fun writeDescribeProducersRequestTopicRequest(w: Writer, v: Int, flex: Bool, m: DescribeProducersRequestTopicRequest) {
@@ -3010,18 +2970,16 @@ internal fun readDescribeProducersResponse(r: Reader, v: Int): DescribeProducers
     m.throttleTimeMs = r.int32()
     let nTopics = r.arrayCount(flex)
     var itemsTopics = List<DescribeProducersResponseTopicResponse>()
-    for i in 0..<nTopics {
+    for _ in 0..<nTopics {
         itemsTopics.add(readDescribeProducersResponseTopicResponse(r, v, flex))
     }
     m.topics = itemsTopics
-    if flex {
-        let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
-            let end = r.tagEnd(r.uvarint())
-            if not r.tagDone(end) {
-                break
-            }
+    let count = r.uvarint()
+    for _ in 0..<count {
+        _ = r.uvarint()
+        let end = r.tagEnd(r.uvarint())
+        if not r.tagDone(end) {
+            break
         }
     }
     return m
@@ -3032,14 +2990,14 @@ internal fun readDescribeProducersResponseTopicResponse(r: Reader, v: Int, flex:
     m.name = r.flexString(flex)
     let nPartitions = r.arrayCount(flex)
     var itemsPartitions = List<DescribeProducersResponsePartitionResponse>()
-    for i in 0..<nPartitions {
+    for _ in 0..<nPartitions {
         itemsPartitions.add(readDescribeProducersResponsePartitionResponse(r, v, flex))
     }
     m.partitions = itemsPartitions
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -3056,14 +3014,14 @@ internal fun readDescribeProducersResponsePartitionResponse(r: Reader, v: Int, f
     m.errorMessage = r.flexNullableString(flex)
     let nActiveProducers = r.arrayCount(flex)
     var itemsActiveProducers = List<DescribeProducersResponseProducerState>()
-    for i in 0..<nActiveProducers {
+    for _ in 0..<nActiveProducers {
         itemsActiveProducers.add(readDescribeProducersResponseProducerState(r, v, flex))
     }
     m.activeProducers = itemsActiveProducers
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -3083,8 +3041,8 @@ internal fun readDescribeProducersResponseProducerState(r: Reader, v: Int, flex:
     m.currentTxnStartOffset = r.int64()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -3101,9 +3059,7 @@ internal fun writeDescribeProducersResponse(w: Writer, v: Int, m: DescribeProduc
     for item in m.topics {
         writeDescribeProducersResponseTopicResponse(w, v, flex, item)
     }
-    if flex {
-        w.uvarint(0)
-    }
+    w.uvarint(0)
 }
 
 internal fun writeDescribeProducersResponseTopicResponse(w: Writer, v: Int, flex: Bool, m: DescribeProducersResponseTopicResponse) {
@@ -3184,14 +3140,14 @@ internal fun readOffsetCommitRequest(r: Reader, v: Int): OffsetCommitRequest {
     }
     let nTopics = r.arrayCount(flex)
     var itemsTopics = List<OffsetCommitRequestOffsetCommitRequestTopic>()
-    for i in 0..<nTopics {
+    for _ in 0..<nTopics {
         itemsTopics.add(readOffsetCommitRequestOffsetCommitRequestTopic(r, v, flex))
     }
     m.topics = itemsTopics
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -3211,14 +3167,14 @@ internal fun readOffsetCommitRequestOffsetCommitRequestTopic(r: Reader, v: Int, 
     }
     let nPartitions = r.arrayCount(flex)
     var itemsPartitions = List<OffsetCommitRequestOffsetCommitRequestPartition>()
-    for i in 0..<nPartitions {
+    for _ in 0..<nPartitions {
         itemsPartitions.add(readOffsetCommitRequestOffsetCommitRequestPartition(r, v, flex))
     }
     m.partitions = itemsPartitions
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -3238,8 +3194,8 @@ internal fun readOffsetCommitRequestOffsetCommitRequestPartition(r: Reader, v: I
     m.committedMetadata = r.flexNullableString(flex)
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -3327,14 +3283,14 @@ internal fun readOffsetCommitResponse(r: Reader, v: Int): OffsetCommitResponse {
     }
     let nTopics = r.arrayCount(flex)
     var itemsTopics = List<OffsetCommitResponseOffsetCommitResponseTopic>()
-    for i in 0..<nTopics {
+    for _ in 0..<nTopics {
         itemsTopics.add(readOffsetCommitResponseOffsetCommitResponseTopic(r, v, flex))
     }
     m.topics = itemsTopics
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -3354,14 +3310,14 @@ internal fun readOffsetCommitResponseOffsetCommitResponseTopic(r: Reader, v: Int
     }
     let nPartitions = r.arrayCount(flex)
     var itemsPartitions = List<OffsetCommitResponseOffsetCommitResponsePartition>()
-    for i in 0..<nPartitions {
+    for _ in 0..<nPartitions {
         itemsPartitions.add(readOffsetCommitResponseOffsetCommitResponsePartition(r, v, flex))
     }
     m.partitions = itemsPartitions
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -3377,8 +3333,8 @@ internal fun readOffsetCommitResponseOffsetCommitResponsePartition(r: Reader, v:
     m.errorCode = r.int16()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -3462,15 +3418,15 @@ internal fun readOffsetFetchRequest(r: Reader, v: Int): OffsetFetchRequest {
     if v <= 7 {
         let nTopics = r.arrayCount(flex)
         var itemsTopics = List<OffsetFetchRequestOffsetFetchRequestTopic>()
-        for i in 0..<nTopics {
+        for _ in 0..<nTopics {
             itemsTopics.add(readOffsetFetchRequestOffsetFetchRequestTopic(r, v, flex))
         }
-        m.topics = if nTopics < 0 and (v >= 2 and v <= 7) { null } else { itemsTopics }
+        m.topics = if nTopics < 0 and v >= 2 { null } else { itemsTopics }
     }
     if v >= 8 {
         let nGroups = r.arrayCount(flex)
         var itemsGroups = List<OffsetFetchRequestOffsetFetchRequestGroup>()
-        for i in 0..<nGroups {
+        for _ in 0..<nGroups {
             itemsGroups.add(readOffsetFetchRequestOffsetFetchRequestGroup(r, v, flex))
         }
         m.groups = itemsGroups
@@ -3480,8 +3436,8 @@ internal fun readOffsetFetchRequest(r: Reader, v: Int): OffsetFetchRequest {
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -3499,15 +3455,15 @@ internal fun readOffsetFetchRequestOffsetFetchRequestTopic(r: Reader, v: Int, fl
     if v <= 7 {
         let nPartitionIndexes = r.arrayCount(flex)
         var itemsPartitionIndexes = List<Int>()
-        for i in 0..<nPartitionIndexes {
+        for _ in 0..<nPartitionIndexes {
             itemsPartitionIndexes.add(r.int32())
         }
         m.partitionIndexes = itemsPartitionIndexes
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -3531,15 +3487,15 @@ internal fun readOffsetFetchRequestOffsetFetchRequestGroup(r: Reader, v: Int, fl
     if v >= 8 {
         let nTopics = r.arrayCount(flex)
         var itemsTopics = List<OffsetFetchRequestOffsetFetchRequestTopics>()
-        for i in 0..<nTopics {
+        for _ in 0..<nTopics {
             itemsTopics.add(readOffsetFetchRequestOffsetFetchRequestTopics(r, v, flex))
         }
-        m.topics = if nTopics < 0 and (v >= 8) { null } else { itemsTopics }
+        m.topics = if nTopics < 0 { null } else { itemsTopics }
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -3560,15 +3516,15 @@ internal fun readOffsetFetchRequestOffsetFetchRequestTopics(r: Reader, v: Int, f
     if v >= 8 {
         let nPartitionIndexes = r.arrayCount(flex)
         var itemsPartitionIndexes = List<Int>()
-        for i in 0..<nPartitionIndexes {
+        for _ in 0..<nPartitionIndexes {
             itemsPartitionIndexes.add(r.int32())
         }
         m.partitionIndexes = itemsPartitionIndexes
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -3718,7 +3674,7 @@ internal fun readOffsetFetchResponse(r: Reader, v: Int): OffsetFetchResponse {
     if v <= 7 {
         let nTopics = r.arrayCount(flex)
         var itemsTopics = List<OffsetFetchResponseOffsetFetchResponseTopic>()
-        for i in 0..<nTopics {
+        for _ in 0..<nTopics {
             itemsTopics.add(readOffsetFetchResponseOffsetFetchResponseTopic(r, v, flex))
         }
         m.topics = itemsTopics
@@ -3729,15 +3685,15 @@ internal fun readOffsetFetchResponse(r: Reader, v: Int): OffsetFetchResponse {
     if v >= 8 {
         let nGroups = r.arrayCount(flex)
         var itemsGroups = List<OffsetFetchResponseOffsetFetchResponseGroup>()
-        for i in 0..<nGroups {
+        for _ in 0..<nGroups {
             itemsGroups.add(readOffsetFetchResponseOffsetFetchResponseGroup(r, v, flex))
         }
         m.groups = itemsGroups
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -3755,15 +3711,15 @@ internal fun readOffsetFetchResponseOffsetFetchResponseTopic(r: Reader, v: Int, 
     if v <= 7 {
         let nPartitions = r.arrayCount(flex)
         var itemsPartitions = List<OffsetFetchResponseOffsetFetchResponsePartition>()
-        for i in 0..<nPartitions {
+        for _ in 0..<nPartitions {
             itemsPartitions.add(readOffsetFetchResponseOffsetFetchResponsePartition(r, v, flex))
         }
         m.partitions = itemsPartitions
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -3792,8 +3748,8 @@ internal fun readOffsetFetchResponseOffsetFetchResponsePartition(r: Reader, v: I
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -3811,7 +3767,7 @@ internal fun readOffsetFetchResponseOffsetFetchResponseGroup(r: Reader, v: Int, 
     if v >= 8 {
         let nTopics = r.arrayCount(flex)
         var itemsTopics = List<OffsetFetchResponseOffsetFetchResponseTopics>()
-        for i in 0..<nTopics {
+        for _ in 0..<nTopics {
             itemsTopics.add(readOffsetFetchResponseOffsetFetchResponseTopics(r, v, flex))
         }
         m.topics = itemsTopics
@@ -3821,8 +3777,8 @@ internal fun readOffsetFetchResponseOffsetFetchResponseGroup(r: Reader, v: Int, 
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -3843,15 +3799,15 @@ internal fun readOffsetFetchResponseOffsetFetchResponseTopics(r: Reader, v: Int,
     if v >= 8 {
         let nPartitions = r.arrayCount(flex)
         var itemsPartitions = List<OffsetFetchResponseOffsetFetchResponsePartitions>()
-        for i in 0..<nPartitions {
+        for _ in 0..<nPartitions {
             itemsPartitions.add(readOffsetFetchResponseOffsetFetchResponsePartitions(r, v, flex))
         }
         m.partitions = itemsPartitions
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -3880,8 +3836,8 @@ internal fun readOffsetFetchResponseOffsetFetchResponsePartitions(r: Reader, v: 
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -4042,7 +3998,7 @@ internal fun readJoinGroupRequest(r: Reader, v: Int): JoinGroupRequest {
     m.protocolType = r.flexString(flex)
     let nProtocols = r.arrayCount(flex)
     var itemsProtocols = List<JoinGroupRequestJoinGroupRequestProtocol>()
-    for i in 0..<nProtocols {
+    for _ in 0..<nProtocols {
         itemsProtocols.add(readJoinGroupRequestJoinGroupRequestProtocol(r, v, flex))
     }
     m.protocols = itemsProtocols
@@ -4051,8 +4007,8 @@ internal fun readJoinGroupRequest(r: Reader, v: Int): JoinGroupRequest {
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -4068,8 +4024,8 @@ internal fun readJoinGroupRequestJoinGroupRequestProtocol(r: Reader, v: Int, fle
     m.metadata = r.flexBytes(flex)
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -4150,14 +4106,14 @@ internal fun readJoinGroupResponse(r: Reader, v: Int): JoinGroupResponse {
     m.memberId = r.flexString(flex)
     let nMembers = r.arrayCount(flex)
     var itemsMembers = List<JoinGroupResponseJoinGroupResponseMember>()
-    for i in 0..<nMembers {
+    for _ in 0..<nMembers {
         itemsMembers.add(readJoinGroupResponseJoinGroupResponseMember(r, v, flex))
     }
     m.members = itemsMembers
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -4176,8 +4132,8 @@ internal fun readJoinGroupResponseJoinGroupResponseMember(r: Reader, v: Int, fle
     m.metadata = r.flexBytes(flex)
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -4257,14 +4213,14 @@ internal fun readSyncGroupRequest(r: Reader, v: Int): SyncGroupRequest {
     }
     let nAssignments = r.arrayCount(flex)
     var itemsAssignments = List<SyncGroupRequestSyncGroupRequestAssignment>()
-    for i in 0..<nAssignments {
+    for _ in 0..<nAssignments {
         itemsAssignments.add(readSyncGroupRequestSyncGroupRequestAssignment(r, v, flex))
     }
     m.assignments = itemsAssignments
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -4280,8 +4236,8 @@ internal fun readSyncGroupRequestSyncGroupRequestAssignment(r: Reader, v: Int, f
     m.assignment = r.flexBytes(flex)
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -4348,8 +4304,8 @@ internal fun readSyncGroupResponse(r: Reader, v: Int): SyncGroupResponse {
     m.assignment = r.flexBytes(flex)
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -4397,8 +4353,8 @@ internal fun readHeartbeatRequest(r: Reader, v: Int): HeartbeatRequest {
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -4437,8 +4393,8 @@ internal fun readHeartbeatResponse(r: Reader, v: Int): HeartbeatResponse {
     m.errorCode = r.int16()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -4483,15 +4439,15 @@ internal fun readLeaveGroupRequest(r: Reader, v: Int): LeaveGroupRequest {
     if v >= 3 {
         let nMembers = r.arrayCount(flex)
         var itemsMembers = List<LeaveGroupRequestMemberIdentity>()
-        for i in 0..<nMembers {
+        for _ in 0..<nMembers {
             itemsMembers.add(readLeaveGroupRequestMemberIdentity(r, v, flex))
         }
         m.members = itemsMembers
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -4514,8 +4470,8 @@ internal fun readLeaveGroupRequestMemberIdentity(r: Reader, v: Int, flex: Bool):
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -4581,15 +4537,15 @@ internal fun readLeaveGroupResponse(r: Reader, v: Int): LeaveGroupResponse {
     if v >= 3 {
         let nMembers = r.arrayCount(flex)
         var itemsMembers = List<LeaveGroupResponseMemberResponse>()
-        for i in 0..<nMembers {
+        for _ in 0..<nMembers {
             itemsMembers.add(readLeaveGroupResponseMemberResponse(r, v, flex))
         }
         m.members = itemsMembers
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -4612,8 +4568,8 @@ internal fun readLeaveGroupResponseMemberResponse(r: Reader, v: Int, flex: Bool)
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -4667,7 +4623,7 @@ internal fun readDescribeGroupsRequest(r: Reader, v: Int): DescribeGroupsRequest
     var m = DescribeGroupsRequest()
     let nGroups = r.arrayCount(flex)
     var itemsGroups = List<String>()
-    for i in 0..<nGroups {
+    for _ in 0..<nGroups {
         itemsGroups.add(r.flexString(flex))
     }
     m.groups = itemsGroups
@@ -4676,8 +4632,8 @@ internal fun readDescribeGroupsRequest(r: Reader, v: Int): DescribeGroupsRequest
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -4736,14 +4692,14 @@ internal fun readDescribeGroupsResponse(r: Reader, v: Int): DescribeGroupsRespon
     }
     let nGroups = r.arrayCount(flex)
     var itemsGroups = List<DescribeGroupsResponseDescribedGroup>()
-    for i in 0..<nGroups {
+    for _ in 0..<nGroups {
         itemsGroups.add(readDescribeGroupsResponseDescribedGroup(r, v, flex))
     }
     m.groups = itemsGroups
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -4765,7 +4721,7 @@ internal fun readDescribeGroupsResponseDescribedGroup(r: Reader, v: Int, flex: B
     m.protocolData = r.flexString(flex)
     let nMembers = r.arrayCount(flex)
     var itemsMembers = List<DescribeGroupsResponseDescribedGroupMember>()
-    for i in 0..<nMembers {
+    for _ in 0..<nMembers {
         itemsMembers.add(readDescribeGroupsResponseDescribedGroupMember(r, v, flex))
     }
     m.members = itemsMembers
@@ -4774,8 +4730,8 @@ internal fun readDescribeGroupsResponseDescribedGroup(r: Reader, v: Int, flex: B
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -4797,8 +4753,8 @@ internal fun readDescribeGroupsResponseDescribedGroupMember(r: Reader, v: Int, f
     m.memberAssignment = r.flexBytes(flex)
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -4870,7 +4826,7 @@ internal fun readListGroupsRequest(r: Reader, v: Int): ListGroupsRequest {
     if v >= 4 {
         let nStatesFilter = r.arrayCount(flex)
         var itemsStatesFilter = List<String>()
-        for i in 0..<nStatesFilter {
+        for _ in 0..<nStatesFilter {
             itemsStatesFilter.add(r.flexString(flex))
         }
         m.statesFilter = itemsStatesFilter
@@ -4878,15 +4834,15 @@ internal fun readListGroupsRequest(r: Reader, v: Int): ListGroupsRequest {
     if v >= 5 {
         let nTypesFilter = r.arrayCount(flex)
         var itemsTypesFilter = List<String>()
-        for i in 0..<nTypesFilter {
+        for _ in 0..<nTypesFilter {
             itemsTypesFilter.add(r.flexString(flex))
         }
         m.typesFilter = itemsTypesFilter
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -4939,14 +4895,14 @@ internal fun readListGroupsResponse(r: Reader, v: Int): ListGroupsResponse {
     m.errorCode = r.int16()
     let nGroups = r.arrayCount(flex)
     var itemsGroups = List<ListGroupsResponseListedGroup>()
-    for i in 0..<nGroups {
+    for _ in 0..<nGroups {
         itemsGroups.add(readListGroupsResponseListedGroup(r, v, flex))
     }
     m.groups = itemsGroups
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -4968,8 +4924,8 @@ internal fun readListGroupsResponseListedGroup(r: Reader, v: Int, flex: Bool): L
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -5039,7 +4995,7 @@ internal fun readCreateTopicsRequest(r: Reader, v: Int): CreateTopicsRequest {
     var m = CreateTopicsRequest()
     let nTopics = r.arrayCount(flex)
     var itemsTopics = List<CreateTopicsRequestCreatableTopic>()
-    for i in 0..<nTopics {
+    for _ in 0..<nTopics {
         itemsTopics.add(readCreateTopicsRequestCreatableTopic(r, v, flex))
     }
     m.topics = itemsTopics
@@ -5049,8 +5005,8 @@ internal fun readCreateTopicsRequest(r: Reader, v: Int): CreateTopicsRequest {
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -5067,20 +5023,20 @@ internal fun readCreateTopicsRequestCreatableTopic(r: Reader, v: Int, flex: Bool
     m.replicationFactor = r.int16()
     let nAssignments = r.arrayCount(flex)
     var itemsAssignments = List<CreateTopicsRequestCreatableReplicaAssignment>()
-    for i in 0..<nAssignments {
+    for _ in 0..<nAssignments {
         itemsAssignments.add(readCreateTopicsRequestCreatableReplicaAssignment(r, v, flex))
     }
     m.assignments = itemsAssignments
     let nConfigs = r.arrayCount(flex)
     var itemsConfigs = List<CreateTopicsRequestCreatableTopicConfig>()
-    for i in 0..<nConfigs {
+    for _ in 0..<nConfigs {
         itemsConfigs.add(readCreateTopicsRequestCreatableTopicConfig(r, v, flex))
     }
     m.configs = itemsConfigs
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -5095,14 +5051,14 @@ internal fun readCreateTopicsRequestCreatableReplicaAssignment(r: Reader, v: Int
     m.partitionIndex = r.int32()
     let nBrokerIds = r.arrayCount(flex)
     var itemsBrokerIds = List<Int>()
-    for i in 0..<nBrokerIds {
+    for _ in 0..<nBrokerIds {
         itemsBrokerIds.add(r.int32())
     }
     m.brokerIds = itemsBrokerIds
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -5118,8 +5074,8 @@ internal fun readCreateTopicsRequestCreatableTopicConfig(r: Reader, v: Int, flex
     m.valueField = r.flexNullableString(flex)
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -5214,14 +5170,14 @@ internal fun readCreateTopicsResponse(r: Reader, v: Int): CreateTopicsResponse {
     }
     let nTopics = r.arrayCount(flex)
     var itemsTopics = List<CreateTopicsResponseCreatableTopicResult>()
-    for i in 0..<nTopics {
+    for _ in 0..<nTopics {
         itemsTopics.add(readCreateTopicsResponseCreatableTopicResult(r, v, flex))
     }
     m.topics = itemsTopics
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -5250,14 +5206,14 @@ internal fun readCreateTopicsResponseCreatableTopicResult(r: Reader, v: Int, fle
     if v >= 5 {
         let nConfigs = r.arrayCount(flex)
         var itemsConfigs = List<CreateTopicsResponseCreatableTopicConfigs>()
-        for i in 0..<nConfigs {
+        for _ in 0..<nConfigs {
             itemsConfigs.add(readCreateTopicsResponseCreatableTopicConfigs(r, v, flex))
         }
-        m.configs = if nConfigs < 0 and (v >= 5) { null } else { itemsConfigs }
+        m.configs = if nConfigs < 0 { null } else { itemsConfigs }
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
+        for _ in 0..<count {
             let tag = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             match tag {
@@ -5295,8 +5251,8 @@ internal fun readCreateTopicsResponseCreatableTopicConfigs(r: Reader, v: Int, fl
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -5402,7 +5358,7 @@ internal fun readDeleteTopicsRequest(r: Reader, v: Int): DeleteTopicsRequest {
     if v >= 6 {
         let nTopics = r.arrayCount(flex)
         var itemsTopics = List<DeleteTopicsRequestDeleteTopicState>()
-        for i in 0..<nTopics {
+        for _ in 0..<nTopics {
             itemsTopics.add(readDeleteTopicsRequestDeleteTopicState(r, v, flex))
         }
         m.topics = itemsTopics
@@ -5410,7 +5366,7 @@ internal fun readDeleteTopicsRequest(r: Reader, v: Int): DeleteTopicsRequest {
     if v <= 5 {
         let nTopicNames = r.arrayCount(flex)
         var itemsTopicNames = List<String>()
-        for i in 0..<nTopicNames {
+        for _ in 0..<nTopicNames {
             itemsTopicNames.add(r.flexString(flex))
         }
         m.topicNames = itemsTopicNames
@@ -5418,8 +5374,8 @@ internal fun readDeleteTopicsRequest(r: Reader, v: Int): DeleteTopicsRequest {
     m.timeoutMs = r.int32()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -5439,8 +5395,8 @@ internal fun readDeleteTopicsRequestDeleteTopicState(r: Reader, v: Int, flex: Bo
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -5504,14 +5460,14 @@ internal fun readDeleteTopicsResponse(r: Reader, v: Int): DeleteTopicsResponse {
     }
     let nResponses = r.arrayCount(flex)
     var itemsResponses = List<DeleteTopicsResponseDeletableTopicResult>()
-    for i in 0..<nResponses {
+    for _ in 0..<nResponses {
         itemsResponses.add(readDeleteTopicsResponseDeletableTopicResult(r, v, flex))
     }
     m.responses = itemsResponses
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -5533,8 +5489,8 @@ internal fun readDeleteTopicsResponseDeletableTopicResult(r: Reader, v: Int, fle
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -5594,15 +5550,15 @@ internal fun readDeleteRecordsRequest(r: Reader, v: Int): DeleteRecordsRequest {
     var m = DeleteRecordsRequest()
     let nTopics = r.arrayCount(flex)
     var itemsTopics = List<DeleteRecordsRequestDeleteRecordsTopic>()
-    for i in 0..<nTopics {
+    for _ in 0..<nTopics {
         itemsTopics.add(readDeleteRecordsRequestDeleteRecordsTopic(r, v, flex))
     }
     m.topics = itemsTopics
     m.timeoutMs = r.int32()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -5617,14 +5573,14 @@ internal fun readDeleteRecordsRequestDeleteRecordsTopic(r: Reader, v: Int, flex:
     m.name = r.flexString(flex)
     let nPartitions = r.arrayCount(flex)
     var itemsPartitions = List<DeleteRecordsRequestDeleteRecordsPartition>()
-    for i in 0..<nPartitions {
+    for _ in 0..<nPartitions {
         itemsPartitions.add(readDeleteRecordsRequestDeleteRecordsPartition(r, v, flex))
     }
     m.partitions = itemsPartitions
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -5640,8 +5596,8 @@ internal fun readDeleteRecordsRequestDeleteRecordsPartition(r: Reader, v: Int, f
     m.offset = r.int64()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -5706,14 +5662,14 @@ internal fun readDeleteRecordsResponse(r: Reader, v: Int): DeleteRecordsResponse
     m.throttleTimeMs = r.int32()
     let nTopics = r.arrayCount(flex)
     var itemsTopics = List<DeleteRecordsResponseDeleteRecordsTopicResult>()
-    for i in 0..<nTopics {
+    for _ in 0..<nTopics {
         itemsTopics.add(readDeleteRecordsResponseDeleteRecordsTopicResult(r, v, flex))
     }
     m.topics = itemsTopics
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -5728,14 +5684,14 @@ internal fun readDeleteRecordsResponseDeleteRecordsTopicResult(r: Reader, v: Int
     m.name = r.flexString(flex)
     let nPartitions = r.arrayCount(flex)
     var itemsPartitions = List<DeleteRecordsResponseDeleteRecordsPartitionResult>()
-    for i in 0..<nPartitions {
+    for _ in 0..<nPartitions {
         itemsPartitions.add(readDeleteRecordsResponseDeleteRecordsPartitionResult(r, v, flex))
     }
     m.partitions = itemsPartitions
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -5752,8 +5708,8 @@ internal fun readDeleteRecordsResponseDeleteRecordsPartitionResult(r: Reader, v:
     m.errorCode = r.int16()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -5825,8 +5781,8 @@ internal fun readInitProducerIdRequest(r: Reader, v: Int): InitProducerIdRequest
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -5883,8 +5839,8 @@ internal fun readInitProducerIdResponse(r: Reader, v: Int): InitProducerIdRespon
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -5940,7 +5896,7 @@ internal fun readAddPartitionsToTxnRequest(r: Reader, v: Int): AddPartitionsToTx
     if v >= 4 {
         let nTransactions = r.arrayCount(flex)
         var itemsTransactions = List<AddPartitionsToTxnRequestAddPartitionsToTxnTransaction>()
-        for i in 0..<nTransactions {
+        for _ in 0..<nTransactions {
             itemsTransactions.add(readAddPartitionsToTxnRequestAddPartitionsToTxnTransaction(r, v, flex))
         }
         m.transactions = itemsTransactions
@@ -5957,15 +5913,15 @@ internal fun readAddPartitionsToTxnRequest(r: Reader, v: Int): AddPartitionsToTx
     if v <= 3 {
         let nV3AndBelowTopics = r.arrayCount(flex)
         var itemsV3AndBelowTopics = List<AddPartitionsToTxnRequestAddPartitionsToTxnTopic>()
-        for i in 0..<nV3AndBelowTopics {
+        for _ in 0..<nV3AndBelowTopics {
             itemsV3AndBelowTopics.add(readAddPartitionsToTxnRequestAddPartitionsToTxnTopic(r, v, flex))
         }
         m.v3AndBelowTopics = itemsV3AndBelowTopics
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -5992,15 +5948,15 @@ internal fun readAddPartitionsToTxnRequestAddPartitionsToTxnTransaction(r: Reade
     if v >= 4 {
         let nTopics = r.arrayCount(flex)
         var itemsTopics = List<AddPartitionsToTxnRequestAddPartitionsToTxnTopic>()
-        for i in 0..<nTopics {
+        for _ in 0..<nTopics {
             itemsTopics.add(readAddPartitionsToTxnRequestAddPartitionsToTxnTopic(r, v, flex))
         }
         m.topics = itemsTopics
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -6015,14 +5971,14 @@ internal fun readAddPartitionsToTxnRequestAddPartitionsToTxnTopic(r: Reader, v: 
     m.name = r.flexString(flex)
     let nPartitions = r.arrayCount(flex)
     var itemsPartitions = List<Int>()
-    for i in 0..<nPartitions {
+    for _ in 0..<nPartitions {
         itemsPartitions.add(r.int32())
     }
     m.partitions = itemsPartitions
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -6129,7 +6085,7 @@ internal fun readAddPartitionsToTxnResponse(r: Reader, v: Int): AddPartitionsToT
     if v >= 4 {
         let nResultsByTransaction = r.arrayCount(flex)
         var itemsResultsByTransaction = List<AddPartitionsToTxnResponseAddPartitionsToTxnResult>()
-        for i in 0..<nResultsByTransaction {
+        for _ in 0..<nResultsByTransaction {
             itemsResultsByTransaction.add(readAddPartitionsToTxnResponseAddPartitionsToTxnResult(r, v, flex))
         }
         m.resultsByTransaction = itemsResultsByTransaction
@@ -6137,15 +6093,15 @@ internal fun readAddPartitionsToTxnResponse(r: Reader, v: Int): AddPartitionsToT
     if v <= 3 {
         let nResultsByTopicV3AndBelow = r.arrayCount(flex)
         var itemsResultsByTopicV3AndBelow = List<AddPartitionsToTxnResponseAddPartitionsToTxnTopicResult>()
-        for i in 0..<nResultsByTopicV3AndBelow {
+        for _ in 0..<nResultsByTopicV3AndBelow {
             itemsResultsByTopicV3AndBelow.add(readAddPartitionsToTxnResponseAddPartitionsToTxnTopicResult(r, v, flex))
         }
         m.resultsByTopicV3AndBelow = itemsResultsByTopicV3AndBelow
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -6163,15 +6119,15 @@ internal fun readAddPartitionsToTxnResponseAddPartitionsToTxnResult(r: Reader, v
     if v >= 4 {
         let nTopicResults = r.arrayCount(flex)
         var itemsTopicResults = List<AddPartitionsToTxnResponseAddPartitionsToTxnTopicResult>()
-        for i in 0..<nTopicResults {
+        for _ in 0..<nTopicResults {
             itemsTopicResults.add(readAddPartitionsToTxnResponseAddPartitionsToTxnTopicResult(r, v, flex))
         }
         m.topicResults = itemsTopicResults
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -6186,14 +6142,14 @@ internal fun readAddPartitionsToTxnResponseAddPartitionsToTxnTopicResult(r: Read
     m.name = r.flexString(flex)
     let nResultsByPartition = r.arrayCount(flex)
     var itemsResultsByPartition = List<AddPartitionsToTxnResponseAddPartitionsToTxnPartitionResult>()
-    for i in 0..<nResultsByPartition {
+    for _ in 0..<nResultsByPartition {
         itemsResultsByPartition.add(readAddPartitionsToTxnResponseAddPartitionsToTxnPartitionResult(r, v, flex))
     }
     m.resultsByPartition = itemsResultsByPartition
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -6209,8 +6165,8 @@ internal fun readAddPartitionsToTxnResponseAddPartitionsToTxnPartitionResult(r: 
     m.partitionErrorCode = r.int16()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -6295,8 +6251,8 @@ internal fun readAddOffsetsToTxnRequest(r: Reader, v: Int): AddOffsetsToTxnReque
     m.groupId = r.flexString(flex)
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -6331,8 +6287,8 @@ internal fun readAddOffsetsToTxnResponse(r: Reader, v: Int): AddOffsetsToTxnResp
     m.errorCode = r.int16()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -6369,8 +6325,8 @@ internal fun readEndTxnRequest(r: Reader, v: Int): EndTxnRequest {
     m.committed = r.bool()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -6413,8 +6369,8 @@ internal fun readEndTxnResponse(r: Reader, v: Int): EndTxnResponse {
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -6483,14 +6439,14 @@ internal fun readTxnOffsetCommitRequest(r: Reader, v: Int): TxnOffsetCommitReque
     }
     let nTopics = r.arrayCount(flex)
     var itemsTopics = List<TxnOffsetCommitRequestTxnOffsetCommitRequestTopic>()
-    for i in 0..<nTopics {
+    for _ in 0..<nTopics {
         itemsTopics.add(readTxnOffsetCommitRequestTxnOffsetCommitRequestTopic(r, v, flex))
     }
     m.topics = itemsTopics
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -6510,14 +6466,14 @@ internal fun readTxnOffsetCommitRequestTxnOffsetCommitRequestTopic(r: Reader, v:
     }
     let nPartitions = r.arrayCount(flex)
     var itemsPartitions = List<TxnOffsetCommitRequestTxnOffsetCommitRequestPartition>()
-    for i in 0..<nPartitions {
+    for _ in 0..<nPartitions {
         itemsPartitions.add(readTxnOffsetCommitRequestTxnOffsetCommitRequestPartition(r, v, flex))
     }
     m.partitions = itemsPartitions
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -6537,8 +6493,8 @@ internal fun readTxnOffsetCommitRequestTxnOffsetCommitRequestPartition(r: Reader
     m.committedMetadata = r.flexNullableString(flex)
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -6624,14 +6580,14 @@ internal fun readTxnOffsetCommitResponse(r: Reader, v: Int): TxnOffsetCommitResp
     m.throttleTimeMs = r.int32()
     let nTopics = r.arrayCount(flex)
     var itemsTopics = List<TxnOffsetCommitResponseTxnOffsetCommitResponseTopic>()
-    for i in 0..<nTopics {
+    for _ in 0..<nTopics {
         itemsTopics.add(readTxnOffsetCommitResponseTxnOffsetCommitResponseTopic(r, v, flex))
     }
     m.topics = itemsTopics
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -6651,14 +6607,14 @@ internal fun readTxnOffsetCommitResponseTxnOffsetCommitResponseTopic(r: Reader, 
     }
     let nPartitions = r.arrayCount(flex)
     var itemsPartitions = List<TxnOffsetCommitResponseTxnOffsetCommitResponsePartition>()
-    for i in 0..<nPartitions {
+    for _ in 0..<nPartitions {
         itemsPartitions.add(readTxnOffsetCommitResponseTxnOffsetCommitResponsePartition(r, v, flex))
     }
     m.partitions = itemsPartitions
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -6674,8 +6630,8 @@ internal fun readTxnOffsetCommitResponseTxnOffsetCommitResponsePartition(r: Read
     m.errorCode = r.int16()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -6740,7 +6696,7 @@ internal fun readDescribeConfigsRequest(r: Reader, v: Int): DescribeConfigsReque
     var m = DescribeConfigsRequest()
     let nResources = r.arrayCount(flex)
     var itemsResources = List<DescribeConfigsRequestDescribeConfigsResource>()
-    for i in 0..<nResources {
+    for _ in 0..<nResources {
         itemsResources.add(readDescribeConfigsRequestDescribeConfigsResource(r, v, flex))
     }
     m.resources = itemsResources
@@ -6752,8 +6708,8 @@ internal fun readDescribeConfigsRequest(r: Reader, v: Int): DescribeConfigsReque
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -6769,14 +6725,14 @@ internal fun readDescribeConfigsRequestDescribeConfigsResource(r: Reader, v: Int
     m.resourceName = r.flexString(flex)
     let nConfigurationKeys = r.arrayCount(flex)
     var itemsConfigurationKeys = List<String>()
-    for i in 0..<nConfigurationKeys {
+    for _ in 0..<nConfigurationKeys {
         itemsConfigurationKeys.add(r.flexString(flex))
     }
-    m.configurationKeys = if nConfigurationKeys < 0 and (true) { null } else { itemsConfigurationKeys }
+    m.configurationKeys = if nConfigurationKeys < 0 { null } else { itemsConfigurationKeys }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -6858,14 +6814,14 @@ internal fun readDescribeConfigsResponse(r: Reader, v: Int): DescribeConfigsResp
     m.throttleTimeMs = r.int32()
     let nResults = r.arrayCount(flex)
     var itemsResults = List<DescribeConfigsResponseDescribeConfigsResult>()
-    for i in 0..<nResults {
+    for _ in 0..<nResults {
         itemsResults.add(readDescribeConfigsResponseDescribeConfigsResult(r, v, flex))
     }
     m.results = itemsResults
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -6883,14 +6839,14 @@ internal fun readDescribeConfigsResponseDescribeConfigsResult(r: Reader, v: Int,
     m.resourceName = r.flexString(flex)
     let nConfigs = r.arrayCount(flex)
     var itemsConfigs = List<DescribeConfigsResponseDescribeConfigsResourceResult>()
-    for i in 0..<nConfigs {
+    for _ in 0..<nConfigs {
         itemsConfigs.add(readDescribeConfigsResponseDescribeConfigsResourceResult(r, v, flex))
     }
     m.configs = itemsConfigs
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -6912,7 +6868,7 @@ internal fun readDescribeConfigsResponseDescribeConfigsResourceResult(r: Reader,
     if v >= 1 {
         let nSynonyms = r.arrayCount(flex)
         var itemsSynonyms = List<DescribeConfigsResponseDescribeConfigsSynonym>()
-        for i in 0..<nSynonyms {
+        for _ in 0..<nSynonyms {
             itemsSynonyms.add(readDescribeConfigsResponseDescribeConfigsSynonym(r, v, flex))
         }
         m.synonyms = itemsSynonyms
@@ -6925,8 +6881,8 @@ internal fun readDescribeConfigsResponseDescribeConfigsResourceResult(r: Reader,
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -6949,8 +6905,8 @@ internal fun readDescribeConfigsResponseDescribeConfigsSynonym(r: Reader, v: Int
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -7049,7 +7005,7 @@ internal fun readCreatePartitionsRequest(r: Reader, v: Int): CreatePartitionsReq
     var m = CreatePartitionsRequest()
     let nTopics = r.arrayCount(flex)
     var itemsTopics = List<CreatePartitionsRequestCreatePartitionsTopic>()
-    for i in 0..<nTopics {
+    for _ in 0..<nTopics {
         itemsTopics.add(readCreatePartitionsRequestCreatePartitionsTopic(r, v, flex))
     }
     m.topics = itemsTopics
@@ -7057,8 +7013,8 @@ internal fun readCreatePartitionsRequest(r: Reader, v: Int): CreatePartitionsReq
     m.validateOnly = r.bool()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -7074,14 +7030,14 @@ internal fun readCreatePartitionsRequestCreatePartitionsTopic(r: Reader, v: Int,
     m.count = r.int32()
     let nAssignments = r.arrayCount(flex)
     var itemsAssignments = List<CreatePartitionsRequestCreatePartitionsAssignment>()
-    for i in 0..<nAssignments {
+    for _ in 0..<nAssignments {
         itemsAssignments.add(readCreatePartitionsRequestCreatePartitionsAssignment(r, v, flex))
     }
-    m.assignments = if nAssignments < 0 and (true) { null } else { itemsAssignments }
+    m.assignments = if nAssignments < 0 { null } else { itemsAssignments }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -7095,14 +7051,14 @@ internal fun readCreatePartitionsRequestCreatePartitionsAssignment(r: Reader, v:
     var m = CreatePartitionsRequestCreatePartitionsAssignment()
     let nBrokerIds = r.arrayCount(flex)
     var itemsBrokerIds = List<Int>()
-    for i in 0..<nBrokerIds {
+    for _ in 0..<nBrokerIds {
         itemsBrokerIds.add(r.int32())
     }
     m.brokerIds = itemsBrokerIds
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -7171,14 +7127,14 @@ internal fun readCreatePartitionsResponse(r: Reader, v: Int): CreatePartitionsRe
     m.throttleTimeMs = r.int32()
     let nResults = r.arrayCount(flex)
     var itemsResults = List<CreatePartitionsResponseCreatePartitionsTopicResult>()
-    for i in 0..<nResults {
+    for _ in 0..<nResults {
         itemsResults.add(readCreatePartitionsResponseCreatePartitionsTopicResult(r, v, flex))
     }
     m.results = itemsResults
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -7195,8 +7151,8 @@ internal fun readCreatePartitionsResponseCreatePartitionsTopicResult(r: Reader, 
     m.errorMessage = r.flexNullableString(flex)
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -7250,15 +7206,15 @@ internal fun readAlterConfigsRequest(r: Reader, v: Int): AlterConfigsRequest {
     var m = AlterConfigsRequest()
     let nResources = r.arrayCount(flex)
     var itemsResources = List<AlterConfigsRequestAlterConfigsResource>()
-    for i in 0..<nResources {
+    for _ in 0..<nResources {
         itemsResources.add(readAlterConfigsRequestAlterConfigsResource(r, v, flex))
     }
     m.resources = itemsResources
     m.validateOnly = r.bool()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -7274,14 +7230,14 @@ internal fun readAlterConfigsRequestAlterConfigsResource(r: Reader, v: Int, flex
     m.resourceName = r.flexString(flex)
     let nConfigs = r.arrayCount(flex)
     var itemsConfigs = List<AlterConfigsRequestAlterableConfig>()
-    for i in 0..<nConfigs {
+    for _ in 0..<nConfigs {
         itemsConfigs.add(readAlterConfigsRequestAlterableConfig(r, v, flex))
     }
     m.configs = itemsConfigs
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -7297,8 +7253,8 @@ internal fun readAlterConfigsRequestAlterableConfig(r: Reader, v: Int, flex: Boo
     m.valueField = r.flexNullableString(flex)
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -7360,14 +7316,14 @@ internal fun readAlterConfigsResponse(r: Reader, v: Int): AlterConfigsResponse {
     m.throttleTimeMs = r.int32()
     let nResponses = r.arrayCount(flex)
     var itemsResponses = List<AlterConfigsResponseAlterConfigsResourceResponse>()
-    for i in 0..<nResponses {
+    for _ in 0..<nResponses {
         itemsResponses.add(readAlterConfigsResponseAlterConfigsResourceResponse(r, v, flex))
     }
     m.responses = itemsResponses
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -7385,8 +7341,8 @@ internal fun readAlterConfigsResponseAlterConfigsResourceResponse(r: Reader, v: 
     m.resourceName = r.flexString(flex)
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -7442,15 +7398,15 @@ internal fun readIncrementalAlterConfigsRequest(r: Reader, v: Int): IncrementalA
     var m = IncrementalAlterConfigsRequest()
     let nResources = r.arrayCount(flex)
     var itemsResources = List<IncrementalAlterConfigsRequestAlterConfigsResource>()
-    for i in 0..<nResources {
+    for _ in 0..<nResources {
         itemsResources.add(readIncrementalAlterConfigsRequestAlterConfigsResource(r, v, flex))
     }
     m.resources = itemsResources
     m.validateOnly = r.bool()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -7466,14 +7422,14 @@ internal fun readIncrementalAlterConfigsRequestAlterConfigsResource(r: Reader, v
     m.resourceName = r.flexString(flex)
     let nConfigs = r.arrayCount(flex)
     var itemsConfigs = List<IncrementalAlterConfigsRequestAlterableConfig>()
-    for i in 0..<nConfigs {
+    for _ in 0..<nConfigs {
         itemsConfigs.add(readIncrementalAlterConfigsRequestAlterableConfig(r, v, flex))
     }
     m.configs = itemsConfigs
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -7490,8 +7446,8 @@ internal fun readIncrementalAlterConfigsRequestAlterableConfig(r: Reader, v: Int
     m.valueField = r.flexNullableString(flex)
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -7554,14 +7510,14 @@ internal fun readIncrementalAlterConfigsResponse(r: Reader, v: Int): Incremental
     m.throttleTimeMs = r.int32()
     let nResponses = r.arrayCount(flex)
     var itemsResponses = List<IncrementalAlterConfigsResponseAlterConfigsResourceResponse>()
-    for i in 0..<nResponses {
+    for _ in 0..<nResponses {
         itemsResponses.add(readIncrementalAlterConfigsResponseAlterConfigsResourceResponse(r, v, flex))
     }
     m.responses = itemsResponses
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -7579,8 +7535,8 @@ internal fun readIncrementalAlterConfigsResponseAlterConfigsResourceResponse(r: 
     m.resourceName = r.flexString(flex)
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -7623,14 +7579,14 @@ internal fun readDeleteGroupsRequest(r: Reader, v: Int): DeleteGroupsRequest {
     var m = DeleteGroupsRequest()
     let nGroupsNames = r.arrayCount(flex)
     var itemsGroupsNames = List<String>()
-    for i in 0..<nGroupsNames {
+    for _ in 0..<nGroupsNames {
         itemsGroupsNames.add(r.flexString(flex))
     }
     m.groupsNames = itemsGroupsNames
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -7670,14 +7626,14 @@ internal fun readDeleteGroupsResponse(r: Reader, v: Int): DeleteGroupsResponse {
     m.throttleTimeMs = r.int32()
     let nResults = r.arrayCount(flex)
     var itemsResults = List<DeleteGroupsResponseDeletableGroupResult>()
-    for i in 0..<nResults {
+    for _ in 0..<nResults {
         itemsResults.add(readDeleteGroupsResponseDeletableGroupResult(r, v, flex))
     }
     m.results = itemsResults
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -7696,8 +7652,8 @@ internal fun readDeleteGroupsResponseDeletableGroupResult(r: Reader, v: Int, fle
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -7752,20 +7708,10 @@ internal fun readOffsetDeleteRequest(r: Reader, v: Int): OffsetDeleteRequest {
     m.groupId = r.flexString(flex)
     let nTopics = r.arrayCount(flex)
     var itemsTopics = List<OffsetDeleteRequestOffsetDeleteRequestTopic>()
-    for i in 0..<nTopics {
+    for _ in 0..<nTopics {
         itemsTopics.add(readOffsetDeleteRequestOffsetDeleteRequestTopic(r, v, flex))
     }
     m.topics = itemsTopics
-    if flex {
-        let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
-            let end = r.tagEnd(r.uvarint())
-            if not r.tagDone(end) {
-                break
-            }
-        }
-    }
     return m
 }
 
@@ -7774,14 +7720,14 @@ internal fun readOffsetDeleteRequestOffsetDeleteRequestTopic(r: Reader, v: Int, 
     m.name = r.flexString(flex)
     let nPartitions = r.arrayCount(flex)
     var itemsPartitions = List<OffsetDeleteRequestOffsetDeleteRequestPartition>()
-    for i in 0..<nPartitions {
+    for _ in 0..<nPartitions {
         itemsPartitions.add(readOffsetDeleteRequestOffsetDeleteRequestPartition(r, v, flex))
     }
     m.partitions = itemsPartitions
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -7796,8 +7742,8 @@ internal fun readOffsetDeleteRequestOffsetDeleteRequestPartition(r: Reader, v: I
     m.partitionIndex = r.int32()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -7813,9 +7759,6 @@ internal fun writeOffsetDeleteRequest(w: Writer, v: Int, m: OffsetDeleteRequest)
     w.flexCount(m.topics.count, flex)
     for item in m.topics {
         writeOffsetDeleteRequestOffsetDeleteRequestTopic(w, v, flex, item)
-    }
-    if flex {
-        w.uvarint(0)
     }
 }
 
@@ -7862,20 +7805,10 @@ internal fun readOffsetDeleteResponse(r: Reader, v: Int): OffsetDeleteResponse {
     m.throttleTimeMs = r.int32()
     let nTopics = r.arrayCount(flex)
     var itemsTopics = List<OffsetDeleteResponseOffsetDeleteResponseTopic>()
-    for i in 0..<nTopics {
+    for _ in 0..<nTopics {
         itemsTopics.add(readOffsetDeleteResponseOffsetDeleteResponseTopic(r, v, flex))
     }
     m.topics = itemsTopics
-    if flex {
-        let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
-            let end = r.tagEnd(r.uvarint())
-            if not r.tagDone(end) {
-                break
-            }
-        }
-    }
     return m
 }
 
@@ -7884,14 +7817,14 @@ internal fun readOffsetDeleteResponseOffsetDeleteResponseTopic(r: Reader, v: Int
     m.name = r.flexString(flex)
     let nPartitions = r.arrayCount(flex)
     var itemsPartitions = List<OffsetDeleteResponseOffsetDeleteResponsePartition>()
-    for i in 0..<nPartitions {
+    for _ in 0..<nPartitions {
         itemsPartitions.add(readOffsetDeleteResponseOffsetDeleteResponsePartition(r, v, flex))
     }
     m.partitions = itemsPartitions
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -7907,8 +7840,8 @@ internal fun readOffsetDeleteResponseOffsetDeleteResponsePartition(r: Reader, v:
     m.errorCode = r.int16()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -7925,9 +7858,6 @@ internal fun writeOffsetDeleteResponse(w: Writer, v: Int, m: OffsetDeleteRespons
     w.flexCount(m.topics.count, flex)
     for item in m.topics {
         writeOffsetDeleteResponseOffsetDeleteResponseTopic(w, v, flex, item)
-    }
-    if flex {
-        w.uvarint(0)
     }
 }
 
@@ -7976,8 +7906,8 @@ internal fun readDescribeAclsRequest(r: Reader, v: Int): DescribeAclsRequest {
     m.permissionType = r.int8()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -8034,14 +7964,14 @@ internal fun readDescribeAclsResponse(r: Reader, v: Int): DescribeAclsResponse {
     m.errorMessage = r.flexNullableString(flex)
     let nResources = r.arrayCount(flex)
     var itemsResources = List<DescribeAclsResponseDescribeAclsResource>()
-    for i in 0..<nResources {
+    for _ in 0..<nResources {
         itemsResources.add(readDescribeAclsResponseDescribeAclsResource(r, v, flex))
     }
     m.resources = itemsResources
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -8060,14 +7990,14 @@ internal fun readDescribeAclsResponseDescribeAclsResource(r: Reader, v: Int, fle
     }
     let nAcls = r.arrayCount(flex)
     var itemsAcls = List<DescribeAclsResponseAclDescription>()
-    for i in 0..<nAcls {
+    for _ in 0..<nAcls {
         itemsAcls.add(readDescribeAclsResponseAclDescription(r, v, flex))
     }
     m.acls = itemsAcls
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -8085,8 +8015,8 @@ internal fun readDescribeAclsResponseAclDescription(r: Reader, v: Int, flex: Boo
     m.permissionType = r.int8()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -8156,14 +8086,14 @@ internal fun readCreateAclsRequest(r: Reader, v: Int): CreateAclsRequest {
     var m = CreateAclsRequest()
     let nCreations = r.arrayCount(flex)
     var itemsCreations = List<CreateAclsRequestAclCreation>()
-    for i in 0..<nCreations {
+    for _ in 0..<nCreations {
         itemsCreations.add(readCreateAclsRequestAclCreation(r, v, flex))
     }
     m.creations = itemsCreations
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -8186,8 +8116,8 @@ internal fun readCreateAclsRequestAclCreation(r: Reader, v: Int, flex: Bool): Cr
     m.permissionType = r.int8()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -8241,14 +8171,14 @@ internal fun readCreateAclsResponse(r: Reader, v: Int): CreateAclsResponse {
     m.throttleTimeMs = r.int32()
     let nResults = r.arrayCount(flex)
     var itemsResults = List<CreateAclsResponseAclCreationResult>()
-    for i in 0..<nResults {
+    for _ in 0..<nResults {
         itemsResults.add(readCreateAclsResponseAclCreationResult(r, v, flex))
     }
     m.results = itemsResults
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -8264,8 +8194,8 @@ internal fun readCreateAclsResponseAclCreationResult(r: Reader, v: Int, flex: Bo
     m.errorMessage = r.flexNullableString(flex)
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -8316,14 +8246,14 @@ internal fun readDeleteAclsRequest(r: Reader, v: Int): DeleteAclsRequest {
     var m = DeleteAclsRequest()
     let nFilters = r.arrayCount(flex)
     var itemsFilters = List<DeleteAclsRequestDeleteAclsFilter>()
-    for i in 0..<nFilters {
+    for _ in 0..<nFilters {
         itemsFilters.add(readDeleteAclsRequestDeleteAclsFilter(r, v, flex))
     }
     m.filters = itemsFilters
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -8346,8 +8276,8 @@ internal fun readDeleteAclsRequestDeleteAclsFilter(r: Reader, v: Int, flex: Bool
     m.permissionType = r.int8()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -8414,14 +8344,14 @@ internal fun readDeleteAclsResponse(r: Reader, v: Int): DeleteAclsResponse {
     m.throttleTimeMs = r.int32()
     let nFilterResults = r.arrayCount(flex)
     var itemsFilterResults = List<DeleteAclsResponseDeleteAclsFilterResult>()
-    for i in 0..<nFilterResults {
+    for _ in 0..<nFilterResults {
         itemsFilterResults.add(readDeleteAclsResponseDeleteAclsFilterResult(r, v, flex))
     }
     m.filterResults = itemsFilterResults
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -8437,14 +8367,14 @@ internal fun readDeleteAclsResponseDeleteAclsFilterResult(r: Reader, v: Int, fle
     m.errorMessage = r.flexNullableString(flex)
     let nMatchingAcls = r.arrayCount(flex)
     var itemsMatchingAcls = List<DeleteAclsResponseDeleteAclsMatchingAcl>()
-    for i in 0..<nMatchingAcls {
+    for _ in 0..<nMatchingAcls {
         itemsMatchingAcls.add(readDeleteAclsResponseDeleteAclsMatchingAcl(r, v, flex))
     }
     m.matchingAcls = itemsMatchingAcls
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -8469,8 +8399,8 @@ internal fun readDeleteAclsResponseDeleteAclsMatchingAcl(r: Reader, v: Int, flex
     m.permissionType = r.int8()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -8542,15 +8472,15 @@ internal fun readElectLeadersRequest(r: Reader, v: Int): ElectLeadersRequest {
     }
     let nTopicPartitions = r.arrayCount(flex)
     var itemsTopicPartitions = List<ElectLeadersRequestTopicPartitions>()
-    for i in 0..<nTopicPartitions {
+    for _ in 0..<nTopicPartitions {
         itemsTopicPartitions.add(readElectLeadersRequestTopicPartitions(r, v, flex))
     }
-    m.topicPartitions = if nTopicPartitions < 0 and (true) { null } else { itemsTopicPartitions }
+    m.topicPartitions = if nTopicPartitions < 0 { null } else { itemsTopicPartitions }
     m.timeoutMs = r.int32()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -8565,14 +8495,14 @@ internal fun readElectLeadersRequestTopicPartitions(r: Reader, v: Int, flex: Boo
     m.topic = r.flexString(flex)
     let nPartitions = r.arrayCount(flex)
     var itemsPartitions = List<Int>()
-    for i in 0..<nPartitions {
+    for _ in 0..<nPartitions {
         itemsPartitions.add(r.int32())
     }
     m.partitions = itemsPartitions
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -8641,14 +8571,14 @@ internal fun readElectLeadersResponse(r: Reader, v: Int): ElectLeadersResponse {
     }
     let nReplicaElectionResults = r.arrayCount(flex)
     var itemsReplicaElectionResults = List<ElectLeadersResponseReplicaElectionResult>()
-    for i in 0..<nReplicaElectionResults {
+    for _ in 0..<nReplicaElectionResults {
         itemsReplicaElectionResults.add(readElectLeadersResponseReplicaElectionResult(r, v, flex))
     }
     m.replicaElectionResults = itemsReplicaElectionResults
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -8663,14 +8593,14 @@ internal fun readElectLeadersResponseReplicaElectionResult(r: Reader, v: Int, fl
     m.topic = r.flexString(flex)
     let nPartitionResult = r.arrayCount(flex)
     var itemsPartitionResult = List<ElectLeadersResponsePartitionResult>()
-    for i in 0..<nPartitionResult {
+    for _ in 0..<nPartitionResult {
         itemsPartitionResult.add(readElectLeadersResponsePartitionResult(r, v, flex))
     }
     m.partitionResult = itemsPartitionResult
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -8687,8 +8617,8 @@ internal fun readElectLeadersResponsePartitionResult(r: Reader, v: Int, flex: Bo
     m.errorMessage = r.flexNullableString(flex)
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -8748,18 +8678,16 @@ internal fun readDescribeUserScramCredentialsRequest(r: Reader, v: Int): Describ
     var m = DescribeUserScramCredentialsRequest()
     let nUsers = r.arrayCount(flex)
     var itemsUsers = List<DescribeUserScramCredentialsRequestUserName>()
-    for i in 0..<nUsers {
+    for _ in 0..<nUsers {
         itemsUsers.add(readDescribeUserScramCredentialsRequestUserName(r, v, flex))
     }
-    m.users = if nUsers < 0 and (true) { null } else { itemsUsers }
-    if flex {
-        let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
-            let end = r.tagEnd(r.uvarint())
-            if not r.tagDone(end) {
-                break
-            }
+    m.users = if nUsers < 0 { null } else { itemsUsers }
+    let count = r.uvarint()
+    for _ in 0..<count {
+        _ = r.uvarint()
+        let end = r.tagEnd(r.uvarint())
+        if not r.tagDone(end) {
+            break
         }
     }
     return m
@@ -8770,8 +8698,8 @@ internal fun readDescribeUserScramCredentialsRequestUserName(r: Reader, v: Int, 
     m.name = r.flexString(flex)
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -8792,9 +8720,7 @@ internal fun writeDescribeUserScramCredentialsRequest(w: Writer, v: Int, m: Desc
             writeDescribeUserScramCredentialsRequestUserName(w, v, flex, item)
         }
     }
-    if flex {
-        w.uvarint(0)
-    }
+    w.uvarint(0)
 }
 
 internal fun writeDescribeUserScramCredentialsRequestUserName(w: Writer, v: Int, flex: Bool, m: DescribeUserScramCredentialsRequestUserName) {
@@ -8833,18 +8759,16 @@ internal fun readDescribeUserScramCredentialsResponse(r: Reader, v: Int): Descri
     m.errorMessage = r.flexNullableString(flex)
     let nResults = r.arrayCount(flex)
     var itemsResults = List<DescribeUserScramCredentialsResponseDescribeUserScramCredentialsResult>()
-    for i in 0..<nResults {
+    for _ in 0..<nResults {
         itemsResults.add(readDescribeUserScramCredentialsResponseDescribeUserScramCredentialsResult(r, v, flex))
     }
     m.results = itemsResults
-    if flex {
-        let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
-            let end = r.tagEnd(r.uvarint())
-            if not r.tagDone(end) {
-                break
-            }
+    let count = r.uvarint()
+    for _ in 0..<count {
+        _ = r.uvarint()
+        let end = r.tagEnd(r.uvarint())
+        if not r.tagDone(end) {
+            break
         }
     }
     return m
@@ -8857,14 +8781,14 @@ internal fun readDescribeUserScramCredentialsResponseDescribeUserScramCredential
     m.errorMessage = r.flexNullableString(flex)
     let nCredentialInfos = r.arrayCount(flex)
     var itemsCredentialInfos = List<DescribeUserScramCredentialsResponseCredentialInfo>()
-    for i in 0..<nCredentialInfos {
+    for _ in 0..<nCredentialInfos {
         itemsCredentialInfos.add(readDescribeUserScramCredentialsResponseCredentialInfo(r, v, flex))
     }
     m.credentialInfos = itemsCredentialInfos
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -8880,8 +8804,8 @@ internal fun readDescribeUserScramCredentialsResponseCredentialInfo(r: Reader, v
     m.iterations = r.int32()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -8900,9 +8824,7 @@ internal fun writeDescribeUserScramCredentialsResponse(w: Writer, v: Int, m: Des
     for item in m.results {
         writeDescribeUserScramCredentialsResponseDescribeUserScramCredentialsResult(w, v, flex, item)
     }
-    if flex {
-        w.uvarint(0)
-    }
+    w.uvarint(0)
 }
 
 internal fun writeDescribeUserScramCredentialsResponseDescribeUserScramCredentialsResult(w: Writer, v: Int, flex: Bool, m: DescribeUserScramCredentialsResponseDescribeUserScramCredentialsResult) {
@@ -8951,24 +8873,22 @@ internal fun readAlterUserScramCredentialsRequest(r: Reader, v: Int): AlterUserS
     var m = AlterUserScramCredentialsRequest()
     let nDeletions = r.arrayCount(flex)
     var itemsDeletions = List<AlterUserScramCredentialsRequestScramCredentialDeletion>()
-    for i in 0..<nDeletions {
+    for _ in 0..<nDeletions {
         itemsDeletions.add(readAlterUserScramCredentialsRequestScramCredentialDeletion(r, v, flex))
     }
     m.deletions = itemsDeletions
     let nUpsertions = r.arrayCount(flex)
     var itemsUpsertions = List<AlterUserScramCredentialsRequestScramCredentialUpsertion>()
-    for i in 0..<nUpsertions {
+    for _ in 0..<nUpsertions {
         itemsUpsertions.add(readAlterUserScramCredentialsRequestScramCredentialUpsertion(r, v, flex))
     }
     m.upsertions = itemsUpsertions
-    if flex {
-        let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
-            let end = r.tagEnd(r.uvarint())
-            if not r.tagDone(end) {
-                break
-            }
+    let count = r.uvarint()
+    for _ in 0..<count {
+        _ = r.uvarint()
+        let end = r.tagEnd(r.uvarint())
+        if not r.tagDone(end) {
+            break
         }
     }
     return m
@@ -8980,8 +8900,8 @@ internal fun readAlterUserScramCredentialsRequestScramCredentialDeletion(r: Read
     m.mechanism = r.int8()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -9000,8 +8920,8 @@ internal fun readAlterUserScramCredentialsRequestScramCredentialUpsertion(r: Rea
     m.saltedPassword = r.flexBytes(flex)
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -9021,9 +8941,7 @@ internal fun writeAlterUserScramCredentialsRequest(w: Writer, v: Int, m: AlterUs
     for item in m.upsertions {
         writeAlterUserScramCredentialsRequestScramCredentialUpsertion(w, v, flex, item)
     }
-    if flex {
-        w.uvarint(0)
-    }
+    w.uvarint(0)
 }
 
 internal fun writeAlterUserScramCredentialsRequestScramCredentialDeletion(w: Writer, v: Int, flex: Bool, m: AlterUserScramCredentialsRequestScramCredentialDeletion) {
@@ -9064,18 +8982,16 @@ internal fun readAlterUserScramCredentialsResponse(r: Reader, v: Int): AlterUser
     m.throttleTimeMs = r.int32()
     let nResults = r.arrayCount(flex)
     var itemsResults = List<AlterUserScramCredentialsResponseAlterUserScramCredentialsResult>()
-    for i in 0..<nResults {
+    for _ in 0..<nResults {
         itemsResults.add(readAlterUserScramCredentialsResponseAlterUserScramCredentialsResult(r, v, flex))
     }
     m.results = itemsResults
-    if flex {
-        let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
-            let end = r.tagEnd(r.uvarint())
-            if not r.tagDone(end) {
-                break
-            }
+    let count = r.uvarint()
+    for _ in 0..<count {
+        _ = r.uvarint()
+        let end = r.tagEnd(r.uvarint())
+        if not r.tagDone(end) {
+            break
         }
     }
     return m
@@ -9088,8 +9004,8 @@ internal fun readAlterUserScramCredentialsResponseAlterUserScramCredentialsResul
     m.errorMessage = r.flexNullableString(flex)
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -9106,9 +9022,7 @@ internal fun writeAlterUserScramCredentialsResponse(w: Writer, v: Int, m: AlterU
     for item in m.results {
         writeAlterUserScramCredentialsResponseAlterUserScramCredentialsResult(w, v, flex, item)
     }
-    if flex {
-        w.uvarint(0)
-    }
+    w.uvarint(0)
 }
 
 internal fun writeAlterUserScramCredentialsResponseAlterUserScramCredentialsResult(w: Writer, v: Int, flex: Bool, m: AlterUserScramCredentialsResponseAlterUserScramCredentialsResult) {
@@ -9136,14 +9050,14 @@ internal fun readDescribeLogDirsRequest(r: Reader, v: Int): DescribeLogDirsReque
     var m = DescribeLogDirsRequest()
     let nTopics = r.arrayCount(flex)
     var itemsTopics = List<DescribeLogDirsRequestDescribableLogDirTopic>()
-    for i in 0..<nTopics {
+    for _ in 0..<nTopics {
         itemsTopics.add(readDescribeLogDirsRequestDescribableLogDirTopic(r, v, flex))
     }
-    m.topics = if nTopics < 0 and (true) { null } else { itemsTopics }
+    m.topics = if nTopics < 0 { null } else { itemsTopics }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -9158,14 +9072,14 @@ internal fun readDescribeLogDirsRequestDescribableLogDirTopic(r: Reader, v: Int,
     m.topic = r.flexString(flex)
     let nPartitions = r.arrayCount(flex)
     var itemsPartitions = List<Int>()
-    for i in 0..<nPartitions {
+    for _ in 0..<nPartitions {
         itemsPartitions.add(r.int32())
     }
     m.partitions = itemsPartitions
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -9240,14 +9154,14 @@ internal fun readDescribeLogDirsResponse(r: Reader, v: Int): DescribeLogDirsResp
     }
     let nResults = r.arrayCount(flex)
     var itemsResults = List<DescribeLogDirsResponseDescribeLogDirsResult>()
-    for i in 0..<nResults {
+    for _ in 0..<nResults {
         itemsResults.add(readDescribeLogDirsResponseDescribeLogDirsResult(r, v, flex))
     }
     m.results = itemsResults
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -9263,7 +9177,7 @@ internal fun readDescribeLogDirsResponseDescribeLogDirsResult(r: Reader, v: Int,
     m.logDir = r.flexString(flex)
     let nTopics = r.arrayCount(flex)
     var itemsTopics = List<DescribeLogDirsResponseDescribeLogDirsTopic>()
-    for i in 0..<nTopics {
+    for _ in 0..<nTopics {
         itemsTopics.add(readDescribeLogDirsResponseDescribeLogDirsTopic(r, v, flex))
     }
     m.topics = itemsTopics
@@ -9278,8 +9192,8 @@ internal fun readDescribeLogDirsResponseDescribeLogDirsResult(r: Reader, v: Int,
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -9294,14 +9208,14 @@ internal fun readDescribeLogDirsResponseDescribeLogDirsTopic(r: Reader, v: Int, 
     m.name = r.flexString(flex)
     let nPartitions = r.arrayCount(flex)
     var itemsPartitions = List<DescribeLogDirsResponseDescribeLogDirsPartition>()
-    for i in 0..<nPartitions {
+    for _ in 0..<nPartitions {
         itemsPartitions.add(readDescribeLogDirsResponseDescribeLogDirsPartition(r, v, flex))
     }
     m.partitions = itemsPartitions
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -9319,8 +9233,8 @@ internal fun readDescribeLogDirsResponseDescribeLogDirsPartition(r: Reader, v: I
     m.isFutureKey = r.bool()
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -9397,25 +9311,12 @@ internal fun readSaslHandshakeRequest(r: Reader, v: Int): SaslHandshakeRequest {
     let flex = false
     var m = SaslHandshakeRequest()
     m.mechanism = r.flexString(flex)
-    if flex {
-        let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
-            let end = r.tagEnd(r.uvarint())
-            if not r.tagDone(end) {
-                break
-            }
-        }
-    }
     return m
 }
 
 internal fun writeSaslHandshakeRequest(w: Writer, v: Int, m: SaslHandshakeRequest) {
     let flex = false
     w.flexString(m.mechanism, flex)
-    if flex {
-        w.uvarint(0)
-    }
 }
 
 // SaslHandshakeResponse: versions 0-1, flexible none.
@@ -9431,20 +9332,10 @@ internal fun readSaslHandshakeResponse(r: Reader, v: Int): SaslHandshakeResponse
     m.errorCode = r.int16()
     let nMechanisms = r.arrayCount(flex)
     var itemsMechanisms = List<String>()
-    for i in 0..<nMechanisms {
+    for _ in 0..<nMechanisms {
         itemsMechanisms.add(r.flexString(flex))
     }
     m.mechanisms = itemsMechanisms
-    if flex {
-        let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
-            let end = r.tagEnd(r.uvarint())
-            if not r.tagDone(end) {
-                break
-            }
-        }
-    }
     return m
 }
 
@@ -9454,9 +9345,6 @@ internal fun writeSaslHandshakeResponse(w: Writer, v: Int, m: SaslHandshakeRespo
     w.flexCount(m.mechanisms.count, flex)
     for item in m.mechanisms {
         w.flexString(item, flex)
-    }
-    if flex {
-        w.uvarint(0)
     }
 }
 
@@ -9472,8 +9360,8 @@ internal fun readSaslAuthenticateRequest(r: Reader, v: Int): SaslAuthenticateReq
     m.authBytes = r.flexBytes(flex)
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break
@@ -9511,8 +9399,8 @@ internal fun readSaslAuthenticateResponse(r: Reader, v: Int): SaslAuthenticateRe
     }
     if flex {
         let count = r.uvarint()
-        for i in 0..<count {
-            let tag = r.uvarint()
+        for _ in 0..<count {
+            _ = r.uvarint()
             let end = r.tagEnd(r.uvarint())
             if not r.tagDone(end) {
                 break

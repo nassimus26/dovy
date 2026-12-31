@@ -62,7 +62,10 @@ internal fun validTopicName(name: String): Bool {
 // keeps group 0 and no replicas.
 internal value Placement(internal groups: List<Int>, internal replicas: List<List<Int>>, internal factor: Int = 0)
 
-internal fun encodeTopic(partitions: Int, configs: Map<String, String>, placement: Placement? = null): Bytes {
+// A placement that says who keeps each of its groups.
+internal type Placed = Placement where it.groups.count == it.replicas.count
+
+internal fun encodeTopic(partitions: Int, configs: Map<String, String>, placement: Placed? = null): Bytes {
     let w = Writer()
     w.int32(partitions)
     w.int32(configs.count)
@@ -72,9 +75,8 @@ internal fun encodeTopic(partitions: Int, configs: Map<String, String>, placemen
     }
     if placement != null {
         w.int32(placement.groups.count)
-        for i in 0..<placement.groups.count {
-            w.int32(placement.groups[i])
-            let rs = placement.replicas[i]
+        for (group, rs) in placement.groups.zip(placement.replicas) {
+            w.int32(group)
             w.int32(rs.count)
             for r in rs {
                 w.int32(r)
@@ -85,27 +87,27 @@ internal fun encodeTopic(partitions: Int, configs: Map<String, String>, placemen
     return w.toBytes()
 }
 
-internal value StoredTopic(internal partitions: Int, internal configs: Map<String, String>, internal placement: Placement?)
+internal value StoredTopic(internal partitions: Int, internal configs: Map<String, String>, internal placement: Placed?)
 
 internal fun decodeTopic(b: Bytes): StoredTopic? {
     let r = Reader(b)
     let n = r.int32()
     let count = r.arrayCount()
     var configs: Map<String, String> = Map()
-    for i in 0..<count {
+    for _ in 0..<count {
         let k = r.string()
         configs[k] = r.string()
     }
-    var placement: Placement? = null
+    var placement: Placed? = null
     if not r.bad and r.left > 0 {
         let pn = r.arrayCount()
         var groups = List<Int>()
         var replicas = List<List<Int>>()
-        for i in 0..<pn {
+        for _ in 0..<pn {
             groups.add(r.int32())
             let rn = r.arrayCount()
             var rs = List<Int>()
-            for j in 0..<rn {
+            for _ in 0..<rn {
                 rs.add(r.int32())
             }
             replicas.add(rs)
@@ -176,7 +178,7 @@ internal shared class Topics(internal db: Database) {
 }
 
 // Store a new topic; the caller adds it to `Topics`.
-internal fun storeTopic(db: Database, name: String, partitions: Int, configs: Map<String, String>, placement: Placement? = null, extra: List<Change> = []): Result<Topic, DbError> {
+internal fun storeTopic(db: Database, name: String, partitions: Int, configs: Map<String, String>, placement: Placed? = null, extra: List<Change> = []): Result<Topic, DbError> {
     var writes = [Change(topicKey(name), encodeTopic(partitions, configs, placement))]
     for e in extra {
         writes.add(e)
@@ -185,14 +187,11 @@ internal fun storeTopic(db: Database, name: String, partitions: Int, configs: Ma
     return Ok(Topic(name, partitionsOf(db, name, partitions, placement), configs, placement?.factor ?? 0))
 }
 
-internal fun partitionsOf(db: Database, name: String, partitions: Int, placement: Placement?): List<Partition> {
+internal fun partitionsOf(db: Database, name: String, partitions: Int, placement: Placed?): List<Partition> {
     var ps = List<Partition>()
     for i in 0..<partitions {
-        if placement != null and i < placement.groups.count {
-            ps.add(Partition(db, name, i, placement.groups[i], placement.replicas[i]))
-        } else {
-            ps.add(Partition(db, name, i))
-        }
+        let group = placement?.groups?.getOrNull(i) ?? 0
+        ps.add(Partition(db, name, i, group, placement?.replicas?.getOrNull(i) ?? []))
     }
     return ps
 }
@@ -224,6 +223,15 @@ internal fun keyPartition(key: Bytes, topic: String): Int = key.readU32(afterNam
 
 internal fun keyOffset(key: Bytes, topic: String): Int = key.readI64(afterName(topic) + 4, true)
 
+// What the database holds of a partition, gathered before it is restored.
+class StoredPartition(internal of: Partition) {
+    internal var entries = List<Entry>()
+    internal var bounds: (Int, Int)? = null
+    internal var producers: Map<Int, ProducerState> = Map()
+    internal var aborted = List<AbortedTxn>()
+    internal var segments = List<Segment>()
+}
+
 // Read every topic and its partitions' index from the database.
 internal fun loadTopics(db: Database): Result<List<Topic>, DbError> {
     var out = List<Topic>()
@@ -233,67 +241,43 @@ internal fun loadTopics(db: Database): Result<List<Topic>, DbError> {
         let stored = decodeTopic(v) ?? continue
         let n = stored.partitions
         let configs = stored.configs
-        var entries = List<List<Entry>>()
-        var bounds = List<(Int, Int)?>()
-        var producers = List<Map<Int, ProducerState>>()
-        var aborted = List<List<AbortedTxn>>()
-        var segs = List<List<Segment>>()
-        for i in 0..<n {
-            segs.add([])
-            entries.add([])
-            bounds.add(null)
-            producers.add(Map())
-            aborted.add([])
-        }
+        let parts = partitionsOf(db, name, n, stored.placement).map { StoredPartition(it) }
         let (al, ah) = topicRange("A", name)
         for (ak, av) in scanKeys(db, al, ah)? {
-            let p = keyPartition(ak, name)
-            if p < n and av.count == 16 {
-                var l = aborted[p]
-                l.add(AbortedTxn(av.readI64(0, true), av.readI64(8, true), keyOffset(ak, name)))
-                aborted[p] = l
+            let p = parts.getOrNull(keyPartition(ak, name)) ?? continue
+            if av.count == 16 {
+                p.aborted.add(AbortedTxn(av.readI64(0, true), av.readI64(8, true), keyOffset(ak, name)))
             }
         }
         let (rl, rh) = topicRange("R", name)
         for (rk, rv) in scanKeys(db, rl, rh)? {
-            let p = keyPartition(rk, name)
-            let seg = decodeSegment(keyOffset(rk, name), rv)
-            if p < n and seg != null {
-                segs[p].add(seg)
-            }
+            let p = parts.getOrNull(keyPartition(rk, name)) ?? continue
+            let seg = decodeSegment(keyOffset(rk, name), rv) ?? continue
+            p.segments.add(seg)
         }
         let (il, ih) = topicRange("i", name)
         for (ik, iv) in scanKeys(db, il, ih)? {
-            let p = keyPartition(ik, name)
-            if p < n {
-                let e = decodeEntry(keyOffset(ik, name), iv)
-                if e != null {
-                    entries[p].add(e)
-                }
-            }
+            let p = parts.getOrNull(keyPartition(ik, name)) ?? continue
+            let e = decodeEntry(keyOffset(ik, name), iv) ?? continue
+            p.entries.add(e)
         }
         let (pl, ph) = topicRange("p", name)
         for (pk, pv) in scanKeys(db, pl, ph)? {
-            let p = keyPartition(pk, name)
-            if p < n and pv.count == 16 {
-                bounds[p] = (pv.readI64(0, true), pv.readI64(8, true))
+            let p = parts.getOrNull(keyPartition(pk, name)) ?? continue
+            if pv.count == 16 {
+                p.bounds = (pv.readI64(0, true), pv.readI64(8, true))
             }
         }
         let (sl, sh) = topicRange("s", name)
         for (sk, sv) in scanKeys(db, sl, sh)? {
-            let p = keyPartition(sk, name)
-            let s = decodeProducer(sv)
-            if p < n and s != null {
-                var m = producers[p]
-                m[keyOffset(sk, name)] = s
-                producers[p] = m
-            }
+            let p = parts.getOrNull(keyPartition(sk, name)) ?? continue
+            let s = decodeProducer(sv) ?? continue
+            p.producers[keyOffset(sk, name)] = s
         }
-        let ps = partitionsOf(db, name, n, stored.placement)
-        for i in 0..<n {
-            ps[i].restore(entries[i], bounds[i], producers[i], aborted[i], segs[i])
+        for p in parts {
+            p.of.restore(p.entries, p.bounds, p.producers, p.aborted, p.segments)
         }
-        out.add(Topic(name, ps, configs, stored.placement?.factor ?? 0))
+        out.add(Topic(name, parts.map { it.of }, configs, stored.placement?.factor ?? 0))
     }
     return Ok(out)
 }

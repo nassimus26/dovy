@@ -259,7 +259,7 @@ test "many transactions locking rows in random orders all finish, one owner per 
             tasks.add(async {
                 var seed = 1 + worker * 7919
                 var aborts = 0
-                for round in 0..<25 {
+                for _ in 0..<25 {
                     var finished = false
                     while not finished {
                         let txn = ids.take()

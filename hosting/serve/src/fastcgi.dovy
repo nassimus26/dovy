@@ -10,15 +10,15 @@ import fs
 import net.{TcpListener, TcpStream}
 import os
 
-const BEGIN_REQUEST: Int = 1
-const ABORT_REQUEST: Int = 2
-const END_REQUEST: Int = 3
-const PARAMS: Int = 4
-const STDIN: Int = 5
-const STDOUT: Int = 6
-const GET_VALUES: Int = 9
-const GET_VALUES_RESULT: Int = 10
-const UNKNOWN_TYPE: Int = 11
+const BEGIN_REQUEST: RecordType = 1
+const ABORT_REQUEST: RecordType = 2
+const END_REQUEST: RecordType = 3
+const PARAMS: RecordType = 4
+const STDIN: RecordType = 5
+const STDOUT: RecordType = 6
+const GET_VALUES: RecordType = 9
+const GET_VALUES_RESULT: RecordType = 10
+const UNKNOWN_TYPE: RecordType = 11
 const RESPONDER: Int = 1
 const KEEP_CONN: Int = 1
 
@@ -26,7 +26,10 @@ const KEEP_CONN: Int = 1
 // is dropped.
 const MAX_PARAMS: Int = 1024 * 1024
 
-value Record(type: Int, id: Int, content: Bytes)
+// A kind of record, one byte on the connection.
+type RecordType = Int where it in 0..255
+
+value Record(type: RecordType, id: Int, content: Bytes)
 
 // Reads exactly `n` bytes, keeping what came beyond them for later.
 class Reader(internal let conn: TcpStream) {
@@ -62,15 +65,16 @@ class Reader(internal let conn: TcpStream) {
         if pad > 0 {
             _ = take(pad) ?? return null
         }
-        return Record(Int(h[1]), id, content)
+        let kind = h[1]
+        return Record(Int(kind), id, content)
     }
 }
 
-fun header(type: Int, id: Int, len: Int, pad: Int): List<u8> =
+fun header(type: RecordType, id: Int, len: Int, pad: Int): List<u8> =
     [u8(1), u8(type), u8(id >> 8), u8(id & 255), u8(len >> 8), u8(len & 255), u8(pad), u8(0)]
 
 // Writes `data` as records of `type`, 65535 bytes at most each.
-fun writeStream(conn: TcpStream, type: Int, id: Int, data: Bytes): Result<Unit, String> {
+fun writeStream(conn: TcpStream, type: RecordType, id: Int, data: Bytes): Result<Unit, String> {
     let bytes = data.toList()
     var off = 0
     while off < bytes.count {

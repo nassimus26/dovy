@@ -374,10 +374,13 @@ impl Found {
 /// program has no heap (`freestanding`, chapter 23.8): its `main` is held
 /// to `@NoAlloc` too, and has no task to give way to. The order in which
 /// `locked` takes two locks is settled here, once those of the whole
-/// program are known.
+/// program are known, and which classes have a short one.
 pub fn check(program: &mut Program, bare: bool) -> Vec<Breach> {
     let (out, firsts) = proved(program, bare);
     crate::lockorder::settle(program, &firsts);
+    if dovy_hir::facts::release() {
+        crate::lockorder::shorten(program);
+    }
     out
 }
 
@@ -1703,22 +1706,23 @@ fn runtime(rt: RuntimeFn, effect: Effect) -> Option<&'static str> {
             Print | FmtI64In | FmtU64In | FfiCall | FfiRecorded | CMark | BufferHold | BufferRelease
             | DedicatedEnter | DedicatedLeave | CRelease | CallbackEnter | CallbackLeave | CallbackFailed
             | F16ToF32 | Bf16ToF32 | F32ToF16 | F32ToBf16 | F64ToF16 | F64ToBf16 | StrEq | StrCmp | StrCount
-            | StrFind | StrAsciiState | SortStrs | CompareBytes | AppendWords | AddBytes | Crc32c | Prefetch
+            | StrFind | StrAsciiState | SortStrs | CompareBytes | AppendWords | ReadBytes | AddBytes | Crc32c | Prefetch
             | OrderStrs | StrCuts | StrHasAt | SplitInto | Rehash | StrToFloat | CopyBytes | TurnBytes | QuoteBytes | IntBytes | RemF64 | RemF32 | Retain
             | Release | ReleaseInto | ReleaseExact | FreeEarly | RetainStr | ReleaseStr | RetainDyn | ReleaseDyn | HashMix
             | HashStr | HashF64 | HashSeed | HashFinish | WeakRelease | WeakLoad | WeakPeek | CatchEnter
-            | CatchLeave | TasksFailing | Shield | MonitorEnter | MonitorExit | MonitorEnterPair | MonitorEnterOrder | MonitorExitPair
+            | CatchLeave | TasksFailing | Shield | MonitorEnter | MonitorExit | ShortEnter | ShortExit | MonitorEnterPair | MonitorEnterOrder | MonitorExitPair
             | Rethrow | CheckCancelled | IsTimeout | Now | WallNow | CpuNow | ArgCount | SetExitStatus | PrintError
             | ErrStart | ErrPass | FsStatus | ContextGet | FiberScopeGet | IsA | Poll | MainEnd | UseCycles | Cover
             | AtomicLoad | AtomicStore | AtomicSwap | AtomicCas | AtomicAdd | EpochEnter | EpochLeave | Stripe
             // The report of a `close()` that failed.
             | OnceBegin | OnceDone | OnceFailed | OnceValue | CloseFailed => None,
             Concat | ConcatGrow | ConcatGrow4 | Concat3 | Concat4 | FmtI64 | FmtU64 | FmtHex | FmtF64 | FmtF32
-            | FmtF16 | FmtBf16 | FmtBool | FmtChar | StrSlice | StrJoin | StrFromBytes | StrAsciiCase | ToC | FromC => {
+            | FmtF16 | FmtBf16 | FmtBool | FmtChar | StrSlice | StrJoin | StrFromBytes | TakeText | StrAsciiCase | ToC
+            | FromC => {
                 Some("a new string")
             }
             Alloc => Some("a new block"),
-            ListReserve | AppendBytes | AppendText => Some("a list's room growing"),
+            ListReserve | AppendBytes | AppendText | AppendInt => Some("a list's room growing"),
             FiberStart => Some("a new task"),
             _ => Some("a runtime function that allocates"),
         },

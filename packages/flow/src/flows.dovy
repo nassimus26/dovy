@@ -412,7 +412,7 @@ pub class Flow(
     // The program and those it started are killed when the step is stopped.
     pub fun program<T>(
         name: String,
-        command: List<String>,
+        command: Command,
         after: List<any Upstream> = [],
         whenever: When = When.Succeeded,
         attempts: Int = 3,
@@ -423,7 +423,6 @@ pub class Flow(
         env: Map<String, String> = Map(),
         onlyIf: shared (StepRun) -> Result<Bool> = { _ -> Ok(true) },
     ): Step<T> {
-        require(not command.isEmpty, "step $name: `command` has a program")
         return step<T>(name, after, whenever, attempts, limit, backoff, uses, onlyIf) { run ->
             let last = ran(run, command, dir, env)?
             match json.decode<T>(last) {

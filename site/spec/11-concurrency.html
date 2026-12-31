@@ -535,11 +535,17 @@ too late</div></div>
 <ul>
 <li>An <code>async</code> block, <code>spawn</code> and <code>parMap</code> may capture only shareable values.</li>
 <li>A <code>Channel&lt;T&gt;</code>, a <code>Signal&lt;T&gt;</code> and a <code>Broadcast&lt;T&gt;</code> are shareable only when <code>T</code> is. One of plain objects can be used in the fiber that made it, and no other fiber can reach it.</li>
+<li><strong>A sequence that a task pulls.</strong> The concurrent stages of a <code>Seq</code> (<a href="28-collections-and-streams.html">28.7</a>) run what comes before them in a fiber of its own, so the functions given to <code>map</code>, <code>filter</code> and the like there may use only shareable values and no <code>var</code>, as an <code>async</code> block.<details class="more"><summary>Read more</summary>
+<p>The compiler follows the sequence back to those functions, through variables, results and parameters: "<code>Seq.buffer</code> pulls a sequence in another fiber, so its functions can use only what is safe to share between fibers, and <code>tally</code> is a <code>Tally</code>".</p>
+<p>A plain object that a function makes for the sequence it returns, as a reader of lines does, is fine: nothing else reaches it.</p>
+<p>A sequence given to such a stage belongs to its task, and the variable that held it is not used again.</p>
+</details></li>
 <li>A lambda given where a <code>shared (A) -&gt; R</code> is expected captures only shareable values and no <code>var</code>. A <code>shared</code> function can be used where a plain one is expected, not the reverse. This is how a value that holds functions, such as a router's handlers, is shared between fibers.</li>
 <li>A top-level <code>lazy let</code> and a <code>static lazy let</code> must be shareable (<a href="03-bindings-and-functions.html#32-constants-and-top-level-bindings">3.2</a>).</li>
 <li>Generic code needs no annotation.<details class="more"><summary>Read more</summary>
 <p>The compiler works out which type parameters a function hands to another fiber, through the calls it makes, the values it stores and the traits it goes through, and each call that gives one of them a type that is not shareable is an error: "<code>later</code> hands its <code>T</code> to other fibers, so it must be safe to share, and <code>Tally</code> is not".</p>
-<p><code>parMap</code>, <code>parEach</code> and the concurrent stages of <code>Seq</code> follow the same rule for their elements.</p>
+<p><code>parMap</code>, <code>parEach</code> and every concurrent stage of <code>Seq</code> follow the same rule for their elements.</p>
+<p>A method that replaces its superclass's, and one a class has from its superclass and a trait calls, count for the object they are called on, where it is made or put behind the trait.</p>
 </details></li>
 <li><strong>A task's result may be of any type</strong>, shareable or not: <code>async { buildTree() }</code> gives its tree to the fiber that awaits it, and <code>parMap</code> gives each block's result to its caller.<details class="more"><summary>Read more</summary>
 <p>This is the one way an object changes owner (<a href="10-memory.html#1012-owners-the-cycle-collector-and-destruction">10.12</a>), and nothing in it is taken on trust.</p>
@@ -547,7 +553,10 @@ too late</div></div>
 <p>Each of these holds only shareable values, by the rules above, which are checked inside a task's body as everywhere else. So once the task has ended, a plain object it made can be reached through its result and through nothing else.</p>
 <p>The <code>Task</code> stays with the fiber that started it (<a href="#113-structured-concurrency">11.3</a>), so one fiber receives the result and becomes its only owner. <code>unsafe</code> code and foreign code are outside this argument, as they are outside every guarantee of <a href="10-memory.html#107-safety-guarantees">10.7</a>.</p>
 </details></li>
-<li><strong>Status.</strong> The result of a task has no check of its own: its safety is the checks above. No conformance program yet tries to keep a reference to a result by each of those ways; <code>errors/task_result_kept.dovy</code> is to be written, one case for each.</li>
+<li><strong>Status.</strong> The result of a task has no check of its own: its safety is the checks above.<details class="more"><summary>Read more</summary>
+<p><code>errors/task_result_kept.dovy</code> tries to keep a reference to a result in each of those ways, and <code>run/context_own_fiber.dovy</code> in a context value.</p>
+<p>Not followed yet: a sequence that an object keeps in a field and also gives to a concurrent stage, and one that two variables hold.</p>
+</details></li>
 <li>What crosses machines must also be <strong>transferable</strong>, a stricter property derived the same way: data that means the same on another machine, never an object with identity or a lock (<a href="29-distributed-execution.html#293-what-may-cross-machines">29.3</a>).</li>
 </ul>
 <p>The result: no data races in safe code, and no ownership annotations in ordinary code.</p>
@@ -594,8 +603,12 @@ urls.parMap { url -&gt;
 <li>A <code>shared class</code> may be used from any number of fibers.</li>
 <li>Its fields must be of shareable types. A field may have a type parameter's type: an instance is then shareable only when its fields are with the types it is given.<details class="more"><summary>Read more</summary>
 <p><code>Store&lt;Int&gt;</code> may be read from any fiber, while <code>Store&lt;Node&gt;</code> of a plain <code>Node</code> hands that <code>Node</code> to every fiber, so it can be used in the fiber that made it but not kept in a <code>lazy let</code>, captured by a task or sent on a channel.</p>
+<p>A type parameter that no field names is one the class keeps where the types do not show it, as the collections of <code>std.sync</code> keep their elements in words of their own (<a href="28-collections-and-streams.html">28.4</a>): it must be shareable too.</p>
 <p>A <code>Channel</code>, a <code>Signal</code> and a <code>Broadcast</code> follow the same rule, while a <code>ContextKey</code> holds any type, since it keeps a plain value to the fiber that gave it (<a href="#119-context-values">11.9</a>).</p>
 <p>A field whose type its initializer gives, and a <code>lazy let</code>, are checked as a field with a written type is.</p>
+</details></li>
+<li>A class that extends a generic <code>shared class</code> holds what that one is given: <code>Nodes : Store&lt;Node&gt;</code> stays in its fiber, as <code>Store&lt;Node&gt;</code> does.<details class="more"><summary>Read more</summary>
+<p>An object that is not safe to share cannot be made where its superclass is safe, since any fiber may take it as one: with <code>shared class Held&lt;T&gt;(x: T) : Base()</code>, <code>Held(node)</code> is an error and <code>Held(1)</code> is not.</p>
 </details></li>
 <li>Immutable fields are read without locking.</li>
 <li>A method or property that reads or writes a <code>var</code> field holds the object's lock for the duration of the call. The lock is re-entrant. A fiber waiting for it parks; it does not block an OS thread.</li>
@@ -611,6 +624,9 @@ urls.parMap { url -&gt;
 <li><strong>Re-entry is by fiber.</strong> A method that calls another method of the same object, directly or through a callback, from the same fiber, re-enters the lock. A task started inside the method is another fiber, so it does not.</li>
 <li><strong>Every waiter gets its turn.</strong> A lock given back goes to the first fiber that asks, which may be the one that just had it: this keeps a busy object fast, and the fibers that wait are not served strictly in order.<details class="more"><summary>Read more</summary>
 <p>But a fiber that was woken for the lock and found it taken again a few times is handed it directly, so others that call the object in a loop cannot keep it waiting for ever.</p>
+</details></li>
+<li><strong>Small classes have a cheaper one.</strong> In a release build, where every method of a class only computes, reads and writes its fields and calls functions that do the same, with no loop, no wait, no other lock and no object let go of, its lock is held for a few instructions…<details class="more"><summary>Read more</summary>
+<p>…a fiber that finds it taken waits on its processor instead of parking, and the one that holds it is not stopped by the scheduler. The compiler finds these classes; a program behaves the same with either lock.</p>
 </details></li>
 <li><strong>Waiting releases it.</strong> <code>waitUntil { }</code> releases the lock while it waits and takes it back before it returns (<a href="#waiting-for-a-condition">11.8</a>). Nothing else releases it early.</li>
 <li><strong>Failure and cancellation.</strong> A failure or a cancellation inside a method unwinds through it and releases the lock, leaving the fields as they were when it happened: nothing is rolled back.<details class="more"><summary>Read more</summary>
@@ -765,6 +781,9 @@ for job in jobs {              // ends when the channel is closed and empty
 }</code></pre></div>
 <p>The producer is started as a statement, so the block around these lines holds it (<a href="#113-structured-concurrency">11.3</a>): it fills the channel while the loop below empties it, and is awaited where that block ends.</p>
 <p><code>Channel&lt;T&gt;(capacity = 0)</code> is a rendezvous: each <code>send</code> waits for a <code>receive</code>. A <code>send</code> stopped while it waits, by a <code>timeout</code> or a cancellation, has sent nothing; one whose item was already received returns as usual.</p>
+<p>A channel with a capacity keeps its items in a ring that grows up to that capacity, under a lock of its own that is held for a few instructions: a fiber that finds it taken waits on its processor, and the one that holds it is not stopped by the scheduler.</p>
+<p>Only a fiber that has to wait, for an item or for room, parks.</p>
+<p>With several senders and receivers, each item is received once, the items of one sender arrive in the order it sent them, and a received item is no longer held by the channel.</p>
 <p>Waiting on several channels at once:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">select {
     msg from inbox     -&gt; handle(msg)

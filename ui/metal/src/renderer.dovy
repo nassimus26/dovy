@@ -12,7 +12,7 @@
 // finish before it is written. Window frames are never read back; a
 // `Target` is for tests and screenshots.
 
-import ui.{Op, Image, GlyphAtlas, Window}
+import ui.{Op, Image, ImageSide, ByteCount, GlyphAtlas, Window}
 
 /// How many frames may be on the GPU at once.
 pub const FRAMES_IN_FLIGHT: Int = 2
@@ -31,14 +31,22 @@ internal const BUFFER_OPTIONS: u64 = 1
 // What one frame in flight owns.
 internal class Slot {
     internal var instances: Id = null
-    internal var instanceBytes: Int = 0
+    internal var instanceBytes: ByteCount = 0
     internal var lines: Id = null
-    internal var lineBytes: Int = 0
+    internal var lineBytes: ByteCount = 0
     internal var pictures: Id = null
     // The frame number this slot's last frame signals, and its command
     // buffer, kept to read its status.
     internal var value: u64 = 0
     internal var cmd: Id = null
+}
+
+// The bytes of `values`, floats.
+@Suppress("unproved-condition") // Checked: the size of a list in bytes.
+@NoAlloc @NoSuspend
+internal fun floatBytes(values: List<f32>): ByteCount {
+    let count: ByteCount = values.count
+    return 4 * count
 }
 
 /// What draws display lists on one Metal device.
@@ -73,7 +81,7 @@ pub class Renderer(pub gpu: Gpu) {
         return Ok(r)
     }
 
-    internal fun texture(w: Int, h: Int, format: u64, usage: u64): Id {
+    internal fun texture(w: ImageSide, h: ImageSide, format: u64, usage: u64): Id {
         let rt = gpu.rt
         let desc = unsafe {
             rt.uuub(rt.cls("MTLTextureDescriptor"), rt.sel("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), format, u64(w), u64(h), 0)
@@ -84,12 +92,12 @@ pub class Renderer(pub gpu: Gpu) {
     }
 
     // A buffer of at least `bytes`, the old one kept while big enough.
-    internal fun buffer(old: Id, have: Int, bytes: Int): (Id, Int) {
+    internal fun buffer(old: Id, have: ByteCount, bytes: ByteCount): (Id, ByteCount) {
         if old != null and have >= bytes {
             return (old, have)
         }
         gpu.rt.release(old)
-        let size = max(bytes * 2, 65536)
+        let size: ByteCount = clamp(bytes * 2, 65536, max(bytes, 1125899906842624))
         let made = unsafe { gpu.rt.ouu(gpu.device, gpu.rt.sel("newBufferWithLength:options:"), u64(size), BUFFER_OPTIONS) }
         return (made, if made == null then 0 else size)
     }
@@ -97,29 +105,28 @@ pub class Renderer(pub gpu: Gpu) {
     // Waits until the GPU finished frame `n`. Sleeps in short steps: the
     // frame is at most two back, so this is rarely more than one display
     // refresh.
+    @Suppress("unproved-condition") // Checked: a counter, which nothing bounds.
     internal fun waitFor(n: u64): Result<Unit, MetalError> {
         if gpu.finished >= n {
             return Ok(())
         }
         waits += 1
-        var spins = 0
-        while gpu.finished < n {
+        // Five seconds: the GPU is gone or hung.
+        for _ in 0..25000 {
             unsafe {
                 usleep(200)
             }
-            spins += 1
-            // Five seconds: the GPU is gone or hung.
-            if spins > 25000 {
-                return Err(MetalError("the GPU did not finish frame $n"))
+            if gpu.finished >= n {
+                return Ok(())
             }
         }
-        return Ok(())
+        return Err(MetalError("the GPU did not finish frame $n"))
     }
 
     // The slot for the next frame, once the GPU is done with it, and the
     // status of the frame that used it last.
     internal fun nextSlot(): Result<Slot, MetalError> {
-        let s = slots[Int(committed % u64(FRAMES_IN_FLIGHT))]
+        let s = slots.getOrNull(Int(committed % u64(FRAMES_IN_FLIGHT))) ?? return Err(MetalError("the renderer has no slot for a frame"))
         self.waitFor(s.value)?
         let last = s.cmd
         if last != null {
@@ -141,7 +148,7 @@ pub class Renderer(pub gpu: Gpu) {
         let to = gpu.rt.send(buf, "contents")
         unsafe {
             let held = __bufferHold(values)
-            memcpy(to?.cast<u8>(), held, u64(values.count * 4))
+            memcpy(to?.cast<u8>(), held, u64(floatBytes(values)))
             __bufferRelease(held)
         }
     }
@@ -183,9 +190,11 @@ pub class Renderer(pub gpu: Gpu) {
                 return Err(MetalError("no pictures texture"))
             }
         }
-        for k in 0..<frame.pictures.count {
-            let img = frame.pictures[k]
-            let at = frame.pictureAt[k]
+        let pictures = frame.pictures
+        let places = frame.pictureAt
+        for k in 0..<min(pictures.count, places.count) {
+            let img = pictures[k]
+            let at = places[k]
             let px = img.rgba()
             let region = Raw(48).u64At(0, u64(at % 4096)).u64At(8, u64(at / 4096))
                 .u64At(24, u64(img.width)).u64At(32, u64(img.height)).u64At(40, 1)
@@ -203,16 +212,17 @@ pub class Renderer(pub gpu: Gpu) {
     // its render pass into a new command buffer drawing on `texture`,
     // cleared to white as the reference rasterizer starts. Returns the
     // command buffer, not yet committed, and its slot.
-    internal fun encode(texture: Id, ops: List<Op>, width: Int, height: Int, scale: f32, store: u64 = STORE_STORE): Result<(Id, Slot), MetalError> {
+    @Suppress("unproved-condition") // Checked: a scissor box starts inside the frame.
+    internal fun encode(texture: Id, ops: List<Op>, width: ImageSide, height: ImageSide, scale: f32, store: u64 = STORE_STORE): Result<(Id, Slot), MetalError> {
         let rt = gpu.rt
         frame.build(ops, width, height, f64(scale))
         let s = self.nextSlot()?
         self.uploadAtlas()?
         self.uploadPictures(s)?
-        let (ib, ibytes) = self.buffer(s.instances, s.instanceBytes, max(4, frame.instances.count * 4))
+        let (ib, ibytes) = self.buffer(s.instances, s.instanceBytes, max(4, floatBytes(frame.instances)))
         s.instances = ib
         s.instanceBytes = ibytes
-        let (lb, lbytes) = self.buffer(s.lines, s.lineBytes, max(16, frame.lines.count * 4))
+        let (lb, lbytes) = self.buffer(s.lines, s.lineBytes, max(16, floatBytes(frame.lines)))
         s.lines = lb
         s.lineBytes = lbytes
         if ib == null or lb == null {
@@ -251,7 +261,7 @@ pub class Renderer(pub gpu: Gpu) {
         for b in frame.batches {
             let c = b.clip
             if b.count > 0 and not c.empty {
-                scissor.u64At(0, u64(c.x0)).u64At(8, u64(c.y0)).u64At(16, u64(c.x1 - c.x0)).u64At(24, u64(c.y1 - c.y0))
+                scissor.u64At(0, u64(c.x0)).u64At(8, u64(c.y0)).u64At(16, u64(c.width)).u64At(24, u64(c.height))
                 let _ = rt.send1(enc, "setScissorRect:", scissor.id)
                 let _ = unsafe {
                     rt.uuuuu(enc, rt.sel("drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:"), TRIANGLE_STRIP, 0, 4, u64(b.count), u64(b.first))
@@ -280,6 +290,7 @@ pub class Renderer(pub gpu: Gpu) {
     }
 
     // Commits with the shared event signalled to the frame's number.
+    @Suppress("unproved-condition") // Checked: a counter, which nothing bounds.
     internal fun commitSignal(cmd: Id, s: Slot) {
         let rt = gpu.rt
         committed += 1
@@ -294,6 +305,7 @@ pub class Renderer(pub gpu: Gpu) {
     /// to give (the window is hidden); an error when Metal failed, after
     /// which the window should draw on the CPU. With the `window` that made
     /// `ops`, marks it as drawn by the GPU (`Window.gpuDrawn`).
+    @Suppress("unproved-condition") // Checked: a counter, which nothing bounds.
     pub fun present(surface: Surface, ops: List<Op>, scale: f32, window: Window? = null): Result<Bool, MetalError> {
         if window != null {
             window.gpuDrawn = true
@@ -324,6 +336,7 @@ pub class Renderer(pub gpu: Gpu) {
     }
 
     /// The application is in front again; the next frame draws whole.
+    @NoFail @NoAlloc @NoSuspend
     pub fun resume() {
         suspended = false
     }
@@ -350,7 +363,7 @@ pub class Renderer(pub gpu: Gpu) {
     /// (a layer's intermediate, a multisampled target): memoryless where
     /// the GPU has tile memory, so it costs no memory bandwidth; drawn
     /// with the store action "don't care". Private elsewhere.
-    pub fun transientTexture(width: Int, height: Int): Id {
+    pub fun transientTexture(width: ImageSide, height: ImageSide): Id {
         let rt = gpu.rt
         let desc = unsafe {
             rt.uuub(rt.cls("MTLTextureDescriptor"), rt.sel("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), PIXEL_BGRA8, u64(width), u64(height), 0)
@@ -362,7 +375,7 @@ pub class Renderer(pub gpu: Gpu) {
 
     // Draws `ops` into a transient texture and drops the result: checks
     // that a memoryless pass encodes and runs (tests).
-    internal fun drawTransient(texture: Id, width: Int, height: Int, ops: List<Op>): Result<Unit, MetalError> {
+    internal fun drawTransient(texture: Id, width: ImageSide, height: ImageSide, ops: List<Op>): Result<Unit, MetalError> {
         let rt = gpu.rt
         return rt.pool {
             let (cmd, s) = self.encode(texture, ops, width, height, 1, STORE_DONT_CARE)?
@@ -400,11 +413,11 @@ pub class Renderer(pub gpu: Gpu) {
 
 /// An offscreen texture to draw into and read back: for tests, and for a
 /// window's screenshot.
-pub class Target(pub gpu: Gpu, pub width: Int, pub height: Int) {
+pub class Target(pub gpu: Gpu, pub width: ImageSide, pub height: ImageSide) {
     internal var texture: Id = null
 
     /// A target of `width` by `height` pixels.
-    pub static fun open(gpu: Gpu, width: Int, height: Int): Result<Target, MetalError> {
+    pub static fun open(gpu: Gpu, width: ImageSide, height: ImageSide): Result<Target, MetalError> {
         if width < 1 or height < 1 or width > gpu.maxTextureSide or height > gpu.maxTextureSide {
             return Err(MetalError("a ${width}x$height target is beyond this GPU's ${gpu.maxTextureSide} texels a side"))
         }
@@ -435,13 +448,11 @@ pub class Target(pub gpu: Gpu, pub width: Int, pub height: Int) {
         var px = List<u8>()
         px.reserve(n)
         unsafe {
-            var i = 0
-            while i < n {
-                px.add(buf.offset(i + 2).read())
-                px.add(buf.offset(i + 1).read())
-                px.add(buf.offset(i).read())
-                px.add(buf.offset(i + 3).read())
-                i += 4
+            for k in 0..<(n / 4) {
+                px.add(buf.offset(4 * k + 2).read())
+                px.add(buf.offset(4 * k + 1).read())
+                px.add(buf.offset(4 * k).read())
+                px.add(buf.offset(4 * k + 3).read())
             }
             free(buf)
         }

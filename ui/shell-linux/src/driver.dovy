@@ -27,6 +27,24 @@ pub class Driver(internal var display: Ptr<Unit>?) {
         }
     }
 
+    /// Presses the first button at (x, y) of the screen and holds it: a
+    /// drag goes on with `moveTo` and ends with `release`.
+    pub fun pressAt(x: Int, y: Int) {
+        self.moveTo(x, y)
+        unsafe {
+            XTestFakeButtonEvent(display, 1, 1, 0)
+            XSync(display, 0)
+        }
+    }
+
+    /// Lets the first button go where the pointer is.
+    pub fun release() {
+        unsafe {
+            XTestFakeButtonEvent(display, 1, 0, 0)
+            XSync(display, 0)
+        }
+    }
+
     /// Presses and releases the third button, the secondary click, at
     /// (x, y) of the screen.
     pub fun rightClick(x: Int, y: Int) {
@@ -246,10 +264,16 @@ pub fun dragText(text: String): DragSource? {
     return s
 }
 
+// The digit of `v`, a capital from ten on.
+fun hexDigit(v: Int): Char
+    requires 0 <= v and v <= 15
+{
+    return Char(if v < 10 then 48 + v else 55 + v)
+}
+
 // A path as a URI's path: bytes other than letters, digits and `/-._~`
 // as `%XX`.
 internal fun percentEncoded(path: String): String {
-    let hex = "0123456789ABCDEF".chars().toList()
     let out = StringBuilder()
     for i in 0..<path.byteCount {
         let b = Int(path.byteAt(i))
@@ -259,9 +283,172 @@ internal fun percentEncoded(path: String): String {
             out.appendChar(Char(b))
         } else {
             out.append("%")
-            out.appendChar(hex[b >> 4])
-            out.appendChar(hex[b & 15])
+            out.appendChar(hexDigit(b >> 4))
+            out.appendChar(hexDigit(b & 15))
         }
     }
     return out.build()
 }
+
+/// Another program's window that takes drops over XDND, for tests: it
+/// notes every message, answers each position (when `answers`) with
+/// whether it takes the drop, and on the drop asks for `wants`.
+pub class DropTarget(internal var display: Ptr<Unit>?, internal var wants: String) {
+    internal var xid: u64 = 0
+    internal var event: Ptr<u8>? = null
+    internal var atoms: Map<String, u64> = [:]
+    internal var source: u64 = 0
+    /// Whether it takes what is over it, and whether it answers at all.
+    pub var takes: Bool = true
+    pub var answers: Bool = true
+    /// The messages that came, by name, in order.
+    pub var seen: List<String> = []
+    /// The types the drag offered, all of them.
+    pub var offered: List<String> = []
+    /// Where the last position was, on the screen.
+    pub var at: (Int, Int) = (0, 0)
+    /// What the drop brought, once it came.
+    pub var got: String? = null
+
+    /// Its window, on the screen from (x, y).
+    pub get id: u64 = xid
+
+    internal fun atom(name: String): u64 {
+        let known = atoms[name]
+        if known != null {
+            return known
+        }
+        let a = unsafe { XInternAtom(display, name.toC(), 0) }
+        atoms[name] = a
+        return a
+    }
+
+    internal fun open(x: Int, y: Int, w: Int, h: Int) {
+        unsafe {
+            let screen = XDefaultScreen(display)
+            xid = XCreateSimpleWindow(display, XRootWindow(display, screen), i32(x), i32(y), u32(w), u32(h), 0, 0, 0xddddff)
+            event = calloc(1, 192)
+            let version = calloc(1, 8) ?? fail("out of memory")
+            putU64(version, 0, 5)
+            XChangeProperty(display, xid, self.atom("XdndAware"), XA_ATOM, 32, 0, version, 1)
+            free(version)
+            XMapWindow(display, xid)
+            XSync(display, 0)
+        }
+    }
+
+    internal fun tell(name: String, flags: u64, action: Int) {
+        unsafe {
+            let m = calloc(1, 192) ?? fail("out of memory")
+            putInt(m, 0, CLIENT_MESSAGE)
+            putU64(m, 32, source)
+            putU64(m, 40, self.atom(name))
+            putInt(m, 48, 32)
+            putU64(m, 56, xid)
+            putU64(m, 64, flags)
+            putU64(m, action, if flags & 1 != 0 then self.atom("XdndActionCopy") else 0)
+            XSendEvent(display, source, 0, 0, m)
+            XSync(display, 0)
+            free(m)
+        }
+    }
+
+    /// Answers what came.
+    pub fun pump() {
+        let ev = event ?? return
+        unsafe {
+            while Int(XPending(display)) > 0 {
+                XNextEvent(display, ev)
+                let kind = intAt(ev, 0)
+                if kind == CLIENT_MESSAGE {
+                    self.message(ev)
+                } else if kind == SELECTION_NOTIFY {
+                    got = if u64At(ev, 56) == 0 then "" else self.fetch()
+                    self.tell("XdndFinished", 1, 72)
+                }
+            }
+        }
+    }
+
+    internal fun message(ev: Ptr<u8>) {
+        let kind = u64At(ev, 40)
+        for name in ["XdndEnter", "XdndPosition", "XdndLeave", "XdndDrop"] {
+            if kind == self.atom(name) and seen.last != name {
+                seen.add(name)
+            }
+        }
+        source = u64At(ev, 56)
+        match {
+            kind == self.atom("XdndEnter")    -> {
+                offered = self.namesIn(source)
+            }
+            kind == self.atom("XdndPosition") -> {
+                let p = Int(u64At(ev, 72))
+                at = (p >> 16, p & 0xFFFF)
+                if answers {
+                    self.tell("XdndStatus", if takes then 1 else 0, 88)
+                }
+            }
+            kind == self.atom("XdndDrop")     -> {
+                unsafe {
+                    XConvertSelection(display, self.atom("XdndSelection"), self.atom(wants), self.atom("GOT"), xid, u64At(ev, 72))
+                    XSync(display, 0)
+                }
+            }
+            else                              -> {}
+        }
+    }
+
+    internal fun namesIn(w: u64): List<String> {
+        var out: List<String> = []
+        for a in self.values(w, self.atom("XdndTypeList"), 8) {
+            unsafe {
+                let name = XGetAtomName(display, a) ?? continue
+                out.add(String.fromC(name))
+                XFree(name)
+            }
+        }
+        return out
+    }
+
+    internal fun fetch(): String =
+        self.values(xid, self.atom("GOT"), 1).map { u8(it) }.decodeUtf8() ?? "not UTF-8"
+
+    // The items of a property, `size` bytes each in the answer.
+    internal fun values(w: u64, prop: u64, size: Int): List<u64> {
+        var out: List<u64> = []
+        unsafe {
+            let r = calloc(5, 8) ?? fail("out of memory")
+            let ok = XGetWindowProperty(display, w, prop, 0, 1 << 22, 0, 0, r, r.offset(8), r.offset(16), r.offset(24), r.offset(32))
+            let data = r.offset(32).cast<Ptr<u8>?>().read()
+            if Int(ok) == 0 and data != null {
+                for i in 0..<Int(u64At(r, 16)) {
+                    out.add(if size == 8 then u64At(data, i * 8) else u64(data.offset(i).read()))
+                }
+                XFree(data)
+            }
+            free(r)
+        }
+        return out
+    }
+
+    pub fun close() {
+        unsafe {
+            XDestroyWindow(display, xid)
+            free(event)
+            XCloseDisplay(display)
+        }
+    }
+}
+
+/// Opens a drop target of `w` by `h` pixels at (x, y) of the screen that
+/// asks for the type `wants`; null without a display.
+pub fun dropTarget(x: Int, y: Int, w: Int, h: Int, wants: String): DropTarget? {
+    let d = unsafe { XOpenDisplay(null) } ?? return null
+    let t = DropTarget(d, wants)
+    t.open(x, y, w, h)
+    return t
+}
+
+@Foreign
+internal unsafe fun XGetAtomName(d: Ptr<Unit>?, atom: u64): Ptr<u8>?

@@ -1,0 +1,141 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A method that returns `self` (10.4, 17.4), called for what it does at
+// the end of an arm, a branch or a block, keeps the object as it was: the
+// same text, and nothing left over at the end. The value is still there
+// where something reads it.
+
+enum Item {
+    Empty
+    Word(text: String)
+    Whole(n: Int)
+    Many(items: List<Item>)
+}
+
+fun write(item: Item, out: StringBuilder) {
+    match item {
+        Empty       -> out.append("empty")
+        Word(text)  -> if text.isEmpty { out.append("''") } else { out.append(text) }
+        Whole(n)    -> out.append("$n")
+        Many(items) -> {
+            out.append("[")
+            for i in items {
+                write(i, out)
+                if i is Empty { out.append("!") } else { out.append(";") }
+            }
+            out.append("]")
+        }
+    }
+}
+
+class Counter(pub let name: String) {
+    pub var n: Int = 0
+
+    pub fun add(by: Int): Counter {
+        n += by
+        return self
+    }
+}
+
+fun counted(c: Counter, up: Bool) {
+    if up { c.add(1) } else { c.add(-1).add(-1) }
+}
+
+// The value of the last expression is read here.
+fun chosen(a: Counter, b: Counter, first: Bool): Counter {
+    let c = if first { a.add(10) } else { { b.add(20) } }
+    return match {
+        c.n > 15 -> c.add(100)
+        else     -> c
+    }
+}
+
+// A builder made where it is used, held by nothing else.
+fun fresh(n: Int): String {
+    var last = StringBuilder()
+    for i in 0..<n {
+        let b = StringBuilder().append("made $i of $n")
+        last = match { i % 2 == 0 -> b.append(", even"), else -> b.append(", odd") }
+    }
+    return last.build()
+}
+
+class Page {
+    var body: StringBuilder = StringBuilder()
+
+    pub fun line(i: Int, what: String) {
+        body.append("$i: $what, ${i * i}\n")
+    }
+
+    // The argument reads and replaces the builder it is appended to.
+    fun turned(): String {
+        let old = body.build()
+        body = StringBuilder()
+        return old
+    }
+
+    pub fun again() {
+        body.append("<${turned()}|${body.byteCount}>")
+    }
+
+    pub fun text(): String = body.build()
+}
+
+fun cut(text: String, from: Int, until: Int?): String {
+    let out = StringBuilder()
+    let end = if until != null { StrIndex(until) } else { null }
+    out.append(text.slice(StrIndex(from), end))
+    out.append("|")
+    out.append(text.slice(StrIndex(from)))
+    if until != null {
+        out.append("|")
+        out.append(text.slice(StrIndex(from), StrIndex(until)))
+    }
+    return out.build()
+}
+
+fun main() {
+    let out = StringBuilder()
+    write(
+        Item.Many(
+            [
+                Item.Word("a word longer than a word"),
+                Item.Empty,
+                Item.Whole(-42),
+                Item.Word(""),
+                Item.Many([]),
+            ],
+        ),
+        out,
+    )
+    print(out.build())
+
+    let c = Counter("c")
+    counted(c, true)
+    counted(c, true)
+    counted(c, false)
+    c.add(5)
+    print("${c.name} ${c.n}")
+    let d = Counter("d")
+    print("${chosen(c, d, true).name} ${chosen(c, d, false).name} ${c.n} ${d.n}")
+
+    print(fresh(4))
+
+    let page = Page()
+    page.line(3, "three")
+    page.line(-12345678, "many")
+    page.again()
+    print(page.text())
+
+    print(cut("héllo", 0, 3))
+    print(cut("héllo", 3, null))
+    print(cut("héllo", 6, 6))
+    for (from, until) in [(2, 3), (0, 2), (4, 3), (0, 7), (-1, 2)] {
+        let r = catchFailure { cut("héllo", from, until) }
+        match r {
+            Ok(text) -> print("cut $text")
+            Err(e)   -> print(e.message)
+        }
+    }
+}

@@ -671,6 +671,81 @@ unsafe fn destroy(block: *mut u8) {
     }
 }
 
+/// How many drop functions the runtime calls one inside the other: each may
+/// have 48 levels of compiled ones inside, and a chain of objects of any
+/// length must not overflow the stack.
+const DROPS_INSIDE: usize = 4;
+
+/// Destroy a block whose only reference of any kind is given up and that has
+/// no `close()`: nothing can reach it any more, so its contents are released
+/// and its memory freed with no change to its count in between, as compiled
+/// code does for a field whose class it knows.
+///
+/// # Safety
+/// `block` is live, its count word was `c`, the caller's is its only
+/// reference, its type has a drop function or nothing to release and no
+/// `close()`; `list` as for `dovy_rt_release_into`.
+#[inline(always)]
+unsafe fn destroy_alone(block: *mut u8, c: u64, list: *mut cycles::Blocks) {
+    if EXITING.load(Ordering::Relaxed) && left_to_exit() {
+        return;
+    }
+    if c & ATOMIC != 0 {
+        // What the threads that gave up the other references wrote.
+        core::sync::atomic::fence(Ordering::Acquire);
+    }
+    let h = block.cast::<Header>();
+    // SAFETY: guaranteed by the caller; the current fiber's own list and
+    // flag, used by it alone.
+    unsafe {
+        let info = (*h).info;
+        let Some(drop) = (*info).drop else {
+            return free_alone(block);
+        };
+        if (*info).flags & SHALLOW != 0 {
+            // Its contents hold nothing that holds anything in turn: no
+            // work list is needed to keep the depth down.
+            drop(h, core::ptr::null_mut(), 0);
+            return free_alone(block);
+        }
+        if !list.is_null() {
+            // Part of the destruction under way. What it leaves on the list
+            // comes before what the caller releases next, as if it had
+            // waited there itself: the order stays.
+            if (*list).inside < DROPS_INSIDE {
+                (*list).inside += 1;
+                drop(h, list, 0);
+                (*list).inside -= 1;
+                free_alone(block);
+            } else {
+                (*h).count = c - 1 + WEAK_ONE;
+                (*list).push(block);
+            }
+            return;
+        }
+        let Some((work, busy, closing)) = fiber::dying().filter(|d| !*d.1) else {
+            // Inside a destruction that does not know of this release, or on
+            // a thread with no fibers: as a dying block that a weak
+            // reference keeps.
+            (*h).count = c - 1 + WEAK_ONE;
+            return destroy(block);
+        };
+        let from = (*work).len;
+        *busy = true;
+        drop(h, work, 0);
+        free_alone(block);
+        if (*work).len > from {
+            (*work).reverse_from(from);
+            while (*work).len > from
+                && let Some(b) = (*work).pop()
+            {
+                destroy_one(b, Some((work, busy, closing)));
+            }
+        }
+        *busy = false;
+    }
+}
+
 /// How many `close()` calls of dying objects run one inside the other: what
 /// dies in the body of the last waits until it returned, so that a chain
 /// whose every `close()` lets go of the next object does not overflow the
@@ -784,6 +859,9 @@ unsafe fn gave_one_up(h: *mut Header) -> bool {
             (*h).count = c - 1;
         } else if waits {
             (*h).count = (c - 1) | cycles::CANDIDATE;
+        } else if (*(*h).info).flags & CYCLIC == 0 {
+            // It is in no cycle: nobody has to look at it.
+            (*h).count = c - 1;
         } else {
             return false;
         }
@@ -933,11 +1011,21 @@ unsafe fn release(block: *mut u8, list: *mut cycles::Blocks) {
         // SAFETY: no reference to the block is left.
         return unsafe { free_alone(block) };
     }
+    // SAFETY: a block's type information, not null where it is read.
+    if c & (STRONG | WEAK) == 1 && unsafe { (*info).close.is_none() } && !record::on() {
+        // SAFETY: no other reference of any kind is left.
+        return unsafe { destroy_alone(block, c, list) };
+    }
     let last = if in_order(c, info) {
         record::step(record::GIVE_UP, block, || give_up(h, load(h)))
-    } else if atomic(c) {
+    } else if atomic(c) && c & (STRONG | WEAK) != 1 {
         give_up(h, c)
     } else {
+        if c & ATOMIC != 0 {
+            // The only reference of any kind, so no other thread reaches the
+            // block; what those that gave up the others wrote is seen here.
+            core::sync::atomic::fence(Ordering::Acquire);
+        }
         // SAFETY: guaranteed by the caller; only this thread uses the block.
         unsafe {
             (*h).count = c - 1;
@@ -1025,7 +1113,12 @@ unsafe fn weak_release(block: *mut u8) {
     if c & IMMORTAL != 0 {
         return;
     }
-    let gone = if atomic(c) {
+    let gone = if c & (STRONG | WEAK) == WEAK_ONE {
+        // The last reference of any kind: no other thread reaches the block,
+        // so it needs no change of its count.
+        core::sync::atomic::fence(Ordering::Acquire);
+        true
+    } else if atomic(c) {
         let old = count_of(h).fetch_sub(WEAK_ONE, Ordering::Release);
         let gone = old & (STRONG | WEAK) == WEAK_ONE;
         if gone {
@@ -1402,6 +1495,118 @@ pub unsafe extern "C" fn dovy_rt_append_text(slot: *mut *mut u8, s: *const Str, 
         } else {
             dovy_rt_append_text_to(*slot, s, from, until)
         }
+    }
+}
+
+/// The text of the bytes of the `List<u8>` whose variable is at `slot`,
+/// which holds none afterwards: `StringBuilder.build()` of a large text. The
+/// string takes the list's block, its bytes moved up by what a list's head
+/// is longer than a string's, when nothing else holds it and the text is
+/// most of what it has room for: memory never written costs none.
+///
+/// # Safety
+/// `slot` must hold a list of bytes, which are UTF-8, and `out` be a
+/// writable string slot apart from it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_take_text(out: *mut Str, slot: *mut *mut u8) {
+    const STRING_HEAD: usize = core::mem::size_of::<Header>();
+    // SAFETY: guaranteed by the caller: a block has its length and its room
+    // in its head, and a string of more than a word has the same header.
+    unsafe {
+        let block = *slot;
+        if block.is_null() {
+            return put(out, Str { ptr: core::ptr::null(), len: 0 });
+        }
+        let head = block.cast::<ListHead>();
+        let (len, cap) = ((*head).len, (*head).cap);
+        let alone = load(block.cast()) & (STRONG | WEAK | IMMORTAL | BUFFERED) == 1;
+        if alone && !record::on() && len > INLINE && cap / 2 <= len {
+            core::ptr::copy(block.add(LIST_HEAD), block.add(STRING_HEAD), len);
+            block.cast::<Header>().write(Header { count: 1 | ATOMIC, info: core::ptr::null() });
+            *slot = core::ptr::null_mut();
+            return put(out, Str { ptr: block.add(STRING_HEAD), len });
+        }
+        put(out, Str::piece(core::slice::from_raw_parts(block.add(LIST_HEAD), len), 0, len));
+        *slot = core::ptr::null_mut();
+        dovy_rt_release(block);
+    }
+}
+
+/// The most bytes of an integer's text: 19 digits and a sign.
+const LONGEST_INT: usize = 20;
+
+/// Below it, a number is of eight digits at most ([`first_digits`]).
+const FEW_DIGITS: u64 = 100_000_000;
+
+/// The digits of `v` added to the `List<u8>` whose variable is at `slot`:
+/// `StringBuilder.append("$n")`. They are written where they go when the
+/// list has room for any number; otherwise it grows by what these take.
+///
+/// # Safety
+/// `slot` must hold a list of bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_append_int(slot: *mut *mut u8, v: i64) {
+    // SAFETY: guaranteed by the caller: a block has its length and its room
+    // in its head, and the bytes written are within that room.
+    unsafe {
+        let block = *slot;
+        if !block.is_null() && !record::on() && load(block.cast()) & (STRONG | WEAK | IMMORTAL | BUFFERED) == 1 {
+            let head = block.cast::<ListHead>();
+            let len = (*head).len;
+            let size = v.unsigned_abs();
+            if (*head).cap - len >= LONGEST_INT && size < FEW_DIGITS {
+                let sign = usize::from(v < 0);
+                let to = block.add(LIST_HEAD + len);
+                to.write(b'-');
+                let (text, n) = first_digits(size);
+                to.add(sign).cast::<u64>().write_unaligned(text.to_le());
+                (*head).len = len + sign + n;
+                return;
+            }
+        }
+        append_long_int(slot, v)
+    }
+}
+
+/// `dovy_rt_append_int` for a number of many digits, and for a list that has
+/// to grow or that something else holds.
+///
+/// # Safety
+/// As for `dovy_rt_append_int`.
+#[inline(never)]
+unsafe fn append_long_int(slot: *mut *mut u8, v: i64) {
+    // SAFETY: guaranteed by the caller; the list has the room it asked for.
+    unsafe {
+        let mut digits = [0u8; LONGEST_INT];
+        let n = int_at(digits.as_mut_ptr(), v);
+        dovy_rt_list_reserve(slot, 1 << (usize::BITS - 1) | 1, n, None, core::ptr::null());
+        let head = (*slot).cast::<ListHead>();
+        copy_short((*slot).add(LIST_HEAD + (*head).len), digits.as_ptr(), n);
+        (*head).len += n;
+    }
+}
+
+/// The text of `v` at `to`, and how many bytes it is.
+///
+/// # Safety
+/// `to` must point to [`LONGEST_INT`] writable bytes: those after the text
+/// may be written too.
+#[inline(always)]
+unsafe fn int_at(to: *mut u8, v: i64) -> usize {
+    let (size, sign) = (v.unsigned_abs(), usize::from(v < 0));
+    // SAFETY: guaranteed by the caller: a sign and eight bytes, or a sign
+    // and 19 digits at most.
+    unsafe {
+        to.write(b'-');
+        let to = to.add(sign);
+        if size < FEW_DIGITS {
+            let (text, n) = first_digits(size);
+            to.cast::<u64>().write_unaligned(text.to_le());
+            return sign + n;
+        }
+        let n = digits(size);
+        write_digits(to, size, n);
+        sign + n
     }
 }
 
@@ -1855,13 +2060,33 @@ pub(crate) fn string_block(room: usize) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_concat(out: *mut Str, a: *const Str, b: *const Str) {
     // SAFETY: guaranteed by the caller.
-    let (a, b) = unsafe { ((*a).bytes(), (*b).bytes()) };
-    let s = new_str(a.len() + b.len(), |buf| {
-        buf[..a.len()].copy_from_slice(a);
-        buf[a.len()..].copy_from_slice(b);
-    });
+    let s = unsafe {
+        match joined_words(&*a, &*b) {
+            Some(s) => s,
+            None => joined(&[&*a, &*b]),
+        }
+    };
     // SAFETY: guaranteed by the caller.
     put(out, s);
+}
+
+/// `a + b` where both are in their own words, or empty, and so is the
+/// text of both: `"0$n"` for a digit.
+#[inline(always)]
+fn joined_words(a: &Str, b: &Str) -> Option<Str> {
+    #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+    {
+        let len = a.len + b.len;
+        let held = |s: &Str| s.inline() || s.len == 0;
+        if len.wrapping_sub(1) < INLINE && held(a) && held(b) {
+            // The bytes after a text's last are zero.
+            let bytes = |s: &Str| if s.len == 0 { 0 } else { s.word() >> 8 };
+            let word = bytes(a) | bytes(b) << (8 * a.len);
+            return Some(Str { ptr: (word << 8 | 1) as usize as *const u8, len });
+        }
+    }
+    let _ = (a, b);
+    None
 }
 
 /// `a + b` where the result takes `a`'s place in a local (`s += b`). When
@@ -1877,7 +2102,7 @@ pub unsafe extern "C" fn dovy_rt_concat(out: *mut Str, a: *const Str, b: *const 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_concat_grow(out: *mut Str, a: *const Str, b: *const Str) {
     // SAFETY: guaranteed by the caller.
-    unsafe { concat_grow(out, a, &[(*b).bytes()]) };
+    unsafe { concat_grow(out, a, &[&*b]) };
 }
 
 /// `a + b + c + d` where the result takes `a`'s place in a local, as
@@ -1895,16 +2120,16 @@ pub unsafe extern "C" fn dovy_rt_concat_grow4(
     d: *const Str,
 ) {
     // SAFETY: guaranteed by the caller.
-    unsafe { concat_grow(out, a, &[(*b).bytes(), (*c).bytes(), (*d).bytes()]) };
+    unsafe { concat_grow(out, a, &[&*b, &*c, &*d]) };
 }
 
 /// # Safety
 /// `a` must point to a valid string and `out` to writable memory.
 #[inline(always)]
-unsafe fn concat_grow<const N: usize>(out: *mut Str, a: *const Str, more: &[&[u8]; N]) {
+unsafe fn concat_grow<const N: usize>(out: *mut Str, a: *const Str, more: &[&Str; N]) {
     // SAFETY: guaranteed by the caller.
     let text = unsafe { (*a).bytes() };
-    let added: usize = more.iter().map(|m| m.len()).sum();
+    let added: usize = more.iter().map(|m| m.len).sum();
     let len = text.len() + added;
     if !text.is_empty() && added > 0 && len > INLINE && unsafe { !(*a).inline() } {
         // SAFETY: a string that is not empty and not inline has its
@@ -1914,11 +2139,12 @@ unsafe fn concat_grow<const N: usize>(out: *mut Str, a: *const Str, more: &[&[u8
             let block = (*a).ptr.sub(16).cast_mut();
             let head = block.cast::<Header>();
             let alone = load(head) & (STRONG | WEAK | IMMORTAL | BUFFERED) == 1 && (*head).info.is_null();
-            if alone && 16 + len <= pool::room(block) {
+            let room = if alone { pool::room(block) } else { 0 };
+            if 16 + len <= room {
                 let mut at = 16 + text.len();
                 for m in more {
-                    copy_short(block.add(at), m.as_ptr(), m.len());
-                    at += m.len();
+                    put_text(block.add(at), m, room - at);
+                    at += m.len;
                 }
                 dovy_rt_retain_str((*a).ptr);
                 put(out, Str { ptr: (*a).ptr, len });
@@ -1937,8 +2163,8 @@ unsafe fn concat_grow<const N: usize>(out: *mut Str, a: *const Str, more: &[&[u8
             unsafe {
                 copy_short(buf.as_mut_ptr(), text.as_ptr(), text.len());
                 for m in more {
-                    copy_short(buf.as_mut_ptr().add(at), m.as_ptr(), m.len());
-                    at += m.len();
+                    put_text(buf.as_mut_ptr().add(at), m, len - at);
+                    at += m.len;
                 }
             }
         });
@@ -1955,24 +2181,48 @@ unsafe fn concat_grow<const N: usize>(out: *mut Str, a: *const Str, more: &[&[u8
         core::ptr::copy_nonoverlapping(text.as_ptr(), p, text.len());
         let mut at = text.len();
         for m in more {
-            core::ptr::copy_nonoverlapping(m.as_ptr(), p.add(at), m.len());
-            at += m.len();
+            put_text(p.add(at), m, len - at);
+            at += m.len;
         }
         put(out, Str { ptr: p, len });
     }
 }
 
-/// Counts bytes, then writes them: formatting needs no buffer of a fixed size.
 /// The texts joined in one new string.
-fn joined(parts: &[&[u8]]) -> Str {
-    new_str(parts.iter().map(|p| p.len()).sum(), |buf| {
+///
+/// # Safety
+/// They must be valid strings.
+#[inline(always)]
+unsafe fn joined<const N: usize>(parts: &[&Str; N]) -> Str {
+    let len = parts.iter().map(|p| p.len).sum();
+    new_str(len, |buf| {
         let mut at = 0;
         for p in parts {
             // SAFETY: the buffer holds the parts' lengths together.
-            unsafe { copy_short(buf.as_mut_ptr().add(at), p.as_ptr(), p.len()) };
-            at += p.len();
+            unsafe { put_text(buf.as_mut_ptr().add(at), p, len - at) };
+            at += p.len;
         }
     })
+}
+
+/// The bytes of `s` written at `to`, where `room` bytes may be. A text held
+/// in its own word is one store where a whole word fits: the bytes after its
+/// last go where nothing is yet.
+///
+/// # Safety
+/// `s` must be a valid string of at most `room` bytes, and `to` point to
+/// `room` writable ones, apart from it.
+#[inline(always)]
+unsafe fn put_text(to: *mut u8, s: &Str, room: usize) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+        if s.inline() && room >= 8 {
+            to.cast::<u64>().write_unaligned(s.word() >> 8);
+            return;
+        }
+        copy_short(to, s.data(), s.len);
+    }
 }
 
 /// The `n` bytes at `p`, one to seven, as the lowest of a word, read by
@@ -1998,7 +2248,7 @@ unsafe fn few_bytes(p: *const u8, n: usize) -> u64 {
 }
 
 /// Copy `n` bytes that do not overlap. Texts are mostly a few bytes long:
-/// up to sixteen are copied as two words that may overlap, with no call.
+/// up to thirty-two are copied as two halves that may overlap, with no call.
 ///
 /// # Safety
 /// `src` has `n` readable bytes and `dst` `n` writable ones, apart.
@@ -2006,8 +2256,12 @@ unsafe fn few_bytes(p: *const u8, n: usize) -> u64 {
 unsafe fn copy_short(dst: *mut u8, src: *const u8, n: usize) {
     // SAFETY: each read and write stays within the `n` bytes.
     unsafe {
-        if n > 16 {
+        if n > 32 {
             core::ptr::copy_nonoverlapping(src, dst, n);
+        } else if n > 16 {
+            let (a, b) = (src.cast::<u128>().read_unaligned(), src.add(n - 16).cast::<u128>().read_unaligned());
+            dst.cast::<u128>().write_unaligned(a);
+            dst.add(n - 16).cast::<u128>().write_unaligned(b);
         } else if n >= 8 {
             let (a, b) = (src.cast::<u64>().read_unaligned(), src.add(n - 8).cast::<u64>().read_unaligned());
             dst.cast::<u64>().write_unaligned(a);
@@ -2069,7 +2323,7 @@ pub unsafe extern "C" fn dovy_rt_str_join(out: *mut Str, list: *const u8, separa
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_concat3(out: *mut Str, a: *const Str, b: *const Str, c: *const Str) {
     // SAFETY: guaranteed by the caller.
-    unsafe { put(out, joined(&[(*a).bytes(), (*b).bytes(), (*c).bytes()])) };
+    unsafe { put(out, joined(&[&*a, &*b, &*c])) };
 }
 
 /// `a + b + c + d` in one allocation.
@@ -2079,7 +2333,7 @@ pub unsafe extern "C" fn dovy_rt_concat3(out: *mut Str, a: *const Str, b: *const
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_concat4(out: *mut Str, a: *const Str, b: *const Str, c: *const Str, d: *const Str) {
     // SAFETY: guaranteed by the caller.
-    unsafe { put(out, joined(&[(*a).bytes(), (*b).bytes(), (*c).bytes(), (*d).bytes()])) };
+    unsafe { put(out, joined(&[&*a, &*b, &*c, &*d])) };
 }
 
 /// A text of at most 64 bytes; writing more to it fails.
@@ -3227,6 +3481,10 @@ pub unsafe extern "C" fn dovy_rt_str_find(s: *const Str, needle: *const Str, fro
 pub unsafe extern "C" fn dovy_rt_str_ascii_state(s: *const Str, which: i64) -> i64 {
     // SAFETY: guaranteed by the caller.
     let s = unsafe { &*s };
+    if !(0..16).contains(&which) {
+        // SAFETY: guaranteed by the caller.
+        return run_end(unsafe { s.bytes() }, which);
+    }
     // One pass, eight bytes at a time: every byte's top bit, and whether
     // a letter of the case to change is among them.
     let first = if which == 0 { b'a' } else { b'A' };
@@ -3249,6 +3507,50 @@ pub unsafe extern "C" fn dovy_rt_str_ascii_state(s: *const Str, which: i64) -> i
         2
     }
 }
+
+/// Where the run of bytes that `which` names ends: from 16 on, of those
+/// from 0x20 to 0x7E, from byte `which - 16` on; below zero, of those of an
+/// HTTP token, from byte `-1 - which` on.
+fn run_end(t: &[u8], which: i64) -> i64 {
+    if which < 0 {
+        let from = ((-1 - which) as usize).min(t.len());
+        return (from + t[from..].iter().position(|b| !TOKEN[*b as usize]).unwrap_or(t.len() - from)) as i64;
+    }
+    let from = ((which - 16) as usize).min(t.len());
+    let mut at = from;
+    let (words, _) = t[from..].as_chunks::<8>();
+    for w in words {
+        // The top bit of a byte below 0x20, or above 0x7E; what a byte
+        // borrows or carries reaches only those after it.
+        let w = u64::from_le_bytes(*w);
+        let other = (w.wrapping_sub(0x2020_2020_2020_2020) | w.wrapping_add(0x0101_0101_0101_0101) | w) & TOPS;
+        if other != 0 {
+            return at as i64 + i64::from(other.trailing_zeros() / 8);
+        }
+        at += 8;
+    }
+    while at < t.len() && (0x20..0x7F).contains(&t[at]) {
+        at += 1;
+    }
+    at as i64
+}
+
+/// The bytes of a token (RFC 9110, 5.6.2).
+static TOKEN: [bool; 256] = {
+    let mut is = [false; 256];
+    let mut b = 0;
+    while b < 128 {
+        is[b] = (b as u8).is_ascii_alphanumeric();
+        b += 1;
+    }
+    let marks = b"!#$%&'*+-.^_`|~";
+    let mut i = 0;
+    while i < marks.len() {
+        is[marks[i] as usize] = true;
+        i += 1;
+    }
+    is
+};
 
 /// The top bit of each byte of a word.
 const TOPS: u64 = 0x8080_8080_8080_8080;
@@ -3473,14 +3775,8 @@ pub unsafe extern "C" fn dovy_rt_quote_bytes(to: *mut u8, from: *const u8, count
 /// `to` must point to 20 writable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_int_bytes(to: *mut u8, v: i64) -> i64 {
-    let (size, sign) = (v.unsigned_abs(), usize::from(v < 0));
-    let n = digits(size);
-    // SAFETY: guaranteed by the caller: 19 digits and a sign at most.
-    unsafe {
-        to.write(b'-');
-        write_digits(to.add(sign), size, n);
-    }
-    (sign + n) as i64
+    // SAFETY: guaranteed by the caller.
+    unsafe { int_at(to, v) as i64 }
 }
 
 /// Turn `count` bytes round by `by`: the last ones go to the start, or the
@@ -3584,6 +3880,19 @@ mod trace {
             u64::from_ne_bytes(unsafe { self.0.add(off).cast::<[u8; 8]>().read_unaligned() }) as usize
         }
 
+        /// Where the code of entry `f` starts, 0 when another object holds
+        /// it: the entry's address, or its distance from the entry itself
+        /// when the last word says so.
+        fn start_of(self, f: usize) -> usize {
+            let at = HEADER + f * FUNCTION;
+            let start = self.u64_at(at);
+            if start != 0 && self.u32_at(at + 36) != 0 {
+                (self.0 as usize + at).wrapping_add(start)
+            } else {
+                start
+            }
+        }
+
         fn bytes(self, off: usize, len: usize) -> &'static [u8] {
             // SAFETY: as above; the table lives as long as the program.
             unsafe { core::slice::from_raw_parts(self.0.add(self.u32_at(16) + off), len) }
@@ -3611,7 +3920,7 @@ mod trace {
         fn function_at(self, pc: usize) -> Option<(usize, usize)> {
             for f in 0..self.u32_at(0) {
                 let at = HEADER + f * FUNCTION;
-                let start = self.u64_at(at);
+                let start = self.start_of(f);
                 if start != 0 && pc >= start && pc < start + self.u32_at(at + 8) {
                     return Some((f, start));
                 }
@@ -3621,7 +3930,7 @@ mod trace {
 
         /// The name of the function that starts at `start`, empty for none.
         fn name_from(self, start: usize) -> &'static [u8] {
-            (0..self.u32_at(0)).find(|f| self.u64_at(HEADER + f * FUNCTION) == start).map_or(b"", |f| self.any_name(f))
+            (0..self.u32_at(0)).find(|f| self.start_of(*f) == start).map_or(b"", |f| self.any_name(f))
         }
 
         /// Whether entry `f` is code LLVM split off its function as cold
@@ -3666,31 +3975,44 @@ mod trace {
         tables().map(|t| t.u32_at(28) >> 8).fold(0, |all, s| all | s)
     }
 
-    /// The addresses Dovy code lies between, as [`find_code`] left them.
+    /// The addresses Dovy code lies between, as [`find_code`] left them;
+    /// zeros before.
     static CODE: [core::sync::atomic::AtomicUsize; 2] = [const { core::sync::atomic::AtomicUsize::new(0) }; 2];
 
     /// The lowest address of Dovy code and the highest: what lies between
-    /// may also be the runtime's or C's. Safe in a signal handler.
+    /// may also be the runtime's or C's. Safe in a signal handler. Found
+    /// when it is first asked for, since that reads every table: a program
+    /// whose stacks nobody walks leaves them on the disk.
     pub fn code() -> (usize, usize) {
-        use core::sync::atomic::Ordering::Relaxed;
+        use core::sync::atomic::Ordering::{Acquire, Relaxed};
+        if CODE[1].load(Acquire) == 0 {
+            find_code();
+        }
         (CODE[0].load(Relaxed), CODE[1].load(Relaxed))
     }
 
-    /// Find what [`code`] answers, before the first stack is walked.
+    /// Find what [`code`] answers, again when libraries were loaded since.
     pub fn find_code() {
         let (mut low, mut high) = (usize::MAX, 0);
         for t in tables() {
-            for f in 0..t.u32_at(0) {
-                let at = HEADER + f * FUNCTION;
-                let start = t.u64_at(at);
+            let mut reach = |f: usize| {
+                let start = t.start_of(f);
                 if start != 0 {
                     low = low.min(start);
-                    high = high.max(start + t.u32_at(at + 8));
+                    high = high.max(start + t.u32_at(HEADER + f * FUNCTION + 8));
                 }
+            };
+            // The entries at the ends of each section of the code, when the
+            // table says which (LLVM's, `dovy_codegen::built`); else all.
+            let (from, to) = (t.u32_at(20), t.u32_at(16));
+            if from < to && t.u32_at(28) & 15 == 2 {
+                (from..to).step_by(4).for_each(|at| reach(t.u32_at(at)));
+            } else {
+                (0..t.u32_at(0)).for_each(reach);
             }
         }
         CODE[0].store(low, core::sync::atomic::Ordering::Relaxed);
-        CODE[1].store(high, core::sync::atomic::Ordering::Relaxed);
+        CODE[1].store(high, core::sync::atomic::Ordering::Release);
     }
 
     /// Call `f` with the name, file and line of each frame at the return

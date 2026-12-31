@@ -1,0 +1,13 @@
+[a word longer than a word;empty!-42;'';[];]
+c 5
+c d 15 120
+made 3 of 4, odd
+
+hé|héllo|hé
+llo|llo
+||
+slice 2..<3 is not on character boundaries of a 6-byte string
+slice 0..<2 is not on character boundaries of a 6-byte string
+slice 4..<3 is not on character boundaries of a 6-byte string
+slice 0..<7 is not on character boundaries of a 6-byte string
+slice -1..<2 is not on character boundaries of a 6-byte string

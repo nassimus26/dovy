@@ -195,10 +195,8 @@ pub class SqlTarget(internal link: any SqlLink) : ReplicationTarget {
     pub fun stateOf(replication: String): Result<TargetState?, ReplicateError> {
         prepare()?
         let rows = link.query("select token, wall, phase, backfill_token, position, generation, rebuild, columns, history from $STATE_TABLE where name = \$1", [Datum.S(replication)])?
-        if rows.isEmpty {
-            return Ok(null)
-        }
-        let r = rows[0]
+        let r = rows.first ?? return Ok(null)
+        require(r.count == 9, "the state has ${r.count} columns, not the 9 asked for")
         return Ok(TargetState(asInt(r[0]), asInt(r[1]), asText(r[2]), asInt(r[3]), asInt(r[4]), asInt(r[5]), asInt(r[6]), asText(r[7]), asText(r[8])))
     }
 

@@ -302,6 +302,8 @@ fun enrich(ids: Seq<Int>, api: CrmApi): Seq<Customer, CrmError> =
 | `timeout(d)` | `Seq<T, Join<E, Timeout>>`: fail with `Timeout` if no element arrives in time |
 | `Seq.retrying(policy) { makeSource() }` | Retry a source made by a factory, with the policies of [chapter 24](24-conveniences.md#247-caching-scheduling-and-resilience) |
 
+Each of these pulls its upstream in a task, so the elements, and what the functions before the stage use, must be shareable, and the upstream is not used again by the fiber that gave it ([11.5](11-concurrency.md#115-what-may-cross-fibers)).
+
 A failure in any stage cancels the other stages and reaches the consumer as an `Err` of the sequence's error type (28.6).
 
 **Errors in a stream loop.** An `Err` of a `Seq<T, E>` ends it: `for x in seq? { }` leaves at the first one, like `?` in a sequential loop ([8.3](08-control-flow.md#83-loops)), and the stages are cancelled. When an element's error must not end the stream (Dart's `cancelOnError: false`), the error is part of the element instead: a `Seq<Result<T, F>>` (from `mapConcurrent(n) { tryIt(it) }`) carries every element's outcome, and the loop matches each one. So the type says which errors end the loop and which are data ([11.3](11-concurrency.md#errors-from-work-run-at-once)). `tryMapConcurrent(n) { f }` on a `Seq<T, E>` with `f` returning `Result<U, F>` gives a `Seq<U, Join<E, F>>`.

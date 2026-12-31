@@ -4,9 +4,14 @@
 // Lengths, sizes and boxes. Layout runs in density-independent `dp`,
 // as `f32` (30.4).
 
+/// How many floats a record of a GPU buffer has.
+pub type FloatCount = Int where it in 1..1024
+
 /// A length in density-independent pixels.
 pub value Dp(v: f32) : Add<Dp, Dp>, Sub<Dp, Dp> {
+    @NoFail @NoAlloc @NoSuspend
     pub fun add(other: Dp): Dp = Dp(v + other.v)
+    @NoFail @NoAlloc @NoSuspend
     pub fun sub(other: Dp): Dp = Dp(v - other.v)
 }
 
@@ -22,6 +27,7 @@ pub get f64.dp: Dp = Dp(f32(self))
 pub value Rect(x: f32, y: f32, w: f32, h: f32) {
     pub get right: f32 = x + w
     pub get bottom: f32 = y + h
+    @NoFail @NoAlloc @NoSuspend
     pub fun contains(px: f32, py: f32): Bool = px >= x and px < x + w and py >= y and py < y + h
 }
 
@@ -32,13 +38,17 @@ internal const INF: f32 = 1000000000
 
 /// The space a parent gives a child: a minimum and a maximum on each axis.
 pub value Constraints(minW: f32, maxW: f32, minH: f32, maxH: f32) {
+    @NoFail @NoAlloc @NoSuspend
     internal fun clampW(v: f32): f32 = max(minW, min(maxW, v))
+    @NoFail @NoAlloc @NoSuspend
     internal fun clampH(v: f32): f32 = max(minH, min(maxH, v))
+    @NoFail @NoAlloc @NoSuspend
     internal fun loose(): Constraints = Constraints(0, maxW, 0, maxH)
     internal get boundedW: Bool = maxW < INF
     internal get boundedH: Bool = maxH < INF
 }
 
+@NoFail @NoAlloc @NoSuspend
 internal fun tight(w: f32, h: f32): Constraints = Constraints(w, w, h, h)
 
 /// The class of a width or a height (30.4): `Compact` under 600 dp,
@@ -49,6 +59,7 @@ pub enum SizeClass {
     Expanded
 }
 
+@NoFail @NoAlloc @NoSuspend
 pub fun sizeClassOf(v: f32): SizeClass = match {
     v < 600 -> SizeClass.Compact
     v < 840 -> SizeClass.Medium
@@ -74,3 +85,10 @@ pub value Color(r: u8, g: u8, b: u8, a: u8 = 255) {
     pub static const WHITE: Color = Color(255, 255, 255, 255)
     pub static const CLEAR: Color = Color(0, 0, 0, 0)
 }
+
+/// The time of a window's clock, in nanoseconds: within 126 years of its
+/// start, so that the time between two of them is a number too.
+pub type ClockTime = Int where it in -4000000000000000000..4000000000000000000
+
+// Back, nowhere or forth.
+internal type Way = Int where it in -1..1

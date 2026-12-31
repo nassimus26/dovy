@@ -148,7 +148,7 @@ fun translate(src: String, name: String, load: (String) -> String?, stack: List<
         } else if isTag {
             // `if`, `for`, `else`, `end`, `import` and `include` are tags
             // on one line; a tag over several lines is code.
-            let word = if content.contains("\n") { "" } else { content.split(" ")[0] }
+            let word = if content.contains("\n") { "" } else { content.split(" ").first ?? "" }
             match word {
                 "if" | "for" | "while" -> {
                     put("$content {", tagLine)
@@ -411,7 +411,7 @@ pub fun dovyToTemplate(code: String): String {
         }
     }
     fun flush() {
-        while not buf.isEmpty and buf[buf.count - 1].trim() == "" {
+        while buf.last?.trim() == "" {
             _ = buf.removeLast()
         }
         if buf.isEmpty {

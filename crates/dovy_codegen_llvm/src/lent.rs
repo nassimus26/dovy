@@ -103,6 +103,7 @@ fn only_read(program: &Program, func: &Function) -> Vec<bool> {
         if let Operand::Addr(p) = o
             && let Base::Local(l) = p.base
             && !matches!(call, Some((Callee::Func(g), i)) if by_value(program, *g, i))
+            && !matches!(call, Some((Callee::Runtime(rt), i)) if reads_text(*rt, i))
         {
             kept[l.0 as usize] = false;
         }
@@ -139,6 +140,22 @@ pub fn looped(func: &Function) -> Vec<bool> {
     out
 }
 
+/// Whether argument `i` of the runtime function `rt` is a text it only
+/// reads: a function that gives its own parameter there needs no copy of
+/// it. One made for the call was often stored a word at a time just before,
+/// and a copy that reads both words at once waits until they have left the
+/// store buffer.
+fn reads_text(rt: RuntimeFn, i: usize) -> bool {
+    use RuntimeFn as R;
+    match rt {
+        R::Print | R::PrintError | R::StrCount | R::StrAsciiState | R::StrToFloat | R::HashStr => i == 0,
+        R::StrEq | R::StrCmp | R::StrFind | R::StrCuts | R::StrHasAt => i < 2,
+        R::AppendText | R::StrSlice | R::StrAsciiCase => i == 1,
+        R::Concat | R::Concat3 | R::Concat4 | R::ConcatGrow | R::ConcatGrow4 => i > 0,
+        _ => false,
+    }
+}
+
 /// Whether the runtime function `rt`, which makes, joins, compares or
 /// writes texts, or gives a list room, keeps no address it is given.
 fn forgets(rt: RuntimeFn) -> bool {
@@ -170,6 +187,11 @@ fn forgets(rt: RuntimeFn) -> bool {
             | R::StrFromBytes
             | R::StrToFloat
             | R::HashStr
+            | R::AppendText
+            | R::StrCuts
+            | R::StrHasAt
+            | R::StrAsciiState
+            | R::StrAsciiCase
     )
 }
 

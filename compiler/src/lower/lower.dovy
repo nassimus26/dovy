@@ -248,6 +248,17 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var uncheckedGet = -1
     internal var uncheckedSet = -1
     internal var uncheckedLoad = -1
+    // The fields whose list nothing else refers to (alone.dovy), once a
+    // write to a list in a field has asked.
+    internal var alone: OwnLists? = null
+    // The same search for the variables of functions.
+    internal var aloneLocals: Alone? = null
+    // The operations of `List` that a list in such a field has a form of its
+    // own for, with that form, once asked for.
+    internal var aloneForms: Map<Int, Int> = [:]
+    // A function was made that the search did not read: nothing it found
+    // may be used.
+    internal var sharedLists: Bool = false
     // Per symbol, the functions that asked for it, in order.
     internal var symbols: Map<String, List<String>> = [:]
     internal var dataIds: Map<String, Int> = [:]
@@ -557,6 +568,8 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
 
     // `Map.find`, which says where the entry of a key is.
     internal lazy let mapFind: Int = findInMap("Map.find")
+    // `List.__leaveTo`, which ends a loop's turn (`rooms.dovy`).
+    internal lazy let leaveTo: Int = findInMap("List.__leaveTo")
 
     // `Map.__updateAlone`, an `update` nothing can change the map in.
     internal lazy let mapUpdateAlone: Int = findInMap("Map.__updateAlone")

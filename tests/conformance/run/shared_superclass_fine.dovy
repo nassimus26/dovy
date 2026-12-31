@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Classes that extend a `shared class` and hold only what is safe to share
+// are used as it from any fiber (chapter 11.6), and one that holds a plain
+// object stays in its fiber, where nothing else may use it.
+
+open shared class Shape(let name: String) {
+    pub open fun area(): Int = 0
+
+    pub fun shown(): String {
+        let k = async { "$name ${area()}" }
+        return await k
+    }
+}
+
+shared class Sized<T>(name: String, x: T, f: shared (T) -> Int) : Shape(name) {
+    pub override fun area(): Int = f(x)
+}
+
+shared class Side(pub let n: Int)
+
+open shared class Store<T>() {
+    var kept: List<T> = []
+
+    pub fun put(x: T) {
+        kept.add(x)
+    }
+
+    pub fun at(i: Int): T = kept[i]
+}
+
+class Tally() {
+    pub var n: Int = 0
+}
+
+shared class Sides() : Store<Side>()
+
+shared class Tallies() : Store<Tally>()
+
+fun main() {
+    let shapes: List<Shape> = [Sized("square", 3, { it * it }), Sized("side", Side(5), { it.n })]
+    print(shapes.parMap { it.area() })
+    for s in shapes {
+        print(s.shown())
+    }
+    let sides = Sides()
+    let k = async { sides.put(Side(7)) }
+    await k
+    print(sides.at(0).n)
+    let mine = Tallies()
+    mine.put(Tally())
+    mine.at(0).n += 2
+    print(mine.at(0).n)
+}

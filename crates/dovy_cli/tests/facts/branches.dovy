@@ -1,0 +1,41 @@
+// What a branch gives, and what is in a value that can be null, has the
+// condition of its type (32.2, 32.9): `a ?? b`, `if`, `match`, a name that
+// was found not to be null, and the parameter of a lambda.
+
+type El = u32 where it < 100
+type Pt = Int where it in 0..9
+type Up = Int where it >= 0
+fun need(e: El): El = e
+fun needP(e: Pt): Pt = e
+class S {
+    internal var xs: List<El> = [1]
+    internal var m: Map<String, El> = [:]
+    internal var one: El? = null
+}
+fun popped(s: S) { let a = s.xs.removeLast()
+    if a != null { need(a) } }
+fun orZero(s: S) { need(s.xs.removeLast() ?? 0) }
+fun either(a: El, b: El, c: Bool) { need(if c then a else b) }
+fun kept(s: S) { let _ = s.xs.filter { need(it) == 3 } }
+fun found(s: S) { let r = s.m["a"]
+    if r != null and need(r) == 3 { print(1) } }
+fun held(s: S) { let r = s.one
+    if r != null { need(r) } }
+fun orNone(a: Pt?) { needP(a ?? 0) }
+fun firstOf(xs: List<Pt>) { let f = xs.first
+    if f != null { needP(f) } }
+fun other(p: Pt): Pt = match p { 0 -> 1
+    else -> p }
+fun lastOf(xs: List<Pt>): Pt { let x = xs.last ?? 0
+    return x }
+fun past(a: Up?): Int = (a ?? 3) + 1
+fun less(a: Up?): Int = 5 - (a ?? 3)
+fun divided(c: Bool, x: Pt): Int = 100 / (if c then x + 1 else 3)
+fun byZero(c: Bool, x: Pt): Int = 100 / (if c then x else 3)
+fun unknown(a: Pt?, y: Int): Pt { let v = a ?? y
+    return v }
+fun squared(c: Int, x: Pt): Int { let v = match c { 1 -> x
+    2    -> 77
+    else -> return 0 }
+    return v * v }
+fun main() { print(1) }

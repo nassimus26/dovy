@@ -59,6 +59,16 @@ struct Read<'n> {
     part: Option<(BinOp, i64)>,
     /// The sum it divides, of the reads before it, and nothing of `local`.
     sum: Option<&'n Linear>,
+    /// Whether it is a count, or a count divided, which is never negative.
+    counts: bool,
+}
+
+impl Read<'_> {
+    /// The least and the greatest number it can be.
+    fn ends(&self) -> Option<(i128, i128)> {
+        let Ty::Int(t) = self.ty else { return None };
+        Some((if self.counts { 0 } else { t.min() }, t.max()))
+    }
 }
 
 /// What a test of `c` reads for each of its places: a local that is the
@@ -66,7 +76,15 @@ struct Read<'n> {
 fn divided<'n>(reads: &[(LocalId, bool)], c: &'n Clause) -> Vec<Read<'n>> {
     let from = |(&(local, whole), n): (&(LocalId, bool), &'n Named)| {
         let path: &[usize] = if whole { &[] } else { &n.path };
-        Read { local, path, asks: if whole { Asks::Itself } else { n.asks }, ty: n.ty, part: n.part, sum: None }
+        Read {
+            local,
+            path,
+            asks: if whole { Asks::Itself } else { n.asks },
+            ty: n.ty,
+            part: n.part,
+            sum: None,
+            counts: n.asks == Asks::Count,
+        }
     };
     let mut out: Vec<Read> = reads.iter().zip(&c.named).map(from).collect();
     // The second place of each name is read by the first.
@@ -74,7 +92,7 @@ fn divided<'n>(reads: &[(LocalId, bool)], c: &'n Clause) -> Vec<Read<'n>> {
         out.extend(reads.iter().zip(&c.named).map(from));
         out.extend(c.sums.iter().map(|s| {
             let (path, asks, part) = (&[][..], Asks::Itself, Some((s.op, s.by)));
-            Read { local, path, asks, ty: Ty::INT, part, sum: Some(&s.sum) }
+            Read { local, path, asks, ty: Ty::INT, part, sum: Some(&s.sum), counts: false }
         }));
     }
     out
@@ -544,7 +562,15 @@ impl BodyCk<'_> {
         let mut stmts = Vec::new();
         for (n, local) in std::mem::take(&mut self.olds) {
             let Some(from) = n.param.map(|i| self.named_params()[i]) else { continue };
-            let read = Read { local: from, path: &n.path, asks: n.asks, ty: n.ty, part: None, sum: None };
+            let read = Read {
+                local: from,
+                path: &n.path,
+                asks: n.asks,
+                ty: n.ty,
+                part: None,
+                sum: None,
+                counts: n.asks == Asks::Count,
+            };
             let read = self.read_named(&[read], 0, range);
             stmts.push(Stmt::Let { local, init: Some(read) });
         }
@@ -686,7 +712,15 @@ impl BodyCk<'_> {
         }
         let mut reads: Vec<Read> = Vec::new();
         for n in &names {
-            reads.push(Read { local: tmp, path: &n.path, asks: n.asks, ty: n.ty, part: None, sum: None });
+            reads.push(Read {
+                local: tmp,
+                path: &n.path,
+                asks: n.asks,
+                ty: n.ty,
+                part: None,
+                sum: None,
+                counts: n.asks == Asks::Count,
+            });
         }
         self.shown_names(text, &names, &reads, range)
     }
@@ -839,8 +873,9 @@ impl BodyCk<'_> {
     }
 
     /// `a op b` in exact integers (32.1): as it stands when each side is a
-    /// place or a constant of the same type, else by the sign of `a - b`,
-    /// added up in two halves.
+    /// place or a constant of the same type, with the constant on the side
+    /// that has room for it when there are two places at most, else by the
+    /// sign of `a - b`, added up in two halves.
     fn compare(&mut self, op: BinOp, a: &Linear, b: &Linear, reads: &[Read], range: TextRange) -> ExprId {
         let plain = |s: &Linear| match (s.terms.as_slice(), s.k) {
             (&[(p, 1)], 0) => Some((Some(reads[p].ty), 0)),
@@ -864,10 +899,55 @@ impl BodyCk<'_> {
         }
         // The clause was read with room for the difference.
         let diff = a.minus(b).unwrap_or_default();
+        if let Some(test) = self.compare_moved(op, &diff, reads, range) {
+            return test;
+        }
         let sum = self.exact_sum(&diff, reads, range);
         let sign = self.exact("__exactSign", vec![sum], range);
         let zero = self.int_lit(0, IntTy::I64, range);
         self.alloc(ExprKind::Binary(op, sign, zero), Ty::Bool, range)
+    }
+
+    /// `diff op 0` for a place less another and a constant, as in `at + 8 <=
+    /// xs.count`: `at <= xs.count - 8`, since a count less a constant above
+    /// zero is an `Int`. None when the constant may leave neither side one.
+    fn compare_moved(&mut self, op: BinOp, diff: &Linear, reads: &[Read], range: TextRange) -> Option<ExprId> {
+        let (mut plus, mut minus) = (None, None);
+        for &(p, c) in &diff.terms {
+            let side = if c == 1 { &mut plus } else { &mut minus };
+            if c.abs() != 1 || side.replace(p).is_some() {
+                return None;
+            }
+        }
+        let is_int = |n: i128| IntTy::I64.min() <= n && n <= IntTy::I64.max();
+        let room = |side: Option<usize>, k: i128| {
+            let (least, most) = side.map_or(Some((0, 0)), |p| reads[p].ends())?;
+            Some(is_int(least) && is_int(most) && is_int(least + k) && is_int(most + k))
+        };
+        // Both sides are read as an `Int`.
+        if !(room(plus, 0)? && room(minus, 0)?) {
+            return None;
+        }
+        let (left, right) = if room(minus, -diff.k)? {
+            (0, -diff.k)
+        } else if room(plus, diff.k)? {
+            (diff.k, 0)
+        } else {
+            return None;
+        };
+        let sides = [(plus, left), (minus, right)].map(|(side, k)| {
+            let Some(p) = side else { return self.int_lit(k, IntTy::I64, range) };
+            let mut read = self.read_named(reads, p, range);
+            if reads[p].ty != Ty::INT {
+                read = self.alloc(ExprKind::Builtin(Builtin::Convert, vec![read]), Ty::INT, range);
+            }
+            if k == 0 {
+                return read;
+            }
+            let k = self.int_lit(k, IntTy::I64, range);
+            self.exact("__exactMoved", vec![read, k], range)
+        });
+        Some(self.alloc(ExprKind::Binary(op, sides[0], sides[1]), Ty::Bool, range))
     }
 
     /// `of` in two halves, whatever its size.

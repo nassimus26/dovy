@@ -130,7 +130,7 @@ test "state set in onLayout lays the window out again in the same frame" {
 @View
 fun Unsettled() {
     let n = state(0)
-    Text("n ${n.value}", modifier = Modifier.onLayout { b -> n.value += 1 })
+    Text("n ${n.value}", modifier = Modifier.onLayout { _b -> n.value += 1 })
 }
 
 test "layout that does not settle is reported, and the frame still ends" {

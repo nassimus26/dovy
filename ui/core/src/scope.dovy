@@ -31,8 +31,8 @@ internal class Scope(id: u32, window: Window) : Observer {
     internal var children: Map<u64, u32> = [:]
     // Where its elements are: the element it emits into, the first one,
     // and how many siblings its run left there.
-    internal var parentEl: u32 = 0
-    internal var firstEl: u32 = 0
+    internal var parentEl: Element = 0
+    internal var firstEl: Element = 0
     internal var topCount: Int = 0
     internal var dirty: Bool = false
     // How many times this instance's body ran, and the window's paint

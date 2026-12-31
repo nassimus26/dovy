@@ -110,7 +110,7 @@ extend Window {
                     }
                 }
             }
-            e = arena.parent[Int(e)]
+            e = arena.parent(e)
         }
         return false
     }
@@ -126,7 +126,7 @@ extend Window {
                     out.add(c)
                 }
             }
-            e = arena.parent[Int(e)]
+            e = arena.parent(e)
         }
         return out
     }

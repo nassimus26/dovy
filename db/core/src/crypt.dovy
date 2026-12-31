@@ -31,6 +31,9 @@ pub value MasterKey(pub id: String, pub key: AeadKey)
 // the objects declared encrypted are sealed.
 pub value Encryption(pub masterKeys: List<MasterKey>, pub files: Bool = true)
 
+// An encryption that has a master key to wrap new data keys with.
+internal type Wrapping = Encryption where it.masterKeys.count > 0
+
 // How a column or field is sealed.
 pub enum Sealing {
     Plain
@@ -55,7 +58,7 @@ internal fun wrapKey(master: MasterKey, id: Int, raw: Bytes): DataKey {
 }
 
 // The data keys of one database.
-internal class Keyring(internal var path: String, internal var encryption: Encryption) {
+internal class Keyring(internal var path: String, internal var encryption: Wrapping) {
     internal var keys = List<DataKey>()
     internal var current = 0
     // Whether the files are sealed, as `KEYS` says.
@@ -63,7 +66,7 @@ internal class Keyring(internal var path: String, internal var encryption: Encry
 
     // The keyring of `dir`: read from its `KEYS`, or made when `fresh`.
     internal static fun load(dir: String, encryption: Encryption, fresh: Bool): Result<Keyring, DbError> {
-        if encryption.masterKeys.isEmpty {
+        if encryption is not Wrapping {
             return Err(keyError("encryption needs at least one master key"))
         }
         let ring = Keyring("$dir/KEYS", encryption)
@@ -265,7 +268,7 @@ internal const KEY_SPACE: String = "E/"
 internal fun objectAad(name: String): Bytes = "dovydb object key $name".bytes()
 
 // A new data key for `name`, wrapped by the current master key.
-internal fun objectKeyRecord(enc: Encryption, name: String): Bytes {
+internal fun objectKeyRecord(enc: Wrapping, name: String): Bytes {
     let master = enc.masterKeys[0]
     let raw = crypto.random(32)
     let sealed = master.key.seal(raw, objectAad(name))
@@ -387,7 +390,7 @@ pub fun fieldKey(kv: any Kv, physical: String, field: String): Result<FieldKey, 
 // Give `to` the key of `from`, wrapped again under its own name.
 internal fun copyObjectKey(kv: any Kv, from: String, to: String): Result<Unit, DbError> {
     let k = objectKey(kv, from)?
-    let enc = kv.kvEncryption() ?? return Err(keyError("copying the key of `$from` needs a master key"))
+    let enc: Wrapping = kv.kvEncryption() ?? return Err(keyError("copying the key of `$from` needs a master key"))
     let master = enc.masterKeys[0]
     let sealed = master.key.seal(k.raw, objectAad(to))
     return kv.kvPut("$KEY_SPACE$to".bytes(), "${master.id} ${sealed.nonce.hex()} ${sealed.ciphertext.hex()}".bytes())

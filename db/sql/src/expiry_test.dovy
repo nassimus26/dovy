@@ -4,7 +4,6 @@
 // Rows that expire, through SQL: with their index entries and unique
 // keys, renewed by a write, and refused where a promise would break.
 
-import dovydb.*
 
 // What the integrity check finds wrong, "" when nothing is.
 fun whole(s: Session): String = match s.checkIntegrity() {

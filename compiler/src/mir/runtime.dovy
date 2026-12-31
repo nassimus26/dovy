@@ -59,6 +59,8 @@ pub enum RuntimeFn {
     CompareBytes
     AppendBytes
     AppendText
+    AppendInt
+    TakeText
     AppendWords
     ReadBytes
     AddBytes
@@ -108,6 +110,8 @@ pub enum RuntimeFn {
     Sleep
     MonitorEnter
     MonitorExit
+    ShortEnter
+    ShortExit
     MonitorWait
     MonitorRewait
     MonitorEnterPair
@@ -229,6 +233,8 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.CompareBytes -> "dovy_rt_compare_bytes"
     RuntimeFn.AppendBytes -> "dovy_rt_append_bytes"
     RuntimeFn.AppendText -> "dovy_rt_append_text"
+    RuntimeFn.AppendInt -> "dovy_rt_append_int"
+    RuntimeFn.TakeText -> "dovy_rt_take_text"
     RuntimeFn.AppendWords -> "dovy_rt_append_words"
     RuntimeFn.ReadBytes -> "dovy_rt_read_bytes"
     RuntimeFn.AddBytes -> "dovy_rt_add_bytes"
@@ -278,6 +284,8 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.Sleep -> "dovy_rt_sleep"
     RuntimeFn.MonitorEnter -> "dovy_rt_monitor_enter"
     RuntimeFn.MonitorExit -> "dovy_rt_monitor_exit"
+    RuntimeFn.ShortEnter -> "dovy_rt_short_enter"
+    RuntimeFn.ShortExit -> "dovy_rt_short_exit"
     RuntimeFn.MonitorWait -> "dovy_rt_monitor_wait"
     RuntimeFn.MonitorRewait -> "dovy_rt_monitor_rewait"
     RuntimeFn.MonitorEnterPair -> "dovy_rt_monitor_enter_pair"
@@ -397,6 +405,8 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_compare_bytes"] = RuntimeFn.CompareBytes
     out["dovy_rt_append_bytes"] = RuntimeFn.AppendBytes
     out["dovy_rt_append_text"] = RuntimeFn.AppendText
+    out["dovy_rt_append_int"] = RuntimeFn.AppendInt
+    out["dovy_rt_take_text"] = RuntimeFn.TakeText
     out["dovy_rt_append_words"] = RuntimeFn.AppendWords
     out["dovy_rt_read_bytes"] = RuntimeFn.ReadBytes
     out["dovy_rt_add_bytes"] = RuntimeFn.AddBytes
@@ -446,6 +456,8 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_sleep"] = RuntimeFn.Sleep
     out["dovy_rt_monitor_enter"] = RuntimeFn.MonitorEnter
     out["dovy_rt_monitor_exit"] = RuntimeFn.MonitorExit
+    out["dovy_rt_short_enter"] = RuntimeFn.ShortEnter
+    out["dovy_rt_short_exit"] = RuntimeFn.ShortExit
     out["dovy_rt_monitor_wait"] = RuntimeFn.MonitorWait
     out["dovy_rt_monitor_rewait"] = RuntimeFn.MonitorRewait
     out["dovy_rt_monitor_enter_pair"] = RuntimeFn.MonitorEnterPair
@@ -574,6 +586,8 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_compare_bytes"] = signature([MTy.Ptr, MTy.Ptr], MTy.I64)
     out["dovy_rt_append_bytes"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64, MTy.I64], null)
     out["dovy_rt_append_text"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64, MTy.I64], null)
+    out["dovy_rt_append_int"] = signature([MTy.Ptr, MTy.I64], null)
+    out["dovy_rt_take_text"] = signature([MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_append_words"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64, MTy.I64], null)
     out["dovy_rt_read_bytes"] = signature([MTy.Ptr, MTy.I64, MTy.I64], MTy.I64)
     out["dovy_rt_add_bytes"] = signature([MTy.Ptr, MTy.I64, MTy.I64], null)
@@ -623,6 +637,8 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_sleep"] = signature([MTy.I64], null)
     out["dovy_rt_monitor_enter"] = signature([MTy.Ptr], null)
     out["dovy_rt_monitor_exit"] = signature([MTy.Ptr], null)
+    out["dovy_rt_short_enter"] = signature([MTy.Ptr], null)
+    out["dovy_rt_short_exit"] = signature([MTy.Ptr], null)
     out["dovy_rt_monitor_wait"] = signature([MTy.Ptr, MTy.I64], null)
     out["dovy_rt_monitor_rewait"] = signature([MTy.Ptr, MTy.I64], null)
     out["dovy_rt_monitor_enter_pair"] = signature([MTy.Ptr, MTy.Ptr], null)

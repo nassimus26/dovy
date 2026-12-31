@@ -350,7 +350,7 @@ fn check_body(cx: &mut Cx, id: FuncId) {
                 template: cx.reflect.is_template(id),
                 exports: exports(cx, id),
                 word: cx.hir.inferred.get(&id).cloned(),
-                words: words.iter().map(|g| (*g, cx.hir.inferred.get(g).cloned())).collect(),
+                words: words.iter().map(|g| (*g, cx.hir.inferred.get(g).cloned(), flow::inferred::by_const(cx, *g))).collect(),
                 left: cx.callers.get(&id).cloned(),
                 diags,
                 warnings,
@@ -472,9 +472,11 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
             return false;
         }
     }
-    for (g, want) in &c.words {
+    for (g, want, by_const) in &c.words {
         // One that calls this one makes a cycle, which is checked afresh.
-        if *g != id && !flow::inferred::ready(cx, *g) || cx.hir.inferred.get(g) != want.as_ref() {
+        if *g != id && !flow::inferred::ready(cx, *g) || cx.hir.inferred.get(g) != want.as_ref()
+            || flow::inferred::by_const(cx, *g) != *by_const
+        {
             return false;
         }
     }
@@ -508,6 +510,11 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
         Some(f) => cx.hir.inferred.insert(id, f.clone()),
         None => cx.hir.inferred.remove(&id),
     };
+    if c.word.is_some() && c.words.iter().any(|w| w.2) {
+        cx.hir.by_const.insert(id);
+    } else {
+        cx.hir.by_const.remove(&id);
+    }
     if let FuncKind::Ctor { adt } = cx.hir.funcs[i].kind {
         let fields = cx.hir.adts[adt.0 as usize].fields.len();
         for (i, (ty, inside)) in c.exports[1..].iter().enumerate().take(fields) {
@@ -737,6 +744,8 @@ struct BodyCk<'a> {
     unwritten: Vec<(LocalId, AdtId, usize)>,
     gives_written: std::collections::HashMap<ExprId, Within>,
     known_of: std::collections::HashMap<ExprId, u32>,
+    /// The same of what is in a value that can be null, where `??` reads it.
+    known_in: std::collections::HashMap<ExprId, u32>,
     /// The conditions of the type arguments written at a call,
     /// `emit<Port>(n)`, by its place and the function called (32.2).
     targs_written: std::collections::HashMap<(TextRange, FuncId), (Vec<Ty>, Vec<Within>)>,
@@ -931,6 +940,7 @@ impl<'a> BodyCk<'a> {
             unwritten: Vec::new(),
             gives_written: Default::default(),
             known_of: Default::default(),
+            known_in: Default::default(),
             targs_written: Default::default(),
             query_rows: None,
             teaches: None,
@@ -1075,7 +1085,13 @@ impl<'a> BodyCk<'a> {
                 };
                 ck.cx.hir.funcs[func.0 as usize].ret = ty;
                 unwritten::keep_as(ck.cx, func, init);
-                if ty != Ty::Error && !ck.cx.hir.shareable(ty) {
+                // The cache of a `@Cached` function keeps less than its type
+                // says: `sharing` asks what it does.
+                let cache =
+                    ck.cx.hir.adt_of(ty).is_some_and(|(a, _)| {
+                        ck.cx.pkgs.names[ck.cx.adt_pkg[a.0 as usize]] == crate::sharing::KEEPS_OK.0
+                    });
+                if ty != Ty::Error && !cache && !ck.cx.hir.shareable(ty) {
                     let name = ck.cx.hir.funcs[func.0 as usize].name.clone();
                     let shown = ck.show(ty);
                     let range = ck.cx.hir.funcs[func.0 as usize].span.range;
@@ -8381,9 +8397,13 @@ impl<'a> BodyCk<'a> {
             return call;
         }
         let (parts, left) = (parts.clone(), left.clone());
-        let name = match (parts.len(), left.as_slice()) {
-            (2, []) => "__appendSlice",
-            (1, [1]) => "__appendSliceToEnd",
+        // An end written there is never null: it goes as it is.
+        let (name, parts) = match (&parts[..], left.as_slice()) {
+            (&[from, (p, end)], []) => match *self.kind(end) {
+                ExprKind::Lift(end) => ("__appendSlice", vec![from, (p, end)]),
+                _ => return call,
+            },
+            ([_], [1]) => ("__appendSliceToEnd", parts),
             _ => return call,
         };
         let Some((adt, _)) = self.cx.hir.adt_of(self.ty(sb)) else { return call };
@@ -8413,14 +8433,41 @@ impl<'a> BodyCk<'a> {
         let whole = args[0].1;
         let mut parts = Vec::new();
         self.text_parts(whole, &mut parts);
+        // An `Int` alone is written where it goes, with no text made of it.
+        let digits = self.cx.hir.adt_of(self.ty(recv)).and_then(|(adt, _)| {
+            match self.cx.members[adt.0 as usize].get("__appendInt").copied() {
+                Some(Member::Method(f)) => Some(f),
+                _ => None,
+            }
+        });
+        if let [InterpPart::Expr(e)] = parts[..]
+            && self.ty(e) == Ty::INT
+            && let Some(func) = digits
+        {
+            self.body.exprs[call.0 as usize].kind = ExprKind::Call {
+                func,
+                receiver: Some(recv),
+                args: vec![(0, e)],
+                defaults: Vec::new(),
+                targs: Vec::new(),
+            };
+            return call;
+        }
         if parts.len() < 2 {
             return call;
         }
         let (range, ty) = (self.range(call), self.ty(call));
         let mut stmts = Vec::new();
         let on_ty = self.ty(recv);
-        let on = self.temp(on_ty);
-        stmts.push(Stmt::Let { local: on, init: Some(recv) });
+        // A builder named by a `let` or a parameter is read there each time.
+        let on = match *self.kind(recv) {
+            ExprKind::Local(l) if self.keeps_value(l) => l,
+            _ => {
+                let on = self.temp(on_ty);
+                stmts.push(Stmt::Let { local: on, init: Some(recv) });
+                on
+            }
+        };
         let mut texts = Vec::new();
         for part in parts {
             texts.push(match part {
@@ -8434,13 +8481,7 @@ impl<'a> BodyCk<'a> {
                         Ty::Str | Ty::Int(_) => (e, ty),
                         _ => (self.alloc(ExprKind::Interp(vec![InterpPart::Expr(e)]), Ty::Str, at), Ty::Str),
                     };
-                    let steady = match *self.kind(value) {
-                        ExprKind::Local(l) => {
-                            let d = &self.body.locals[l.0 as usize];
-                            !d.mutable && !d.boxed && !d.inout
-                        }
-                        _ => false,
-                    };
+                    let steady = matches!(*self.kind(value), ExprKind::Local(l) if self.keeps_value(l));
                     let read = if steady {
                         value
                     } else {
@@ -8450,6 +8491,7 @@ impl<'a> BodyCk<'a> {
                     };
                     match held {
                         Ty::Str => read,
+                        Ty::INT if digits.is_some() => read,
                         _ => self.alloc(ExprKind::Interp(vec![InterpPart::Expr(read)]), Ty::Str, at),
                     }
                 }
@@ -8458,7 +8500,7 @@ impl<'a> BodyCk<'a> {
         for text in texts {
             let on = self.alloc(ExprKind::Local(on), on_ty, range);
             let one = ExprKind::Call {
-                func,
+                func: if self.ty(text) == Ty::INT { digits.unwrap_or(func) } else { func },
                 receiver: Some(on),
                 args: vec![(0, text)],
                 defaults: Vec::new(),
@@ -8470,6 +8512,12 @@ impl<'a> BodyCk<'a> {
         let tail = self.alloc(ExprKind::Local(on), on_ty, range);
         self.body.exprs[call.0 as usize].kind = ExprKind::Block { stmts, tail: Some(tail) };
         call
+    }
+
+    /// Whether nothing changes what the local `l` holds.
+    fn keeps_value(&self, l: LocalId) -> bool {
+        let d = &self.body.locals[l.0 as usize];
+        !d.mutable && !d.boxed && !d.inout
     }
 
     /// The parts of a text made by interpolation or `+`, in order; empty

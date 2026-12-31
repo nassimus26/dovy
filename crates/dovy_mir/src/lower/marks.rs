@@ -79,9 +79,9 @@ impl Lower<'_> {
             _ => return None,
         }
         Some(match def.name.rsplit('.').next()? {
-            "get" | "getUnchecked" => ListOp::Get,
-            "set" | "__setUnchecked" => ListOp::Set,
-            "add" | "insert" => ListOp::Adds,
+            "get" | "getUnchecked" | "__getAlone" => ListOp::Get,
+            "set" | "__setUnchecked" | "__setAlone" | "__setAloneUnchecked" => ListOp::Set,
+            "add" | "__addAlone" | "insert" => ListOp::Adds,
             "addAll" => ListOp::AddsAll,
             "reserve" => ListOp::Moves,
             "removeAt" => ListOp::Takes,

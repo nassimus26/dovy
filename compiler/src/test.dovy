@@ -986,7 +986,7 @@ fun __run(k: Int, limit: Int, body: () -> String): Bool {
     }
     let start = nowNanos()
     let caught = catchFailure { __withTestFakes { timeout(Duration(limit)) { body() } } }
-    let nanos = nowNanos() - start
+    let nanos = nowNanos().wrappingSub(start)
     let ms = nanos / 1000000
     var text = ""
     match caught {

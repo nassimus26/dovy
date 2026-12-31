@@ -8,7 +8,6 @@
 // change of the key tries it again, and `retry rejects` writes them again
 // once the target is fixed.
 
-import dovydb.*
 import dovydb_sql.*
 
 test "rows that fail are quarantined, tried again when they change, and retried on demand" {

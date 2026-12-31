@@ -4,7 +4,6 @@
 // A spatial index over the cluster: the rows a scan of the table finds, from
 // every node, when the index's keys are split over ranges.
 
-import dovydb.*
 import dovydb_sql.*
 import dovydb_geo.{Gis}
 

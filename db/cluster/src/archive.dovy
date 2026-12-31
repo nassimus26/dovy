@@ -173,6 +173,7 @@ pub fun ClusterBackup.rolledForward(records: List<ArchiveRecord>, to: Int): Clus
         }
     }
     var rows = Map<String, (Bytes, Bytes)>()
+    require(self.keys.count == self.values.count)
     for i in 0..<self.keys.count {
         rows[self.keys[i].hex()] = (self.keys[i], self.values[i])
     }

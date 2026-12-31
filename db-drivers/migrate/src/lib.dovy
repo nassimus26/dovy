@@ -20,10 +20,8 @@
 // `dovy db migrate|status|validate|baseline|repair|undo --url ...` runs the
 // same code against a database from the command line.
 
-import fs
 import sql
 import sql.{Database, Driver, DbError, DbErrorKind, SqlValue, Rows}
-import config
 
 
 // A row of the history table.
@@ -145,6 +143,7 @@ pub class Migrator(
         let r = driver().query("select name, version, description, kind, checksum, installed_on, execution_ms, success from dovy_migrations", [])?
         var out: List<Applied> = []
         for row in r.rows {
+            require(row.count == 8, "the history has ${row.count} columns, not the 8 asked for")
             let name = text(row[0]) ?? continue
             out.add(Applied(
                 name,
@@ -280,7 +279,8 @@ pub class Migrator(
                 return Err(e)
             }
         }
-        if now.rows.count > 0 and (s.kind != Kind.Repeatable or text(now.rows[0][0]) == s.checksum) {
+        let had = now.rows.first
+        if had != null and (s.kind != Kind.Repeatable or text(had.first ?? SqlValue.Null) == s.checksum) {
             dl.end(d, s.transactional, true)?
             return Ok(false)
         }
@@ -323,7 +323,7 @@ pub class Migrator(
                 Err(e) -> Err(DbError(DbErrorKind.Driver, e.message))
             }
         }
-        let ms = (__wallNanos() - started) / 1000000
+        let ms = __wallNanos().saturatingSub(started) / 1000000
         match ran {
             Ok(_) -> {
                 match record(s, ms, true, now.rows.count > 0) {
@@ -575,10 +575,7 @@ fun runSql(d: any Driver, text: String): Result<Unit, DbError> {
 fun stamp(): String = "${sql.Instant.now()}"
 
 fun truthy(r: Rows): Bool {
-    if r.rows.count == 0 or r.rows[0].count == 0 {
-        return false
-    }
-    return match r.rows[0][0] {
+    return match r.rows.first?.first ?? return false {
         SqlValue.Boolean(b) -> b
         SqlValue.Integer(n) -> n != 0
         SqlValue.Real(x) -> x != 0.0

@@ -5025,9 +5025,19 @@ it once per function, or keep it in a `lazy let`). `pub(read)` on one field of
 a `value` does not stop `d.percent = 300` through a `var` outside the type,
 though 6.2 says it does, and assigning a field does not run `init` again.
 
-Not detected yet: a task that keeps another reference to an object it
-returns, and plain objects captured by the closures of a `Seq` handed to
-`buffer` or `merge`.
+Closed on 31 Dec for 0.5.7, in both compilers (0.5.6 had them; lane 8,
+`LANE8-README.md`): plain objects captured by the closures of a `Seq`
+handed to a concurrent stage, and the `Seq` used again (`pulled.rs`,
+`check/pulled.dovy`); an object seen as its shareable superclass, and
+overriding methods that hand a `T` over (`made` in `sharing`); `std.sync`
+collections of plain objects (`shared_parts`, `hir/shareable.dovy`: a type
+parameter no field names counts as held); types known only late. The
+prelude's public functions that hand elements over are found from the five
+in `HANDS_T`, not listed by name. A task that keeps another reference to
+what it returns is refused by the other checks
+(`errors/task_result_kept.dovy`). Not followed yet: a `Seq` that a field
+keeps and that also goes to a stage, and a second variable that holds the
+same `Seq`.
 
 ### Jobs, expiry and counters lane (24 Dec), roadmap 5.6
 
@@ -5542,6 +5552,42 @@ review, and two of its findings were withdrawn). State:
     levels 5 to 9 by a third with Clang 23, whose `select-optimize` pass
     makes branches of them (`-mllvm -disable-select-optimize` undoes it).
 
+### Dovy-UI on types the compiler checks (31 Dec), lanes 6 and 7
+
+- Branches `lane6-modern-stream-ui`, then `lane7-ui` on top of it, both in
+  `main` through `speed-joined`. `LANE6-README.md` and `LANE7-README.md` at the root hold the
+  figures, the API changes, the gaps left in the compiler and what is left.
+  Lane 7 was ended by the owner with the suite `selfhost` half run: finish it
+  before a merge.
+- `ui/core`: 1705 conditions checked at run time became 301. An `Element` is
+  a `u32` below 4,194,304 and an arena has a page for each, so a read of the
+  tree needs no check. `ui/vulkan`, `ui/d3d12`, `ui/metal`, `ui/shell-web`,
+  `ui/examples/tasks` and `3d/ui` are on `unproved-condition = "deny"`.
+- The compiler of these branches is needed: `const` values, products of
+  bounded values, arrays, branches and counts are known to its proofs.
+- `ui/bench/cpu` measures `ui/core` without a GPU. Three things that made a
+  frame slower: a `requires` that is not proved, asked at each pixel (it is
+  computed in 128 bits); a method of a `shared class` that calls another of
+  its own, which takes the lock twice; and a large value given back by a
+  function that is not `@Inline`.
+
+### The joined speed work (31 Dec), `speed-joined`
+
+In `main`, with the task and lock work of `claude/project-thread-zihph5`. Lanes 1
+to 12 are in it; `SPEED-JOINED.md` has the figures, the suites and the failures
+that are open. A list is never null where it is read: whatever empties one must
+leave `empty_list()` (`emptyList()`), also after a runtime function that leaves
+null, as `dovy_rt_take_text` does.
+
+### Numbers and vectors (31 Dec), branch `lane1-numbers`
+
+In `main` through `speed-joined`. `LANE1-README.md` has the figures, the
+tests and what is left. `lower/nest.rs` and `lower/nest.dovy` prove the indices
+of short loops once, before the loop around them. The branch
+also repaired `carry_plan` in `affine.rs` (`carryPlan` in `affine.dovy`), which
+carried an element from turn to turn although the loop also wrote the list
+elsewhere and gave wrong results.
+
 ### Finishing 5.4 and 5.5 (31 December)
 
 Done, Dovy-AI: several GPUs in one program and replicas of a model on them;
@@ -5553,7 +5599,8 @@ Dovy-UI is on the branch `claude/ui-finish-mac`, not merged here: it is
 the program, and the checks a Mac can run. `hand-check.sh notch` passes there
 on a MacBook with a notch (AppKit puts the full-screen window below the
 housing, so the safe area is 0), and `sim-check.sh` in the iOS Simulator.
-`lane7-ui` (the text shaper and the renderers rewritten) is apart from both.
+`lane7-ui` (the text shaper and the renderers rewritten) and `lane9-ui-finish`
+are in `main`.
 
 Blocked, with what each needs:
 
@@ -6106,3 +6153,31 @@ project, under 90 forks, 90 watchers or 225 stars. Revisit then.
   each worker a network of its own, cuts it off and sets its clock wrong; the
   database's clock is the one that counts, equal between machines to a few
   milliseconds. Not done: ready-made operators.
+
+### Dovy-UI: Firefox, drags, memory, what needs a device (31 Dec 2026)
+
+- Branch `lane9-ui-finish`; the report is `LANE9-README.md`, the checks for a
+  Mac, phones and Windows are `ui/CHECK-ON-DEVICES.md`. 5.5 is at 98%.
+- **Firefox**: `DOVY_FIREFOX` names the browser, driven over WebDriver BiDi by
+  `tests/web/page.mjs`; `DOVY_WEB_REQUIRED=1` makes a missing browser a
+  failure. A WebGPU canvas must have the browser's preferred format: Firefox's
+  process dies on another. WebGPU needs a display (`xvfb-run`), not headless.
+- **Wine** aborts when `TMPDIR` is set (`env -u TMPDIR`). Under it a child
+  window gets no DXGI swapchain, so an embedded view reads its frames back.
+- **The Windows shell's fiber is pinned** to its thread: Win32 windows and OLE
+  belong to the thread that made them, and a fiber that moved lost messages.
+- **One Direct3D 12 device a process** (`common` in `ui/d3d12/src/gpu.dovy`):
+  a second one beside an open window hung Wine about once in four runs on a
+  busy machine (its OpenGL start-up and Mesa's swapchain thread wait for each
+  other in libxcb).
+- **Drags out**: `ui/shell-linux/src/dragout.dovy` (X11), `wldrop.dovy`
+  (Wayland), `ui/shell-windows/src/dnd.dovy` (OLE). On Wayland, `accept` must
+  be flushed before the button goes up.
+- **Code order**: `reach` lays functions out depth first from `main`, and the
+  ELF trace table has relative addresses, so that neither is touched at start.
+  Both compilers do it; `selfhost_llvm` compares them byte for byte.
+- **MSVC-linked programs from Linux** need the SDK's and the CRT's import
+  libraries (`DOVY_SYSROOT_WINDOWS_X64`); a patch reaches data through
+  `__imp_` pointers (`hot.rs`).
+- **Memory** is measured by `ui/targets/run.py` on a quiet machine with X11.
+- The CI job `ui` and the Firefox step have not run on GitHub yet.

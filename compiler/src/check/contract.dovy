@@ -10,7 +10,7 @@
 // crates/dovy_hir/src/check/contract.rs of the compiler written in Rust.
 
 import types.{Type, TypeKind, Bind, UNIT, NEVER, BOOL, STR, INT, intBits, intSigned}
-import hir.{RECEIVER_AT, Asks, Clause, ClauseName, ClauseSaid, Comparing, Linear, exact, small, constantSum, heldFields, typeLeast, typeMost}
+import hir.{RECEIVER_AT, Asks, Clause, ClauseName, ClauseSaid, Comparing, Exact, Linear, exact, small, constantSum, heldFields, typeLeast, typeMost}
 
 // The clauses a call must meet, settled where its statement stands: for
 // each parameter the temporary that holds its argument, and the argument,
@@ -78,7 +78,12 @@ value NamedRead(
     isRest: Bool = false,
     // The sum it divides, of the reads before it, and nothing of `local`.
     sum: Linear? = null,
-)
+    // Whether it is a count, or a count divided, which is never negative.
+    counts: Bool = false,
+) {
+    // The least and the greatest number it can be.
+    internal fun ends(): (Exact, Exact) = (if counts then exact(0) else typeLeast(ty), typeMost(ty))
+}
 
 fun comparisonOp(op: Comparing): Int = match op {
     Comparing.Less    -> B_LT
@@ -537,7 +542,7 @@ extend BodyCk {
         let x = body.exprs[root]
         var stmts: List<Stmt> = []
         for o in olds {
-            let of = NamedRead(namedParams()[o.name.param], o.name.path, o.name.asks, o.name.ty)
+            let of = NamedRead(namedParams()[o.name.param], o.name.path, o.name.asks, o.name.ty, counts = o.name.asks == Asks.Count)
             let read = readNamed([of], 0, x.start, x.end)
             stmts.add(Stmt(S_LET, o.local, read, -1))
         }
@@ -694,7 +699,7 @@ extend BodyCk {
             let n = c.named[k]
             let r = reads[k]
             let path = if r.whole then [] else n.path
-            divided.add(NamedRead(r.local, path, if r.whole then Asks.Itself else n.asks, n.ty, n.by, n.isRest))
+            divided.add(NamedRead(r.local, path, if r.whole then Asks.Itself else n.asks, n.ty, n.by, n.isRest, counts = n.asks == Asks.Count))
         }
         // The second place of each name is read by the first.
         if not c.sums.isEmpty and not reads.isEmpty {
@@ -770,7 +775,7 @@ extend BodyCk {
                 }
             }
         }
-        return shownNames(text, names, names.map { n -> NamedRead(tmp, n.path, n.asks, n.ty) }, start, end)
+        return shownNames(text, names, names.map { n -> NamedRead(tmp, n.path, n.asks, n.ty, counts = n.asks == Asks.Count) }, start, end)
     }
 
     internal fun shortName(f: Int): String {
@@ -916,8 +921,9 @@ extend BodyCk {
     fun isPlain(s: Linear): Bool = s.isConstant() or (s.coeffs == [1] and s.k == exact(0))
 
     // `a op b` in exact integers (32.1): as it stands when each side is a
-    // place or a constant of the same type, else by the sign of `a - b`,
-    // added up in two halves.
+    // place or a constant of the same type, with the constant on the side
+    // that has room for it when there are two places at most, else by the
+    // sign of `a - b`, added up in two halves.
     fun compareSums(
         op: Comparing,
         a: Linear,
@@ -941,10 +947,70 @@ extend BodyCk {
             }
         }
         // The clause was read with room for the difference.
-        let sum = exactSum(a.minus(b) ?? constantSum(exact(0)), reads, start, end)
+        let diff = a.minus(b) ?? constantSum(exact(0))
+        let test = compareMoved(op, diff, reads, start, end)
+        if test != null {
+            return test
+        }
+        let sum = exactSum(diff, reads, start, end)
         let sign = exactCall("__exactSign", [sum], start, end)
         let zero = clauseNumber(0, INT, start, end)
         return comparedBy(op, sign, zero, start, end)
+    }
+
+    // `diff op 0` for a place less another and a constant, as in `at + 8 <=
+    // xs.count`: `at <= xs.count - 8`, since a count less a constant above
+    // zero is an `Int`. Null when the constant may leave neither side one.
+    fun compareMoved(op: Comparing, diff: Linear, reads: List<NamedRead>, start: Int, end: Int): Int? {
+        var plus = -1
+        var minus = -1
+        for (i, p) in diff.places.indexed() {
+            if diff.coeffs[i] == 1 and plus < 0 {
+                plus = p
+            } else if diff.coeffs[i] == -1 and minus < 0 {
+                minus = p
+            } else {
+                return null
+            }
+        }
+        if (plus >= 0 and reads[plus].ty.kind != TypeKind.Int) or (minus >= 0 and reads[minus].ty.kind != TypeKind.Int) {
+            return null
+        }
+        let isInt = { n: Exact -> typeLeast(INT).atMost(n) and n.atMost(typeMost(INT)) }
+        let room = { p: Int, k: Exact ->
+            let (least, most) = if p < 0 then (exact(0), exact(0)) else reads[p].ends()
+            isInt(least) and isInt(most) and isInt(least.plus(k)) and isInt(most.plus(k))
+        }
+        // Both sides are read as an `Int`.
+        if not (room(plus, exact(0)) and room(minus, exact(0))) {
+            return null
+        }
+        let onRight = room(minus, diff.k.negated())
+        if not onRight and not room(plus, diff.k) {
+            return null
+        }
+        let left = movedSide(plus, if onRight then exact(0) else diff.k, reads, start, end)
+        let right = movedSide(minus, if onRight then diff.k.negated() else exact(0), reads, start, end)
+        return comparedBy(op, left, right, start, end)
+    }
+
+    // The place `p` and `k` as an `Int`, or `k` alone for no place.
+    fun movedSide(p: Int, k: Exact, reads: List<NamedRead>, start: Int, end: Int): Int {
+        let by = small(k) ?? 0
+        if p < 0 {
+            return clauseNumber(by, INT, start, end)
+        }
+        var read = readNamed(reads, p, start, end)
+        if reads[p].ty != INT {
+            let whole = alloc(E_BUILTIN, INT, start, end)
+            whole.a = BI_CONVERT
+            whole.items = [read]
+            read = body.exprs.count - 1
+        }
+        if by == 0 {
+            return read
+        }
+        return exactCall("__exactMoved", [read, clauseNumber(by, INT, start, end)], start, end)
     }
 
     // `of` in two halves, whatever its size.

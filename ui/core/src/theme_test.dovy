@@ -64,7 +64,7 @@ test "the theme is an ambient every component reads, and changing it restyles th
 fun Fragile(n: State<Int>) {
     Column {
         Text("header")
-        ErrorBoundary(fallback = { msg -> Text("could not show the total") }) {
+        ErrorBoundary(fallback = { _msg -> Text("could not show the total") }) {
             Text("before")
             let parts = [1, 2, 3]
             Text("total ${parts[n.value]}")

@@ -647,6 +647,16 @@ pub extern "C" fn dovy_rt_split_into(block: W, s: W, needle: W) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_str_ascii_state(s: W, which: i64) -> i64 {
+    if !(0..16).contains(&which) {
+        // Where a run of bytes ends (`String.__asciiState`).
+        let t = Str::at(s).bytes();
+        let from = (if which < 0 { -1 - which } else { which - 16 } as usize).min(t.len());
+        let inside = |b: &u8| match which {
+            0.. => (0x20..0x7F).contains(b),
+            _ => b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b),
+        };
+        return t[from..].iter().position(|b| !inside(b)).map_or(t.len(), |k| from + k) as i64;
+    }
     let first = if which == 0 { b'a' } else { b'A' };
     let (mut all, mut changes) = (0u64, 0u64);
     text::each_word(Str::at(s).bytes(), |_, w| {
@@ -786,6 +796,36 @@ pub extern "C" fn dovy_rt_append_text(at: W, s: W, from: i64, until: i64) {
         let to = core::ptr::from_mut(l) as usize + LIST_HEAD + l.len as usize;
         core::ptr::copy_nonoverlapping(part.as_ptr(), to as *mut u8, part.len());
         l.len += part.len() as u64;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_take_text(out: W, at: W) {
+    // SAFETY: the list's variable; its block, null when it never held a
+    // byte, has its length in its head.
+    unsafe {
+        let block = *(at as usize as *const W);
+        if block == 0 {
+            return dovy_rt_str_from_bytes(out, 0, 0);
+        }
+        dovy_rt_str_from_bytes(out, block + LIST_HEAD as W, list(block).len as i64);
+        dovy_rt_list_reserve(at, 1 << 63 | 1, 0, 0, 0);
+        list(*(at as usize as *const W)).len = 0;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_append_int(at: W, v: i64) {
+    let mut buf = [0u8; 21];
+    let from = text::decimal(v.unsigned_abs(), v < 0, &mut buf);
+    let digits = &buf[from..];
+    dovy_rt_list_reserve(at, 1 << 63 | 1, digits.len() as u64, 0, 0);
+    // SAFETY: the list's variable, whose block has the room.
+    unsafe {
+        let l = list(*(at as usize as *const W));
+        let to = core::ptr::from_mut(l) as usize + LIST_HEAD + l.len as usize;
+        core::ptr::copy_nonoverlapping(digits.as_ptr(), to as *mut u8, digits.len());
+        l.len += digits.len() as u64;
     }
 }
 

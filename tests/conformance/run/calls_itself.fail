@@ -1,0 +1,5 @@
+failure: index out of range
+  at at    calls_itself.dovy:67
+  at at    calls_itself.dovy:67
+  at at    calls_itself.dovy:67
+  at main  calls_itself.dovy:80

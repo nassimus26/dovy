@@ -30,6 +30,9 @@ pub value GeoPoint(pub lat: f64, pub lng: f64)
 // than `maxLng` the box crosses the 180th meridian.
 pub value GeoBox(pub minLat: f64, pub minLng: f64, pub maxLat: f64, pub maxLng: f64) {
     // Whether `p` is in the box or on its edge.
+    @NoSuspend
+    @NoAlloc
+    @NoFail
     pub fun contains(p: GeoPoint): Bool {
         if p.lat < minLat or p.lat > maxLat {
             return false
@@ -140,9 +143,14 @@ pub fun arcSine(x: f64): f64 {
     return arcTangent(x / (1.0 - x * x).sqrt())
 }
 
+@NoSuspend
+@NoAlloc
+@NoFail
 internal fun radians(d: f64): f64 = d * PI / 180.0
 
 // The great-circle distance between two points, in meters (haversine).
+@NoSuspend
+@NoAlloc
 pub fun distanceMeters(a: GeoPoint, b: GeoPoint): f64 {
     let dLat = radians(b.lat - a.lat)
     let dLng = radians(b.lng - a.lng)
@@ -184,6 +192,8 @@ pub fun boxAround(center: GeoPoint, meters: f64): GeoBox {
 
 // ------------------------------------------------------------- cell ids
 
+@NoSuspend
+@NoAlloc
 internal fun quantize(v: f64, low: f64, span: f64): Int {
     var q = floorOf((v - low) / span * f64(1 << BITS))
     if q < 0 {
@@ -195,6 +205,8 @@ internal fun quantize(v: f64, low: f64, span: f64): Int {
     return q
 }
 
+@NoSuspend
+@NoAlloc
 internal fun interleave(a: Int, b: Int): Int {
     var out = 0
     for i in 0..<BITS {
@@ -204,6 +216,8 @@ internal fun interleave(a: Int, b: Int): Int {
 }
 
 // The cell id of a point at the finest level.
+@NoSuspend
+@NoAlloc
 pub fun cellOf(p: GeoPoint): Int = interleave(quantize(p.lat, -90.0, 180.0), quantize(p.lng, -180.0, 360.0))
 
 // The key ranges, as cell ids from `low` to `high` excluded, covering the
@@ -249,19 +263,20 @@ internal fun coverBox(box: GeoBox): List<(Int, Int)> {
 
 // Whether `p` is inside the polygon `ring` (its corners in order), by
 // counting the crossings of a ray, in degrees as on a flat map.
+@NoSuspend
+@NoAlloc
+@NoFail
 pub fun insidePolygon(p: GeoPoint, ring: List<GeoPoint>): Bool {
     var inside = false
-    var j = ring.count - 1
-    for i in 0..<ring.count {
-        let a = ring[i]
-        let b = ring[j]
+    var b = ring.last ?? return false
+    for a in ring {
         if (a.lat > p.lat) != (b.lat > p.lat) {
             let x = (b.lng - a.lng) * (p.lat - a.lat) / (b.lat - a.lat) + a.lng
             if p.lng < x {
                 inside = not inside
             }
         }
-        j = i
+        b = a
     }
     return inside
 }

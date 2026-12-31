@@ -206,7 +206,7 @@ pub fun runnableSnippets(dir: String, cfg: PlaygroundConfig, report: Bool = fals
             } else if report and r.ok {
                 printError("$file\t$hash\t(prints nothing)")
             } else if report {
-                let first = r.error.split("\n")[0]
+                let first = r.error.split("\n").first ?? ""
                 printError("$file\t$hash\t$first")
             }
         }

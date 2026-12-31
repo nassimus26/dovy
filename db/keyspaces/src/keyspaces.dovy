@@ -208,6 +208,8 @@ pub value KeySpace(pub name: String, pub physical: String, pub ttl: Duration = 0
         return Ok(out)
     }
 
+    // Checked: the sum of the keys counted.
+    @Suppress("unproved-condition")
     pub fun count(kv: any Kv): Result<Int, DbError> {
         let low = dataKey("")
         var n = 0
@@ -291,7 +293,8 @@ pub value KeySpace(pub name: String, pub physical: String, pub ttl: Duration = 0
     }
 
     // Replace every value by what `change` gives (null removes it), each
-    // keeping the time it expires; how many changed.
+    // keeping the time it expires; how many changed. Checked: that sum.
+    @Suppress("unproved-condition")
     pub fun reshape(kv: any Kv, change: (String, JsonValue) -> JsonValue?): Result<Int, DbError> {
         var n = 0
         for (key, value) in scan(kv)? {
@@ -310,7 +313,4 @@ pub value KeySpace(pub name: String, pub physical: String, pub ttl: Duration = 0
 
 fun parsed(raw: Bytes): JsonValue = json.parse(raw.decodeUtf8() ?? "").ok() ?? JsonValue.Null
 
-fun expiryAfter(life: Duration): Int {
-    let now = __wallNanos()
-    return if life.nanos > 9223372036854775807 - now { 9223372036854775807 } else { now + life.nanos }
-}
+fun expiryAfter(life: Duration): Int = __wallNanos().saturatingAdd(life.nanos)
