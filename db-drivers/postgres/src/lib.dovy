@@ -1323,7 +1323,34 @@ fun applied(at: Config, dir: String): Result<Unit, DbError> {
 // A statement for a pooled connection, and where its answer goes. The
 // connection's own fiber gives back the place of a job that others share
 // its connection with, which has `asked`.
-value Job(statements: List<sql.Statement>, reply: Channel<Answer>, asked: Asked? = null)
+value Job(statements: List<sql.Statement>, reply: Reply, asked: Asked? = null)
+
+// Where the answer of one job is left for the fiber that asked: one object,
+// where a channel of one item is five. `put` keeps the first answer only;
+// `take` waits for it, and gives null once `close` was called with none.
+shared class Reply {
+    var answer: Answer? = null
+    var closed = false
+
+    internal fun put(a: Answer): Bool {
+        if closed or answer != null {
+            return false
+        }
+        answer = a
+        return true
+    }
+
+    internal fun take(): Answer? {
+        waitUntil { answer != null or closed }
+        let a = answer
+        answer = null
+        return a
+    }
+
+    internal fun close() {
+        closed = true
+    }
+}
 
 // What a statement on a pooled connection gave, whether the connection can
 // be used again, and whether a transaction is open on it.
@@ -1596,13 +1623,13 @@ pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Dura
                 Ok(n)  -> n
                 Err(e) -> return Answer(Err(e), false, false)
             }
-            let reply = Channel<Answer>(capacity = 1)
+            let reply = Reply()
             use asked = Asked(reply)
             if not lines.give(n, Job(statements, reply, asked)) {
                 slots.give(n, true)
                 continue
             }
-            let answer = reply.receive() ?? lostAnswer("the pool's connection stopped")
+            let answer = reply.take() ?? lostAnswer("the pool's connection stopped")
             if not answer.unsent {
                 return answer
             }
@@ -1680,7 +1707,7 @@ pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Dura
                         let out = c.pipeline(job.statements)
                         // A primary that became a standby.
                         let stale = settings.writable and (out.err()?.detail ?? "").contains("[25006]")
-                        job.reply.send(Answer(out, c.isOpen and not stale, c.inTransaction))
+                        _ = job.reply.put(Answer(out, c.isOpen and not stale, c.inTransaction))
                         if not c.isOpen or stale {
                             break
                         }
@@ -1702,11 +1729,11 @@ pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Dura
         if lines.isLost(n) {
             return lostAnswer("the connection was lost at a statement before this one")
         }
-        let reply = Channel<Answer>(capacity = 1)
+        let reply = Reply()
         use waiting = Waiting(self, n, reply, stops)
         lines.get(n).send(Job(statements, reply))
         waiting.sent = true
-        let answer = reply.receive() ?? lostAnswer("the pool's connection stopped")
+        let answer = reply.take() ?? lostAnswer("the pool's connection stopped")
         waiting.answered = true
         if not answer.alive {
             lines.lose(n)
@@ -1721,11 +1748,11 @@ pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Dura
 
     // Whether connection `n` gives the answer nobody waits for any more, in
     // time to be used again; `stops`: the server is asked to hurry.
-    internal fun settles(n: Int, reply: Channel<Answer>, stops: Bool): Bool {
+    internal fun settles(n: Int, reply: Reply, stops: Bool): Bool {
         if stops {
             _ = timeout(SETTLE) { stop(n) }
         }
-        return timeout(SETTLE) { reply.receive()?.alive ?? false } ?? false
+        return timeout(SETTLE) { reply.take()?.alive ?? false } ?? false
     }
 
     internal fun lose(n: Int) {
@@ -1761,7 +1788,7 @@ fun serve(c: Connection, n: Int, line: Channel<Job>, most: Int, places: Slots, a
             }
             places.give(n, not a.alive)
         }
-        _ = job.reply.trySend(a)
+        _ = job.reply.put(a)
     }
     while c.isOpen {
         var jobs = [line.receive() ?? break]
@@ -1847,7 +1874,7 @@ class Queueing(slots: Slots, own: Int, shared: Int) : Closeable {
 // the caller is cancelled, a statement not sent yet is not run.
 // `isOver` is no question to the channel: each use of one wakes the fiber
 // that waits at it, which would look for its answer for nothing.
-shared class Asked(reply: Channel<Answer>) : Closeable {
+shared class Asked(reply: Reply) : Closeable {
     var over = false
 
     internal fun isOver(): Bool = over
@@ -1862,7 +1889,7 @@ shared class Asked(reply: Channel<Answer>) : Closeable {
 // the server is asked to stop the statement and its answer is awaited, so
 // that the connection is ready for the next one; a connection that does not
 // answer is given up, which rolls its transaction back.
-class Waiting(pool: Pool, n: Int, reply: Channel<Answer>, stops: Bool) : Closeable {
+class Waiting(pool: Pool, n: Int, reply: Reply, stops: Bool) : Closeable {
     internal var sent = false
     internal var answered = false
 

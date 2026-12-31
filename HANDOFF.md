@@ -5592,6 +5592,20 @@ branch in any case: `carry_plan` in `affine.rs` (`carryPlan` in `affine.dovy`)
 carried an element from turn to turn although the loop also wrote the list
 elsewhere, which gave wrong results.
 
+### Tasks, channels, the scheduler and the web server (31 Dec), branch `lane11-tasks-web`
+
+Not merged into `main` or `speed-joined`. `LANE11-README.md` on the branch has
+what was joined (the runtime after 0.5.7, the web server, the scheduler part of
+the Dovy DB branch, builds at once with its test), the figures with C and Rust
+beside, the tests and what is left. One repair that `main` needs in any case:
+a program with other errors is still told what its tasks share through a field
+whose type is not written (`sharing::late`, `sharedLate`; it was why
+`shared_channel` lost two messages). Whoever takes the repair of small shared
+classes of one family (`8c36d7a`) needs the branch's version of `shortenLocks`
+in `compiler/src/mir/lockorder.dovy`: the first one did not compile. The `db/`
+changes of
+`after-057-dovy-db-one-row-writes` are left for lane 5.
+
 ## Deploying dovy.cc
 
 - **The `deploy-site` workflow is disabled (owner, 2026-12-22).** Its slow
