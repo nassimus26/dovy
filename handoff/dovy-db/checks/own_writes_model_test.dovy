@@ -1,0 +1,48 @@
+import math.{Random}
+import collections.{SortedMap}
+
+test "zz scans and peeks of a transaction against a model" {
+    let db = Database.open(place("zz-own")).must()
+    let r = Random(seed = 5)
+    var model = SortedMap<String, String>()
+    var looked = 0
+    for turn in 0..<60 {
+        let t = db.begin()
+        var mine = model
+        for step in 0..<150 {
+            let key = "k${r.below(4)}/${r.below(40)}"
+            let what = r.below(10)
+            if what < 4 {
+                t.put(k(key), k("$turn.$step")).must()
+                mine[key] = "$turn.$step"
+            } else if what < 6 {
+                t.delete(k(key)).must()
+                _ = mine.remove(key)
+            } else {
+                let low = "k${r.below(5)}/${r.below(40)}"
+                let to = "k${r.below(5)}/${r.below(40)}"
+                let high: String? = if r.below(4) == 0 { null } else { to }
+                var want = List<String>()
+                for (a, b) in mine {
+                    if a >= low and (high == null or a < high) {
+                        want.add("$a=$b")
+                    }
+                }
+                let got = t.scan(k(low), high?.bytes()).must().map({ e -> "${e.0.decodeUtf8()}=${e.1.decodeUtf8()}" })
+                assert got == want
+                let n = 1 + r.below(12)
+                let some = t.kvPeek(k(low), high?.bytes(), n).must().map({ e -> "${e.0.decodeUtf8()}=${e.1.decodeUtf8()}" })
+                assert some == want.take(n)
+                looked += 1
+            }
+        }
+        if r.below(4) == 0 {
+            t.rollback()
+        } else {
+            t.commit().must()
+            model = mine
+        }
+    }
+    print("looked $looked")
+    db.close()
+}

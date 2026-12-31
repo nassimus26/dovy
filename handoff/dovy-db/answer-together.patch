@@ -1,0 +1,23 @@
+From 21808daf4aaaa9d3bfb3a8d5b292b6e1f3ae6bee Mon Sep 17 00:00:00 2001
+From: Nassim MOUALEK <12020542+nassimus26@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 17:12:34 +0000
+Subject: [PATCH] Dovy-DB: answers that are ready together leave together [skip
+ ci]
+
+---
+ db/server/src/pgwire.dovy | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/db/server/src/pgwire.dovy b/db/server/src/pgwire.dovy
+index e175a3a4d..f36cf8461 100644
+--- a/db/server/src/pgwire.dovy
++++ b/db/server/src/pgwire.dovy
+@@ -312,7 +312,7 @@ internal class Wire(internal tcp: TcpStream) {
+         if s != null {
+             return s.write(b).ok() != null
+         }
+-        return tcp.write(b).ok() != null
++        return tcp.__answer(b).ok() != null
+     }
+ }
+ 
