@@ -2493,10 +2493,13 @@ fn explain_path(unit: &project::Unit) -> PathBuf {
 }
 
 /// Release builds go beside dev builds: `target/release` in a project,
-/// a `release` folder for a single file.
+/// `target/<target>/release` for another target, a `release` folder for a
+/// single file.
 fn release_paths(unit: &mut project::Unit) {
     let exe = unit.executable.file_name().map(PathBuf::from).unwrap_or_default();
-    if unit.out_dir.ends_with("target/dev") {
+    let crossed =
+        unit.out_dir.ends_with("dev") && unit.out_dir.ancestors().nth(2).is_some_and(|above| above.ends_with("target"));
+    if unit.out_dir.ends_with("target/dev") || crossed {
         unit.out_dir = unit.out_dir.with_file_name("release");
         unit.executable = unit.out_dir.join(exe);
     } else {

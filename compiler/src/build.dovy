@@ -1114,12 +1114,15 @@ fun linkOrExtension(request: BuildRequest, unit: BuildUnit, program: Program, ob
 }
 
 // Where release builds go beside dev builds (`release_paths`):
-// `target/release` in a project, a `release` folder for a single file.
+// `target/release` in a project, `target/<target>/release` for another
+// target, a `release` folder for a single file.
 fun releaseDir(outDir: String, release: Bool): String {
     if not release {
         return outDir
     }
-    if outDir.endsWith("target/dev") {
+    let above = parentOf(parentOf(outDir))
+    let crossed = outDir.endsWith("/dev") and (above == "target" or above.endsWith("/target"))
+    if outDir.endsWith("target/dev") or crossed {
         return outDir.__slice(0, outDir.byteCount - 3) + "release"
     }
     return fs.join(outDir, "release")

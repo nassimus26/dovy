@@ -284,13 +284,12 @@ extend Window {
             }
             C_SPINNER      -> {
                 // Twelve dots around a circle, the brightest turning.
-                let step = (clock / 83000000) % 12
                 let r = b.w / 2
                 let dot: f32 = max(f32(1.5), r * 0.16)
+                spinRuns.add(ops.count)
                 for i in 0..<12 {
                     let (dx, dy) = clockFace(i)
-                    let age = (step - i + 12) % 12
-                    let alpha = max(40, 255 - age * 18)
+                    let alpha = spinnerAlpha(clock, i)
                     let cx = b.x + r + dx * (r - dot)
                     let cy = b.y + r + dy * (r - dot)
                     ops.add(Op.Round(Rect(cx - dot, cy - dot, dot * 2, dot * 2), dot, Color(pal.accent.r, pal.accent.g, pal.accent.b, u8(alpha))))

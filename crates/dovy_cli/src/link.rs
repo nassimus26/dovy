@@ -198,7 +198,12 @@ pub fn combine(objects: &[&Path], output: &Path) -> Result<(), String> {
         return std::fs::write(parts_file(output), list)
             .map_err(|e| format!("cannot write {}: {e}", parts_file(output).display()));
     }
-    let mut cmd = if crate::targets::cross() {
+    let mut cmd = if crate::targets::ios(crate::targets::current()) {
+        // Mach-O, which `ld.lld` does not read: Xcode's own linker.
+        let mut c = crate::toolchain::current()?.linker();
+        c.arg("-nostdlib");
+        c
+    } else if crate::targets::cross() {
         // `lld` itself: it reads objects of every architecture.
         let lld = crate::toolchain::tool("ld.lld").ok_or("combining the objects of a mixed build needs `ld.lld`")?;
         Command::new(lld)

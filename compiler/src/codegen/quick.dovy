@@ -155,7 +155,7 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
         if (index > 0 or nativePrimary) and not functions.contains(true) {
             continue
         }
-        var flags = ["-target", triple, "-x", "ir", "-c", "-O0"]
+        var flags = ["-target", llvmTriple(triple), "-x", "ir", "-c", "-O0"]
         flags.addAll(cpu)
         // COFF objects carry the time they were written unless told not
         // to: leave it out, so that a build gives the same bytes each time.
@@ -309,7 +309,7 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
             let source = fs.join(dir, "tables$k.s")
             let object = fs.join(dir, "tables$k.$suffix")
             write(source, sink.text.build())?
-            var assemble = ["-target", triple, "-c"]
+            var assemble = ["-target", llvmTriple(triple), "-c"]
             if coff {
                 assemble.add("-mno-incremental-linker-compatible")
             }
@@ -359,7 +359,7 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
             }
         } else {
             write(tableSource, sink.text.build())?
-            var assemble = ["-target", triple, "-c"]
+            var assemble = ["-target", llvmTriple(triple), "-c"]
             if coff {
                 assemble.add("-mno-incremental-linker-compatible")
             }

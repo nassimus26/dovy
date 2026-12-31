@@ -95,6 +95,19 @@ pub fun cpuFlag(cpu: String?, triple: String): List<String> {
     return ["-mcpu=$cpu"]
 }
 
+// The triple as clang takes it: it refuses `ios-sim`, and takes iOS without
+// a version for iOS 7, so the oldest release Dovy links for is part of the
+// triple (`clangTriple`).
+pub fun llvmTriple(triple: String): String {
+    if triple.endsWith("apple-ios-sim") {
+        return "arm64-apple-ios16.0-simulator"
+    }
+    if triple.endsWith("apple-ios") {
+        return "arm64-apple-ios16.0"
+    }
+    return triple
+}
+
 // What clang defines for the target and `--cpu`: the instructions for
 // dot products of bytes (chapter 27.5). Nothing if clang cannot be asked.
 pub fun dotFeatures(cpu: String?, triple: String): DotFeatures {
@@ -103,7 +116,7 @@ pub fun dotFeatures(cpu: String?, triple: String): DotFeatures {
         return DotFeatures(false, false, false, named = cpu != null)
     }
     let windows = (os.env("OS") ?? "") == "Windows_NT"
-    var args = ["-target", triple, "-E", "-dM", "-x", "c"]
+    var args = ["-target", llvmTriple(triple), "-E", "-dM", "-x", "c"]
     args.addAll(cpuFlag(cpu, triple))
     args.add(if windows then "NUL" else "/dev/null")
     let text = os.run(clang, args).ok()?.stdout ?? ""
@@ -129,7 +142,7 @@ pub fun cpuFeatures(cpu: String?, triple: String): List<String> {
         return baseline
     }
     let windows = (os.env("OS") ?? "") == "Windows_NT"
-    var args = ["-target", triple, "-E", "-dM", "-x", "c"]
+    var args = ["-target", llvmTriple(triple), "-E", "-dM", "-x", "c"]
     args.addAll(cpuFlag(cpu, triple))
     args.add(if windows then "NUL" else "/dev/null")
     let text = os.run(clang, args).ok()?.stdout ?? ""
@@ -256,7 +269,7 @@ fun buildIn(program: Program, irText: String, triple: String, options: BuildOpti
         // it. A page is downloaded before it runs, so a release is
         // optimized for size first. The features are those every engine
         // has had since 2023: vectors and the memory copy.
-        runTool(clang, ["-target", triple, "-msimd128", "-mbulk-memory", "-mnontrapping-fptoint", "-x", "ir", "-c", if release then "-Oz" else "-O1", ll, "-o", obj])?
+        runTool(clang, ["-target", llvmTriple(triple), "-msimd128", "-mbulk-memory", "-mnontrapping-fptoint", "-x", "ir", "-c", if release then "-Oz" else "-O1", ll, "-o", obj])?
         return readBytes(obj)
     }
     // LLVM's C API when it is at hand, for what needs no optimization
@@ -271,7 +284,7 @@ fun buildIn(program: Program, irText: String, triple: String, options: BuildOpti
     // COFF objects carry the time they were written unless told not to:
     // leave it out, so that a build gives the same bytes each time.
     let stamp: List<String> = if triple.__find("windows", 0) >= 0 then ["-mno-incremental-linker-compatible"] else []
-    var optimize = ["-target", triple, "-x", "ir", "-S", opt]
+    var optimize = ["-target", llvmTriple(triple), "-x", "ir", "-S", opt]
     optimize.addAll(wholeFunctions(triple))
     optimize.addAll(movesKept(triple))
     if release {
@@ -406,7 +419,7 @@ internal fun inlined(irBytes: Int): List<String> = if irBytes < LARGE_IR then ["
 // The arguments of clang compiling IR `input` to `out`, an object or
 // assembly text, with the optimizer off (the IR is optimized already).
 internal fun codegenArgs(triple: String, opt: String, cpu: List<String>, stamp: List<String>, input: String, object: Bool, out: String): List<String> {
-    var args = ["-target", triple, "-x", "ir", if object then "-c" else "-S", opt]
+    var args = ["-target", llvmTriple(triple), "-x", "ir", if object then "-c" else "-S", opt]
     args.addAll(movesKept(triple))
     args.addAll(cpu)
     args.addAll(stamp)
@@ -416,7 +429,7 @@ internal fun codegenArgs(triple: String, opt: String, cpu: List<String>, stamp: 
 
 // The arguments of clang assembling `input` to the object `out`.
 internal fun assembleArgs(triple: String, stamp: List<String>, input: String, out: String): List<String> {
-    var args = ["-target", triple, "-c"]
+    var args = ["-target", llvmTriple(triple), "-c"]
     args.addAll(stamp)
     args.addAll([input, "-o", out])
     return args

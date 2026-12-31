@@ -5590,6 +5590,55 @@ branch in any case: `carry_plan` in `affine.rs` (`carryPlan` in `affine.dovy`)
 carried an element from turn to turn although the loop also wrote the list
 elsewhere, which gave wrong results.
 
+### Dovy-UI checked on a Mac (31 December, branch `claude/ui-finish-mac`)
+
+`lane9-ui-finish` with a macOS window that goes in and out of full screen from
+the program (`AppWindow.setFullScreen`). Merged into `candidate-0.5.7` on the
+owner's word (31 December); not yet on `main`.
+
+- `ui/shell-macos/hand-check.sh notch` passes on a MacBook Pro. AppKit puts the
+  full-screen window under the housing (949 of 982 points), so the safe area is
+  0, not the housing's 32: the script now accepts both, and asks for no
+  permission when `notch` is its only part.
+- `ui/shell-ios/sim-check.sh` passes in the iOS Simulator (iOS 27). The CLI
+  needs `DOVY_RUNTIME_TARGETS=aarch64-apple-ios-sim` and rustup's cargo in
+  `DOVY_RUNTIME_CARGO`.
+- `RELEASE=1 ui/shell-ios/sim-check.sh` and, on an Android 15 emulator,
+  `apk.sh -a arm64-v8a -r` then `emulator-check.sh` pass, on Vulkan and on the
+  CPU. Three faults of release builds were repaired for that: a project built
+  with `--release --target T` went to `target/T/dev/release` and goes to
+  `target/T/release`, where the scripts look (both compilers); clang refused
+  the triple `aarch64-apple-ios-sim` (both compilers); the objects of a larger
+  program for iOS were combined with `ld.lld`, which does not read Mach-O (the
+  Rust compiler). `dovy build --release --target ios-arm64` links; nothing was
+  signed or put on an iPhone.
+- `ui/shell-macos/check.sh` passes, 49 of 49 on Metal and on the CPU.
+- `dovyc` has no iOS toolchain: it asks for a sysroot instead of finding
+  Xcode's SDK, and given one its link misses `dovy_rt_main_closed`.
+- For Android on a Mac, `ld.lld` must be on the PATH or in `DOVY_LLD`.
+- Motion while the program is busy (`ui/core/src/stage.dovy`, package `ui`;
+  `ui/metal/src/standin.dovy`): after each frame with a fling or a spinner in
+  it the macOS shell keeps a shareable copy (`Window.hold`), and lends it to a
+  second fiber around everything that may call the program
+  (`AppWindow.lent`). That fiber draws only when the program is 1.5 frames
+  late, on the same CAMetalLayer, with a `Gpu` and `Renderer` of its own opened
+  then; `Stage.rejoin` takes the drawing back and `Window.rejoined` moves the
+  list on, the queued momentum events paying for what was already shown.
+  Check: `DOVY_CHECK_ONLY=gliding` in `ui/shell-macos/check`. AppKit gives
+  events to the main thread only, so a scroll begun while the program is busy
+  cannot start. Next: value animations, then iOS (same layer, same renderer),
+  Windows and Linux.
+- An autorelease pool belongs to its thread. `Objc.pool` now runs on the
+  runtime's dedicated thread, one at a time, when the fiber is not the main
+  thread's own: the Metal tests, which open pools in parallel fibers, crashed
+  in `objc_autoreleasePoolPop` on every run before. `openWindow` pins its
+  fiber to the main thread, as the Windows shell does.
+- With the screen locked the system gives an accessibility client the
+  application in place of its windows: that part of `check.sh` is skipped then.
+- Left on a Mac: `hand-check.sh input voiceover drag`, which needs the
+  Accessibility permission and nobody touching the machine for a minute; and
+  `device.sh`, which needs an iPhone, a team and its profiles.
+
 ## Deploying dovy.cc
 
 - **The `deploy-site` workflow is disabled (owner, 2026-12-22).** Its slow
