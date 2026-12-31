@@ -679,7 +679,11 @@ fn doubles_say_what_they_cannot_be() {
     let check = dovy(root, &["check"]);
     assert!(!check.status.success());
     assert!(stderr(&check).contains("`mock` makes a test double, and exists only in test code"), "{}", stderr(&check));
-    std::fs::write(root.join("src/main.dovy"), "trait Mailer {\n    fun send(to: String): Int\n}\n\nvalue Row(id: Int)\n\nfun main() {}\n").unwrap();
+    std::fs::write(
+        root.join("src/main.dovy"),
+        "trait Mailer {\n    fun send(to: String): Int\n}\n\nvalue Row(id: Int)\n\nfun main() {}\n",
+    )
+    .unwrap();
     let t = dovy(root, &["test"]);
     assert!(!t.status.success());
     let err = stderr(&t);

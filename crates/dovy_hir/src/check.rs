@@ -350,7 +350,10 @@ fn check_body(cx: &mut Cx, id: FuncId) {
                 template: cx.reflect.is_template(id),
                 exports: exports(cx, id),
                 word: cx.hir.inferred.get(&id).cloned(),
-                words: words.iter().map(|g| (*g, cx.hir.inferred.get(g).cloned(), flow::inferred::by_const(cx, *g))).collect(),
+                words: words
+                    .iter()
+                    .map(|g| (*g, cx.hir.inferred.get(g).cloned(), flow::inferred::by_const(cx, *g)))
+                    .collect(),
                 left: cx.callers.get(&id).cloned(),
                 diags,
                 warnings,
@@ -474,7 +477,8 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
     }
     for (g, want, by_const) in &c.words {
         // One that calls this one makes a cycle, which is checked afresh.
-        if *g != id && !flow::inferred::ready(cx, *g) || cx.hir.inferred.get(g) != want.as_ref()
+        if *g != id && !flow::inferred::ready(cx, *g)
+            || cx.hir.inferred.get(g) != want.as_ref()
             || flow::inferred::by_const(cx, *g) != *by_const
         {
             return false;
@@ -10624,7 +10628,9 @@ impl<'a> BodyCk<'a> {
             self.error_help(
                 range,
                 format!("no spy is generated for `{shown}`"),
-                format!("name one of its methods in the test, as in `s.calls({of}.method)`; a generic type has no spy yet"),
+                format!(
+                    "name one of its methods in the test, as in `s.calls({of}.method)`; a generic type has no spy yet"
+                ),
             );
             return self.error_expr(range);
         };

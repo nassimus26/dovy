@@ -1120,7 +1120,9 @@ fn read(
                             // let go of in place runs, they are asked.
                             let marked = *rt == RuntimeFn::ReleaseExact
                                 && matches!(args.first(), Some(Operand::Copy(p)) if f.marks.releases.iter().any(|(at, o, _)| *at == p.base && *o == p.offset));
-                            if marked || matches!(rt, RuntimeFn::Release | RuntimeFn::ReleaseInto | RuntimeFn::ReleaseDyn) {
+                            if marked
+                                || matches!(rt, RuntimeFn::Release | RuntimeFn::ReleaseInto | RuntimeFn::ReleaseDyn)
+                            {
                                 mine.extend(
                                     released((b, k), args)
                                         .into_iter()

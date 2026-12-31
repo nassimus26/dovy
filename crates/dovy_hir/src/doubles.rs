@@ -188,7 +188,8 @@ impl<'a> Index<'a> {
         let mut funs: HashMap<String, Vec<(usize, SyntaxNode)>> = HashMap::new();
         for (file, p) in files.iter().enumerate() {
             for d in p.tree().decls() {
-                let named = if d.kind() == LET_DECL { child(&d, BIND_PAT).and_then(|b| name_of(&b)) } else { name_of(&d) };
+                let named =
+                    if d.kind() == LET_DECL { child(&d, BIND_PAT).and_then(|b| name_of(&b)) } else { name_of(&d) };
                 let Some(name) = named else { continue };
                 match d.kind() {
                     TRAIT_DECL | CLASS_DECL | VALUE_DECL | ENUM_DECL => types.entry(name).or_default().push((file, d)),
@@ -219,7 +220,10 @@ impl<'a> Index<'a> {
                 && imports.iter().any(|i| {
                     i.ends_with(&format!("{p}.{name}"))
                         || i.split_once(&format!("{p}.{{")).is_some_and(|(_, names)| {
-                            names.trim_end_matches('}').split(',').any(|n| n == name || n.starts_with(&format!("{name}as")))
+                            names
+                                .trim_end_matches('}')
+                                .split(',')
+                                .any(|n| n == name || n.starts_with(&format!("{name}as")))
                         })
                 })
         };
@@ -517,7 +521,11 @@ pub(crate) fn with_doubles(files: &[Parse], packages: &[&str]) -> Option<(Vec<Pa
     let mut stubbed: HashSet<(usize, String)> = HashSet::new();
     for (file, parse) in files.iter().enumerate() {
         let text = parse.text();
-        if !(text.contains("mock<") || text.contains("stub(") || text.contains("spy(") || NAMING.iter().any(|n| text.contains(&format!(".{n}(")))) {
+        if !(text.contains("mock<")
+            || text.contains("stub(")
+            || text.contains("spy(")
+            || NAMING.iter().any(|n| text.contains(&format!(".{n}("))))
+        {
             continue;
         }
         for call in parse.syntax().descendants().filter(|n| n.kind() == CALL_EXPR) {
@@ -660,11 +668,15 @@ pub(crate) fn with_doubles(files: &[Parse], packages: &[&str]) -> Option<(Vec<Pa
             want(f, d, &tname);
             // In `assertCallOrder(...)`, the places of the calls.
             let ordered = mname == "calls"
-                && call.parent().filter(|p| p.kind() == ARG).and_then(|a| a.parent()).and_then(|l| l.parent()).is_some_and(
-                    |outer| {
-                        outer.kind() == CALL_EXPR && outer.children().next().is_some_and(|c| c.text() == "assertCallOrder")
-                    },
-                );
+                && call
+                    .parent()
+                    .filter(|p| p.kind() == ARG)
+                    .and_then(|a| a.parent())
+                    .and_then(|l| l.parent())
+                    .is_some_and(|outer| {
+                        outer.kind() == CALL_EXPR
+                            && outer.children().next().is_some_and(|c| c.text() == "assertCallOrder")
+                    });
             let shown = if ordered { "order" } else { mname.as_str() };
             // From the method's name to the end of the first argument,
             // and its comma.
@@ -764,7 +776,8 @@ fn blank_of(ix: &Index<'_>, file: usize, ty: &SyntaxNode, needs: &mut Vec<(usize
             format!("{{ {head}fail(\"a function of a mock's object was called\") }}")
         }
         ANY_TYPE | DYN_TYPE | SOME_TYPE | PATH_TYPE => {
-            let path = if ty.kind() == PATH_TYPE { Some(ty.clone()) } else { ty.children().find(|n| n.kind() == PATH_TYPE) };
+            let path =
+                if ty.kind() == PATH_TYPE { Some(ty.clone()) } else { ty.children().find(|n| n.kind() == PATH_TYPE) };
             if let Some((prefix, name, targs)) = path.as_ref().and_then(path_parts)
                 && let Some((f, d)) = ix.type_named(&name, file)
                 && (d.kind() == TRAIT_DECL || (d.kind() == CLASS_DECL && child(&d, TYPE_PARAMS).is_none()))
@@ -809,10 +822,7 @@ fn class_mock(
         let real = if m.property {
             format!("        if __s.core.spying {{\n            return self.__real_{n}\n        }}\n")
         } else {
-            format!(
-                "        if __s.core.spying {{\n            return self.__real_{n}({})\n        }}\n",
-                passed(m)
-            )
+            format!("        if __s.core.spying {{\n            return self.__real_{n}({})\n        }}\n", passed(m))
         };
         body.push_str(&format!(
             "    fun __dbl_{n}({}): {} {{\n        let __s = __state()\n        let __c = {record}({})\n        let __f = __s.d_{n}.enter(__c, \"$__c\")\n        if __f != null {{\n            return __f(__c)\n        }}\n{}    }}\n",
@@ -830,7 +840,9 @@ fn class_mock(
             if f.children_with_tokens().any(|e| e.kind() == EQ) {
                 continue;
             }
-            let (Some(fname), Some(ty)) = (name_of(&f), f.children().find(|n| is_type_node(n.kind()))) else { continue };
+            let (Some(fname), Some(ty)) = (name_of(&f), f.children().find(|n| is_type_node(n.kind()))) else {
+                continue;
+            };
             blanks.push(format!("{fname} = {}", blank_of(ix, t.file, &ty, needs)));
         }
     }
@@ -867,7 +879,9 @@ fn stub_of(decl: &SyntaxNode, name: &str) -> Result<String, String> {
     let m = &found[0];
     let tys: Vec<String> = m.params.iter().map(|p| p.ty.clone()).collect();
     if m.params.iter().any(|p| p.mode != Mode::Plain) {
-        return Err(format!("`{name}` takes an `inout`, lazy or variadic parameter, and a stub of one is not compiled yet"));
+        return Err(format!(
+            "`{name}` takes an `inout`, lazy or variadic parameter, and a stub of one is not compiled yet"
+        ));
     }
     let fty = format!("shared ({}) -> {}", tys.join(", "), m.ret);
     let names: Vec<&str> = m.params.iter().map(|p| p.name.as_str()).collect();
@@ -887,14 +901,7 @@ fn member_of_fun(decl: &SyntaxNode) -> Option<Member> {
         None if child(decl, FUN_BODY).is_some_and(|b| b.children_with_tokens().any(|e| e.kind() == EQ)) => return None,
         None => "Unit".to_string(),
     };
-    Some(Member {
-        name,
-        modifiers: String::new(),
-        params: params_of(decl),
-        ret,
-        property: false,
-        default: true,
-    })
+    Some(Member { name, modifiers: String::new(), params: params_of(decl), ret, property: false, default: true })
 }
 
 /// Makes the functions that have a double ask for it first, once every
@@ -963,7 +970,10 @@ pub(crate) fn redirect(cx: &mut Cx) {
         let args = passed(&m);
         let (text, kind) = if property {
             (
-                format!("class __Doubled {{\n    get {name}: {} = if {cond} {{ {double}() }} else {{ {real} }}\n}}\n", m.ret),
+                format!(
+                    "class __Doubled {{\n    get {name}: {} = if {cond} {{ {double}() }} else {{ {real} }}\n}}\n",
+                    m.ret
+                ),
                 PROPERTY,
             )
         } else {
