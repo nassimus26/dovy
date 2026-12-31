@@ -122,7 +122,7 @@ internal value FormReading<T>(
 )
 
 // `tags` of `tags[2]`: a list changes as a whole.
-fun plainPath(path: String): String = path.split("[")[0]
+fun plainPath(path: String): String = path.split("[").first ?? path
 
 // What the field `path`, or the one it is inside, was given.
 fun markAt<T>(r: FormReading<T>, path: String): Int? {
@@ -161,12 +161,12 @@ fun after(path: String, start: String): String = path.split(start).drop(1).join(
 // The text of the field `path` of `x`; of `x` for "".
 internal fun fieldText<T>(x: T, path: String): String {
     comptime if T.kind == Value or T.kind == Class {
-        let top = topOf(path)
+        let _top = topOf(path)
         comptime for f in T.fields {
-            if f.name == top {
-                return if path == top then "${x.get(f)}" else fieldText<f.type>(
+            if f.name == _top {
+                return if path == _top then "${x.get(f)}" else fieldText<f.type>(
                     x.get(f),
-                    after(path, "$top."),
+                    after(path, "$_top."),
                 )
             }
         }

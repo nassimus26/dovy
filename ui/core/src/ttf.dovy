@@ -9,34 +9,52 @@
 // number is read as the file stores it, so a font gives the same glyphs
 // and advances on every machine.
 
+// The numbers a font file holds.
+type U16 = Int where it in 0..65535
+type I16 = Int where it in -32768..32767
+type U32 = Int where it in 0..4294967295
+
+// Where a table starts in the file, -1 when the font has none.
+type Table = Int where it in -1..4294967295
+
+// Where a part of a table is: a few offsets after its start. Far below
+// where a sum could overflow, and `Font.u16` checks that it is in the file.
+type Spot = Int where it in -1..1099511627776
+
+// The bytes of a value record: two for each bit of its format.
+type ValueSize = Int where it in 0..32
+
+// Where a subtable of a lookup starts.
+type Subtable = Int where it in -1..68719476736
+
 /// A point of a glyph's outline, in font units; `on` is false for the
 /// control point of a quadratic curve.
 pub value OutlinePoint(x: Int, y: Int, on: Bool) {}
 
 /// A TrueType font read from its file.
 pub shared class Font(pub name: String, data: Bytes) {
-    var upem: Int = 1000
-    var asc: Int = 800
-    var desc: Int = -200
-    var gap: Int = 0
-    var glyphCount: Int = 0
+    var upem: U16 = 1000
+    var asc: I16 = 800
+    var desc: I16 = -200
+    var gap: I16 = 0
+    var glyphCount: U16 = 0
     var longLoca: Bool = false
-    var hmetricCount: Int = 0
-    var hmtx: Int = -1
-    var loca: Int = -1
-    var glyf: Int = -1
-    var gpos: Int = -1
-    var gsub: Int = -1
+    var hmetricCount: U16 = 0
+    var hmtx: Table = -1
+    var loca: Table = -1
+    var glyf: Table = -1
+    var gpos: Table = -1
+    var gsub: Table = -1
     // GSUB's lookups by feature tag, and substitutions already looked up.
-    var featureLookups: Map<Int, List<Int>> = [:]
+    var featureLookups: Map<Int, List<U16>> = [:]
     var singleCache: Map<Int, Int> = [:]
-    var kernTable: Int = -1
+    var kernTable: Table = -1
     var cmap: Map<Int, Int> = [:]
     // The pair-adjustment subtables of GPOS's `kern` feature, by offset.
-    var pairTables: List<Int> = []
+    var pairTables: List<Subtable> = []
     var pairCache: Map<Int, Int> = [:]
     // GPOS's mark-attachment subtables (`mark`, `mkmk`) as (kind, offset).
-    var markTables: List<(Int, Int)>? = null
+    var markTables: List<(Int, Subtable)>? = null
     var ok: Bool = false
 
     /// The font in `file`, or null when it is not a TrueType font this
@@ -54,7 +72,7 @@ pub shared class Font(pub name: String, data: Bytes) {
             return
         }
         // A collection (`ttcf`: Menlo.ttc) holds several fonts: the first.
-        let start = if u32(0) == 0x74746366 then u32(12) else 0
+        let start: Table = if u32(0) == 0x74746366 then u32(12) else 0
         if start + 12 > data.count {
             return
         }
@@ -63,10 +81,10 @@ pub shared class Font(pub name: String, data: Bytes) {
             return
         }
         let tables = u16(start + 4)
-        var head = -1
-        var hhea = -1
-        var maxp = -1
-        var cmapAt = -1
+        var head: Table = -1
+        var hhea: Table = -1
+        var maxp: Table = -1
+        var cmapAt: Table = -1
         for i in 0..<tables {
             let rec = start + 12 + i * 16
             if rec + 16 > data.count {
@@ -136,16 +154,27 @@ pub shared class Font(pub name: String, data: Bytes) {
     pub get descender: Int = desc
     pub get lineGap: Int = gap
 
-    fun u16(at: Int): Int = data.readU16(at, bigEndian = true)
+    // The numbers at `at`, which fail outside the file. What two or four
+    // bytes can hold is checked here, once for all: `Bytes` does not say it.
+    @Suppress("unproved-condition")
+    @NoAlloc
+    @NoSuspend
+    fun u16(at: Int): U16 = data.readU16(at, bigEndian = true)
 
-    fun i16(at: Int): Int = data.readI16(at, bigEndian = true)
+    @Suppress("unproved-condition")
+    @NoAlloc
+    @NoSuspend
+    fun i16(at: Int): I16 = data.readI16(at, bigEndian = true)
 
-    fun u32(at: Int): Int = data.readU32(at, bigEndian = true)
+    @Suppress("unproved-condition")
+    @NoAlloc
+    @NoSuspend
+    fun u32(at: Int): U32 = data.readU32(at, bigEndian = true)
 
     // The Unicode subtable, format 12 preferred over format 4.
-    fun readCmap(at: Int) {
+    fun readCmap(at: Table) {
         let n = u16(at + 2)
-        var best = -1
+        var best: Spot = -1
         var bestFormat = 0
         for i in 0..<n {
             let rec = at + 4 + i * 8
@@ -217,31 +246,38 @@ pub shared class Font(pub name: String, data: Bytes) {
 
     /// The advance of glyph `g`, in font units.
     pub fun advance(g: Int): Int {
-        let i = min(g, hmetricCount - 1)
-        return u16(hmtx + i * 4)
+        let count = hmetricCount
+        let i = min(g, count - 1)
+        let table = hmtx
+        return u16(table + i * 4)
     }
 
     /// The left side bearing of glyph `g`, in font units.
     pub fun leftBearing(g: Int): Int {
-        if g < hmetricCount {
-            return i16(hmtx + g * 4 + 2)
+        let count = hmetricCount
+        let table = hmtx
+        if g < count {
+            return i16(table + g * 4 + 2)
         }
-        return i16(hmtx + hmetricCount * 4 + (g - hmetricCount) * 2)
+        return i16(table + count * 4 + (g - count) * 2)
     }
 
     // Where glyph `g`'s outline is in `glyf`, and its length.
-    fun glyphRange(g: Int): (Int, Int) {
-        if g < 0 or g >= glyphCount {
+    fun glyphRange(g: Int): (Spot, Int) {
+        let count = glyphCount
+        if g < 0 or g >= count {
             return (0, 0)
         }
+        let table = loca
+        let outlines = glyf
         if longLoca {
-            let a = u32(loca + g * 4)
-            let b = u32(loca + g * 4 + 4)
-            return (glyf + a, b - a)
+            let a = u32(table + g * 4)
+            let b = u32(table + g * 4 + 4)
+            return (outlines + a, b - a)
         }
-        let a = u16(loca + g * 2) * 2
-        let b = u16(loca + g * 2 + 2) * 2
-        return (glyf + a, b - a)
+        let a = u16(table + g * 2)
+        let b = u16(table + g * 2 + 2)
+        return (outlines + a * 2, b * 2 - a * 2)
     }
 
     /// The contours of glyph `g`, each a closed list of points in font
@@ -333,8 +369,8 @@ pub shared class Font(pub name: String, data: Bytes) {
     }
 
     fun simpleOutline(
-        at: Int,
-        contours: Int,
+        at: Spot,
+        contours: I16,
         dx: Int,
         dy: Int,
         a: Int,
@@ -343,14 +379,12 @@ pub shared class Font(pub name: String, data: Bytes) {
         d: Int,
         out: inout List<List<OutlinePoint>>,
     ) {
-        var ends: List<Int> = []
+        var ends: List<U16> = []
         for i in 0..<contours {
             ends.add(u16(at + 10 + i * 2))
         }
-        if ends.isEmpty {
-            return
-        }
-        let points = ends[ends.count - 1] + 1
+        let last = ends.last ?? return
+        let points = last + 1
         let instr = at + 10 + contours * 2
         var p = instr + 2 + u16(instr)
         var flags: List<Int> = []
@@ -415,9 +449,10 @@ pub shared class Font(pub name: String, data: Bytes) {
     // The pair-adjustment subtables of the `kern` feature (or of every
     // lookup of type 2 when the font names no such feature).
     fun readGpos() {
-        let features = gpos + u16(gpos + 6)
-        let lookups = gpos + u16(gpos + 8)
-        var wanted: List<Int> = []
+        let table = gpos
+        let features = table + u16(table + 6)
+        let lookups = table + u16(table + 8)
+        var wanted: List<U16> = []
         let nf = u16(features)
         for i in 0..<nf {
             let rec = features + 2 + i * 6
@@ -447,7 +482,7 @@ pub shared class Font(pub name: String, data: Bytes) {
             let kind = u16(lk)
             let subs = u16(lk + 4)
             for s in 0..<subs {
-                var sub = lk + u16(lk + 6 + s * 2)
+                var sub: Subtable = lk + u16(lk + 6 + s * 2)
                 var subKind = kind
                 if kind == 9 {
                     subKind = u16(sub + 2)
@@ -462,14 +497,15 @@ pub shared class Font(pub name: String, data: Bytes) {
 
     // The lookups of GSUB's feature `tag`, in lookup order, from every
     // script: a lookup only covers its own script's glyphs.
-    fun lookupsOf(tag: Int): List<Int> {
+    fun lookupsOf(tag: Int): List<U16> {
         let known = featureLookups[tag]
         if known != null {
             return known
         }
-        var out: List<Int> = []
-        if gsub >= 0 {
-            let features = gsub + u16(gsub + 6)
+        var out: List<U16> = []
+        let table = gsub
+        if table >= 0 {
+            let features = table + u16(table + 6)
             for i in 0..<u16(features) {
                 let rec = features + 2 + i * 6
                 if u32(rec) == tag {
@@ -490,16 +526,17 @@ pub shared class Font(pub name: String, data: Bytes) {
 
     // The subtables of GSUB lookup `l` of `kind`, extension lookups (type
     // 7) opened.
-    fun subtablesOf(l: Int, kind: Int): List<Int> {
-        let lookups = gsub + u16(gsub + 8)
+    fun subtablesOf(l: U16, kind: Int): List<Subtable> {
+        let table = gsub
+        let lookups = table + u16(table + 8)
         if l >= u16(lookups) {
             return []
         }
         let lk = lookups + u16(lookups + 2 + l * 2)
         let lkKind = u16(lk)
-        var out: List<Int> = []
+        var out: List<Subtable> = []
         for s in 0..<u16(lk + 4) {
-            var sub = lk + u16(lk + 6 + s * 2)
+            var sub: Subtable = lk + u16(lk + 6 + s * 2)
             var subKind = lkKind
             if lkKind == 7 {
                 subKind = u16(sub + 2)
@@ -578,14 +615,16 @@ pub shared class Font(pub name: String, data: Bytes) {
     }
 
     // The index of glyph `g` in a coverage table, or -1.
-    fun coverage(at: Int, g: Int): Int {
+    fun coverage(at: Spot, g: Int): Int
+        ensures result >= -1 and result <= 200000
+    {
         let format = u16(at)
         let n = u16(at + 2)
         var lo = 0
         var hi = n - 1
         if format == 1 {
             while lo <= hi {
-                let mid = (lo + hi) / 2
+                let mid = lo + (hi - lo) / 2
                 let v = u16(at + 4 + mid * 2)
                 if v == g {
                     return mid
@@ -599,7 +638,7 @@ pub shared class Font(pub name: String, data: Bytes) {
             return -1
         }
         while lo <= hi {
-            let mid = (lo + hi) / 2
+            let mid = lo + (hi - lo) / 2
             let rec = at + 4 + mid * 6
             let start = u16(rec)
             let end = u16(rec + 2)
@@ -615,7 +654,7 @@ pub shared class Font(pub name: String, data: Bytes) {
     }
 
     // The class of glyph `g` in a class definition table.
-    fun classOf(at: Int, g: Int): Int {
+    fun classOf(at: Spot, g: Int): U16 {
         let format = u16(at)
         if format == 1 {
             let first = u16(at + 2)
@@ -629,7 +668,7 @@ pub shared class Font(pub name: String, data: Bytes) {
         var lo = 0
         var hi = n - 1
         while lo <= hi {
-            let mid = (lo + hi) / 2
+            let mid = lo + (hi - lo) / 2
             let rec = at + 4 + mid * 6
             let start = u16(rec)
             let end = u16(rec + 2)
@@ -645,17 +684,19 @@ pub shared class Font(pub name: String, data: Bytes) {
     }
 
     // The size of a value record of `format`, and the x advance in it.
-    fun valueSize(format: Int): Int {
+    fun valueSize(format: U16): ValueSize {
         var n = 0
-        var f = format
-        while f != 0 {
-            n += f & 1
-            f = f >> 1
+        for bit in 0..<16 {
+            let rest = format >> bit
+            if rest == 0 {
+                break
+            }
+            n += (rest & 1) * 2
         }
-        return n * 2
+        return min(n, 32)
     }
 
-    fun xAdvance(at: Int, format: Int): Int {
+    fun xAdvance(at: Int, format: U16): Int {
         if format & 4 == 0 {
             return 0
         }
@@ -671,14 +712,15 @@ pub shared class Font(pub name: String, data: Bytes) {
 
     // The subtables of GPOS's `mark` and `mkmk` lookups that attach
     // marks (types 4, 5 and 6, extensions opened), in lookup order.
-    fun readMarkTables(): List<(Int, Int)> {
-        var out: List<(Int, Int)> = []
+    fun readMarkTables(): List<(Int, Subtable)> {
+        var out: List<(Int, Subtable)> = []
         if gpos < 0 {
             return out
         }
-        let features = gpos + u16(gpos + 6)
-        let lookups = gpos + u16(gpos + 8)
-        var wanted: List<Int> = []
+        let table = gpos
+        let features = table + u16(table + 6)
+        let lookups = table + u16(table + 8)
+        var wanted: List<U16> = []
         for i in 0..<u16(features) {
             let rec = features + 2 + i * 6
             let tag = u32(rec)
@@ -700,7 +742,7 @@ pub shared class Font(pub name: String, data: Bytes) {
             let lk = lookups + u16(lookups + 2 + l * 2)
             let kind = u16(lk)
             for k in 0..<u16(lk + 4) {
-                var sub = lk + u16(lk + 6 + k * 2)
+                var sub: Subtable = lk + u16(lk + 6 + k * 2)
                 var subKind = kind
                 if kind == 9 {
                     subKind = u16(sub + 2)
@@ -715,7 +757,7 @@ pub shared class Font(pub name: String, data: Bytes) {
     }
 
     // The point of an anchor table.
-    fun anchor(at: Int): (Int, Int) = (i16(at + 2), i16(at + 4))
+    fun anchor(at: Spot): (I16, I16) = (i16(at + 2), i16(at + 4))
 
     /// Where mark glyph `mark` goes on the glyph it attaches to, as the
     /// offset (font units, y up) from that glyph's origin to the mark's:
@@ -798,7 +840,7 @@ pub shared class Font(pub name: String, data: Bytes) {
         return v
     }
 
-    fun pairAdjust(t: Int, left: Int, right: Int): Int? {
+    fun pairAdjust(t: Subtable, left: Int, right: Int): Int? {
         let format = u16(t)
         let cov = coverage(t + u16(t + 2), left)
         if cov < 0 {
@@ -815,7 +857,7 @@ pub shared class Font(pub name: String, data: Bytes) {
             var lo = 0
             var hi = n - 1
             while lo <= hi {
-                let mid = (lo + hi) / 2
+                let mid = lo + (hi - lo) / 2
                 let at = set + 2 + mid * rec
                 let g = u16(at)
                 if g == right {
@@ -845,8 +887,9 @@ pub shared class Font(pub name: String, data: Bytes) {
 
     // The `kern` table's first format-0 subtable.
     fun oldKern(left: Int, right: Int): Int {
-        let n = u16(kernTable + 2)
-        var sub = kernTable + 4
+        let table = kernTable
+        let n = u16(table + 2)
+        var sub = table + 4
         for _ in 0..<n {
             let len = u16(sub + 2)
             let coverageBits = u16(sub + 4)
@@ -856,7 +899,7 @@ pub shared class Font(pub name: String, data: Bytes) {
                 var hi = pairs - 1
                 let key = left * 65536 + right
                 while lo <= hi {
-                    let mid = (lo + hi) / 2
+                    let mid = lo + (hi - lo) / 2
                     let at = sub + 14 + mid * 6
                     let k = u32(at)
                     if k == key {

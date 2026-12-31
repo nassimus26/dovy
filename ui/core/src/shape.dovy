@@ -444,7 +444,7 @@ internal fun shape(text: String, weight: Weight): List<Shaped> {
     // (in ems, since faces differ in units).
     var kerns: List<Int> = []
     var pens: List<f64> = []
-    for k in 0..<nc {
+    for _k in 0..<nc {
         kerns.add(0)
         pens.add(0)
     }

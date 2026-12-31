@@ -4,6 +4,9 @@
 // Lengths, sizes and boxes. Layout runs in density-independent `dp`,
 // as `f32` (30.4).
 
+/// How many floats a record of a GPU buffer has.
+pub type FloatCount = Int where it in 1..1024
+
 /// A length in density-independent pixels.
 pub value Dp(v: f32) : Add<Dp, Dp>, Sub<Dp, Dp> {
     pub fun add(other: Dp): Dp = Dp(v + other.v)

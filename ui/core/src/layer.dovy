@@ -144,28 +144,27 @@ extend Window {
     ): ScrollDamage? {
         // The containers in both frames, at the same place, the one with
         // the most content first; the first whose content moved.
-        var pairs: List<(Int, Int)> = []
-        for (i, run) in runs.indexed() {
+        var pairs: List<(ScrollRun, ScrollRun)> = []
+        for run in runs {
             if run.first < 0 or run.end >= ops.count or run.end >= keys.count {
                 continue
             }
-            for (j, old) in oldRuns.indexed() {
+            for old in oldRuns {
                 if old.end < oldOps.count and old.end < oldKeys.count and old.element == run.element and rectKey(old.clip) == rectKey(run.clip) {
-                    pairs.add((i, j))
+                    pairs.add((run, old))
                     break
                 }
             }
         }
-        pairs.sortBy { p -> runs[p.0].first - runs[p.0].end }
-        var found: ((Int, Int), (f32, f32))? = null
+        pairs.sortBy { p -> p.0.first - p.0.end }
+        var found: ((ScrollRun, ScrollRun), (f32, f32))? = null
         for p in pairs {
-            let mv = moveOf(oldOps, oldRuns[p.1], ops, runs[p.0]) ?? continue
+            let mv = moveOf(oldOps, p.1, ops, p.0) ?? continue
             found = (p, mv)
             break
         }
         let f = found ?? return null
-        let run = runs[f.0.0]
-        let old = oldRuns[f.0.1]
+        let (run, old) = f.0
         let m = f.1
         let area = run.clip
         // Whole pixels only: moved pixels are then the pixels drawing the
@@ -236,7 +235,7 @@ extend Window {
                 restKeys.add(keys[i])
             }
         }
-        damage = joined(damage, damageBetween(restOld, restOldKeys, rest, restKeys))
+        damage = joined(damage, damageBetween(KeyedOps(restOld, restOldKeys), KeyedOps(rest, restKeys)))
         for (list, cut) in [(oldOps, old), (ops, run)] {
             for (i, op) in list.indexed() {
                 if i >= cut.first and i <= cut.end {

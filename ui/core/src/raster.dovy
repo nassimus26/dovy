@@ -112,19 +112,21 @@ pub class Path() {
     /// The same contour in reverse, so that it cuts a hole in what it is
     /// inside of (for rings and outlines).
     pub fun roundRectHole(x: f64, y: f64, w: f64, h: f64, radius: f64) {
-        let before = lines.count
+        var i = lines.count
         roundRect(x, y, w, h, radius)
-        // Reverse the lines just added.
-        var i = before
-        while i < lines.count {
-            let ax = lines[i]
-            let ay = lines[i + 1]
-            lines[i] = lines[i + 2]
-            lines[i + 1] = lines[i + 3]
-            lines[i + 2] = ax
-            lines[i + 3] = ay
+        // Reverse the lines just added, in the list itself: no copy.
+        var ls = lines
+        lines = []
+        while ls.count - i >= 4 {
+            let ax = ls[i]
+            let ay = ls[i + 1]
+            ls[i] = ls[i + 2]
+            ls[i + 1] = ls[i + 3]
+            ls[i + 2] = ax
+            ls[i + 3] = ay
             i += 4
         }
+        lines = ls
     }
 
     /// A circle, as a rounded square.
@@ -168,17 +170,18 @@ pub class Path() {
         }
         let ox = f64(left)
         let oy = f64(top)
+        let ls = lines
         var i = 0
-        while i < lines.count {
+        while ls.count - i >= 4 {
             addClipped(
                 &acc,
                 stride,
                 w,
                 h,
-                lines[i] - ox,
-                lines[i + 1] - oy,
-                lines[i + 2] - ox,
-                lines[i + 3] - oy,
+                ls[i] - ox,
+                ls[i + 1] - oy,
+                ls[i + 2] - ox,
+                ls[i + 3] - oy,
             )
             i += 4
         }
