@@ -63,7 +63,7 @@ internal fun decodeCommit(data: Bytes): Commit? {
     let wall = r.fixed(8)
     let n = r.varint()
     var changes = List<Change>()
-    for i in 0..<n {
+    for _ in 0..<n {
         let kind = r.fixed(1)
         let key = r.take(r.varint())
         let value: Bytes? = if kind == 1 { r.take(r.varint()) } else { null }
@@ -86,19 +86,23 @@ internal fun segmentName(dir: String, n: Int): String {
 // What a segment holds: the records written whole, the bytes they take
 // from the start, and the segment's size. `whole < size` means the last
 // write was torn, or the bytes after `whole` were damaged.
-internal value SegmentScan(internal records: List<Bytes>, internal whole: Int, internal size: Int, internal offsets: List<Int> = [])
+internal value SegmentScan(internal placed: List<PlacedRecord>, internal whole: Int, internal size: Int) {
+    internal get records: List<Bytes> = placed.map { it.bytes }
+}
+
+// A record as written, and the byte of its segment it begins at.
+internal value PlacedRecord(internal bytes: Bytes, internal at: Int)
 
 internal fun scanSegment(path: String): Result<SegmentScan, IoError> {
     let data = fs.readBytes(path)?
-    var out = List<Bytes>()
-    var offsets = List<Int>()
+    var out = List<PlacedRecord>()
     var at = 0
     while at + 8 <= data.count {
         let length = fixedAt(data, at, 4)
         let sum = fixedAt(data, at + 4, 4)
         if length == 0 and sum == 0 {
             if zerosFrom(data, at) {
-                return Ok(SegmentScan(out, at, at, offsets))
+                return Ok(SegmentScan(out, at, at))
             }
             break
         }
@@ -109,11 +113,10 @@ internal fun scanSegment(path: String): Result<SegmentScan, IoError> {
         if crc32c(record) != sum {
             break
         }
-        out.add(record)
-        offsets.add(at)
+        out.add(PlacedRecord(record, at))
         at += 8 + length
     }
-    return Ok(SegmentScan(out, at, data.count, offsets))
+    return Ok(SegmentScan(out, at, data.count))
 }
 
 // Whether every byte of `data` from `at` on is zero: the padding a direct

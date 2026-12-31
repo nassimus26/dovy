@@ -9,26 +9,32 @@
 // The CRC-32C of `data`, continuing from `seed`.
 pub fun crc32c(data: Bytes, seed: Int = 0): Int = data.crc32c(seed)
 
-internal fun putVarint(out: ByteBuffer, v: Int) {
+// What a variable-length integer holds: a length, a count, an id.
+pub type Natural = Int where it >= 0
+
+// How many bytes a fixed-width integer takes.
+pub type Width = Int where it in 1..8
+
+internal fun putVarint(out: ByteBuffer, v: Natural) {
     var rest = v
     while rest >= 128 {
-        out.add(u8((rest & 127) | 128))
+        out.add(u8.wrapping(rest | 128))
         rest = rest >> 7
     }
-    out.add(u8(rest))
+    out.add(u8.wrapping(rest))
 }
 
-internal fun putFixed(out: ByteBuffer, v: Int, n: Int) {
+internal fun putFixed(out: ByteBuffer, v: Int, n: Width) {
     if n == 8 {
         out.addI64(v, bigEndian = true)
         return
     }
     for i in 0..<n {
-        out.add(u8((v >> (8 * (n - 1 - i))) & 0xFF))
+        out.add(u8.wrapping(v >> (8 * (n - 1 - i))))
     }
 }
 
-internal fun fixedAt(data: Bytes, at: Int, n: Int): Int {
+internal fun fixedAt(data: Bytes, at: Int, n: Width): Int {
     if n == 8 {
         return data.readI64(at, bigEndian = true)
     }
@@ -56,22 +62,23 @@ internal class Reader(internal var data: Bytes, internal var at: Int = 0) {
     internal get left: Int = data.count - at
 
     internal fun varint(): Int {
+        let end = data.count
+        var i = at
         var v = 0
         var shift = 0
-        while true {
-            if at >= data.count or shift > 56 {
-                bad = true
-                return 0
-            }
-            let b = Int(data[at])
-            at += 1
+        while i < end and shift <= 56 {
+            let b = Int(data[i])
+            i += 1
             v = v | ((b & 127) << shift)
             if (b & 128) == 0 {
+                at = i
                 return v
             }
             shift += 7
         }
-        return v
+        at = i
+        bad = true
+        return 0
     }
 
     // One byte, as `fixed(1)` reads it, without the loop.
@@ -85,47 +92,52 @@ internal class Reader(internal var data: Bytes, internal var at: Int = 0) {
         return v
     }
 
-    internal fun fixed(n: Int): Int {
-        if at + n > data.count {
+    internal fun fixed(n: Width): Int {
+        let from = at
+        let end = data.count
+        if end - from < n {
             bad = true
-            at = data.count
+            at = end
             return 0
         }
-        let v = fixedAt(data, at, n)
-        at += n
-        return v
+        at = from + n
+        return fixedAt(data, from, n)
     }
 
     // Eight bytes, little-endian, read where they are.
     internal fun i64(): Int {
-        if at + 8 > data.count {
+        let from = at
+        let end = data.count
+        if end - from < 8 {
             bad = true
-            at = data.count
+            at = end
             return 0
         }
-        let v = data.readI64(at)
-        at += 8
-        return v
+        at = from + 8
+        return data.readI64(from)
     }
 
     internal fun skip(n: Int) {
-        if n < 0 or at + n > data.count {
+        let from = at
+        let end = data.count
+        if n < 0 or end - from < n {
             bad = true
-            at = data.count
+            at = end
             return
         }
-        at += n
+        at = from + n
     }
 
     internal fun take(n: Int): Bytes {
-        if n < 0 or at + n > data.count {
+        let from = at
+        let end = data.count
+        if n < 0 or end - from < n {
             bad = true
-            at = data.count
+            at = end
             return Bytes.empty()
         }
-        let b = data.slice(at, at + n)
-        at += n
-        return b
+        at = from + n
+        return data.slice(from, from + n)
     }
 }
 
@@ -153,4 +165,7 @@ internal fun encodeIKey(k: IKey): Bytes {
     return out.toBytes()
 }
 
-internal fun decodeIKey(b: Bytes): IKey = IKey(b.slice(0, b.count - 8), fixedAt(b, b.count - 8, 8))
+internal fun decodeIKey(b: Bytes): IKey {
+    let stamp = b.count - 8
+    return IKey(b.slice(0, stamp), fixedAt(b, stamp, 8))
+}

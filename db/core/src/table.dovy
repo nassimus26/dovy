@@ -230,7 +230,7 @@ internal class Sst(
         var low = 0
         var high = blocks.count
         while low < high {
-            let mid = (low + high) / 2
+            let mid = low + (high - low) / 2
             if compareIKeys(blocks[mid].last, k) < 0 {
                 low = mid + 1
             } else {
@@ -312,7 +312,7 @@ internal class Sst(
         var low = 0
         var high = entries.count
         while low < high {
-            let mid = (low + high) / 2
+            let mid = low + (high - low) / 2
             if compareIKeys(entries[mid].ikey, target) < 0 {
                 low = mid + 1
             } else {
@@ -338,7 +338,7 @@ internal class Sst(
             if first {
                 var hi = entries.count
                 while j < hi {
-                    let mid = (j + hi) / 2
+                    let mid = j + (hi - j) / 2
                     if compareIKeys(entries[mid].ikey, start) < 0 {
                         j = mid + 1
                     } else {
@@ -373,7 +373,7 @@ internal class Sst(
         var found = false
         for e in block(i)? {
             if compareBytes(e.ikey.key, low) >= 0 {
-                found = high == null or compareBytes(e.ikey.key, high) < 0
+                found = compareBytes(e.ikey.key, high) < 0
                 break
             }
         }
@@ -392,7 +392,7 @@ internal class Sst(
             if first {
                 var hi = entries.count
                 while j < hi {
-                    let mid = (j + hi) / 2
+                    let mid = j + (hi - j) / 2
                     if compareIKeys(entries[mid].ikey, start) < 0 {
                         j = mid + 1
                     } else {

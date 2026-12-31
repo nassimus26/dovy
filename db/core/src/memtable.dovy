@@ -19,7 +19,7 @@ internal value MemKey(internal key: Bytes, internal place: Int)
 // is the key at `at` of those sorted: two numbers, cheap to move.
 value SortKey(head: Int, at: Int)
 
-fun headOf(key: Bytes, from: Int): Int requires 0 <= from {
+fun headOf(key: Bytes, from: Natural): Int {
     if from + 8 <= key.count {
         return key.readI64(from, bigEndian = true) ^ (1 << 63)
     }
@@ -31,7 +31,7 @@ fun headOf(key: Bytes, from: Int): Int requires 0 <= from {
 }
 
 // How many bytes `a` and `b` have in common at the start, `most` at most.
-fun commonBytes(a: Bytes, b: Bytes, most: Int): Int ensures 0 <= result {
+fun commonBytes(a: Bytes, b: Bytes, most: Int): Natural {
     let end = max(min(most, min(a.count, b.count)), 0)
     var i = 0
     while i < end and a[i] == b[i] {
@@ -48,7 +48,7 @@ internal fun inOrder(keys: List<MemKey>): List<MemKey> {
         return keys
     }
     let first = keys[0].key
-    var same = first.count
+    var same: Natural = first.count
     for k in keys {
         same = commonBytes(first, k.key, same)
     }
@@ -504,12 +504,13 @@ internal class MemTable() {
     }
 
     // The first chunk that has a key at or after `key`.
-    internal fun chunkOf(key: Bytes): Int {
+    internal fun chunkOf(key: Bytes): Natural {
+        let all = chunks
         var low = 0
-        var high = chunks.count
+        var high = all.count
         while low < high {
-            let mid = (low + high) / 2
-            let c = chunks[mid]
+            let mid = low + (high - low) / 2
+            let c = all[mid]
             if c.keys[c.keys.count - 1].compare(key) < 0 {
                 low = mid + 1
             } else {
@@ -520,12 +521,13 @@ internal class MemTable() {
     }
 
     // The first key of `c` at or after `key`.
-    internal fun within(c: MemChunk, key: Bytes): Int {
+    internal fun within(c: MemChunk, key: Bytes): Natural {
+        let keys = c.keys
         var low = 0
-        var high = c.keys.count
+        var high = keys.count
         while low < high {
-            let mid = (low + high) / 2
-            if c.keys[mid].compare(key) < 0 {
+            let mid = low + (high - low) / 2
+            if keys[mid].compare(key) < 0 {
                 low = mid + 1
             } else {
                 high = mid
@@ -945,14 +947,7 @@ internal value WriteSet(
     }
 
     // The writes, in the order their keys came.
-    internal get asCame: List<(Bytes, Slot)> {
-        var out = List<(Bytes, Slot)>()
-        out.reserve(keys.count)
-        for i in 0..<keys.count {
-            out.add((keys[i], slots[i]))
-        }
-        return out
-    }
+    internal get asCame: List<(Bytes, Slot)> = keys.zip(slots)
 
     // The writes by key.
     internal get entries: List<(Bytes, Slot)> {

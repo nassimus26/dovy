@@ -112,6 +112,9 @@ pub fun Wakes.untilDue(queue: String, most: Int, look: () -> Result<Int?, DbErro
     return Ok(false)
 }
 
+// How soon a job is taken: 0 is taken last and 255 first.
+pub type Priority = Int where it in 0..255
+
 pub enum JobState { Waiting, Held, Dead }
 
 // A job as the queue keeps it. Times are wall-clock nanoseconds.
@@ -121,7 +124,7 @@ pub value JobRecord(
     // The handler's name, and its arguments as JSON.
     pub name: String,
     pub payload: Bytes,
-    // 0 is taken last and 255 first.
+    // A `Priority`: `Queue.add` refuses another number.
     pub priority: Int = 100,
     pub createdAt: Int = 0,
     pub runAt: Int = 0,
@@ -226,7 +229,7 @@ pub value Queue(pub name: String) {
     // id it gets, or null when a job with the same `key` is still here.
     pub fun add(kv: any Kv, job: JobRecord): Result<Bytes?, DbError> {
         check()?
-        if job.priority < 0 or job.priority > 255 {
+        if job.priority is not Priority {
             return Err(DbError(DbErrorKind.Schema, "a job's priority is from 0 to 255, not ${job.priority}", "22023"))
         }
         let now = __wallNanos()

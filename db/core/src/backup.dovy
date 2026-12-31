@@ -318,8 +318,8 @@ pub fun restoreBackup(
             break
         }
         let scan = match scanSegment(path) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
-        for (i, sealed) in scan.records.indexed() {
-            let record = unsealRecord(fileRing, number, scan.offsets[i], sealed)?
+        for sealed in scan.placed {
+            let record = unsealRecord(fileRing, number, sealed.at, sealed.bytes)?
             let c = decodeCommit(record) ?? return Err(DbError(DbErrorKind.Corruption, "a log record in $path that does not decode"))
             if c.ts <= last {
                 continue
@@ -468,15 +468,15 @@ internal fun writeCopies(t: Transaction, copies: List<(CatalogEntry, CatalogEntr
 
 // Backups of `db` into `dir`, every `interval`, keeping the newest
 // `keep`; a failed backup is handed to `alert`.
-pub shared class BackupSchedule(internal db: Database, internal dir: String, internal keep: Int, internal alert: shared (DbError) -> Unit) : Closeable {
+pub shared class BackupSchedule(internal db: Database, internal dir: String, internal keep: Natural, internal alert: shared (DbError) -> Unit) : Closeable {
     let scope = TaskScope()
 
     pub static fun start(
         db: Database,
         dir: String,
         interval: Duration,
-        keep: Int = 7,
-        alert: shared (DbError) -> Unit = { e -> },
+        keep: Natural = 7,
+        alert: shared (DbError) -> Unit = { _ -> },
     ): BackupSchedule {
         let s = BackupSchedule(db, dir, keep, alert)
         s.scope.every(interval) { _ = s.runOnce() }
@@ -496,10 +496,8 @@ pub shared class BackupSchedule(internal db: Database, internal dir: String, int
     internal fun takeAndPrune(): Result<BackupManifest, DbError> {
         let m = db.backup("$dir/backup-${__wallNanos()}")?
         let all = backups()
-        var i = 0
-        while all.count - i > keep {
-            removeBackup(all[i])?
-            i += 1
+        for old in all.take(max(0, all.count - keep)) {
+            removeBackup(old)?
         }
         return Ok(m)
     }

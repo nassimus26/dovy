@@ -394,17 +394,14 @@ pub shared class Locks() {
         var next: List<List<Int>> = [blockers(start)]
         var seen = Set<Int>()
         seen.add(start)
-        while path.count > 0 {
-            let top = next.count - 1
-            if next[top].isEmpty {
-                path.removeAt(path.count - 1)
-                next.removeAt(top)
+        while true {
+            var rest = next.removeLast() ?? return []
+            let t = rest.removeLast()
+            if t == null {
+                path.removeLast()
                 continue
             }
-            let t = next[top][next[top].count - 1]
-            var rest = next[top]
-            rest.removeAt(rest.count - 1)
-            next[top] = rest
+            next.add(rest)
             if t == start {
                 return path
             }
@@ -427,8 +424,7 @@ pub shared class Locks() {
         if mark >= held.count {
             return
         }
-        for i in mark..<held.count {
-            let g = held[i]
+        for g in held.drop(mark) {
             if shuts(g) {
                 _ = shut.update({ it - 1 })
             }

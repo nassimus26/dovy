@@ -431,8 +431,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 // give a state that never existed.
                 return Err(DbError(DbErrorKind.Corruption, "log segment $n is damaged at byte ${scan.whole} of ${scan.size}, and later segments follow it"))
             }
-            for (i, sealed) in scan.records.indexed() {
-                let record = unsealRecord(fileRing, n, scan.offsets[i], sealed)?
+            for sealed in scan.placed {
+                let record = unsealRecord(fileRing, n, sealed.at, sealed.bytes)?
                 let c = decodeCommit(record) ?? return Err(DbError(DbErrorKind.Corruption, "a log record that does not decode"))
                 db.apply(c)
             }
@@ -579,10 +579,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         let path = segmentName(dir, n)
         let floor = slotFloor()
         if floor != null and pins == 0 {
-            let scan = scanSegment(path).ok()
-            if scan != null and scan.records.count > 0 {
-                let i = scan.records.count - 1
-                let record = unsealRecord(fileRing, n, scan.offsets[i], scan.records[i]).ok()
+            let last = scanSegment(path).ok()?.placed?.last
+            if last != null {
+                let record = unsealRecord(fileRing, n, last.at, last.bytes).ok()
                 let c = if record == null { null } else { decodeCommit(record) }
                 if c != null and c.ts > floor {
                     if fs.rename(path, "$dir/feed-$n-${c.ts}.log").ok() != null {
@@ -751,8 +750,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 Ok(r) -> r
                 Err(e) -> return Err(io(e))
             }
-            for (i, sealed) in scan.records.indexed() {
-                let record = unsealRecord(fileRing, n, scan.offsets[i], sealed)?
+            for sealed in scan.placed {
+                let record = unsealRecord(fileRing, n, sealed.at, sealed.bytes)?
                 let c = decodeCommit(record) ?? return Err(DbError(DbErrorKind.Corruption, "a log record that does not decode"))
                 // The hidden ones come on the feed once they are visible.
                 if c.ts > since and c.ts <= visible {

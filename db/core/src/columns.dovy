@@ -764,16 +764,11 @@ pub class AggFolder(pub query: AggQuery) {
             }
             return
         }
-        var at = 0
-        if query.groupBy.isEmpty and keys.count == 1 {
-            at = 0
-        } else {
-            var key = List<Datum>()
-            for c in query.groupBy {
-                key.add(values[place[c]])
-            }
-            at = slot(key)
+        var key = List<Datum>()
+        for c in query.groupBy {
+            key.add(values[place[c]])
         }
+        let at = slot(key)
         var row = states[at]
         states[at] = []
         let specs = query.specs
@@ -869,7 +864,7 @@ pub value ScanStats(pub chunksRead: Int, pub chunksSkipped: Int, pub deltaRows: 
 
 // ------------------------------------------------------------ encoding
 
-pub fun beKey(n: Int, width: Int = 8): Bytes {
+pub fun beKey(n: Int, width: Width = 8): Bytes {
     let out = ByteBuffer()
     putFixed(out, n, width)
     return out.toBytes()
@@ -1103,17 +1098,21 @@ const RUNS: Int = 1
 const DICTIONARY: Int = 2
 const PACKED: Int = 3
 
+// How many bits a packed value takes.
+internal type Bits = Int where it in 0..62
+
 // How many bits hold every number from 0 to `range`.
-internal fun bitsFor(range: Int): Int ensures 0 <= result and result <= 62 {
-    var bits = 0
-    while bits < 62 and (1 << bits) <= range {
-        bits += 1
+internal fun bitsFor(range: Int): Bits {
+    for bits in 0..<62 {
+        if (1 << bits) > range {
+            return bits
+        }
     }
-    return bits
+    return 62
 }
 
-// How many bytes `putVarint` writes for `v`, which is not negative.
-fun varintSize(v: Int): Int {
+// How many bytes `putVarint` writes for `v`.
+fun varintSize(v: Natural): Int {
     var size = 1
     var rest = v >> 7
     while rest > 0 {
@@ -1160,7 +1159,7 @@ internal fun encodeInts(values: List<Int>): Bytes {
     // Bit packing from the minimum, when the range is small enough.
     let limit = 1 << 61
     let packs = low > -limit and high < limit
-    let width = if packs { bitsFor(high - low) } else { 62 }
+    let width: Bits = if packs { bitsFor(high - low) } else { 62 }
     let packedSize = 10 + (width * values.count + 7) / 8
     // A dictionary of up to 256 values takes a byte for each row: more than
     // values packed in 8 bits or fewer.
@@ -1230,7 +1229,7 @@ fun writeRuns(out: ByteBuffer, values: List<Int>) {
 }
 
 // Each value's distance from `low`, in `width` bits, the lowest first.
-fun packInts(out: ByteBuffer, values: List<Int>, low: Int, width: Int) requires 0 <= width and width <= 62 {
+fun packInts(out: ByteBuffer, values: List<Int>, low: Int, width: Bits) {
     out.add(u8(PACKED))
     out.addI64(low)
     out.add(u8(width))
@@ -1248,7 +1247,7 @@ fun packInts(out: ByteBuffer, values: List<Int>, low: Int, width: Int) requires 
             }
         }
         while have > 0 {
-            out.add(u8(acc & 255))
+            out.add(u8.wrapping(acc))
             acc = acc >> 8
             have -= 8
         }
@@ -1654,7 +1653,7 @@ internal fun inRange(v: Datum, r: Range): Bool {
     var lo = 0
     var hi = values.count
     while lo < hi {
-        let mid = (lo + hi) / 2
+        let mid = lo + (hi - lo) / 2
         let c = compareDatums(values[mid], v)
         if c == 0 {
             return sameKind(values[mid], v)
@@ -1995,7 +1994,7 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
 
     // `prefix(part)` followed by `id` in `width` big-endian bytes, built in
     // one buffer.
-    internal fun keyOf(part: String, id: Int, width: Int = 8): Bytes {
+    internal fun keyOf(part: String, id: Int, width: Width = 8): Bytes {
         let more = part.bytes()
         let out = ByteBuffer(capacity = base.count + more.count + width)
         out.addBytes(base)
