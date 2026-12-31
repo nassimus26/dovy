@@ -32,6 +32,19 @@ pub value SqlFunction(
     pub setting: String = "",
 )
 
+// The body of a `SqlFunction` of so many arguments, each under a name of its
+// own: `ofTwo({ a, b -> ... })`. The statement's arguments were counted when
+// it was read, so there are as many.
+pub fun ofOne(run: shared (Datum) -> Result<Datum, DbError>): shared (List<Datum>) -> Result<Datum, DbError> = { args -> run(args[0]) }
+
+pub fun ofTwo(run: shared (Datum, Datum) -> Result<Datum, DbError>): shared (List<Datum>) -> Result<Datum, DbError> = { args -> run(args[0], args[1]) }
+
+pub fun ofThree(run: shared (Datum, Datum, Datum) -> Result<Datum, DbError>): shared (List<Datum>) -> Result<Datum, DbError> = { args -> run(args[0], args[1], args[2]) }
+
+pub fun ofFour(run: shared (Datum, Datum, Datum, Datum) -> Result<Datum, DbError>): shared (List<Datum>) -> Result<Datum, DbError> = { args -> run(args[0], args[1], args[2], args[3]) }
+
+pub fun ofFive(run: shared (Datum, Datum, Datum, Datum, Datum) -> Result<Datum, DbError>): shared (List<Datum>) -> Result<Datum, DbError> = { args -> run(args[0], args[1], args[2], args[3], args[4]) }
+
 // An index kept by a method: `create index name on table using method
 // (part, ...) with (option = value, ...)`.
 pub value IndexSpec(
