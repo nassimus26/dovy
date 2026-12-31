@@ -223,13 +223,21 @@ impl FnLower<'_, '_> {
         }
         let Some(me) = self.locals[i] else { return };
         let me = Operand::Copy(Place::local(me, MTy::Ptr));
+        // The class whose methods are short by design (see the prelude).
+        let hir = self.l.hir;
+        let prelude = hir.func(self.owner).span.file == hir.prelude_file;
+        let (enter, exit) = if prelude && hir.adt(adt).name == "ChannelItems" {
+            (RuntimeFn::ShortEnter, RuntimeFn::ShortExit)
+        } else {
+            (RuntimeFn::MonitorEnter, RuntimeFn::MonitorExit)
+        };
         let floc = self.func.loc;
         let call = move |rt| Statement {
             kind: Stmt::Call { dest: None, callee: Callee::Runtime(rt), args: vec![me] },
             loc: floc,
             unwind: None,
         };
-        self.func.blocks[0].stmts.insert(0, call(RuntimeFn::MonitorEnter));
+        self.func.blocks[0].stmts.insert(0, call(enter));
         let rethrows = |b: &Block| {
             b.stmts
                 .last()
@@ -243,11 +251,11 @@ impl FnLower<'_, '_> {
             let b = &self.func.blocks[i];
             if b.term == Terminator::Return {
                 let loc = b.term_loc;
-                self.func.blocks[i].stmts.push(Statement { loc, ..call(RuntimeFn::MonitorExit) });
+                self.func.blocks[i].stmts.push(Statement { loc, ..call(exit) });
             } else if rethrows(b) {
                 let at = b.stmts.len() - 1;
                 let loc = b.stmts[at].loc;
-                self.func.blocks[i].stmts.insert(at, Statement { loc, ..call(RuntimeFn::MonitorExit) });
+                self.func.blocks[i].stmts.insert(at, Statement { loc, ..call(exit) });
                 continue;
             }
             let needs = |s: &Statement| s.unwind.is_none() && super::unwind::may_raise(&s.kind);
@@ -267,7 +275,7 @@ impl FnLower<'_, '_> {
                         args: vec![Operand::Copy(Place::local(exn, MTy::Ptr))],
                     };
                     self.func.blocks.push(Block {
-                        stmts: vec![call(RuntimeFn::MonitorExit), Statement { kind: rethrow, loc, unwind: None }],
+                        stmts: vec![call(exit), Statement { kind: rethrow, loc, unwind: None }],
                         term: Terminator::Unreachable,
                         term_loc: loc,
                         unwind: None,

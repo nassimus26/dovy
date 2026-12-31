@@ -408,6 +408,8 @@ The producer is started as a statement, so the block around these lines holds it
 
 `Channel<T>(capacity = 0)` is a rendezvous: each `send` waits for a `receive`. A `send` stopped while it waits, by a `timeout` or a cancellation, has sent nothing; one whose item was already received returns as usual.
 
+A channel with a capacity keeps its items in a ring that grows up to that capacity, under a lock of its own that is held for a few instructions: a fiber that finds it taken waits on its processor, and the one that holds it is not stopped by the scheduler. Only a fiber that has to wait, for an item or for room, parks. With several senders and receivers, each item is received once, the items of one sender arrive in the order it sent them, and a received item is no longer held by the channel (`run/channel_crowd.dovy`).
+
 Waiting on several channels at once:
 
 ```kotlin dovy

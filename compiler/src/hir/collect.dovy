@@ -5110,7 +5110,7 @@ internal fun Collector.holdsValue(id: Int, target: Int, throughEnums: Bool, seen
 
 // The prelude's shared classes that give the items they are sent to other
 // fibers, with the ones they keep them in.
-const HANDS_ITEMS: List<String> = ["Channel", "Broadcast", "BroadcastSubs", "SubBuffer", "Signal", "SignalState", "SignalView"]
+const HANDS_ITEMS: List<String> = ["Channel", "ChannelItems", "ChannelWaits", "Broadcast", "BroadcastSubs", "SubBuffer", "Signal", "SignalState", "SignalView"]
 
 // The fields of a `shared class` are safe to share, and its `var` fields
 // are changed only by its methods, which hold its lock.

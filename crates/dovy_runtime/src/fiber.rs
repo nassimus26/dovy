@@ -589,6 +589,9 @@ pub struct Fiber {
     /// How many locks it holds, each counted once, with the `lazy let`s it
     /// computes; changed only by the fiber itself.
     held: u32,
+    /// Whether one of them is a short lock ([`dovy_rt_short_enter`]): the
+    /// fiber then keeps its carrier.
+    short: bool,
     /// What only a fiber that has started needs, null before that and once
     /// it has finished ([`rest_give`]).
     rest: *mut Rest,
@@ -1258,6 +1261,7 @@ const fn thread_fiber() -> Fiber {
         rest: null_mut(),
         leaves: false,
         held: 0,
+        short: false,
     }
 }
 
@@ -4443,9 +4447,11 @@ pub extern "C" fn dovy_rt_preempt_poll() {
     if !unsafe { core::ptr::read_volatile(&raw const (*w).preempt) } || unsafe { (*w).in_job } {
         return;
     }
-    // Inside an operation of a lock-free collection the mark stays, and
-    // the fiber yields at its first poll after it.
-    if crate::epoch::inside() {
+    // Inside an operation of a lock-free collection, or with a short lock
+    // held, the mark stays, and the fiber yields at its first poll after it.
+    // SAFETY: the worker of this thread and the fiber it runs, if any.
+    let short = unsafe { !(*w).current.is_null() && (*(*w).current).short };
+    if short || crate::epoch::inside() {
         return;
     }
     lock();
@@ -6444,6 +6450,82 @@ pub unsafe extern "C" fn dovy_rt_monitor_enter(obj: *mut u8) {
     }
 }
 
+/// How many pauses a fiber waits for a short lock before it gives the
+/// processor to other threads between two looks: the one with the lock may
+/// have lost its processor.
+const SHORT_SPINS: usize = 4096;
+
+/// The lock of an object whose methods are a few instructions long, never
+/// wait and call nothing that takes a lock (the prelude's `ChannelItems`).
+/// The fiber that holds it keeps its carrier, so one that finds it taken
+/// waits for it on its processor, and never in a queue: giving it back is a
+/// single store. Not taken twice by one fiber.
+///
+/// # Safety
+/// As for [`dovy_rt_monitor_enter`]; the running fiber doesn't hold it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_short_enter(obj: *mut u8) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        if crate::record::on() {
+            // Taking it is an ordered operation, as for any other lock.
+            dovy_rt_monitor_enter(obj);
+            return;
+        }
+        let me = current();
+        let m = monitor(obj);
+        // Before the lock is taken: a poll in between must find it.
+        (*me).held += 1;
+        (*me).short = true;
+        if !owner(m).load(Ordering::Relaxed).is_null() || !try_take(m, me) {
+            short_wait(m, me);
+        }
+    }
+}
+
+/// [`dovy_rt_short_enter`] when the lock is taken.
+///
+/// # Safety
+/// As for [`dovy_rt_short_enter`].
+#[cold]
+#[inline(never)]
+unsafe fn short_wait(m: *mut Monitor, me: *mut Fiber) {
+    let (mut waited, mut pause) = (0, 4);
+    loop {
+        for _ in 0..pause {
+            core::hint::spin_loop();
+        }
+        waited += pause;
+        pause = (pause * 2).min(LOCK_PAUSE);
+        if waited >= SHORT_SPINS {
+            sys::yield_thread();
+        }
+        // SAFETY: guaranteed by the caller.
+        if unsafe { owner(m).load(Ordering::Relaxed).is_null() && try_take(m, me) } {
+            return;
+        }
+    }
+}
+
+/// Gives back the lock that [`dovy_rt_short_enter`] took.
+///
+/// # Safety
+/// The running fiber holds it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_short_exit(obj: *mut u8) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        if crate::record::on() {
+            dovy_rt_monitor_exit(obj);
+            return;
+        }
+        let me = current();
+        owner(monitor(obj)).store(null_mut(), Ordering::Release);
+        (*me).short = false;
+        let_go(me);
+    }
+}
+
 /// `dovy_rt_monitor_enter` in a recorded run (chapter 33.4): taking the
 /// lock is an ordered operation. Recording writes it once the lock is
 /// held, and giving it back before it is free, so the recording has them
@@ -6743,7 +6825,7 @@ unsafe fn on_channel(obj: usize) -> bool {
         return false;
     }
     // SAFETY: type information lives as long as the program.
-    KNOWN.or_look(info as usize, || unsafe { crate::type_name(info) }.starts_with(b"Channel<"))
+    KNOWN.or_look(info as usize, || unsafe { crate::type_name(info) }.starts_with(b"ChannelWaits<"))
 }
 
 /// Tell Valgrind, when the program runs under it, that this memory is a

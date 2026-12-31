@@ -1232,6 +1232,10 @@ pub enum RuntimeFn {
     /// instance, which is the first `MONITOR` bytes of its fields.
     MonitorEnter,
     MonitorExit,
+    /// `(object)`: the same for a class whose methods are a few instructions
+    /// long and never wait: the lock is never waited for in a queue.
+    ShortEnter,
+    ShortExit,
     /// `(object, key)`: `waitUntil` parking. Fibers waiting on one object
     /// with the same key, when it is not 0, wait on the same condition
     /// (one that reads only the object): the runtime wakes one of them at
@@ -1530,6 +1534,8 @@ impl RuntimeFn {
             RuntimeFn::Sleep => "dovy_rt_sleep",
             RuntimeFn::MonitorEnter => "dovy_rt_monitor_enter",
             RuntimeFn::MonitorExit => "dovy_rt_monitor_exit",
+            RuntimeFn::ShortEnter => "dovy_rt_short_enter",
+            RuntimeFn::ShortExit => "dovy_rt_short_exit",
             RuntimeFn::MonitorWait => "dovy_rt_monitor_wait",
             RuntimeFn::MonitorRewait => "dovy_rt_monitor_rewait",
             RuntimeFn::MonitorEnterPair => "dovy_rt_monitor_enter_pair",
@@ -1683,7 +1689,9 @@ impl RuntimeFn {
             RuntimeFn::CatchLeave | RuntimeFn::Shield => (&[I64], None),
             RuntimeFn::FiberWait | RuntimeFn::FiberJoin => (&[Ptr], None),
             RuntimeFn::Sleep => (&[I64], None),
-            RuntimeFn::MonitorEnter | RuntimeFn::MonitorExit => (&[Ptr], None),
+            RuntimeFn::MonitorEnter | RuntimeFn::MonitorExit | RuntimeFn::ShortEnter | RuntimeFn::ShortExit => {
+                (&[Ptr], None)
+            }
             RuntimeFn::MonitorWait | RuntimeFn::MonitorRewait => (&[Ptr, I64], None),
             RuntimeFn::MonitorEnterPair | RuntimeFn::MonitorEnterOrder | RuntimeFn::MonitorExitPair => {
                 (&[Ptr, Ptr], None)
