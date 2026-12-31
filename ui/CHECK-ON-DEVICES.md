@@ -44,4 +44,10 @@ On any machine with the Android SDK, an NDK and a JDK, the phone connected with 
 
 ## Windows
 
-On Windows 10 or later, in `ui/shell-windows`: `dovy test` ends with no failure. Then drag **Files** and **Text** elements to Explorer and Notepad, text from a browser onto a drop target, and run `dovy run --watch` on an application, change a function and save: the window changes without closing.
+On Windows 10 or later with a GPU, Rust, and Visual Studio's C++ tools, from the repository.
+
+| Step | Command or action | Expected |
+|---|---|---|
+| 1 | `cargo build --release -p dovy_cli`, then in `ui/shell-windows`: `..\..\target\release\dovy test` | No failure, and no line that says `no DXGI swapchain`: Direct3D 12 draws the embedded window itself |
+| 2 | `cargo test --release -p dovy_cli --test hot_reload` | `a_changed_function_is_loaded_into_the_running_program ... ok`, linked by Microsoft's linker |
+| 3 | Drag an element that carries a file to Explorer, one that carries text to WordPad, and text from a browser onto a drop target | The file is copied, the text appears where the pointer was, the target takes the text |

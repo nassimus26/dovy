@@ -172,7 +172,32 @@ fn build_runtime_with(
     let file = if target.contains("msvc") { "dovy_runtime.lib" } else { "libdovy_runtime.a" };
     let lib = target_dir.join(target).join("release").join(file);
     assert!(lib.exists(), "the runtime library was not produced at {}", lib.display());
-    lib
+    without_debug_info(&lib, target)
+}
+
+/// `lib` without the debug information of Rust's own libraries, which the
+/// linker would copy into every Dovy program (about 1 MB) where the format
+/// keeps it in the program: ELF, and DWARF in a Windows program. With
+/// `rust-objcopy`, which comes with Rust; `lib` as it is without it.
+fn without_debug_info(lib: &std::path::Path, target: &str) -> PathBuf {
+    if !target.contains("linux") && !target.ends_with("windows-gnu") {
+        return lib.to_path_buf();
+    }
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
+    let Ok(sysroot) = Command::new(rustc).args(["--print", "sysroot"]).output() else { return lib.to_path_buf() };
+    let sysroot = PathBuf::from(String::from_utf8_lossy(&sysroot.stdout).trim());
+    let host = std::env::var("HOST").unwrap();
+    let tool = sysroot.join("lib/rustlib").join(host).join("bin/rust-objcopy");
+    let small = lib.with_file_name("dovy_runtime_small.a");
+    // Beside the program itself is not where it looks for Rust's LLVM.
+    let done = Command::new(tool)
+        .env("LD_LIBRARY_PATH", sysroot.join("lib"))
+        .arg("--strip-debug")
+        .arg(lib)
+        .arg(&small)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if done { small } else { lib.to_path_buf() }
 }
 
 /// Which runtime component (source module) defines each exported

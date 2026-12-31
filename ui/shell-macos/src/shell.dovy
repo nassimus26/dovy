@@ -11,7 +11,7 @@
 
 import os
 import time.{Instant}
-import ui.{Window, PointerShape, Dropped, InputEvent, Key, KeyMods, AmbientRoot, Command, Device, Insets, PointerKind, FramePacer, refreshInterval, refreshRate, Image, Op, Rect, displayList}
+import ui.{Window, PointerShape, Dropped, InputEvent, Key, KeyMods, AmbientRoot, Command, Device, Insets, PointerKind, FramePacer, refreshInterval, refreshRate, Image, Op, Rect, displayList, pixelSide}
 import uimetal.{Objc, Id, Quad, Gpu, Renderer, Surface, Target, loadObjc}
 
 pub value ShellError(pub message: String) : Error {}
@@ -320,7 +320,7 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
             ui.send(InputEvent.Resize(w, h))
         }
         self.syncDevice()
-        surface?.resize(Int((w * scale).ceil()), Int((h * scale).ceil()), scale)
+        surface?.resize(pixelSide(w, scale), pixelSide(h, scale), scale)
     }
 
     // The pointer the interface asks for. A shape of its own is set again at
@@ -570,8 +570,8 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
     pub fun screenshot(): Image {
         let g = gpu
         let r = metal
-        let w = Int((ui.width * scale).ceil())
-        let h = Int((ui.height * scale).ceil())
+        let w = pixelSide(ui.width, scale)
+        let h = pixelSide(ui.height, scale)
         if g != null and r != null {
             match Target.open(g, w, h) {
                 Ok(t)  -> {
@@ -801,8 +801,8 @@ extend AppWindow {
             self.useCpuLayer()
             return
         }
-        let pw = Int((ui.width * scale).ceil())
-        let ph = Int((ui.height * scale).ceil())
+        let pw = pixelSide(ui.width, scale)
+        let ph = pixelSide(ui.height, scale)
         match Gpu.open() {
             Ok(g)  -> {
                 gpu = g

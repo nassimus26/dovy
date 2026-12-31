@@ -384,7 +384,9 @@ extend Collector {
 
     fun allChecked(file: Int, tree: Tree, decl: Int, wraps: Bool): Bool {
         for n in tree.nodes(decl) {
-            if tree.kinds[n] != Kind.ANNOTATION {
+            // `@When` says which builds have the function, and nothing of its
+            // calls.
+            if tree.kinds[n] != Kind.ANNOTATION or annotationName(tree, n) == "When" {
                 continue
             }
             let ann = self.partOf(file, tree, n)

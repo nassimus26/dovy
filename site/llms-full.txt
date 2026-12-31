@@ -4869,6 +4869,7 @@ urls.parMap { url ->
 - **It belongs to the fiber, not to the OS thread.** A fiber that holds a lock and is preempted or moved to another carrier still holds it.
 - **Re-entry is by fiber.** A method that calls another method of the same object, directly or through a callback, from the same fiber, re-enters the lock. A task started inside the method is another fiber, so it does not.
 - **Every waiter gets its turn.** A lock given back goes to the first fiber that asks, which may be the one that just had it: this keeps a busy object fast, and the fibers that wait are not served strictly in order. But a fiber that was woken for the lock and found it taken again a few times is handed it directly, so others that call the object in a loop cannot keep it waiting for ever (`run/shared_lock_turns.dovy`).
+- **Small classes have a cheaper one.** In a release build, where every method of a class only computes, reads and writes its fields and calls functions that do the same, with no loop, no wait, no other lock and no object let go of, its lock is held for a few instructions: a fiber that finds it taken waits on its processor instead of parking, and the one that holds it is not stopped by the scheduler. The compiler finds these classes; a program behaves the same with either lock (`run/shared_small.dovy`).
 - **Waiting releases it.** `waitUntil { }` releases the lock while it waits and takes it back before it returns ([11.8](#waiting-for-a-condition)). Nothing else releases it early.
 - **Failure and cancellation.** A failure or a cancellation inside a method unwinds through it and releases the lock, leaving the fields as they were when it happened: nothing is rolled back. A fiber waiting for the lock is not cancelled there: waiting for a lock is not a cancellation point ([11.4](#114-cancellation-and-timeouts)), so a cancelled fiber takes the lock and unwinds at its next cancellation point.
 
@@ -4978,6 +4979,8 @@ The producer is started as a statement, so the block around these lines holds it
 | `capacity` | How many items it holds before `send` parks; 0 for a rendezvous |
 
 `Channel<T>(capacity = 0)` is a rendezvous: each `send` waits for a `receive`. A `send` stopped while it waits, by a `timeout` or a cancellation, has sent nothing; one whose item was already received returns as usual.
+
+A channel with a capacity keeps its items in a ring that grows up to that capacity, under a lock of its own that is held for a few instructions: a fiber that finds it taken waits on its processor, and the one that holds it is not stopped by the scheduler. Only a fiber that has to wait, for an item or for room, parks. With several senders and receivers, each item is received once, the items of one sender arrive in the order it sent them, and a received item is no longer held by the channel (`run/channel_crowd.dovy`).
 
 Waiting on several channels at once:
 
@@ -6111,7 +6114,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `cluster` | Nodes, membership, `Remote<T>`, remote tasks and channels, placement, sharded objects, `Replicated`, leases and leaders (`cluster.consensus`), distributed datasets, the simulated cluster for tests; [chapter 29](https://dovy.cc/spec/29-distributed-execution.md) |
 | `crypto` | Hashes, HMAC, key derivation, AEAD ciphers, signatures, key exchange, post-quantum ML-KEM and ML-DSA, secure random, password hashing, X.509 parsing and validation as separate steps, the algorithm registry `crypto.algorithms`, key stores (17.11); `crypto.records.RecordCipher` seals records before they are sent to a broker or a store (a key per record by HKDF, AES-256-GCM or ChaCha20-Poly1305, named keys that rotate) |
 | `encoding` | Base64, hex, URL, Dovy's binary format (`encoding.binary`, 29.3), ASN.1 DER (`encoding.der`) |
-| `compress` | gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; `xxh64`), Brotli read and written (`compress.brotli`, `decode` and `encode`), zip archives read and written (`compress.zip`, [17.13](#1713-archives)) |
+| `compress` | gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; `ZstdWriter` writes many and keeps its tables between them; `xxh64`), Brotli read and written (`compress.brotli`, `decode` and `encode`), zip archives read and written (`compress.zip`, [17.13](#1713-archives)) |
 | `archive` | tar archives read, written and unpacked in memory and onto disk, with no external program ([17.13](#1713-archives)) |
 | `image`, `audio`, `video` | PNG and baseline JPEG read, PNG written, resizing; WAV and FLAC read and written, resampling, the short-time Fourier transform and mel spectrograms; video frames and sound through ffmpeg ([17.14](#1714-images-sound-and-video)) |
 | `log` | Structured logging with levels and context |

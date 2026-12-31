@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Functions that call themselves (chapter 27.3): a release build compiles
+// such calls in place once, and the results, the failures and the order of
+// `close()` stay the same.
+
+fun fib(n: Int): Int = if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+
+fun ackermann(m: Int, n: Int): Int =
+    if m == 0 { n + 1 } else if n == 0 { ackermann(m - 1, 1) } else { ackermann(m - 1, ackermann(m, n - 1)) }
+
+class Node(pub let left: Node?, pub let right: Node?, pub let name: String) {
+    // A method that calls itself on other objects.
+    pub fun count(): Int = 1 + (left?.count() ?? 0) + (right?.count() ?? 0)
+}
+
+fun build(depth: Int, name: String): Node =
+    if depth == 0 { Node(null, null, name) } else { Node(build(depth - 1, "${name}l"), build(depth - 1, "${name}r"), name) }
+
+// Gives a text, and holds one while it calls itself.
+fun names(node: Node?): String {
+    let n = node ?? return "."
+    let before = names(n.left)
+    return "$before${n.name.byteCount}${names(n.right)}"
+}
+
+// Changes a list of the caller.
+fun fill(out: inout List<Int>, from: Int, until: Int) {
+    if until - from == 1 {
+        out.add(from)
+        return
+    }
+    let middle = (from + until) / 2
+    fill(&out, middle, until)
+    fill(&out, from, middle)
+}
+
+fun half(n: Int): Result<Int, String> {
+    if n == 1 {
+        return Ok(0)
+    }
+    if n % 2 == 1 {
+        return Err("$n is odd")
+    }
+    return Ok(half(n / 2)? + 1)
+}
+
+class Level(let depth: Int) : Closeable {
+    fun close() {
+        print("close $depth")
+    }
+}
+
+fun nested(depth: Int): Int {
+    let level = Level(depth)
+    if depth == 3 {
+        return 0
+    }
+    return nested(depth + 1) + depth
+}
+
+fun even(n: Int): Bool = if n == 0 { true } else { odd(n - 1) }
+
+fun odd(n: Int): Bool = if n == 0 { false } else { even(n - 1) }
+
+fun at(xs: List<Int>, i: Int): Int = if xs[i] < 0 { i } else { at(xs, i + 1) + 1 }
+
+fun main() {
+    print("${fib(20)} ${ackermann(2, 5)}")
+    let tree = build(4, "t")
+    print("${tree.count()} ${names(tree)}")
+    var xs: List<Int> = []
+    fill(&xs, 0, 11)
+    print(xs)
+    print("${half(64)} ${half(48)}")
+    print(nested(0))
+    print("${even(10)} ${even(7)}")
+    print(at([4, 5, -1], 0))
+    print(at([4, 5], 0))
+}

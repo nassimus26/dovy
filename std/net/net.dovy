@@ -340,6 +340,12 @@ pub shared class TcpStream(internal handle: Int, pub address: String, internal a
         return Ok(until - from - (if left == "" { 0 } else { left.toInt() ?? 0 }))
     }
 
+    /// The same for a whole text, whose bytes need not be UTF-8.
+    pub fun __answerText(text: String): Result<Int, NetError> {
+        let left = answered(__fs(WRITE + 48000, named, text), address)?
+        return Ok(text.byteCount - (if left == "" { 0 } else { left.toInt() ?? 0 }))
+    }
+
     // Send `text` as UTF-8.
     @Live
     pub fun writeText(text: String): Result<Unit, NetError> {

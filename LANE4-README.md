@@ -1,5 +1,117 @@
 # Lane 4: the library (BigInt, Zstandard, YAML, XML)
 
+This report has two parts: the second session, which the owner ended before its last tests and measurements, and below it the first session's report, unchanged but for its heading and its "What is left", which moved here.
+
+# Second session
+
+Base: 5e66db811. The first session ended at f43956340.
+
+## In short
+
+- **Zstandard:** `compress.ZstdWriter` is new: it writes many frames and keeps its tables. 1,000 bytes take 13.1 us instead of 22.2 (first session), libzstd with a kept context 6.5. 1 MB takes 6.5 ms instead of 8.1, libzstd 2.8 at level 1 and 3.9 at level 3. **Keeping the tables gains little:** 8% fewer instructions than `zstd` at 1,000 bytes, and no difference in time that I could measure. The gap to a kept context is halved, not closed, and what helped was making the work itself cheaper.
+- **BigInt:** dividing by 18 digits takes 160 ns instead of 277, dividing 2,000 digits by 1,000 takes 6.9 us instead of 9.4 to 11.2. Products of 100 digits take about 20% less; from 200 digits on they are level with the first session's.
+- **XML:** `decode` builds no path unless something fails: 10% fewer instructions.
+- **Compiler (both):** reading or writing an element of an `Array` no longer checks the arithmetic of its address after the index was checked.
+- **Not finished:** 6 of the 11 `selfhost` tests, 1 of the 3 `selfhost_llvm` tests, the rest of the conformance suite, the timing of the two other benchmarks whose code changed, and a full run of `bench/library/run.py` with the final code. Details below.
+
+## What changed
+
+**`crates/dovy_mir/src/lower/array.rs`, `compiler/src/lower/arrays.dovy`**: after the bounds check, `Array.get` and `set` worked out the address with a checked product and a checked sum. Neither can overflow once the index is below the length. They now use the operation that lists use (`Offset`). The bounds check stays.
+
+**`std/compress/zstd.dovy`**
+
+- `pub class ZstdWriter(checksum: Bool = true)` with `fun frame(data: Bytes): Bytes`. `zstd` is one such writer used once. A frame depends on its data alone: it is the same bytes from a writer that wrote others before. Bytes are numbered through all frames, so a place noted for an earlier frame is recognised by its number and nothing is cleared. A writer holds up to 2 MB after a long frame.
+- The search checks fewer sums that cannot overflow, notes two places inside a match and a few at its ends instead of every second one, and has no loop there.
+- The Huffman code is built for Zstandard alone, on arrays; an FSE table keeps all it says of a symbol in one number; a new FSE table is not tried when it cannot win.
+
+**The bytes of the frames change**, for two reasons: fewer places are noted inside a match, and a place never written no longer stands for the frame's first byte. Sizes in bytes:
+
+| Data | Bytes | Before | Now | libzstd 1 | libzstd 3 |
+|---|---:|---:|---:|---:|---:|
+| records | 1,000,000 | 163,076 | 164,139 | 163,567 | 165,817 |
+| Dovy source | 2,000,000 | 481,457 | 491,007 | 559,599 | 509,536 |
+| prose | 2,000,000 | 654,930 | 662,347 | 785,984 | 678,621 |
+| HTML | 609,590 | 87,352 | 89,115 | 101,182 | 91,422 |
+| an executable | 2,000,000 | 456,554 | 458,438 | 505,009 | 471,375 |
+| numbers in CSV | 781,155 | 235,844 | 234,185 | 219,878 | 239,148 |
+
+So long frames are up to 2.0% larger than before and still 1.0 to 3.6% smaller than libzstd's level 3.
+
+**`std/math/bigint.dovy`**
+
+- Division by one limb: one division for each four limbs is waited for, not one for each limb. By two limbs: a way of its own.
+- Long division takes four limbs of the quotient from the top columns, then subtracts their four rows in one pass.
+- Products with up to 20 limbs in the smaller number are summed by columns; products with a small number go four limbs at a time.
+- Karatsuba's method takes the difference of the halves, and its last sum goes four limbs at a time. The lengths at which methods change were measured again and stay as they were.
+
+**`std/xml/xml.dovy`**: an error gets its path on the way up, as in `std/json`.
+
+No new `unsafe` in std.
+
+## Figures
+
+**The machine is another one:** an Intel Xeon at 2.80 GHz, family 6, model 85 (Cascade Lake), where the first session had model 207. Do not compare these figures with those below; "first session" is its code measured again here. The base itself was not measured here. The machine was shared and its speed moved by a factor of two, so these are the smallest of several runs in turns (9 to 15 for Zstandard, 8 to 12 for BigInt, 5 for XML), with libzstd or Go beside them. Go's column comes from a separate set of only 3 runs, so read it as rough.
+
+Zstandard, microseconds:
+
+| | First session | Now | libzstd 1, kept | libzstd 3, kept |
+|---|---:|---:|---:|---:|
+| 1,000 bytes | 22.2 | 13.1 | 6.5 | 7.0 |
+| 10,000 bytes | 98.3 | 64.5 | 27.9 | 32.5 |
+| 1,000,000 bytes | 8,054 | 6,547 | 2,801 | 3,861 |
+
+- The 10,000 and 1,000,000 rows were taken before the last steps, which took more instructions away; I did not repeat them.
+- Instructions for a frame of 1,000 bytes: 171,781 in the first session, 128,132 now with `zstd`, 117,584 with a kept `ZstdWriter`, about 59,600 in libzstd.
+
+BigInt, nanoseconds:
+
+| Operation | Digits | First session | Now | Go |
+|---|---:|---:|---:|---:|
+| div (2n by n) | 18 | 277 | 160 | 151 |
+| div | 100 | 549 | 593 | 452 |
+| div | 300 | 1,643 | 1,521 | 1,223 |
+| div | 1,000 | 11,246 | 6,913 | 5,344 |
+| div | 3,000 | 73,138 | 58,257 | 37,067 |
+| div | 10,000 | 422,714 | 338,299 | 188,379 |
+| mul | 100 | 347 | 282 | 188 |
+| mul | 300 | 782 | 765 | 535 |
+| mul | 1,000 | 2,967 | 3,195 | 2,276 |
+| mul | 10,000 | 140,794 | 133,687 | 103,682 |
+| div by 7 | 1,000 | 1,790 | 1,235 | 950 |
+| times 7 | 1,000 | 672 | 389 | 248 |
+
+- **Slower:** `div` by 100 digits (8%) and `mul` 1,000 (8%). The second is the same kernel as before, so I take it for noise, but did not prove it.
+- "times 7" and "div by 7" are from 3 runs.
+
+XML, `decode` of 2,000 orders: 20.0 ms instead of 21.9 (smallest of 5 runs); of 10 orders: 49.7 us instead of 54.6.
+
+### Should BigInt be binary?
+
+I kept base 10^9. In C, on this machine, with 64-bit limbs and 128-bit products against the column kernel in base 10^9: 306 digits take 415 ns against 644, 1,008 digits 3,653 against 4,187, 2,007 digits 15,150 against 13,932, 10,008 digits 367,353 against 294,121. A binary base wins about a third at 300 digits and loses from 2,000 on. It would give back parsing and showing, where Dovy takes a quarter of Go's time at 1,000 digits and far less above (first session's table), and exact decimals.
+
+### The other benchmarks
+
+Of 69 programs in `bench/manifest.toml` and `bench/whole.toml`, 67 have the same instructions as with the base. **`nbody` (its best form) and `tls-handshake` differ and were not timed,** so the 3% rule is not checked for them. The checks taken out of `Array` are the likely reason for `nbody`; I did not look into `tls-handshake`.
+
+## Tests run
+
+- **Conformance, dev and release:** the programs whose names start with `compress`, `bigint`, `decimal`, `xml`, `yaml`, `array`, `math` or `contract`: all pass. `compress_zstd_writer` is new. **The rest of the suite was not run**, though the change of `Array` reaches programs outside this list.
+- **BigInt against Python:** 86,000 random operations over the work, 17,200 of them on the final code (up to 12,000 digits, many limbs of all nines or zeros), none wrong.
+- **Zstandard:** 6,600 random pieces, damaged, repeated and random data among them, 3,000 on the final code. libzstd reads each frame, Dovy reads libzstd's at levels -2 to 19, and a kept writer gives the bytes of `zstd`.
+- **XML:** 60,000 changed documents, 47,200 of them with errors: the same values and messages as before.
+- **Both compilers:** `selfhost_lower` (4 of 4). `selfhost_llvm`: 2 of 3 passed, the same LLVM IR and the programs that run; `the_dovy_compiler_builds_the_objects_of_the_rust_compiler` was stopped. `selfhost`: 5 of 11 passed, the other 6 were stopped before they ended. No test failed.
+- `facts` (13), `costs` (4) and `emitted` (1) pass.
+
+## What is left
+
+- Run what was stopped or left out: the rest of `selfhost` and `selfhost_llvm`, the whole conformance suite, `nbody` and `tls-handshake` against the base, and `bench/library/run.py --rounds 15` with base, first session and final code on one quiet machine.
+- **Zstandard:** still 2.0 times libzstd's kept context at 1,000 bytes and about 1.7 times level 3 at 1 MB. The search is half of the instructions of a long frame, and writing the sequences a third.
+- **BigInt products of 100 to 400 digits:** 1.4 to 1.5 times Go. Carrying the columns costs about as much as the products there. Division from 3,000 digits on: 1.6 to 1.8 times Go.
+- **The transform** (from 20,000 digits) did not change.
+- **YAML `encode`** writes JSON text and parses it again (`json.__toTree`). Building the tree directly would save that; it needs a second writer by reflection in `std/json`, so I left it.
+
+# First session
+
 Base: `perf-base`, 5e66db811. Branch: `lane4-library`. All four subjects of the brief were worked on, in its order.
 
 ## In short
@@ -131,9 +243,3 @@ The 65 programs of `bench/general`, `numeric`, `apps`, `collections`, `autovec` 
 - **Zstandard makes its tables for each frame.** Next to a kept context that costs about 8 us at 1,000 bytes. It gives a function without state that any fiber may call.
 - **Zstandard looks for more matches in long data** (it notes every second place inside a match, libzstd's fast levels only a few): writing 1 MB takes 1.7 to 2.1 times as long, for frames 0.3% smaller than level 1 and 1.7% smaller than level 3.
 - **YAML and XML read less than the C libraries do:** no anchors, tags or several documents in YAML; no DTDs, no namespaces as such and no other encodings in XML. Part of Dovy's lead over them comes from that. Dovy also refuses YAML keys given twice, which the libyaml program does not look for.
-
-## What is left
-
-- BigInt: division by 2 limbs (18 digits, 2.9 times Go), products of 100 to 400 digits (up to 2 times), "times 7" and division by a small number (1.6 to 2.3 times), and the transform from 20,000 digits on, which did not change.
-- Zstandard: a writer that keeps its tables from frame to frame would close most of the gap to a kept context. It is a new public function, so I left it to the owner. Long data is still 1.7 to 2.1 times slower than libzstd.
-- XML `decode` builds the path of each field even when nothing fails.

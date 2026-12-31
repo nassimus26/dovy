@@ -211,11 +211,11 @@ pub fun FormField<T>(
 ) {
     let w = win()
     let e = w.emit(K_COLUMN, modifier, site)
-    let p = w.lines.find(w.arena.props[Int(e)])
+    let p = w.lines.find(w.arena.props(e))
     if p == null {
-        w.arena.props[Int(e)] = w.lines.put(LineProps(4, Align.Start, 4))
+        w.arena.setProps(e, w.lines.put(LineProps(4, Align.Start, 4)))
     }
-    form.places[path] = w.arena.identity[Int(e)]
+    form.places[path] = w.arena.identity(e)
     w.open(e)
     content()
     let message = form.error(path)

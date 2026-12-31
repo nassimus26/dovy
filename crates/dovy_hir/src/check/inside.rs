@@ -575,6 +575,9 @@ impl Walk<'_, '_> {
             ExprKind::Elvis { value, default } => {
                 let got = self.infer(*value);
                 let got = if self.ty(*value) == ty { got } else { got.part(0) };
+                if let Some(c) = got.own {
+                    self.ck.known_in.insert(*value, c);
+                }
                 let other = self.visit(*default, want);
                 got.common(&other)
             }

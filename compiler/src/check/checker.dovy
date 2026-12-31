@@ -95,6 +95,9 @@ pub class Checker(pub cx: Collected) {
     // What each private function was found to say of its result, place 0,
     // and of its parameters, from place 1 (32.6).
     internal var said: Map<Int, Form> = [:]
+    // Those of them whose body reads the value of a `const`, which another
+    // build may change.
+    internal var saidByConst: Set<Int> = []
     // The checks of private functions that their calls may prove, and what
     // is known at each call of one (callers.dovy).
     internal var openChecks: List<OpenCheck> = []
@@ -320,6 +323,9 @@ pub class Checker(pub cx: Collected) {
         }
         return lateMade["$f|${typesKey(targs)}"] ?? -1
     }
+
+    // The expansions of the reflective members, for every type.
+    pub fun lateExpansions(): List<Int> = lateMade.values
 
     // Whether `x` is an expansion of the reflective member `f`.
     pub fun expands(x: Int, f: Int): Bool {
@@ -715,6 +721,7 @@ pub class Checker(pub cx: Collected) {
                     }
                     c.words = wordsRead[wordsRead.count - 1]
                     c.wordSays = c.words.map { g -> said[g] }
+                    c.wordsByConst = c.words.map { g -> self.isByConst(g) }
                     incr.produced[f] = c
                 }
             }
@@ -1175,6 +1182,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var unwritten: Map<Int, Int> = [:]
     internal var givesWritten: Map<Int, Within> = [:]
     internal var knownOf: Map<Int, Int> = [:]
+    // The same of what is in a value that can be null, where `??` reads it.
+    internal var knownIn: Map<Int, Int> = [:]
     // The conditions of the type arguments written at a call,
     // `emit<Port>(n)`, by its place and the function called (32.2).
     internal var targsWritten: Map<(Int, Int, Int), TargsWritten> = [:]

@@ -197,14 +197,14 @@ internal fun responseOf(m: Ptr<u8>): FileChoice {
 }
 
 internal fun hex(v: u64): String {
-    let digits = "0123456789abcdef".chars().toList()
     if v == 0 {
         return "0"
     }
     var out = ""
     var n = v
     while n > 0 {
-        out = "${digits[Int(n & 15)]}$out"
+        let digit = Int(n & 15)
+        out = "${Char(if digit < 10 then 48 + digit else 87 + digit)}$out"
         n = n >> 4
     }
     return out

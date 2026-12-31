@@ -14,20 +14,20 @@ internal value BarPlace(strip: Rect, thumb: Rect, perDp: f32)
 const SHORTEST: f32 = 20
 
 extend Window {
-    internal fun barWidth(e: u32): f32 = modsOf(e)?.bar ?? 0
+    internal fun barWidth(e: Element): f32 = modsOf(e)?.bar ?? 0
 
     // How much is scrolled past, how long the content is and what of it is
     // seen.
-    internal fun scrollSpan(e: u32): (f32, f32, f32) {
-        if arena.kind[Int(e)] == K_SCROLL {
-            let p = scrolls.get(arena.props[Int(e)])
+    internal fun scrollSpan(e: Element): (f32, f32, f32) {
+        if arena.kind(e) == K_SCROLL {
+            let p = scrolls.get(arena.props(e))
             return (p.offset, p.content, p.viewport)
         }
-        if arena.kind[Int(e)] == K_FIELD {
+        if arena.kind(e) == K_FIELD {
             let (lines, visible) = self.fieldSpan(e)
-            return (f32(fields.get(arena.props[Int(e)]).scrollLine), f32(lines), f32(visible))
+            return (f32(fields.get(arena.props(e)).scrollLine), f32(lines), f32(visible))
         }
-        let p = lazies.get(arena.props[Int(e)])
+        let p = lazies.get(arena.props(e))
         let lines = lineCount(p)
         // Every line at the estimate, then what the measured ones differ by.
         var before = p.offset + f32(p.anchor) * (p.estimate + p.gap)
@@ -43,10 +43,10 @@ extend Window {
         return (before, all, p.viewport)
     }
 
-    internal fun scrollsDown(e: u32): Bool =
-        if arena.kind[Int(e)] == K_FIELD then true else if arena.kind[Int(e)] == K_SCROLL then scrolls.get(arena.props[Int(e)]).vertical else lazies.get(arena.props[Int(e)]).vertical
+    internal fun scrollsDown(e: Element): Bool =
+        if arena.kind(e) == K_FIELD then true else if arena.kind(e) == K_SCROLL then scrolls.get(arena.props(e)).vertical else lazies.get(arena.props(e)).vertical
 
-    internal fun barPlace(e: u32): BarPlace? {
+    internal fun barPlace(e: Element): BarPlace? {
         let w = barWidth(e)
         if w <= 0 {
             return null
@@ -67,13 +67,13 @@ extend Window {
     }
 
     // `b` without the strip of its bar.
-    internal fun seenIn(e: u32, b: Rect): Rect {
+    internal fun seenIn(e: Element, b: Rect): Rect {
         let w = barWidth(e)
         return if w <= 0 then b else if not scrollsDown(e) then Rect(b.x, b.y, b.w, b.h - w)
             else if rtl then Rect(b.x + w, b.y, b.w - w, b.h) else Rect(b.x, b.y, b.w - w, b.h)
     }
 
-    internal fun paintBar(e: u32, ops: inout List<Op>) {
+    internal fun paintBar(e: Element, ops: inout List<Op>) {
         let p = barPlace(e) ?? return
         let m = modsOf(e)
         let pal = palette()
@@ -93,15 +93,15 @@ extend Window {
     internal fun barred(k: u16): Bool = k == K_SCROLL or k == K_LAZY or k == K_FIELD
 
     // The container whose bar is under (x, y), or 0.
-    internal fun barAt(x: f32, y: f32): u32 {
+    internal fun barAt(x: f32, y: f32): Element {
         var c = self.hitAt(root, x, y)
         while c != 0 {
-            let k = arena.kind[Int(c)]
+            let k = arena.kind(c)
             if self.barred(k) and barWidth(c) > 0 {
                 let s = (barPlace(c) ?? return 0).strip
                 return if x >= s.x and y >= s.y and x < s.x + s.w and y < s.y + s.h then c else 0
             }
-            c = arena.parent[Int(c)]
+            c = arena.parent(c)
         }
         return 0
     }
@@ -129,7 +129,7 @@ extend Window {
         if e == 0 {
             return false
         }
-        let k = arena.kind[Int(e)]
+        let k = arena.kind(e)
         if not self.barred(k) {
             barHeld = 0
             return false
@@ -141,23 +141,23 @@ extend Window {
     }
 
     // The content from `at` dp of its start on.
-    internal fun scrollElementTo(e: u32, at: f32) {
-        if arena.kind[Int(e)] == K_FIELD {
+    internal fun scrollElementTo(e: Element, at: f32) {
+        if arena.kind(e) == K_FIELD {
             let (lines, visible) = self.fieldSpan(e)
-            fields.get(arena.props[Int(e)]).scrollLine = clamp(Int(at.round()), 0, max(0, lines - visible))
-            repaints += 1
+            fields.get(arena.props(e)).scrollLine = clamp(Int(at.round()), 0, max(0, lines - visible))
+            needsPaint()
             return
         }
-        if arena.kind[Int(e)] == K_LAZY {
-            let p = lazies.get(arena.props[Int(e)])
+        if arena.kind(e) == K_LAZY {
+            let p = lazies.get(arena.props(e))
             p.anchor = 0
             p.offset = at
             normalize(p)
         } else {
-            scrolls.get(arena.props[Int(e)]).offset = at
+            scrolls.get(arena.props(e)).offset = at
         }
         needsLayout = true
         buildNow()
-        repaints += 1
+        needsPaint()
     }
 }

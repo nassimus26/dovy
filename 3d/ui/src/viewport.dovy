@@ -25,7 +25,7 @@
 // `renderer` forces either.
 
 import math.{π}
-import ui.{View, Canvas, CanvasArea, Modifier, State, state, Op, Color, Rect, Key, KeyMods, PointerInput, PointerPhase, Pinch, Pan, GesturePhase, Image, Scene3D, SceneMesh, SceneLight, SceneShading, SceneEnvironment, sceneToLinear}
+import ui.{View, Canvas, CanvasArea, Modifier, State, state, Op, Color, Rect, Key, KeyMods, PointerInput, PointerPhase, Pinch, Pan, GesturePhase, Image, Scene3D, SceneMesh, SceneLight, SceneShading, SceneEnvironment, sceneToLinear, ImageSide}
 import dovy3d.{Mesh, Scene, Ray, Hit, Bvh, SceneHit, ScenePicker, Camera, Vec3, Mat4, Rgba, Texture, RenderOptions, DrawMode, Shading, ScreenTriangle, ScreenLine, project}
 import dovy3d
 
@@ -346,15 +346,16 @@ internal class ViewportCache() {
 
 // A key for a mesh that is cheap to compute: its counts, its first
 // material and a sample of its vertices.
+@Suppress("unproved-condition") // Checked: the place of a vertex among those sampled.
 internal fun meshKey(m: Mesh): String {
     var k = "${m.vertexCount}/${m.faceCount}/${m.colors.count}/${m.material}"
     let n = m.vertexCount
     if n > 0 {
         let step = max(1, n / 32)
-        var i = 0
-        while i < n {
-            k += m.positions[i].show()
-            i += step
+        let positions = m.positions
+        // Every `step`th vertex, of which there are no more than 63.
+        for j in 0..((n - 1) / step) {
+            k += (positions.getOrNull(j * step) ?? break).show()
         }
     }
     return k
@@ -385,8 +386,8 @@ internal fun drawViewport(
         return sceneOps(mesh, cam, options, maxTriangles, cache, b)
     }
     let scale = max(area.scale, 1.0)
-    let w = max(1, Int((f64(b.w) * scale).round()))
-    let h = max(1, Int((f64(b.h) * scale).round()))
+    let w: ImageSide = clamp(Int((f64(b.w) * scale).round()), 1, 1048576)
+    let h: ImageSide = clamp(Int((f64(b.h) * scale).round()), 1, 1048576)
     let key = "$w×$h/${meshKey(mesh)}/$cam/$options"
     var pic = cache.picture
     if pic == null or cache.pictureKey != key {
@@ -424,6 +425,7 @@ internal fun sceneOps(mesh: Mesh, cam: OrbitCamera, options: RenderOptions, maxT
 // scene meshes made once (cached by mesh), and placed once for each
 // instance by its own matrix, so that a mesh shown by several nodes
 // shares its GPU buffers.
+@Suppress("unproved-condition") // Checked: the mesh that a node of the scene names.
 internal fun sceneGraphOps(scene: Scene, cam: OrbitCamera, options: RenderOptions, maxTriangles: Int, cache: ViewportCache, b: Rect): List<Op> {
     var parts: List<List<SceneMesh>> = []
     for (i, m) in scene.meshes.indexed() {
@@ -457,6 +459,7 @@ internal fun sceneGraphOps(scene: Scene, cam: OrbitCamera, options: RenderOption
 
 // The 3D scene of placed meshes: the camera's projection, the lights and
 // the environment as the options give them.
+@Suppress("unproved-condition") // Checked: the sizes that Dovy-3D's images and matrices have.
 internal fun scene3d(meshes: List<SceneMesh>, cam: OrbitCamera, options: RenderOptions, cache: ViewportCache, b: Rect): Scene3D {
     let w = max(1.0, f64(b.w))
     let h = max(1.0, f64(b.h))
@@ -482,7 +485,7 @@ internal fun scene3d(meshes: List<SceneMesh>, cam: OrbitCamera, options: RenderO
             cache.environmentLevels = Image.fromRgba(env.levels.width, env.levels.height, env.levels.data)
             cache.environmentKey = key
         }
-        let t = view.transposed().m
+        let t: Sixteen = view.transposed().m
         environment = SceneEnvironment(
             env.irradiance.map { f32(it) }, cache.environmentLevels ?? fail("no levels"), env.levelCount, intensity = f32(env.intensity),
             rotation = [f32(t[0]), f32(t[1]), f32(t[2]), f32(t[4]), f32(t[5]), f32(t[6]), f32(t[8]), f32(t[9]), f32(t[10])],
@@ -502,6 +505,7 @@ internal fun scene3d(meshes: List<SceneMesh>, cam: OrbitCamera, options: RenderO
 }
 
 // A texture's image as Dovy-UI's.
+@Suppress("unproved-condition") // Checked: the size that a Dovy-3D image has.
 internal fun textureImage(t: Texture?): Image? {
     let img = t?.image ?? return null
     let rgba = if img.channels == 4 then img else img.converted(4)
@@ -511,12 +515,18 @@ internal fun textureImage(t: Texture?): Image? {
 // A matrix as the scene's floats, by columns.
 internal fun floats(m: Mat4): List<f32> = m.m.map { f32(it) }
 
+// The numbers of a colour with its alpha, and of a matrix.
+internal type Four = List<f64> where it.count == 4
+
+internal type Sixteen = List<f64> where it.count == 16
+
 // An sRGB colour as linear floats with its alpha.
-internal fun linear(c: Rgba): List<f64> =
+internal fun linear(c: Rgba): Four =
     [sceneToLinear(f64(c.r) / 255), sceneToLinear(f64(c.g) / 255), sceneToLinear(f64(c.b) / 255), f64(c.a) / 255]
 
 // The scene's meshes of `mesh`: one for each of its materials, and its
 // edges when they are drawn.
+@Suppress("unproved-condition") // Checked: the vertices and materials that the faces of a mesh name.
 internal fun sceneMeshes(mesh: Mesh, options: RenderOptions, key: String): List<SceneMesh> {
     var positions: List<f32> = []
     positions.reserve(mesh.vertexCount * 3)

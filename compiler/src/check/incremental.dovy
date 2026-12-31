@@ -40,6 +40,8 @@ internal class Cached(internal key: String, internal start: Int, internal body: 
     internal var says: Form? = null
     internal var words: List<Int> = []
     internal var wordSays: List<Form?> = []
+    // Whether each of them rests on the value of a `const`.
+    internal var wordsByConst: List<Bool> = []
     internal var reflective = false
     internal var errors: List<BodyError> = []
     // The functions whose exports it read, and what they were.
@@ -1018,6 +1020,7 @@ extend Checker {
         out.inside = c.inside
         out.says = c.says
         out.wordSays = c.wordSays
+        out.wordsByConst = c.wordsByConst
         for g in c.words {
             out.words.add(incr.newOf[g] ?? return null)
         }
@@ -1152,7 +1155,7 @@ extend Checker {
         for k in 0..<c.words.count {
             // One that calls this one makes a cycle, checked afresh.
             let g = c.words[k]
-            if (g != f and not self.wordReady(g)) or not sameWord(said[g], c.wordSays[k]) {
+            if (g != f and not self.wordReady(g)) or not sameWord(said[g], c.wordSays[k]) or self.isByConst(g) != c.wordsByConst[k] {
                 return false
             }
         }
@@ -1202,6 +1205,7 @@ extend Checker {
         kept.says = c.says
         kept.words = c.words
         kept.wordSays = c.wordSays
+        kept.wordsByConst = c.wordsByConst
         kept.reflective = c.reflective
         kept.reads = c.reads
         kept.readExports = c.readExports

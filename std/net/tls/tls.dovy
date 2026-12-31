@@ -7,7 +7,7 @@
 // The key exchange is the hybrid X25519MLKEM768, X25519 or P-256; the
 // cipher suites are AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305.
 
-import crypto.{Hash, Aead, AeadKey, X25519Key, P256Key, MlKemKey, SigningKey, SignatureAlgorithm}
+import crypto.{Hash, Aead, AeadKey, __RecordKey, X25519Key, P256Key, MlKemKey, SigningKey, SignatureAlgorithm}
 import crypto
 import net.{TcpStream, NetError}
 import crypto.algorithms.{AlgorithmId}
@@ -656,24 +656,26 @@ internal fun deriveSecret(hash: Hash, secret: Bytes, label: String, transcript: 
 
 // One direction's record protection: key, IV and sequence number.
 internal class Protection(suite: Suite, secret: Bytes) {
-    internal let key = match AeadKey.from(suite.aead, expandLabel(suite.hash, secret, "key", Bytes.empty(), suite.aead.keyLength)) {
-        Ok(k) -> k
-        Err(e) -> fail(e.message)
-    }
-    internal let iv = expandLabel(suite.hash, secret, "iv", Bytes.empty(), 12)
+    internal let key = recordKey(suite, secret)
     internal var sequence = 0
     internal var trafficSecret = secret
 
-    internal fun nonce(): Bytes {
-        var out = iv.toList()
-        for i in 0..<8 {
-            let b = (sequence >> (8 * i)) & 255
-            out[11 - i] = u8(Int(out[11 - i]) ^ b)
-        }
-        sequence += 1
-        return Bytes(out)
+    // The number of the first of the `n` records that come next.
+    internal fun number(n: Int): Int {
+        let first = sequence
+        sequence += n
+        return first
     }
 }
+
+internal fun recordKey(suite: Suite, secret: Bytes): __RecordKey =
+    __RecordKey(suite.aead, expandLabel(suite.hash, secret, "key", Bytes.empty(), suite.aead.keyLength), expandLabel(suite.hash, secret, "iv", Bytes.empty(), 12))
+
+// How many records `n` bytes take: none still makes one.
+internal fun recordsOf(n: Int): Int = max(1, (n + MAX_RECORD - 1) / MAX_RECORD)
+
+// How much is sealed at once, and sent in one piece.
+const GATHERED: Int = 4 * MAX_RECORD
 
 // A TLS connection over a TCP stream. It belongs to the fiber that made
 // it; `read` and `write` carry application data once the handshake is done.
@@ -682,6 +684,7 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
     var shared: TlsWriter? = null
     var incoming = List<u8>()
     var inAt = 0
+    var room = 8192
     var tcpEnded = false
     var reader: Protection? = null
     var writer: Protection? = null
@@ -993,27 +996,44 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         if tcpEnded {
             return Ok(false)
         }
-        if inAt > 65536 and inAt * 2 > incoming.count {
+        if inAt == incoming.count {
+            // The room of large records is given back.
+            if inAt > 65536 {
+                incoming = List()
+            } else {
+                incoming.clear()
+            }
+            inAt = 0
+        } else if inAt > 65536 and inAt * 2 > incoming.count {
             incoming = incoming.drop(inAt)
             inAt = 0
         }
-        let chunk = match tcp.read() {
-            Ok(b) -> b
+        let chunk = match tcp.__readRaw(room) {
+            Ok(text) -> text
             Err(e) -> {
                 return Err(network(e))
             }
         }
-        if chunk.isEmpty {
+        if chunk == "" {
             tcpEnded = true
             return Ok(false)
         }
-        incoming.addAll(chunk.toList())
+        // Most of what comes is small, and what fills the room is not.
+        room = if chunk.byteCount == room { 65536 } else { 8192 }
+        incoming.__appendString(chunk)
         return Ok(true)
     }
 
     // The next record's type and contents, decrypted; null at the end of
     // the stream.
     fun readRecord(): Result<(Int, Bytes)?, TlsError> {
+        let (kind, content) = nextRecord()? ?? return Ok(null)
+        return Ok((kind, content.bytes()))
+    }
+
+    // The same with the contents as they were made: bytes, that need not be
+    // UTF-8.
+    fun nextRecord(): Result<(Int, String)?, TlsError> {
         while incoming.count - inAt < 5 {
             if not fill()? {
                 if incoming.count == inAt {
@@ -1037,20 +1057,12 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
                 return Err(protocol("the connection closed inside a record"))
             }
         }
-        var header = List<u8>()
-        var body = List<u8>()
-        for i in 0..<5 {
-            header.add(incoming[inAt + i])
-        }
-        body.reserve(length)
-        for i in 0..<length {
-            body.add(incoming[inAt + 5 + i])
-        }
+        let start = inAt
         inAt += 5 + length
         let r12 = reader12
         if r12 != null and kind != CHANGE_CIPHER_SPEC {
-            let opened = r12.open(kind, Bytes(body)) ?? return Err(protocol("a record that does not authenticate"))
-            return Ok((kind, opened))
+            let opened = r12.open(kind, Bytes(incoming.slice(start + 5, inAt))) ?? return Err(protocol("a record that does not authenticate"))
+            return Ok((kind, __string(opened.toList())))
         }
         let r = reader
         // A change_cipher_spec is never encrypted; a peer that fails before
@@ -1058,32 +1070,25 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         // over neither is the peer's: anyone on the way could write one, and
         // end an answer early with it.
         if r == null or not established and (kind == CHANGE_CIPHER_SPEC or kind == ALERT) {
-            return Ok((kind, Bytes(body)))
+            return Ok((kind, __string(incoming.slice(start + 5, inAt))))
         }
         if kind != APPLICATION_DATA {
             return Err(protocol("a record of type $kind after encryption started"))
         }
-        let opened = match r.key.open(r.nonce(), Bytes(body), Bytes(header)) {
-            Ok(b) -> b
-            Err(_) -> {
-                return Err(protocol("a record that does not authenticate"))
-            }
+        return match r.key.open(r.number(1), incoming, start, inAt) {
+            Ok(opened) -> Ok(opened)
+            Err(e) -> Err(protocol(e.detail))
         }
-        // The inner type is the last byte that is not zero.
-        var end = opened.count
-        while end > 0 and opened[end - 1] == u8(0) {
-            end -= 1
-        }
-        if end == 0 {
-            return Err(protocol("a record with no content type"))
-        }
-        return Ok((Int(opened[end - 1]), opened.take(end - 1)))
     }
 
     fun sendRecord(kind: Int, data: Bytes): Result<Unit, TlsError> {
         let half = shared
         if half != null {
-            return half.send(kind, data)
+            return half.send(kind, data.toList(), 0, data.count)
+        }
+        let w13 = writer
+        if w13 != null and writer12 == null and kind != CHANGE_CIPHER_SPEC {
+            return sendSealed(w13, kind, data.toList(), 0, data.count)
         }
         var at = 0
         while at < data.count or (at == 0 and data.isEmpty) {
@@ -1091,28 +1096,15 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
             let piece = data.slice(at, at + n)
             at += n
             let record = Out()
-            let w = if kind == CHANGE_CIPHER_SPEC { null } else { writer }
             let w12 = if kind == CHANGE_CIPHER_SPEC { null } else { writer12 }
             if w12 != null {
                 record.put8(kind)
                 record.put16(0x0303)
                 record.vec16(w12.seal(kind, piece))
-            } else if w == null {
+            } else {
                 record.put8(kind)
                 record.put16(0x0303)
                 record.vec16(piece)
-            } else {
-                let inner = Out()
-                inner.bytes(piece)
-                inner.put8(kind)
-                let plaintext = inner.done()
-                let header = Out()
-                header.put8(APPLICATION_DATA)
-                header.put16(0x0303)
-                header.put16(plaintext.count + 16)
-                let h = header.done()
-                record.bytes(h)
-                record.bytes(w.key.sealWith(w.nonce(), plaintext, h))
             }
             match tcp.write(record.done()) {
                 Ok(_) -> {}
@@ -1125,6 +1117,38 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
             }
         }
         return Ok(Unit)
+    }
+
+    // The bytes of `data` from `from` to `until` in records of TLS 1.3.
+    fun sendSealed(w: Protection, kind: Int, data: List<u8>, from: Int, until: Int): Result<Unit, TlsError> {
+        var at = from
+        while true {
+            let end = min(at + GATHERED, until)
+            put(w.key.seal(kind, w.number(recordsOf(end - at)), data, at, end))?
+            if end == until {
+                return Ok(Unit)
+            }
+            at = end
+        }
+    }
+
+    // Sends what is sealed. What a server answers may leave with the
+    // answers of its other connections.
+    fun put(sealed: String): Result<Unit, TlsError> {
+        var sent = 0
+        if isServer and sealed.byteCount <= MAX_RECORD {
+            sent = match tcp.__answerText(sealed) {
+                Ok(n) -> n
+                Err(e) -> return Err(network(e))
+            }
+        }
+        if sent == sealed.byteCount {
+            return Ok(Unit)
+        }
+        return match tcp.writeText(if sent == 0 { sealed } else { sealed.__slice(sent, sealed.byteCount) }) {
+            Ok(_) -> Ok(Unit)
+            Err(e) -> Err(network(e))
+        }
     }
 
     // --- Handshake messages ---
@@ -1781,8 +1805,35 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
     // Up to `max` bytes; empty once the peer has closed.
     @Live
     pub fun read(max: Int = MAX_RECORD): Result<Bytes, TlsError> {
-        while plain.isEmpty and not peerClosed {
-            let record = readRecord()?
+        if plain.isEmpty {
+            let text = nextText()?
+            if text.byteCount <= max {
+                return Ok(text.bytes())
+            }
+            plain.__appendString(text)
+        }
+        let n = min(plain.count, max)
+        let out = Bytes(plain.take(n))
+        plain = plain.drop(n)
+        return Ok(out)
+    }
+
+    /// What `read` gives, as it was made: all of a record, bytes that need
+    /// not be UTF-8.
+    pub fun __readRaw(): Result<String, TlsError> {
+        if not plain.isEmpty {
+            let text = __string(plain)
+            plain = List()
+            return Ok(text)
+        }
+        return nextText()
+    }
+
+    // The data of the next record that has any; empty once the peer has
+    // closed.
+    fun nextText(): Result<String, TlsError> {
+        while not peerClosed {
+            let record = nextRecord()?
             if record == null {
                 // A close without close_notify ends the data all the same,
                 // and `isCutShort` tells.
@@ -1791,23 +1842,22 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
             }
             let (kind, data) = record
             if kind == APPLICATION_DATA {
-                plain.addAll(data.toList())
+                if data != "" {
+                    return Ok(data)
+                }
             } else if kind == ALERT {
-                if data.count >= 2 and Int(data[1]) == 0 {
+                if data.byteCount >= 2 and data.__byte(1) == 0 {
                     peerClosed = true
                     peerSaidSo = true
                 } else {
-                    return Err(alertError(data))
+                    return Err(alertError(data.bytes()))
                 }
             } else if kind == HANDSHAKE {
-                handshakeBuffer.addAll(data.toList())
+                handshakeBuffer.__appendString(data)
                 postHandshake()?
             }
         }
-        let n = if plain.count < max { plain.count } else { max }
-        let out = Bytes(plain.take(n))
-        plain = plain.drop(n)
-        return Ok(out)
+        return Ok("")
     }
 
     // Messages after the handshake: session tickets, which are dropped, and
@@ -1889,8 +1939,23 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         return sendRecord(APPLICATION_DATA, data)
     }
 
+    /// The bytes of `data` from `from` to `until`, from where they are.
+    pub fun __write(data: List<u8>, from: Int, until: Int): Result<Unit, TlsError> {
+        let w = writer
+        if closed or w == null or writer12 != null or shared != null {
+            return write(Bytes(data.slice(from, until)))
+        }
+        return sendSealed(w, APPLICATION_DATA, data, from, until)
+    }
+
     @Live
-    pub fun writeText(text: String): Result<Unit, TlsError> = write(text.bytes())
+    pub fun writeText(text: String): Result<Unit, TlsError> {
+        let w = writer
+        if closed or w == null or writer12 != null or shared != null or text.byteCount > GATHERED {
+            return write(text.bytes())
+        }
+        return put(w.key.sealText(APPLICATION_DATA, w.number(recordsOf(text.byteCount)), text))
+    }
 
     // Send close_notify and close the connection.
     pub fun close() {
@@ -1984,58 +2049,36 @@ internal fun alertError(data: Bytes): TlsError {
 // whole, one after the other.
 pub shared class TlsWriter(internal tcp: TcpStream, internal suite: Suite, secret: Bytes, sequence: Int) {
     var trafficSecret = secret
-    var key = makeKey(suite, secret)
-    var iv = expandLabel(suite.hash, secret, "iv", Bytes.empty(), 12)
+    var key = recordKey(suite, secret)
     var sent = sequence
     var closed = false
-
-    static fun makeKey(suite: Suite, secret: Bytes): AeadKey = match AeadKey.from(suite.aead, expandLabel(suite.hash, secret, "key", Bytes.empty(), suite.aead.keyLength)) {
-        Ok(k) -> k
-        Err(e) -> fail(e.message)
-    }
 
     @ParksLocked
     pub fun write(data: Bytes): Result<Unit, TlsError> {
         if closed {
             return Err(TlsError(TlsErrorKind.Network, "the connection is closed"))
         }
-        return send(APPLICATION_DATA, data)
+        return send(APPLICATION_DATA, data.toList(), 0, data.count)
     }
 
     @ParksLocked
     pub fun writeText(text: String): Result<Unit, TlsError> = write(text.bytes())
 
     @ParksLocked
-    internal fun send(kind: Int, data: Bytes): Result<Unit, TlsError> {
-        var at = 0
-        let record = Out()
-        while at < data.count or (at == 0 and data.isEmpty) {
-            let n = if data.count - at < MAX_RECORD { data.count - at } else { MAX_RECORD }
-            let inner = Out()
-            inner.bytes(data.slice(at, at + n))
-            inner.put8(kind)
-            at += n
-            let plaintext = inner.done()
-            let header = Out()
-            header.put8(APPLICATION_DATA)
-            header.put16(0x0303)
-            header.put16(plaintext.count + 16)
-            let h = header.done()
-            var nonce = iv.toList()
-            for i in 0..<8 {
-                let b = (sent >> (8 * i)) & 255
-                nonce[11 - i] = u8(Int(nonce[11 - i]) ^ b)
+    internal fun send(kind: Int, data: List<u8>, from: Int, until: Int): Result<Unit, TlsError> {
+        var at = from
+        while true {
+            let end = min(at + GATHERED, until)
+            let first = sent
+            sent += recordsOf(end - at)
+            match tcp.writeText(key.seal(kind, first, data, at, end)) {
+                Ok(_) -> {}
+                Err(e) -> return Err(network(e))
             }
-            sent += 1
-            record.bytes(h)
-            record.bytes(key.sealWith(Bytes(nonce), plaintext, h))
-            if data.isEmpty {
-                break
+            if end == until {
+                return Ok(Unit)
             }
-        }
-        return match tcp.write(record.done()) {
-            Ok(_) -> Ok(Unit)
-            Err(e) -> Err(network(e))
+            at = end
         }
     }
 
@@ -2045,10 +2088,10 @@ pub shared class TlsWriter(internal tcp: TcpStream, internal suite: Suite, secre
         let m = Out()
         m.put8(KEY_UPDATE)
         m.vec24(Bytes.of([u8(0)]))
-        send(HANDSHAKE, m.done())?
+        let asked = m.done().toList()
+        send(HANDSHAKE, asked, 0, asked.count)?
         trafficSecret = expandLabel(suite.hash, trafficSecret, "traffic upd", Bytes.empty(), suite.hash.length)
-        key = makeKey(suite, trafficSecret)
-        iv = expandLabel(suite.hash, trafficSecret, "iv", Bytes.empty(), 12)
+        key = recordKey(suite, trafficSecret)
         sent = 0
         return Ok(Unit)
     }
@@ -2060,7 +2103,7 @@ pub shared class TlsWriter(internal tcp: TcpStream, internal suite: Suite, secre
             return
         }
         closed = true
-        _ = send(ALERT, Bytes.of([u8(1), u8(0)]))
+        _ = send(ALERT, [u8(1), u8(0)], 0, 2)
         tcp.close()
     }
 }

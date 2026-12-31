@@ -264,10 +264,16 @@ pub fun dragText(text: String): DragSource? {
     return s
 }
 
+// The digit of `v`, a capital from ten on.
+fun hexDigit(v: Int): Char
+    requires 0 <= v and v <= 15
+{
+    return Char(if v < 10 then 48 + v else 55 + v)
+}
+
 // A path as a URI's path: bytes other than letters, digits and `/-._~`
 // as `%XX`.
 internal fun percentEncoded(path: String): String {
-    let hex = "0123456789ABCDEF".chars().toList()
     let out = StringBuilder()
     for i in 0..<path.byteCount {
         let b = Int(path.byteAt(i))
@@ -277,8 +283,8 @@ internal fun percentEncoded(path: String): String {
             out.appendChar(Char(b))
         } else {
             out.append("%")
-            out.appendChar(hex[b >> 4])
-            out.appendChar(hex[b & 15])
+            out.appendChar(hexDigit(b >> 4))
+            out.appendChar(hexDigit(b & 15))
         }
     }
     return out.build()

@@ -76,6 +76,24 @@ pub(super) struct Answers {
 }
 
 impl Answers {
+    /// Whether a test has one answer.
+    pub fn any(&self) -> bool {
+        self.found.iter().any(|t| t.verdict != Verdict::Open)
+    }
+
+    /// Of the answers told, keeps those that `other` gives too, a reading
+    /// in which no `const` has a value. What this build proved is still
+    /// settled.
+    pub fn keep(&mut self, other: &Answers) {
+        for t in self.found.iter_mut().filter(|t| t.verdict != Verdict::Open) {
+            let mut same = other.found.iter().filter(|o| o.range == t.range);
+            *t = match same.next() {
+                Some(first) if first.verdict == t.verdict && same.all(|o| o.verdict == t.verdict) => first.clone(),
+                _ => Tested { verdict: Verdict::Open, facts: Vec::new(), written: false, ..t.clone() },
+            };
+        }
+    }
+
     /// Adds the answers of a second reading of the same body.
     pub fn join(&mut self, other: Answers) {
         for t in self.found.iter_mut().filter(|t| t.verdict == Verdict::Open) {

@@ -14,7 +14,7 @@ import types.{Type, TypeKind, BOOL, INT, NEVER, STR, UNIT, intBits, intSigned}
 import hir.{NumSet, MOST, LEAST, allNumbers, noNumbers, between, leastOf, mostOf}
 import hir.{AdtKind, Asks, Clause, ClauseName, FuncKind, OF_FIELDS, OF_FLOAT, SOURCE_FIELD_SETTER, SOURCE_GENERATED}
 import hir.{Known, Form, Ineq, Exact, exact, contraryOf, namesPlace, placesIn, sameForm, normalForm}
-import hir.{Linear, constantSum, isKindAsked, isYesOrNoAsked, placeSum, saidWith, small, nearest, quotientOf, CALLED, isOpaque}
+import hir.{Linear, constantSum, isKindAsked, isYesOrNoAsked, placeSum, saidWith, small, nearest, quotientOf, CALLED, ASKED, isOpaque}
 import hir.{firstSum, typeLeast, typeMost}
 
 // The candidates a loop keeps at most, the rounds that strike them, and
@@ -24,6 +24,9 @@ const MOST_CANDIDATES = 32
 const INT_LEAST: Exact = Exact(-1, 4294967295, 2147483648, 0)
 const MOST_ROUNDS = 4
 const MOST_DEPTH = 3
+
+// Whether the function named `name` reads or writes one element: `xs[i]`.
+fun isIndexed(name: String): Bool = ["List.get", "List.set", "Array.get", "Array.set"].contains(name)
 
 // What a place of the body is: a local; the count of the list a local
 // holds, or the `byteCount` of its string; the quotient or the remainder of a sum by a constant, with the
@@ -321,6 +324,7 @@ extend BodyCk {
         if isOnlyWord and not hasClause(func, false) and not hasClause(func, true) and self.isWordless() {
             gives = Set()
             ck.said.remove(func)
+            ck.saidByConst.remove(func)
         }
         let forWord = isOnlyWord and not gives.isEmpty
         let settled =
@@ -366,7 +370,7 @@ extend BodyCk {
         }
         // Every value to hold to a condition says something of what it names.
         // The groups say nothing of what is kept of a `Bool` or of null.
-        if near == null and settled and not flow.flags and body.exprs.any({ x -> isLoop(x) }) {
+        if near == null and settled and not flow.flags and not self.stepsByBranches() and body.exprs.any({ x -> isLoop(x) }) {
             flow.tests.groups = self.nearTests()
         }
         flow.inPlace = turns
@@ -378,6 +382,14 @@ extend BodyCk {
         }
         self.readBody(flow)
         flow.keepWord()
+        body.tested = flow.tests.found
+        flow.keepAnswers()
+        if again {
+            self.readTests(true, false)
+        }
+        if ck.readsConst() and body.tested.any({ t -> t.isTold() }) {
+            self.readTests(alone or again, true)
+        }
         // Code kept beside the body, which was not read, is checked as it
         // runs.
         for a in asks {
@@ -416,27 +428,25 @@ extend BodyCk {
                 body.proved.add(e)
             }
         }
-        body.tested = flow.tests.found
-        flow.keepAnswers()
-        if again {
-            self.readTests()
-        }
     }
 
     // Reads the body, which has nothing left to prove, for its tests alone:
-    // nothing else is kept of this reading.
-    fun readTests() {
-        let parts = self.repeatsTests()
-        let near = if parts then null else self.nearTests()
-        if near != null and not near.hasAny() {
-            return
-        }
-        let held = gives
+    // nothing else is kept of this reading. With `alone`, all that settles
+    // one is followed, and with `anyBuild`, no value of a `const`.
+    fun readTests(alone: Bool, anyBuild: Bool) {
+        let (heldAsks, heldGives, heldPledges, heldEnds, heldTries) = (asks, gives, pledges, ends, tries)
+        asks = []
         gives = Set()
+        pledges = [:]
+        ends = [:]
+        tries = Set()
+        let parts = alone and self.repeatsTests()
+        let near = if parts or not alone then null else self.nearTests()
         let flow = FactFlow(self)
-        flow.tests.wanted = true
+        flow.anyBuild = anyBuild
+        flow.tests.wanted = near == null or near.hasAny()
         flow.tests.parts = parts
-        flow.tests.more = true
+        flow.tests.more = alone
         flow.tests.near = near
         flow.tests.alone = near != null
         flow.tests.groups = near
@@ -446,13 +456,23 @@ extend BodyCk {
             flow.kinds = testedFor(program)
             flow.parts = partsRead(true)
         }
-        if near == null and not flow.flags and body.exprs.any({ x -> isLoop(x) }) {
+        if alone and near == null and not flow.flags and body.exprs.any({ x -> isLoop(x) }) {
             flow.tests.groups = self.nearTests()
         }
         flow.readsCalls = false
-        self.readBody(flow)
-        gives = held
-        flow.joinAnswers()
+        if flow.tests.wanted {
+            self.readBody(flow)
+        }
+        asks = heldAsks
+        gives = heldGives
+        pledges = heldPledges
+        ends = heldEnds
+        tries = heldTries
+        if anyBuild {
+            flow.meetAnswers()
+        } else {
+            flow.joinAnswers()
+        }
     }
 
     // Reads the whole body, from what is known on entry.
@@ -595,7 +615,7 @@ extend BodyCk {
         for x in body.exprs {
             if x.kind == E_CALL {
                 let name = program.funcs[x.a].name
-                if (x.b >= 0 and (name == "List.get" or name == "List.set")) or isVector(x.a) or ck.asksCallers(x.a) {
+                if (x.b >= 0 and isIndexed(name)) or isVector(x.a) or ck.asksCallers(x.a) {
                     return true
                 }
             } else if x.kind == E_BLOCK {
@@ -685,6 +705,10 @@ internal class FactFlow(internal ck: BodyCk) {
     // Whether what is known of each variable and field read is kept, for an
     // editor.
     internal var keepsKnown = false
+    // The value of a `const` is not known, since another build may change
+    // it: the body is read a second time, for the answers of its tests
+    // alone, and nothing is listed.
+    internal var anyBuild = false
     // The last stamp given.
     var stamp = 0
     // The values of the compiler's own temporaries.
@@ -1158,6 +1182,16 @@ internal class FactFlow(internal ck: BodyCk) {
         return PartOf(l, path.reversed(), true)
     }
 
+    // How many elements an `Array<T, N>` has, or -1.
+    fun arrayLen(t: Type): Int {
+        let adt = ck.types.adtOf(t)
+        if adt < 0 or adt != ck.preludeAdt("Array") {
+            return -1
+        }
+        let size = ck.types.argsOf(t)[1]
+        return if size.kind == TypeKind.Size then size.id else -1
+    }
+
     internal fun isListType(t: Type): Bool {
         let adt = ck.types.adtOf(t)
         return adt >= 0 and adt == ck.preludeAdt("List")
@@ -1223,9 +1257,14 @@ internal class FactFlow(internal ck: BodyCk) {
         if local.ty.kind == TypeKind.Int or v != null {
             assign(l, v)
         }
+        ofItsType(l)
+    }
+
+    // `l` meets the condition of its type.
+    fun ofItsType(l: Int) {
         for m in ck.met {
             if m.local == l {
-                let at = read(l, local.ty)
+                let at = read(l, body.locals[l].ty)
                 let f = match {
                     ck.program.conds[m.cond].subject == OF_FIELDS -> fieldsAsked(m.cond, { n -> self.part(l, [], n) })
                     else                                          -> if at == null then null else asked(m.cond, at)
@@ -1584,6 +1623,19 @@ internal class FactFlow(internal ck: BodyCk) {
         if x.kind == E_CALL or x.kind == E_FIELD or (not ck.knownOf.isEmpty and ck.knownOf.containsKey(e)) {
             v = resultMeets(e, v)
         }
+        // A `var` field or an element is no place: each time it is read, it
+        // has the condition of its type (32.5).
+        let held = if x.ty.kind == TypeKind.Int then condOf(e) else -1
+        if held >= 0 {
+            let had = v
+            if had == null {
+                v = unnamed(e, x.ty)
+            } else if x.kind == E_NON_NULL or x.kind == E_ELVIS {
+                // What was in a `Port?` is a `Port`, and so is what `??`
+                // gives of two.
+                learn(asked(held, had))
+            }
+        }
         if v != null {
             sumsMet(e, v)
         }
@@ -1618,6 +1670,17 @@ internal class FactFlow(internal ck: BodyCk) {
             st.live = false
         }
         return v
+    }
+
+    // The condition of the type of `e`, a field, an element or a call, or -1.
+    fun condOf(e: Int): Int {
+        let x = body.exprs[e]
+        let known = if ck.knownOf.isEmpty then null else ck.knownOf[e]
+        return known ?? match x.kind {
+            E_CALL  -> ck.program.retConds[x.a] ?? -1
+            E_FIELD -> ck.assignedCond(e)
+            else    -> -1
+        }
     }
 
     // The value `e` was read: what the type of the variable, of the field or
@@ -1718,7 +1781,7 @@ internal class FactFlow(internal ck: BodyCk) {
         }
         if k == E_BINARY {
             let v = values([x.a, x.b])
-            return arithmetic(e, x.c, v[0], v[1], x.ty)
+            return arithmetic(e, x.c, v[0], v[1], x.ty, x.a, x.b)
         }
         if k == E_CALL {
             // A field in the header of a trait is read by its property.
@@ -1755,8 +1818,7 @@ internal class FactFlow(internal ck: BodyCk) {
             }
             return null
         }
-        branching(e, x)
-        return null
+        return branching(e, x)
     }
 
     fun called(e: Int, x: Expr): Linear? {
@@ -1783,6 +1845,11 @@ internal class FactFlow(internal ck: BodyCk) {
         }
         if onList and parts.count > 1 and ["get", "set"].contains(memberName(x.a)) {
             indexed(e, v[0], v[1], 1)
+        }
+        // An array has as many elements as its type says.
+        let fixed = if x.b >= 0 and parts.count > 1 and isIndexed(def.name) then arrayLen(body.exprs[x.b].ty) else -1
+        if fixed >= 0 {
+            indexed(e, constantSum(exact(fixed)), v[1], 1)
         }
         if parts.count == (if onList then 3 else 2) and ck.isVector(x.a) {
             let vector = if onList then body.exprs[parts[2]].ty else x.ty
@@ -1833,19 +1900,34 @@ internal class FactFlow(internal ck: BodyCk) {
         }
         let counted = x.b >= 0 and isCounted(body.exprs[x.b].ty)
         if counted and x.items.isEmpty and memberName(x.a) == "count" {
-            return v[0]
+            return v[0] ?? someCount(e)
+        }
+        // An array has as many as its type says.
+        let many = if def.name == "Array.count" and x.b >= 0 then arrayLen(body.exprs[x.b].ty) else -1
+        if many >= 0 {
+            return constantSum(exact(many))
+        }
+        if def.name == "Bytes.count" and self.isOfPrelude(x.a) {
+            return someCount(e)
         }
         // The condition of its result type is known of what it gives (32.3).
         let held = x.ty.kind == TypeKind.Int and ck.program.retConds[x.a] != null
         return if held then unnamed(e, x.ty) else null
     }
 
+    // The count `e` of a collection that is no place, or of a `Bytes`: all
+    // that is known is that it is one.
+    fun someCount(e: Int): Linear =
+        placeSum(place(PlaceKey(K_VALUE, e), exact(0), exact(9223372036854775807)))
+
     fun converted(e: Int, x: Expr): Linear? {
-        let v = valueOf(x.items[0])
+        let read = valueOf(x.items[0])
         let from = body.exprs[x.items[0]].ty
         if x.ty.kind != TypeKind.Int or from.kind != TypeKind.Int {
             return null
         }
+        // Whatever it is, it is a number of its type.
+        let v = read ?? (if isNarrow(from) then unnamed(x.items[0], from) else null)
         // It fails unless the number fits.
         if not (typeLeast(x.ty).atMost(typeLeast(from)) and typeMost(from).atMost(typeMost(x.ty))) {
             let goal = if v != null then inType(v, x.ty) else null
@@ -1863,27 +1945,34 @@ internal class FactFlow(internal ck: BodyCk) {
 
     // The expressions that choose what runs next, and all the others: none
     // gives a number here.
-    fun branching(e: Int, x: Expr) {
+    // What the branches of `e` give, when that is known.
+    fun branching(e: Int, x: Expr): Linear? {
         let k = x.kind
+        let of = branchesOf(x.ty)
         if k == E_IF {
             let t = self.test(x.a)
             goTo(t.yes)
-            valueOf(x.b)
+            self.oneOf(of, x.b, valueOf(x.b))
             self.gives(x.b)
             let end = leave()
             goTo(t.no)
             if x.c >= 0 {
-                valueOf(x.c)
+                self.oneOf(of, x.c, valueOf(x.c))
                 self.gives(x.c)
             }
             let other = leave()
             st = meet(end, other)
             self.givenByBranches(e)
+            return self.ofBranches(e, of)
         } else if k == E_MATCH {
-            matched(x)
+            matched(x, of)
             self.givenByBranches(e)
+            return self.ofBranches(e, of)
         } else if k == E_ELVIS or k == E_SAFE_ACCESS {
             valueOf(x.a)
+            if k == E_ELVIS {
+                self.oneInside(of, x.a)
+            }
             var without = st
             // The other value of `n ?? other` is computed for a null `n`.
             if tests.wanted and tests.more and k == E_ELVIS and body.exprs[x.a].kind == E_LOCAL {
@@ -1894,9 +1983,15 @@ internal class FactFlow(internal ck: BodyCk) {
                     st = st.knowing(constantSum(exact(1)).atMost(at, 0))
                 }
             }
-            valueOf(if k == E_ELVIS then x.b else x.c)
+            let given = valueOf(if k == E_ELVIS then x.b else x.c)
+            if k == E_ELVIS {
+                self.oneOf(of, x.b, given)
+            }
             let taken = leave()
             st = meet(without, taken)
+            if k == E_ELVIS {
+                return self.ofBranches(e, of)
+            }
         } else if k == E_LAMBDA {
             lambdaBody(x.items, x.a, x.b)
         } else if k == E_WHILE {
@@ -1938,11 +2033,12 @@ internal class FactFlow(internal ck: BodyCk) {
                 valueOf(c)
             }
         }
+        return null
     }
 
     // What `a op b` gives, written at `e`, and whether it is proved not to
-    // fail.
-    fun arithmetic(e: Int, op: Int, a: Linear?, b: Linear?, t: Type): Linear? {
+    // fail; `x` and `y` are where they stand.
+    fun arithmetic(e: Int, op: Int, a: Linear?, b: Linear?, t: Type, x: Int, y: Int): Linear? {
         // The bytes of two strings put together are those of both.
         if t == STR and op == B_ADD {
             return (a ?? return null).plus(b ?? return null)
@@ -1950,16 +2046,15 @@ internal class FactFlow(internal ck: BodyCk) {
         if t.kind != TypeKind.Int {
             return null
         }
-        if op == B_ADD or op == B_SUB or op == B_MUL {
-            let v = if a != null and b != null then sum(op, a, b, t) else null
-            fits(e, v, t)
-            return v
-        }
         if op == B_DIV or op == B_REM {
             divides(e, op, a, b, t)
-            return sum(op, a ?? return null, b ?? return null, t)
         }
-        return null
+        let whole = if a != null and b != null then sum(op, a, b, t) else null
+        let v = whole ?? self.ranged(e, op, a, b, x, y, t)
+        if op == B_ADD or op == B_SUB or op == B_MUL {
+            fits(e, v, t)
+        }
+        return v
     }
 
     // The result `v` of the operation `e` fits its type `t`.
@@ -2099,7 +2194,7 @@ internal class FactFlow(internal ck: BodyCk) {
         let proved = proof != null and proof.proved
         proofs[e] = proved and (proofs[e] ?? true)
         // What needs no fact, as `n / 2`, is not listed.
-        if ck.reports() and not (proof != null and proof.proved and proof.used.isEmpty) {
+        if self.reports() and not (proof != null and proof.proved and proof.used.isEmpty) {
             let (_, facts, limit) = reasons(goal)
             let needs = if goal == null then words else if proved then shown(goal) else missing(goal, body.exprs[e])
             lastListed = ck.listed(kind, body.exprs[e], "", needs, proved, facts, limit)
@@ -2209,7 +2304,10 @@ internal class FactFlow(internal ck: BodyCk) {
     // `var` field of a class: what its type says, and nothing more.
     fun countAt(e: Int): Linear? {
         let at = countOf(e)
-        return if at == null and ck.heldCond(e) >= 0 then unnamed(e, body.exprs[e].ty) else at
+        let x = body.exprs[e]
+        // So does what a call or a constant gives.
+        let held = ck.heldCond(e) >= 0 or (x.kind == E_CALL and ck.program.retConds[x.a] != null)
+        return if at == null and held then unnamed(e, x.ty) else at
     }
 
     // Whether the list `e` is known to have an element.
@@ -2233,7 +2331,7 @@ internal class FactFlow(internal ck: BodyCk) {
         let before = if how is Counted.NoMore then st else null
         let goal = if how == null then null else keptAfter(x.b, c, how, more)
         let proved = not st.live or (goal != null and st.facts.prove(goal).proved)
-        if ck.reports() {
+        if self.reports() {
             let (_, facts, limit) = reasons(goal)
             let cond = ck.program.conds[c]
             let _ = ck.listed("type", x, cond.name, cond.text, proved, facts, limit)
@@ -2381,7 +2479,7 @@ internal class FactFlow(internal ck: BodyCk) {
         } else {
             let t = body.exprs[s.a].ty
             let v = values([s.a, s.b])
-            stored(s.a, arithmetic(s.a, s.c, v[0], v[1], t))
+            stored(s.a, arithmetic(s.a, s.c, v[0], v[1], t, s.a, s.b))
         }
     }
 
@@ -2439,8 +2537,9 @@ internal class FactFlow(internal ck: BodyCk) {
         let outerLambda = lambda
         loops = []
         lambda = first
-        // A parameter of a type with a predicate is one of that type.
+        // A parameter of a type with a condition is one of that type.
         for p in params {
+            ofItsType(p)
             self.begun(p)
         }
         valueOf(root)
@@ -2451,7 +2550,7 @@ internal class FactFlow(internal ck: BodyCk) {
 
     // ----------------------------------------------------------- patterns
 
-    fun matched(x: Expr) {
+    fun matched(x: Expr, of: BranchEnds) {
         let subject = if x.a >= 0 then valueOf(x.a) else null
         let had = if subject == null then null else stamped(subject)
         let pats = x.arms.map({ a -> a.pat }).filter { p -> p >= 0 }
@@ -2489,7 +2588,7 @@ internal class FactFlow(internal ck: BodyCk) {
                 rest = meet(rest, t.no)
                 goTo(t.yes)
             }
-            valueOf(arm.body)
+            self.oneOf(of, arm.body, valueOf(arm.body))
             self.gives(arm.body)
             ends.add(leave())
         }
@@ -2859,7 +2958,7 @@ internal class FactFlow(internal ck: BodyCk) {
             known = known and (not st.live or (g != null and st.knows(g)))
         }
         let proved = decided and known
-        if trying == 0 and ck.reports() {
+        if trying == 0 and self.reports() {
             list(ask, if cond.isNumeric() and st.live then goal else null, said, proved)
         }
         let never = goal != null and not decided and st.facts.refutes(goal) and self.mayRun()
@@ -3235,7 +3334,7 @@ internal class FactFlow(internal ck: BodyCk) {
         label: String,
     ): Bool {
         // Code that no path reaches breaks nothing.
-        if trying == 0 and ck.reports() {
+        if trying == 0 and self.reports() {
             let none: List<(String, Int)> = []
             let (proved, facts, limit) =
                 if not st.live then (true, none, "") else if goal != null and isOpaque(goal) then (st.knows(goal), self.saidOfCalls(goal), "") else reasons(goal)
@@ -3392,9 +3491,13 @@ internal class FactFlow(internal ck: BodyCk) {
     // Records what the function was found to say of its result.
     pub fun keepWord() {
         ck.ck.said.remove(ck.func)
+        ck.ck.saidByConst.remove(ck.func)
         let all = results ?? return
         if ck.gives.isEmpty and ck.infersFor(ck.def.ret) and ck.ck.cycles[ck.func] == null {
             ck.ck.said[ck.func] = wordOf(all) ?? return
+            if ck.ck.readsConst() {
+                ck.ck.saidByConst.add(ck.func)
+            }
         }
     }
 
@@ -3408,7 +3511,16 @@ internal class FactFlow(internal ck: BodyCk) {
         if not whole.wordReady(x.a) {
             return null
         }
+        if anyBuild and whole.isByConst(x.a) {
+            return null
+        }
         let form = whole.said[x.a] ?? return null
+        // A result that is always one number is that number, wherever it is
+        // written: `2 * WIDTH` is a multiple of a constant.
+        let only = oneNumber(form)
+        if only != null {
+            return only
+        }
         let result = unnamed(e, x.ty)
         var each = [result]
         let params = ck.program.funcs[x.a].params
@@ -3423,6 +3535,15 @@ internal class FactFlow(internal ck: BodyCk) {
         }
         learn(saidWith(form, each))
         return result
+    }
+
+    // The only number the result can be, where `form` says so.
+    fun oneNumber(form: Form): Linear? {
+        var says = Known()
+        says.add(form)
+        let same = placeSum(ASKED).equals(placeSum(0)) ?? return null
+        let (least, most) = says.range(same)
+        return if least != null and least == most then constantSum(least) else null
     }
 
     // The numbers of `all` that the facts about `what` alone leave it.

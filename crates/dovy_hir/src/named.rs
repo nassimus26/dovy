@@ -771,6 +771,7 @@ const COMPILED: &[&str] = &[
     "Optimize",
     "ParksLocked",
     "Suppress",
+    "When",
 ];
 
 /// Those of a route (24.5): the call that a controller makes for a request

@@ -56,8 +56,10 @@ extend FnLower {
             return
         }
         let me = Operand.Copy(localPlace(locals[at], MTy.Ptr))
-        let enter = Callee.Runtime(runtimeSymbol(RuntimeFn.MonitorEnter))
-        let exit = Callee.Runtime(runtimeSymbol(RuntimeFn.MonitorExit))
+        // The class whose methods are short by design (see the prelude).
+        let short = adt == l.cx.preludeAdt("ChannelItems")
+        let enter = Callee.Runtime(runtimeSymbol(if short then RuntimeFn.ShortEnter else RuntimeFn.MonitorEnter))
+        let exit = Callee.Runtime(runtimeSymbol(if short then RuntimeFn.ShortExit else RuntimeFn.MonitorExit))
         func.blocks[0].stmts.insert(0, Statement(Stmt.Call(null, enter, [me]), func.loc, null))
         // A failure gives the lock back too: handlers do before raising
         // again, and code with no handler gets one that only does that.

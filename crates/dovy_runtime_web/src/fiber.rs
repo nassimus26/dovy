@@ -1320,6 +1320,17 @@ pub extern "C" fn dovy_rt_monitor_exit(obj: W) {
     }
 }
 
+/// The short locks: with one thread, locks like the others.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_short_enter(obj: W) {
+    dovy_rt_monitor_enter(obj);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_short_exit(obj: W) {
+    dovy_rt_monitor_exit(obj);
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_monitor_enter_pair(a: W, b: W) {
     dovy_rt_monitor_enter(a.min(b));

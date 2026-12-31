@@ -269,7 +269,10 @@ internal fun percentDecoded(s: String): String {
     return bytes.decodeUtf8() ?? s
 }
 
-internal fun hexValue(b: u8): Int = match {
+// The value of a hexadecimal digit, or -1.
+type HexValue = Int where it in -1..15
+
+internal fun hexValue(b: u8): HexValue = match {
     b >= 0x30 and b <= 0x39 -> Int(b) - 0x30
     b >= 0x41 and b <= 0x46 -> Int(b) - 0x41 + 10
     b >= 0x61 and b <= 0x66 -> Int(b) - 0x61 + 10
