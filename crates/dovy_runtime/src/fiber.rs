@@ -2415,7 +2415,7 @@ pub extern "C" fn dovy_rt_parallel(entry: extern "C" fn(*mut u8, i64), arg: *mut
                 if left > 0 && other != w && (*other).idle && !under_foreign(other) && (*other).sim.is_null() {
                     (*other).idle = false;
                     RUNNING += 1;
-                    signal_later((*other).cond);
+                    signal_later(sleeps_on(other));
                     left -= 1;
                 }
             }
@@ -2553,7 +2553,7 @@ fn unlock() {
         }
         sys::unlock(LOCK);
         for &c in &signals[..n] {
-            sys::cond_signal(c);
+            signal(c);
         }
     }
 }
@@ -2671,8 +2671,34 @@ fn signal_later(c: *mut u8) {
             SIGNALS_PENDING[SIGNALS_LEN] = c;
             SIGNALS_LEN += 1;
         } else {
-            sys::cond_signal(c);
+            signal(c);
         }
+    }
+}
+
+/// Wake who waits for `c`: a condition, or [`AT_SOCKETS`].
+///
+/// # Safety
+/// `c` is one of the two.
+unsafe fn signal(c: *mut u8) {
+    #[cfg(target_os = "linux")]
+    if core::ptr::eq(c, &raw const AT_SOCKETS) {
+        crate::net::poll::poke();
+        return;
+    }
+    // SAFETY: guaranteed by the caller.
+    unsafe { sys::cond_signal(c) }
+}
+
+/// What to signal so that the idle carrier `w` goes on. `LOCK` held.
+fn sleeps_on(w: *mut Worker) -> *mut u8 {
+    // SAFETY: `LOCK` is held.
+    unsafe {
+        #[cfg(target_os = "linux")]
+        if WATCHER == w {
+            return (&raw const AT_SOCKETS).cast_mut();
+        }
+        (*w).cond
     }
 }
 
@@ -2682,7 +2708,7 @@ fn signal_now() {
     // SAFETY: `LOCK` is held.
     unsafe {
         for i in 0..SIGNALS_LEN {
-            sys::cond_signal(SIGNALS_PENDING[i]);
+            signal(SIGNALS_PENDING[i]);
         }
         SIGNALS_LEN = 0;
     }
@@ -3151,7 +3177,7 @@ fn wake(w: *mut Worker) {
         // so the deadlock check never sees it idle with work.
         (*w).idle = false;
         *running(w) += 1;
-        signal_later((*w).cond);
+        signal_later(sleeps_on(w));
     }
 }
 
@@ -3785,9 +3811,15 @@ fn park_counted() {
                 spin(w);
                 continue;
             }
+            // One carrier sleeps at the sockets rather than at its
+            // condition ([`WATCHER`]).
+            #[cfg(target_os = "linux")]
+            let watches = may_watch(w, due.is_some());
+            #[cfg(not(target_os = "linux"))]
+            let watches = false;
             // The sockets, when the poller leaves them to the carriers.
             #[cfg(any(target_os = "linux", target_os = "android"))]
-            if poll_for_poller(w, true) {
+            if !watches && poll_for_poller(w, true) {
                 continue;
             }
             // A carrier that makes a fiber ready without `LOCK` wakes this
@@ -3802,7 +3834,9 @@ fn park_counted() {
             (*w).lent = false;
             qunlock(w);
             #[cfg(any(target_os = "linux", target_os = "android"))]
-            end_nap();
+            if !watches {
+                end_nap();
+            }
             *running(w) -= 1;
             if RUNNING == 0
                 && SPARES_RUNNING == 0
@@ -3832,6 +3866,13 @@ fn park_counted() {
             stats::releasing();
             let here = 0u8;
             (*w).idle_sp.store(&raw const here as usize, Ordering::Release);
+            #[cfg(target_os = "linux")]
+            if watches {
+                watch_sockets(w, timeout);
+            } else {
+                sys::cond_wait((*w).cond, LOCK, timeout);
+            }
+            #[cfg(not(target_os = "linux"))]
             sys::cond_wait((*w).cond, LOCK, timeout);
             (*w).idle_sp.store(0, Ordering::Release);
             apply_mode(w);
@@ -7986,6 +8027,8 @@ pub fn watch_fd(fd: usize) -> i64 {
                 return -1;
             }
             POLLER = p;
+            #[cfg(target_os = "linux")]
+            crate::net::poll::add_poke(p);
         }
         let slot = fd_slot(fd);
         let generation = (*slot).state.load(Ordering::Relaxed).wrapping_add(1) & !SHUT;
@@ -8293,11 +8336,124 @@ unsafe fn poll_for_poller(w: *mut Worker, others: bool) -> bool {
     }
 }
 
+/// The idle carrier that sleeps at the sockets, if one does: what comes
+/// wakes the thread that answers it. With the poller between, each time a
+/// server had nothing to do for a moment took two more switches of
+/// threads, and on one processor the poller's turn came before the
+/// server's. While there is one the poller sleeps; when it leaves, the
+/// poller looks once in `NAP_NANOS`, until a carrier watches again or all
+/// sleep otherwise. Guarded by `LOCK`.
+#[cfg(target_os = "linux")]
+static mut WATCHER: *mut Worker = null_mut();
+/// How many times a carrier stopped watching. Guarded by `LOCK`.
+#[cfg(target_os = "linux")]
+static mut WATCHES: u64 = 0;
+/// The poller sleeps with no end, as a carrier watches for long. Guarded
+/// by `LOCK`.
+#[cfg(target_os = "linux")]
+static mut POLLER_SLEEPS: bool = false;
+/// It looks once in a slice only, as every carrier runs. Guarded by `LOCK`.
+#[cfg(target_os = "linux")]
+static mut POLLER_SLOW: bool = false;
+/// Signalled to wake the carrier that watches: no condition, its address
+/// only.
+#[cfg(target_os = "linux")]
+static AT_SOCKETS: u8 = 0;
+
+/// Whether the carrier `w`, about to sleep, does so at the sockets; `timed`
+/// when it must wake by itself. `LOCK` held.
+#[cfg(target_os = "linux")]
+fn may_watch(w: *mut Worker, timed: bool) -> bool {
+    // SAFETY: `LOCK` is held; `w` is this thread's worker.
+    unsafe {
+        POLLER >= 0
+            && WATCHER.is_null()
+            && !(*w).pinned
+            && !(*w).spare
+            && (*w).sim.is_null()
+            && !under_foreign(w)
+            && fd_waiting() > 0
+            && !GROUPS.load(Ordering::Relaxed)
+            && !crate::record::on()
+            && crate::net::poll::can_watch(timed)
+    }
+}
+
+/// Sleep at the sockets until something comes on one, another thread wakes
+/// `w`, or `timeout` nanoseconds are over; what came is delivered, and its
+/// fibers run here. `w` is marked idle and counted out. `LOCK` held, and
+/// again on return.
+///
+/// # Safety
+/// `w` is this thread's worker, and [`may_watch`] said yes.
+#[cfg(target_os = "linux")]
+unsafe fn watch_sockets(w: *mut Worker, timeout: Option<u64>) {
+    // SAFETY: `LOCK` is held but where it is let go.
+    unsafe {
+        WATCHER = w;
+        let top = POLLER;
+        unlock();
+        let mut events = [(0usize, false, false); 64];
+        let n = crate::net::poll::watch(top, &mut events, timeout);
+        lock();
+        WATCHER = null_mut();
+        WATCHES = WATCHES.wrapping_add(1);
+        if POLLER_SLEEPS || (POLLER_SLOW && RUNNING + usize::from((*w).idle) < STARTED) {
+            // It looks again in a moment, for a carrier sleeps elsewhere
+            // while this one is busy.
+            POLLER_SLEEPS = false;
+            POLLER_SLOW = false;
+            signal_later(NAP_COND);
+        }
+        if n == 0 {
+            return;
+        }
+        if (*w).idle {
+            (*w).idle = false;
+            *running(w) += 1;
+        }
+        let own = (w as usize).wrapping_sub(WORKERS as usize) / core::mem::size_of::<Worker>();
+        let own_came = events[..n].iter().any(|e| crate::net::poll::part_of(e.0) == Some(own));
+        let mut taken = None;
+        for event in &events[..n] {
+            let Some(part) = crate::net::poll::part_of(event.0) else { continue };
+            if taken.is_none() && (part == own || !own_came) {
+                taken = Some(part);
+            } else if part < STARTED {
+                // Its own carrier takes it, woken if it sleeps.
+                let other = WORKERS.add(part);
+                if (*other).idle && !under_foreign(other) {
+                    wake(other);
+                }
+            }
+        }
+        unlock();
+        for event in &events[..n] {
+            if crate::net::poll::part_of(event.0).is_none() {
+                deliver_to(core::slice::from_ref(event), w);
+            }
+        }
+        if let Some(part) = taken {
+            let mut ready = [(0usize, false, false); 64];
+            let most = if part == own { ready.len() } else { FD_PART_TAKEN };
+            let m = crate::net::poll::wait_now(FD_PART[part].load(Ordering::Acquire), &mut ready[..most]);
+            if m > 0 {
+                deliver_to(&ready[..m], w);
+            }
+        }
+        lock();
+    }
+}
+
 /// A carrier goes to sleep: the poller is needed. `LOCK` held.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn end_nap() {
     // SAFETY: `LOCK` is held.
     unsafe {
+        #[cfg(target_os = "linux")]
+        if !WATCHER.is_null() {
+            return;
+        }
         WENT_IDLE = WENT_IDLE.wrapping_add(1);
         if POLLER_NAPS {
             POLLER_NAPS = false;
@@ -8346,8 +8502,14 @@ fn poller_main(handle: *mut u8) {
                 busy = 0;
             }
             busy += 1;
-            if busy > NAP_AFTER && RUNNING >= STARTED {
+            #[cfg(target_os = "linux")]
+            let watched = !WATCHER.is_null();
+            #[cfg(not(target_os = "linux"))]
+            let watched = false;
+            if watched || (busy > NAP_AFTER && RUNNING >= STARTED) {
                 busy = 0;
+                #[cfg(target_os = "linux")]
+                let mut last = WATCHES.wrapping_sub(1);
                 if NAP_COND.is_null() {
                     NAP_COND = sys::cond_new();
                 }
@@ -8355,10 +8517,28 @@ fn poller_main(handle: *mut u8) {
                 loop {
                     signal_now();
                     stats::releasing();
-                    sys::cond_wait(NAP_COND, LOCK, Some(NAP_NANOS));
+                    #[cfg(target_os = "linux")]
+                    let nap = {
+                        // The same carrier watches since the last look: no
+                        // end, until it leaves.
+                        POLLER_SLEEPS = !WATCHER.is_null() && WATCHES == last;
+                        last = WATCHES;
+                        // While every carrier runs fibers one could not take
+                        // more before a slice ends: no look sooner, for
+                        // each costs the server a little.
+                        POLLER_SLOW = RUNNING >= STARTED;
+                        (!POLLER_SLEEPS).then_some(if POLLER_SLOW { SLICE } else { NAP_NANOS })
+                    };
+                    #[cfg(not(target_os = "linux"))]
+                    let nap = Some(NAP_NANOS);
+                    sys::cond_wait(NAP_COND, LOCK, nap);
                     stats::acquired(stats::taking(line!()));
                     if !POLLER_NAPS {
                         break;
+                    }
+                    #[cfg(target_os = "linux")]
+                    if !WATCHER.is_null() {
+                        continue;
                     }
                     unlock();
                     let n = crate::net::poll::wait_now(handle, &mut events);

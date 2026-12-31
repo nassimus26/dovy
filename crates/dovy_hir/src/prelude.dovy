@@ -4392,7 +4392,7 @@ pub fun __noteMark(name: String, mark: Int) {
     c.marks = marks
 }
 
-lazy let __collecting: ContextKey<__Collected> = ContextKey()
+lazy let __collecting: ContextKey<__Collected> = ContextKey(fixed = __COLLECTING_KEY)
 
 // Whether a value being made may break its constraints, to be told by the
 // result: notes what it broke.
@@ -4437,7 +4437,7 @@ pub fun catchFailure<T>(body: () -> T): Result<T, Failure> {
 
 // The failure that ended `body`, or null, as `catchFailure` finds it.
 fun __caught(body: () -> Unit): Failure? {
-    let told = __collecting.get()
+    let told = if __contextGet()?.find(__COLLECTING_KEY, __FAKES_KEY, __COLLECTING_KEY) == null { null } else { __collecting.get() }
     if told == null {
         return runCaught(body)
     }
@@ -4510,10 +4510,15 @@ const __ARRIVED_KEY: Int = 2
 // Those of the clocks: with the two above, all that can change the time.
 const __CLOCK_KEY: Int = 3
 const __DRIFT_KEY: Int = 4
+// Those of a request's scope and of what `test.all` collects, which a server
+// looks for in every request: it finds that there is none by the number,
+// without the keys, whose counts every core would write.
+const __REQUEST_KEY: Int = 5
+const __COLLECTING_KEY: Int = 6
 
 // Numbers for the other keys and for frames, unique in the program.
 shared class ContextIds() {
-    var last = __DRIFT_KEY
+    var last = __COLLECTING_KEY
 
     internal fun next(): Int {
         last = last + 1
@@ -8173,7 +8178,7 @@ pub shared class ComponentScope() : Closeable {
     }
 }
 
-lazy let __requestScope: ContextKey<ComponentScope> = ContextKey<ComponentScope>()
+lazy let __requestScope: ContextKey<ComponentScope> = ContextKey<ComponentScope>(fixed = __REQUEST_KEY)
 
 fun __fiberScopeGet(): ComponentScope? = intrinsic()
 
@@ -8188,14 +8193,41 @@ pub fun inRequest<R>(body: () -> R): R {
     return __requestScope.with(scope, body)
 }
 
+// The frame of a request's scope, which is made when something first asks
+// for it: most requests need none.
+shared class RequestFrame(key: Int, parent: ContextFrame?) : ContextFrame(key, 0, parent, null) {
+    // A `ContextHeld<ComponentScope>`, as another frame holds its value.
+    var made: ContextHeldValue? = null
+
+    internal fun scope(): ComponentScope {
+        let there = asked()
+        if there != null {
+            return there
+        }
+        let new = ComponentScope()
+        made = ContextHeld<ComponentScope>(new)
+        return new
+    }
+
+    internal fun asked(): ComponentScope? = (made as? ContextHeld<ComponentScope>)?.value
+}
+
+// The scope of the request being handled here, or null.
+fun __scopeOfRequest(): ComponentScope? {
+    let frame = __contextGet()?.find(__REQUEST_KEY, __REQUEST_KEY, __REQUEST_KEY) ?? return null
+    let own = frame as? RequestFrame
+    return if own != null { own.scope() } else { __requestScope.frameValue(frame) }
+}
+
 /// `catchFailure { inRequest(body) }` for a body that keeps what it makes
 /// itself: the failure that ended it, or null. A server that answers one
 /// request after another gives it the same body each time.
 pub fun __caughtRequest(body: () -> Unit): Failure? {
-    let scope = ComponentScope()
-    let saved = __contextSwap(ContextFrame(__requestScope.keyNumber(), 0, __contextGet(), ContextHeld<ComponentScope>(scope)))
+    let frame = RequestFrame(__REQUEST_KEY, __contextGet())
+    let saved = __contextSwap(frame)
     let failure = __caught(body)
     let _ = __contextSwap(saved)
+    let scope = frame.asked() ?? return failure
     if not scope.isUsed() {
         return failure
     }
@@ -8279,7 +8311,7 @@ fun __componentScope<T>(slot: ScopedSlot<T>): ComponentScope {
     if slot.kind() == Scope.Fiber {
         return __ownFiberScope()
     }
-    return __requestScope.get() ?? fail("`${slot.what()}` has scope `Request`, and no request is being handled here: run the code in `inRequest { ... }`, as the HTTP server and event handlers do")
+    return __scopeOfRequest() ?? fail("`${slot.what()}` has scope `Request`, and no request is being handled here: run the code in `inRequest { ... }`, as the HTTP server and event handlers do")
 }
 
 /// What a longer-lived component asks for to reach a shorter-lived one

@@ -80,7 +80,7 @@ mod imp {
     use core::ffi::c_int;
 
     #[cfg(unix)]
-    mod os {
+    pub(super) mod os {
         use core::ffi::{c_char, c_int, c_void};
 
         /// A socket: a descriptor.
@@ -618,6 +618,17 @@ mod imp {
     fn number(word: Option<&[u8]>) -> i64 {
         let Some(w) = word else { return -1 };
         let mut v: i64 = 0;
+        if w.len() <= 18 {
+            // As most are: it cannot overflow.
+            for b in w {
+                let digit = b.wrapping_sub(b'0');
+                if digit > 9 {
+                    return -1;
+                }
+                v = v * 10 + i64::from(digit);
+            }
+            return v;
+        }
         for b in w {
             if !b.is_ascii_digit() {
                 return -1;
@@ -789,9 +800,8 @@ mod imp {
     /// came. Its status and that string, or `None` when more is asked for.
     pub fn read_small(a: &[u8]) -> Option<(i64, crate::Str)> {
         const EMPTY: crate::Str = crate::Str { ptr: core::ptr::null(), len: 0 };
-        let mut w = words(a);
-        let handle = number(w.next());
-        let max = number(w.next());
+        let at = a.iter().position(|b| *b == b' ')?;
+        let (handle, max) = (number(Some(&a[..at])), number(Some(&a[at + 1..])));
         if !(1..=crate::fiber::SMALL as i64).contains(&max) {
             return None;
         }
@@ -1200,6 +1210,12 @@ mod imp {
 
 /// The system's readiness interface: kqueue on macOS and the BSDs, epoll
 /// on Linux and Android. Readiness is edge-triggered.
+/// The last system call of this thread was cut short by a signal.
+#[cfg(target_os = "linux")]
+fn was_interrupted() -> bool {
+    imp::os::errno() == 4
+}
+
 pub mod poll {
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
     mod imp {
@@ -1279,6 +1295,9 @@ pub mod poll {
     mod imp {
         use core::ffi::c_int;
 
+        #[cfg(target_os = "linux")]
+        use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+
         #[cfg_attr(target_arch = "x86_64", repr(C, packed))]
         #[cfg_attr(not(target_arch = "x86_64"), repr(C))]
         #[derive(Clone, Copy)]
@@ -1344,16 +1363,101 @@ pub mod poll {
             let m = out.len().min(64) as c_int;
             // SAFETY: room for `m` events.
             let n = unsafe { epoll_wait(handle as c_int, events.as_mut_ptr(), m, timeout) };
-            let n = n.max(0) as usize;
-            for i in 0..n {
-                let e = events[i];
+            told(&events[..n.max(0) as usize], out)
+        }
+
+        /// The events in the poller's form, without the word for the carrier
+        /// that watches.
+        fn told(events: &[EpollEvent], out: &mut [(usize, bool, bool)]) -> usize {
+            let mut n = 0;
+            for e in events {
                 let (bits, fd) = (e.events, e.data);
+                if fd == A_POKE {
+                    continue;
+                }
                 let both = bits & (EPOLLERR | EPOLLHUP) != 0;
                 let ended = if both || bits & EPOLLRDHUP != 0 { crate::fiber::ENDED } else { 0 };
-                out[i] =
+                out[n] =
                     (fd as usize | ended, bits & (EPOLLIN | EPOLLRDHUP) != 0 || both, bits & EPOLLOUT != 0 || both);
+                n += 1;
             }
             n
+        }
+
+        /// Names [`POKE`] in the poller's events: no descriptor's number.
+        const A_POKE: u64 = u64::MAX;
+
+        /// The descriptor that wakes the carrier waiting in [`watch`], or -1:
+        /// readable from a [`poke`] until that carrier has seen it.
+        #[cfg(target_os = "linux")]
+        static POKE: AtomicI32 = AtomicI32::new(-1);
+
+        /// `epoll_pwait2`, which counts in nanoseconds, is there: Linux 5.11.
+        #[cfg(target_os = "linux")]
+        static TIMED: AtomicBool = AtomicBool::new(true);
+
+        #[cfg(target_os = "linux")]
+        unsafe extern "C" {
+            fn eventfd(start: u32, flags: c_int) -> c_int;
+            fn read(fd: c_int, to: *mut u8, n: usize) -> isize;
+            fn write(fd: c_int, from: *const u8, n: usize) -> isize;
+            fn syscall(number: core::ffi::c_long, ...) -> core::ffi::c_long;
+        }
+
+        #[cfg(target_os = "linux")]
+        pub fn add_poke(handle: i64) {
+            // SAFETY: plain system calls; `EFD_CLOEXEC | EFD_NONBLOCK`.
+            unsafe {
+                let fd = eventfd(0, 0o2000000 | 0o4000);
+                let mut e = EpollEvent { events: EPOLLIN, data: A_POKE };
+                if fd >= 0 && epoll_ctl(handle as c_int, 1, fd, &raw mut e) == 0 {
+                    POKE.store(fd, Ordering::Release);
+                }
+            }
+        }
+
+        /// Whether a carrier may wait in [`watch`], `timed` with an end.
+        #[cfg(target_os = "linux")]
+        pub fn can_watch(timed: bool) -> bool {
+            POKE.load(Ordering::Acquire) >= 0 && (!timed || TIMED.load(Ordering::Relaxed))
+        }
+
+        /// Wake the carrier that waits in [`watch`], or the next that will.
+        #[cfg(target_os = "linux")]
+        pub fn poke() {
+            let one = 1u64;
+            // SAFETY: eight bytes; a full counter is as good as one.
+            unsafe { write(POKE.load(Ordering::Acquire), (&raw const one).cast(), 8) };
+        }
+
+        /// As [`wait`], until a [`poke`] or `nanos` at the latest.
+        #[cfg(target_os = "linux")]
+        pub fn watch(handle: i64, out: &mut [(usize, bool, bool)], nanos: Option<u64>) -> usize {
+            let mut events = [EpollEvent { events: 0, data: 0 }; 64];
+            let m = out.len().min(64) as c_int;
+            // SAFETY: room for `m` events; a `timespec` of 64-bit fields.
+            let n = unsafe {
+                if let Some(nanos) = nanos {
+                    let time = [(nanos / 1_000_000_000) as i64, (nanos % 1_000_000_000) as i64];
+                    let none = core::ptr::null::<u8>();
+                    let n = syscall(441, handle as c_int, events.as_mut_ptr(), m, time.as_ptr(), none, 0usize);
+                    if n < 0 && !crate::net::was_interrupted() {
+                        // An older system: from now on the carrier waits at
+                        // its condition when it has a time to keep.
+                        TIMED.store(false, Ordering::Relaxed);
+                    }
+                    n as c_int
+                } else {
+                    epoll_wait(handle as c_int, events.as_mut_ptr(), m, -1)
+                }
+            };
+            let events = &events[..n.max(0) as usize];
+            if events.iter().any(|e| e.data == A_POKE) {
+                let mut count = 0u64;
+                // SAFETY: eight bytes; not blocking.
+                unsafe { read(POKE.load(Ordering::Acquire), (&raw mut count).cast(), 8) };
+            }
+            told(events, out)
         }
     }
 
@@ -1491,6 +1595,8 @@ pub mod poll {
 
     #[cfg(not(windows))]
     pub use imp::wait;
+    #[cfg(target_os = "linux")]
+    pub use imp::{add_poke, can_watch, poke, watch};
     pub use imp::{add, create};
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub use imp::{add_part, part_of, wait_now};

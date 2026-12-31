@@ -784,6 +784,9 @@ unsafe fn gave_one_up(h: *mut Header) -> bool {
             (*h).count = c - 1;
         } else if waits {
             (*h).count = (c - 1) | cycles::CANDIDATE;
+        } else if (*(*h).info).flags & CYCLIC == 0 {
+            // It is in no cycle: nobody has to look at it.
+            (*h).count = c - 1;
         } else {
             return false;
         }
