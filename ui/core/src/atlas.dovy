@@ -25,16 +25,18 @@ pub value GlyphQuad(pub atlas: AtlasSlot, pub x: GlyphPlace, pub y: GlyphPlace) 
 
 /// One glyph that is not in the atlas, which has no room for it: its
 /// coverage, and where that goes on the screen, in pixels.
-pub value LooseGlyph(pub mask: Mask, pub x: Int, pub y: Int) {
+pub value LooseGlyph(pub mask: Mask, pub x: GlyphPlace, pub y: GlyphPlace) {
     /// The glyph as a picture in `c`, for a back end to draw at its size.
     pub fun picture(c: Color): Image {
         let img = Image(mask.w, mask.h)
-        for i in 0..<(mask.w * mask.h) {
-            img.px[i * 4] = c.r
-            img.px[i * 4 + 1] = c.g
-            img.px[i * 4 + 2] = c.b
-            img.px[i * 4 + 3] = u8((Int(mask.alpha[i]) * Int(c.a) + 127) / 255)
+        var bytes: List<u8> = []
+        for a in mask.alpha {
+            bytes.add(c.r)
+            bytes.add(c.g)
+            bytes.add(c.b)
+            bytes.add(u8((Int(a) * Int(c.a) + 127) / 255))
         }
+        img.px = Pixels(bytes)
         return img
     }
 }

@@ -1202,7 +1202,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     /// The boxes of the elements that take drops now, for a shell whose
     /// system asks about a drag where the window cannot be read.
     pub fun dropBoxes(): List<Rect> =
-        dropCallbacks.keys.filter { arena.kind[Int(it)] != 0 and self.isEnabled(it) and self.reachable(it) }.map { self.boundsOf(it) }
+        dropCallbacks.keys.filter { arena.kind(it) != 0 and self.isEnabled(it) and self.reachable(it) }.map { self.boundsOf(it) }
 
     /// Hands one event of input to the window (`dispatch`), for a shell.
     pub fun send(event: InputEvent) {

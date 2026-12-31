@@ -65,6 +65,8 @@ pub type Lookup = @Convention(C) (c.Str) -> Id
 pub type Create = @Convention(C) () -> Id
 pub type PoolPush = @Convention(C) () -> Ptr<Unit>?
 pub type PoolPop = @Convention(C) (Ptr<Unit>?) -> Unit
+type QueueOf = @Convention(C) (Ptr<Unit>?, Ptr<Unit>?) -> Ptr<Unit>?
+type SyncRun = @Convention(C) (Ptr<Unit>?, Ptr<Unit>?, @Convention(C) (Ptr<Unit>?) -> Unit) -> Unit
 pub type CreateSpace = @Convention(C) (Id) -> Id
 
 /// The runtime's entry points, each `objc_msgSend` under one C type.
@@ -96,6 +98,8 @@ pub class Objc(
     internal let getClass: Lookup,
     pub push: PoolPush,
     pub pop: PoolPop,
+    let queueOf: QueueOf,
+    let syncRun: SyncRun,
     /// `MTLCreateSystemDefaultDevice`, null without Metal.
     pub createDevice: Create?,
     /// `CGColorSpaceCreateWithName`.
@@ -180,6 +184,33 @@ pub class Objc(
         }
         return r
     }
+
+    /// `pool` for a body that any task may run, on any thread. A thread's
+    /// pools end in the order opposite to their start, but a task that
+    /// computes for long gives its thread to another between two statements,
+    /// whose own pool then began inside this one: the first to end freed
+    /// what the other still used. So the body runs as a function that C
+    /// calls, which stays on its thread until it returns (15.8). A failure in
+    /// it ends the program, and it should not wait for other tasks.
+    pub fun heldPool<T>(body: () -> T): T {
+        var out: List<T> = []
+        heldBody.with(HeldBody { out.add(self.pool(body)) }) {
+            unsafe {
+                syncRun(queueOf(null, null), null, runHeld)
+            }
+        }
+        return out.first ?? fail("the body did not run")
+    }
+}
+
+// What `heldPool` runs, found by the function C calls: a value that only
+// the task itself sees.
+class HeldBody(internal let run: () -> Unit) {}
+
+lazy let heldBody = ContextKey<HeldBody>()
+
+fun runHeld(data: Ptr<Unit>?) {
+    heldBody.require().run()
 }
 
 /// Why the GPU could not be used, or a frame could not be drawn.
@@ -264,6 +295,9 @@ pub fun loadObjc(): Result<Objc, MetalError> {
         unsafe { fnAt(slot, dlsym(lib, "objc_getClass".toC())).cast<Lookup>().read() },
         unsafe { fnAt(slot, dlsym(lib, "objc_autoreleasePoolPush".toC())).cast<PoolPush>().read() },
         unsafe { fnAt(slot, dlsym(lib, "objc_autoreleasePoolPop".toC())).cast<PoolPop>().read() },
+        // Of the system's library, which `libobjc` brings.
+        unsafe { fnAt(slot, dlsym(lib, "dispatch_get_global_queue".toC())).cast<QueueOf>().read() },
+        unsafe { fnAt(slot, dlsym(lib, "dispatch_sync_f".toC())).cast<SyncRun>().read() },
         if create == null then null else unsafe { fnAt(slot, create).cast<Create>().read() },
         if space == null then null else unsafe { fnAt(slot, space).cast<CreateSpace>().read() },
         srgb,

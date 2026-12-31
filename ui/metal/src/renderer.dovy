@@ -278,7 +278,7 @@ pub class Renderer(pub gpu: Gpu) {
     /// the GPU: for tests and screenshots.
     pub fun draw(t: Target, ops: List<Op>, scale: f32 = 1): Result<Unit, MetalError> {
         let rt = gpu.rt
-        return rt.pool {
+        return rt.heldPool {
             let (cmd, s) = self.encode(t.texture, ops, t.width, t.height, scale)?
             self.commitSignal(cmd, s)
             let _ = rt.send(cmd, "waitUntilCompleted")
@@ -314,7 +314,7 @@ pub class Renderer(pub gpu: Gpu) {
             return Ok(false)
         }
         let rt = gpu.rt
-        return rt.pool {
+        return rt.heldPool {
             let drawable = rt.send(surface.layer, "nextDrawable")
             if drawable == null {
                 return Ok(false)
@@ -377,7 +377,7 @@ pub class Renderer(pub gpu: Gpu) {
     // that a memoryless pass encodes and runs (tests).
     internal fun drawTransient(texture: Id, width: ImageSide, height: ImageSide, ops: List<Op>): Result<Unit, MetalError> {
         let rt = gpu.rt
-        return rt.pool {
+        return rt.heldPool {
             let (cmd, s) = self.encode(texture, ops, width, height, 1, STORE_DONT_CARE)?
             self.commitSignal(cmd, s)
             let _ = rt.send(cmd, "waitUntilCompleted")

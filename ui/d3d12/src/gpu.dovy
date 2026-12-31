@@ -43,6 +43,7 @@ internal shared class Common {
 
     // The device, with one more user of it; made by `make` when no window
     // has one, or when the GPU was reset or taken away since.
+    @Suppress("unproved-condition") // Checked: a count of open windows.
     internal fun take(make: () -> Result<Com, D3dError>): Result<Com, D3dError> {
         let had = device
         if had != null and removed(had) {
@@ -63,6 +64,7 @@ internal shared class Common {
     }
 
     // A user of the device is gone; the last lets go of both.
+    @Suppress("unproved-condition") // Checked: a count of open windows.
     internal fun leave() {
         users -= 1
         if users <= 0 {
