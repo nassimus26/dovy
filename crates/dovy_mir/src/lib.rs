@@ -136,6 +136,7 @@ pub fn size_class(size: u32) -> u32 {
 
 /// The offsets in a list's block of its length and of its first element.
 pub const LIST_LEN: u32 = 16;
+pub const LIST_CAP: u32 = 24;
 /// The bits of a block's count that say whether anything but one strong
 /// reference holds it (strong and weak counts, buffered for the cycle
 /// collector, immortal), as the runtime reads them: masked, a list block

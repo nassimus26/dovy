@@ -351,6 +351,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     pub var forcedUnwind: Int = -1
     // The `use` bindings: per local, the expression that closes it.
     pub var uses: Map<Int, Int> = [:]
+    // The variables of loops whose lists take the blocks that the turn
+    // before left (`rooms.dovy`).
+    internal var rooms: Map<Int, List<Room>> = [:]
     pub var listCounts: Map<Int, Operand> = [:]
     // The strings a loop reads byte by byte, and where the bytes of those
     // that have their value already are (lower/texts.dovy).
@@ -854,7 +857,22 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             let x = vars.removeLast() ?? fail("lowering: no variable")
             gone.add(x)
         }
-        for x in gone {
+        for (k, x) in gone.indexed() {
+            if rooms[x.local] != null {
+                // What fails on the way finds it still there, and those
+                // before it.
+                scopeStarts.add(vars.count)
+                var i = gone.count - 1
+                while i >= k {
+                    vars.add(gone[i])
+                    i -= 1
+                }
+                self.leaveRooms(x.local)
+                while vars.count > start {
+                    let _ = vars.removeLast()
+                }
+                scopeStarts.removeLast()
+            }
             releaseVar(x.local, x.ty)
         }
         return v
@@ -1008,6 +1026,12 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // Release the temporaries and variables of the scopes from these
     // depths on, for code that leaves them (`return`, `break`, `?`).
     internal fun unwind(fromTemps: Int, fromScopes: Int) {
+        unwindTo(fromTemps, fromScopes, false)
+    }
+
+    // `unwind`, for a `continue` when `again` is true: the loop's next turn
+    // takes the blocks of its lists.
+    internal fun unwindTo(fromTemps: Int, fromScopes: Int, again: Bool) {
         var i = owned.count - 1
         while i >= fromTemps {
             release(at(owned[i].place), owned[i].ty)
@@ -1016,6 +1040,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         let first = if fromScopes < scopeStarts.count then scopeStarts[fromScopes] else vars.count
         i = vars.count - 1
         while i >= first {
+            if again {
+                self.leaveRooms(vars[i].local)
+            }
             releaseVar(vars[i].local, vars[i].ty)
             i -= 1
         }
@@ -1363,6 +1390,20 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
 
     internal fun isTemp(p: Place): Bool = not p.deref and (temps[p.local] ?? false)
 
+    // Whether `v`, the value of `e` in memory, is or is part of a variable
+    // of this function that nothing reassigns: it is there unchanged until
+    // a call that is given it returns, whatever the call changes.
+    internal fun staysPut(v: Val, e: Int): Bool {
+        var root = e
+        while body.exprs[root].kind == E_FIELD {
+            root = body.exprs[root].a
+        }
+        return match v {
+            Val.Mem(p) -> not p.deref and unchangingLocal(root)
+            else       -> false
+        }
+    }
+
     internal fun snapshot(v: Val): Val {
         let p = placeOf(v) ?? return v
         if isTemp(p) {
@@ -1614,7 +1655,11 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return self.listLit(x.items, t)
         }
         if k == E_FOR_EACH {
+            let opened = self.openRooms(x.b)
             self.forEach(x.c, x.a, x.b)
+            if opened {
+                self.closeRooms()
+            }
             return Val.None
         }
         if k == E_ASYNC {
@@ -1629,7 +1674,11 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return self.boxVal(v, concrete, t)
         }
         if k == E_FOR_RANGE {
+            let opened = self.openRooms(x.d)
             self.forRange(x.c, x.a, x.b, x.flag, x.d)
+            if opened {
+                self.closeRooms()
+            }
             return Val.None
         }
         if k == E_RETURN {
@@ -1664,7 +1713,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             let out = if x.a > 0 then x.a else 0
             let lp = loops[loops.count - 1 - out]
             waitTasks(lp.scopes)
-            unwind(lp.temps, lp.scopes)
+            unwindTo(lp.temps, lp.scopes, k == E_CONTINUE)
             term(Terminator.Goto(if k == E_BREAK then lp.brk else lp.cont))
             return Val.None
         }
@@ -2254,21 +2303,16 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         // variable of this function alone, what the arguments read stays.
         let apart = closed and not hasInout and recvByRef and receiver >= 0 and self.isApart(receiver, exprs)
         var vals = evalArgs(exprs, if (recvByRef or hasInout) and not apart then 2 else 1, closed)
-        if hasInout {
+        if hasInout or path.count > 0 {
             // The callee may change the storage it is given: every other
-            // argument is its own copy.
+            // argument is its own copy, unless nothing can change it.
             var copies: List<Val> = []
-            for v in vals {
-                copies.add(snapshot(v))
+            for k in 0..<vals.count {
+                copies.add(if self.staysPut(vals[k], exprs[k]) then vals[k] else snapshot(vals[k]))
             }
             vals = copies
         }
         if path.count > 0 {
-            var copies: List<Val> = []
-            for v in vals {
-                copies.add(snapshot(v))
-            }
-            vals = copies
             operands[0] = self.pathSlot(path, indices, how) ?? return unported("a list that takes no space")
         }
         var next = 0
@@ -2821,6 +2865,16 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if self.always(x.a, 0) {
             return Val.None
         }
+        let opened = self.openRooms(x.b)
+        let v = turns(x)
+        if opened {
+            self.closeRooms()
+        }
+        return v
+    }
+
+    // The turns of a `while` whose condition may hold.
+    fun turns(x: Expr): Val {
         let plan = self.smallLoop(x.a, x.b)
         if plan != null {
             self.smallWhile(plan, x.a, x.b)
@@ -2997,7 +3051,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             if s.b >= 0 {
                 let checked = wrap
                 wrap = wrap or self.provenLet(s.a)
-                v = expr(s.b)
+                let kept = if locals[s.a] >= 0 then self.fromRooms(locals[s.a], s.b, localTys[s.a]) else null
+                v = kept ?? expr(s.b)
                 wrap = checked
             }
             if cells[s.a] {

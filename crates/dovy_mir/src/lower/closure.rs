@@ -346,6 +346,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             handlers: Default::default(),
             in_handler: false,
             uses: std::collections::HashMap::new(),
+            rooms: std::collections::HashMap::new(),
             forced_unwind: None,
             stage_by_stage: Vec::new(),
             viewed: None,

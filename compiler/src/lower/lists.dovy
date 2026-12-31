@@ -21,7 +21,7 @@ import mir.{BinOp, Callee, Const, Inline, MTy, Num, Operand, Place, Rvalue, Runt
 import mir.{localPlace, runtimeSymbol, hexOf, littleHex, LIST_LEN, LIST_ELEMS}
 
 // The bits of a block's count that say how many hold it.
-const LIST_UNIQUE_MASK: Int = -4035225266123964417
+internal const LIST_UNIQUE_MASK: Int = -4035225266123964417
 
 // A list a loop writes in place: its variable and its block.
 internal value InPlace(pub local: Int, pub block: Operand)
@@ -505,7 +505,7 @@ extend FnLower {
     // element and no room, which the first change copies. It is empty as
     // null is, but a loop that adds to the list then has no null to look
     // for at each step, and LLVM keeps the list's length in a register.
-    fun emptyList(): Operand {
+    internal fun emptyList(): Operand {
         if l.program.ptrBytes != 8 {
             return intOp(0, MTy.Ptr)
         }
@@ -1710,6 +1710,9 @@ extend FnLower {
                     result = take(at(place), elem)
                 }
             }
+        } else if name == "__leaveTo" {
+            // At the end of a loop's turn (`rooms.dovy`).
+            self.leaveRoom(Place(true, me, 0, MTy.Ptr), Place(true, params[0].local, 0, MTy.Ptr), lt)
         } else if name == "__rehashFrom" {
             reserve(slot, lt, 0)
             push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.Rehash)), [current, Operand.Copy(params[0])]))

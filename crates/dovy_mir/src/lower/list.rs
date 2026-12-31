@@ -144,7 +144,7 @@ impl FnLower<'_, '_> {
     /// element and no room, which the first change copies. It is empty as
     /// null is, but a loop that adds to the list then has no null to look
     /// for at each step, and LLVM keeps the list's length in a register.
-    fn empty_list(&mut self) -> Operand {
+    pub(super) fn empty_list(&mut self) -> Operand {
         if self.l.program.ptr_bytes != 8 {
             return self.int(0, MTy::Ptr);
         }
@@ -694,6 +694,13 @@ impl FnLower<'_, '_> {
                     Some(place) => self.take(at(place), elem),
                     None => Val::None,
                 }
+            }
+            // `xs.__leaveTo(&next)`, at the end of a loop's turn (`rooms`).
+            "__leaveTo" => {
+                let list = Place { base: Base::Deref(me), offset: 0, ty: MTy::Ptr };
+                let next = Place { base: Base::Deref(params[0]), offset: 0, ty: MTy::Ptr };
+                self.leave_room(list, next, lt);
+                Val::None
             }
             // `table.__rehashFrom(old)`: the live slots of a smaller hash
             // table, each put where its probing starts or after (28.3).

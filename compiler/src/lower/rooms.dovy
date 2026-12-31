@@ -1,0 +1,332 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Lists that start empty at each turn of a loop (chapter 27.4;
+// crates/dovy_mir/src/lower/rooms.rs).
+//
+//     for m in motions {
+//         var seen: List<Int> = []
+//         walk(m, &seen)
+//     }
+//
+// Each turn makes a list, lets it grow and gives its block back. The next
+// turn asks for the same again, so the loop keeps the block instead: at the
+// end of a turn the list is emptied, as `clear()` does, and waits in a
+// variable of the loop, from which the next turn takes it. The block goes
+// back when the loop ends, however it ends.
+//
+// Nothing can tell the difference. A block that something else still holds
+// is let go of as before, which is tested, and the elements hold no
+// reference, so that emptying the list runs nothing. A block of more than
+// `ROOM_MOST` bytes is given back too: a turn that needed much memory does not
+// keep it from the others.
+//
+// The same is done for the lists in a value, such as the columns of an
+// `@Soa` type.
+
+import check.{Body, E_LOCAL, E_CALL, E_FIELD, E_BLOCK, E_FOR_EACH, E_LIST_LIT, S_LET}
+import hir.{AdtKind, FuncKind}
+import types.{Type, UNIT}
+import mir.{BinOp, Callee, Inline, LIST_CAP, LIST_LEN, MTy, Num, Operand, Place, Rvalue, Stmt, Terminator, localPlace}
+
+// The bytes of elements that a block kept for the next turn has room for,
+// at most.
+internal const ROOM_MOST: Int = 64 * 1024
+
+// A list of a variable, by its place in the variable, and the variable of
+// the loop that has its block between two turns.
+internal value Room(internal offset: Int, internal ty: Type, internal kept: Int)
+
+// A list that starts empty: its place in a value, and its type.
+internal value EmptyList(internal offset: Int, internal ty: Type)
+
+extend FnLower {
+    // Before a loop with the body `loopBody`: a variable for each list that
+    // starts empty at each turn. Whether there is one: then `closeRooms`
+    // follows the loop.
+    internal fun openRooms(loopBody: Int): Bool {
+        if l.program.ptrBytes != 8 or body.exprs[loopBody].kind != E_BLOCK {
+            return false
+        }
+        var opened = false
+        for s in body.exprs[loopBody].stmts {
+            if s.kind != S_LET or s.b < 0 {
+                continue
+            }
+            let def = body.locals[s.a]
+            let local = locals[s.a]
+            if local < 0 or not def.mutable or def.boxed or cells[s.a] or self.borrows(s.a) {
+                continue
+            }
+            var lists: List<EmptyList> = []
+            if not startsEmpty(body, true, s.b, localTys[s.a], 0, &lists) or lists.isEmpty or not staysInTurn(s.a) {
+                continue
+            }
+            if not opened {
+                openScope()
+                opened = true
+            }
+            var made: List<Room> = []
+            for x in lists {
+                let kept = newLocal(MTy.Ptr)
+                assign(localPlace(kept, MTy.Ptr), Rvalue.Use(self.emptyList()))
+                addVar(kept, x.ty)
+                made.add(Room(x.offset, x.ty, kept))
+            }
+            rooms[local] = made
+        }
+        return opened
+    }
+
+    // After the loop: its blocks go back.
+    internal fun closeRooms() {
+        let _ = closeScope(Val.None, UNIT)
+    }
+
+    // Whether `e`, an expression of `b` that gives a `t`, makes a value
+    // whose references are all to empty lists. Where those are whose
+    // elements hold no reference, from `offset` on, is added to `lists`. `own` is false in
+    // the default of a parameter, which gives its arguments to nothing.
+    fun startsEmpty(b: Body, own: Bool, e: Int, t: Type, offset: Int, lists: inout List<EmptyList>): Bool {
+        if not l.managed(t) {
+            return true
+        }
+        let x = b.exprs[e]
+        if x.kind == E_BLOCK {
+            return x.a >= 0 and x.stmts.isEmpty and startsEmpty(b, own, x.a, t, offset, &lists)
+        }
+        if x.kind == E_LIST_LIT {
+            return x.items.isEmpty and emptyListOf(t, offset, &lists)
+        }
+        if x.kind != E_CALL or x.b >= 0 {
+            return false
+        }
+        let a = l.adtOf(t)
+        if a < 0 or l.hir.adts[a].kind != AdtKind.Value {
+            return false
+        }
+        let ctor = l.plainCtor(x.a, t) ?? return false
+        if not own and not x.items.isEmpty {
+            return false
+        }
+        for (i, fill) in ctor.fills.indexed() {
+            let fty = l.fieldTy(t, i)
+            if not l.managed(fty) {
+                continue
+            }
+            let f = l.field(t, i) ?? return false
+            let at = offset + f.offset
+            if fill.param < 0 {
+                let made = l.bodyOf(x.a) ?? return false
+                if made.exprs[fill.lit].kind != E_LIST_LIT or not emptyListOf(fty, at, &lists) {
+                    return false
+                }
+                continue
+            }
+            var given = -1
+            for (k, p) in x.places.indexed() {
+                if p == fill.param {
+                    given = x.items[k]
+                }
+            }
+            if given >= 0 {
+                if not startsEmpty(b, own, given, fty, at, &lists) {
+                    return false
+                }
+                continue
+            }
+            if not x.more.contains(fill.param) {
+                return false
+            }
+            let thunk = l.hir.funcs[x.a].params[fill.param].fallback
+            if thunk < 0 {
+                return false
+            }
+            let made = l.bodyOf(thunk) ?? return false
+            if made.root < 0 or not startsEmpty(made, false, made.root, fty, at, &lists) {
+                return false
+            }
+        }
+        return true
+    }
+
+    // Whether `t` is a list, which is added to `lists` when its elements
+    // take space and hold no reference.
+    fun emptyListOf(t: Type, offset: Int, lists: inout List<EmptyList>): Bool {
+        let elem = l.listElem(t) ?? return false
+        let m = l.mty(elem)
+        if not l.managed(elem) and m != null and l.program.sizeOf(m) > 0 {
+            lists.add(EmptyList(offset, t))
+        }
+        return true
+    }
+
+    // Whether the variable `x` is only worked on: read, changed by its
+    // members, or lent to a function. One that is stored or given back moves
+    // there without a count when its turn ends, which is left so.
+    fun staysInTurn(x: Int): Bool {
+        var found = 0
+        var lent = 0
+        for (i, e) in body.exprs.indexed() {
+            found += holdsPart(i, x)
+            if e.kind == E_FIELD or e.kind == E_FOR_EACH {
+                lent += holdsPart(e.a, x)
+            } else if e.kind == E_CALL {
+                let def = l.hir.funcs[e.a]
+                let method = def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod
+                let keeps = def.kind == FuncKind.Ctor or (method and l.funcFile(e.a) == l.preludeFile)
+                if e.b >= 0 {
+                    lent += holdsPart(e.b, x)
+                }
+                for (k, a) in e.items.indexed() {
+                    let p = e.places[k]
+                    if not keeps or (p < def.params.count and def.params[p].isInout) {
+                        lent += holdsPart(a, x)
+                    }
+                }
+            }
+        }
+        return found == lent
+    }
+
+    // 1 when `e` is the variable `x` or a field of it, and holds a
+    // reference; 0 otherwise.
+    fun holdsPart(e: Int, x: Int): Int {
+        var root = e
+        while body.exprs[root].kind == E_FIELD {
+            root = body.exprs[root].a
+        }
+        return if body.exprs[root].kind == E_LOCAL and body.exprs[root].a == x and l.managed(ty(e)) then 1 else 0
+    }
+
+    // The value of `init` for the variable `local`, whose lists take the
+    // blocks that the turn before left; null when it has no such lists.
+    internal fun fromRooms(local: Int, init: Int, t: Type): Val? {
+        let made = rooms[local] ?? return null
+        return withRooms(body, true, init, t, 0, made)
+    }
+
+    // What `startsEmpty` went through, made of `made`.
+    fun withRooms(b: Body, own: Bool, e: Int, t: Type, offset: Int, made: List<Room>): Val {
+        let x = b.exprs[e]
+        if x.kind == E_BLOCK {
+            return withRooms(b, own, x.a, t, offset, made)
+        }
+        if x.kind != E_CALL {
+            return roomAt(made, offset, t)
+        }
+        let ctor = l.plainCtor(x.a, t) ?? fail("lowering: a plain constructor")
+        var given: List<Val?> = []
+        for _ in l.hir.funcs[x.a].params {
+            given.add(null)
+        }
+        for (k, p) in x.places.indexed() {
+            for (i, fill) in ctor.fills.indexed() {
+                if fill.param != p {
+                    continue
+                }
+                let fty = l.fieldTy(t, i)
+                if l.managed(fty) {
+                    let f = l.field(t, i) ?? fail("lowering: a list takes space")
+                    given[p] = withRooms(b, own, x.items[k], fty, offset + f.offset, made)
+                } else {
+                    given[p] = snapshot(expr(x.items[k]))
+                }
+            }
+        }
+        var vals: List<Val> = []
+        for (i, fill) in ctor.fills.indexed() {
+            let fty = l.fieldTy(t, i)
+            let f = l.field(t, i)
+            let at = offset + (if f != null then f.offset else 0)
+            if fill.param < 0 {
+                vals.add(if l.managed(fty) then roomAt(made, at, fty) else self.filledWith(x.a, fill.lit, fty))
+                continue
+            }
+            let v = given[fill.param]
+            if v != null {
+                vals.add(v)
+                continue
+            }
+            let thunk = l.hir.funcs[x.a].params[fill.param].fallback
+            if l.managed(fty) {
+                let inner = l.bodyOf(thunk) ?? fail("lowering: a default has a body")
+                vals.add(withRooms(inner, false, inner.root, fty, at, made))
+                continue
+            }
+            var targs: List<Type> = []
+            for n in 0..<l.hir.funcs[thunk].generics.count {
+                targs.add(if n < x.tys.count then l.tys.subst(x.tys[n], subst) else UNIT)
+            }
+            vals.add(callWith(thunk, targs, -1, [], [], [], fty, false))
+        }
+        return self.newValue(t, vals)
+    }
+
+    // The block kept for the list at `offset`, moved out; an empty list of
+    // the type `t` when none is.
+    fun roomAt(made: List<Room>, offset: Int, t: Type): Val {
+        let r = made.find { it.offset == offset } ?? return self.listLit([], t)
+        let kept = localPlace(r.kept, MTy.Ptr)
+        let t = temp(MTy.Ptr)
+        assign(t, Rvalue.Use(Operand.Copy(kept)))
+        zero(kept)
+        return own(Val.Op(Operand.Copy(t)), r.ty)
+    }
+
+    // A turn ends with the variable `local`, which leaves its blocks to the
+    // next one and is then released as any is.
+    internal fun leaveRooms(local: Int) {
+        if inHandler {
+            return
+        }
+        let made = rooms[local] ?? return
+        let var_ = localPlace(local, func.locals[local])
+        for r in made {
+            let elem = l.listElem(r.ty) ?? fail("lowering: a list has elements")
+            let callee = Callee.Func(l.funcId(l.leaveTo, [elem]))
+            push(Stmt.Call(null, callee, [Operand.Addr(var_.field(r.offset, MTy.Ptr)), Operand.Addr(localPlace(r.kept, MTy.Ptr))]))
+        }
+    }
+
+    // The body of `list.__leaveTo(&next)`, for the list and the next one at
+    // these places.
+    internal fun leaveRoom(list: Place, next: Place, lt: Type) {
+        func.inline = Inline.Always
+        let emty = l.mty(l.listElem(lt) ?? fail("lowering: a list has elements"))
+        let bytes = if emty != null then l.program.sizeOf(emty) else 1
+        let size = if bytes > 1 then bytes else 1
+        let plain = l.program.ptrBytes == 8 and l.retainElemsFn(lt) == null
+        let unsigned = Num.Int(64, false)
+        let s = l.noSite()
+        // `next` is null, as `roomAt` left it: nothing to give back.
+        release(at(next), lt)
+        zero(next)
+        let block = self.ptrLocal(Operand.Copy(list))
+        let check = newBlock()
+        let fits = newBlock()
+        let keep = newBlock()
+        let drop = newBlock()
+        let join = newBlock()
+        let isThere = Rvalue.Bin(BinOp.Ne, l.ptrNum(), Operand.Copy(localPlace(block, MTy.Ptr)), intOp(0, MTy.Ptr), s)
+        let there = if plain then compute(MTy.I8, isThere) else intOp(0, MTy.I8)
+        termTo(Terminator.Branch(there, check, drop), check)
+        let word = Operand.Copy(Place(true, block, 0, MTy.I64))
+        let count = compute(MTy.I64, Rvalue.Bin(BinOp.And, unsigned, word, intOp(LIST_UNIQUE_MASK, MTy.I64), s))
+        let alone = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, unsigned, count, intOp(1, MTy.I64), s))
+        termTo(Terminator.Branch(alone, fits, drop), fits)
+        let most = intOp(ROOM_MOST / size, MTy.I64)
+        let small = compute(MTy.I8, Rvalue.Bin(BinOp.Le, unsigned, Operand.Copy(Place(true, block, LIST_CAP, MTy.I64)), most, s))
+        termTo(Terminator.Branch(small, keep, drop), keep)
+        assign(Place(true, block, LIST_LEN, MTy.I64), Rvalue.Use(intOp(0, MTy.I64)))
+        assign(next, Rvalue.Use(Operand.Copy(list)))
+        zero(list)
+        termTo(Terminator.Goto(join), drop)
+        // An empty block, not null: a loop that adds to the list then has
+        // no null to look for.
+        release(at(list), lt)
+        zero(list)
+        assign(next, Rvalue.Use(self.emptyList()))
+        termTo(Terminator.Goto(join), join)
+    }
+}

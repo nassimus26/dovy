@@ -194,6 +194,12 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// wrapping around (`Map`, 28.3).
     pub mut fun __rehashFrom(old: List<Int>): Unit = intrinsic()
 
+    /// At the end of a loop's turn: leaves `next` the block of this list,
+    /// emptied, for the list that starts empty in the next turn (27.4), or
+    /// lets go of it when something else holds it or it is large. This list
+    /// is then empty. `next` must be empty.
+    pub mut fun __leaveTo(next: inout List<T>): Unit = intrinsic()
+
     /// For a list of pairs: `list[index] = (list[index].0, second)`,
     /// which leaves the first component where it is (`Map`, 28.3).
     pub mut fun __setSecond<S>(index: Int, second: S): Unit = intrinsic()
