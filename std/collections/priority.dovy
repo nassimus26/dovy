@@ -76,7 +76,9 @@ pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) :
     }
 
     // Where a new `element` goes under the elements' own order.
-    fun riseOf(element: T): Int {
+    fun riseOf(element: T): Int
+        ensures 0 <= result and result <= heap.count
+    {
         var i = heap.count
         while i > 0 {
             let parent = (i - 1) / 2
@@ -90,7 +92,9 @@ pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) :
 
     // Adds `element` at `place`, on the way up from the end; those on the
     // way step down one level each.
-    mut fun addAt(element: T, place: Int) {
+    mut fun addAt(element: T, place: Int)
+        requires 0 <= place and place <= heap.count
+    {
         heap.add(element)
         var at = heap.count - 1
         while at > place {
@@ -166,7 +170,9 @@ pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) :
     // one that sinks is usually the last, among the largest. The place is
     // found first, and the elements move then: a comparison that stops
     // leaves the queue as it was.
-    mut fun settle(start: Int, n: Int, item: T) {
+    mut fun settle(start: Int, n: Int, item: T)
+        requires 0 <= start and start < n and n <= heap.count
+    {
         let before = order ?? return sink(start, n, item)
         var i = start
         while 2 * i + 2 < n {
@@ -184,35 +190,37 @@ pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) :
 
     // Puts `item` at `place`, below `start`; those on the way step up one
     // level each.
-    mut fun sinkTo(start: Int, place: Int, item: T) {
+    mut fun sinkTo(start: Int, place: Int, item: T)
+        requires 0 <= start and start <= place and place < heap.count
+    {
         var i = place
         var carried = item
-        while true {
+        while i > start {
             let there = heap[i]
             heap[i] = carried
-            if i <= start {
-                break
-            }
             carried = there
             i = (i - 1) / 2
         }
+        heap[start] = carried
     }
 
     // `settle` under the elements' own order.
-    mut fun sink(start: Int, n: Int, item: T) {
+    mut fun sink(start: Int, n: Int, item: T)
+        requires 0 <= start and start < n and n <= heap.count
+    {
         if not isNumber<T>() {
             sinkTo(start, placeOf(start, n, item), item)
             return
         }
         var i = start
-        while true {
-            let l = 2 * i + 1
-            if l >= n {
-                break
+        var l = 2 * i + 1
+        while l < n {
+            if l + 1 < n and __compare(heap[l + 1], heap[l]) < 0 {
+                l += 1
             }
-            let m = if l + 1 < n and __compare(heap[l + 1], heap[l]) < 0 { l + 1 } else { l }
-            heap[i] = heap[m]
-            i = m
+            heap[i] = heap[l]
+            i = l
+            l = 2 * i + 1
         }
         while i > start {
             let parent = (i - 1) / 2
@@ -226,14 +234,17 @@ pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) :
     }
 
     // Where `settle` puts `item` under the elements' own order.
-    fun placeOf(start: Int, n: Int, item: T): Int {
+    fun placeOf(start: Int, n: Int, item: T): Int
+        requires 0 <= start and start < n and n <= heap.count
+    {
         var i = start
-        while true {
-            let l = 2 * i + 1
-            if l >= n {
-                break
+        var l = 2 * i + 1
+        while l < n {
+            if l + 1 < n and __compare(heap[l + 1], heap[l]) < 0 {
+                l += 1
             }
-            i = if l + 1 < n and __compare(heap[l + 1], heap[l]) < 0 { l + 1 } else { l }
+            i = l
+            l = 2 * i + 1
         }
         while i > start and __compare(item, heap[i]) < 0 {
             i = (i - 1) / 2
