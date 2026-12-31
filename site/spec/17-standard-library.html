@@ -1032,7 +1032,7 @@ fun main(): Result&lt;Unit&gt; {
 <tr><td>0</td><td>Nothing is packed: only the format and its checksum</td></tr>
 <tr><td>1</td><td>The fastest</td></tr>
 <tr><td>6</td><td>What <code>gzip</code>, <code>deflate</code> and <code>zlib</code> use</td></tr>
-<tr><td>9</td><td>The fewest bytes, and the most time</td></tr>
+<tr><td>9</td><td>Usually the fewest bytes, and the most time</td></tr>
 </table></div>
 <p>A few bytes may unpack to thousands of times as many.</p>
 <p><code>compress.gunzip</code>, <code>inflate</code>, <code>unzlib</code>, <code>unzstd</code>, <code>brotli.decode</code>, <code>zip.unzip</code> and <code>zip.unpackZip</code> take a <code>limit</code>, the most bytes they may give: <code>compress.gunzip(body, limit = 10_000_000)?</code> is an error past it, before the memory is taken.</p>

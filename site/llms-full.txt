@@ -6865,7 +6865,7 @@ fun main(): Result<Unit> {
 | 0 | Nothing is packed: only the format and its checksum |
 | 1 | The fastest |
 | 6 | What `gzip`, `deflate` and `zlib` use |
-| 9 | The fewest bytes, and the most time |
+| 9 | Usually the fewest bytes, and the most time |
 
 A few bytes may unpack to thousands of times as many. `compress.gunzip`, `inflate`, `unzlib`, `unzstd`, `brotli.decode`, `zip.unzip` and `zip.unpackZip` take a `limit`, the most bytes they may give: `compress.gunzip(body, limit = 10_000_000)?` is an error past it, before the memory is taken. Give it for data that comes from outside. `zip`, `parquet` and the PNG reader pass the size the file states.
 
