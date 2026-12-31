@@ -20,7 +20,7 @@
 // scalar result and `ptr` (the failure) otherwise. Functions the runtime
 // or C calls use the C convention.
 
-import mir.{Abi, CType, Export, Foreign, Inline, Function, MTy, Program, TableEntry, GLOBAL_BYTES, layout}
+import mir.{Abi, Callee, CType, Export, Foreign, Inline, Function, MTy, Program, Stmt, TableEntry, GLOBAL_BYTES, layout}
 
 pub const ENTRY_SYMBOL: String = "dovy_entry"
 
@@ -116,6 +116,11 @@ internal const STACK_ROOM: Int = 65536
 // A frame of at least this many bytes is counted in what its function
 // asks for.
 internal const STACK_FRAME: Int = 4096
+
+// The most calls of itself, and the most statements, terminators included,
+// of a function whose calls of itself are compiled in place once.
+const UNFOLDED_CALLS: Int = 3
+const UNFOLDED_LENGTH: Int = 100
 
 // Whether functions compiled for `triple` check their stack: where the
 // runtime lays stacks out for it.
@@ -512,6 +517,36 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
             Inline.Cold                    -> false
             Inline.Default | Inline.Lambda -> statementCount(func) <= COPY_LIMIT
         }
+    }
+
+    // Whether the calls `func` makes to itself are compiled in place, once:
+    // each frame then does the work of two levels, and a function such as
+    // one that walks a tree makes a third of the calls. For short functions
+    // with few such calls, whose code stays small.
+    pub fun unfolds(func: Function, index: Int): Bool {
+        if quick or func.inline != Inline.Default or func.abi != Abi.Dovy or func.dotAccumulate or isExport(index) != null {
+            return false
+        }
+        if statementCount(func) > UNFOLDED_LENGTH {
+            return false
+        }
+        var calls = 0
+        for b in func.blocks {
+            for s in b.stmts {
+                match s.kind {
+                    Stmt.Call(_, callee, _) -> match callee {
+                        Callee.Func(f) -> {
+                            if f == index {
+                                calls += 1
+                            }
+                        }
+                        else           -> {}
+                    }
+                    else                    -> {}
+                }
+            }
+        }
+        return calls >= 1 and calls <= UNFOLDED_CALLS and (holds(index) or copies(func, index)) and not twice(func, index)
     }
 
     // Whether `func` is compiled twice (see wide.dovy): in a build for any
@@ -934,7 +969,7 @@ pub fun emitPart(program: Program, triple: String, dot: DotFeatures, part: Split
     // a part the build cache keeps, whose IR another part's change leaves.
     for i in if dataNames == null then layout(program) else (0..<program.functions.count).toList() {
         let func = program.functions[i]
-        for form in if m.twice(func, i) then [Form.Base, Form.Wide] else [Form.Only] {
+        for form in if m.twice(func, i) then [Form.Base, Form.Wide] else if m.unfolds(func, i) then [Form.Only, Form.Again] else [Form.Only] {
             match runFunction(m, func, i, form) {
                 Ok(_)  -> {}
                 Err(e) -> return Err(e)

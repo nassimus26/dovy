@@ -137,6 +137,8 @@ pub fn size_class(size: u32) -> u32 {
 /// The offsets in a list's block of its length and of its first element.
 pub const LIST_LEN: u32 = 16;
 pub const LIST_CAP: u32 = 24;
+/// How many elements a list's block has room for, from its start.
+pub const LIST_ROOM: u32 = 24;
 /// The bits of a block's count that say whether anything but one strong
 /// reference holds it (strong and weak counts, buffered for the cycle
 /// collector, immortal), as the runtime reads them: masked, a list block
@@ -1425,6 +1427,19 @@ pub fn set_recorded_build(on: bool) {
 
 pub fn recorded_build() -> bool {
     RECORDED_BUILD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the running program may be given functions compiled later, by
+/// `dovy run --watch`: what holds of all the code of the program today may
+/// not hold of theirs.
+static PATCHED_BUILD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_patched_build(on: bool) {
+    PATCHED_BUILD.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn patched_build() -> bool {
+    PATCHED_BUILD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The bytes of a `shared class` instance's lock, before its fields.

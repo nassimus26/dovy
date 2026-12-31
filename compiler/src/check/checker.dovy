@@ -324,6 +324,9 @@ pub class Checker(pub cx: Collected) {
         return lateMade["$f|${typesKey(targs)}"] ?? -1
     }
 
+    // The expansions of the reflective members, for every type.
+    pub fun lateExpansions(): List<Int> = lateMade.values
+
     // Whether `x` is an expansion of the reflective member `f`.
     pub fun expands(x: Int, f: Int): Bool {
         if late[f] == null {

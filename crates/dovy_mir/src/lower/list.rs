@@ -18,8 +18,8 @@ use dovy_hir::{ExprId, ExprKind, FuncKind, Ty};
 use super::rc::at;
 use super::{FnLower, Val};
 use crate::{
-    Base, BinOp, Callee, Const, LIST_ELEMS, LIST_LEN, LIST_UNIQUE_MASK, LocalId, MTy, Num, Operand, Place, RuntimeFn,
-    Rvalue, Stmt, Terminator, TrapKind,
+    Base, BinOp, Callee, Const, LIST_ELEMS, LIST_LEN, LIST_ROOM, LIST_UNIQUE_MASK, LocalId, MTy, Num, Operand, Place,
+    RuntimeFn, Rvalue, Stmt, Terminator, TrapKind,
 };
 
 impl FnLower<'_, '_> {
@@ -577,10 +577,14 @@ impl FnLower<'_, '_> {
         };
         let result = match name.rsplit('.').next().unwrap_or(name) {
             "count" => Val::Op(self.list_len(current(self))),
-            "get" | "getUnchecked" => {
+            "__countAlone" => Val::Op(self.block_len(current(self))),
+            "get" | "getUnchecked" | "__getAlone" => {
                 let index = Operand::Copy(param(self, 0));
                 let p = current(self);
-                if name.ends_with("get") {
+                if name.ends_with("Alone") {
+                    let n = self.block_len(p);
+                    self.check_index_against(n, index);
+                } else if name.ends_with("get") {
                     self.check_index(p, index);
                 }
                 match self.elem_place(p, index, elem) {
@@ -669,13 +673,18 @@ impl FnLower<'_, '_> {
                 self.simd_store(name.ends_with("Partial"), slot, lt, (v, vty), &current, start);
                 Val::None
             }
-            "set" | "__setUnchecked" => {
+            "set" | "__setUnchecked" | "__setAlone" | "__setAloneUnchecked" => {
                 let index = Operand::Copy(param(self, 0));
                 let p = current(self);
-                if name.ends_with(".set") {
+                if name.ends_with("Alone") {
+                    let n = self.block_len(p);
+                    self.check_index_against(n, index);
+                } else if name.ends_with(".set") {
                     self.check_index(p, index);
                 }
-                self.reserve(slot, lt, 0);
+                if !name.contains("Alone") {
+                    self.reserve(slot, lt, 0);
+                }
                 let p = current(self);
                 if let Some(place) = self.elem_place(p, index, elem) {
                     let value = at(param(self, 1));
@@ -1058,8 +1067,12 @@ impl FnLower<'_, '_> {
                 self.reserve_op(slot, lt, extra);
                 Val::None
             }
-            "add" => {
-                self.reserve(slot, lt, 1);
+            "add" | "__addAlone" => {
+                if name.ends_with("Alone") && self.l.program.ptr_bytes == 8 {
+                    self.grow_alone(slot, lt, current(self));
+                } else {
+                    self.reserve(slot, lt, 1);
+                }
                 let p = current(self);
                 let block = self.ptr_local(p);
                 self.func.list_blocks.insert(block);
@@ -1072,11 +1085,12 @@ impl FnLower<'_, '_> {
                 self.bump_len(len, n, 1);
                 Val::None
             }
-            "removeLast" => {
+            "removeLast" | "__removeLastAlone" => {
                 let rt = self.ret_ty;
                 let out = self.temp(self.func.ret.unwrap());
                 let p = current(self);
-                let n = self.list_len(p);
+                let own = name.ends_with("Alone");
+                let n = if own { self.block_len(p) } else { self.list_len(p) };
                 let site = self.l.program.add_data(Vec::new());
                 let num = Num::Int { bits: 64, signed: false };
                 let zero = self.int(0, MTy::I64);
@@ -1086,7 +1100,9 @@ impl FnLower<'_, '_> {
                 let null = self.null_of(rt);
                 self.store(out, null);
                 self.term_to(Terminator::Goto(join), some);
-                self.reserve(slot, lt, 0);
+                if !own {
+                    self.reserve(slot, lt, 0);
+                }
                 let p = current(self);
                 let block = self.ptr_local(p);
                 self.func.list_blocks.insert(block);
@@ -1114,7 +1130,25 @@ impl FnLower<'_, '_> {
                 self.term_to(Terminator::Goto(join), join);
                 at(out)
             }
-            "clear" => {
+            "__clearAlone" if self.l.program.ptr_bytes == 8 => {
+                // The block of an empty list may be the constant one.
+                let p = current(self);
+                let n = self.block_len(p);
+                let site = self.l.program.add_data(Vec::new());
+                let zero = self.int(0, MTy::I64);
+                let num = Num::Int { bits: 64, signed: true };
+                let some = self.compute(MTy::I8, Rvalue::Bin(BinOp::Gt, num, n, zero, site));
+                let (go, done) = (self.new_block(), self.new_block());
+                self.term_to(Terminator::Branch { cond: some, then: go, els: done }, go);
+                let p = current(self);
+                let block = self.ptr_local(p);
+                self.func.list_blocks.insert(block);
+                let zero = self.int(0, MTy::I64);
+                self.assign(Place { base: Base::Deref(block), offset: LIST_LEN, ty: MTy::I64 }, Rvalue::Use(zero));
+                self.term_to(Terminator::Goto(done), done);
+                Val::None
+            }
+            "clear" | "__clearAlone" => {
                 let p = current(self);
                 // A list of plain values held by nothing else keeps its
                 // buffer: a queue emptied and filled again (a channel's)
@@ -1142,8 +1176,8 @@ impl FnLower<'_, '_> {
                     self.assign(Place { base: Base::Deref(lp), offset: LIST_LEN, ty: MTy::I64 }, Rvalue::Use(zero));
                     self.term_to(Terminator::Goto(join), drop);
                     self.release(Val::Op(Operand::Copy(Place::local(lp, MTy::Ptr))), lt);
-                    let null = self.int(0, MTy::Ptr);
-                    self.assign(Place { base: Base::Deref(me), offset: 0, ty: MTy::Ptr }, Rvalue::Use(null));
+                    let none = self.empty_list();
+                    self.assign(Place { base: Base::Deref(me), offset: 0, ty: MTy::Ptr }, Rvalue::Use(none));
                     self.term_to(Terminator::Goto(join), join);
                 } else {
                     // Emptied first: a `close()` that an element runs may
@@ -1184,6 +1218,33 @@ impl FnLower<'_, '_> {
         self.assign(out, Rvalue::Use(Operand::Copy(len)));
         self.term_to(Terminator::Goto(join), join);
         Operand::Copy(out)
+    }
+
+    /// The length of a list whose block is never null: one that `alone.rs`
+    /// found, made for its field from a literal or by adding to one.
+    fn block_len(&mut self, p: Operand) -> Operand {
+        if self.l.program.ptr_bytes != 8 {
+            return self.list_len(p);
+        }
+        let block = self.ptr_local(p);
+        self.func.list_blocks.insert(block);
+        let len = Place { base: Base::Deref(block), offset: LIST_LEN, ty: MTy::I64 };
+        self.compute(MTy::I64, Rvalue::Use(Operand::Copy(len)))
+    }
+
+    /// Room for one more element in the list at `slot`, whose block `p` is
+    /// its alone and never null.
+    fn grow_alone(&mut self, slot: Operand, lt: Ty, p: Operand) {
+        let n = self.block_len(p);
+        let block = self.ptr_local(p);
+        let room = Place { base: Base::Deref(block), offset: LIST_ROOM, ty: MTy::I64 };
+        let room = self.compute(MTy::I64, Rvalue::Use(Operand::Copy(room)));
+        let site = self.l.program.add_data(Vec::new());
+        let full = self.compute(MTy::I8, Rvalue::Bin(BinOp::Eq, Num::Int { bits: 64, signed: false }, n, room, site));
+        let (more, done) = (self.new_block(), self.new_block());
+        self.term_to(Terminator::Branch { cond: full, then: more, els: done }, more);
+        self.reserve(slot, lt, 1);
+        self.term_to(Terminator::Goto(done), done);
     }
 
     /// Fail unless `0 <= index < count`.
@@ -1242,6 +1303,48 @@ impl FnLower<'_, '_> {
             })
         });
         found[place]
+    }
+
+    /// What `xs[i]`, `xs[i] = v` and `xs.count` call in place of `func` where
+    /// nothing but the field `xs` refers to its list: `List.__getAlone` and
+    /// the like.
+    pub(super) fn list_alone(&mut self, func: hir::FuncId, receiver: Option<ExprId>) -> hir::FuncId {
+        let hir = self.l.hir;
+        let FuncKind::Method { adt: list, .. } = hir.func(func).kind else { return func };
+        let of = match receiver.map(|r| &self.body.expr(r).kind) {
+            Some(ExprKind::Field { base, index }) => match hir.adt_of(self.body.expr(*base).ty) {
+                Some((adt, _)) => Ok((adt, *index)),
+                None => return func,
+            },
+            Some(ExprKind::Local(l)) => Err(*l),
+            _ => return func,
+        };
+        if Some(list) != hir.list || self.l.shared_lists || self.l.session.is_some() || crate::patched_build() {
+            return func;
+        }
+        let Some(&form) = self.l.alone_forms.get_or_insert_with(|| super::alone::forms(hir)).get(&func) else {
+            return func;
+        };
+        let own = match of {
+            Ok(field) => self.l.alone.get_or_insert_with(|| super::alone::find(hir)).fields.contains(&field),
+            Err(l) if self.body.local(l).inout => {
+                let found = self.l.alone.get_or_insert_with(|| super::alone::find(hir));
+                found.params.contains(&(self.owner, l))
+            }
+            Err(l) => {
+                if let Some(known) = self.own_lists.get(&l) {
+                    *known
+                } else {
+                    let finder = self.l.own_lists.get_or_insert_with(|| super::alone::Alone::new(hir));
+                    let own = finder.local(self.body, l);
+                    self.own_lists.insert(l, own);
+                    own
+                }
+            }
+        };
+        // One element read may hold what changes the list.
+        let elem = own.then(|| receiver.and_then(|r| self.l.list_elem(self.ty(r)))).flatten();
+        if elem.is_some_and(|e| !self.l.managed(e)) { form } else { func }
     }
 
     /// Where the operation `e` fails, written at `at`; nowhere when it is

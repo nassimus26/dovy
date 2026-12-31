@@ -22,9 +22,10 @@ internal const WIDE_FLAG = "dovy_rt_wide"
 internal const WIDE_FEATURES =
     "+avx,+avx2,+bmi,+bmi2,+fma,+lzcnt,+popcnt,+sse3,+sse4.1,+sse4.2,+ssse3"
 
-// Which code of a function is written: the only one, or one of the two of
-// a function compiled twice.
-internal enum Form { Only, Base, Wide }
+// Which code of a function is written: the only one, one of the two of a
+// function compiled twice, or the copy that a function which calls itself
+// has in place of those calls (`Module.unfolds`).
+internal enum Form { Only, Base, Wide, Again }
 
 // A loop: the block it starts at, and which blocks are in it.
 internal class Loop(pub head: Int, pub own: List<Bool>)
