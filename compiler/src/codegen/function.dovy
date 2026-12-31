@@ -15,6 +15,10 @@ internal value V(pub text: String, pub ty: String)
 // the two of its last step, and the key of string hashes.
 const HASH_KEYS = "dovy_rt_hash_keys"
 
+// The bytes of the largest result that is stored two words at a time
+// (`give`).
+const GIVEN_WHOLE = 64
+
 const INT_MIN = -9223372036854775807 - 1
 
 // Which pointer locals of `func` hold an address computed once from a list
@@ -705,9 +709,16 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             let block = func.blocks[i]
             start("b$i")
             countsCalled = rarely[i]
-            for s in block.stmts {
+            var k = 0
+            while k < block.stmts.count {
+                let s = block.stmts[k]
                 setLoc(s.loc)
                 unwind = s.unwind
+                k += 1
+                if k < block.stmts.count and twoWords(s.kind, block.stmts[k].kind) {
+                    k += 1
+                    continue
+                }
                 match stmt(s.kind) {
                     Ok(_)  -> {}
                     Err(e) -> return Err(e)
@@ -850,21 +861,51 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         }
     }
 
-    // `copy` of a result to where the caller asked for it. One of two
-    // words, such as a `String`, is stored whole: a caller that loads it
-    // whole would wait until two stores of a word have left the store
-    // buffer.
+    // `copy` of a result to where the caller asked for it. One of a few
+    // words, such as a `String` or an enum with a payload, is stored two
+    // words at a time, as the caller mostly loads it: it would wait until
+    // two stores of a word have left the store buffer.
     fun give(dst: String, src: String, t: MTy) {
-        if m.program.sizeOf(t) != 16 {
+        let size = m.program.sizeOf(t)
+        if size < 16 or size > GIVEN_WHOLE or size % 8 != 0 {
             copy(dst, src, t)
             return
         }
-        let first = ins("load i64, ptr $src, align 8")
-        let next = ins("getelementptr inbounds i8, ptr $src, i64 8")
-        let second = ins("load i64, ptr $next, align 8")
-        let half = ins("insertelement <2 x i64> poison, i64 $first, i32 0")
-        let whole = ins("insertelement <2 x i64> $half, i64 $second, i32 1")
-        emit("store <2 x i64> $whole, ptr $dst, align 8")
+        var at = 0
+        while at < size {
+            let from = wordAt(src, at)
+            let to = wordAt(dst, at)
+            let first = ins("load i64, ptr $from, align 8")
+            at += 8
+            if at == size {
+                emit("store i64 $first, ptr $to, align 8")
+                break
+            }
+            let next = wordAt(src, at)
+            at += 8
+            let second = ins("load i64, ptr $next, align 8")
+            let half = ins("insertelement <2 x i64> poison, i64 $first, i32 0")
+            let whole = ins("insertelement <2 x i64> $half, i64 $second, i32 1")
+            emit("store <2 x i64> $whole, ptr $to, align 8")
+        }
+    }
+
+    // The address `at` bytes from `base`.
+    fun wordAt(base: String, at: Int): String =
+        if at == 0 { base } else { ins("getelementptr inbounds i8, ptr $base, i64 $at") }
+
+    // Two statements that set two words of a local side by side to
+    // constants, as a text written in the program is: one store of both,
+    // for the reason of `give`. False when they are not that.
+    fun twoWords(a: Stmt, b: Stmt): Bool {
+        let (p, x) = wordSet(a) ?? return false
+        let (q, y) = wordSet(b) ?? return false
+        if m.program.ptrBytes != 8 or q.local != p.local or q.offset != p.offset + 8 or p.offset % 8 != 0 {
+            return false
+        }
+        let at = addr(p)
+        emit("store <2 x i64> <i64 $x, i64 $y>, ptr $at, align 8")
+        return true
     }
 
     // A stack slot for a C struct, at least 16 bytes and a multiple of 8.
@@ -2168,6 +2209,28 @@ internal fun trapCode(kind: TrapKind): Int = match kind {
 fun mathCall(symbol: String): String {
     let base = if symbol.endsWith("f") then symbol.__slice(0, symbol.byteCount - 1) else symbol
     return if EXACT_MATH.contains(symbol) or EXACT_MATH.contains(base) then " #12" else " #13"
+}
+
+// The word of a local that `s` sets to a constant, and its value as LLVM
+// writes it.
+fun wordSet(s: Stmt): (Place, String)? = match s {
+    Stmt.Assign(p, rv) -> {
+        if p.deref or not (isPtr(p.ty) or isI64(p.ty)) {
+            return null
+        }
+        match rv {
+            Rvalue.Use(o) -> match o {
+                Operand.Const(c) -> match c {
+                    Const.Int(v, _)      -> (p, "$v")
+                    Const.DataAt(d, off) -> (p, "ptrtoint (ptr getelementptr (i8, ptr @.d$d, i64 $off) to i64)")
+                    else                 -> null
+                }
+                else             -> null
+            }
+            else          -> null
+        }
+    }
+    else               -> null
 }
 
 const EXACT_MATH: List<String> = ["floor", "ceil", "round", "trunc", "fabs", "fma"]

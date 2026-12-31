@@ -259,6 +259,10 @@ fn read_in_place(func: &Function) -> Vec<dovy_mir::LocalId> {
     kept
 }
 
+/// The bytes of the largest result that is stored two words at a time
+/// (`FnGen::give`).
+const GIVEN_WHOLE: u32 = 64;
+
 /// The attributes of a call that a Dovy function makes to `symbol` of the C
 /// math library: its result depends on its arguments alone. LLVM may
 /// compute what is exact by itself, and leaves the others to the library,
@@ -2310,9 +2314,16 @@ impl<'m, 'p> FnGen<'m, 'p> {
         for (i, block) in func.blocks.iter().enumerate() {
             self.start(&format!("b{i}"));
             self.counts_called = seldom[i];
-            for s in &block.stmts {
+            let mut stmts = block.stmts.iter().peekable();
+            while let Some(s) = stmts.next() {
                 self.set_loc(s.loc);
                 self.unwind = s.unwind;
+                if let Some(next) = stmts.peek()
+                    && self.two_words(&s.kind, &next.kind)
+                {
+                    stmts.next();
+                    continue;
+                }
                 self.stmt(&s.kind)?;
             }
             self.set_loc(block.term_loc);
@@ -2469,20 +2480,66 @@ impl<'m, 'p> FnGen<'m, 'p> {
         }
     }
 
-    /// `copy` of a result to where the caller asked for it. One of two
-    /// words, such as a `String`, is stored whole: a caller that loads it
-    /// whole would wait until two stores of a word have left the store
-    /// buffer.
+    /// `copy` of a result to where the caller asked for it. One of a few
+    /// words, such as a `String` or an enum with a payload, is stored two
+    /// words at a time, as the caller mostly loads it: it would wait until
+    /// two stores of a word have left the store buffer.
     fn give(&mut self, dst: &str, src: &str, t: MTy) {
-        if self.m.program.size_of(t) != 16 {
+        let size = self.m.program.size_of(t);
+        if !(16..=GIVEN_WHOLE).contains(&size) || !size.is_multiple_of(8) {
             return self.copy(dst, src, t);
         }
-        let first = self.ins(format!("load i64, ptr {src}, align 8"));
-        let next = self.ins(format!("getelementptr inbounds i8, ptr {src}, i64 8"));
-        let second = self.ins(format!("load i64, ptr {next}, align 8"));
-        let half = self.ins(format!("insertelement <2 x i64> poison, i64 {first}, i32 0"));
-        let whole = self.ins(format!("insertelement <2 x i64> {half}, i64 {second}, i32 1"));
-        self.emit(format!("store <2 x i64> {whole}, ptr {dst}, align 8"));
+        let mut at = 0;
+        while at < size {
+            let (from, to) = (self.word_at(src, at), self.word_at(dst, at));
+            let first = self.ins(format!("load i64, ptr {from}, align 8"));
+            at += 8;
+            if at == size {
+                self.emit(format!("store i64 {first}, ptr {to}, align 8"));
+                break;
+            }
+            let next = self.word_at(src, at);
+            at += 8;
+            let second = self.ins(format!("load i64, ptr {next}, align 8"));
+            let half = self.ins(format!("insertelement <2 x i64> poison, i64 {first}, i32 0"));
+            let whole = self.ins(format!("insertelement <2 x i64> {half}, i64 {second}, i32 1"));
+            self.emit(format!("store <2 x i64> {whole}, ptr {to}, align 8"));
+        }
+    }
+
+    /// The address `at` bytes from `base`.
+    fn word_at(&mut self, base: &str, at: u32) -> String {
+        if at == 0 { base.to_string() } else { self.ins(format!("getelementptr inbounds i8, ptr {base}, i64 {at}")) }
+    }
+
+    /// Two statements that set two words of a local side by side to
+    /// constants, as a text written in the program is: one store of both,
+    /// for the reason of [`Self::give`]. False when they are not that.
+    fn two_words(&mut self, a: &Stmt, b: &Stmt) -> bool {
+        let (Stmt::Assign(p, Rvalue::Use(Operand::Const(x))), Stmt::Assign(q, Rvalue::Use(Operand::Const(y)))) = (a, b)
+        else {
+            return false;
+        };
+        let word = |t: MTy| matches!(t, MTy::Ptr | MTy::I64);
+        if self.m.program.ptr_bytes != 8
+            || !matches!(p.base, Base::Local(_))
+            || q.base != p.base
+            || q.offset != p.offset + 8
+            || !p.offset.is_multiple_of(8)
+            || !word(p.ty)
+            || !word(q.ty)
+        {
+            return false;
+        }
+        let bits = |c: &Const| match *c {
+            Const::Int(v, _) => Some(v.to_string()),
+            Const::DataAt(d, off) => Some(format!("ptrtoint (ptr getelementptr (i8, ptr @.d{}, i64 {off}) to i64)", d.0)),
+            _ => None,
+        };
+        let (Some(x), Some(y)) = (bits(x), bits(y)) else { return false };
+        let at = self.addr(*p);
+        self.emit(format!("store <2 x i64> <i64 {x}, i64 {y}>, ptr {at}, align 8"));
+        true
     }
 
     /// A stack slot for a C struct, at least 16 bytes and a multiple of 8,
