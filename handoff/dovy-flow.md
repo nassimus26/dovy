@@ -29,9 +29,9 @@ new packages, and jobs queued before go on.
 
 ## Tested, on Linux x64
 
-On d282e4d27, the last private commit before the merge. After it, the
-compiler and the prelude changed a little (`git diff d282e4d27 0b8e088da`
-where that commit is at hand); these tests were not run again on 0b8e088da.
+On d282e4d27, a commit in the history of `main`. After it, the compiler and
+the prelude changed a little (`git diff d282e4d27 0b8e088da`); these tests
+were not run again on 0b8e088da.
 
 - Package tests, all pass: `packages/flow` 39, `flow-web` 7, `flow-studio` 22,
   `db/flow` 12, `cache/flow` 9, `db/flow-check` 2.
