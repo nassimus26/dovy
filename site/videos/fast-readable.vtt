@@ -278,74 +278,74 @@ Its tests drive the real app like a person:
 they click, type and scroll.
 
 61
-00:03:50.815 --> 00:03:58.588
+00:03:50.807 --> 00:03:58.431
 Web services with every protocol: REST,
 GraphQL, gRPC, WebSockets, and generated
 OpenAPI docs.
 
 62
-00:03:58.884 --> 00:04:03.219
+00:03:58.721 --> 00:04:02.973
 Mark a method as a tool,
 and AI agents can call it too, over MCP.
 
 63
-00:04:04.546 --> 00:04:15.699
+00:04:04.283 --> 00:04:15.436
 Coming from Spring Boot? Dependency injection,
 repositories, relations, transactions and mappers
 are all here, generated when you compile,
 with no reflection at run time.
 
 64
-00:04:16.950 --> 00:04:25.235
+00:04:16.687 --> 00:04:24.972
 Validation is built in: constraints on your fields,
 checked when a value is built or received,
 with every problem listed, field by field.
 
 65
-00:04:26.408 --> 00:04:32.940
+00:04:26.145 --> 00:04:32.677
 Security is built in: sign-in, roles and ownership rules.
 And a route without a rule does not compile.
 
 66
-00:04:33.876 --> 00:04:44.125
+00:04:33.613 --> 00:04:43.862
 Dovy-DB holds every kind of data: tables,
 documents, key-value, vectors, places,
 graphs and time series, with ACID
 transactions, even across nodes.
 
 67
-00:04:45.357 --> 00:04:49.237
+00:04:45.094 --> 00:04:48.974
 Dovy keeps data in sync across several
 independent databases.
 
 68
-00:04:50.469 --> 00:04:54.775
+00:04:50.206 --> 00:04:54.512
 The owner decides which databases receive
 a table, in one annotation.
 
 69
-00:04:56.007 --> 00:05:01.250
+00:04:55.744 --> 00:05:00.987
 Not only tables: any query, with joins and
 totals, stays in sync, like a live view.
 
 70
-00:05:02.482 --> 00:05:05.323
+00:05:02.219 --> 00:05:05.060
 Each database keeps its own copy, always
 in sync.
 
 71
-00:05:06.555 --> 00:05:09.755
+00:05:06.292 --> 00:05:09.492
 And a generated map you can zoom and
 explore shows it all.
 
 72
-00:05:12.464 --> 00:05:20.352
+00:05:12.201 --> 00:05:20.089
 Dovy and all it builds are one static file.
 It runs on Alpine, the smallest Linux image,
 or even in an empty container.
 
 73
-00:05:21.590 --> 00:05:32.666
+00:05:21.327 --> 00:05:32.403
 No virtual machine to install. It answers
 in nine milliseconds, where Java takes two
 hundred thirty, which makes it suitable
@@ -353,48 +353,48 @@ for serverless functions, such as AWS
 Lambda.
 
 74
-00:05:34.253 --> 00:05:39.179
+00:05:33.990 --> 00:05:38.916
 See inside a running program: Dovy monitor shows
 memory, fibers and the slowest code, live.
 
 75
-00:05:39.278 --> 00:05:42.431
+00:05:39.015 --> 00:05:42.168
 And tests check speed and memory.
 
 76
-00:05:43.028 --> 00:05:47.751
+00:05:42.765 --> 00:05:47.488
 The exact same language also runs as
 scripts: checked, sandboxed, and limited.
 
 77
-00:05:48.982 --> 00:05:56.117
+00:05:48.719 --> 00:05:55.854
 Web pages on PHP hosting, without the
 usual hacks: uploads never run, and pages
 cannot run commands.
 
 78
-00:05:57.349 --> 00:06:00.043
+00:05:57.086 --> 00:05:59.780
 Dovy's cryptography is already
 post-quantum.
 
 79
-00:06:01.275 --> 00:06:06.298
+00:06:01.012 --> 00:06:06.035
 Extensive documentation: many tutorials,
 guides, and a full specification.
 
 80
-00:06:07.529 --> 00:06:11.688
+00:06:07.266 --> 00:06:11.425
 Open to contributions. Join the community
 on dovy.cc.
 
 81
-00:06:13.070 --> 00:06:15.251
+00:06:12.807 --> 00:06:14.988
 Readable code. Smart compiler.
 
 82
-00:06:15.300 --> 00:06:17.825
+00:06:15.037 --> 00:06:17.562
 Native speed. Large ecosystem.
 
 83
-00:06:18.120 --> 00:06:18.978
+00:06:17.857 --> 00:06:18.715
 Try Dovy.
