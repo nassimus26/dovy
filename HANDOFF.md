@@ -6099,6 +6099,10 @@ project, under 90 forks, 90 watchers or 225 stars. Revisit then.
   window gets no DXGI swapchain, so an embedded view reads its frames back.
 - **The Windows shell's fiber is pinned** to its thread: Win32 windows and OLE
   belong to the thread that made them, and a fiber that moved lost messages.
+- **One Direct3D 12 device a process** (`common` in `ui/d3d12/src/gpu.dovy`):
+  a second one beside an open window hung Wine about once in four runs on a
+  busy machine (its OpenGL start-up and Mesa's swapchain thread wait for each
+  other in libxcb).
 - **Drags out**: `ui/shell-linux/src/dragout.dovy` (X11), `wldrop.dovy`
   (Wayland), `ui/shell-windows/src/dnd.dovy` (OLE). On Wayland, `accept` must
   be flushed before the button goes up.

@@ -138,6 +138,7 @@ internal const DEVICE_CREATE_SHADER_RESOURCE_VIEW: Int = 18
 internal const DEVICE_CREATE_RENDER_TARGET_VIEW: Int = 20
 internal const DEVICE_CREATE_COMMITTED_RESOURCE: Int = 27
 internal const DEVICE_CREATE_FENCE: Int = 36
+internal const DEVICE_GET_REMOVED_REASON: Int = 37
 internal const QUEUE_EXECUTE_COMMAND_LISTS: Int = 10
 internal const QUEUE_SIGNAL: Int = 14
 internal const ALLOCATOR_RESET: Int = 8
