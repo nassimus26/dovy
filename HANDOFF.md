@@ -6050,3 +6050,27 @@ project, under 90 forks, 90 watchers or 225 stars. Revisit then.
   each worker a network of its own, cuts it off and sets its clock wrong; the
   database's clock is the one that counts, equal between machines to a few
   milliseconds. Not done: ready-made operators.
+
+### Dovy-UI: Firefox, drags, memory, what needs a device (31 Dec 2026)
+
+- Branch `lane9-ui-finish`; the report is `LANE9-README.md`, the checks for a
+  Mac, phones and Windows are `ui/CHECK-ON-DEVICES.md`. 5.5 is at 98%.
+- **Firefox**: `DOVY_FIREFOX` names the browser, driven over WebDriver BiDi by
+  `tests/web/page.mjs`; `DOVY_WEB_REQUIRED=1` makes a missing browser a
+  failure. A WebGPU canvas must have the browser's preferred format: Firefox's
+  process dies on another. WebGPU needs a display (`xvfb-run`), not headless.
+- **Wine** aborts when `TMPDIR` is set (`env -u TMPDIR`). Under it a child
+  window gets no DXGI swapchain, so an embedded view reads its frames back.
+- **The Windows shell's fiber is pinned** to its thread: Win32 windows and OLE
+  belong to the thread that made them, and a fiber that moved lost messages.
+- **Drags out**: `ui/shell-linux/src/dragout.dovy` (X11), `wldrop.dovy`
+  (Wayland), `ui/shell-windows/src/dnd.dovy` (OLE). On Wayland, `accept` must
+  be flushed before the button goes up.
+- **Code order**: `reach` lays functions out depth first from `main`, and the
+  ELF trace table has relative addresses, so that neither is touched at start.
+  Both compilers do it; `selfhost_llvm` compares them byte for byte.
+- **MSVC-linked programs from Linux** need the SDK's and the CRT's import
+  libraries (`DOVY_SYSROOT_WINDOWS_X64`); a patch reaches data through
+  `__imp_` pointers (`hot.rs`).
+- **Memory** is measured by `ui/targets/run.py` on a quiet machine with X11.
+- The CI job `ui` and the Firefox step have not run on GitHub yet.

@@ -663,7 +663,7 @@ impl<'p> Module<'p> {
         }
         let first = m.files.first().copied().unwrap_or(m.no_file);
         m.unit = m.md(format!(
-            "distinct !DICompileUnit(language: DW_LANG_C99, file: !{first}, producer: \"dovy\", isOptimized: true, runtimeVersion: 0, emissionKind: LineTablesOnly)"
+            "distinct !DICompileUnit(language: DW_LANG_C99, file: !{first}, producer: \"dovy\", isOptimized: true, runtimeVersion: 0, emissionKind: LineTablesOnly, nameTableKind: None)"
         ));
         m.sub_ty = m.md("!DISubroutineType(types: !{})".into());
         m.unlikely = m.md("!{!\"branch_weights\", i32 1, i32 2000}".into());
