@@ -1,0 +1,693 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Drags out to other programs on X11 (30.1): this window as XDND's source
+// (`Modifier.onDrag`). The pointer and the keyboard are grabbed, so every
+// movement comes here wherever the pointer is; the window under it that
+// says `XdndAware` gets `XdndEnter`, `XdndPosition` (one at a time: the
+// next once `XdndStatus` answered) and `XdndLeave`, then `XdndDrop` when
+// the button is let go over one that takes the drop, and asks for the data
+// through the `XdndSelection` selection. Over this window's own content
+// the drag is its own input, with no messages. Escape gives the drag up.
+// A picture of the element follows the pointer.
+
+import ui.{InputEvent, Dropped, Rect, Image}
+import time.{Instant}
+
+// What a program asked for is offered as: files as `text/uri-list`, and
+// text (the paths, one a line, when there is none) under its usual names.
+internal const TEXT_TYPES: List<String> = [UTF8_TEXT, "text/plain", "UTF8_STRING", "STRING"]
+
+internal fun typesOffered(d: Dropped): List<String> {
+    var out: List<String> = []
+    if not d.files.isEmpty {
+        out.add(URI_LIST)
+    }
+    out.addAll(TEXT_TYPES)
+    return out
+}
+
+// The bytes `d` gives as `type`, or null for one it does not offer.
+internal fun dataOf(d: Dropped, type: String): List<u8>? {
+    if type == URI_LIST and not d.files.isEmpty {
+        return bytesOf(uriListOf(d.files))
+    }
+    if TEXT_TYPES.contains(type) {
+        return bytesOf(if d.text != "" then d.text else d.files.join("\n"))
+    }
+    return null
+}
+
+// `paths` as a `text/uri-list` (RFC 2483).
+internal fun uriListOf(paths: List<String>): String {
+    let out = StringBuilder()
+    for p in paths {
+        out.append("file://")
+        out.append(percentEncoded(p))
+        out.append("\r\n")
+    }
+    return out.build()
+}
+
+internal fun bytesOf(s: String): List<u8> {
+    var out: List<u8> = []
+    out.reserve(s.byteCount)
+    for i in 0..<s.byteCount {
+        out.add(s.byteAt(i))
+    }
+    return out
+}
+
+@Foreign
+internal unsafe fun XGrabPointer(
+    d: Ptr<Unit>?,
+    w: u64,
+    ownerEvents: c.Int,
+    mask: u32,
+    pointerMode: c.Int,
+    keyboardMode: c.Int,
+    confine: u64,
+    cursor: u64,
+    time: u64,
+): c.Int
+
+@Foreign
+internal unsafe fun XChangeActivePointerGrab(
+    d: Ptr<Unit>?,
+    mask: u32,
+    cursor: u64,
+    time: u64,
+): c.Int
+
+@Foreign
+internal unsafe fun XUngrabPointer(d: Ptr<Unit>?, time: u64): c.Int
+
+@Foreign
+internal unsafe fun XGrabKeyboard(
+    d: Ptr<Unit>?,
+    w: u64,
+    ownerEvents: c.Int,
+    pointerMode: c.Int,
+    keyboardMode: c.Int,
+    time: u64,
+): c.Int
+
+@Foreign
+internal unsafe fun XUngrabKeyboard(d: Ptr<Unit>?, time: u64): c.Int
+
+@Foreign
+internal unsafe fun XMoveWindow(d: Ptr<Unit>?, w: u64, x: c.Int, y: c.Int): c.Int
+
+@Foreign
+internal unsafe fun XRaiseWindow(d: Ptr<Unit>?, w: u64): c.Int
+
+@Foreign
+internal unsafe fun XChangeWindowAttributes(
+    d: Ptr<Unit>?,
+    w: u64,
+    mask: u64,
+    attributes: Ptr<u8>?,
+): c.Int
+
+@Foreign
+internal unsafe fun XCreatePixmap(d: Ptr<Unit>?, w: u64, width: u32, height: u32, depth: u32): u64
+
+@Foreign
+internal unsafe fun XFreePixmap(d: Ptr<Unit>?, pixmap: u64): c.Int
+
+@Foreign
+internal unsafe fun XSetErrorHandler(
+    handler: (@Convention(C) (Ptr<Unit>?, Ptr<u8>?) -> c.Int)?,
+): (@Convention(C) (Ptr<Unit>?, Ptr<u8>?) -> c.Int)?
+
+fun ignoreXError(d: Ptr<Unit>?, e: Ptr<u8>?): c.Int = 0
+
+// Runs `body`, which names windows of other programs: one that is gone is
+// an X error, which would end this program, and is ignored here.
+internal fun withOtherWindows(d: Ptr<Unit>?, body: () -> Unit) {
+    unsafe {
+        XSync(d, 0)
+        let before = XSetErrorHandler(ignoreXError)
+        body()
+        XSync(d, 0)
+        XSetErrorHandler(before)
+    }
+}
+
+// ButtonRelease and PointerMotion.
+const GRAB_MASK: u32 = 8 | 64
+// The pointers of a drag, by X's cursor font: over what takes the drop,
+// and over what does not.
+const TAKES: u32 = 52
+const REFUSES: u32 = 24
+const XDND_VERSION: Int = 5
+// How long a program may take to answer once the button is let go.
+const ANSWER_TIME: Duration = 3s
+
+// A drag of this window's.
+internal class XDragOut(internal var app: AppWindow, internal var dnd: XDnd) {
+    internal var carried: Dropped? = null
+    internal var types: Map<u64, String> = [:]
+    // True until the button is let go or the drag given up; the data is
+    // still given after a drop, until the target finished.
+    internal var moving: Bool = false
+    // The window under the pointer that takes XDND's messages (0 for none,
+    // this window's own when it is `inside`), where they are sent (a proxy
+    // may take them for it), and the version it speaks.
+    internal var target: u64 = 0
+    internal var sendTo: u64 = 0
+    internal var version: Int = 0
+    internal var inside: Bool = false
+    internal var accepted: Bool = false
+    // A position was sent and not answered; another waits for that.
+    internal var asked: Bool = false
+    internal var stale: Bool = false
+    // The button was let go: dropped, or as soon as the target answered.
+    internal var releasing: Bool = false
+    internal var dropped: Bool = false
+    internal var releasedAt: Instant = Instant.now()
+    internal var rootX: Int = 0
+    internal var rootY: Int = 0
+    internal var time: u64 = 0
+    internal var ghost: u64 = 0
+    internal var shownCursor: u32 = 0
+    internal var proxyAtom: u64 = 0
+    internal var targetsAtom: u64 = 0
+    /// How the last drag ended: whether a program, or this window, took it.
+    internal var taken: Bool = false
+
+    // Starts the drag of `d`, from the element at `box`; false when it
+    // carries nothing or another program holds the pointer.
+    internal fun start(d: Dropped, box: Rect): Bool {
+        if d.files.isEmpty and d.text == "" {
+            return false
+        }
+        self.end()
+        let display = app.display
+        unsafe {
+            if Int(
+                XGrabPointer(display, app.xid, 0, GRAB_MASK, 1, 1, 0, self.cursor(REFUSES), time),
+            ) != 0 {
+                return false
+            }
+            XGrabKeyboard(display, app.xid, 0, 1, 1, time)
+            proxyAtom = XInternAtom(display, "XdndProxy".toC(), 0)
+            targetsAtom = XInternAtom(display, "TARGETS".toC(), 0)
+            types = [:]
+            var atoms: List<u64> = []
+            for t in typesOffered(d) {
+                let a = XInternAtom(display, t.toC(), 0)
+                types[a] = t
+                atoms.add(a)
+            }
+            XSetSelectionOwner(display, dnd.selection, app.xid, time)
+            self.putAtoms(app.xid, dnd.typeList, atoms)
+        }
+        carried = d
+        moving = true
+        taken = false
+        shownCursor = REFUSES
+        self.showGhost(box)
+        self.follow()
+        return true
+    }
+
+    internal fun cursor(shape: u32): u64 {
+        let made = app.cursors[shape] ?? unsafe { XCreateFontCursor(app.display, shape) }
+        app.cursors[shape] = made
+        return made
+    }
+
+    internal fun putAtoms(w: u64, prop: u64, atoms: List<u64>) {
+        unsafe {
+            let list = calloc(u64(atoms.count), 8) ?? fail("out of memory")
+            for i in 0..<atoms.count {
+                putU64(list, i * 8, atoms[i])
+            }
+            XChangeProperty(app.display, w, prop, XA_ATOM, 32, 0, list, i32(atoms.count))
+            free(list)
+        }
+    }
+
+    // Whether `ev` is part of the drag; handles it if so. Called for every
+    // event of the window, before its own handling.
+    internal fun event(ev: Ptr<u8>): Bool {
+        let kind = intAt(ev, 0)
+        if kind == MOTION_NOTIFY or kind == BUTTON_PRESS or kind == BUTTON_RELEASE {
+            time = u64At(ev, 56)
+            rootX = intAt(ev, 72)
+            rootY = intAt(ev, 76)
+        } else if kind == KEY_PRESS {
+            time = u64At(ev, 56)
+        }
+        if carried == null {
+            return false
+        }
+        match {
+            kind == MOTION_NOTIFY and moving                             -> {
+                self.follow()
+                return true
+            }
+            kind == BUTTON_RELEASE and moving                            -> {
+                if u32At(ev, 84) == 1 {
+                    self.follow()
+                    self.release()
+                }
+                return true
+            }
+            kind == BUTTON_PRESS and moving                              -> return true
+            kind == KEY_PRESS and moving                                 -> {
+                let sym = unsafe { XLookupKeysym(ev, 0) }
+                if sym == 0xff1b {
+                    self.giveUp()
+                }
+                return true
+            }
+            kind == CLIENT_MESSAGE                                       -> return self.answered(ev)
+            kind == SELECTION_REQUEST and u64At(ev, 48) == dnd.selection -> {
+                self.give(ev)
+                return true
+            }
+            kind == SELECTION_CLEAR and u64At(ev, 40) == dnd.selection   -> {
+                // Another program started a drag of its own.
+                self.giveUp()
+                return true
+            }
+            else                                                         -> return false
+        }
+    }
+
+    // The pointer is at (rootX, rootY): the ghost goes there, and the
+    // window under it hears of the drag.
+    internal fun follow() {
+        unsafe {
+            if ghost != 0 {
+                XMoveWindow(app.display, ghost, i32(rootX + GHOST_GAP), i32(rootY + GHOST_GAP))
+            }
+        }
+        var found: u64 = 0
+        var to: u64 = 0
+        var speaks = 0
+        withOtherWindows(app.display) {
+            let (w, proxy, v) = self.under()
+            found = w
+            to = proxy
+            speaks = v
+        }
+        if found != target {
+            self.leave()
+            target = found
+            sendTo = to
+            version = speaks
+            inside = found == app.xid
+            if found != 0 and not inside {
+                self.enter()
+            }
+        }
+        if inside {
+            let (x, y) = self.here()
+            app.ui.send(InputEvent.DragOver(x, y))
+            accepted = app.ui.takesDropAt(x, y)
+        } else if target != 0 {
+            if asked {
+                stale = true
+            } else {
+                self.position()
+            }
+        }
+        self.showCursor()
+    }
+
+    // The pointer in this window, in dp.
+    internal fun here(): (f32, f32) {
+        let (x, y) = dnd.local(rootX, rootY)
+        return (f32(x) / app.scale, f32(y) / app.scale)
+    }
+
+    // The window under the pointer that takes XDND's messages, the one
+    // they are sent to and the version it speaks; zeros for none.
+    internal fun under(): (u64, u64, Int) {
+        unsafe {
+            let root = XRootWindow(app.display, app.screen)
+            let out = calloc(3, 8) ?? fail("out of memory")
+            var w = root
+            var found: (u64, u64, Int) = (0, 0, 0)
+            // The root, the window manager's frame, the window, and what
+            // it holds.
+            for _ in 0..<32 {
+                let v = self.speaks(w)
+                if v.1 > 0 {
+                    found = (w, v.0, v.1)
+                    // This window's own content is its own.
+                    if w == app.xid or w != root {
+                        break
+                    }
+                }
+                XTranslateCoordinates(
+                    app.display,
+                    root,
+                    w,
+                    i32(rootX),
+                    i32(rootY),
+                    out,
+                    out.offset(4),
+                    out.offset(8),
+                )
+                let child = u64At(out, 8)
+                if child == 0 {
+                    break
+                }
+                w = child
+            }
+            free(out)
+            return found
+        }
+    }
+
+    // Who takes the messages for window `w` (itself, or its `XdndProxy`
+    // when that names itself too) and the version spoken, 0 for none.
+    internal fun speaks(w: u64): (u64, Int) {
+        var to = w
+        let proxy = self.property(w, proxyAtom)
+        if proxy != 0 and self.property(proxy, proxyAtom) == proxy {
+            to = proxy
+        }
+        let v = Int(self.property(to, dnd.aware) & 0xFF)
+        // Versions before 3 had other messages; nothing speaks them now.
+        return (to, if v < 3 then 0 else min(v, XDND_VERSION))
+    }
+
+    // The first 32-bit value of a window's property, 0 for none.
+    internal fun property(w: u64, prop: u64): u64 {
+        var v: u64 = 0
+        unsafe {
+            let out = calloc(5, 8) ?? fail("out of memory")
+            let ok = XGetWindowProperty(
+                app.display,
+                w,
+                prop,
+                0,
+                1,
+                0,
+                0,
+                out,
+                out.offset(8),
+                out.offset(16),
+                out.offset(24),
+                out.offset(32),
+            )
+            let data = out.offset(32).cast<Ptr<u8>?>().read()
+            if Int(ok) == 0 and data != null {
+                if u64At(out, 16) > 0 and intAt(out, 8) == 32 {
+                    v = u64At(data, 0)
+                }
+                XFree(data)
+            }
+            free(out)
+        }
+        return v
+    }
+
+    // Sends the target a message of `kind`.
+    internal fun tell(kind: u64, l1: u64, l2: u64, l3: u64, l4: u64) {
+        withOtherWindows(app.display) {
+            unsafe {
+                let m = calloc(1, 192) ?? fail("out of memory")
+                putInt(m, 0, CLIENT_MESSAGE)
+                putU64(m, 32, target)
+                putU64(m, 40, kind)
+                putInt(m, 48, 32)
+                putU64(m, 56, app.xid)
+                putU64(m, 64, l1)
+                putU64(m, 72, l2)
+                putU64(m, 80, l3)
+                putU64(m, 88, l4)
+                XSendEvent(app.display, sendTo, 0, 0, m)
+                free(m)
+            }
+        }
+    }
+
+    // The drag comes over the target: its version, and three of its types
+    // with the note that the list has them all.
+    internal fun enter() {
+        var atoms = types.keys
+        while atoms.count < 3 {
+            atoms.add(0)
+        }
+        let more: u64 = if types.count > 3 then 1 else 0
+        self.tell(dnd.enter, (u64(version) << 24) | more, atoms[0], atoms[1], atoms[2])
+    }
+
+    internal fun position() {
+        asked = true
+        stale = false
+        self.tell(
+            dnd.position,
+            0,
+            (u64(rootX & 0xFFFF) << 16) | u64(rootY & 0xFFFF),
+            time,
+            dnd.copy,
+        )
+    }
+
+    // The drag goes from where it was.
+    internal fun leave() {
+        if inside {
+            app.ui.send(InputEvent.DragLeave)
+        } else if target != 0 {
+            self.tell(dnd.leave, 0, 0, 0, 0)
+        }
+        target = 0
+        inside = false
+        accepted = false
+        asked = false
+        stale = false
+    }
+
+    // XdndStatus and XdndFinished, from the target.
+    internal fun answered(ev: Ptr<u8>): Bool {
+        let kind = u64At(ev, 40)
+        if kind != dnd.status and kind != dnd.finished {
+            return false
+        }
+        if u64At(ev, 56) != target {
+            // A window the drag has left.
+            return true
+        }
+        if kind == dnd.status and not dropped {
+            asked = false
+            accepted = (u64At(ev, 64) & 1) != 0
+            self.showCursor()
+            if stale {
+                self.position()
+            } else if releasing {
+                self.finish()
+            }
+        } else if kind == dnd.finished and dropped {
+            // Before version 5 a target does not say whether it took it.
+            taken = version < 5 or (u64At(ev, 64) & 1) != 0
+            target = 0
+            self.end()
+        }
+        return true
+    }
+
+    // The button is let go: the target's answer to the last position
+    // decides, waited for when it has not come.
+    internal fun release() {
+        self.letGo()
+        releasedAt = Instant.now()
+        releasing = true
+        if not asked {
+            self.finish()
+        }
+    }
+
+    internal fun finish() {
+        releasing = false
+        if inside {
+            let d = carried ?? return
+            let (x, y) = self.here()
+            taken = accepted
+            app.ui.send(InputEvent.Drop(x, y, d))
+            inside = false
+            target = 0
+            self.end()
+        } else if target != 0 and accepted {
+            dropped = true
+            self.tell(dnd.dropAtom, 0, time, 0, 0)
+        } else {
+            self.leave()
+            self.end()
+        }
+    }
+
+    // Escape, or another program's drag.
+    internal fun giveUp() {
+        if not dropped {
+            self.leave()
+        }
+        self.end()
+    }
+
+    // A target that stopped answering does not hold the drag for ever.
+    internal fun pump() {
+        if carried != null and (releasing or dropped) and Instant.now() - releasedAt > ANSWER_TIME {
+            self.giveUp()
+        }
+    }
+
+    // The pointer and the keyboard are the desktop's again.
+    internal fun letGo() {
+        if not moving {
+            return
+        }
+        moving = false
+        unsafe {
+            XUngrabPointer(app.display, time)
+            XUngrabKeyboard(app.display, time)
+            if ghost != 0 {
+                XDestroyWindow(app.display, ghost)
+                ghost = 0
+            }
+            XFlush(app.display)
+        }
+    }
+
+    internal fun end() {
+        self.letGo()
+        carried = null
+        target = 0
+        inside = false
+        accepted = false
+        asked = false
+        stale = false
+        releasing = false
+        dropped = false
+    }
+
+    internal fun showCursor() {
+        let shape = if accepted then TAKES else REFUSES
+        if moving and shape != shownCursor {
+            shownCursor = shape
+            unsafe {
+                XChangeActivePointerGrab(app.display, GRAB_MASK, self.cursor(shape), 0)
+                XFlush(app.display)
+            }
+        }
+    }
+
+    // The target asks for the data as one of its types, or for the list.
+    internal fun give(ev: Ptr<u8>) {
+        let requestor = u64At(ev, 40)
+        let wanted = u64At(ev, 56)
+        // An old client leaves the property to its owner's choice.
+        var prop = if u64At(ev, 64) != 0 then u64At(ev, 64) else wanted
+        let d = carried
+        let name = types[wanted]
+        let data = if d == null or name == null then null else dataOf(d, name)
+        withOtherWindows(app.display) {
+            unsafe {
+                if wanted == targetsAtom {
+                    var list = [targetsAtom]
+                    list.addAll(types.keys)
+                    self.putAtoms(requestor, prop, list)
+                } else if data != null {
+                    let held = __bufferHold(data)
+                    XChangeProperty(
+                        app.display,
+                        requestor,
+                        prop,
+                        wanted,
+                        8,
+                        0,
+                        held,
+                        i32(data.count),
+                    )
+                    __bufferRelease(held)
+                } else {
+                    prop = 0
+                }
+                let reply = calloc(1, 192) ?? fail("out of memory")
+                putInt(reply, 0, SELECTION_NOTIFY)
+                putU64(reply, 32, requestor)
+                putU64(reply, 40, u64At(ev, 48))
+                putU64(reply, 48, wanted)
+                putU64(reply, 56, prop)
+                putU64(reply, 64, u64At(ev, 72))
+                XSendEvent(app.display, requestor, 0, 0, reply)
+                free(reply)
+            }
+        }
+    }
+
+    // A window of the element's picture beside the pointer, which it is
+    // never under, so that it is never the drop's target.
+    internal fun showGhost(box: Rect) {
+        let picture = ghostOf(app, box, app.scale) ?? return
+        unsafe {
+            let d = app.display
+            let w = u32(picture.width)
+            let h = u32(picture.height)
+            ghost = XCreateSimpleWindow(
+                d,
+                XRootWindow(d, app.screen),
+                i32(rootX + GHOST_GAP),
+                i32(rootY + GHOST_GAP),
+                w,
+                h,
+                0,
+                0,
+                0xffffff,
+            )
+            // Not the window manager's business (override_redirect).
+            let set = calloc(1, 112) ?? fail("out of memory")
+            putInt(set, 88, 1)
+            XChangeWindowAttributes(d, ghost, 1 << 9, set)
+            free(set)
+            // Its picture is its background: the server draws it.
+            let pixels = XCreatePixmap(d, ghost, w, h, u32(app.depth))
+            let rows = picture.bgra()
+            let held = __bufferHold(rows)
+            let img = XCreateImage(
+                d,
+                app.visual,
+                u32(app.depth),
+                Z_PIXMAP,
+                0,
+                held?.cast<u8>(),
+                w,
+                h,
+                32,
+                i32(picture.width * 4),
+            )
+            XPutImage(d, pixels, app.gc, img, 0, 0, 0, 0, w, h)
+            XFree(img)
+            XSync(d, 0)
+            __bufferRelease(held)
+            XSetWindowBackgroundPixmap(d, ghost, pixels)
+            XFreePixmap(d, pixels)
+            XMapWindow(d, ghost)
+            XRaiseWindow(d, ghost)
+            XFlush(d)
+        }
+    }
+}
+
+// Pixels between the pointer and the picture of what it drags.
+internal const GHOST_GAP: Int = 12
+
+// The picture of the element at `box`, at most 320 by 240 whole dp of it,
+// drawn at `scale` pixels per dp.
+internal fun ghostOf(app: AppWindow, box: Rect, scale: f32): Image? {
+    let w = min(box.w, f32(320)).floor()
+    let h = min(box.h, f32(240)).floor()
+    let cut = app.ui.drawn(scale).crop(
+        Rect(box.x.floor() * scale, box.y.floor() * scale, w * scale, h * scale),
+    )
+    return if cut.width == 0 or cut.height == 0 then null else cut
+}
+
+@Foreign
+internal unsafe fun XLookupKeysym(event: Ptr<u8>?, index: c.Int): u64
