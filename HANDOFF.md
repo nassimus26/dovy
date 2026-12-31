@@ -5577,6 +5577,13 @@ portable result under `--device`; the benchmark's accuracy and largest batch on
 Metal; genta's text tasks; in Dovy-UI, shaping Indic, Khmer
 and Myanmar text, and scrolling while the program is busy.
 
+On a busy Mac two tests of `db/core` pass their limit of 60 seconds, with
+`main`'s compiler too: "intents that came and went leave nothing behind them"
+and "a transaction that is open, and a slot, still see the intents deleted
+after them" (`passing_test.dovy`; thousands of small transactions). They make
+`selfhost_test` fail there, at `core`; the rest of it passes with that project
+left out.
+
 The Done figure of 5.4, 85%, is more than the weighted average of its rows
 (about 74%): the weights need setting again, with one for the several-GPUs row.
 
