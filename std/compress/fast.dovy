@@ -449,10 +449,10 @@ internal fun packFast(data: List<u8>, level: Int, out: inout List<u8>, w: Writer
     while b.pos < data.count {
         var lits: Counts = noCounts()
         var dists: Counts = noCounts()
-        var old = Array<Int, 10>.filled(0)
-        let start = b.pos
+        var start = b.pos
         b.count = 0
         var counted = 0
+        var known = start
         while true {
             if data.count - b.pos <= TAIL {
                 // The bytes before were searched, so the tables know them.
@@ -508,8 +508,23 @@ internal fun packFast(data: List<u8>, level: Int, out: inout List<u8>, w: Writer
                 continue
             }
             tally(tokens, counted, b.count, &firsts, &seconds)
-            spread(&firsts, &seconds, lengthCodes, &lits, &dists)
+            var newLits: Counts = noCounts()
+            var newDists: Counts = noCounts()
+            spread(&firsts, &seconds, lengthCodes, &newLits, &newDists)
+            if counted > 0 and differs(lits, dists, newLits, newDists) {
+                lits[256] += 1
+                writeBlock(data, start, known, false, tokens, counted, lits, dists, &out, w)
+                moveDown(&tokens, counted, b.count)
+                b.count -= counted
+                start = known
+                lits = newLits
+                dists = newDists
+            } else {
+                addTo(&lits, newLits)
+                addTo(&dists, newDists)
+            }
             counted = b.count
+            known = b.pos
             if done or b.count >= MOST_TOKENS or b.pos - start >= MOST_BLOCK {
                 break
             }
@@ -521,11 +536,6 @@ internal fun packFast(data: List<u8>, level: Int, out: inout List<u8>, w: Writer
                     linked = max(9, b.pos - REACH)
                 }
             }
-            let now = kindsOf(lits)
-            if differs(old, now, b.pos - start) {
-                break
-            }
-            old = now
         }
         lits[256] += 1
         writeBlock(data, start, b.pos, b.pos == data.count, tokens, b.count, lits, dists, &out, w)

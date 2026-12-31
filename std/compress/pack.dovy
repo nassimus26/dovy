@@ -230,60 +230,69 @@ internal fun slot(pos: Int): Int
     return Int(u32.wrapping(pos) % 32768)
 }
 
-// Whether what came lately differs enough from the block so far that a new
-// block pays for its codes: how many symbols of each kind there were before,
-// and how many there are now. The kinds of literals are their two high bits
-// with the lowest one; the short and the long lengths are the last two.
-internal fun differs(old: Array<Int, 10>, now: Array<Int, 10>, length: Int): Bool {
-    let had = total(old)
-    let came = total(now) - had
-    if had == 0 {
-        return false
+// What the codes of a new block take, in 256ths of a bit.
+internal const NEW_CODES: Int = 143360
+
+// Whether the symbols that came lately take so many bits less with codes of
+// their own that a new block pays for these.
+internal fun differs(lits: Counts, dists: Counts, newLits: Counts, newDists: Counts): Bool =
+    gain(lits, newLits, 286) + gain(dists, newDists, 30) > NEW_CODES
+
+// What two groups of symbols take less with codes of their own, in 256ths of
+// a bit.
+fun gain(old: Counts, new: Counts, count: Int): Int
+    requires 0 <= count and count <= 288
+{
+    let logs = LOGS as Logs
+    var had = 0
+    var came = 0
+    var more = 0
+    for s in 0..<count {
+        // Most symbols are in one of the two only: a jump would be guessed
+        // wrong too often.
+        let a = old[s]
+        let b = new[s]
+        had = had.wrappingAdd(a)
+        came = came.wrappingAdd(b)
+        more = more.wrappingAdd(weight(logs, a)).wrappingAdd(weight(logs, b)).wrappingSub(
+            weight(logs, a.wrappingAdd(b)),
+        )
     }
-    var delta = 0
-    for i in 0..<10 {
-        let gap = old[i] * came - (now[i] - old[i]) * had
-        delta += max(gap, -gap)
-    }
-    return delta + length / 4096 * had >= came * 200 / 512 * had
+    return weight(logs, had.wrappingAdd(came)).wrappingSub(weight(logs, had)).wrappingSub(weight(logs, came)).wrappingAdd(more)
 }
 
-internal const FRESH: Int = 512
-const LEAST_BLOCK: Int = 5000
+type Logs = List<Int> where it.count == 4097
+
+// A number times its logarithm, in 256ths. Up to 4096 it is exact to the
+// table, and above within a 2000th of a bit for each.
+@Inline
+fun weight(logs: Logs, n: Int): Int =
+    if 0 <= n and n <= 4096 { n.wrappingMul(logs[n]) } else { greatWeight(logs, n) }
+
+fun greatWeight(logs: Logs, n: Int): Int {
+    var less = n
+    var down = 0
+    while less > 4096 {
+        less = less / 2
+        down += 256
+    }
+    return n * (logs[higher(less, 0)] + down)
+}
+
+// Moves the tokens from `from` on to the start.
+internal fun moveDown(tokens: inout Tokens, from: Int, to: Int)
+    requires 0 <= from and from <= to and to <= 65536
+{
+    for i in from..<to {
+        tokens[i - from] = tokens[i]
+    }
+}
+
 internal const MOST_BLOCK: Int = 300000
 internal const MOST_TOKENS: Int = 60000
 
 internal type LitCodes8 = List<u8> where it.count == 256
 internal type Counts = List<Int> where it.count == 288
-
-internal fun total(xs: Array<Int, 10>): Int {
-    var n = 0
-    for i in 0..<10 {
-        n += xs[i]
-    }
-    return n
-}
-
-internal fun kindsOf(lits: Counts): Array<Int, 10> {
-    var out = Array<Int, 10>.filled(0)
-    for k in 0..<4 {
-        var even = 0
-        var odd = 0
-        for i in 0..<32 {
-            even += lits[k * 64 + i * 2]
-            odd += lits[k * 64 + i * 2 + 1]
-        }
-        out[k * 2] = even
-        out[k * 2 + 1] = odd
-    }
-    for c in 257..<264 {
-        out[8] += lits[c]
-    }
-    for c in 264..<286 {
-        out[9] += lits[c]
-    }
-    return out
-}
 
 // ---------------------------------------------------------------------
 // Writing
