@@ -12,7 +12,7 @@
 // GDEF's classes.
 const BASE_GLYPH: Int = 1
 const LIGATURE_GLYPH: Int = 2
-const MARK_GLYPH: Int = 3
+internal const MARK_GLYPH: Int = 3
 
 // A lookup may start others, this deep.
 const DEEPEST: Int = 8
@@ -679,7 +679,7 @@ internal class Layout(data: Bytes) {
             let set = sub + self.u16(sub + 6 + c * 2)
             for k in 0..<self.u16(set) {
                 let lig = set + self.u16(set + 2 + k * 2)
-                if self.u16(lig + 2) == gs.count and (1..<gs.count).toList().all { self.u16(lig + 2 + it * 2) == gs[it] } {
+                if self.u16(lig + 2) == gs.count and ((1..<gs.count).toList().all { self.u16(lig + 2 + it * 2) == gs[it] }) {
                     return true
                 }
             }
@@ -712,7 +712,8 @@ internal class Layout(data: Bytes) {
             if n != gs.count or bare and around > 0 {
                 continue
             }
-            if (1..<n).toList().all { self.u16(from + (it - 1) * 2) == (if format == 1 then gs[it] else self.classOf(classes, gs[it])) } {
+            let there = (1..<n).toList().all { self.u16(from + (it - 1) * 2) == (if format == 1 then gs[it] else self.classOf(classes, gs[it])) }
+            if there {
                 return true
             }
         }

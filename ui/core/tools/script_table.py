@@ -44,7 +44,7 @@ def matra(c, place):
         return RIGHT.get(b,'AFTER_POST' if b else 'AFTER_SUB')
     return place
 rows = []
-for line in open(sys.argv[1]):
+for line in sorted(open(sys.argv[1]), key=lambda l: int(l.split()[0], 16)):
     h, syl, place = line.split(); c = int(h, 16)
     cat = OVER.get(c, SYL[syl]); pos = PLACE[place]
     khmer = 0x1780 <= c < 0x1800; myanmar = 0x1000 <= c < 0x10A0 or c >= 0xA9E0 and c < 0xAA80

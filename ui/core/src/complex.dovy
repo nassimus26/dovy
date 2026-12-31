@@ -123,7 +123,7 @@ lazy let SCRIPTS: List<Script> = [
 ]
 
 // The script of `c`, by its place in SCRIPTS, or -1.
-fun scriptAt(c: Int): Int {
+internal fun scriptAt(c: Int): Int {
     if c < 0x900 or c > 0x17ff and c < 0xa8e0 or c > 0xaa7f {
         return -1
     }
@@ -275,6 +275,14 @@ const JOINERS: Int = 0x60
 // What an Indic base letter may be.
 const INDIC_LETTERS: Int = 0x58c06
 
+// What a syllable is: one with its letter, a sign that stands alone, or
+// signs whose letter is missing.
+enum Reading {
+    Whole
+    Sign
+    Broken
+}
+
 // The syllables of a word, as sets of places: bit `i` of a set says that the
 // part read so far may end before character `i` from the start.
 class Reader(cats: List<Int>) {
@@ -282,7 +290,7 @@ class Reader(cats: List<Int>) {
     var count: Int = 0
 
     // Looks at the characters from `at` on, 60 at most.
-    fun startAt(at: Int) {
+    internal fun startAt(at: Int) {
         from = at
         count = min(cats.count - at, 60)
     }
@@ -332,7 +340,7 @@ class Reader(cats: List<Int>) {
 
     fun halants(s: Int): Int {
         let h = self.one(self.maybe(s, JOINERS), bit(C_HALANT))
-        return s | h | self.maybe(self.one(h, bit(C_ZWJ)), bit(C_NUKTA))
+        return h | self.maybe(self.one(h, bit(C_ZWJ)), bit(C_NUKTA))
     }
 
     fun matras(s: Int): Int = self.again(s) { t ->
@@ -351,9 +359,8 @@ class Reader(cats: List<Int>) {
         return self.signs(self.halants(m) | self.one(self.one(m, bit(C_HALANT)), bit(C_ZWNJ)) | self.matras(m))
     }
 
-    // An Indic syllable: its length and whether it lacks its letter; the
-    // length is 0 for what is none.
-    fun indic(): (Int, Bool) {
+    // An Indic syllable: its length, 0 for none, and what it is.
+    internal fun indic(): (Int, Reading) {
         let reph = self.one(self.one(1, bit(C_RA)), bit(C_HALANT)) | self.one(1, bit(C_REPHA))
         let head = self.maybe(1, bit(C_REPHA) | bit(C_STACKER))
         let vowel = self.dots(self.one(1 | reph, bit(C_VOWEL)))
@@ -361,10 +368,10 @@ class Reader(cats: List<Int>) {
         let a = self.longest(whole)
         let symbol = self.longest(self.signs(self.maybe(self.one(1, bit(C_SYMBOL)), bit(C_NUKTA))))
         let broken = self.longest(self.rest(self.dots(1 | reph)))
-        return if a > 0 and a >= symbol and a >= broken then (a, false) else if symbol > 0 and symbol >= broken then (0, false) else (broken, true)
+        return if a > 0 and a >= symbol and a >= broken then (a, Reading.Whole) else if symbol > 0 and symbol >= broken then (symbol, Reading.Sign) else (broken, Reading.Broken)
     }
 
-    fun khmer(): (Int, Bool) {
+    internal fun khmer(): (Int, Reading) {
         let letters = bit(C_LETTER) | bit(C_RA) | bit(C_VOWEL)
         let x = { s: Int -> self.again(s) { self.one(self.many(it, JOINERS), bit(C_XGROUP)) } }
         let letter = { s: Int ->
@@ -383,10 +390,10 @@ class Reader(cats: List<Int>) {
         }
         let whole = self.longest(after(letter(1) | self.one(1, bit(C_HOLDER) | bit(C_DOTTED))))
         let broken = self.longest(after(1))
-        return if whole > 0 and whole >= broken then (whole, false) else (broken, true)
+        return if whole > 0 and whole >= broken then (whole, Reading.Whole) else (broken, Reading.Broken)
     }
 
-    fun myanmar(): (Int, Bool) {
+    internal fun myanmar(): (Int, Reading) {
         let letters = bit(C_LETTER) | bit(C_RA)
         let dot = { s: Int -> s | self.maybe(self.one(s, bit(C_NUKTA)), bit(C_ASAT)) }
         let accents = { s: Int -> self.many(s, bit(C_ACCENT)) }
@@ -417,7 +424,7 @@ class Reader(cats: List<Int>) {
         let head = self.one(1 | kinzi | self.one(1, bit(C_STACKER)), letters | bit(C_VOWEL) | bit(C_HOLDER) | bit(C_DOTTED))
         let whole = self.longest(tail(self.maybe(head, bit(C_VARIATION))))
         let broken = self.longest(tail(self.maybe(1 | kinzi, bit(C_VARIATION))))
-        return if whole > 0 and whole >= broken then (whole, false) else (broken, true)
+        return if whole > 0 and whole >= broken then (whole, Reading.Whole) else (broken, Reading.Broken)
     }
 }
 
@@ -491,7 +498,7 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
     // The items of the characters `cs` from `from`, as the script writes
     // them: characters in parts, marks in order, and a dotted circle where a
     // vowel does not go.
-    fun read(cs: List<Char>, from: Int, to: Int) {
+    internal fun read(cs: List<Char>, from: Int, to: Int) {
         var codes: List<(Int, Int)> = []
         for i in from..<to {
             let c = Int(cs[i])
@@ -499,7 +506,7 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
                 codes.add((DOTTED_CIRCLE, i))
             }
             let parts = partsOf(c)
-            let known = parts.count > 1 and parts.all { font.has(Char.of(it) ?? ' ') }
+            let known = parts.count > 1 and parts.all { font.has(Char(it)) }
             for p in if known then parts else [c] {
                 codes.add((p, i))
             }
@@ -518,7 +525,7 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
         for (c, at) in codes {
             let n = layout.run.count
             let one = if n > 0 then joinedOf(layout.run[n - 1].code, c) else 0
-            if one != 0 and font.has(Char.of(one) ?? ' ') {
+            if one != 0 and font.has(Char(one)) {
                 layout.run[n - 1] = self.item(one, layout.run[n - 1].first)
             } else {
                 layout.run.add(self.item(c, at))
@@ -527,7 +534,7 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
     }
 
     fun item(c: Int, at: Int): Item {
-        let it = Item(font.glyphOf(Char.of(c) ?? ' '), c, at)
+        let it = Item(font.glyphOf(Char(c)), c, at)
         let k = classIn(c)
         it.cat = k / 16
         it.pos = k % 16
@@ -549,13 +556,13 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
         let circle = font.glyphOf('\u{25cc}')
         while i < cats.count {
             r.startAt(i)
-            let (n, broken) = match script.shaper {
+            let (n, reading) = match script.shaper {
                 Shaper.Indic   -> r.indic()
                 Shaper.Khmer   -> r.khmer()
                 Shaper.Myanmar -> r.myanmar()
             }
             let number = out.count
-            out.add(n > 0)
+            out.add(n > 0 and reading != Reading.Sign)
             let start = made.count
             for k in i..<(i + max(n, 1)) {
                 let it = layout.run[k]
@@ -564,7 +571,7 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
                 made.add(it)
             }
             // Signs with no letter stand on a dotted circle.
-            if broken and n > 0 and circle != 0 {
+            if reading == Reading.Broken and n > 0 and circle != 0 {
                 let dotted = self.item(DOTTED_CIRCLE, made[start].first)
                 dotted.cat = C_DOTTED
                 dotted.pos = P_END
@@ -601,10 +608,10 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
         layout.apply(layout.stage(tag, [Asked("locl", EVERYWHERE, false, false, true), Asked("ccmp", EVERYWHERE, false, false, true)]))
     }
 
-    fun shapeIndic() {
+    internal fun shapeIndic() {
         let moving = self.syllables()
         self.begin()
-        halant = font.glyphOf(Char.of(script.halant) ?? ' ')
+        halant = font.glyphOf(Char(script.halant))
         rphf = layout.lookups(tag, "rphf")
         pref = layout.lookups(tag, "pref")
         self.placeLetters()
@@ -1033,7 +1040,7 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
         }
     }
 
-    fun shapeKhmer() {
+    internal fun shapeKhmer() {
         let moving = self.syllables()
         self.each(moving) { a, b -> self.orderKhmer(a, b) }
         var first: List<Asked> = [Asked("locl", EVERYWHERE, false, false, true), Asked("ccmp", EVERYWHERE, false, false, true)]
@@ -1076,7 +1083,7 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
         }
     }
 
-    fun shapeMyanmar() {
+    internal fun shapeMyanmar() {
         let moving = self.syllables()
         self.begin()
         self.each(moving) { a, b -> self.orderMyanmar(a, b) }
@@ -1135,7 +1142,7 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
     }
 
     // Places the glyphs, by the font's GPOS.
-    fun place() {
+    internal fun place() {
         for it in layout.run {
             let wide = script.shaper != Shaper.Myanmar or it.kind != MARK_GLYPH
             it.advance = if it.joiner or not wide then 0 else font.advance(it.glyph)
@@ -1150,6 +1157,14 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
         }
         layout.settle()
     }
+}
+
+fun textOf(cs: List<Char>): String {
+    let out = StringBuilder()
+    for c in cs {
+        let _ = out.appendChar(c)
+    }
+    return out.build()
 }
 
 // Runs shaped already, by their face and text.
@@ -1171,7 +1186,7 @@ lazy let COMPLEX_RUNS: ComplexRuns = ComplexRuns()
 /// The glyphs of characters `from` to `to` of `cs`, all of one script in
 /// font `face`, left to right; null when the font does not know the script.
 internal fun shapeRun(cs: List<Char>, from: Int, to: Int, face: Int, script: Int): List<Shaped>? {
-    let key = "$face ${String.of(cs[from..<to])}"
+    let key = "$face ${textOf(cs[from..<to])}"
     let had = COMPLEX_RUNS.find(key)
     if had != null {
         return if from == 0 then had else had.map { it.copy(first = it.first + from) }
@@ -1246,7 +1261,7 @@ internal fun shapeMixed(cs: List<Char>, weight: Weight): List<Shaped> {
             }
             continue
         }
-        for g in shape(String.of(cs[start..<end]), weight) {
+        for g in shape(textOf(cs[start..<end]), weight) {
             out.add(g.copy(first = g.first + start))
         }
     }
