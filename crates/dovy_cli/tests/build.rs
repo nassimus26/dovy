@@ -2079,3 +2079,46 @@ fn modules_import_only_what_the_manifest_allows() {
     let (ok, said) = check("orders = 1\n");
     assert!(!ok && said.contains("[modules] orders lists the packages it may import, like `orders = []`"), "{said}");
 }
+
+/// A program long enough for the writing of its object to take a moment.
+fn long_program(round: usize) -> String {
+    let mut text = String::new();
+    for i in 0..300 {
+        text.push_str(&format!("fun step{i}(x: Int): Int = (x * {} + {i}) % 1000003\n", i + 3));
+    }
+    text.push_str("fun main() {\n    var x = 1\n");
+    for i in 0..300 {
+        text.push_str(&format!("    x = step{i}(x)\n"));
+    }
+    text.push_str(&format!("    print(\"round {round} {{x > 0}}\")\n}}\n"));
+    text
+}
+
+/// Builds of one project started at the same moment write the same objects
+/// in its build directory: each holds the directory's lock while it writes
+/// and links them, so none links the half-written object of another ("file
+/// too short", "undefined reference to main").
+#[test]
+fn builds_of_one_project_at_once_all_succeed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let new = dovy(tmp.path(), &["new", "crowd"]);
+    assert!(new.status.success(), "{}", stderr(&new));
+    let project = tmp.path().join("crowd");
+    let exe = project.join("target/dev").join(if cfg!(windows) { "crowd.exe" } else { "crowd" });
+    for round in 0..4 {
+        std::fs::write(project.join("src/main.dovy"), long_program(round)).unwrap();
+        let builds: Vec<_> = (0..4)
+            .map(|_| {
+                let project = project.clone();
+                std::thread::spawn(move || dovy(&project, &["build"]))
+            })
+            .collect();
+        for b in builds {
+            let b = b.join().unwrap();
+            assert!(b.status.success(), "round {round}:\n{}", stderr(&b));
+        }
+        let run = Command::new(&exe).output().unwrap();
+        assert!(run.status.success(), "round {round}");
+        assert_eq!(stdout(&run), format!("round {round} true\n"));
+    }
+}

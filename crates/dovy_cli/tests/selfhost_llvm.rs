@@ -479,8 +479,49 @@ fn the_dovy_compiler_builds_programs_that_run() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(built >= 10, "only {built} programs built");
+    builds_at_once(&exe, &runtime, dir.path());
     debugs_native_code(&exe, &runtime, dir.path());
     compiles_itself_to_a_fixed_point(&exe, &runtime, dir.path());
+}
+
+/// Builds of one program started at the same moment by the Dovy compiler
+/// write the same objects beside it: each holds the lock of the build
+/// directory while it writes and links them (`objectsLocked` in
+/// compiler/src/driver/cachelock.dovy), so none links the half-written
+/// object of another.
+fn builds_at_once(exe: &Path, runtime: &Path, dir: &Path) {
+    let project = dir.join("crowd");
+    std::fs::create_dir_all(&project).unwrap();
+    let output = project.join("crowd").with_extension(std::env::consts::EXE_EXTENSION);
+    for round in 0..3 {
+        let mut text = String::new();
+        for i in 0..300 {
+            text.push_str(&format!("fun step{i}(x: Int): Int = (x * {} + {i}) % 1000003\n", i + 3));
+        }
+        text.push_str("fun main() {\n    var x = 1\n");
+        for i in 0..300 {
+            text.push_str(&format!("    x = step{i}(x)\n"));
+        }
+        text.push_str(&format!("    print(\"round {round} {{x > 0}}\")\n}}\n"));
+        std::fs::write(project.join("crowd.dovy"), text).unwrap();
+        let builds: Vec<_> = (0..3)
+            .map(|_| {
+                let mut build = Command::new(exe);
+                build.arg("build").arg("crowd.dovy").arg("-o").arg(&output).current_dir(&project);
+                build.arg("--std").arg(root().join("std")).arg("--prelude").arg(root().join("crates/dovy_hir/src"));
+                build.arg("--runtime").arg(runtime);
+                build.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+                build.spawn().expect("runs dovyc")
+            })
+            .collect();
+        for b in builds {
+            let b = b.wait_with_output().unwrap();
+            assert!(b.status.success(), "builds at once, round {round}:\n{}", String::from_utf8_lossy(&b.stderr));
+        }
+        let run = Command::new(&output).output().expect("the program starts");
+        assert!(run.status.success(), "builds at once, round {round}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"), format!("round {round} true\n"));
+    }
 }
 
 /// The Dovy compiler builds itself (a dev build, by its own code
