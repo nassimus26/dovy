@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// spec: 10.4, 17.4 A method that returns `self`, called for what it does at
+// A method that returns `self` (10.4, 17.4), called for what it does at
 // the end of an arm, a branch or a block, keeps the object as it was: the
 // same text, and nothing left over at the end. The value is still there
 // where something reads it.
