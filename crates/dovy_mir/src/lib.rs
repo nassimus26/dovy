@@ -1419,6 +1419,19 @@ pub fn recorded_build() -> bool {
     RECORDED_BUILD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether the running program may be given functions compiled later, by
+/// `dovy run --watch`: what holds of all the code of the program today may
+/// not hold of theirs.
+static PATCHED_BUILD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_patched_build(on: bool) {
+    PATCHED_BUILD.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn patched_build() -> bool {
+    PATCHED_BUILD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The bytes of a `shared class` instance's lock, before its fields.
 pub const MONITOR: u32 = 32;
 

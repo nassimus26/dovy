@@ -244,6 +244,15 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var uncheckedGet = -1
     internal var uncheckedSet = -1
     internal var uncheckedLoad = -1
+    // The fields whose list nothing else refers to (alone.dovy), once a
+    // write to a list in a field has asked.
+    internal var alone: OwnLists? = null
+    // The operations of `List` that a list in such a field has a form of its
+    // own for, with that form, once asked for.
+    internal var aloneForms: Map<Int, Int> = [:]
+    // A function was made that the search did not read: nothing it found
+    // may be used.
+    internal var sharedLists: Bool = false
     // Per symbol, the functions that asked for it, in order.
     internal var symbols: Map<String, List<String>> = [:]
     internal var dataIds: Map<String, Int> = [:]

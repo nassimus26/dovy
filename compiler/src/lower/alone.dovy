@@ -1,0 +1,911 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The lists that only the field they are in refers to (chapter 27.4), as
+// crates/dovy_mir/src/lower/alone.rs finds them.
+//
+// ```text
+// class Queue {
+//     var links: List<Int> = []
+//     fun link(a: Int, b: Int) { links[a] = b }
+// }
+// ```
+//
+// A write to a list first makes the list its block's only user. Where no
+// code of the program shares the list of a field, it always is, and the
+// write needs no test: every list put in the field is made for it, and the
+// field is only used where it is, through `[]`, `count`, `add` and the
+// like. Numbers, `Bool`s and `Char`s alone are looked at: reading one
+// keeps nothing of the list.
+//
+// The field of a value is one too, when no code copies the value: it is
+// then made for the one place it is in, and changed there. All of this is
+// read from the code of the program once. What is not understood here
+// counts as sharing.
+
+import check.{Body, Expr, LocalDef, Stmt, children}
+import check.{E_LIT, E_LOCAL, E_SIZE_PARAM, E_LAMBDA, E_CCALLBACK, E_CALL_VALUE, E_FIELD, E_CALL, E_NEW, E_VARIANT, E_MATCH, E_BUILTIN, E_LIFT, E_NON_NULL, E_IS_NULL, E_ELVIS, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_WHILE, E_FOR_EACH, E_LIST_LIT, E_FOR_RANGE, E_RETURN, E_BREAK, E_CONTINUE, E_INTERP}
+import check.{S_LET, S_EXPR, S_USE, S_ASSIGN, P_FIELDS, BI_CONVERT, BI_BYTE_COUNT, BI_CHAR_COUNT, BI_REQUIRE, BI_ASSERT, BI_FAIL}
+import hir.{AdtDef, AdtKind, FuncDef, FuncKind, SOURCE_LAZY_GETTER, SOURCE_NONE}
+import types.{Type, TypeKind, STR}
+
+// What `List` offers that keeps nothing of the list, by whether it
+// changes it.
+const READS: List<String> = ["count", "get"]
+const WRITES: List<String> = ["set", "add", "removeLast", "clear", "reserveExtra", "appendCopies"]
+
+// What was found: the fields of the program whose list nothing else refers
+// to, and the functions that were read. A program that runs
+// another one proves nothing.
+internal class OwnLists {
+    internal var fields: Set<(Int, Int)> = Set()
+    internal var values: Set<Int> = Set()
+    internal var read: Set<Int> = Set()
+
+    // Whether `f`, which the program runs, was not read though it has to do
+    // with a type whose fields count.
+    internal fun missed(l: Lower, f: Int): Bool {
+        if read.contains(f) {
+            return false
+        }
+        let body = l.bodyOf(f) ?? return false
+        return body.locals.any { ours(it.ty) } or body.exprs.any { ours(it.ty) }
+    }
+
+    fun ours(t: Type): Bool = t.kind == TypeKind.Adt and (values.contains(t.id) or fields.toList().any { it.0 == t.id })
+}
+
+// The functions that the program may run. A test, or what a script calls,
+// is found by its name: every function outside a type is one of them, and
+// all of a library.
+fun reached(l: Lower, values: Set<Int>): List<Int> {
+    let hir = l.hir
+    let cx = l.cx
+    var left: List<Int> = []
+    if hir.entry >= 0 {
+        left.add(hir.entry)
+    }
+    left.addAll(cx.exports())
+    left.addAll(cx.interrupts())
+    left.addAll(cx.runtimeCalls())
+    for f in cx.exports() {
+        left.add(cx.gateOf(f))
+    }
+    for (a, b) in hir.kernels {
+        left.add(a)
+        left.add(b)
+    }
+    for (a, def) in hir.adts.indexed() {
+        left.add(cx.textForm(a))
+        // A value looked at that is given where its trait alone is known is
+        // one that is copied.
+        if values.contains(a) {
+            continue
+        }
+        for i in def.impls {
+            left.addAll(i.funcs)
+        }
+        left.add(l.showMethod(a))
+    }
+    for f in hir.virtuals.keys {
+        left.add(f)
+    }
+    for f in hir.overrides.keys {
+        left.add(f)
+    }
+    left.addAll(l.ck.lateExpansions())
+    for (f, def) in hir.funcs.indexed() {
+        if hir.entry < 0 or def.kind == FuncKind.Member or def.kind == FuncKind.Free {
+            left.add(f)
+        }
+    }
+    var seen: Set<Int> = Set()
+    var out: List<Int> = []
+    while true {
+        let f = left.removeLast() ?? break
+        if f < 0 or f >= hir.funcs.count or not seen.add(f) {
+            continue
+        }
+        out.add(f)
+        if cx.source(f).kind == SOURCE_LAZY_GETTER {
+            left.add(f - 1)
+        }
+        let body = l.bodyOf(f) ?? continue
+        for x in body.exprs {
+            if x.kind == E_CALL {
+                left.add(x.a)
+                let params = hir.funcs[x.a].params
+                for p in x.more {
+                    if p < params.count {
+                        left.add(params[p].fallback)
+                    }
+                }
+            } else if x.kind == E_CCALLBACK {
+                left.add(x.a)
+            }
+        }
+    }
+    return out
+}
+
+// The expressions under `root`, `root` included; `lambdas` too.
+fun under(body: Body, root: Int, lambdas: Bool): List<Int> {
+    var out: List<Int> = []
+    var left = [root]
+    while true {
+        let e = left.removeLast() ?? break
+        out.add(e)
+        if lambdas or body.exprs[e].kind != E_LAMBDA {
+            left.addAll(children(body, e))
+        }
+    }
+    return out
+}
+
+// Whether `e` names a place: a variable, or a field of one.
+fun inPlace(body: Body, e: Int): Bool {
+    let x = body.exprs[e]
+    return x.kind == E_LOCAL or x.kind == E_FIELD and inPlace(body, x.a)
+}
+
+// Whether `body` names the variable `v` in one place alone.
+fun once(body: Body, v: Int): Bool {
+    if body.root < 0 {
+        return false
+    }
+    var n = 0
+    for e in under(body, body.root, true) {
+        if isLocal(body, e, v) {
+            n += 1
+        }
+    }
+    return n == 1
+}
+
+fun isLocal(body: Body, e: Int, v: Int): Bool = body.exprs[e].kind == E_LOCAL and body.exprs[e].a == v
+
+fun readsSelf(body: Body, e: Int): Bool = body.exprs[e].kind == E_LOCAL and body.locals[body.exprs[e].a].isSelf
+
+fun isPlain(t: Type): Bool = t.isNumeric or t.kind == TypeKind.Bool or t.kind == TypeKind.Char
+
+// What is known of the lists in fields of the program.
+internal fun findAlone(l: Lower): OwnLists {
+    let a = Alone(l)
+    a.candidates()
+    let out = OwnLists()
+    if a.fields.isEmpty {
+        return out
+    }
+    // The members of a value found to be copied may run after all.
+    while true {
+        var new: List<Int> = []
+        for f in reached(l, a.values) {
+            if out.read.add(f) {
+                new.add(f)
+            }
+        }
+        if new.isEmpty {
+            break
+        }
+        for f in new {
+            let body = l.bodyOf(f)
+            if body != null {
+                a.body(l.hir.funcs[f], body)
+            }
+        }
+        a.settle()
+    }
+    out.fields = a.fields
+    out.values = a.values
+    return out
+}
+
+// The fields that are looked at, and what was found.
+class Alone(l: Lower) {
+    internal var fields: Set<(Int, Int)> = Set()
+    // The values that have such a field, or a value that has one.
+    internal var values: Set<Int> = Set()
+    // Per method of `List`: whether it keeps nothing of the list.
+    var methods: Map<Int, Bool> = [:]
+    // Per parameter of a function: whether it is used where it is.
+    var takes: Map<(Int, Int), Bool> = [:]
+    // Per function: whether its result is made in it.
+    var fresh: Map<Int, Bool> = [:]
+    // Per function: whether it changes nothing that others see.
+    var quiets: Map<Int, Bool> = [:]
+
+    fun declaredInStd(adt: Int): Bool {
+        let ctor = l.hir.adts[adt].ctor
+        if ctor < 0 {
+            return true
+        }
+        let file = l.funcFile(ctor)
+        return file == l.preludeFile or file >= 0 and l.cx.pkgName(l.cx.pkgOf(file)).startsWith("std.")
+    }
+
+    // Whether `ty` is a list of numbers, `Bool`s or `Char`s.
+    fun plainList(ty: Type): Bool {
+        if l.list < 0 or l.tys.adtOf(ty) != l.list {
+            return false
+        }
+        let args = l.tys.argsOf(ty)
+        return args.count == 1 and isPlain(args[0])
+    }
+
+    internal fun candidates() {
+        for (adt, def) in l.hir.adts.indexed() {
+            if def.kind == AdtKind.Enum or def.generics.count > 0 or def.open or def.parent != null or def.shared or declaredInStd(adt) {
+                continue
+            }
+            for (k, f) in def.fields.indexed() {
+                if not f.isWeak and plainList(f.ty) {
+                    fields.add((adt, k))
+                    if def.kind == AdtKind.Value {
+                        values.add(adt)
+                    }
+                }
+            }
+        }
+        while true {
+            let before = values.count
+            for (adt, def) in l.hir.adts.indexed() {
+                if def.kind == AdtKind.Value and (def.fields.any { value(it.ty) >= 0 }) {
+                    values.add(adt)
+                }
+            }
+            if values.count == before {
+                break
+            }
+        }
+        // One in an object, which code anywhere can reach while the value is
+        // used, or in an enum.
+        var held: List<Int> = []
+        for def in l.hir.adts {
+            for v in def.variants {
+                for f in v.fields {
+                    held.add(value(f.ty))
+                }
+            }
+            if def.kind == AdtKind.Class or def.generics.count > 0 {
+                for f in def.fields {
+                    held.add(value(f.ty))
+                }
+            }
+        }
+        for v in held {
+            copied(v)
+        }
+        settle()
+    }
+
+    // The value type `ty` is, when it is one of those looked at, or -1.
+    fun value(ty: Type): Int = if ty.kind == TypeKind.Adt and values.contains(ty.id) then ty.id else -1
+
+    // Some code copies values of the type `adt`: they share their lists.
+    fun copied(adt: Int) {
+        values.remove(adt)
+    }
+
+    // What copying a value copies with it.
+    internal fun settle() {
+        while true {
+            var gone: List<Int> = []
+            for (adt, def) in l.hir.adts.indexed() {
+                if def.kind == AdtKind.Value and not values.contains(adt) {
+                    for f in def.fields {
+                        let v = value(f.ty)
+                        if v >= 0 {
+                            gone.add(v)
+                        }
+                    }
+                }
+            }
+            if gone.isEmpty {
+                break
+            }
+            for v in gone {
+                copied(v)
+            }
+        }
+        for f in fields.toList() {
+            if l.hir.adts[f.0].kind == AdtKind.Value and not values.contains(f.0) {
+                fields.remove(f)
+            }
+        }
+    }
+
+    // The field `e` reads, when it is one of those looked at.
+    fun field(body: Body, e: Int): (Int, Int)? {
+        let x = body.exprs[e]
+        if x.kind != E_FIELD {
+            return null
+        }
+        let t = body.exprs[x.a].ty
+        let f = (t.id, x.b)
+        return if t.kind == TypeKind.Adt and fields.contains(f) then f else null
+    }
+
+    fun valueOf(body: Body, e: Int): Int = value(body.exprs[e].ty)
+
+    fun looked(body: Body, e: Int): Bool = field(body, e) != null or valueOf(body, e) >= 0
+
+    // `e`, used in a way that may share what it is.
+    fun shares(body: Body, e: Int) {
+        let f = field(body, e)
+        if f != null {
+            fields.remove(f)
+        }
+        copied(valueOf(body, e))
+    }
+
+    internal fun body(def: FuncDef, body: Body) {
+        let root = body.root
+        if root < 0 {
+            return
+        }
+        for d in body.locals {
+            if d.boxed {
+                copied(value(d.ty))
+            }
+        }
+        for p in body.pats {
+            if p.kind == P_FIELDS {
+                for f in fields.toList() {
+                    if f.0 == p.a {
+                        fields.remove(f)
+                    }
+                }
+                copied(p.a)
+            }
+        }
+        let results = self.results(body, root)
+        if looked(body, root) {
+            given(body, root, results)
+        }
+        var all = under(body, root, true)
+        for live in body.liveLanes {
+            all.addAll(under(body, live.written, true))
+        }
+        for e in all {
+            used(def, body, e, results)
+        }
+    }
+
+    // The expressions whose value `body` gives, those of its lambdas apart.
+    fun results(body: Body, root: Int): Set<Int> {
+        var left = [root]
+        for e in under(body, root, false) {
+            let x = body.exprs[e]
+            if x.kind == E_RETURN and x.a >= 0 {
+                left.add(x.a)
+            }
+        }
+        var out: Set<Int> = Set()
+        while true {
+            let e = left.removeLast() ?? break
+            if not out.add(e) {
+                continue
+            }
+            let x = body.exprs[e]
+            if x.kind == E_BLOCK {
+                if x.a >= 0 {
+                    left.add(x.a)
+                }
+            } else if x.kind == E_IF {
+                left.add(x.b)
+                if x.c >= 0 {
+                    left.add(x.c)
+                }
+            } else if x.kind == E_MATCH {
+                for a in x.arms {
+                    left.add(a.body)
+                }
+            }
+        }
+        return out
+    }
+
+    // Whether the variable `v` is one that `body` made for itself.
+    fun ownLocal(body: Body, v: Int): Bool {
+        let d = body.locals[v]
+        return not d.isSelf and not d.isInout and not body.params.contains(v)
+    }
+
+    // `e` is among `results`: a value is given away when it was made here.
+    fun given(body: Body, e: Int, results: Set<Int>) {
+        let x = body.exprs[e]
+        let ok = if x.kind == E_BLOCK or x.kind == E_IF or x.kind == E_MATCH {
+            results.contains(e)
+        } else if x.kind == E_LOCAL {
+            results.contains(e) and ownLocal(body, x.a)
+        } else {
+            made(body, e)
+        }
+        if not ok {
+            shares(body, e)
+        }
+    }
+
+    // Whether the value `e` is new: nothing else has its lists.
+    fun made(body: Body, e: Int): Bool {
+        let x = body.exprs[e]
+        return x.kind == E_NEW or x.kind == E_CALL and makes(x.a)
+    }
+
+    // Whether the list `e` is new, in a block that can be written.
+    fun newList(body: Body, e: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind == E_LIST_LIT {
+            // One of literals alone may be a constant (`fixedList`).
+            return x.items.isEmpty or x.items.any { body.exprs[it].kind != E_LIT }
+        }
+        if x.kind != E_CALL {
+            return false
+        }
+        let def = l.hir.funcs[x.a]
+        return def.kind == FuncKind.Ctor and def.owner == l.list and x.items.isEmpty or makes(x.a)
+    }
+
+    // Whether what `f` returns, a list of numbers or a value looked at, is
+    // always made by it.
+    fun makes(f: Int): Bool {
+        let known = fresh[f]
+        if known != null {
+            return known
+        }
+        fresh[f] = false
+        let body = if l.hir.funcs[f].kind == FuncKind.Member or replaced(f) then null else l.bodyOf(f)
+        let found = body != null and allMade(body)
+        fresh[f] = found
+        return found
+    }
+
+    // Whether a call to `f` may run another function in its place, or
+    // gives what an earlier call made.
+    fun replaced(f: Int): Bool = l.hir.virtuals.containsKey(f) or l.cx.source(f).kind == SOURCE_LAZY_GETTER
+
+    fun allMade(body: Body): Bool {
+        if body.root < 0 {
+            return false
+        }
+        let results = self.results(body, body.root)
+        var leaves = 0
+        for e in results {
+            let x = body.exprs[e]
+            if x.kind == E_IF or x.kind == E_MATCH or x.kind == E_BLOCK or x.kind == E_RETURN or x.ty.kind == TypeKind.Never {
+                continue
+            }
+            leaves += 1
+            let ok = if x.kind == E_LOCAL {
+                // Every use of a value is looked at in `body`.
+                if value(x.ty) >= 0 then ownLocal(body, x.a) else kept(body, x.a, results)
+            } else if x.kind == E_NEW {
+                values.contains(x.a)
+            } else {
+                newList(body, e)
+            }
+            if not ok {
+                return false
+            }
+        }
+        return leaves > 0
+    }
+
+    // Whether the list in the variable `v` is one that `body` made and
+    // shares with nothing until it returns it.
+    fun kept(body: Body, v: Int, results: Set<Int>): Bool =
+        not body.locals[v].boxed and ownLocal(body, v) and usedInPlace(body, v, results)
+
+    // Whether the function `f` uses the list that is its parameter `p`
+    // where it is, and keeps nothing of it.
+    fun takesInPlace(f: Int, p: Int): Bool {
+        let known = takes[(f, p)]
+        if known != null {
+            return known
+        }
+        takes[(f, p)] = false
+        let def = l.hir.funcs[f]
+        if def.kind == FuncKind.Member or def.kind == FuncKind.Ctor or l.hir.virtuals.containsKey(f) or p >= def.params.count {
+            return false
+        }
+        let body = l.bodyOf(f) ?? return false
+        let v = paramLocal(body, p)
+        if v < 0 or body.root < 0 {
+            return false
+        }
+        let q = def.params[p]
+        let found = plainList(q.ty) and not q.isLazy and not q.variadic and not body.locals[v].boxed and not isLocal(body, body.root, v) and usedInPlace(body, v, Set())
+        takes[(f, p)] = found
+        return found
+    }
+
+    // The variable that is the parameter `p`, `self` apart, or -1.
+    fun paramLocal(body: Body, p: Int): Int {
+        var n = 0
+        for v in body.params {
+            if body.locals[v].isSelf {
+                continue
+            }
+            if n == p {
+                return v
+            }
+            n += 1
+        }
+        return -1
+    }
+
+    // Whether `body` uses the list in the variable `v` only where it is,
+    // and where it is given back.
+    fun usedInPlace(body: Body, v: Int, results: Set<Int>): Bool {
+        for e in under(body, body.root, true) {
+            let x = body.exprs[e]
+            let ok = if x.kind == E_LAMBDA {
+                not x.places.contains(v)
+            } else if x.kind == E_CALL {
+                callInPlace(body, x, v)
+            } else if x.kind == E_FOR_EACH {
+                true
+            } else if x.kind == E_BLOCK {
+                (x.a < 0 or not isLocal(body, x.a, v) or results.contains(x.a)) and x.stmts.all { stmtInPlace(body, it, v) }
+            } else {
+                children(body, e).all { not isLocal(body, it, v) or results.contains(it) }
+            }
+            if not ok {
+                return false
+            }
+        }
+        return true
+    }
+
+    fun callInPlace(body: Body, x: Expr, v: Int): Bool {
+        let params = l.hir.funcs[x.a].params
+        for (i, a) in x.items.indexed() {
+            let p = x.places[i]
+            if isLocal(body, a, v) and not (p < params.count and params[p].isInout and takesInPlace(x.a, p)) {
+                return false
+            }
+        }
+        return x.b < 0 or not isLocal(body, x.b, v) or ofList(x.a)
+    }
+
+    fun stmtInPlace(body: Body, s: Stmt, v: Int): Bool {
+        if s.kind == S_LET {
+            if s.b < 0 {
+                return true
+            }
+            return if s.a == v then newList(body, s.b) else not isLocal(body, s.b, v)
+        }
+        if s.kind == S_EXPR {
+            return not isLocal(body, s.a, v)
+        }
+        if s.kind == S_USE {
+            return false
+        }
+        if s.kind == S_ASSIGN and isLocal(body, s.a, v) {
+            return newList(body, s.b)
+        }
+        return not isLocal(body, s.b, v) and (s.kind == S_ASSIGN or not isLocal(body, s.a, v))
+    }
+
+    // Whether the method `f` of `List` keeps nothing of the list, which is
+    // of numbers, and calls nothing given to it.
+    fun ofList(f: Int): Bool {
+        let known = methods[f]
+        if known != null {
+            return known
+        }
+        methods[f] = false
+        let def = l.hir.funcs[f]
+        let mutates = def.kind == FuncKind.MutMethod
+        if def.kind != FuncKind.Method and not mutates or def.owner != l.list {
+            return false
+        }
+        let body = l.bodyOf(f) ?? return false
+        if body.root < 0 {
+            return false
+        }
+        let found = if isIntrinsic(body, body.root) {
+            (if mutates then WRITES else READS).contains(def.name.split(".").last ?? "")
+        } else {
+            quiet(f) and selfInPlace(body)
+        }
+        methods[f] = found
+        return found
+    }
+
+    // Whether `body`, a method's, uses `self` only through methods of its.
+    fun selfInPlace(body: Body): Bool {
+        if readsSelf(body, body.root) {
+            return false
+        }
+        for e in under(body, body.root, true) {
+            let x = body.exprs[e]
+            let ok = if x.kind == E_CALL {
+                not x.items.any { readsSelf(body, it) } and (x.b < 0 or not readsSelf(body, x.b) or ofList(x.a))
+            } else if x.kind == E_FOR_EACH {
+                not readsSelf(body, x.b) and (not readsSelf(body, x.a) or not changesSelf(body, x.b))
+            } else {
+                not children(body, e).any { readsSelf(body, it) }
+            }
+            if not ok {
+                return false
+            }
+        }
+        return true
+    }
+
+    // Whether `e` calls a method of `self` that changes it.
+    fun changesSelf(body: Body, e: Int): Bool = under(body, e, true).any {
+        let x = body.exprs[it]
+        x.kind == E_CALL and x.b >= 0 and l.hir.funcs[x.a].kind == FuncKind.MutMethod and readsSelf(body, x.b)
+    }
+
+    // Whether calling `f` changes only its own variables, and its receiver
+    // when it is a method that changes it.
+    fun quiet(f: Int): Bool {
+        let known = quiets[f]
+        if known != null {
+            return known
+        }
+        quiets[f] = false
+        let def = l.hir.funcs[f]
+        // Making a value makes no object, nor do its fields' first values.
+        if def.kind == FuncKind.Ctor and l.hir.adts[def.owner].kind == AdtKind.Class or def.kind == FuncKind.Member or replaced(f) {
+            return false
+        }
+        let body = l.bodyOf(f) ?? return false
+        let found = body.root >= 0 and still(body, body.root, true)
+        quiets[f] = found
+        return found
+    }
+
+    // Whether evaluating `e` changes nothing but variables of `body`, and
+    // makes and lets go of no object. With `given`, the functions that
+    // `body` takes are such too: its caller sees to it.
+    fun still(body: Body, e: Int, given: Bool): Bool {
+        let x = body.exprs[e]
+        let k = x.kind
+        let ok = if k == E_LIT or k == E_SIZE_PARAM or k == E_VARIANT or k == E_NEW or k == E_LAMBDA or k == E_UNARY or k == E_BINARY or k == E_LOGIC or k == E_LIFT or k == E_NON_NULL or k == E_IS_NULL or k == E_ELVIS or k == E_IF or k == E_MATCH or k == E_WHILE or k == E_FOR_RANGE or k == E_FOR_EACH or k == E_RETURN or k == E_BREAK or k == E_CONTINUE {
+            true
+        } else if k == E_LOCAL {
+            taken(body, x.a, given)
+        } else if k == E_FIELD {
+            x.ty.kind != TypeKind.Fn
+        } else if k == E_CALL_VALUE {
+            let c = body.exprs[x.a]
+            c.kind == E_LOCAL and body.locals[c.a].ty.kind == TypeKind.Fn and taken(body, c.a, given)
+        } else if k == E_INTERP {
+            x.items.all { it < 0 or isPlain(body.exprs[it].ty) or body.exprs[it].ty == STR }
+        } else if k == E_BUILTIN {
+            x.a == BI_CONVERT or x.a == BI_BYTE_COUNT or x.a == BI_CHAR_COUNT or x.a == BI_REQUIRE or x.a == BI_ASSERT or x.a == BI_FAIL
+        } else if k == E_BLOCK {
+            x.stmts.all {
+                it.kind == S_LET or it.kind == S_EXPR or it.kind != S_USE and body.exprs[it.a].kind == E_LOCAL and isPlain(body.exprs[it.a].ty)
+            }
+        } else {
+            k == E_CALL and stillCall(body, x)
+        }
+        return ok and children(body, e).all { still(body, it, given) }
+    }
+
+    fun taken(body: Body, v: Int, given: Bool): Bool = body.locals[v].ty.kind != TypeKind.Fn or given and body.params.contains(v)
+
+    fun stillCall(body: Body, x: Expr): Bool {
+        let def = l.hir.funcs[x.a]
+        for p in x.more {
+            let d = if p < def.params.count then def.params[p].fallback else -1
+            if d < 0 or not quiet(d) {
+                return false
+            }
+        }
+        if def.kind == FuncKind.MutMethod and (x.b < 0 or body.exprs[x.b].kind != E_LOCAL) {
+            return false
+        }
+        return ofList(x.a) or quiet(x.a)
+    }
+
+    // What the expression `e` of `body` does with those directly under it.
+    fun used(def: FuncDef, body: Body, e: Int, results: Set<Int>) {
+        let x = body.exprs[e]
+        let k = x.kind
+        if k == E_FIELD and valueOf(body, x.a) >= 0 {
+            // A part of a value, in its place.
+            if not inPlace(body, x.a) and not made(body, x.a) {
+                shares(body, x.a)
+            }
+        } else if k == E_CALL {
+            call(body, x)
+        } else if k == E_NEW {
+            for (i, f) in x.items.indexed() {
+                self.filled(def, body, (x.a, i), f)
+            }
+        } else if k == E_BLOCK {
+            for s in x.stmts {
+                stmt(body, s)
+            }
+            if x.a >= 0 and looked(body, x.a) {
+                given(body, x.a, results)
+            }
+        } else if k == E_IF {
+            shares(body, x.a)
+            for t in [x.b, x.c] {
+                if t >= 0 and looked(body, t) {
+                    given(body, t, results)
+                }
+            }
+        } else if k == E_MATCH {
+            if x.a >= 0 {
+                shares(body, x.a)
+            }
+            for a in x.arms {
+                if looked(body, a.body) {
+                    given(body, a.body, results)
+                }
+            }
+        } else if k == E_RETURN and x.a >= 0 {
+            if looked(body, x.a) {
+                given(body, x.a, results)
+            }
+        } else if k == E_FOR_EACH {
+            // The list is held as it is until the loop ends.
+            shares(body, x.b)
+            if valueOf(body, x.a) >= 0 or looked(body, x.a) and not still(body, x.b, false) {
+                shares(body, x.a)
+            }
+        } else if k == E_LAMBDA {
+            shares(body, x.a)
+            for v in x.places {
+                copied(value(body.locals[v].ty))
+            }
+        } else {
+            for c in children(body, e) {
+                shares(body, c)
+            }
+        }
+    }
+
+    // `f` is what the field `at` of a new instance starts with.
+    fun filled(def: FuncDef, body: Body, at: (Int, Int), f: Int) {
+        let isList = fields.contains(at)
+        let x = body.exprs[f]
+        // A parameter of the constructor, whose calls are looked at where
+        // they are, and that is used for nothing else. So is a variable
+        // that has the field's first value.
+        if def.kind == FuncKind.Ctor and def.owner == at.0 and x.kind == E_LOCAL and once(body, x.a) and (body.params.contains(x.a) or not isList or startsNew(body, x.a)) {
+            return
+        }
+        if isList and not newList(body, f) {
+            fields.remove(at)
+        }
+        moved(body, f)
+    }
+
+    fun stmt(body: Body, s: Stmt) {
+        if s.kind == S_LET {
+            if s.b >= 0 {
+                moved(body, s.b)
+            }
+        } else if s.kind == S_EXPR {
+            moved(body, s.a)
+        } else if s.kind == S_USE {
+            shares(body, s.b)
+        } else if s.kind == S_ASSIGN {
+            let f = field(body, s.a)
+            if f != null and not newList(body, s.b) {
+                fields.remove(f)
+            }
+            moved(body, s.b)
+        } else {
+            shares(body, s.a)
+            shares(body, s.b)
+        }
+    }
+
+    // Whether the variable `v`, which nothing changes, starts with a new
+    // list.
+    fun startsNew(body: Body, v: Int): Bool {
+        if body.root < 0 {
+            return false
+        }
+        for e in under(body, body.root, false) {
+            let x = body.exprs[e]
+            if x.kind == E_BLOCK and (x.stmts.any { it.kind == S_LET and it.a == v and it.b >= 0 and newList(body, it.b) }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // `e` is put in a variable or a field, or let go of.
+    fun moved(body: Body, e: Int) {
+        if field(body, e) != null or valueOf(body, e) >= 0 and not made(body, e) {
+            shares(body, e)
+        }
+    }
+
+    fun call(body: Body, x: Expr) {
+        let callee = l.hir.funcs[x.a]
+        let params = callee.params
+        let mutates = callee.kind == FuncKind.MutMethod
+        if x.b >= 0 and looked(body, x.b) {
+            let r = x.b
+            // What a method reads stays as it was when the call began, and
+            // nothing else changes what it is changing: the arguments are
+            // there when it starts, but for the functions among them.
+            var calm = true
+            for (i, a) in x.items.indexed() {
+                let p = x.places[i]
+                let runs = body.exprs[a].ty.kind == TypeKind.Fn or p < params.count and params[p].isLazy
+                calm = calm and (mutates and not runs or still(body, a, false))
+            }
+            if field(body, r) != null {
+                if not calm or not ofList(x.a) {
+                    shares(body, r)
+                }
+            } else {
+                let own = (mutates or callee.kind == FuncKind.Method) and callee.owner == valueOf(body, r)
+                if not own or not calm or not (inPlace(body, r) or made(body, r)) {
+                    shares(body, r)
+                }
+            }
+        }
+        for (i, a) in x.items.indexed() {
+            let p = x.places[i]
+            let isInout = p < params.count and params[p].isInout
+            if field(body, a) != null {
+                let calm = isInout or quiet(x.a) and x.items.all { still(body, it, false) }
+                if not calm or not takesInPlace(x.a, p) {
+                    shares(body, a)
+                }
+            }
+            let v = valueOf(body, a)
+            if v >= 0 {
+                let ok = p < params.count and params[p].ty == body.exprs[a].ty and not params[p].isLazy and not params[p].variadic and (if isInout then inPlace(body, a) else made(body, a))
+                if not ok {
+                    shares(body, a)
+                }
+            }
+            let f = filledBy(callee, p)
+            if f != null and not newList(body, a) {
+                fields.remove(f)
+            }
+        }
+        for p in x.more {
+            let d = if p < params.count then params[p].fallback else -1
+            if d < 0 {
+                continue
+            }
+            let f = filledBy(callee, p)
+            if f != null and not makes(d) {
+                fields.remove(f)
+            }
+        }
+    }
+
+    // The field looked at that the parameter `p` of the constructor
+    // `callee` is put in as it is.
+    fun filledBy(callee: FuncDef, p: Int): (Int, Int)? {
+        if callee.kind != FuncKind.Ctor {
+            return null
+        }
+        let adt = callee.owner
+        let body = l.bodyOf(l.hir.adts[adt].ctor) ?? return null
+        if p >= body.params.count or body.root < 0 {
+            return null
+        }
+        let v = body.params[p]
+        for e in under(body, body.root, true) {
+            let x = body.exprs[e]
+            if x.kind != E_NEW or x.a != adt {
+                continue
+            }
+            for (at, f) in x.items.indexed() {
+                if isLocal(body, f, v) {
+                    return if fields.contains((adt, at)) then (adt, at) else null
+                }
+            }
+            return null
+        }
+        return null
+    }
+}

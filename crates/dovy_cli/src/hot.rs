@@ -75,6 +75,7 @@ static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 
 /// Start hot builds, for a watch.
 pub(crate) fn begin() {
+    dovy_codegen::set_patched_build(true);
     *SESSION.lock().unwrap() = Some(Session {
         built: 0,
         running: None,

@@ -230,6 +230,21 @@ extend FnLower {
         return if l.mapUpdateAlone >= 0 then l.mapUpdateAlone else f
     }
 
+    // What `xs[i]`, `xs[i] = v` and `xs.count` call in place of `f` where
+    // nothing but the field `xs` refers to its list: `List.__getAlone` and
+    // the like.
+    internal fun listAlone(f: Int, receiver: Int): Int {
+        if receiver < 0 or l.sharedLists or l.session != null or l.hir.funcs[f].owner != l.list {
+            return f
+        }
+        let x = body.exprs[receiver]
+        if x.kind != E_FIELD or body.exprs[x.a].ty.kind != TypeKind.Adt {
+            return f
+        }
+        let instead = l.aloneOps()[f] ?? return f
+        return if l.aloneFields().contains((body.exprs[x.a].ty.id, x.b)) then instead else f
+    }
+
     // Whether `e` is made of literals, variables and operators on numbers.
     fun onlyNumbers(e: Int): Bool {
         let t = ty(e)
@@ -280,6 +295,17 @@ extend FnLower {
         assign(out, Rvalue.Use(Operand.Copy(Place(true, block, LIST_LEN, MTy.I64))))
         termTo(Terminator.Goto(join), join)
         return Operand.Copy(out)
+    }
+
+    // The length of a list whose block is never null: one that `alone.dovy`
+    // found, made for its field from a literal or by adding to one.
+    fun blockLen(p: Operand): Operand {
+        if l.program.ptrBytes != 8 {
+            return listLen(p)
+        }
+        let block = ptrLocal(p)
+        isListBlock(block)
+        return compute(MTy.I64, Rvalue.Use(Operand.Copy(Place(true, block, LIST_LEN, MTy.I64))))
     }
 
     // Fail unless `0 <= index < count`.
@@ -1483,21 +1509,29 @@ extend FnLower {
         var result = Val.None
         if name == "count" {
             result = Val.Op(listLen(current))
-        } else if name == "get" or name == "getUnchecked" {
+        } else if name == "__countAlone" {
+            result = Val.Op(self.blockLen(current))
+        } else if name == "get" or name == "getUnchecked" or name == "__getAlone" {
             let index = Operand.Copy(params[0])
-            if name == "get" {
+            if name == "__getAlone" {
+                checkIndexAgainst(self.blockLen(current), index)
+            } else if name == "get" {
                 checkIndex(current, index)
             }
             let place = elemPlace(current, index, elem)
             if place != null {
                 result = take(at(place), elem)
             }
-        } else if name == "set" or name == "__setUnchecked" {
+        } else if name == "set" or name == "__setUnchecked" or name == "__setAlone" or name == "__setAloneUnchecked" {
             let index = Operand.Copy(params[0])
-            if name == "set" {
+            if name == "__setAlone" {
+                checkIndexAgainst(self.blockLen(current), index)
+            } else if name == "set" {
                 checkIndex(current, index)
             }
-            reserve(slot, lt, 0)
+            if not name.contains("Alone") {
+                reserve(slot, lt, 0)
+            }
             let place = elemPlace(current, index, elem)
             if place != null {
                 replace(place, at(params[1]), elem)
@@ -1579,7 +1613,7 @@ extend FnLower {
                 assign(Place(true, lp, LIST_LEN, MTy.I64), Rvalue.Use(intOp(0, MTy.I64)))
                 termTo(Terminator.Goto(join), drop)
                 release(Val.Op(Operand.Copy(localPlace(lp, MTy.Ptr))), lt)
-                assign(Place(true, me, 0, MTy.Ptr), Rvalue.Use(intOp(0, MTy.Ptr)))
+                assign(Place(true, me, 0, MTy.Ptr), Rvalue.Use(self.emptyList()))
                 termTo(Terminator.Goto(join), join)
             } else {
                 // Emptied first: a `close()` that an element runs may give
