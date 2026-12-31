@@ -3886,6 +3886,7 @@ fn park_counted() {
             // From here on a signal finds no poll: a thread answers it.
             crate::diag::start();
             let since = stats::start();
+            let slept = sys::now();
             let timeout = due.map(|t| t.saturating_sub(clock(w)));
             signal_now();
             stats::releasing();
@@ -3903,6 +3904,14 @@ fn park_counted() {
             apply_mode(w);
             stats::acquired(stats::taking(line!()));
             stats::waited(Stat::Idle, since);
+            qlock(w);
+            let next = (*w).ready_head;
+            let came = if next.is_null() { u64::MAX } else { (*next).ready_at.saturating_sub(slept) };
+            qunlock(w);
+            if came < SPIN_NANOS - (*w).spin_nanos {
+                // A longer look would have found it, and saved the wake.
+                (*w).spin_nanos = SPIN_NANOS;
+            }
             if !(*w).sim.is_null() {
                 stats::waited(Stat::IdleSim, since);
             }
@@ -7681,6 +7690,73 @@ pub fn offload(run: fn(*mut u8), arg: *mut u8, outside: bool) {
     crate::counters::add(C::BlockingNanos, sys::now().saturating_sub(since));
 }
 
+/// How long the syncs of files take, in nanoseconds: a mean in which each
+/// counts for an eighth, and a guess before the first.
+static SYNC_TOOK: AtomicU64 = AtomicU64::new(4 * SYNC_BRIEF);
+
+/// Syncs that take less than this run in place ([`offload_sync`]).
+const SYNC_BRIEF: u64 = 200_000;
+
+/// How many syncs still go to an I/O thread since one in place let a fiber
+/// or a socket wait.
+static SYNCS_AWAY: AtomicU32 = AtomicU32::new(0);
+
+/// How many do each time.
+const SYNCS_KEPT_AWAY: u32 = 64;
+
+/// Note how long the sync of a file took.
+pub fn sync_took(nanos: u64) {
+    let mean = SYNC_TOOK.load(Ordering::Relaxed);
+    SYNC_TOOK.store(mean - mean / 8 + nanos / 8, Ordering::Relaxed);
+}
+
+/// [`offload`] for the sync of a file. Some disks end one in the time it
+/// takes to wake an I/O thread and be woken by it. While the last ones did,
+/// and nothing else comes for this carrier meanwhile, as in a server with
+/// one client at work, the call runs on it. It
+/// counts as a foreign call meanwhile, so that another carrier takes over
+/// the fibers that become ready here if it runs long after all.
+pub fn offload_sync(run: fn(*mut u8), arg: *mut u8) {
+    let w = worker();
+    // SAFETY: this thread's worker and its running fiber; the length of the
+    // queue is a hint.
+    unsafe {
+        if outside_pool(w)
+            || SYNC_TOOK.load(Ordering::Relaxed) >= SYNC_BRIEF
+            || core::ptr::read_volatile(&raw const (*w).ready_len) > 0
+            || (*w).ffi_depth > 0
+            || (*w).in_job
+            || (*(*w).current).stack.is_null()
+        {
+            return offload(run, arg, false);
+        }
+        let away = SYNCS_AWAY.load(Ordering::Relaxed);
+        if away > 0 {
+            SYNCS_AWAY.store(away - 1, Ordering::Relaxed);
+            return offload(run, arg, false);
+        }
+        let since = sys::now();
+        let here = 0u8;
+        (&raw mut (*w).ffi_sp).write_volatile(&raw const here as usize);
+        (*(*w).current).foreign += 1;
+        (*w).ffi_depth += 1;
+        (*w).ffi_since = sys::ticks();
+        run(arg);
+        (*(*w).current).foreign -= 1;
+        (*w).ffi_depth -= 1;
+        crate::counters::count(C::BlockingCalls);
+        crate::counters::add(C::BlockingNanos, sys::now().saturating_sub(since));
+        let mut waited = core::ptr::read_volatile(&raw const (*w).ready_len) > 0;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if !waited && POLLER >= 0 {
+            waited = look_at_parts(w, true);
+        }
+        if waited {
+            SYNCS_AWAY.store(SYNCS_KEPT_AWAY, Ordering::Relaxed);
+        }
+    }
+}
+
 fn offload_now(run: fn(*mut u8), arg: *mut u8) {
     let me = current();
     let mut job = Job { run, arg, fiber: me, next: null_mut() };
@@ -7731,8 +7807,13 @@ fn io_main(_: *mut u8) {
         loop {
             let j = IO_HEAD;
             if j.is_null() {
+                if SIGNALS_LEN.0 > 0 {
+                    // The carrier woken wants `LOCK` first of all.
+                    unlock();
+                    lock();
+                    continue;
+                }
                 IO_IDLE += 1;
-                signal_now();
                 stats::releasing();
                 sys::cond_wait(IO_COND, LOCK, None);
                 stats::acquired(stats::taking(line!()));
