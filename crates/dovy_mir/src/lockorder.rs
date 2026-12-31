@@ -614,7 +614,8 @@ const SHORT: usize = 48;
 /// keeps the processor while it holds one, and those that find it taken wait
 /// on theirs, so nothing done under it may wait, take a lock, go round a loop
 /// or let go of an object, whose `close()` may do any of it. Not for a class
-/// whose objects `locked` takes, for as long as its body runs.
+/// whose objects `locked` takes, for as long as its body runs, nor for one
+/// that has such a class above or below it.
 ///
 /// In release builds only: a program whose code is replaced while it runs
 /// must not have two kinds of lock for one object.
@@ -634,6 +635,12 @@ pub(crate) fn shorten(program: &mut Program) {
         if runs && !long.contains(&class) && plain(program, f, true, 3).is_none_or(|n| n > SHORT) {
             long.insert(class);
         }
+    }
+    // An object of a class is one of those above it too, whose methods take
+    // its lock: all of a family have the same.
+    let mut more: Vec<u32> = long.iter().copied().collect();
+    while let Some(class) = more.pop() {
+        more.extend(program.locks.kin.get(&class).into_iter().flatten().filter(|k| long.insert(**k)));
     }
     for (i, class) in methods {
         if long.contains(&class) {

@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Shared classes that extend one another, some with short methods only: every
+// object keeps one kind of lock (11.6), whichever class a method is written in.
+
+trait Named {
+    fun tag(): Int
+    fun twice(): Int = tag() * 2
+}
+
+open shared class Base(var n: Int = 0) {
+    pub fun up() {
+        n += 1
+    }
+    pub open fun by(k: Int) {
+        n += k
+    }
+    pub get now: Int = n
+}
+
+shared class Slow(var log: List<Int> = []) : Base(), Named {
+    pub override fun by(k: Int) {
+        for i in 0..<k {
+            up()
+        }
+        log.add(k)
+    }
+    pub fun logs(): Int = log.count
+    pub fun tag(): Int = log.count
+}
+
+shared class Quick(var m: Int = 0) : Base(), Named {
+    pub fun both() {
+        m += 1
+        up()
+    }
+    pub get other: Int = m
+    pub fun tag(): Int = m
+}
+
+shared class Two(var a: Int = 0, var b: Int = 0) {
+    pub fun move() {
+        a += 1
+        b -= 1
+    }
+    pub fun sum(): Int = a + b
+    pub fun big(): Int = a
+}
+
+fun drive(b: Base, n: Int) {
+    for i in 0..<n {
+        b.up()
+        b.by(2)
+    }
+}
+
+fun main() {
+    let s = Slow()
+    let q = Quick()
+    let t = Two()
+    var ts: List<Task<Unit>> = []
+    for w in 0..<8 {
+        ts.add(async {
+            drive(s, 5000)
+            drive(q, 5000)
+            for i in 0..<20000 {
+                q.both()
+                t.move()
+                assert t.sum() == 0
+            }
+        })
+    }
+    for x in ts {
+        await x
+    }
+    print("${s.now} ${s.logs()} ${s.twice()} ${q.now} ${q.other} ${q.twice()} ${t.big()}")
+}
