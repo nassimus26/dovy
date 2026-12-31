@@ -5626,6 +5626,28 @@ The Done figure of 5.4 is 86%, the weighted average of the rows of its two
 tables: 74% for the first (weights of 100%), 98% for the bindings of data
 science libraries (another 100%). The several-GPUs row still has no weight.
 
+### Reference counts: results lent (31 December)
+
+- Done, both compilers: a function lends its result when nothing it runs
+  assigns a field on the way to what it gives, with variables of its own
+  and other work before (`lower/lending.rs`, `lower/lending.dovy`), and a
+  trait member called on `any Trait` does when every implementation does
+  (`lent_slot`): the tables hold the `$lent` versions and a caller that
+  keeps the result counts it. `run/lent_results`.
+- Measured in instructions (callgrind): `bench/apps/richards` 1,432 M to
+  1,101 M at size 100 (C 309 M, Rust 456 M), `mapreduce` 1,951 M to
+  1,546 M at size 300000; deltablue, havlak, inventory, interpreter, json,
+  graph, logs and cd unchanged.
+- Left in richards: the packets taken out of a field and put in another
+  (`let first = works ?? ...`, `works = first.link`), which the
+  count-removal pass of `taken.rs` is for; then the checks on list
+  elements, the overflow checks and the 10 instructions each call spends
+  on its frame and stack test.
+- To test a change of this kind in minutes: diff `dovy mir` of the
+  conformance programs under an unchanged compiler and the new one, run
+  only those that differ, without `--verify-mir` for those that import the
+  cluster or HTTP library (2 minutes each with it).
+
 ## Deploying dovy.cc
 
 - **The `deploy-site` workflow is disabled (owner, 2026-12-22).** Its slow

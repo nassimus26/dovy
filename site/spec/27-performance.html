@@ -328,6 +328,9 @@
 <li><strong>Values given along with an <code>inout</code> argument.</strong> <code>walk(m, &amp;seen)</code> gives the address of <code>m</code> when <code>m</code> is a <code>let</code> or a parameter, which nothing can change during the call. A variable that could change is copied first.</li>
 <li><strong>Functions that give what they find.</strong> <code>fun get(at: Int): Node = nodes[at]</code>, a method that only finds an object that <code>self</code> or an argument keeps, counts no reference to it when the caller reads it at once, or keeps it in a variable while the list and the fields it was found through stay as they are.<details class="more"><summary>Read more</summary>
 <p>A walk through such calls, <code>node = nodes.get(node.left)</code>, counts none of the nodes it passes.</p>
+<p>The function may do other work first, keep what it found in a <code>let</code>, and change fields, as long as nothing it runs assigns a field on the way to what it gives: <code>fun wait(): Task { let task = tasks[identity]; task.waiting = true; return task }</code> lends its result as <code>get</code> does.</p>
+<p>A member of a trait called on an <code>any Trait</code> lends its result when every type of the program that implements the trait does: the method tables then hold the versions that count nothing, and a caller that stores the result counts it itself.</p>
+<p>A scheduler's loop, <code>next = task.work.run(self, packet)</code>, then counts no task.</p>
 </details></li>
 <li><strong>The least of several, from one turn to the next.</strong> In a loop such as an edit distance's, <code>row[j] = min(min(above[j] + 1, row[j - 1] + 1), above[j - 1] + cost)</code>, the number written in the turn before is compared last, so a turn waits for one comparison of it.<details class="more"><summary>Read more</summary>
 <p>The parts are still computed in the order they are written, and a sum that does not fit fails in the same place.</p>

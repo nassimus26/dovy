@@ -624,6 +624,9 @@ impl FnLower<'_, '_> {
                     callee: Callee::Runtime(RuntimeFn::TakeText),
                     args: vec![Operand::Addr(out), slot],
                 });
+                // The runtime leaves null, which no read of a list expects.
+                let empty = self.empty_list();
+                self.assign(Place { base: Base::Deref(me), offset: 0, ty: MTy::Ptr }, Rvalue::Use(empty));
                 at(out)
             }
             // `bytes.__appendDigits(n)`: the digits of `n`, with no string

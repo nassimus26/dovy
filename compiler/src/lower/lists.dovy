@@ -2062,6 +2062,8 @@ extend FnLower {
         } else if name == "__takeText" {
             let out = temp(MTy.Agg(STRING_LAYOUT))
             push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.TakeText)), [Operand.Addr(out), slot]))
+            // The runtime leaves null, which no read of a list expects.
+            assign(Place(true, me, 0, MTy.Ptr), Rvalue.Use(emptyList()))
             result = at(out)
         } else if name == "__appendDigits" {
             push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.AppendInt)), [slot, Operand.Copy(params[0])]))
