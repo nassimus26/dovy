@@ -5554,6 +5554,23 @@ review, and two of its findings were withdrawn). State:
     levels 5 to 9 by a third with Clang 23, whose `select-optimize` pass
     makes branches of them (`-mllvm -disable-select-optimize` undoes it).
 
+### Dovy-UI on types the compiler checks (31 Dec), lanes 6 and 7
+
+- Branches `lane6-modern-stream-ui`, then `lane7-ui` on top of it, neither
+  merged. `LANE6-README.md` and `LANE7-README.md` at the root hold the
+  figures, the API changes, the gaps left in the compiler and what is left.
+- `ui/core`: 1705 conditions checked at run time became 301. An `Element` is
+  a `u32` below 4,194,304 and an arena has a page for each, so a read of the
+  tree needs no check. `ui/vulkan`, `ui/d3d12`, `ui/metal`, `ui/shell-web`,
+  `ui/examples/tasks` and `3d/ui` are on `unproved-condition = "deny"`.
+- The compiler of these branches is needed: `const` values, products of
+  bounded values, arrays, branches and counts are known to its proofs.
+- `ui/bench/cpu` measures `ui/core` without a GPU. Three things that made a
+  frame slower: a `requires` that is not proved, asked at each pixel (it is
+  computed in 128 bits); a method of a `shared class` that calls another of
+  its own, which takes the lock twice; and a large value given back by a
+  function that is not `@Inline`.
+
 ## Deploying dovy.cc
 
 - **The `deploy-site` workflow is disabled (owner, 2026-12-22).** Its slow
