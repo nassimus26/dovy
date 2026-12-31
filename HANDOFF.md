@@ -5576,10 +5576,29 @@ decides who merges lane 9.
   program for iOS were combined with `ld.lld`, which does not read Mach-O (the
   Rust compiler). `dovy build --release --target ios-arm64` links; nothing was
   signed or put on an iPhone.
-- `ui/shell-macos/check.sh` passes, 47 of 47 on Metal.
+- `ui/shell-macos/check.sh` passes, 49 of 49 on Metal and on the CPU.
 - `dovyc` has no iOS toolchain: it asks for a sysroot instead of finding
   Xcode's SDK, and given one its link misses `dovy_rt_main_closed`.
 - For Android on a Mac, `ld.lld` must be on the PATH or in `DOVY_LLD`.
+- Motion while the program is busy (`ui/core/src/stage.dovy`, package `ui`;
+  `ui/metal/src/standin.dovy`): after each frame with a fling or a spinner in
+  it the macOS shell keeps a shareable copy (`Window.hold`), and lends it to a
+  second fiber around everything that may call the program
+  (`AppWindow.lent`). That fiber draws only when the program is 1.5 frames
+  late, on the same CAMetalLayer, with a `Gpu` and `Renderer` of its own opened
+  then; `Stage.rejoin` takes the drawing back and `Window.rejoined` moves the
+  list on, the queued momentum events paying for what was already shown.
+  Check: `DOVY_CHECK_ONLY=gliding` in `ui/shell-macos/check`. AppKit gives
+  events to the main thread only, so a scroll begun while the program is busy
+  cannot start. Next: value animations, then iOS (same layer, same renderer),
+  Windows and Linux.
+- An autorelease pool belongs to its thread. `Objc.pool` now runs on the
+  runtime's dedicated thread, one at a time, when the fiber is not the main
+  thread's own: the Metal tests, which open pools in parallel fibers, crashed
+  in `objc_autoreleasePoolPop` on every run before. `openWindow` pins its
+  fiber to the main thread, as the Windows shell does.
+- With the screen locked the system gives an accessibility client the
+  application in place of its windows: that part of `check.sh` is skipped then.
 - Left on a Mac: `hand-check.sh input voiceover drag`, which needs the
   Accessibility permission and nobody touching the machine for a minute; and
   `device.sh`, which needs an iPhone, a team and its profiles.

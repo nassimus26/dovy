@@ -78,6 +78,7 @@ internal shared class Stand() {
     var answer: String = ""
     var phase: u64 = 0
     var by: f64 = 0
+    var time: f64 = 0
 
     internal fun at(px: f64, py: f64) {
         x = px
@@ -88,6 +89,15 @@ internal shared class Stand() {
         phase = p
         by = m
     }
+
+    // A wheel event `dy` down the content, `s` seconds after the first.
+    internal fun turn(p: u64, dy: f64, s: f64) {
+        phase = p
+        by = 0 - dy
+        time = s
+    }
+
+    internal fun seconds(): f64 = time
 
     internal fun pinchPhase(): u64 = phase
 
@@ -302,6 +312,25 @@ internal class Mac(internal let rt: Objc) {
                 self.add(cls, "draggingPasteboard", b, "@@:")
             }
         }
+        self.newClass("DovyCheckWheel") { cls ->
+            unsafe {
+                let a = word(null)
+                a.cast<ImpPair>().write(standPoint)
+                self.add(cls, "locationInWindow", a, "{CGPoint=dd}@:")
+                let b = word(null)
+                b.cast<ImpWord>().write(standPhase)
+                self.add(cls, "momentumPhase", b, "Q@:")
+                let c = word(null)
+                c.cast<ImpReal>().write(standPinch)
+                self.add(cls, "scrollingDeltaY", c, "d@:")
+                let d = word(null)
+                d.cast<ImpReal>().write(standTime)
+                self.add(cls, "timestamp", d, "d@:")
+                let e = word(null)
+                e.cast<ImpWord>().write(standYes)
+                self.add(cls, "hasPreciseScrollingDeltas", e, "Q@:")
+            }
+        }
         self.newClass("DovyCheckPinch") { cls ->
             unsafe {
                 let a = word(null)
@@ -390,6 +419,10 @@ internal class Mac(internal let rt: Objc) {
 internal fun standPoint(me: Id, cmd: Id): Pair = stand.point()
 
 internal fun standPhase(me: Id, cmd: Id): u64 = stand.pinchPhase()
+
+internal fun standTime(me: Id, cmd: Id): f64 = stand.seconds()
+
+internal fun standYes(me: Id, cmd: Id): u64 = 1
 
 internal fun standPinch(me: Id, cmd: Id): f64 = stand.pinchBy()
 

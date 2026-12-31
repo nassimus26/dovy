@@ -6,7 +6,7 @@
 // window another program's view hierarchy puts it in, and it is its own
 // window's delegate.
 
-import ui.{InputEvent, KeyMods, GesturePhase}
+import ui.{InputEvent, KeyMods, GesturePhase, glide, stopGlide}
 import uimetal.{Id}
 
 internal fun addViewMethods(k: Native, view: Id) {
@@ -44,6 +44,7 @@ internal fun mouseDown(me: Id, cmd: Id, ev: Id) {
         return
     }
     let _ = w.rt.send1(w.rt.send(me, "window"), "makeFirstResponder:", me)
+    w.ui.stopGlide()
     w.pressing = ev
     w.ui.send(InputEvent.PointerDown(x, y))
     w.pressing = null
@@ -84,6 +85,15 @@ internal fun scrolled(me: Id, cmd: Id, ev: Id) {
     let dy = unsafe { w.rt.getF(ev, w.rt.sel("scrollingDeltaY")) }
     let precise = w.rt.getU(ev, "hasPreciseScrollingDeltas") & 0xff != 0
     let step = if precise then -dy else -dy * 16
+    // What follows a fling, after the fingers left the trackpad: ended (8)
+    // or cancelled (16) on the last event.
+    let momentum = w.rt.getU(ev, "momentumPhase")
+    if momentum != 0 {
+        let at = unsafe { w.rt.getF(ev, w.rt.sel("timestamp")) }
+        w.ui.glide(x, y, f32(step), at, ended = momentum & 24 != 0)
+        return
+    }
+    w.ui.stopGlide()
     if step != 0 {
         w.ui.send(InputEvent.Wheel(x, y, f32(step)))
     }
@@ -98,7 +108,8 @@ internal fun magnified(me: Id, cmd: Id, ev: Id) {
         w.pinched = 1
     }
     w.pinched += f32(unsafe { w.rt.getF(ev, w.rt.sel("magnification")) })
-    let ph = if (phase & 1) != 0 then GesturePhase.Began else if (phase & 8) != 0 then GesturePhase.Ended else if (phase & 16) != 0 then GesturePhase.Cancelled else GesturePhase.Changed
+    let ph =
+        if (phase & 1) != 0 then GesturePhase.Began else if (phase & 8) != 0 then GesturePhase.Ended else if (phase & 16) != 0 then GesturePhase.Cancelled else GesturePhase.Changed
     w.ui.send(InputEvent.Pinch(x, y, max(w.pinched, f32(0.01)), ph))
 }
 

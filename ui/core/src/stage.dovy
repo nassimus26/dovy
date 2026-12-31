@@ -1,0 +1,461 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Motion that goes on while the program's own code is busy (30.3). After a
+// frame that holds something moving by itself, a shell gives its display
+// list to a `Stage` (`Window.hold`), in a form that may cross fibers. When
+// the next frame is late, a drawing fiber with a renderer of its own draws
+// that list again with the motion carried on: content that glides after a
+// fling goes on gliding, and spinners turn. The window's own fiber takes
+// the drawing back when it is free (`Stage.rejoin`, `Window.rejoined`), and
+// goes on from where the content was shown.
+//
+// While nothing moves nothing is held, and nothing here runs.
+
+/// An image as the drawing fiber may read it.
+pub shared class HeldPicture(
+    pub let width: Int,
+    pub let height: Int,
+    pub let scale: f64,
+    pub let print: Int,
+    let pixels: List<u8>,
+) {
+    /// The image again, for the fiber that asks.
+    pub fun image(): Image {
+        let img = Image(width, height)
+        img.scale = scale
+        img.px = pixels
+        return img
+    }
+}
+
+/// A drawing operation that may cross fibers: `Op`, its pictures held.
+pub enum HeldOp {
+    Fill(r: Rect, color: Color)
+    Stroke(r: Rect, color: Color, width: f32)
+    Glyphs(x: f32, y: f32, text: String, size: f32, color: Color)
+    Text(x: f32, y: f32, text: String, size: f32, weight: Weight, color: Color)
+    Round(r: Rect, radius: f32, color: Color)
+    RoundStroke(r: Rect, radius: f32, color: Color, width: f32)
+    Shadow(r: Rect, radius: f32, blur: f32, color: Color)
+    Polygon(points: List<f32>, color: Color)
+    Icon(r: Rect, icon: Icons, color: Color)
+    Picture(r: Rect, image: HeldPicture)
+    Clip(r: Rect)
+    Unclip
+}
+
+/// Content gliding on: the operations `first` to `end` of the frame, inside
+/// `clip`, moving at `speed` dp a second and slowing down.
+pub value HeldGlide(
+    pub first: Int,
+    pub end: Int,
+    pub clip: Rect,
+    pub vertical: Bool,
+    pub speed: f32,
+    // How far the content can still go back and on.
+    pub before: f32,
+    pub after: f32,
+    // Where the content built starts and ends in the window, and the size
+    // of the rows shown in place of those that are not built yet.
+    pub from: f32,
+    pub to: f32,
+    pub row: f32,
+    pub gap: f32,
+    pub blank: Color,
+    // The bar's thumb, or -1, and the dp of content a dp of it stands for.
+    pub thumb: Int,
+    pub perDp: f32,
+)
+
+/// The twelve dots of a spinner, from operation `first`, as they were at
+/// `clock` of the window's clock.
+pub value HeldSpinner(pub first: Int, pub clock: Int)
+
+/// A frame that can be carried on without the window that made it.
+pub value HeldFrame(
+    pub ops: List<HeldOp>,
+    pub width: f32,
+    pub height: f32,
+    pub glide: HeldGlide?,
+    pub spinners: List<HeldSpinner>,
+)
+
+// A glide slows down as the systems' own do: by e every 325 ms.
+const GLIDE_SLOWS: f64 = 0.325
+// Under this speed, in dp a second, content has stopped.
+const GLIDE_STOPS: f32 = 20
+const SPINNER_STEP: Int = 83000000
+
+internal fun spinnerAlpha(clock: Int, dot: Int): Int {
+    let step = (clock / SPINNER_STEP) % 12
+    return max(40, 255 - (step - dot + 12) % 12 * 18)
+}
+
+pub fun HeldGlide.travel(elapsed: Int): f32 {
+    let t = f64(max(elapsed, 0)) / 1000000000.0
+    let d = f32(f64(speed) * GLIDE_SLOWS * (1.0 - (0.0 - t / GLIDE_SLOWS).exp()))
+    return clamp(d, 0 - before, after)
+}
+
+pub fun HeldFrame.travel(elapsed: Int): f32 = glide?.travel(elapsed) ?? 0
+
+/// The frame `elapsed` nanoseconds after it was shown; `pictures` keeps the
+/// images made for the fiber that draws. Content moves by whole pixels at
+/// `scale`, as text is sharpest.
+pub fun HeldFrame.after(elapsed: Int, scale: f32, pictures: inout Map<Int, Image>): List<Op> {
+    var out: List<Op> = []
+    out.reserve(ops.count + 16)
+    let g = glide
+    let far = self.shift(elapsed, scale)
+    for (i, op) in ops.indexed() {
+        var drawn = heldAsOp(op, &pictures)
+        if g != null {
+            let dx = if g.vertical then f32(0) else 0 - far
+            let dy = if g.vertical then 0 - far else f32(0)
+            if i > g.first and i < g.end {
+                drawn = shiftedOp(drawn, dx, dy)
+            } else if i == g.end {
+                addBlanks(g, far, &out)
+            } else if i == g.thumb and g.perDp > 0 {
+                let along = far / g.perDp
+                drawn = if g.vertical then shiftedOp(
+                    drawn,
+                    0,
+                    along,
+                ) else shiftedOp(drawn, along, 0)
+            }
+        }
+        out.add(drawn)
+    }
+    for s in spinners {
+        for dot in 0..<12 {
+            let at = s.first + dot
+            if at >= out.count {
+                break
+            }
+            match out[at] {
+                Round(r, radius, c) -> {
+                    out[at] = Op.Round(
+                        r,
+                        radius,
+                        Color(c.r, c.g, c.b, u8(spinnerAlpha(s.clock + elapsed, dot))),
+                    )
+                }
+                else                -> {}
+            }
+        }
+    }
+    return out
+}
+
+/// How far the content is drawn from where the window left it, in dp: a
+/// whole number of pixels.
+pub fun HeldFrame.shift(elapsed: Int, scale: f32): f32 =
+    (self.travel(elapsed) * scale).round() / scale
+
+// Rows not built yet: grey bars of the size a row is expected to have.
+fun addBlanks(g: HeldGlide, far: f32, out: inout List<Op>) {
+    let start = if g.vertical then g.clip.y else g.clip.x
+    let stop = start + (if g.vertical then g.clip.h else g.clip.w)
+    let step = max(g.row + g.gap, 8)
+    let bar = { at: f32 ->
+        let inset = min(g.row / 4, 12)
+        let thick = max(g.row - 2 * inset, 2)
+        if g.vertical then Rect(g.clip.x + inset, at + inset, max(g.clip.w * 0.6 - inset, 2), thick)
+        else Rect(at + inset, g.clip.y + inset, thick, max(g.clip.h * 0.6 - inset, 2))
+    }
+    // After the last row built, then before the first one.
+    if far > 0 {
+        var at = g.to - far + g.gap
+        while at < stop {
+            if at + step > start {
+                out.add(Op.Round(bar(at), 4, g.blank))
+            }
+            at += step
+        }
+    } else if far < 0 {
+        var at = g.from - far - step
+        while at + step > start {
+            if at < stop {
+                out.add(Op.Round(bar(at), 4, g.blank))
+            }
+            at -= step
+        }
+    }
+}
+
+fun heldAsOp(op: HeldOp, pictures: inout Map<Int, Image>): Op = match op {
+    Fill(r, c)                   -> Op.Fill(r, c)
+    Stroke(r, c, w)              -> Op.Stroke(r, c, w)
+    Glyphs(x, y, t, size, c)     -> Op.Glyphs(x, y, t, size, c)
+    Text(x, y, t, size, wt, c)   -> Op.Text(x, y, t, size, wt, c)
+    Round(r, radius, c)          -> Op.Round(r, radius, c)
+    RoundStroke(r, radius, c, w) -> Op.RoundStroke(r, radius, c, w)
+    Shadow(r, radius, blur, c)   -> Op.Shadow(r, radius, blur, c)
+    Polygon(pts, c)              -> Op.Polygon(pts, c)
+    Icon(r, i, c)                -> Op.Icon(r, i, c)
+    Picture(r, held)             -> {
+        let known = pictures[held.print]
+        if known != null {
+            Op.Picture(r, known)
+        } else {
+            let made = held.image()
+            pictures[held.print] = made
+            Op.Picture(r, made)
+        }
+    }
+    Clip(r)                      -> Op.Clip(r)
+    Unclip                       -> Op.Unclip
+}
+
+/// What the drawing fiber is to do: draw `frame` as it is `elapsed`
+/// nanoseconds after it was shown.
+pub value StageTurn(pub frame: HeldFrame, pub elapsed: Int)
+
+/// What the window's fiber and the one that draws for it share.
+pub shared class Stage {
+    var frame: HeldFrame? = null
+    var shownAt: Int = 0
+    var scale: f32 = 1
+    var drawing: Bool = false
+    var moved: f32 = 0
+    var over: Bool = false
+    var drawn: Int = 0
+
+    var since: Int = 0
+    var step: Int = 16666667
+
+    /// The program's code is about to run, at `now` (nanoseconds of a clock
+    /// that only goes forward), and may be long; `f` was shown at `shown`,
+    /// at `at` pixels per dp, on a screen with a frame every `every`
+    /// nanoseconds.
+    pub fun hold(f: HeldFrame, shown: Int, now: Int, at: f32, every: Int = 16666667) {
+        step = every
+        frame = f
+        shownAt = shown
+        since = now
+        scale = at
+        moved = 0
+    }
+
+    /// The window's fiber draws again: waits for the frame being drawn, if
+    /// one is, and says how far content was moved, in dp.
+    pub fun rejoin(): f32 {
+        waitUntil { not drawing }
+        frame = null
+        let far = moved
+        moved = 0
+        return far
+    }
+
+    /// Waits for a frame that moves; false when the window has closed.
+    pub fun awaitMotion(): Bool {
+        waitUntil { over or frame != null }
+        return not over
+    }
+
+    /// The turn of the drawing fiber at `now`, once the program has run for
+    /// `grace` nanoseconds, or null. `drew` ends it.
+    pub fun takeTurn(now: Int, grace: Int): StageTurn? {
+        let f = frame ?? return null
+        if over or now - since < grace {
+            return null
+        }
+        drawing = true
+        return StageTurn(f, now - shownAt)
+    }
+
+    /// The turn's frame is on the screen, or could not be (`shown` false).
+    pub fun drew(turn: StageTurn, shown: Bool) {
+        drawing = false
+        if shown {
+            moved = turn.frame.shift(turn.elapsed, scale)
+            drawn += 1
+        }
+    }
+
+    /// The window closes: the drawing fiber ends.
+    pub fun close() {
+        over = true
+        frame = null
+    }
+
+    /// Nanoseconds between two frames of the screen.
+    pub get interval: Int = step
+
+    /// Pixels per dp of the window.
+    pub get density: f32 = scale
+
+    /// Frames shown while the window's own fiber was busy.
+    pub get frames: Int = drawn
+}
+
+// A fling under way (`Window.glide`).
+internal class Glide(internal var element: u32, internal var gen: u32) {
+    // dp a second, and when the last event came, in seconds of its clock.
+    internal var speed: f32 = 0
+    internal var at: f64 = 0
+    // What the drawing fiber already moved, that events still queued will
+    // ask for again.
+    internal var owed: f32 = 0
+    // How far the content went since the frame that was held.
+    internal var went: f32 = 0
+}
+
+extend Window {
+    /// A wheel event of the momentum that follows a fling, `at` seconds of
+    /// the events' own clock; `ended` on the last one. As `Wheel`, and what
+    /// lets the content glide on while the program is busy.
+    pub fun glide(x: f32, y: f32, dy: f32, at: f64, ended: Bool = false) {
+        var c = self.hitAt(root, x, y)
+        while c != 0 and arena.kind[Int(c)] != K_LAZY and arena.kind[Int(c)] != K_SCROLL {
+            c = arena.parent[Int(c)]
+        }
+        let known = gliding
+        let now =
+            if known != null and known.element == c and self.rolls(known) then known else Glide(
+                c,
+                arena.gen[Int(c)],
+            )
+        var left = dy
+        if now.owed * dy > 0 {
+            let paid = if dy > 0 then min(dy, now.owed) else max(dy, now.owed)
+            now.owed -= paid
+            left -= paid
+        }
+        let step = at - now.at
+        if now.at > 0 and step > 0.0005 and step < 0.25 {
+            let s = f32(f64(dy) / step)
+            now.speed = if now.speed == 0 then s else now.speed * 0.5 + s * 0.5
+        }
+        now.at = at
+        gliding = if ended or c == 0 then null else now
+        if left != 0 {
+            now.went += left
+            self.send(InputEvent.Wheel(x, y, left))
+        }
+    }
+
+    /// The person took the content in hand again, or it stopped.
+    pub fun stopGlide() {
+        gliding = null
+    }
+
+    /// The last frame painted (`ops`, from `displayList`) for a `Stage`,
+    /// when something in it moves by itself: null when nothing does, or
+    /// when it holds a 3D scene, which only the window draws.
+    pub fun hold(ops: List<Op>): HeldFrame? {
+        let g = self.heldGlide(ops)
+        if g == null and spinRuns.isEmpty {
+            return null
+        }
+        var held: List<HeldOp> = []
+        held.reserve(ops.count)
+        var kept: Map<Int, HeldPicture> = [:]
+        for op in ops {
+            held.add(match op {
+                Fill(r, c)                   -> HeldOp.Fill(r, c)
+                Stroke(r, c, w)              -> HeldOp.Stroke(r, c, w)
+                Glyphs(x, y, t, size, c)     -> HeldOp.Glyphs(x, y, t, size, c)
+                Text(x, y, t, size, wt, c)   -> HeldOp.Text(x, y, t, size, wt, c)
+                Round(r, radius, c)          -> HeldOp.Round(r, radius, c)
+                RoundStroke(r, radius, c, w) -> HeldOp.RoundStroke(r, radius, c, w)
+                Shadow(r, radius, blur, c)   -> HeldOp.Shadow(r, radius, blur, c)
+                Polygon(pts, c)              -> HeldOp.Polygon(pts, c)
+                Icon(r, i, c)                -> HeldOp.Icon(r, i, c)
+                Picture(r, img)              -> {
+                    let print = img.fingerprint()
+                    let known = heldPictures[print] ?? HeldPicture(
+                        img.width,
+                        img.height,
+                        img.scale,
+                        print,
+                        img.px,
+                    )
+                    kept[print] = known
+                    HeldOp.Picture(r, known)
+                }
+                Scene(_, _)                  -> return null
+                Clip(r)                      -> HeldOp.Clip(r)
+                Unclip                       -> HeldOp.Unclip
+            })
+        }
+        heldPictures = kept
+        let moving = gliding
+        if moving != null {
+            moving.went = 0
+        }
+        return HeldFrame(held, width, height, g, spinRuns.map { HeldSpinner(it, clock) })
+    }
+
+    // Whether the container of `g` is still there.
+    internal fun rolls(g: Glide): Bool = arena.gen[Int(g.element)] == g.gen
+
+    internal fun heldGlide(ops: List<Op>): HeldGlide? {
+        let g = gliding ?? return null
+        if g.speed.abs() < GLIDE_STOPS or not self.rolls(g) {
+            return null
+        }
+        for run in scrollRuns {
+            if run.element != g.element or run.end >= ops.count {
+                continue
+            }
+            let e = run.element
+            let down = scrollsDown(e)
+            let (before, all, seen) = scrollSpan(e)
+            var from = f32(1e9)
+            var to = f32(-1e9)
+            var k = arena.first[Int(e)]
+            while k != 0 {
+                let b = boundsOf(k)
+                from = min(from, if down then b.y else b.x)
+                to = max(to, if down then b.y + b.h else b.x + b.w)
+                k = arena.next[Int(k)]
+            }
+            let lazy = arena.kind[Int(e)] == K_LAZY
+            let p = barPlace(e)
+            let thumb = if p == null or p.perDp == 0 then -1 else run.end + (
+                if modsOf(e)?.barTrack != null then 2 else 1
+            )
+            return HeldGlide(
+                run.first,
+                run.end,
+                run.clip,
+                down,
+                g.speed,
+                before,
+                max(all - seen - before, 0),
+                from,
+                to,
+                if lazy then lazies.get(arena.props[Int(e)]).estimate else 48,
+                if lazy then lazies.get(arena.props[Int(e)]).gap else 0,
+                palette().surface,
+                thumb,
+                p?.perDp ?? 0,
+            )
+        }
+        return null
+    }
+
+    /// Whether a fling is under way.
+    pub get glides: Bool = gliding != null
+
+    /// The window's fiber draws again after a `Stage` moved the gliding
+    /// content to `far` dp from where the held frame had it: the content
+    /// goes on from there, less what events already moved it.
+    pub fun rejoined(far: f32) {
+        let g = gliding ?? return
+        let more = far - g.went
+        if far == 0 or more * far <= 0 or not self.rolls(g) {
+            return
+        }
+        scrollElementBy(g.element, more)
+        buildNow()
+        repaints += 1
+        g.owed += more
+        // It slowed down on the way.
+        g.speed -= more / f32(GLIDE_SLOWS)
+        g.went += more
+    }
+}

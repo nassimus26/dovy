@@ -9,6 +9,7 @@
 // when one failed.
 
 import os
+import time.{Instant}
 import ui.*
 import uimetal.{Id}
 import uishellmac
@@ -585,6 +586,18 @@ fun checkAccessibilityClient(b: Bench) {
             print("        (the system answered $error: skipped)")
             return
         }
+        // While the screen is locked the system gives the application in
+        // place of its windows, and again as its own child.
+        let locked = b.app.inside {
+            b.m.items(windows).any { w ->
+                let (role, _) = b.m.axGet(w, "AXRole")
+                role != null and b.m.rt.text(b.m.rt.send(role, "description")) == "AXApplication"
+            }
+        }
+        if locked {
+            print("        (the screen is locked: skipped)")
+            return
+        }
         let lines = b.app.inside {
             var seen: List<String> = []
             for w in b.m.items(windows) {
@@ -887,6 +900,98 @@ fun checkWindow(b: Bench) {
     }
 }
 
+@View
+fun Slow(busy: State<Int>) {
+    // The program's own work, on the window's fiber: `busy` milliseconds.
+    let end = Instant.now() + Duration(busy.value * 1000000)
+    while Instant.now() < end {}
+    Text("${busy.value} ms")
+}
+
+@View
+fun Feed(busy: State<Int>) {
+    Column(modifier = Modifier.fill()) {
+        Slow(busy)
+        LazyColumn((0..<1000).toList(), key = { it }, modifier = Modifier.fill()) { i -> Text("post $i") }
+    }
+}
+
+@View
+fun Wait(busy: State<Int>) {
+    Column(modifier = Modifier.fill()) {
+        Slow(busy)
+        Spinner()
+    }
+}
+
+// The list glides on, and a spinner turns, while the program is busy.
+fun checkGliding(b: Bench) {
+    var held: State<Int>? = null
+    let open = { title: String, spins: Bool ->
+        uishellmac.openWindow(title, width = 300, height = 400) {
+            let busy = state(0)
+            held = held ?? busy
+            if spins {
+                Wait(busy)
+            } else {
+                Feed(busy)
+            }
+        }.ok() ?? fail("no window")
+    }
+    b.r.check("a fling goes on while the program is busy, and moves the list once") {
+        held = null
+        let app = open("Dovy gliding check", false)
+        let busy = held ?? fail("no state")
+        let ev = b.m.rt.make("DovyCheckWheel")
+        let place = { -> (app.window.find(byText("post 20")).first() ?? fail("no post 20")).bounds.y }
+        stand.at(100, 150)
+        let turn = { i: Int, phase: u64 ->
+            stand.turn(phase, 12, 1.0 + 0.016 * f64(i))
+            let _ = app.inside { b.m.rt.send1(idFrom(app.nativeView), "scrollWheel:", ev) }
+        }
+        for i in 1..10 {
+            turn(i, if i == 1 then 1 else 4)
+            app.runFor(16ms)
+        }
+        let before = place()
+        let frames = app.carriedFrames
+        let began = Instant.now()
+        busy.value = 400
+        app.pump()
+        let took = (Instant.now() - began).nanos / 1000000
+        app.runFor(20ms)
+        let carried = app.carriedFrames - frames
+        let far = before - place()
+        print("  $carried frames in $took ms, the list went $far dp on (${app.renderer})")
+        if app.renderer == "metal" {
+            b.r.that(carried >= 8, "$carried frames while busy")
+            b.r.that(far > 60 and far < 260, "the list went $far dp")
+            // The events that waited: 60 dp the list already went.
+            for i in 11..15 {
+                turn(i, if i == 15 then 8 else 4)
+            }
+            app.pump()
+            b.r.that((before - place() - far).abs() < 1, "it moved twice, by ${before - place() - far}")
+        } else {
+            b.r.that(carried == 0, "the CPU carried $carried frames")
+        }
+        app.close()
+    }
+    b.r.check("a spinner turns while the program is busy") {
+        held = null
+        let app = open("Dovy spinner check", true)
+        let busy = held ?? fail("no state")
+        app.runFor(50ms)
+        let frames = app.carriedFrames
+        busy.value = 400
+        app.pump()
+        let carried = app.carriedFrames - frames
+        print("  $carried frames in 400 ms")
+        b.r.that(if app.renderer == "metal" then carried >= 8 else carried == 0, "$carried frames while busy")
+        app.close()
+    }
+}
+
 fun checkQuiet(b: Bench) {
     b.r.check("the checks' window never took the focus") {
         b.r.that(not b.m.flag(b.m.app(), "isActive"), "the application is active")
@@ -922,12 +1027,13 @@ fun main(): Result<Unit> {
         ("embedding", checkEmbedding),
         ("screens", checkScreens),
         ("window", checkWindow),
+        ("gliding", checkGliding),
         ("fullscreen", checkFullScreen),
     ]
     for (name, run) in parts {
         if only == "" and name != "fullscreen" or only.split(",").contains(name) {
             run(b)
-            if name != "window" and name != "fullscreen" {
+            if name != "window" and name != "gliding" and name != "fullscreen" {
                 checkQuiet(b)
             }
         }
