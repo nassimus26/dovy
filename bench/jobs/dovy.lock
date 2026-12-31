@@ -5,24 +5,24 @@ name     = "dovycache"
 source   = "path+../../cache/core"
 
 [[package]]
-name     = "dovycache_jobs"
-source   = "path+../../cache/jobs"
+name     = "dovycache_flow"
+source   = "path+../../cache/flow"
 
 [[package]]
 name     = "dovydb"
 source   = "path+../../db/core"
 
 [[package]]
-name     = "dovydb_jobs"
-source   = "path+../../db/jobs"
+name     = "dovydb_flow"
+source   = "path+../../db/flow"
+
+[[package]]
+name     = "dovyflow"
+source   = "path+../../packages/flow"
 
 [[package]]
 name     = "dovylua"
 source   = "path+../../cache/lua"
-
-[[package]]
-name     = "jobs"
-source   = "path+../../packages/jobs"
 
 [[package]]
 name     = "migrate"

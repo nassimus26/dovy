@@ -47,9 +47,17 @@ pub value Config(
     // `database` opens a logical replication connection
     // (`startReplication`); empty for an ordinary one.
     pub replication: String = "",
+    // More servers, asked in turn when one does not answer: the nodes of a
+    // cluster, or a standby that takes over.
+    pub others: List<Address> = [],
+    // Pass over a server that only reads, as a standby does.
+    pub writable: Bool = false,
 ) {
     // A configuration from a URL:
-    // `postgres://user:password@host:port/database?sslmode=require`.
+    // `postgres://user:password@host:port/database?sslmode=require`. With
+    // several servers, `host1:port1,host2:port2`, a connection goes to one
+    // that answers; `target_session_attrs=read-write` passes over those that
+    // only read.
     pub static fun url(text: String): Result<Config, DbError> {
         var rest = text
         for scheme in ["postgres://", "postgresql://"] {
@@ -58,9 +66,15 @@ pub value Config(
             }
         }
         var mode = TlsMode.Prefer
+        var writable = false
         let q = rest.indexOf("?")
         if q != null {
             for pair in rest.slice(StrIndex(q.byte + 1)).split("&") {
+                if pair == "target_session_attrs=read-write" or pair == "target_session_attrs=primary" {
+                    writable = true
+                } else if pair.startsWith("target_session_attrs=") and pair != "target_session_attrs=any" {
+                    return Err(driverError("`$pair`: this driver has `read-write` and `any`"))
+                }
                 if pair == "sslmode=disable" {
                     mode = TlsMode.Disable
                 } else if ["sslmode=require", "sslmode=verify-ca", "sslmode=verify-full"].contains(pair) {
@@ -89,22 +103,86 @@ pub value Config(
             database = rest.slice(StrIndex(slash.byte + 1))
             rest = rest.slice(StrIndex(0), slash)
         }
-        var host = rest
-        var port = 5432
-        let colon = rest.lastIndexOf(":")
-        if colon != null {
-            host = rest.slice(StrIndex(0), colon)
-            port = rest.slice(StrIndex(colon.byte + 1)).toInt() ?? return Err(
-                DbError(DbErrorKind.Driver, "`$text` has no valid port"),
-            )
-        }
-        if host == "" {
-            host = "127.0.0.1"
+        var servers: List<Address> = []
+        for one in rest.split(",") {
+            servers.add(Address.parse(one, 5432)?)
         }
         return Ok(
-            Config(host, port, user, password, if database == "" { user } else { database }, mode),
+            Config(
+                servers[0].host,
+                servers[0].port,
+                user,
+                password,
+                if database == "" { user } else { database },
+                mode,
+                others = servers.drop(1),
+                writable = writable,
+            ),
         )
     }
+}
+
+// One of the servers of a `Config`.
+pub value Address(pub host: String, pub port: Int) {
+    // `host:port`, or `host` for the port `usual`.
+    internal static fun parse(text: String, usual: Int): Result<Address, DbError> {
+        let colon = text.lastIndexOf(":")
+        let host = if colon == null { text } else { text.slice(StrIndex(0), colon) }
+        var port = usual
+        if colon != null {
+            port = text.slice(StrIndex(colon.byte + 1)).toInt() ?? return Err(
+                driverError("the address has no valid port"),
+            )
+        }
+        return Ok(Address(if host == "" { "127.0.0.1" } else { host }, port))
+    }
+}
+
+// The server that answered last, by the list of addresses it is of: the
+// next connection asks it first.
+shared class Chosen {
+    var last: Map<String, Int> = Map()
+
+    internal fun first(among: String): Int = last[among] ?? 0
+
+    internal fun set(among: String, n: Int) {
+        last[among] = n
+    }
+}
+
+lazy let CHOSEN = Chosen()
+
+// How long one of several servers has to take a connection before the next
+// is asked: a machine that is cut off or stands still says nothing.
+const REACH = 3s
+
+// `open` on the first of the servers of `config` that takes it.
+fun reach(config: Config, open: shared (Config) -> Result<Connection, DbError>): Result<Connection, DbError> {
+    if config.others.isEmpty {
+        return open(config)
+    }
+    var servers = [Address(config.host, config.port)]
+    servers.addAll(config.others)
+    let among = servers.map({ "${it.host}:${it.port}" }).join(",")
+    let first = CHOSEN.first(among)
+    var last: DbError? = null
+    for i in 0..<servers.count {
+        let n = (first + i) % servers.count
+        let s = servers[n]
+        let one = config.copy(host = s.host, port = s.port, others = [])
+        let silent: Result<Connection, DbError> = Err(DbError(DbErrorKind.TimedOut, "${s.host}:${s.port} does not answer"))
+        let got = timeout(REACH) { open(one) } ?? silent
+        match got {
+            Ok(c)  -> {
+                CHOSEN.set(among, n)
+                return Ok(c)
+            }
+            Err(e) -> {
+                last = e
+            }
+        }
+    }
+    return Err(last ?? driverError("no server"))
 }
 
 // A message sent with `NOTIFY` on a channel this connection listens to.
@@ -113,6 +191,21 @@ pub value Notification(pub channel: String, pub payload: String, pub processId: 
 // How long a statement whose caller was cancelled has to end once the
 // server was asked to stop it.
 const SETTLE = 5s
+
+// A connection to the server at `config.host`.
+fun opened(config: Config): Result<Connection, DbError> {
+    let transport = connected(config)?
+    let c = Connection(transport, config)
+    c.startup()?
+    if config.writable {
+        let only = c.run("show transaction_read_only", [])?
+        if only.rows.count == 1 and only.rows.rows[0][0] == SqlValue.Text("on") {
+            c.close()
+            return Err(driverError("the server at ${config.host}:${config.port} only reads"))
+        }
+    }
+    return Ok(c)
+}
 
 // The bytes of a new connection, over TLS as the configuration says.
 fun connected(config: Config): Result<Transport, DbError> {
@@ -142,13 +235,13 @@ fun connected(config: Config): Result<Transport, DbError> {
 }
 
 // What names a connection to its server in a request to stop its statement.
-internal value Session(internal processId: Int, internal secretKey: Int)
+internal value Session(internal processId: Int, internal secretKey: Int, internal server: Address)
 
 // Ask the server to stop the statement `session` runs: a CancelRequest, on
 // a connection of its own, which the server closes once it has passed the
 // request on.
 internal fun stopStatement(config: Config, session: Session) {
-    let transport = connected(config).ok() ?? return
+    let transport = connected(config.copy(host = session.server.host, port = session.server.port, others = [])).ok() ?? return
     let request = ByteBuffer()
     request.addU32(16, true)
     request.addU32(80877102, true)
@@ -175,13 +268,14 @@ class Exchange(connection: Connection) : Closeable {
 
 // A connection to a server. It belongs to the fiber that opened it.
 pub class Connection(internal transport: Transport, internal config: Config) : Closeable {
-    // Prepared statements by their SQL text.
-    var prepared: Map<String, String> = Map()
-    // The types of the columns each prepared statement returns.
-    var columnTypes: Map<String, List<Int>> = Map()
-    var columnNames: Map<String, List<String>> = Map()
-    // The types of the parameters each prepared statement takes.
-    var parameterTypes: Map<String, List<Int>> = Map()
+    // Prepared statements by their text, as `Prepared.key` says.
+    var prepared: Map<String, Prepared> = Map()
+    // The one that ran last, when its key is the text it was given.
+    var latest: Prepared? = null
+    // The messages being written, kept for the next statement.
+    var out = ByteBuffer()
+    // What the statements of the call under way gave.
+    var done: List<Outcome> = []
     var waiting: List<Notification> = []
     var alive = true
     var named = 0
@@ -198,14 +292,9 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
     pub get isSecure: Bool = transport.isSecure
 
     // Open a connection, authenticate and wait until the server is ready.
-    pub static fun open(config: Config): Result<Connection, DbError> {
-        let transport = connected(config)?
-        let c = Connection(transport, config)
-        c.startup()?
-        return Ok(c)
-    }
+    pub static fun open(config: Config): Result<Connection, DbError> = reach(config, opened)
 
-    fun startup(): Result<Unit, DbError> {
+    internal fun startup(): Result<Unit, DbError> {
         let body = ByteBuffer()
         body.addU32(196608, true)
         cstr(body, "user")
@@ -333,16 +422,14 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
     // Whether the connection can run another statement.
     pub get isOpen: Bool = alive
 
-    internal get session: Session = Session(processId, secretKey)
+    internal get session: Session = Session(processId, secretKey, Address(config.host, config.port))
 
     // The caller was cancelled before the server's answer was read: ask the
     // server to stop, and read up to the end of its answer. A connection
     // that does not get there is closed, which rolls its transaction back.
     internal fun recover() {
         prepared = Map()
-        columnTypes = Map()
-        columnNames = Map()
-        parameterTypes = Map()
+        latest = null
         let ready = sent and (timeout(SETTLE) {
             stopStatement(config, session)
             drained()
@@ -368,140 +455,265 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
         return false
     }
 
+    // Statements that take more than `ROUND` bytes go in several rounds, each
+    // ended by `Flush` and answered before the next: a server that waits for
+    // its answers to be read reads no further, and would wait for ever for a
+    // client that waits for it to read.
     fun exchanged(statements: List<sql.Statement>): Result<List<Outcome>, DbError> {
         sent = false
-        let out = ByteBuffer()
+        done = []
+        fresh()
         var queued: List<Queued> = []
-        for s in statements {
-            queued.add(queue(out, s.text, s.params))
-        }
-        out.addBytes(frame(83, Bytes.empty()))
-        transport.write(out.toBytes())?
-        sent = true
-
-        var failure: DbError? = null
-        var done: List<Outcome> = []
-        var at = 0
-        var types: List<Int> = []
-        var names: List<String> = []
-        var rows: List<List<SqlValue>> = []
-        var started = false
+        var next = 0
         while true {
-            // A server that stops says why before it closes the connection.
-            let m = transport.message().ok() ?? return Err(failure ?? driverError("the server closed the connection"))
-            let f = Fields(m.body)
-            if not started and at < queued.count {
-                types = columnTypes.get(queued[at].sqlText) ?? []
-                names = columnNames.get(queued[at].sqlText) ?? []
-                rows = []
-                started = true
+            while next < statements.count and out.count < ROUND {
+                let s = statements[next]
+                queued.add(queue(s.text, s.params))
+                next += 1
             }
-            let q = if at < queued.count { queued[at] } else { Queued("", "", false, []) }
-            match m.type {
-                '1'  -> {
-                }
-                't'  -> {
-                    let count = f.int16()
-                    var ps: List<Int> = []
-                    var i = 0
-                    while i < count {
-                        ps.add(f.int32())
-                        i += 1
-                    }
-                    parameterTypes[q.sqlText] = ps
-                }
-                'T'  -> {
-                    let count = f.int16()
-                    var ts: List<Int> = []
-                    var ns: List<String> = []
-                    var i = 0
-                    while i < count {
-                        ns.add(f.cstring())
-                        f.int32()
-                        f.int16()
-                        ts.add(f.int32())
-                        f.int16()
-                        f.int32()
-                        f.int16()
-                        i += 1
-                    }
-                    types = ts
-                    names = ns
-                    columnTypes[q.sqlText] = ts
-                    columnNames[q.sqlText] = ns
-                }
-                'n'  -> {
-                    columnTypes[q.sqlText] = []
-                    columnNames[q.sqlText] = []
-                }
-                '2'  -> {
-                }
-                'D'  -> {
-                    let count = f.int16()
-                    var row: List<SqlValue> = []
-                    var i = 0
-                    while i < count {
-                        let length = f.int32()
-                        if length < 0 {
-                            row.add(SqlValue.Null)
-                        } else {
-                            let oid = if i < types.count { types[i] } else { 25 }
-                            if i < q.formats.count and q.formats[i] == 1 {
-                                row.add(binary(f.bytes(length), oid))
-                            } else {
-                                row.add(typed(f.bytes(length).decodeUtf8() ?? "", oid))
-                            }
-                        }
-                        i += 1
-                    }
-                    rows.add(row)
-                }
-                'C' | 'I' -> {
-                    let tag = if m.type == 'C' { f.cstring() } else { "" }
-                    done.add(Outcome(tag, Rows(names, rows)))
-                    at += 1
-                    started = false
-                }
-                's'  -> {
-                }
-                'E'  -> {
-                    if failure == null {
-                        failure = serverError(m.body)
-                    }
-                    // The statements not run are not kept prepared: the
-                    // one that failed may not have parsed, and the server
-                    // skipped those after it.
-                    var i = at
-                    while i < queued.count {
-                        if queued[i].fresh {
-                            prepared.remove(queued[i].sqlText)
-                        }
-                        i += 1
-                    }
-                    at = queued.count
-                }
-                'N'  -> {
-                }
-                'S'  -> {
-                    let pname = f.cstring()
-                    parameters[pname] = f.cstring()
-                }
-                'A'  -> waiting.add(notification(f))
-                'Z'  -> {
-                    inTransaction = f.byte() != 73
-                    let e = failure
-                    if e != null {
-                        return Err(e)
-                    }
-                    return Ok(done)
-                }
-                else -> {
-                    transport.broken = true
-                    return Err(driverError("unexpected message `${m.type}`"))
-                }
+            let last = next == statements.count
+            end(if last { SYNC } else { FLUSH })
+            transport.write(out.toBytes())?
+            sent = last
+            out.clear()
+            let failure = answers(queued, last)
+            if failure != null {
+                return Err(failure)
+            }
+            if last {
+                return Ok(taken())
             }
         }
         return Err(driverError("unreachable"))
+    }
+
+    // Runs the jobs from `from` on in one write, each with a `Sync` of its
+    // own, so that each is a transaction of its own and fails alone, and
+    // answers them as their answers come; how many it took. A statement run
+    // for the first time ends the write: one after it may use it, and must
+    // know whether it was accepted.
+    internal fun together(jobs: List<Job>, from: Int, answer: (Job, Answer) -> Unit): Int {
+        sent = false
+        fresh()
+        var groups: List<List<Queued>?> = []
+        var next = from
+        var fits = true
+        while fits and next < jobs.count and out.count < ROUND {
+            let job = jobs[next]
+            if not small(job.statements) {
+                break
+            }
+            next += 1
+            if job.reply.isDrained {
+                // Nobody waits for its answer any more: it is not run.
+                groups.add(null)
+                continue
+            }
+            var group: List<Queued> = []
+            for s in job.statements {
+                let q = queue(s.text, s.params)
+                fits = fits and q.of.ready
+                group.add(q)
+            }
+            end(SYNC)
+            groups.add(group)
+        }
+        if next == from {
+            let job = jobs[from]
+            answer(job, Answer(pipeline(job.statements), alive, inTransaction))
+            return 1
+        }
+        if out.count > 0 {
+            _ = transport.write(out.toBytes())
+        }
+        sent = true
+        for group in groups {
+            done = []
+            let failure = if group == null { driverError("cancelled") } else { answers(group, true) }
+            if transport.broken and alive {
+                alive = false
+                transport.close()
+            }
+            let result: Result<List<Outcome>, DbError> = if failure != null { Err(failure) } else { Ok(taken()) }
+            answer(jobs[next - groups.count + answered], Answer(result, alive, inTransaction))
+            answered += 1
+        }
+        answered = 0
+        return groups.count
+    }
+
+    // The jobs that the write under way has answered.
+    var answered = 0
+
+    // An empty buffer to write in; one that grew large is not kept.
+    fun fresh() {
+        if out.count > 4 * ROUND {
+            out = ByteBuffer()
+        } else {
+            out.clear()
+        }
+    }
+
+    fun end(kind: Int) {
+        out.add(u8(kind))
+        out.addU32(4, true)
+    }
+
+    fun taken(): List<Outcome> {
+        let all = done
+        done = []
+        return all
+    }
+
+    // Reads the answers of `queued`, those before `done.count` being read,
+    // up to `ReadyForQuery` when `whole`, which says that their `Sync` was
+    // sent; the first error.
+    fun answers(queued: List<Queued>, whole: Bool): DbError? {
+        let t = transport
+        var failure: DbError? = null
+        var at = done.count
+        var rows: List<List<SqlValue>> = []
+        while whole or at < queued.count {
+            // A server that stops says why before it closes the connection.
+            let kind = if t.broken then -1 else t.next()
+            match kind {
+                // BindComplete, ParseComplete, PortalSuspended, a notice.
+                50 | 49 | 115 | 78 -> {
+                }
+                // DataRow.
+                68                 -> {
+                    if at < queued.count {
+                        rows.add(row(t, queued[at]))
+                    }
+                }
+                // CommandComplete, EmptyQueryResponse.
+                67 | 73            -> {
+                    if at < queued.count {
+                        let tag = if kind == 67 { Fields(t.body()).cstring() } else { "" }
+                        done.add(Outcome(tag, Rows(queued[at].of.names, rows)))
+                        rows = []
+                        at += 1
+                    }
+                }
+                // ReadyForQuery.
+                90                 -> {
+                    inTransaction = t.buffer.readU8(t.at) != 73
+                    t.skip()
+                    return failure
+                }
+                // ParameterDescription, RowDescription, NoData.
+                116                -> {
+                    if at < queued.count {
+                        queued[at].of.takes(Fields(t.body()))
+                    }
+                }
+                84 | 110           -> {
+                    if at < queued.count {
+                        queued[at].of.gives(if kind == 84 { Fields(t.body()) } else { null })
+                    }
+                }
+                // ErrorResponse.
+                69                 -> {
+                    let e = serverError(t.body())
+                    if failure == null {
+                        failure = e
+                    }
+                    forget(queued, at, e)
+                    at = queued.count
+                    if not whole {
+                        // The server skips to the next `Sync`.
+                        t.skip()
+                        end(SYNC)
+                        let synced = t.write(out.toBytes())
+                        out.clear()
+                        if synced.ok() == null {
+                            return failure
+                        }
+                        sent = true
+                        while true {
+                            let next = t.next()
+                            if next == 90 {
+                                inTransaction = t.buffer.readU8(t.at) != 73
+                            }
+                            t.skip()
+                            if next == 90 or next < 0 {
+                                return failure
+                            }
+                        }
+                    }
+                }
+                // ParameterStatus, NotificationResponse.
+                83                 -> {
+                    let f = Fields(t.body())
+                    let pname = f.cstring()
+                    parameters[pname] = f.cstring()
+                }
+                65                 -> waiting.add(notification(Fields(t.body())))
+                -1                 -> return failure ?? driverError("the server closed the connection")
+                else               -> {
+                    t.broken = true
+                    return driverError("unexpected message `${Char(kind)}`")
+                }
+            }
+            t.skip()
+        }
+        return failure
+    }
+
+    // After the error `e` of the statement `at`: the statements that were
+    // not prepared are not kept, since the one that failed may not have
+    // parsed and the server skipped those after it; nor is one that the
+    // server no longer has (26000), or whose columns are others now (0A000).
+    fun forget(queued: List<Queued>, at: Int, e: DbError) {
+        var i = at
+        while i < queued.count {
+            let p = queued[i].of
+            if not p.ready or i == at and (e.message.endsWith("[0A000]") or e.message.endsWith("[26000]")) {
+                prepared.remove(p.key)
+                latest = null
+            }
+            i += 1
+        }
+    }
+
+    // The prepared statement that runs `text`, and its parameters. A text is
+    // numbered once: with as many parameters, none of them a list, it gives
+    // the same again.
+    fun statement(text: String, params: List<SqlValue>): (Prepared, List<SqlValue>) {
+        let single = not params.any { it is SqlValue.Many }
+        if single {
+            let before = latest
+            if before != null and before.key == text and before.count == params.count {
+                return (before, params)
+            }
+            let kept = prepared.get(text)
+            if kept != null and kept.count == params.count {
+                latest = kept
+                return (kept, params)
+            }
+        }
+        let (sqlText, values) = numbered(text, params)
+        let key = if single and values.count == params.count { text } else { sqlText }
+        let kept = prepared.get(key)
+        if kept != null and kept.count == values.count {
+            return (kept, values)
+        }
+        named += 1
+        let made = Prepared(key, "s$named", values.count)
+        // Kept at once, so the same text later in the pipeline binds it;
+        // forgotten if it fails.
+        prepared[key] = made
+        let parse = begin(out, 80)
+        cstr(out, made.name)
+        cstr(out, sqlText)
+        out.addU16(0, true)
+        sized(out, parse)
+        // Describe the statement, for its parameters and columns.
+        let describe = begin(out, 68)
+        out.add(u8(83))
+        cstr(out, made.name)
+        sized(out, describe)
+        return (made, values)
     }
 
     // Write the messages running `text` with `params` into `out`: `Parse`
@@ -509,79 +721,49 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
     // whose type the server described are sent in the binary format when
     // they are integers or booleans, and columns read that way are asked
     // for in it.
-    fun queue(out: ByteBuffer, text: String, params: List<SqlValue>): Queued {
-        let (sqlText, values) = numbered(text, params)
-        var name = prepared.get(sqlText)
-        let fresh = name == null
-        if fresh {
-            named += 1
-            let n = "s$named"
-            name = n
-            // Kept at once, so the same text later in the pipeline binds
-            // it; forgotten if it fails.
-            prepared[sqlText] = n
-            let parse = ByteBuffer()
-            cstr(parse, n)
-            cstr(parse, sqlText)
-            parse.addU16(0, true)
-            out.addBytes(frame(80, parse.toBytes()))
-            // Describe the statement, for its parameters and columns.
-            let describe = ByteBuffer()
-            describe.add(u8(83))
-            cstr(describe, n)
-            out.addBytes(frame(68, describe.toBytes()))
-        }
-        let statement = name ?? ""
-        let bind = ByteBuffer()
-        cstr(bind, "")
-        cstr(bind, statement)
-        let kinds: List<Int> = parameterTypes.get(sqlText) ?? []
-        var encoded: List<Bytes?> = []
-        for v in values {
-            let k = encoded.count
-            encoded.add(binaryParameter(v, if k < kinds.count { kinds[k] } else { 0 }))
-        }
-        let anyBinary = encoded.any { it != null }
-        if anyBinary {
-            bind.addU16(values.count, true)
-            for e in encoded {
-                bind.addU16(if e != null { 1 } else { 0 }, true)
-            }
-        } else {
-            bind.addU16(0, true)
-        }
-        bind.addU16(values.count, true)
+    fun queue(text: String, params: List<SqlValue>): Queued {
+        let (p, values) = statement(text, params)
+        let bind = begin(out, 66)
+        out.add(u8(0))
+        cstr(out, p.name)
+        var binaries = 0
         var i = 0
         while i < values.count {
-            let e = encoded[i]
-            match values[i] {
-                SqlValue.Null -> bind.addU32(0xFFFFFFFF, true)
-                else          -> {
-                    let b = e ?? parameterText(values[i]).bytes()
-                    bind.addU32(b.count, true)
-                    bind.addBytes(b)
-                }
+            if isBinary(values[i], p.kind(i)) {
+                binaries += 1
             }
+            i += 1
+        }
+        if binaries > 0 {
+            out.addU16(values.count, true)
+            i = 0
+            while i < values.count {
+                out.addU16(if isBinary(values[i], p.kind(i)) { 1 } else { 0 }, true)
+                i += 1
+            }
+        } else {
+            out.addU16(0, true)
+        }
+        out.addU16(values.count, true)
+        i = 0
+        while i < values.count {
+            parameter(out, values[i], p.kind(i))
             i += 1
         }
         // Result formats: binary for the columns read that way, once
         // the statement's columns are known.
-        let known: List<Int> = columnTypes.get(sqlText) ?? []
-        let formats: List<Int> = known.map { if binaryReadable(it) { 1 } else { 0 } }
-        if formats.contains(1) {
-            bind.addU16(formats.count, true)
-            for code in formats {
-                bind.addU16(code, true)
-            }
-        } else {
-            bind.addU16(0, true)
+        let formats = p.formats
+        out.addU16(formats.count, true)
+        for code in formats {
+            out.addU16(code, true)
         }
-        out.addBytes(frame(66, bind.toBytes()))
-        let execute = ByteBuffer()
-        cstr(execute, "")
-        execute.addU32(0, true)
-        out.addBytes(frame(69, execute.toBytes()))
-        return Queued(sqlText, statement, fresh, if formats.contains(1) { formats } else { [] })
+        sized(out, bind)
+        // Execute the portal without a name, with no limit of rows.
+        out.add(u8(69))
+        out.addU32(9, true)
+        out.add(u8(0))
+        out.addU32(0, true)
+        return Queued(p, formats)
     }
 
     // Listen to `channel`: `NOTIFY` on it reaches `notifications` and
@@ -691,44 +873,155 @@ fun notification(f: Fields): Notification {
 pub value Outcome(pub tag: String, pub rows: Rows) {
     // The rows it changed, from the tag.
     pub get changed: Int {
-        let parts = tag.split(" ")
-        if parts.count == 0 {
-            return 0
+        var from = tag.byteCount
+        while from > 0 and tag.__byte(from - 1) != 32 {
+            from -= 1
         }
-        return parts[parts.count - 1].toInt() ?? 0
+        return tag.__slice(from, tag.byteCount).toInt() ?? 0
+    }
+}
+
+// The messages `Sync` and `Flush`.
+const SYNC = 83
+const FLUSH = 72
+
+// What is written at once before the answers are read: less than the
+// system keeps for a connection whose reader is busy.
+const ROUND = 32768
+
+// Whether `statements` surely fit in what is written at once.
+fun small(statements: List<sql.Statement>): Bool {
+    var size = 0
+    for s in statements {
+        size += 64 + s.text.byteCount
+        for p in s.params {
+            size += match p {
+                SqlValue.Text(t) -> t.byteCount
+                SqlValue.Many(_) -> ROUND
+                else             -> 32
+            }
+        }
+    }
+    return size < ROUND
+}
+
+// A statement the server keeps prepared under `name`, with `count`
+// parameters. `key` is its text as the program wrote it, or as `numbered`
+// wrote it when that depends on the parameters.
+class Prepared(internal key: String, internal name: String, internal count: Int) {
+    // The types of its parameters and of its columns, and their names, once
+    // the server has described them.
+    internal var parameters: List<Int> = []
+    internal var types: List<Int> = []
+    internal var names: List<String> = []
+    // The format to ask for each column in, 1 for binary; none when all are
+    // text.
+    internal var formats: List<Int> = []
+    internal var ready = false
+
+    internal fun kind(i: Int): Int = if i < parameters.count { parameters[i] } else { 0 }
+
+    internal fun takes(f: Fields) {
+        let count = f.int16()
+        var all: List<Int> = []
+        for _ in 0..<count {
+            all.add(f.int32())
+        }
+        parameters = all
+    }
+
+    // The columns that `f` describes, or none.
+    internal fun gives(f: Fields?) {
+        ready = true
+        if f == null {
+            return
+        }
+        let count = f.int16()
+        var ts: List<Int> = []
+        var ns: List<String> = []
+        for _ in 0..<count {
+            ns.add(f.cstring())
+            f.int32()
+            f.int16()
+            ts.add(f.int32())
+            f.int16()
+            f.int32()
+            f.int16()
+        }
+        types = ts
+        names = ns
+        formats = if ts.any({ binaryReadable(it) }) { ts.map { if binaryReadable(it) { 1 } else { 0 } } } else { [] }
     }
 }
 
 // A statement written into a pipeline: what reading its answer needs.
-value Queued(sqlText: String, statement: String, fresh: Bool, formats: List<Int>)
+// `formats`: those its columns were asked for in.
+value Queued(of: Prepared, formats: List<Int>)
 
-// `v` in the binary format of the parameter type `oid` (bool, int2, int4,
-// int8, oid), or null to send it as text.
-fun binaryParameter(v: SqlValue, oid: Int): Bytes? {
-    let out = ByteBuffer()
+// The `DataRow` that `t` is at.
+fun row(t: Transport, q: Queued): List<SqlValue> {
+    let types = q.of.types
+    let count = t.buffer.readU16(t.at, true)
+    var at = t.at + 2
+    var cells: List<SqlValue> = []
+    var i = 0
+    while i < count {
+        let length = t.buffer.readI32(at, true)
+        at += 4
+        if length < 0 {
+            cells.add(SqlValue.Null)
+        } else {
+            let oid = if i < types.count { types[i] } else { 25 }
+            if i < q.formats.count and q.formats[i] == 1 {
+                cells.add(binary(t.buffer, at, length, oid))
+            } else {
+                cells.add(typed(t.buffer.slice(at, at + length).decodeUtf8() ?? "", oid))
+            }
+            at += length
+        }
+        i += 1
+    }
+    return cells
+}
+
+// Whether `v` is sent in the binary format of the parameter type `oid`
+// (bool, int2, int4, int8, oid), and not as text.
+fun isBinary(v: SqlValue, oid: Int): Bool = match v {
+    SqlValue.Integer(n) -> oid == 20 or (oid == 23 and n >= -2147483648 and n <= 2147483647) or (oid == 21 and n >= -32768 and n <= 32767) or (oid == 26 and n >= 0 and n <= 4294967295)
+    SqlValue.Boolean(_) -> oid == 16
+    else                -> false
+}
+
+// `v` with its length, in the binary format where `isBinary` says so.
+fun parameter(out: ByteBuffer, v: SqlValue, oid: Int) {
     match v {
-        SqlValue.Integer(n) -> {
-            if oid == 20 {
+        SqlValue.Null                           -> {
+            out.addU32(0xFFFFFFFF, true)
+            return
+        }
+        SqlValue.Integer(n) if isBinary(v, oid) -> {
+            let size = if oid == 20 { 8 } else if oid == 21 { 2 } else { 4 }
+            out.addU32(size, true)
+            if size == 8 {
                 out.addI64(n, true)
-            } else if oid == 23 and n >= -2147483648 and n <= 2147483647 {
-                out.addU32(n, true)
-            } else if oid == 21 and n >= -32768 and n <= 32767 {
-                out.addU16(n, true)
-            } else if oid == 26 and n >= 0 and n <= 4294967295 {
+            } else if size == 4 {
                 out.addU32(n, true)
             } else {
-                return null
+                out.addU16(n, true)
             }
+            return
         }
-        SqlValue.Boolean(b) -> {
-            if oid != 16 {
-                return null
-            }
+        SqlValue.Boolean(b) if oid == 16        -> {
+            out.addU32(1, true)
             out.add(u8(if b { 1 } else { 0 }))
+            return
         }
-        else -> return null
+        else                                    -> {
+        }
     }
-    return out.toBytes()
+    let text = parameterText(v)
+    out.addU32(text.byteCount, true)
+    out.addText(text)
 }
 
 fun quoteName(name: String): String = "\"${name.replace("\"", "\"\"")}\""
@@ -766,30 +1059,17 @@ fun typed(raw: String, oid: Int): SqlValue {
 fun binaryReadable(oid: Int): Bool =
     oid == 16 or oid == 20 or oid == 21 or oid == 23 or oid == 26 or oid == 700 or oid == 701
 
-// A column in the binary format as a value of its type.
-fun binary(b: Bytes, oid: Int): SqlValue {
-    if oid == 16 {
-        return SqlValue.Boolean(b.count > 0 and b.get(0) != u8(0))
-    }
-    if oid == 21 {
-        return SqlValue.Integer(b.readI16(0, true))
-    }
-    if oid == 23 {
-        return SqlValue.Integer(b.readI32(0, true))
-    }
-    if oid == 26 {
-        return SqlValue.Integer(b.readU32(0, true))
-    }
-    if oid == 20 {
-        return SqlValue.Integer(b.readI64(0, true))
-    }
-    if oid == 700 {
-        return SqlValue.Real(fromBits(b.readU32(0, true), 4))
-    }
-    if oid == 701 {
-        return SqlValue.Real(fromBits(b.readI64(0, true), 8))
-    }
-    return SqlValue.Text(b.decodeUtf8() ?? "")
+// The column at `at` in `b`, in the binary format, as a value of its type.
+// A type that is not read in that format has changed since it was asked for.
+fun binary(b: Bytes, at: Int, length: Int, oid: Int): SqlValue = match oid {
+    23   -> SqlValue.Integer(b.readI32(at, true))
+    20   -> SqlValue.Integer(b.readI64(at, true))
+    16   -> SqlValue.Boolean(b.get(at) != u8(0))
+    21   -> SqlValue.Integer(b.readI16(at, true))
+    26   -> SqlValue.Integer(b.readU32(at, true))
+    700  -> SqlValue.Real(fromBits(b.readU32(at, true), 4))
+    701  -> SqlValue.Real(fromBits(b.readI64(at, true), 8))
+    else -> SqlValue.Text(b.slice(at, at + length).decodeUtf8() ?? "")
 }
 
 // `text` with its `?` numbered `$1`, `$2`..., outside quotes, and the
@@ -1017,12 +1297,15 @@ fun applied(at: Config, dir: String): Result<Unit, DbError> {
     return Ok(())
 }
 
-// A statement for a pooled connection, and where its answer goes.
-value Job(statements: List<sql.Statement>, reply: Channel<Answer>)
+// A statement for a pooled connection, and where its answer goes. The
+// connection's own fiber gives back the place of a job that is `shared`.
+value Job(statements: List<sql.Statement>, reply: Channel<Answer>, shared: Bool = false)
 
 // What a statement on a pooled connection gave, whether the connection can
 // be used again, and whether a transaction is open on it.
-internal value Answer(internal out: Result<List<Outcome>, DbError>, internal alive: Bool, internal open: Bool)
+// `unsent`: the connection ended before the statement was sent, so that it
+// can be run on another.
+internal value Answer(internal out: Result<List<Outcome>, DbError>, internal alive: Bool, internal open: Bool, internal unsent: Bool = false)
 
 // An answer that did not come.
 fun lostAnswer(why: String): Answer = Answer(Err(driverError(why)), false, false)
@@ -1032,41 +1315,122 @@ fun lostAnswer(why: String): Answer = Answer(Err(driverError(why)), false, false
 const RESTED = 500ms
 
 // The connections of a pool, each run by a fiber of its own that takes
-// statements from its channel.
-shared class Slots(size: Int) {
+// statements from its channel. Up to `limit` statements share a connection;
+// a transaction has its own.
+shared class Slots(size: Int, limit: Int) {
     var idle: List<Int> = []
     var started = 0
     // When each connection was given back, and when one was last found
     // broken, on the clock that never goes back.
     var rested: Map<Int, Int> = Map()
     var broke = -1
+    // The statements each connection has now, and which of them are taken
+    // by one user alone.
+    var uses: List<Int> = []
+    var alone: List<Bool> = []
+    // Who waits: for a connection of their own (`asking`), or for one to
+    // share. While both do, they are served in turn; and while somebody
+    // waits for one of their own, no connection in use is given to another
+    // statement, so that one becomes free.
+    var asking = 0
+    var joining = 0
+    var shareNext = false
 
     // A connection's number, waiting until one is idle or can be started:
     // -1 to start one.
     internal fun take(): Int {
-        waitUntil { idle.count > 0 or started < size }
+        waitUntil { (idle.count > 0 or started < size) and (joining == 0 or not shareNext) }
+        shareNext = true
+        return first(true)
+    }
+
+    // `take` for a statement that shares its connection: when none is idle
+    // and no other can be started, the one with the fewest statements; -2
+    // when it has to wait.
+    internal fun tryJoin(): Int {
+        if asking > 0 {
+            return -2
+        }
+        if idle.count > 0 or started < size {
+            return first(false)
+        }
+        let n = least(uses, alone, limit)
+        if n < 0 {
+            return -2
+        }
+        uses[n] += 1
+        return n
+    }
+
+    internal fun join(): Int {
+        waitUntil { if asking == 0 { idle.count > 0 or started < size or least(uses, alone, limit) >= 0 } else { shareNext and (idle.count > 0 or started < size) } }
+        shareNext = false
+        if idle.count > 0 or started < size {
+            return first(false)
+        }
+        let n = least(uses, alone, limit)
+        uses[n] += 1
+        return n
+    }
+
+    internal fun waits(own: Int, shared: Int) {
+        asking += own
+        joining += shared
+    }
+
+    // Whether connection `n`, just taken to be shared, is first asked
+    // whether it still answers: until then it is not shared.
+    internal fun unsure(n: Int): Bool = alone[n]
+
+    // An idle connection, or the place of one to start. One that is to be
+    // asked whether it still answers is not shared before it does.
+    fun first(own: Bool): Int {
         if idle.count == 0 {
             started += 1
             return -1
         }
-        let n = idle[idle.count - 1]
-        idle = idle.take(idle.count - 1)
+        let n = idle.removeAt(idle.count - 1)
+        uses[n] = 1
+        alone[n] = own or isDoubtful(n)
         return n
     }
 
-    internal fun give(n: Int) {
-        rested[n] = __monotonicNanos()
-        idle.add(n)
+    // Connection `n` was started, or answers.
+    internal fun ready(n: Int, own: Bool) {
+        while uses.count <= n {
+            uses.add(0)
+            alone.add(true)
+        }
+        uses[n] = 1
+        alone[n] = own
+    }
+
+    // One user of connection `n` is done; when it was the last, the
+    // connection is idle, or, once `lost`, leaves its place to a new one.
+    internal fun give(n: Int, lost: Bool) {
+        uses[n] -= 1
+        if uses[n] > 0 {
+            return
+        }
+        alone[n] = true
+        if lost {
+            started -= 1
+        } else {
+            rested[n] = __monotonicNanos()
+            idle.add(n)
+        }
     }
 
     // Whether connection `n` may have been closed since it was last used:
     // it was idle for long, or another was found broken after that.
-    internal fun doubtful(n: Int): Bool {
+    internal fun doubtful(n: Int): Bool = isDoubtful(n)
+
+    fun isDoubtful(n: Int): Bool {
         let at = rested[n] ?? return false
         return at <= broke or __monotonicNanos() - at > RESTED.nanos
     }
 
-    // A connection is gone, and leaves its place to a new one.
+    // A connection that did not start leaves its place to a new one.
     internal fun lost() {
         started -= 1
     }
@@ -1078,6 +1442,21 @@ shared class Slots(size: Int) {
     internal fun count(): Int = started
 
     internal fun free(): Int = idle.count
+}
+
+// The connection with the fewest statements that takes one more, or -1.
+fun least(uses: List<Int>, alone: List<Bool>, limit: Int): Int {
+    var best = -1
+    var fewest = limit
+    var n = 0
+    while n < uses.count {
+        if uses[n] < fewest and uses[n] > 0 and not alone[n] {
+            best = n
+            fewest = uses[n]
+        }
+        n += 1
+    }
+    return best
 }
 
 // The job channels of the connections started, by number.
@@ -1095,6 +1474,10 @@ shared class Lines() {
         lost.add(n)
         lines[n].close()
     }
+
+    // Sends `job` to connection `n`, which has room for it; false when it
+    // is lost.
+    internal fun give(n: Int, job: Job): Bool = not lost.contains(n) and lines[n].trySend(job)
 
     internal fun add(line: Channel<Job>, session: Session): Int {
         lines.add(line)
@@ -1116,8 +1499,18 @@ shared class Lines() {
 // `NotSupported`) needs a second connection while that transaction keeps
 // its own: it waits for one no longer than `patience`, nor for a row that
 // transaction holds, and is then an error.
-pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Duration = PATIENCE) : Closeable {
-    let slots = Slots(size)
+//
+// With `pipelining` above 1, up to that many statements share a connection
+// when all are in use: those of several fibers leave in one write, each still
+// a transaction of its own, and nobody waits for a free connection. Fewer
+// connections then do the same work: as many as the server has cores, or
+// twice that, are enough for statements that take well under a millisecond.
+// Transactions, and statements that change the session or copy, have a
+// connection of their own as before. A statement behind a slow one on the
+// same connection waits for it, so leave it at 1 when some statements are
+// slow; and one whose caller is cancelled once it is sent runs to its end.
+pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Duration = PATIENCE, pub pipelining: Int = 1) : Closeable {
+    let slots = Slots(size, pipelining)
     let lines = Lines()
     let scope = TaskScope()
 
@@ -1148,10 +1541,57 @@ pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Dura
         return Err(driverError("unreachable"))
     }
 
+    // A connection for one statement that shares it.
+    fun joined(): Result<Int, DbError> {
+        while true {
+            var n = slots.tryJoin()
+            if n == -2 {
+                slots.waits(0, 1)
+                use waiting = Queueing(slots, 0, 1)
+                n = slots.join()
+            }
+            if n >= 0 and not slots.unsure(n) {
+                return Ok(n)
+            }
+            use taking = Taking(self, n)
+            let ready = if n < 0 { start(taking)? } else if answers(n) { n } else { -1 }
+            if ready >= 0 {
+                taking.over = true
+                slots.ready(ready, false)
+                return Ok(ready)
+            }
+        }
+        return Err(driverError("unreachable"))
+    }
+
+    // Runs `statements`, a transaction of their own, on a connection that
+    // others use at the same time.
+    internal fun shared(statements: List<sql.Statement>): Answer {
+        while true {
+            let n = match joined() {
+                Ok(n)  -> n
+                Err(e) -> return Answer(Err(e), false, false)
+            }
+            let reply = Channel<Answer>(capacity = 1)
+            use asked = Asked(reply)
+            if not lines.give(n, Job(statements, reply, true)) {
+                slots.give(n, true)
+                continue
+            }
+            let answer = reply.receive() ?? lostAnswer("the pool's connection stopped")
+            if not answer.unsent {
+                return answer
+            }
+        }
+        return lostAnswer("unreachable")
+    }
+
     // What `slots.take()` gives, or null once `limit` has passed. What it
     // gave is kept outside the wait, so that none is lost when both come
     // together.
     fun place(limit: Duration?): Int? {
+        slots.waits(1, 0)
+        use waiting = Queueing(slots, 1, 0)
         let d = limit ?? return slots.take()
         var got: Int? = null
         _ = timeout(d) { got = slots.take() }
@@ -1184,37 +1624,49 @@ pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Dura
     internal fun drop(n: Int) {
         if n >= 0 {
             lines.lose(n)
+            slots.give(n, true)
+        } else {
+            slots.lost()
         }
-        slots.lost()
     }
 
     fun start(taking: Taking): Result<Int, DbError> {
-        let line = Channel<Job>(capacity = 1)
+        // Room for a job that nobody waits for any more beside the others.
+        let line = Channel<Job>(capacity = 2 * pipelining)
         taking.line = line
-        let ready = Channel<Result<Session, DbError>>(capacity = 1)
+        let ready = Channel<Result<Int, DbError>>(capacity = 1)
         let settings = config
+        let most = pipelining
+        let places = slots
+        let all = lines
         scope.spawn {
             match Connection.open(settings) {
-                Ok(c)  -> {
-                    ready.send(Ok(c.session))
+                Ok(c) if most > 1 -> {
+                    let n = all.add(line, c.session)
+                    places.ready(n, true)
+                    ready.send(Ok(n))
+                    serve(c, n, line, most, places, all)
+                }
+                Ok(c)             -> {
+                    let n = all.add(line, c.session)
+                    places.ready(n, true)
+                    ready.send(Ok(n))
                     while true {
                         let job = line.receive() ?? break
                         let out = c.pipeline(job.statements)
-                        job.reply.send(Answer(out, c.isOpen, c.inTransaction))
-                        if not c.isOpen {
+                        // A primary that became a standby.
+                        let stale = settings.writable and (out.err()?.detail ?? "").contains("[25006]")
+                        job.reply.send(Answer(out, c.isOpen and not stale, c.inTransaction))
+                        if not c.isOpen or stale {
                             break
                         }
                     }
                     c.close()
                 }
-                Err(e) -> ready.send(Err(e))
+                Err(e)            -> ready.send(Err(e))
             }
         }
-        match ready.receive() {
-            Ok(s)  -> return Ok(lines.add(line, s))
-            Err(e) -> return Err(e)
-            null   -> return Err(driverError("the pool's connection did not start"))
-        }
+        return ready.receive() ?? Err(driverError("the pool's connection did not start"))
     }
 
     // Run `text` on connection `n`; `stops`: whether the server is asked to
@@ -1260,11 +1712,7 @@ pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Dura
 
     // A connection given up leaves its place to a new one.
     internal fun release(n: Int) {
-        if lines.isLost(n) {
-            slots.lost()
-        } else {
-            slots.give(n)
-        }
+        slots.give(n, lines.isLost(n))
     }
 
     // Close every connection.
@@ -1273,6 +1721,109 @@ pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Dura
             line.close()
         }
         scope.close()
+    }
+}
+
+// Runs the jobs of connection `n` whose users share it, as many in one
+// write as have come, until the pool closes `line` or the connection ends:
+// the jobs it has not sent then go back to be run on another.
+fun serve(c: Connection, n: Int, line: Channel<Job>, most: Int, places: Slots, all: Lines) {
+    let answer = { job: Job, a: Answer ->
+        // Its place first: who gets the answer may ask again at once.
+        if job.shared {
+            if not a.alive {
+                all.lose(n)
+                places.broken()
+            }
+            places.give(n, not a.alive)
+        }
+        _ = job.reply.trySend(a)
+    }
+    while c.isOpen {
+        var jobs = [line.receive() ?? break]
+        // The fibers that are ready may have one too, for the same write.
+        sleep(0s)
+        while jobs.count < most {
+            jobs.add(line.tryReceive() ?? break)
+        }
+        var at = 0
+        while at < jobs.count {
+            if c.isOpen {
+                at += c.together(jobs, at, answer)
+            } else {
+                answer(jobs[at], unsentAnswer())
+                at += 1
+            }
+        }
+    }
+    if not c.isOpen {
+        all.lose(n)
+        while true {
+            answer(line.receive() ?? break, unsentAnswer())
+        }
+    }
+    c.close()
+}
+
+fun unsentAnswer(): Answer = Answer(Err(driverError("the connection was lost")), false, false, true)
+
+// Whether a statement may share its connection: one that reads or changes
+// rows, and leaves the session and the transaction as they were.
+fun shares(text: String): Bool {
+    var from = 0
+    while from < text.byteCount and (text.__byte(from) <= 32 or text.__byte(from) == 40) {
+        from += 1
+    }
+    var until = from
+    while until < text.byteCount and (text.__byte(until) | 32) >= 97 and (text.__byte(until) | 32) <= 122 {
+        until += 1
+    }
+    return match until - from {
+        6 -> spells(text, from, "select") or spells(text, from, "insert") or spells(text, from, "update") or spells(text, from, "delete") or spells(text, from, "values")
+        5 -> spells(text, from, "merge") or spells(text, from, "table")
+        4 -> spells(text, from, "with")
+        _ -> false
+    }
+}
+
+// Whether the letters of `text` from the byte `from` on are those of
+// `word`, in small letters or capitals; it has as many.
+fun spells(text: String, from: Int, word: String): Bool {
+    var i = 0
+    while i < word.byteCount {
+        if (text.__byte(from + i) | 32) != word.__byte(i) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fun allShare(statements: List<sql.Statement>): Bool {
+    var seen = ""
+    for s in statements {
+        if s.text != seen {
+            seen = s.text
+            if not shares(seen) {
+                return false
+            }
+        }
+    }
+    return statements.count > 0
+}
+
+// The wait for a connection.
+class Queueing(slots: Slots, own: Int, shared: Int) : Closeable {
+    pub fun close() {
+        slots.waits(-own, -shared)
+    }
+}
+
+// The wait for the answer of a statement that shares its connection. When
+// the caller is cancelled, a statement not sent yet is not run.
+class Asked(reply: Channel<Answer>) : Closeable {
+    pub fun close() {
+        reply.close()
     }
 }
 
@@ -1387,10 +1938,16 @@ class PooledDriver(internal pool: Pool) : Driver {
     // for it alone. A statement that begins a transaction keeps its
     // connection until the one that ends it.
     fun send(text: String, params: List<SqlValue>): Result<Outcome, DbError> {
+        let h = held
+        if h == null and pool.pipelining > 1 and shares(text) {
+            let a = pool.shared([sql.Statement(text, params)])
+            open = false
+            alive = a.alive
+            return Ok((a.out?)[0])
+        }
         let word = text.trim().lower()
         let ends = word == "commit" or word == "rollback" or word == "end"
         let begins = word == "begin" or word.startsWith("begin ") or word.startsWith("start transaction")
-        let h = held
         if h == null and ends {
             return if word == "rollback" { Ok(Outcome("", Rows([], []))) } else { Err(driverError("`commit` with no transaction")) }
         }
@@ -1431,6 +1988,12 @@ class PooledDriver(internal pool: Pool) : Driver {
     // Every statement in one round trip, on the transaction's connection
     // or on one taken for them.
     override fun pipeline(statements: List<sql.Statement>): Result<List<sql.Done>, DbError> {
+        if held == null and pool.pipelining > 1 and allShare(statements) {
+            let a = pool.shared(statements)
+            open = false
+            alive = a.alive
+            return Ok((a.out?).map { sql.Done(it.changed, it.rows) })
+        }
         let n = held ?? pool.acquire()?
         use lease = Lease(self, n)
         let a = pool.runAll(n, statements, true)

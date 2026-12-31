@@ -1,0 +1,146 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `for (i, x) in xs.indexed()` goes over the elements themselves, with no
+// list of pairs (chapter 28.1): the elements `xs` had when the loop
+// started, whatever the loop does to it.
+
+class Box(pub var n: Int)
+
+value Point(pub x: Int, pub y: Int)
+
+fun made(n: Int): List<String> {
+    print("made")
+    var out: List<String> = []
+    for i in 0..<n {
+        out.add("element number $i")
+    }
+    return out
+}
+
+fun find(xs: List<String>, x: String): Int {
+    for (i, y) in xs.indexed() {
+        if x == y {
+            return i
+        }
+    }
+    return -1
+}
+
+fun last(xs: List<Box>): Box? {
+    var kept: Box? = null
+    for (i, b) in xs.indexed() {
+        if i % 2 == 0 {
+            kept = b
+        }
+    }
+    return kept
+}
+
+fun main() {
+    for (i, s) in made(3).indexed() {
+        print("$i $s")
+    }
+    print(find(made(5), "element number 3"))
+    // Changed while it is walked.
+    var xs = [1, 2, 3]
+    for (i, x) in xs.indexed() {
+        xs.add(x * 10)
+        xs[i] = 0
+    }
+    print(xs)
+    // `continue` and `break` keep the count right.
+    outer: for (i, x) in [5, 6, 7, 8, 9].indexed() {
+        if x == 6 {
+            continue
+        }
+        for (j, y) in [1, 2, 3].indexed() {
+            if y == 2 {
+                continue outer
+            }
+            print("$i $x $j $y")
+        }
+    }
+    for (i, _) in ["a", "b"].indexed() {
+        print(i)
+    }
+    for (_, x) in ["a", "b"].indexed() {
+        print(x)
+    }
+    for (i, (a, b)) in [("k", 1), ("l", 2)].indexed() {
+        print("$i $a $b")
+    }
+    for (i, Point(x, y)) in [Point(1, 2), Point(3, 4)].indexed() {
+        print(i + x * y)
+    }
+    for p in ["c", "d"].indexed() {
+        print("${p.0} ${p.1}")
+    }
+    for _ in ["c", "d"].indexed() {
+        print("turn")
+    }
+    let boxes = [Box(1), Box(2), Box(3), Box(4)]
+    for (i, b) in boxes.indexed() {
+        b.n += i
+    }
+    print("${last(boxes)?.n ?? 0} ${boxes[3].n}")
+    var later: List<() -> String> = []
+    for (i, s) in ["x", "y"].indexed() {
+        later.add({ -> "$i$s" })
+    }
+    for f in later {
+        print(f())
+    }
+    let empty: List<Point> = []
+    for (i, p) in empty.indexed() {
+        print(i + p.x)
+    }
+    // A pair with a name is read anywhere in the body, also after `let`s
+    // that look like the names of a pattern.
+    for p in ["e", "f", "g"].indexed() {
+        let i = p.0
+        print("$i ${p.1}")
+    }
+    for p in ["e", "f"].indexed() {
+        let x = p.1
+        print("$x $p")
+    }
+    for p in ["e", "f"].indexed() {
+        let i = p.0
+        let x = p.1
+        print("$i $x")
+    }
+    for p in ["e", "f"].indexed() {
+        let i = p.0
+        let x = p.1
+        later.add({ -> "$i $x ${p.0} ${p.1}" })
+    }
+    for p in [("k", 1), ("l", 2)].indexed() {
+        let k = p.1.0
+        print("${p.0} $k ${p.1.1}")
+    }
+    for p in ["e", "f"].indexed() {
+        let (i, x) = p
+        print("$i $x ${p.0 + i}")
+    }
+    for p in ["e", "f"].indexed() {
+        let i = p.0
+        if i > 0 {
+            print(p)
+        }
+    }
+    for p in ["e", "f", "g"].indexed() {
+        let i = p.0
+        for q in ["h", "i"].indexed() {
+            let j = q.0
+            print("$i $j ${p.1} ${q.1}")
+        }
+    }
+    for (n, f) in later.indexed() {
+        let i = n + 1
+        print("$i $n ${f()}")
+    }
+    for (i, x) in [4, 2, 0].indexed() {
+        print(i + 8 / x)
+    }
+}

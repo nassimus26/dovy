@@ -34,9 +34,11 @@ mod asm;
 mod dot;
 mod dwarf;
 mod explain;
+mod lent;
 mod profile;
 mod residue;
 mod wasm;
+mod wide;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -108,7 +110,12 @@ pub fn emit_ir_with(program: &Program, triple: &Triple, options: &Options) -> Re
     let mut m = Module::new(program, triple, options);
     m.globals();
     for (index, func) in program.functions.iter().enumerate() {
-        FnGen::run(&mut m, func, index as u32)?;
+        if m.twice(func, index) {
+            FnGen::run(&mut m, func, index as u32, Form::Base)?;
+            FnGen::run(&mut m, func, index as u32, Form::Wide)?;
+        } else {
+            FnGen::run(&mut m, func, index as u32, Form::Only)?;
+        }
     }
     if options.primary() {
         m.entry_points();
@@ -229,6 +236,42 @@ fn md_string(s: &str) -> String {
     out
 }
 
+/// The aggregates a function is given by address and reads where the caller
+/// has them, without a copy of its own: it writes nothing but its own
+/// locals, and never those, and calls nothing that could change the
+/// caller's. So reading one element of an `Array` reads only that.
+fn read_in_place(func: &Function) -> Vec<dovy_mir::LocalId> {
+    let mut kept: Vec<dovy_mir::LocalId> =
+        func.params.iter().copied().filter(|p| func.locals[p.0 as usize].is_agg()).collect();
+    if func.abi != Abi::Dovy || kept.is_empty() {
+        return Vec::new();
+    }
+    for s in func.blocks.iter().flat_map(|b| &b.stmts) {
+        match &s.kind {
+            Stmt::Assign(dst, _) | Stmt::Copy { dst, .. } => match dst.base {
+                Base::Local(l) => kept.retain(|k| *k != l),
+                Base::Deref(_) => return Vec::new(),
+            },
+            Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Retain), .. } => {}
+            Stmt::Call { .. } => return Vec::new(),
+        }
+    }
+    kept
+}
+
+/// The attributes of a call that a Dovy function makes to `symbol` of the C
+/// math library: its result depends on its arguments alone. LLVM may
+/// compute what is exact by itself, and leaves the others to the library,
+/// so that every build gives the same digits.
+fn math_call(symbol: &str) -> &'static str {
+    const EXACT: [&str; 6] = ["floor", "ceil", "round", "trunc", "fabs", "fma"];
+    if EXACT.contains(&symbol) || symbol.strip_suffix('f').is_some_and(|s| EXACT.contains(&s)) {
+        " #12"
+    } else {
+        " #13"
+    }
+}
+
 /// A float constant: LLVM takes the bits of the `double` holding it.
 fn float_const(v: f64) -> String {
     format!("0x{:016X}", v.to_bits())
@@ -345,6 +388,33 @@ struct Module<'p> {
     /// Whether to copy small functions of other parts for the inliner
     /// (a release build split across cores).
     copy_small: bool,
+    /// The parameters read where the caller has them ([`lent::params`]).
+    lent: Vec<Vec<bool>>,
+    /// The lambdas and functions the program makes values of, by the types
+    /// of what they take, their captures first, and of what they give.
+    values: HashMap<Signature, Vec<dovy_mir::FuncId>>,
+}
+
+/// What a function takes and gives.
+type Signature = (Vec<MTy>, Option<MTy>);
+
+/// The functions `program` makes values of, by signature: what a call
+/// through a function value can reach, but for those that other code made.
+fn function_values(program: &Program) -> HashMap<Signature, Vec<dovy_mir::FuncId>> {
+    let mut out: HashMap<Signature, Vec<dovy_mir::FuncId>> = HashMap::new();
+    for s in program.functions.iter().flat_map(|f| &f.blocks).flat_map(|b| &b.stmts) {
+        let Stmt::Assign(_, Rvalue::Use(Operand::Const(Const::FuncAddr(id)))) = &s.kind else { continue };
+        let f = program.function(*id);
+        if f.abi != Abi::Dovy {
+            continue;
+        }
+        let takes = f.params.iter().map(|p| f.locals[p.0 as usize]).collect();
+        let same = out.entry((takes, f.ret)).or_default();
+        if !same.contains(id) {
+            same.push(*id);
+        }
+    }
+    out
 }
 
 /// The thread's pool of small blocks, read from its thread-local slot on
@@ -354,6 +424,9 @@ struct Module<'p> {
 /// function, and a fiber may have moved to another thread since, after a
 /// call that parked it, and would push and pop on that thread's lists.
 const POOL_SLOT: &str = "call ptr asm sideeffect \"movq dovy_rt_pool_slot@GOTTPOFF(%rip), $0\\0Amovq %fs:($0), $0\", \"=r,~{dirflag},~{fpsr},~{flags}\"()";
+
+/// The runtime's flag that the program has one thread (`SOLO`), a byte.
+const SOLO_SYMBOL: &str = "dovy_rt_solo";
 
 impl<'p> Module<'p> {
     /// The function that allocates a block of a size class: the runtime's,
@@ -417,6 +490,129 @@ impl<'p> Module<'p> {
         name
     }
 
+    /// `dovy_rt_read_bytes` and `dovy_rt_add_bytes`, inline: a number of a
+    /// size known where it is read or written is one load or one store, its
+    /// bytes swapped for the big-endian ones. Any other size calls the
+    /// runtime.
+    fn number_bytes(&mut self, rt: RuntimeFn) -> &'static str {
+        for t in ["i16", "i32", "i64"] {
+            let swap = format!("@llvm.bswap.{t}");
+            self.declare(&swap, format!("declare {t} {swap}({t})"));
+        }
+        let read = rt == RuntimeFn::ReadBytes;
+        let name = if read { "@\"dovy.bytes.read\"" } else { "@\"dovy.bytes.add\"" };
+        let line = if read {
+            format!(
+                "define internal i64 {name}(ptr %b, i64 %at, i64 %size) #3 {{\n\
+                 entry:\n\
+                 \x20 %q = getelementptr i8, ptr %b, i64 32\n\
+                 \x20 %p = getelementptr i8, ptr %q, i64 %at\n\
+                 \x20 switch i64 %size, label %any [\n\
+                 \x20   i64 1, label %one\n\
+                 \x20   i64 2, label %little2\n\
+                 \x20   i64 -2, label %big2\n\
+                 \x20   i64 4, label %little4\n\
+                 \x20   i64 -4, label %big4\n\
+                 \x20   i64 8, label %little8\n\
+                 \x20   i64 -8, label %big8\n\
+                 \x20 ]\n\
+                 one:\n\
+                 \x20 %v1 = load i8, ptr %p, align 1\n\
+                 \x20 %w1 = zext i8 %v1 to i64\n\
+                 \x20 ret i64 %w1\n\
+                 little2:\n\
+                 \x20 %little2.v = load i16, ptr %p, align 1\n\
+                 \x20 %little2.w = zext i16 %little2.v to i64\n\
+                 \x20 ret i64 %little2.w\n\
+                 big2:\n\
+                 \x20 %big2.v = load i16, ptr %p, align 1\n\
+                 \x20 %big2.s = call i16 @llvm.bswap.i16(i16 %big2.v)\n\
+                 \x20 %big2.w = zext i16 %big2.s to i64\n\
+                 \x20 ret i64 %big2.w\n\
+                 little4:\n\
+                 \x20 %little4.v = load i32, ptr %p, align 1\n\
+                 \x20 %little4.w = zext i32 %little4.v to i64\n\
+                 \x20 ret i64 %little4.w\n\
+                 big4:\n\
+                 \x20 %big4.v = load i32, ptr %p, align 1\n\
+                 \x20 %big4.s = call i32 @llvm.bswap.i32(i32 %big4.v)\n\
+                 \x20 %big4.w = zext i32 %big4.s to i64\n\
+                 \x20 ret i64 %big4.w\n\
+                 little8:\n\
+                 \x20 %little8.v = load i64, ptr %p, align 1\n\
+                 \x20 ret i64 %little8.v\n\
+                 big8:\n\
+                 \x20 %big8.v = load i64, ptr %p, align 1\n\
+                 \x20 %big8.s = call i64 @llvm.bswap.i64(i64 %big8.v)\n\
+                 \x20 ret i64 %big8.s\n\
+                 any:\n\
+                 \x20 %r = call i64 @\"dovy_rt_read_bytes\"(ptr %b, i64 %at, i64 %size)\n\
+                 \x20 ret i64 %r\n\
+                 }}"
+            )
+        } else {
+            format!(
+                "define internal void {name}(ptr %b, i64 %v, i64 %size) #3 {{\n\
+                 entry:\n\
+                 \x20 %c = getelementptr i8, ptr %b, i64 16\n\
+                 \x20 %n = load i64, ptr %c, align 8\n\
+                 \x20 %q = getelementptr i8, ptr %b, i64 32\n\
+                 \x20 %p = getelementptr i8, ptr %q, i64 %n\n\
+                 \x20 switch i64 %size, label %any [\n\
+                 \x20   i64 2, label %little2\n\
+                 \x20   i64 -2, label %big2\n\
+                 \x20   i64 4, label %little4\n\
+                 \x20   i64 -4, label %big4\n\
+                 \x20   i64 8, label %little8\n\
+                 \x20   i64 -8, label %big8\n\
+                 \x20 ]\n\
+                 little2:\n\
+                 \x20 %little2.t = trunc i64 %v to i16\n\
+                 \x20 store i16 %little2.t, ptr %p, align 1\n\
+                 \x20 %little2.n = add i64 %n, 2\n\
+                 \x20 store i64 %little2.n, ptr %c, align 8\n\
+                 \x20 ret void\n\
+                 big2:\n\
+                 \x20 %big2.t = trunc i64 %v to i16\n\
+                 \x20 %big2.s = call i16 @llvm.bswap.i16(i16 %big2.t)\n\
+                 \x20 store i16 %big2.s, ptr %p, align 1\n\
+                 \x20 %big2.n = add i64 %n, 2\n\
+                 \x20 store i64 %big2.n, ptr %c, align 8\n\
+                 \x20 ret void\n\
+                 little4:\n\
+                 \x20 %little4.t = trunc i64 %v to i32\n\
+                 \x20 store i32 %little4.t, ptr %p, align 1\n\
+                 \x20 %little4.n = add i64 %n, 4\n\
+                 \x20 store i64 %little4.n, ptr %c, align 8\n\
+                 \x20 ret void\n\
+                 big4:\n\
+                 \x20 %big4.t = trunc i64 %v to i32\n\
+                 \x20 %big4.s = call i32 @llvm.bswap.i32(i32 %big4.t)\n\
+                 \x20 store i32 %big4.s, ptr %p, align 1\n\
+                 \x20 %big4.n = add i64 %n, 4\n\
+                 \x20 store i64 %big4.n, ptr %c, align 8\n\
+                 \x20 ret void\n\
+                 little8:\n\
+                 \x20 store i64 %v, ptr %p, align 1\n\
+                 \x20 %little8.n = add i64 %n, 8\n\
+                 \x20 store i64 %little8.n, ptr %c, align 8\n\
+                 \x20 ret void\n\
+                 big8:\n\
+                 \x20 %big8.s = call i64 @llvm.bswap.i64(i64 %v)\n\
+                 \x20 store i64 %big8.s, ptr %p, align 1\n\
+                 \x20 %big8.n = add i64 %n, 8\n\
+                 \x20 store i64 %big8.n, ptr %c, align 8\n\
+                 \x20 ret void\n\
+                 any:\n\
+                 \x20 call void @\"dovy_rt_add_bytes\"(ptr %b, i64 %v, i64 %size)\n\
+                 \x20 ret void\n\
+                 }}"
+            )
+        };
+        self.declare(name, line);
+        name
+    }
+
     fn new(program: &'p Program, triple: &Triple, options: &Options) -> Module<'p> {
         let mut m = Module {
             program,
@@ -451,6 +647,12 @@ impl<'p> Module<'p> {
             list_tags: ListTags::default(),
             part: options.part.as_ref().map(|p| (p.functions.clone(), p.index == 0)),
             copy_small: options.part.as_ref().is_some_and(|p| p.all_release),
+            // Another backend's functions copy what they are given.
+            lent: match &options.part {
+                Some(p) if !p.all_release => vec![Vec::new(); program.functions.len()],
+                _ => lent::params(program),
+            },
+            values: function_values(program),
         };
         m.no_file = m.md("!DIFile(filename: \"<generated>\", directory: \"\")".into());
         for f in &program.files {
@@ -551,6 +753,14 @@ impl<'p> Module<'p> {
     /// fast path takes 60 bytes of the flash at each place, and has to call
     /// functions there for the 64-bit count.
     fn counting(&mut self, rt: RuntimeFn) -> Option<&'static str> {
+        self.counting_as(rt, false)
+    }
+
+    /// [`Module::counting`], and with `own` the helper of a place that
+    /// seldom counts a block other threads may hold: without the test of
+    /// the runtime's flag ([`Module::solo`]), whose code in a loop over
+    /// objects costs more than the call it saves there.
+    fn counting_as(&mut self, rt: RuntimeFn, own: bool) -> Option<&'static str> {
         if self.small {
             return None;
         }
@@ -582,6 +792,60 @@ impl<'p> Module<'p> {
             );
             return Some(name);
         }
+        // The memory of a block whose drop function was called by another
+        // one, before its fields are released.
+        if rt == RuntimeFn::FreeEarly {
+            self.runtime("dovy_rt_free_class", &["ptr", "i64"], None, false);
+            let name = "@\"dovy.rc.free_early\"";
+            let push = self.push_dead();
+            self.declare(
+                name,
+                format!(
+                    "define internal void {name}(ptr %p, i64 %depth, i64 %class) #3 {{\n\
+                     entry:\n\
+                     \x20 %top = icmp eq i64 %depth, 0\n\
+                     \x20 br i1 %top, label %done, label %free\n\
+                     done:\n\
+                     \x20 ret void\n\
+                     free:\n\
+                     {push}\
+                     \x20 call void @\"dovy_rt_free_class\"(ptr %p, i64 %class)\n\
+                     \x20 ret void\n}}"
+                ),
+            );
+            return Some(name);
+        }
+        // A string: its block starts 16 bytes before its bytes, and it has
+        // none when it is empty (null) or kept in the word itself (the low
+        // bit set). Its block is counted as any block is, here, where each
+        // count of a string was a call.
+        if matches!(rt, RuntimeFn::RetainStr | RuntimeFn::ReleaseStr) {
+            let retain = rt == RuntimeFn::RetainStr;
+            let plain = if retain { RuntimeFn::Retain } else { RuntimeFn::Release };
+            self.runtime(plain.symbol(), &["ptr"], None, false);
+            let inner = self.counting(plain)?;
+            let name = if retain { "@\"dovy.rc.retain_str\"" } else { "@\"dovy.rc.release_str\"" };
+            self.declare(
+                name,
+                format!(
+                    "define internal void {name}(ptr %bytes) #3 {{\n\
+                     entry:\n\
+                     \x20 %a = ptrtoint ptr %bytes to i64\n\
+                     \x20 %low = and i64 %a, 1\n\
+                     \x20 %kept = icmp ne i64 %low, 0\n\
+                     \x20 %empty = icmp eq ptr %bytes, null\n\
+                     \x20 %none = or i1 %kept, %empty\n\
+                     \x20 br i1 %none, label %done, label %go\n\
+                     done:\n\
+                     \x20 ret void\n\
+                     go:\n\
+                     \x20 %p = getelementptr i8, ptr %bytes, i64 -16\n\
+                     \x20 call void {inner}(ptr %p)\n\
+                     \x20 ret void\n}}"
+                ),
+            );
+            return Some(name);
+        }
         // A field's instance of a class known exactly, released by a drop
         // function: with one plain reference and nothing else in its count
         // word, it dies here. Its fields are released by its class's own
@@ -594,29 +858,7 @@ impl<'p> Module<'p> {
             self.runtime("dovy_rt_free_class", &["ptr", "i64"], None, false);
             let inner = self.counting(RuntimeFn::ReleaseInto)?;
             let name = "@\"dovy.rc.release_exact\"";
-            // Where the thread's pool is at hand, the block goes back on
-            // its free list here.
-            let push = if self.pool_slot && !dovy_codegen::recorded_build() {
-                format!(
-                    "  %h = {POOL_SLOT}\n\
-                     \x20 %noh = icmp eq ptr %h, null\n\
-                     \x20 br i1 %noh, label %call, label %push\n\
-                     push:\n\
-                     \x20 %slot = getelementptr inbounds ptr, ptr %h, i64 %class\n\
-                     \x20 %head = load ptr, ptr %slot, align 8\n\
-                     \x20 store ptr %head, ptr %p, align 8\n\
-                     \x20 store ptr %p, ptr %slot, align 8\n\
-                     \x20 %fi = add i64 %class, 68\n\
-                     \x20 %fc = getelementptr inbounds i64, ptr %h, i64 %fi\n\
-                     \x20 %fn = load i64, ptr %fc, align 8\n\
-                     \x20 %fn1 = add i64 %fn, 1\n\
-                     \x20 store i64 %fn1, ptr %fc, align 8\n\
-                     \x20 ret void\n\
-                     call:\n"
-                )
-            } else {
-                String::new()
-            };
+            let push = self.push_dead();
             self.declare(
                 name,
                 format!(
@@ -638,7 +880,8 @@ impl<'p> Module<'p> {
                      fields:\n\
                      \x20 %d = add i64 %depth, 1\n\
                      \x20 call void %drop(ptr %p, ptr %list, i64 %d)\n\
-                     \x20 br label %free\n\
+                     \x20 %gone = icmp slt i64 %class, 0\n\
+                     \x20 br i1 %gone, label %done, label %free\n\
                      free:\n\
                      \x20 %sized = icmp ne i64 %class, 0\n\
                      \x20 br i1 %sized, label %pooled, label %any\n\
@@ -658,31 +901,51 @@ impl<'p> Module<'p> {
         }
         let (name, body) = match rt {
             RuntimeFn::Retain => (
-                "@\"dovy.rc.retain\"",
+                if own { "@\"dovy.rc.retain_own\"" } else { "@\"dovy.rc.retain\"" },
+                // Neither IMMORTAL nor ATOMIC; the colour goes, as the block
+                // is in use again.
                 "  %c = load atomic i64, ptr %p monotonic, align 8\n\
-                 \x20 %hi = lshr i64 %c, 59\n\
+                 \x20 %hi = and i64 %c, -8646911284551352320\n\
                  \x20 %s = and i64 %c, 4294967295\n\
                  \x20 %plain = icmp eq i64 %hi, 0\n\
                  \x20 %alive = icmp ne i64 %s, 0\n\
                  \x20 %ok = and i1 %plain, %alive\n\
-                 \x20 br i1 %ok, label %fast, label %slow, !prof !LIKELY\n\
+                 \x20 br i1 %ok, label %fast, label %RETAIN_SHARED, !prof !LIKELY\n\
                  fast:\n\
-                 \x20 %n = add i64 %c, 1\n\
+                 \x20 %b = and i64 %c, -3458764513820540929\n\
+                 \x20 %n = add i64 %b, 1\n\
                  \x20 store atomic i64 %n, ptr %p monotonic, align 8\n\
                  \x20 ret void\n\
                  slow:\n\
                  \x20 call void @\"dovy_rt_retain\"(ptr %p)\n\
                  \x20 ret void\n",
             ),
+            // A block that can be in a cycle waits for the collector from its
+            // first release on (BUFFERED, 8 in `hi`): in use again or already
+            // a candidate (14), it only has to be made one.
             RuntimeFn::Release | RuntimeFn::ReleaseInto => (
-                if rt == RuntimeFn::Release { "@\"dovy.rc.release\"" } else { "@\"dovy.rc.release_into\"" },
+                match (rt == RuntimeFn::Release, own) {
+                    (true, false) => "@\"dovy.rc.release\"",
+                    (true, true) => "@\"dovy.rc.release_own\"",
+                    (false, false) => "@\"dovy.rc.release_into\"",
+                    (false, true) => "@\"dovy.rc.release_into_own\"",
+                },
                 "  %c = load atomic i64, ptr %p monotonic, align 8\n\
                  \x20 %hi = lshr i64 %c, 59\n\
                  \x20 %s = and i64 %c, 4294967295\n\
-                 \x20 %plain = icmp eq i64 %hi, 0\n\
                  \x20 %more = icmp ugt i64 %s, 1\n\
-                 \x20 %ok = and i1 %plain, %more\n\
-                 \x20 br i1 %ok, label %info, label %slow, !prof !LIKELY\n\
+                 \x20 br i1 %more, label %kept, label %slow, !prof !LIKELY\n\
+                 kept:\n\
+                 \x20 switch i64 %hi, label %slow [\n\
+                 \x20   i64 0, label %info\n\
+                 \x20   i64 8, label %waits\n\
+                 \x20   i64 14, label %waits\n\
+                 RELEASE_SHARED\x20 ]\n\
+                 waits:\n\
+                 \x20 %w = sub i64 %c, 1\n\
+                 \x20 %cand = or i64 %w, 3458764513820540928\n\
+                 \x20 store atomic i64 %cand, ptr %p monotonic, align 8\n\
+                 \x20 ret void\n\
                  info:\n\
                  \x20 %ip = getelementptr i8, ptr %p, i64 8\n\
                  \x20 %i = load ptr, ptr %ip, align 8\n\
@@ -709,6 +972,9 @@ impl<'p> Module<'p> {
         } else {
             ("ptr %p", "call void @\"dovy_rt_release\"(ptr %p)")
         };
+        let body =
+            if own { body.replace("RETAIN_SHARED", "slow").replace("RELEASE_SHARED", "") } else { self.solo(body) };
+        let body = body.replace("!LIKELY", &format!("!{}", self.likely)).replace("SLOW", slow);
         self.declare(
             name,
             format!(
@@ -718,11 +984,259 @@ impl<'p> Module<'p> {
                  \x20 br i1 %null, label %done, label %load\n\
                  done:\n\
                  \x20 ret void\n\
-                 load:\n{}}}",
-                body.replace("!LIKELY", &format!("!{}", self.likely)).replace("SLOW", slow)
+                 load:\n{body}}}"
             ),
         );
         Some(name)
+    }
+
+    /// Where the thread's pool is at hand: the dead block `%p` of the size
+    /// class `%class` put back on its free list, and the function left. What
+    /// follows is for a thread that has none.
+    fn push_dead(&self) -> String {
+        if !self.pool_slot || dovy_codegen::recorded_build() {
+            return String::new();
+        }
+        format!(
+            "  %h = {POOL_SLOT}\n\
+             \x20 %noh = icmp eq ptr %h, null\n\
+             \x20 br i1 %noh, label %call, label %push\n\
+             push:\n\
+             \x20 %slot = getelementptr inbounds ptr, ptr %h, i64 %class\n\
+             \x20 %head = load ptr, ptr %slot, align 8\n\
+             \x20 store ptr %head, ptr %p, align 8\n\
+             \x20 store ptr %p, ptr %slot, align 8\n\
+             \x20 %fi = add i64 %class, 68\n\
+             \x20 %fc = getelementptr inbounds i64, ptr %h, i64 %fi\n\
+             \x20 %fn = load i64, ptr %fc, align 8\n\
+             \x20 %fn1 = add i64 %fn, 1\n\
+             \x20 store i64 %fn1, ptr %fc, align 8\n\
+             \x20 ret void\n\
+             call:\n"
+        )
+    }
+
+    /// `AppendText` with the list's block given and taken back: a list
+    /// variable whose own address goes nowhere stays in a register. A text
+    /// held in its own word (2.3), which most of what a program puts
+    /// between two numbers is, is one store when the list has room for it:
+    /// the bytes after its last go where nothing is yet.
+    fn appending(&mut self, rt: RuntimeFn) -> Option<&'static str> {
+        if rt != RuntimeFn::AppendText || dovy_codegen::recorded_build() {
+            return None;
+        }
+        self.runtime("dovy_rt_append_text_to", &["ptr", "ptr", "i64", "i64"], Some("ptr"), false);
+        let name = "@\"dovy.list.append_text\"";
+        let ListTags { slot, count, len, room, .. } = self.list_tags;
+        // STRONG | WEAK | IMMORTAL | BUFFERED of the runtime's count word.
+        let mask: i64 = -4035225266123964417;
+        self.declare(
+            name,
+            format!(
+                "define internal void {name}(ptr %slot, ptr %s, i64 %from, i64 %until) #3 {{\n\
+                 entry:\n\
+                 \x20 %old = load ptr, ptr %slot, align 8, !tbaa !{slot}\n\
+                 \x20 %null = icmp eq ptr %old, null\n\
+                 \x20 br i1 %null, label %slow, label %short\n\
+                 short:\n\
+                 \x20 %word = load i64, ptr %s, align 8\n\
+                 \x20 %low = and i64 %word, 1\n\
+                 \x20 %inline = icmp ne i64 %low, 0\n\
+                 \x20 br i1 %inline, label %head, label %slow\n\
+                 head:\n\
+                 \x20 %c = load atomic i64, ptr %old monotonic, align 8, !tbaa !{count}\n\
+                 \x20 %m = and i64 %c, {mask}\n\
+                 \x20 %unique = icmp eq i64 %m, 1\n\
+                 \x20 %lp = getelementptr i8, ptr %old, i64 16\n\
+                 \x20 %len = load i64, ptr %lp, align 8, !tbaa !{len}\n\
+                 \x20 %cp = getelementptr i8, ptr %old, i64 24\n\
+                 \x20 %cap = load i64, ptr %cp, align 8, !tbaa !{room}\n\
+                 \x20 %free = sub i64 %cap, %len\n\
+                 \x20 %room = icmp uge i64 %free, 8\n\
+                 \x20 %n = sub i64 %until, %from\n\
+                 \x20 %part = icmp ult i64 %n, 8\n\
+                 \x20 %fits = and i1 %room, %part\n\
+                 \x20 %ok = and i1 %unique, %fits\n\
+                 \x20 br i1 %ok, label %fast, label %slow, !prof !{}\n\
+                 fast:\n\
+                 \x20 %bytes = lshr i64 %word, 8\n\
+                 \x20 %bits = shl i64 %from, 3\n\
+                 \x20 %text = lshr i64 %bytes, %bits\n\
+                 \x20 %start = getelementptr i8, ptr %old, i64 32\n\
+                 \x20 %to = getelementptr i8, ptr %start, i64 %len\n\
+                 \x20 store i64 %text, ptr %to, align 1\n\
+                 \x20 %now = add i64 %len, %n\n\
+                 \x20 store i64 %now, ptr %lp, align 8, !tbaa !{len}\n\
+                 \x20 ret void\n\
+                 slow:\n\
+                 \x20 %new = call ptr @\"dovy_rt_append_text_to\"(ptr %old, ptr %s, i64 %from, i64 %until)\n\
+                 \x20 store ptr %new, ptr %slot, align 8, !tbaa !{slot}\n\
+                 \x20 ret void\n\
+                 }}",
+                self.likely
+            ),
+        );
+        Some(name)
+    }
+
+    /// `ReadBytes` and `AddBytes`, where the block is read and written: a
+    /// size known here, as nearly every one is, leaves one load or store.
+    fn in_bytes(&mut self, rt: RuntimeFn) -> Option<&'static str> {
+        if !matches!(rt, RuntimeFn::ReadBytes | RuntimeFn::AddBytes) {
+            return None;
+        }
+        for t in ["i16", "i32", "i64"] {
+            let name = format!("@llvm.bswap.{t}");
+            self.declare(&name, format!("declare {t} {name}({t})"));
+        }
+        if rt == RuntimeFn::ReadBytes {
+            self.runtime("dovy_rt_read_bytes", &["ptr", "i64", "i64"], Some("i64"), false);
+            let name = "@\"dovy.list.read_bytes\"";
+            self.declare(
+                name,
+                format!(
+                "define internal i64 {name}(ptr %block, i64 %at, i64 %size) #3 {{\n\
+                 entry:\n\
+                 \x20 %data = getelementptr i8, ptr %block, i64 32\n\
+                 \x20 %p = getelementptr i8, ptr %data, i64 %at\n\
+                 \x20 switch i64 %size, label %other [ i64 1, label %one i64 -1, label %one i64 2, label %two i64 -2, label %two.big i64 4, label %four i64 -4, label %four.big i64 8, label %eight i64 -8, label %eight.big ]\n\
+                 one:\n\
+                 \x20 %v1 = load i8, ptr %p, align 1\n\
+                 \x20 %w1 = zext i8 %v1 to i64\n\
+                 \x20 ret i64 %w1\n\
+                 two:\n\
+                 \x20 %v2 = load i16, ptr %p, align 1\n\
+                 \x20 %w2 = zext i16 %v2 to i64\n\
+                 \x20 ret i64 %w2\n\
+                 two.big:\n\
+                 \x20 %b2 = load i16, ptr %p, align 1\n\
+                 \x20 %s2 = call i16 @llvm.bswap.i16(i16 %b2)\n\
+                 \x20 %x2 = zext i16 %s2 to i64\n\
+                 \x20 ret i64 %x2\n\
+                 four:\n\
+                 \x20 %v4 = load i32, ptr %p, align 1\n\
+                 \x20 %w4 = zext i32 %v4 to i64\n\
+                 \x20 ret i64 %w4\n\
+                 four.big:\n\
+                 \x20 %b4 = load i32, ptr %p, align 1\n\
+                 \x20 %s4 = call i32 @llvm.bswap.i32(i32 %b4)\n\
+                 \x20 %x4 = zext i32 %s4 to i64\n\
+                 \x20 ret i64 %x4\n\
+                 eight:\n\
+                 \x20 %v8 = load i64, ptr %p, align 1\n\
+                 \x20 ret i64 %v8\n\
+                 eight.big:\n\
+                 \x20 %b8 = load i64, ptr %p, align 1\n\
+                 \x20 %s8 = call i64 @llvm.bswap.i64(i64 %b8)\n\
+                 \x20 ret i64 %s8\n\
+                 other:\n\
+                 \x20 %r = call i64 @\"dovy_rt_read_bytes\"(ptr %block, i64 %at, i64 %size)\n\
+                 \x20 ret i64 %r\n\
+                 }}"
+                ),
+            );
+            return Some(name);
+        }
+        self.runtime("dovy_rt_add_bytes", &["ptr", "i64", "i64"], None, false);
+        let name = "@\"dovy.list.add_bytes\"";
+        let len = self.list_tags.len;
+        self.declare(
+            name,
+            format!(
+                "define internal void {name}(ptr %block, i64 %v, i64 %size) #3 {{\n\
+                 entry:\n\
+                 \x20 %lp = getelementptr i8, ptr %block, i64 16\n\
+                 \x20 %n = load i64, ptr %lp, align 8, !tbaa !{len}\n\
+                 \x20 %data = getelementptr i8, ptr %block, i64 32\n\
+                 \x20 %p = getelementptr i8, ptr %data, i64 %n\n\
+                 \x20 switch i64 %size, label %other [ i64 1, label %one i64 -1, label %one i64 2, label %two i64 -2, label %two.big i64 4, label %four i64 -4, label %four.big i64 8, label %eight i64 -8, label %eight.big ]\n\
+                 one:\n\
+                 \x20 %v1 = trunc i64 %v to i8\n\
+                 \x20 store i8 %v1, ptr %p, align 1\n\
+                 \x20 br label %done\n\
+                 two:\n\
+                 \x20 %v2 = trunc i64 %v to i16\n\
+                 \x20 store i16 %v2, ptr %p, align 1\n\
+                 \x20 br label %done\n\
+                 two.big:\n\
+                 \x20 %b2 = trunc i64 %v to i16\n\
+                 \x20 %s2 = call i16 @llvm.bswap.i16(i16 %b2)\n\
+                 \x20 store i16 %s2, ptr %p, align 1\n\
+                 \x20 br label %done\n\
+                 four:\n\
+                 \x20 %v4 = trunc i64 %v to i32\n\
+                 \x20 store i32 %v4, ptr %p, align 1\n\
+                 \x20 br label %done\n\
+                 four.big:\n\
+                 \x20 %b4 = trunc i64 %v to i32\n\
+                 \x20 %s4 = call i32 @llvm.bswap.i32(i32 %b4)\n\
+                 \x20 store i32 %s4, ptr %p, align 1\n\
+                 \x20 br label %done\n\
+                 eight:\n\
+                 \x20 store i64 %v, ptr %p, align 1\n\
+                 \x20 br label %done\n\
+                 eight.big:\n\
+                 \x20 %s8 = call i64 @llvm.bswap.i64(i64 %v)\n\
+                 \x20 store i64 %s8, ptr %p, align 1\n\
+                 \x20 br label %done\n\
+                 done:\n\
+                 \x20 %k = phi i64 [ 1, %one ], [ 2, %two ], [ 2, %two.big ], [ 4, %four ], [ 4, %four.big ], [ 8, %eight ], [ 8, %eight.big ]\n\
+                 \x20 %m = add i64 %n, %k\n\
+                 \x20 store i64 %m, ptr %lp, align 8, !tbaa !{len}\n\
+                 \x20 ret void\n\
+                 other:\n\
+                 \x20 call void @\"dovy_rt_add_bytes\"(ptr %block, i64 %v, i64 %size)\n\
+                 \x20 ret void\n\
+                 }}"
+            ),
+        );
+        Some(name)
+    }
+
+    /// The counts of a block that fibers on other threads may hold (a
+    /// string, a list of shareable elements) change as plain words while
+    /// the program has one thread (chapter 10.4). The helpers take such a
+    /// block too, after reading the runtime's flag: without it every count
+    /// of a list or a string was a call. Of the bits above the counts, such
+    /// a block has only the lowest set, and keeps it: a second thread may
+    /// start later. The flag is cleared before one does, by a call, and
+    /// never set again; it is read as an atomic, so that LLVM reads it at
+    /// each count.
+    ///
+    /// Not in a program built for a recorded run, whose runtime puts what
+    /// fibers do to such counts in order, and not on a page or a board,
+    /// whose runtime has no such flag.
+    fn solo(&mut self, body: &str) -> String {
+        if is_wasm(&self.triple) || is_board(&self.triple) || dovy_codegen::recorded_build() {
+            return body.replace("RETAIN_SHARED", "slow").replace("RELEASE_SHARED", "");
+        }
+        self.declare(SOLO_SYMBOL, format!("@{SOLO_SYMBOL} = external global i8"));
+        let read = |then: &str| {
+            format!(
+                "solo:\n\
+                 \x20 %sv = load atomic i8, ptr @{SOLO_SYMBOL} monotonic, align 1\n\
+                 \x20 %single = icmp ne i8 %sv, 0\n\
+                 \x20 br i1 %single, label %{then}, label %slow, !prof !LIKELY\n"
+            )
+        };
+        if body.contains("RETAIN_SHARED") {
+            let shared = format!(
+                "shared:\n\
+                 \x20 %only = icmp eq i64 %hi, 576460752303423488\n\
+                 \x20 %both = and i1 %only, %alive\n\
+                 \x20 br i1 %both, label %solo, label %slow\n\
+                 {}\
+                 marked:\n\
+                 \x20 %m = add i64 %c, 1\n\
+                 \x20 store atomic i64 %m, ptr %p monotonic, align 8\n\
+                 \x20 ret void\n",
+                read("marked")
+            );
+            body.replace("RETAIN_SHARED", "shared").replace("slow:\n", &format!("{shared}slow:\n"))
+        } else {
+            body.replace("RELEASE_SHARED", "    i64 1, label %solo\n")
+                .replace("info:\n", &format!("{}info:\n", read("info")))
+        }
     }
 
     /// The inline fast path of `ListReserve`, defined in the module on
@@ -805,6 +1319,25 @@ impl<'p> Module<'p> {
         }
     }
 
+    /// The parameters that `func` reads where the caller has them.
+    fn in_place(&self, func: &Function, index: u32) -> Vec<dovy_mir::LocalId> {
+        let read = read_in_place(func);
+        if !read.is_empty() {
+            return read;
+        }
+        let lent = func.params.iter().zip(&self.lent[index as usize]).filter(|(_, lent)| **lent).map(|(p, _)| *p);
+        let short = |p: &dovy_mir::LocalId| match func.locals[p.0 as usize] {
+            MTy::Agg(l) => self.program.layout(l).size <= lent::SHORT && self.program.layout(l).refs.is_empty(),
+            _ => false,
+        };
+        let mut lent: Vec<_> = lent.collect();
+        if lent.iter().any(short) {
+            let looped = lent::looped(func);
+            lent.retain(|p| !short(p) || !looped[p.0 as usize]);
+        }
+        lent
+    }
+
     /// Whether this object defines the shared data, and with what linkage.
     fn shared_linkage(&self) -> Option<&'static str> {
         match &self.part {
@@ -838,6 +1371,54 @@ impl<'p> Module<'p> {
                 func.blocks.iter().map(|b| b.stmts.len() + 1).sum::<usize>() <= COPY_LIMIT
             }
         }
+    }
+
+    /// Whether `func` is compiled twice (see [`wide`]): in a build for any
+    /// x86-64 processor, where a loop gains from wider vectors.
+    fn twice(&self, func: &Function, index: usize) -> bool {
+        self.triple.architecture == target_lexicon::Architecture::X86_64
+            && self.cpu.is_none()
+            && !self.small
+            && func.abi == Abi::Dovy
+            && matches!(func.inline, dovy_mir::Inline::Default | dovy_mir::Inline::Lambda)
+            && func.idiom.is_none()
+            && self.is_export(index).is_none()
+            && self.part.as_ref().is_none_or(|(fs, _)| fs[index])
+            && wide::worth(func, |f| {
+                let f = self.program.function(f);
+                if self.dot_wide(f) {
+                    wide::Called { vectors: true, ..wide::Called::default() }
+                } else if wide::placed(f) {
+                    wide::called(f)
+                } else {
+                    wide::Called::default()
+                }
+            })
+    }
+
+    /// The bytes `dotAccumulate` (27.5) takes at once when `func` is it.
+    /// In memory, the lanes are side by side: three parameters and a
+    /// result of the same size, four bytes a lane.
+    fn dot_bytes(&self, func: &Function) -> Option<u32> {
+        if func.idiom != Some(dovy_mir::Idiom::DotAccumulate) || func.abi != Abi::Dovy {
+            return None;
+        }
+        let size = |t: MTy| t.is_agg().then(|| self.program.size_of(t));
+        let [acc, a, b] = func.params.as_slice() else { return None };
+        let bytes = size(func.locals[acc.0 as usize])?;
+        let same = size(func.locals[a.0 as usize]) == Some(bytes)
+            && size(func.locals[b.0 as usize]) == Some(bytes)
+            && func.ret.and_then(size) == Some(bytes);
+        (same && bytes.is_power_of_two() && (4..=256).contains(&bytes)).then_some(bytes)
+    }
+
+    /// Whether `func` is `dotAccumulate` with a second form for AVX2, which
+    /// the second code of a function compiled twice calls.
+    fn dot_wide(&self, func: &Function) -> bool {
+        self.triple.architecture == target_lexicon::Architecture::X86_64
+            && self.cpu.is_none()
+            && !self.small
+            && self.dot_bytes(func).is_some_and(|bytes| bytes >= 32)
     }
 
     fn is_export(&self, index: usize) -> Option<&dovy_mir::Export> {
@@ -1115,7 +1696,14 @@ impl<'p> Module<'p> {
         let _ = writeln!(out, "attributes #4 = {{ alwaysinline {base} }}");
         let _ = writeln!(out, "attributes #5 = {{ noinline {base} }}");
         let _ = writeln!(out, "attributes #6 = {{ cold noinline {base} }}");
-        out += "attributes #7 = { noreturn }\n\n";
+        out += "attributes #7 = { noreturn }\n";
+        // The second code of a function compiled twice.
+        let _ = writeln!(out, "attributes #10 = {{ noinline {base} \"target-features\"=\"{}\" }}", wide::FEATURES);
+        // What it calls that has a form for the same processor.
+        let _ = writeln!(out, "attributes #11 = {{ {base} \"target-features\"=\"{}\" }}", wide::FEATURES);
+        // A call of the C math library ([`math_call`]).
+        out += "attributes #12 = { nounwind readnone willreturn }\n";
+        out += "attributes #13 = { nobuiltin nounwind readnone willreturn }\n\n";
         let _ = writeln!(out, "!llvm.dbg.cu = !{{!{}}}", self.unit);
         let dwarf = if self.darwin { 4 } else { 5 };
         let flags = self.meta.len();
@@ -1155,6 +1743,15 @@ impl V {
     }
 }
 
+/// Which code of a function is written: the only one, or one of the two of
+/// a function compiled twice (see [`wide`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Only,
+    Base,
+    Wide,
+}
+
 struct FnGen<'m, 'p> {
     m: &'m mut Module<'p>,
     func: &'p Function,
@@ -1182,6 +1779,51 @@ struct FnGen<'m, 'p> {
     exits: Vec<(String, String, String)>,
     /// `Int` locals that are never negative ([`non_negative`]).
     non_negative: Vec<bool>,
+    /// Pointers into a value that lies in a list or that the caller holds
+    /// ([`into_values`]).
+    into_values: Vec<bool>,
+    /// While a call that no function known here answers is written: what it
+    /// is given in memory, and its result, are copies in slots of their own.
+    apart: bool,
+    /// The locals nothing else changes ([`lent::own`]).
+    own: Vec<bool>,
+    /// Those slots, and where they go in `out`: after the locals'.
+    spare: Vec<String>,
+    slots_end: usize,
+    form: Form,
+    /// Whether the counts of the block being generated are calls, not
+    /// written in place ([`wide::seldom`]).
+    counts_called: bool,
+}
+
+/// Which pointer locals of `func` hold an address computed once from a list
+/// and an index, or are parameters with the address of the caller's value.
+/// A number read or written through one, past the head of the list, is never
+/// a list's count of users, length or room, nor a variable that holds a
+/// list, so a store to it leaves those in registers.
+fn into_values(func: &Function) -> Vec<bool> {
+    let mut out = vec![false; func.locals.len()];
+    let mut seen = vec![false; func.locals.len()];
+    for p in &func.params {
+        seen[p.0 as usize] = true;
+    }
+    for s in func.blocks.iter().flat_map(|b| &b.stmts) {
+        let (dst, address) = match &s.kind {
+            Stmt::Assign(dst, rv) => (dst, matches!(rv, Rvalue::Offset(..))),
+            Stmt::Copy { dst, .. } => (dst, false),
+            Stmt::Call { dest: Some(dst), .. } => (dst, false),
+            Stmt::Call { dest: None, .. } => continue,
+        };
+        if let Base::Local(l) = dst.base {
+            let l = l.0 as usize;
+            out[l] = address && !seen[l];
+            seen[l] = true;
+        }
+    }
+    for l in func.by_ref.keys() {
+        out[l.0 as usize] = true;
+    }
+    out
 }
 
 /// Which `Int` locals of `func` are never negative: every value they are
@@ -1291,7 +1933,7 @@ fn non_negative(func: &Function) -> Vec<bool> {
 }
 
 impl<'m, 'p> FnGen<'m, 'p> {
-    fn run(m: &'m mut Module<'p>, func: &'p Function, index: u32) -> Result<(), Error> {
+    fn run(m: &'m mut Module<'p>, func: &'p Function, index: u32, form: Form) -> Result<(), Error> {
         let held = m.part.as_ref().is_none_or(|(fs, _)| fs[index as usize]) || m.copies(func, index);
         let sp = if held { m.subprogram(func) } else { 0 };
         let dbg = if held { m.loc(sp, func.loc.line, func.loc.col) } else { 0 };
@@ -1310,9 +1952,20 @@ impl<'m, 'p> FnGen<'m, 'p> {
             cur: String::new(),
             exits: Vec::new(),
             non_negative: non_negative(func),
+            into_values: into_values(func),
+            apart: false,
+            own: lent::own(func),
+            spare: Vec::new(),
+            slots_end: 0,
+            form,
+            counts_called: false,
         };
         g.body()?;
-        let text = std::mem::take(&mut g.out);
+        let mut text = std::mem::take(&mut g.out);
+        if !g.spare.is_empty() {
+            let lines: String = g.spare.iter().map(|s| format!("  {s}\n")).collect();
+            text.insert_str(g.slots_end, &lines);
+        }
         g.m.code += &text;
         Ok(())
     }
@@ -1386,24 +2039,10 @@ impl<'m, 'p> FnGen<'m, 'p> {
     /// has not the shape expected.
     fn dot_accumulate(&mut self, linkage: &str, ret_text: &str) -> Option<String> {
         let func = self.func;
-        if func.idiom != Some(dovy_mir::Idiom::DotAccumulate) || func.abi != Abi::Dovy || self.c_plan.is_some() {
+        if self.c_plan.is_some() || ret_text != "ptr" {
             return None;
         }
-        // In memory, the lanes side by side: three parameters and a result
-        // of the same size, four bytes a lane.
-        let size = |t: MTy| t.is_agg().then(|| self.m.program.size_of(t));
-        let [acc, a, b] = func.params.as_slice() else { return None };
-        let bytes = size(func.locals[acc.0 as usize])?;
-        if size(func.locals[a.0 as usize]) != Some(bytes)
-            || size(func.locals[b.0 as usize]) != Some(bytes)
-            || func.ret.and_then(size) != Some(bytes)
-            || ret_text != "ptr"
-            || !bytes.is_power_of_two()
-            || !(4..=256).contains(&bytes)
-        {
-            return None;
-        }
-        let n = bytes / 4;
+        let n = self.m.dot_bytes(func)? / 4;
         let features = match self.m.dot {
             Some(f) => f,
             None => {
@@ -1418,16 +2057,49 @@ impl<'m, 'p> FnGen<'m, 'p> {
             dot::Way::Vnni
         } else if arm && features.sdot && n >= 4 {
             dot::Way::Sdot
+        } else if x86 && features.avx2 && n >= 8 {
+            dot::Way::Pairs(32)
+        } else if x86 && n >= 4 {
+            dot::Way::Pairs(16)
         } else {
             dot::Way::Any
         };
         let body = format!("{}.lanes", func.symbol);
-        let (text, declares) = dot::wrapper(&sym(&func.symbol), &sym(&body), linkage, n, way, self.m.likely);
-        for (name, line) in declares {
-            self.m.declare(&name, line);
+        let mut forms = vec![(sym(&func.symbol), 0, way)];
+        if self.m.dot_wide(func) {
+            forms.push((sym(&format!("{}.wide", func.symbol)), 11, dot::Way::Pairs(32)));
         }
-        self.out += &text;
+        for (symbol, attrs, way) in forms {
+            let sp = self.m.subprogram(func);
+            let attrs = format!("#{attrs} !dbg !{sp}");
+            let at = format!(", !dbg !{}", self.m.loc(sp, func.loc.line, func.loc.col));
+            let (text, declares) = dot::wrapper(&symbol, &attrs, (&sym(&body), &at), linkage, n, way, self.m.likely);
+            for (name, line) in declares {
+                self.m.declare(&name, line);
+            }
+            self.out += &text;
+        }
         Some(body)
+    }
+
+    /// The function under the name of one compiled twice: it goes on to the
+    /// code for this processor, and leaves no frame in a stack trace.
+    fn choose(&mut self, linkage: &str, ret_text: &str, params: &[String]) {
+        self.m.declare(wide::FLAG, format!("@{} = external global i32", wide::FLAG));
+        let given = params.join(", ");
+        let symbol = &self.func.symbol;
+        let go = |form: &str| {
+            let f = sym(&format!("{symbol}.{form}"));
+            format!("{form}:\n  %r.{form} = musttail call {ret_text} {f}({given})\n  ret {ret_text} %r.{form}\n")
+        };
+        let (wide, base) = (go("wide"), go("base"));
+        let _ = writeln!(
+            self.out,
+            "define {linkage}{ret_text} {}({given}) #0 {{\nentry:\n  %has = load i32, ptr @{}, align 4\n  \
+             %is = icmp ne i32 %has, 0\n  br i1 %is, label %wide, label %base\n{wide}{base}}}\n",
+            sym(symbol),
+            wide::FLAG
+        );
     }
 
     fn body(&mut self) -> Result<(), Error> {
@@ -1496,22 +2168,36 @@ impl<'m, 'p> FnGen<'m, 'p> {
         if !held {
             // Another part of a mixed build compiles it.
             let _ = writeln!(self.out, "declare {ret_text} {}({}) #0\n", sym(&func.symbol), params.join(", "));
+            if self.m.dot_wide(func) {
+                let wide = sym(&format!("{}.wide", func.symbol));
+                let _ = writeln!(self.out, "declare {ret_text} {wide}({}) #11\n", params.join(", "));
+            }
             return Ok(());
         }
         // A function the backend computes its own way keeps its body under
-        // another name, for the cases its own way leaves to it.
+        // another name, for the cases its own way leaves to it. Such names
+        // are linked as the function's own is: the trace table is an object
+        // of its own (`asm.rs` `joined`), which can name no local symbol,
+        // and a part with one would be compiled a second time.
         let own_way = self.dot_accumulate(linkage, &ret_text);
-        let (linkage, symbol) = match &own_way {
-            Some(body) => ("internal ", body.clone()),
-            None => (linkage, func.symbol.clone()),
+        let symbol = match &own_way {
+            Some(body) => body.clone(),
+            None if self.form == Form::Base => {
+                self.choose(linkage, &ret_text, &params);
+                format!("{}.base", func.symbol)
+            }
+            None if self.form == Form::Wide => format!("{}.wide", func.symbol),
+            None => func.symbol.clone(),
         };
         let _ = writeln!(
             self.out,
             "define {linkage}{ret_text} {}({}) #{} !dbg !{} {{",
             sym(&symbol),
-            params.join(", "),
+            self.param_text(&params).join(", "),
             match (func.inline, own_way.is_some()) {
                 (_, true) => 6,
+                _ if self.form == Form::Base => 5,
+                _ if self.form == Form::Wide => 10,
                 (dovy_mir::Inline::Default | dovy_mir::Inline::Lambda, _) => 0,
                 (dovy_mir::Inline::Always, _) => 4,
                 (dovy_mir::Inline::Never, _) => 5,
@@ -1521,7 +2207,11 @@ impl<'m, 'p> FnGen<'m, 'p> {
         );
         self.start("entry");
         // Every local in memory; LLVM promotes the scalars to registers.
+        let in_place = if self.c_plan.is_none() { self.m.in_place(func, self.index) } else { Vec::new() };
         for (i, t) in func.locals.iter().enumerate() {
+            if in_place.iter().any(|l| l.0 as usize == i) {
+                continue;
+            }
             let size = program.size_of(*t).max(1);
             let align = program.align_of(*t).clamp(1, 16);
             match t {
@@ -1533,6 +2223,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 }
             }
         }
+        self.slots_end = self.out.len();
         // Deep enough to leave room under this frame (chapter 9.6)? The
         // stack's size is a power of two and so is where it starts, so
         // the low bits of an address in it are the bytes left under it.
@@ -1605,7 +2296,9 @@ impl<'m, 'p> FnGen<'m, 'p> {
             for (p, v) in func.params.iter().zip(incoming) {
                 let t = func.locals[p.0 as usize];
                 let dst = Self::local(*p);
-                if t.is_agg() {
+                if in_place.contains(p) {
+                    self.emit(format!("{dst} = getelementptr i8, ptr {}, i64 0", v.text));
+                } else if t.is_agg() {
                     self.copy(&dst, &v.text, t);
                 } else {
                     self.emit(format!("store {} {}, ptr {dst}", v.ty, v.text));
@@ -1613,8 +2306,10 @@ impl<'m, 'p> FnGen<'m, 'p> {
             }
         }
         self.term_line("br label %b0".into());
+        let seldom = wide::seldom(func, self.m.program.entry == Some(dovy_mir::FuncId(self.index)));
         for (i, block) in func.blocks.iter().enumerate() {
             self.start(&format!("b{i}"));
+            self.counts_called = seldom[i];
             for s in &block.stmts {
                 self.set_loc(s.loc);
                 self.unwind = s.unwind;
@@ -1700,6 +2395,12 @@ impl<'m, 'p> FnGen<'m, 'p> {
         self.emit(format!("store {t} {}, ptr {at}{align}{tag}", v.text));
     }
 
+    /// Whether an access at `offset` from what `l` holds is inside a value
+    /// ([`into_values`]): past the head of the list, for an element.
+    fn inside_value(&self, l: dovy_mir::LocalId, offset: u32) -> bool {
+        self.into_values[l.0 as usize] && (self.func.by_ref.contains_key(&l) || offset >= dovy_mir::LIST_ELEMS)
+    }
+
     /// The alias tag of an access to a class field: `let` and `var` fields
     /// never overlap, so a store to one does not make LLVM reload the
     /// other. The parts of a list have tags of their own (`list_tags`).
@@ -1714,10 +2415,10 @@ impl<'m, 'p> FnGen<'m, 'p> {
             }
         };
         let Some(fixed) = self.func.fields.get(&l).copied() else {
-            let number = p.ty != MTy::Ptr && !p.ty.is_agg() && !p.ty.is_vec();
+            let number = p.ty != MTy::Ptr && !p.ty.is_agg();
             return if p.offset == dovy_mir::LIST_LEN && p.ty == MTy::I64 && self.func.list_blocks.contains(&l) {
                 format!(", !tbaa !{}", tags.len)
-            } else if p.offset == dovy_mir::LIST_ELEMS && number {
+            } else if number && (p.offset == dovy_mir::LIST_ELEMS || self.inside_value(l, p.offset)) {
                 format!(", !tbaa !{}", tags.number)
             } else {
                 String::new()
@@ -1766,6 +2467,22 @@ impl<'m, 'p> FnGen<'m, 'p> {
         if size > 0 {
             self.emit(format!("call void @llvm.memmove.p0.p0.i64(ptr {dst}, ptr {src}, i64 {size}, i1 false)"));
         }
+    }
+
+    /// `copy` of a result to where the caller asked for it. One of two
+    /// words, such as a `String`, is stored whole: a caller that loads it
+    /// whole would wait until two stores of a word have left the store
+    /// buffer.
+    fn give(&mut self, dst: &str, src: &str, t: MTy) {
+        if self.m.program.size_of(t) != 16 {
+            return self.copy(dst, src, t);
+        }
+        let first = self.ins(format!("load i64, ptr {src}, align 8"));
+        let next = self.ins(format!("getelementptr inbounds i8, ptr {src}, i64 8"));
+        let second = self.ins(format!("load i64, ptr {next}, align 8"));
+        let half = self.ins(format!("insertelement <2 x i64> poison, i64 {first}, i32 0"));
+        let whole = self.ins(format!("insertelement <2 x i64> {half}, i64 {second}, i32 1"));
+        self.emit(format!("store <2 x i64> {whole}, ptr {dst}, align 8"));
     }
 
     /// A stack slot for a C struct, at least 16 bytes and a multiple of 8,
@@ -2003,7 +2720,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
     fn devirtualize(&mut self, slot: Place, dest: Option<Place>, args: &[Operand]) -> bool {
         const MOST: usize = 4;
         let p = self.m.program;
-        let Base::Deref(l) = slot.base else { return false };
+        let Base::Deref(l) = slot.base else { return self.known_values(slot, dest, args) };
         let Some(key) = self.func.vcalls.get(&l).copied() else { return false };
         let Some(index) = (slot.offset / p.ptr_bytes).checked_sub(VTABLE_HEADER_WORDS) else { return false };
         let mut targets: Vec<dovy_mir::FuncId> = Vec::new();
@@ -2041,13 +2758,63 @@ impl<'m, 'p> FnGen<'m, 'p> {
         true
     }
 
+    /// A call through a function value, when the program makes at most a few
+    /// values of such a function: each is compared and called directly, as
+    /// [`Self::devirtualize`] does, so that the order given to a queue, or
+    /// what a callback does, is compiled into the loop that calls it.
+    fn known_values(&mut self, slot: Place, dest: Option<Place>, args: &[Operand]) -> bool {
+        const MOST: usize = 2;
+        if self.m.small {
+            return false;
+        }
+        let p = self.m.program;
+        let takes: Vec<MTy> = args
+            .iter()
+            .map(|a| match a {
+                Operand::Copy(place) | Operand::Addr(place) => place.ty,
+                Operand::Const(Const::Int(_, t)) => *t,
+                Operand::Const(Const::F32(_)) => MTy::F32,
+                Operand::Const(Const::F64(_)) => MTy::F64,
+                Operand::Const(_) => MTy::Ptr,
+            })
+            .collect();
+        let targets = match self.m.values.get(&(takes, dest.map(|d| d.ty))) {
+            Some(fs) if fs.len() <= MOST => fs.clone(),
+            _ => return false,
+        };
+        let address = self.load(slot).text;
+        let join = self.label();
+        for f in targets {
+            let (direct, next) = (self.label(), self.label());
+            let same = self.ins(format!("icmp eq ptr {address}, {}", sym(&p.function(f).symbol)));
+            self.term_line(format!("br i1 {same}, label %{direct}, label %{next}, !prof !{}", self.m.likely));
+            self.start(&direct);
+            self.dovy_call(&Callee::Func(f), dest, args);
+            self.term_line(format!("br label %{join}"));
+            self.start(&next);
+        }
+        // An argument in memory is given as a copy here: its own address
+        // then goes only to the functions above, and once they are inlined
+        // it stays in registers.
+        self.apart = true;
+        self.dovy_call(&Callee::Indirect(slot), dest, args);
+        self.apart = false;
+        self.term_line(format!("br label %{join}"));
+        self.start(&join);
+        true
+    }
+
     fn dovy_call(&mut self, callee: &Callee, dest: Option<Place>, args: &[Operand]) {
         let p = self.m.program;
         let (target, params): (String, Option<Vec<&str>>) = match callee {
             Callee::Func(f) => {
                 let func = p.function(*f);
                 let params = func.params.iter().map(|l| ty(func.locals[l.0 as usize])).collect();
-                (sym(&func.symbol), Some(params))
+                if self.form == Form::Wide && self.m.dot_wide(func) {
+                    (sym(&format!("{}.wide", func.symbol)), Some(params))
+                } else {
+                    (sym(&func.symbol), Some(params))
+                }
             }
             Callee::Indirect(place) => (self.load(*place).text, None),
             _ => unreachable!("a Dovy call"),
@@ -2058,12 +2825,38 @@ impl<'m, 'p> FnGen<'m, 'p> {
         };
         let sret = ret.is_some_and(MTy::is_agg);
         let mut values = Vec::new();
+        let mut made = None;
         if sret {
-            let d = self.addr(dest.expect("an aggregate result has a destination"));
+            let to = dest.expect("an aggregate result has a destination");
+            let mut d = self.addr(to);
+            if self.apart {
+                let slot = self.spare_slot(to.ty);
+                made = Some((d, slot.clone(), to.ty));
+                d = slot;
+            }
             values.push(format!("ptr {d}"));
         }
         let vals = self.args(args);
-        for (i, v) in vals.into_iter().enumerate() {
+        for (i, mut v) in vals.into_iter().enumerate() {
+            if self.apart
+                && let Operand::Addr(place) = args[i]
+            {
+                let copy = self.spare_slot(place.ty);
+                self.copy(&copy, &v.text, place.ty);
+                v.text = copy;
+            }
+            // The function reads it where it is, so there it stays.
+            if !self.apart
+                && let Callee::Func(f) = callee
+                && let Operand::Addr(place) = args[i]
+                && self.m.lent[f.0 as usize].get(i) == Some(&true)
+                && !lent::still(p, &self.own, *f, dest, args, i)
+                && read_in_place(p.function(*f)).is_empty()
+            {
+                let copy = self.spare_slot(place.ty);
+                self.copy(&copy, &v.text, place.ty);
+                v.text = copy;
+            }
             let v = match params.as_ref().and_then(|ps| ps.get(i)) {
                 Some(t) => self.coerce(v, t),
                 None => v,
@@ -2081,8 +2874,36 @@ impl<'m, 'p> FnGen<'m, 'p> {
                     self.store(d, V::new(v, ty(t)));
                 }
             }
-            None => self.check_failure(&r),
+            None => {
+                self.check_failure(&r);
+                if let Some((to, slot, t)) = made {
+                    self.copy(&to, &slot, t);
+                }
+            }
         }
+    }
+
+    /// The parameters as the function is defined with them: what it reads
+    /// where the caller has it, nothing changes meanwhile.
+    fn param_text(&self, params: &[String]) -> Vec<String> {
+        let (func, mut out) = (self.func, params.to_vec());
+        if !read_in_place(func).is_empty() {
+            return out;
+        }
+        let first = usize::from(func.ret.is_some_and(MTy::is_agg));
+        for (i, _) in self.m.lent[self.index as usize].iter().enumerate().filter(|(_, l)| **l) {
+            let size = self.m.program.size_of(func.locals[func.params[i].0 as usize]).max(1);
+            out[first + i] =
+                params[first + i].replacen("ptr", &format!("ptr noalias readonly dereferenceable({size})"), 1);
+        }
+        out
+    }
+
+    /// A slot of its own for a value of type `t`.
+    fn spare_slot(&mut self, t: MTy) -> String {
+        let name = format!("%apart{}", self.spare.len());
+        self.spare.push(format!("{name} = alloca [{} x i8], align 8", self.m.program.size_of(t).max(1)));
+        name
     }
 
     fn runtime_call(&mut self, rt: RuntimeFn, dest: Option<Place>, args: &[Operand]) {
@@ -2137,6 +2958,16 @@ impl<'m, 'p> FnGen<'m, 'p> {
         let ps: Vec<&str> = params.iter().map(|t| ty(*t)).collect();
         let r = ret.map(ty);
         self.m.runtime(rt.symbol(), &ps, r, false);
+        if matches!(rt, RuntimeFn::ReadBytes | RuntimeFn::AddBytes) {
+            let callee = self.m.number_bytes(rt);
+            if let Some(d) = dest {
+                let v = self.ins(format!("call i64 {callee}({})", text.join(", ")));
+                self.store(d, V::new(v, "i64"));
+            } else {
+                self.emit(format!("call void {callee}({})", text.join(", ")));
+            }
+            return;
+        }
         if rt == RuntimeFn::HashMix {
             // `dovy_rt_hash_mix`, inline: it runs once per hashed field,
             // in every map lookup.
@@ -2215,11 +3046,23 @@ impl<'m, 'p> FnGen<'m, 'p> {
             }
             return;
         }
-        if let Some(helper) = self.m.counting(rt).or_else(|| self.m.reserving(rt)) {
+        // A list known as one, and inside the prelude's lists the elements,
+        // often lists and strings themselves, are counted with the test of
+        // the runtime's flag; elsewhere mostly objects are (`counting_as`).
+        let a_list = matches!(
+            args.first(),
+            Some(Operand::Copy(Place { base: Base::Local(l), offset: 0, .. })) if self.func.list_blocks.contains(l)
+        );
+        let own = !a_list
+            && !wide::of_list(&self.func.symbol)
+            && matches!(rt, RuntimeFn::Retain | RuntimeFn::Release | RuntimeFn::ReleaseInto);
+        let helper = if self.counts_called && wide::counts(rt) { None } else { self.m.counting_as(rt, own) };
+        if let Some(helper) = helper.or_else(|| self.m.reserving(rt)).or_else(|| self.m.appending(rt)) {
             self.emit(format!("call void {helper}({})", text.join(", ")));
             return;
         }
-        let call = format!("call {} {}({})", r.unwrap_or("void"), sym(rt.symbol()), text.join(", "));
+        let callee = self.m.in_bytes(rt).map_or_else(|| sym(rt.symbol()), str::to_string);
+        let call = format!("call {} {callee}({})", r.unwrap_or("void"), text.join(", "));
         match (r, dest) {
             (Some(r), Some(d)) => {
                 let v = self.ins(call);
@@ -2316,7 +3159,9 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 sym(&c.symbol)
             }
         };
-        let call = format!("call {fn_ty} {target}({})", values.join(", "));
+        let c_call =
+            if self.func.abi == Abi::Dovy && !c.symbol.starts_with("dovyrs_leaf_") { math_call(&c.symbol) } else { "" };
+        let call = format!("call {fn_ty} {target}({}){c_call}", values.join(", "));
         if ret_ty == "void" {
             self.emit(call);
             return Ok(());
@@ -2760,7 +3605,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
         match (func.abi, result) {
             (Abi::Dovy, Some((t, r))) if t.is_agg() => {
                 let dst = self.sret.clone().expect("a hidden result parameter");
-                self.copy(&dst, &Self::local(r), t);
+                self.give(&dst, &Self::local(r), t);
                 self.term_line("ret ptr null".into());
             }
             (Abi::Dovy, Some((t, r))) => {

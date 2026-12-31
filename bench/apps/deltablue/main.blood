@@ -1,0 +1,300 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// DeltaBlue in Blood: main.dovy says what it is. Variables and constraints
+// live in vectors and know each other by their number.
+
+namespace bench
+
+const ROUNDS: u64 = 20
+const MOD: i64 = 1000000007
+const NONE: u64 = 0xFFFFFFFF
+
+// From the strongest to the weakest.
+const REQUIRED: u64 = 0
+const PREFERRED: u64 = 2
+const STRONG_DEFAULT: u64 = 3
+const NORMAL: u64 = 4
+const WEAKEST: u64 = 6
+
+@derive(Copy, Eq)
+priv enum Kind { Stay, Edit, Equal, Scale }
+
+@derive(Copy, Eq)
+priv enum Direction { None, Forward, Backward }
+
+@derive(Copy)
+priv struct Variable { value: i64, by: u64 = NONE, mark: u64 = 0, walk: u64 = WEAKEST, stay: bool = true }
+
+/// `b` is what the constraint sets when it points forward: the one variable
+/// of a stay or an edit, the second of the others.
+@derive(Copy)
+priv struct Constraint {
+    b: u64
+    kind: Kind
+    strength: u64
+    a: u64 = NONE
+    scale: u64 = NONE
+    offset: u64 = NONE
+    direction: Direction = .None
+}
+
+priv fn Constraint.output(c: Constraint) -> u64 { if c.direction == .Backward { c.a } else { c.b } }
+
+priv fn Constraint.input(c: Constraint) -> u64 { if c.direction == .Backward { c.b } else { c.a } }
+
+priv struct Planner { v: Vec<Variable>, readers: Vec<Vec<u64>>, c: Vec<Constraint>, todo: Vec<u64>, mark: u64 }
+
+priv fn new_planner() -> Planner {
+    Planner { v: Vec.new(), readers: Vec.new(), c: Vec.new(), todo: Vec.new(), mark: 0 }
+}
+
+priv fn Planner.variable(mut p: Planner, value: i64) -> u64 {
+    p.v.push(Variable { value })
+    p.readers.push(Vec.new())
+    p.v.len() - 1
+}
+
+priv fn Planner.execute(mut p: Planner, at: u64) {
+    let c = p.c[at]
+    match c.kind {
+        .Equal => { p.v[c.output()].value = p.v[c.input()].value }
+        .Scale => {
+            let scale = p.v[c.scale].value
+            let offset = p.v[c.offset].value
+            if c.direction == .Forward {
+                p.v[c.b].value = p.v[c.a].value * scale + offset
+            } else {
+                p.v[c.a].value = (p.v[c.b].value - offset) / scale
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Chooses which variable to set, if the constraint can be satisfied: one
+/// not yet marked, and held by something weaker.
+priv fn Planner.choose(p: Planner, c: Constraint) -> Direction {
+    let b = p.v[c.b]
+    if c.a != NONE {
+        let a = p.v[c.a]
+        if a.mark != p.mark && (b.mark == p.mark || a.walk > b.walk) {
+            return if c.strength < a.walk { Direction.Backward } else { Direction.None }
+        }
+    }
+    if b.mark != p.mark && c.strength < b.walk { Direction.Forward } else { Direction.None }
+}
+
+priv fn Planner.known(p: Planner, at: u64) -> bool {
+    let v = p.v[at]
+    v.mark == p.mark || v.stay || v.by == NONE
+}
+
+priv fn Planner.inputs_known(p: Planner, c: Constraint) -> bool {
+    c.a == NONE || (p.known(c.input()) && (c.kind != .Scale || (p.known(c.scale) && p.known(c.offset))))
+}
+
+priv fn Planner.recalculate(mut p: Planner, at: u64) {
+    let c = p.c[at]
+    let walk = c.strength
+    let stay = c.kind != .Edit
+    if c.a != NONE {
+        let input = p.v[c.input()]
+        walk = std.num.max(walk, input.walk)
+        stay = input.stay && (c.kind != .Scale || (p.v[c.scale].stay && p.v[c.offset].stay))
+    }
+    let out = c.output()
+    p.v[out].walk = walk
+    p.v[out].stay = stay
+    if stay { p.execute(at) }
+}
+
+/// Adds the satisfied constraints that read a variable to those to visit.
+priv fn Planner.add_readers(mut p: Planner, v: u64) {
+    let by = p.v[v].by
+    for i in 0..p.readers[v].len() {
+        let c = p.readers[v][i]
+        if c != by && p.c[c].direction != .None { p.todo.push(c) }
+    }
+}
+
+priv fn Planner.propagate(mut p: Planner, first: u64) {
+    p.todo.clear()
+    p.todo.push(first)
+    loop {
+        let c = p.todo.pop() ?? break
+        let out = p.c[c].output()
+        assert p.v[out].mark != p.mark
+        p.recalculate(c)
+        p.add_readers(out)
+    }
+}
+
+/// Satisfies a constraint if it can, and gives the one it took the place of,
+/// or NONE.
+priv fn Planner.satisfy(mut p: Planner, at: u64) -> u64 {
+    let direction = p.choose(p.c[at])
+    p.c[at].direction = direction
+    let c = p.c[at]
+    if direction == .None {
+        assert c.strength != REQUIRED
+        return NONE
+    }
+    if c.a != NONE { p.v[c.input()].mark = p.mark }
+    if c.kind == .Scale {
+        p.v[c.scale].mark = p.mark
+        p.v[c.offset].mark = p.mark
+    }
+    let out = c.output()
+    let overridden = p.v[out].by
+    if overridden != NONE { p.c[overridden].direction = .None }
+    p.v[out].by = at
+    p.propagate(at)
+    p.v[out].mark = p.mark
+    overridden
+}
+
+priv fn Planner.incremental_add(mut p: Planner, first: u64) {
+    p.mark += 1
+    let c = first
+    while c != NONE { c = p.satisfy(c) }
+}
+
+priv fn Planner.constrain(mut p: Planner, c: Constraint) -> u64 {
+    let at = p.c.len()
+    p.c.push(c)
+    for v in [c.b, c.a, c.scale, c.offset] {
+        if v != NONE { p.readers[v].push(at) }
+    }
+    p.incremental_add(at)
+    at
+}
+
+/// Takes a stay or an edit away, and satisfies what it held back, the
+/// strongest first.
+priv fn Planner.remove(mut p: Planner, c: u64) {
+    let v = p.c[c].b
+    let at = p.readers[v].len() - 1
+    while p.readers[v][at] != c { at -= 1 }
+    let _ = p.readers[v].remove(at) ?? c
+    if p.c[c].direction == .None { return }
+    p.v[v].by = NONE
+    p.v[v].walk = WEAKEST
+    p.v[v].stay = true
+    p.todo.clear()
+    let unsatisfied: Vec<u64> = Vec.new()
+    loop {
+        let by = p.v[v].by
+        for i in 0..p.readers[v].len() {
+            let d = p.readers[v][i]
+            if p.c[d].direction == .None {
+                unsatisfied.push(d)
+            } else if d != by {
+                p.recalculate(d)
+                p.todo.push(d)
+            }
+        }
+        let d = p.todo.pop() ?? break
+        v = p.c[d].output()
+    }
+    for strength in REQUIRED..WEAKEST {
+        for d in unsatisfied {
+            if p.c[d].strength == strength { p.incremental_add(d) }
+        }
+    }
+}
+
+/// The constraints to run, in order, when an edited variable changes.
+priv fn Planner.plan(mut p: Planner, edit: u64) -> Vec<u64> {
+    let plan: Vec<u64> = Vec.new()
+    p.mark += 1
+    p.todo.clear()
+    if p.c[edit].direction != .None { p.todo.push(edit) }
+    loop {
+        let at = p.todo.pop() ?? break
+        let c = p.c[at]
+        let out = c.output()
+        if p.v[out].mark != p.mark && p.inputs_known(c) {
+            plan.push(at)
+            p.v[out].mark = p.mark
+            p.add_readers(out)
+        }
+    }
+    plan
+}
+
+priv fn Planner.run(mut p: Planner, plan: Vec<u64>) {
+    for c in plan { p.execute(c) }
+}
+
+priv fn Planner.change(mut p: Planner, v: u64, value: i64) -> i64 {
+    let edit = p.constrain(Constraint { b: v, kind: .Edit, strength: PREFERRED })
+    let plan = p.plan(edit)
+    for _ in 0..10 {
+        p.v[v].value = value
+        p.run(plan)
+    }
+    p.remove(edit)
+    plan.len().to_i64()
+}
+
+priv fn mix(check: i64, n: i64) -> i64 { (check * 31 + n) % MOD }
+
+/// A chain of equal variables: the last one follows the first.
+priv fn chain(n: u64) -> i64 {
+    let p = new_planner()
+    let check: i64 = 0
+    for _ in 0..n + 1 { let _ = p.variable(0) }
+    for i in 0..n { let _ = p.constrain(Constraint { b: i + 1, kind: .Equal, strength: REQUIRED, a: i }) }
+    let _ = p.constrain(Constraint { b: n, kind: .Stay, strength: STRONG_DEFAULT })
+    let edit = p.constrain(Constraint { b: 0, kind: .Edit, strength: PREFERRED })
+    let plan = p.plan(edit)
+    for i in 0..100 {
+        p.v[0].value = i.to_i64()
+        p.run(plan)
+        check = mix(check, p.v[n].value)
+    }
+    p.remove(edit)
+    mix(check, plan.len().to_i64())
+}
+
+/// Pairs of variables tied by one scale and one offset, changed from every
+/// side.
+priv fn projection(n: u64) -> i64 {
+    let p = new_planner()
+    let check: i64 = 0
+    for i in 0..n {
+        let _ = p.variable(i.to_i64())
+        let _ = p.variable(i.to_i64())
+    }
+    let scale = p.variable(10)
+    let offset = p.variable(1000)
+    for i in 0..n {
+        let _ = p.constrain(Constraint { b: 2 * i, kind: .Stay, strength: NORMAL })
+        let _ = p.constrain(Constraint { b: 2 * i + 1, kind: .Scale, strength: REQUIRED, a: 2 * i, scale, offset })
+    }
+    let targets = [2 * n - 2, 2 * n - 1, scale, offset]
+    let values: [i64; 4] = [17, 1050, 5, 2000]
+    for k in 0..4 {
+        check = mix(check, p.change(targets[k], values[k]))
+        for i in 0..2 * n { check = mix(check, p.v[i].value) }
+    }
+    check
+}
+
+priv fn size_arg() -> u64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_u64(args[0]) ?? 100 } else { 100 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let size = size_arg()
+    let check: i64 = 0
+    for r in 0..ROUNDS {
+        let one = chain(size)
+        let two = projection(size)
+        if r == 0 { std.sys.Stdio.write_out("$one $two\n")? }
+        check = mix(mix(check, one), two)
+    }
+    std.sys.Stdio.write_out("$check\n")?
+}

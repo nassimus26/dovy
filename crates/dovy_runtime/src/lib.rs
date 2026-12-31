@@ -38,9 +38,11 @@ mod pool;
 mod process;
 mod profile;
 mod record;
+mod records;
 mod sampler;
 mod seal;
 mod search;
+mod spread;
 mod stats;
 mod sys;
 mod unwind;
@@ -271,7 +273,7 @@ pub unsafe extern "C" fn dovy_rt_err_trace(out: *mut Str) {
         }
     });
     // SAFETY: guaranteed by the caller.
-    unsafe { out.write(text) };
+    put(out, text);
 }
 
 // ------------------------------------------------------ reference counting
@@ -442,7 +444,23 @@ pub(crate) fn start_counting() {
 
 /// Live objects whose destruction does more than free memory: instances
 /// of `Closeable` classes and tasks, which their owner waits for.
-static EFFECTFUL: AtomicUsize = AtomicUsize::new(0);
+///
+/// Counted apart for each carrier, those made and those gone: one number
+/// for all, which every request of a server changes, went from core to core
+/// each time, and took with it what lay beside it.
+static EFFECTFUL: [Effects; EFFECTS] = [const { fiber::Apart((AtomicUsize::new(0), AtomicUsize::new(0))) }; EFFECTS];
+const EFFECTS: usize = 64;
+type Effects = fiber::Apart<(AtomicUsize, AtomicUsize)>;
+/// The last of `EFFECTFUL` in use: a program of one carrier looks at one.
+static EFFECTS_LAST: AtomicUsize = AtomicUsize::new(0);
+
+fn effects() -> &'static (AtomicUsize, AtomicUsize) {
+    let i = fiber::carrier_number() % EFFECTS;
+    if i > EFFECTS_LAST.load(Ordering::Relaxed) {
+        EFFECTS_LAST.fetch_max(i, Ordering::Relaxed);
+    }
+    &EFFECTFUL[i].0
+}
 
 /// `main` reached the end of its body: the process is about to end.
 static EXITING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -450,18 +468,24 @@ static EXITING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool:
 /// An object that must be closed or waited for was made.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_effect_new() {
-    EFFECTFUL.fetch_add(1, Ordering::Relaxed);
+    effects().0.fetch_add(1, Ordering::Relaxed);
     cycles::close_waiting();
 }
 
 /// Whether any such object exists.
 pub(crate) fn to_close() -> bool {
-    EFFECTFUL.load(Ordering::Relaxed) != 0
+    // Those gone first: each of them is then among those made, whichever
+    // carrier counted it, so that one still there is never missed.
+    let used = || &EFFECTFUL[..=EFFECTS_LAST.load(Ordering::Relaxed)];
+    let gone = used().iter().fold(0usize, |n, e| n.wrapping_add(e.0.1.load(Ordering::Acquire)));
+    let made = used().iter().fold(0usize, |n, e| n.wrapping_add(e.0.0.load(Ordering::Relaxed)));
+    made != gone
 }
 
 /// Such an object was destroyed.
 pub(crate) fn effect_gone() {
-    EFFECTFUL.fetch_sub(1, Ordering::Relaxed);
+    // `Release`: who sees it gone sees that it was made.
+    effects().1.fetch_add(1, Ordering::Release);
 }
 
 /// The program's `main` reached the end of its body; only the release of
@@ -482,7 +506,7 @@ pub extern "C" fn dovy_rt_main_end() {
 /// destroying it would only free memory.
 #[inline]
 fn left_to_exit() -> bool {
-    EXITING.load(Ordering::Relaxed) && EFFECTFUL.load(Ordering::Relaxed) == 0
+    EXITING.load(Ordering::Relaxed) && !to_close()
 }
 
 /// Whether this run counts its blocks for the leak check.
@@ -500,6 +524,7 @@ fn count_of(h: *mut Header) -> &'static AtomicU64 {
 /// start another: a count that other threads could reach is then changed
 /// as a plain word (chapter 10.4). Cleared before the first thread starts
 /// and never set again.
+#[unsafe(export_name = "dovy_rt_solo")]
 pub(crate) static SOLO: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// Whether a block with this count word needs atomic steps now.
@@ -628,12 +653,13 @@ unsafe fn destroy(block: *mut u8) {
     };
     // SAFETY: the current fiber's own list and flag, used by it alone.
     unsafe {
-        let from = (*list).len;
-        (*list).push(block);
         if *busy {
+            (*list).push(block);
             return;
         }
+        let from = (*list).len;
         *busy = true;
+        destroy_one(block, Some((list, busy, closing)));
         // What is before `from` waits for the end of the `close()` this
         // destruction is part of.
         while (*list).len > from
@@ -708,7 +734,72 @@ unsafe fn destroy_one(block: *mut u8, work: Option<(*mut cycles::Blocks, *mut bo
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_release(block: *mut u8) {
     // SAFETY: guaranteed by the caller.
-    unsafe { release(block, core::ptr::null_mut()) }
+    unsafe { release_soon(block, core::ptr::null_mut()) }
+}
+
+/// The two common ends of a release, without a stack frame: the only
+/// reference to a block with nothing inside, such as a string or a list of
+/// numbers, and one of several. `release_rest` does all others.
+///
+/// # Safety
+/// As for `dovy_rt_release_into`.
+#[inline(always)]
+unsafe fn release_soon(block: *mut u8, list: *mut cycles::Blocks) {
+    let h = block.cast::<Header>();
+    if h.is_null() {
+        return;
+    }
+    // SAFETY: guaranteed by the caller; as in `release`.
+    unsafe {
+        if load(h) & (STRONG | WEAK | IMMORTAL) == 1 && (*h).info.is_null() {
+            return free_alone(block);
+        }
+        if !gave_one_up(h) {
+            release_rest(block, list);
+        }
+    }
+}
+
+/// Give up a reference where that is only one less in the count: the block
+/// stays and nobody has to know. Whether it was so. The common case, and
+/// small enough to need no stack frame.
+///
+/// # Safety
+/// `h` must point to a block's header with a reference to give up.
+#[inline(always)]
+unsafe fn gave_one_up(h: *mut Header) -> bool {
+    let c = load(h);
+    if c & IMMORTAL != 0 {
+        return true;
+    }
+    if c & STRONG == 1 || atomic(c) {
+        return false;
+    }
+    // A block that can be in a cycle has to wait for the collector, which
+    // it often does already.
+    let waits = c & BUFFERED != 0 && c & COLOR != cycles::GARBAGE;
+    // SAFETY: guaranteed by the caller; only this thread uses the block.
+    unsafe {
+        if (*h).info.is_null() {
+            (*h).count = c - 1;
+        } else if waits {
+            (*h).count = (c - 1) | cycles::CANDIDATE;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+/// The rest of `release_soon`, apart so that the part above saves no
+/// register.
+///
+/// # Safety
+/// As for `dovy_rt_release_into`.
+#[inline(never)]
+unsafe extern "C" fn release_rest(block: *mut u8, list: *mut cycles::Blocks) {
+    // SAFETY: guaranteed by the caller.
+    unsafe { release(block, list) }
 }
 
 /// `dovy_rt_release` from a type's drop function: `list` is the work list
@@ -722,7 +813,7 @@ pub unsafe extern "C" fn dovy_rt_release(block: *mut u8) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_release_into(block: *mut u8, list: *mut u8) {
     // SAFETY: guaranteed by the caller.
-    unsafe { release(block, list.cast()) }
+    unsafe { release_soon(block, list.cast()) }
 }
 
 /// `dovy_rt_release_into` for a field whose class is known exactly, from
@@ -741,6 +832,20 @@ pub unsafe extern "C" fn dovy_rt_release_exact(
 ) {
     // SAFETY: guaranteed by the caller.
     unsafe { release(block, list.cast()) }
+}
+
+/// Give back the memory of `block`, whose fields its drop function has read
+/// and will release, where another drop function called that one and leaves
+/// it to it: where `depth` is not 0 (`RuntimeFn::FreeEarly`).
+///
+/// # Safety
+/// As for `dovy_rt_free_class`, where `depth` is not 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_free_early(block: *mut u8, depth: i64, class: usize) {
+    if depth != 0 {
+        // SAFETY: guaranteed by the caller.
+        unsafe { dovy_rt_free_class(block, class) }
+    }
 }
 
 /// Free a block in a run that checks for leaks: another one, freed
@@ -825,22 +930,8 @@ unsafe fn release(block: *mut u8, list: *mut cycles::Blocks) {
         // The only reference of any kind, to a block with nothing to
         // close or release inside, such as a string: no other thread can
         // reach it, so it is freed with no change to its count.
-        if !left_to_exit() {
-            if record::on() {
-                record::forget(block);
-            }
-            if COUNT_LIVE.load(Ordering::Relaxed) {
-                LIVE.fetch_sub(1, Ordering::Relaxed);
-                if leaks::listing() {
-                    leaks::remove(block);
-                }
-                // SAFETY: no reference to the block is left.
-                return unsafe { free_later(block) };
-            }
-            // SAFETY: no reference to the block is left.
-            unsafe { pool::dealloc(block) };
-        }
-        return;
+        // SAFETY: no reference to the block is left.
+        return unsafe { free_alone(block) };
     }
     let last = if in_order(c, info) {
         record::step(record::GIVE_UP, block, || give_up(h, load(h)))
@@ -946,21 +1037,10 @@ unsafe fn weak_release(block: *mut u8) {
         unsafe { (*h).count = c - WEAK_ONE };
         (c - WEAK_ONE) & (STRONG | WEAK) == 0
     };
-    if gone {
-        if record::on() {
-            // The number it had in a recorded run goes with its memory.
-            record::forget(block);
-        }
-        if COUNT_LIVE.load(Ordering::Relaxed) {
-            LIVE.fetch_sub(1, Ordering::Relaxed);
-            if leaks::listing() {
-                leaks::remove(block);
-            }
-            // SAFETY: no reference to the block is left.
-            return unsafe { free_later(block) };
-        }
-        // SAFETY: no reference to the block is left.
-        unsafe { pool::dealloc(block) };
+    // SAFETY: no reference to the block is left.
+    if gone && (record::on() || !unsafe { pool::dealloc_at_hand(block) }) {
+        // SAFETY: as above.
+        unsafe { dovy_rt_free_dead(block) };
     }
 }
 
@@ -1048,8 +1128,75 @@ pub unsafe extern "C" fn dovy_rt_retain_str(bytes: *const u8) {
 /// gives up.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_release_str(bytes: *const u8) {
+    let block = str_block(bytes);
+    if block.is_null() {
+        return;
+    }
     // SAFETY: guaranteed by the caller.
-    unsafe { dovy_rt_release(str_block(bytes)) }
+    unsafe {
+        let h = block.cast::<Header>();
+        let c = load(h);
+        if c & (IMMORTAL | STRONG | WEAK) == 1 {
+            // The only reference: no other thread can reach the block.
+            free_alone(block);
+        } else if c & IMMORTAL == 0 && (!atomic(c) || give_up(h, c)) {
+            // Not a count of a string, or the last of several.
+            if atomic(c) { let_go(block) } else { release_rest(block, core::ptr::null_mut()) }
+        }
+    }
+}
+
+/// Free a block with nothing inside whose last strong reference turned into
+/// a weak one ([`give_up`]).
+///
+/// # Safety
+/// As for [`weak_release`].
+#[inline(never)]
+unsafe fn let_go(block: *mut u8) {
+    if !left_to_exit() {
+        // SAFETY: guaranteed by the caller.
+        unsafe { weak_release(block) }
+    }
+}
+
+/// Free a block with nothing inside, with no change to its count.
+///
+/// # Safety
+/// `block` is live, has nothing to close or release inside, and the
+/// caller's is its only reference of any kind.
+#[inline(never)]
+unsafe fn free_alone(block: *mut u8) {
+    // SAFETY: no reference to the block is left.
+    unsafe {
+        if EXITING.load(Ordering::Relaxed) || record::on() || !pool::dealloc_at_hand(block) {
+            free_alone_seen(block);
+        }
+    }
+}
+
+/// `free_alone` for a large block, on a thread without a pool, and in a
+/// program that ends, is recorded or counts its blocks.
+///
+/// # Safety
+/// As for `free_alone`.
+#[inline(never)]
+unsafe fn free_alone_seen(block: *mut u8) {
+    if left_to_exit() {
+        return;
+    }
+    if record::on() {
+        record::forget(block);
+    }
+    if COUNT_LIVE.load(Ordering::Relaxed) {
+        LIVE.fetch_sub(1, Ordering::Relaxed);
+        if leaks::listing() {
+            leaks::remove(block);
+        }
+        // SAFETY: no reference to the block is left.
+        return unsafe { free_later(block) };
+    }
+    // SAFETY: no reference to the block is left.
+    unsafe { pool::dealloc(block) };
 }
 
 /// A trait value: the data's address and the method table, whose second
@@ -1111,17 +1258,38 @@ pub unsafe extern "C" fn dovy_rt_list_reserve(
     retain: ElemFn,
     info: *const TypeInfo,
 ) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let old = (*slot).cast::<ListHead>();
+        // The empty list a constant holds needs no release.
+        let fresh = old.is_null() || (extra > 0 && (*old).len == 0 && load(old.cast()) & IMMORTAL != 0);
+        if !fresh {
+            reserve_more(slot, size, extra, retain, info);
+        } else if extra > 0 {
+            let info = if old.is_null() || (*old).header.info.is_null() { info } else { (*old).header.info };
+            let atomic = if size >> (usize::BITS - 1) != 0 { ATOMIC } else { 0 };
+            *slot = new_list(size & (usize::MAX >> 1), extra.max(4), info, atomic);
+        }
+    }
+}
+
+/// `dovy_rt_list_reserve` for a list that has a block.
+///
+/// # Safety
+/// As for `dovy_rt_list_reserve`; `*slot` is not null.
+#[inline(never)]
+unsafe extern "C" fn reserve_more(
+    slot: *mut *mut u8,
+    size: usize,
+    extra: usize,
+    retain: ElemFn,
+    info: *const TypeInfo,
+) {
     let atomic = if size >> (usize::BITS - 1) != 0 { ATOMIC } else { 0 };
     let size = size & (usize::MAX >> 1);
     // SAFETY: guaranteed by the caller.
     unsafe {
         let old = *slot;
-        if old.is_null() {
-            if extra > 0 {
-                *slot = new_list(size, extra.max(4), info, atomic);
-            }
-            return;
-        }
         let head = old.cast::<ListHead>();
         let (len, cap) = ((*head).len, (*head).cap);
         let need = len + extra;
@@ -1161,6 +1329,79 @@ pub unsafe extern "C" fn dovy_rt_list_reserve(
         }
         dovy_rt_release(old);
         *slot = new;
+    }
+}
+
+/// The bytes `from..until` of the string `s` added to the `List<u8>` whose
+/// block is `block`, or null: the block that holds them, which takes its
+/// place. This is `StringBuilder.append`.
+///
+/// # Safety
+/// `block` must be null or a list block of bytes, whose reference the
+/// caller gives up for the one it gets, `s` a valid string, and
+/// `from..until` a part of it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_append_text_to(block: *mut u8, s: *const Str, from: usize, until: usize) -> *mut u8 {
+    let n = until.wrapping_sub(from);
+    // SAFETY: guaranteed by the caller: a block has its length and its room
+    // in its head, and the bytes written are within that room.
+    unsafe {
+        if !block.is_null() && load(block.cast()) & (STRONG | WEAK | IMMORTAL | BUFFERED) == 1 {
+            let head = block.cast::<ListHead>();
+            let len = (*head).len;
+            let room = (*head).cap - len;
+            if n <= room {
+                let to = block.add(LIST_HEAD + len);
+                (*head).len = len + n;
+                #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+                if (*s).inline() && room >= 8 {
+                    // All its bytes from `from` at once: those after
+                    // `until` go where nothing is yet.
+                    to.cast::<u64>().write_unaligned((*s).word() >> 8 >> (8 * from));
+                    return block;
+                }
+                copy_short(to, (*s).data().add(from), n);
+                return block;
+            }
+        }
+        append_growing(block, s, from, until)
+    }
+}
+
+/// # Safety
+/// As for `dovy_rt_append_text_to`.
+#[cold]
+#[inline(never)]
+unsafe fn append_growing(mut block: *mut u8, s: *const Str, from: usize, until: usize) -> *mut u8 {
+    if from > until {
+        no_room();
+    }
+    // SAFETY: guaranteed by the caller; the block returned has the room.
+    unsafe {
+        let n = until - from;
+        dovy_rt_list_reserve(&raw mut block, 1 << (usize::BITS - 1) | 1, n, None, core::ptr::null());
+        if !block.is_null() {
+            let head = block.cast::<ListHead>();
+            copy_short(block.add(LIST_HEAD + (*head).len), (*s).data().add(from), n);
+            (*head).len += n;
+        }
+    }
+    block
+}
+
+/// `dovy_rt_append_text_to` on the list whose variable is at `slot`.
+///
+/// # Safety
+/// `slot` must hold a list of bytes; as for `dovy_rt_append_text_to`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_append_text(slot: *mut *mut u8, s: *const Str, from: usize, until: usize) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        *slot = if record::on() {
+            append_growing(*slot, s, from, until)
+        } else {
+            dovy_rt_append_text_to(*slot, s, from, until)
+        }
     }
 }
 
@@ -1219,21 +1460,58 @@ pub extern "C" fn dovy_rt_hash_mix(h: u64, x: u64) -> u64 {
 #[allow(non_upper_case_globals)]
 pub static dovy_rt_hash_keys: [AtomicU64; 4] = [
     AtomicU64::new(0x2545_f491_4f6c_dd1d),
-    AtomicU64::new(0xa076_1d64_78bd_642f),
+    AtomicU64::new(0xa076_1d64_678d_fbd7),
     AtomicU64::new(0xe703_7ed1_a0b4_28db),
     AtomicU64::new(0x8ebc_6af0_9c88_c6e3),
 ];
 
-/// Set the hash keys, once, before any Dovy code runs.
+/// Whether the processor and the system have AVX2, FMA and BMI (1) or not
+/// (0): a loop compiled twice (chapter 27.4) reads it to choose its code.
+/// It is set before any Dovy code runs.
+#[unsafe(no_mangle)]
+#[allow(non_upper_case_globals)]
+pub static dovy_rt_wide: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+#[cfg(target_arch = "x86_64")]
+fn wide_vectors() -> bool {
+    use core::arch::x86_64::{__cpuid, __cpuid_count};
+    // SAFETY: `cpuid` exists on every x86-64 CPU, `xgetbv` where bit 27
+    // of leaf 1 says so.
+    #[allow(unused_unsafe)]
+    unsafe {
+        let one = __cpuid(1).ecx;
+        // SSE3, SSSE3, FMA, SSE4.1, SSE4.2, POPCNT, OSXSAVE and AVX.
+        let need = 1 | 1 << 9 | 1 << 12 | 1 << 19 | 1 << 20 | 1 << 23 | 1 << 27 | 1 << 28;
+        if one & need != need || __cpuid(0).eax < 7 || __cpuid(0x8000_0000).eax < 0x8000_0001 {
+            return false;
+        }
+        // The system keeps the wide registers of each thread.
+        let kept: u32;
+        core::arch::asm!("xgetbv", in("ecx") 0u32, out("eax") kept, out("edx") _, options(nomem, nostack));
+        // BMI, AVX2 and BMI2; LZCNT.
+        let seven = 1 << 3 | 1 << 5 | 1 << 8;
+        kept & 6 == 6 && __cpuid_count(7, 0).ebx & seven == seven && __cpuid(0x8000_0001).ecx & 1 << 5 != 0
+    }
+}
+
+/// Set the hash keys and what the processor has, once, before any Dovy
+/// code runs.
 pub(crate) fn hash_init() {
     static DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
     if DONE.swap(true, Ordering::Relaxed) {
         return;
     }
+    #[cfg(target_arch = "x86_64")]
+    {
+        // `DOVY_VECTORS=base` takes the code every processor runs, to
+        // compare the two; nothing asks for the other where it cannot run.
+        let base = sys::env_value(b"DOVY_VECTORS\0").is_some_and(|v| v == b"base");
+        dovy_rt_wide.store((!base && wide_vectors()) as u32, Ordering::Relaxed);
+    }
     let fixed = sys::env_value(b"DOVY_HASH_SEED\0")
         .and_then(|v| core::str::from_utf8(v).ok())
         .and_then(|v| v.trim().parse::<u64>().ok());
-    let mut bytes = [0u8; 32];
+    let mut bytes = [0u8; 48];
     let mut state = match fixed {
         Some(seed) => seed,
         None if sys::random_bytes(&mut bytes) => 0,
@@ -1252,6 +1530,10 @@ pub(crate) fn hash_init() {
         // Odd, so that no key multiplies a hash to zero.
         key.store(k | 1, Ordering::Relaxed);
     }
+    // The one that multiplies integers spreads consecutive ones evenly.
+    let word = |i: usize| u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());
+    let random = [word(32) ^ splitmix(&mut state), word(40) ^ splitmix(&mut state)];
+    dovy_rt_hash_keys[1].store(spread::even_multiplier(hash_key(1), random), Ordering::Relaxed);
 }
 
 /// The next number of a SplitMix64 sequence.
@@ -1401,6 +1683,38 @@ impl Str {
         fill(&mut word[1..=len]);
         Str { ptr: usize::from_ne_bytes(word) as *const u8, len }
     }
+
+    /// Bytes `start..start + len` of `from` as a new string.
+    #[inline(always)]
+    fn piece(from: &[u8], start: usize, len: usize) -> Str {
+        debug_assert!(start + len <= from.len());
+        // SAFETY: the bytes read are within `from`: for a piece of a few
+        // bytes, eight of it from its start or up to its end, of which
+        // those that are not the piece's are cleared.
+        unsafe {
+            let at = from.as_ptr().add(start);
+            #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+            if len.wrapping_sub(1) < INLINE {
+                let word = if from.len() - start >= 8 {
+                    let over = 8 * (8 - len);
+                    at.cast::<u64>().read_unaligned() << over >> over
+                } else if start + len >= 8 {
+                    at.add(len).sub(8).cast::<u64>().read_unaligned() >> (8 * (8 - len))
+                } else {
+                    few_bytes(at, len)
+                };
+                return Str { ptr: (word << 8 | 1) as usize as *const u8, len };
+            }
+            new_str(len, |buf| copy_short(buf.as_mut_ptr(), at, len))
+        }
+    }
+
+    /// The word of an inline string: its bytes, those not used zero, and
+    /// the 1 that marks it, which is ASCII and no letter.
+    #[inline(always)]
+    fn word(&self) -> u64 {
+        self.ptr as usize as u64
+    }
 }
 
 /// Exit status of a program that fails.
@@ -1482,6 +1796,14 @@ pub extern "C" fn dovy_rt_alloc_class(class: usize) -> *mut u8 {
 /// header included. The caller writes the header.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_alloc(size: usize, _align: usize) -> *mut u8 {
+    let p = pool::alloc_at_hand(size);
+    if !p.is_null() { p } else { alloc_seen(size) }
+}
+
+/// `dovy_rt_alloc` for a large block, on a thread without a pool, and in a
+/// program whose allocations are recorded or counted.
+#[cfg_attr(all(target_os = "linux", target_arch = "x86_64"), inline(never))]
+fn alloc_seen(size: usize) -> *mut u8 {
     let p = pool::alloc(size);
     if p.is_null() {
         out_of_memory();
@@ -1516,6 +1838,16 @@ fn new_str(len: usize, fill: impl FnOnce(&mut [u8])) -> Str {
     }
 }
 
+/// A string's block with room for `room` bytes, none written yet: they start
+/// 16 bytes into it.
+pub(crate) fn string_block(room: usize) -> *mut u8 {
+    let block = dovy_rt_alloc(16 + room, 8);
+    // SAFETY: a fresh block of that size. A string's count changes
+    // atomically, as in `new_str`.
+    unsafe { block.cast::<Header>().write(Header { count: 1 | ATOMIC, info: core::ptr::null() }) };
+    block
+}
+
 /// `a + b` on strings.
 ///
 /// # Safety
@@ -1529,7 +1861,7 @@ pub unsafe extern "C" fn dovy_rt_concat(out: *mut Str, a: *const Str, b: *const 
         buf[a.len()..].copy_from_slice(b);
     });
     // SAFETY: guaranteed by the caller.
-    unsafe { out.write(s) };
+    put(out, s);
 }
 
 /// `a + b` where the result takes `a`'s place in a local (`s += b`). When
@@ -1585,18 +1917,17 @@ unsafe fn concat_grow<const N: usize>(out: *mut Str, a: *const Str, more: &[&[u8
             if alone && 16 + len <= pool::room(block) {
                 let mut at = 16 + text.len();
                 for m in more {
-                    core::ptr::copy_nonoverlapping(m.as_ptr(), block.add(at), m.len());
+                    copy_short(block.add(at), m.as_ptr(), m.len());
                     at += m.len();
                 }
                 dovy_rt_retain_str((*a).ptr);
-                out.write(Str { ptr: (*a).ptr, len });
+                put(out, Str { ptr: (*a).ptr, len });
                 return;
             }
         }
     }
     if len == 0 {
-        // SAFETY: guaranteed by the caller.
-        unsafe { out.write(Str { ptr: core::ptr::null(), len: 0 }) };
+        put(out, Str { ptr: core::ptr::null(), len: 0 });
         return;
     }
     if len <= INLINE {
@@ -1612,7 +1943,7 @@ unsafe fn concat_grow<const N: usize>(out: *mut Str, a: *const Str, more: &[&[u8
             }
         });
         // SAFETY: guaranteed by the caller.
-        unsafe { out.write(s) };
+        put(out, s);
         return;
     }
     let block = dovy_rt_alloc(16 + len + len.max(16), 8);
@@ -1627,7 +1958,7 @@ unsafe fn concat_grow<const N: usize>(out: *mut Str, a: *const Str, more: &[&[u8
             core::ptr::copy_nonoverlapping(m.as_ptr(), p.add(at), m.len());
             at += m.len();
         }
-        out.write(Str { ptr: p, len });
+        put(out, Str { ptr: p, len });
     }
 }
 
@@ -1642,6 +1973,28 @@ fn joined(parts: &[&[u8]]) -> Str {
             at += p.len();
         }
     })
+}
+
+/// The `n` bytes at `p`, one to seven, as the lowest of a word, read by
+/// their halves, which may overlap.
+///
+/// # Safety
+/// `p` has `n` readable bytes.
+#[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+#[inline(always)]
+unsafe fn few_bytes(p: *const u8, n: usize) -> u64 {
+    // SAFETY: each read stays within the `n` bytes.
+    unsafe {
+        if n >= 4 {
+            let (a, b) = (p.cast::<u32>().read_unaligned(), p.add(n - 4).cast::<u32>().read_unaligned());
+            u64::from(a) | u64::from(b) << ((n - 4) * 8)
+        } else if n >= 2 {
+            let (a, b) = (p.cast::<u16>().read_unaligned(), p.add(n - 2).cast::<u16>().read_unaligned());
+            u64::from(a) | u64::from(b) << ((n - 2) * 8)
+        } else {
+            u64::from(*p)
+        }
+    }
 }
 
 /// Copy `n` bytes that do not overlap. Texts are mostly a few bytes long:
@@ -1673,6 +2026,42 @@ unsafe fn copy_short(dst: *mut u8, src: *const u8, n: usize) {
     }
 }
 
+/// The strings of the list block `list` in one, with `separator` between
+/// them (`List.join`).
+///
+/// # Safety
+/// `list` must be null or a list block of strings, `separator` a valid
+/// string, and `out` writable memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_str_join(out: *mut Str, list: *const u8, separator: *const Str) {
+    // SAFETY: guaranteed by the caller.
+    let (parts, between) = unsafe {
+        let parts: &[Str] = if list.is_null() {
+            &[]
+        } else {
+            let count = list.add(16).cast::<usize>().read();
+            core::slice::from_raw_parts(list.add(32).cast(), count)
+        };
+        (parts, (*separator).bytes())
+    };
+    let size = parts.iter().map(|p| p.len).sum::<usize>() + between.len() * parts.len().saturating_sub(1);
+    let s = new_str(size, |buf| {
+        let mut at = 0;
+        for (i, p) in parts.iter().enumerate() {
+            // SAFETY: the buffer holds the parts and what is between them.
+            unsafe {
+                if i > 0 {
+                    copy_short(buf.as_mut_ptr().add(at), between.as_ptr(), between.len());
+                    at += between.len();
+                }
+                copy_short(buf.as_mut_ptr().add(at), p.bytes().as_ptr(), p.len);
+            }
+            at += p.len;
+        }
+    });
+    put(out, s);
+}
+
 /// `a + b + c` in one allocation: an interpolation's parts.
 ///
 /// # Safety
@@ -1680,7 +2069,7 @@ unsafe fn copy_short(dst: *mut u8, src: *const u8, n: usize) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_concat3(out: *mut Str, a: *const Str, b: *const Str, c: *const Str) {
     // SAFETY: guaranteed by the caller.
-    unsafe { out.write(joined(&[(*a).bytes(), (*b).bytes(), (*c).bytes()])) };
+    unsafe { put(out, joined(&[(*a).bytes(), (*b).bytes(), (*c).bytes()])) };
 }
 
 /// `a + b + c + d` in one allocation.
@@ -1690,7 +2079,7 @@ pub unsafe extern "C" fn dovy_rt_concat3(out: *mut Str, a: *const Str, b: *const
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_concat4(out: *mut Str, a: *const Str, b: *const Str, c: *const Str, d: *const Str) {
     // SAFETY: guaranteed by the caller.
-    unsafe { out.write(joined(&[(*a).bytes(), (*b).bytes(), (*c).bytes(), (*d).bytes()])) };
+    unsafe { put(out, joined(&[(*a).bytes(), (*b).bytes(), (*c).bytes(), (*d).bytes()])) };
 }
 
 /// A text of at most 64 bytes; writing more to it fails.
@@ -1739,7 +2128,7 @@ fn format(out: StrOut, value: &dyn core::fmt::Display) {
         let text = &short.buf[..short.len];
         let s = new_str(text.len(), |buf| buf.copy_from_slice(text));
         // SAFETY: compiled code passes a writable string slot.
-        unsafe { out.write(s) };
+        put(out, s);
         return;
     }
     let mut c = Counter(0);
@@ -1748,59 +2137,155 @@ fn format(out: StrOut, value: &dyn core::fmt::Display) {
         let _ = write!(Filler(buf, 0), "{value}");
     });
     // SAFETY: compiled code passes a writable string slot.
-    unsafe { out.write(s) };
+    put(out, s);
 }
 
-/// The decimal digits of `v` at the end of `buf`, with `-` before them
-/// when `negative`; returns where the text starts. Two digits at a time
-/// from a table: a number is formatted in a few dozen instructions, where
-/// the general formatter takes several hundred.
-fn decimal(mut v: u64, negative: bool, buf: &mut [u8; 21]) -> usize {
+/// How many digits `v` has.
+#[inline(always)]
+fn digits(v: u64) -> usize {
+    const TENS: [u64; 20] = {
+        let mut t = [1u64; 20];
+        let mut i = 1;
+        while i < 20 {
+            t[i] = t[i - 1] * 10;
+            i += 1;
+        }
+        t[0] = 0;
+        t
+    };
+    // The bits times log10(2), rounded down: right, or one too few.
+    let least = ((64 - (v | 1).leading_zeros()) * 1233 >> 12) as usize;
+    // 64 bits give 19: within the table.
+    least + usize::from(v >= TENS[least.min(19)])
+}
+
+/// Write `v`, of `n` digits by [`digits`], at `to`, two digits at a time
+/// from the last.
+///
+/// # Safety
+/// `to` must point to `n` writable bytes.
+#[inline(always)]
+unsafe fn write_digits(to: *mut u8, mut v: u64, n: usize) {
     const PAIRS: &[u8; 200] = b"0001020304050607080910111213141516171819\
 2021222324252627282930313233343536373839\
 4041424344454647484950515253545556575859\
 6061626364656667686970717273747576777879\
 8081828384858687888990919293949596979899";
-    let mut at = buf.len();
-    while v >= 100 {
-        let pair = (v % 100) as usize * 2;
-        v /= 100;
-        at -= 2;
-        buf[at..at + 2].copy_from_slice(&PAIRS[pair..pair + 2]);
+    let mut at = n;
+    // SAFETY: a pair is below 100, so within the table; each step takes two
+    // of the `n` digits, the last one or two.
+    unsafe {
+        while v >= 100 {
+            let pair = (v % 100) as usize * 2;
+            v /= 100;
+            at -= 2;
+            to.add(at).cast::<[u8; 2]>().write(PAIRS.as_ptr().add(pair).cast::<[u8; 2]>().read());
+        }
+        if v >= 10 {
+            to.cast::<[u8; 2]>().write(PAIRS.as_ptr().add(v as usize * 2).cast::<[u8; 2]>().read());
+        } else {
+            to.write(b'0' + v as u8);
+        }
     }
-    if v >= 10 {
-        let pair = v as usize * 2;
-        at -= 2;
-        buf[at..at + 2].copy_from_slice(&PAIRS[pair..pair + 2]);
+}
+
+/// The eight digits of `v`, below 100,000,000, as bytes 0 to 9 with the
+/// first digit lowest: halves, then pairs, then digits, each in one step.
+#[inline(always)]
+fn eight_digits(v: u64) -> u64 {
+    debug_assert!(v < 100_000_000);
+    let halves = v / 10_000 | (v % 10_000) << 32;
+    let hundreds = (halves * 10_486 >> 20) & 0x7f_0000_007f;
+    let pairs = hundreds | (halves - hundreds * 100) << 16;
+    let tens = (pairs * 103 >> 10) & 0x000f_000f_000f_000f;
+    tens | (pairs - tens * 10) << 8
+}
+
+/// The digits of `v`, below 100,000,000, as text with the first lowest and
+/// zero bytes after the last, and how many there are.
+#[inline(always)]
+fn first_digits(v: u64) -> (u64, usize) {
+    const ZEROS: u64 = 0x3030_3030_3030_3030;
+    if v < 10_000 {
+        // As `eight_digits`, from its second step on.
+        let hundreds = v * 10_486 >> 20;
+        let pairs = hundreds | (v - hundreds * 100) << 16;
+        let tens = (pairs * 103 >> 10) & 0x000f_000f;
+        let d = tens | (pairs - tens * 10) << 8;
+        // The leading zeros, but for that of 0 itself.
+        let skip = (d | 1 << 24).trailing_zeros() & !7;
+        ((d | ZEROS >> 32) >> skip, 4 - (skip / 8) as usize)
     } else {
-        at -= 1;
-        buf[at] = b'0' + v as u8;
+        let d = eight_digits(v);
+        let skip = d.trailing_zeros() & !7;
+        ((d | ZEROS) >> skip, 8 - (skip / 8) as usize)
     }
+}
+
+/// The text of a number in the string's own word, where it has room.
+#[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+#[inline(always)]
+fn inline_decimal(v: u64, negative: bool) -> Option<Str> {
+    if v >= 10_000_000 {
+        return None;
+    }
+    let (text, n) = first_digits(v);
     if negative {
-        at -= 1;
-        buf[at] = b'-';
+        let word = text << 16 | u64::from(b'-') << 8 | 1;
+        return (n < INLINE).then_some(Str { ptr: word as usize as *const u8, len: n + 1 });
     }
-    at
+    Some(Str { ptr: (text << 8 | 1) as usize as *const u8, len: n })
+}
+
+/// The text of `v` in decimal digits.
+pub(crate) fn number_text(v: u64) -> Str {
+    whole(v, false)
+}
+
+/// The text of a whole number.
+#[inline(always)]
+fn whole(v: u64, negative: bool) -> Str {
+    #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+    if let Some(s) = inline_decimal(v, negative) {
+        return s;
+    }
+    let n = digits(v);
+    let sign = usize::from(negative);
+    new_str(sign + n, |text| {
+        text[0] = b'-';
+        // SAFETY: the text holds the sign and the digits.
+        unsafe { write_digits(text.as_mut_ptr().add(sign), v, n) }
+    })
 }
 
 /// Give compiled code the string it asked for.
+#[inline(always)]
 fn put(out: *mut Str, s: Str) {
+    // Written as one: compiled code mostly copies the string next with one
+    // read of 16 bytes, which would have to wait until two writes of 8 have
+    // left the processor's store buffer.
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: compiled code passes a writable string slot; every x86-64
+    // processor has SSE2.
+    unsafe {
+        use core::arch::x86_64::{_mm_set_epi64x, _mm_storeu_si128};
+        _mm_storeu_si128(out.cast(), _mm_set_epi64x(s.len as i64, s.ptr as i64));
+    }
+    #[cfg(not(target_arch = "x86_64"))]
     // SAFETY: compiled code passes a writable string slot.
-    unsafe { out.write(s) };
+    unsafe {
+        out.write(s)
+    };
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_fmt_i64(out: *mut Str, v: i64) {
-    let mut buf = [0u8; 21];
-    let at = decimal(v.unsigned_abs(), v < 0, &mut buf);
-    put(out, new_str(buf.len() - at, |text| text.copy_from_slice(&buf[at..])));
+    put(out, whole(v.unsigned_abs(), v < 0));
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_fmt_u64(out: *mut Str, v: u64) {
-    let mut buf = [0u8; 21];
-    let at = decimal(v, false, &mut buf);
-    put(out, new_str(buf.len() - at, |text| text.copy_from_slice(&buf[at..])));
+    put(out, whole(v, false));
 }
 
 /// The text of `v` in `room`, 40 bytes of the caller's: a header that is
@@ -1826,16 +2311,51 @@ pub unsafe extern "C" fn dovy_rt_fmt_u64_in(out: *mut Str, v: u64, room: *mut u8
 
 /// # Safety
 /// As for `dovy_rt_fmt_i64_in`.
+#[inline(always)]
 unsafe fn decimal_in(out: *mut Str, v: u64, negative: bool, room: *mut u8) {
-    let mut buf = [0u8; 21];
-    let at = decimal(v, negative, &mut buf);
-    let len = buf.len() - at;
+    // The text is mostly copied next, with reads as wide as it is. Digits
+    // written two at a time would make them wait until every one has left
+    // the processor's store buffer, so it is made in registers.
+    #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+    if let Some(s) = inline_decimal(v, negative) {
+        put(out, s);
+        return;
+    }
+    // SAFETY: as here.
+    unsafe { long_decimal_in(out, v, negative, room) }
+}
+
+/// # Safety
+/// As for `dovy_rt_fmt_i64_in`.
+#[inline(never)]
+unsafe fn long_decimal_in(out: *mut Str, v: u64, negative: bool, room: *mut u8) {
+    const HALF: u64 = 100_000_000;
+    let sign = usize::from(negative);
     // SAFETY: `room` holds a header and 24 bytes more; a number's text is
     // at most 20 digits and a sign.
     unsafe {
         room.cast::<Header>().write(Header { count: IMMORTAL, info: core::ptr::null() });
-        core::ptr::copy_nonoverlapping(buf.as_ptr().add(at), room.add(16), len);
-        out.write(Str { ptr: room.add(16), len });
+        let to = room.add(16);
+        #[cfg(target_arch = "x86_64")]
+        if v < 1_000_000_000_000_000 {
+            use core::arch::x86_64::{_mm_set_epi64x, _mm_storeu_si128};
+            let (text, n) = if v < HALF {
+                let (text, n) = first_digits(v);
+                (u128::from(text), n)
+            } else {
+                let (text, n) = first_digits(v / HALF);
+                let rest = eight_digits(v % HALF) | 0x3030_3030_3030_3030;
+                (u128::from(text) | u128::from(rest) << (8 * n), n + 8)
+            };
+            let text = if negative { text << 8 | u128::from(b'-') } else { text };
+            _mm_storeu_si128(to.cast(), _mm_set_epi64x((text >> 64) as i64, text as i64));
+            put(out, Str { ptr: to, len: sign + n });
+            return;
+        }
+        let n = digits(v);
+        to.write(b'-');
+        write_digits(to.add(sign), v, n);
+        put(out, Str { ptr: to, len: sign + n });
     }
 }
 
@@ -1849,7 +2369,70 @@ pub extern "C" fn dovy_rt_fmt_hex(out: *mut Str, v: u64) {
 /// without a fraction when they are whole: `30`, `0.1`, `1.5`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_fmt_f64(out: *mut Str, v: f64) {
-    format(out, &v)
+    let mut buf = [0u8; 24];
+    match few_digits(v, &mut buf) {
+        Some(at) => put(out, new_str(buf.len() - at, |to| to.copy_from_slice(&buf[at..]))),
+        None => format(out, &v),
+    }
+}
+
+/// The text of a float that has up to 15 digits, at most 9 of them after
+/// the point, at the end of `buf`; returns where it starts. Most floats of
+/// a program are so: amounts, measures, whole numbers. Such a decimal is a
+/// whole number divided by a power of ten, both exact, so one division
+/// tells whether it is this float; and as no two decimals of 15 digits are
+/// the same float, no shorter text is.
+fn few_digits(v: f64, buf: &mut [u8; 24]) -> Option<usize> {
+    const MOST: f64 = 1e15;
+    let size = v.abs();
+    if size.is_nan() || size >= MOST {
+        return None;
+    }
+    let mut digits = size as u64;
+    let mut places = 0;
+    if digits as f64 != size {
+        for (more, power) in [(3, 1e3), (9, 1e9)] {
+            let scaled = size * power + 0.5;
+            if scaled >= MOST {
+                return None;
+            }
+            digits = scaled as u64;
+            if digits as f64 / power == size {
+                places = more;
+                break;
+            }
+        }
+        if places == 0 {
+            return None;
+        }
+        while digits % 10 == 0 {
+            digits /= 10;
+            places -= 1;
+        }
+    }
+    let mut at = buf.len();
+    let mut digit = |d: u8| {
+        at -= 1;
+        buf[at] = d;
+    };
+    for _ in 0..places {
+        digit(b'0' + (digits % 10) as u8);
+        digits /= 10;
+    }
+    if places > 0 {
+        digit(b'.');
+    }
+    loop {
+        digit(b'0' + (digits % 10) as u8);
+        digits /= 10;
+        if digits == 0 {
+            break;
+        }
+    }
+    if v.is_sign_negative() {
+        digit(b'-');
+    }
+    Some(at)
 }
 
 #[unsafe(no_mangle)]
@@ -1859,12 +2442,15 @@ pub extern "C" fn dovy_rt_fmt_f32(out: *mut Str, v: f32) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_fmt_bool(out: *mut Str, v: u8) {
-    format(out, &(v != 0))
+    let text: &[u8] = if v != 0 { b"true" } else { b"false" };
+    put(out, new_str(text.len(), |to| to.copy_from_slice(text)));
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_fmt_char(out: *mut Str, v: u32) {
-    format(out, &char::from_u32(v).unwrap_or(char::REPLACEMENT_CHARACTER))
+    let mut buf = [0u8; 4];
+    let text = char::from_u32(v).unwrap_or(char::REPLACEMENT_CHARACTER).encode_utf8(&mut buf);
+    put(out, new_str(text.len(), |to| to.copy_from_slice(text.as_bytes())));
 }
 
 /// `a == b` on strings.
@@ -1983,12 +2569,114 @@ fn crc32c_hw_available() -> bool {
     }
 }
 
-// CRC-32C of `bytes` from the inverted state `c`, eight bytes per
-// instruction.
+/// Tables that move a CRC-32C state on over `N` bytes of zeros, a power of
+/// two: the state after them is `t[0][c & 255] ^ t[1][c >> 8 & 255] ^ ...`.
+#[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "crc")))]
+const fn crc32c_over_zeros(n: usize) -> [[u32; 256]; 4] {
+    // The step is linear in the state: what it makes of each bit, for one
+    // byte first, then for twice as many each time.
+    const fn apply(m: &[u32; 32], v: u32) -> u32 {
+        let (mut out, mut bit) = (0, 0);
+        while bit < 32 {
+            if v >> bit & 1 != 0 {
+                out ^= m[bit];
+            }
+            bit += 1;
+        }
+        out
+    }
+    let mut m = [0u32; 32];
+    let mut bit = 0;
+    while bit < 32 {
+        let c = 1u32 << bit;
+        m[bit] = CRC32C[0][(c & 0xFF) as usize] ^ (c >> 8);
+        bit += 1;
+    }
+    let mut over = 1;
+    while over < n {
+        let mut twice = [0u32; 32];
+        let mut bit = 0;
+        while bit < 32 {
+            twice[bit] = apply(&m, m[bit]);
+            bit += 1;
+        }
+        m = twice;
+        over *= 2;
+    }
+    let mut t = [[0u32; 256]; 4];
+    let mut k = 0;
+    while k < 4 {
+        let mut i = 0;
+        while i < 256 {
+            t[k][i] = apply(&m, (i as u32) << (8 * k));
+            i += 1;
+        }
+        k += 1;
+    }
+    t
+}
+
+/// The bytes of each of the three parts [`crc32c_parts`] reads side by side,
+/// for long data and for what is left of it.
+#[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "crc")))]
+const CRC_LONG: usize = 2048;
+#[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "crc")))]
+const CRC_SHORT: usize = 256;
+#[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "crc")))]
+static CRC_OVER_LONG: [[u32; 256]; 4] = crc32c_over_zeros(CRC_LONG);
+#[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "crc")))]
+static CRC_OVER_SHORT: [[u32; 256]; 4] = crc32c_over_zeros(CRC_SHORT);
+
+/// CRC-32C of `bytes` from the inverted state `c`, eight bytes per `step`,
+/// the processor's instruction. It answers after three cycles and can start
+/// anew each cycle, so three parts of `N` bytes are read side by side, and
+/// their states joined: a third of the time on data of some kilobytes.
+#[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "crc")))]
+#[inline(always)]
+fn crc32c_parts<const N: usize>(
+    mut c: u32,
+    bytes: &mut &[u8],
+    over: &[[u32; 256]; 4],
+    step: impl Fn(u32, u64) -> u32,
+) -> u32 {
+    let word = |b: &[u8], i: usize| {
+        u64::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3], b[i + 4], b[i + 5], b[i + 6], b[i + 7]])
+    };
+    let skip = |c: u32| {
+        over[0][(c & 0xFF) as usize]
+            ^ over[1][(c >> 8 & 0xFF) as usize]
+            ^ over[2][(c >> 16 & 0xFF) as usize]
+            ^ over[3][(c >> 24) as usize]
+    };
+    while bytes.len() >= 3 * N {
+        let (now, rest) = bytes.split_at(3 * N);
+        let (first, others) = now.split_at(N);
+        let (second, third) = others.split_at(N);
+        let (mut d, mut e) = (0u32, 0u32);
+        let mut i = 0;
+        while i + 8 <= N {
+            c = step(c, word(first, i));
+            d = step(d, word(second, i));
+            e = step(e, word(third, i));
+            i += 8;
+        }
+        c = skip(skip(c) ^ d) ^ e;
+        *bytes = rest;
+    }
+    c
+}
+
+/// CRC-32C of `bytes` from the inverted state `c` with SSE 4.2's `crc32`.
+///
+/// # Safety
+/// The processor must have SSE 4.2.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "sse4.2")]
 unsafe fn crc32c_sse42(c: u32, bytes: &[u8]) -> u32 {
     use core::arch::x86_64::{_mm_crc32_u8, _mm_crc32_u64};
+    let mut bytes = bytes;
+    let c = crc32c_parts::<CRC_LONG>(c, &mut bytes, &CRC_OVER_LONG, |c, w| _mm_crc32_u64(c as u64, w) as u32);
+    let c = crc32c_parts::<CRC_SHORT>(c, &mut bytes, &CRC_OVER_SHORT, |c, w| _mm_crc32_u64(c as u64, w) as u32);
     let mut c = c as u64;
     let mut chunks = bytes.chunks_exact(8);
     for w in &mut chunks {
@@ -2001,16 +2689,25 @@ unsafe fn crc32c_sse42(c: u32, bytes: &[u8]) -> u32 {
     c
 }
 
+/// CRC-32C of `bytes` from the inverted state `c` with ARM's `crc32c`.
+///
+/// # Safety
+/// The processor must have the CRC instructions.
 #[cfg(all(target_arch = "aarch64", target_feature = "crc"))]
 unsafe fn crc32c_arm(c: u32, bytes: &[u8]) -> u32 {
     use core::arch::aarch64::{__crc32cb, __crc32cd};
-    let mut c = c;
+    let mut bytes = bytes;
+    // SAFETY: the target has the CRC instructions.
+    let step = |c, w| unsafe { __crc32cd(c, w) };
+    let c = crc32c_parts::<CRC_LONG>(c, &mut bytes, &CRC_OVER_LONG, step);
+    let mut c = crc32c_parts::<CRC_SHORT>(c, &mut bytes, &CRC_OVER_SHORT, step);
     let mut chunks = bytes.chunks_exact(8);
     for w in &mut chunks {
-        c = __crc32cd(c, u64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]]));
+        c = step(c, u64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]]));
     }
     for &b in chunks.remainder() {
-        c = __crc32cb(c, b);
+        // SAFETY: as above.
+        c = unsafe { __crc32cb(c, b) };
     }
     c
 }
@@ -2236,19 +2933,26 @@ pub unsafe extern "C" fn dovy_rt_rehash(table: *mut u8, old: *const u8) {
             return;
         }
         let mask = table.len() - 1;
-        for &slot in old {
-            if slot >= 0 {
-                continue;
+        // The live slots of a stretch are picked without a jump on each,
+        // which no processor guesses, then placed.
+        let mut live = [0i64; 64];
+        for stretch in old.chunks(live.len()) {
+            let mut n = 0;
+            for &slot in stretch {
+                live[n] = slot;
+                n += usize::from(slot < 0);
             }
-            let bits = (slot >> 32) as usize & 0x7fff_ffff;
-            let mut i = (bits >> 11 | bits << 20) & 0x7fff_ffff & mask;
-            // At most once around: a table with no room keeps what fits.
-            for _ in 0..table.len() {
-                if table[i] == 0 {
-                    table[i] = slot;
-                    break;
+            for &slot in &live[..n] {
+                let bits = (slot >> 33) as usize & 0x3fff_ffff;
+                let mut i = bits * table.len() >> 30;
+                // At most once around: a table with no room keeps what fits.
+                for _ in 0..table.len() {
+                    if table[i] == 0 {
+                        table[i] = slot;
+                        break;
+                    }
+                    i = (i + 1) & mask;
                 }
-                i = (i + 1) & mask;
             }
         }
     }
@@ -2275,10 +2979,20 @@ pub unsafe extern "C" fn dovy_rt_str_slice(out: *mut Str, s: *const Str, start: 
     // SAFETY: guaranteed by the caller.
     let bytes = unsafe { (*s).bytes() };
     let part = &bytes[start as usize..end as usize];
-    // SAFETY: the buffer is as long as the part.
-    let s = new_str(part.len(), |buf| unsafe { copy_short(buf.as_mut_ptr(), part.as_ptr(), part.len()) });
+    // All of it (a `trim` with nothing to take away) is the same text, but
+    // for one that is not counted: it may be a number's digits, which last
+    // as long as a caller's stack frame.
     // SAFETY: guaranteed by the caller.
-    unsafe { out.write(s) };
+    let block = str_block(unsafe { (*s).ptr });
+    if part.len() == bytes.len() && !block.is_null() && load(block.cast()) & IMMORTAL == 0 {
+        // SAFETY: guaranteed by the caller.
+        unsafe {
+            dovy_rt_retain(block);
+            put(out, core::ptr::read(s));
+        }
+        return;
+    }
+    put(out, Str::piece(bytes, start as usize, part.len()));
 }
 
 /// The top bit of each byte of `w` that equals the byte `pattern` repeats,
@@ -2291,9 +3005,10 @@ fn equal_bytes(w: u64, pattern: u64) -> u64 {
 }
 
 /// Where the pieces of `hay` between each `needle`, which is not empty,
-/// start and end, given to `piece` in order: what `split` returns.
+/// start and end, given to `piece` in order until it says no: what `split`
+/// returns.
 #[inline(always)]
-fn each_piece(hay: &[u8], needle: &[u8], mut piece: impl FnMut(usize, usize)) {
+fn each_piece(hay: &[u8], needle: &[u8], mut piece: impl FnMut(usize, usize) -> bool) {
     let n = hay.len();
     let mut done = 0;
     if needle.len() == 1 {
@@ -2307,7 +3022,9 @@ fn each_piece(hay: &[u8], needle: &[u8], mut piece: impl FnMut(usize, usize)) {
             let mut found = equal_bytes(w, pattern);
             while found != 0 {
                 let at = i + found.trailing_zeros() as usize / 8;
-                piece(done, at);
+                if !piece(done, at) {
+                    return;
+                }
                 done = at + 1;
                 found &= found - 1;
             }
@@ -2336,7 +3053,9 @@ fn each_piece(hay: &[u8], needle: &[u8], mut piece: impl FnMut(usize, usize)) {
             let mut found = equal_bytes(w, pattern) & ((1u64 << (left * 8)) - 1);
             while found != 0 {
                 let at = i + found.trailing_zeros() as usize / 8;
-                piece(done, at);
+                if !piece(done, at) {
+                    return;
+                }
                 done = at + 1;
                 found &= found - 1;
             }
@@ -2348,7 +3067,9 @@ fn each_piece(hay: &[u8], needle: &[u8], mut piece: impl FnMut(usize, usize)) {
             if at < 0 {
                 break;
             }
-            piece(done, at as usize);
+            if !piece(done, at as usize) {
+                return;
+            }
             from = at as usize + needle.len();
             done = from;
         }
@@ -2363,6 +3084,19 @@ fn find_long(hay: &[u8], needle: &[u8], from: usize) -> i64 {
     search::find(hay, needle, from).map_or(-1, |at| at as i64)
 }
 
+/// 1 when the bytes of `s` from `at` start with those of `part`, otherwise
+/// 0, also where `s` has not so many.
+///
+/// # Safety
+/// Both must point to valid strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_str_has_at(s: *const Str, part: *const Str, at: i64) -> i64 {
+    // SAFETY: guaranteed by the caller.
+    let (s, part) = unsafe { ((*s).bytes(), (*part).bytes()) };
+    let from = usize::try_from(at).ok().and_then(|at| s.get(at..));
+    i64::from(from.is_some_and(|s| s.starts_with(part)))
+}
+
 /// How many times `s` holds `needle`, each search starting after the last
 /// one found: one less than the pieces `split` makes.
 ///
@@ -2372,21 +3106,65 @@ fn find_long(hay: &[u8], needle: &[u8], from: usize) -> i64 {
 pub unsafe extern "C" fn dovy_rt_str_cuts(s: *const Str, needle: *const Str) -> i64 {
     // SAFETY: guaranteed by the caller.
     let (hay, needle) = unsafe { ((*s).bytes(), (*needle).bytes()) };
-    let mut n = -1;
-    each_piece(hay, needle, |_, _| n += 1);
-    n
+    cuts(hay, needle) as i64
+}
+
+/// How many bytes of `hay` are `byte`.
+fn count_byte(hay: &[u8], byte: u8) -> usize {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    let pattern = ONES * u64::from(byte);
+    let n = hay.len();
+    let mut total = 0;
+    let mut i = 0;
+    while i < n {
+        // Eight counters of a byte each, summed into one before that one
+        // could pass 255: after 31 words.
+        let mut counts = 0u64;
+        let until = n.min(i + 31 * 8);
+        while i + 8 <= until {
+            // SAFETY: eight bytes from `i` are within `hay`.
+            let w = unsafe { hay.as_ptr().add(i).cast::<u64>().read_unaligned() };
+            counts += equal_bytes(w, pattern) >> 7;
+            i += 8;
+        }
+        if i < until {
+            let mut last = [!byte; 8];
+            // SAFETY: the bytes left are fewer than eight.
+            unsafe { copy_short(last.as_mut_ptr(), hay.as_ptr().add(i), until - i) };
+            counts += equal_bytes(u64::from_ne_bytes(last), pattern) >> 7;
+            i = until;
+        }
+        total += (counts.wrapping_mul(ONES) >> 56) as usize;
+    }
+    total
+}
+
+/// How many times `hay` holds `needle`, which is not empty.
+#[inline]
+fn cuts(hay: &[u8], needle: &[u8]) -> usize {
+    if let [byte] = *needle {
+        return count_byte(hay, byte);
+    }
+    let mut pieces = 0;
+    each_piece(hay, needle, |_, _| {
+        pieces += 1;
+        true
+    });
+    pieces - 1
 }
 
 /// Add the pieces of `s` between each `needle` to the list block `block`,
-/// as far as it has room (`String.split`, 17.4).
+/// which holds the first ones already or none, as far as it has room; how
+/// many pieces there are (`String.split`, 17.4). The ones it holds are not
+/// looked for again, so a text of few pieces is gone through once.
 ///
 /// # Safety
 /// `block` must be null or a list block of strings that nothing else
 /// uses; the other two must point to valid strings.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dovy_rt_split_into(block: *mut u8, s: *const Str, needle: *const Str) {
+pub unsafe extern "C" fn dovy_rt_split_into(block: *mut u8, s: *const Str, needle: *const Str) -> i64 {
     if block.is_null() {
-        return;
+        return 0;
     }
     // SAFETY: guaranteed by the caller: a count at 16, the room at 24,
     // then the strings, of which those below the count are in use. Each
@@ -2396,16 +3174,28 @@ pub unsafe extern "C" fn dovy_rt_split_into(block: *mut u8, s: *const Str, needl
         let mut n = *(block.add(16) as *const i64) as usize;
         let room = *(block.add(24) as *const i64) as usize;
         let items = block.add(32) as *mut Str;
-        let from = hay.as_ptr();
-        each_piece(hay, needle, |start, end| {
-            if n < room {
-                let len = end - start;
-                let piece = new_str(len, |buf| copy_short(buf.as_mut_ptr(), from.add(start), len));
-                items.add(n).write(piece);
-                n += 1;
+        // Where the next piece starts: each one before it and what parts
+        // them.
+        let mut done = 0;
+        for i in 0..n {
+            done += (*items.add(i)).len + needle.len();
+        }
+        let Some(rest) = hay.get(done..) else {
+            return n as i64;
+        };
+        let mut left = None;
+        each_piece(rest, needle, |start, end| {
+            if n == room {
+                left = Some(start);
+                return false;
             }
+            put(items.add(n), Str::piece(rest, start, end - start));
+            n += 1;
+            true
         });
         *(block.add(16) as *mut i64) = n as i64;
+        let more = left.map_or(0, |start| cuts(&rest[start..], needle) + 1);
+        (n + more) as i64
     }
 }
 
@@ -2436,15 +3226,21 @@ pub unsafe extern "C" fn dovy_rt_str_find(s: *const Str, needle: *const Str, fro
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_str_ascii_state(s: *const Str, which: i64) -> i64 {
     // SAFETY: guaranteed by the caller.
-    let bytes = unsafe { (*s).bytes() };
+    let s = unsafe { &*s };
     // One pass, eight bytes at a time: every byte's top bit, and whether
     // a letter of the case to change is among them.
     let first = if which == 0 { b'a' } else { b'A' };
     let (mut all, mut changes) = (0u64, 0u64);
-    each_word(bytes, |_, w| {
+    let mut see = |_, w| {
         all |= w;
         changes |= letters(w, first);
-    });
+    };
+    if s.inline() {
+        see(0, s.word());
+    } else {
+        // SAFETY: guaranteed by the caller.
+        each_word(unsafe { s.bytes() }, see);
+    }
     if all & TOPS != 0 {
         0
     } else if changes != 0 {
@@ -2506,10 +3302,17 @@ fn each_word(bytes: &[u8], mut f: impl FnMut(usize, u64)) {
 /// `s` must point to a valid string and `out` to writable memory.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_str_ascii_case(out: *mut Str, s: *const Str, which: i64) {
+    let first = if which == 0 { b'a' } else { b'A' };
     // SAFETY: guaranteed by the caller.
-    let bytes = unsafe { (*s).bytes() };
+    let s = unsafe { &*s };
+    if s.inline() {
+        let w = s.word();
+        put(out, Str { ptr: (w ^ (letters(w, first) >> 2)) as usize as *const u8, len: s.len });
+        return;
+    }
+    // SAFETY: guaranteed by the caller.
+    let bytes = unsafe { s.bytes() };
     let s = new_str(bytes.len(), |buf| {
-        let first = if which == 0 { b'a' } else { b'A' };
         let n = buf.len();
         let to = buf.as_mut_ptr();
         each_word(bytes, |at, w| {
@@ -2532,7 +3335,7 @@ pub unsafe extern "C" fn dovy_rt_str_ascii_case(out: *mut Str, s: *const Str, wh
         });
     });
     // SAFETY: guaranteed by the caller.
-    unsafe { out.write(s) };
+    put(out, s);
 }
 
 /// A new string of `count` bytes at `bytes`, which are UTF-8.
@@ -2548,7 +3351,7 @@ pub unsafe extern "C" fn dovy_rt_str_from_bytes(out: *mut Str, bytes: *const u8,
         buf.copy_from_slice(unsafe { core::slice::from_raw_parts(bytes, n) })
     });
     // SAFETY: guaranteed by the caller.
-    unsafe { out.write(s) };
+    put(out, s);
 }
 
 /// The nearest `f64` to the float literal in `s`, which the caller
@@ -2573,6 +3376,127 @@ pub unsafe extern "C" fn dovy_rt_copy_bytes(to: *mut u8, from: *const u8, count:
         // SAFETY: guaranteed by the caller. Usually a few bytes (a word
         // appended to a text), which need no call.
         unsafe { copy_short(to, from, count as usize) };
+    }
+}
+
+/// Whether a byte of the word `w` is one a JSON string escapes: `"`, `\`
+/// or below a space. The lowest byte marked is the first such one.
+#[inline(always)]
+fn escaped_bytes(w: u64) -> u64 {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    let (quote, slash) = (w ^ (ONES * 0x22), w ^ (ONES * 0x5C));
+    let zero = |x: u64| x.wrapping_sub(ONES) & !x;
+    (zero(quote) | zero(slash) | (w.wrapping_sub(ONES * 0x20) & !w)) & (ONES * 0x80)
+}
+
+/// The bytes of a word after which `quote_bytes` stops, copied: how many
+/// come before the first one that is escaped.
+///
+/// # Safety
+/// `from` has `n` readable bytes and `to` `n` writable ones, apart.
+#[inline(always)]
+unsafe fn copy_plain(to: *mut u8, from: *const u8, n: usize) -> usize {
+    let mut at = 0;
+    // SAFETY: each read and write stays within the `n` bytes.
+    unsafe {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        while at + 16 <= n {
+            use core::arch::x86_64::{
+                _mm_cmpeq_epi8, _mm_loadu_si128, _mm_min_epu8, _mm_movemask_epi8, _mm_or_si128, _mm_set1_epi8,
+                _mm_storeu_si128,
+            };
+            let v = _mm_loadu_si128(from.add(at).cast());
+            _mm_storeu_si128(to.add(at).cast(), v);
+            let quote = _mm_cmpeq_epi8(v, _mm_set1_epi8(0x22));
+            let slash = _mm_cmpeq_epi8(v, _mm_set1_epi8(0x5C));
+            let low = _mm_cmpeq_epi8(_mm_min_epu8(v, _mm_set1_epi8(0x1F)), v);
+            let marks = _mm_movemask_epi8(_mm_or_si128(_mm_or_si128(quote, slash), low));
+            if marks != 0 {
+                return at + marks.trailing_zeros() as usize;
+            }
+            at += 16;
+        }
+        while at + 8 <= n {
+            let w = from.add(at).cast::<u64>().read_unaligned();
+            to.add(at).cast::<u64>().write_unaligned(w);
+            let marks = escaped_bytes(u64::from_le(w));
+            if marks != 0 {
+                return at + marks.trailing_zeros() as usize / 8;
+            }
+            at += 8;
+        }
+        let left = n - at;
+        if left == 0 {
+            return n;
+        }
+        // Fewer than eight, in one word above spaces.
+        copy_short(to.add(at), from.add(at), left);
+        let rest = from.add(at);
+        let w = if left >= 4 {
+            let (a, b) = (rest.cast::<u32>().read_unaligned(), rest.add(left - 4).cast::<u32>().read_unaligned());
+            u64::from(u32::from_le(a)) | u64::from(u32::from_le(b)) << ((left - 4) * 8)
+        } else {
+            u64::from(*rest)
+                | u64::from(*rest.add(left / 2)) << (left / 2 * 8)
+                | u64::from(*rest.add(left - 1)) << ((left - 1) * 8)
+        };
+        let marks = escaped_bytes(w | 0x2020_2020_2020_2020 << (left * 8));
+        if marks != 0 { at + marks.trailing_zeros() as usize / 8 } else { n }
+    }
+}
+
+/// A `"` at `to`, then the `count` bytes at `from` before the first one a
+/// JSON string escapes, and a `"` after them when there is none: how many
+/// bytes that is, `count + 2` when none is escaped.
+///
+/// # Safety
+/// `from` must point to `count` readable bytes and `to` to `count + 2`
+/// writable ones, apart.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_quote_bytes(to: *mut u8, from: *const u8, count: i64) -> i64 {
+    let n = count.max(0) as usize;
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        *to = b'"';
+        let plain = copy_plain(to.add(1), from, n);
+        if plain < n {
+            return plain as i64 + 1;
+        }
+        *to.add(n + 1) = b'"';
+    }
+    count + 2
+}
+
+/// The decimal digits of `v` at `to`, and how many bytes they are.
+///
+/// # Safety
+/// `to` must point to 20 writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_int_bytes(to: *mut u8, v: i64) -> i64 {
+    let (size, sign) = (v.unsigned_abs(), usize::from(v < 0));
+    let n = digits(size);
+    // SAFETY: guaranteed by the caller: 19 digits and a sign at most.
+    unsafe {
+        to.write(b'-');
+        write_digits(to.add(sign), size, n);
+    }
+    (sign + n) as i64
+}
+
+/// Turn `count` bytes round by `by`: the last ones go to the start, or the
+/// first ones to the end where `by` is below 0 (`List.insert`,
+/// `List.removeAt`).
+///
+/// # Safety
+/// `at` must point to `count` bytes, readable and writable, and `by` be at
+/// most as far as they reach.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_turn_bytes(at: *mut u8, count: i64, by: i64) {
+    if count > 0 {
+        // SAFETY: guaranteed by the caller.
+        let bytes = unsafe { core::slice::from_raw_parts_mut(at, count as usize) };
+        let k = by.unsigned_abs() as usize;
+        if by < 0 { bytes.rotate_left(k) } else { bytes.rotate_right(k) }
     }
 }
 

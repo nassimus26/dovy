@@ -7,7 +7,7 @@ A customer orders a book. The order must be saved now; the mail that confirms it
 Two packages do the work:
 
 - **`jobs`** is the general part: what a job is, the workers that run it, retries and schedules. It stores nothing itself.
-- **`dovydb_jobs`** keeps the jobs in Dovy-DB, a database that lives inside your program, with no server to install. The last section keeps them in Dovy-Cache instead.
+- **`dovydb_flow`** keeps the jobs in Dovy-DB, a database that lives inside your program, with no server to install. The last section keeps them in Dovy-Cache instead.
 
 For work that may be forgotten when the program stops, a task is enough: see [Concurrency](11-concurrency.md).
 
@@ -31,8 +31,8 @@ edition = "2027"
 
 [dependencies]
 dovydb = { path = "../dovy/db/core" }
-dovydb_jobs = { path = "../dovy/db/jobs" }
-jobs = { path = "../dovy/packages/jobs" }
+dovydb_flow = { path = "../dovy/db/flow" }
+dovyflow = { path = "../dovy/packages/flow" }
 ```
 
 ## A job is a function
@@ -41,7 +41,7 @@ Mark a function with `@Job` and name its queue. It takes one argument, which mus
 
 ```kotlin dovy
 // file: shop/src/handlers.dovy
-import jobs.{Job}
+import dovyflow.{Job}
 
 @Derive(Json)
 internal value Mail(to: String, subject: String)
@@ -62,12 +62,12 @@ It only prints, so you can follow along without a mail server. `internal` lets t
 ```kotlin dovy
 // file: shop/src/orders.dovy
 import dovydb.{DbError, DbErrorKind}
-import dovydb_jobs
+import dovydb_flow
 
 internal fun order(item: String, email: String): Result<Unit> {
     db.transact<Unit> { tx ->
         tx.put("orders/$email/$item".bytes(), "paid".bytes())?
-        dovydb_jobs.enqueue(tx, Mail(email, "Your $item"), sendMail)?
+        dovydb_flow.enqueue(tx, Mail(email, "Your $item"), sendMail)?
         if item == "lamp" {
             return Err(DbError(DbErrorKind.Schema, "no lamp left"))
         }
@@ -87,18 +87,18 @@ The main file opens the database and has three commands: `order`, `work` and `st
 ```kotlin dovy
 // file: shop/src/main.dovy
 import dovydb.{Database}
-import dovydb_jobs
-import jobs
+import dovydb_flow
+import dovyflow
 
 internal lazy let db: Database = match Database.open(".data") {
     Ok(opened) -> opened
     Err(e) -> fail(e.message)
 }
 
-lazy let queue: jobs.Backend = dovydb_jobs.backend(db)
+lazy let queue: dovyflow.Backend = dovydb_flow.backend(db)
 
 // The queues that the `@Job` functions of this program name.
-fun queues(): Set<String> = jobs.all().map { job -> job.queue }.toSet()
+fun queues(): Set<String> = dovyflow.all().map { job -> job.queue }.toSet()
 
 fun status(): Result<Unit> {
     for name in queues() {
@@ -123,7 +123,7 @@ fun pending(): Result<Bool> {
 }
 
 fun work(): Result<Unit> {
-    let workers = jobs.Workers(queue, concurrency = 1)
+    let workers = dovyflow.Workers(queue, concurrency = 1)
     let running = async { workers.run() }
     while pending()? {
         sleep(20ms)
@@ -184,8 +184,8 @@ Make the mail server busy at the first try, and refuse an address that can never
 
 ```kotlin dovy
 // file: shop/src/handlers.dovy
-import jobs
-import jobs.{Job}
+import dovyflow
+import dovyflow.{Job}
 
 @Derive(Json)
 internal value Mail(to: String, subject: String)
@@ -197,9 +197,9 @@ value ServerBusy() : Error {
 @Job(queue = "mail", attempts = 8, backoff = 200ms)
 internal fun sendMail(mail: Mail): Result<Unit> {
     if not mail.to.contains("@") {
-        return Err(jobs.Abandon("${mail.to} is not an address"))
+        return Err(dovyflow.Abandon("${mail.to} is not an address"))
     }
-    let attempt = jobs.current()?.attempt ?? 1
+    let attempt = dovyflow.current()?.attempt ?? 1
     if attempt == 1 {
         return Err(ServerBusy())
     }
@@ -208,7 +208,7 @@ internal fun sendMail(mail: Mail): Result<Unit> {
 }
 ```
 
-`jobs.current()` is the job being run. `jobs.Abandon` says that no other attempt can help, so the job is dead at once.
+`dovyflow.current()` is the job being run. `dovyflow.Abandon` says that no other attempt can help, so the job is dead at once.
 
 ```text
 shop$ dovy run -- order pen ada@example.com
@@ -243,9 +243,9 @@ When the work is in the same database, end the job in the transaction that does 
 ```kotlin dovy
 // file: shop/src/handlers.dovy
 import dovydb.{DbError, DbErrorKind}
-import dovydb_jobs
-import jobs
-import jobs.{Job}
+import dovydb_flow
+import dovyflow
+import dovyflow.{Job}
 
 @Derive(Json)
 internal value Mail(to: String, subject: String)
@@ -264,8 +264,8 @@ internal fun giveCredit(credit: Credit): Result<Unit> {
     let key = "points:${credit.account}"
     db.transact<Unit> { tx ->
         db.counters().addIn(tx, key, credit.points)?
-        dovydb_jobs.finishIn(tx)?
-        if jobs.current()?.attempt == 1 {
+        dovydb_flow.finishIn(tx)?
+        if dovyflow.current()?.attempt == 1 {
             return Err(DbError(DbErrorKind.Io, "the disk is full"))
         }
         Ok(Unit)
@@ -279,13 +279,13 @@ The first attempt adds the points, ends the job, and then fails, on purpose. An 
 
 ```kotlin dovy
 // file: shop/src/orders.dovy
-import dovydb_jobs
+import dovydb_flow
 
 internal fun order(item: String, email: String): Result<Unit> {
     db.transact<Unit> { tx ->
         tx.put("orders/$email/$item".bytes(), "paid".bytes())?
-        dovydb_jobs.enqueue(tx, Mail(email, "Your $item"), sendMail)?
-        dovydb_jobs.enqueue(tx, Credit(email, 25), giveCredit)?
+        dovydb_flow.enqueue(tx, Mail(email, "Your $item"), sendMail)?
+        dovydb_flow.enqueue(tx, Credit(email, 25), giveCredit)?
         Ok(Unit)
     }?
     print("ordered: $item")
@@ -307,7 +307,7 @@ done: 2, failed attempts: 1
 
 25 points, not 50: the failed attempt took its points back with it.
 
-When the work is in another system, such as a payment service, a transaction cannot cover it. Send `jobs.current()?.id` as the idempotency key: it is the same for every attempt, so the service can recognize a repeated request.
+When the work is in another system, such as a payment service, a transaction cannot cover it. Send `dovyflow.current()?.id` as the idempotency key: it is the same for every attempt, so the service can recognize a repeated request.
 
 ## Later, and only one
 
@@ -315,13 +315,13 @@ When the work is in another system, such as a payment service, a transaction can
 
 ```kotlin dovy
 // file: shop/src/orders.dovy
-import dovydb_jobs
+import dovydb_flow
 
 internal fun order(item: String, email: String): Result<Unit> {
     db.transact<Unit> { tx ->
         tx.put("orders/$email/$item".bytes(), "paid".bytes())?
-        dovydb_jobs.enqueue(tx, Mail(email, "Your $item"), sendMail)?
-        dovydb_jobs.enqueue(tx, Mail(email, "How was it?"), sendMail, after = 3s, key = "review:$email")?
+        dovydb_flow.enqueue(tx, Mail(email, "Your $item"), sendMail)?
+        dovydb_flow.enqueue(tx, Mail(email, "How was it?"), sendMail, after = 3s, key = "review:$email")?
         Ok(Unit)
     }?
     print("ordered: $item")
@@ -354,7 +354,7 @@ Two orders, one question. Once that job has run, its key is free again. `at` giv
 A real program does not stop when its queue is empty. Start the workers beside your web server, and stop them when it shuts down:
 
 ```kotlin dovy
-var scheduled = jobs.Workers(queue)
+var scheduled = dovyflow.Workers(queue)
 scheduled.every(5min, Refresh("catalog"), refresh)
 scheduled.cron("0 8 * * MON", Mail("team@example.com", "This week"), sendMail, zone = "Europe/Paris")
 
@@ -373,25 +373,25 @@ One program at a time can open a database directory, as in this tutorial; a seco
 
 ## The same jobs on Dovy-Cache
 
-Only the backend changes. With `dovycache` (`../dovy/cache/core`) and `dovycache_jobs` (`../dovy/cache/jobs`) among the dependencies, and a [cache server](../cache/docs/getting-started.md) running:
+Only the backend changes. With `dovycache` (`../dovy/cache/core`) and `dovycache_flow` (`../dovy/cache/flow`) among the dependencies, and a [cache server](../cache/docs/getting-started.md) running:
 
 ```kotlin dovy
 import dovycache.{CacheClient}
-import dovycache_jobs
-import jobs
+import dovycache_flow
+import dovyflow
 
-let queue = dovycache_jobs.backend(CacheClient.connect("127.0.0.1", 7301))
-_ = jobs.enqueue(queue, Mail("ada@example.com", "Your book"), sendMail)?
-jobs.Workers(queue).run()
+let queue = dovycache_flow.backend(CacheClient.connect("127.0.0.1", 7301))
+_ = dovyflow.enqueue(queue, Mail("ada@example.com", "Your book"), sendMail)?
+dovyflow.Workers(queue).run()
 ```
 
 The functions, retries, delays, keys and schedules stay as they are. What you give up is the transaction: the program can stop after the order is saved and before its job is added, and `finishIn` works only with Dovy-DB. Choose Dovy-Cache when several programs share a queue, or when jobs must go on while the database is down. Otherwise, start with Dovy-DB.
 
 ## Where next
 
-- The guide, with every option, use from SQL, and what happens when a worker dies: [Background jobs](../db/docs/jobs.md).
+- The guide, with every option, use from SQL, and what happens when a worker dies: [Background jobs](../packages/flow/docs/jobs.md).
 - Jobs beside expiring sessions and fast counters, in one program: [db/examples/jobs](../db/examples/jobs/src/main.dovy).
-- Dovy-Cache's side, and how to choose: [Background jobs on the cache](../cache/docs/jobs.md).
+- Dovy-Cache's side, and how to choose: [Background jobs on the cache](../packages/flow/docs/on-dovy-cache.md).
 
 Previous: [Notebooks](17-notebooks.md).
 

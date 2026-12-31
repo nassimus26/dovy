@@ -89,8 +89,15 @@ internal fun integrityIn(s: Session, t: any StoreTxn, limit: Int): Result<List<S
         }
         // Every unique key names its one row, and no key is left over.
         for (k, cols) in checked.keys {
+            if checked.byRow(k) {
+                for r in rows {
+                    if pick(r.values, cols) != [Datum.I(r.id)] {
+                        note("$name: row ${r.id} is not under its key")
+                    }
+                }
+            }
             var expected = 0
-            for r in rows {
+            for r in if checked.byRow(k) { [] } else { rows } {
                 let key = checked.keyOf(k.name, pick(r.values, cols)) ?? continue
                 expected += 1
                 let at = lift(t.kvGet(key))?

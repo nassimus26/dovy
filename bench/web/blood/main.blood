@@ -1,0 +1,168 @@
+/// Copyright (c) 2026 Nassim MOUALEK
+/// SPDX-License-Identifier: MIT OR Apache-2.0
+///
+/// The web service of bench/web in Blood: its own HTTP server, one reactor for each connection
+/// to PostgreSQL, all listening on the same port. A reactor waits for its database, as a process
+/// of PHP does, so there are 32. Statements of one request travel together, in one round trip.
+namespace bench.web.main
+
+const ROWS: u64 = 10_000
+const REACTORS: u64 = 32
+const READ: str = "select id, random_number from world where id = $1"
+const WRITE: str = "update world set random_number = w.n from unnest($1::int[], $2::int[]) w(id, n) where world.id = w.id"
+
+@derive(std.Json)
+struct Message { message: str }
+
+@derive(std.Json)
+struct World { id: i64, randomNumber: i64 }
+
+fn integer(cell: Option<Vec<u8>>) -> i64 {
+    match cell {
+        .Some(text) => std.num.parse_i64_bytes(text) ?? 0,
+        .None => 0,
+    }
+}
+
+fn worlds(move results: Vec<pg.PipelineResult>) -> Vec<World> fails { pg.Error } {
+    let out: Vec<World> = Vec.with_capacity<World>(results.len())
+    for r in results {
+        match r {
+            .Query(q) => {
+                for row in q.rows { out.push(World { id: integer(row[0]), randomNumber: integer(row[1]) }) }
+            }
+            .Error(e) => fail pg.Error.Server(e.clone()),
+            _ => fail pg.Error.Closed,
+        }
+    }
+    out
+}
+
+fn find_all(mut c: pg.Conn, ids: [u64]) -> Vec<World> needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { pg.Error } {
+    let p: pg.Pipeline = pg.Pipeline.new()
+    for id in ids { p.add_query_stmt(READ, [pg.Param.ext(pg.INT4, false, .Some(std.bytes.of_str("$id")))], 1, .Auto) }
+    worlds(c.run_pipeline(move p)?)?
+}
+
+/// Reads the rows, gives each a new number, and writes them in one statement.
+fn change(mut c: pg.Conn, ids: [u64], mut random: std.rand.Rng) -> Vec<World> needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { pg.Error } {
+    let found: Vec<World> = find_all(mut c, ids)?
+    let keys: str = "{"
+    let numbers: str = "{"
+    for i in 0..found.len() {
+        found[i].randomNumber = (random.below(ROWS) + 1).to_i64()
+        if i > 0 {
+            keys.push(",")
+            numbers.push(",")
+        }
+        keys.push_i64(found[i].id)
+        numbers.push_i64(found[i].randomNumber)
+    }
+    keys.push("}")
+    numbers.push("}")
+    let _ = c.exec(WRITE, [pg.Param.text(keys), pg.Param.text(numbers)], 2, .Auto)?
+    found
+}
+
+fn any(n: u64, mut random: std.rand.Rng) -> Vec<u64> {
+    let ids: Vec<u64> = Vec.with_capacity<u64>(n)
+    for _ in 0..n { ids.push(random.below(ROWS) + 1) }
+    ids
+}
+
+/// What a reactor works with: its connection and its random numbers.
+linear struct Shard { c: pg.Conn, random: std.rand.Rng }
+
+/// Different rows, in order, so that two requests never wait for each other.
+fn distinct(n: u64, mut random: std.rand.Rng) -> Vec<u64> {
+    let ids: Vec<u64> = Vec.with_capacity<u64>(n)
+    while ids.len() < n {
+        let id: u64 = random.below(ROWS) + 1
+        if !ids.contains(id) { ids.push(id) }
+    }
+    ids.sort()
+    ids
+}
+
+fn wanted(query: [u8]) -> u64 {
+    if query.len < 3 { return 1 }
+    let n: u64 = 0
+    for b in query[2..] {
+        if b < '0' || b > '9' || n > 500 { return if n > 500 { 500 } else { 1 } }
+        n = n * 10 + (b - '0').to_u64()
+    }
+    std.num.min<u64>(std.num.max<u64>(n, 1), 500)
+}
+
+fn answer(mut shard: Shard, route: u32, n: u64) -> http.Response needs { std.sys.Net, std.sys.Poll, tls.Tls } {
+    try {
+        match route {
+            1 => http.Response.json(200, find_all(mut shard.c, any(1, mut shard.random))?[0]),
+            2 => http.Response.json(200, find_all(mut shard.c, any(n, mut shard.random))?),
+            3 => http.Response.json(200, change(mut shard.c, distinct(n, mut shard.random), mut shard.random)?),
+            _ => http.Response.status(404),
+        }
+    } catch {
+        _ => http.Response.status(500),
+    }
+}
+
+layer Web(shard: view std.sync.Mutex<Shard>): http.App needs { std.sys.Net, std.sys.Poll, tls.Tls } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/json", 0)?
+        b.add(.Get, "/db", 1)?
+        b.add(.Get, "/queries", 2)?
+        b.add(.Get, "/updates", 3)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let route: u32 = req.route_id()
+        if route == 0 { return http.Response.json(200, Message { message: "Hello, World!" }) }
+        let n: u64 = wanted(req.query())
+        std.sync.Mutex.with<Shard, http.Response>(shard, |mut s: Shard| -> http.Response { answer(mut s, route, n) })
+    }
+}
+
+fn serve(config: pg.Config, port: u16, seed: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } fails { pg.Error, std.sys.IoError, http.RouteConflict } {
+    let shard: std.sync.Mutex<Shard> = std.sync.Mutex.new<Shard>(Shard { c: pg.connect(config)?, random: std.rand.seeded(seed) })
+    defer {
+        let Shard { c, .. } = std.sync.Mutex.into_inner<Shard>(move shard)
+        c.close()
+    }
+    let listener: std.os.Fd = http.listen_reuseport(port)?
+    defer { std.sys.Net.close(move listener) ?? () }
+    provide { Web(shard) } {
+        http.serve_on(listener, http.ServeOptions {}, |_: u64| -> http.TickAction { .Continue })?
+    }
+}
+
+fn port_of(name: str, other: u16) -> u16 needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(text) => std.num.parse_u16(text) ?? other,
+        .None => other,
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, crypto.Unaudited, tls.Disabled, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let port: u16 = port_of("PORT", 8080)
+        let config: pg.Config = pg.Config {
+            host: "127.0.0.1", port: port_of("DB_PORT", 5432), user: "bench", database: "bench", sslmode: .Disable,
+        }
+        scope {
+            let reactors: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+            for i in 0..REACTORS {
+                let reactor: std.tasks.Task<(), std.tasks.NoError> = fork {
+                    try {
+                        serve(config, port, i)?
+                    } catch {
+                        _ => std.sys.Stdio.eprintln("error: the server did not start"),
+                    }
+                }
+                reactors.push(move reactor)
+            }
+            for reactor in move reactors { reactor.join() }
+        }
+        0
+    }
+}

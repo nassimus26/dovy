@@ -1,0 +1,1168 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// parcels: one day of a delivery company, SIZE orders long, written to use
+// nearly every part of a language in one program. Nine steps, each of which
+// prints its results, and its own time on the error output:
+//
+//   write   the orders as lines of text, one in ten damaged   text, numbers
+//   parse   the lines back into values, with the damaged ones
+//           counted by what is wrong with them                parsing, errors
+//   group   totals per customer, zone, lane and word          maps, sets, generics
+//   price   eight tariffs, each a list of rules and a chain
+//           of promotions, and the best price of each order   objects, closures
+//   sort    the parcels by zone and price, the names, and the
+//           heaviest with a heap written here                 sorting, generics
+//   index   a search tree of linked objects: filled, searched,
+//           half of it removed                                memory
+//   route   a tour for every hundred parcels, on four threads threads, floats
+//   track   one light task per parcel, with a lock per depot
+//           and a channel to the main task                    tasks, channels, locks
+//   report  a tree of values written to a file as JSON, read
+//           back, parsed and checked                          variants, files
+//
+// README.md, beside this file, says what every language keeps the same.
+
+import fs
+import sync.{Atomic}
+import time.{Instant}
+
+const SIZE: Int = 1000
+const ZONES: Int = 64
+const TARIFFS: Int = 8
+const TOUR: Int = 100
+const THREADS: Int = 4
+const DEPOTS: Int = 16
+const LISTED: Int = 1000
+const MOD: Int = 1000000007
+const REPORT: String = "parcels.json"
+
+// The bytes the two parsers look for.
+const SEMICOLON: u8 = 59
+const NEWLINE: u8 = 10
+const SPACE: u8 = 32
+const ZERO: u8 = 48
+const NINE: u8 = 57
+const POINT: u8 = 46
+const QUOTE: u8 = 34
+const BACKSLASH: u8 = 92
+const COLON: u8 = 58
+const COMMA: u8 = 44
+const OPEN_OBJECT: u8 = 123
+const CLOSE_OBJECT: u8 = 125
+const OPEN_ARRAY: u8 = 91
+const CLOSE_ARRAY: u8 = 93
+const LETTER_T: u8 = 116
+const LETTER_F: u8 = 102
+
+lazy let WORDS: List<String> = [
+    "amber",
+    "birch",
+    "cedar",
+    "delta",
+    "ember",
+    "fjord",
+    "grove",
+    "haven",
+    "inlet",
+    "jetty",
+    "knoll",
+    "larch",
+    "maple",
+    "north",
+    "ocean",
+    "prism",
+    "quartz",
+    "ridge",
+    "stone",
+    "thorn",
+    "umber",
+    "vista",
+    "water",
+    "xenon",
+    "yield",
+    "zephyr",
+    "bridge",
+    "castle",
+    "garden",
+    "harbor",
+    "island",
+    "meadow",
+]
+
+enum Service : Int {
+    Standard = 0
+    Express = 1
+    Night = 2
+    Bulk = 3
+}
+
+lazy let SERVICES: List<String> = ["standard", "express", "night", "bulk"]
+
+// Numbers from a Lehmer generator, the same in every language.
+value Dice(state: Int) {
+    pub mut fun next(n: Int): Int {
+        state = state * 48271 % 2147483647
+        return state % n
+    }
+}
+
+// ---------------------------------------------------------------- write
+
+fun writeOrders(size: Int): String {
+    let words = WORDS
+    let services = SERVICES
+    let customers = size / 256 + 1
+    let out = StringBuilder(size * 72)
+    var dice = Dice(1)
+    for id in 0..<size {
+        let family = words[dice.next(32)]
+        let number = dice.next(customers)
+        let zone = dice.next(ZONES)
+        let grams = 100 + dice.next(29900)
+        let service = services[dice.next(4)]
+        let x = dice.next(10000)
+        let y = dice.next(10000)
+        let first = words[dice.next(32)]
+        let second = words[dice.next(32)]
+        let box = dice.next(1000)
+        let quoted = dice.next(8) == 0
+        let damage = dice.next(40)
+        let rest = grams % 1000
+        let zeros = if rest < 10 then "00" else if rest < 100 then "0" else ""
+        let point = if damage == 1 then "x" else "."
+        out.append(
+            "$id;$family-$number;${if damage == 3 then zone + ZONES else zone};${grams / 1000}$point$zeros$rest;",
+        )
+        if damage == 0 {
+            out.append("$service\n")
+        } else if quoted {
+            out.append("${if damage == 2 then "rocket" else service};$x;$y;\"$first \"\"$second\"\"; box$box\"\n")
+        } else {
+            out.append("${if damage == 2 then "rocket" else service};$x;$y;$first $second box$box\n")
+        }
+    }
+    return out.build()
+}
+
+// ---------------------------------------------------------------- parse
+
+value Order(
+    id: Int,
+    customer: String,
+    zone: Int,
+    grams: Int,
+    service: Service,
+    x: Int,
+    y: Int,
+    note: String,
+    account: Int = 0,
+)
+
+enum Damage {
+    Missing
+    BadNumber
+    BadService
+    BadZone
+}
+
+class Reader(text: String) {
+    var at: Int = 0
+
+    pub get more: Bool = at < text.byteCount
+
+    // The next field of the line, without its separator.
+    fun field(): Result<String, Damage> {
+        let start = at
+        var i = at
+        while i < text.byteCount and text.byteAt(i) != SEMICOLON and text.byteAt(i) != NEWLINE {
+            i += 1
+        }
+        at = i
+        if i == start {
+            return Err(Damage.Missing)
+        }
+        if text.byteAt(i) == SEMICOLON {
+            at = i + 1
+        }
+        return Ok(text.slice(StrIndex(start), StrIndex(i)))
+    }
+
+    fun number(end: u8 = SEMICOLON): Result<Int, Damage> {
+        var i = at
+        var n = 0
+        while i < text.byteCount {
+            let c = text.byteAt(i)
+            if c < ZERO or c > NINE {
+                break
+            }
+            n = n * 10 + Int(c - ZERO)
+            i += 1
+        }
+        let c = text.byteAt(i)
+        if i == at {
+            return Err(if c == NEWLINE then Damage.Missing else Damage.BadNumber)
+        }
+        at = i
+        if c == end {
+            at = i + 1
+            return Ok(n)
+        }
+        return Err(Damage.BadNumber)
+    }
+
+    // Kilograms with three decimals, in grams.
+    fun weight(): Result<Int, Damage> {
+        let whole = number(POINT)?
+        return Ok(whole * 1000 + number()?)
+    }
+
+    fun service(): Result<Service, Damage> = match field()? {
+        "standard" -> Ok(Service.Standard)
+        "express"  -> Ok(Service.Express)
+        "night"    -> Ok(Service.Night)
+        "bulk"     -> Ok(Service.Bulk)
+        else       -> Err(Damage.BadService)
+    }
+
+    // The last field: the rest of the line, or a quoted text.
+    fun note(): Result<String, Damage> {
+        if text.byteAt(at) != QUOTE {
+            let start = at
+            while text.byteAt(at) != NEWLINE {
+                at += 1
+            }
+            return Ok(text.slice(StrIndex(start), StrIndex(at)))
+        }
+        let out = StringBuilder()
+        at += 1
+        while true {
+            let start = at
+            while text.byteAt(at) != QUOTE {
+                at += 1
+            }
+            out.append(text.slice(StrIndex(start), StrIndex(at)))
+            at += 1
+            if text.byteAt(at) != QUOTE {
+                return Ok(out.build())
+            }
+            out.append("\"")
+            at += 1
+        }
+        return Err(Damage.Missing)
+    }
+
+    pub fun order(): Result<Order, Damage> {
+        let id = number()?
+        let customer = field()?
+        let zone = number()?
+        if zone >= ZONES {
+            return Err(Damage.BadZone)
+        }
+        let grams = weight()?
+        let service = service()?
+        let x = number()?
+        let y = number()?
+        return Ok(Order(id, customer, zone, grams, service, x, y, note()?))
+    }
+
+    pub fun nextLine() {
+        while text.byteAt(at) != NEWLINE {
+            at += 1
+        }
+        at += 1
+    }
+}
+
+fun parseOrders(text: String, size: Int): List<Order> {
+    var orders: List<Order> = []
+    orders.reserve(size)
+    var missing = 0
+    var numbers = 0
+    var services = 0
+    var zones = 0
+    var grams = 0
+    var noted = 0
+    let reader = Reader(text)
+    while reader.more {
+        match reader.order() {
+            Ok(o)           -> {
+                grams += o.grams
+                noted += o.note.byteCount
+                orders.add(o)
+            }
+            Err(Missing)    -> { missing += 1 }
+            Err(BadNumber)  -> { numbers += 1 }
+            Err(BadService) -> { services += 1 }
+            Err(BadZone)    -> { zones += 1 }
+        }
+        reader.nextLine()
+    }
+    print("parse ${orders.count} $missing $numbers $services $zones $grams $noted")
+    return orders
+}
+
+// ---------------------------------------------------------------- group
+
+class Account(pub let name: String, pub let index: Int) {
+    pub var orders: Int = 0
+    pub var grams: Int = 0
+    pub var zones: u64 = 0
+}
+
+fun ones(bits: u64): Int {
+    var left = bits
+    var n = 0
+    while left != 0 {
+        left = left & (left - 1)
+        n += 1
+    }
+    return n
+}
+
+value Lane(zone: Int, service: Int)
+
+// Sums `amount` of every element under its `key`.
+fun tally<T, K: Hash + Eq>(items: List<T>, key: (T) -> K, amount: (T) -> Int): Map<K, Int> {
+    var sums: Map<K, Int> = [:]
+    for item in items {
+        sums.update(key(item)) { n -> (n ?? 0) + amount(item) }
+    }
+    return sums
+}
+
+fun groupOrders(orders: inout List<Order>): List<Account> {
+    var accounts: List<Account> = []
+    var byName: Map<String, Int> = [:]
+    for i in 0..<orders.count {
+        let name = orders[i].customer
+        let index = byName[name] ?? {
+            byName[name] = accounts.count
+            accounts.add(Account(name, accounts.count))
+            accounts.count - 1
+        }
+        let account = accounts[index]
+        account.orders += 1
+        account.grams += orders[i].grams
+        account.zones = account.zones | u64(1) << u64(orders[i].zone)
+        orders[i].account = index
+    }
+    var visited = 0
+    for a in accounts {
+        visited += ones(a.zones)
+    }
+
+    let zones = tally(orders, { o -> o.zone }, { o -> o.grams })
+    var top = 0
+    for z in 0..<ZONES {
+        if (zones[z] ?? 0) > (zones[top] ?? 0) {
+            top = z
+        }
+    }
+    let lanes = tally(orders, { o -> Lane(o.zone, o.service.raw) }, { _ -> 1 })
+    var busiest = 0
+    for (_, n) in lanes {
+        busiest = max(busiest, n)
+    }
+
+    var words: Map<String, Int> = [:]
+    var cells: Set<Int> = []
+    for o in orders {
+        let note = o.note
+        var start = 0
+        for i in 0..note.byteCount {
+            if i == note.byteCount or note.byteAt(i) == SPACE {
+                words.update(note.slice(StrIndex(start), StrIndex(i))) { n -> (n ?? 0) + 1 }
+                start = i + 1
+            }
+        }
+        cells.add(o.x / 50 * 200 + o.y / 50)
+    }
+    var word = ""
+    var uses = 0
+    for (w, n) in words {
+        if n > uses or (n == uses and w < word) {
+            word = w
+            uses = n
+        }
+    }
+    print("group ${accounts.count} $visited $top ${zones[top] ?? 0} ${lanes.count} $busiest ${words.count} $word $uses ${cells.count}")
+    return accounts
+}
+
+// ---------------------------------------------------------------- price
+
+fun apart(a: Int, b: Int): Int = if a > b then a - b else b - a
+
+// What a rule makes of a price in cents.
+trait Rule {
+    fun apply(o: Order, cents: Int): Int
+}
+
+class Base(prices: List<Int>) : Rule {
+    fun apply(o: Order, cents: Int): Int = cents + prices[o.service.raw]
+}
+
+class Weight(free: Int, perKilo: Int) : Rule {
+    fun apply(o: Order, cents: Int): Int = if o.grams > free { cents + (o.grams - free) * perKilo / 1000 } else { cents }
+}
+
+class Distance(x: Int, y: Int, per100: Int) : Rule {
+    fun apply(o: Order, cents: Int): Int = cents + (apart(o.x, x) + apart(o.y, y)) * per100 / 100
+}
+
+class Surcharge(zones: List<Int>) : Rule {
+    fun apply(o: Order, cents: Int): Int = cents + zones[o.zone]
+}
+
+class Loyalty(accounts: List<Account>, from: Int, percent: Int) : Rule {
+    fun apply(o: Order, cents: Int): Int =
+        if accounts[o.account].orders >= from { cents - cents * percent / 100 } else { cents }
+}
+
+type Promotion = (Order, Int) -> Int
+
+fun everyNth(n: Int, percent: Int): Promotion = { o, cents -> if o.id % n == 0 { cents - cents * percent / 100 } else { cents } }
+
+fun heavy(from: Int, percent: Int): Promotion = { o, cents -> if o.grams > from { cents - cents * percent / 100 } else { cents } }
+
+fun roundUp(step: Int): Promotion = { _, cents -> (cents + step - 1) / step * step }
+
+// One promotion that does what `first` does, then `second`.
+fun chain(first: Promotion, second: Promotion): Promotion = { o, cents -> second(o, first(o, cents)) }
+
+fun priceOrders(orders: List<Order>, accounts: List<Account>): List<Int> {
+    var best = List.generate(orders.count) { _ -> 1 << 40 }
+    var check = 0
+    for t in 0..<TARIFFS {
+        let surcharges = List.generate(ZONES) { z -> (z * 37 + t * 11) % 90 }
+        var rules: List<any Rule> = [
+            Base([400 + 10 * t, 900 - 20 * t, 1200 - 30 * t, 300 + 15 * t]),
+            Weight(1000 + 500 * t, 80 + 5 * t),
+            Distance(1400 * t, 10000 - 1400 * t, 12 + t),
+            Surcharge(surcharges),
+        ]
+        if t % 2 == 1 {
+            rules.add(Loyalty(accounts, 4 + t, 3 + t))
+        }
+        let promotion = chain(chain(everyNth(7 + t, 10), heavy(20000 - 500 * t, 5)), roundUp(5))
+        var sum = 0
+        for (i, o) in orders.indexed() {
+            var cents = 0
+            for rule in rules {
+                cents = rule.apply(o, cents)
+            }
+            cents = promotion(o, cents)
+            sum += cents
+            best[i] = min(best[i], cents)
+        }
+        check = (check * 31 + sum) % MOD
+    }
+    print("price ${best.sum()} $check")
+    return best
+}
+
+// ---------------------------------------------------------------- sort
+
+value Ranked(zone: Int, cents: Int, id: Int, at: Int)
+
+value Load(grams: Int, id: Int)
+
+// A binary heap whose first element is the one `before` puts first.
+class Heap<T>(before: (T, T) -> Bool) {
+    var items: List<T> = []
+
+    pub get count: Int = items.count
+
+    pub get top: T = items[0]
+
+    pub fun push(item: T) {
+        items.add(item)
+        var i = items.count - 1
+        while i > 0 {
+            let up = (i - 1) / 2
+            if not before(item, items[up]) {
+                break
+            }
+            items[i] = items[up]
+            i = up
+        }
+        items[i] = item
+    }
+
+    pub fun pop(): T {
+        let first = items[0]
+        let last = items.removeLast() ?? return first
+        let n = items.count
+        if n > 0 {
+            var i = 0
+            while true {
+                var child = 2 * i + 1
+                if child >= n {
+                    break
+                }
+                if child + 1 < n and before(items[child + 1], items[child]) {
+                    child += 1
+                }
+                if not before(items[child], last) {
+                    break
+                }
+                items[i] = items[child]
+                i = child
+            }
+            items[i] = last
+        }
+        return first
+    }
+}
+
+// The `k` elements that `before` puts last, the first of them first.
+fun largest<T>(items: Seq<T>, k: Int, before: (T, T) -> Bool): List<T> {
+    let heap = Heap<T>(before)
+    for item in items {
+        if heap.count < k {
+            heap.push(item)
+        } else if before(heap.top, item) {
+            heap.pop()
+            heap.push(item)
+        }
+    }
+    var out: List<T> = []
+    while heap.count > 0 {
+        out.add(heap.pop())
+    }
+    return out
+}
+
+fun mix(check: Int, n: Int): Int = (check * 31 + n) % MOD
+
+fun sortOrders(orders: List<Order>, prices: List<Int>, accounts: List<Account>): List<Ranked> {
+    var ranked: List<Ranked> = []
+    ranked.reserve(orders.count)
+    for (i, o) in orders.indexed() {
+        ranked.add(Ranked(o.zone, prices[i], o.id, i))
+    }
+    ranked.sortWith { a, b ->
+        if a.zone != b.zone { a.zone - b.zone } else if a.cents != b.cents { b.cents - a.cents } else { a.id - b.id }
+    }
+    var check = 0
+    for r in ranked {
+        check = mix(check, r.id)
+    }
+    var names = 0
+    for a in accounts.sortedWith({ a, b -> a.name.compare(b.name) }) {
+        names = mix(names, a.index)
+    }
+    let loads = orders.lazy().map { o -> Load(o.grams, o.id) }
+    var heaviest = 0
+    for l in largest(loads, 1000, { a, b -> a.grams < b.grams or (a.grams == b.grams and a.id < b.id) }) {
+        heaviest = mix(heaviest, l.id)
+    }
+    var loyal = 0
+    for a in largest(accounts.lazy(), 1000, { a, b -> a.grams < b.grams or (a.grams == b.grams and a.index < b.index) }) {
+        loyal = mix(loyal, a.index)
+    }
+    print("sort $check $names $heaviest $loyal")
+    return ranked
+}
+
+// ---------------------------------------------------------------- index
+
+class Node(pub var key: Int, pub var at: Int) {
+    pub var left: Node? = null
+    pub var right: Node? = null
+}
+
+// A binary search tree, one object per node, made and freed on its own.
+class Tree {
+    pub var root: Node? = null
+
+    // Adds a node and gives its depth.
+    pub fun insert(key: Int, at: Int): Int {
+        let fresh = Node(key, at)
+        var node = root ?? {
+            root = fresh
+            return 1
+        }
+        var depth = 2
+        while true {
+            if key < node.key {
+                node = node.left ?? {
+                    node.left = fresh
+                    return depth
+                }
+            } else {
+                node = node.right ?? {
+                    node.right = fresh
+                    return depth
+                }
+            }
+            depth += 1
+        }
+        return depth
+    }
+
+    pub fun find(key: Int): Int? {
+        var next = root
+        while true {
+            let node = next ?? return null
+            if key == node.key {
+                return node.at
+            }
+            next = if key < node.key then node.left else node.right
+        }
+        return null
+    }
+
+    pub fun remove(key: Int): Bool {
+        var parent: Node? = null
+        var node = root ?? return false
+        while node.key != key {
+            parent = node
+            node = (if key < node.key then node.left else node.right) ?? return false
+        }
+        let left = node.left
+        let right = node.right
+        if left != null and right != null {
+            // The smallest of the right side takes this node's place.
+            var above = node
+            var least = right
+            while true {
+                let next = least.left ?? break
+                above = least
+                least = next
+            }
+            node.key = least.key
+            node.at = least.at
+            if above === node {
+                above.right = least.right
+            } else {
+                above.left = least.right
+            }
+            return true
+        }
+        let child = left ?? right
+        let up = parent
+        if up == null {
+            root = child
+        } else if key < up.key {
+            up.left = child
+        } else {
+            up.right = child
+        }
+        return true
+    }
+}
+
+fun walk(node: Node?, check: Int): Int {
+    let n = node ?? return check
+    return walk(n.right, mix(walk(n.left, check), n.at))
+}
+
+fun keyOf(id: Int): Int = id * 2654435761 % 4294967296
+
+fun indexOrders(orders: List<Order>, size: Int) {
+    let tree = Tree()
+    var depth = 0
+    for (i, o) in orders.indexed() {
+        depth = max(depth, tree.insert(keyOf(o.id), i))
+    }
+    var found = 0
+    var sum = 0
+    for q in 0..<2 * size {
+        let at = tree.find(keyOf(q))
+        if at != null {
+            found += 1
+            sum += at
+        }
+    }
+    var removed = 0
+    for q in (0..<size).step(2) {
+        if tree.remove(keyOf(q)) {
+            removed += 1
+        }
+    }
+    print("index $depth $found $sum $removed ${walk(tree.root, 0)}")
+}
+
+// ---------------------------------------------------------------- route
+
+value Stop(x: Int, y: Int, id: Int)
+
+value Tour(millis: Int, check: Int)
+
+fun between(a: Stop, b: Stop): f64 {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    return f64(dx * dx + dy * dy).sqrt()
+}
+
+const HUB: Stop = Stop(5000, 5000, 0)
+
+// The stops from the hub and back: each time the nearest one next, then
+// pairs of legs crossed over while that makes the tour shorter.
+fun plan(given: List<Stop>): Tour {
+    var stops = given
+    let n = stops.count
+    var from = HUB
+    for i in 0..<n {
+        var best = i
+        var least = 1 << 62
+        for j in i..<n {
+            let dx = stops[j].x - from.x
+            let dy = stops[j].y - from.y
+            let d = dx * dx + dy * dy
+            if d < least {
+                least = d
+                best = j
+            }
+        }
+        from = stops[best]
+        stops[best] = stops[i]
+        stops[i] = from
+    }
+    var better = true
+    var passes = 0
+    while better and passes < 4 {
+        better = false
+        passes += 1
+        for i in 0..<n - 1 {
+            let a = if i == 0 then HUB else stops[i - 1]
+            var b = stops[i]
+            var ab = between(a, b)
+            for j in i + 1..<n {
+                let c = stops[j]
+                let d = if j + 1 == n then HUB else stops[j + 1]
+                if between(a, c) + between(b, d) < ab + between(c, d) - 0.0000001 {
+                    var l = i
+                    var r = j
+                    while l < r {
+                        let t = stops[l]
+                        stops[l] = stops[r]
+                        stops[r] = t
+                        l += 1
+                        r -= 1
+                    }
+                    b = c
+                    ab = between(a, b)
+                    better = true
+                }
+            }
+        }
+    }
+    var length = 0.0
+    var check = 0
+    from = HUB
+    for s in stops {
+        length += between(from, s)
+        check = mix(check, s.id)
+        from = s
+    }
+    length += between(from, HUB)
+    return Tour(Int((length * 1000.0).floor()), check)
+}
+
+// Four workers, each on a core, take the next tour until none is left.
+fun routeOrders(orders: List<Order>, ranked: List<Ranked>) {
+    var tours: List<List<Stop>> = []
+    var zone = -1
+    var stops: List<Stop> = []
+    for r in ranked {
+        if r.zone != zone or stops.count == TOUR {
+            if stops.count > 0 {
+                tours.add(stops)
+            }
+            stops = []
+            zone = r.zone
+        }
+        let o = orders[r.at]
+        stops.add(Stop(o.x, o.y, o.id))
+    }
+    if stops.count > 0 {
+        tours.add(stops)
+    }
+
+    let next = Atomic<Int>(0)
+    let jobs = tours
+    var workers: List<Task<List<(Int, Tour)>>> = []
+    for _ in 0..<THREADS {
+        workers.add(async {
+            var done: List<(Int, Tour)> = []
+            while true {
+                let i = next.update { it + 1 } - 1
+                if i >= jobs.count {
+                    break
+                }
+                done.add((i, plan(jobs[i])))
+            }
+            done
+        })
+    }
+    var plans = List.generate(jobs.count) { _ -> Tour(0, 0) }
+    for w in workers {
+        for (i, tour) in await w {
+            plans[i] = tour
+        }
+    }
+    var millis = 0
+    var check = 0
+    for p in plans {
+        millis += p.millis
+        check = mix(check, p.check)
+    }
+    print("route ${plans.count} $millis $check")
+}
+
+// ---------------------------------------------------------------- track
+
+enum State {
+    Booked
+    Loaded
+    Moving
+    Held
+    Delivered
+}
+
+value Arrival(minutes: Int, delivered: Bool)
+
+shared class Depot {
+    var parcels: Int = 0
+    var minutes: Int = 0
+
+    pub fun pass(late: Int) {
+        parcels += 1
+        minutes += late
+    }
+
+    pub get check: Int = parcels * 1000003 + minutes
+}
+
+// What happens to a parcel in at most 24 scans.
+fun journey(id: Int): Arrival {
+    var dice = Dice(id + 1)
+    var state = State.Booked
+    var minutes = 0
+    for _ in 0..<24 {
+        let roll = dice.next(240)
+        let event = roll % 4
+        minutes += roll / 4
+        state = match state {
+            Booked    -> if event == 0 then State.Booked else State.Loaded
+            Loaded    -> if event == 1 then State.Held else State.Moving
+            Moving    -> match event {
+                3    -> State.Held
+                2    -> State.Delivered
+                else -> State.Moving
+            }
+            Held      -> {
+                minutes += 30
+                State.Moving
+            }
+            Delivered -> State.Delivered
+        }
+        if state == State.Delivered {
+            break
+        }
+    }
+    return Arrival(minutes, state == State.Delivered)
+}
+
+fun trackOrders(orders: List<Order>) {
+    let depots = List.generate(DEPOTS) { _ -> Depot() }
+    let arrivals = Channel<Arrival>(capacity = 1024)
+    let start = async {
+        var parcels: List<Task<Unit>> = []
+        parcels.reserve(orders.count)
+        for o in orders {
+            let id = o.id
+            let depot = depots[o.zone % DEPOTS]
+            parcels.add(async {
+                let a = journey(id)
+                depot.pass(a.minutes)
+                arrivals.send(a)
+            })
+        }
+        for p in parcels {
+            await p
+        }
+    }
+    var minutes = 0
+    var longest = 0
+    var delivered = 0
+    var hours = List.generate(64) { _ -> 0 }
+    for _ in 0..<orders.count {
+        let a = arrivals.receive() ?? break
+        minutes += a.minutes
+        longest = max(longest, a.minutes)
+        if a.delivered {
+            delivered += 1
+        }
+        hours[a.minutes / 60] += 1
+    }
+    await start
+    var spread = 0
+    for n in hours {
+        spread = mix(spread, n)
+    }
+    var check = 0
+    for d in depots {
+        check = mix(check, d.check)
+    }
+    print("track $minutes $longest $delivered $spread $check")
+}
+
+// ---------------------------------------------------------------- report
+
+enum Json {
+    Flag(on: Bool)
+    Number(n: Int)
+    Text(s: String)
+    Array(items: List<Json>)
+    Object(fields: List<Field>)
+}
+
+value Field(key: String, item: Json)
+
+fun writeText(s: String, out: StringBuilder) {
+    out.append("\"")
+    var start = 0
+    for i in 0..<s.byteCount {
+        let c = s.byteAt(i)
+        if c == QUOTE or c == BACKSLASH {
+            out.append(s.slice(StrIndex(start), StrIndex(i)))
+            out.append("\\")
+            start = i
+        }
+    }
+    out.append(s.slice(StrIndex(start), StrIndex(s.byteCount)))
+    out.append("\"")
+}
+
+fun writeJson(v: Json, out: StringBuilder) {
+    match v {
+        Flag(on)       -> out.append(if on then "true" else "false")
+        Number(n)      -> out.append("$n")
+        Text(s)        -> writeText(s, out)
+        Array(items)   -> {
+            out.append("[")
+            for (i, item) in items.indexed() {
+                if i > 0 {
+                    out.append(",")
+                }
+                writeJson(item, out)
+            }
+            out.append("]")
+        }
+        Object(fields) -> {
+            out.append("{")
+            for (i, f) in fields.indexed() {
+                if i > 0 {
+                    out.append(",")
+                }
+                writeText(f.key, out)
+                out.append(":")
+                writeJson(f.item, out)
+            }
+            out.append("}")
+        }
+    }
+}
+
+value BadJson(at: Int) : Error {
+    get message = "not JSON at byte $at"
+}
+
+class JsonReader(text: String) {
+    var at: Int = 0
+
+    fun peek(): u8 = if at < text.byteCount { text.byteAt(at) } else { 0 }
+
+    fun expect(c: u8): Result<Unit, BadJson> {
+        if peek() != c {
+            return Err(BadJson(at))
+        }
+        at += 1
+        return Ok(())
+    }
+
+    fun string(): Result<String, BadJson> {
+        expect(QUOTE)?
+        var start = at
+        while peek() != QUOTE and peek() != BACKSLASH {
+            if at >= text.byteCount {
+                return Err(BadJson(at))
+            }
+            at += 1
+        }
+        if peek() == QUOTE {
+            at += 1
+            return Ok(text.slice(StrIndex(start), StrIndex(at - 1)))
+        }
+        let out = StringBuilder()
+        while peek() != QUOTE {
+            if at >= text.byteCount {
+                return Err(BadJson(at))
+            }
+            if peek() == BACKSLASH {
+                out.append(text.slice(StrIndex(start), StrIndex(at)))
+                at += 1
+                start = at
+            }
+            at += 1
+        }
+        out.append(text.slice(StrIndex(start), StrIndex(at)))
+        at += 1
+        return Ok(out.build())
+    }
+
+    fun word(w: String, v: Json): Result<Json, BadJson> {
+        for i in 0..<w.byteCount {
+            expect(w.byteAt(i))?
+        }
+        return Ok(v)
+    }
+
+    pub fun value(): Result<Json, BadJson> {
+        let c = peek()
+        if c == OPEN_OBJECT {
+            at += 1
+            var fields: List<Field> = []
+            while true {
+                let key = string()?
+                expect(COLON)?
+                fields.add(Field(key, value()?))
+                if peek() != COMMA {
+                    break
+                }
+                at += 1
+            }
+            expect(CLOSE_OBJECT)?
+            return Ok(Json.Object(fields))
+        }
+        if c == OPEN_ARRAY {
+            at += 1
+            var items: List<Json> = []
+            if peek() != CLOSE_ARRAY {
+                items.add(value()?)
+                while peek() == COMMA {
+                    at += 1
+                    items.add(value()?)
+                }
+            }
+            expect(CLOSE_ARRAY)?
+            return Ok(Json.Array(items))
+        }
+        if c == QUOTE {
+            return Ok(Json.Text(string()?))
+        }
+        if c == LETTER_T {
+            return word("true", Json.Flag(true))
+        }
+        if c == LETTER_F {
+            return word("false", Json.Flag(false))
+        }
+        let start = at
+        var n = 0
+        while peek() >= ZERO and peek() <= NINE {
+            n = n * 10 + Int(peek() - ZERO)
+            at += 1
+        }
+        return if at > start { Ok(Json.Number(n)) } else { Err(BadJson(at)) }
+    }
+}
+
+// What the check reads out of the parsed tree.
+value Totals(values: Int = 0, numbers: Int = 0, texts: Int = 0, flags: Int = 0)
+
+fun count(v: Json, t: inout Totals) {
+    t.values += 1
+    match v {
+        Flag(on)       -> { t.flags += if on then 1 else 0 }
+        Number(n)      -> { t.numbers += n }
+        Text(s)        -> { t.texts += s.byteCount }
+        Array(items)   -> {
+            for item in items {
+                count(item, &t)
+            }
+        }
+        Object(fields) -> {
+            for f in fields {
+                count(f.item, &t)
+            }
+        }
+    }
+}
+
+fun reportOrders(orders: List<Order>, ranked: List<Ranked>): Result<Unit> {
+    var zones: List<Json> = []
+    var parcels: List<Json> = []
+    var cents = 0
+    for (i, r) in ranked.indexed() {
+        let o = orders[r.at]
+        cents += r.cents
+        if parcels.count < LISTED {
+            parcels.add(Json.Object([
+                Field("id", Json.Number(o.id)),
+                Field("customer", Json.Text(o.customer)),
+                Field("cents", Json.Number(r.cents)),
+                Field("heavy", Json.Flag(o.grams > 20000)),
+                Field("note", Json.Text(o.note)),
+            ]))
+        }
+        if i + 1 == ranked.count or ranked[i + 1].zone != r.zone {
+            zones.add(Json.Object([
+                Field("zone", Json.Number(r.zone)),
+                Field("cents", Json.Number(cents)),
+                Field("parcels", Json.Array(parcels)),
+            ]))
+            parcels = []
+            cents = 0
+        }
+    }
+    let out = StringBuilder()
+    writeJson(Json.Array(zones), out)
+    fs.writeText(REPORT, out.build())?
+    let text = fs.readText(REPORT)?
+    fs.remove(REPORT)?
+    let tree = JsonReader(text).value()?
+    var t = Totals()
+    count(tree, &t)
+    print("report ${text.byteCount} ${t.values} ${t.numbers} ${t.texts} ${t.flags}")
+    return Ok(())
+}
+
+// ----------------------------------------------------------------
+
+class Clock {
+    var last: Instant = Instant.now()
+
+    pub fun lap(step: String) {
+        let now = Instant.now()
+        printError("$step ${(now - last).nanos / 1000}")
+        last = now
+    }
+}
+
+fun main(): Result<Unit> {
+    let clock = Clock()
+    let text = writeOrders(SIZE)
+    print("write ${text.byteCount}")
+    clock.lap("write")
+    var orders = parseOrders(text, SIZE)
+    clock.lap("parse")
+    let accounts = groupOrders(&orders)
+    clock.lap("group")
+    let prices = priceOrders(orders, accounts)
+    clock.lap("price")
+    let ranked = sortOrders(orders, prices, accounts)
+    clock.lap("sort")
+    indexOrders(orders, SIZE)
+    clock.lap("index")
+    routeOrders(orders, ranked)
+    clock.lap("route")
+    trackOrders(orders)
+    clock.lap("track")
+    reportOrders(orders, ranked)?
+    clock.lap("report")
+    return Ok(())
+}

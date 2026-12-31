@@ -165,9 +165,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let code = self.l.lambda_id(self.owner, self.targs.clone(), e);
         let stored =
             slots.iter().any(|s| matches!(s, Slot::Cell) || matches!(s, Slot::Val(t) if self.l.mty(*t).is_some()));
+        let framed = if stored && self.called.contains(&e) { self.frame_env(&slots) } else { None };
+        let in_frame = framed.is_some();
         let env = if stored {
             let shared = self.l.tys.fn_is_shared(ty);
-            let (ptr, offsets) = self.alloc_env_shared(&slots, shared);
+            let (ptr, offsets) = match framed {
+                Some(made) => made,
+                None => self.alloc_env_shared(&slots, shared),
+            };
             let Base::Local(pl) = ptr.base else { unreachable!() };
             for ((c, slot), off) in captures.iter().zip(&slots).zip(offsets) {
                 let Some((off, mty)) = off else { continue };
@@ -176,16 +181,22 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     Slot::Cell => {
                         let l = self.locals[c.0 as usize].expect("a cell has a local");
                         let cell = Operand::Copy(Place::local(l, MTy::Ptr));
-                        self.push(Stmt::Call {
-                            dest: None,
-                            callee: Callee::Runtime(RuntimeFn::Retain),
-                            args: vec![cell],
-                        });
+                        if !in_frame {
+                            self.push(Stmt::Call {
+                                dest: None,
+                                callee: Callee::Runtime(RuntimeFn::Retain),
+                                args: vec![cell],
+                            });
+                        }
                         self.assign(dst, Rvalue::Use(cell));
                     }
                     Slot::Val(t) => {
                         let src = self.var_place(*c).expect("a value that takes space");
-                        let v = self.take(at(src), *t);
+                        let v = match in_frame {
+                            true if self.keeps(*c) => at(src),
+                            true => self.pin(at(src), *t),
+                            false => self.take(at(src), *t),
+                        };
                         self.store(dst, v);
                     }
                 }
@@ -199,7 +210,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let p = self.l.program.ptr_bytes;
         self.assign(fat.field(0, MTy::Ptr), Rvalue::Use(Operand::Const(Const::FuncAddr(code))));
         self.assign(fat.field(p, MTy::Ptr), Rvalue::Use(env));
-        self.own(Val::Mem(fat), ty)
+        // One in this frame owns nothing.
+        if in_frame { Val::Mem(fat) } else { self.own(Val::Mem(fat), ty) }
     }
 
     /// `f(args)` for a function value `f`: an indirect call, with the
@@ -306,6 +318,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             self_by_ref: false,
             loops: Vec::new(),
             owned: Vec::new(),
+            pins: Default::default(),
             temp_scopes: Vec::new(),
             scopes: vec![Vec::new()],
             temps: HashSet::new(),
@@ -321,6 +334,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             cells: body.locals.iter().map(|x| x.boxed).collect(),
             borrowed: Vec::new(),
             written: None,
+            last_writes: Vec::new(),
+            deciding: None,
             doubted: false,
             literals: Default::default(),
             origins: Vec::new(),
@@ -333,18 +348,28 @@ impl<'l, 'a> FnLower<'l, 'a> {
             uses: std::collections::HashMap::new(),
             forced_unwind: None,
             stage_by_stage: Vec::new(),
+            viewed: None,
+            reached: Default::default(),
             elem_ranges: None,
             list_counts: std::collections::HashMap::new(),
+            texts: std::collections::HashSet::new(),
+            text_data: std::collections::HashMap::new(),
             in_place: Vec::new(),
             proven: Vec::new(),
+            loop_lets: Vec::new(),
+            through: Vec::new(),
             skip_last: None,
             wrap: false,
             counters: HashSet::new(),
             quiet: false,
+            lent_result: false,
+            asks_lent: false,
             dropped: None,
             growing: None,
+            read_only: None,
             grow: false,
             framed: None,
+            called: HashSet::new(),
         };
         let lambda_of = lambda_of_locals(body);
         f.make_locals(|i| lambda_of[i] == Some(e) || captures.contains(&hir::LocalId(i as u32)));

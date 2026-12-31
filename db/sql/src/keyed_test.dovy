@@ -1,0 +1,336 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Tables whose rows are kept by their primary key (`Table.key`): one
+// whole number column, whose value is where the row is.
+
+import dovydb.*
+import sync.*
+
+fun keyOfTable(s: Session, name: String): Int {
+    let t = s.db.beginTxn(Isolation.ReadCommitted)
+    let key = (s.tableNamed(t, name).ok() ?? fail("no table $name")).key
+    t.txnRollback()
+    return key
+}
+
+// The keys the database holds under `prefix`.
+fun under(s: Session, prefix: String): Int {
+    let t = s.db.beginTxn(Isolation.ReadCommitted)
+    let n = (t.kvScan(prefix.bytes(), after(prefix.bytes())).ok() ?? fail("scan")).count
+    t.txnRollback()
+    return n
+}
+
+shared class Hits() {
+    var n = 0
+
+    fun add() {
+        n += 1
+    }
+
+    get count: Int = n
+}
+
+fun sound(s: Session) {
+    assert s.checkIntegrity().ok() == []
+}
+
+test "a row is kept by its whole number primary key, and has no other entry" {
+    let db = openByKey("keyed1")
+    let s = Session(db)
+    ok(s, "create table t (name text, id bigint primary key, n int unique)")
+    ok(s, "create index t_name on t (name)")
+    assert keyOfTable(s, "t") == 1
+    let top = "9223372036854775807"
+    let low = "-9223372036854775807"
+    ok(s, "insert into t values ('a', 7, 1), ('b', $top, 2), ('c', -3, 3), ('c', $low, 4)")
+    ok(s, "insert into t values ('a', 0, 5)")
+    assert under(s, "R/t/") == 5
+    assert under(s, "U/") == 5
+    assert q(s, "select name, n from t where id = 7") == ["a|1"]
+    assert q(s, "select n from t where id = \$1", [Datum.I(-3)]) == ["3"]
+    assert q(s, "select n from t where id = $low") == ["4"]
+    assert q(s, "select n from t where id = 8") == []
+    assert q(s, "select id from t where name = 'a' order by id") == ["0", "7"]
+    assert q(s, "select id from t where n in (2, 3, 4) order by id") == [low, "-3", top]
+    assert q(
+        s,
+        "select id from t where name in ('a', 'b', 'c') order by id",
+    ) == [low, "-3", "0", "7", top]
+    // Its key is unique and not null, as any other.
+    assert code(s, "insert into t values ('x', 7, 9)") == "23505"
+    assert code(s, "insert into t values ('x', 8, 9), ('x', 8, 10)") == "23505"
+    assert code(s, "insert into t (name, n) values ('x', 9)") == "23502"
+    assert code(s, "insert into t values ('x', null, 9)") == "23502"
+    assert code(s, "insert into t values ('x', 9, 1)") == "23505"
+    ok(s, "insert into t values ('x', 7, 9) on conflict do nothing")
+    ok(
+        s,
+        "insert into t values ('x', 7, 9) on conflict (id) do update set name = excluded.name, n = t.n + 100",
+    )
+    ok(s, "insert into t values ('y', -3, 9), ('z', 11, 11) on conflict (id) do update set name = excluded.name")
+    assert q(s, "select * from t order by id") == ["c|$low|4", "y|-3|3", "a|0|5", "x|7|101", "z|11|11", "b|$top|2"]
+    ok(s, "delete from t where id = $top")
+    ok(s, "insert into t values ('again', $top, 2)")
+    assert q(s, "select name from t where id = $top") == ["again"]
+    sound(s)
+    db.close()
+}
+
+test "many rows by key: found by an index among negative and positive keys" {
+    let db = openByKey("keyed2")
+    let s = Session(db)
+    ok(s, "create table t (id int primary key, g int)")
+    ok(s, "create index t_g on t (g)")
+    var rows = List<String>()
+    for i in 0..<400 {
+        // Not in their order.
+        let id = i * 7919 % 401 - 200
+        rows.add("($id, ${id % 2})")
+    }
+    ok(s, "insert into t values ${rows.join(", ")}")
+    var odd = 0
+    for i in 0..<400 {
+        if (i * 7919 % 401 - 200) % 2 == 1 {
+            odd += 1
+        }
+    }
+    assert q(s, "select count(*) from t where g = 1") == ["$odd"]
+    assert q(s, "select count(*), min(id), max(id) from t") == ["400|-200|200"]
+    sound(s)
+    db.close()
+}
+
+test "a primary key that changes takes its row along" {
+    let db = openByKey("keyed3")
+    let s = Session(db)
+    ok(s, "create table p (id int primary key, v int unique)")
+    ok(s, "create table c (n int primary key, p int references p (id) on update cascade on delete cascade)")
+    ok(s, "create index p_v on p (v)")
+    ok(s, "insert into p values (1, 10), (2, 20), (3, 30)")
+    ok(s, "insert into c values (1, 1), (2, 1), (3, 3)")
+    assert code(s, "insert into c values (4, 9)") == "23503"
+    ok(s, "update p set id = 101 where id = 1")
+    assert q(s, "select n, p from c order by n") == ["1|101", "2|101", "3|3"]
+    assert q(s, "select id from p where v = 10") == ["101"]
+    assert q(s, "select v from p where id = 1") == []
+    assert code(s, "update p set id = 2 where id = 3") == "23505"
+    assert code(s, "update p set id = null where id = 3") == "23502"
+    ok(s, "update p set id = id + 1000")
+    assert q(s, "select id, v from p order by id") == ["1002|20", "1003|30", "1101|10"]
+    ok(s, "insert into p values (1, 1)")
+    ok(s, "delete from p where id = 1101")
+    assert q(s, "select n, p from c") == ["3|1003"]
+    // Back and forth in one transaction.
+    ok(s, "begin")
+    ok(s, "update p set id = 5 where id = 1")
+    ok(s, "update p set id = 1, v = 2 where id = 5")
+    ok(s, "commit")
+    assert q(s, "select v from p where id = 1") == ["2"]
+    sound(s)
+    db.close()
+}
+
+test "who waits for a row whose key changes finds it under the new one" {
+    let db = openByKey("keyed4")
+    let a = Session(db)
+    ok(a, "create table t (id int primary key, v int)")
+    ok(a, "insert into t values (1, 10), (2, 20)")
+    ok(a, "begin")
+    ok(a, "update t set id = 5 where id = 1")
+    let scope = TaskScope()
+    let done = Found<String>("")
+    scope.spawn { done.set(code(Session(db), "update t set v = v + 1 where v = 10")) }
+    sleep(100ms)
+    assert done.get() == ""
+    ok(a, "commit")
+    scope.join()
+    assert done.get() == "ok"
+    assert q(a, "select id, v from t order by id") == ["2|20", "5|11"]
+    // One that inserts the key of a row being deleted waits, too.
+    ok(a, "begin")
+    ok(a, "delete from t where id = 5")
+    done.set("")
+    scope.spawn { done.set(code(Session(db), "insert into t values (5, 1)")) }
+    sleep(100ms)
+    ok(a, "commit")
+    scope.join()
+    scope.close()
+    let after = done.get()
+    assert after == "ok" or after == "23505"
+    assert q(a, "select count(*) from t where id = 5") == [if after == "ok" { "1" } else { "0" }]
+    sound(a)
+    db.close()
+}
+
+test "writers of the same keys at once leave one row for each" {
+    let db = openByKey("keyed5")
+    let s = Session(db)
+    ok(s, "create table t (id int primary key, n int)")
+    let scope = TaskScope()
+    let wrote = Hits()
+    for w in 0..<8 {
+        scope.spawn {
+            let mine = Session(db)
+            for i in 0..<60 {
+                let id = (i * 7 + w) % 20
+                match i % 4 {
+                    0    -> { _ = mine.execute("insert into t values ($id, 0)") }
+                    1    -> if code(mine, "insert into t values ($id, 1) on conflict (id) do update set n = t.n + 1") == "ok" {
+                        wrote.add()
+                    }
+                    2    -> { _ = mine.execute("update t set id = ${(id + 5) % 20} where id = $id") }
+                    else -> { _ = mine.execute("delete from t where id = $id and n = 0") }
+                }
+            }
+        }
+    }
+    scope.join()
+    scope.close()
+    assert wrote.count > 0
+    assert q(s, "select id from t group by id having count(*) > 1") == []
+    sound(s)
+    db.close()
+}
+
+test "a table that loses its key, or the column it is on, keeps its rows" {
+    let db = openByKey("keyed6")
+    let s = Session(db)
+    ok(s, "create table t (a int, id int primary key, b text)")
+    ok(s, "create index t_a on t (a)")
+    ok(s, "insert into t values (1, 50, 'x'), (2, -7, 'y'), (3, 9, 'z')")
+    // Another column goes: the key moves one place.
+    ok(s, "alter table t drop column a")
+    assert keyOfTable(s, "t") == 0
+    ok(s, "insert into t values (51, 'w')")
+    assert q(s, "select b from t where id = 51") == ["w"]
+    sound(s)
+    ok(s, "alter table t drop constraint t_pkey")
+    assert keyOfTable(s, "t") == -1
+    ok(s, "insert into t values (9, 'again'), (9, 'more')")
+    assert q(s, "select count(*) from t where id = 9") == ["3"]
+    sound(s)
+    assert code(s, "alter table t add primary key (id)") == "23505"
+    ok(s, "delete from t where b in ('again', 'more')")
+    ok(s, "alter table t add primary key (id)")
+    // An old table's key keeps entries of its own.
+    assert keyOfTable(s, "t") == -1
+    assert under(s, "U/") == 4
+    assert q(s, "select b from t where id = -7") == ["y"]
+    sound(s)
+
+    ok(s, "create table r (id int primary key, v int)")
+    ok(s, "insert into r values (3, 1), (1, 2)")
+    ok(s, "alter table r alter column id type text")
+    assert keyOfTable(s, "r") == -1
+    ok(s, "insert into r values ('x', 3)")
+    assert code(s, "insert into r values ('3', 3)") == "23505"
+    assert q(s, "select v from r where id = '3'") == ["1"]
+    sound(s)
+
+    ok(s, "create table c (id int primary key, v int)")
+    ok(s, "insert into c values (3, 1), (1, 2)")
+    ok(s, "alter table c set storage = columns")
+    assert code(s, "insert into c values (3, 3)") == "23505"
+    ok(s, "insert into c values (4, 3)")
+    assert q(s, "select id, v from c order by id") == ["1|2", "3|1", "4|3"]
+    ok(s, "alter table c set storage = rows")
+    assert code(s, "insert into c values (4, 3)") == "23505"
+    assert q(s, "select v from c where id = 4") == ["3"]
+    sound(s)
+
+    ok(s, "create table d (id int primary key, v int)")
+    ok(s, "insert into d values (3, 1), (1, 2)")
+    ok(s, "alter table d drop column id")
+    ok(s, "insert into d values (3)")
+    assert q(s, "select v from d order by v") == ["1", "2", "3"]
+    sound(s)
+
+    // Ids given in turn need room after the highest.
+    ok(s, "create table h (id bigint primary key, v int)")
+    ok(s, "insert into h values (9223372036854775807, 1)")
+    assert code(s, "alter table h drop constraint h_pkey") == "0A000"
+    assert q(s, "select v from h where id = 9223372036854775807") == ["1"]
+    db.close()
+}
+
+test "other keys, spread and column tables keep their form" {
+    let db = openByKey("keyed7")
+    let s = Session(db)
+    ok(s, "create table a (x int, y int, primary key (x, y))")
+    ok(s, "create table b (id text primary key)")
+    ok(s, "create table c (id int primary key) with (spread = 4)")
+    ok(s, "create table d (id int primary key) with (storage = columns)")
+    ok(s, "create table e (id int unique)")
+    for name in ["a", "b", "c", "d", "e"] {
+        assert keyOfTable(s, name) == -1
+    }
+    // A release before 0.6.0 finds no table under these names.
+    ok(s, "create table f (id int primary key)")
+    let t = db.beginTxn(Isolation.ReadCommitted)
+    for (name, newer) in [("a", false), ("b", false), ("c", true), ("d", false), ("e", false), ("f", true)] {
+        let raw = (t.kvGet("S/catalog/$name".bytes()).ok() ?? null) ?? fail("no entry")
+        assert raw.hex().contains("table of 0.6".bytes().hex()) == newer
+    }
+    t.txnRollback()
+    db.close()
+}
+
+test "history, expiry and a reopened database with rows kept by key" {
+    let dir = ".dovy-build/sql-test-keyed8-${__wallNanos()}"
+    let db = Database.open(dir, Options(tablesByKey = true)).ok() ?? fail("open")
+    let s = Session(db)
+    ok(s, "create table t (id int primary key, v int)")
+    ok(s, "alter table t set history = on")
+    ok(s, "insert into t values (1, 1), (2, 2)")
+    ok(s, "update t set v = 10 where id = 1")
+    ok(s, "update t set id = 3 where id = 2")
+    ok(s, "delete from t where id = 1")
+    ok(s, "insert into t values (1, 100)")
+    assert q(s, "select v from t for system_time all where id = 1 order by v") == ["1", "10", "100"]
+    ok(s, "create table e (id int primary key, v int) with (expire_after = '1 second')")
+    ok(s, "insert into e values (1, 1)")
+    sleep(1200ms)
+    assert q(s, "select * from e") == []
+    ok(s, "insert into e values (1, 2)")
+    assert q(s, "select v from e where id = 1") == ["2"]
+    db.close()
+    let again = Database.open(dir, Options(tablesByKey = true)).ok() ?? fail("open again")
+    let z = Session(again)
+    assert keyOfTable(z, "t") == 0
+    ok(z, "insert into t values (9, 9)")
+    assert q(z, "select id, v from t order by id") == ["1|100", "3|2", "9|9"]
+    sound(z)
+    again.close()
+}
+
+test "a backup brings a table kept by its key back, whole and alone" {
+    let root = ".dovy-build/sql-test-keyed9-${__wallNanos()}"
+    let db = Database.open("$root/db", Options(tablesByKey = true)).ok() ?? fail("open")
+    let s = Session(db)
+    ok(s, "create table t (id int primary key, v int unique)")
+    ok(s, "create index t_v on t (v)")
+    ok(s, "insert into t values (-4, 1), (7, 2), (9000000000000000000, 3)")
+    assert db.backup("$root/full").ok() != null
+    ok(s, "delete from t where id = 7")
+    let all = Database.open("$root/full", Options(tablesByKey = true)).ok() ?? fail("open the backup")
+    let a = Session(all)
+    assert keyOfTable(a, "t") == 0
+    assert q(a, "select id, v from t order by id") == ["-4|1", "7|2", "9000000000000000000|3"]
+    assert code(a, "insert into t values (7, 9)") == "23505"
+    sound(a)
+    all.close()
+    // The table alone, under another name: whatever comes back with it, no
+    // row is written over another.
+    let back = restoreObject("$root/full", db, "t", "$root/scratch", rename = "t_then").ok() ?? fail("restore")
+    assert back.names.contains("t_then")
+    assert q(s, "select id, v from t_then order by id") == ["-4|1", "7|2", "9000000000000000000|3"]
+    assert code(s, "insert into t_then values (7, 9)") == "23505"
+    ok(s, "insert into t_then values (8, 9)")
+    ok(s, "update t_then set id = 10 where id = 8")
+    assert code(s, "update t_then set id = 10 where id = 7") == "23505"
+    assert q(s, "select v from t_then where id = 10") == ["9"]
+    assert q(s, "select v from t_then where id = 7") == ["2"]
+    db.close()
+}

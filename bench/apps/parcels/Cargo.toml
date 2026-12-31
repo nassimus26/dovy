@@ -1,0 +1,23 @@
+# The Rust version of this benchmark, which uses the two crates Rust
+# programs take for light tasks and fast maps.
+[package]
+name = "parcels"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "parcels"
+path = "main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+rustc-hash = "2"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+[workspace]

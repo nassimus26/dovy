@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// levenshtein at its best: main.dovy's two-row Wagner-Fischer algorithm,
+// each row filled in two passes: what comes from the row above in `Simd`
+// lanes, then what comes from the left. The words are lists of bytes, and
+// the rows are kept from one pair to the next.
+
+const SIZE: Int = 60
+
+// No word is longer than 64 letters; a row has room for whole vectors.
+const ROW: Int = 80
+
+fun distance(a: List<u8>, b: List<u8>, letters: inout List<i32>, prev: inout List<i32>, curr: inout List<i32>): Int {
+    let s = if a.count <= b.count { a } else { b }
+    let t = if a.count <= b.count { b } else { a }
+    let one: Simd<i32, 8> = Simd.splat(1)
+    let two: Simd<i32, 8> = Simd.splat(2)
+    let four: Simd<i32, 8> = Simd.splat(4)
+    let steps: Simd<i32, 8> = Simd.of([1, 2, 3, 4, 5, 6, 7, 8])
+    let m = s.count
+    for j in 0..<m {
+        letters[j] = i32(s[j])
+    }
+    for j in 0..m {
+        prev[j] = i32(j)
+    }
+    for i in 0..<t.count {
+        // What comes from the row above, eight cells at a time.
+        let letter: Simd<i32, 8> = Simd.splat(i32(t[i]))
+        var j = 0
+        while j < m {
+            let up: Simd<i32, 8> = Simd.load(prev, j + 1)
+            let diagonal: Simd<i32, 8> = Simd.load(prev, j)
+            let here: Simd<i32, 8> = Simd.load(letters, j)
+            let same = here.eq(letter)
+            let changed = same.select(diagonal, diagonal.wrappingAdd(one))
+            curr.store(j + 1, up.wrappingAdd(one).min(changed))
+            j += 8
+        }
+        // What comes from the left: the smallest so far, plus one for each
+        // step from it, by steps of one, two and four, then from the eight
+        // cells before.
+        curr[0] = i32(i + 1)
+        var left: Simd<i32, 8> = Simd.splat(i32(i + 1))
+        j = 1
+        while j <= m {
+            var x: Simd<i32, 8> = Simd.load(curr, j)
+            x = x.min(x.shuffle([0, 0, 1, 2, 3, 4, 5, 6]).wrappingAdd(one))
+            x = x.min(x.shuffle([0, 0, 0, 1, 2, 3, 4, 5]).wrappingAdd(two))
+            x = x.min(x.shuffle([0, 0, 0, 0, 0, 1, 2, 3]).wrappingAdd(four))
+            x = x.min(left.wrappingAdd(steps))
+            curr.store(j, x)
+            left = x.shuffle([7, 7, 7, 7, 7, 7, 7, 7])
+            j += 8
+        }
+        let row = prev
+        prev = curr
+        curr = row
+    }
+    return Int(prev[m])
+}
+
+fun main() {
+    var words: List<List<u8>> = []
+    var x = 1
+    for _ in 0..<SIZE {
+        x = x * 48271 % 2147483647
+        let len = 8 + x % 57
+        var row: List<u8> = []
+        for _ in 0..<len {
+            x = x * 48271 % 2147483647
+            row.add(u8(97 + x % 4))
+        }
+        words.add(row)
+    }
+    // No word is longer than 64 letters.
+    var prev: List<i32> = List.generate(ROW) { 0 }
+    var curr = prev.copy()
+    var letters = prev.copy()
+    var sum = 0
+    var pairs = 0
+    for i in 0..<words.count {
+        for j in (i + 1)..<words.count {
+            sum += distance(words[i], words[j], &letters, &prev, &curr)
+            pairs += 1
+        }
+    }
+    print("$pairs $sum")
+}

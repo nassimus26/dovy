@@ -28,6 +28,27 @@ fn whole_functions(target: &str) -> &'static [&'static str] {
     if target.contains("-apple-") { &["-mllvm", "-hotcoldsplit-threshold=1000000"] } else { &[] }
 }
 
+/// On x86-64, a `min`, a `max` or an `if` between two numbers that LLVM made
+/// a conditional move stays one. A pass of its own turns those of a loop back
+/// into branches when it finds the loop waiting for them, without knowing
+/// how the numbers fall: the rows of an edit distance then take 1.8 times as
+/// long, a branch in three being mispredicted.
+fn moves_kept(target: &str) -> &'static [&'static str] {
+    if target.starts_with("x86_64") { &["-mllvm", "-x86-cmov-converter=false"] } else { &[] }
+}
+
+/// A function is written into its callers up to a size of 450, where LLVM
+/// stops at 250: LLVM counts the code of each check's failure, which never
+/// runs in a program that works, as much as the rest, and a check is a third
+/// of the size of a small function of Dovy. Cold functions keep LLVM's limit,
+/// and so does a module of `LARGE_IR` bytes of IR text or more: clang 18
+/// would optimize the parts of a program that large for half as long again.
+fn inlined(ir_bytes: usize) -> &'static [&'static str] {
+    if ir_bytes < LARGE_IR { &["-mllvm", "-inline-threshold=450", "-mllvm", "-inlinecold-threshold=45"] } else { &[] }
+}
+
+const LARGE_IR: usize = 8 << 20;
+
 /// The `clang` the backend runs: `DOVY_CLANG`, or `clang` on the `PATH`,
 /// version 15 or later (opaque pointers).
 pub fn find_clang() -> Result<PathBuf, Error> {
@@ -98,6 +119,8 @@ pub struct DotFeatures {
     pub vnni256: bool,
     /// Arm `sdot`.
     pub sdot: bool,
+    /// x86 integer arithmetic on 256-bit vectors.
+    pub avx2: bool,
 }
 
 /// What clang defines for the target and `--cpu`; nothing if clang cannot
@@ -115,6 +138,7 @@ pub fn dot_features(cpu: Option<&str>, triple: &Triple) -> DotFeatures {
         vnni512: vnni,
         vnni256: (vnni && has("__AVX512VL__")) || has("__AVXVNNI__"),
         sdot: has("__ARM_FEATURE_DOTPROD"),
+        avx2: has("__AVX2__"),
     }
 }
 
@@ -195,7 +219,7 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
         };
         let ir = format!("source_filename = \"{source}\"\n{ir}");
         let direct = ir.len() >= std::env::var("DOVY_DIRECT_IR").ok().and_then(|v| v.parse().ok()).unwrap_or(DIRECT_IR);
-        std::fs::write(&ll, ir).map_err(|e| Error(format!("cannot write {}: {e}", ll.display())))?;
+        std::fs::write(&ll, &ir).map_err(|e| Error(format!("cannot write {}: {e}", ll.display())))?;
         let target = super::llvm_triple(triple);
         let record = dir.join("remarks.yaml");
         let cpu = cpu_flag(options.cpu.as_deref(), triple);
@@ -261,6 +285,10 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
         let mut optimize = Command::new(&clang);
         optimize.args(["-target", &target, "-x", "ir", "-S", if release { "-O3" } else { "-O1" }]);
         optimize.args(whole_functions(&target));
+        optimize.args(moves_kept(&target));
+        if release {
+            optimize.args(inlined(ir.len()));
+        }
         optimize.args(&cpu);
         match &options.profile {
             dovy_codegen::Profile::None => {}
@@ -298,6 +326,7 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
                 if object { "-c" } else { "-S" },
                 if release { "-O3" } else { "-O1" },
             ])
+            .args(moves_kept(&target))
             .args(&cpu)
             .args(stamp)
             .args(["-Xclang", "-disable-llvm-passes"])
@@ -655,4 +684,15 @@ fn table(
         out += "\t.quad\t0\n";
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LARGE_IR, inlined};
+
+    #[test]
+    fn a_large_module_keeps_the_limit_of_llvm() {
+        assert!(inlined(LARGE_IR - 1).contains(&"-inline-threshold=450"));
+        assert!(inlined(LARGE_IR).is_empty());
+    }
 }

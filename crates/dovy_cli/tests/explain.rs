@@ -357,11 +357,68 @@ fun main() {
             .find(|p| p.is_file())
             .expect("the assembly is kept");
         let asm = std::fs::read_to_string(asm).unwrap();
-        assert_eq!(asm.contains("vfmadd"), fused, "{cpu:?}");
+        // The copy of a loop for processors with AVX2 (27.4) may use it.
+        let mut wide = false;
+        let used = asm.lines().any(|l| {
+            if l.contains(".type") && l.ends_with("@function") {
+                wide = l.contains(".wide");
+            }
+            !wide && l.contains("vfmadd")
+        });
+        assert_eq!(used, fused, "{cpu:?}");
         let run = Command::new(dir.join("release/fma")).output().unwrap();
         outputs.push(String::from_utf8_lossy(&run.stdout).into_owned());
     }
     assert_eq!(outputs[0], outputs[1]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A function compiled twice (27.4) runs either copy, chosen when the
+/// program starts, with the same results and failures. A processor with
+/// AVX2 takes the other copy with `DOVY_VECTORS=base`.
+#[test]
+fn both_copies_of_a_loop_give_the_same_results() {
+    if dovy_codegen_llvm::find_clang().is_err() || !cfg!(target_arch = "x86_64") {
+        eprintln!("skipped: needs clang 15 or later on x64");
+        return;
+    }
+    let run = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance/run");
+    let dir = scratch("twice");
+    for name in ["loops_compiled_twice", "loops_by_multiples"] {
+        std::fs::copy(run.join(format!("{name}.dovy")), dir.join(format!("{name}.dovy"))).unwrap();
+        let tmp = dir.join(format!("tmp-{name}"));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let built = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(["build", "--release", &format!("{name}.dovy")])
+            .current_dir(&dir)
+            .env("DOVY_KEEP_LLVM", "1")
+            .env("TMPDIR", &tmp)
+            .env("TMP", &tmp)
+            .env("TEMP", &tmp)
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        // The program is written in several parts, each in its folder.
+        let asm: String = std::fs::read_dir(&tmp)
+            .unwrap()
+            .map(|e| e.unwrap().path().join("module.s"))
+            .filter(|p| p.is_file())
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect();
+        assert!(asm.contains(".wide:") && asm.contains("ymm"), "{name}: no copy for AVX2");
+        let expected = std::fs::read_to_string(run.join(format!("{name}.out"))).unwrap().replace("\r\n", "\n");
+        let runs = [None, Some("base")].map(|vectors| {
+            let mut program = Command::new(dir.join("release").join(name));
+            program.env_remove("DOVY_VECTORS");
+            if let Some(v) = vectors {
+                program.env("DOVY_VECTORS", v);
+            }
+            let out = program.output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"), expected, "{name}, {vectors:?}");
+            (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+        });
+        assert_eq!(runs[0], runs[1], "{name}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

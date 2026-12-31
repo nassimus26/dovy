@@ -123,7 +123,10 @@ internal fun splitBatches(data: Bytes): Result<List<(BatchHeader, Bytes)>, Batch
 
 // `batch` with its base offset and leader epoch set.
 internal fun placed(batch: Bytes, baseOffset: Int, leaderEpoch: Int): Bytes {
-    let b = ByteBuffer()
+    if batch.readI64(0, true) == baseOffset and batch.readU32(12, true) == leaderEpoch {
+        return batch
+    }
+    let b = ByteBuffer(capacity = batch.count)
     b.addBytes(batch)
     b.writeI64(0, baseOffset, true)
     b.writeU32(12, leaderEpoch, true)

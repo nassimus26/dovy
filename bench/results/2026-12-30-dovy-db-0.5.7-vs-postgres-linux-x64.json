@@ -1,0 +1,846 @@
+{
+ "rounds": [
+  {
+   "suite": "statements",
+   "measure": "a row by its key",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    87314,
+    76516,
+    76810
+   ],
+   "postgres": [
+    37120,
+    32683,
+    32995
+   ],
+   "dovydb_0_5_6": [
+    32
+   ]
+  },
+  {
+   "suite": "statements",
+   "measure": "100 rows by a span of keys",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    22188,
+    20461,
+    20232
+   ],
+   "postgres": [
+    19717,
+    19964,
+    20227
+   ],
+   "dovydb_0_5_6": [
+    27
+   ]
+  },
+  {
+   "suite": "statements",
+   "measure": "a count over 1,000 keys",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    4816,
+    5814,
+    4488
+   ],
+   "postgres": [
+    4522,
+    5458,
+    5069
+   ],
+   "dovydb_0_5_6": [
+    27
+   ]
+  },
+  {
+   "suite": "statements",
+   "measure": "a page of 20 after a key",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    52699,
+    47592,
+    49444
+   ],
+   "postgres": [
+    27417,
+    26301,
+    28338
+   ],
+   "dovydb_0_5_6": [
+    21
+   ]
+  },
+  {
+   "suite": "statements",
+   "measure": "the last 20 rows",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    55262,
+    53157,
+    53906
+   ],
+   "postgres": [
+    34831,
+    29953,
+    32016
+   ],
+   "dovydb_0_5_6": [
+    15
+   ]
+  },
+  {
+   "suite": "statements",
+   "measure": "rows by an index",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    73272,
+    66603,
+    77023
+   ],
+   "postgres": [
+    32969,
+    31733,
+    31722
+   ],
+   "dovydb_0_5_6": [
+    29
+   ]
+  },
+  {
+   "suite": "statements",
+   "measure": "a count by an index",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    101166,
+    96664,
+    98870
+   ],
+   "postgres": [
+    30840,
+    30261,
+    32647
+   ],
+   "dovydb_0_5_6": [
+    31
+   ]
+  },
+  {
+   "suite": "statements",
+   "measure": "a span of an index",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    17918,
+    15163,
+    18455
+   ],
+   "postgres": [
+    14154,
+    14902,
+    16363
+   ],
+   "dovydb_0_5_6": [
+    22
+   ]
+  },
+  {
+   "suite": "statements",
+   "measure": "a join for one row",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    46988,
+    46590,
+    47752
+   ],
+   "postgres": [
+    12372,
+    13438,
+    14302
+   ],
+   "dovydb_0_5_6": [
+    11
+   ]
+  },
+  {
+   "suite": "statements",
+   "measure": "a join by an index",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    67445,
+    60045,
+    64023
+   ],
+   "postgres": [
+    22246,
+    22191,
+    22727
+   ],
+   "dovydb_0_5_6": [
+    13
+   ]
+  },
+  {
+   "suite": "statements",
+   "measure": "an insert, `bigserial` and an index",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    16939,
+    14885,
+    16922
+   ],
+   "postgres": [
+    20403,
+    18691,
+    23348
+   ],
+   "dovydb_0_5_6": [
+    3274
+   ]
+  },
+  {
+   "suite": "statements",
+   "measure": "an update by key",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    16005,
+    17578,
+    19056
+   ],
+   "postgres": [
+    15690,
+    15816,
+    15880
+   ],
+   "dovydb_0_5_6": [
+    16
+   ]
+  },
+  {
+   "suite": "statements",
+   "measure": "an update of one row by all clients",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    23365,
+    22871,
+    23526
+   ],
+   "postgres": [
+    4293,
+    4019,
+    3581
+   ],
+   "dovydb_0_5_6": []
+  },
+  {
+   "suite": "statements, prepared",
+   "measure": "a row by its key",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    80595,
+    86751,
+    92556
+   ],
+   "postgres": [
+    56314,
+    67881,
+    50403
+   ],
+   "dovydb_0_5_6": []
+  },
+  {
+   "suite": "statements, prepared",
+   "measure": "100 rows by a span of keys",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    19707,
+    18215,
+    23779
+   ],
+   "postgres": [
+    20797,
+    22503,
+    19730
+   ],
+   "dovydb_0_5_6": []
+  },
+  {
+   "suite": "statements, prepared",
+   "measure": "a count over 1,000 keys",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    3503,
+    5345,
+    6456
+   ],
+   "postgres": [
+    5146,
+    5185,
+    4730
+   ],
+   "dovydb_0_5_6": []
+  },
+  {
+   "suite": "statements, prepared",
+   "measure": "a page of 20 after a key",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    50029,
+    44635,
+    51620
+   ],
+   "postgres": [
+    43265,
+    40869,
+    44776
+   ],
+   "dovydb_0_5_6": []
+  },
+  {
+   "suite": "statements, prepared",
+   "measure": "the last 20 rows",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    48946,
+    50307,
+    56863
+   ],
+   "postgres": [
+    56720,
+    48374,
+    52030
+   ],
+   "dovydb_0_5_6": []
+  },
+  {
+   "suite": "statements, prepared",
+   "measure": "rows by an index",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    52042,
+    72558,
+    54941
+   ],
+   "postgres": [
+    61431,
+    58047,
+    51406
+   ],
+   "dovydb_0_5_6": []
+  },
+  {
+   "suite": "statements, prepared",
+   "measure": "a count by an index",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    83810,
+    98234,
+    102264
+   ],
+   "postgres": [
+    59165,
+    63477,
+    59049
+   ],
+   "dovydb_0_5_6": []
+  },
+  {
+   "suite": "statements, prepared",
+   "measure": "a span of an index",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    14074,
+    15116,
+    19243
+   ],
+   "postgres": [
+    16085,
+    16011,
+    15805
+   ],
+   "dovydb_0_5_6": []
+  },
+  {
+   "suite": "statements, prepared",
+   "measure": "a join for one row",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    41067,
+    48564,
+    48827
+   ],
+   "postgres": [
+    46557,
+    55493,
+    50964
+   ],
+   "dovydb_0_5_6": []
+  },
+  {
+   "suite": "statements, prepared",
+   "measure": "a join by an index",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    55880,
+    68560,
+    59019
+   ],
+   "postgres": [
+    48303,
+    44200,
+    49491
+   ],
+   "dovydb_0_5_6": []
+  },
+  {
+   "suite": "statements, prepared",
+   "measure": "an insert, `bigserial` and an index",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    15423,
+    16941,
+    15539
+   ],
+   "postgres": [
+    25642,
+    30902,
+    24223
+   ],
+   "dovydb_0_5_6": []
+  },
+  {
+   "suite": "statements, prepared",
+   "measure": "an update by key",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    16291,
+    17393,
+    15517
+   ],
+   "postgres": [
+    21055,
+    28056,
+    22112
+   ],
+   "dovydb_0_5_6": []
+  },
+  {
+   "suite": "statements, prepared",
+   "measure": "an update of one row by all clients",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    19505,
+    21432,
+    17892
+   ],
+   "postgres": [
+    3934,
+    5658,
+    4951
+   ],
+   "dovydb_0_5_6": []
+  },
+  {
+   "suite": "cache",
+   "measure": "operations",
+   "unit": "ops/s",
+   "dovydb_0_5_7": [
+    71912,
+    65788,
+    62128
+   ],
+   "postgres": [
+    47047,
+    44464,
+    40419
+   ],
+   "dovydb_0_5_6": [
+    17348
+   ]
+  },
+  {
+   "suite": "cache",
+   "measure": "read p50",
+   "unit": "us",
+   "dovydb_0_5_7": [
+    418,
+    465,
+    486
+   ],
+   "postgres": [
+    626,
+    639,
+    729
+   ],
+   "dovydb_0_5_6": [
+    1293
+   ]
+  },
+  {
+   "suite": "cache",
+   "measure": "read p99",
+   "unit": "us",
+   "dovydb_0_5_7": [
+    1054,
+    1101,
+    1232
+   ],
+   "postgres": [
+    1632,
+    1985,
+    1989
+   ],
+   "dovydb_0_5_6": [
+    4570
+   ]
+  },
+  {
+   "suite": "cache",
+   "measure": "write p50",
+   "unit": "us",
+   "dovydb_0_5_7": [
+    462,
+    495,
+    518
+   ],
+   "postgres": [
+    629,
+    635,
+    734
+   ],
+   "dovydb_0_5_6": [
+    4805
+   ]
+  },
+  {
+   "suite": "cache",
+   "measure": "write p99",
+   "unit": "us",
+   "dovydb_0_5_7": [
+    1088,
+    1121,
+    1188
+   ],
+   "postgres": [
+    1699,
+    1771,
+    1950
+   ],
+   "dovydb_0_5_6": [
+    11728
+   ]
+  },
+  {
+   "suite": "cache-durable",
+   "measure": "operations",
+   "unit": "ops/s",
+   "dovydb_0_5_7": [
+    56920,
+    49791,
+    44265
+   ],
+   "postgres": [
+    39333,
+    38084,
+    35837
+   ],
+   "dovydb_0_5_6": [
+    14398
+   ]
+  },
+  {
+   "suite": "cache-durable",
+   "measure": "read p50",
+   "unit": "us",
+   "dovydb_0_5_7": [
+    444,
+    511,
+    556
+   ],
+   "postgres": [
+    581,
+    564,
+    617
+   ],
+   "dovydb_0_5_6": [
+    1506
+   ]
+  },
+  {
+   "suite": "cache-durable",
+   "measure": "read p99",
+   "unit": "us",
+   "dovydb_0_5_7": [
+    1215,
+    1442,
+    1789
+   ],
+   "postgres": [
+    1797,
+    1892,
+    2057
+   ],
+   "dovydb_0_5_6": [
+    6277
+   ]
+  },
+  {
+   "suite": "cache-durable",
+   "measure": "write p50",
+   "unit": "us",
+   "dovydb_0_5_7": [
+    1172,
+    1297,
+    1466
+   ],
+   "postgres": [
+    2380,
+    2446,
+    2460
+   ],
+   "dovydb_0_5_6": [
+    5305
+   ]
+  },
+  {
+   "suite": "cache-durable",
+   "measure": "write p99",
+   "unit": "us",
+   "dovydb_0_5_7": [
+    3890,
+    3981,
+    4394
+   ],
+   "postgres": [
+    5805,
+    5768,
+    6771
+   ],
+   "dovydb_0_5_6": [
+    14283
+   ]
+  },
+  {
+   "suite": "queue",
+   "measure": "added",
+   "unit": "jobs/s",
+   "dovydb_0_5_7": [
+    29967,
+    25276,
+    24980
+   ],
+   "postgres": [
+    16850,
+    22816,
+    23957
+   ],
+   "dovydb_0_5_6": [
+    19013
+   ]
+  },
+  {
+   "suite": "queue",
+   "measure": "done",
+   "unit": "jobs/s",
+   "dovydb_0_5_7": [
+    16254,
+    17015,
+    16354
+   ],
+   "postgres": [
+    12122,
+    14977,
+    13931
+   ],
+   "dovydb_0_5_6": [
+    10448
+   ]
+  },
+  {
+   "suite": "latency",
+   "measure": "p50",
+   "unit": "us",
+   "dovydb_0_5_7": [
+    1591,
+    1628,
+    1639
+   ],
+   "postgres": [
+    1517,
+    1242,
+    1164
+   ],
+   "dovydb_0_5_6": [
+    1490
+   ]
+  },
+  {
+   "suite": "latency",
+   "measure": "p99",
+   "unit": "us",
+   "dovydb_0_5_7": [
+    6000,
+    7009,
+    4217
+   ],
+   "postgres": [
+    14939,
+    4795,
+    5478
+   ],
+   "dovydb_0_5_6": [
+    4199
+   ]
+  },
+  {
+   "suite": "counter",
+   "measure": "increments",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    29179,
+    29495,
+    29377
+   ],
+   "postgres": [
+    2112,
+    2100,
+    2715
+   ],
+   "dovydb_0_5_6": [
+    19739
+   ]
+  },
+  {
+   "suite": "counter",
+   "measure": "p50",
+   "unit": "us",
+   "dovydb_0_5_7": [
+    2050,
+    2038,
+    2085
+   ],
+   "postgres": [
+    21946,
+    16319,
+    16621
+   ],
+   "dovydb_0_5_6": [
+    3101
+   ]
+  },
+  {
+   "suite": "counter",
+   "measure": "p99",
+   "unit": "us",
+   "dovydb_0_5_7": [
+    5312,
+    4583,
+    4639
+   ],
+   "postgres": [
+    152737,
+    136979,
+    105289
+   ],
+   "dovydb_0_5_6": [
+    6278
+   ]
+  },
+  {
+   "suite": "plain",
+   "measure": "rows loaded",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    58965.0,
+    61291.0,
+    60455.0
+   ],
+   "postgres": [
+    63105.0,
+    58954.0,
+    61612.0
+   ],
+   "dovydb_0_5_6": [
+    10823.0
+   ]
+  },
+  {
+   "suite": "gin",
+   "measure": "rows loaded",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    8552.0,
+    7732.0,
+    8023.0
+   ],
+   "postgres": [
+    6123.0,
+    5873.0,
+    5912.0
+   ],
+   "dovydb_0_5_6": [
+    2060.0
+   ]
+  },
+  {
+   "suite": "pgbench, 64 clients",
+   "measure": "counter_add",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    35032,
+    28623,
+    28616
+   ],
+   "postgres": [],
+   "dovydb_0_5_6": []
+  },
+  {
+   "suite": "pgbench, 64 clients",
+   "measure": "counter_update",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    26348,
+    22895,
+    23675
+   ],
+   "postgres": [
+    2311,
+    2728,
+    2091
+   ],
+   "dovydb_0_5_6": []
+  },
+  {
+   "suite": "pgbench, 64 clients",
+   "measure": "queue_add",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    32596,
+    30202,
+    30953
+   ],
+   "postgres": [
+    22590,
+    24165,
+    19301
+   ],
+   "dovydb_0_5_6": []
+  },
+  {
+   "suite": "pgbench, 64 clients",
+   "measure": "queue_claim_finish",
+   "unit": "/s",
+   "dovydb_0_5_7": [
+    10884,
+    11053,
+    8576
+   ],
+   "postgres": [
+    2579,
+    2591,
+    2318
+   ],
+   "dovydb_0_5_6": []
+  }
+ ]
+}

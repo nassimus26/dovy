@@ -91,7 +91,6 @@
 </ul>
 <p class="side-group">Guides</p>
 <ul>
-<li><a href="jobs.html">Background jobs</a></li>
 <li><a href="queues-expiry-counters.html">Queues, expiry and counters</a></li>
 <li><a href="reactive.html">Reactive API</a></li>
 <li><a href="history.html">History</a></li>
@@ -117,6 +116,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
 <li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
@@ -180,8 +180,10 @@
 <li>The merge streams a block of each table at a time, so it needs little memory.</li>
 <li>It keeps every version an open snapshot may still read, and drops a deletion only when no older table may hold its key. A flush applies the same rule.</li>
 <li><code>Db.compact()</code> merges every table.</li>
-<li>With <code>Options(backgroundMerges = true)</code> the merge runs in its own fiber while writes go on. A crash mid-merge leaves the old tables in place. Writes wait only when the tables reach three times <code>maxTables</code>.</li>
+<li>The merge runs in its own fiber while writes go on (<code>Options(backgroundMerges = false)</code> runs it inside the flush). A crash in the middle of a merge leaves the old tables in place. Writes wait only when the tables reach three times <code>maxTables</code>.</li>
 </ul>
+<p><strong>Flushes.</strong> A full memtable is set aside, and its table is written in a fiber of its own too. New commits go to a new memtable and a new log segment. Reads look in the new memtable, then in the one set aside, then in the tables.</p>
+<p>The old log segment is removed only once the manifest names the new table, so a crash before that replays both segments. When the table cannot be written, the memtable set aside goes on serving reads, and the flush is tried again.</p>
 <p>Leveled compaction is planned.</p>
 <p><strong>Column tables</strong> are not a separate file format.</p>
 <p>A chunk of up to 65,536 rows is stored as keys of the same engine: per column, the encoded values (run lengths, a dictionary, bit packing from the minimum, or plain, whichever is smallest) and their statistics (minimum, maximum, null count).</p>

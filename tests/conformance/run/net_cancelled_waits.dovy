@@ -1,0 +1,92 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import net.{TcpListener, TcpStream}
+
+// Fibers that wait for sockets while others write to them, cancel them and
+// close them, all at once (chapter 17.5): every byte arrives, no wait stays
+// behind, and a read of a socket that is closed under it ends.
+fun echo(c: TcpStream) {
+    var n = 0
+    while true {
+        let got = c.read(64).ok() ?? break
+        if got.isEmpty {
+            break
+        }
+        n += 1
+        if n % 7 == 0 {
+            sleep(Duration((n % 5) * 40000))
+        }
+        if c.write(got).ok() == null {
+            break
+        }
+    }
+    c.close()
+}
+
+fun client(port: Int, seed: Int): Int {
+    var x = seed * 7919 + 13
+    var total = 0
+    for round in 0..<2 {
+        let c = match TcpStream.connect("127.0.0.1", port) {
+            Ok(c)  -> c
+            Err(e) -> fail("connect: ${e.message}")
+        }
+        for i in 0..<150 {
+            x = (x * 1103515245 + 12345) % 2147483648
+            let size = 1 + x / 7 % 40
+            _ = c.write("A".repeat(size).bytes()).orFail("write")
+            var have = 0
+            while have < size {
+                // Often too short, so that it is cancelled as it waits, as
+                // it is about to, or as it wakes.
+                let got = timeout(Duration(1000 + x / 3 % 90000)) { c.read(64) }
+                if got != null {
+                    let b = got.orFail("read")
+                    if b.isEmpty {
+                        fail("ended early")
+                    }
+                    have += b.count
+                }
+            }
+            if have != size {
+                fail("$have bytes of $size")
+            }
+            total += have
+        }
+        // Closed under a fiber that waits to read.
+        let waits = async { c.read(64).ok()?.count ?? -1 }
+        if round % 2 == 0 {
+            sleep(Duration(x % 60000))
+        }
+        c.close()
+        if await waits > 0 {
+            fail("read after close")
+        }
+    }
+    return total
+}
+
+fun main() {
+    let listener = TcpListener.bind("127.0.0.1", 0).orFail("bind")
+    let port = listener.localAddress().orFail("address").port
+    let server = async {
+        let scope = TaskScope()
+        while true {
+            let c = listener.accept().ok() ?? break
+            scope.spawn { echo(c) }
+        }
+        scope.close()
+    }
+    var tasks: List<Task<Int>> = []
+    for i in 0..<24 {
+        tasks.add(async { client(port, i) })
+    }
+    var sum = 0
+    for t in tasks {
+        sum += await t
+    }
+    listener.close()
+    await server
+    print("done $sum")
+}

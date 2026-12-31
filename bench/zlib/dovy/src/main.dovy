@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Times `compress` as a program would call it (README.md of the folder above):
+//
+//     zlibbench TASK LEVEL OUTPUT [SIZE FILE]..
+//
+// TASK is `compress` or `decompress`, with `-raw` or `-zlib` after it, and
+// SIZE the bytes a file has when it is not compressed. For each file it
+// prints the nanoseconds of the call and the bytes it gave, and all it gave
+// goes to the file OUTPUT.
+
+import compress
+import fs
+import time.{Instant}
+
+fun main(args: List<String>): Result<Unit> {
+    let zlib = args[0].endsWith("-zlib")
+    let packs = args[0].startsWith("compress")
+    let level = args[1].toInt() ?? fail("no level")
+    // The tables are made in the first call.
+    let empty = code(Bytes.empty(), true, zlib, level, 0)?
+    code(empty, false, zlib, level, 0)?
+    let _ = fs.remove(args[2])
+    use output = fs.File.append(args[2])?
+    var at = 3
+    while at + 1 < args.count {
+        let size = args[at].toInt() ?? fail("no size")
+        let data = fs.readBytes(args[at + 1])?
+        let start = Instant.now()
+        let given = code(data, packs, zlib, level, size)?
+        let time = Instant.now() - start
+        print("${time.nanos} ${given.count}")
+        output.writeBytes(given)?
+        at += 2
+    }
+    return Ok(())
+}
+
+fun code(data: Bytes, packs: Bool, zlib: Bool, level: Int, size: Int): Result<Bytes> {
+    return if packs {
+        Ok(if zlib { compress.zlibAt(data, level) } else { compress.deflateAt(data, level) })
+    } else if zlib {
+        Ok(compress.unzlib(data, limit = size)?)
+    } else {
+        Ok(compress.inflate(data, limit = size)?)
+    }
+}

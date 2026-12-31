@@ -1704,8 +1704,8 @@ fn runtime(rt: RuntimeFn, effect: Effect) -> Option<&'static str> {
             | DedicatedEnter | DedicatedLeave | CRelease | CallbackEnter | CallbackLeave | CallbackFailed
             | F16ToF32 | Bf16ToF32 | F32ToF16 | F32ToBf16 | F64ToF16 | F64ToBf16 | StrEq | StrCmp | StrCount
             | StrFind | StrAsciiState | SortStrs | CompareBytes | AppendWords | AddBytes | Crc32c | Prefetch
-            | OrderStrs | StrCuts | SplitInto | Rehash | StrToFloat | CopyBytes | RemF64 | RemF32 | Retain
-            | Release | ReleaseInto | ReleaseExact | RetainStr | ReleaseStr | RetainDyn | ReleaseDyn | HashMix
+            | OrderStrs | StrCuts | StrHasAt | SplitInto | Rehash | StrToFloat | CopyBytes | TurnBytes | QuoteBytes | IntBytes | RemF64 | RemF32 | Retain
+            | Release | ReleaseInto | ReleaseExact | FreeEarly | RetainStr | ReleaseStr | RetainDyn | ReleaseDyn | HashMix
             | HashStr | HashF64 | HashSeed | HashFinish | WeakRelease | WeakLoad | WeakPeek | CatchEnter
             | CatchLeave | TasksFailing | Shield | MonitorEnter | MonitorExit | MonitorEnterPair | MonitorEnterOrder | MonitorExitPair
             | Rethrow | CheckCancelled | IsTimeout | Now | WallNow | CpuNow | ArgCount | SetExitStatus | PrintError
@@ -1714,11 +1714,11 @@ fn runtime(rt: RuntimeFn, effect: Effect) -> Option<&'static str> {
             // The report of a `close()` that failed.
             | OnceBegin | OnceDone | OnceFailed | OnceValue | CloseFailed => None,
             Concat | ConcatGrow | ConcatGrow4 | Concat3 | Concat4 | FmtI64 | FmtU64 | FmtHex | FmtF64 | FmtF32
-            | FmtF16 | FmtBf16 | FmtBool | FmtChar | StrSlice | StrFromBytes | StrAsciiCase | ToC | FromC => {
+            | FmtF16 | FmtBf16 | FmtBool | FmtChar | StrSlice | StrJoin | StrFromBytes | StrAsciiCase | ToC | FromC => {
                 Some("a new string")
             }
             Alloc => Some("a new block"),
-            ListReserve | AppendBytes => Some("a list's room growing"),
+            ListReserve | AppendBytes | AppendText => Some("a list's room growing"),
             FiberStart => Some("a new task"),
             _ => Some("a runtime function that allocates"),
         },

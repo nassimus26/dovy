@@ -5031,12 +5031,12 @@ returns, and plain objects captured by the closures of a `Seq` handed to
 
 ### Jobs, expiry and counters lane (24 Dec), roadmap 5.6
 
-`packages/jobs` (the API), `db/jobs` (on Dovy-DB), `cache/jobs` (on
+`packages/flow` (the API), `db/flow` (on Dovy-DB), `cache/flow` (on
 Dovy-Cache or Redis, Lua scripts); in `db/core` `expiry.dovy`,
 `queue.dovy`, `counters.dovy`; SQL in `db/sql/src/queues.dovy`; groups of
 nodes (`keepOn`, `databaseLabels(id, group)`) in `db/cluster`. Guides:
-`db/docs/jobs.md`, `db/docs/queues-expiry-counters.md`,
-`cache/docs/jobs.md`. Tutorial: `tutorials/18-background-jobs.md`
+`packages/flow/docs/jobs.md`, `db/docs/queues-expiry-counters.md`,
+`packages/flow/docs/on-dovy-cache.md`. Tutorial: `tutorials/18-background-jobs.md`
 (`DOVY_TUTORIAL_ONLY=18-` runs it alone). A whole program: `db/examples/jobs`. Benchmark:
 `bench/jobs`.
 
@@ -5541,6 +5541,19 @@ review, and two of its findings were withdrawn). State:
   `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials`, a build of the
   compiler, which is not run on the owner's Mac. A cloud lane does it.
 
+27. **zlib in Dovy** (cloud thread, 30 Dec; `std/compress/{inflate,huffman,
+    pack,plan,sums}.dovy`, `bench/zlib`). DEFLATE, zlib and gzip written
+    again, with levels 0 to 9 and no `unsafe`. Both compilers prove the
+    places of `Simd.load` and `store` (32.9) and make a list unique once
+    before a loop that only reads and writes it. Proved: the accesses of the
+    hot loops are in range. Tested only: that the format is right, by
+    exchange with zlib in both directions and by broken streams. The
+    comparison and its figures: `bench/zlib/README.md`. Results:
+    `bench/results/2026-12-30-zlib-linux-x64.md`. Left: levels 1 to 4 and
+    files of 4 kB against libdeflate, and a profile (`--pgo`) slows
+    levels 5 to 9 by a third with Clang 23, whose `select-optimize` pass
+    makes branches of them (`-mllvm -disable-select-optimize` undoes it).
+
 ## Deploying dovy.cc
 
 - **The `deploy-site` workflow is disabled (owner, 2026-12-22).** Its slow
@@ -6020,3 +6033,20 @@ project, under 90 forks, 90 watchers or 225 stars. Revisit then.
   second is refused. A parameter that can hold a `Principal` or a `Request`,
   and `@Allow`, `@Body`, `@Validated` and `@RequestHeader`, are refused too:
   `the_mcp_package_refuses_what_an_agent_must_not_give`.
+- **Dovy-Flow** (`packages/flow` = `dovyflow`, `packages/flow-web` =
+  `dovyflow_web`; the sample program is `db/examples/flows`). Jobs were there;
+  flows of steps, history, past dates, restart, shared limits and the web pages
+  are new. One fiber owns the database and the steps speak to it through a
+  channel; every change of a run first raises its `turns`, and a step is taken
+  by compare-and-set on its `fence`. `db/flow-check/flow_kill.py` kills workers
+  and the database at random and counts what was saved: run it on PostgreSQL,
+  MySQL, SQLite and Dovy-DB after any change to `flow_store` or `flow_runner`.
+  Each item of a list costs about 1.3 ms on PostgreSQL; most of it is taking
+  the step, where the planner prefers the index on `(state, due)` to the key.
+  Publish `dovyflow`, then `dovyflow_web`, then `jobs` 0.2.0. Runs
+  also start from files, rows, other flows and events (`watching.dovy`: how far
+  a look got is saved with the runs it starts), a step can wait for a person,
+  and a step can be a program (`program.dovy`). `flow_cut.py`, as root, gives
+  each worker a network of its own, cuts it off and sets its clock wrong; the
+  database's clock is the one that counts, equal between machines to a few
+  milliseconds. Not done: ready-made operators.

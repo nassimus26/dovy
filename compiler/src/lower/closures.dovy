@@ -435,8 +435,9 @@ extend FnLower {
         }
         let code = l.lambdaId(owner, targs, e)
         var env = intOp(0, MTy.Ptr)
+        let framed = if stored and called.contains(e) then self.frameEnv(slots) else null
         if stored {
-            let made = allocEnv(slots, l.tys.isShared(t))
+            let made = framed ?? allocEnv(slots, l.tys.isShared(t))
             var i = 0
             while i < captures.count {
                 let at0 = made.layout.offsets[i]
@@ -445,12 +446,18 @@ extend FnLower {
                     let dst = Place(true, made.ptr.local, at0.offset, at0.ty)
                     if slots[i].cell {
                         let cell = Operand.Copy(localPlace(locals[c], MTy.Ptr))
-                        push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.Retain)), [cell]))
+                        if framed == null {
+                            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.Retain)), [cell]))
+                        }
                         assign(dst, Rvalue.Use(cell))
                     } else {
                         let src = varPlace(c)
                         if src != null {
-                            let v = take(at(src), slots[i].ty)
+                            let v = match {
+                                framed == null -> take(at(src), slots[i].ty)
+                                self.keeps(c) -> at(src)
+                                else -> pin(at(src), slots[i].ty)
+                            }
                             store(dst, v)
                         }
                     }
@@ -462,7 +469,8 @@ extend FnLower {
         let fat = temp(MTy.Agg(l.fnLayout()))
         assign(fat.field(0, MTy.Ptr), Rvalue.Use(Operand.Const(Const.FuncAddr(code))))
         assign(fat.field(l.program.ptrBytes, MTy.Ptr), Rvalue.Use(env))
-        return own(Val.Mem(fat), t)
+        // One in this frame owns nothing.
+        return if framed != null then Val.Mem(fat) else own(Val.Mem(fat), t)
     }
 
     // `f(args)` for a function value `f`: an indirect call, with the

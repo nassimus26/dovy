@@ -272,7 +272,7 @@ done
 # they stay in the repository.
 rm -f "$stage/spec/decisions.md" "$stage/spec/roadmap.md"
 # Each Ecosystem product's documentation, beside its pages.
-for pair in db:dovy-db cache:dovy-cache stream:dovy-stream ai:dovy-ai ui:dovy-ui; do
+for pair in db:dovy-db cache:dovy-cache stream:dovy-stream ai:dovy-ai ui:dovy-ui packages/flow:dovy-flow; do
     src="${pair%%:*}/docs"
     dst="$stage/${pair#*:}"
     if [ -d "$src" ]; then

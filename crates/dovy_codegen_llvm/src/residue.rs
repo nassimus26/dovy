@@ -65,17 +65,25 @@ fn classify(callee: &str, first_arg: Option<i64>) -> Option<(Kind, String)> {
             };
             Some((Kind::Check, what.to_string()))
         }
-        "dovy_rt_retain" | "dovy.rc.retain" | "dovy_rt_retain_str" | "dovy_rt_retain_dyn" => count("retain"),
+        "dovy_rt_retain" | "dovy.rc.retain" | "dovy.rc.retain_own" | "dovy_rt_retain_str" | "dovy.rc.retain_str"
+        | "dovy_rt_retain_dyn" => count("retain"),
         "dovy_rt_release"
         | "dovy.rc.release"
+        | "dovy.rc.release_own"
         | "dovy_rt_release_into"
         | "dovy.rc.release_into"
+        | "dovy.rc.release_into_own"
         | "dovy_rt_release_str"
+        | "dovy.rc.release_str"
         | "dovy_rt_release_dyn" => count("release"),
         "dovy_rt_weak_retain" => count("weak retain"),
         "dovy_rt_weak_release" => count("weak release"),
         "dovy_rt_alloc" | "dovy_rt_alloc_class" => Some((Kind::Alloc, "allocation".to_string())),
-        "dovy_rt_list_reserve" => Some((Kind::Alloc, "list growth, which may allocate".to_string())),
+        "dovy_rt_list_reserve"
+        | "dovy.list.reserve"
+        | "dovy_rt_append_text"
+        | "dovy_rt_append_text_to"
+        | "dovy.list.append_text" => Some((Kind::Alloc, "list growth, which may allocate".to_string())),
         "dovy_rt_concat" | "dovy_rt_from_c" => Some((Kind::Alloc, "a new string".to_string())),
         c if c.starts_with("dovy_rt_fmt_") => Some((Kind::Alloc, "a new string".to_string())),
         _ => None,

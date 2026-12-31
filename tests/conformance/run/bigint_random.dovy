@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `BigInt` on random numbers of every size, many of them with runs of nines
+// and zeros: each operation's results folded into one number a size, and what
+// must hold between them. The same numbers were compared with Python's.
+
+import math.{BigInt, Random}
+
+fun number(r: Random, digits: Int): BigInt {
+    let sb = StringBuilder()
+    let kind = r.between(0, 6)
+    for i in 0..<digits {
+        let d = match kind {
+            0    -> 9
+            1    -> if i == 0 { 1 } else { 0 }
+            2    -> if i / 9 % 3 == 0 { 9 } else { 0 }
+            3    -> if r.between(0, 40) == 0 { 1 } else { 0 }
+            else -> r.between(0, 10)
+        }
+        sb.append("$d")
+    }
+    let n = BigInt.parse(sb.build()) ?? BigInt.of(0)
+    return if r.between(0, 4) == 0 { -n } else { n }
+}
+
+// The number's text folded into one `Int`.
+fun fold(sum: Int, n: BigInt): Int {
+    var s = sum
+    for b in "$n".bytes() {
+        s = (s * 31 + Int(b)) % 1000000007
+    }
+    return s
+}
+
+fun main() {
+    let r = Random(1)
+    for (most, rounds) in [(30, 400), (60, 400), (400, 100), (3000, 12), (9000, 3), (20000, 1)] {
+        var (sums, products, quotients) = (0, 0, 0)
+        var (rests, powers, bytes) = (0, 0, 0)
+        for _ in 0..<rounds {
+            let a = number(r, r.between(1, most))
+            let b = number(r, r.between(1, most))
+            let m = r.between(-2000000000, 2000000000)
+            sums = fold(fold(sums, a + b), a - b)
+            let product = a * b
+            products = fold(fold(fold(products, product), a * a), a * m)
+            require(a - b + b == a and (a + b) * (a - b) == a * a - b * b, "sums")
+            if not b.isZero {
+                for whole in [a, product + m, product] {
+                    let (q, rest) = whole.divRem(b)
+                    require(q * b + rest == whole and rest.abs() < b.abs(), "$whole by $b")
+                    quotients = fold(quotients, q)
+                    rests = fold(rests, rest)
+                }
+            }
+            if most <= 400 and b.sign > 0 {
+                powers = fold(powers, a.modPow(BigInt.of(m).abs() * BigInt.of(m).abs(), b))
+            }
+            require(BigInt.fromBytes(a.toBytes()) == a.abs() and BigInt.fromSignedBytes(a.toSignedBytes()) == a, "bytes of $a")
+            bytes = (bytes * 31 + a.toSignedBytes().count + a.bitLength) % 1000000007
+        }
+        print("$most: $sums $products $quotients $rests $powers $bytes")
+    }
+}

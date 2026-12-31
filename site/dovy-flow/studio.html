@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Make flows in the browser · Dovy-Flow documentation</title>
+<meta name="description" content="The dovyflow_studio package adds an editor to the web pages of your flows. People drag steps onto a drawing, join them with lines, try the flow, and publish it. Your program is not built or started again.">
+<link rel="canonical" href="https://dovy.cc/dovy-flow/studio.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-flow/studio.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Flow documentation, Make flows in the browser">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Make flows in the browser · Dovy-Flow documentation">
+<meta property="og:description" content="The dovyflow_studio package adds an editor to the web pages of your flows. People drag steps onto a drawing, join them with lines, try the flow, and publish it. Your program is not built or started again.">
+<meta property="og:url" content="https://dovy.cc/dovy-flow/studio.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Make flows in the browser",
+  "description": "The dovyflow_studio package adds an editor to the web pages of your flows. People drag steps onto a drawing, join them with lines, try the flow, and publish it. Your program is not built or started again.",
+  "url": "https://dovy.cc/dovy-flow/studio.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-Flow", "url": "https://dovy.cc/dovy-flow/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Flow documentation", "item": "https://dovy.cc/dovy-flow/index.html"}, {"@type": "ListItem", "position": 3, "name": "Make flows in the browser", "item": "https://dovy.cc/dovy-flow/studio.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-Flow documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-Flow</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="flows.html">Flows</a></li>
+<li><a href="service.html">From one program to several machines</a></li>
+<li><a href="web.html">Web pages</a></li>
+<li><a href="studio.html" aria-current="page">Make flows in the browser</a></li>
+<li><a href="jobs.html">Jobs</a></li>
+<li><a href="on-dovy-cache.html">Jobs on Dovy-Cache</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-flow.html">Dovy-Flow</a> / <a href="index.html">Documentation</a></p>
+<h1>Make flows in the browser</h1>
+<p class="hero-lead">The <code>dovyflow_studio</code> package adds an editor to the <a href="web.html">web pages</a> of your flows. People drag steps onto a drawing, join them with lines, try the flow, and publish it. Your program is not built or started again.</p>
+</header>
+<p>They may also write a whole flow, or one step, as a Dovy script.</p>
+<h2 id="add-it-to-your-program">Add it to your program</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovyflow.{Flows}
+import dovyflow_studio.{Field, Service, Store, studioOf, studioPages, task}
+import security.{Rule}
+
+let studio = studioOf(
+    services = [Service("shop", "https://shop.example.com/api", ["Authorization": "Bearer $key"])],
+    databases = [Store("reports") { Ok(reports.database()) }],
+    tasks = [task("send_mail", [Field("to"), Field("text", kind = "long")]) { run, form -&gt;
+        mail(form["to"] ?? "", form["text"] ?? "")
+    }],
+)
+let pages = studioPages(studio, look = Rule.signedIn(), change = Rule.withRole("ops")) {
+    Flows(pool.database(), [sales()], maker = studio.maker())
+}</code></pre></div>
+<ul>
+<li><code>studioPages</code> takes the place of <code>flowPages</code>. It has the same pages, with <strong>New flow</strong> and <strong>Made here</strong> in the menu.</li>
+<li>Give <code>maker = studio.maker()</code> to the <code>Flows</code> that runs the flows too. All programs on the same database then run what is published.</li>
+<li>People see the names of your services and databases, never an address or a secret.</li>
+<li>To look at it first, run <code>dovy run</code> in <a href="https://github.com/nassimus26/dovy/blob/main/db/examples/flows/src/main.dovy"><code>db/examples/flows</code></a> and open <code>http://127.0.0.1:8080</code>.</li>
+</ul>
+<h2 id="the-steps">The steps</h2>
+<div class="table"><table>
+<tr><th>Step</th><th>What it does</th></tr>
+<tr><td>Service call</td><td>Calls a path of one of your <code>services</code></td></tr>
+<tr><td>Database query</td><td>Runs one SQL statement on one of your <code>databases</code></td></tr>
+<tr><td>Your tasks</td><td>Runs a function of your program, with a form for its fields</td></tr>
+<tr><td>Question</td><td>Waits until a person says yes</td></tr>
+<tr><td>Dovy script</td><td>Runs a few lines of Dovy</td></tr>
+<tr><td>Your programs</td><td>Runs a text in Python, a shell or another program of the server; <a href="#programs-of-the-server">off by default</a></td></tr>
+</table></div>
+<p>Each step also has: when it runs, once for each item of a list, a condition, how many tries, and a time limit.</p>
+<h2 id="use-the-result-of-another-step">Use the result of another step</h2>
+<p>Write its name in <code>{{ }}</code>. The step must come before this one on the drawing.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">/orders?shop={{ item }}
+insert into totals (day, amount) values ({{ at }}, {{ orders.total }})
+Send {{ total * 2 }} euros?</code></pre></div>
+<ul>
+<li><code>input</code> is what the run was given, <code>item</code> the item of a list, <code>at</code> and <code>since</code> the times the run covers.</li>
+<li>A value never becomes part of a statement: the database is given it beside the text. In a path or in JSON it is escaped.</li>
+</ul>
+<h2 id="try-publish-go-back">Try, publish, go back</h2>
+<ul>
+<li><strong>Save</strong> makes a version. It changes nothing that runs.</li>
+<li><strong>Try it</strong> saves, then runs the version once. The drawing shows each step with its state and result. The steps do their work for real: a mail is sent.</li>
+<li><strong>Publish</strong> makes a version live. New runs start with it; a run that has started ends with the version it began with.</li>
+<li><strong>Versions</strong> lists them all. Publish an older one to go back.</li>
+</ul>
+<p>When two people change the same flow, the second to save is told, and nothing is lost.</p>
+<h2 id="the-script-of-a-drawing">The script of a drawing</h2>
+<p>Beside the drawing stands the script that does the same: the same steps, in the same order, with the same settings. It changes as you draw, and what is new is marked.</p>
+<ul>
+<li><strong>Script</strong> folds it away, to have more room for the drawing.</li>
+<li><strong>Open the code editor</strong> goes on in the script. The drawing stays in its place beside it, and follows what you write.</li>
+<li><strong>Draw</strong> goes back. A drawing has no place for comments or a loop that makes steps: you are told what would go, and the script stays in a version. If you change nothing in the drawing, <strong>Script</strong> gives you the same text again.</li>
+</ul>
+<h2 id="take-a-flow-to-another-dovy-flow">Take a flow to another Dovy-Flow</h2>
+<p><strong>Export</strong> saves the version you see as a file, <code>NAME.flow.json</code>. Give it to someone, or keep it with your code. <strong>Import</strong> opens such a file, in <strong>New flow</strong> or in <strong>Made here</strong>; you can also drop it on an empty drawing.</p>
+<ul>
+<li>An imported flow is a new version that nothing runs until someone publishes it. It needs the same rights as writing it.</li>
+<li>When there is a flow with this name, you choose: its next version, or another name.</li>
+<li>The file names services, databases, tasks and programs, never their addresses or keys. The page tells you which of them the other program does not have.</li>
+<li>A step that seems to hold a password or a key stops the export. This finds the usual forms, not all of them: keep secrets in your program.</li>
+</ul>
+<h2 id="a-flow-as-a-script">A flow as a script</h2>
+<p>Press <strong>Script</strong> to write the flow. The script runs once when you save it, and makes the steps. The drawing beside it follows as you type.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import flow
+
+const SHOPS: List&lt;String&gt; = ["paris", "lyon", "nice"]
+
+fun read(shop: String): Any = flow.get("shop", "/sales?shop=$shop")
+
+for shop in SHOPS {
+    flow.step(shop, "read").with(shop)
+}
+
+fun add(): Any {
+    var sum = 0
+    for shop in SHOPS {
+        sum += flow.result(shop).amount
+    }
+    return sum
+}
+
+flow.step("total", "add").after(SHOPS)</code></pre></div>
+<details class="vs-more"><summary>Read more: what a script can call</summary>
+<div class="table"><table>
+<tr><th>Call</th><th>What it does</th></tr>
+<tr><td><code>flow.step(name, function)</code></td><td>Makes a step that runs a function of the script</td></tr>
+<tr><td><code>flow.ask(name, question)</code></td><td>Makes a step that waits for a person</td></tr>
+<tr><td><code>flow.script(name, text)</code>, <code>flow.program(name, program, text)</code></td><td>Makes a step from a script of its own, or a text for a program of the server</td></tr>
+<tr><td><code>.after(step)</code></td><td>Runs after it; also takes a name or a list</td></tr>
+<tr><td><code>.with(value)</code></td><td>Gives the function a value</td></tr>
+<tr><td><code>.each(step)</code></td><td>Runs after it, once for each item of its list</td></tr>
+<tr><td><code>.tries(n)</code>, <code>.within(seconds)</code>, <code>.whenever(state)</code>, <code>.onlyIf(expression)</code>, <code>.by(role)</code></td><td>Tries, time limit, when it runs, a condition, who answers</td></tr>
+<tr><td><code>flow.get(service, path)</code>, <code>flow.send(service, method, path, body)</code></td><td>Calls a service</td></tr>
+<tr><td><code>flow.query(database, statement, values)</code></td><td>Runs a statement, with a value for each <code>?</code></td></tr>
+<tr><td><code>flow.task(name, fields)</code></td><td>Runs one of your tasks</td></tr>
+<tr><td><code>flow.result(step)</code>, <code>flow.input()</code>, <code>flow.at()</code>, <code>flow.since()</code></td><td>What the run has so far</td></tr>
+<tr><td><code>flow.find(step)</code></td><td>Its result, or <code>null</code> when it has none</td></tr>
+<tr><td><code>flow.text(value)</code>, <code>flow.json(value)</code>, <code>flow.part(value)</code></td><td>The value as text, as JSON, or as a part of a path</td></tr>
+</table></div>
+<p>The rows from <code>flow.get</code> on work in functions that a step runs, not while the flow is made.</p>
+</details>
+<h2 id="who-may-do-what">Who may do what</h2>
+<div class="table"><table>
+<tr><th>Right</th><th>Who has it, unless you say otherwise</th></tr>
+<tr><td><code>draw</code>: make and change flows of steps</td><td>The role <code>flow-author</code></td></tr>
+<tr><td><code>write</code>: Dovy scripts</td><td>The role <code>flow-scripter</code></td></tr>
+<tr><td><code>command</code>: programs of the server</td><td>The role <code>flow-commander</code></td></tr>
+<tr><td><code>publish</code>: decide what runs</td><td>The same as <code>draw</code></td></tr>
+</table></div>
+<ul>
+<li><code>reads</code> and <code>changes</code> then decide <a href="web.html#who-may-see-and-change-each-flow">flow by flow</a>.</li>
+<li>With <code>twoPeople = true</code>, a version is published by someone else than who saved it.</li>
+<li>Someone without <code>write</code> can't save, try or publish a flow that has a script, whoever wrote it. The same holds for <code>command</code>.</li>
+</ul>
+<h2 id="what-steps-can-reach">What steps can reach</h2>
+<ul>
+<li><strong>Service calls</strong> go to the addresses you gave, and nowhere else. A redirect is not followed.</li>
+<li><strong>Queries</strong> have the rights of the database user you opened <code>Store</code> with. Give it one that can do only what these flows need.</li>
+<li><strong>Dovy scripts</strong> reach only your services, databases and tasks. They can't open a file or a connection. Their time and memory are limited: <code>studioOf(limits = Limits(time = 1min))</code>.</li>
+</ul>
+<h3 id="programs-of-the-server">Programs of the server</h3>
+<p>A shell or Python has no such limits. It can read files, reach the network and do all that the user your program runs as can do. So there is none until you add it:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">runners = [Runner("Python", ["python3", "-c"])]</code></pre></div>
+<p>Give the role <code>flow-commander</code> only to people you would give a login on that machine. It reads <code>input</code> and <code>results</code> as JSON from its standard input, and the last line it prints is its result.</p>
+<h2 id="licence">Licence</h2>
+<p>This documentation is licensed under <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">CC BY-NC-ND 4.0</a>, like Dovy's specification and documentation.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="web.html"><small>Previous</small>Web pages</a><a class="next" href="jobs.html"><small>Next</small>Jobs</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#add-it-to-your-program">Add it to your program</a></li>
+<li><a href="#the-steps">The steps</a></li>
+<li><a href="#use-the-result-of-another-step">Use the result of another step</a></li>
+<li><a href="#try-publish-go-back">Try, publish, go back</a></li>
+<li><a href="#the-script-of-a-drawing">The script of a drawing</a></li>
+<li><a href="#take-a-flow-to-another-dovy-flow">Take a flow to another Dovy-Flow</a></li>
+<li><a href="#a-flow-as-a-script">A flow as a script</a></li>
+<li><a href="#who-may-do-what">Who may do what</a></li>
+<li><a href="#what-steps-can-reach">What steps can reach</a></li>
+<li><a href="#licence">Licence</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

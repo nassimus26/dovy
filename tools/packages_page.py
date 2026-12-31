@@ -41,7 +41,9 @@ GROUPS = [
         ("keystore_java", "Java key stores", "Opens the certificates and keys of a Java application.", None),
     ]),
     ("Messages and background jobs", [
-        ("jobs", "Background jobs", "Runs work later, with retries and schedules, even after a crash.", "dovy-db/jobs.html"),
+        ("dovyflow", "Dovy-Flow", "Runs work later, with retries and schedules, even after a crash.", "dovy-flow/getting-started.html"),
+        ("dovyflow_web", "Dovy-Flow web pages", "Watch, start and restart flows from a browser.", "dovy-flow/web.html"),
+        ("jobs", "Background jobs", "Runs work later, with retries and schedules, even after a crash.", "dovy-flow/jobs.html"),
         ("kafka", "Kafka", "Sends and receives Kafka messages.", None),
     ]),
     ("Machine learning", [
@@ -66,12 +68,15 @@ PARTS = [
     ("uivulkan", "Vulkan", "Draws Dovy-UI on the graphics card on Linux.", RENDERING),
 ]
 MORE = "More packages"
+# Former name -> today's: the former one is listed only until the other is out.
+FORMER = {"jobs": "dovyflow"}
 
 
 def published(index):
     """name -> entry, for the packages with a version that is not yanked."""
-    return {p["name"]: p for p in index["packages"]
-            if any(not v.get("yanked") for v in p["versions"])}
+    out = {p["name"]: p for p in index["packages"]
+           if any(not v.get("yanked") for v in p["versions"])}
+    return {n: p for n, p in out.items() if FORMER.get(n) not in out}
 
 
 def grouped(index):

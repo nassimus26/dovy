@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Results of two words (chapter 27.4) from functions, methods, lambdas and
+// trait members, kept in variables, fields and lists. A call that fails
+// leaves where its result was to go as it was.
+
+value Point(pub x: f64, pub y: f64)
+
+value Mixed(pub n: Int, pub f: f64)
+
+value Small(pub a: u8, pub b: Int)
+
+value Pair(pub left: List<Int>, pub right: Int?)
+
+trait Named {
+    fun name(n: Int): String
+}
+
+class Cat() : Named {
+    fun name(n: Int): String = "a cat of more than seven bytes $n"
+}
+
+class Dog() : Named {
+    fun name(n: Int): String = if n > 2 { fail("no dog $n") } else { "dog $n" }
+}
+
+class Holder(pub var text: String, pub var point: Point, pub var mixed: Mixed, pub var small: Small)
+
+@NoInline
+fun pick(a: String, b: String, n: Int): String {
+    require(n < 5, "no text $n")
+    return if n % 2 == 0 { a } else { b }
+}
+
+@NoInline
+fun step(p: Point, k: f64): Point = Point(p.x * 0.5 + k, p.y - k)
+
+@NoInline
+fun mixed(m: Mixed, k: Int): Mixed = Mixed(m.n + k, m.f * 0.5)
+
+@NoInline
+fun small(s: Small, k: Int): Small = Small(u8((Int(s.a) + k) % 256), s.b - k)
+
+@NoInline
+fun again(a: String, n: Int): String = if n == 0 { a } else { again("$a.", n - 1) }
+
+fun main() {
+    let h = Holder("", Point(1.0, 2.0), Mixed(1, 8.0), Small(u8(250), 3))
+    var texts = ["", "", "", ""]
+    var points = [Point(0.0, 0.0), Point(-0.0, 1.0)]
+    for i in 0..<4 {
+        h.text = pick("short", "a text of more than seven bytes", i)
+        texts[i] = pick(h.text, "another text of some length $i", i + 1)
+        h.point = step(h.point, 0.25)
+        points[i % 2] = step(points[i % 2], f64(i))
+        h.mixed = mixed(h.mixed, 1 << 40)
+        h.small = small(h.small, i)
+    }
+    print(texts)
+    print("${h.text} ${h.point} ${h.mixed} ${h.small} $points")
+    let named: List<any Named> = [Cat(), Dog()]
+    for n in named {
+        for i in 1..3 {
+            let r = catchFailure({ -> h.text = n.name(i) })
+            print("${h.text} ${r is Ok}")
+        }
+    }
+    let made: (Int) -> String = { n -> pick(h.text, "made $n", n) }
+    print("${made(1)} ${made(2)} ${again("dots", 5)}")
+    let r = catchFailure({ -> h.text = pick("lost", "lost", 5) })
+    print("${h.text} ${r is Ok}")
+    h.text = pick("lost", "lost", 6)
+}

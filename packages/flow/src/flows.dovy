@@ -1,0 +1,580 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Flows: steps that wait for each other, run on a schedule or on demand
+// (packages/flow/docs/flows.md).
+//
+//     let sales = Flow("sales", cron = "0 3 * * *", zone = "Europe/Paris")
+//     let rows = sales.step("extract") { run -> download(run.since, run.at) }
+//     let total = sales.step("total", after = [rows]) { run -> Ok(run.result(rows).sum()) }
+//     sales.step("mail", after = [total]) { run -> mail(run.result(total)) }
+//
+//     Flows(db, [sales]).run()
+//
+// A step is given the results of those before it with their types, and a
+// step can only wait for one that exists already, so a flow has no cycle.
+// The state of every run is in tables of a SQL database (flow_store.dovy);
+// any number of processes run the steps (flow_runner.dovy).
+
+import json
+import schedule.{CronExpression}
+import sql.{Database}
+import time.{Instant, TimeZone}
+
+// When a step runs, once all the steps it waits for have ended.
+pub enum When {
+    // All succeeded. When one failed the step is blocked; when one was
+    // skipped it is skipped too.
+    Succeeded
+    // Whatever became of them: to clean up.
+    Ended
+    // At least one failed or was blocked: to tell someone. Skipped
+    // otherwise.
+    AnyFailed
+    // At least one succeeded.
+    AnySucceeded
+    // None failed; some may have been skipped: to join after a choice.
+    NoneFailed
+}
+
+// Why a run exists.
+pub enum Cause {
+    Schedule
+    // `start` was called.
+    Asked
+    Backfill
+    // Something that `Flow.on` watches happened.
+    Event
+    // Someone tries a version of a flow made in the pages, live or not
+    // (`Flows.tryOut`). No other flow follows such a run.
+    Trial
+}
+
+// How a run or a step stands.
+pub enum State {
+    // Not started: a run waits for its turn, a step for those before it.
+    Waiting
+    // A step that a worker may take.
+    Ready
+    Running
+    // A step made by `approval`, while nobody has answered.
+    Asking
+    Succeeded
+    Failed
+    // `onlyIf` said no, or a step before was skipped.
+    Skipped
+    // A step before failed.
+    Blocked
+    Canceled
+
+    // Whether nothing more will happen.
+    pub get isOver: Bool = match self {
+        State.Waiting -> false
+        State.Ready -> false
+        State.Running -> false
+        State.Asking -> false
+        else -> true
+    }
+
+    internal get isBad: Bool = self == State.Failed or self == State.Blocked or self == State.Canceled
+
+    internal fun text(): String = show().lower()
+}
+
+internal fun stateOf(text: String): State = match text {
+    "ready" -> State.Ready
+    "running" -> State.Running
+    // A step made by `each`, while its items run.
+    "items" -> State.Running
+    // Its work and its result are committed; the run has yet to hear of it.
+    "ending" -> State.Running
+    "asking" -> State.Asking
+    "succeeded" -> State.Succeeded
+    "failed" -> State.Failed
+    "skipped" -> State.Skipped
+    "blocked" -> State.Blocked
+    "canceled" -> State.Canceled
+    else -> State.Waiting
+}
+
+// A step that others can wait for.
+pub trait Upstream {
+    get stepName: String
+    get flowName: String
+}
+
+// A step of a flow, whose result is a `T`.
+pub value Step<T>(pub flowName: String, pub stepName: String) : Upstream
+
+value Named(flowName: String, stepName: String) : Upstream
+
+// What a step's body is given.
+pub value StepRun(
+    pub flow: String,
+    // The run's id, the same for all its steps and all their attempts.
+    pub run: String,
+    pub step: String,
+    // The position of the item, in a step made by `each`; -1 in the others.
+    pub item: Int,
+    // The time the run is for: its tick, or when it was asked for.
+    pub at: Instant,
+    // The tick before `at`, also when no run was made for it. The run covers
+    // what happened from `since` up to `at`; they are equal when the flow has
+    // no schedule.
+    pub since: Instant,
+    pub cause: Cause,
+    pub attempt: Int,
+    internal given: String,
+    internal results: Map<String, String>,
+    // The errors of the steps it waits for, by name: of those that failed,
+    // and `blocked` or `canceled` for the others that have no result.
+    pub errors: Map<String, String>,
+    internal fence: Int,
+    internal notes: Channel<Note>,
+) {
+    // The result of a step before this one: in its `after`, or before one
+    // of these. It fails when that step is not, or did not succeed: `find`
+    // when that can happen.
+    pub fun result<T>(of: Step<T>): T {
+        let text = results[of.stepName] ?? fail("step `$step` has no result of `${of.stepName}`: it must come before it, and have succeeded")
+        return read<T>(text, "the result of step `${of.stepName}`")
+    }
+
+    // The same, or null when that step did not succeed.
+    pub fun find<T>(of: Step<T>): T? {
+        let text = results[of.stepName] ?? return null
+        return read<T>(text, "the result of step `${of.stepName}`")
+    }
+
+    // What `Flows.start` was given for this run.
+    pub fun input<T>(): T = read<T>(given, "the input of run `$run`")
+
+    // The input and the results as JSON, for a step that is not of this
+    // program's code: the results by the name of their step.
+    pub get inputJson: String = given
+
+    pub get resultsJson: Map<String, String> = results
+
+    // The input and the results it is given, as one JSON object.
+    internal fun asJson(item: String = ""): String = "{\"input\":$given,${if item == "" { "" } else { "\"item\":$item," }}\"results\":{${results.entries.map({ "${json.encode<String>(it.0)}:${it.1}" }).join(",")}}}"
+
+    // Keep a line with this attempt: it is shown with the run.
+    pub fun log(line: String) {
+        notes.send(Note.Line(run, step, item, attempt, Instant.now().nanos / 1000000, clean(line)))
+    }
+
+    // Run `body` in a transaction of `db`, the database the flows are kept in,
+    // that also ends this step with what `body` returns: its writes and the end
+    // of the step happen together, so they are done exactly once. The step then
+    // returns the same. An `Err` when another worker has the step: nothing is
+    // written then.
+    pub fun commit<T>(db: Database, body: () -> Result<T>): Result<T> {
+        let open = db.inTransaction
+        let done = db.transaction { ended(db, body) }
+        if not open and db.dialect() == "mysql" {
+            _ = db.execute(NO_GUARD)
+        }
+        return done
+    }
+
+    fun ended<T>(db: Database, body: () -> Result<T>): Result<T> {
+        let out = body()?
+        guard(db)?
+        let last = db.execute(
+            "update dovy_flow_steps set state = 'ending', result = ?, due = 0 where run = ? and step = ? and item = ? and fence = ? and state = 'running'",
+            [str(json.encode<T>(out)), str(run), str(step), num(item), num(fence)],
+        )?
+        if last.rows != 1 {
+            return Err(LeaseLost("$run/$step"))
+        }
+        return Ok(out)
+    }
+}
+
+fun read<T>(text: String, what: String): T = match json.decode<T>(text) {
+    Ok(x) -> x
+    Err(e) -> fail("$what does not read: ${e.message}")
+}
+
+// PostgreSQL keeps no zero byte in a text.
+internal fun clean(s: String): String = s.replace("\0", "")
+
+// What a step's fiber tells the fiber that has the database.
+internal enum Note {
+    Line(run: String, step: String, item: Int, attempt: Int, at: Int, text: String)
+    Over(run: String, step: String, item: Int, fence: Int, end: Ending)
+    // What a look at something outside found, or why it could not.
+    Saw(flow: String, name: String, fence: Int, events: List<Event<String>>, position: String, error: String)
+
+    internal get isOver: Bool = match self {
+        Note.Over(_, _, _, _, _) -> true
+        else -> false
+    }
+
+    internal get of: String = match self {
+        Note.Line(run, _, _, _, _, _) -> run
+        Note.Over(run, _, _, _, _) -> run
+        Note.Saw(_, _, _, _, _, _) -> ""
+    }
+}
+
+// How an attempt ended.
+internal enum Ending {
+    // Its result as JSON.
+    Done(json: String)
+    // `onlyIf` said no.
+    Skipped
+    // `last` when it must not be tried again.
+    Failed(why: String, last: Bool)
+    // With its process: tried again at once.
+    Lost(why: String)
+    // What it waits for is not there yet: tried again after some
+    // milliseconds, without counting the attempt.
+    Later(after: Int, why: String)
+}
+
+// A step's place in the graph, as it is kept with each run: a run goes on
+// with the graph it started with.
+@Derive(Json)
+internal value Node(
+    internal name: String,
+    internal after: List<String>,
+    internal whenever: String,
+    internal attempts: Int,
+    // The step whose list it runs over, for one made by `each`.
+    internal over: String = "",
+    // How many of its items run at once; 0 for no limit.
+    internal most: Int = 0,
+    // What it shares with others, named in the `limits` of `Flows`.
+    internal uses: String = "",
+    // For what tells of a late run: when it does, in milliseconds.
+    internal wait: Int = 0,
+    // For one made by `approval`: it asks a person, with this role, within
+    // so many milliseconds; 0 for no limit.
+    internal asks: Bool = false,
+    internal role: String = "",
+    internal within: Int = 0,
+)
+
+// Returned by a step that waits for something outside, such as a file that
+// has not arrived: it runs again `after` a while, for as long as it takes,
+// and holds nothing meanwhile. It does not count as an attempt.
+pub value Later(pub after: Duration, pub reason: String = "not yet") : Error {
+    pub get message: String = reason
+}
+
+// What this program knows of a step.
+internal value Body(
+    internal node: Node,
+    internal limit: Duration,
+    internal backoff: Duration,
+    internal onlyIf: shared (StepRun) -> Result<Bool>,
+    // The item, as JSON, for a step made by `each`; empty for the others.
+    internal run: shared (StepRun, String) -> Result<String>,
+)
+
+// What a step made by `approval` gives those that wait for it.
+@Derive(Json)
+pub value Answer(pub by: String, pub note: String = "")
+
+// Something that happened, which starts a run: its steps read `input` with
+// `run.input<E>()`. With a `key`, a second event of the same key starts
+// nothing. `at` is the run's date, now when null.
+pub value Event<E>(pub input: E, pub key: String = "", pub at: Instant? = null)
+
+// What a look found, and the position to look from the next time.
+pub value Found<E>(pub events: List<Event<E>>, pub position: String)
+
+// Something outside that starts runs.
+internal value Watch(
+    internal name: String,
+    internal every: Duration,
+    // The flow whose runs it follows, or empty and `look` is asked.
+    internal follows: String,
+    internal look: shared (String) -> Result<Found<String>>,
+)
+
+// A graph of steps, and when it runs.
+pub class Flow(
+    // Letters, digits, `-`, `_` and `.`: it names the flow's history.
+    pub let name: String,
+    // One of the two, or none for a flow that runs when `start` is called.
+    pub let every: Duration = 0s,
+    pub let cron: String = "",
+    pub let zone: String = "UTC",
+    // The ticks from here on, at the first start with this flow; from now
+    // on when null.
+    pub let from: Instant? = null,
+    // Whether each tick missed while no process ran gets its run. The last
+    // of them always does.
+    pub let catchUp: Bool = false,
+    // How many of its scheduled and asked runs go on at once; the others
+    // wait their turn, oldest first.
+    pub let runsAtOnce: Int = 1,
+    // How long runs that are over are kept; 0 keeps them for good.
+    pub let keep: Duration = 0s,
+) {
+    // The version of a flow made in the pages; 0 for one of the program.
+    internal var version: Int = 0
+    internal var bodies: List<Body> = []
+    internal var watches: List<Watch> = []
+    internal var expression: CronExpression? = null
+
+    init {
+        require(isName(name), "a flow's name has letters, digits, `-`, `_` and `.`, at most 100, not `$name`")
+        require(every.nanos >= 0 and (every.nanos == 0 or cron == ""), "flow $name: give `every` or `cron`, not both")
+        require(every.nanos == 0 or every.nanos >= 1000000, "flow $name: it runs every millisecond at most")
+        require(runsAtOnce > 0, "flow $name: `runsAtOnce` is at least 1")
+        if cron != "" {
+            expression = match CronExpression.parse(cron) {
+                Ok(c) -> c
+                Err(e) -> fail("flow $name: ${e.message}")
+            }
+            let problem = TimeZone.problem(zone)
+            if problem != null {
+                fail("flow $name: $problem")
+            }
+        }
+    }
+
+    // A step: `body` runs once those in `after` have ended as `whenever`
+    // asks. What it returns must encode as JSON, and is given to the steps
+    // that wait for it. An `Err`, or a failure, runs it again, up to
+    // `attempts` times, after `backoff`, then twice that, and so on.
+    // `limit` stops an attempt that takes longer. When `onlyIf` says no the
+    // step is skipped. It may run more than once, so repeating it must be
+    // safe; `StepRun.commit` makes writes to the same database happen once.
+    // `uses` names something few steps may use at once, such as an old
+    // server: `Flows` is given how many, in its `limits`.
+    pub fun step<T>(
+        name: String,
+        after: List<any Upstream> = [],
+        whenever: When = When.Succeeded,
+        attempts: Int = 3,
+        limit: Duration = 0s,
+        backoff: Duration = 1s,
+        uses: String = "",
+        onlyIf: shared (StepRun) -> Result<Bool> = { _ -> Ok(true) },
+        body: shared (StepRun) -> Result<T>,
+    ): Step<T> {
+        let node = Node(name, before(name, after), "$whenever", attempts, uses = uses)
+        add(Body(node, limit, backoff, onlyIf, { run, _ ->
+            let out = body(run)?
+            Ok(json.encode<T>(out))
+        }))
+        return Step(self.name, name)
+    }
+
+    // A step for each item of the list that `over` gives: at most `most` at
+    // once, 0 for no limit, on any worker, each tried again alone. Its
+    // result is the list of theirs, in order; it fails when one of them
+    // does.
+    pub fun each<A, T>(
+        name: String,
+        over: Step<List<A>>,
+        after: List<any Upstream> = [],
+        most: Int = 0,
+        attempts: Int = 3,
+        limit: Duration = 0s,
+        backoff: Duration = 1s,
+        uses: String = "",
+        body: shared (StepRun, A) -> Result<T>,
+    ): Step<List<T>> {
+        var all = after
+        if not after.any({ it.stepName == over.stepName }) {
+            all.add(over)
+        }
+        let node = Node(name, before(name, all), "${When.Succeeded}", attempts, over.stepName, most, uses)
+        add(Body(node, limit, backoff, { _ -> Ok(true) }, { run, item ->
+            let out = body(run, json.decode<A>(item)?)?
+            Ok(json.encode<T>(out))
+        }))
+        return Step(self.name, name)
+    }
+
+    // Runs `body` when a run is not over `after` it started, once: to tell
+    // someone. The run goes on.
+    pub fun late(name: String, after: Duration, attempts: Int = 3, body: shared (StepRun) -> Result<Unit>) {
+        require(after.millis > 0, "step $name of flow ${self.name}: `after` is at least 1 ms")
+        add(Body(Node(name, [], "${When.Ended}", attempts, wait = after.millis), 0s, 1s, { _ -> Ok(true) }, { run, _ ->
+            body(run)?
+            Ok("null")
+        }))
+    }
+
+    // A step that runs `command`: a program and its arguments, as they are,
+    // with no shell. It reads one JSON object from its standard input, with
+    // `input` and `results`, a result for each step before it that has
+    // one. The last line it prints is its result, as JSON, and must read as
+    // a `T`; what it prints before, and its standard error, are kept with
+    // the run. A status other than 0 is a failure. `FLOW_RUN`, `FLOW_STEP`,
+    // `FLOW_AT`, `FLOW_SINCE` and `FLOW_ATTEMPT` are in its environment.
+    // The program and those it started are killed when the step is stopped.
+    pub fun program<T>(
+        name: String,
+        command: List<String>,
+        after: List<any Upstream> = [],
+        whenever: When = When.Succeeded,
+        attempts: Int = 3,
+        limit: Duration = 0s,
+        backoff: Duration = 1s,
+        uses: String = "",
+        dir: String = "",
+        env: Map<String, String> = Map(),
+        onlyIf: shared (StepRun) -> Result<Bool> = { _ -> Ok(true) },
+    ): Step<T> {
+        require(not command.isEmpty, "step $name: `command` has a program")
+        return step<T>(name, after, whenever, attempts, limit, backoff, uses, onlyIf) { run ->
+            let last = ran(run, command, dir, env)?
+            match json.decode<T>(last) {
+                Ok(x) -> Ok(x)
+                Err(e) -> Err(ProgramFailed("${command[0]}: its last line is not the result: ${last.take(200)} (${e.message})"))
+            }
+        }
+    }
+
+    // A step that waits for a person. `body` runs first: what it returns is
+    // the question, shown on the web pages, and it is the place to send
+    // someone the link. The step then holds nothing until `Flows.answer` is
+    // called, or a button pressed: a yes gives the steps after it an
+    // `Answer`, a no skips them, and no answer `within` that time is a
+    // failure; 0 waits for good. Only those with `role` see the buttons.
+    pub fun approval(
+        name: String,
+        after: List<any Upstream> = [],
+        whenever: When = When.Succeeded,
+        role: String = "",
+        within: Duration = 0s,
+        attempts: Int = 3,
+        onlyIf: shared (StepRun) -> Result<Bool> = { _ -> Ok(true) },
+        body: shared (StepRun) -> Result<String>,
+    ): Step<Answer> {
+        let node = Node(name, before(name, after), "$whenever", attempts, asks = true, role = role, within = within.millis)
+        add(Body(node, 0s, 1s, onlyIf, { run, _ ->
+            let question = body(run)?
+            Ok(json.encode<String>(question))
+        }))
+        return Step(self.name, name)
+    }
+
+    // Start a run for each event that `look` finds. It is called `every` so
+    // often, by one process at a time, with the position it returned the
+    // last time, empty at first. The position is kept in the same
+    // transaction as the runs, so each event starts one run, whatever
+    // crashes.
+    pub fun on<E>(name: String, every: Duration = 10s, look: shared (String) -> Result<Found<E>>) {
+        watch(Watch(name, every, "", { position ->
+            let found = look(position)?
+            Ok(Found(found.events.map { Event(json.encode<E>(it.input), it.key, it.at) }, found.position))
+        }))
+    }
+
+    // Start a run for each file that appears in the directory `dir` and is
+    // of the same size at two looks, so not one that is still written. The
+    // input is its path. Files that are there at the first look count.
+    pub fun onFiles(dir: String, endsWith: String = "", every: Duration = 10s) {
+        on<String>("files $dir$endsWith", every) { position -> newFiles(dir, endsWith, position) }
+    }
+
+    // Start a run for each new row of `table`, whose column `key` holds
+    // whole numbers that grow; the input is that number. Rows that are there
+    // at the first look do not count. `open` gives the database they are in.
+    pub fun onRows(table: String, key: String = "id", every: Duration = 5s, open: shared () -> Result<Database>) {
+        require(isColumn(table) and isColumn(key), "flow $name: `$table` and `$key` are the names of a table and of its column")
+        on<Int>("rows $table", every) { position -> newRows(open()?, table, key, position) }
+    }
+
+    // Start a run each time one of `flow`, in the same database, succeeds.
+    // The input is that run's id, and the run has the same date.
+    pub fun onRunOf(flow: String) {
+        watch(Watch("runs $flow", 0s, flow, { _ -> Ok(Found([], "")) }))
+    }
+
+    fun watch(w: Watch) {
+        require(w.name.byteCount > 0 and w.name.byteCount <= 200, "flow $name: what it watches has a name of at most 200 bytes")
+        require(watches.all({ it.name.lower() != w.name.lower() }), "flow $name watches `${w.name}` twice")
+        watches.add(w)
+    }
+
+    // Every step so far, but for those of `late`: what a last step waits
+    // for, to tell of a failure anywhere (`When.AnyFailed`) or to clean up.
+    pub get steps: List<any Upstream> {
+        var out: List<any Upstream> = []
+        for b in bodies {
+            if b.node.wait == 0 {
+                out.add(Named(name, b.node.name))
+            }
+        }
+        return out
+    }
+
+    fun before(name: String, after: List<any Upstream>): List<String> {
+        var out: List<String> = []
+        for u in after {
+            require(u.flowName == self.name, "step $name of flow ${self.name} waits for `${u.stepName}`, a step of flow ${u.flowName}")
+            if not out.contains(u.stepName) {
+                out.add(u.stepName)
+            }
+        }
+        return out
+    }
+
+    fun add(b: Body) {
+        let n = b.node.name
+        require(isName(n), "a step's name has letters, digits, `-`, `_` and `.`, at most 100, not `$n`")
+        require(b.node.attempts > 0, "step $n of flow $name: `attempts` is at least 1")
+        // Some databases take two names that differ by case for one.
+        require(bodies.all({ it.node.name.lower() != n.lower() }), "two steps of flow $name are named $n, but for their case")
+        bodies.add(b)
+    }
+
+    // The first tick after `t`; null when it has no schedule.
+    pub fun next(t: Instant): Instant? {
+        let at = tickAfter(t.nanos / 1000000) ?? return null
+        return Instant(at * 1000000)
+    }
+
+    // The names of its steps, each after those it waits for.
+    pub get stepNames: List<String> = bodies.map { it.node.name }
+
+    internal fun body(step: String): Body? = bodies.find { it.node.name == step }
+
+    // The steps before `step`: those it waits for, and those they wait for.
+    internal fun earlier(step: String): Set<String> {
+        var out: Set<String> = Set()
+        // Each step is made after those it names.
+        for b in bodies.reversed() {
+            if b.node.name == step or out.contains(b.node.name) {
+                for a in b.node.after {
+                    out.add(a)
+                }
+            }
+        }
+        return out
+    }
+
+    internal fun shape(): String = json.encode(bodies.map { it.node })
+
+    internal get scheduled: Bool = every.nanos > 0 or cron != ""
+
+    // The schedule as text: when it changes, the ticks start from then.
+    internal fun timing(): String = if cron != "" { "cron $cron $zone" } else if every.nanos > 0 { "every $every" } else { "" }
+
+    // The first tick after `t`, in milliseconds; null when there is none.
+    internal fun tickAfter(t: Int): Int? {
+        if every.nanos > 0 {
+            let step = every.nanos / 1000000
+            return (t / step + 1) * step
+        }
+        let c = expression ?? return null
+        let at = c.nextInstant(Instant(t * 1000000), TimeZone(zone)) ?? return null
+        return at.nanos / 1000000
+    }
+}
+
+fun isName(s: String): Bool = s.byteCount > 0 and s.byteCount <= 100 and s.chars().toList().all({ it.isDigit or (it >= 'a' and it <= 'z') or (it >= 'A' and it <= 'Z') or it == '-' or it == '_' or it == '.' })
+
+// A table's or a column's name, which goes in a statement as it is.
+fun isColumn(s: String): Bool = isName(s) and not s.contains("-")
+
+internal fun nodesOf(shape: String): Result<List<Node>> = Ok(json.decode<List<Node>>(shape)?)

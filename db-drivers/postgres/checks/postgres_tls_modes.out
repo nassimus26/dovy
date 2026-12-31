@@ -12,3 +12,4 @@ a server nobody vouches for
   '?sslmode=verify-ca': failed; the server was told who connects: false
   '?sslmode=verify-full': failed; the server was told who connects: false
   '?application_name=x&sslmode=verify-ca': failed; the server was told who connects: false
+data before TLS: the server sent data before TLS began; the server was told who connects: false

@@ -1,0 +1,262 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Richards: the kernel of a small operating system, after the benchmark
+// Martin Richards published in 1981. Six tasks of four kinds (an idler, a
+// worker, two handlers, two devices) wait for packets, pass them on, and are
+// chosen by their priority. It measures calls that only the running program
+// can resolve, small objects that change, and queues of linked packets.
+//
+// SIZE is how many times the kernel starts anew. One run queues 23246
+// packets and holds a task 9297 times: the totals are printed, with a check
+// of what the packets carried.
+
+const SIZE: Int = 100
+
+const IDLER: Int = 0
+const WORKER: Int = 1
+const HANDLER_A: Int = 2
+const HANDLER_B: Int = 3
+const DEVICE_A: Int = 4
+const DEVICE_B: Int = 5
+const DATA: Int = 4
+
+// Tasks and packets are known by their number, NONE where there is none: a
+// queue is the number of its first packet, which links to the next one. Each
+// field of theirs is a list in the kernel, so that reading one touches no
+// other object.
+const NONE: Int = -1
+
+// What a task does when it runs, with the packet it was given if it was
+// waiting for one. The result is the task to go on with. A task's priority
+// grows with its number.
+trait Work {
+    fun run(kernel: Kernel, packet: Int): Int
+
+    // A number that tells what the task has seen.
+    get seen: Int
+}
+
+class Kernel {
+    // The packets.
+    pub var identities: List<Int> = []
+    pub var isWork: List<Bool> = []
+    pub var links: List<Int> = []
+    pub var datums: List<Int> = []
+    pub var data: List<Int> = []
+
+    // The tasks.
+    var inputs: List<Int> = []
+    var pending: List<Bool> = []
+    var waiting: List<Bool> = []
+    var holding: List<Bool> = []
+    var works: List<any Work> = []
+    var current: Int = 0
+    pub var queued: Int = 0
+    pub var held: Int = 0
+
+    pub fun add(input: Int, work: any Work) {
+        waiting.add(works.count != IDLER)
+        inputs.add(input)
+        pending.add(input != NONE)
+        holding.add(false)
+        works.add(work)
+    }
+
+    pub fun addPackets(n: Int, identity: Int, work: Bool): Int {
+        var first = NONE
+        for _ in 0..<n {
+            identities.add(identity)
+            isWork.add(work)
+            links.add(first)
+            datums.add(0)
+            for _ in 0..<DATA {
+                data.add(0)
+            }
+            first = links.count - 1
+        }
+        return first
+    }
+
+    pub fun seen(task: Int): Int = works[task].seen
+
+    pub fun append(packet: Int, queue: Int): Int {
+        links[packet] = NONE
+        if queue == NONE {
+            return packet
+        }
+        var last = queue
+        while links[last] != NONE {
+            last = links[last]
+        }
+        links[last] = packet
+        return queue
+    }
+
+    pub fun wait(): Int {
+        waiting[current] = true
+        return current
+    }
+
+    pub fun hold(): Int {
+        held += 1
+        holding[current] = true
+        return current - 1
+    }
+
+    pub fun release(task: Int): Int {
+        holding[task] = false
+        return max(task, current)
+    }
+
+    pub fun queue(packet: Int): Int {
+        let to = identities[packet]
+        queued += 1
+        links[packet] = NONE
+        identities[packet] = current
+        let input = inputs[to]
+        if input != NONE {
+            append(packet, input)
+            return current
+        }
+        inputs[to] = packet
+        pending[to] = true
+        return max(to, current)
+    }
+
+    pub fun run() {
+        current = DEVICE_B
+        while current >= 0 {
+            if holding[current] or (waiting[current] and not pending[current]) {
+                current -= 1
+                continue
+            }
+            var packet = NONE
+            if waiting[current] {
+                packet = inputs[current]
+                let next = links[packet]
+                inputs[current] = next
+                links[packet] = NONE
+                pending[current] = next != NONE
+                waiting[current] = false
+            }
+            current = works[current].run(self, packet)
+        }
+    }
+}
+
+class Idler : Work {
+    var count: Int = 10000
+    var control: Int = 1
+
+    get seen: Int = 0
+
+    fun run(kernel: Kernel, packet: Int): Int {
+        count -= 1
+        if count == 0 {
+            return kernel.hold()
+        }
+        if control & 1 == 0 {
+            control = control / 2
+            return kernel.release(DEVICE_A)
+        }
+        control = control / 2 ^ 53256
+        return kernel.release(DEVICE_B)
+    }
+}
+
+class Worker : Work {
+    var to: Int = HANDLER_A
+    var letter: Int = 0
+
+    get seen: Int = letter
+
+    fun run(kernel: Kernel, packet: Int): Int {
+        if packet == NONE {
+            return kernel.wait()
+        }
+        to = if to == HANDLER_A then HANDLER_B else HANDLER_A
+        kernel.identities[packet] = to
+        kernel.datums[packet] = 0
+        for i in 0..<DATA {
+            letter = if letter == 26 then 1 else letter + 1
+            kernel.data[DATA * packet + i] = 64 + letter
+        }
+        return kernel.queue(packet)
+    }
+}
+
+class Handler : Work {
+    var works: Int = NONE
+    var devices: Int = NONE
+
+    get seen: Int = 0
+
+    fun run(kernel: Kernel, packet: Int): Int {
+        if packet != NONE {
+            if kernel.isWork[packet] {
+                works = kernel.append(packet, works)
+            } else {
+                devices = kernel.append(packet, devices)
+            }
+        }
+        if works == NONE {
+            return kernel.wait()
+        }
+        let first = works
+        let at = kernel.datums[first]
+        if at >= DATA {
+            works = kernel.links[first]
+            return kernel.queue(first)
+        }
+        if devices == NONE {
+            return kernel.wait()
+        }
+        let next = devices
+        devices = kernel.links[next]
+        kernel.datums[next] = kernel.data[DATA * first + at]
+        kernel.datums[first] = at + 1
+        return kernel.queue(next)
+    }
+}
+
+class Device : Work {
+    var kept: Int = NONE
+    var check: Int = 0
+
+    get seen: Int = check
+
+    fun run(kernel: Kernel, packet: Int): Int {
+        if packet != NONE {
+            check = (check * 31 + kernel.datums[packet]) % 1000003
+            kept = packet
+            return kernel.hold()
+        }
+        if kept == NONE {
+            return kernel.wait()
+        }
+        let next = kept
+        kept = NONE
+        return kernel.queue(next)
+    }
+}
+
+fun main() {
+    var queued = 0
+    var held = 0
+    var check = 0
+    for _ in 0..<SIZE {
+        let kernel = Kernel()
+        kernel.add(NONE, Idler())
+        kernel.add(kernel.addPackets(2, WORKER, true), Worker())
+        kernel.add(kernel.addPackets(3, DEVICE_A, false), Handler())
+        kernel.add(kernel.addPackets(3, DEVICE_B, false), Handler())
+        kernel.add(NONE, Device())
+        kernel.add(NONE, Device())
+        kernel.run()
+        queued += kernel.queued
+        held += kernel.held
+        check = (check * 31 + kernel.seen(DEVICE_A) * 1000 + kernel.seen(DEVICE_B) + kernel.seen(WORKER)) % 1000000007
+    }
+    print("$queued $held $check")
+}

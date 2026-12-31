@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// matmul in Blood: three Vec<f64>, the same three loops, the inner one
+// over the two rows as slices, as the Rust program is.
+
+namespace bench
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let n = size_arg().to_u64()
+    let a: Vec<f64> = Vec.from_fn(n * n) { i => (i % 7 + 1).to_f64() }
+    let b: Vec<f64> = Vec.from_fn(n * n) { i => (i % 5).to_f64() - 1.0 }
+    let c: Vec<f64> = Vec.filled(n * n, 0.0)
+    for i in 0..n {
+        let out = c.slice_mut(i * n, (i + 1) * n)
+        for k in 0..n {
+            let x = a[i * n + k]
+            let row = b[k * n..(k + 1) * n]
+            for j in 0..n { out[j] += x * row[j] }
+        }
+    }
+    let sum: f64 = 0.0
+    for v in c { sum += v }
+    let trace: f64 = 0.0
+    for i in 0..n { trace += c[i * n + i] }
+    std.sys.Stdio.write_out("${sum.to_i64()} ${trace.to_i64()}\n")?
+}

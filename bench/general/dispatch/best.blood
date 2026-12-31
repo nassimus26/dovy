@@ -1,0 +1,51 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// dispatch in Blood at its best: an enum with its numbers inside, the shapes
+// themselves in one Vec, and a match.
+
+namespace bench
+
+priv enum Shape {
+    Circle { r: f64 }
+    Square { side: f64 }
+    Rect { w: f64, h: f64 }
+}
+
+priv fn Shape.area(s: Shape) -> f64 {
+    match s {
+        .Circle(r) => 3.141592653589793 * r * r
+        .Square(side) => side * side
+        .Rect { w, h } => w * h
+    }
+}
+
+priv fn total(shapes: [Shape]) -> f64 {
+    let sum: f64 = 0.0
+    for s in shapes { sum += s.area() }
+    sum
+}
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let size = size_arg()
+    let x: i64 = 1
+    let shapes: Vec<Shape> = []
+    for _ in 0..size {
+        x = x * 48271 % 2147483647
+        let d = (x % 100).to_f64() / 10.0
+        let shape: Shape = match x % 3 {
+            0 => .Circle(d)
+            1 => .Square(d)
+            _ => .Rect { w: d, h: d / 2.0 }
+        }
+        shapes.push(shape)
+    }
+    let sum: f64 = 0.0
+    for _ in 0..10 { sum += total(shapes) }
+    std.sys.Stdio.write_out("$sum\n")?
+}

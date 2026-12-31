@@ -58,6 +58,51 @@ test "a role that may only read a table" {
     db.close()
 }
 
+test "a prepared read or insert by key asks for the rights at each run" {
+    let (db, root) = notes("rights-prepared")
+    ok(root, "create table keyed (id int primary key, body text)")
+    ok(root, "insert into keyed values (1, 'one')")
+    let read = (parsed("select body from keyed where id = \$1"), Ready())
+    let add = (parsed("insert into keyed values (\$1, 'x')"), Ready())
+    let change = (parsed("insert into keyed values (\$1, 'x') on conflict (id) do update set body = excluded.body"), Ready())
+    let run: (Session, (Statement, Ready), Int) -> String = { s, prepared, id ->
+        match s.run(prepared.0, [Datum.I(id)], prepared.1) {
+            Ok(r) -> r.tag
+            Err(e) -> e.code
+        }
+    }
+    let s = user(db, "writer")
+    for p in [read, add, change] {
+        assert run(s, p, 1) == "42501"
+    }
+    // The owner's plan is not another role's.
+    assert run(root, read, 1) == "SELECT 1"
+    assert run(s, read, 1) == "42501"
+    ok(root, "grant select on keyed to writer")
+    assert run(s, read, 1) == "SELECT 1" and run(s, read, 1) == "SELECT 1"
+    assert run(s, add, 2) == "42501"
+    ok(root, "grant insert on keyed to writer")
+    assert run(s, add, 2) == "INSERT 0 1" and run(s, add, 3) == "INSERT 0 1"
+    assert run(s, change, 2) == "42501"
+    ok(root, "grant update on keyed to writer")
+    assert run(s, change, 2) == "INSERT 0 1" and run(s, change, 2) == "INSERT 0 1"
+    // In a block already open, too.
+    ok(s, "begin")
+    assert run(s, read, 1) == "SELECT 1"
+    ok(root, "revoke select, insert, update on keyed from writer")
+    assert run(s, read, 1) == "42501"
+    ok(s, "rollback")
+    for p in [read, add, change] {
+        assert run(s, p, 9) == "42501"
+    }
+    // One session, two roles.
+    ok(root, "set role reader")
+    assert run(root, read, 1) == "42501"
+    ok(root, "reset role")
+    assert run(root, read, 1) == "SELECT 1"
+    db.close()
+}
+
 test "a role that may change a table" {
     let (db, root) = notes("rights-writer")
     let s = user(db, "writer")

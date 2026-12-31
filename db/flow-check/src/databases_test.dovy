@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The same flows on a Dovy-DB, through its server, and on SQLite, with
+// three sets of workers in this process.
+
+import dovydb
+import dovydb_server.{PgServer}
+import dovyflow.{Flows, FlowControl}
+import fs
+import os
+import uuid.{Uuid}
+
+fun runAll(at: String): Result<Unit> {
+    let n = 8
+    let db = open(at)?
+    tables(db)?
+    let control = FlowControl()
+    let workers = List.generate(3) { _ -> async {
+        match open(at) {
+            Ok(own) -> Flows(own, [load(at), events(at), ticks(at)], concurrency = 3, lease = 2s, poll = 50ms, control = control, limits = LIMITS, maker = maker).run()
+            Err(e) -> fail(e.message)
+        }
+    } }
+    let asked = start(db, load(at), n)
+    let flows = Flows(db, [load(at)], limits = LIMITS)
+    let done = timeout(40s) {
+        while (flows.runs(limit = 1000).ok() ?? []).filter({ it.state.isOver and it.flow != "ticks" }).count < n * 3 {
+            sleep(50ms)
+        }
+        true
+    }
+    control.stop()
+    for w in workers {
+        await w
+    }
+    asked?
+    assert done == true
+    return check(db, load(at), n)
+}
+
+test "flows on Dovy-DB" {
+    let dir = "${os.tempDir()}/flow-${Uuid.v4().show()}"
+    let db = dovydb.Database.open(dir)?
+    let server = PgServer.start(db).ok() ?? fail("no server")
+    let done = runAll("postgres://dovy@127.0.0.1:${server.port}/dovy?sslmode=disable")
+    server.close()
+    fs.removeAll(dir)?
+    done?
+}
+
+test "flows on SQLite" {
+    let path = "${os.tempDir()}/flow-${Uuid.v4().show()}.db"
+    let done = runAll(path)
+    for end in ["", "-wal", "-shm"] {
+        fs.removeAll(path + end)?
+    }
+    done?
+}

@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// inventory in Blood, written as main.dovy is: an order book over the
+// standard collections. The shelf is a Map from product name to its price
+// and stock; SIZE orders from a Lehmer generator look their product up by
+// name, sell from its stock or reject the order and take the product off
+// the shelf, which the next order for it puts back. Sales go to a Map of
+// revenue per name, a Map from customer to the Vec of their order totals,
+// and a Set of (customer, product) pairs.
+
+namespace bench
+
+const PRODUCTS: i64 = 1000
+
+@derive(Copy)
+priv struct Product { price: i64, stock: i64 }
+
+priv struct Sales { name: str, revenue: i64 }
+
+priv fn median(move totals: Vec<i64>) -> i64 {
+    totals.sort()
+    totals[totals.len() / 2]
+}
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let size = size_arg()
+    let customers = size / 10 + 1
+    let shelf: Map<str, Product> = Map.new()
+    for k in 0..PRODUCTS {
+        shelf.insert("sku-$k", Product { price: 1 + k % 97, stock: 50 + k % 50 })
+    }
+    let revenue: Map<str, i64> = Map.new()
+    let orders: Map<i64, Vec<i64>> = Map.new()
+    let pairs: Set<i64> = Set.new()
+    let rejected: i64 = 0
+    let removed: i64 = 0
+    let restocks: i64 = 0
+    let x: i64 = 1
+    for _ in 0..size {
+        x = x * 48271 % 2147483647
+        let c = x % customers
+        let k = x / 13 % PRODUCTS
+        let qty = 1 + x / 7 % 5
+        let name = "sku-$k"
+        let .Some(at) = shelf.index_of_str_opt(name) else {
+            shelf.insert(move name, Product { price: 1 + k % 97, stock: 100 })
+            restocks += 1
+            continue
+        }
+        let p = shelf.values_view()[at]
+        if p.stock < qty {
+            rejected += 1
+            let _ = shelf.remove(name)
+            removed += 1
+            continue
+        }
+        shelf.with_value_mut(at) { mut p => p.stock -= qty }
+        let total = qty * p.price
+        revenue.update_or_insert(move name, { => total }, { mut r => r += total })
+        orders.push_entry(c, total)
+        pairs.insert(c * PRODUCTS + k)
+    }
+    let ranked: Vec<Sales> = []
+    revenue.for_each { name, r => ranked.push(Sales { name: name.clone(), revenue: r }) }
+    ranked.sort_by { a, b =>
+        match b.revenue.cmp(a.revenue) {
+            .Equal => a.name.cmp(b.name),
+            o => o,
+        }
+    }
+    for s in ranked[..3] { std.sys.Stdio.write_out("${s.name} ${s.revenue}\n")? }
+    let best: i64 = -1
+    let best_spent: i64 = -1
+    orders.for_each { c, totals =>
+        let spent: i64 = 0
+        for t in totals { spent += t }
+        if spent > best_spent || (spent == best_spent && c < best) {
+            best = c
+            best_spent = spent
+        }
+    }
+    let mine = median(orders.lookup(best) ?? [])
+    let stock_left: i64 = 0
+    for p in shelf.values_view() { stock_left += p.stock }
+    std.sys.Stdio.write_out("${orders.len()} $best $best_spent $mine\n")?
+    std.sys.Stdio.write_out("${pairs.len()} $rejected $removed $restocks $stock_left\n")?
+}

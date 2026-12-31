@@ -1,0 +1,3 @@
+failure: 4 bytes at 10 of 12 bytes
+  at summed  bytes_ends.dovy:37
+  at main    bytes_ends.dovy:87

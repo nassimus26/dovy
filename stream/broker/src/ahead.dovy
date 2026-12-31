@@ -1,0 +1,138 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Reading ahead for consumers that catch up. A consumer asks for the next
+// part of a partition once it has the last one. When an answer was full and
+// as much again follows, the broker reads that next part while the client
+// takes the answer, and the next fetch finds it ready.
+
+
+// What a fetch is likely to ask for next: the keys `low..<high` of a
+// partition, `size` bytes; `ready` brings them.
+internal value Ahead(
+    internal id: Int,
+    internal era: Int,
+    internal low: Bytes,
+    internal high: Bytes,
+    internal size: Int,
+    internal made: Int,
+    internal ready: Channel<Bytes>,
+)
+
+// The parts read ahead and not asked for yet: never more than `most` bytes,
+// each kept for `keepMs` at most.
+internal shared class ReadsAhead(most: Int = 67108864, keepMs: Int = 5000) {
+    var waiting = List<Ahead>()
+    var bytes = 0
+    var taken = 0
+    var made = 0
+    // The parts the reader has begun with.
+    var begun = Set<Int>()
+    internal let jobs: Channel<(Ahead, ReadPlan)> = Channel<(Ahead, ReadPlan)>(capacity = 256)
+
+    // The part a fetch wants, if it is being read or was, which then is the
+    // fetch's own. One whose turn has not come is let go: the fetch reads it
+    // sooner itself.
+    internal fun take(era: Int, low: Bytes, high: Bytes): Ahead? {
+        for i in 0..<waiting.count {
+            let a = waiting[i]
+            if a.era == era and a.low == low and a.high == high {
+                _ = waiting.removeAt(i)
+                bytes -= a.size
+                if not begun.remove(a.id) {
+                    return null
+                }
+                taken += 1
+                return a
+            }
+        }
+        return null
+    }
+
+    // Have what `plan` says read, unless it is already or there is no room.
+    internal fun want(era: Int, plan: ReadPlan, now: Int) {
+        let low = plan.low ?? return
+        let high = plan.high ?? return
+        expire(now)
+        if bytes + plan.size > most or waiting.any({ it.era == era and it.low == low }) {
+            return
+        }
+        made += 1
+        let a = Ahead(made, era, low, high, plan.size, now, Channel<Bytes>(capacity = 1))
+        if jobs.trySend((a, plan)) {
+            waiting.add(a)
+            bytes += plan.size
+        }
+    }
+
+    // Whether part `id` is still wanted, now that its turn has come.
+    internal fun begin(id: Int): Bool {
+        if not waiting.any({ it.id == id }) {
+            return false
+        }
+        begun.add(id)
+        return true
+    }
+
+    // Let go of what nobody came for.
+    internal fun expire(now: Int) {
+        if waiting.any({ now - it.made > keepMs }) {
+            waiting = waiting.filter { now - it.made <= keepMs }
+            bytes = waiting.sumOf { it.size }
+            let kept = waiting.map { it.id }.toSet()
+            begun = begun.toList().filter({ kept.contains(it) }).toSet()
+        }
+    }
+
+    // The bytes held, and how many parts a fetch found ready.
+    internal fun state(): (Int, Int) = (bytes, taken)
+}
+
+// Reads what `want` asks for, until the broker closes.
+internal fun readAheads(b: Broker) {
+    while true {
+        let (a, plan) = b.ahead.jobs.receive() ?? break
+        if b.ahead.begin(a.id) {
+            a.ready.send(readPlan(b.db, plan))
+        }
+    }
+}
+
+// What `plan` of `part` reads: read ahead, or now.
+internal fun readLocal(b: Broker, part: Partition, plan: ReadPlan): Bytes {
+    let low = plan.low
+    let high = plan.high
+    if low != null and high != null {
+        let data = b.ahead.take(part.era, low, high)?.ready?.receive()
+        if data != null and not data.isEmpty {
+            return data
+        }
+    }
+    return readPlan(b.db, plan)
+}
+
+// After an answer: have read what each partition's reader will want next,
+// where a full part follows (what is not full yet may still grow).
+internal fun readOn(b: Broker, answered: List<(FetchPart, ReadPlan, Bytes)>, committed: Bool) {
+    for (f, plan, _) in answered {
+        if plan.after < 0 or plan.size < LEAST_AHEAD {
+            continue
+        }
+        let part = b.topics.get(f.topic)?.partitions?.getOrNull(f.index) ?? continue
+        var from = plan.after
+        for _ in 0..<PARTS_AHEAD {
+            let next = part.plan(from, f.maxBytes, committed)
+            if next.error != ERR_NONE or next.after < 0 {
+                break
+            }
+            b.ahead.want(part.era, next, monotonicMs())
+            from = next.after
+        }
+    }
+}
+
+// A smaller answer is not worth reading ahead for.
+const LEAST_AHEAD: Int = 65536
+
+// How many parts of a partition are read ahead.
+const PARTS_AHEAD: Int = 2

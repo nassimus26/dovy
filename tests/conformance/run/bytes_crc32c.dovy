@@ -9,4 +9,35 @@ fun main() {
     let b = "world".bytes()
     print(b.crc32c(a.crc32c()) == "hello, world".bytes().crc32c())
     print("a".bytes().crc32c(0x9E3779B9))
+    // Long data is read in three parts at once: the lengths around those.
+    var bytes: List<u8> = []
+    var x = 1
+    for _ in 0..<13000 {
+        x = x * 48271 % 2147483647
+        bytes.add(u8(x / 7 % 256))
+    }
+    var wrong = 0
+    for n in [767, 768, 769, 775, 1536, 6143, 6144, 6145, 6919, 12288, 13000] {
+        let all = bytes.take(n)
+        let cut = n / 3
+        if Bytes(all).crc32c() != byBits(all) {
+            wrong += 1
+        }
+        if Bytes(all.drop(cut)).crc32c(Bytes(all.take(cut)).crc32c()) != byBits(all) {
+            wrong += 1
+        }
+    }
+    print("wrong: $wrong")
+}
+
+// The definition: one bit at a time.
+fun byBits(bytes: List<u8>): Int {
+    var c = 0xFFFFFFFF
+    for b in bytes {
+        c = c ^ Int(b)
+        for _ in 0..<8 {
+            c = if c % 2 == 1 then (c / 2) ^ 0x82F63B78 else c / 2
+        }
+    }
+    return c ^ 0xFFFFFFFF
 }

@@ -1,0 +1,15 @@
+set: in place
+more: in place
+swap: in place
+insert: in place
+remove: in place
+nested: in place
+rename: in place
+5 [7, 7, 11, 7] [five!, six, seven, eight]
+[10, 7, 11, 7] and [7, 7, 11, 7]
+note 1
+close 1
+note 5
+close 3
+close 2
+[1, 5]

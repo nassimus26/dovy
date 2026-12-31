@@ -1,0 +1,236 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// json in Blood, written as main.dovy is: a tree of values written out as
+// JSON text by hand, parsed back by a recursive-descent parser, summed,
+// and written again.
+
+namespace bench
+
+priv enum Value {
+    Null
+    Bool { b: bool }
+    Int { n: i64 }
+    Str { s: str }
+    Arr { items: Vec<Value> }
+    Obj { fields: Vec<Field> }
+}
+
+priv struct Field { key: str, value: Value }
+
+priv fn entry(key: str, move value: Value) -> Field { Field { key: key.clone(), value } }
+
+priv fn record(i: i64, x: i64) -> Value {
+    let tags: Vec<Value> = [.Str("t${x % 7}"), .Str("t${x / 7 % 11}")]
+    if x % 3 == 0 { tags.push(.Str("t${x / 77 % 13}")) }
+    let pos: Vec<Field> = [entry("x", .Int(x % 640)), entry("y", .Int(x / 640 % 480))]
+    let fields: Vec<Field> = [
+        entry("id", .Int(i)),
+        entry("name", .Str("user-${x % 10000}")),
+        entry("active", .Bool(x % 2 == 0)),
+        entry("score", .Int(x % 1000 - 500)),
+        entry("tags", .Arr(move tags)),
+        entry("pos", .Obj(move pos)),
+    ]
+    if x % 5 == 0 { fields.push(entry("note", .Str("said \"hi\"\\\n\tbye"))) }
+    if x % 11 == 0 { fields.push(entry("parent", .Null)) }
+    .Obj(move fields)
+}
+
+priv fn write_str(s: str, mut out: std.bytes.Bytes) {
+    out.push_byte('"')
+    let bytes: [u8] = s
+    for c in bytes {
+        match c {
+            '"' => out.push_str("\\\"")
+            '\\' => out.push_str("\\\\")
+            '\n' => out.push_str("\\n")
+            '\t' => out.push_str("\\t")
+            _ => out.push_byte(c)
+        }
+    }
+    out.push_byte('"')
+}
+
+priv fn write(v: Value, mut out: std.bytes.Bytes) {
+    match v {
+        .Null => out.push_str("null")
+        .Bool(b) => out.push_str(if b { "true" } else { "false" })
+        .Int(n) => out.push_i64(n)
+        .Str(s) => write_str(s, mut out)
+        .Arr(items) => {
+            out.push_byte('[')
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(',') }
+                write(items[i], mut out)
+            }
+            out.push_byte(']')
+        }
+        .Obj(fields) => {
+            out.push_byte('{')
+            for i in 0..fields.len() {
+                if i > 0 { out.push_byte(',') }
+                write_str(fields[i].key, mut out)
+                out.push_byte(':')
+                write(fields[i].value, mut out)
+            }
+            out.push_byte('}')
+        }
+    }
+}
+
+priv fn skip(s: [u8], mut i: u64) {
+    while i < s.len() && (s[i] == ' ' || s[i] == '\n' || s[i] == '\t' || s[i] == '\r') { i += 1 }
+}
+
+priv fn string(s: [u8], mut i: u64) -> str fails { std.Malformed } {
+    i += 1 // the opening quote
+    let start = i
+    while s[i] != '"' && s[i] != '\\' { i += 1 }
+    let out = std.text.from_utf8_slice(s[start..i])?
+    while s[i] != '"' {
+        if s[i] == '\\' {
+            let e = s[i + 1]
+            out.push(match e { 'n' => "\n", 't' => "\t", '"' => "\"", _ => "\\" })
+            i += 2
+        }
+        start = i
+        while s[i] != '"' && s[i] != '\\' { i += 1 }
+        out.push(std.text.from_utf8_slice(s[start..i])?)
+    }
+    i += 1
+    out
+}
+
+priv fn value(s: [u8], mut i: u64) -> Value fails { std.Malformed } {
+    skip(s, mut i)
+    match s[i] {
+        '{' => {
+            i += 1
+            let fields: Vec<Field> = []
+            skip(s, mut i)
+            if s[i] == '}' {
+                i += 1
+                return .Obj(move fields)
+            }
+            while true {
+                skip(s, mut i)
+                let key = string(s, mut i)?
+                skip(s, mut i)
+                i += 1 // the colon
+                let item = value(s, mut i)?
+                fields.push(Field { key, value: item })
+                skip(s, mut i)
+                i += 1
+                if s[i - 1] == '}' { break }
+            }
+            .Obj(move fields)
+        }
+        '[' => {
+            i += 1
+            let items: Vec<Value> = []
+            skip(s, mut i)
+            if s[i] == ']' {
+                i += 1
+                return .Arr(move items)
+            }
+            while true {
+                items.push(value(s, mut i)?)
+                skip(s, mut i)
+                i += 1
+                if s[i - 1] == ']' { break }
+            }
+            .Arr(move items)
+        }
+        '"' => .Str(string(s, mut i)?)
+        't' => {
+            i += 4
+            .Bool(true)
+        }
+        'f' => {
+            i += 5
+            .Bool(false)
+        }
+        'n' => {
+            i += 4
+            .Null
+        }
+        c => {
+            if c == '-' { i += 1 }
+            let n: i64 = 0
+            while i < s.len() && s[i] >= '0' && s[i] <= '9' {
+                n = n * 10 + (s[i] - '0').to_i64()
+                i += 1
+            }
+            .Int(if c == '-' { -n } else { n })
+        }
+    }
+}
+
+priv fn field(obj: Value, key: str) -> Option<view Value> {
+    if obj is .Obj(fields) {
+        for i in 0..fields.len() {
+            if fields[i].key == key { return .Some(fields[i].value) }
+        }
+    }
+    .None
+}
+
+priv fn int(v: Option<view Value>) -> i64 {
+    if v is .Some(.Int(n)) { n } else { 0 }
+}
+
+priv fn len(v: Option<view Value>) -> i64 {
+    match v {
+        .Some(.Str(s)) => {
+            let n: i64 = 0
+            for _ in s.chars() { n += 1 }
+            n
+        }
+        .Some(.Arr(items)) => items.len().to_i64()
+        _ => 0
+    }
+}
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let size = size_arg()
+    let x: i64 = 1
+    let records: Vec<Value> = []
+    for i in 0..size {
+        x = x * 48271 % 2147483647
+        records.push(record(i, x))
+    }
+    let text = std.bytes.Bytes.new()
+    write(Value.Arr(move records), mut text)
+    let at: u64 = 0
+    let doc = value(text, mut at)?
+    let active: i64 = 0
+    let score: i64 = 0
+    let tags: i64 = 0
+    let names: i64 = 0
+    let notes: i64 = 0
+    let count: u64 = 0
+    if doc is .Arr(items) {
+        count = items.len()
+        for r in items {
+            if field(r, "active") is .Some(.Bool(true)) {
+                active += 1
+                score += int(field(r, "score"))
+            }
+            tags += len(field(r, "tags"))
+            names += len(field(r, "name"))
+            if field(r, "pos") is .Some(pos) {
+                score += int(field(pos, "x")) * int(field(pos, "y")) % 7
+            }
+            notes += len(field(r, "note"))
+        }
+    }
+    let again = std.bytes.Bytes.new()
+    write(doc, mut again)
+    std.sys.Stdio.write_out("${text.len()} ${again.len()} $count $active $score $tags $names $notes\n")?
+}

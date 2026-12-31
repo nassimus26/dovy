@@ -1,0 +1,385 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The Dovy script that does what a drawing does: the same steps, in the
+// same order and with the same settings, each with a function in the place
+// of its form.
+
+import json
+import json.{JsonValue}
+
+// What someone may go on writing from. A drawing that is not finished gives
+// a script that is not either.
+internal fun codeOf(s: Studio, d: Design): String {
+    let after = waits(d)
+    let names = d.steps.map { it.name }
+    let order = inOrder(names, after)
+    var blocks: List<Block> = []
+    for n in order {
+        blocks.add(d.steps.find({ it.name == n }) ?? continue)
+    }
+    // Those that wait in a circle, so that nothing is left out.
+    blocks.addAll(d.steps.filter { not order.contains(it.name) })
+    var shared: Map<String, String> = Map()
+    for (i, b) in blocks.indexed() {
+        blocks[i] = lifted(b, names, &shared)
+    }
+    var made: List<String> = []
+    var uses: List<String> = []
+    var imports: List<String> = ["import flow"]
+    for b in blocks {
+        let refs = blocks.any { other -> (after[other.name] ?? []).contains(b.name) }
+        made.add("${if refs { "let ${b.name} = " } else { "" }}${making(b, calls(b.name, names))}")
+        if usesFunction(b) {
+            let body = Body(earlier(b.name, after), surely(b.name, d, after), b.each != "")
+            let lines = body.of(s, b)
+            for i in body.imports {
+                if not imports.contains(i) {
+                    imports.add(i)
+                }
+            }
+            uses.add("fun ${calls(b.name, names)}(${if b.each != "" { "item: Any" } else { "" }}): Any $lines")
+        }
+    }
+    let whole = [imports.join("\n"), shared.values.join("\n\n"), made.join("\n"), uses.join("\n\n")]
+    return whole.filter({ it != "" }).join("\n\n") + "\n"
+}
+
+// The step without the functions and types its script declares, which are
+// then those of the whole script. It keeps them when they use a value of
+// the step, or when another step has others of the same name.
+fun lifted(b: Block, names: List<String>, shared: inout Map<String, String>): Block {
+    let text = b.fields["script"] ?? ""
+    if b.kind != "script" or not declares(text) {
+        return b
+    }
+    var given = names
+    given.addAll(["input", "at", "since", "item"])
+    var mine: Map<String, String> = Map()
+    let rest = StringBuilder()
+    for p in partsOf(text) {
+        if not declares(p.first) {
+            rest.append("${p.text}\n${"\n".repeat(p.blank)}")
+            continue
+        }
+        let taken = shared[p.name] ?? mine[p.name] ?? p.text
+        if p.name == "" or taken != p.text or given.any({ it == p.name or speaksOf(p.text, it) or p.name == calls(it, names) }) {
+            return b
+        }
+        mine[p.name] = p.text
+    }
+    for (k, v) in mine {
+        shared[k] = v
+    }
+    var fields = b.fields
+    fields["script"] = rest.build().trim()
+    return b.copy(fields = fields)
+}
+
+// `runOrders` for the step `orders`.
+internal fun calls(step: String, names: List<String>): String {
+    var name = "run${step.take(1).upper()}${step.drop(1)}"
+    while names.contains(name) {
+        name += "Step"
+    }
+    return name
+}
+
+// A step whose script declares functions or types of its own stays a script
+// apart, and a program of the server a text.
+internal fun usesFunction(b: Block): Bool =
+    b.kind != "ask" and not b.kind.startsWith("run:") and (b.kind != "script" or not declares(b.fields["script"] ?? ""))
+
+lazy let DECLARES: Regex = Regex(r"^(@|(pub |internal |shared |lazy )*(fun|const|value|enum|class|trait|type|extend) |lazy let )")
+
+internal fun declares(text: String): Bool = text.split("\n").any { DECLARES.containsMatchIn(it) }
+
+fun making(b: Block, function: String): String {
+    fun field(name: String): String = b.fields[name] ?? ""
+    let name = quoted(b.name)
+    let first = match {
+        b.kind == "ask"           -> "flow.ask($name, ${quoted(field("question"))})"
+        b.kind.startsWith("run:") -> "flow.program($name, ${quoted(b.kind.drop(4))}, ${quoted(field("text"))})"
+        not usesFunction(b)       -> "flow.script($name, ${quoted(field("script"))})"
+        else                      -> "flow.step($name, ${quoted(function)})"
+    }
+    let more = StringBuilder()
+    more.append(first)
+    let from = b.after.filter { it != b.each }
+    if from.count == 1 {
+        more.append(".after(${from[0]})")
+    } else if from.count > 1 {
+        more.append(".after([${from.join(", ")}])")
+    }
+    if b.each != "" {
+        more.append(".each(${b.each})")
+    }
+    if b.whenever != "Succeeded" {
+        more.append(".whenever(${quoted(b.whenever)})")
+    }
+    if b.onlyIf.trim() != "" {
+        more.append(".onlyIf(${quoted(b.onlyIf)})")
+    }
+    if b.attempts != 3 {
+        more.append(".tries(${b.attempts})")
+    }
+    let hours = field("hours").trim().toInt() ?? 0
+    let seconds = if b.kind == "ask" { hours * 3600 } else { b.seconds }
+    if seconds != 0 {
+        more.append(".within($seconds)")
+    }
+    if b.kind == "ask" and field("role").trim() != "" {
+        more.append(".by(${quoted(field("role").trim())})")
+    }
+    return more.build()
+}
+
+// The steps before `name` that have a result whenever it runs: each one on
+// the way asks that all it waits for succeeded.
+fun surely(name: String, d: Design, after: Map<String, List<String>>): List<String> {
+    var out: List<String> = []
+    var next = [name]
+    while not next.isEmpty {
+        var more: List<String> = []
+        for n in next {
+            let b = d.steps.find({ it.name == n }) ?? continue
+            if b.whenever != "Succeeded" {
+                continue
+            }
+            for a in after[n] ?? [] {
+                if not out.contains(a) {
+                    out.add(a)
+                    more.add(a)
+                }
+            }
+        }
+        next = more
+    }
+    return out
+}
+
+// The function of a step, and what it needs on the way.
+internal class Body(let before: List<String>, let sure: List<String>, let item: Bool) {
+    internal var imports: List<String> = []
+
+    // `= expression`, or a block that first names what is used.
+    internal fun of(s: Studio, b: Block): String {
+        fun field(name: String): String = b.fields[name] ?? ""
+        if b.kind == "script" {
+            var lines: List<String> = []
+            for l in field("script").trimEnd().split("\n") {
+                if l.startsWith("import ") {
+                    imports.add(l.trimEnd())
+                } else {
+                    lines.add(l)
+                }
+            }
+            while not lines.isEmpty and lines[0].trim() == "" {
+                lines = lines.drop(1)
+            }
+            let text = lines.join("\n")
+            let last = lines.filter({ it.trim() != "" and not it.trim().startsWith("//") }).last ?? ""
+            let end = if last.startsWith("return") or lastReturns(lines) { "" } else { "\nreturn null" }
+            return block(text, "$text$end")
+        }
+        let does = match {
+            b.kind == "service"        -> service(field("service"), field("method"), field("path").trim(), field("body"))
+            b.kind == "query"          -> query(field("database"), field("statement"))
+            b.kind.startsWith("task:") -> {
+                let name = b.kind.drop(5)
+                let t = s.tasks.find { it.name == name }
+                let asked = if t == null { b.fields.keys } else { t.fields.map { it.name } }
+                let fields = asked.map { "${quoted(it)}: ${put(field(it), "text")}" }
+                let short = fields.join(", ")
+                let map = match {
+                    fields.isEmpty                               -> "[:]"
+                    short.byteCount > 60 or short.contains("\n") -> "[\n${fields.map({ "    ${it.replace("\n", "\n    ")},\n" }).join("")}]"
+                    else                                         -> "[$short]"
+                }
+                "flow.task(${quoted(name)}, $map)"
+            }
+            else                       -> "fail(${quoted("no `${b.kind}`")})"
+        }
+        let used = named(does)
+        return if used.isEmpty { "= $does" } else { block(does, "return $does") }
+    }
+
+    fun block(text: String, body: String): String {
+        let lines = named(text) + body
+        // The lines of a long text keep their place.
+        let whole = lines.contains("\"\"\"")
+        return "{\n${lines.split("\n").map({ if it == "" or whole { it } else { "    $it" } }).join("\n")}\n}"
+    }
+
+    // A line for each name that `text` uses.
+    fun named(text: String): String {
+        let out = StringBuilder()
+        for n in ["input", "at", "since"] {
+            if speaksOf(text, n) {
+                out.append("let $n = flow.$n()\n")
+            }
+        }
+        for n in before {
+            if speaksOf(text, n) {
+                out.append("let $n = flow.${if sure.contains(n) { "result" } else { "find" }}(${quoted(n)})\n")
+            }
+        }
+        return out.build()
+    }
+
+    fun service(name: String, method: String, path: String, body: String): String {
+        let to = put(path, "part")
+        if method.upper() == "GET" and body == "" {
+            return "flow.get(${quoted(name)}, $to)"
+        }
+        let with = match {
+            body == ""   -> "null"
+            isJson(body) -> document(body) ?? put(body, "json")
+            else         -> put(body, "text")
+        }
+        return "flow.send(${quoted(name)}, ${quoted(method)}, $to, $with)"
+    }
+
+    fun query(name: String, statement: String): String {
+        var (text, params): (String, List<String>) = ("", [])
+        for p in piecesOf(statement).ok() ?? [Piece.Plain(statement)] {
+            match p {
+                Piece.Plain(t)    -> {
+                    text += t
+                }
+                Piece.Asked(e, _) -> {
+                    text += "?"
+                    params.add(e)
+                }
+            }
+        }
+        return "flow.query(${quoted(name)}, ${quoted(text)}, [${params.join(", ")}])"
+    }
+
+    // A text with its `{{ }}`, each written by `flow.` and `how`.
+    fun put(text: String, how: String): String {
+        let pieces = piecesOf(text).ok() ?? [Piece.Plain(text)]
+        if pieces.count == 1 {
+            match pieces[0] {
+                Piece.Plain(t)    -> return quoted(t)
+                Piece.Asked(e, _) -> return "flow.$how($e)"
+            }
+        }
+        var lines = [""]
+        for p in pieces {
+            match p {
+                Piece.Asked(e, _) -> {
+                    let plain = how == "text" and (e == "at" or e == "since")
+                    lines[lines.count - 1] += if plain { "\${$e}" } else { "\${flow.$how($e)}" }
+                }
+                Piece.Plain(t)    -> {
+                    for (i, l) in t.split("\n").indexed() {
+                        if i > 0 {
+                            lines[lines.count - 1] += "\\n"
+                            lines.add("")
+                        }
+                        lines[lines.count - 1] += escaped(l)
+                    }
+                }
+            }
+        }
+        return joinedLines(lines)
+    }
+
+    // A JSON document as a map or a list, or null when it is not one. Inside
+    // quotes a value is a part of the text.
+    fun document(text: String): String? {
+        var expressions: List<String> = []
+        let marked = StringBuilder()
+        var quoted = false
+        for p in piecesOf(text).ok() ?? return null {
+            match p {
+                Piece.Plain(t)    -> {
+                    if t.contains("\u{1}") {
+                        return null
+                    }
+                    marked.append(t)
+                    quoted = inQuotes(t, quoted)
+                }
+                Piece.Asked(e, _) -> {
+                    let mark = "\\u0001${if quoted { "t" } else { "v" }}${expressions.count}\\u0001"
+                    marked.append(if quoted { mark } else { "\"$mark\"" })
+                    expressions.add(e)
+                }
+            }
+        }
+        return written(json.parse(marked.build()).ok() ?? return null, expressions)
+    }
+
+    internal fun written(j: JsonValue, expressions: List<String>): String = match j {
+        JsonValue.Str(s)          -> marksOut(s, expressions)
+        JsonValue.Array(items)    -> "[${items.map({ written(it, expressions) }).join(", ")}]"
+        JsonValue.Object(members) ->
+            if members.isEmpty { "[:]" } else { "[${members.map({ "${marksOut(it.key, expressions)}: ${written(it.value, expressions)}" }).join(", ")}]" }
+        else                      -> json.encode<JsonValue>(j)
+    }
+
+    fun marksOut(s: String, expressions: List<String>): String {
+        let parts = s.split("\u{1}")
+        if parts.count == 3 and parts[0] == "" and parts[2] == "" and parts[1].startsWith("v") {
+            return expressions[parts[1].drop(1).toInt() ?? 0]
+        }
+        let out = StringBuilder()
+        for (i, p) in parts.indexed() {
+            out.append(if i % 2 == 0 { escaped(p) } else { "\${flow.text(${expressions[p.drop(1).toInt() ?? 0]})}" })
+        }
+        return "\"${out.build()}\""
+    }
+}
+
+// Whether each way through the last lines returns, as after an `if` whose
+// every branch does.
+fun lastReturns(lines: List<String>): Bool {
+    let last = (lines.filter({ it != "" and not it.startsWith(" ") }).last ?? "").trim()
+    return last.startsWith("return")
+}
+
+// Whether `text` has the name `n`, not as a member of something else.
+internal fun speaksOf(text: String, n: String): Bool {
+    var from = 0
+    for part in text.split(n) {
+        let start = from + part.byteCount
+        let end = start + n.byteCount
+        if end > text.byteCount {
+            return false
+        }
+        let before = if start == 0 { u8(32) } else { text.byteAt(start - 1) }
+        let after = if end == text.byteCount { u8(32) } else { text.byteAt(end) }
+        if not inName(before) and before != 46 and not inName(after) {
+            return true
+        }
+        from = end
+    }
+    return false
+}
+
+fun inName(b: u8): Bool = b == 95 or b >= 48 and b <= 57 or b >= 65 and b <= 90 or b >= 97 and b <= 122 or b > 127
+
+// `text` as a text of a script, a long one line by line.
+internal fun quoted(text: String): String {
+    let lines = text.split("\n")
+    return joinedLines(lines.indexed().map({ (i, l) -> escaped(l) + (if i < lines.count - 1 { "\\n" } else { "" }) }))
+}
+
+fun joinedLines(lines: List<String>): String =
+    lines.filter({ it != "" or lines.count == 1 }).map({ "\"$it\"" }).join(" +\n    ")
+
+fun escaped(text: String): String {
+    let out = StringBuilder()
+    for c in text.chars() {
+        out.append(match c {
+            '\\' -> "\\\\"
+            '"'  -> "\\\""
+            '$'  -> "\\\$"
+            '\r' -> "\\r"
+            '\t' -> "\\t"
+            else -> if c < ' ' { "\\u{${u32(c)}}" } else { "$c" }
+        })
+    }
+    return out.build()
+}

@@ -1,0 +1,87 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Steps that are programs of their own, in Python or anything else
+// (Flow.program): JSON goes in, the last line that comes out is the result.
+
+import os
+import os.{Process, ProcessOutput, Stdio}
+
+// A program that did not end well, with what it said last.
+pub value ProgramFailed(pub message: String) : Error
+
+// Ends the program, with its group, and those who speak with it, on every
+// way out.
+class Started(p: Process, scope: TaskScope) : Closeable {
+    pub fun close() {
+        p.close()
+        scope.close()
+    }
+}
+
+// Run `command` for a step, as `Flow.program` does, and give the last line it
+// prints. `item` is the item the step is for, as JSON, or empty.
+pub fun runProgram(run: StepRun, command: List<String>, dir: String = "", env: Map<String, String> = Map(), item: String = ""): Result<String> = ran(run, command, dir, env, item)
+
+internal fun ran(run: StepRun, command: List<String>, dir: String, env: Map<String, String>, item: String = ""): Result<String> {
+    var all: Map<String, String?> = Map()
+    for (k, v) in env {
+        all[k] = v
+    }
+    all["FLOW_RUN"] = run.run
+    all["FLOW_STEP"] = run.step
+    all["FLOW_AT"] = run.at.iso()
+    all["FLOW_SINCE"] = run.since.iso()
+    all["FLOW_ATTEMPT"] = "${run.attempt}"
+    let p = os.start(command[0], command.drop(1), dir, all, stderr = Stdio.Pipe, group = true)?
+    // Speaking with a program is not stopped by a cancellation, so others
+    // do it, and this fiber waits where one stops it.
+    let scope = TaskScope()
+    let over = Channel<(Bool, String)>(capacity = 1)
+    let error = Channel<String>(capacity = 1)
+    use started = Started(p, scope)
+    let text = run.asJson(item)
+    scope.spawn {
+        // One that reads nothing closes it: not an error.
+        _ = p.stdin.write(text)
+        p.stdin.close()
+    }
+    scope.spawn { error.send(printed(p.stderr, true, run).ok() ?? "") }
+    scope.spawn {
+        over.send(match ended(p, command[0], error, run) {
+            Ok(last) -> (true, last)
+            Err(e) -> (false, e.message)
+        })
+    }
+    let (well, last) = over.receive() ?? (false, "${command[0]} was stopped")
+    return if well { Ok(last) } else { Err(ProgramFailed(last)) }
+}
+
+// Keep what a program prints, line by line, and give its last line, which is
+// kept too when `all`.
+fun printed(from: ProcessOutput, all: Bool, run: StepRun): Result<String> {
+    var last = ""
+    for l in from.lines() {
+        if l.trim() == "" {
+            continue
+        }
+        if last != "" {
+            run.log(last)
+        }
+        last = l
+    }
+    if all and last != "" {
+        run.log(last)
+    }
+    return Ok(last)
+}
+
+fun ended(p: Process, name: String, error: Channel<String>, run: StepRun): Result<String> {
+    let last = printed(p.stdout, false, run)?
+    let said = error.receive() ?? ""
+    let status = p.wait()?
+    if status != 0 {
+        return Err(ProgramFailed("$name ended with status $status${if said == "" { "" } else { ": $said" }}"))
+    }
+    return Ok(last)
+}

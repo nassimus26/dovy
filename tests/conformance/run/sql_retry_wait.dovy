@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A transaction tried again waits longer each time, also when the wait is
+// no whole number of nanoseconds.
+import sql
+import sql.{DbError, DbErrorKind}
+
+fun main() {
+    let db = sql.memory()
+    var calls = 0
+    let out: Result<Int> = db.runRetrying(Propagation.Required, false, 20, 1us, 1.5, []) {
+        calls += 1
+        if calls < 15 { Err(DbError(DbErrorKind.Conflict, "in the way")) } else { Ok(calls) }
+    }
+    print(out)
+}

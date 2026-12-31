@@ -1,0 +1,121 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a lambda in its writer's frame reads stays as long as the call it is
+// given to, though the call changes where that came from (10.4).
+enum Slot {
+    Empty
+    Full(name: String, more: List<String>)
+}
+
+value Bag<T>(items: List<T> = []) {
+    pub mut fun put(x: T) {
+        items.add(x)
+    }
+
+    pub mut fun edit(f: (T) -> T) {
+        let old = items
+        items = []
+        for x in old {
+            items.add(f(x))
+        }
+    }
+
+    pub mut fun emptied(f: (Int) -> T) {
+        let n = items.count
+        items = []
+        items.add(f(n))
+    }
+
+    pub mut fun drained(f: (T) -> T) {
+        var out: List<T> = []
+        while items.count > 1 {
+            _ = items.removeLast()
+        }
+        while not items.isEmpty {
+            let last = items.removeLast() ?? return
+            out.add(f(last))
+        }
+        items = out
+    }
+}
+
+class Box(var slots: Bag<Slot> = Bag(), var map: Map<String, List<String>> = [:], var one: Slot = Slot.Empty) {
+    pub fun fill(i: Int) {
+        slots.put(Slot.Full("the name of number $i in a long text", ["part one of $i, long enough", "b"]))
+        map["key number $i which is long"] = ["value $i which is long too"]
+        one = Slot.Full("the only name $i, long enough", ["more of $i, long enough"])
+    }
+
+    pub fun viaMatch() {
+        match one {
+            Full(name, more) -> change {
+                one = Slot.Empty
+                print(name + more[0])
+            }
+            Empty -> {}
+        }
+        fill(9)
+        match one {
+            Full(name, more) -> {
+                one = Slot.Empty
+                change { print(name + more[0]) }
+            }
+            Empty -> {}
+        }
+    }
+
+    pub fun viaList() {
+        match slots.items[0] {
+            Full(name, more) -> slots.emptied { n -> Slot.Full(name + "!$n", more) }
+            Empty -> {}
+        }
+        print(slots)
+        fill(3)
+        match slots.items[1] {
+            Full(name, _) -> slots.drained { s -> Slot.Full(name + "$s", [name]) }
+            Empty -> {}
+        }
+        print(slots)
+    }
+
+    pub fun viaMap() {
+        for (k, v) in map {
+            map.update(k) { old -> [k, v[0]] }
+        }
+        print(map)
+    }
+
+    fun change(f: () -> Unit) {
+        slots = Bag()
+        f()
+    }
+}
+
+fun main() {
+    let b = Box()
+    for i in 0..<3 {
+        b.fill(i)
+    }
+    b.viaMatch()
+    b.fill(5)
+    b.viaList()
+    b.viaMap()
+    var xs: Bag<String> = Bag(["a long text to be read later", "another long text, later"])
+    for x in xs.items {
+        xs.edit { it -> it + x }
+    }
+    print(xs)
+    for x in xs.items {
+        xs.emptied { n -> x + "$n" }
+    }
+    print(xs)
+    var bag = Bag([("a pair with a long text", ["and a list with one"])])
+    let (s, l) = bag.items[0]
+    bag.emptied { n -> (s + "$n", l) }
+    print(bag)
+    match bag.items[0] {
+        (t, m) -> bag.emptied { n -> (t + "$n", m) }
+    }
+    print(bag)
+}

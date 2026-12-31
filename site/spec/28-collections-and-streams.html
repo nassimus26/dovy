@@ -125,6 +125,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
 <li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
@@ -245,7 +246,7 @@
 <tr><td><code>Array&lt;T, N&gt;</code></td><td>Fixed-size inline array</td><td>O(1)</td><td>Not resizable</td><td>Index</td></tr>
 <tr><td><code>SmallList&lt;T, N&gt;</code></td><td>Up to <code>N</code> elements inline, then a heap array</td><td>O(1)</td><td>As <code>List</code></td><td>Index</td></tr>
 <tr><td><code>Deque&lt;T&gt;</code></td><td>Ring buffer</td><td>O(1)</td><td>Both ends O(1) am.; elsewhere O(n)</td><td>Index</td></tr>
-<tr><td><code>Map&lt;K, V&gt;</code></td><td>Dense entry array plus an open-addressing index probed with SIMD</td><td>O(1) avg.</td><td>O(1) avg.; removal leaves a hole that compaction reclaims, O(1) am.</td><td>Insertion</td></tr>
+<tr><td><code>Map&lt;K, V&gt;</code></td><td>Dense entry array plus an open-addressing index</td><td>O(1) avg.</td><td>O(1) avg.; removal leaves a hole that compaction reclaims, O(1) am.</td><td>Insertion</td></tr>
 <tr><td><code>Set&lt;T&gt;</code></td><td>As <code>Map</code> without values</td><td>O(1) avg.</td><td>O(1) avg.</td><td>Insertion</td></tr>
 <tr><td><code>SortedMap&lt;K, V&gt;</code>, <code>SortedSet&lt;T&gt;</code></td><td>B-tree</td><td>O(log n)</td><td>O(log n)</td><td>Key order; range queries in O(log n + k)</td></tr>
 <tr><td><code>PriorityQueue&lt;T&gt;</code></td><td>Binary heap, ordered by <code>Ord</code> or by a key</td><td>Top O(1)</td><td>Push and pop O(log n)</td><td>Unspecified</td></tr>
@@ -274,6 +275,11 @@
 <p><code>RecencyMap</code> is the access-ordered <code>LinkedHashMap</code>, and with <code>capacity</code> it is an LRU cache with no subclass to write.</p>
 </details></li>
 <li><strong>Equality ignores order.</strong> Two maps are equal when they hold the same keys with equal values, and two sets when they hold the same elements, whatever order they were filled in: <code>["x": 1, "y": 2] == ["y": 2, "x": 1]</code>. Order is what iteration gives, not part of the value compared.</li>
+<li><strong>What the index holds.</strong> A slot of the index of a <code>Map</code> or <code>Set</code> is 8 bytes: the entry's position and 30 bits of its key's hash.<details class="more"><summary>Read more</summary>
+<p>When the keys are whole numbers (<code>Int</code>, <code>i32</code>, <code>u32</code>, <code>u64</code>, <code>u8</code>) it is 4 bytes, where the position takes the bits that the index's size asks for and the hash the others, and the index grows to four times its size at once.</p>
+<p>The key is compared with the entry only when the hash's bits agree. A map whose keys are <code>0, 1, 2</code> and on, in that order, has no index until another key comes.</p>
+<p>The random multiplier of a process is picked among those that lay such keys evenly over a table, whatever its size.</p>
+</details></li>
 <li><strong>Removal from a <code>Map</code> or <code>Set</code>.</strong> A removed entry leaves a hole in the entry array, which iteration skips.<details class="more"><summary>Read more</summary>
 <p>The holes are reclaimed all at once, in O(n), when fewer than half of the entries held are live, or when the index is three quarters full at an insertion, so a map never holds more than twice its live entries plus eight, and removal and insertion stay O(1) amortized.</p>
 <p>A map used as a queue of pending work, filled and emptied without end, therefore stays the size of what it holds.</p>
@@ -300,7 +306,7 @@
 <li><strong>Hashing.</strong> <code>Hash</code> is derived by <code>@Derive</code> or <code>@Data</code>. The default hasher is fast and keyed with a random seed per process, so maps resist hash-flooding attacks from untrusted keys.<details class="more"><summary>Read more</summary>
 <p>A program built for a microcontroller has no source of random numbers, so its seed is the same at each start and its maps do not have this protection (<a href="23-targets-and-execution.html#238-embedded-and-freestanding-programs">23.8</a>). <code>Map(hasher = h)</code> accepts another <code>Hasher</code>.</p>
 </details></li>
-<li><strong>Capacity.</strong> <code>List(capacity = n)</code>, <code>Map(capacity = n)</code>, <code>reserve(n)</code> and <code>shrinkToFit()</code> control allocation where the size is known.</li>
+<li><strong>Capacity.</strong> <code>List.withCapacity(n)</code>, <code>Map.withCapacity(n)</code> and <code>Set.withCapacity(n)</code> make an empty collection with room for <code>n</code>, and <code>reserve(n)</code> makes room for <code>n</code> more, where the size is known: adding that many allocates nothing, and a map builds its index once.</li>
 <li><strong>Building and converting.</strong> A type has one constructor (4.2), so the other ways to build one are named…<details class="more"><summary>Read more</summary>
 <p>…<code>List.generate(n) { i -&gt; ... }</code> makes <code>n</code> elements in order, <code>Set.of(list)</code> and <code>list.toSet()</code> keep the distinct elements in the order they first appear, and <code>set.toList()</code> gives them back in insertion order.</p>
 </details></li>

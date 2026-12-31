@@ -1627,7 +1627,6 @@ const PRODUCTS: &[Product] = &[
             (
                 "Guides",
                 &[
-                    "jobs",
                     "queues-expiry-counters",
                     "reactive",
                     "history",
@@ -1655,7 +1654,7 @@ const PRODUCTS: &[Product] = &[
         groups: &[
             ("Start here", &["overview", "getting-started"]),
             ("Concepts", &["data-types", "expiry-and-eviction", "transactions-and-scripts"]),
-            ("Guides", &["clusters", "persistence", "caching-in-services", "jobs"]),
+            ("Guides", &["clusters", "persistence", "caching-in-services"]),
             ("Reference", &["commands", "api-reference", "status"]),
         ],
     },
@@ -1713,6 +1712,20 @@ const PRODUCTS: &[Product] = &[
             ("Start here", &["overview", "getting-started"]),
             ("Concepts", &["components-and-state", "focus-and-keyboard", "layout", "styling-and-animation"]),
             ("Guides", &["coming-from-flutter", "rendering", "platforms", "the-web", "testing-and-tools"]),
+            ("Reference", &["api-reference", "status"]),
+        ],
+    },
+    Product {
+        slug: "dovy-flow",
+        dir: "packages/flow/docs",
+        name: "Dovy-Flow",
+        tagline: "Background jobs, and flows of steps that wait for each other, on any number of machines, with a history and web pages.",
+        intro: "Dovy-Flow runs the work a program wants done later or regularly. A job is one function; a flow is \
+                a graph of steps with a schedule and a history. What fails, or dies with its machine, runs again. It runs on several \
+                machines, none of which all the others need, or inside one small program.",
+        groups: &[
+            ("Start here", &["overview", "getting-started"]),
+            ("Guides", &["flows", "service", "web", "studio", "jobs", "on-dovy-cache"]),
             ("Reference", &["api-reference", "status"]),
         ],
     },
@@ -1959,8 +1972,8 @@ const SECTION_PAGES: &[SectionPage] = &[
         source: "ecosystem.html",
         id: "flow",
         title: "Dovy-Flow: workflows and background jobs for Dovy programs",
-        description: "Dovy-Flow runs workflows written in Dovy: steps that wait for each other, schedules, events, retries, past dates, approvals, a history and screens to follow them, kept in PostgreSQL, MySQL, SQLite or Dovy-DB, on any number of machines. Not released yet.",
-        product: None,
+        description: "Dovy-Flow runs workflows and background jobs written in Dovy: steps that wait for each other, schedules, retries, past dates, a history and web pages, kept in PostgreSQL, MySQL, SQLite or Dovy-DB, on any number of machines.",
+        product: Some("dovy-flow"),
     },
     SectionPage {
         file: "cross-platform.html",

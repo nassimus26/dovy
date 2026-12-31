@@ -353,33 +353,35 @@ pub value ProcessOutput(internal handle: Int, internal which: Int, internal prog
 
 // The lines of a stream: what was read past the last line given.
 class LineReader(from: ProcessOutput) {
+    // `pending` from byte `start` on.
     var pending = ""
+    var start = 0
     var atEnd = false
 
     internal fun next(): Result<String?, IoError> {
-        var searched = 0
+        var searched = start
         while true {
             let at = pending.__find("\n", searched)
             if at >= 0 {
-                let end = if at > 0 and pending.__byte(at - 1) == 13 { at - 1 } else { at }
-                let line = pending.__slice(0, end)
-                pending = pending.__slice(at + 1, pending.byteCount)
+                let end = if at > start and pending.__byte(at - 1) == 13 { at - 1 } else { at }
+                let line = pending.__slice(start, end)
+                start = at + 1
                 return Ok(line)
             }
+            // What is left has no line ending: it is all that is kept.
+            let left = pending.__slice(start, pending.byteCount)
+            pending = left
+            start = 0
             if atEnd {
-                if pending == "" {
-                    return Ok(null)
-                }
-                let line = pending
                 pending = ""
-                return Ok(line)
+                return Ok(if left == "" { null } else { left })
             }
-            searched = pending.byteCount
+            searched = left.byteCount
             let chunk = from.read()?
             if chunk == "" {
                 atEnd = true
             } else {
-                pending = pending + chunk
+                pending = left + chunk
             }
         }
         return Ok(null)

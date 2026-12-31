@@ -35,6 +35,7 @@ SLOTS = {
     "Python": ("#6a4ce2", "#9887ef"),
     "Zig": ("#3d5a80", "#7d9cc4"),
     "Mk": ("#8b1e3f", "#d0597e"),
+    "Blood": ("#c2182b", "#ef5a63"),
 }
 # A language written for fewer programs than this share of the run is
 # left out of the means: one program is not an average.
@@ -190,7 +191,7 @@ def overall(data, key, title, subtitle, faster, slower):
 def by_benchmark(data):
     benches = [b for b in data["benchmarks"]]
     width, left, right = 760, 200, 64
-    top = 110
+    top = 128
     bar_h, gap, group_gap = 10, 3, 16
     langs = [l for l in CLOSE if any(r["language"] == l for b in benches for r in b["results"])]
     ratios = []
@@ -208,12 +209,14 @@ def by_benchmark(data):
     axis = Axis(min(flat), max(flat), left, width - right)
     grid, base = axis_layer(axis, top - 2, bottom, "faster than Dovy", "slower than Dovy", top_ticks=True)
     body = [grid]
-    # Legend: one row above the plot, in slot order.
-    lx = 20
+    # Legend: rows above the plot, in slot order.
+    lx, ly = 20, 78
     for lang in langs:
-        body.append(f'<rect class="s-{css_key(lang)}" x="{lx}" y="78" width="10" height="10" rx="2"/>')
         label = f'{lang} ({data["versions"][lang]["version"]})'
-        body.append(f'<text class="sub" x="{lx + 15}" y="87">{esc(label)}</text>')
+        if lx + 15 + 7 * len(label) > width:
+            lx, ly = 20, ly + 18
+        body.append(f'<rect class="s-{css_key(lang)}" x="{lx}" y="{ly}" width="10" height="10" rx="2"/>')
+        body.append(f'<text class="sub" x="{lx + 15}" y="{ly + 9}">{esc(label)}</text>')
         lx += 22 + 7 * len(label)
     for i, (b, row) in enumerate(zip(benches, ratios)):
         gy = top + i * (group_h + group_gap)

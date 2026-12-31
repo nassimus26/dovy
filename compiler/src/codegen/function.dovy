@@ -6,7 +6,7 @@
 // (LLVM promotes the scalars to registers), every check MIR asks for, and
 // each failure passed to the handler MIR names or out of the function.
 
-import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, Loc, MTy, Num, Operand, Place, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, VTABLE_HEADER_WORDS, PROVED, localPlace, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
+import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, VTABLE_HEADER_WORDS, PROVED, localPlace, hexOf, textOf, textOfHex, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
 
 // A value: its text and its LLVM type.
 internal value V(pub text: String, pub ty: String)
@@ -16,6 +16,41 @@ internal value V(pub text: String, pub ty: String)
 const HASH_KEYS = "dovy_rt_hash_keys"
 
 const INT_MIN = -9223372036854775807 - 1
+
+// Which pointer locals of `func` hold an address computed once from a list
+// and an index, or are parameters with the address of the caller's value.
+// A number read or written through one, past the head of the list, is never
+// a list's count of users, length or room, nor a variable that holds a
+// list, so a store to it leaves those in registers.
+fun intoValues(func: Function): List<Bool> {
+    var out: List<Bool> = []
+    var seen: List<Bool> = []
+    for _ in func.locals {
+        out.add(false)
+        seen.add(false)
+    }
+    for p in func.params {
+        seen[p] = true
+    }
+    for b in func.blocks {
+        for s in b.stmts {
+            let (dst, address) = match s.kind {
+                Stmt.Assign(d, Rvalue.Offset(_, _, _)) -> (d, true)
+                Stmt.Assign(d, _)                      -> (d, false)
+                Stmt.Copy(d, _)                        -> (d, false)
+                Stmt.Call(d, _, _)                     -> (d ?? continue, false)
+            }
+            if not dst.deref {
+                out[dst.local] = address and not seen[dst.local]
+                seen[dst.local] = true
+            }
+        }
+    }
+    for b in func.byRef {
+        out[b.local] = true
+    }
+    return out
+}
 
 // Which `Int` locals of `func` are never negative: every value they are
 // given is a constant that is not negative, a list's count, another such
@@ -189,7 +224,7 @@ internal fun intMax(bits: Int, signed: Bool): Int = if signed then (if bits >= 6
 // The largest value of an integer type, as LLVM text.
 fun showMax(bits: Int, signed: Bool): String = if not signed and bits >= 64 then showUnsigned(-1) else "${intMax(bits, signed)}"
 
-internal fun runFunction(m: Module, func: Function, index: Int): Result<Unit, String> {
+internal fun runFunction(m: Module, func: Function, index: Int, form: Form): Result<Unit, String> {
     let held = m.holds(index) or m.copies(func, index)
     let sp = if held then m.subprogram(func) else 0
     let dbg = if held then m.loc(sp, func.loc.line, func.loc.col) else 0
@@ -197,17 +232,17 @@ internal fun runFunction(m: Module, func: Function, index: Int): Result<Unit, St
         Ok(p)  -> p
         Err(e) -> return Err(e)
     }
-    var g = FnGen(m, func, index, sp, dbg, made, nonNegative(func))
+    var g = FnGen(m, func, index, sp, dbg, made, nonNegative(func), form)
     g.prepare()
     match g.body() {
         Ok(_)  -> {}
         Err(e) -> return Err(e)
     }
-    m.code.append(g.out.build())
+    m.code.append(g.text())
     return Ok(())
 }
 
-class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan: Plan?, nonNeg: List<Bool>) {
+class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan: Plan?, nonNeg: List<Bool>, form: Form) {
     pub var out = StringBuilder()
     var next: Int = 0
     // The handler of failures the statement being generated raises.
@@ -219,12 +254,73 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     // Each way out of a function returning a `{ ptr, T }` pair: the block,
     // the failure (or null) and the result, joined in one exit block.
     var exits: List<(String, String, String)> = []
+    // While a call that no function known here answers is written: what it
+    // is given in memory, and its result, are copies in slots of their own.
+    var apart: Bool = false
+    // The locals nothing else changes.
+    var own: List<Bool> = ownLocals(func)
+    // Those slots, and where they go in `out`: after the locals'.
+    var spare: List<String> = []
+    var slotsEnd: Int = 0
+    // Whether the counts of the block being generated are calls, not
+    // written in place (`seldom`).
+    var countsCalled: Bool = false
+    // Pointers into a value that lies in a list, and the parameters that
+    // are the address of the caller's value.
+    let inValues: List<Bool> = intoValues(func)
+    var byRef: Set<Int> = Set()
     // The function's maps, by local.
     var fields: Map<Int, Bool> = Map()
     var fieldAt: Map<Int, Int> = Map()
     var lists: Set<Int> = Set()
     var ranges: Map<Int, (Int, Int)> = Map()
     var vcalls: Map<Int, Int> = Map()
+
+    // The parameters that the function reads where the caller has them.
+    fun inPlaceParams(): List<Int> {
+        let read = readInPlace(func)
+        if not read.isEmpty or index >= m.lent.count {
+            return read
+        }
+        var out: List<Int> = []
+        for (i, lent) in m.lent[index].indexed() {
+            if lent {
+                out.add(func.params[i])
+            }
+        }
+        if out.any({ isShort(it) }) {
+            let read = looped(func)
+            out = out.filter { not isShort(it) or not read[it] }
+        }
+        return out
+    }
+
+    fun isShort(p: Int): Bool = match func.locals[p] {
+        MTy.Agg(l) -> {
+            let layout = m.program.layouts[l]
+            layout.size <= SHORT_VALUE and layout.refs.isEmpty
+        }
+        else       -> false
+    }
+
+    // The parameters as the function is defined with them: what it reads
+    // where the caller has it, nothing changes meanwhile.
+    fun paramText(params: List<String>): List<String> {
+        var out = params
+        if index >= m.lent.count or not readInPlace(func).isEmpty {
+            return out
+        }
+        let r = func.ret
+        let first = if r != null and isAgg(r) then 1 else 0
+        for (i, lent) in m.lent[index].indexed() {
+            if lent {
+                let size = max(m.program.sizeOf(func.locals[func.params[i]]), 1)
+                let name = params[first + i]
+                out[first + i] = "ptr noalias readonly dereferenceable($size)${name.__slice(3, name.byteCount)}"
+            }
+        }
+        return out
+    }
 
     pub fun prepare() {
         for x in func.fields {
@@ -236,12 +332,38 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         for l in func.listBlocks {
             lists.add(l)
         }
+        for b in func.byRef {
+            byRef.add(b.local)
+        }
         for r in func.elemRanges {
             ranges[r.local] = (r.low, r.high)
         }
         for x in func.vcalls {
             vcalls[x.local] = x.number
         }
+    }
+
+    // What was written, with the slots found on the way.
+    pub fun text(): String {
+        let all = out.build()
+        if spare.isEmpty {
+            return all
+        }
+        var made = StringBuilder()
+        made.append(all.__slice(0, slotsEnd))
+        for s in spare {
+            made.append("  $s\n")
+        }
+        made.append(all.__slice(slotsEnd, all.byteCount))
+        return made.build()
+    }
+
+    // A slot of its own for a value of type `t`.
+    fun spareSlot(t: MTy): String {
+        let name = "%apart${spare.count}"
+        let size = m.program.sizeOf(t)
+        spare.add("$name = alloca [${if size < 1 then 1 else size} x i8], align 8")
+        return name
     }
 
     fun tmp(): String {
@@ -307,36 +429,65 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     // gets. None when the function is not it or has not the shape
     // expected.
     fun dotAccumulate(linkage: String, retText: String): String? {
-        if not func.dotAccumulate or func.abi != Abi.Dovy or cPlan != null {
-            return null
-        }
-        if func.params.count != 3 {
-            return null
-        }
-        let bytes = aggSize(func.locals[func.params[0]])
-        let r = func.ret
-        if bytes < 0 or aggSize(func.locals[func.params[1]]) != bytes or aggSize(func.locals[func.params[2]]) != bytes or r == null or aggSize(r) != bytes or retText != "ptr" or (bytes & (bytes - 1)) != 0 or bytes < 4 or bytes > 256 {
+        let bytes = if cPlan == null and retText == "ptr" then m.dotBytes(func) else -1
+        if bytes < 0 {
             return null
         }
         let n = bytes / 4
         let x86 = m.triple.startsWith("x86_64")
         let arm = m.triple.startsWith("aarch64") or m.triple.startsWith("arm64")
         let features = m.dot
-        let way = if x86 and ((n == 16 and features.vnni512) or ((n == 4 or n == 8) and features.vnni256)) then Way.Vnni else if arm and features.sdot and n >= 4 then Way.Sdot else Way.Any
+        let way = if x86 and ((n == 16 and features.vnni512) or ((n == 4 or n == 8) and features.vnni256)) {
+            Way.Vnni
+        } else if arm and features.sdot and n >= 4 {
+            Way.Sdot
+        } else if x86 and features.avx2 and n >= 8 {
+            Way.Pairs32
+        } else if x86 and n >= 4 {
+            Way.Pairs16
+        } else {
+            Way.Any
+        }
         var lanes = bytesOfHex(func.symbol)
         for b in bytesOfText(".lanes") {
             lanes.add(b)
         }
         let body = symBytes(lanes)
-        let made = wrapper(symHex(func.symbol), body, linkage, n, way, m.likely)
-        for (name, line) in made.1 {
-            m.declare(name, line)
+        var forms = [(symHex(func.symbol), 0, way)]
+        if m.dotWide(func) {
+            forms.add((formName("wide"), 11, Way.Pairs32))
         }
-        out.append(made.0)
+        for (symbol, attrs, how) in forms {
+            let own = m.subprogram(func)
+            let at = ", !dbg !${m.loc(own, func.loc.line, func.loc.col)}"
+            let made = wrapper(symbol, "#$attrs !dbg !$own", body, at, linkage, n, how, m.likely)
+            for (name, line) in made.1 {
+                m.declare(name, line)
+            }
+            out.append(made.0)
+        }
         return body
     }
 
-    fun aggSize(t: MTy): Int = if isAgg(t) then m.program.sizeOf(t) else -1
+    // The name of one of the two codes of a function compiled twice.
+    fun formName(form: String): String = nameWith(form, func)
+
+    fun nameWith(form: String, of: Function): String {
+        var name = bytesOfHex(of.symbol)
+        name.addAll(bytesOfText(".$form"))
+        return symBytes(name)
+    }
+
+    // The function under the name of one compiled twice: it goes on to the
+    // code for this processor, and leaves no frame in a stack trace.
+    fun choose(linkage: String, retText: String, given: String) {
+        m.declare(WIDE_FLAG, "@$WIDE_FLAG = external global i32")
+        out.append("define $linkage$retText ${symHex(func.symbol)}($given) #0 {\nentry:\n  %has = load i32, ptr @$WIDE_FLAG, align 4\n  %is = icmp ne i32 %has, 0\n  br i1 %is, label %wide, label %base\n")
+        for form in ["wide", "base"] {
+            out.append("$form:\n  %r.$form = musttail call $retText ${formName(form)}($given)\n  ret $retText %r.$form\n")
+        }
+        out.append("}\n\n")
+    }
 
     pub fun body(): Result<Unit, String> {
         let export = m.isExport(index)
@@ -390,24 +541,41 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         if not held {
             // Another part of the build compiles it.
             out.append("declare $retText ${symHex(func.symbol)}(${joined(params, ", ")}) #0\n\n")
+            if m.dotWide(func) {
+                out.append("declare $retText ${formName("wide")}(${joined(params, ", ")}) #11\n\n")
+            }
             return Ok(())
         }
         // A function the backend computes its own way keeps its body under
-        // another name, for the cases its own way leaves to it.
+        // another name, for the cases its own way leaves to it. Such names
+        // are linked as the function's own is: the trace table is an object
+        // of its own (split.dovy `joinedTable`), which can name no local
+        // symbol, and a part with one would be compiled a second time.
         let ownWay = dotAccumulate(linkage, retText)
-        let symbol = ownWay ?? symHex(func.symbol)
-        let link = if ownWay == null then linkage else if m.quick then "hidden " else "internal "
-        let attr = if ownWay != null then 6 else match func.inline {
-            Inline.Default | Inline.Lambda -> 0
-            Inline.Always  -> 4
-            Inline.Never   -> 5
-            Inline.Cold    -> 6
+        let symbol = ownWay ?? match form {
+            Form.Only -> symHex(func.symbol)
+            Form.Base -> formName("base")
+            Form.Wide -> formName("wide")
         }
-        out.append("define $link$retText $symbol(${joined(params, ", ")}) #$attr !dbg !$sp {\n")
+        if form == Form.Base {
+            choose(linkage, retText, joined(params, ", "))
+        }
+        let attr = if ownWay != null then 6 else if form == Form.Base then 5 else if form == Form.Wide then 10 else match func.inline {
+            Inline.Default | Inline.Lambda -> 0
+            Inline.Always                  -> 4
+            Inline.Never                   -> 5
+            Inline.Cold                    -> 6
+        }
+        out.append("define $linkage$retText $symbol(${joined(paramText(params), ", ")}) #$attr !dbg !$sp {\n")
         start("entry")
         let program = m.program
+        let inPlace = if cPlan == null { inPlaceParams() } else { [] }
         var i = 0
         while i < func.locals.count {
+            if inPlace.contains(i) {
+                i += 1
+                continue
+            }
             let t = func.locals[i]
             var size = program.sizeOf(t)
             if size < 1 {
@@ -427,6 +595,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             }
             i += 1
         }
+        slotsEnd = out.byteCount
         // Deep enough to leave room under this frame (chapter 9.6)? The
         // stack's size is a power of two and so is where it starts, so
         // the low bits of an address in it are the bytes left under it.
@@ -520,7 +689,9 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
                 at += 1
                 let t = func.locals[p]
                 let dst = local(p)
-                if isAgg(t) {
+                if inPlace.contains(p) {
+                    emit("$dst = getelementptr i8, ptr ${v.text}, i64 0")
+                } else if isAgg(t) {
                     copy(dst, v.text, t)
                 } else {
                     emit("store ${v.ty} ${v.text}, ptr $dst")
@@ -528,10 +699,12 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             }
         }
         termLine("br label %b0")
+        let rarely = seldom(func, m.program.entry == index)
         i = 0
         while i < func.blocks.count {
             let block = func.blocks[i]
             start("b$i")
+            countsCalled = rarely[i]
             for s in block.stmts {
                 setLoc(s.loc)
                 unwind = s.unwind
@@ -615,6 +788,10 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         emit("store $t ${v.text}, ptr $at$align$tag")
     }
 
+    // Whether an access at `offset` from what `l` holds is inside a value
+    // (`intoValues`): past the head of the list, for an element.
+    fun insideValue(l: Int, offset: Int): Bool = inValues[l] and (byRef.contains(l) or offset >= LIST_ELEMS)
+
     // The alias tag of an access to a class field: `let` and `var` fields
     // never overlap. The parts of a list have tags of their own. Every
     // other access carries no tag.
@@ -628,7 +805,8 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             if p.offset == LIST_LEN and isI64(p.ty) and lists.contains(p.local) {
                 return ", !tbaa !${m.lengthTag}"
             }
-            if p.offset == LIST_ELEMS and not isPtr(p.ty) and not isAgg(p.ty) and not isVec(p.ty) {
+            let inside = p.offset == LIST_ELEMS or insideValue(p.local, p.offset)
+            if inside and not isPtr(p.ty) and not isAgg(p.ty) {
                 return ", !tbaa !${m.numberTag}"
             }
             return ""
@@ -670,6 +848,23 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         if size > 0 {
             emit("call void @llvm.memmove.p0.p0.i64(ptr $dst, ptr $src, i64 $size, i1 false)")
         }
+    }
+
+    // `copy` of a result to where the caller asked for it. One of two
+    // words, such as a `String`, is stored whole: a caller that loads it
+    // whole would wait until two stores of a word have left the store
+    // buffer.
+    fun give(dst: String, src: String, t: MTy) {
+        if m.program.sizeOf(t) != 16 {
+            copy(dst, src, t)
+            return
+        }
+        let first = ins("load i64, ptr $src, align 8")
+        let next = ins("getelementptr inbounds i8, ptr $src, i64 8")
+        let second = ins("load i64, ptr $next, align 8")
+        let half = ins("insertelement <2 x i64> poison, i64 $first, i32 0")
+        let whole = ins("insertelement <2 x i64> $half, i64 $second, i32 1")
+        emit("store <2 x i64> $whole, ptr $dst, align 8")
     }
 
     // A stack slot for a C struct, at least 16 bytes and a multiple of 8.
@@ -916,7 +1111,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     fun devirtualize(slot: Place, dest: Place?, args: List<Operand>): Bool {
         let p = m.program
         if not slot.deref {
-            return false
+            return knownValues(slot, dest, args)
         }
         let key = vcalls.get(slot.local)
         if key == null {
@@ -966,6 +1161,51 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         return true
     }
 
+    // A call through a function value, when the program makes at most a few
+    // values of such a function: each is compared and called directly, as
+    // `devirtualize` does, so that the order given to a queue, or what a
+    // callback does, is compiled into the loop that calls it.
+    fun knownValues(slot: Place, dest: Place?, args: List<Operand>): Bool {
+        var takes: List<MTy> = []
+        for a in args {
+            takes.add(match a {
+                Operand.Copy(place) -> place.ty
+                Operand.Addr(place) -> place.ty
+                Operand.Const(c)    -> match c {
+                    Const.Int(_, t) -> t
+                    Const.F32(_)    -> MTy.F32
+                    Const.F64(_)    -> MTy.F64
+                    else            -> MTy.Ptr
+                }
+            })
+        }
+        let targets = m.values.get(signature(takes, if dest != null then dest.ty else null)) ?? return false
+        if targets.count > 2 {
+            return false
+        }
+        let address = load(slot).text
+        let join = label()
+        for f in targets {
+            let direct = label()
+            let nextLabel = label()
+            let same = ins("icmp eq ptr $address, ${symHex(m.program.functions[f].symbol)}")
+            termLine("br i1 $same, label %$direct, label %$nextLabel, !prof !${m.likely}")
+            start(direct)
+            dovyCall(Callee.Func(f), dest, args)
+            termLine("br label %$join")
+            start(nextLabel)
+        }
+        // An argument in memory is given as a copy here: its own address
+        // then goes only to the functions above, and once they are inlined
+        // it stays in registers.
+        apart = true
+        dovyCall(Callee.Indirect(slot), dest, args)
+        apart = false
+        termLine("br label %$join")
+        start(join)
+        return true
+    }
+
     fun dovyCall(callee: Callee, dest: Place?, args: List<Operand>) {
         let p = m.program
         var target = ""
@@ -978,7 +1218,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
                 for l in c.params {
                     ps.add(ty(c.locals[l]))
                 }
-                target = symHex(c.symbol)
+                target = if form == Form.Wide and m.dotWide(c) then nameWith("wide", c) else symHex(c.symbol)
                 params = ps
                 ret = c.ret
             }
@@ -990,13 +1230,53 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         }
         let retTy = ret
         var values: List<String> = []
+        var given = ""
+        var made = ""
         if retTy != null and isAgg(retTy) {
-            let d = addr(dest ?? fail("an aggregate result has a destination"))
+            var d = addr(dest ?? fail("an aggregate result has a destination"))
+            if apart {
+                given = d
+                made = spareSlot(retTy)
+                d = made
+            }
             values.add("ptr $d")
         }
         var vals: List<V> = []
         for a in args {
             vals.add(operand(a))
+        }
+        if apart {
+            for k in 0..<args.count {
+                match args[k] {
+                    Operand.Addr(place) -> {
+                        let slot = spareSlot(place.ty)
+                        copy(slot, vals[k].text, place.ty)
+                        vals[k] = V(slot, "ptr")
+                    }
+                    else                -> {}
+                }
+            }
+        }
+        match callee {
+            // The function reads it where it is, so there it stays.
+            Callee.Func(f) -> {
+                if not apart and f < m.lent.count and readInPlace(p.functions[f]).isEmpty {
+                    for (k, lent) in m.lent[f].indexed() {
+                        if not lent or k >= args.count or still(p, own, f, dest, args, k) {
+                            continue
+                        }
+                        match args[k] {
+                            Operand.Addr(place) -> {
+                                let slot = spareSlot(place.ty)
+                                copy(slot, vals[k].text, place.ty)
+                                vals[k] = V(slot, "ptr")
+                            }
+                            else                -> {}
+                        }
+                    }
+                }
+            }
+            else           -> {}
         }
         var i = 0
         while i < vals.count {
@@ -1019,6 +1299,9 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             }
         } else {
             checkFailure(r)
+            if made != "" and retTy != null {
+                copy(given, made, retTy)
+            }
         }
     }
 
@@ -1089,6 +1372,16 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         let sr = sig.ret
         let r: String? = if sr != null then ty(sr) else null
         m.runtime(symbol, ps, r, false)
+        if symbol == "dovy_rt_read_bytes" or symbol == "dovy_rt_add_bytes" {
+            let callee = m.numberBytes(symbol)
+            if dest != null {
+                let v = ins("call i64 $callee($text)")
+                store(dest, V(v, "i64"))
+            } else {
+                emit("call void $callee($text)")
+            }
+            return
+        }
         if symbol == "dovy_rt_hash_mix" {
             // `dovy_rt_hash_mix`, inline: it runs once per hashed field,
             // in every map lookup.
@@ -1152,12 +1445,21 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             }
             return
         }
-        let helper = m.counting(symbol) ?? m.reserving(symbol)
+        // A list known as one, and inside the prelude's lists the elements,
+        // often lists and strings themselves, are counted with the test of
+        // the runtime's flag; elsewhere mostly objects are (`countingAs`).
+        let aList = args.count > 0 and (match args[0] {
+            Operand.Copy(at) -> not at.deref and at.offset == 0 and lists.contains(at.local)
+            else -> false
+        })
+        let own = (symbol == "dovy_rt_retain" or symbol == "dovy_rt_release" or symbol == "dovy_rt_release_into") and not aList and not ofList(textOfHex(func.symbol))
+        let counted = if countsCalled and counts(symbol) then null else m.countingAs(symbol, own)
+        let helper = counted ?? m.reserving(symbol) ?? m.appending(symbol)
         if helper != null {
             emit("call void $helper($text)")
             return
         }
-        let call = "call ${r ?? "void"} ${sym(symbol)}($text)"
+        let call = "call ${r ?? "void"} ${m.inBytes(symbol) ?? sym(symbol)}($text)"
         if r != null and dest != null {
             let v = ins(call)
             store(dest, V(v, r))
@@ -1286,7 +1588,12 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
                 target = symHex(c.symbol)
             }
         }
-        let call = "call $fnTy $target(${joined(values, ", ")})"
+        let cCall = if func.abi == Abi.Dovy and not c.symbol.startsWith(hexOf("dovyrs_leaf_")) {
+            mathCall(plainOfHex(c.symbol))
+        } else {
+            ""
+        }
+        let call = "call $fnTy $target(${joined(values, ", ")})$cCall"
         if retTy == "void" {
             emit(call)
             return Ok(())
@@ -1739,7 +2046,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             if r != null and rl != null {
                 if isAgg(r) {
                     let dst = sret ?? fail("a hidden result parameter")
-                    copy(dst, local(rl), r)
+                    give(dst, local(rl), r)
                     termLine("ret ptr null")
                 } else {
                     let v = coerce(load(localPlace(rl, r)), ty(r))
@@ -1763,6 +2070,62 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             termLine("ret void")
         }
     }
+}
+
+// The functions `program` makes values of, by signature: what a call
+// through a function value can reach, but for those that other code made.
+internal fun functionValues(program: Program): Map<String, List<Int>> {
+    var out: Map<String, List<Int>> = [:]
+    var seen = Set<Int>()
+    for f in program.functions {
+        for b in f.blocks {
+            for s in b.stmts {
+                let made = valueMade(s.kind)
+                if made < 0 or program.functions[made].abi != Abi.Dovy or not seen.add(made) {
+                    continue
+                }
+                let g = program.functions[made]
+                var takes: List<MTy> = []
+                for p in g.params {
+                    takes.add(g.locals[p])
+                }
+                let key = signature(takes, g.ret)
+                var same = out.get(key) ?? []
+                same.add(made)
+                out[key] = same
+            }
+        }
+    }
+    return out
+}
+
+// The function whose address `s` takes, or -1.
+fun valueMade(s: Stmt): Int = match s {
+    Stmt.Assign(_, value) -> match value {
+        Rvalue.Use(o) -> match o {
+            Operand.Const(c) -> match c {
+                Const.FuncAddr(f) -> f
+                else              -> -1
+            }
+            else             -> -1
+        }
+        else          -> -1
+    }
+    else                  -> -1
+}
+
+// What a function takes and gives, as text.
+fun signature(takes: List<MTy>, gives: MTy?): String {
+    var out = StringBuilder()
+    for t in takes {
+        out.append(showMTy(t))
+        out.append(" ")
+    }
+    out.append("-> ")
+    if gives != null {
+        out.append(showMTy(gives))
+    }
+    return out.build()
 }
 
 fun sameRet(a: MTy?, b: MTy?): Bool {
@@ -1796,4 +2159,49 @@ internal fun trapCode(kind: TrapKind): Int = match kind {
     TrapKind.Requirement      -> 6
     TrapKind.Assertion        -> 7
     TrapKind.IndexOutOfRange  -> 8
+}
+
+// The attributes of a call that a Dovy function makes to `symbol` of the C
+// math library: its result depends on its arguments alone. LLVM may compute
+// what is exact by itself, and leaves the others to the library, so that
+// every build gives the same digits.
+fun mathCall(symbol: String): String {
+    let base = if symbol.endsWith("f") then symbol.__slice(0, symbol.byteCount - 1) else symbol
+    return if EXACT_MATH.contains(symbol) or EXACT_MATH.contains(base) then " #12" else " #13"
+}
+
+const EXACT_MATH: List<String> = ["floor", "ceil", "round", "trunc", "fabs", "fma"]
+
+// The aggregates a function is given by address and reads where the caller
+// has them, without a copy of its own: it writes nothing but its own
+// locals, and never those, and calls nothing that could change the
+// caller's. So reading one element of an `Array` reads only that.
+fun readInPlace(func: Function): List<Int> {
+    if func.abi != Abi.Dovy {
+        return []
+    }
+    var kept: List<Int> = []
+    for p in func.params {
+        if isAgg(func.locals[p]) {
+            kept.add(p)
+        }
+    }
+    if kept.isEmpty {
+        return []
+    }
+    for block in func.blocks {
+        for s in block.stmts {
+            let dst = match s.kind {
+                Stmt.Assign(dst, _)                                  -> dst
+                Stmt.Copy(dst, _)                                    -> dst
+                Stmt.Call(null, Callee.Runtime("dovy_rt_retain"), _) -> continue
+                Stmt.Call(_, _, _)                                   -> return []
+            }
+            if dst.deref {
+                return []
+            }
+            kept = kept.filter { it != dst.local }
+        }
+    }
+    return kept
 }

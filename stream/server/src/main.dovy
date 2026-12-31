@@ -17,7 +17,7 @@
 //                          credentials and endpoint of the AWS_* variables
 //
 // A cluster: each node gets an id, its own cluster port and the seeds,
-// and waits for `--nodes` nodes before it serves:
+// and waits for `--nodes` nodes before it serves the first time:
 //
 //   --node-id N            this node's id (1, 2, 3...), also its Kafka id
 //   --cluster HOST:PORT    where the node talks to the others
@@ -75,7 +75,7 @@ Serve the topics kept in DIR to Kafka clients until the process is stopped.
                          credentials and endpoint of the AWS_* variables
 
 A cluster: each node gets an id, its own cluster port and the seeds,
-and waits for `--nodes` nodes before it serves:
+and waits for `--nodes` nodes before it serves the first time:
 
   --node-id N            this node's id (1, 2, 3...), also its Kafka id
   --cluster HOST:PORT    where the node talks to the others
@@ -319,27 +319,16 @@ fun main(args: List<String>): Result<Unit> {
         stop(server, db, drainSecs, served, tasks)
         return Ok(())
     }
-    let on = match cluster.join(ClusterConfig(name = "dovy-stream-$nodeId", host = clusterHost, port = clusterPort, seeds = seeds, labels = streamLabels(nodeId))) {
+    let on = match cluster.join(ClusterConfig(name = "dovy-stream-$nodeId", host = clusterHost, port = clusterPort, seeds = seeds, labels = streamLabels(nodeId), startAlone = true)) {
         Ok(c) -> c
         Err(e) -> return Err(UsageError("could not join the cluster: ${e.message}"))
     }
     print("node $nodeId waiting for $expected nodes on ${on.node.host}:${on.node.port}")
-    var peers = List<RaftPeer>()
-    while peers.count < expected {
-        peers = []
-        for n in on.nodes() {
-            for l in n.labels {
-                if l.startsWith("dovy-stream-node=") {
-                    let id = l.split("=")[1].toInt() ?? 0
-                    if id > 0 {
-                        peers.add(RaftPeer(id, n))
-                    }
-                }
-            }
-        }
-        if peers.count < expected {
-            sleep(200ms)
-        }
+    let peers = StreamServer.awaitPeers(on, db, dir, expected, { os.shutdownAsked() != null })
+    if peers == null {
+        on.close()
+        db.close()
+        return Ok(())
     }
     let server = StreamServer.startCluster(db, on, nodeId, peers, dir, options)?
     let tasks = TaskScope()

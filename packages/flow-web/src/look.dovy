@@ -1,0 +1,216 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// How the pages look: the frame around each, its tiles and drawings, the
+// style and the script.
+
+import dovyflow.{RunInfo, StepInfo}
+import http.{percentEncode}
+import security.{cspNonce}
+
+// A number with its name above it. `part` of 1000 draws a bar under it.
+internal fun tile(
+    name: String,
+    number: String,
+    kind: String,
+    note: String,
+    part: Int = -1,
+): String {
+    let bar =
+        if part < 0 { "" } else { "<svg viewBox=\"0 0 1000 6\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><rect class=\"none\" width=\"1000\" height=\"6\"/><rect class=\"bar\" width=\"$part\" height=\"6\"/></svg>" }
+    return "<div class=\"tile $kind\"><h2>${esc(name)}</h2><b>$number</b>$bar<p class=\"note\">$note</p></div>"
+}
+
+internal const HOME: String = "<svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" aria-hidden=\"true\"><rect x=\"2\" y=\"2\" width=\"5\" height=\"7\"/><rect x=\"9\" y=\"2\" width=\"5\" height=\"4\"/><rect x=\"9\" y=\"8\" width=\"5\" height=\"6\"/><rect x=\"2\" y=\"11\" width=\"5\" height=\"3\"/></svg>"
+
+internal const PLUS: String = "<svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" aria-hidden=\"true\"><path d=\"M8 2.5 V13.5 M2.5 8 H13.5\"/></svg>"
+
+internal const PEN: String = "<svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" aria-hidden=\"true\"><path d=\"M3 13 L3.6 10.4 L10.8 3.2 L12.8 5.2 L5.6 12.4 Z\"/></svg>"
+
+internal const FLOW: String = "<svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" aria-hidden=\"true\"><circle cx=\"3.5\" cy=\"8\" r=\"1.8\"/><circle cx=\"12.5\" cy=\"3.5\" r=\"1.8\"/><circle cx=\"12.5\" cy=\"12.5\" r=\"1.8\"/><path d=\"M5.2 7.2 L10.9 4.3 M5.2 8.8 L10.9 11.7\"/></svg>"
+
+// The runs as bars, newest on the right, as tall as they took long. Those
+// that are missing to make `slots` are drawn as a faint line.
+internal fun bars(at: String, runs: List<RunInfo>, slots: Int): String {
+    let longest = max(runs.map({ span(it.started, it.ended) }).max() ?? 1, 1)
+    var html = "<div class=\"bars\">"
+    for _ in runs.count..<slots {
+        html += "<svg width=\"14\" height=\"44\" aria-hidden=\"true\"><rect class=\"none\" x=\"1\" y=\"41\" width=\"12\" height=\"3\" rx=\"1.5\"/></svg>"
+    }
+    for r in runs.reversed() {
+        html += bar(at, r, longest)
+    }
+    return "$html</div>"
+}
+
+internal fun bar(at: String, r: RunInfo, longest: Int): String {
+    let high = 6 + 38 * span(r.started, r.ended) / longest
+    let text = "${esc(r.id)}: ${word(r.state)}, ${took(r.started, r.ended)}"
+    return "<a class=\"${css(r.state)}\" href=\"${runLink(at, r.id)}\" aria-label=\"$text\"><svg width=\"14\" height=\"44\"><title>$text</title><rect class=\"hit\" width=\"14\" height=\"44\"/><path class=\"bar\" d=\"M1 44 V${44 - high + 4} q0 -4 4 -4 h4 q4 0 4 4 V44 Z\"/></svg></a>"
+}
+
+// When a step ran, within its run.
+internal fun line(r: RunInfo, s: StepInfo): String {
+    let (begun, from) = (r.started, s.started)
+    if begun == null or from == null {
+        return ""
+    }
+    let all = max(span(begun, r.ended), 1)
+    let x = clamp((from.nanos - begun.nanos) / 1000000 * 1000 / all, 0, 990)
+    let wide = clamp(span(from, s.ended) * 1000 / all, 10, 1000 - x)
+    return "<svg class=\"line ${css(s.state)}\" viewBox=\"0 0 1000 10\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><rect class=\"none\" width=\"1000\" height=\"10\"/><rect class=\"bar\" x=\"$x\" width=\"$wide\" height=\"10\"/></svg>"
+}
+
+// ------------------------------------------------------------- the graph
+
+const BOX: Int = 160
+const GAP: Int = 48
+
+// The steps as boxes, each in the column after the last of those it waits
+// for.
+internal fun graph(at: String, id: String, steps: List<StepInfo>, picked: String): String {
+    let nodes = steps.filter { it.item < 0 }
+    var column: Map<String, Int> = Map()
+    var row: Map<String, Int> = Map()
+    var height: Map<Int, Int> = Map()
+    var columns = 0
+    for n in nodes {
+        var c = 0
+        for a in n.after {
+            c = max(c, (column[a] ?? 0) + 1)
+        }
+        column[n.step] = c
+        row[n.step] = height[c] ?? 0
+        height[c] = (height[c] ?? 0) + 1
+        columns = max(columns, c + 1)
+    }
+    let tallest = height.values.max() ?? 0
+    let wide = columns * (BOX + GAP) - GAP + 4
+    let high = tallest * 52 + 4
+    let svg = StringBuilder()
+    svg.append("<div class=\"wide board\"><svg class=\"graph${if columns < 8 { " fit" } else { "" }}\" width=\"$wide\" height=\"$high\" viewBox=\"0 0 $wide $high\" role=\"img\" aria-label=\"The steps and what they wait for; the table below has the same\">")
+    for n in nodes {
+        let x = (column[n.step] ?? 0) * (BOX + GAP) + 2
+        let y = (row[n.step] ?? 0) * 52 + 22
+        for a in n.after {
+            let fromX = (column[a] ?? 0) * (BOX + GAP) + 2 + BOX
+            let fromY = (row[a] ?? 0) * 52 + 22
+            // It bends in the gap beside `a`, then goes along the row of `n`.
+            let middle = fromX + GAP / 2
+            svg.append("<path d=\"M$fromX $fromY C$middle $fromY $middle $y ${fromX + GAP} $y H$x\"/>")
+        }
+    }
+    for n in nodes {
+        let x = (column[n.step] ?? 0) * (BOX + GAP) + 2
+        let y = (row[n.step] ?? 0) * 52 + 2
+        let name = if n.step.charCount() > 20 { "${n.step.take(19)}…" } else { n.step }
+        let chosen = if n.step == picked { " picked" } else { "" }
+        svg.append("<a href=\"${runLink(at, id)}&amp;step=${percentEncode(n.step)}\"><g class=\"${css(n.state)}$chosen\"><title>${esc(n.step)}: ${word(n.state)}</title><rect x=\"$x\" y=\"$y\" width=\"$BOX\" height=\"40\" rx=\"8\"/><rect class=\"edge\" x=\"$x\" y=\"${y + 8}\" width=\"4\" height=\"24\" rx=\"2\"/><text x=\"${x + 12}\" y=\"${y + 17}\">${esc(name)}</text><text class=\"state\" x=\"${x + 12}\" y=\"${y + 32}\">${word(n.state)}</text></g></a>")
+    }
+    svg.append("</svg></div>")
+    return svg.build()
+}
+
+const STYLE: String = """
+    :root { color-scheme: dark; --bg: light-dark(#eef1f5, #0b101c); --side: light-dark(#e3e8ef, #080c15); --card: light-dark(#fbfcfe, #141b2b); --ink: light-dark(#192130, #edf0f6); --soft: light-dark(#56606f, #9ca7b8); --line: light-dark(#d6dde7, #253049); --hover: light-dark(#edf1f7, #1c263a); --main: light-dark(#b0440e, #f6935f); --link: light-dark(#2a5ea8, #93b9f0); --none: light-dark(#dde3ec, #232d43); --log: light-dark(#161d2b, #080c16);
+      --succeeded: light-dark(#1a8347, #2fce86); --failed: light-dark(#cf3030, #fb6a6a); --error: light-dark(#b42525, #f88a8a); --running: light-dark(#2468c4, #5a9cf5); --ready: light-dark(#64748b, #8797b0); --asking: light-dark(#d9601f, #f6935f); --waiting: light-dark(#9da7b6, #5b6880); --skipped: light-dark(#d1920a, #f5b73d); --blocked: light-dark(#8056b2, #ab86ea); --canceled: light-dark(#727d8d, #8592a6); }
+    :root[data-look=light] { color-scheme: light; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: grid; grid-template-columns: 236px minmax(0, 1fr); background: radial-gradient(1100px 520px at 85% -120px, light-dark(#dcdcf6, #1a1d47), transparent 75%) fixed, var(--bg); color: var(--ink); font: 14px/1.5 Inter, "Helvetica Neue", system-ui, sans-serif; }
+    a { color: var(--link); text-decoration: none; } a:hover { text-decoration: underline; }
+    header { background: var(--side); border-right: 1px solid var(--line); color: var(--soft); padding: 18px 12px; position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; overflow-y: auto; }
+    header a { color: inherit; } .logo { display: flex; align-items: center; gap: 10px; padding: 0 10px 18px; font-size: 17px; font-weight: 650; color: var(--ink); } .logo:hover { text-decoration: none; }
+    nav { flex: 1; display: flex; flex-direction: column; gap: 2px; } nav a { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 8px; overflow-wrap: anywhere; } nav a { font-weight: 550; } nav a svg { flex: none; } nav a > span { flex: 1; min-width: 0; } nav a:hover { background: var(--hover); text-decoration: none; } nav a[aria-current] { background: light-dark(#fbfcfe, #1d2433); box-shadow: inset 2px 0 var(--main); color: var(--ink); }
+    nav h2 { font-size: 12px; font-weight: 600; color: var(--soft); margin: 18px 10px 4px; } nav em { font-style: normal; font-size: 12px; font-weight: 600; background: var(--none); color: var(--main); border-radius: 10px; padding: 0 8px; } nav .dot { width: 8px; height: 8px; border-radius: 50%; margin: 0; } nav p { margin: auto 10px 12px; padding-top: 18px; font-size: 12px; color: var(--soft); }
+    header button { background: transparent; border-color: var(--line); color: inherit; font-size: 13px; } header button:hover { background: var(--hover); }
+    main { padding: 22px 28px 40px; width: 100%; max-width: 1720px; margin: 0 auto; }
+    h1 { font-size: 25px; line-height: 1.25; margin: 0; overflow-wrap: anywhere; letter-spacing: -.01em; } h1 .badge { vertical-align: 5px; letter-spacing: 0; } h1 small { font-size: 15px; font-weight: 400; color: var(--soft); } small { color: var(--soft); }
+    .card h2, .ask h2 { font-size: 15px; margin: 0 0 12px; } h2 a.note { font-weight: 400; margin-left: 8px; }
+    .path { margin: 0 0 4px; color: var(--soft); } .note { color: var(--soft); font-size: 13px; font-weight: 400; margin: 2px 0 0; } .id { overflow-wrap: anywhere; } .empty { color: var(--soft); margin: 0; }
+    .top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 12px 24px; margin-bottom: 18px; }
+    .card, .tile, .ask { background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+    .card { padding: 16px 18px; margin-bottom: 14px; }
+    .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; } .tile { background: linear-gradient(115deg, color-mix(in srgb, var(--c) 4%, transparent), color-mix(in srgb, var(--c) 11%, transparent)) var(--card); padding: 14px 18px 12px; display: flex; flex-direction: column; } .tile h2 { font-size: 14.5px; margin: 0; } .tile b { font-size: 30px; letter-spacing: -.02em; line-height: 1.35; font-weight: 680; } .tile svg { display: block; width: 100%; height: 6px; margin: 4px 0 6px; border-radius: 3px; } .tile .note { margin: 0; } .up { margin: 0 0 2px; color: var(--main); font-size: 12.5px; font-weight: 650; letter-spacing: .09em; text-transform: uppercase; } .up a { color: inherit; }
+    .split { display: grid; grid-template-columns: minmax(0, 2.1fr) minmax(300px, 1fr); gap: 14px; align-items: start; }
+    .flow { display: grid; grid-template-columns: minmax(150px, 1fr) auto 104px; gap: 20px; align-items: center; padding: 14px 0; border-top: 1px solid var(--line); } h2 + .flow, h2 + .row { border-top: 0; padding-top: 0; } .name { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+    .bars { display: flex; gap: 2px; border-bottom: 1px solid var(--line); } .bars svg, td svg { display: block; } .bar { fill: var(--c); } .none { fill: var(--none); } .hit { fill: transparent; } a:hover > svg .hit { fill: var(--hover); }
+    .row { display: flex; justify-content: space-between; gap: 14px; padding: 9px 0; border-top: 1px solid var(--line); color: inherit; } a.row:hover { text-decoration: none; } a.row:hover b { color: var(--main); } .row b { font-weight: 550; overflow-wrap: anywhere; } .row > span:first-child { min-width: 0; } .row > :last-child { white-space: nowrap; } .row span span:not(.badge) { display: block; }
+    .asks { border-left: 3px solid var(--asking); }
+    .wide { overflow-x: auto; }
+    .pager { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--soft); font-size: 13px; } .turn { display: flex; align-items: center; gap: 4px; } .turn b { font-weight: 550; color: var(--ink); padding: 0 6px; white-space: nowrap; } .turn a, .turn span { min-width: 30px; text-align: center; padding: 3px 0; border: 1px solid var(--line); border-radius: 7px; font-size: 15px; line-height: 1.4; } .turn a:hover { background: var(--hover); text-decoration: none; } .turn span { opacity: .35; }
+    table { border-collapse: collapse; width: 100%; } th { text-align: left; font-weight: 600; color: var(--soft); font-size: 12.5px; }
+    th, td { padding: 6px 14px 6px 0; border-bottom: 1px solid var(--line); vertical-align: top; } tbody tr:last-child td { border-bottom: 0; } tbody tr:hover { background: var(--hover); }
+    .right { text-align: right; } code { overflow-wrap: anywhere; font-size: 13px; } .item { padding-left: 18px; color: var(--soft); white-space: nowrap; } .brief { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; } .runs td { white-space: nowrap; } .error { color: var(--error); overflow-wrap: anywhere; } .when { min-width: 150px; width: 26%; } .line { width: 100%; height: 10px; margin: 5px 0 2px; border-radius: 4px; }
+    .grid tr:hover { background: none; } .grid th, .grid td { border: 0; padding: 3px 2px; } .grid th { padding-right: 16px; white-space: nowrap; width: 1%; font-size: 13px; vertical-align: middle; } .grid th .note { display: block; font-size: 12px; } .grid .tall td { vertical-align: bottom; } .grid td .dot { display: block; width: 100%; min-width: 14px; height: 18px; margin: 0; } .grid td svg { width: 100%; min-width: 14px; }
+    .dot { position: relative; display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; background: var(--c); vertical-align: -1px; } .dot.none { background: var(--none); } a.dot:hover { outline: 2px solid var(--ink); } .dot span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+    .legend { color: var(--soft); font-size: 12.5px; margin: 14px 0 0; } .legend span { display: inline-block; margin-right: 14px; white-space: nowrap; }
+    .badge { display: inline-flex; align-items: center; gap: 6px; background: color-mix(in srgb, var(--c) 17%, transparent); border: 1px solid color-mix(in srgb, var(--c) 38%, transparent); border-radius: 6px; padding: 1px 8px; font-size: 12.5px; font-weight: 600; white-space: nowrap; } .badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
+    .s-waiting { --c: var(--waiting); } .s-ready { --c: var(--ready); } .s-running { --c: var(--running); } .s-asking { --c: var(--asking); } .s-succeeded { --c: var(--succeeded); } .s-failed { --c: var(--failed); } .s-skipped { --c: var(--skipped); } .s-blocked { --c: var(--blocked); } .s-canceled { --c: var(--canceled); }
+    .board { background: radial-gradient(var(--line) 1.2px, transparent 1.2px) 0 0 / 18px 18px var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 26px; } .graph { display: block; margin: 0 auto; } .fit { max-width: 100%; height: auto; } .graph path { fill: none; stroke: var(--soft); stroke-width: 1.5; } .graph rect { fill: var(--card); stroke: var(--line); stroke-width: 1.5; } .graph .edge { fill: var(--c); stroke: none; } .graph a:hover rect:first-of-type, .graph .picked rect:first-of-type { stroke: var(--main); stroke-width: 2.5; } .graph text { fill: var(--ink); font-size: 14px; font-weight: 550; } .graph .state { fill: var(--soft); font-size: 12px; font-weight: 400; }
+    .ask { border-left: 3px solid var(--asking); padding: 16px 18px; margin-bottom: 16px; } .ask h2 { margin: 0; color: var(--soft); font-size: 13px; } .ask p { margin: 4px 0; font-size: 18px; white-space: pre-wrap; overflow-wrap: anywhere; } .ask .note { font-size: 13px; }
+    .actions, .fields { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; } .fields { margin: 12px 0 0; } h2 + .fields { margin: 0; } form { margin: 0; } label { display: grid; gap: 3px; font-size: 13px; color: var(--soft); }
+    button, input, select { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px 13px; } button, .button { cursor: pointer; font-weight: 550; } .button { display: inline-block; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px 13px; } .button:hover { background: var(--hover); text-decoration: none; } button:hover { background: var(--hover); } button.main, .button.main { border-color: transparent; background: var(--main); color: light-dark(#fff, #1f0f06); font-weight: 650; } button.main:hover, .button.main:hover { filter: brightness(1.08); } button.small { font-size: 12.5px; padding: 3px 9px; font-weight: 400; white-space: nowrap; } .actions input { margin-right: 8px; } .right button { white-space: nowrap; }
+    pre { background: var(--log); color: #dfe1e5; border: 1px solid var(--line); padding: 14px 16px; border-radius: 10px; margin: 0; overflow: auto; max-height: 70vh; min-height: 120px; font-size: 12.5px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; } pre i { font-style: normal; color: #8b929d; } pre b { font-weight: 500; color: #f3a27c; }
+    .badge.s-running::before, nav .s-running { animation: beat 1.6s ease-in-out infinite; } @keyframes beat { 50% { opacity: .35; } } a.row, .flow, button, nav a { transition: background .15s, color .15s; } @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    :focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
+    @media (max-width: 1100px) { .split { grid-template-columns: minmax(0, 1fr); } .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 760px) { body { display: block; } header { position: static; height: auto; padding: 12px; } .logo { padding: 0 4px 10px; } nav { flex-direction: row; overflow-x: auto; } nav a { white-space: nowrap; } nav h2, nav p, header button { display: none; } main { padding: 16px 14px 32px; } .flow { grid-template-columns: minmax(0, 1fr) auto; } .flow .bars { grid-row: 2; grid-column: 1 / 3; overflow: hidden; justify-content: flex-end; } .tiles { gap: 10px; } .tile { padding: 10px 12px; } .tile b { font-size: 21px; } .fit { max-width: none; } }
+"""
+
+// Before anything is drawn: the look someone chose. It is dark until then.
+const EARLY: String = "try { const look = localStorage.getItem('dovy-flow-look'); if (look) document.documentElement.dataset.look = look; } catch (e) { }"
+
+// The page is asked for again every two seconds while something runs, and
+// every ten otherwise. What is written in a form or selected is left alone,
+// and so is how far a table or the log was scrolled.
+const SCRIPT: String = """
+    const root = document.documentElement;
+    document.addEventListener('click', e => {
+      if (!e.target.closest('#look')) return;
+      root.dataset.look = root.dataset.look === 'light' ? 'dark' : 'light';
+      try { localStorage.setItem('dovy-flow-look', root.dataset.look); } catch (e) { }
+    });
+    const scrolled = () => [...document.querySelectorAll('main .wide, main pre')];
+    async function fill(to) {
+      const answer = await fetch(to);
+      if (!answer.ok) return false;
+      const fresh = new DOMParser().parseFromString(await answer.text(), 'text/html');
+      const was = scrolled().map(e => [e.scrollLeft, e.scrollTop, e.scrollTop > 0 && e.scrollTop + e.clientHeight >= e.scrollHeight - 4]);
+      for (const part of ['nav', 'main']) document.querySelector(part).replaceWith(fresh.querySelector(part));
+      const now = scrolled();
+      if (now.length === was.length) now.forEach((e, i) => { e.scrollLeft = was[i][0]; e.scrollTop = was[i][2] ? e.scrollHeight : was[i][1]; });
+      return true;
+    }
+    // Another part of a list, without moving the page.
+    document.addEventListener('click', async e => {
+      const link = e.target.closest('.turn a');
+      if (!link || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      e.preventDefault();
+      const to = link.href.split('#')[0], name = link.getAttribute('aria-label'), list = link.closest('section').id;
+      try { if (!await fill(to)) throw 0; } catch (x) { location.href = link.href; return; }
+      history.replaceState(null, '', to);
+      document.querySelector("#" + list + " .turn a[aria-label='" + name + "']")?.focus({ preventScroll: true });
+    });
+    async function look() {
+      const typed = [...document.querySelectorAll('main input:not([type=hidden])')].some(i => i.value !== i.defaultValue);
+      if (!document.hidden && !typed && !document.activeElement.closest('main form') && String(getSelection()) === '') {
+        try {
+          await fill(location.href);
+        } catch (e) { }
+      }
+      wait();
+    }
+    function wait() {
+      const main = document.querySelector('main');
+      if (main.dataset.live) setTimeout(look, main.querySelector('.badge.s-running, .badge.s-waiting') ? 2000 : 10000);
+    }
+    wait();
+"""
+
+const LOGO: String = "<svg width=\"26\" height=\"26\" viewBox=\"0 0 26 26\" aria-hidden=\"true\"><path d=\"M7 7 H13 Q17 7 17 11 V15 Q17 19 20 19 M7 7 V15 Q7 19 11 19 H20\" fill=\"none\" stroke=\"#f6935f\" stroke-width=\"2\"/><circle cx=\"6\" cy=\"7\" r=\"4\" fill=\"#f6935f\"/><circle cx=\"20\" cy=\"19\" r=\"4\" fill=\"#f5b73d\"/></svg>"
+
+// `side` is empty for a page that says no.
+internal fun page(at: String, title: String, side: String, body: String, live: Bool, style: String = "", script: String = SCRIPT): String {
+    let nonce = esc(cspNonce())
+    return "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>${esc(title)} - Dovy-Flow</title><script nonce=\"$nonce\">$EARLY</script><style nonce=\"$nonce\">$STYLE$style</style></head><body><header><a class=\"logo\" href=\"${home(at)}\">${LOGO}Dovy-Flow</a><nav>$side</nav><button type=\"button\" id=\"look\">Light or dark</button></header><main${if live { " data-live=\"1\"" } else { "" }}>$body</main><script nonce=\"$nonce\">$script</script></body></html>"
+}

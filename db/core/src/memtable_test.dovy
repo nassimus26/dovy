@@ -1,0 +1,182 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import collections.{SortedMap}
+import math
+
+// The memtable against a plain sorted map of its entries.
+class MemModel(internal var held: List<Entry>) {
+    internal fun put(key: Bytes, ts: Int, value: Bytes?) {
+        held = held.filter { not (it.ikey.key == key and it.ikey.ts == ts) }
+        held.add(Entry(IKey(key, ts), value))
+        held.sortWith({ a, b -> compareIKeys(a.ikey, b.ikey) })
+    }
+
+    internal fun drop(key: Bytes) {
+        held = held.filter { it.ikey.key != key }
+    }
+
+    internal fun find(key: Bytes, ts: Int): Slot? {
+        for e in held {
+            if e.ikey.key == key and e.ikey.ts <= ts {
+                return Slot(e.value)
+            }
+        }
+        return null
+    }
+}
+
+// The key of a row of one of three tables: near the others, or far from them.
+fun someRow(rng: CrashRng, keys: Int): Bytes {
+    let id = match rng.next(6) {
+        0    -> rng.next(keys) * 1000
+        1    -> -rng.next(keys)
+        2    -> 9223372036854775807 - rng.next(5)
+        else -> 3000 + rng.next(keys)
+    }
+    if rng.next(2) == 0 {
+        // As the entry of a unique whole number, alone or behind another.
+        let first = if rng.next(3) == 0 { beKey(9, 4).add(Bytes([u8(2)])).add(beKey(rng.next(60))) } else { Bytes.empty() }
+        return "U/c:t${rng.next(3)}/k/".bytes().add(first).add(beKey(9, 4)).add(Bytes([u8(2)])).add(beKey(id ^ (-9223372036854775807 - 1)))
+    }
+    return "R/t${rng.next(3)}/".bytes().add(beKey(id))
+}
+
+test "a memtable holds what a sorted map of its writes does, whatever the order they come in" {
+    for seed in 1..12 {
+        let rng = CrashRng(7000 + seed)
+        let table = MemTable()
+        let model = MemModel([])
+        var ts = 0
+        // Few keys with many versions, or many keys, by seed.
+        let keys = if seed % 3 == 0 { 8 } else { 400 }
+        for step in 0..<600 {
+            ts += 1
+            let key = if seed % 2 == 0 { "k${rng.next(keys)}".bytes() } else { someRow(rng, keys) }
+            let newest = if seed % 4 == 1 { someRow(rng, 20) } else { "J/${rng.next(20)}".bytes() }
+            let value: Bytes? = if rng.next(4) == 0 { null } else { "v$step".bytes() }
+            match rng.next(8) {
+                0    -> {
+                    table.replace(newest, ts, value)
+                    model.drop(newest)
+                    model.put(newest, ts, value)
+                }
+                1    -> {
+                    table.remove(newest)
+                    model.drop(newest)
+                }
+                2    -> {
+                    let at = rng.next(ts + 2)
+                    assert table.find(key, at) == model.find(key, at)
+                    assert table.find(newest, ts) == model.find(newest, ts)
+                    let ids = [2999, 3000, 3000 + rng.next(keys), rng.next(keys) * 1000]
+                    for (i, v) in (table.valuesNear("R/t1/".bytes(), ids, at) ?? []).indexed() {
+                        if v != null {
+                            assert model.find("R/t1/".bytes().add(beKey(ids[i])), at) == Slot(v)
+                        }
+                    }
+                }
+                3    -> {
+                    let low = "k${rng.next(9)}".bytes()
+                    let high = "k${rng.next(9)}${rng.next(9)}".bytes()
+                    let wanted =
+                        model.held.filter { compareBytes(it.ikey.key, low) >= 0 and compareBytes(it.ikey.key, high) < 0 }
+                    assert table.range(low, high) == wanted
+                    assert table.holds(low, high) == (wanted.count > 0)
+                }
+                else -> {
+                    table.set(key, ts, value)
+                    model.put(key, ts, value)
+                }
+            }
+            if step % 97 == 0 {
+                assert table.entries == model.held
+                let from = IKey(key, rng.next(ts + 1))
+                let c = table.from(from)
+                for e in model.held.filter({ compareIKeys(it.ikey, from) >= 0 }) {
+                    assert c.peek() == e
+                    c.advance()
+                }
+                assert c.peek() == null
+            }
+        }
+        assert table.entries == model.held
+        assert table.isEmpty == model.held.isEmpty
+    }
+}
+
+test "the writes of a transaction are its last ones, by key and in order" {
+    for count in [3, 8, 9, 200] {
+        let rng = CrashRng(count)
+        var writes = WriteSet()
+        var model = SortedMap<String, Slot>()
+        for i in 0..<count * 3 {
+            let key = "k${rng.next(count)}"
+            let slot = Slot(if rng.next(5) == 0 { null } else { "v$i".bytes() })
+            writes.set(key.bytes(), slot)
+            model[key] = slot
+        }
+        assert writes.count == model.count
+        assert writes.entries.map({ (it.0.decodeUtf8() ?? "", it.1) }) == model.entries.map({ (it.0, it.1) })
+        for (k, s) in model {
+            assert writes.get(k.bytes()) == s
+        }
+        assert writes.get("none".bytes()) == null
+        assert writes.within("k1".bytes(), "k2".bytes()).count == model.keys.filter({ it >= "k1" and it < "k2" }).count
+    }
+}
+
+test "each gives what range and the newest version at a time say, in part and whole" {
+    let m = MemTable()
+    let key = { i: Int -> "k${1000 + i}".bytes() }
+    for i in 0..<900 {
+        m.set(key(i * 7 % 900), i + 1, "v$i".bytes())
+    }
+    for i in 0..<300 {
+        m.set(key(i * 3), 2000 + i, if i % 5 == 0 { null } else { "w$i".bytes() })
+    }
+    for ts in [0, 400, 1000, 2100, 9999] {
+        for (low, high) in [("k1000", "~"), ("k1100", "k1101"), ("k1003", "k1650"), ("a", "z"), ("k1899x", "~"), ("k15", "k15")] {
+            let to = if high == "~" { null } else { high.bytes() }
+            var expected = List<String>()
+            var last = Bytes.empty()
+            for e in m.range(low.bytes(), to) {
+                if e.ikey.ts <= ts and e.ikey.key != last {
+                    last = e.ikey.key
+                    let v = e.value
+                    if v != null {
+                        expected.add("${last.decodeUtf8()}=${v.decodeUtf8()}")
+                    }
+                }
+            }
+            let got = Gathered()
+            m.each(low.bytes(), to, ts, 0) { k, v ->
+                got.out.add("${k.decodeUtf8()}=${v.decodeUtf8()}")
+                true
+            }
+            assert got.out == expected
+        }
+    }
+}
+
+class Gathered(internal var out: List<String> = [])
+
+test "keys are put in order whatever they begin with, and however short they are" {
+    for seed in 0..<300 {
+        let rnd = math.Random(seed = seed)
+        let start = rnd.bytes(rnd.below(12))
+        var keys = List<MemKey>()
+        for i in 0..<rnd.between(0, 60) {
+            // Few different bytes, some of them 0 and 255: many keys begin
+            // with another whole key.
+            var end = List<u8>()
+            for _ in 0..<rnd.below(14) {
+                end.add([u8(0), u8(1), u8(127), u8(128), u8(255)][rnd.below(5)])
+            }
+            keys.add(MemKey(start.add(Bytes(end)), i))
+        }
+        var plain = keys
+        plain.sortWith({ a, b -> a.key.compare(b.key) })
+        assert inOrder(keys).map({ it.key }) == plain.map({ it.key }), "seed $seed"
+    }
+}

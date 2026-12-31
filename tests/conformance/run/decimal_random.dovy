@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Decimal` on random texts, short and long: what is read, every operation
+// and every rounding, folded into one number a seed.
+
+import math.{BigInt, Decimal, Random, Rounding}
+
+fun sumOf(h0: Int, x: String): Int {
+    var h = h0
+    for b in x.bytes().toList() {
+        h = (h * 1000003 + Int(b)) & 0xFFFFFFFFFF
+    }
+    return h
+}
+
+fun digits(r: Random, n: Int): String {
+    let out = StringBuilder()
+    for _ in 0..<n {
+        out.append("${if r.between(0, 3) == 0 { 0 } else { r.between(0, 10) }}")
+    }
+    return out.build()
+}
+
+fun some(r: Random): String {
+    let kind = r.between(0, 14)
+    let sign = if r.between(0, 3) == 0 { "-" } else if r.between(0, 9) == 0 { "+" } else { "" }
+    let whole = digits(r, r.between(0, if kind < 9 { 7 } else { 25 }))
+    let part = digits(r, r.between(0, if kind < 9 { 6 } else { 25 }))
+    let tail = if kind == 12 { "e${r.between(-30, 30)}" } else if kind == 13 { "_1" } else if kind == 11 { " " } else { "" }
+    return if r.between(0, 4) == 0 { "$sign$whole$tail" } else { "$sign$whole.$part$tail" }
+}
+
+fun main() {
+    let modes = [Rounding.HalfEven, Rounding.HalfUp, Rounding.HalfDown, Rounding.Up, Rounding.Down, Rounding.Ceiling, Rounding.Floor]
+    for seed in 1..6 {
+        let r = Random(seed)
+        var h = 7
+        var good = 0
+        var a = Decimal.of(1)
+        for i in 0..<5000 {
+            let text = some(r)
+            let d = Decimal.parse(text)
+            if i < 3 {
+                print("$text -> $d")
+            }
+            h = sumOf(h, "$d")
+            let b = d ?? continue
+            good += 1
+            let sum = a + b
+            let dif = a - b
+            let mul = a * b
+            h = sumOf(h, "$sum $dif $mul ${a < b} ${a == b} ${a.compare(b)} ${b.abs()} ${-b} ${b.isZero} ${b.isNegative} ${b.fractionDigits}")
+            let mode = modes[r.between(0, 7)]
+            h = sumOf(h, "${b.round(r.between(0, 6), mode)} ${b.format(2)} ${b + 3} ${2 * b} ${b == Decimal.parse(b.show()) ?? a}")
+            if not a.isZero and r.between(0, 4) == 0 {
+                h = sumOf(h, "${b / a} ${b.divide(a, r.between(1, 20), mode)}")
+            }
+            h = sumOf(h, "${BigInt.of(10).pow(r.between(0, 40))}")
+            a = b
+        }
+        print("$seed: $good $h")
+    }
+}

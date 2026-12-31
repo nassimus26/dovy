@@ -1,0 +1,119 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Indices that are a multiple of the loop's variable, made in a `let` of
+// the body, or into a list passed `inout` (chapter 27.4): tested once
+// before the loop, with the same results and the same failures as the loop
+// written turn by turn.
+
+fun numbers(n: Int): List<f64> {
+    var out: List<f64> = []
+    for i in 0..<n {
+        out.add(f64(i * 7 % 11) + 0.5)
+    }
+    return out
+}
+
+fun column(xs: List<f64>, width: Int, c: Int, rows: Int): f64 {
+    var sum = 0.0
+    for i in 0..<rows {
+        sum += xs[i * width + c]
+    }
+    return sum
+}
+
+fun at(i: Int, j: Int, n: Int): Int = i * n + j
+
+fun transposed(xs: List<f64>, n: Int): List<f64> {
+    var out = numbers(n * n)
+    for j in 0..<n {
+        for i in 0..<n {
+            out[at(j, i, n)] = xs[at(i, j, n)]
+        }
+    }
+    return out
+}
+
+// One step of a Fourier transform: four lists, two of them written.
+fun butterflies(re: inout List<f64>, im: inout List<f64>, w: List<f64>, half: Int, step: Int) {
+    var start = 0
+    while start + 2 * half <= re.count {
+        var k = 0
+        while k < half {
+            let a = start + k
+            let b = a + half
+            let c = w[k * step]
+            let s = w[(k + 1) * step]
+            let tr = re[b] * c - im[b] * s
+            let ti = re[b] * s + im[b] * c
+            re[b] = re[a] - tr
+            im[b] = im[a] - ti
+            re[a] = re[a] + tr
+            im[a] = im[a] + ti
+            k += 1
+        }
+        start += 2 * half
+    }
+}
+
+fun turned(xs: List<Int>): List<Int> {
+    var out = xs
+    let n = xs.count
+    for j in 0..<n {
+        out[n - 1 - j] = xs[j] * 2
+    }
+    return out
+}
+
+fun pairs(xs: inout List<Int>, n: Int, step: Int): Int {
+    var sum = 0
+    for j in 0..n {
+        let even = j * step
+        let odd = even + 1
+        sum += xs[even] - xs[odd]
+        xs[odd] = xs[even]
+    }
+    return sum
+}
+
+fun into(total: inout List<f64>, i: Int, xs: List<f64>, from: Int, n: Int) {
+    for j in 0..<n {
+        total[i] = total[i] + xs[from - 2 * j]
+    }
+}
+
+fun main() {
+    let xs = numbers(36)
+    print(
+        "${column(xs, 6, 0, 6)} ${column(xs, 6, 5, 6)} ${column(xs, 0, 3, 4)} ${column(xs, -5, 30, 7)}",
+    )
+    print(transposed(xs, 6))
+    var re = numbers(16)
+    var im = numbers(16)
+    butterflies(&re, &im, numbers(40), 4, 3)
+    print(re)
+    print(im)
+    print(turned([1, 2, 3, 4, 5, 6, 7]))
+    var held = [3, 1, 4, 1, 5, 9, 2, 6, 5, 3]
+    let before = held
+    print(pairs(&held, 4, 2))
+    print(pairs(&held, 8, 0))
+    print("$held $before")
+    var total = [0.0, 0.0]
+    into(&total, 1, xs, 35, 17)
+    into(&total, 0, xs, 4, 0)
+    print(total)
+    // Nothing runs, so an index that would not fit is never computed.
+    print(column(xs, 9223372036854775807, 0, 0))
+    match catchFailure({ -> column(xs, 4611686018427387904, 0, 3) }) {
+        Ok(v)  -> print(v)
+        Err(e) -> print(e.message)
+    }
+    let failed = catchFailure { ->
+        var some = before
+        let sum = pairs(&some, 5, 2)
+        sum
+    }
+    print(failed.ok() ?? -1)
+    print(column(xs, 6, 5, 7))
+}

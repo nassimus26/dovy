@@ -42,6 +42,8 @@ mod host;
 mod rc;
 #[path = "../../dovy_runtime/src/search.rs"]
 mod search;
+#[path = "../../dovy_runtime/src/spread.rs"]
+mod spread;
 mod text;
 #[cfg(target_os = "wasi")]
 mod wasi;
@@ -93,18 +95,22 @@ pub extern "C" fn dovy_rt_main_closed_bare(argc: i32, argv: W, entry: W) -> i32 
 /// Set the hash keys: called once, before any code of the program.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_web_init() {
-    let mut bytes = [0u8; 32];
+    let mut bytes = [0u8; 48];
     #[cfg(target_arch = "wasm32")]
     host::random(&mut bytes);
     // A microcontroller has nothing random that every one of them shares:
     // its hashes are the same each time.
     #[cfg(not(target_arch = "wasm32"))]
     bytes.iter_mut().zip(1u8..).for_each(|(b, i)| *b = i.wrapping_mul(0x9d) ^ 0x5a);
-    for (i, b) in bytes.chunks_exact(8).enumerate() {
+    for (i, b) in bytes.chunks_exact(8).take(4).enumerate() {
         // Odd, so that no key multiplies a hash to zero.
         // SAFETY: one thread.
         unsafe { dovy_rt_hash_keys[i] = u64::from_le_bytes(b.try_into().unwrap()) | 1 };
     }
+    // The one that multiplies integers spreads consecutive ones evenly.
+    let random = [32, 40].map(|i| u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap()));
+    // SAFETY: one thread.
+    unsafe { dovy_rt_hash_keys[1] = spread::even_multiplier(key(1), random) };
 }
 
 /// `main` is over; the page is not, so nothing is left to it.
@@ -552,6 +558,68 @@ pub extern "C" fn dovy_rt_str_find(s: W, needle: W, from: i64) -> i64 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_str_has_at(s: W, part: W, at: i64) -> i64 {
+    let (s, part) = (Str::at(s).bytes(), Str::at(part).bytes());
+    let from = usize::try_from(at).ok().and_then(|at| s.get(at..));
+    i64::from(from.is_some_and(|s| s.starts_with(part)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_str_join(out: W, block: W, separator: W) {
+    let parts: &[Str] = if block == 0 { &[] } else { elements::<Str>(block) };
+    let between = Str::at(separator).bytes();
+    let size = parts.iter().map(|p| p.len as usize).sum::<usize>() + between.len() * parts.len().saturating_sub(1);
+    new_str(out, size, |buf| {
+        let mut at = 0;
+        for (i, p) in parts.iter().enumerate() {
+            for b in [if i > 0 { between } else { &[] }, p.bytes()] {
+                // SAFETY: the buffer holds the parts and what is between them.
+                unsafe { copy_short(buf.as_mut_ptr().add(at), b.as_ptr(), b.len()) };
+                at += b.len();
+            }
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_quote_bytes(to: W, from: W, count: i64) -> i64 {
+    let (to, from, n) = (to as usize as *mut u8, from as usize as *const u8, count.max(0) as usize);
+    // SAFETY: compiled code passes `count` bytes, and room for two more.
+    unsafe {
+        *to = b'"';
+        for i in 0..n {
+            let b = *from.add(i);
+            if b < b' ' || b == b'"' || b == b'\\' {
+                return i as i64 + 1;
+            }
+            *to.add(i + 1) = b;
+        }
+        *to.add(n + 1) = b'"';
+    }
+    count + 2
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_int_bytes(to: W, v: i64) -> i64 {
+    let mut buf = [0u8; 21];
+    let at = text::decimal(v.unsigned_abs(), v < 0, &mut buf);
+    let len = buf.len() - at;
+    // SAFETY: compiled code passes room for 20 bytes.
+    unsafe { copy_short(to as usize as *mut u8, buf.as_ptr().add(at), len) };
+    len as i64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_turn_bytes(at: W, count: i64, by: i64) {
+    if count > 0 {
+        // SAFETY: compiled code passes `count` bytes.
+        let bytes = unsafe { core::slice::from_raw_parts_mut(at as usize as *mut u8, count as usize) };
+        let k = by.unsigned_abs() as usize;
+        if by < 0 { bytes.rotate_left(k) } else { bytes.rotate_right(k) }
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_str_cuts(s: W, needle: W) -> i64 {
     let mut n = -1;
     text::each_piece(Str::at(s).bytes(), Str::at(needle).bytes(), |_, _| n += 1);
@@ -559,19 +627,22 @@ pub extern "C" fn dovy_rt_str_cuts(s: W, needle: W) -> i64 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dovy_rt_split_into(block: W, s: W, needle: W) {
+pub extern "C" fn dovy_rt_split_into(block: W, s: W, needle: W) -> i64 {
     if block == 0 {
-        return;
+        return 0;
     }
     let list = list(block);
     let hay = Str::at(s).bytes();
+    let mut pieces = 0;
     text::each_piece(hay, Str::at(needle).bytes(), |start, end| {
-        if list.len < list.cap {
+        if list.len == pieces && list.len < list.cap {
             let at = block + LIST_HEAD as W + list.len * 16;
             dovy_rt_str_from_bytes(at, hay.as_ptr() as usize as W + start as W, (end - start) as i64);
             list.len += 1;
         }
+        pieces += 1;
     });
+    pieces as i64
 }
 
 #[unsafe(no_mangle)]
@@ -703,6 +774,30 @@ pub extern "C" fn dovy_rt_list_reserve(at: W, size: W, extra: W, retain: W, info
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_append_text(at: W, s: W, from: i64, until: i64) {
+    let part = &Str::at(s).bytes()[from as usize..until as usize];
+    if part.is_empty() {
+        return;
+    }
+    dovy_rt_list_reserve(at, 1 << 63 | 1, part.len() as u64, 0, 0);
+    // SAFETY: the list's variable, whose block has the room.
+    unsafe {
+        let l = list(*(at as usize as *const W));
+        let to = core::ptr::from_mut(l) as usize + LIST_HEAD + l.len as usize;
+        core::ptr::copy_nonoverlapping(part.as_ptr(), to as *mut u8, part.len());
+        l.len += part.len() as u64;
+    }
+}
+
+/// `dovy_rt_append_text` on the list whose block is `block`: the block that
+/// takes its place.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_append_text_to(mut block: W, s: W, from: i64, until: i64) -> W {
+    dovy_rt_append_text(&raw mut block as usize as W, s, from, until);
+    block
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_sort_strs(block: W) {
     elements::<Str>(block).sort_unstable_by(|a, b| a.bytes().cmp(b.bytes()));
 }
@@ -799,8 +894,8 @@ pub extern "C" fn dovy_rt_rehash(table: W, old: W) {
     }
     let mask = table.len() as u64 - 1;
     for &slot in elements::<i64>(old).iter().filter(|&&s| s < 0) {
-        let bits = (slot >> 32) as u64 & 0x7fff_ffff;
-        let mut i = (bits >> 11 | bits << 20) & 0x7fff_ffff & mask;
+        let bits = (slot >> 33) as u64 & 0x3fff_ffff;
+        let mut i = bits * (mask + 1) >> 30;
         for _ in 0..table.len() {
             if table[i as usize] == 0 {
                 table[i as usize] = slot;
@@ -1139,10 +1234,26 @@ const NOT_FOUND: i64 = 1;
 #[cfg(not(target_os = "wasi"))]
 const UNSUPPORTED: i64 = 8;
 
+/// The bytes that `text` names, as `block from until`: those of the list at
+/// the address `block`, which the package holds until the operation ends.
+fn lent<'a>(text: &[u8]) -> &'a [u8] {
+    let mut words = [0usize; 3];
+    for (w, part) in words.iter_mut().zip(text.split(|b| *b == b' ')) {
+        *w = part.iter().fold(0, |v, b| v * 10 + usize::from(b.wrapping_sub(b'0')));
+    }
+    let [block, from, until] = words;
+    if block == 0 || from >= until {
+        return &[];
+    }
+    // SAFETY: the package names a live list and checked the bounds.
+    unsafe { core::slice::from_raw_parts((block + 32 + from) as *const u8, until - from) }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_fs(out: W, op: i64, a: W, b: W) {
     let f = fiber::current();
     f.fs_status = 0;
+    let (op, b) = if op / 1000 & 8 != 0 { (op - 8000, lent(Str::at(b).bytes())) } else { (op, Str::at(b).bytes()) };
     let text: &[u8] = match op % 1000 {
         #[cfg(target_os = "wasi")]
         TARGET => b"wasm32-wasip1",
@@ -1153,7 +1264,7 @@ pub extern "C" fn dovy_rt_fs(out: W, op: i64, a: W, b: W) {
         CPU_COUNT => b"1",
         // The two outputs, by their numbers: what `log` writes to.
         WRITE_FD if matches!(Str::at(a).bytes(), b"1" | b"2") => {
-            host::write(if Str::at(a).bytes() == b"1" { 1 } else { 2 }, Str::at(b).bytes());
+            host::write(if Str::at(a).bytes() == b"1" { 1 } else { 2 }, b);
             b""
         }
         #[cfg(target_arch = "wasm32")]
@@ -1163,7 +1274,7 @@ pub extern "C" fn dovy_rt_fs(out: W, op: i64, a: W, b: W) {
             return number(out, u64::from_le_bytes(bytes) >> 1, false);
         }
         #[cfg(target_os = "wasi")]
-        short => match wasi::run(short, Str::at(a).bytes(), Str::at(b).bytes(), op / 1000 & 1 == 0) {
+        short => match wasi::run(short, Str::at(a).bytes(), b, op / 1000 & 1 == 0) {
             Ok(bytes) => return new_str(out, bytes.len(), |to| to.copy_from_slice(&bytes)),
             Err(status) => {
                 f.fs_status = status;

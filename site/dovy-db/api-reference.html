@@ -91,7 +91,6 @@
 </ul>
 <p class="side-group">Guides</p>
 <ul>
-<li><a href="jobs.html">Background jobs</a></li>
 <li><a href="queues-expiry-counters.html">Queues, expiry and counters</a></li>
 <li><a href="reactive.html">Reactive API</a></li>
 <li><a href="history.html">History</a></li>
@@ -117,6 +116,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
 <li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
@@ -131,7 +131,7 @@
 <div class="table"><table>
 <tr><th>Declaration</th><th>What it does</th></tr>
 <tr><td><code>Database.open(dir, options = Options())</code></td><td>Opens or creates a database in a directory and recovers it after a crash.<details class="more"><summary>Read more</summary><ul><li>The engine runs on a fiber of its own; the <code>Database</code> is shared by every fiber of the program.</li><li>A directory that is already open, here or in another program, is refused with <code>55006</code></li></ul></details></td></tr>
-<tr><td><code>Options(memtableBytes, maxTables, archive, encryption, blockCacheBytes, directLog, backgroundMerges)</code></td><td>The memtable size that starts a flush, the table count that starts a compaction, where log segments are archived for point-in-time recovery, encryption at rest, the block cache, direct I/O for the log and merges in the background (<a href="storage-format.html">Storage format</a>, <a href="security.html">Security</a>)</td></tr>
+<tr><td><code>Options(memtableBytes, maxTables, archive, encryption, blockCacheBytes, directLog, backgroundMerges, rowCacheBytes)</code></td><td>The memtable size that starts a flush, the table count that starts a compaction, where log segments are archived for point-in-time recovery, encryption at rest, the block cache<details class="more"><summary>Read more</summary><ul><li>direct I/O for the log, flushes and merges in the background and the cache of rows read lately (<a href="storage-format.html">Storage format</a>, <a href="security.html">Security</a>)</li></ul></details></td></tr>
 <tr><td><code>db.begin(isolation = Isolation.Serializable)</code></td><td>Starts a <code>Transaction</code> (<a href="transactions.html">Transactions</a>)</td></tr>
 <tr><td><code>db.transact(isolation, attempts = 50) { t -&gt; ... }</code></td><td>Runs a body in a transaction and runs it again on a conflict (<code>40001</code>) or a deadlock (<code>40P01</code>)</td></tr>
 <tr><td><code>Isolation.Serializable</code>, <code>RepeatableRead</code>, <code>ReadCommitted</code></td><td>The three isolation levels</td></tr>
@@ -152,7 +152,7 @@
 <tr><td><code>Table</code>, <code>Column</code>, <code>ColumnType</code>, <code>Storage.Rows</code>, <code>Storage.Columns</code></td><td>Row and column tables of the catalog (<a href="data-models.html">Data models</a>)</td></tr>
 <tr><td><code>Bucket</code>, <code>createBucket</code></td><td>Key-value buckets; <code>put(..., ttl)</code> for a value that expires</td></tr>
 <tr><td><code>Expiry</code></td><td>When a table's rows expire (<a href="queues-expiry-counters.html#rows-that-expire">guide</a>)</td></tr>
-<tr><td><code>Queue</code>, <code>Store.awaitJob</code></td><td>The steps of a job queue, and the wait for a job (<a href="jobs.html">guide</a>)</td></tr>
+<tr><td><code>Queue</code>, <code>Store.awaitJob</code></td><td>The steps of a job queue, and the wait for a job (<a href="../dovy-flow/jobs.html">guide</a>)</td></tr>
 <tr><td><code>Counters</code>, <code>Store.counters</code></td><td>Counters that many clients raise at once (<a href="queues-expiry-counters.html#counters">guide</a>)</td></tr>
 <tr><td><code>DbError(kind, detail, code)</code></td><td>Every error, with its PostgreSQL SQLSTATE in <code>code</code></td></tr>
 </table></div>
@@ -173,20 +173,8 @@
 <tr><td><code>PgUser(name, password)</code></td><td>A user; the server keeps only the password's salted keys</td></tr>
 <tr><td><code>server.close()</code></td><td>Stops listening and closes the sessions</td></tr>
 </table></div>
-<h2 id="jobs-packagesjobs-and-dovydbjobs-dbjobs-background-jobs">jobs (packages/jobs) and dovydb_jobs (db/jobs): background jobs</h2>
-<p>The <a href="jobs.html">guide</a> explains them. <code>dovycache_jobs.backend(client)</code> is the same on <a href="../dovy-cache/jobs.html">Dovy-Cache</a>.</p>
-<div class="table"><table>
-<tr><th>Declaration</th><th>What it does</th></tr>
-<tr><td><code>@Job(queue, attempts, limit, backoff, priority)</code></td><td>Makes a function of one argument a job</td></tr>
-<tr><td><code>dovydb_jobs.enqueue(tx, args, job, after, at, key, priority)</code></td><td>Adds a job in the transaction <code>tx</code>; its id, or <code>null</code> when its <code>key</code> is queued</td></tr>
-<tr><td><code>dovydb_jobs.finishIn(tx)</code></td><td>Ends the running job in <code>tx</code>, with the handler's own writes</td></tr>
-<tr><td><code>dovydb_jobs.backend(store)</code></td><td>The queues of a <code>Database</code> or a <code>ClusterDatabase</code>, for <code>Workers</code> and <code>jobs.enqueue</code></td></tr>
-<tr><td><code>jobs.enqueue(backend, args, job, ...)</code></td><td>Adds a job in a transaction of its own</td></tr>
-<tr><td><code>jobs.Workers(backend, concurrency = 16, queues = [], lease = 30s, poll = 5s)</code></td><td>The workers of a process: <code>run(grace)</code>, <code>stop()</code>, <code>report()</code>, <code>every(interval, args, job)</code>, <code>cron(expression, args, job, zone)</code></td></tr>
-<tr><td><code>jobs.current()</code>, <code>jobs.fence()</code></td><td>The job a handler runs, and its fence</td></tr>
-<tr><td><code>jobs.Abandon(reason)</code></td><td>The error that makes a job dead at once</td></tr>
-<tr><td><code>Backend.counts</code>, <code>dead</code>, <code>revive</code>, <code>remove</code></td><td>A queue's state, and its dead jobs</td></tr>
-</table></div>
+<h2 id="background-jobs">Background jobs</h2>
+<p>Jobs kept in a <code>Database</code> or a <code>ClusterDatabase</code> are <a href="../dovy-flow/overview.html">Dovy-Flow</a>, with an <a href="../dovy-flow/api-reference.html">API reference</a> of its own.</p>
 <h2 id="the-data-models">The data models</h2>
 <div class="table"><table>
 <tr><th>Package</th><th>Entry points</th><th>Page</th></tr>
@@ -225,7 +213,7 @@
 <li><a href="#dovydb-dbcore-the-engine">dovydb (db/core): the engine</a></li>
 <li><a href="#dovydbsql-dbsql-sql">dovydb_sql (db/sql): SQL</a></li>
 <li><a href="#dovydbserver-dbserver-postgresqls-protocol">dovydb_server (db/server): PostgreSQL's protocol</a></li>
-<li><a href="#jobs-packagesjobs-and-dovydbjobs-dbjobs-background-jobs">jobs (packages/jobs) and dovydb_jobs (db/jobs): background jobs</a></li>
+<li><a href="#background-jobs">Background jobs</a></li>
 <li><a href="#the-data-models">The data models</a></li>
 <li><a href="#replication-and-clusters">Replication and clusters</a></li>
 </ul>

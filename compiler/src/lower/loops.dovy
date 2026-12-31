@@ -8,15 +8,18 @@
 // (reduce.dovy), and a loop twice when a test before it proves the
 // indices of its body in range (affine.dovy).
 
-import hir.{FuncDef}
 import check.{B_ADD, B_SUB, B_MUL, B_DIV, B_REM, B_POW, B_BIT_AND, B_BIT_OR, B_BIT_XOR, B_SHL, B_SHR}
-import types.{Type, TypeKind, STR}
+import hir.{FuncDef}
 import mir.{BinOp, MTy, Num, Operand, Place, Rvalue, Terminator, UnOp}
 import mir.{localPlace, numTy}
+import types.{Type, TypeKind, STR}
 
 extend FnLower {
     internal fun forRange(v: Int, start: Int, end: Int, inclusive: Bool, loopBody0: Int) {
         if not inclusive and self.intSumRange(v, start, end, loopBody0) {
+            return
+        }
+        if not inclusive and self.fillLoop(v, start, end, -1, loopBody0) {
             return
         }
         let num = l.num(ty(start))
@@ -33,12 +36,12 @@ extend FnLower {
         closeTemps()
         let st = site(start)
         loopUnsure = false
-        let plan = self.affinePlan(v, start, end, loopBody0, false, inclusive)
+        let plan = self.affinePlan(v, start, end, loopBody0, 0, inclusive)
         if loopUnsure {
             unported("a `for` whose indices a test may prove in range")
         }
         if plan.isEmpty {
-            rangeLoop(i, last, num, st, inclusive, loopBody0)
+            rangeLoop(i, last, num, st, inclusive, 1, loopBody0)
         } else {
             // The loop twice: without the index checks a test before it
             // proves, and as written for when the test does not hold.
@@ -50,18 +53,18 @@ extend FnLower {
             let outer = proven
             proven = begun.proven
             self.carryStart()
-            rangeLoop(i, last, num, st, inclusive, loopBody0)
+            rangeLoop(i, last, num, st, inclusive, 1, loopBody0)
             proven = outer
             termTo(Terminator.Goto(done), slow)
-            rangeLoop(i, last, num, st, inclusive, loopBody0)
+            rangeLoop(i, last, num, st, inclusive, 1, loopBody0)
             termTo(Terminator.Goto(done), done)
         }
         self.endInPlace(restore)
     }
 
     // The loop of `for i in ..`, with `i` at its first value and `last`
-    // its bound; ends in the block after the loop.
-    internal fun rangeLoop(i: Place, last: Place, num: Num, st: Int, inclusive: Bool, loopBody0: Int) {
+    // its bound, which goes on by `by`; ends in the block after the loop.
+    internal fun rangeLoop(i: Place, last: Place, num: Num, st: Int, inclusive: Bool, by: Int, loopBody0: Int) {
         let m = numTy(num)
         let cond = newBlock()
         let bodyB = newBlock()
@@ -83,7 +86,7 @@ extend FnLower {
         }
         // Past the test above, `i < last` in an inclusive range, so the
         // step cannot overflow (the loop's variable is a `let`).
-        assign(i, Rvalue.Bin(if inclusive then BinOp.AddWrap else BinOp.Add, num, Operand.Copy(i), intOp(1, m), st))
+        assign(i, Rvalue.Bin(if inclusive or by != 1 then BinOp.AddWrap else BinOp.Add, num, Operand.Copy(i), intOp(by, m), st))
         // And `i <= last` holds after it: the next turn needs no test.
         termTo(Terminator.Goto(if inclusive then bodyB else cond), exit)
     }
@@ -126,20 +129,20 @@ extend Lower {
         let int = t.kind == TypeKind.Int
         let intOrBool = int or t.kind == TypeKind.Bool
         return match name {
-            "Add" -> if numeric or t == STR then B_ADD else -1
-            "Sub" -> if numeric then B_SUB else -1
-            "Mul" -> if numeric then B_MUL else -1
-            "Div" -> if numeric then B_DIV else -1
-            "Rem" -> if numeric then B_REM else -1
-            "Neg" -> if numeric then OP_NEG else -1
-            "Pow" -> if numeric then B_POW else -1
+            "Add"    -> if numeric or t == STR then B_ADD else -1
+            "Sub"    -> if numeric then B_SUB else -1
+            "Mul"    -> if numeric then B_MUL else -1
+            "Div"    -> if numeric then B_DIV else -1
+            "Rem"    -> if numeric then B_REM else -1
+            "Neg"    -> if numeric then OP_NEG else -1
+            "Pow"    -> if numeric then B_POW else -1
             "BitAnd" -> if intOrBool then B_BIT_AND else -1
-            "BitOr" -> if intOrBool then B_BIT_OR else -1
+            "BitOr"  -> if intOrBool then B_BIT_OR else -1
             "BitXor" -> if intOrBool then B_BIT_XOR else -1
-            "Shl" -> if int then B_SHL else -1
-            "Shr" -> if int then B_SHR else -1
+            "Shl"    -> if int then B_SHL else -1
+            "Shr"    -> if int then B_SHR else -1
             "BitNot" -> if int then OP_BIT_NOT else -1
-            else -> -1
+            else     -> -1
         }
     }
 }
@@ -161,4 +164,3 @@ extend FnLower {
         return binary(s, code, selfTy, a, b)
     }
 }
-

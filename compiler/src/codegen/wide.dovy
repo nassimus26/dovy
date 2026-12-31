@@ -1,0 +1,342 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Functions compiled twice for x86-64 (chapter 27.4), as
+// crates/dovy_codegen_llvm/src/wide.rs chooses them: for the processor
+// every such machine has, whose vectors hold two `f64`, and for one with
+// AVX2, whose vectors hold four. A small function under the name of the
+// two asks the runtime which it is at each call, and goes there.
+//
+// It is worth its second copy where LLVM will compute several turns of a
+// loop at once and the loop runs often: a loop inside another one, whose
+// turn computes floats and stores them, and calls nothing. So is a loop
+// that works on `Simd` values of 32 bytes or more or adds products with
+// one rounding (27.5), which takes a call for each number without FMA.
+
+import mir.{BinOp, Callee, Function, Inline, MTy, Num, Operand, Rvalue, Stmt, Terminator, laneSize}
+
+// Whether the processor has AVX2, FMA and BMI, set before `main`.
+internal const WIDE_FLAG = "dovy_rt_wide"
+
+// The features of the second copy.
+internal const WIDE_FEATURES =
+    "+avx,+avx2,+bmi,+bmi2,+fma,+lzcnt,+popcnt,+sse3,+sse4.1,+sse4.2,+ssse3"
+
+// Which code of a function is written: the only one, or one of the two of
+// a function compiled twice.
+internal enum Form { Only, Base, Wide }
+
+// A loop: the block it starts at, and which blocks are in it.
+internal class Loop(pub head: Int, pub own: List<Bool>)
+
+// Whether the assignment `dst = rv` computes 32 bytes or more at once, or
+// a product and a sum with one rounding.
+fun gains(dst: MTy, rv: Rvalue): Bool {
+    let fused = match rv {
+        Rvalue.Fma(_, _, _, _) -> true
+        else                   -> false
+    }
+    return fused or match dst {
+        MTy.Vec(lane, n) -> laneSize(lane) * n >= 32
+        else             -> false
+    }
+}
+
+// Whether `rv` is a product of two variables in 32 bits that wraps: every
+// x86-64 processor takes it for two lanes at a time, one with AVX2 for
+// eight.
+fun product(rv: Rvalue): Bool = match rv {
+    Rvalue.Bin(BinOp.MulWrap, Num.Int(32, _), a, b, _) -> varies(a) and varies(b)
+    else                                               -> false
+}
+
+fun varies(o: Operand): Bool = match o {
+    Operand.Const(_) -> false
+    else             -> true
+}
+
+// What a function does where a loop calls it: whether it computes 32 bytes
+// or more at once, whether it has a product of 32 bits, and whether it is a
+// `part` of the loop, compiled where it is called and calling nothing
+// itself.
+internal value Called(vectors: Bool, products: Bool, part: Bool)
+
+// The most statements of a function that LLVM surely compiles where it is
+// called.
+const SHORT = 8
+
+// Whether `func` is compiled where it is called: it must be, or it is so
+// short that LLVM does it, such as `wrappingMul`.
+internal fun placed(func: Function): Bool = match func.inline {
+    Inline.Always  -> true
+    Inline.Default -> func.blocks.sumOf { it.stmts.count } <= SHORT and called(func).part
+    else           -> false
+}
+
+// What `func`, which is compiled where it is called, does there.
+internal fun called(func: Function): Called {
+    var (wide, times, part) = (false, false, true)
+    for b in func.blocks {
+        for s in b.stmts {
+            match s.kind {
+                Stmt.Assign(dst, rv) -> {
+                    wide = wide or gains(dst.ty, rv)
+                    times = times or product(rv)
+                }
+                Stmt.Copy(_, _)      -> {}
+                Stmt.Call(_, _, _)   -> { part = false }
+            }
+        }
+    }
+    return Called(wide, times, part)
+}
+
+// Whether `func` has a loop worth compiling twice; `does` says what the
+// functions it calls do.
+internal fun worthTwice(func: Function, does: (Int) -> Called): Bool {
+    // What each block has: arithmetic on floats, a float stored, a call,
+    // vectors, products of 32 bits.
+    var computes: List<Bool> = []
+    var stores: List<Bool> = []
+    var calls: List<Bool> = []
+    // A call that stays one.
+    var leaves: List<Bool> = []
+    var adds: List<Bool> = []
+    var products: List<Bool> = []
+    for b in func.blocks {
+        var (some, kept, called, left) = (false, false, false, false)
+        var sums = false
+        var times = false
+        for s in b.stmts {
+            match s.kind {
+                Stmt.Assign(dst, rv)    -> {
+                    sums = sums or gains(dst.ty, rv)
+                    times = times or product(rv)
+                    some = some or onFloats(rv)
+                    kept = kept or (dst.deref and oneFloat(dst.ty))
+                }
+                Stmt.Copy(_, _)         -> {}
+                Stmt.Call(_, callee, _) -> {
+                    let of = match callee {
+                        Callee.Func(f) -> does(f)
+                        else           -> Called(false, false, false)
+                    }
+                    called = true
+                    left = left or not of.part
+                    sums = sums or of.vectors
+                    times = times or of.products
+                }
+            }
+        }
+        computes.add(some)
+        stores.add(kept)
+        calls.add(called)
+        leaves.add(left)
+        adds.add(sums)
+        products.add(times)
+    }
+    let some = adds.contains(true)
+    if not some and not products.contains(true) and (
+        not computes.contains(true) or not stores.contains(true)
+    ) {
+        return false
+    }
+    let all = loops(func)
+    if some and (all.any { both(it.own, adds) }) {
+        return true
+    }
+    for i in 0..<all.count {
+        let one = all[i]
+        let integers = both(one.own, products) and not both(one.own, leaves)
+        let floats = both(one.own, computes) and both(one.own, stores) and not both(one.own, calls)
+        if not integers and not floats {
+            continue
+        }
+        var inside = false
+        var around = false
+        for j in 0..<all.count {
+            let other = all[j]
+            inside = inside or (j != i and one.own[other.head])
+            around = around or (j != i and other.own[one.head])
+        }
+        if (integers or around) and not inside {
+            return true
+        }
+    }
+    return false
+}
+
+fun oneFloat(t: MTy): Bool = match t {
+    MTy.F32 | MTy.F64 -> true
+    else              -> false
+}
+
+fun onFloats(rv: Rvalue): Bool {
+    match rv {
+        Rvalue.Bin(op, Num.Float(_), _, _, _) -> {
+            return match op {
+                BinOp.Add | BinOp.Sub | BinOp.Mul | BinOp.Div -> true
+                else                                          -> false
+            }
+        }
+        else                                  -> return false
+    }
+}
+
+// Whether a block of `own` is one of `what`.
+fun both(own: List<Bool>, what: List<Bool>): Bool {
+    for i in 0..<own.count {
+        if own[i] and what[i] {
+            return true
+        }
+    }
+    return false
+}
+
+// Where a block goes on to: the `k`th of two, or none.
+fun follows(func: Function, b: Int, k: Int): Int? = match func.blocks[b].term {
+    Terminator.Goto(t)            -> if k == 0 then t else null
+    Terminator.Branch(_, yes, no) -> if k == 0 then yes else no
+    else                          -> null
+}
+
+// The statements of a function that counts references in place everywhere:
+// a longer one does it in its loops.
+const LONG: Int = 100
+
+// Whether the runtime's function `rt` counts a reference of a block, a
+// string or a trait's value.
+internal fun counts(rt: String): Bool = match rt {
+    "dovy_rt_retain" | "dovy_rt_retain_str" | "dovy_rt_retain_dyn" -> true
+    "dovy_rt_release" | "dovy_rt_release_into" | "dovy_rt_release_str" | "dovy_rt_release_dyn" -> true
+    else -> false
+}
+
+// Whether `symbol` is of a function of the prelude's `List`, by its parts:
+// each is its length, then its letters.
+internal fun ofList(symbol: String): Bool {
+    if not symbol.startsWith("_DV") {
+        return false
+    }
+    let end = symbol.byteCount
+    var at = 3
+    while true {
+        var n = 0
+        var digits = 0
+        while at < end and symbol.byteAt(at) >= 48 and symbol.byteAt(at) <= 57 {
+            n = n * 10 + Int(symbol.byteAt(at)) - 48
+            at += 1
+            digits += 1
+        }
+        if digits == 0 or at + n > end {
+            return false
+        }
+        var list = n == 4
+        if list {
+            list = symbol.byteAt(at) == 76 and symbol.byteAt(at + 1) == 105 and symbol.byteAt(at + 2) == 115 and symbol.byteAt(at + 3) == 116
+        }
+        at += n
+        if list {
+            return at < end and symbol.byteAt(at) >= 48 and symbol.byteAt(at) <= 57
+        }
+    }
+    return false
+}
+
+// The blocks of `func` that call the runtime to count a reference, where
+// others change the count in place: a failure's way out, and what a long
+// function, or the one the program starts with (`once`), does outside its
+// loops. A count written in place is many times
+// the code of a call: with all of them in place, a server took half as
+// long again to optimize, and its machine code was 8 MB instead of 5.
+internal fun seldom(func: Function, once: Bool): List<Bool> {
+    var out: List<Bool> = []
+    var statements = 0
+    for b in func.blocks {
+        out.add(true)
+        statements += b.stmts.count
+    }
+    var left = [0]
+    while not left.isEmpty {
+        let b = left[left.count - 1]
+        left.removeLast()
+        if not out[b] {
+            continue
+        }
+        out[b] = false
+        for k in 0..<2 {
+            let t = follows(func, b, k)
+            if t != null {
+                left.add(t)
+            }
+        }
+    }
+    if once or statements > LONG {
+        let all = loops(func)
+        for b in 0..<out.count {
+            if not all.any({ it.own[b] }) {
+                out[b] = true
+            }
+        }
+    }
+    return out
+}
+
+internal fun loops(func: Function): List<Loop> {
+    var before: List<List<Int>> = []
+    // 1: on the way from the entry; 2: done.
+    var state: List<Int> = []
+    for _ in func.blocks {
+        before.add([])
+        state.add(0)
+    }
+    var ends: List<(Int, Int)> = []
+    var way: List<(Int, Int)> = [(0, 0)]
+    state[0] = 1
+    while not way.isEmpty {
+        let (b, k) = way[way.count - 1]
+        way.removeLast()
+        if k == 2 {
+            state[b] = 2
+            continue
+        }
+        way.add((b, k + 1))
+        let t = follows(func, b, k)
+        if t == null {
+            continue
+        }
+        before[t].add(b)
+        if state[t] == 0 {
+            state[t] = 1
+            way.add((t, 0))
+        } else if state[t] == 1 {
+            ends.add((b, t))
+        }
+    }
+    var found: List<Loop> = []
+    for (end, head) in ends {
+        var at = 0
+        while at < found.count and found[at].head != head {
+            at += 1
+        }
+        if at == found.count {
+            var own: List<Bool> = []
+            for i in 0..<func.blocks.count {
+                own.add(i == head)
+            }
+            found.add(Loop(head, own))
+        }
+        var own = found[at].own
+        var left = [end]
+        while not left.isEmpty {
+            let b = left[left.count - 1]
+            left.removeLast()
+            if not own[b] {
+                own[b] = true
+                left.addAll(before[b])
+            }
+        }
+        found[at] = Loop(head, own)
+    }
+    return found
+}

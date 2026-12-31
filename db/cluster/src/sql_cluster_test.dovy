@@ -507,3 +507,32 @@ test "a number out of range on any node is an error of its statement alone" {
     assert q(a, "select id from t order by id") == ["-1", "2", "3"]
     stop(r)
 }
+
+test "rows named by an index are read in few trips, and counted" {
+    let r = ring("sqlnamed")
+    let a = Session(r.dbs[0])
+    let b = Session(r.dbs[1])
+    ok(a, "create table jobs (id text primary key, flow int, state text, note text)")
+    ok(a, "create index jobs_flow on jobs (flow)")
+    ok(a, "create index jobs_state on jobs (state)")
+    var rows = List<String>()
+    for i in 0..<340 {
+        rows.add("('j$i', ${i % 2}, '${if i % 4 == 3 { "done" } else { "waiting" }}', 'n$i')")
+    }
+    ok(a, "insert into jobs values ${rows.join(", ")}")
+    for s in [a, b] {
+        assert q(s, "select count(*) from jobs where state = 'waiting'") == ["255"]
+        assert q(s, "select count(*), min(note), max(note) from jobs where state = 'done' and flow = 1") == ["85|n103|n99"]
+        assert q(s, "select count(*) from jobs where flow = 0 and state = 'done'") == ["0"]
+        assert q(s, "select count(*) from jobs where state in ('done', 'none')") == ["85"]
+    }
+    // In a transaction, its own writes are among them.
+    ok(b, "begin")
+    ok(b, "update jobs set state = 'done' where id = 'j0'")
+    ok(b, "delete from jobs where id = 'j3'")
+    assert q(b, "select count(*) from jobs where state = 'done'") == ["85"]
+    assert q(b, "select id from jobs where state = 'done' and flow = 0") == ["j0"]
+    ok(b, "rollback")
+    assert q(b, "select count(*) from jobs where state = 'done'") == ["85"]
+    stop(r)
+}

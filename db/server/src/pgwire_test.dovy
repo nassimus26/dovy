@@ -195,6 +195,34 @@ test "row locks hold between connections" {
     db.close()
 }
 
+test "a client that says no more loses its transaction and its locks" {
+    let (db, server) = serverFor("idle-in-transaction")
+    let a = client(server)
+    _ = run(a, "create table t (id int primary key, n int)")
+    _ = run(a, "insert into t values (1, 0)")
+    let gone = client(server)
+    _ = run(gone, "begin")
+    _ = run(gone, "set local idle_in_transaction_session_timeout = '200ms'")
+    _ = run(gone, "update t set n = 5 where id = 1")
+    // It waits for the row, which the silent client had.
+    assert run(a, "update t set n = n + 1 where id = 1") == 1
+    assert rowsOf(a, "select n from t") == ["i1"]
+    assert refused(gone, "select 1") != ""
+    // For that transaction only, and only between statements.
+    let b = client(server)
+    _ = run(b, "begin")
+    _ = run(b, "set local idle_in_transaction_session_timeout = '50ms'")
+    _ = run(b, "commit")
+    _ = run(b, "begin")
+    sleep(150ms)
+    _ = run(b, "update t set n = 7 where id = 1")
+    _ = run(b, "commit")
+    assert refused(b, "set idle_in_transaction_session_timeout = 'soon'") != ""
+    assert rowsOf(b, "show idle_in_transaction_session_timeout") == ["s0"]
+    server.close()
+    db.close()
+}
+
 // The simple query protocol, as `psql` speaks it: a start-up message, then
 // `Q` with two statements, read back message by message.
 test "the simple query protocol" {
@@ -215,6 +243,13 @@ test "the simple query protocol" {
     q.add(u8(81)).addU32(text.bytes().count + 5, true).addBytes(text.bytes()).add(u8(0))
     _ = tcp.write(q.toBytes())
     assert readKinds(tcp, 90) == "CCTDCZ"
+    // An error of the syntax fails the open transaction as any other.
+    for (sent, answer) in [("begin", "CZ"), ("selec", "EZ"), ("select n from t", "EZ"), ("deallocate all", "EZ"), ("rollback", "CZ"), ("deallocate all; select n from t", "CTDCZ")] {
+        let m = ByteBuffer()
+        m.add(u8(81)).addU32(sent.bytes().count + 5, true).addBytes(sent.bytes()).add(u8(0))
+        _ = tcp.write(m.toBytes())
+        assert readKinds(tcp, 90) == answer
+    }
     tcp.close()
     server.close()
     db.close()
@@ -313,8 +348,8 @@ test "constraints, sequences, views and returning over the wire" {
     assert refused(c, "insert into tags (name) values ('red')").contains("tags_name_key")
     _ = run(c, "create view names as select name from tags")
     assert rowsOf(c, "select name from names") == ["sred"]
-    // The skipped insert took a value, as in PostgreSQL.
-    assert rowsOf(c, "select nextval('tags_id_seq')") == ["i3"]
+    // The skipped insert and the refused one took a value, as in PostgreSQL.
+    assert rowsOf(c, "select nextval('tags_id_seq')") == ["i4"]
     server.close()
     db.close()
 }
@@ -691,6 +726,39 @@ test "a statement that fails inside answers with an error, and the connections g
     assert rowsOf(c, "select id from t order by id") == ["i1", "i2", "i3"]
     assert simpleQuery(tcp, "select b from t where id = 3") == "TDCZ"
     tcp.close()
+    server.close()
+    db.close()
+}
+
+test "prepared statements are dropped by name and all at once" {
+    let (db, server) = serverFor("deallocate")
+    let c = client(server)
+    // Read by the extended protocol, as drivers send them. This one keeps
+    // a statement for each text and is not told that it was dropped, so
+    // each text is sent once.
+    assert refused(c, "deallocate none").contains("26000")
+    assert refused(c, "DEALLOCATE PREPARE \"None \"\"x\"\"\"").contains("prepared statement \"None \"x\"\" does not exist")
+    assert refused(c, "deallocate").contains("42601")
+    assert refused(c, "deallocate a b").contains("42601")
+    assert refused(c, "discard everything").contains("42601")
+    _ = run(c, "deallocate all")
+    assert refused(c, "Deallocate  Prepare\n All") == "ok"
+    for what in ["plans", "sequences", "temp", "temporary", "all"] {
+        assert refused(c, "discard $what") == "ok"
+    }
+    // `discard all` leaves nothing set.
+    _ = run(c, "set lock_timeout = '3s'")
+    _ = run(c, "set default_transaction_isolation = 'serializable'")
+    _ = run(c, "discard ALL")
+    assert rowsOf(c, "show lock_timeout") == ["s0"]
+    assert rowsOf(c, "show default_transaction_isolation") == ["sread committed"]
+    // In a transaction, and in a failed one.
+    _ = run(c, "begin")
+    _ = run(c, "deallocate ALL")
+    assert refused(c, "discard  all").contains("25001")
+    assert refused(c, "deallocate  all").contains("25P02")
+    _ = run(c, "rollback")
+    assert rowsOf(c, "select 1") == ["i1"]
     server.close()
     db.close()
 }

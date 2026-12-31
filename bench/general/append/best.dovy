@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// append at its best: the text built in a buffer of bytes, each piece
+// written where it goes, and its sevens counted over the bytes.
+
+const SIZE: Int = 1000
+
+fun main() {
+    let text = ByteBuffer()
+    for i in 0..<SIZE {
+        text.addText("x$i,")
+    }
+    let bytes = text.toBytes().toList()
+    var sevens = 0
+    for b in bytes {
+        if b == 55 {
+            sevens += 1
+        }
+    }
+    print("${bytes.count} $sevens")
+}

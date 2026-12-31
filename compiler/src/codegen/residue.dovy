@@ -68,10 +68,10 @@ fun classify(callee: String, first: Int?): (Kind, String)? {
         }
         return (Kind.Check, what)
     }
-    if callee == "dovy_rt_retain" or callee == "dovy.rc.retain" or callee == "dovy_rt_retain_str" or callee == "dovy_rt_retain_dyn" {
+    if callee == "dovy_rt_retain" or callee == "dovy.rc.retain" or callee == "dovy.rc.retain_own" or callee == "dovy_rt_retain_str" or callee == "dovy.rc.retain_str" or callee == "dovy_rt_retain_dyn" {
         return (Kind.Count, "retain")
     }
-    if callee == "dovy_rt_release" or callee == "dovy.rc.release" or callee == "dovy_rt_release_into" or callee == "dovy.rc.release_into" or callee == "dovy_rt_release_str" or callee == "dovy_rt_release_dyn" {
+    if callee == "dovy_rt_release" or callee == "dovy.rc.release" or callee == "dovy.rc.release_own" or callee == "dovy_rt_release_into" or callee == "dovy.rc.release_into" or callee == "dovy.rc.release_into_own" or callee == "dovy_rt_release_str" or callee == "dovy.rc.release_str" or callee == "dovy_rt_release_dyn" {
         return (Kind.Count, "release")
     }
     if callee == "dovy_rt_weak_retain" {
@@ -83,7 +83,7 @@ fun classify(callee: String, first: Int?): (Kind, String)? {
     if callee == "dovy_rt_alloc" or callee == "dovy_rt_alloc_class" {
         return (Kind.Alloc, "allocation")
     }
-    if callee == "dovy_rt_list_reserve" {
+    if callee == "dovy_rt_list_reserve" or callee == "dovy.list.reserve" or callee.startsWith("dovy_rt_append_text") or callee == "dovy.list.append_text" {
         return (Kind.Alloc, "list growth, which may allocate")
     }
     if callee == "dovy_rt_concat" or callee == "dovy_rt_from_c" or callee.startsWith("dovy_rt_fmt_") {

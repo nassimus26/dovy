@@ -63,10 +63,7 @@ pub value BigInt(internal negative: Bool, internal limbs: List<Int>)
     // `BigInt(sign, limbs)` with the top zero limbs dropped and zero made
     // positive.
     internal static fun make(negative: Bool, limbs: List<Int>): BigInt {
-        var l = limbs
-        while l.count > 0 and l[l.count - 1] == 0 {
-            l.removeLast()
-        }
+        let l = trimmed(limbs)
         return BigInt(negative and l.count > 0, l)
     }
 
@@ -108,22 +105,9 @@ pub value BigInt(internal negative: Bool, internal limbs: List<Int>)
     // The nearest `f64`.
     pub fun toFloat(): f64 = show().toFloat() ?? 0.0
 
-    fun add(other: BigInt): BigInt {
-        if negative == other.negative {
-            return BigInt(negative, bigAddMagnitudes(limbs, other.limbs))
-        }
-        let c = bigCompareMagnitudes(limbs, other.limbs)
-        if c == 0 {
-            return BigInt(false, List())
-        }
-        return if c > 0 {
-            BigInt.make(negative, bigSubMagnitudes(limbs, other.limbs))
-        } else {
-            BigInt.make(other.negative, bigSubMagnitudes(other.limbs, limbs))
-        }
-    }
+    fun add(other: BigInt): BigInt = bigSum(self, other, other.negative)
 
-    fun sub(other: BigInt): BigInt = add(-other)
+    fun sub(other: BigInt): BigInt = bigSum(self, other, not other.negative)
 
     fun neg(): BigInt = BigInt(not negative and limbs.count > 0, limbs)
 
@@ -170,6 +154,34 @@ pub value BigInt(internal negative: Bool, internal limbs: List<Int>)
         return (BigInt.make(negative != divisor.negative, q), BigInt.make(negative, r))
     }
 
+    // 10 to the power `exponent`, which is not negative.
+    internal static fun tenTo(exponent: Int): BigInt {
+        var limbs = List<Int>.withCapacity(exponent / 9 + 1)
+        for _ in 0..<(exponent / 9) {
+            limbs.add(0)
+        }
+        var top = 1
+        for _ in 0..<(exponent % 9) {
+            top *= 10
+        }
+        limbs.add(top)
+        return BigInt(false, limbs)
+    }
+
+    // The number of decimal digits of the magnitude; 1 for zero.
+    internal fun digitCount(): Int {
+        if limbs.isEmpty {
+            return 1
+        }
+        var n = (limbs.count - 1) * 9 + 1
+        var top = limbs[limbs.count - 1]
+        while top >= 10 {
+            top = top / 10
+            n += 1
+        }
+        return n
+    }
+
     // `self` to the power `exponent`, which must not be negative.
     pub fun pow(exponent: Int): BigInt {
         require(exponent >= 0, "a BigInt power takes an exponent that is not negative, not $exponent")
@@ -202,25 +214,18 @@ pub value BigInt(internal negative: Bool, internal limbs: List<Int>)
 
     // The unsigned integer whose big-endian bytes are `bytes`.
     pub static fun fromBytes(bytes: Bytes): BigInt {
-        var limbs = List<Int>()
-        // Three bytes at a time keep each step one small multiplication.
-        var i = 0
-        let lead = bytes.count % 3
-        var chunk = 0
-        while i < lead {
-            chunk = chunk * 256 + Int(bytes[i])
-            i += 1
+        // Four bytes at a time, from the last one.
+        var words = List<Int>.withCapacity(bytes.count / 4 + 1)
+        var end = bytes.count
+        while end > 0 {
+            var word = 0
+            for i in max(end - 4, 0)..<end {
+                word = word * 256 + Int(bytes[i])
+            }
+            words.add(word)
+            end -= 4
         }
-        if chunk > 0 {
-            limbs.add(chunk)
-        }
-        while i < bytes.count {
-            let c = (Int(bytes[i]) * 256 + Int(bytes[i + 1])) * 256 + Int(bytes[i + 2])
-            limbs = bigMulSmall(limbs, 16777216)
-            limbs = bigAddMagnitudes(limbs, if c == 0 { List<Int>() } else { [c] })
-            i += 3
-        }
-        return BigInt.make(false, limbs)
+        return BigInt.make(false, bigFromWords(words, 32))
     }
 
     // The integer whose two's-complement big-endian bytes are `bytes`, as
@@ -230,28 +235,27 @@ pub value BigInt(internal negative: Bool, internal limbs: List<Int>)
             return BigInt.fromBytes(bytes)
         }
         // -(2^(8n) - x)
-        var full = List<Int>()
-        full.add(1)
-        var k = 0
-        while k < bytes.count {
-            full = bigMulSmall(full, 256)
-            k += 1
-        }
-        let magnitude = BigInt.make(false, full) - BigInt.fromBytes(bytes)
+        let magnitude = bigPowerOfTwo(8 * bytes.count) - BigInt.fromBytes(bytes)
         return -magnitude
     }
 
     // The magnitude's big-endian bytes, with no leading zero byte; zero
     // gives no bytes.
     pub fun toBytes(): Bytes {
-        var rest = limbs
-        var out = List<u8>()
-        while not rest.isEmpty {
-            let (q, r) = bigDivSmall(rest, 256)
-            out.add(u8(r))
-            rest = trimmed(q)
+        let words = bigToWords(limbs, 32)
+        var out = List<u8>.withCapacity(words.count * 4)
+        var i = words.count - 1
+        while i >= 0 {
+            let word = words[i]
+            for shift in [24, 16, 8, 0] {
+                let byte = (word >> shift) & 255
+                if byte > 0 or out.count > 0 {
+                    out.add(u8(byte))
+                }
+            }
+            i -= 1
         }
-        return Bytes.of(out.reversed())
+        return Bytes.of(out)
     }
 
     // Two's-complement big-endian bytes in the fewest bytes that hold the
@@ -266,15 +270,8 @@ pub value BigInt(internal negative: Bool, internal limbs: List<Int>)
         }
         // 2^(8n) - |x| for the smallest n whose top bit is set.
         let m = abs().toBytes()
-        var n = m.count
-        var full = List<Int>()
-        full.add(1)
-        var k = 0
-        while k < n {
-            full = bigMulSmall(full, 256)
-            k += 1
-        }
-        var b = (BigInt.make(false, full) - abs()).toBytes()
+        let n = m.count
+        var b = (bigPowerOfTwo(8 * n) - abs()).toBytes()
         while b.count < n {
             b = Bytes.of([u8(0)]) + b
         }
@@ -313,6 +310,9 @@ pub value BigInt(internal negative: Bool, internal limbs: List<Int>)
         require(modulus.sign > 0, "a BigInt modulus must be positive")
         if modulus == BigInt.of(1) {
             return BigInt.of(0)
+        }
+        if modulus.limbs[0] % 2 == 1 and modulus.limbs.count < 800 {
+            return bigModPowOdd(mod(modulus), exponent, modulus)
         }
         var result = BigInt.of(1)
         var base = mod(modulus)
@@ -531,17 +531,54 @@ pub value BigInt(internal negative: Bool, internal limbs: List<Int>)
         if limbs.isEmpty {
             return "0"
         }
-        let out = StringBuilder(limbs.count * 9 + 1)
-        if negative {
-            out.append("-")
+        let top = "${limbs[limbs.count - 1]}"
+        if limbs.count == 1 {
+            return if negative { "-$top" } else { top }
         }
-        out.append("${limbs[limbs.count - 1]}")
+        var out = List<u8>.withCapacity(limbs.count * 9 + 1)
+        if negative {
+            out.add(u8(45))
+        }
+        for i in 0..<top.byteCount {
+            out.add(u8(top.__byte(i)))
+        }
         var i = limbs.count - 2
         while i >= 0 {
-            out.append("${limbs[i]}".padStart(9, '0'))
+            let limb = limbs[i]
+            // Three times three digits.
+            let high = limb / 1000000
+            let rest = limb - high * 1000000
+            let middle = rest / 1000
+            threeDigits(&out, high)
+            threeDigits(&out, middle)
+            threeDigits(&out, rest - middle * 1000)
             i -= 1
         }
-        return out.build()
+        return __string(out)
+    }
+}
+
+fun threeDigits(out: inout List<u8>, n: Int) {
+    let tens = n / 10
+    let hundreds = n / 100
+    out.add(u8(48 + hundreds))
+    out.add(u8(48 + tens - hundreds * 10))
+    out.add(u8(48 + n - tens * 10))
+}
+
+// `a` plus the magnitude of `b` with the sign `negative`.
+fun bigSum(a: BigInt, b: BigInt, negative: Bool): BigInt {
+    if a.negative == negative or a.limbs.isEmpty or b.limbs.isEmpty {
+        let below = if a.limbs.isEmpty and not b.limbs.isEmpty { negative } else { a.negative }
+        return BigInt(below, bigAddMagnitudes(a.limbs, b.limbs))
+    }
+    let c = bigCompareMagnitudes(a.limbs, b.limbs)
+    return if c == 0 {
+        BigInt(false, [])
+    } else if c > 0 {
+        BigInt(a.negative, bigSubMagnitudes(a.limbs, b.limbs))
+    } else {
+        BigInt(negative, bigSubMagnitudes(b.limbs, a.limbs))
     }
 }
 
@@ -554,164 +591,31 @@ extend Int : Add<BigInt, BigInt>, Sub<BigInt, BigInt>, Mul<BigInt, BigInt> {
     fun mul(b: BigInt): BigInt = BigInt.of(self) * b
 }
 
-// -1, 0 or 1 as `a` is below, equal to or above `b` in magnitude.
-internal fun bigCompareMagnitudes(a: List<Int>, b: List<Int>): Int {
-    if a.count != b.count {
-        return if a.count < b.count { -1 } else { 1 }
-    }
-    var i = a.count - 1
-    while i >= 0 {
-        if a[i] != b[i] {
-            return if a[i] < b[i] { -1 } else { 1 }
-        }
-        i -= 1
-    }
-    return 0
-}
+// The base of a limb, and the low 32 bits of an `Int`.
+const BASE: Int = 1000000000
+const LOW: Int = 4294967295
 
-internal fun bigAddMagnitudes(a: List<Int>, b: List<Int>): List<Int> {
-    var out = List<Int>()
-    var carry = 0
-    var i = 0
-    while i < a.count or i < b.count or carry > 0 {
-        var s = carry
-        if i < a.count {
-            s += a[i]
-        }
-        if i < b.count {
-            s += b[i]
-        }
-        out.add(s % 1000000000)
-        carry = s / 1000000000
-        i += 1
-    }
-    return out
-}
+// The most limbs of the smaller operand of a schoolbook multiplication;
+// above, Karatsuba's is faster.
+const ROWS: Int = 360
 
-// `a - b`, where `a` is at least `b`.
-internal fun bigSubMagnitudes(a: List<Int>, b: List<Int>): List<Int> {
-    var out = List<Int>()
-    var borrow = 0
-    var i = 0
-    while i < a.count {
-        var d = a[i] - borrow
-        if i < b.count {
-            d -= b[i]
-        }
-        borrow = if d < 0 { 1 } else { 0 }
-        out.add(if d < 0 { d + 1000000000 } else { d })
-        i += 1
-    }
-    return out
-}
+// From this many limbs, the number-theoretic transform is faster.
+const TRANSFORM_LIMBS: Int = 1000
 
-// Schoolbook multiplication; each partial product stays below 10^18.
-internal fun bigMulMagnitudes(a: List<Int>, b: List<Int>): List<Int> {
-    var out = List<Int>()
-    var k = 0
-    while k < a.count + b.count {
-        out.add(0)
-        k += 1
-    }
-    var i = 0
-    while i < a.count {
-        var carry = 0
-        var j = 0
-        while j < b.count {
-            let t = out[i + j] + a[i] * b[j] + carry
-            out[i + j] = t % 1000000000
-            carry = t / 1000000000
-            j += 1
-        }
-        var at = i + b.count
-        while carry > 0 {
-            let t = out[at] + carry
-            out[at] = t % 1000000000
-            carry = t / 1000000000
-            at += 1
-        }
-        i += 1
-    }
-    return out
-}
+// The longest transform: the three primes all have a 2^21st root of one.
+const TRANSFORM_MAX: Int = 2097152
 
-// The magnitude times a small number below 10^9.
-internal fun bigMulSmall(a: List<Int>, m: Int): List<Int> {
-    var out = List<Int>()
-    var carry = 0
-    for limb in a {
-        let t = limb * m + carry
-        out.add(t % 1000000000)
-        carry = t / 1000000000
-    }
-    if carry > 0 {
-        out.add(carry)
-    }
-    return out
-}
+// Up to this many limbs of the divisor or the quotient, long division is
+// faster than one by halves.
+const DIVIDE_LIMBS: Int = 110
 
-// Long division: each quotient limb is found by bisection on the leading
-// limbs, then corrected, so no step overflows an `Int`.
-internal fun bigDivMagnitudes(a: List<Int>, b: List<Int>): (List<Int>, List<Int>) {
-    var quotient = List<Int>()
-    var k = 0
-    while k < a.count {
-        quotient.add(0)
-        k += 1
-    }
-    var rest = List<Int>()
-    var i = a.count - 1
-    while i >= 0 {
-        // rest = rest * 10^9 + a[i]
-        rest.insert(0, a[i])
-        while rest.count > 0 and rest[rest.count - 1] == 0 {
-            rest.removeLast()
-        }
-        var lo = 0
-        var hi = 999999999
-        while lo < hi {
-            let mid = (lo + hi + 1) / 2
-            if bigCompareMagnitudes(trimmed(bigMulSmall(b, mid)), rest) <= 0 {
-                lo = mid
-            } else {
-                hi = mid - 1
-            }
-        }
-        if lo > 0 {
-            rest = trimmed(bigSubMagnitudes(rest, trimmed(bigMulSmall(b, lo))))
-        }
-        quotient[i] = lo
-        i -= 1
-    }
-    return (quotient, rest)
-}
-
-internal fun trimmed(l: List<Int>): List<Int> {
-    var out = l
-    while out.count > 0 and out[out.count - 1] == 0 {
-        out.removeLast()
-    }
-    return out
-}
-
-// The magnitude divided by a small number below 10^9, and the remainder.
-internal fun bigDivSmall(a: List<Int>, d: Int): (List<Int>, Int) {
-    var out = List<Int>()
-    var k = 0
-    while k < a.count {
-        out.add(0)
-        k += 1
-    }
-    var r = 0
-    var i = a.count - 1
-    while i >= 0 {
-        let t = r * 1000000000 + a[i]
-        out[i] = t / d
-        r = t % d
-        i -= 1
-    }
-    return (out, r)
-}
+// Three primes below 2^30 of the form c * 2^k + 1 with k >= 21, each with
+// the primitive root 3. Their product is above 4 * 10^26, and a
+// coefficient of the product of two numbers of 2^20 limbs is below 2^20 *
+// 10^18, so the three remainders name it.
+const TRANSFORM_P0: Int = 998244353
+const TRANSFORM_P1: Int = 1004535809
+const TRANSFORM_P2: Int = 469762049
 
 internal const SMALL_PRIMES: List<Int> = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97]
 
@@ -750,14 +654,215 @@ pub fun jacobi(a: BigInt, n: BigInt): Int {
     return if m == BigInt.of(1) { result } else { 0 }
 }
 
-// Below this many limbs, schoolbook multiplication is faster.
-internal const KARATSUBA_LIMBS: Int = 32
+// -1, 0 or 1 as `a` is below, equal to or above `b` in magnitude.
+internal fun bigCompareMagnitudes(a: List<Int>, b: List<Int>): Int {
+    if a.count != b.count {
+        return if a.count < b.count { -1 } else { 1 }
+    }
+    var i = a.count - 1
+    while i >= 0 {
+        if a[i] != b[i] {
+            return if a[i] < b[i] { -1 } else { 1 }
+        }
+        i -= 1
+    }
+    return 0
+}
 
-// From this many limbs, the number-theoretic transform is faster.
-internal const TRANSFORM_LIMBS: Int = 384
+internal fun bigZeros(count: Int): List<Int> {
+    var out = List<Int>()
+    out.__addCopies(0, count)
+    return out
+}
 
-// The longest transform: the three primes all have a 2^21st root of one.
-internal const TRANSFORM_MAX: Int = 2097152
+// `l` without the zero limbs at its top.
+internal fun trimmed(l: List<Int>): List<Int> {
+    var n = l.count
+    while n > 0 and l[n - 1] == 0 {
+        n -= 1
+    }
+    return if n == l.count { l } else { l.take(n) }
+}
+
+fun trim(l: inout List<Int>) {
+    while l.count > 0 and l[l.count - 1] == 0 {
+        _ = l.removeLast()
+    }
+}
+
+internal fun bigAddMagnitudes(a: List<Int>, b: List<Int>): List<Int> {
+    if a.count < b.count {
+        return bigAddMagnitudes(b, a)
+    }
+    let both = b.count
+    var out = List<Int>.withCapacity(a.count + 1)
+    var carry = 0
+    for i in 0..<both {
+        let s = a[i] + b[i] + carry
+        let over = s >= BASE
+        out.add(if over { s - BASE } else { s })
+        carry = if over { 1 } else { 0 }
+    }
+    for i in both..<a.count {
+        let s = a[i] + carry
+        let over = s >= BASE
+        out.add(if over { s - BASE } else { s })
+        carry = if over { 1 } else { 0 }
+    }
+    if carry > 0 {
+        out.add(carry)
+    }
+    return out
+}
+
+// `a - b`, where `a` is at least `b`, without zeros at its top.
+internal fun bigSubMagnitudes(a: List<Int>, b: List<Int>): List<Int> {
+    let both = b.count
+    var out = List<Int>.withCapacity(a.count)
+    var borrow = 0
+    for i in 0..<both {
+        let d = a[i] - b[i] - borrow
+        let under = d < 0
+        out.add(if under { d + BASE } else { d })
+        borrow = if under { 1 } else { 0 }
+    }
+    for i in both..<a.count {
+        let d = a[i] - borrow
+        let under = d < 0
+        out.add(if under { d + BASE } else { d })
+        borrow = if under { 1 } else { 0 }
+    }
+    trim(&out)
+    return out
+}
+
+// The magnitude times a small number up to 10^9. Each product is split into
+// its two limbs by itself: only a carry of 0 or 1 waits for the limb below.
+internal fun bigMulSmall(a: List<Int>, m: Int): List<Int> {
+    var out = List<Int>.withCapacity(a.count + 1)
+    var above = 0
+    for limb in a {
+        let t = limb * m
+        let high = t / BASE
+        let s = t - high * BASE + above
+        let over = s >= BASE
+        out.add(if over { s - BASE } else { s })
+        above = if over { high + 1 } else { high }
+    }
+    if above > 0 {
+        out.add(above)
+    }
+    return out
+}
+
+// The magnitude divided by a small number up to 10^9, and the remainder.
+internal fun bigDivSmall(a: List<Int>, d: Int): (List<Int>, Int) {
+    var out = bigZeros(a.count)
+    var r = 0
+    var i = a.count - 1
+    while i >= 0 {
+        let t = r * BASE + a[i]
+        let q = t / d
+        out[i] = q
+        r = t - q * d
+        i -= 1
+    }
+    trim(&out)
+    return (out, r)
+}
+
+// The product of `a` and `b`, which has at most 9 limbs, column by column:
+// nine products and a carry fit an `Int`.
+fun bigMulColumns(a: List<Int>, b: List<Int>): List<Int> {
+    let na = a.count
+    let nb = b.count
+    var out = List<Int>.withCapacity(na + nb)
+    var carry = 0
+    for k in 0..<na + nb - 1 {
+        let from = if k < na { 0 } else { k - na + 1 }
+        let to = if k < nb { k } else { nb - 1 }
+        var t = carry
+        for j in from..to {
+            t = t.wrappingAdd(b[j].wrappingMul(a[k - j]))
+        }
+        carry = t / BASE
+        out.add(t - carry * BASE)
+    }
+    if carry > 0 {
+        out.add(carry)
+    }
+    return out
+}
+
+// The product of `a` and `b`, which has at most `ROWS` limbs: eight limbs
+// of `b` at a time are multiplied by all of `a`, four columns at once. Eight
+// products of two limbs and 2^40 fit an `Int`; what a column holds above its
+// low 40 bits is then added up apart, and one pass carries at the end.
+fun bigMulRows(a: List<Int>, b: List<Int>): List<Int> {
+    let na = a.count
+    let nb = b.count
+    let columns = na + 7
+    // One list for all: the columns' low and high parts, `a` with seven
+    // zeros below it and room for four lanes above, and each of eight limbs
+    // of `b` four times. Those are read again for each product: LLVM forgets
+    // that a value kept from before the loop is below 2^32, and would
+    // multiply all 64 bits.
+    let high = na + nb + 20
+    let pa = 2 * high
+    let fours = pa + na + 20
+    var w = bigZeros(fours + 32)
+    w.__setRun(pa + 7, a, 0, na)
+    let mask: Simd<Int, 4> = Simd.splat(LOW)
+    let rest: Simd<Int, 4> = Simd.splat((1 << 40) - 1)
+    var i = 0
+    while i < nb {
+        for r in 0..<8 {
+            w.store(fours + 4 * r, Simd<Int, 4>.splat(if i + r < nb { b[i + r] } else { 0 }))
+        }
+        var k = 0
+        while k < columns {
+            let a0: Simd<Int, 4> = Simd.load(w, pa + k + 7)
+            let b0: Simd<Int, 4> = Simd.load(w, fours + 0)
+            let a1: Simd<Int, 4> = Simd.load(w, pa + k + 6)
+            let b1: Simd<Int, 4> = Simd.load(w, fours + 4)
+            let a2: Simd<Int, 4> = Simd.load(w, pa + k + 5)
+            let b2: Simd<Int, 4> = Simd.load(w, fours + 8)
+            let a3: Simd<Int, 4> = Simd.load(w, pa + k + 4)
+            let b3: Simd<Int, 4> = Simd.load(w, fours + 12)
+            let a4: Simd<Int, 4> = Simd.load(w, pa + k + 3)
+            let b4: Simd<Int, 4> = Simd.load(w, fours + 16)
+            let a5: Simd<Int, 4> = Simd.load(w, pa + k + 2)
+            let b5: Simd<Int, 4> = Simd.load(w, fours + 20)
+            let a6: Simd<Int, 4> = Simd.load(w, pa + k + 1)
+            let b6: Simd<Int, 4> = Simd.load(w, fours + 24)
+            let a7: Simd<Int, 4> = Simd.load(w, pa + k + 0)
+            let b7: Simd<Int, 4> = Simd.load(w, fours + 28)
+            let own: Simd<Int, 4> = Simd.load(w, i + k)
+            let s0 = own.wrappingAdd((a0 & mask).wrappingMul(b0 & mask)).wrappingAdd((a1 & mask).wrappingMul(b1 & mask))
+            let s1 = (a2 & mask).wrappingMul(b2 & mask).wrappingAdd((a3 & mask).wrappingMul(b3 & mask))
+            let s2 = (a4 & mask).wrappingMul(b4 & mask).wrappingAdd((a5 & mask).wrappingMul(b5 & mask))
+            let s3 = (a6 & mask).wrappingMul(b6 & mask).wrappingAdd((a7 & mask).wrappingMul(b7 & mask))
+            let sum = s0.wrappingAdd(s1).wrappingAdd(s2.wrappingAdd(s3))
+            w.store(i + k, sum & rest)
+            let above: Simd<Int, 4> = Simd.load(w, high + i + k)
+            w.store(high + i + k, above.wrappingAdd((sum >> 40) & mask))
+            k += 4
+        }
+        i += 8
+    }
+    // 2^40 is 1099 * 10^9 + 511627776.
+    var out = List<Int>.withCapacity(na + nb)
+    var carry = 0
+    for k in 0..<na + nb {
+        let above = w[high + k]
+        let t = w[k] + above * 511627776 + carry
+        let q = t / BASE
+        out.add(t - q * BASE)
+        carry = q + above * 1099
+    }
+    trim(&out)
+    return out
+}
 
 // Multiplication of magnitudes, by the method that suits their sizes:
 // schoolbook, Karatsuba, then the number-theoretic transform; a product
@@ -768,15 +873,24 @@ internal fun bigMulFast(a: List<Int>, b: List<Int>): List<Int> {
     if a.count < b.count {
         return bigMulFast(b, a)
     }
-    if b.count < KARATSUBA_LIMBS {
-        return trimmed(bigMulMagnitudes(a, b))
+    if b.isEmpty {
+        return []
+    }
+    if b.count == 1 {
+        return bigMulSmall(a, b[0])
+    }
+    if b.count <= 9 and (b.count <= 4 or a.count <= 12) {
+        return bigMulColumns(a, b)
+    }
+    if b.count <= ROWS {
+        return bigMulRows(a, b)
     }
     if a.count >= 2 * b.count {
         var out = bigZeros(a.count + b.count + 1)
         var at = 0
         while at < a.count {
             let piece = trimmed(a.drop(at).take(b.count))
-            out = addShifted(out, bigMulFast(b, piece), at)
+            addShifted(&out, bigMulFast(b, piece), at)
             at += b.count
         }
         return trimmed(out)
@@ -791,31 +905,36 @@ internal fun bigMulFast(a: List<Int>, b: List<Int>): List<Int> {
     let b1 = trimmed(b.drop(m))
     let z0 = bigMulFast(a0, b0)
     let z2 = bigMulFast(a1, b1)
-    let mid = bigMulFast(trimmed(bigAddMagnitudes(a0, a1)), trimmed(bigAddMagnitudes(b0, b1)))
-    let z1 = trimmed(bigSubMagnitudes(trimmed(bigSubMagnitudes(mid, z0)), z2))
+    let mid = bigMulFast(bigAddMagnitudes(a0, a1), bigAddMagnitudes(b0, b1))
+    let z1 = bigSubMagnitudes(bigSubMagnitudes(mid, z0), z2)
     var out = bigZeros(a.count + b.count + 1)
-    out = addShifted(out, z0, 0)
-    out = addShifted(out, z1, m)
-    out = addShifted(out, z2, 2 * m)
+    addShifted(&out, z0, 0)
+    addShifted(&out, z1, m)
+    addShifted(&out, z2, 2 * m)
     return trimmed(out)
 }
 
-internal fun bigZeros(count: Int): List<Int> {
-    var out = List<Int>()
-    for _ in 0..<count {
-        out.add(0)
+// `out += x * BASE^shift`, with room in `out`.
+fun addShifted(out: inout List<Int>, x: List<Int>, shift: Int) {
+    var carry = 0
+    for i in 0..<x.count {
+        let s = out[shift + i] + x[i] + carry
+        let over = s >= BASE
+        out[shift + i] = if over { s - BASE } else { s }
+        carry = if over { 1 } else { 0 }
     }
-    return out
+    var at = shift + x.count
+    while carry > 0 {
+        let s = out[at] + 1
+        carry = if s >= BASE { 1 } else { 0 }
+        out[at] = if s >= BASE { 0 } else { s }
+        at += 1
+    }
 }
 
-// Three primes below 2^30 of the form c * 2^k + 1 with k >= 21, each with
-// the primitive root 3. Their product is above 4 * 10^26, and a
-// coefficient of the product of two numbers of 2^20 limbs is below 2^20 *
-// 10^18, so the three remainders name it.
-internal const TRANSFORM_P0: Int = 998244353
-internal const TRANSFORM_P1: Int = 1004535809
-internal const TRANSFORM_P2: Int = 469762049
+// ------------------------------------------------- the transform
 
+// `1 / x` modulo the prime `p`, and other powers.
 internal fun modPowInt(base: Int, exponent: Int, p: Int): Int {
     var result = 1
     var b = base % p
@@ -830,211 +949,618 @@ internal fun modPowInt(base: Int, exponent: Int, p: Int): Int {
     return result
 }
 
-// The transform of `values` modulo `p`, in place of a copy; its count is
-// a power of two. The inverse transform divides by the count.
-internal fun bigTransform(values: List<Int>, p: Int, inverse: Bool): List<Int> {
-    var x = values
-    let n = x.count
-    var j = 0
-    var i = 1
-    while i < n {
-        var bit = n / 2
-        while j >= bit {
-            j -= bit
-            bit = bit / 2
+// `floor(w * 2^32 / p)` for `w` below `p`: with it, `w * x` modulo `p` takes
+// three products and no division (Shoup), for any `x` below 2^32.
+fun shoup(w: Int, p: Int): Int = (w << 32) / p
+
+// The powers of the root of one that transforms of `n` numbers modulo `p`
+// need, those of each length `2 * h` from place `h` on, and what `shoup`
+// gives for each.
+fun transformRoots(n: Int, p: Int): (List<Int>, List<Int>) {
+    var roots = bigZeros(n)
+    var quotients = bigZeros(n)
+    let step = modPowInt(3, (p - 1) / n, p)
+    let stepBy = shoup(step, p)
+    let half = n / 2
+    var w = 1
+    for q in 0..<half {
+        roots[half + q] = w
+        quotients[half + q] = shoup(w, p)
+        var next = w * step - ((w * stepBy) >> 32) * p
+        if next >= p {
+            next -= p
         }
-        j += bit
-        if i < j {
-            let t = x[i]
-            x[i] = x[j]
-            x[j] = t
-        }
-        i += 1
+        w = next
     }
-    var len = 2
-    while len <= n {
-        var step = modPowInt(3, (p - 1) / len, p)
-        if inverse {
-            step = modPowInt(step, p - 2, p)
+    var h = half / 2
+    while h > 0 {
+        for q in 0..<h {
+            roots[h + q] = roots[2 * h + 2 * q]
+            quotients[h + q] = quotients[2 * h + 2 * q]
         }
-        let half = len / 2
-        // The powers of the root once for this length.
-        var roots = List<Int>()
-        var w = 1
-        for _ in 0..<half {
-            roots.add(w)
-            w = w * step % p
+        h = h / 2
+    }
+    return (roots, quotients)
+}
+
+// The same for the inverse of that root: its power `q` is minus the power
+// `h - q` of the root.
+fun rootsBackward(roots: List<Int>, quotients: List<Int>, p: Int): (List<Int>, List<Int>) {
+    let n = roots.count
+    var back = roots
+    var backBy = quotients
+    var h = 2
+    while h < n {
+        for q in 1..<h {
+            back[h + q] = p - roots[2 * h - q]
+            backBy[h + q] = LOW - quotients[2 * h - q]
         }
+        h = h * 2
+    }
+    return (back, backBy)
+}
+
+// The transform of `x` modulo `p`, whose result is in the order of reversed
+// bits. Numbers stay below `2 * p`, where they start.
+fun transformOver(x: inout List<Int>, p: Int, roots: List<Int>, quotients: List<Int>) {
+    let n = x.count
+    let mask: Simd<Int, 4> = Simd.splat(LOW)
+    let ps = List.generate(4) { _ -> p }
+    let twice: Simd<Int, 4> = Simd.splat(2 * p)
+    var h = n / 2
+    while h >= 4 {
         var start = 0
         while start < n {
             var q = 0
-            while q < half {
-                let u = x[start + q]
-                let v = x[start + q + half] * roots[q] % p
-                let sum = u + v
-                x[start + q] = if sum >= p { sum - p } else { sum }
-                let diff = u - v
-                x[start + q + half] = if diff < 0 { diff + p } else { diff }
-                q += 1
+            while q < h {
+                let u: Simd<Int, 4> = Simd.load(x, start + q)
+                let v: Simd<Int, 4> = Simd.load(x, start + h + q)
+                let w: Simd<Int, 4> = Simd.load(roots, h + q)
+                let by: Simd<Int, 4> = Simd.load(quotients, h + q)
+                let s = u.wrappingAdd(v).wrappingSub(twice)
+                x.store(start + q, s.wrappingAdd((s >> 63) & twice))
+                let d = u.wrappingSub(v).wrappingAdd(twice) & mask
+                let k = (d.wrappingMul(by & mask) >> 32) & mask
+                x.store(start + h + q, d.wrappingMul(w & mask).wrappingSub(k.wrappingMul(Simd<Int, 4>.load(ps, 0) & mask)))
+                q += 4
             }
-            start += len
+            start += 2 * h
         }
-        len = len * 2
+        h = h / 2
     }
-    if inverse {
-        let scale = modPowInt(n, p - 2, p)
-        var k = 0
-        while k < n {
-            x[k] = x[k] * scale % p
-            k += 1
+    // The last two lengths, 4 and 2, within four lanes.
+    let lifts: Simd<Int, 4> = Simd.of([0, 0, 2 * p, 2 * p])
+    let signs: Simd<Int, 4> = Simd.of([0, 0, -1, -1])
+    let lift: Simd<Int, 4> = Simd.of([0, 2 * p, 0, 2 * p])
+    let sign: Simd<Int, 4> = Simd.of([0, -1, 0, -1])
+    let whole = 4294967296 / p
+    let turns = [1, 1, 1, roots[3]]
+    let turnsBy = [whole, whole, whole, quotients[3]]
+    var at = 0
+    while at + 4 <= n {
+        let a: Simd<Int, 4> = Simd.load(x, at)
+        let b = reduced(a.shuffle([2, 3, 0, 1]).wrappingAdd((a ^ signs).wrappingSub(signs)).wrappingAdd(lifts), twice) & mask
+        let k = (b.wrappingMul(Simd<Int, 4>.load(turnsBy, 0) & mask) >> 32) & mask
+        let c = b.wrappingMul(Simd<Int, 4>.load(turns, 0) & mask).wrappingSub(k.wrappingMul(Simd<Int, 4>.load(ps, 0) & mask))
+        x.store(at, reduced(c.shuffle([1, 0, 3, 2]).wrappingAdd((c ^ sign).wrappingSub(sign)).wrappingAdd(lift), twice))
+        at += 4
+    }
+}
+
+// Each lane less `p` where it is not below it.
+fun reduced(n: Simd<Int, 4>, p: Simd<Int, 4>): Simd<Int, 4> {
+    let s = n.wrappingSub(p)
+    return s.wrappingAdd((s >> 63) & p)
+}
+
+fun below(n: Int, p: Int): Int = if n >= p { n - p } else { n }
+
+// The way back from `transformOver`, times the count, with the inverse
+// roots. Numbers start below `2 * p` and end below `4 * p`.
+fun transformBack(x: inout List<Int>, p: Int, roots: List<Int>, quotients: List<Int>) {
+    let n = x.count
+    let mask: Simd<Int, 4> = Simd.splat(LOW)
+    let ps = List.generate(4) { _ -> p }
+    let twice: Simd<Int, 4> = Simd.splat(2 * p)
+    let lifts: Simd<Int, 4> = Simd.of([0, 0, 2 * p, 2 * p])
+    let signs: Simd<Int, 4> = Simd.of([0, 0, -1, -1])
+    let lift: Simd<Int, 4> = Simd.of([0, 2 * p, 0, 2 * p])
+    let sign: Simd<Int, 4> = Simd.of([0, -1, 0, -1])
+    let whole = 4294967296 / p
+    let turns = [1, 1, 1, roots[3]]
+    let turnsBy = [whole, whole, whole, quotients[3]]
+    var at = 0
+    while at + 4 <= n {
+        let a: Simd<Int, 4> = Simd.load(x, at)
+        let b = a.shuffle([1, 0, 3, 2]).wrappingAdd((a ^ sign).wrappingSub(sign)).wrappingAdd(lift) & mask
+        let k = (b.wrappingMul(Simd<Int, 4>.load(turnsBy, 0) & mask) >> 32) & mask
+        let c = b.wrappingMul(Simd<Int, 4>.load(turns, 0) & mask).wrappingSub(k.wrappingMul(Simd<Int, 4>.load(ps, 0) & mask))
+        x.store(at, c.shuffle([2, 3, 0, 1]).wrappingAdd((c ^ signs).wrappingSub(signs)).wrappingAdd(lifts))
+        at += 4
+    }
+    var h = 4
+    while h < n {
+        var start = 0
+        while start < n {
+            var q = 0
+            while q < h {
+                let s = Simd<Int, 4>.load(x, start + q).wrappingSub(twice)
+                let u = s.wrappingAdd((s >> 63) & twice)
+                let v = Simd<Int, 4>.load(x, start + h + q) & mask
+                let w: Simd<Int, 4> = Simd.load(roots, h + q)
+                let by: Simd<Int, 4> = Simd.load(quotients, h + q)
+                let k = (v.wrappingMul(by & mask) >> 32) & mask
+                let t = v.wrappingMul(w & mask).wrappingSub(k.wrappingMul(Simd<Int, 4>.load(ps, 0) & mask))
+                x.store(start + q, u.wrappingAdd(t))
+                x.store(start + h + q, u.wrappingSub(t).wrappingAdd(twice))
+                q += 4
+            }
+            start += 2 * h
         }
+        h = h * 2
+    }
+}
+
+// `a` with zeros up to `size` limbs, each below `2 * p`.
+fun transformInput(a: List<Int>, size: Int, p: Int): List<Int> {
+    var x = List<Int>.withCapacity(size)
+    let p2 = 2 * p
+    for limb in a {
+        x.add(below(limb, p2))
+    }
+    for _ in a.count..<size {
+        x.add(0)
     }
     return x
 }
 
-// The cyclic product of `a` and `b` modulo `p`, both padded to `size`.
-internal fun bigConvolve(a: List<Int>, b: List<Int>, size: Int, p: Int): List<Int> {
-    var fa = a
-    var fb = b
-    while fa.count < size {
-        fa.add(0)
+// The cyclic product of `a` and `b` modulo `p`, of `size` numbers.
+fun bigConvolve(a: List<Int>, b: List<Int>, same: Bool, size: Int, p: Int): List<Int> {
+    let (roots, quotients) = transformRoots(size, p)
+    var x = transformInput(a, size, p)
+    transformOver(&x, p, roots, quotients)
+    if same {
+        let y = x
+        transformTimes(&x, y, p)
+    } else {
+        var y = transformInput(b, size, p)
+        transformOver(&y, p, roots, quotients)
+        transformTimes(&x, y, p)
     }
-    while fb.count < size {
-        fb.add(0)
-    }
-    fa = bigTransform(fa, p, false)
-    fb = bigTransform(fb, p, false)
+    let (rootsBack, quotientsBack) = rootsBackward(roots, quotients, p)
+    transformBack(&x, p, rootsBack, quotientsBack)
+    // Divided by the count, and by the 2^-32 of `transformTimes`.
+    let scale = modPowInt(size, p - 2, p) * (4294967296 % p) % p
+    let scaleBy = shoup(scale, p)
+    let mask: Simd<Int, 4> = Simd.splat(LOW)
+    let ps = List.generate(4) { _ -> p }
+    let s1 = List.generate(4) { _ -> scale }
+    let s2 = List.generate(4) { _ -> scaleBy }
+    let whole: Simd<Int, 4> = Simd.splat(p)
     var k = 0
-    while k < size {
-        fa[k] = fa[k] * fb[k] % p
-        k += 1
+    while k + 4 <= size {
+        let v = Simd<Int, 4>.load(x, k) & mask
+        let q = (v.wrappingMul(Simd<Int, 4>.load(s2, 0) & mask) >> 32) & mask
+        let r = v.wrappingMul(Simd<Int, 4>.load(s1, 0) & mask).wrappingSub(q.wrappingMul(Simd<Int, 4>.load(ps, 0) & mask)).wrappingSub(whole)
+        x.store(k, r.wrappingAdd((r >> 63) & whole))
+        k += 4
     }
-    return bigTransform(fa, p, true)
+    return x
+}
+
+// `x[k] * y[k] / 2^32` modulo `p` in each place (Montgomery): both below
+// `2 * p`, and so is the result.
+fun transformTimes(x: inout List<Int>, y: List<Int>, p: Int) {
+    // `-1 / p` modulo 2^32, by Newton's steps.
+    var inverse = 1
+    for _ in 0..<5 {
+        inverse = inverse.wrappingMul((2 - ((p * inverse) & LOW)) & LOW) & LOW
+    }
+    inverse = (4294967296 - inverse) & LOW
+    let mask: Simd<Int, 4> = Simd.splat(LOW)
+    let ps = List.generate(4) { _ -> p }
+    let by = List.generate(4) { _ -> inverse }
+    let n = x.count
+    var k = 0
+    while k + 4 <= n {
+        let u = Simd<Int, 4>.load(x, k) & mask
+        let v = Simd<Int, 4>.load(y, k) & mask
+        let t = u.wrappingMul(v)
+        let m = (t & mask).wrappingMul(Simd<Int, 4>.load(by, 0) & mask) & mask
+        x.store(k, (t.wrappingAdd(m.wrappingMul(Simd<Int, 4>.load(ps, 0) & mask)) >> 32) & mask)
+        k += 4
+    }
 }
 
 // Multiplication by the number-theoretic transform: the product's
 // coefficients modulo three primes, each rebuilt by Garner's algorithm
 // and added in base 10^9, then one pass of carries.
 internal fun bigMulTransform(a: List<Int>, b: List<Int>): List<Int> {
-    var size = 1
+    var size = 8
     while size < a.count + b.count {
         size = size * 2
     }
+    let same = a == b
     let (p0, p1, p2) = (TRANSFORM_P0, TRANSFORM_P1, TRANSFORM_P2)
-    let c0 = bigConvolve(a, b, size, p0)
-    let c1 = bigConvolve(a, b, size, p1)
-    let c2 = bigConvolve(a, b, size, p2)
+    let c0 = bigConvolve(a, b, same, size, p0)
+    let c1 = bigConvolve(a, b, same, size, p1)
+    let c2 = bigConvolve(a, b, same, size, p2)
     let inv01 = modPowInt(p0, p1 - 2, p1)
     let inv012 = modPowInt(p0 % p2 * (p1 % p2) % p2, p2 - 2, p2)
-    let base = 1000000000
     // p0 * p1 in base 10^9.
     let pp = p0 * p1
-    let (pp0, pp1, pp2) = (pp % base, pp / base % base, pp / base / base)
-    var out = bigZeros(a.count + b.count + 4)
-    var k = 0
-    while k < a.count + b.count {
+    let (pp0, pp1, pp2) = (pp % BASE, pp / BASE % BASE, pp / BASE / BASE)
+    let n = a.count + b.count
+    var out = List<Int>.withCapacity(n)
+    // What the columns before leave for this one and the two after it.
+    var (r0, r1, r2) = (0, 0, 0)
+    for k in 0..<n {
         // The coefficient is v0 + v1 * p0 + v2 * p0 * p1.
         let v0 = c0[k]
-        let v1 = (c1[k] - v0 % p1 + p1) % p1 * inv01 % p1
-        let known = (v0 + v1 % p2 * (p0 % p2)) % p2
-        let v2 = (c2[k] - known + p2) % p2 * inv012 % p2
-        let t0 = v0 + v1 * p0 + v2 * pp0
-        let t1 = t0 / base + v2 * pp1
-        let t2 = t1 / base + v2 * pp2
-        out[k] = out[k] + t0 % base
-        out[k + 1] = out[k + 1] + t1 % base
-        out[k + 2] = out[k + 2] + t2 % base
-        out[k + 3] = out[k + 3] + t2 / base
-        k += 1
-    }
-    var carry = 0
-    k = 0
-    while k < out.count {
-        let t = out[k] + carry
-        out[k] = t % base
-        carry = t / base
-        k += 1
+        let v1 = (c1[k] - v0 + p1) * inv01 % TRANSFORM_P1
+        let known = (v0 + v1 % TRANSFORM_P2 * (TRANSFORM_P0 - 2 * TRANSFORM_P2)) % TRANSFORM_P2
+        let v2 = (c2[k] - known + p2) * inv012 % TRANSFORM_P2
+        let t0 = v0 + v1 * p0 + v2 * pp0 + r0
+        let q0 = t0 / BASE
+        let t1 = q0 + v2 * pp1 + r1
+        let q1 = t1 / BASE
+        out.add(t0 - q0 * BASE)
+        r0 = t1 - q1 * BASE
+        let t2 = q1 + v2 * pp2 + r2
+        let q2 = t2 / BASE
+        r1 = t2 - q2 * BASE
+        r2 = q2
     }
     return trimmed(out)
 }
 
-// `out += x * BASE^shift`, with room in `out`.
-internal fun addShifted(into: List<Int>, x: List<Int>, shift: Int): List<Int> {
-    var out = into
-    var carry = 0
-    var i = 0
-    while i < x.count or carry > 0 {
-        let t = out[shift + i] + carry + (if i < x.count { x[i] } else { 0 })
-        out[shift + i] = t % 1000000000
-        carry = t / 1000000000
-        i += 1
+// ------------------------------------------------- division
+
+// The quotient and the remainder of `a` by `b`, by the method that suits
+// their sizes; `b` has no zero at its top.
+internal fun bigDivKnuth(a: List<Int>, b: List<Int>): (List<Int>, List<Int>) {
+    let n = b.count
+    if a.count < n {
+        return ([], trimmed(a))
+    }
+    if n == 1 {
+        let (q, r) = bigDivSmall(a, b[0])
+        return (q, if r == 0 { [] } else { [r] })
+    }
+    if n <= DIVIDE_LIMBS or a.count - n <= DIVIDE_LIMBS {
+        return bigDivRows(a, b)
+    }
+    // Both times a number that makes the divisor's top limb at least half
+    // the base: the quotient stays, the remainder is that many times larger.
+    let scale = BASE / (b[n - 1] + 1)
+    let u = bigMulSmall(a, scale)
+    let v = bigMulSmall(b, scale)
+    // `n` limbs of the quotient at a time, from the top.
+    var quotient = bigZeros(a.count + 2)
+    var rest: List<Int> = []
+    var at = (u.count - 1) / n * n
+    while at >= 0 {
+        let (q, r) = bigDivHalves(joined(rest, u.drop(at).take(n), n), v)
+        addShifted(&quotient, q, at)
+        rest = r
+        at -= n
+    }
+    let (r, _) = bigDivSmall(rest, scale)
+    trim(&quotient)
+    return (quotient, r)
+}
+
+// `high * BASE^places + low`, where `low` is below `BASE^places`.
+fun joined(high: List<Int>, low: List<Int>, places: Int): List<Int> {
+    if high.isEmpty {
+        return trimmed(low)
+    }
+    var out = List<Int>.withCapacity(places + high.count)
+    for limb in low {
+        out.add(limb)
+    }
+    for _ in low.count..<places {
+        out.add(0)
+    }
+    for limb in high {
+        out.add(limb)
     }
     return out
 }
 
-// Knuth's long division (algorithm D) in base 10^9: one estimated
-// quotient limb per step, corrected at most twice.
-internal fun bigDivKnuth(a: List<Int>, b: List<Int>): (List<Int>, List<Int>) {
-    let base = 1000000000
+// The quotient and the remainder of `a` by `b`, whose top limb is at least
+// half the base, where the quotient has at most as many limbs as `b`. The
+// top halves give the upper part of the quotient or a little more, which
+// the lower half of `b` corrects (Burnikel and Ziegler).
+fun bigDivHalves(a: List<Int>, b: List<Int>): (List<Int>, List<Int>) {
+    let m = a.count - b.count
+    if m < 0 {
+        return ([], a)
+    }
+    if m <= DIVIDE_LIMBS or b.count <= DIVIDE_LIMBS {
+        return bigDivRows(a, b)
+    }
+    let half = (m + 1) / 2
+    let (high, rest) = bigDivTop(a.drop(half), b, m - half)
+    let (low, left) = bigDivTop(joined(rest, a.take(half), half), b, half)
+    var quotient = bigZeros(m + 2)
+    addShifted(&quotient, low, 0)
+    addShifted(&quotient, high, half)
+    trim(&quotient)
+    return (quotient, left)
+}
+
+// The quotient of `a` by `b`, of `m` limbs or one more, and the remainder:
+// found from the limbs at the top and corrected by those below.
+fun bigDivTop(given: List<Int>, b: List<Int>, m: Int): (List<Int>, List<Int>) {
+    let a = trimmed(given)
+    let below = b.count - m - 1
+    if below <= 0 or a.count <= b.count {
+        return bigDivHalves(a, b)
+    }
+    let (q, r) = bigDivHalves(a.drop(below), b.drop(below))
+    var quotient = q
+    var rest = joined(r, a.take(below), below)
+    let taken = bigMulFast(quotient, trimmed(b.take(below)))
+    while bigCompareMagnitudes(rest, taken) < 0 {
+        // The quotient is one or two too large.
+        quotient = bigSubMagnitudes(quotient, [1])
+        rest = bigAddMagnitudes(rest, b)
+    }
+    return (quotient, bigSubMagnitudes(rest, taken))
+}
+
+// Long division, a limb of the quotient at a time from the top. The limb is
+// estimated in `f64` from the top of what is left and never too large; what
+// it takes away is not carried, so the columns of `u` hold numbers of any
+// sign, brought back near one limb every eight steps, before they leave
+// `Int`.
+fun bigDivRows(a: List<Int>, b: List<Int>): (List<Int>, List<Int>) {
     let n = b.count
-    if n == 1 {
-        let (q, r) = bigDivSmall(a, b[0])
-        return (q, if r == 0 { List<Int>() } else { [r] })
-    }
-    // Scale so the divisor's top limb is at least half the base.
-    let d = base / (b[n - 1] + 1)
-    var u = bigMulSmall(a, d)
-    while u.count < a.count + 1 {
-        u.add(0)
-    }
-    let v = trimmed(bigMulSmall(b, d))
     let m = a.count - n
-    var q = List<Int>()
-    for _ in 0..(m) {
-        q.add(0)
-    }
+    // Four zeros below: the estimate reads a limb under the divisor's.
+    var u = bigZeros(a.count + 12)
+    u.__setRun(4, a, 0, a.count)
+    var v = bigZeros(n + 12)
+    v.__setRun(4, b, 0, n)
+    // The divisor's top three limbs.
+    let top = (f64(v[n + 3]) * 1000000000.0 + f64(v[n + 2])) * 1000000000.0 + f64(v[n + 1])
+    var quotient = bigZeros(m + 2)
+    var fours = bigZeros(4)
+    let mask: Simd<Int, 4> = Simd.splat(LOW)
+    var steps = 0
     var j = m
     while j >= 0 {
-        let num = u[j + n] * base + u[j + n - 1]
-        var qhat = num / v[n - 1]
-        var rhat = num % v[n - 1]
-        while qhat >= base or qhat * v[n - 2] > rhat * base + u[j + n - 2] {
-            qhat -= 1
-            rhat += v[n - 1]
-            if rhat >= base {
-                break
-            }
+        // What is left, in units of the limb at `j + n - 1`: small, though
+        // its two columns may be large and of opposite signs.
+        let next = u[j + n + 2]
+        let carried = next / BASE
+        let head = u[j + n + 4].wrappingMul(BASE).wrappingAdd(u[j + n + 3])
+        let left = (f64(head.wrappingAdd(carried)) * 1000000000.0 + f64(next - carried * BASE)) * 1000000000.0 + f64(u[j + n + 1])
+        let estimate = left / top - 0.00001
+        let q = if estimate > 0.0 { Int(estimate.floor()) } else { 0 }
+        u[j + n + 4] = 0
+        u[j + n + 3] = head
+        // `u -= q * b * BASE^j` without carries. The columns are taken from
+        // the same places at every step, so that a load finds what one store
+        // wrote.
+        fours.store(0, Simd<Int, 4>.splat(q))
+        let at = (j + 4) / 4 * 4
+        let from = at - j
+        let columns = j + n + 4 - at
+        var c = 0
+        while c < columns {
+            let row = Simd<Int, 4>.load(v, from + c) & mask
+            let own: Simd<Int, 4> = Simd.load(u, at + c)
+            u.store(at + c, own.wrappingSub(row.wrappingMul(Simd<Int, 4>.load(fours, 0) & mask)))
+            c += 4
         }
-        // u[j..j+n] -= qhat * v
-        var borrow = 0
-        var carry = 0
-        for i in 0..<n {
-            let p = qhat * v[i] + carry
-            carry = p / base
-            var t = u[i + j] - (p % base) - borrow
-            borrow = 0
-            if t < 0 {
-                t += base
-                borrow = 1
+        quotient[j] = q
+        steps += 1
+        if steps == 8 {
+            steps = 0
+            var above = 0
+            for c in j + 4..<j + n + 3 {
+                let t = u[c]
+                let d = t / BASE
+                u[c] = t - d * BASE + above
+                above = d
             }
-            u[i + j] = t
+            u[j + n + 3] = u[j + n + 3].wrappingAdd(above)
         }
-        var top = u[j + n] - carry - borrow
-        if top < 0 {
-            // Too far: add the divisor back once.
-            qhat -= 1
-            var c = 0
-            for i in 0..<n {
-                let t = u[i + j] + v[i] + c
-                u[i + j] = t % base
-                c = t / base
-            }
-            top += c
-        }
-        u[j + n] = top
-        q[j] = qhat
         j -= 1
     }
-    let (r, _) = bigDivSmall(trimmed(u.take(n)), d)
-    return (trimmed(q), trimmed(r))
+    var rest = List<Int>.withCapacity(n + 1)
+    var carry = 0
+    for c in 4..<n + 4 {
+        let t = u[c].wrappingAdd(carry)
+        var d = t / BASE
+        var r = t - d * BASE
+        if r < 0 {
+            r += BASE
+            d -= 1
+        }
+        rest.add(r)
+        carry = d
+    }
+    if carry > 0 {
+        rest.add(carry)
+    }
+    trim(&rest)
+    // An estimate just under a whole number may have left the divisor in.
+    while bigCompareMagnitudes(rest, b) >= 0 {
+        rest = bigSubMagnitudes(rest, b)
+        quotient[0] = quotient[0] + 1
+    }
+    carry = 0
+    for k in 0..<quotient.count {
+        let t = quotient[k] + carry
+        carry = t / BASE
+        quotient[k] = t - carry * BASE
+    }
+    trim(&quotient)
+    return (quotient, rest)
+}
+
+// ------------------------------------------------- powers of two
+
+// The magnitude in base 2^`bits`, up to 32, lowest first.
+internal fun bigToWords(limbs: List<Int>, bits: Int): List<Int> {
+    let mask = (1 << bits) - 1
+    var rest = limbs
+    var n = limbs.count
+    var out = List<Int>.withCapacity(n * 30 / bits + 1)
+    while n > 0 {
+        var r = 0
+        var i = n - 1
+        while i >= 0 {
+            let t = r * BASE + rest[i]
+            rest[i] = t >> bits
+            r = t & mask
+            i -= 1
+        }
+        out.add(r)
+        while n > 0 and rest[n - 1] == 0 {
+            n -= 1
+        }
+    }
+    return out
+}
+
+// The magnitude whose digits in base 2^`bits`, up to 32, are `words`, lowest
+// first.
+internal fun bigFromWords(words: List<Int>, bits: Int): List<Int> {
+    var out = List<Int>.withCapacity(words.count * bits / 29 + 2)
+    var k = words.count - 1
+    while k >= 0 {
+        var carry = words[k]
+        for i in 0..<out.count {
+            let t = (out[i] << bits) + carry
+            let q = t / BASE
+            out[i] = t - q * BASE
+            carry = q
+        }
+        while carry > 0 {
+            out.add(carry % BASE)
+            carry = carry / BASE
+        }
+        k -= 1
+    }
+    return out
+}
+
+// 2 to the power `exponent`.
+fun bigPowerOfTwo(exponent: Int): BigInt {
+    var words = bigZeros(exponent / 32 + 1)
+    words[exponent / 32] = 1 << (exponent % 32)
+    return BigInt(false, bigFromWords(words, 32))
+}
+
+// The bits of a digit in `bigMontgomery`: a column gets two products of two
+// digits at each step, of which 1,000 fit an `Int`.
+const DIGIT: Int = 26
+
+// `a * b / 2^(26 * k)` modulo the odd `n`, all of `k` digits of 26 bits, `n`
+// below a quarter of 2^(26 * k): `a`, `b` and the result are below `2 * n`.
+// `b` and `n` start with four zeros and end with eight. `by` is `-1 / n`
+// modulo 2^26.
+fun bigMontgomery(a: List<Int>, b: List<Int>, n: List<Int>, by: Int, k: Int): List<Int> {
+    let digit = (1 << DIGIT) - 1
+    var t = bigZeros(2 * k + 12)
+    var fours = bigZeros(8)
+    let mask: Simd<Int, 4> = Simd.splat(LOW)
+    for i in 0..<k {
+        let x = a[i + 4]
+        let first = t[i] + x * b[4]
+        let m = ((first & digit) * by) & digit
+        fours.store(0, Simd<Int, 4>.splat(x))
+        fours.store(4, Simd<Int, 4>.splat(m))
+        // The columns are taken from the same places at every step, so that a
+        // load finds what one store wrote.
+        let at = i / 4 * 4
+        let from = at - i + 4
+        let columns = i + k - at
+        var c = 0
+        while c < columns {
+            let row = Simd<Int, 4>.load(b, from + c) & mask
+            let modulus = Simd<Int, 4>.load(n, from + c) & mask
+            let own: Simd<Int, 4> = Simd.load(t, at + c)
+            let sum = row.wrappingMul(Simd<Int, 4>.load(fours, 0) & mask).wrappingAdd(modulus.wrappingMul(Simd<Int, 4>.load(fours, 4) & mask))
+            t.store(at + c, own.wrappingAdd(sum))
+            c += 4
+        }
+        t[i + 1] = t[i + 1] + (t[i] >> DIGIT)
+    }
+    return bigDigits(t, k, k)
+}
+
+// `count` digits of 26 bits carried from the columns of `t` from `from` on,
+// between four zeros and eight.
+fun bigDigits(t: List<Int>, from: Int, count: Int): List<Int> {
+    let digit = (1 << DIGIT) - 1
+    var out = List<Int>.withCapacity(count + 12)
+    out.__addCopies(0, 4)
+    var carry = 0
+    for i in 0..<min(count, t.count - from) {
+        let s = t[from + i] + carry
+        out.add(s & digit)
+        carry = s >> DIGIT
+    }
+    out.__addCopies(0, count + 12 - out.count)
+    if carry > 0 {
+        out[4 + t.count - from] = carry
+    }
+    return out
+}
+
+// `base` to the power `exponent` modulo the odd `modulus`, above 1; `base` is
+// below it.
+fun bigModPowOdd(base: BigInt, exponent: BigInt, modulus: BigInt): BigInt {
+    let words = bigToWords(modulus.limbs, DIGIT)
+    // Two bits to spare.
+    let k = if words[words.count - 1] < (1 << (DIGIT - 2)) { words.count } else { words.count + 1 }
+    let n = bigDigits(words, 0, k)
+    let digit = (1 << DIGIT) - 1
+    var by = 1
+    for _ in 0..<5 {
+        by = (by * ((2 - ((words[0] * by) & digit)) & digit)) & digit
+    }
+    by = ((1 << DIGIT) - by) & digit
+    var square = bigZeros(2 * k + 1)
+    square[2 * k] = 1
+    let shift = BigInt(false, bigFromWords(square, DIGIT)) % modulus
+    let shifted = bigDigits(bigToWords(shift.limbs, DIGIT), 0, k)
+    let one = bigDigits([1], 0, k)
+    let x = bigMontgomery(bigDigits(bigToWords(base.limbs, DIGIT), 0, k), shifted, n, by, k)
+    // The powers of `x` that one step takes: four bits, or one of a short
+    // exponent.
+    let bits = bigToWords(exponent.limbs, 32)
+    let wide = if bits.count > 2 { 4 } else { 1 }
+    var powers = [bigMontgomery(one, shifted, n, by, k), x]
+    while powers.count < 1 << wide {
+        powers.add(bigMontgomery(powers[powers.count - 1], x, n, by, k))
+    }
+    var result = powers[0]
+    var started = false
+    var i = bits.count - 1
+    while i >= 0 {
+        var at = 32 - wide
+        while at >= 0 {
+            let part = (bits[i] >> at) & ((1 << wide) - 1)
+            if started {
+                for _ in 0..<wide {
+                    result = bigMontgomery(result, result, n, by, k)
+                }
+            }
+            if part != 0 {
+                result = if started { bigMontgomery(result, powers[part], n, by, k) } else { powers[part] }
+                started = true
+            }
+            at -= wide
+        }
+        i -= 1
+    }
+    result = bigMontgomery(result, one, n, by, k)
+    let out = BigInt.make(false, bigFromWords(result.drop(4).take(k), DIGIT))
+    return if out >= modulus { out - modulus } else { out }
 }

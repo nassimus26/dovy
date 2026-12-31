@@ -1,0 +1,137 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// n-body in Blood at its best: the sun apart, the four planets in the lanes
+// of a vector, so that ten pairs take three vector steps. std.simd
+// has no shuffle; lanes are moved through an array.
+
+namespace bench
+
+const SOLAR_MASS: f64 = 4.0 * 3.141592653589793 * 3.141592653589793
+const DAYS_PER_YEAR: f64 = 365.24
+const DT: f64 = 0.01
+
+@derive(Copy)
+priv struct Bodies {
+    sx: f64, sy: f64, sz: f64, svx: f64, svy: f64, svz: f64,
+    x: simd<f64, 4>, y: simd<f64, 4>, z: simd<f64, 4>,
+    vx: simd<f64, 4>, vy: simd<f64, 4>, vz: simd<f64, 4>, mass: simd<f64, 4>,
+}
+
+@inline(always) priv fn vec(a: f64, b: f64, c: f64, d: f64) -> simd<f64, 4> { std.simd.f64x4.from_array([a, b, c, d]) }
+@inline(always) priv fn all(x: f64) -> simd<f64, 4> { std.simd.f64x4.splat(x) }
+
+@inline(always) priv fn next(v: simd<f64, 4>) -> simd<f64, 4> {
+    let a = std.simd.f64x4.to_array(v)
+    vec(a[1], a[2], a[3], a[0])
+}
+
+@inline(always) priv fn back(v: simd<f64, 4>) -> simd<f64, 4> {
+    let a = std.simd.f64x4.to_array(v)
+    vec(a[3], a[0], a[1], a[2])
+}
+
+@inline(always) priv fn across(v: simd<f64, 4>) -> simd<f64, 4> {
+    let a = std.simd.f64x4.to_array(v)
+    vec(a[2], a[3], a[0], a[1])
+}
+
+@inline(always) priv fn sum(v: simd<f64, 4>) -> f64 {
+    let a = std.simd.f64x4.to_array(v)
+    (a[0] + a[2]) + (a[1] + a[3])
+}
+
+@inline(always) priv fn magnitude(dx: simd<f64, 4>, dy: simd<f64, 4>, dz: simd<f64, 4>) -> simd<f64, 4> {
+    let d2 = dx * dx + dy * dy + dz * dz
+    all(DT) / (d2 * std.simd.f64x4.sqrt(d2))
+}
+
+priv fn energy(s: Bodies) -> f64 {
+    let x = std.simd.f64x4.to_array(s.x)
+    let y = std.simd.f64x4.to_array(s.y)
+    let z = std.simd.f64x4.to_array(s.z)
+    let mass = std.simd.f64x4.to_array(s.mass)
+    let v2 = std.simd.f64x4.to_array(s.vx * s.vx + s.vy * s.vy + s.vz * s.vz)
+    let e = 0.5 * SOLAR_MASS * (s.svx * s.svx + s.svy * s.svy + s.svz * s.svz)
+    for i in 0..4 {
+        e += 0.5 * mass[i] * v2[i]
+        let dx = s.sx - x[i]
+        let dy = s.sy - y[i]
+        let dz = s.sz - z[i]
+        e -= SOLAR_MASS * mass[i] / (dx * dx + dy * dy + dz * dz).sqrt()
+        for j in (i + 1)..4 {
+            let ex = x[i] - x[j]
+            let ey = y[i] - y[j]
+            let ez = z[i] - z[j]
+            e -= mass[i] * mass[j] / (ex * ex + ey * ey + ez * ez).sqrt()
+        }
+    }
+    e
+}
+
+priv fn run(start: Bodies, steps: i64) -> Bodies {
+    let s = start
+    let mass = s.mass
+    let next_mass = next(mass)
+    let across_mass = across(mass)
+    for _ in 0..steps {
+        // The sun and each planet.
+        let ax = all(s.sx) - s.x
+        let ay = all(s.sy) - s.y
+        let az = all(s.sz) - s.z
+        let a = magnitude(ax, ay, az)
+        let pull = mass * a
+        let push = all(SOLAR_MASS) * a
+        s.svx -= sum(ax * pull)
+        s.svy -= sum(ay * pull)
+        s.svz -= sum(az * pull)
+        // Each planet and the next one: one side now, the other turned back.
+        let bx = s.x - next(s.x)
+        let by = s.y - next(s.y)
+        let bz = s.z - next(s.z)
+        let b = magnitude(bx, by, bz)
+        let mine = next_mass * b
+        let theirs = mass * b
+        // Each planet and the one across.
+        let cx = s.x - across(s.x)
+        let cy = s.y - across(s.y)
+        let cz = s.z - across(s.z)
+        let far = across_mass * magnitude(cx, cy, cz)
+        s.vx = s.vx + ax * push - bx * mine + back(bx * theirs) - cx * far
+        s.vy = s.vy + ay * push - by * mine + back(by * theirs) - cy * far
+        s.vz = s.vz + az * push - bz * mine + back(bz * theirs) - cz * far
+        s.sx += DT * s.svx
+        s.sy += DT * s.svy
+        s.sz += DT * s.svz
+        s.x = s.x + all(DT) * s.vx
+        s.y = s.y + all(DT) * s.vy
+        s.z = s.z + all(DT) * s.vz
+    }
+    s
+}
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let n = size_arg()
+    let days = all(DAYS_PER_YEAR)
+    let s = Bodies {
+        sx: 0.0, sy: 0.0, sz: 0.0, svx: 0.0, svy: 0.0, svz: 0.0,
+        x: vec(4.84143144246472090e+00, 8.34336671824457987e+00, 1.28943695621391310e+01, 1.53796971148509165e+01),
+        y: vec(-1.16032004402742839e+00, 4.12479856412430479e+00, -1.51111514016986312e+01, -2.59193146099879641e+01),
+        z: vec(-1.03622044471123109e-01, -4.03523417114321381e-01, -2.23307578892655734e-01, 1.79258772950371181e-01),
+        vx: days * vec(1.66007664274403694e-03, -2.76742510726862411e-03, 2.96460137564761618e-03, 2.68067772490389322e-03),
+        vy: days * vec(7.69901118419740425e-03, 4.99852801234917238e-03, 2.37847173959480950e-03, 1.62824170038242295e-03),
+        vz: days * vec(-6.90460016972063023e-05, 2.30417297573763929e-05, -2.96589568540237556e-05, -9.51592254519715870e-05),
+        mass: all(SOLAR_MASS) * vec(9.54791938424326609e-04, 2.85885980666130812e-04, 4.36624404335156298e-05, 5.15138902046611451e-05),
+    }
+    s.svx = -sum(s.vx * s.mass) / SOLAR_MASS
+    s.svy = -sum(s.vy * s.mass) / SOLAR_MASS
+    s.svz = -sum(s.vz * s.mass) / SOLAR_MASS
+    std.sys.Stdio.write_out("${energy(s)}\n")?
+    s = run(s, n)
+    std.sys.Stdio.write_out("${energy(s)}\n")?
+}

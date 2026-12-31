@@ -1,0 +1,142 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Simd.load` and `store` in a loop that goes on by several elements at a
+// time (27.5): whether they stay inside the lists is tested once, before
+// the loop, and the loop is the same in every other way (27.4). It stops
+// where it did, leaves its variable where it did, gives a list that
+// another variable holds a copy, and fails at the turn that goes too far.
+
+fun four(xs: List<f64>, i: Int): Simd<f64, 4> = Simd.load(xs, i)
+
+fun scale(xs: inout List<f64>, by: f64): Int {
+    let n = xs.count
+    var i = 0
+    while i + 4 <= n {
+        xs.store(i, four(xs, i) * by)
+        i += 4
+    }
+    let stopped = i
+    while i < n {
+        xs[i] = xs[i] * by
+        i += 1
+    }
+    return stopped
+}
+
+// Two parts of the same lists, as a pass of a Fourier transform.
+fun butterflies(re: inout List<f64>, im: inout List<f64>, start: Int, half: Int) {
+    var k = 0
+    while k + 4 <= half {
+        let a = start + k
+        let b = a + half
+        let (x, y) = (four(re, a), four(re, b))
+        let v: Simd<f64, 4> = Simd.load(im, b)
+        re.store(a, x + y)
+        re.store(b, x - y)
+        im.store(a, v + im[a])
+        k += 4
+    }
+}
+
+// The step is less than what a turn takes, the bound is a list's count.
+fun windows(xs: List<i32>): List<Int> {
+    var out: List<Int> = []
+    var most: Simd<i32, 8> = Simd.splat(-1000)
+    var i = 0
+    while i + 8 <= xs.count {
+        let w: Simd<i32, 8> = Simd.load(xs, i)
+        most = most.max(w)
+        if w.reduceMax() == 77 {
+            break
+        }
+        i += 3
+    }
+    out.add(i)
+    out.add(Int(most.reduceMax()))
+    return out
+}
+
+// Each turn reads what the turn before stored.
+fun chained(xs: inout List<Int>) {
+    var i = 0
+    while i + 6 <= xs.count {
+        let v: Simd<Int, 4> = Simd.load(xs, i)
+        xs.store(i + 2, v)
+        i += 2
+    }
+}
+
+// The index runs in steps of the loop's own, and backwards.
+fun every(xs: List<f64>, stride: Int): f64 {
+    var sum = 0.0
+    var i = 0
+    let turns = xs.count / stride
+    while i + 1 <= turns {
+        let v: Simd<f64, 2> = Simd.load(xs, i * stride)
+        let w: Simd<f64, 2> = Simd.load(xs, xs.count - 2 - i)
+        sum += (v * w).sum()
+        i += 1
+    }
+    return sum
+}
+
+fun tooFar(xs: inout List<f64>, n: Int) {
+    let one: Simd<f64, 4> = Simd.splat(1.0)
+    var i = 0
+    while i + 4 <= n {
+        if i % 8 == 0 {
+            print("turn at $i")
+        }
+        xs.store(i, one)
+        i += 4
+    }
+}
+
+fun main() {
+    for n in [0, 1, 3, 4, 5, 8, 11, 12, 100] {
+        var xs: List<f64> = []
+        for i in 0..<n { xs.add(f64(i)) }
+        let before = xs
+        let stopped = scale(&xs, 2.0)
+        var same = xs.count == n and before.count == n
+        for i in 0..<n {
+            if xs[i] != 2.0 * f64(i) or before[i] != f64(i) { same = false }
+        }
+        print("$n $stopped $same")
+    }
+
+    var re: List<f64> = []
+    var im: List<f64> = []
+    for i in 0..<16 {
+        re.add(f64(i))
+        im.add(f64(i * i))
+    }
+    butterflies(&re, &im, 0, 8)
+    print(re)
+    print(im)
+
+    var numbers: List<i32> = []
+    for i in 0..<40 { numbers.add(i32(i * 7 % 61)) }
+    print(windows(numbers))
+    numbers[20] = 77
+    print(windows(numbers))
+    print(windows([1, 2, 3]))
+
+    var chain = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    chained(&chain)
+    print(chain)
+
+    var line: List<f64> = []
+    for i in 0..<21 { line.add(f64(i)) }
+    print("${every(line, 2)} ${every(line, 3)}")
+
+    // A bound nothing can be added to, and one no turn meets.
+    var few = [1.0, 2.0, 3.0, 4.0, 5.0]
+    tooFar(&few, -9223372036854775807)
+    print(few)
+    // The fourth turn stores past the end.
+    var some: List<f64> = []
+    for _ in 0..<13 { some.add(0.0) }
+    tooFar(&some, 9223372036854775807)
+}

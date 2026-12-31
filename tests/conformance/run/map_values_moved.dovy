@@ -1,0 +1,143 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Adding to a list, a set, a map or a text that a map holds moves the value
+// out of its entry and back, without a copy (chapter 27.4). What a program
+// sees stays the same: other holders keep theirs, and a failure leaves the
+// map as it was.
+
+class Tag(pub let name: String)
+
+class Index {
+    var byLane: Map<Int, List<Tag>> = [:]
+
+    pub fun add(lane: Int, tag: Tag) {
+        byLane.update(lane) {
+            var l = it ?? []
+            l.add(tag)
+            l
+        }
+    }
+
+    pub fun names(lane: Int): List<String> = (byLane[lane] ?? []).map { it.name }
+}
+
+value Pair(a: Int, m: Map<String, List<Int>>)
+
+fun lists() {
+    var groups: Map<String, List<Int>> = [:]
+    for i in 0..<9 {
+        let key = "k${i % 3}"
+        groups.update(key) {
+            var l = it ?? []
+            l.add(i)
+            l.add(i * 10)
+            l
+        }
+    }
+    print(groups)
+
+    // Another holder of the list, and of the map, keeps what it has.
+    let before = groups
+    let held = groups["k1"] ?? []
+    groups.update("k1") {
+        var l = it ?? []
+        l.add(-1)
+        l
+    }
+    print("${held.count} ${(before["k1"] ?? []).count} ${(groups["k1"] ?? []).count}")
+
+    // The same in three statements.
+    for i in 0..<4 {
+        var l = groups["k2"] ?? [7]
+        l.add(i)
+        groups["k2"] = l
+        var fresh = groups["new $i"] ?? [7]
+        fresh.add(i)
+        fresh.addAll([8, 9])
+        groups["new $i"] = fresh
+        fresh.add(100)
+        if i == 3 {
+            print(fresh)
+        }
+    }
+    print(groups)
+}
+
+fun others() {
+    var sets: Map<Int, Set<String>> = [:]
+    var counts: Map<Int, Map<String, Int>> = [:]
+    var texts: Map<Bool, String> = [:]
+    for (i, word) in ["pear", "plum", "fig", "pear", "fennel"].indexed() {
+        sets.update(word.byteCount) {
+            var s = it ?? []
+            s.add(word)
+            s
+        }
+        counts.update(i % 2) {
+            var c = it ?? [:]
+            c[word] = i
+            c
+        }
+        texts.update(word.byteCount > 3) {
+            var t = it ?? ""
+            t += word
+            t += "$i,"
+            t
+        }
+    }
+    print(sets)
+    print(counts)
+    print(texts)
+}
+
+// The failing sum is computed before the list leaves the map.
+class Book {
+    pub var groups: Map<Int, List<Int>> = [1: [4]]
+}
+
+fun failing(book: Book, big: Int) {
+    book.groups.update(1) {
+        var l = it ?? []
+        l.add(5)
+        l.add(big + 1)
+        l
+    }
+}
+
+fun main() {
+    lists()
+    others()
+
+    let index = Index()
+    for i in 0..<5 {
+        index.add(i % 2, Tag("t$i"))
+    }
+    print("${index.names(0)} ${index.names(1)} ${index.names(2)}")
+
+    var pair = Pair(1, ["x": [1]])
+    let copy = pair
+    pair.m.update("x") {
+        var l = it ?? []
+        l.add(pair.a)
+        l
+    }
+    print("$pair $copy")
+
+    // A list that names the map it is in, and one that reads its own key.
+    var own: Map<Int, List<Int>> = [1: [1]]
+    own.update(1) {
+        var l = it ?? []
+        l.add(own.count)
+        l.add((own[1] ?? []).count)
+        l
+    }
+    print(own)
+
+    let book = Book()
+    failing(book, 10)
+    print(book.groups)
+    let failed = catchFailure { failing(book, 9223372036854775807) }
+    print(failed.ok() == null)
+    print(book.groups)
+}

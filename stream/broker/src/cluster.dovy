@@ -49,8 +49,9 @@
 // node's other partitions go on (`Installs`). Not yet: reads from followers.
 
 import cluster
+import fs
 import cluster.{Cluster, Node, Request, MemberChange}
-import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Committed}
+import cluster.consensus.{SharedLog, RaftService, RaftPeer, RaftConfig, Committed, Proposed}
 import encoding.binary
 import dovydb.{Database, DbError, Change}
 
@@ -84,7 +85,12 @@ internal enum MetaCommand {
 // naming its node id.
 pub const STREAM_LABEL: String = "dovy-stream"
 
-pub fun streamLabels(id: Int): List<String> = [STREAM_LABEL, "dovy-stream-node=$id"]
+// The label of a node that knows how a lost node's vote on the metadata is
+// taken and given back (`settleMetaVoters`). While one that does not lives,
+// no vote is taken: it might coordinate when the lost node is back.
+const VOTES_LABEL: String = "dovy-stream-votes"
+
+pub fun streamLabels(id: Int): List<String> = [STREAM_LABEL, "dovy-stream-node=$id", VOTES_LABEL]
 
 internal fun streamNodeId(n: Node): Int? {
     for l in n.labels {
@@ -93,6 +99,44 @@ internal fun streamNodeId(n: Node): Int? {
         }
     }
     return null
+}
+
+// The nodes of `on` that serve the broker's topics, each once: of a node that
+// restarted, its newest self.
+internal fun peersOn(on: Cluster): List<RaftPeer> {
+    var out = List<RaftPeer>()
+    for n in on.nodes(STREAM_LABEL) {
+        let id = streamNodeId(n) ?? 0
+        if id > 0 {
+            out = out.filter { it.id != id }
+            out.add(RaftPeer(id, n))
+        }
+    }
+    return out
+}
+
+// How long a node that was in the cluster before waits for the others when
+// it starts.
+internal const START_WAIT: Duration = 3s
+
+// Whether the node that kept `db`, and its Raft logs below `dir`, was in a
+// cluster that had a leader, and its log of the metadata is on its disk.
+// That log says who votes, so it can start with any of the others missing.
+// With none it would take the nodes it finds for all the voters, and two
+// parts of the cluster could each go on alone.
+internal fun wasInCluster(db: Database, dir: String): Bool {
+    let applied = (scanKeys(db, "a".bytes(), "b".bytes()).ok() ?? []).any { kv -> kv.0.count == 9 and kv.0.readI64(1, true) == META_GROUP and bytesInt(kv.1) > 0 }
+    if not applied or not fs.exists("$dir/raft") {
+        return false
+    }
+    if fs.exists("$dir/raft/group-$META_GROUP/snapshot") {
+        return true
+    }
+    // A node that joined later has the log from its start, no snapshot yet.
+    let logs = SharedLog.open("$dir/raft").ok() ?? return false
+    let last = logs.group(META_GROUP).ok()?.lastIndex() ?? 0
+    logs.close()
+    return last > 0
 }
 
 internal enum PartCommand {
@@ -105,6 +149,99 @@ internal enum PartCommand {
     // Snapshot the partition now: a node's Raft logs are past their budget
     // and this partition holds some of it (`settleLogs`).
     Settle
+}
+
+// `binary.encode(PartCommand.Append(batches, now))`, with each batch copied
+// once, into a buffer of the right size.
+internal fun encodeAppend(batches: List<Bytes>, now: Int): Bytes {
+    var size = 32
+    for b in batches {
+        size += b.count + 10
+    }
+    let out = ByteBuffer(capacity = size)
+    out.add(u8(0))
+    putVarint(out, batches.count)
+    for b in batches {
+        putVarint(out, b.count)
+        out.addBytes(b)
+    }
+    putVarint(out, (now << 1) ^ (now >> 63))
+    return out.toBytes()
+}
+
+internal fun putVarint(out: ByteBuffer, n: Int) {
+    var v = n
+    while v < 0 or v >= 128 {
+        out.add(u8((v & 127) | 128))
+        v = (v >> 7) & 0x01FFFFFFFFFFFFFF
+    }
+    out.add(u8(v))
+}
+
+// Reads what `encodeAppend` wrote; null when `data` is another command or
+// damaged. The batches get the offsets from `next` on while they are
+// copied out: a partition that stores them at just these stores the copy.
+internal fun decodeAppend(data: Bytes, next: Int): (List<(BatchHeader, Bytes)>, Int)? {
+    if data.isEmpty or Int(data[0]) != 0 {
+        return null
+    }
+    let r = Numbers(data, 1)
+    let n = r.next()
+    if r.bad or n < 0 or n > data.count {
+        return null
+    }
+    var out = List<(BatchHeader, Bytes)>()
+    var offset = next
+    for _ in 0..<n {
+        let size = r.next()
+        if r.bad or size < 0 or size > data.count - r.at {
+            return null
+        }
+        let h = readHeader(data, r.at, verifyCrc = false).ok() ?? return null
+        if h.size != size {
+            return null
+        }
+        out.add((h, placedFrom(data, r.at, r.at + size, offset)))
+        offset += h.lastOffsetDelta + 1
+        r.at += size
+    }
+    let z = r.next()
+    if r.bad or r.at != data.count {
+        return null
+    }
+    return (out, ((z >> 1) & 0x7FFFFFFFFFFFFFFF) ^ (0 - (z & 1)))
+}
+
+// The numbers in `data`, as `putVarint` writes them.
+internal class Numbers(data: Bytes, from: Int) {
+    internal var at = from
+    internal var bad = false
+
+    internal fun next(): Int {
+        var v = 0
+        var shift = 0
+        while at < data.count and shift <= 63 {
+            let b = Int(data[at])
+            at += 1
+            v = v | ((b & 127) << shift)
+            if b < 128 {
+                return v
+            }
+            shift += 7
+        }
+        bad = true
+        return 0
+    }
+}
+
+// The batch at `from..<until` of `data`, with `baseOffset` and epoch 0.
+internal fun placedFrom(data: Bytes, from: Int, until: Int, baseOffset: Int): Bytes {
+    let b = ByteBuffer(capacity = until - from)
+    b.addI64(baseOffset, true)
+    b.addBytes(data.slice(from + 8, from + 12))
+    b.addU32(0, true)
+    b.addBytes(data.slice(from + 16, until))
+    return b.toBytes()
 }
 
 // A broker's address, as clients reach it.
@@ -278,7 +415,7 @@ internal shared class PeerBook(first: List<RaftPeer>) {
         leaving.add(node)
     }
 
-    internal fun leavingNodes(): List<Int> = peers.map { it.id }.filter { leaving.contains(it) }
+    internal fun leavingNodes(): List<Int> = leaving.toList().sorted()
 
     // Missing from the members now, or lost past the grace.
     internal fun gone(node: Int): Bool = absent.contains(node) or leaving.contains(node)
@@ -329,6 +466,8 @@ internal shared class Replication(
     internal fun metaTerm(): Int = service.term(META_GROUP)
 
     internal fun liveBrokers(): List<BrokerAddress> = state.brokerList().filter { not book.gone(it.node) }
+
+    internal fun firstPeers(): List<RaftPeer> = book.all()
 
     internal fun knows(node: Int): Bool = book.all().any { it.id == node }
 
@@ -393,7 +532,17 @@ internal shared class Replication(
     // Propose `data` to `group` on this node, which leads it, and wait for
     // what its apply answered.
     internal fun proposeHere(group: Int, data: Bytes, limit: Duration): Result<Bytes, String> {
-        let p = service.propose(group, data, limit = limit)
+        return outcomeOf(group, service.offer(group, data), limit)
+    }
+
+    // What the apply of an entry offered to `group` on this node answered.
+    internal fun outcomeOf(group: Int, offered: Channel<Proposed>?, limit: Duration): Result<Bytes, String> {
+        let reply = offered ?? return Err("the service stopped")
+        let until = __monotonicNanos() + limit.nanos
+        let p = select {
+            x from reply -> x
+            after limit -> Proposed(0, "no agreement within $limit", unknown = true)
+        }
         let e = p.error
         if e != null {
             return Err(e)
@@ -401,7 +550,7 @@ internal shared class Replication(
         let ch = outcomes.expect(group, p.index)
         let got = select {
             b from ch -> b
-            after limit -> Bytes.empty()
+            after Duration(max(until - __monotonicNanos(), 1)) -> Bytes.empty()
         }
         if got.isEmpty {
             outcomes.forget(group, p.index)
@@ -917,6 +1066,15 @@ internal fun decodeAppended(b: Bytes): List<Appended>? {
 internal fun applyPart(b: Broker, link: Replication, c: Committed): Bytes? {
     let applied = appliedWrite(c.group, c.index)
     let part = b.topics.ofGroup(c.group)
+    if part != null {
+        let append = decodeAppend(c.data, part.logEnd)
+        if append != null {
+            // No sync of its own: the partition's Raft log, synced before
+            // the entry committed, keeps it until a snapshot, and the
+            // database is synced before one is taken.
+            return encodeAppended(tried(b, part, { part.append(append.0, append.1, false, [applied]) }) ?? return null)
+        }
+    }
     let cmd = binary.decode<PartCommand>(c.data).ok()
     if part == null or cmd == null {
         agreed(b, { b.db.applyWrites([applied]) }) ?? return null
@@ -934,9 +1092,6 @@ internal fun applyPart(b: Broker, link: Replication, c: Committed): Bytes? {
                     }
                 }
             }
-            // No sync of its own: the partition's Raft log, synced before
-            // the entry committed, keeps it until a snapshot, and the
-            // database is synced before one is taken.
             return encodeAppended(tried(b, part, { part.append(parsed, now, false, [applied]) }) ?? return null)
         }
         Marker(batch, now, serial) -> {
@@ -1434,7 +1589,15 @@ internal fun onMemberChange(b: Broker, link: Replication, change: MemberChange, 
             let joined = streamNodeId(n) ?? return
             link.service.setPeers(link.addPeer(RaftPeer(joined, n)))
             if coordinating {
+                let voters = link.service.status(META_GROUP)?.membership?.voters ?? []
                 _ = changeVoters(link, META_GROUP, joined, 0)
+                if not voters.contains(joined) {
+                    // A node in the place of one that is gone takes its vote
+                    // now, not once the grace is over: until then the loss
+                    // of one more could leave no majority.
+                    let here = link.on.nodes(STREAM_LABEL).map { streamNodeId(it) ?? 0 }
+                    settleMetaVoters(link, voters.filter { not here.contains(it) })
+                }
                 _ = rebalanceReplicas(b, link)
             }
         }
@@ -1546,12 +1709,92 @@ internal fun syncVoters(b: Broker, link: Replication, before: Map<Int, List<Int>
     return now
 }
 
+// Tell Raft where a node that joins or restarts is, until the scope this
+// runs in closes. `watchMembers` does it too, but it may wait there for a
+// partition's leader, and the partition may have none until its replicas
+// know where a restarted one is.
+internal fun learnPlaces(link: Replication) {
+    var met = Set<String>()
+    // Those Raft started with; one that came since is told below.
+    for p in link.firstPeers() {
+        met.add(p.node.id)
+    }
+    while true {
+        sleep(500ms)
+        for n in link.on.nodes(STREAM_LABEL) {
+            if met.contains(n.id) {
+                continue
+            }
+            met.add(n.id)
+            let joined = streamNodeId(n) ?? continue
+            link.service.setPeers(link.addPeer(RaftPeer(joined, n)))
+        }
+    }
+}
+
+// The nodes that keep a replica or vote on the metadata, as the metadata
+// has it.
+internal fun namedNodes(b: Broker, link: Replication): List<Int> {
+    var out = Set<Int>()
+    for n in link.service.status(META_GROUP)?.membership?.voters ?? [] {
+        out.add(n)
+    }
+    for t in b.topics.list() {
+        for p in t.partitions {
+            for n in p.replicaList() {
+                out.add(n)
+            }
+        }
+    }
+    return out.toList()
+}
+
+// The nodes this node has met since it started. One that the metadata names
+// and that it never met was lost before this node started, so no member is
+// seen to go: past the grace it counts as lost too.
+internal shared class NeverMet(began: Int) {
+    var met = Set<Int>()
+
+    internal fun meet(here: List<Int>) {
+        for n in here {
+            met.add(n)
+        }
+    }
+
+    internal fun isDue(now: Int, grace: Int): Bool = now - began >= grace
+
+    internal fun of(named: List<Int>): List<Int> = named.filter { not met.contains(it) }
+}
+
+// Every live node votes on the metadata, and a lost one no longer does
+// once three others vote: each node replaced would else leave a dead voter
+// behind, until those that live are no majority. With fewer voters than
+// that the lost one stays, as it may come back.
+internal fun settleMetaVoters(link: Replication, lost: List<Int>) {
+    let voters = link.service.status(META_GROUP)?.membership?.voters ?? return
+    var left = voters.count
+    for n in link.nodeIds() {
+        if not voters.contains(n) and changeVoters(link, META_GROUP, n, 0, 5s).ok() != null {
+            left += 1
+        }
+    }
+    if not link.on.nodes(STREAM_LABEL).all({ it.labels.contains(VOTES_LABEL) }) {
+        return
+    }
+    for n in lost {
+        if voters.contains(n) and left > 3 and changeVoters(link, META_GROUP, 0, n, 5s).ok() != null {
+            left -= 1
+        }
+    }
+}
+
 // Watch the members with `STREAM_LABEL` and react to their changes, until
 // the scope this runs in closes.
 internal fun watchMembers(b: Broker, link: Replication, grace: Duration) {
     let on = link.on
     let view = MemberWatch()
     view.start(on.nodes(STREAM_LABEL))
+    let unmet = NeverMet(__monotonicNanos())
     var round = 0
     var apart: Map<Int, List<Int>> = Map()
     while true {
@@ -1561,6 +1804,13 @@ internal fun watchMembers(b: Broker, link: Replication, grace: Duration) {
             onMemberChange(b, link, change, coordinating)
         }
         link.setAbsent(view.missingNodes())
+        let here = on.nodes(STREAM_LABEL).map { streamNodeId(it) ?? 0 }
+        unmet.meet(here)
+        if round % 10 == 9 and unmet.isDue(__monotonicNanos(), grace.nanos) {
+            for lost in unmet.of(namedNodes(b, link)) {
+                link.leave(lost)
+            }
+        }
         if b.disk.isRefusing {
             _ = handOverLeads(b, link)
         }
@@ -1570,6 +1820,7 @@ internal fun watchMembers(b: Broker, link: Replication, grace: Duration) {
         round += 1
         if round % 10 == 0 {
             if coordinating {
+                settleMetaVoters(link, link.leavingNodes())
                 _ = rebalanceReplicas(b, link)
             }
             apart = syncVoters(b, link, apart)

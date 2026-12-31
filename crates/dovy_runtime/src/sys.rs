@@ -644,7 +644,68 @@ mod imp {
     /// Enough for a `pthread_mutex_t` or `pthread_cond_t` on every target.
     const SYNC_BYTES: usize = 64;
 
+    /// How many cores' time a container gives this process at most
+    /// (`docker --cpus`, a limit in Kubernetes), rounded up, or a number
+    /// that no machine has: `cpu.max` of its control group, as a container
+    /// sees it, or the two files of version 1.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn cpu_quota() -> usize {
+        // The first two numbers of a file, 0 for what is not one (`max`).
+        fn numbers(path: &core::ffi::CStr) -> Option<(u64, u64)> {
+            unsafe extern "C" {
+                fn open(path: *const core::ffi::c_char, flags: c_int, ...) -> c_int;
+                fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
+                fn close(fd: c_int) -> c_int;
+            }
+            const CLOEXEC: c_int = 0o2000000;
+            let mut text = [0u8; 64];
+            // SAFETY: a path that ends in 0; `text` has the room said.
+            let n = unsafe {
+                let fd = open(path.as_ptr(), CLOEXEC);
+                if fd < 0 {
+                    return None;
+                }
+                let n = read(fd, text.as_mut_ptr().cast(), text.len());
+                close(fd);
+                n
+            };
+            let mut found = text[..usize::try_from(n).ok()?].split(|b| b.is_ascii_whitespace()).map(|word| {
+                word.iter().try_fold(0u64, |n, b| {
+                    let digit = b.is_ascii_digit().then(|| u64::from(b - b'0'))?;
+                    n.checked_mul(10)?.checked_add(digit)
+                })
+            });
+            Some((found.next()?.unwrap_or(0), found.next().flatten().unwrap_or(0)))
+        }
+        let (quota, period) = match numbers(c"/sys/fs/cgroup/cpu.max") {
+            Some(both) => both,
+            None => (
+                numbers(c"/sys/fs/cgroup/cpu/cpu.cfs_quota_us").map_or(0, |n| n.0),
+                numbers(c"/sys/fs/cgroup/cpu/cpu.cfs_period_us").map_or(0, |n| n.0),
+            ),
+        };
+        if quota == 0 || period == 0 { usize::MAX } else { quota.div_ceil(period) as usize }
+    }
+
+    /// The cores this process may run on: those of the machine, or the fewer
+    /// ones it was given (`taskset`, `docker --cpuset-cpus`). More threads
+    /// than that only take turns.
     pub fn cpu_count() -> usize {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            unsafe extern "C" {
+                fn sched_getaffinity(pid: c_int, size: usize, mask: *mut u64) -> c_int;
+            }
+            // Room for 8,192 cores; the call fails on a machine with more.
+            let mut mask = [0u64; 128];
+            // SAFETY: `mask` is writable and as large as said.
+            if unsafe { sched_getaffinity(0, core::mem::size_of_val(&mask), mask.as_mut_ptr()) } == 0 {
+                let given: u32 = mask.iter().map(|w| w.count_ones()).sum();
+                if given > 0 {
+                    return (given as usize).min(cpu_quota());
+                }
+            }
+        }
         // SAFETY: always safe to call.
         (unsafe { sysconf(SC_NPROCESSORS_ONLN) }).max(1) as usize
     }
@@ -2067,6 +2128,21 @@ mod pool_slot {
         ".text",
     );
 
+    #[inline(always)]
+    pub fn get() -> *mut u8 {
+        let p: *mut u8;
+        // SAFETY: reads this thread's slot only.
+        unsafe {
+            core::arch::asm!(
+                "mov {p}, qword ptr [rip + dovy_rt_pool_slot@GOTTPOFF]",
+                "mov {p}, qword ptr fs:[{p}]",
+                p = out(reg) p,
+                options(nostack, preserves_flags, readonly),
+            );
+        }
+        p
+    }
+
     pub fn set(p: *mut u8) {
         // SAFETY: writes this thread's slot only, as `worker_slot::set`.
         unsafe {
@@ -2083,10 +2159,15 @@ mod pool_slot {
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 mod pool_slot {
+    #[inline(always)]
+    pub fn get() -> *mut u8 {
+        core::ptr::null_mut()
+    }
+
     pub fn set(_: *mut u8) {}
 }
 
-pub use pool_slot::set as pool_slot_set;
+pub use pool_slot::{get as pool_slot_get, set as pool_slot_set};
 
 /// What the system says of this process (chapter 20.10): times in
 /// nanoseconds, sizes in bytes; 0 where the system does not say.

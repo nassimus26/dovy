@@ -1,0 +1,249 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `update t set c = $1, n = n + 1 where key = $2`: the row that a unique key
+// names is read, changed and committed in one step of the engine. It is for
+// a change of columns that no constraint is about, in a table whose rows ask
+// for no more than their keys and plain indexes. Whatever does not fit, a row
+// that another transaction holds among it, goes the ordinary way.
+
+import dovydb.*
+
+// What an update of a table needs to know of it, kept until the catalog
+// changes.
+internal class Changing(
+    // The catalog's commit it was made from, and for whom.
+    internal let at: Int,
+    internal let role: String,
+    // Null when an update of this table is left to the ordinary way.
+    internal let table: Table?,
+    internal let checked: Checked?,
+    internal let indexes: List<IndexDef>,
+    // The columns that may change here.
+    internal let free: List<Bool>,
+    // No row carries a time, so an entry that stays need not be written.
+    internal let steady: Bool,
+)
+
+extend Session {
+    // The answer of an `update` in a transaction of its own done in one
+    // step, null when it is left to the ordinary way.
+    internal fun changeByKey(
+        name: String,
+        sets: List<(String, Expr)>,
+        filter: Expr,
+        params: List<Datum>,
+    ): Result<ResultSet, SqlError>? {
+        if txn != null or isolation != Isolation.ReadCommitted or not pending.isEmpty or parameters.containsKey("dovy.changed_by") or db.oneDatabase() == null {
+            return null
+        }
+        let t = begun(Isolation.ReadCommitted)
+        let r = self.changeKeyed(t, name, sets, filter, params)
+        // The step committed by itself: only the locks are left to end.
+        t.txnRollback()
+        return r
+    }
+
+    fun changeKeyed(
+        t: any StoreTxn,
+        name: String,
+        sets: List<(String, Expr)>,
+        filter: Expr,
+        params: List<Datum>,
+    ): Result<ResultSet, SqlError>? {
+        let before = t.kvCatalog() ?? return null
+        let kept = changing[name]
+        // An error is left to the ordinary way, which gives it.
+        let k = if kept != null and kept.at == before.at and kept.role == roleNow { kept } else { self.changingOf(t, name, before.at).ok() ?? return null }
+        if kept?.at != k.at or kept?.role != k.role {
+            changing[name] = k
+        }
+        let table = k.table ?? return null
+        let checked = k.checked ?? return null
+        var changes = List<Change1>()
+        for (c, e) in sets {
+            let at = columnAt(table.columns, c)
+            if at < 0 or not k.free[at] or changes.any({ it.column == at }) {
+                return null
+            }
+            changes.add(changeOf(table, name, at, reckon(e, params), params) ?? return null)
+        }
+        for c in changes {
+            if c.from < 0 and c.value.isNull and checked.notNull.contains(c.column) {
+                return null
+            }
+        }
+        let place = placeOf(table, checked, name, reckon(filter, params), params) ?? return null
+        match t.txnLockTable(name, TableLock.RowExclusive, LockWait.Block, null) {
+            Ok(_)  -> {}
+            Err(e) -> return Err(sqlErr(e))
+        }
+        // The lock may have waited for a change of the table.
+        if t.kvCatalog()?.at != k.at {
+            return null
+        }
+        let asked = changes
+        let indexes = k.indexes
+        let steady = k.steady
+        // How many rows were written; -1 when it is left to the ordinary way.
+        let out = Found<Int>(-1)
+        let done = self.stepSoon(t) { kv ->
+            out.set(changeAt(kv, table, place, asked, indexes, steady)?)
+            Ok(Unit)
+        }
+        match done {
+            Ok(ran) -> {
+                let n = out.get()
+                return if ran and n >= 0 { Ok(ResultSet([], [], [], "UPDATE $n")) } else { null }
+            }
+            Err(e)  -> return Err(sqlErr(e))
+        }
+    }
+
+    // `t.txnStep(body)`, tried again for a few milliseconds while others hold
+    // a row it wants: most are held no longer.
+    internal fun stepSoon(t: any StoreTxn, body: shared (any Kv) -> Result<Unit, DbError>): Result<Bool, DbError> {
+        var tries = 0
+        while true {
+            let ran = t.txnStep(body, waitsForDisk)
+            tries += 1
+            if ran.ok() != false or tries > 8 {
+                return ran
+            }
+            sleep(200us * tries)
+        }
+        return Ok(false)
+    }
+
+    // A change of the column at `at` to `e`, null when it is more.
+    fun changeOf(table: Table, name: String, at: Int, e: Expr, params: List<Datum>): Change1? {
+        let from = match e {
+            // `n = n + 1`: the column's table goes without saying.
+            Expr.Op(op, args) -> match args[0] {
+                Expr.Col("", c) -> Expr.Op(op, [Expr.Col(name, c), args[args.count - 1]].take(args.count))
+                else            -> e
+            }
+            else              -> e
+        }
+        match sourceOf(from, name, table, at) ?? return null {
+            // There is no `excluded` here.
+            Source.Proposed(_)       -> return null
+            Source.Given(v)          -> return Change1(
+                at,
+                -1,
+                coerce(table.columns[at], givenIn(v, params) ?? return null).ok() ?? return null,
+                0,
+            )
+            Source.Added(c, v, sign) -> return match givenIn(v, params) ?? return null {
+                Datum.I(n) -> if n > -SMALL and n < SMALL { Change1(at, c, Datum.Null, sign * n) } else { null }
+                else       -> null
+            }
+        }
+    }
+
+    fun changingOf(t: any StoreTxn, name: String, at: Int): Result<Changing, SqlError> {
+        let no = Changing(at, roleNow, null, null, [], [], false)
+        if t.kvNode() != 0 {
+            return Ok(no)
+        }
+        // Not kept: names that no table has would fill the memory.
+        let entry = lift(catalog.find(t, name))? ?? return Err(SqlError("no table $name", "42P01"))
+        if entry.model != "table" {
+            return Ok(no)
+        }
+        writable(t, name)?
+        let table = tableNamed(t, name)?
+        let checked = checkedFor(t, name, table)? ?? return Ok(no)
+        if table.storage != Storage.Rows or not checked.blind.isEmpty or not checked.checks.isEmpty or not checked.generated.isEmpty or table.columns.any({ it.sealing != Sealing.Plain }) {
+            return Ok(no)
+        }
+        let (indexes, others) = self.allIndexes(t, name, true)?
+        if not others.isEmpty or indexes.any({ it.blind != null }) or not mayKeep(t, name, UPDATE | SELECT) {
+            return Ok(no)
+        }
+        var free = List<Bool>()
+        for (i, c) in table.columns.indexed() {
+            let bound = checked.keys.any({ it.1.contains(i) }) or checked.fks.any({ it.1.contains(i) }) or checked.always.contains(i)
+            free.add(not bound and checked.declared(c.name) == null)
+        }
+        let steady = not lift(table.mayExpire(t))?
+        if not steady and checked.keys.count != 1 {
+            return Ok(no)
+        }
+        return Ok(Changing(at, roleNow, table, checked, indexes, free, steady))
+    }
+
+    // The entry of the one row that `filter` names by a unique key, null
+    // when it does not.
+    fun placeOf(table: Table, checked: Checked, name: String, filter: Expr, params: List<Datum>): HeldKey? {
+        var conjuncts = List<Expr>()
+        flatten(filter, &conjuncts)
+        var equal = Map<Int, Datum>()
+        for c in conjuncts {
+            let (col, given) = sidesOf(c, table, name) ?? return null
+            let type = table.columns[col].type
+            let v = constant(given, params) ?? return null
+            if equal.containsKey(col) or checked.declared(table.columns[col].name) != null or type != ColumnType.Integer and type != ColumnType.Text or v.isNull or not sameType(type, v) {
+                return null
+            }
+            equal[col] = v
+        }
+        let (key, cols) = checked.keys.find({ it.1.count == equal.count and it.1.all({ equal.containsKey(it) }) }) ?? return null
+        return checked.entryOf(key, cols.map({ equal[it] ?? Datum.Null }))
+    }
+}
+
+// Change the row at `place`: how many rows were written, -1 when it must be
+// done the ordinary way.
+fun changeAt(
+    kv: any Kv,
+    table: Table,
+    place: HeldKey,
+    changes: List<Change1>,
+    indexes: List<IndexDef>,
+    steady: Bool,
+): Result<Int, DbError> {
+    let at = kv.kvGet(place.key)? ?? return Ok(0)
+    let id = place.holder(at)
+    if not kv.kvHoldRow("t:${table.name}", beKey(id))? or not kv.kvHoldRow("", table.rowKey(id))? {
+        return Err(DbError(DbErrorKind.Locked, "a transaction holds the row"))
+    }
+    let current = if place.isRow { table.storedRow(kv, at)? } else { table.get(kv, id)? ?? return Ok(-1) }
+    let next = changed(current, changes) ?? return Ok(-1)
+    let w = table.writer(kv, next)?
+    if table.updateWith(w, id, next)? == null {
+        return Ok(-1)
+    }
+    for ix in indexes {
+        let old = ix.entry(current[ix.column], id)
+        let key = ix.entry(next[ix.column], id)
+        if old == key and steady {
+            continue
+        }
+        if old != key {
+            kv.kvDelete(old)?
+        }
+        w.kvPut(key, Bytes.empty())?
+    }
+    if not steady and not place.isRow {
+        // The entry of its key stands, but for the time it expires at.
+        w.kvPut(place.key, at)?
+    }
+    return Ok(1)
+}
+
+// `row` with `changes` made, null when a sum would be too large.
+internal fun changed(row: List<Datum>, changes: List<Change1>): List<Datum>? {
+    var next = row
+    for c in changes {
+        if c.from < 0 {
+            next[c.column] = c.value
+            continue
+        }
+        next[c.column] = match row[c.from] {
+            Datum.I(n) -> if n > -SMALL * SMALL and n < SMALL * SMALL { Datum.I(n + c.add) } else { return null }
+            else       -> return null
+        }
+    }
+    return next
+}

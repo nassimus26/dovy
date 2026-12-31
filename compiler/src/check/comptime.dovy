@@ -787,7 +787,7 @@ internal class Interp(internal ck: Checker) {
                 resolved = f
                 return vList(out)
             }
-            let v = intrinsic(f, def, args, at)
+            let v = aboutTypes(def, args, targs) ?? intrinsic(f, def, args, at)
             resolved = f
             return v
         }
@@ -939,6 +939,27 @@ internal class Interp(internal ck: Checker) {
         return if x.kind == V_INT then x.int else -1
     }
 
+    // What the prelude's collections ask about their types.
+    fun aboutTypes(def: FuncDef, args: List<CV>, targs: List<Type>): CV? {
+        after = args
+        if def.kind == FuncKind.Free {
+            return match def.name {
+                "__sameType"      -> if targs.count == 2 then vBool(targs[0] == targs[1]) else null
+                // Values made here are copied, and none is closed.
+                "__countsNothing" -> vBool(true)
+                "__mayClose"      -> vBool(false)
+                "__counted"       -> vBool(false)
+                "__wide"          -> vBool(false)
+                "__as"            -> if args.count == 1 then args[0] else null
+                else              -> null
+            }
+        }
+        if def.name == "Int.wrappingMul" and args.count == 2 and args[0].kind == V_INT and args[1].kind == V_INT {
+            return vInt(args[0].int.wrappingMul(args[1].int), I64)
+        }
+        return null
+    }
+
     fun intrinsic(f: Int, def: FuncDef, args0: List<CV>, at: Span): CV {
         var args = args0
         let name = def.name
@@ -1081,8 +1102,8 @@ internal class Interp(internal ck: Checker) {
                 if s.kind != V_INT or s.int >= 0 or size == 0 {
                     continue
                 }
-                let bits = (s.int >> 32) & 2147483647
-                var i = ((bits >> 11) | (bits << 20)) & 2147483647 & (size - 1)
+                let bits = (s.int >> 33) & 1073741823
+                var i = (bits * size) >> 30
                 var k = 0
                 while k < size {
                     if list[i].kind == V_INT and list[i].int == 0 {
@@ -1091,6 +1112,37 @@ internal class Interp(internal ck: Checker) {
                     }
                     i = (i + 1) & (size - 1)
                     k += 1
+                }
+            }
+            changed = true
+        } else if short == "appendUnset" {
+            for _ in 0..<index(arg1) {
+                list.add(unitV())
+            }
+            changed = true
+        } else if short == "copyRunRaw" {
+            let old = arg2 ?? return fail(at, "a list to copy from")
+            if old.kind != V_LIST {
+                return fail(at, "a list to copy from")
+            }
+            let to = index(arg1)
+            let start = if args.count > 3 then index(args[3]) else 0
+            let n = if args.count > 4 then index(args[4]) else 0
+            if to < 0 or start < 0 or to + n > list.count or start + n > old.items.count {
+                return fail(at, "index out of range")
+            }
+            for k in 0..<n {
+                list[to + k] = old.items[start + k]
+            }
+            changed = true
+        } else if short == "turnRaw" {
+            let from = index(arg1)
+            if from >= 0 and from < list.count {
+                if (arg2?.int ?? 0) != 0 {
+                    list.insert(from, list[list.count - 1])
+                    _ = list.removeLast()
+                } else {
+                    list.add(list.removeAt(from))
                 }
             }
             changed = true
@@ -1175,6 +1227,14 @@ internal class Interp(internal ck: Checker) {
                 i += 1
             }
             result = vInt(order, I64)
+        } else if short == "__joinStrings" {
+            var texts: List<String> = []
+            for v in list {
+                if v.kind == V_STR {
+                    texts.add(v.text)
+                }
+            }
+            result = vStr(texts.join(arg1?.text ?? ""))
         } else if short == "__splitInto" {
             let t = arg1 ?? unitV()
             let s = arg2 ?? unitV()
@@ -1184,6 +1244,7 @@ internal class Interp(internal ck: Checker) {
                 }
             }
             changed = true
+            result = vInt(list.count, I64)
         } else if short == "__sortStrings" {
             var texts: List<String> = []
             var all = true
@@ -1257,6 +1318,22 @@ internal class Interp(internal ck: Checker) {
                 i += 1
             }
             changed = true
+        } else if short == "__appendQuoted" or short == "__appendInt" {
+            var bytes: List<u8> = []
+            if short == "__appendInt" {
+                _ = bytes.__appendInt(index(arg1))
+            } else {
+                let s = arg1 ?? return fail(at, "appending something else than text")
+                if s.kind != V_STR {
+                    return fail(at, "appending something else than text")
+                }
+                _ = bytes.__appendQuoted(s.text)
+            }
+            for b in bytes {
+                list.add(vInt(Int(b), U8))
+            }
+            result = vInt(bytes.count, I64)
+            changed = true
         } else if short == "__appendStringPart" {
             let s = arg1 ?? return fail(at, "appending something else than text")
             if s.kind != V_STR {
@@ -1317,6 +1394,9 @@ internal class Interp(internal ck: Checker) {
         if name == "String.__count" {
             let needle = textOf(a1)
             return vInt(if needle == "" then 0 else s.__count(needle), I64)
+        }
+        if name == "String.__hasAt" {
+            return vInt(s.__hasAt(textOf(a1), index(a2)), I64)
         }
         if name == "String.__asciiState" {
             return vInt(s.__asciiState(index(a1)), I64)
@@ -2529,11 +2609,16 @@ internal class Interp(internal ck: Checker) {
         return false
     }
 
-    // A hash consistent with `equalV`; only compile-time maps use it.
+    // A hash consistent with `equalV`; only compile-time maps use it. That
+    // of an integer names it among its neighbours, as `mapTag` needs (28.3).
     fun hashV(v: CV): Int {
         var h = 1469598103
         let k = v.kind
-        if k == V_BOOL or k == V_INT or k == V_CHAR {
+        if k == V_INT {
+            let m = v.int.wrappingMul(-7046029254784582697)
+            return m ^ (m >> 32)
+        }
+        if k == V_BOOL or k == V_CHAR {
             h = mix(h, v.int)
         } else if k == V_FLOAT {
             let text = showFloat(v.float, F64)
@@ -2737,17 +2822,17 @@ internal class Materialize(internal it: Interp, internal body: Body, internal st
         let tmp = body.locals.count
         body.locals.add(LocalDef("<map>", ty, true, false))
         var stmts: List<Stmt> = [Stmt(S_LET, tmp, makeId, -1)]
-        // The entries as `(key, value)` pairs, and their live flags, which
-        // are empty while no entry was removed.
+        // The entries as `(key, value)` pairs, and which of them were
+        // removed, 64 to a word.
         if a.fields.count < 2 or a.fields[0].kind != V_LIST or a.fields[1].kind != V_LIST {
             why = "a map with an unexpected layout"
             return -1
         }
         let pairs = a.fields[0].items
-        let live = a.fields[1].items
+        let gone = a.fields[1].items
         var i = 0
         while i < pairs.count {
-            if i < live.count and not truth(live[i]) {
+            if i >> 6 < gone.count and (gone[i >> 6].int >> (i & 63)) & 1 != 0 {
                 i += 1
                 continue
             }

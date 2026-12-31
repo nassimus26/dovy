@@ -284,6 +284,20 @@ fun spanOfFact(f: Form, place: Int): NumSet? {
 value Broken(call: Int, func: Int, place: Int, held: Int, asked: Int)
 
 extend BodyCk {
+    // Whether `f` reads or writes a whole vector of a list's elements:
+    // `Simd.load(xs, i)`, `xs.store(i, v)`.
+    internal fun isVector(f: Int): Bool = program.funcs[f].name == "List.store" or program.funcs[f].name == "Simd.load"
+
+    // How many lanes the vector type `t` has; 0 when it is none.
+    internal fun lanesOf(t: Type): Int {
+        let adt = types.adtOf(t)
+        if adt < 0 or adt != preludeAdt("Simd") {
+            return 0
+        }
+        let n = types.argsOf(t)[1]
+        return if n.kind == TypeKind.Size then n.id else 0
+    }
+
     // Whether a clause of the program asks whether a `Bool` is true, or a
     // name null, or of what kind a value is.
     fun keepsFlags(): Bool = followsFlags(program)
@@ -581,7 +595,7 @@ extend BodyCk {
         for x in body.exprs {
             if x.kind == E_CALL {
                 let name = program.funcs[x.a].name
-                if (x.b >= 0 and (name == "List.get" or name == "List.set")) or ck.asksCallers(x.a) {
+                if (x.b >= 0 and (name == "List.get" or name == "List.set")) or isVector(x.a) or ck.asksCallers(x.a) {
                     return true
                 }
             } else if x.kind == E_BLOCK {
@@ -1768,7 +1782,19 @@ internal class FactFlow(internal ck: BodyCk) {
             v[0] = countAt(x.b)
         }
         if onList and parts.count > 1 and ["get", "set"].contains(memberName(x.a)) {
-            indexed(e, v[0], v[1])
+            indexed(e, v[0], v[1], 1)
+        }
+        if parts.count == (if onList then 3 else 2) and ck.isVector(x.a) {
+            let vector = if onList then body.exprs[parts[2]].ty else x.ty
+            let first = if onList or x.places[0] == 0 then 0 else 1
+            let count = countAt(parts[first])
+            let at = if onList then v[1] else v[1 - first]
+            let n = ck.lanesOf(vector)
+            if n > 0 {
+                indexed(e, count, at, n)
+            } else {
+                indexed(e, null, null, 1)
+            }
         }
         if trying == 0 and st.live and readsCalls and ck.ck.asksCallers(x.a) {
             calledWith(e, x, v.drop(first))
@@ -2040,12 +2066,13 @@ internal class FactFlow(internal ck: BodyCk) {
         }
     }
 
-    // `xs[i]`, read or written: once it ran, `i` is an index of the list.
-    fun indexed(e: Int, count: Linear?, at: Linear?) {
+    // `xs[i]`, read or written: once it ran, `i` is an index of the list. So
+    // are the `n` from `i` on of a vector read or written there.
+    fun indexed(e: Int, count: Linear?, at: Linear?, n: Int) {
         var within: Form? = null
         if count != null and at != null {
             let low = constantSum(exact(0)).atMost(at, 0)
-            let high = at.atMost(count, -1)
+            let high = at.atMost(count, 0 - n)
             if low != null and high != null {
                 within = Form.All([low, high])
             }

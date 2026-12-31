@@ -1,0 +1,195 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Richards in Blood: main.dovy says what it is. Tasks and packets are known
+// by their number, and what a task does is a function it holds.
+
+namespace bench
+
+const IDLER: u64 = 0
+const WORKER: u64 = 1
+const HANDLER_A: u64 = 2
+const HANDLER_B: u64 = 3
+const DEVICE_A: u64 = 4
+const DEVICE_B: u64 = 5
+const NONE: u64 = 1000
+
+priv struct Packet { link: u64, identity: u64, is_work: bool, datum: u64, data: [u64; 4] }
+
+@derive(Copy)
+priv struct Task { input: u64, pending: bool, waiting: bool, holding: bool }
+
+/// What each kind of task keeps from one run to the next, and what it does
+/// when it runs, with the packet it was given if it was waiting for one. The
+/// result is the task to go on with.
+priv struct Work {
+    works: u64 = NONE
+    devices: u64 = NONE
+    count: u64 = 0
+    control: u64 = 0
+    run: fn(mut Work, mut Kernel, u64) -> u64
+}
+
+priv struct Kernel { packets: Vec<Packet>, tasks: Vec<Task>, current: u64, queued: u64, held: u64 }
+
+priv fn Kernel.add_packets(mut k: Kernel, n: u64, identity: u64, is_work: bool) -> u64 {
+    let link = NONE
+    for _ in 0..n {
+        k.packets.push(Packet { link, identity, is_work, datum: 0, data: [0, 0, 0, 0] })
+        link = k.packets.len() - 1
+    }
+    link
+}
+
+priv fn Kernel.append(mut k: Kernel, packet: u64, queue: u64) -> u64 {
+    k.packets[packet].link = NONE
+    if queue == NONE { return packet }
+    let last = queue
+    while k.packets[last].link != NONE { last = k.packets[last].link }
+    k.packets[last].link = packet
+    queue
+}
+
+priv fn Kernel.wait(mut k: Kernel) -> u64 {
+    k.tasks[k.current].waiting = true
+    k.current
+}
+
+priv fn Kernel.hold(mut k: Kernel) -> u64 {
+    k.held += 1
+    k.tasks[k.current].holding = true
+    if k.current == 0 { NONE } else { k.current - 1 }
+}
+
+/// A task's priority grows with its number.
+priv fn Kernel.release(mut k: Kernel, task: u64) -> u64 {
+    k.tasks[task].holding = false
+    std.num.max(task, k.current)
+}
+
+priv fn Kernel.queue(mut k: Kernel, packet: u64) -> u64 {
+    let to = k.packets[packet].identity
+    k.queued += 1
+    k.packets[packet].link = NONE
+    k.packets[packet].identity = k.current
+    let input = k.tasks[to].input
+    if input != NONE {
+        let _ = k.append(packet, input)
+        return k.current
+    }
+    k.tasks[to].input = packet
+    k.tasks[to].pending = true
+    std.num.max(to, k.current)
+}
+
+priv fn run_idler(mut w: Work, mut k: Kernel, _packet: u64) -> u64 {
+    w.count -= 1
+    if w.count == 0 { return k.hold() }
+    if w.control & 1 == 0 {
+        w.control /= 2
+        return k.release(DEVICE_A)
+    }
+    w.control = (w.control / 2) ^ 53256
+    k.release(DEVICE_B)
+}
+
+priv fn run_worker(mut w: Work, mut k: Kernel, packet: u64) -> u64 {
+    if packet == NONE { return k.wait() }
+    w.control = if w.control == HANDLER_A { HANDLER_B } else { HANDLER_A }
+    k.packets[packet].identity = w.control
+    k.packets[packet].datum = 0
+    for i in 0..4 {
+        w.count = if w.count == 26 { 1 } else { w.count + 1 }
+        k.packets[packet].data[i] = 64 + w.count
+    }
+    k.queue(packet)
+}
+
+priv fn run_handler(mut w: Work, mut k: Kernel, packet: u64) -> u64 {
+    if packet != NONE {
+        if k.packets[packet].is_work {
+            w.works = k.append(packet, w.works)
+        } else {
+            w.devices = k.append(packet, w.devices)
+        }
+    }
+    let first = w.works
+    if first == NONE { return k.wait() }
+    let at = k.packets[first].datum
+    if at >= 4 {
+        w.works = k.packets[first].link
+        return k.queue(first)
+    }
+    let device = w.devices
+    if device == NONE { return k.wait() }
+    w.devices = k.packets[device].link
+    k.packets[device].datum = k.packets[first].data[at]
+    k.packets[first].datum = at + 1
+    k.queue(device)
+}
+
+priv fn run_device(mut w: Work, mut k: Kernel, packet: u64) -> u64 {
+    if packet != NONE {
+        w.control = (w.control * 31 + k.packets[packet].datum) % 1000003
+        w.works = packet
+        return k.hold()
+    }
+    let mine = w.works
+    if mine == NONE { return k.wait() }
+    w.works = NONE
+    k.queue(mine)
+}
+
+priv fn Kernel.run(mut k: Kernel, mut works: Vec<Work>) {
+    let next = DEVICE_B
+    while next != NONE {
+        let task = k.tasks[next]
+        if task.holding || (task.waiting && !task.pending) {
+            next = if next == 0 { NONE } else { next - 1 }
+            continue
+        }
+        let packet = NONE
+        if task.waiting {
+            packet = task.input
+            let link = k.packets[packet].link
+            k.packets[packet].link = NONE
+            k.tasks[next].input = link
+            k.tasks[next].pending = link != NONE
+            k.tasks[next].waiting = false
+        }
+        k.current = next
+        let run = works[next].run
+        next = run(mut works[next], mut k, packet)
+    }
+}
+
+priv fn size_arg() -> u64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_u64(args[0]) ?? 100 } else { 100 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let queued: u64 = 0
+    let held: u64 = 0
+    let check: u64 = 0
+    for _ in 0..size_arg() {
+        let k = Kernel { packets: Vec.with_capacity(8), tasks: Vec.with_capacity(6), current: 0, queued: 0, held: 0 }
+        let inputs = [NONE, k.add_packets(2, WORKER, true), k.add_packets(3, DEVICE_A, false), k.add_packets(3, DEVICE_B, false), NONE, NONE]
+        for i in 0..6 {
+            k.tasks.push(Task { input: inputs[i], pending: inputs[i] != NONE, waiting: i != IDLER, holding: false })
+        }
+        let works: Vec<Work> = [
+            Work { count: 10000, control: 1, run: run_idler },
+            Work { control: HANDLER_A, run: run_worker },
+            Work { run: run_handler },
+            Work { run: run_handler },
+            Work { run: run_device },
+            Work { run: run_device },
+        ]
+        k.run(mut works)
+        queued += k.queued
+        held += k.held
+        check = (check * 31 + works[DEVICE_A].control * 1000 + works[DEVICE_B].control + works[WORKER].count) % 1000000007
+    }
+    std.sys.Stdio.write_out("$queued $held $check\n")?
+}

@@ -1,0 +1,215 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The Huffman codes a DEFLATE block is written with.
+
+// How many of the lowest bits of `x` are 0: the bits below the lowest one
+// that is set, counted in pairs, in fours, in bytes and all together. The
+// compiler knows this way to count in a function of its own, and uses the
+// machine's instruction for it.
+fun zeroBits(x: u64): u64 {
+    let below = (x ^ 0xFFFFFFFFFFFFFFFF) & x.wrappingSub(1)
+    let pairs = below.wrappingSub((below >> 1) & 0x5555555555555555)
+    let fours = (pairs & 0x3333333333333333).wrappingAdd((pairs >> 2) & 0x3333333333333333)
+    let eights = fours.wrappingAdd(fours >> 4) & 0x0F0F0F0F0F0F0F0F
+    return eights.wrappingMul(0x0101010101010101) >> 56
+}
+
+// How many of the lowest bytes of `x` are 0.
+@Inline
+internal fun zeroBytes(x: u64): Int
+    ensures 0 <= result and result <= 31
+{
+    return Int(zeroBits(x) / 8 % 32)
+}
+
+// The same for `compress.brotli`.
+@Inline
+pub fun __zeroBytes(x: u64): Int
+    ensures 0 <= result and result <= 31
+{
+    return zeroBytes(x)
+}
+
+// The codes of a block's symbols: for the symbol `s`, `words[s]` is its
+// code, the first bit lowest, and `sizes[s]` its number of bits.
+//
+// `freqs[s]` says how often each of the `count` symbols comes. No
+// code is longer than `most` bits. The lengths are those of Huffman's tree,
+// but for the few that would be longer than `most`.
+internal fun makeCode(
+    freqs: List<Int>,
+    count: Int,
+    most: Int,
+    sizes: inout List<u8>,
+    words: inout List<Int>,
+) {
+    // The symbols that come, the rarest first: 1024 times how often, and the
+    // symbol.
+    var leaves: List<Int> = []
+    leaves.__addUnset(count, 0)
+    var n = 0
+    var highest = 0
+    for s in 0..<count {
+        sizes[s] = 0
+        words[s] = 0
+        let f = freqs[s]
+        leaves[n] = f * 1024 + s
+        highest = max(highest, f)
+        n += if f > 0 then 1 else 0
+    }
+    if n == 0 {
+        return
+    }
+    if n == 1 {
+        sizes[leaves[0] % 1024] = 1
+        return
+    }
+    leaves = sorted(leaves, n, highest)
+    // The tree: the two rarest of the leaves and the nodes become one node,
+    // again and again. The nodes come out in order, so both are queues.
+    var weights: List<Int> = []
+    var parents: List<Int> = []
+    weights.__addCopies(0, n - 1)
+    parents.__addCopies(0, n - 1)
+    // Whose child each leaf is does not matter, only how many leaves there
+    // are at each depth: `kids[k]` counts the leaves right below the node k.
+    var kids: List<Int> = []
+    kids.__addCopies(0, n - 1)
+    var leaf = 0
+    var node = 0
+    for k in 0..<n - 1 {
+        var weight = 0
+        for _ in 0..<2 {
+            if leaf < n and (node >= k or leaves[leaf] / 1024 <= weights[node]) {
+                weight += leaves[leaf] / 1024
+                leaf += 1
+                kids[k] += 1
+            } else {
+                weight += weights[node]
+                parents[node] = k
+                node += 1
+            }
+        }
+        weights[k] = weight
+    }
+    var counts = Array<Int, 64>.filled(0)
+    // From the root down, `weights` becomes the depth of each node.
+    weights[n - 2] = 0
+    counts[1] = kids[n - 2]
+    var k = n - 3
+    while k >= 0 {
+        let depth = min(weights[parents[k]] + 1, 62)
+        weights[k] = depth
+        counts[depth + 1] += kids[k]
+        k -= 1
+    }
+    // Codes that are too long get `most` bits. That overfills the code:
+    // `over` counts by how many codes of `most` bits. Each time, the longest
+    // shorter one moves down one bit, which gives room for others.
+    var total = 0
+    for d in 1..63 {
+        if d > most {
+            counts[most] += counts[d]
+            counts[d] = 0
+        }
+    }
+    for d in 1..most {
+        total += counts[d] << (most - d)
+    }
+    var over = total - (1 << most)
+    while over > 0 {
+        var d = most - 1
+        while counts[d] == 0 {
+            d -= 1
+        }
+        counts[d] -= 1
+        counts[d + 1] += 1
+        over -= 1 << (most - d - 1)
+    }
+    // Room left over by the last move goes to the longest codes.
+    while over < 0 {
+        var d = most
+        while counts[d] == 0 or (1 << (most - d)) > -over {
+            d -= 1
+        }
+        counts[d] -= 1
+        counts[d - 1] += 1
+        over += 1 << (most - d)
+    }
+    // The rarest symbols get the longest codes.
+    var i = 0
+    var d = most
+    while d > 0 {
+        for _ in 0..<counts[d] {
+            sizes[leaves[i] % 1024] = u8(d)
+            i += 1
+        }
+        d -= 1
+    }
+    // The codes in order: by length, then by symbol.
+    var next = Array<Int, 17>.filled(0)
+    var code = 0
+    for d in 1..most {
+        next[d] = code
+        code = (code + counts[d]) * 2
+    }
+    for s in 0..<count {
+        let d = Int(sizes[s])
+        if d > 0 {
+            words[s] = reversed(next[d], d)
+            next[d] += 1
+        }
+    }
+}
+
+// The same for `compress.brotli`.
+pub fun __makeCode(
+    freqs: List<Int>,
+    count: Int,
+    most: Int,
+    sizes: inout List<u8>,
+    words: inout List<Int>,
+) {
+    makeCode(freqs, count, most, &sizes, &words)
+}
+
+// The lowest `n` bits of `x` the other way round, for `n` up to 16.
+internal fun reversed(x: Int, n: Int): Int {
+    var v = x
+    v = ((v & 0x5555) << 1) | ((v >> 1) & 0x5555)
+    v = ((v & 0x3333) << 2) | ((v >> 2) & 0x3333)
+    v = ((v & 0x0F0F) << 4) | ((v >> 4) & 0x0F0F)
+    v = ((v & 0x00FF) << 8) | ((v >> 8) & 0x00FF)
+    return v >> (16 - n)
+}
+
+// The first `n` of `leaves` in order of how often they come, `highest` times
+// at most: once for each byte of it, the lowest first, they are put in the
+// order of that byte.
+fun sorted(leaves: List<Int>, n: Int, highest: Int): List<Int> {
+    var from = leaves
+    var to: List<Int> = []
+    to.__addUnset(leaves.count, 0)
+    var shift = 10
+    while highest >> (shift - 10) > 0 {
+        var places = Array<Int, 256>.filled(0)
+        for i in 0..<n {
+            places[(from[i] >> shift) % 256] += 1
+        }
+        var sum = 0
+        for b in 0..<256 {
+            let here = places[b]
+            places[b] = sum
+            sum += here
+        }
+        for i in 0..<n {
+            let b = (from[i] >> shift) % 256
+            to[places[b]] = from[i]
+            places[b] += 1
+        }
+        (from, to) = (to, from)
+        shift += 8
+    }
+    return from
+}

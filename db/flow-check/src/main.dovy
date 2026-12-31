@@ -1,0 +1,356 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The processes of flow_kill.py and flow_cut.py:
+//
+//     flow-check serve DIR PORT [HOST]  a Dovy-DB
+//     flow-check tables DATABASE     what the flows watch
+//     flow-check start DATABASE N    ask for N runs
+//     flow-check work DATABASE [LEASE]  a worker, until it is killed or
+//                                    asked to stop; LEASE in ms
+//     flow-check wait DATABASE       a worker of flow_takeover.py's steps, with
+//                                    the lease that `Flows` has by itself
+//     flow-check long DATABASE FROM TO  ask for its runs of these numbers
+//     flow-check copy DATABASE TO    the flows and their history
+//     flow-check check DATABASE N    every run ended, each item saved once
+//
+// DATABASE is `postgres://...`, `mysql://...` or a SQLite file.
+
+import dovydb
+import dovydb_server.{PgServer}
+import dovyflow.{Flow, Flows, MadeVersion, State, Upstream, When, copyFlows}
+import math.{Random}
+import mysql
+import os
+import postgres
+import sql
+import sql.{Database, SqlValue}
+import sqlite
+import sync.{ConcurrentMap}
+
+value Wrong(pub message: String) : Error
+
+lazy let LIMITS: Map<String, Int> = ["old server": 5, "events": 2]
+
+const ITEMS: Int = 6
+
+lazy let PG = ConcurrentMap<String, postgres.Pool>()
+lazy let MY = ConcurrentMap<String, mysql.Pool>()
+
+// A pool: it connects again when the server was away.
+fun open(at: String): Result<Database> {
+    if at.startsWith("postgres://") {
+        let pool = PG.getOrPut(at) { postgres.Pool(postgres.Config.url(at).orFail(at), size = 20) }
+        return Ok(pool.database())
+    }
+    if at.startsWith("mysql://") {
+        let pool = MY.getOrPut(at) { mysql.Pool(mysql.Config.url(at).orFail(at), size = 20) }
+        return Ok(pool.database())
+    }
+    let db = sqlite.open(at)?
+    db.query("pragma journal_mode = wal")?
+    db.query("pragma busy_timeout = 5000")?
+    return Ok(db)
+}
+
+fun load(at: String): Flow {
+    let f = Flow("load", runsAtOnce = 4)
+    let items = f.step("items", attempts = 1000, backoff = 1ms) { run ->
+        let n = run.input<Int>()
+        Ok(List.generate(ITEMS) { i -> n * 10 + i })
+    }
+    let saved = f.each<Int, Int>("saved", items, most = 3, attempts = 1000, backoff = 1ms, uses = "old server") { run, x ->
+        let db = open(at)?
+        sleep(1ms * Random().below(40))
+        run.commit(db) {
+            db.execute("insert into saved (run, item, x) values (?, ?, ?)", [SqlValue.Text(run.run), SqlValue.Integer(run.item), SqlValue.Integer(x)])?
+            Ok(x)
+        }
+    }
+    let sum = f.step<Int>("sum", after = [saved], attempts = 1000, backoff = 1ms) { run ->
+        run.log("adding ${run.result(saved).count}")
+        if Random().below(3) == 0 { Err(Wrong("bad luck")) } else { Ok(run.result(saved).sum()) }
+    }
+    f.step("never", after = [sum], whenever = When.AnyFailed) { _ -> Ok(1) }
+    f.step("last", after = [sum], whenever = When.Ended, attempts = 1000) { run -> Ok(run.result(sum) + 1) }
+    return f
+}
+
+// A step of three seconds, whose work is written with its end.
+fun long(at: String): Flow {
+    let f = Flow("long", runsAtOnce = 100)
+    f.step("one", attempts = 50) { run ->
+        sleep(3s)
+        let db = open(at)?
+        run.commit(db) {
+            db.execute("insert into saved (run, item, x) values (?, 0, ?)", [SqlValue.Text(run.run), SqlValue.Integer(run.attempt)])?
+            Ok(1)
+        }
+    }
+    return f
+}
+
+// One run for each row of `incoming`.
+fun events(at: String): Flow {
+    let f = Flow("events", runsAtOnce = 3)
+    f.onRows("incoming", every = 100ms) { open(at) }
+    f.step("one", attempts = 1000, backoff = 1ms, uses = "events") { run ->
+        sleep(1ms * Random().below(40))
+        Ok(run.input<Int>())
+    }
+    return f
+}
+
+const TICK: Int = 200
+
+// A flow on a schedule: every date gets one run, whichever processes live.
+fun ticks(at: String): Flow {
+    let f = Flow("ticks", every = 1ms * TICK, catchUp = true, runsAtOnce = 10)
+    f.step("one", attempts = 1000, backoff = 1ms) { run ->
+        let db = open(at)?
+        run.commit(db) {
+            db.execute("insert into ticked (run) values (?)", [SqlValue.Text(run.run)])?
+            Ok(1)
+        }
+    }
+    return f
+}
+
+fun checkTicks(db: Database): Result<Int> {
+    let runs = (db.query("select at, state from dovy_flow_runs where flow = 'ticks' order by at")?).rows
+    for (i, r) in runs.indexed() {
+        if i > 0 and whole(r[0]) - whole(runs[i - 1][0]) != TICK {
+            return Err(Wrong("a run for ${runs[i - 1][0]}, then for ${r[0]}, not $TICK ms later"))
+        }
+    }
+    let twice = (db.query("select run from ticked group by run having count(*) > 1")?).rows
+    let done = sql.number(db, "select count(*) from ticked", [])?
+    let ended = runs.filter({ it[1] == SqlValue.Text("succeeded") }).count
+    // Some end between the two looks.
+    if not twice.isEmpty or done < ended {
+        return Err(Wrong("${twice.count} dates done twice, $done done of $ended that ended"))
+    }
+    return Ok(runs.count)
+}
+
+// A flow of the pages: its source says how many steps it has, one after the
+// other, and each gives the version it is of.
+internal lazy let maker: shared (MadeVersion) -> Result<Flow> = { v ->
+    let f = Flow(v.flow, runsAtOnce = 3)
+    var last: List<any Upstream> = []
+    for i in 0..<v.source.toInt() ?? 1 {
+        last = [f.step<Int>("s$i", after = last, attempts = 1000, backoff = 1ms) { _ ->
+            sleep(1ms * Random().below(20))
+            Ok(v.version)
+        }]
+    }
+    Ok(f)
+}
+
+// The database may lose its leader at any moment: whoever asked cannot know
+// whether it was done, and asks again. A key keeps that from being a second
+// run.
+fun again<T>(f: () -> Result<T>): Result<T> {
+    for _ in 1..300 {
+        match f() {
+            Ok(x) -> return Ok(x)
+            Err(_) -> sleep(100ms)
+        }
+    }
+    return f()
+}
+
+// Runs of it, while new versions are published and an old one comes back.
+fun publishing(db: Database, n: Int): Result<Unit> {
+    let flows = Flows(db, [], maker = maker)
+    var newest = 0
+    for i in 0..<n {
+        if i % 3 == 0 {
+            let base = newest
+            newest = again({
+                match flows.save("made", "${i / 3 % 4 + 1}", base = base) {
+                    Ok(v) -> Ok(v)
+                    Err(e) -> if (flows.version("made")?)?.version == base + 1 { Ok(base + 1) } else { Err(e) }
+                }
+            })?
+            let live = if i % 9 == 6 { newest - 1 } else { newest }
+            again({ flows.publish("made", live) })?
+        }
+        again<String>({
+            match flows.named("made") {
+                null -> Err(Wrong("`made` is not live"))
+                f    -> flows.start(f, 0, key = "$i")
+            }
+        })?
+        sleep(1ms * Random().below(20))
+    }
+    return Ok(Unit)
+}
+
+fun checkMade(db: Database, n: Int): Result<Unit> {
+    let flows = Flows(db, [], maker = maker)
+    let runs = flows.runs("made", limit = n * 2)?
+    if runs.count != n or not runs.all({ it.state == State.Succeeded }) {
+        return Err(Wrong("${runs.count} runs of `made`, not $n that succeeded"))
+    }
+    for r in runs {
+        let v = flows.version("made", r.version)? ?? return Err(Wrong("${r.id} is of version ${r.version}, which is not there"))
+        let steps = flows.steps(r.id)?
+        if steps.count != v.source.toInt() or not steps.all({ it.result == "${r.version}" }) {
+            return Err(Wrong("${r.id} mixes versions: $steps"))
+        }
+    }
+    return Ok(Unit)
+}
+
+internal fun tables(db: Database): Result<Unit> {
+    db.execute("create table incoming (id bigint not null primary key)")?
+    db.execute("create table ticked (run varchar(200) not null)")?
+    db.execute("create table saved (run varchar(200) not null, item bigint not null, x bigint not null)")?
+    return Ok(Unit)
+}
+
+fun start(db: Database, f: Flow, n: Int): Result<Unit> {
+    // The first look passes over the rows that are there.
+    for _ in 1..200 {
+        let looks = db.query("select position from dovy_flow_watches").ok()?.rows ?? []
+        if looks.count == 1 and looks[0][0] != SqlValue.Text("") {
+            break
+        }
+        sleep(50ms)
+    }
+    // In an order that is not that of their numbers.
+    for i in 0..<n {
+        let id = SqlValue.Integer((i * 7) % n + 1)
+        again<Unit>({
+            if (db.query("select id from incoming where id = ?", [id])?).count == 0 {
+                db.execute("insert into incoming (id) values (?)", [id])?
+            }
+            Ok(Unit)
+        })?
+    }
+    let flows = Flows(db, [f], limits = LIMITS)
+    for i in 0..<n {
+        again({ flows.start(f, i, key = "$i") })?
+    }
+    return publishing(db, n)
+}
+
+fun whole(v: SqlValue): Int = match v {
+    SqlValue.Integer(n) -> n
+    else -> 0
+}
+
+// The attempts of a step that were going on when one began: `limits` holds
+// over all processes. An attempt lost with its process ends when its lease
+// did.
+fun inLimits(db: Database, flow: String, step: String, most: Int): Result<Unit> {
+    let begun = db.query("select started, ended from dovy_flow_tries where step = ? and run like ? order by started", [SqlValue.Text(step), SqlValue.Text("$flow#%")])?
+    var ends: List<Int> = []
+    for r in begun.rows {
+        let from = whole(r[0])
+        // Two machines learn the database's time to within a few
+        // milliseconds.
+        ends = ends.filter { it > from + 25 }
+        ends.add(whole(r[1]))
+        if ends.count > most {
+            return Err(Wrong("${ends.count} of $flow/$step at once, not $most"))
+        }
+    }
+    return Ok(Unit)
+}
+
+fun check(db: Database, f: Flow, n: Int): Result<Unit> {
+    let flows = Flows(db, [f], limits = LIMITS)
+    let runs = flows.runs("load", limit = n * 2)?
+    let left = runs.filter { it.state != State.Succeeded }
+    if runs.count != n or not left.isEmpty {
+        return Err(Wrong("${runs.count} runs of $n, ${left.count} not succeeded: ${left.take(3)}"))
+    }
+    for i in 0..<n {
+        let id = "load#$i"
+        let steps = flows.steps(id)?
+        let sum = (steps.find({ it.step == "last" }) ?? return Err(Wrong("$id has no last step"))).result ?? ""
+        if sum.toInt() != ITEMS * i * 10 + ITEMS * (ITEMS - 1) / 2 + 1 {
+            return Err(Wrong("$id ends with $sum"))
+        }
+        if not steps.any({ it.step == "never" and it.state == State.Skipped }) {
+            return Err(Wrong("$id: `never` ran"))
+        }
+    }
+    checkMade(db, n)?
+    let dates = checkTicks(db)?
+    let heard = flows.runs("events", limit = n * 2)?
+    if heard.count != n or not heard.all({ it.state == State.Succeeded }) {
+        return Err(Wrong("${heard.count} runs for $n events"))
+    }
+    let each = (db.query("select input from dovy_flow_runs where flow = 'events' group by input")?).rows.count
+    if each != n {
+        return Err(Wrong("$each events of $n have a run"))
+    }
+    let rows = sql.number(db, "select count(*) from saved", [])?
+    if rows != n * ITEMS {
+        return Err(Wrong("$rows rows saved, not ${n * ITEMS}"))
+    }
+    inLimits(db, "load", "saved", LIMITS["old server"] ?? 0)?
+    inLimits(db, "events", "one", LIMITS["events"] ?? 0)?
+    let tries = sql.number(db, "select count(*) from dovy_flow_tries", [])?
+    let died = sql.number(db, "select count(*) from dovy_flow_tries where error like '%lease%'", [])?
+    print("ok: $n runs, $n events heard once, $n runs of a flow whose versions changed, $dates dates of a schedule once, $rows items saved once, $tries attempts, $died of them lost with their process")
+    return Ok(Unit)
+}
+
+fun main(args: List<String>): Result<Unit> {
+    let what = args[0]
+    let at = args[1]
+    if what == "serve" {
+        let db = dovydb.Database.open(at)?
+        let server = match PgServer.start(db, host = if args.count > 3 then args[3] else "127.0.0.1", port = args[2].toInt() ?? 0) {
+            Ok(s) -> s
+            Err(e) -> return Err(Wrong(e.detail))
+        }
+        print("ready")
+        os.awaitShutdown()
+        server.close()
+        return Ok(Unit)
+    }
+    let db = open(at)?
+    let f = load(at)
+    match what {
+        "start" -> start(db, f, args[2].toInt() ?? 0)?
+        "tables" -> tables(db)?
+        "work" -> {
+            let lease = 1ms * (if args.count > 2 then args[2].toInt() ?? 1000 else 1000)
+            let flows = Flows(db, [f, events(at), ticks(at)], concurrency = 6, lease = lease, poll = 100ms, limits = LIMITS, maker = maker)
+            let control = flows.control
+            async {
+                os.awaitShutdown()
+                control.stop()
+            }
+            flows.run()
+        }
+        "wait" -> {
+            let flows = Flows(db, [long(at)], concurrency = 6)
+            let control = flows.control
+            async {
+                os.awaitShutdown()
+                control.stop()
+            }
+            flows.run()
+        }
+        "long" -> {
+            let flows = Flows(db, [long(at)])
+            for i in args[2].toInt() ?? 0..<args[3].toInt() ?? 0 {
+                again({ flows.start(long(at), 0, key = "$i") })?
+            }
+        }
+        "copy" -> {
+            let to = open(args[2])?
+            tables(to)?
+            print("${copyFlows(db, to)?} rows copied")
+        }
+        "check" -> check(db, f, args[2].toInt() ?? 0)?
+        else -> return Err(Wrong("unknown: $what"))
+    }
+    return Ok(Unit)
+}

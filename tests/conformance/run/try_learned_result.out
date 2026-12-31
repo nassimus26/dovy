@@ -1,0 +1,20 @@
+Ok(2) Err(Small(n=7))
+ab topic ab ab 3 3
+Ok(())
+null topic none none 1 null
+Err(Big(text=from 7, more=[7, 7]))
+ab topic ab ab 1 null
+Err(Big(text=from -3, more=[-3, -3]))
+no topic no no 3 3
+Err(Big(text=no, more=[1]))
+ab
+abc
+null
+2 5 null
+inner Ok(())
+abx
+inner Err(Big(text=from 7, more=[7, 7]))
+x
+Ok(1) Err(Big(text=from 7, more=[7, 7])) Err(Big(text=no, more=[1]))
+null 1 2 null
+Ok([9, 8, 7, 6, 5, 4, 3, 2, 1]) Err(Small(n=-1))

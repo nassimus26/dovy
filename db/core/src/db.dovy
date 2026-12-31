@@ -4,7 +4,7 @@
 // The storage engine of one node: an LSM tree under MVCC transactions.
 //
 // A commit is one record in the write-ahead log, synced, then its versions
-// join the memtable, a sorted map of internal keys. When the memtable
+// join the memtable (memtable.dovy). When the memtable
 // passes `Options.memtableBytes` it is written out as a table and the log
 // starts a new segment; when there are more than `Options.maxTables`
 // tables, compaction merges the newest of them (size-tiered, streaming a
@@ -81,7 +81,7 @@ internal fun failed(e: any Error): DbError = DbError(DbErrorKind.Corruption, e.m
 
 pub value Options(
     // The memtable's size, in bytes of keys and values, that starts a flush.
-    pub memtableBytes: Int = 4194304,
+    pub memtableBytes: Int = 33554432,
     // The number of tables that starts a compaction.
     pub maxTables: Int = 4,
     // Where finished log segments are copied, for point-in-time recovery
@@ -95,10 +95,17 @@ pub value Options(
     // Write the log with direct I/O, around the page cache (wal.dovy),
     // where the file system allows it.
     pub directLog: Bool = false,
-    // Merge tables in a fiber of their own, beside the writes, instead of
-    // inside the flush that left too many: writes go on while a merge
-    // runs (made for steady streams of writes, such as a message broker's).
-    pub backgroundMerges: Bool = false,
+    // Write tables, and merge them, in fibers of their own, beside the
+    // writes, instead of inside the commit that filled the memtable: commits
+    // go on meanwhile.
+    pub backgroundMerges: Bool = true,
+    // Values read lately, kept where readers find them without asking the
+    // engine (rows.dovy), in bytes; 0 keeps none.
+    pub rowCacheBytes: Int = 67108864,
+    // Keep the rows of a table created from now on by its primary key when
+    // that is one whole number, and allow `spread`. Dovy-DB 0.5.6 and
+    // before cannot read such tables.
+    pub tablesByKey: Bool = false,
 )
 
 // A commit as the change feed gives it: its timestamp (the commit token),
@@ -124,7 +131,7 @@ pub value KeyVersion(pub key: Bytes, pub commit: Int, pub wall: Int, pub value: 
 // A value, or a deletion, as the memtable keeps it.
 internal value Slot(internal value: Bytes?)
 
-const NEWEST: Int = 9223372036854775807
+internal const NEWEST: Int = 9223372036854775807
 
 // Where `Db.scanEach` is: the key whose versions it is reading, and
 // whether one of them was given already.
@@ -133,10 +140,13 @@ internal class EachState {
     internal var decided = false
 }
 
-internal fun memtableOrder(): SortedMap<IKey, Slot> = SortedMap(order = { a, b -> compareIKeys(a, b) })
+// What `Db.scan` was given one after another.
+internal class Listed {
+    internal var out = List<(Bytes, Bytes)>()
+}
 
 pub class Db(internal dir: String, internal options: Options, internal var wal: Wal) {
-    internal var memtable = memtableOrder()
+    internal var memtable = MemTable()
     internal var memBytes = 0
     // Newest first.
     internal var tables = List<Sst>()
@@ -144,19 +154,27 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     internal var nextId = 1
     internal var clock = 0
     internal var firstSegment = 1
-    // The snapshot of each open transaction.
+    // Deletions of a cluster's own keys, to take out once nobody can read
+    // what they deleted (`dropBare`), and how many make the next try worth
+    // it: more while an old snapshot holds them back.
+    internal var bare = List<(Int, Bytes)>()
+    internal var bareLimit = BARE_KEYS
     // Where a look at the keys of a queue from a given key on may start:
     // nothing it would find is before it. A worker that empties a long
     // queue would else step over every job done since the last merge.
     internal var heads = SortedMap<Bytes, Bytes>(order = { a, b -> compareBytes(a, b) })
     // The queues that jobs were put in since `takeWoken`.
     internal var woken = Set<String>()
+    // The snapshot of each open transaction.
     internal var active = List<Int>()
     // When each of them began, by the wall clock.
     internal var activeSince = List<Int>()
     // Each commit an open transaction may conflict with: its timestamp and
     // the keys it wrote.
     internal var recent = List<(Int, List<Bytes>)>()
+    // The keys of a large commit of `recent` as a set, by its timestamp,
+    // once a transaction asked for one of them.
+    internal var recentSets = Map<Int, Set<Bytes>>()
     internal var closed = false
     // Held while the database is open (`holdDirectory`).
     internal var lock: fs.File? = null
@@ -201,12 +219,23 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // The commit that must be durable before what was just read may be
     // told; the engine's fiber looks at it after each call.
     internal var owed = 0
+    // What readers find without asking (rows.dovy), when there are some.
+    internal var rows: RowCache? = null
+    internal let asked = SpansAsked()
+    // The catalog as readers hold it.
+    internal var catalogs: CatalogCache? = null
     // Records were written that no sync, ended or running, covers.
     internal var unsynced = false
+    // When the first of those came: they are synced `LAZY_NANOS` later
+    // even when no commit asks for it.
+    internal var unsyncedAt = 0
     // The fiber that syncs the log beside the engine, and the newest
     // commit the sync it runs covers (0: it runs none).
     internal var syncer: LogSyncer? = null
     internal var syncing = 0
+    // The newest commit the next sync covers, which starts when the one
+    // that runs ends (0: none waits).
+    internal var queued = 0
     // Someone waits for commits that are visible but not durable yet.
     internal var wanted = false
     // A hidden commit changed what readers of any snapshot use (the keys
@@ -240,6 +269,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // The merge running beside the writes (`Options.backgroundMerges`).
     internal var merge: MergeJob? = null
     internal let mergeScope = TaskScope()
+    // The memtable being written out beside the writes: older than
+    // `memtable`, newer than every table.
+    internal var frozen: Frozen? = null
 
     // Open the database in `dir`, creating it when empty, and recover what
     // the log holds.
@@ -601,12 +633,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         if not keeps(low) {
             return Err(DbError(DbErrorKind.Schema, "the versions of `${low.decodeUtf8() ?? ""}` are not kept: keep them first (alter table ... set (history = on))", "55000"))
         }
-        let start = IKey(low, NEWEST)
-        let part = if high != null { memtable.range(start, IKey(high, NEWEST)) } else { memtable.tailMap(start) }
-        var all = List<Entry>()
-        for (k, s) in part.entries {
-            all.add(Entry(k, s.value))
-        }
+        var all = memtable.range(low, high)
+        all.addAll(frozen?.memtable?.range(low, high) ?? [])
         for t in tables {
             match t.range(low, high) {
                 Ok(es) -> all.addAll(es)
@@ -704,7 +732,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
 
     internal fun history(since: Int): Result<List<ChangeEvent>, DbError> {
         var out = List<ChangeEvent>()
-        if wal.holds {
+        if wal.holds or syncing != 0 {
             joinSync()
             match wal.writeOut() { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
         }
@@ -733,6 +761,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                         let v = ch.value
                         writes.add(Change(ch.key, if v == null { null } else { opened(ch.key, withoutExpiry(v))? }))
                     }
+                    writes.sortWith { a, b -> compareBytes(a.key, b.key) }
                     out.add(ChangeEvent(c.ts, c.wall, writes))
                 }
             }
@@ -811,22 +840,6 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         return Err(DbError(DbErrorKind.Conflict, "gave up"))
     }
 
-    // Keep only the version of `key` written at `ts`, in memory; and not
-    // even that one when it is a deletion of what no table holds.
-    internal fun dropReplaced(key: Bytes, ts: Int, deletion: Bool) {
-        let kept = IKey(key, ts)
-        while true {
-            let older = memtable.higher(kept) ?? break
-            if compareBytes(older.0.key, key) != 0 {
-                break
-            }
-            memtable.remove(older.0)
-        }
-        if deletion and not (tables.any { t -> t.mayHold(key) }) {
-            memtable.remove(kept)
-        }
-    }
-
     internal fun lowerHeads(key: Bytes) {
         var lowered = List<Bytes>()
         for (low, head) in heads.entries {
@@ -843,19 +856,37 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     }
 
     internal fun apply(c: Commit) {
+        if bare.count >= bareLimit {
+            dropBare()
+        }
         for ch in c.changes {
             if ch.key.count >= 2 and ch.key[0] == u8(69) and ch.key[1] == u8(47) {
                 noteObjectKey(ch.key, ch.value)
             } else if ch.key.count >= 2 and ch.key[0] == u8(89) and ch.key[1] == u8(47) {
                 noteKept(ch.key, ch.value)
             }
-            memtable.set(IKey(ch.key, c.ts), Slot(ch.value))
+            if not newestOnly(ch.key) {
+                memtable.set(ch.key, c.ts, ch.value)
+                if passing(ch.key) {
+                    if ch.value == null {
+                        bare.add((c.ts, ch.key))
+                    } else {
+                        let floor = oldestHere
+                        if memtable.forgetPast(ch.key, floor) and floor > horizon {
+                            horizon = floor
+                        }
+                    }
+                }
+            } else if ch.value == null and not below(ch.key) {
+                // Of these keys the newest version alone is kept, and not
+                // even that one when it is a deletion of what no table holds.
+                memtable.remove(ch.key)
+            } else {
+                memtable.replace(ch.key, c.ts, ch.value)
+            }
             // Bytes written since the flush, those replaced since too:
             // a flush also ends the log segment they are in.
             memBytes += ch.key.count + 16 + (ch.value?.count ?? 0)
-            if newestOnly(ch.key) {
-                dropReplaced(ch.key, c.ts, ch.value == null)
-            }
             if ch.value != null and not heads.isEmpty and inQueue(ch.key) {
                 lowerHeads(ch.key)
             }
@@ -864,6 +895,41 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             clock = c.ts
         }
     }
+
+    // Take out of the memtable the keys that were deleted before every open
+    // snapshot and that nothing below it holds, as a flush would: a cluster
+    // writes and deletes an intent for each write of a transaction, and looks
+    // for them with scans, which would step over all that ever were.
+    internal fun dropBare() {
+        let floor = oldestHere
+        var later = List<(Int, Bytes)>()
+        for (ts, key) in bare {
+            if ts > floor {
+                later.add((ts, key))
+            } else if memtable.endsWith(key, ts) and not below(key) {
+                memtable.remove(key)
+                if floor > horizon {
+                    horizon = floor
+                }
+            }
+        }
+        bare = later
+        bareLimit = max(BARE_KEYS, 2 * later.count)
+    }
+
+    // The oldest snapshot that an open transaction or a slot reads.
+    internal get oldestHere: Int {
+        let slot = slotFloor()
+        let open = oldestActive()
+        return if slot != null and slot < open { slot } else { open }
+    }
+
+    // Whether `key` is one of a cluster's own (`Q/`), which come and go with
+    // each transaction.
+    fun passing(key: Bytes): Bool = key.count > 1 and Int(key[0]) == 81 and Int(key[1]) == 47 and not keeps(key)
+
+    // Whether a version of `key` may be under the memtable.
+    internal fun below(key: Bytes): Bool = (frozen?.memtable?.has(key) ?? false) or tables.any({ it.mayHold(key) })
 
     internal fun finished(readTs: Int, beganAt: Int) {
         var at = -1
@@ -880,6 +946,13 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         activeSince.removeAt(at)
         let floor = oldestActive()
         recent.removeWhere { r -> r.0 <= floor }
+        if recentSets.count > 0 {
+            for ts in recentSets.keys {
+                if ts <= floor {
+                    recentSets.remove(ts)
+                }
+            }
+        }
     }
 
     // The time before which what expired is seen by no one: an open
@@ -923,24 +996,21 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // The newest version of `key` at or before `ts`.
     internal fun read(key: Bytes, snapshot: Int): Result<Bytes?, DbError> {
         let ts = if newestOnly(key) { NEWEST } else { snapshot }
-        var best: Entry? = null
-        let found = memtable.ceiling(IKey(key, ts))
-        if found != null and compareBytes(found.0.key, key) == 0 {
-            best = Entry(found.0, found.1.value)
+        let found = memtable.find(key, ts) ?? frozen?.memtable?.find(key, ts)
+        if found != null {
+            return Ok(found.value)
         }
-        if best == null {
-            for t in tables {
-                let e = match t.get(key, ts) {
-                    Ok(x) -> x
-                    Err(e) -> {
-                        return Err(failed(e))
-                    }
-                }
-                if e != null {
-                    let b = best
-                    if b == null or e.ikey.ts > b.ikey.ts {
-                        best = e
-                    }
+        var best: Entry? = null
+        let hashes = bloomHashes(key)
+        for t in tables {
+            let e = match t.get(key, ts, hashes) {
+                Ok(x) -> x
+                Err(e) -> return Err(failed(e))
+            }
+            if e != null {
+                let b = best
+                if b == null or e.ikey.ts > b.ikey.ts {
+                    best = e
                 }
             }
         }
@@ -948,17 +1018,43 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     }
 
     // Each key in `low..<high` with its value as of `ts`, in order, given to
-    // `visit` without building a list, when one table holds the range and
-    // the memtable none of it (as after a flush or a compaction); false,
-    // having visited nothing, when the caller must merge with `scan`.
+    // `visit` without building a list, when one table or one memtable alone
+    // holds the range; false, having visited nothing, when the caller must
+    // merge with `scan`.
     internal fun scanEach(low: Bytes, high: Bytes?, ts: Int, now: Int, visit: (Bytes, Bytes) -> Bool): Result<Bool, DbError> {
-        let start = IKey(low, NEWEST)
-        let part = if high != null { memtable.range(start, IKey(high, NEWEST)) } else { memtable.tailMap(start) }
-        if part.count > 0 or tables.count != 1 {
-            return Ok(false)
+        let older = frozen?.memtable
+        var holders = 0
+        var table = -1
+        if memtable.holds(low, high) {
+            holders += 1
+        }
+        let olderHolds = older?.holds(low, high) ?? false
+        if olderHolds {
+            holders += 1
+        }
+        for (i, t) in tables.indexed() {
+            if holders > 1 {
+                return Ok(false)
+            }
+            match t.holds(low, high) {
+                Ok(true)  -> {
+                    holders += 1
+                    table = i
+                }
+                Ok(false) -> {}
+                Err(e)    -> return Err(failed(e))
+            }
+        }
+        if holders != 1 {
+            return Ok(holders == 0)
+        }
+        if table < 0 {
+            let only = if olderHolds { older ?? memtable } else { memtable }
+            only.each(low, high, ts, now, visit)
+            return Ok(true)
         }
         let state = EachState()
-        let r = tables[0].each(low, high) { e ->
+        let r = tables[table].each(low, high) { e ->
             if state.key.count == 0 or compareBytes(state.key, e.ikey.key) != 0 {
                 state.key = e.ikey.key
                 state.decided = false
@@ -968,7 +1064,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             } else {
                 state.decided = true
                 let v = e.value
-                let shown = if v == null { null } else { visibleAt(v, now) }
+                let shown = if v == null or now < 0 { v } else { visibleAt(v, now) }
                 if shown == null { true } else { visit(e.ikey.key, shown) }
             }
         }
@@ -977,6 +1073,48 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             Err(e) -> return Err(failed(e))
         }
         return Ok(true)
+    }
+
+    // The ends of the keys in `low..<high` when they are all in memory.
+    internal fun ends(low: Bytes, high: Bytes, ts: Int): Ends? {
+        if frozen?.memtable?.holds(low, high) ?? false {
+            return null
+        }
+        for t in tables {
+            if t.holds(low, high).ok() ?? true {
+                return null
+            }
+        }
+        return memtable.ends(low, high, ts)
+    }
+
+    // Where the part of `low..<high` with about `n` keys ends, counted from
+    // `low`, or begins, counted `back` from `high`; the whole when it holds
+    // fewer. A table that has `n` in the part is enough, and the one that
+    // has them soonest gives the smallest part.
+    internal fun reach(low: Bytes, high: Bytes, n: Int, back: Bool): Result<Bytes, DbError> {
+        var found = List<Bytes?>()
+        var mems = [memtable]
+        let older = frozen
+        if older != null {
+            mems.add(older.memtable)
+        }
+        for m in mems {
+            found.add(if back { m.back(low, high, n) } else { m.ahead(low, high, n) })
+        }
+        for t in tables {
+            match if back { t.back(low, high, n) } else { t.ahead(low, high, n) } {
+                Ok(v)  -> found.add(v)
+                Err(e) -> return Err(failed(e))
+            }
+        }
+        var at = if back { low } else { high }
+        for k in found {
+            if k != null and (if back { compareBytes(k, at) > 0 } else { compareBytes(k, at) < 0 }) {
+                at = if back { k } else { k.add(Bytes([u8(0)])) }
+            }
+        }
+        return Ok(at)
     }
 
     // The first `limit` keys in `low..<high` with their values, as of
@@ -991,12 +1129,21 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         for t in tables {
             cursors.add(SeekCursor(t, start))
         }
-        var mem = memtable.ceiling(start)
+        var mems = [memtable.from(start)]
+        let older = frozen
+        if older != null {
+            mems.add(older.memtable.from(start))
+        }
         while out.count < limit {
             var best: Entry? = null
-            let m = mem
-            if m != null {
-                best = Entry(m.0, m.1.value)
+            var mem = 0
+            for (i, c) in mems.indexed() {
+                let e = c.peek()
+                let b = best
+                if e != null and (b == null or compareIKeys(e.ikey, b.ikey) < 0) {
+                    best = e
+                    mem = i
+                }
             }
             var from = -1
             for i in 0..<cursors.count {
@@ -1018,7 +1165,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             if e.ikey.ts > ts and not newestOnly(key) {
                 // Too new for this reader: the next version, or key.
                 if from < 0 {
-                    mem = memtable.higher(e.ikey)
+                    mems[mem].advance()
                 } else {
                     cursors[from].advance()
                 }
@@ -1030,9 +1177,11 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 out.add((key, shown))
             }
             // Past every other version of the key.
-            let past = IKey(key, -1)
-            if m != null and compareBytes(m.0.key, key) == 0 {
-                mem = memtable.higher(past)
+            for c in mems {
+                let m = c.peek()
+                if m != null and compareBytes(m.ikey.key, key) == 0 {
+                    c.nextKey()
+                }
             }
             for c in cursors {
                 while true {
@@ -1067,14 +1216,19 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // at or before `ts` is the one visible, unless it expired by `now`.
     // With `now` negative, values come as they are stored.
     internal fun scan(low: Bytes, high: Bytes?, ts: Int, now: Int): Result<List<(Bytes, Bytes)>, DbError> {
-        let start = IKey(low, NEWEST)
-        let part = if high != null { memtable.range(start, IKey(high, NEWEST)) } else { memtable.tailMap(start) }
-        var sources = List<List<Entry>>()
-        var mem = List<Entry>()
-        for (k, s) in part.entries {
-            mem.add(Entry(k, s.value))
+        let found = Listed()
+        if scanEach(low, high, ts, now, { k, v ->
+            found.out.add((k, v))
+            true
+        })? {
+            return Ok(found.out)
         }
-        sources.add(mem)
+        var sources = List<List<Entry>>()
+        sources.add(memtable.range(low, high))
+        let older = frozen
+        if older != null {
+            sources.add(older.memtable.range(low, high))
+        }
         for t in tables {
             match t.range(low, high) {
                 Ok(es) -> sources.add(es)
@@ -1086,35 +1240,6 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         var out = List<(Bytes, Bytes)>()
         var lastKey: Bytes? = null
         var decided = false
-        // One source with entries, as after a flush or a compaction: its
-        // entries are in order already, so no merge is needed.
-        var only = -1
-        var nonEmpty = 0
-        for (i, src) in sources.indexed() {
-            if src.count > 0 {
-                only = i
-                nonEmpty += 1
-            }
-        }
-        if nonEmpty == 1 {
-            for e in sources[only] {
-                let prev = lastKey
-                if prev == null or compareBytes(prev, e.ikey.key) != 0 {
-                    lastKey = e.ikey.key
-                    decided = false
-                }
-                if decided or (e.ikey.ts > ts and not newestOnly(e.ikey.key)) {
-                    continue
-                }
-                decided = true
-                let v = e.value
-                let shown = if v == null or now < 0 { v } else { visibleAt(v, now) }
-                if shown != null {
-                    out.add((e.ikey.key, shown))
-                }
-            }
-            return Ok(out)
-        }
         var at = List<Int>()
         for _ in sources {
             at.add(0)
@@ -1170,6 +1295,14 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         return write(txn)
     }
 
+    // Whether the large commit at `ts`, which wrote `keys`, wrote `key`.
+    internal fun recentHas(ts: Int, keys: List<Bytes>, key: Bytes): Bool {
+        if not recentSets.containsKey(ts) {
+            recentSets[ts] = Set.of(keys)
+        }
+        return recentSets[ts]?.contains(key) ?? false
+    }
+
     // Refuse `txn` when a commit after its snapshot changed what it used:
     // under `RepeatableRead` a key it wrote, under `Serializable` a key it
     // read, wrote or scanned.
@@ -1223,13 +1356,15 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     }
 
     internal fun write(txn: Txn): Result<Int, DbError> {
+        // The log takes them in the order they came, a feed by key.
+        let written = if feeds.count > 0 { txn.writes.entries } else { txn.writes.asCame }
         // Values under an encrypted object's prefix are sealed, with keys
         // this transaction made too.
         var pending = ObjectKeys()
         pending.entries = objectKeys.entries
         let space = KEY_SPACE.bytes()
-        for (k, s) in txn.writes.entries {
-            if k.count >= space.count and compareBytes(k.slice(0, space.count), space) == 0 {
+        for (k, s) in written {
+            if k.count >= space.count and k[0] == space[0] and compareBytes(k.slice(0, space.count), space) == 0 {
                 let prefix = k.slice(space.count, k.count)
                 let v = s.value
                 if v == null {
@@ -1244,7 +1379,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         var rung = List<String>()
         let byKey = CHANGED_BY_KEY.bytes()
         var by: Bytes? = null
-        for (k, s) in txn.writes.entries {
+        for (k, s) in written {
             if compareBytes(k, byKey) == 0 {
                 by = s.value
                 continue
@@ -1281,6 +1416,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         if not deferSync {
             syncCount += 1
         } else {
+            if not unsynced {
+                unsyncedAt = __monotonicNanos()
+            }
             unsynced = true
         }
         // The engine writes to the file only while no sync runs, or it would
@@ -1299,7 +1437,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         var event: ChangeEvent? = null
         if feeds.count > 0 {
             var writes = List<Change>()
-            for (k, s) in txn.writes.entries {
+            for (k, s) in written {
                 if compareBytes(k, byKey) != 0 {
                     let v = s.value
                     writes.add(Change(k, if v == null { null } else { withoutExpiry(v) }))
@@ -1307,9 +1445,14 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             }
             event = ChangeEvent(c.ts, c.wall, writes)
         }
-        let made = Hidden(c.ts, lazily, rung, event, keys.any({ inCatalog(it) }))
+        let made = Hidden(c.ts, lazily, rung, event, keys.any({ inCatalog(it) }), if rows == null { [] } else { changes })
         if hide {
             hidden.add(made)
+            if lockless {
+                // A reader that holds a row's lock did not wait for this
+                // commit: it must ask the engine for it.
+                rows?.forget(changes)
+            }
             for k in keys {
                 if newestOnly(k) {
                     newestAt = c.ts
@@ -1327,7 +1470,11 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             }
         }
         if memBytes >= options.memtableBytes {
-            flush()?
+            if options.backgroundMerges {
+                flushBeside()?
+            } else {
+                flush()?
+            }
         }
         return Ok(c.ts)
     }
@@ -1341,6 +1488,15 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // Let readers see the commit `h`, the next after `visible`.
     internal fun show(h: Hidden) {
         visible = h.ts
+        if h.catalog {
+            // Before a row of a changed table can be read: who reads one
+            // without a lock asks afterwards whether the catalog changed.
+            catalogs?.changed(-1)
+            rows?.dropSpans()
+        }
+        if not h.changes.isEmpty {
+            rows?.changed(h.changes, objectKeys.entries.isEmpty)
+        }
         if h.catalog {
             catalogAt = h.ts
         }
@@ -1379,15 +1535,22 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // another in its place only after `joinSync`.
     internal fun syncBeside(ring: shared () -> Unit) {
         let jobs = Channel<SyncJob>(capacity = 1)
-        let done = Channel<SyncEnd>(capacity = 1)
-        let s = LogSyncer(jobs, done)
+        let done = Channel<SyncEnd>(capacity = 2)
+        let next = NextSync()
+        let s = LogSyncer(jobs, done, next)
         s.scope.spawn {
+            // Whatever ends this fiber, who waits for its answer gets none.
+            use over = SyncOver(done)
             var open: File? = null
+            let room = LogRoom()
+            var ready: SyncJob? = null
             while true {
-                let job = jobs.receive() ?? break
+                let job = ready ?? jobs.receive() ?? break
+                ready = null
                 if open?.path != job.path {
                     open?.close()
                     open = null
+                    room.end = 0
                 }
                 if job.path == "" {
                     done.send(SyncEnd(null))
@@ -1402,13 +1565,19 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                     }
                 }
                 open = file
-                done.send(writeAndSync(file, job.write))
+                let end = writeAndSync(file, job.write, room)
+                // The disk goes on at once; the engine hears of it beside.
+                ready = if end.problem == null { next.take() } else { null }
+                done.send(end)
                 ring()
             }
             open?.close()
         }
         syncer = s
     }
+
+    // How long the commits that asked for no sync may still wait for one.
+    internal get lazyLeft: Int = unsyncedAt + LAZY_NANOS - __monotonicNanos()
 
     // The log must be made durable before anything else is done.
     internal get mustSync: Bool = barrier or logFailed or again
@@ -1425,9 +1594,10 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             return
         }
         if syncing != 0 {
+            queueSync()
             return
         }
-        if not unsynced or (hidden.isEmpty and not wanted) {
+        if not unsynced or (hidden.isEmpty and not wanted and lazyLeft > 0) {
             // Commits that asked for no sync, held while one ran.
             if wal.writeOut().ok() == null {
                 again = true
@@ -1443,17 +1613,61 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         s.jobs.send(SyncJob(wal.file.path, wal.file.direct, wal.cut()))
     }
 
-    // Take the end of the sync that runs, if it ended.
+    // Have the commits that came since the sync that runs began written and
+    // synced right after it, with those that wait for that already.
+    internal fun queueSync() {
+        if not unsynced or hidden.isEmpty and not wanted {
+            return
+        }
+        let s = syncer ?? return
+        if queued != 0 and not s.next.withdraw(QUEUED_BYTES) {
+            // It runs by now, or is large enough.
+            return
+        }
+        if queued != 0 {
+            wal.uncut()
+        } else {
+            syncCount += 1
+        }
+        unsynced = false
+        wanted = false
+        queued = clock
+        s.next.put(SyncJob(wal.file.path, wal.file.direct, wal.cut()))
+    }
+
+    // Take back the sync that waits, if it did not start; whether it did
+    // not.
+    internal fun unqueue(): Bool {
+        if queued == 0 {
+            return false
+        }
+        if not (syncer?.next?.withdraw(null) ?? true) {
+            return false
+        }
+        queued = 0
+        syncCount -= 1
+        wal.uncut()
+        if not unsynced {
+            unsynced = true
+            unsyncedAt = __monotonicNanos()
+        }
+        // Whoever waited for it still does.
+        wanted = true
+        return true
+    }
+
+    // Take the ends of the syncs that ended.
     internal fun pollSync() {
-        if syncing != 0 {
+        while syncing != 0 {
             let end = syncer?.done?.tryReceive() ?? return
             syncEnded(end)
         }
     }
 
-    // Wait for the sync that runs, if any.
+    // Wait for the sync that runs, if any; the next one does not start.
     internal fun joinSync() {
-        if syncing != 0 {
+        _ = unqueue()
+        while syncing != 0 {
             let end = syncer?.done?.receive() ?? SyncEnd(IoError(IoErrorKind.Closed, wal.file.path))
             syncEnded(end)
         }
@@ -1461,7 +1675,10 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
 
     internal fun syncEnded(end: SyncEnd) {
         let upTo = syncing
-        syncing = 0
+        // The one that waited took its place, or is still there: then the
+        // next takes the commits that came since too.
+        syncing = if unqueue() { 0 } else { queued }
+        queued = 0
         if end.unwritten {
             wal.uncut()
             unsynced = true
@@ -1525,46 +1742,33 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         }
     }
 
-    // Write the memtable out as a table, and start a new log segment.
-    pub fun flush(): Result<Unit, DbError> {
-        if memtable.count == 0 and memBytes == 0 and not logFailed {
-            return Ok(Unit)
-        }
-        // Of each key, the versions an open transaction may still read;
-        // and a deletion with nothing under it, in this flush or in a
-        // table, is left out: a row written and then moved or deleted
-        // before the flush leaves nothing for scans to step over.
+    // What the memtable holds that a table must: of each key, the versions
+    // an open transaction may still read; and a deletion with nothing under
+    // it, in the memtable or in a table, is left out: a row written and then
+    // moved or deleted before the flush leaves nothing for scans to step
+    // over. The engine only looks for the keys no table holds; the rest is
+    // done where the table is written.
+    internal fun flushable(): MemVersions {
         let floor = oldestSnapshot()
         let gone = expiredBefore()
-        var entries = List<Entry>()
-        var key: Bytes? = null
-        var settled = false
-        var start = 0
-        for (k, s) in memtable.entries {
-            let last = key
-            if last == null or compareBytes(last, k.key) != 0 {
-                dropBareDeletion(&entries, start)
-                key = k.key
-                settled = false
-                start = entries.count
+        var bare = Set<Int>()
+        for place in memtable.ending(gone) {
+            let key = memtable.keys[place]
+            if not (tables.any { t -> t.mayHold(key) }) {
+                bare.add(place)
             }
-            if settled {
-                continue
-            }
-            if (k.ts <= floor or newestOnly(k.key)) and not (not kept.isEmpty and keeps(k.key)) {
-                // The newest version at or below every snapshot: the last
-                // one anyone can read (every version of a kept key stays).
-                settled = true
-                let v = s.value
-                if v != null and visibleAt(v, gone) == null {
-                    // Expired: as if it had been deleted.
-                    entries.add(Entry(k, null))
-                    continue
-                }
-            }
-            entries.add(Entry(k, s.value))
         }
-        dropBareDeletion(&entries, start)
+        let m = memtable
+        return MemVersions(m.keys, m.stamps, m.values, m.older, m.pastStamps, m.pastValues, m.pastOlder, bare, floor, gone, kept)
+    }
+
+    // Write the memtable out as a table, and start a new log segment.
+    pub fun flush(): Result<Unit, DbError> {
+        finishFlush()?
+        if memtable.isEmpty and memBytes == 0 and not logFailed {
+            return Ok(Unit)
+        }
+        let entries = flushable().entries()
         // Nothing may be left: jobs that came and went since the last
         // flush. The log segment still ends.
         var table: Sst? = null
@@ -1630,17 +1834,135 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             }
         }
         retire(old.number)
-        memtable = memtableOrder()
+        memtable = MemTable()
         memBytes = 0
+        return tend()
+    }
+
+    // Put the memtable aside and write its table beside the writes, which go
+    // on in a new one and in a new log segment. The segments of the old one
+    // stay until its table is in place, so a crash before that loses nothing.
+    internal fun flushBeside(): Result<Unit, DbError> {
+        pollFlush()?
+        if frozen != null {
+            if memBytes < 2 * options.memtableBytes {
+                return Ok(Unit)
+            }
+            // The disk is slower than the writes: they wait for it here.
+            finishFlush()?
+        }
+        joinSync()
+        if logFailed or again or wal.writeOut().ok() == null {
+            return flush()
+        }
+        if unsynced {
+            syncHere()
+            if logFailed {
+                return flush()
+            }
+        }
+        settle(clock)
+        let versions = flushable()
+        let fresh = match Wal.create(dir, wal.number + 1, fileRing, options.directLog) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+        let old = wal
+        wal = fresh
+        barrier = false
+        doubt = null
+        letGo()
+        old.close()
+        archiveSegment(old.number)?
+        let id = nextId
+        nextId += 1
+        let job = Frozen(memtable, versions, id, tableName(dir, id), firstSegment, old.number, Channel<MergeEnd>(capacity = 1))
+        frozen = job
+        memtable = MemTable()
+        memBytes = 0
+        let base = dir
+        let encryption = options.encryption
+        let out = job.path
+        let done = job.done
+        mergeScope.spawn {
+            done.send(match writeBeside(base, encryption, out, versions, id) {
+                Ok(end) -> end
+                Err(e) -> MergeEnd(e.message)
+            })
+        }
+        return Ok(Unit)
+    }
+
+    // Put the table of a flush beside the writes in place, when it is there.
+    internal fun pollFlush(): Result<Unit, DbError> {
+        let job = frozen ?? return Ok(Unit)
+        if job.failed {
+            return Ok(Unit)
+        }
+        let end = job.done.tryReceive() ?? return Ok(Unit)
+        if end.failure != null {
+            // Its commits are in the log: tried again by `finishFlush`.
+            job.failed = true
+            return Ok(Unit)
+        }
+        return installFlush(job, end)
+    }
+
+    // Wait for the flush beside the writes, if any. One that failed is done
+    // again here, and says why it cannot be.
+    internal fun finishFlush(): Result<Unit, DbError> {
+        let job = frozen ?? return Ok(Unit)
+        var end = MergeEnd("the flush failed")
+        if not job.failed {
+            end = job.done.receive() ?? MergeEnd("the flush stopped")
+            job.failed = end.failure != null
+        }
+        if job.failed {
+            end = match writeVersions(job.path, job.versions, job.id, fileRing) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+        }
+        return installFlush(job, end)
+    }
+
+    // `end` says what the table holds: when nothing, there is none.
+    internal fun installFlush(job: Frozen, end: MergeEnd): Result<Unit, DbError> {
+        if end.entries > 0 {
+            let table = match Sst.open(job.id, job.path, fileRing, blockCache) {
+                Ok(v) -> v
+                Err(e) -> {
+                    job.failed = true
+                    return Err(failed(e))
+                }
+            }
+            tables.insert(0, table)
+            noteHeld(job.id, end.entries, end.deletions)
+        }
+        frozen = null
+        firstSegment = job.last + 1
+        writeManifest()?
+        for n in job.first..job.last {
+            if fs.exists(segmentName(dir, n)) {
+                retire(n)
+            }
+        }
+        return tend()
+    }
+
+    // After a flush: merge tables when there are too many.
+    internal fun tend(): Result<Unit, DbError> {
         if options.backgroundMerges {
             pollMerge()?
             if merge == null and (tables.count > options.maxTables or oldestEmptied()) {
                 startMerge()
             } else if tables.count > 3 * options.maxTables {
-                // Merges fall behind the flushes: wait for this one, then
-                // merge here, so reads never step over too many tables.
-                finishMerge()?
-                compactTiers()?
+                // Merges fall behind the flushes. A merge here, or the wait
+                // for one of gigabytes, would stop every reader and writer
+                // for its whole time, so each flush waits a little more
+                // instead, until the merges keep up.
+                let over = tables.count - 3 * options.maxTables
+                if over <= 7 * options.maxTables {
+                    sleep(Duration(min(over, 20) * 10000000))
+                } else {
+                    // Reads never step over more tables than this.
+                    finishMerge()?
+                    startMerge()
+                }
             }
         } else if tables.count > options.maxTables {
             compactTiers()?
@@ -1737,21 +2059,10 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         return Ok(Unit)
     }
 
-    // Remove the oldest versions of the key whose versions start at
-    // `start` while they are deletions that no table may hold the key under.
-    internal fun dropBareDeletion(entries: inout List<Entry>, start: Int) {
-        while entries.count > start and entries[entries.count - 1].value == null {
-            let k = entries[entries.count - 1].ikey.key
-            if (tables.any { t -> t.mayHold(k) }) {
-                return
-            }
-            entries.removeLast()
-        }
-    }
-
     // Merge every table into one, keeping of each key the versions an open
     // transaction may still read, and no deletion with nothing under it.
     pub fun compact(): Result<Unit, DbError> {
+        finishFlush()?
         finishMerge()?
         return mergeNewest(tables.count)
     }
@@ -1992,6 +2303,15 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         _ = wal.writeOut()
         syncer?.close()
         syncer = null
+        let flushing = frozen
+        if flushing != null {
+            // Its commits are in the log.
+            if not flushing.failed {
+                _ = flushing.done.receive()
+            }
+            _ = fs.remove(flushing.path)
+            frozen = null
+        }
         let job = merge
         if job != null {
             // Let the merge end, and drop its table: the manifest never
@@ -2020,13 +2340,23 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     internal fun abandon() {
         closed = true
         if syncing != 0 {
-            // The write and the sync that are under way.
+            // The writes and the syncs that are under way.
+            let two = queued != 0 and not (syncer?.next?.withdraw(null) ?? true)
+            syncer?.jobs?.close()
             _ = syncer?.done?.receive()
+            if two {
+                _ = syncer?.done?.receive()
+            }
             syncing = 0
         }
         syncer?.close()
         syncer = null
         mergeScope.close()
+        let flushing = frozen
+        if flushing != null {
+            _ = fs.remove(flushing.path)
+            frozen = null
+        }
         let job = merge
         if job != null {
             _ = fs.remove(job.path)
@@ -2077,12 +2407,12 @@ internal fun tableName(dir: String, id: Int): String {
     return "$dir/$digits.sst"
 }
 
-pub value Savepoint(internal writes: SortedMap<Bytes, Slot>, internal reads: Int, internal scans: Int)
+pub value Savepoint(internal writes: WriteSet, internal reads: Int, internal scans: Int)
 
 // A transaction: reads see the snapshot it began on and its own writes;
 // writes stay in it until `commit`.
 pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isolation.Serializable, internal newest: Bool = false) : Kv {
-    internal var writes = SortedMap<Bytes, Slot>(order = { a, b -> compareBytes(a, b) })
+    internal var writes = WriteSet()
     internal var reads = List<Bytes>()
     internal var scans = List<(Bytes, Bytes?)>()
     internal var done = false
@@ -2101,8 +2431,12 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
         if isolation == Isolation.Serializable {
             reads.add(key)
         }
-        let v = db.read(key, snapshotOf(key))? ?? return Ok(null)
-        let shown = visibleAt(v, clockNow()) ?? return Ok(null)
+        return shownNow(key, db.read(key, snapshotOf(key))?)
+    }
+
+    // The value of `key` stored as `v`, to a reader of this moment.
+    internal fun shownNow(key: Bytes, v: Bytes?): Result<Bytes?, DbError> {
+        let shown = visibleAt(v ?? return Ok(null), clockNow()) ?? return Ok(null)
         return Ok(db.opened(key, shown)?)
     }
 
@@ -2112,15 +2446,6 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
 
     pub fun delete(key: Bytes) {
         writes.set(key, Slot(null))
-    }
-
-    // This transaction's own writes in `low..<high`, in order. Only those
-    // are looked at: a transaction with many writes scans many times.
-    internal fun ownIn(low: Bytes, high: Bytes?): List<(Bytes, Slot)> {
-        if writes.count == 0 or (high != null and compareBytes(low, high) >= 0) {
-            return []
-        }
-        return (if high != null { writes.range(low, high) } else { writes.tailMap(low) }).entries
     }
 
     // The keys in `low..<high` (to the end when `high` is null) and their
@@ -2135,7 +2460,7 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
         if writes.count == 0 and db.objectKeys.entries.isEmpty {
             return Ok(base)
         }
-        let own = ownIn(low, high)
+        let own = writes.within(low, high)
         var out = List<(Bytes, Bytes)>()
         var i = 0
         var j = 0
@@ -2163,6 +2488,25 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
         let v = if own != null { own.value } else { db.read(key, snapshotOf(key))? }
         return Ok(if v == null { 0 } else { expiryOf(v) })
     }
+
+    // The stored values of the rows `ids` whose keys begin with `base`, null for
+    // each that takes a read of its own (`get`): one that is not in memory,
+    // was changed after this snapshot, or expires. Null when none can be told.
+    internal fun rowsNear(base: Bytes, ids: List<Int>): List<Bytes?>? {
+        return if isPlain { db.memtable.valuesNear(base, ids, plainAt) } else { null }
+    }
+
+    // The stored values of the rows `from..to`, null unless all are told so.
+    internal fun rowsAlong(base: Bytes, from: Int, to: Int): List<(Bytes, Bytes)>? {
+        return if isPlain { db.memtable.valuesAlong(base, from, to, plainAt) } else { null }
+    }
+
+    // Whether the newest version of a row, as it lies in memory and written by
+    // `plainAt`, is what this transaction sees, with nothing to note about it.
+    get isPlain: Bool =
+        not newest and writes.count == 0 and isolation != Isolation.Serializable and db.doubt == null and db.objectKeys.entries.isEmpty
+
+    get plainAt: Int = if isolation == Isolation.ReadCommitted { db.visible } else { readTs }
 
     // The clock expired rows are told by: read committed looks at it each
     // time; the others keep the time they began, so that a row does not
@@ -2223,13 +2567,19 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
         return db.visible
     }
 
-    internal fun snapshotOf(key: Bytes): Int = if db.hidden.isEmpty and not newest { snapshot(key, null) } else { snapshot(key, key + Bytes([u8(0)])) }
+    internal fun snapshotOf(key: Bytes): Int = if newest { db.clock } else if db.hidden.isEmpty { snapshot(key, null) } else { snapshot(key, key + Bytes([u8(0)])) }
 
     // Whether a commit after this transaction's snapshot wrote `key`.
     pub fun changedSince(key: Bytes): Bool {
         for r in db.recent {
             let (ts, keys) = r
             if ts > readTs {
+                if keys.count > 32 {
+                    if db.recentHas(ts, keys, key) {
+                        return true
+                    }
+                    continue
+                }
                 for k in keys {
                     if compareBytes(k, key) == 0 {
                         return true
@@ -2261,10 +2611,17 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
         return Ok(Unit)
     }
 
+    pub override fun kvEnds(low: Bytes, high: Bytes): Ends? {
+        if writes.count != 0 or isolation == Isolation.Serializable or not db.objectKeys.entries.isEmpty {
+            return null
+        }
+        return db.ends(low, high, snapshot(low, high))
+    }
+
     // The first `limit` keys in `low..<high`, with this transaction's own
     // writes, and not counted as read (`Kv.kvPeek`).
     pub override fun kvPeek(low: Bytes, high: Bytes?, limit: Int): Result<List<(Bytes, Bytes)>, DbError> {
-        let own = ownIn(low, high)
+        let own = writes.within(low, high)
         // Each own write hides at most one of the engine's rows.
         let base = db.first(low, high, snapshot(low, high), clockNow(), limit + own.count)?
         var out = List<(Bytes, Bytes)>()
@@ -2288,6 +2645,9 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
         }
         return Ok(out)
     }
+
+    // How far to scan for `n` keys (`Kv.kvReach`).
+    pub override fun kvReach(low: Bytes, high: Bytes, n: Int, back: Bool): Result<Bytes, DbError>? = db.reach(low, high, n, back)
 
     // A savepoint: the writes so far.
     pub fun savepoint(): Savepoint = Savepoint(writes, reads.count, scans.count)
@@ -2442,7 +2802,13 @@ internal fun mergeEntries(w: TableWriter, merged: List<Sst>, floor: Int, olderMa
 
 // A commit applied but not shown to readers yet: whether it asked for no
 // sync, the queues it put jobs in, and what change feeds will get.
-internal value Hidden(internal ts: Int, internal lazy: Bool, internal rung: List<String>, internal event: ChangeEvent?, internal catalog: Bool = false)
+// The longest that a commit which asked for no sync waits for one.
+const LAZY_NANOS = 200_000_000
+
+// So many deletions of a cluster's own keys are taken out together.
+internal const BARE_KEYS: Int = 256
+
+internal value Hidden(internal ts: Int, internal lazy: Bool, internal rung: List<String>, internal event: ChangeEvent?, internal catalog: Bool = false, internal changes: List<Change> = [])
 
 // What to write to the segment at `path` before syncing it; with no path,
 // close the segment.
@@ -2452,24 +2818,90 @@ internal value SyncJob(internal path: String, internal direct: Bool, internal wr
 // everything was written.
 internal value SyncEnd(internal problem: IoError?, internal unwritten: Bool = false)
 
-internal fun writeAndSync(file: File, write: LogWrite?): SyncEnd {
+// Up to where the segment being written holds zeros for the records to
+// come, written and synced.
+internal class LogRoom() {
+    internal var end = 0
+}
+
+// So many zeros are written behind a small write that goes past them. A
+// sync of a file that grew writes its new size after its bytes, which are
+// two writes of the disk, one after the other; a sync of bytes that are
+// there already is one. Recovery takes zeros for the end of the log.
+internal const ROOM_BYTES: Int = 262144
+// A write of so much makes no room: two writes of the disk cost it little,
+// and the zeros would.
+internal const ROOM_MOST: Int = 65536
+
+internal fun writeAndSync(file: File, write: LogWrite?, room: LogRoom): SyncEnd {
     if write != null {
-        match file.writeBytesAt(write.offset, write.bytes) {
-            Ok(_) -> {}
-            Err(e) -> return SyncEnd(e, unwritten = true)
+        let end = write.offset + write.bytes.count
+        var written = false
+        if end > room.end and write.bytes.count < ROOM_MOST {
+            let all = ByteBuffer(capacity = write.bytes.count + ROOM_BYTES)
+            all.addBytes(write.bytes)
+            all.addBytes(Bytes.zeros(ROOM_BYTES))
+            // When there is no space for the zeros there may be for the
+            // records.
+            written = file.writeBytesAt(write.offset, all.toBytes()).ok() != null
+            if written {
+                room.end = end + ROOM_BYTES
+            }
+        }
+        if not written {
+            match file.writeBytesAt(write.offset, write.bytes) {
+                Ok(_) -> {}
+                Err(e) -> return SyncEnd(e, unwritten = true)
+            }
         }
     }
     return SyncEnd(match file.syncData() { Ok(_) -> null, Err(e) -> e })
 }
 
+// What to write and sync after the sync that runs. The engine puts it here,
+// and may take it back until the syncing fiber takes it.
+internal shared class NextSync() {
+    var job: SyncJob? = null
+
+    internal fun put(j: SyncJob) {
+        job = j
+    }
+
+    internal fun take(): SyncJob? {
+        let j = job
+        job = null
+        return j
+    }
+
+    // Take it back, unless it is gone or writes `most` bytes or more.
+    internal fun withdraw(most: Int?): Bool {
+        let j = job ?? return false
+        if most != null and (j.write?.bytes?.count ?? 0) >= most {
+            return false
+        }
+        job = null
+        return true
+    }
+}
+
+// A sync that waits takes no more commits once it writes so much: each time
+// it does, its bytes are copied.
+internal const QUEUED_BYTES: Int = 262144
+
 // The fiber that writes and syncs the log beside the engine: what to do
 // goes in `jobs`, one at a time, and how it ended comes out of `done`.
-internal class LogSyncer(internal jobs: Channel<SyncJob>, internal done: Channel<SyncEnd>) : Closeable {
+internal class LogSyncer(internal jobs: Channel<SyncJob>, internal done: Channel<SyncEnd>, internal next: NextSync) : Closeable {
     internal let scope = TaskScope()
 
     pub fun close() {
         jobs.close()
         scope.close()
+    }
+}
+
+internal class SyncOver(internal done: Channel<SyncEnd>) : Closeable {
+    pub fun close() {
+        done.close()
     }
 }
 
@@ -2490,6 +2922,40 @@ internal class MergeJob(internal ids: List<Int>, internal id: Int, internal path
 
 // How a background merge ended: why it failed, or what its table holds.
 internal value MergeEnd(internal failure: String?, internal entries: Int = 0, internal deletions: Int = 0)
+
+// A memtable being written out beside the writes: what goes in its table,
+// `id` at `path`, the log segments that hold it (`first` to `last`), and
+// where the writer says it ended. `failed`: it did not, and is to be done
+// again.
+internal class Frozen(internal memtable: MemTable, internal versions: MemVersions, internal id: Int, internal path: String, internal first: Int, internal last: Int, internal done: Channel<MergeEnd>) {
+    internal var failed = false
+}
+
+// A flush's table, written from a fiber of its own.
+internal fun writeBeside(dir: String, encryption: Encryption?, path: String, versions: MemVersions, id: Int): Result<MergeEnd, DbError> {
+    var ring: Keyring? = null
+    if encryption != null and encryption.files {
+        ring = Keyring.load(dir, encryption, false)?
+    }
+    return match writeVersions(path, versions, id, ring) { Ok(v) -> Ok(v), Err(e) -> Err(io(e)) }
+}
+
+// Write what a memtable held as table `id` at `path`, and say what is in it;
+// no table when nothing is left: jobs that came and went since the last flush.
+internal fun writeVersions(path: String, versions: MemVersions, id: Int, ring: Keyring?): Result<MergeEnd, IoError> {
+    let entries = versions.entries()
+    if entries.isEmpty {
+        return Ok(MergeEnd(null))
+    }
+    writeTable(path, entries, id, ring)?
+    var deletions = 0
+    for e in entries {
+        if e.value == null {
+            deletions += 1
+        }
+    }
+    return Ok(MergeEnd(null, entries.count, deletions))
+}
 
 // The background merge itself, from files alone: it opens the tables
 // `paths` and writes table `id` at `out`, sealed with the database's

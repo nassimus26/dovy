@@ -1,0 +1,12 @@
+visit 1 ends
+plain: 200 OK, visit 1, still 1
+none: 200 OK, no visit
+visit 2 ends
+fails: 500 Internal Server Error, internal server error
+visit 3 ends
+plain: 200 OK, visit 3, still 3
+visit 4 ends
+bad: 200 OK, never sent
+none: 200 OK, no visit
+visit 5 ends
+plain: 200 OK, visit 5, still 5

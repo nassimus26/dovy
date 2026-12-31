@@ -171,7 +171,7 @@ extend FnLower {
         return localPlace(r, func.locals[r])
     }
 
-    fun failUnless(ok: Operand, kind: TrapKind) {
+    internal fun failUnless(ok: Operand, kind: TrapKind) {
         let good = newBlock()
         let bad = newBlock()
         termTo(Terminator.Branch(ok, good, bad), bad)
@@ -369,13 +369,12 @@ extend FnLower {
             term(Terminator.Return)
             return true
         }
-        if free and name == "__mayClose" {
-            // Whether letting go of a value of the type argument of this
-            // instance may run code of the program, a constant of the
-            // instance.
+        if free and (name == "__mayClose" or name == "__counted" or name == "__wide") {
+            // What the prelude asks about the type argument of this
+            // instance, a constant of the instance.
             let r = func.retLocal
             if r != null and targs.count > 0 {
-                assign(localPlace(r, MTy.I8), Rvalue.Use(intOp(if l.mayClose(targs[0]) then 1 else 0, MTy.I8)))
+                assign(localPlace(r, MTy.I8), Rvalue.Use(intOp(max(0, l.aboutType(name, targs[0])), MTy.I8)))
             }
             term(Terminator.Return)
             return true
@@ -403,7 +402,7 @@ extend FnLower {
             term(Terminator.Return)
             return true
         }
-        if (free or ext) and (name == "String.__byte" or name == "String.__slice" or name == "String.__find" or name == "String.__count" or name == "String.__asciiState" or name == "String.__asciiCased" or name == "__string" or name == "__parseFloat") {
+        if (free or ext) and (name == "String.__byte" or name == "String.__slice" or name == "String.__find" or name == "String.__count" or name == "String.__hasAt" or name == "String.__asciiState" or name == "String.__asciiCased" or name == "__string" or name == "__parseFloat") {
             return textIntrinsic(name)
         }
         if ext and (name.endsWith(".wrappingAdd") or name.endsWith(".wrappingSub") or name.endsWith(".wrappingMul")) {
@@ -491,6 +490,8 @@ extend FnLower {
             runtimeCall(ret, RuntimeFn.StrFind, [Operand.Addr(paramPlace(0)), Operand.Addr(paramPlace(1)), Operand.Copy(paramPlace(2))])
         } else if name == "String.__count" {
             runtimeCall(ret, RuntimeFn.StrCuts, [Operand.Addr(paramPlace(0)), Operand.Addr(paramPlace(1))])
+        } else if name == "String.__hasAt" {
+            runtimeCall(ret, RuntimeFn.StrHasAt, [Operand.Addr(paramPlace(0)), Operand.Addr(paramPlace(1)), Operand.Copy(paramPlace(2))])
         } else if name == "String.__asciiState" {
             runtimeCall(ret, RuntimeFn.StrAsciiState, [Operand.Addr(paramPlace(0)), Operand.Copy(paramPlace(1))])
         } else if name == "String.__asciiCased" {

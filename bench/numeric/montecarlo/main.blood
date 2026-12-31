@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// montecarlo in Blood, the loop of main.dovy.
+
+namespace bench
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let size = size_arg()
+    let x: i64 = 1
+    let inside: i64 = 0
+    let under: i64 = 0
+    let distance: f64 = 0.0
+    for _ in 0..size {
+        x = x * 48271 % 2147483647
+        let u = x.to_f64() / 2147483647.0
+        x = x * 48271 % 2147483647
+        let v = x.to_f64() / 2147483647.0
+        let d2 = u * u + v * v
+        if d2 < 1.0 {
+            inside += 1
+            distance += d2.sqrt()
+        }
+        if v < u * u { under += 1 }
+    }
+    let pi = 4.0 * inside.to_f64() / size.to_f64()
+    std.sys.Stdio.write_out("$inside $pi $distance $under\n")?
+}

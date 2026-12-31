@@ -102,6 +102,7 @@
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
 <li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
@@ -117,7 +118,7 @@
 </div>
 </details>
 <h2 id="running-a-cluster">Running a cluster</h2>
-<p>Each node runs the same command with its own id, its own cluster port, and the address of a node already running; it waits until <code>--nodes</code> nodes have joined, then serves:</p>
+<p>Each node runs the same command with its own id, its own cluster port, and the address of a node already running; the first time, it waits until <code>--nodes</code> nodes have joined, then serves. A node that restarts does not wait for nodes that are down: two of three nodes go on without the third, whichever of them restarts:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-stream --data /var/lib/ds1 --listen 0.0.0.0:9092 --node-id 1 --cluster 10.0.0.1:7000
 dovy-stream --data /var/lib/ds2 --listen 0.0.0.0:9092 --node-id 2 --cluster 10.0.0.2:7000 --seeds 10.0.0.1:7000
 dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0.0.3:7000 --seeds 10.0.0.1:7000</code></pre></div>
@@ -151,7 +152,7 @@ dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0
 <li><strong>Snapshots.</strong> Every 1,000 entries or 8 MiB of a partition's Raft log (<code>snapshotEvery</code>, <code>snapshotBytes</code>), each replica replaces the log up to there by a snapshot: the partition's bounds, producers, aborted transactions and tiered segments, and its local batches.<details class="more"><summary>Read more</summary>
 <p>Small partitions' snapshots carry the batches; above 1 MiB a snapshot lists them, and a replica that installs it keeps the batches it already has and pulls the others from the partition's other replicas, 16 MiB at a time (<code>snapshot.dovy</code>).</p>
 <p>A node's Raft logs stay bounded however large its partitions grow, and however many partitions it holds: past 256 MiB of log entries across all its partitions (<code>raftLogBudget</code>), each partition that gets an entry snapshots at once.</p>
-<p>Under a 1 GB load spread on 64 partitions this keeps each node of a three-node cluster at 0.45 GB of memory, against 1.3 GB without the budget.</p>
+<p>A partition that got no write for 5 seconds is snapshotted too. Under a 1 GB load spread on 64 partitions this keeps each node of a three-node cluster at 0.45 GB of memory, against 1.3 GB without the budget.</p>
 </details></li>
 <li><strong>A node is lost</strong> for longer than a grace period (<code>--reassign-after</code>, 30 seconds by default).<details class="more"><summary>Read more</summary>
 <p>Each partition it held gets a new replica on the live node keeping the fewest, and the lost one is removed, so the replication factor comes back.</p>
@@ -160,6 +161,7 @@ dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0
 </ul>
 <details class="deep"><summary>Read more</summary>
 <ul>
+<li><strong>The metadata group</strong> has a vote for every node. A lost node gives its vote up as soon as a new node joins in its place, or after the grace period while three others vote; one that comes back votes again. While a node of 0.5.6 or before runs, votes are only added.</li>
 <li><strong>A disk that is full or fails.</strong> What the nodes agreed on is never passed over: a node whose database cannot write a record waits and tries again, and hands its leaderships to the others meanwhile.<details class="more"><summary>Read more</summary>
 <p>It goes on by itself once a full disk has room. When the disk fails otherwise for more than two seconds, the node ends with an error, and the partitions go on with the other replicas.</p>
 <p>If the node's Raft log cannot be written, start the node again once the disk is repaired.</p>

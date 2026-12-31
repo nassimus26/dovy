@@ -15,8 +15,8 @@
 //   as `FileLog` writes it. Opening loads a group's snapshot when the
 //   shared file first names it, then replays its records, up to the
 //   first torn or corrupt record of the file.
-// - When the file has grown past `rewriteBytes` and four times what it
-//   held after the last rewrite, it is written again from what the
+// - When the file has grown past four times what it held after the last
+//   rewrite and `rewriteBytes` more, it is written again from what the
 //   groups hold (compacted logs leave little), into a fresh file put in
 //   place by a rename. The groups' logs are taken as they are then, and
 //   a task beside the Raft loop writes them to `<dir>/shared.log.rewrite`
@@ -63,7 +63,7 @@ pub class SharedLog(pub dir: String, internal var file: File, internal var size:
 
     // Opens the shared log in `dir`, creating the directory if needed,
     // and replays it.
-    pub static fun open(dir: String, rewriteBytes: Int = 67108864): Result<SharedLog, IoError> {
+    pub static fun open(dir: String, rewriteBytes: Int = 134217728): Result<SharedLog, IoError> {
         if not fs.exists(dir) {
             fs.createDir(dir, parents = true)?
             let up = parentDir(dir)
@@ -206,20 +206,24 @@ pub class SharedLog(pub dir: String, internal var file: File, internal var size:
     }
 
     internal fun write(g: Int, payload: Bytes) {
-        writeRecord(groupFrame(g, payload))
+        writeRecord([groupFrame(g, payload)])
     }
 
     internal fun writeEntries(g: Int, entries: List<Entry>) {
-        writeRecord(entriesFrame(g, entries))
+        writeRecord(entriesParts(g, entries))
     }
 
-    internal fun writeRecord(record: Bytes) {
-        kept("the Raft log", { file.writeBytesAt(size, record) })
-        size += record.count
+    // Writes one record, given in parts. A crash between two of them
+    // leaves a record whose checksum is wrong, as one inside a write does.
+    internal fun writeRecord(record: List<Bytes>) {
+        for part in record {
+            kept("the Raft log", { file.writeBytesAt(size, part) })
+            size += part.count
+        }
         let r = rewriting
         if r != null {
             pollRewrite(r)
-        } else if size > rewriteBytes and size > 4 * rewritten {
+        } else if size > rewriteBytes + 4 * rewritten {
             startRewrite()
         }
     }

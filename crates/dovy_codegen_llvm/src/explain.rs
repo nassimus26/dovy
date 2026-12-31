@@ -179,7 +179,21 @@ pub(crate) fn report(program: &Program, record: &str, residues: &[Residue], modu
     // the compiler wrote itself, such as a checked sum's, has none. They
     // count as the others do.
     let mut unplaced: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for r in parse(record) {
+    // Of a function compiled twice (see [`super::wide`]) the report tells
+    // about the second code, under the function's own name, and nothing of
+    // the choice between the two.
+    let twice = |s: &str, form: &str| {
+        let own = s.strip_suffix(form).filter(|f| names.contains_key(f.trim_start_matches('_')));
+        own.map(str::to_string)
+    };
+    for mut r in parse(record) {
+        let chosen = |(k, v): &(String, String)| k == "Callee" && (twice(v, ".base").or(twice(v, ".wide"))).is_some();
+        if twice(&r.function, ".base").is_some() || r.args.iter().any(chosen) {
+            continue;
+        }
+        if let Some(own) = twice(&r.function, ".wide") {
+            r.function = own;
+        }
         let known = |f: &str| display.contains_key(f) || program.files.iter().any(|p| p.display == f);
         if r.kind == "Passed"
             && matches!(r.pass.as_str(), "loop-vectorize" | "slp-vectorizer")

@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a typed query's lambda reads from outside is computed where the query is
+// built, so a `?` in it leaves the function around the query.
+import sql
+import sql.{Crud, Migration}
+
+@Table("people")
+value Person(@Id id: Int, name: String)
+
+@Repository
+trait People : Crud<Person, Int> {
+}
+
+fun wanted(n: Int): Result<String, Int> = if n < 0 then Err(n) else Ok("Ada")
+
+fun one(people: any People, n: Int): Int {
+    let found = people.query().filter { it.name == wanted(n)? }.list().ok() ?? []
+    return found.count
+}
+
+fun two(people: any People, n: Int): Result<Int, String> {
+    let found = people.query().filter { it.name == wanted(n)? }.list().ok() ?? []
+    return Ok(found.count)
+}

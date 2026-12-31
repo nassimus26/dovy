@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import dovyflow.{Flow}
+import mysql
+import os
+import postgres
+import sql.{Database}
+import sqlite
+
+@Derive(Json)
+pub value Order(pub id: Int, pub amount: Int)
+
+// Functions of the application, which it calls and which are steps too.
+pub fun charge(order: Order, key: String): Result<String> = Ok("${order.amount} euros paid, $key")
+
+pub fun pack(order: Order): Result<Int> = Ok(order.amount / 10 + 1)
+
+pub fun ordered(): Flow {
+    let flow = Flow("order", runsAtOnce = 50)
+    let paid = flow.step("pay") { run -> charge(run.input<Order>(), "${run.run}/${run.step}") }
+    flow.step("pack", after = [paid]) { run -> pack(run.input<Order>()) }
+    return flow
+}
+
+pub fun nightly(): Flow {
+    let flow = Flow("nightly", cron = "0 3 * * *", zone = "Europe/Paris", catchUp = true)
+    flow.step("stock") { _ -> Ok(12) }
+    return flow
+}
+
+pub fun flows(): List<Flow> = [ordered(), nightly()]
+
+lazy let PG: postgres.Pool =
+    postgres.Pool(postgres.Config.url(address()).orFail("DATABASE"), size = 20)
+lazy let MY: mysql.Pool = mysql.Pool(mysql.Config.url(address()).orFail("DATABASE"), size = 20)
+
+// A SQLite file unless DATABASE names a server, or the servers of a cluster.
+fun address(): String = os.env("DATABASE") ?? "flows.db"
+
+pub fun database(): Result<Database> {
+    if address().startsWith("postgres") {
+        return Ok(PG.database())
+    }
+    if address().startsWith("mysql") {
+        return Ok(MY.database())
+    }
+    let db = sqlite.open(address())?
+    db.query("pragma journal_mode = wal")?
+    db.query("pragma busy_timeout = 5000")?
+    return Ok(db)
+}

@@ -109,6 +109,14 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// The number of elements, in O(1).
     pub get count: Int = intrinsic()
 
+    /// An empty list with room for `count` elements: adding that many
+    /// allocates once.
+    pub static fun withCapacity(count: Int): List<T> {
+        var out = List<T>()
+        out.reserve(count)
+        return out
+    }
+
     /// `count` elements, the one at `i` being `element(i)`, made in order:
     /// `List.generate(4) { it * it }` is `[0, 1, 4, 9]`.
     pub static fun generate(count: Int, element: (Int) -> T): List<T> {
@@ -232,10 +240,14 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// sorted order, equal keys in the order they have (`sortedBy`, 10.4).
     pub mut fun __orderByStrings(keys: List<String>): Unit = intrinsic()
 
-    /// For a list of `String` with room for them: the pieces of `text`
-    /// between each `separator`, which is not empty, added at the end
-    /// (`split`, 17.4).
-    pub mut fun __splitInto(text: String, separator: String): Unit = intrinsic()
+    /// For a list of `String`: all of them in one, `separator` between
+    /// each two (`join`).
+    pub fun __joinStrings(separator: String): String = intrinsic()
+
+    /// For a list of `String` that holds the first pieces of `text` between
+    /// each `separator`, which is not empty, or none: the next ones added
+    /// as far as there is room. How many pieces there are (`split`, 17.4).
+    pub mut fun __splitInto(text: String, separator: String): Int = intrinsic()
 
     /// Adds at the end, in amortized constant time.
     pub mut fun add(element: T): Unit = intrinsic()
@@ -259,7 +271,7 @@ pub value List<T>() : Growable<T>, Buildable<T> {
         if n <= 0 {
             return
         }
-        if __sameType<T, f32>() or __sameType<T, f64>() or __sameType<T, Int>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, Bool>() or __sameType<T, f16>() or __sameType<T, bf16>() {
+        if __sameType<T, f32>() or __sameType<T, f64>() or __sameType<T, Int>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, Bool>() or __sameType<T, u64>() or __sameType<T, u32>() or __sameType<T, u16>() or __sameType<T, i16>() or __sameType<T, i8>() or __sameType<T, f16>() or __sameType<T, bf16>() {
             appendCopies(element, n)
             return
         }
@@ -281,7 +293,7 @@ pub value List<T>() : Growable<T>, Buildable<T> {
         if n <= 0 {
             return
         }
-        if __sameType<T, f32>() or __sameType<T, f64>() or __sameType<T, Int>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, f16>() or __sameType<T, bf16>() {
+        if __sameType<T, f32>() or __sameType<T, f64>() or __sameType<T, Int>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, u64>() or __sameType<T, u32>() or __sameType<T, u16>() or __sameType<T, i16>() or __sameType<T, i8>() or __sameType<T, f16>() or __sameType<T, bf16>() {
             appendUnset(n)
             return
         }
@@ -291,6 +303,32 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     // The `n` elements of `from` from `start` over the elements from `at`,
     // in one copy of memory. For numbers only, in range (`__setRun`).
     internal mut fun copyRunRaw(at: Int, from: List<T>, start: Int, n: Int): Unit = intrinsic()
+
+    // The elements from `from`, which the list has, turned round by one:
+    // the last one goes to `from` and the others move up (`up`), or the
+    // one at `from` goes to the end and the others move down. Their memory
+    // moves as it is, and no reference is counted.
+    internal mut fun turnRaw(from: Int, up: Bool): Unit = intrinsic()
+
+    // The `n` elements of `from` from `start`, which it has, at the end:
+    // one reservation, and one copy of memory for numbers.
+    mut fun __addRun(from: List<T>, start: Int, n: Int) {
+        if n <= 0 {
+            return
+        }
+        if __countsNothing<T>() {
+            let at = count
+            appendUnset(n)
+            copyRunRaw(at, from, start, n)
+            return
+        }
+        reserve(n)
+        var i = start
+        while i < start + n {
+            add(from.get(i))
+            i += 1
+        }
+    }
 
     /// The elements `at..<at + n` replaced by those of `from` from
     /// `start`, in order: one copy of memory for numbers and `Bool`, as
@@ -303,7 +341,7 @@ pub value List<T>() : Growable<T>, Buildable<T> {
         if at < 0 or start < 0 or at + n > count or start + n > from.count {
             fail("__setRun: elements ${at}..<${at + n} of ${count} from ${start}..<${start + n} of ${from.count}")
         }
-        if __sameType<T, f32>() or __sameType<T, f64>() or __sameType<T, Int>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, Bool>() or __sameType<T, f16>() or __sameType<T, bf16>() {
+        if __sameType<T, f32>() or __sameType<T, f64>() or __sameType<T, Int>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, Bool>() or __sameType<T, u64>() or __sameType<T, u32>() or __sameType<T, u16>() or __sameType<T, i16>() or __sameType<T, i8>() or __sameType<T, f16>() or __sameType<T, bf16>() {
             copyRunRaw(at, from, start, n)
             return
         }
@@ -314,9 +352,7 @@ pub value List<T>() : Growable<T>, Buildable<T> {
 
     /// Adds every element of `elements` at the end, in order.
     pub mut fun addAll(elements: List<T>) {
-        for e in elements {
-            add(e)
-        }
+        __addRun(elements, 0, elements.count)
     }
 
     /// Removes the last element and returns it, or null when empty.
@@ -328,6 +364,16 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// The bytes of `s` added at the end, on a `List<u8>` (17.4).
     pub mut fun __appendString(s: String): Unit = intrinsic()
     pub mut fun __appendStringPart(s: String, from: Int, until: Int): Unit = intrinsic()
+
+    /// On a `List<u8>`: a `"`, the bytes of `s` before the first one that a
+    /// JSON string escapes (`"`, `\` or below a space), and a `"` after
+    /// them when there is none. Gives how many bytes it added, which is
+    /// `s.byteCount + 2` when none is escaped.
+    pub mut fun __appendQuoted(s: String): Int = intrinsic()
+
+    /// On a `List<u8>`: the text of `n`, without making it a string. Gives
+    /// how many bytes it added.
+    pub mut fun __appendInt(n: Int): Int = intrinsic()
 
     /// Writes the lanes of `v` to the elements from `start` (27.5). Fails
     /// unless all of them exist.
@@ -363,12 +409,9 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     pub override mut fun insert(index: Int, element: T) {
         require(index >= 0 and index <= count, "index $index is out of range for a list of $count")
         add(element)
-        var i = count - 1
-        while i > index {
-            set(i, get(i - 1))
-            i -= 1
+        if index < count - 1 {
+            turnRaw(index, true)
         }
-        set(index, element)
     }
 
     /// Exchanges the elements at `i` and `j` (3.4: what `swap(&xs[i],
@@ -386,10 +429,8 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// Removes and returns the element at `index`, moving the later elements down: O(n).
     pub override mut fun removeAt(index: Int): T {
         let removed = get(index)
-        var i = index
-        while i < count - 1 {
-            set(i, get(i + 1))
-            i += 1
+        if index < count - 1 {
+            turnRaw(index, false)
         }
         removeLast()
         return removed
@@ -562,33 +603,28 @@ pub value List<T>() : Growable<T>, Buildable<T> {
             return self
         }
         var out: List<T> = []
-        out.reserve(end - from)
-        var i = from
-        while i < end {
-            out.add(get(i))
-            i += 1
-        }
+        out.__addRun(self, from, end - from)
         return out
     }
 
     /// The first `n` elements, or all of them when there are fewer.
     pub fun take(n: Int): List<T> {
-        var out: List<T> = []
-        var i = 0
-        while i < n and i < count {
-            out.add(get(i))
-            i += 1
+        if n >= count {
+            return self
         }
+        var out: List<T> = []
+        out.__addRun(self, 0, n)
         return out
     }
 
     /// All but the first `n` elements.
     pub fun drop(n: Int): List<T> {
+        if n <= 0 {
+            return self
+        }
         var out: List<T> = []
-        var i = if n < 0 then 0 else n
-        while i < count {
-            out.add(get(i))
-            i += 1
+        if n < count {
+            out.__addRun(self, n, count - n)
         }
         return out
     }
@@ -642,6 +678,7 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// The elements in reverse order.
     pub fun reversed(): List<T> {
         var out: List<T> = []
+        out.reserve(count)
         var i = count - 1
         while i >= 0 {
             out.add(get(i))
@@ -840,16 +877,19 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     pub fun join(separator: String = ", "): String {
         // One buffer grown in place: adding to a String copies it, which
         // made a join of n parts take time in n squared.
-        let out = StringBuilder()
+        if __sameType<T, String>() {
+            return __joinStrings(separator)
+        }
+        var out: List<u8> = []
         var i = 0
         while i < count {
             if i > 0 {
-                _ = out.append(separator)
+                out.__appendString(separator)
             }
-            _ = out.append("${get(i)}")
+            out.__appendString("${get(i)}")
             i += 1
         }
-        return out.build()
+        return __string(out)
     }
 }
 
@@ -942,6 +982,9 @@ fun __mergeSortOrd<T: Ord>(list: List<T>): List<T> {
         strings.__sortStrings()
         return __as<List<String>, List<T>>(strings)
     }
+    if __wide<T>() and __counted<T>() {
+        return __gather(list, __orderOf(list))
+    }
     let n = list.count
     var src = list.copy()
     if n < 2 {
@@ -1004,15 +1047,28 @@ fun __mergePassOrd<T: Ord>(from: List<T>, to: inout List<T>, width: Int) {
             start = end
             continue
         }
-        while a < mid and b < end {
-            if from[b] < from[a] {
-                to[k] = from[b]
-                b += 1
-            } else {
-                to[k] = from[a]
-                a += 1
+        if __counted<T>() {
+            while a < mid and b < end {
+                if from[b] < from[a] {
+                    to[k] = from[b]
+                    b += 1
+                } else {
+                    to[k] = from[a]
+                    a += 1
+                }
+                k += 1
             }
-            k += 1
+        } else {
+            // Which of the two comes first can't be foretold, so it is
+            // chosen and not jumped to.
+            while a < mid and b < end {
+                let second = from[b] < from[a]
+                to[k] = from[if second { b } else { a }]
+                let step = if second { 1 } else { 0 }
+                b += step
+                a += 1 - step
+                k += 1
+            }
         }
         while a < mid {
             to[k] = from[a]
@@ -1090,6 +1146,15 @@ fun __orderPass<K: Ord>(from: List<Int>, to: inout List<Int>, width: Int, keys: 
         var a = start
         var b = mid
         var k = start
+        // Already in order across the seam: one copy, no comparisons.
+        if mid < end and not (keys[from[mid - 1]] > keys[from[mid]]) {
+            while k < end {
+                to[k] = from[k]
+                k += 1
+            }
+            start = end
+            continue
+        }
         while a < mid and b < end {
             if keys[from[b]] < keys[from[a]] {
                 to[k] = from[b]
@@ -1120,6 +1185,13 @@ fun __countsNothing<T>(): Bool =
     __sameType<T, Int>() or __sameType<T, f64>() or __sameType<T, Bool>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, f32>() or __sameType<T, u64>() or __sameType<T, u32>()
 
 fun __secondOf<K, V>(pairs: inout List<(K, V)>, at: Int): V = pairs.__takeSecond(at)
+
+// Whether a `T` holds a counted reference, so that a copy of one counts: a
+// constant of each instance.
+fun __counted<T>(): Bool = intrinsic()
+
+// Whether a `T` takes more than two words: a constant of each instance.
+fun __wide<T>(): Bool = intrinsic()
 
 // Whether `A` and `B` are one type: a constant in each instance of a
 // generic function, so the path not taken is dead code.
@@ -1270,6 +1342,17 @@ fun __radixBy<T>(list: List<T>, keys: List<Int>): List<T> {
         }
         return out
     }
+    // The digits of a key and the position of its element in one number,
+    // where they fit, so that a pass moves half as much.
+    let digits = passes * width
+    var places = 0
+    while places < 32 and n > 1 << places {
+        places += 1
+    }
+    if digits + places <= 64 and places < 32 {
+        __radixPacked(list, keys, &out, &offsets, low, width, passes, places)
+        return out
+    }
     var ks = keys.copy()
     var kd = keys.copy()
     var src = List<Int>()
@@ -1294,6 +1377,66 @@ fun __radixBy<T>(list: List<T>, keys: List<Int>): List<T> {
         }
         __radixPassBy(kd, &ks, dst, &src, &offsets, low, width, pass)
         pass += 1
+    }
+}
+
+// `__radixBy` with each key's digits above the `places` bits of the position
+// of its element.
+fun __radixPacked<T>(list: List<T>, keys: List<Int>, out: inout List<T>, offsets: inout List<Int>, low: Int, width: Int, passes: Int, places: Int) {
+    let sign = -9223372036854775807 - 1
+    let digits = passes * width
+    let kept = if digits >= 64 { -1 } else { (1 << digits) - 1 }
+    var src = List<Int>()
+    src.reserve(keys.count)
+    for i in 0..<keys.count {
+        src.add(((((keys[i] ^ sign) >> low) & kept) << places) | i)
+    }
+    var dst = src.copy()
+    var pass = 0
+    while true {
+        if pass == passes - 1 {
+            __radixPlacePacked(list, &out, src, &offsets, width, pass, places)
+            return
+        }
+        __radixPassPacked(src, &dst, &offsets, width, pass, places)
+        pass += 1
+        if pass == passes - 1 {
+            __radixPlacePacked(list, &out, dst, &offsets, width, pass, places)
+            return
+        }
+        __radixPassPacked(dst, &src, &offsets, width, pass, places)
+        pass += 1
+    }
+}
+
+// One pass of `__radixPacked`: `from` in the order of the digit `pass`,
+// into `to`.
+@Inline
+fun __radixPassPacked(from: List<Int>, to: inout List<Int>, offsets: inout List<Int>, width: Int, pass: Int, places: Int) {
+    let mask = (1 << width) - 1
+    let base = pass << width
+    let shift = places + pass * width
+    for v in from {
+        let d = base + ((v >> shift) & mask)
+        let at = offsets[d]
+        to[at] = v
+        offsets[d] = at + 1
+    }
+}
+
+// The last pass of `__radixPacked`: each element of `list` in its place in
+// `out`.
+@Inline
+fun __radixPlacePacked<T>(list: List<T>, out: inout List<T>, from: List<Int>, offsets: inout List<Int>, width: Int, pass: Int, places: Int) {
+    let mask = (1 << width) - 1
+    let base = pass << width
+    let shift = places + pass * width
+    let place = (1 << places) - 1
+    for v in from {
+        let d = base + ((v >> shift) & mask)
+        let at = offsets[d]
+        out[at] = list[v & place]
+        offsets[d] = at + 1
     }
 }
 
@@ -1350,6 +1493,9 @@ fun __gather<T>(list: List<T>, order: List<Int>): List<T> {
 // A stable merge sort: runs of 16 sorted by insertion, then merged in
 // passes of doubling width between two buffers.
 fun __mergeSort<T>(list: List<T>, compare: (T, T) -> Int): List<T> {
+    if __wide<T>() and __counted<T>() {
+        return __gather(list, __orderWith(list, compare))
+    }
     let n = list.count
     var src = list.copy()
     if n < 2 {
@@ -1391,6 +1537,96 @@ fun __mergeSort<T>(list: List<T>, compare: (T, T) -> Int): List<T> {
     }
 }
 
+// The positions of the elements of `list` in the order of `compare`, stable:
+// elements of several words that hold references are not moved, nor counted,
+// before their place is known.
+fun __orderWith<T>(list: List<T>, compare: (T, T) -> Int): List<Int> {
+    let n = list.count
+    var src = List<Int>()
+    src.appendCopies(0, n)
+    var p = 0
+    while p < n {
+        src[p] = p
+        p += 1
+    }
+    let run = 16
+    var lo = 0
+    while lo < n {
+        let hi = if lo + run < n { lo + run } else { n }
+        var i = lo + 1
+        while i < hi {
+            var j = i - 1
+            while j >= lo and compare(list[src[j]], list[i]) > 0 {
+                src[j + 1] = src[j]
+                j -= 1
+            }
+            src[j + 1] = i
+            i += 1
+        }
+        lo = hi
+    }
+    if n <= run {
+        return src
+    }
+    var dst = src.copy()
+    var width = run
+    while true {
+        __orderWithPass(src, &dst, width, list, compare)
+        width *= 2
+        if width >= n {
+            return dst
+        }
+        __orderWithPass(dst, &src, width, list, compare)
+        width *= 2
+        if width >= n {
+            return src
+        }
+    }
+}
+
+// One pass of `__orderWith`, as `__orderPass` is one of `__orderOf`.
+fun __orderWithPass<T>(from: List<Int>, to: inout List<Int>, width: Int, list: List<T>, compare: (T, T) -> Int) {
+    let n = from.count
+    var start = 0
+    while start < n {
+        let mid = if start + width < n { start + width } else { n }
+        let end = if start + 2 * width < n { start + 2 * width } else { n }
+        var a = start
+        var b = mid
+        var k = start
+        // Already in order across the seam: one copy, no comparisons.
+        if mid < end and compare(list[from[mid]], list[from[mid - 1]]) >= 0 {
+            while k < end {
+                to[k] = from[k]
+                k += 1
+            }
+            start = end
+            continue
+        }
+        while a < mid and b < end {
+            if compare(list[from[b]], list[from[a]]) < 0 {
+                to[k] = from[b]
+                b += 1
+            } else {
+                to[k] = from[a]
+                a += 1
+            }
+            k += 1
+        }
+        while a < mid {
+            to[k] = from[a]
+            a += 1
+            k += 1
+        }
+        while b < end {
+            to[k] = from[b]
+            b += 1
+            k += 1
+        }
+        start = end
+    }
+}
+
 // One pass of `__mergeSort`: the runs of `width` in `from`, merged two by two
 // into `to`. The two lists change places by turns, so neither is ever held
 // twice and nothing is copied behind them (chapter 33.1).
@@ -1403,15 +1639,37 @@ fun __mergePass<T>(from: List<T>, to: inout List<T>, width: Int, compare: (T, T)
         var a = start
         var b = mid
         var k = start
-        while a < mid and b < end {
-            if compare(from[b], from[a]) < 0 {
-                to[k] = from[b]
-                b += 1
-            } else {
-                to[k] = from[a]
-                a += 1
+        // Already in order across the seam: one copy, no comparisons.
+        if mid < end and compare(from[mid], from[mid - 1]) >= 0 {
+            while k < end {
+                to[k] = from[k]
+                k += 1
             }
-            k += 1
+            start = end
+            continue
+        }
+        if __counted<T>() {
+            while a < mid and b < end {
+                if compare(from[b], from[a]) < 0 {
+                    to[k] = from[b]
+                    b += 1
+                } else {
+                    to[k] = from[a]
+                    a += 1
+                }
+                k += 1
+            }
+        } else {
+            // Which of the two comes first can't be foretold, so it is
+            // chosen and not jumped to.
+            while a < mid and b < end {
+                let second = compare(from[b], from[a]) < 0
+                to[k] = from[if second { b } else { a }]
+                let step = if second { 1 } else { 0 }
+                b += step
+                a += 1 - step
+                k += 1
+            }
         }
         while a < mid {
             to[k] = from[a]
@@ -1600,6 +1858,12 @@ pub fun List<T>.min<T: Ord>(): T? {
         return null
     }
     var best = self[0]
+    if __sameType<T, Int>() {
+        for item in self {
+            best = if item < best { item } else { best }
+        }
+        return best
+    }
     for i in 1..<count {
         let item = self[i]
         if item.compare(best) < 0 {
@@ -1615,6 +1879,12 @@ pub fun List<T>.max<T: Ord>(): T? {
         return null
     }
     var best = self[0]
+    if __sameType<T, Int>() {
+        for item in self {
+            best = if item > best { item } else { best }
+        }
+        return best
+    }
     for i in 1..<count {
         let item = self[i]
         if item.compare(best) > 0 {
@@ -1863,7 +2133,14 @@ pub fun __setEquals<T: Hash>(a: Set<T>, b: Set<T>): Bool {
 }
 
 /// Whether an element equals `element`.
-pub fun List<T>.contains<T: Eq>(element: T): Bool = any { it == element }
+pub fun List<T>.contains<T: Eq>(element: T): Bool {
+    for e in self {
+        if e == element {
+            return true
+        }
+    }
+    return false
+}
 
 /// The position of the first element equal to `element`, or null.
 pub fun List<T>.indexOf<T: Eq>(element: T): Int? {
@@ -2670,25 +2947,31 @@ pub(read) value Mask<N: Int>() : BitAnd, BitOr, BitXor, BitNot {
 /// dense lists, and an open-addressing index of their positions, probed
 /// linearly. A removed entry leaves a hole that the next rebuild reclaims.
 ///
-/// The fields are the entries' keys, values and liveness, then the index:
-/// per slot, 0 when empty, 1 when its entry was removed, otherwise a
-/// negative number that holds the entry's position; its size is 0 or a
-/// power of two.
+/// The fields are the entries, which of them were removed, then the index,
+/// whose size is 0 or a power of two. A slot is 0 when it is empty, and says
+/// otherwise where its entry is and some bits of the key's hash. It takes 4
+/// bytes when the keys are numbers, two slots to a word (`narrow`), and 8
+/// for other keys. A map of `Int` keys whose entries were given in the order
+/// 0, 1, 2 and on needs no index: each key is its entry's position. So a map
+/// without an index is empty or such a one, and it gets its index before
+/// the first entry that breaks the order, and before the first removal.
 pub value Map<K: Hash, V>(
     // Each key beside its value, so that a lookup that finds a key finds
     // its value in the same cache line.
     pairs: List<(K, V)> = [],
-    // Empty while no entry was ever removed: then every entry is live.
-    entryLive: List<Bool> = [],
+    // Which entries were removed, a bit each, 64 to a word: none past its
+    // last word, so that it is empty until one is, and adding never
+    // touches it.
+    gone: List<Int> = [],
     slots: List<Int> = [],
     live: Int = 0,
 ) : MutableKeyed<K, V>, Buildable<(K, V)> {
     /// The same entries in buffers that nothing else holds (chapter 33.1).
-    pub fun copy(): Map<K, V> = Map(pairs.copy(), entryLive.copy(), slots.copy(), live)
+    pub fun copy(): Map<K, V> = Map(pairs.copy(), gone.copy(), slots.copy(), live)
 
     /// A cursor over the entries, `(key, value)`, in insertion order, as
     /// they are now. Made in O(1).
-    pub fun iterator(): MapIterator<K, V> = MapIterator(pairs, entryLive, 0)
+    pub fun iterator(): MapIterator<K, V> = MapIterator(pairs, gone, 0)
 
     /// Sets the entry's key to its value: the map's `Buildable` member. A
     /// key given twice keeps the later value.
@@ -2722,18 +3005,21 @@ pub value Map<K: Hash, V>(
     }
 
     /// `map[key]`: the value for `key`, or null.
+    @Inline
     pub fun get(key: K): V? {
         let at = find(key)
         return if at < 0 { null } else { pairs[at].1 }
     }
 
     /// The value of `key`, or `default` when it has none.
+    @Inline
     pub fun getOrDefault(key: K, default: V): V {
         let at = find(key)
         return if at < 0 { default } else { pairs[at].1 }
     }
 
     /// Whether `key` has a value, in O(1) on average.
+    @Inline
     pub fun containsKey(key: K): Bool = find(key) >= 0
 
     /// `map[key] = value`: adds the entry, or replaces its value.
@@ -2741,57 +3027,177 @@ pub value Map<K: Hash, V>(
         _ = put(key, value, true)
     }
 
+    /// An empty map with room for `count` entries.
+    pub static fun withCapacity(count: Int): Map<K, V> {
+        var out = Map<K, V>()
+        out.reserve(count)
+        return out
+    }
+
+    /// Makes room for `extra` more entries, so that adding that many moves
+    /// nothing and builds the index at most once.
+    pub mut fun reserve(extra: Int) {
+        if extra <= 0 {
+            return
+        }
+        if live < pairs.count {
+            _ = rebuild()
+        }
+        pairs.reserve(extra)
+        let room = pairs.count + extra
+        // A map without an index whose keys are 0, 1, 2 and on stays one.
+        if room * 4 > indexSize * 3 and (slots.count > 0 or pairs.count == 0) {
+            makeIndex(false, room)
+        }
+    }
+
     // Adds the entry and answers true, or, when the key has one, answers
     // false after replacing its value if `replace` asks for it. The key
     // is hashed and its place looked for once: the empty slot the search
     // ends at is the one the new entry takes.
+    @Inline
     internal mut fun put(key: K, value: V, replace: Bool): Bool {
-        if slots.count == 0 {
+        if slots.count > 0 {
+            let tag = mapTag<K>(key)
+            let at = locate(key, tag)
+            if at >= 0 {
+                if replace {
+                    pairs.__setSecond(at, value)
+                }
+                return false
+            }
+            return insert(key, value, replace, tag, -1 - at)
+        }
+        return putOrdered(key, value, replace)
+    }
+
+    // `put` in a map without an index.
+    mut fun putOrdered(key: K, value: V, replace: Bool): Bool {
+        if __sameType<K, Int>() {
+            let at = __as<K, Int>(key)
+            if at == pairs.count {
+                // The next key in the order 0, 1, 2 and on.
+                pairs.add((key, value))
+                live += 1
+                return true
+            }
+            if at >= 0 and at < pairs.count {
+                if replace {
+                    pairs.__setSecond(at, value)
+                }
+                return false
+            }
+        }
+        _ = rebuild()
+        let tag = mapTag<K>(key)
+        return insert(key, value, replace, tag, -1 - locate(key, tag))
+    }
+
+    // Adds the entry of a key that has none, in the slot `free`, which is
+    // empty or of a removed entry.
+    @Inline
+    mut fun insert(key: K, value: V, replace: Bool, tag: Int, free: Int): Bool {
+        // Only NaN differs from itself: it could never be found again.
+        if key != key {
+            fail("NaN cannot be a key of a Map or Set")
+        }
+        if (pairs.count + 1) * 4 > indexSize * 3 {
+            return insertGrown(key, value, replace, tag)
+        }
+        append(key, value, tag, free)
+        return true
+    }
+
+    // `insert` when the index is full. The `close()` of a dropped key may
+    // change the map, and add the key.
+    mut fun insertGrown(key: K, value: V, replace: Bool, tag: Int): Bool {
+        while (pairs.count + 1) * 4 > indexSize * 3 {
             _ = rebuild()
         }
-        let liveTag = mapTag(key.hash())
-        var i = mapStart(liveTag)
-        // The first slot of a removed entry met on the way, or -1.
+        let at = locate(key, tag)
+        if at >= 0 {
+            if replace {
+                pairs.__setSecond(at, value)
+            }
+            return false
+        }
+        append(key, value, tag, -1 - at)
+        return true
+    }
+
+    // The new entry, and its name in the slot `free`: there is room for it.
+    @Inline
+    mut fun append(key: K, value: V, tag: Int, free: Int) {
+        if narrow<K>() {
+            let named = halfNaming(tag, pairs.count, slots.count * 2)
+            setHalf(&slots, free, named)
+        } else {
+            slots.__setMasked(free, (tag << 32) | pairs.count)
+        }
+        pairs.add((key, value))
+        live += 1
+    }
+
+    // How many slots the index has.
+    get indexSize: Int = if narrow<K>() { slots.count * 2 } else { slots.count }
+
+    // The position of the entry for `key`, whose tag is `tag`, or, when it
+    // has none, -1 - the slot a new one takes: the first of a removed entry
+    // met on the way, or the empty one the search ends at. There is an index.
+    @Inline
+    fun locate(key: K, tag: Int): Int = if narrow<K>() { locateNumber(key, tag) } else { locateEntry(key, tag) }
+
+    @Inline
+    fun locateNumber(key: K, tag: Int): Int {
+        let size = slots.count * 2
+        let upper = halfNaming(tag, -1, size)
+        var i = mapStart(tag, size)
+        var freed = -1
+        while true {
+            let slotValue = halfOf(slots, i)
+            if slotValue == 0 {
+                return if freed < 0 { -1 - i } else { -1 - freed }
+            }
+            // What is left when the upper bits are the key's.
+            let at = slotValue ^ upper
+            if at < size - 1 {
+                if pairs[at - 1].0 == key {
+                    return at - 1
+                }
+            } else if slotValue == size - 1 and freed < 0 {
+                freed = i
+            }
+            i = (i + 1) & 4611686018427387903
+        }
+    }
+
+    // `locate` of the other types of keys, by a call.
+    fun locateEntry(key: K, tag: Int): Int {
+        var i = mapStart(tag, slots.count)
         var freed = -1
         while true {
             let slotValue = slots.__masked(i)
-            if slotValue >> 32 == liveTag {
-                let at = slotValue & 4294967295
-                if pairs[at].0 == key {
-                    if replace {
-                        pairs.__setSecond(at, value)
-                    }
-                    return false
+            if slotValue >> 32 == tag {
+                if pairs[slotValue & 4294967295].0 == key {
+                    return slotValue & 4294967295
                 }
             } else if slotValue == 0 {
-                break
+                return if freed < 0 { -1 - i } else { -1 - freed }
             } else if slotValue == 1 and freed < 0 {
                 freed = i
             }
             i = (i + 1) & 4611686018427387903
         }
-        // Only NaN differs from itself: it could never be found again.
-        if key != key {
-            fail("NaN cannot be a key of a Map or Set")
+    }
+
+    // The position of the entry for `key` in a map without an index, or -1.
+    @Inline
+    fun ordered(key: K): Int {
+        if __sameType<K, Int>() {
+            let at = __as<K, Int>(key)
+            return if at >= 0 and at < pairs.count { at } else { -1 }
         }
-        if (pairs.count + 1) * 4 > slots.count * 3 {
-            if rebuild() {
-                // The `close()` of a dropped key may have changed the map.
-                return put(key, value, replace)
-            }
-            freed = -1
-            i = mapStart(liveTag)
-            while slots.__masked(i) < 0 {
-                i = (i + 1) & 4611686018427387903
-            }
-        }
-        slots.__setMasked(if freed >= 0 { freed } else { i }, (liveTag << 32) | pairs.count)
-        pairs.add((key, value))
-        if entryLive.count > 0 {
-            entryLive.add(true)
-        }
-        live += 1
-        return true
+        return -1
     }
 
     /// `map[key] = change(map[key])` with one lookup: `change` receives
@@ -2799,93 +3205,95 @@ pub value Map<K: Hash, V>(
     /// compiler writes `map[k] = ... map[k] ...` as this call when nothing
     /// else in the expression mentions `map` (chapter 27.4).
     ///
-    /// The map holds the value while `change` runs, so a list changed
-    /// there is copied first. To add to a list a map holds, leave another
-    /// in its place: `var l = m[k] ?? []`, `m[k] = []`, `l.add(x)`,
-    /// `m[k] = l`. When `change` changes this map itself, through the
-    /// object that holds it, the result is stored in the map as it is then.
+    /// To add to a list, a set, a map or a text that a map holds:
+    /// `groups.update(k) { var l = it ?? []; l.add(x); l }` changes the list
+    /// where it is, without a copy (chapter 27.4). A `change` that does more
+    /// than add works on a copy, since the map holds the value meanwhile.
+    /// When `change` changes this map itself, through the object that holds
+    /// it, the result is stored in the map as it is then.
     pub mut fun update(key: K, change: (V?) -> V) {
         if slots.count == 0 {
-            _ = rebuild()
-        }
-        let liveTag = mapTag(key.hash())
-        var i = mapStart(liveTag)
-        while true {
-            let slotValue = slots.__masked(i)
-            if slotValue >> 32 == liveTag {
-                let at = slotValue & 4294967295
-                if pairs[at].0 == key {
-                    let value = change(pairs[at].1)
-                    // A `change` that changed this map may have moved the
-                    // entry or removed it: it is looked for again.
-                    if slots.count > 0 and slots.__masked(i) == slotValue and pairs[at].0 == key {
-                        pairs.__setSecond(at, value)
-                    } else {
-                        set(key, value)
-                    }
+            if __sameType<K, Int>() {
+                let at = __as<K, Int>(key)
+                if at >= 0 and at <= pairs.count {
+                    // `change` may change this map: `set` looks again.
+                    let value = change(if at < pairs.count { pairs[at].1 } else { null })
+                    set(key, value)
                     return
                 }
-            } else if slotValue == 0 {
-                break
             }
-            i = (i + 1) & 4611686018427387903
+            _ = rebuild()
         }
-        let before = pairs.count
-        let size = slots.count
-        let value = change(null)
-        // As above: the key may be there now.
-        if pairs.count != before or slots.count != size or slots.__masked(i) != 0 {
-            set(key, value)
-            return
-        }
-        if key != key {
-            fail("NaN cannot be a key of a Map or Set")
-        }
-        // `change` may have changed this map, even added the key: the slots
-        // from the key's first one are empty from `i` on, as they were, or
-        // its place is looked for again.
-        if slots.count == 0 or not isAbsent(key, liveTag, i) {
-            _ = put(key, value, true)
-            return
-        }
-        // Room is looked at only when an entry is added: a key that is
-        // found pays nothing for it.
-        if (pairs.count + 1) * 4 > slots.count * 3 {
-            if rebuild() {
+        let at = locate(key, mapTag<K>(key))
+        if at >= 0 {
+            let value = change(pairs[at].1)
+            // A `change` that changed this map may have moved the entry or
+            // removed it: it is looked for again.
+            if at < pairs.count and pairs[at].0 == key and isLive(at) {
+                pairs.__setSecond(at, value)
+            } else {
                 set(key, value)
-                return
             }
-            i = mapStart(liveTag)
-            while slots.__masked(i) < 0 {
-                i = (i + 1) & 4611686018427387903
-            }
+            return
         }
-        slots.__setMasked(i, (liveTag << 32) | pairs.count)
-        pairs.add((key, value))
-        if entryLive.count > 0 {
-            entryLive.add(true)
-        }
-        live += 1
+        // As above: the key may be there after `change`.
+        set(key, change(null))
     }
 
-    // Whether the search for `key`, which has no entry, ends at slot `end`.
-    fun isAbsent(key: K, liveTag: Int, end: Int): Bool {
-        var i = mapStart(liveTag)
-        while true {
-            let slotValue = slots.__masked(i)
-            if slotValue == 0 {
-                return i == end
-            }
-            if slotValue >> 32 == liveTag and pairs[slotValue & 4294967295].0 == key {
-                return false
-            }
-            i = (i + 1) & 4611686018427387903
+    // The value of the entry at `at`, moved out of it. `__lower` puts one
+    // back before anything else reads the map: both compilers write
+    // `update` so when `change` only adds to a collection or a text.
+    mut fun __lift(at: Int): V = __secondOf<K, V>(&pairs, at)
+
+    // `value` for `key`, whose entry is at `at`, or which has none yet.
+    mut fun __lower(at: Int, key: K, value: V) {
+        if at >= 0 {
+            pairs.__setSecond(at, value)
+        } else {
+            set(key, value)
         }
+    }
+
+    // `update` with a `change` that only computes with numbers, which both
+    // compilers call instead: nothing can change this map before the value
+    // is stored, so the entry is looked for once.
+    mut fun __updateAlone(key: K, change: (V?) -> V) {
+        if slots.count == 0 {
+            update(key, change)
+            return
+        }
+        let tag = mapTag<K>(key)
+        let at = locate(key, tag)
+        if at >= 0 {
+            pairs.__setSecond(at, change(pairs[at].1))
+            return
+        }
+        _ = insert(key, change(null), true, tag, -1 - at)
     }
 
     /// Removes the entry for `key` and returns its value, or null.
+    @Inline
     pub mut fun remove(key: K): V? {
-        let removed = __take(key)
+        if slots.count == 0 and not indexed(key) {
+            return null
+        }
+        return removeKey(key)
+    }
+
+    // Gives a map without an index one if it has an entry for `key`, which
+    // is about to be removed.
+    mut fun indexed(key: K): Bool {
+        if ordered(key) < 0 {
+            return false
+        }
+        makeIndex(true)
+        return true
+    }
+
+    // `remove` in a map with an index.
+    @Inline
+    mut fun removeKey(key: K): V? {
+        let removed = takeKey(key)
         if live * 2 < pairs.count and pairs.count > 8 {
             _ = rebuild()
         }
@@ -2897,7 +3305,7 @@ pub value Map<K: Hash, V>(
     // lets go of `dropped`. After `__room`, adding an entry lets go of
     // nothing; `__take` is `remove` before its `__tidy`.
     pub mut fun __room(dropped: inout List<(K, V)>) {
-        if (pairs.count + 1) * 4 > slots.count * 3 {
+        if (pairs.count + 1) * 4 > indexSize * 3 {
             rebuildInto(&dropped)
         }
     }
@@ -2910,30 +3318,63 @@ pub value Map<K: Hash, V>(
 
     @Inline
     pub mut fun __take(key: K): V? {
-        if slots.count == 0 {
+        if slots.count == 0 and not indexed(key) {
             return null
         }
-        // As `find`, keeping the slot the entry was found from.
-        let liveTag = mapTag(key.hash())
-        var i = mapStart(liveTag)
-        var at = -1
+        return takeKey(key)
+    }
+
+    // `__take` in a map with an index. A number is taken out where that is
+    // asked for, as `find` finds it.
+    @Inline
+    mut fun takeKey(key: K): V? = if narrow<K>() { takeNumber(key) } else { takeEntry(key) }
+
+    @Inline
+    mut fun takeNumber(key: K): V? {
+        let tag = mapTag<K>(key)
+        let size = slots.count * 2
+        let upper = halfNaming(tag, -1, size)
+        var i = mapStart(tag, size)
         while true {
-            let slotValue = slots.__masked(i)
-            if slotValue >> 32 == liveTag {
-                at = slotValue & 4294967295
-                if pairs[at].0 == key {
-                    break
-                }
-            } else if slotValue == 0 {
+            let slotValue = halfOf(slots, i)
+            if slotValue == 0 {
                 return null
+            }
+            let at = slotValue ^ upper
+            if at < size - 1 and pairs[at - 1].0 == key {
+                setHalf(&slots, i, size - 1)
+                return takeAt(at - 1)
             }
             i = (i + 1) & 4611686018427387903
         }
-        slots.__setMasked(i, 1)
-        if entryLive.count == 0 {
-            entryLive.appendCopies(true, pairs.count)
+    }
+
+    // `takeKey` of the other types of keys, by a call.
+    mut fun takeEntry(key: K): V? {
+        let tag = mapTag<K>(key)
+        let at = locateEntry(key, tag)
+        if at < 0 {
+            return null
         }
-        entryLive[at] = false
+        // The slot that names the entry, on the way the search took.
+        let named = (tag << 32) | at
+        var i = mapStart(tag, slots.count)
+        while slots.__masked(i) != named {
+            i = (i + 1) & 4611686018427387903
+        }
+        slots.__setMasked(i, 1)
+        return takeAt(at)
+    }
+
+    // Marks the entry at `at`, which no slot names any more, as removed, and
+    // gives its value.
+    @Inline
+    mut fun takeAt(at: Int): V? {
+        let word = at >> 6
+        if word >= gone.count {
+            widenGone()
+        }
+        gone[word] = gone[word] | (1 << (at & 63))
         live -= 1
         // Out of its entry, which stays until the next `rebuild`: the value
         // is the caller's alone, and goes when the caller lets it go.
@@ -2941,11 +3382,16 @@ pub value Map<K: Hash, V>(
         return removed
     }
 
+    // Bits for all entries.
+    mut fun widenGone() {
+        gone.appendCopies(0, (pairs.count >> 6) + 1 - gone.count)
+    }
+
     /// Removes every element.
     pub mut fun clear() {
         // The entries last: the `close()` of one may use this map, which
         // is by then an empty one.
-        entryLive = []
+        gone = []
         slots = []
         live = 0
         pairs = []
@@ -2985,17 +3431,55 @@ pub value Map<K: Hash, V>(
         return out
     }
 
-    // The position of the entry for `key`, or -1. A slot holds 0 when
-    // empty, 1 when its entry was removed, and otherwise the entry's
-    // position in its low 32 bits and 31 bits of the key's hash above
-    // them under a sign bit, so that most slots of other keys are passed
-    // over without reading their key.
+    // The position of the entry for `key`, or -1.
+    //
+    // A slot of 8 bytes holds 0 when empty, 1 when its entry was removed,
+    // and otherwise the entry's position in its low 32 bits and 30 bits of
+    // the key's hash above them under a sign bit (`mapTag`), so that most
+    // slots of other keys are passed over without reading their key.
+    //
+    // A slot of 4 bytes, in an index of 2^b slots, holds 0 when empty, 2^b - 1
+    // when its entry was removed, and otherwise one more than the entry's
+    // position in its low b bits and bits of the key's hash above them
+    // (`halfNaming`). Half the size finds more of the index in the
+    // processor's caches. No entry has the last position: an index is three
+    // quarters full at most.
+    //
+    // The search for a number goes where it is asked for: it is a few
+    // instructions, and a call in a loop over many keys keeps the processor
+    // from reading several slots at once.
+    @Inline
     fun find(key: K): Int {
+        if narrow<K>() {
+            if slots.count == 0 {
+                return ordered(key)
+            }
+            let tag = mapTag<K>(key)
+            let size = slots.count * 2
+            let upper = halfNaming(tag, -1, size)
+            var i = mapStart(tag, size)
+            while true {
+                let slotValue = halfOf(slots, i)
+                if slotValue == 0 {
+                    return -1
+                }
+                let at = slotValue ^ upper
+                if at < size - 1 and pairs[at - 1].0 == key {
+                    return at - 1
+                }
+                i = (i + 1) & 4611686018427387903
+            }
+        }
+        return search(key)
+    }
+
+    // `find` of the other types of keys, by a call.
+    fun search(key: K): Int {
         if slots.count == 0 {
             return -1
         }
-        let liveTag = mapTag(key.hash())
-        var i = mapStart(liveTag)
+        let liveTag = mapTag<K>(key)
+        var i = mapStart(liveTag, slots.count)
         while true {
             let slotValue = slots.__masked(i)
             if slotValue >> 32 == liveTag {
@@ -3054,21 +3538,46 @@ pub value Map<K: Hash, V>(
 
     // An index with room to grow, of the entries where they are or, when
     // some were removed, where `gather` puts them: made before they move,
-    // so that a `hash()` that fails leaves the map as it was.
-    mut fun makeIndex(moved: Bool) {
+    // so that a `hash()` that fails leaves the map as it was. It has room
+    // for `room` entries.
+    mut fun makeIndex(moved: Bool, room: Int = 0) {
         var size = 8
-        while size < (live + 1) * 2 {
+        while size < (live + 1) * 2 or size * 3 < room * 4 {
+            size *= 2
+        }
+        // A narrow index grows to four times its size at once: it is then no
+        // larger than a wide one, and is made anew half as often.
+        let grown = narrow<K>() and not moved and size == slots.count * 4 and size <= 33554432 and size >= 64
+        if grown {
             size *= 2
         }
         var table: List<Int> = []
-        table.appendCopies(0, size)
-        if moved {
-            // Each key is hashed again.
+        table.appendCopies(0, if narrow<K>() { size / 2 } else { size })
+        if narrow<K>() {
+            if grown {
+                growNarrow(&table)
+            } else {
+                // The entries are read in their order.
+                var e = 0
+                for at in 0..<pairs.count {
+                    if isLive(at) {
+                        let tag = mapTag<K>(pairs[at].0)
+                        var i = mapStart(tag, size)
+                        while halfOf(table, i) != 0 {
+                            i = (i + 1) & 4611686018427387903
+                        }
+                        setHalf(&table, i, halfNaming(tag, e, size))
+                        e = (e + 1) & 4611686018427387903
+                    }
+                }
+            }
+        } else if moved or slots.count == 0 {
+            // Each key is hashed again, or for the first time.
             var e = 0
             for at in 0..<pairs.count {
                 if isLive(at) {
-                    let liveTag = mapTag(pairs[at].0.hash())
-                    var i = mapStart(liveTag)
+                    let liveTag = mapTag<K>(pairs[at].0)
+                    var i = mapStart(liveTag, size)
                     while table.__masked(i) != 0 {
                         i = (i + 1) & 4611686018427387903
                     }
@@ -3082,6 +3591,52 @@ pub value Map<K: Hash, V>(
             table.__rehashFrom(slots)
         }
         slots = table
+    }
+
+    // Puts what a narrow index of 2^25 slots or fewer holds into `table`, which
+    // is empty and twice as large, in the order of the slots: both are gone
+    // through from one end to the other, and hardly an entry is read.
+    mut fun growNarrow(table: inout List<Int>) {
+        let size = slots.count * 2
+        // The position's bits, and how many of a tag's upper 27 are below
+        // those that say where its probing starts.
+        var low = 3
+        while 1 << low < size {
+            low += 1
+        }
+        let below = 27 - low
+        // From an empty slot on, no key is before the slot its probing starts
+        // at.
+        var start = 0
+        while halfOf(slots, start) != 0 {
+            start += 1
+        }
+        var run = 0
+        for i in start..<start + size {
+            let slotValue = halfOf(slots, i)
+            if slotValue == 0 {
+                run = 0
+                continue
+            }
+            run += 1
+            if slotValue == size - 1 {
+                continue
+            }
+            let bits = slotValue >> low
+            // Where its probing starts, in the new index too. The slot says
+            // it but for a multiple of 32, which a long run leaves open.
+            var j = 0
+            if run <= 32 {
+                let first = i - ((i - (bits >> below)) & 31)
+                j = (first << 2) | ((bits >> (below - 2)) & 3)
+            } else {
+                j = mapStart(mapTag<K>(pairs[(slotValue & (size - 1)) - 1].0), size * 4)
+            }
+            while halfOf(table, j) != 0 {
+                j = (j + 1) & 4611686018427387903
+            }
+            setHalf(&table, j, ((bits << (low + 2)) & 4294967295) | (slotValue & (size - 1)))
+        }
     }
 
     // Drops the removed entries.
@@ -3104,19 +3659,19 @@ pub value Map<K: Hash, V>(
                 kept += 1
             }
         }
-        entryLive = []
+        gone = []
     }
 
-    fun isLive(at: Int): Bool = entryLive.count == 0 or entryLive[at]
+    fun isLive(at: Int): Bool = not isGone(gone, at)
 }
 
 /// The cursor of a `Map`: its live entries in insertion order.
-pub value MapIterator<K, V>(pairs: List<(K, V)>, entryLive: List<Bool>, at: Int) : Iterator<(K, V)> {
+pub value MapIterator<K, V>(pairs: List<(K, V)>, gone: List<Int>, at: Int) : Iterator<(K, V)> {
     /// The next entry, or `null` at the end.
     pub mut fun next(): (K, V)? {
         while at < pairs.count {
             at += 1
-            if entryLive.count == 0 or entryLive[at - 1] {
+            if not isGone(gone, at - 1) {
                 return pairs[at - 1]
             }
         }
@@ -3130,20 +3685,98 @@ pub value SetIterator<T>(entries: MapIterator<T, __Member>) : Iterator<T> {
     pub mut fun next(): T? = entries.next()?.0
 }
 
-// The upper half of the slot of a key that hashes to `keyHash`: 31 bits
-// of the hash under a sign bit, which no empty or removed slot has. The
-// slot's lower half is the entry's position, and the 31 bits are also
-// where the key's probing starts, so that a table grows from its slots.
-fun mapTag(keyHash: Int): Int = ((keyHash >> 32) & 2147483647) - 2147483648
-
-// Where the probing of a key with the tag `liveTag` starts, before the
-// table's size masks it: the tag turned by 11 bits, so that its upper
-// bits, the best mixed of the hash, choose the place in any table of up
-// to a million slots, and the lower ones only add to them above that.
-fun mapStart(liveTag: Int): Int {
-    let bits = liveTag & 2147483647
-    return (bits >> 11 | bits << 20) & 2147483647
+// Whether the entry at `at` was removed, by the bits of `gone`.
+fun isGone(gone: List<Int>, at: Int): Bool {
+    let word = at >> 6
+    return word < gone.count and (gone[word] >> (at & 63)) & 1 != 0
 }
+
+// Whether the index of a map with such keys has slots of 4 bytes. They are
+// numbers: when the index grows, each is hashed again, which reads the entries
+// one after the other and no memory elsewhere.
+@Inline
+fun narrow<K>(): Bool =
+    __sameType<K, Int>() or __sameType<K, i32>() or __sameType<K, u32>() or __sameType<K, u64>() or __sameType<K, u8>()
+
+// The half `i` of the words of `table`, which wraps around at its end.
+@Inline
+fun halfOf(table: List<Int>, i: Int): Int = (table.__masked(i >> 1) >> ((i & 1) << 5)) & 4294967295
+
+// Stores `value` in the half `i` of the words of `table`.
+@Inline
+fun setHalf(table: inout List<Int>, i: Int, value: Int) {
+    let word = table.__masked(i >> 1)
+    let turn = (i & 1) << 5
+    table.__setMasked(i >> 1, word ^ ((((word >> turn) & 4294967295) ^ value) << turn))
+}
+
+// What a slot of 4 bytes in an index of `size` slots, 2^b of them, holds for
+// the entry at `at`, whose key has the tag `tag`: above the b bits of the
+// position the 32 - b lowest of the tag's upper 27 bits. The uppermost 5 of
+// those are the last ones of where the key's probing starts, which `growNarrow`
+// finds from them, and the others tell most other keys from it.
+@Inline
+fun halfNaming(tag: Int, at: Int, size: Int): Int = ((tag >> 3).wrappingMul(size) & 4294967295) + at + 1
+
+// The tag of `key`: 30 bits of its hash, the uppermost of which say where its
+// probing starts. For a key that is no number they are the upper half of its
+// slot as it is, under a sign bit, which no empty or removed slot has, and
+// above a bit that is 0, so that such an index grows from its slots.
+//
+// The hash of an integer is a multiply by an odd number and an add, with the
+// upper half folded into the lower: folded again, its lower 30 bits differ for
+// any two integers less than 2^30 apart. The number is picked so that keys
+// that follow each other lie evenly over the table (`even_multiplier` of the
+// runtime).
+//
+// Integers further apart can meet a multiplier that puts them in clumps, so
+// the bits from the 30th up are hashed on their own and multiplied once more.
+// So is the hash of the other keys: a `hash()` that the program wrote may
+// leave its upper bits the same for every key. Those of a string are mixed already.
+fun mapTag<K: Hash>(key: K): Int {
+    let h = key.hash()
+    if narrow<K>() {
+        let n = if __sameType<K, u64>() {
+            let wide = __as<K, u64>(key)
+            if wide > 9223372036854775807 {
+                return (h.wrappingMul(-7046029254386353131) >> 34) & 1073741823
+            }
+            Int(wide)
+        } else if __sameType<K, Int>() {
+            __as<K, Int>(key)
+        } else if __sameType<K, i32>() {
+            Int(__as<K, i32>(key))
+        } else if __sameType<K, u32>() {
+            Int(__as<K, u32>(key))
+        } else if __sameType<K, u8>() {
+            Int(__as<K, u8>(key))
+        } else {
+            0
+        }
+        if n >= -67108864 and n < 1006632960 {
+            return (h ^ (h >> 32)) & 1073741823
+        }
+        // The keys of each stretch of 2^30 lie as those from 0 do, from a
+        // place that is the stretch's own.
+        let near = hashOf(n & 1073741823)
+        let far = hashOf(n >> 30).wrappingMul(-7046029254386353131) >> 34
+        return ((near ^ (near >> 32)) + far) & 1073741823
+    }
+    let spread = if __sameType<K, String>() { h } else { h.wrappingMul(-7046029254386353131) }
+    return ((spread >> 32) & 2147483646) - 2147483648
+}
+
+// The hash of `x`, asked of a type parameter: which `hash` runs, and whether
+// it may wait, is then known of each use alone (11.6).
+@Inline
+fun hashOf<T: Hash>(x: T): Int = x.hash()
+
+// Where the probing of a key with the tag `tag` starts in a table of `size`
+// slots: the uppermost of the tag's 30 bits, the best mixed of the hash, as
+// many as it takes to name a slot. Above them a tag that is the upper half of
+// a slot has a bit that is 0 and a sign, which a number's has not.
+@Inline
+fun mapStart(tag: Int, size: Int): Int = ((if tag < 0 { tag >> 1 } else { tag }) & 1073741823).wrappingMul(size) >> 30
 
 /// What a `Set` keeps beside each element: nothing, so it takes no room.
 pub value __Member()
@@ -3159,6 +3792,19 @@ pub value Set<T: Hash>(map: Map<T, __Member> = Map()) : MutableDistinct<T>, Buil
     /// Adds `element` unless it is there: the set's `Buildable` member.
     pub mut fun include(element: T) {
         _ = add(element)
+    }
+
+    /// An empty set with room for `count` elements.
+    pub static fun withCapacity(count: Int): Set<T> {
+        var out = Set<T>()
+        out.reserve(count)
+        return out
+    }
+
+    /// Makes room for `extra` more elements, so that adding that many moves
+    /// nothing and builds the index at most once.
+    pub mut fun reserve(extra: Int) {
+        map.reserve(extra)
     }
 
     /// Built from a literal too (chapter 28.3): `let x: Set<Int> = [1, 2]`.
@@ -3183,14 +3829,17 @@ pub value Set<T: Hash>(map: Map<T, __Member> = Map()) : MutableDistinct<T>, Buil
     pub fun show(): String = elements.show()
 
     /// Whether `element` is in the set, in O(1) on average.
+    @Inline
     pub fun contains(element: T): Bool = map.containsKey(element)
 
     /// Adds `element`; false when it was already there.
+    @Inline
     pub mut fun add(element: T): Bool {
         return map.put(element, __Member(), false)
     }
 
     /// Removes `element`; false when it was not there.
+    @Inline
     pub mut fun remove(element: T): Bool = map.remove(element) != null
 
     /// Removes every element.
@@ -3779,14 +4428,23 @@ pub fun __collect<R>(into: __Collected, body: () -> R): R = __collecting.with(in
 /// must survive a bug in the code they run, such as a server handling one
 /// request, not for control flow.
 pub fun catchFailure<T>(body: () -> T): Result<T, Failure> {
+    // Room for one alone: most of what is given is small.
     var out = List<T>()
-    let told = __collecting.get()
-    let was = if told == null then null else __notedIn(told)
-    let failure = runCaught { out.add(body()) } ?? return Ok(out[0])
-    if told != null and was != null {
-        __forgetSince(told, was)
-    }
+    out.reserve(1)
+    let failure = __caught { out.add(body()) } ?? return Ok(out.removeAt(0))
     return Err(failure)
+}
+
+// The failure that ended `body`, or null, as `catchFailure` finds it.
+fun __caught(body: () -> Unit): Failure? {
+    let told = __collecting.get()
+    if told == null {
+        return runCaught(body)
+    }
+    let was = __notedIn(told)
+    let failure = runCaught(body) ?? return null
+    __forgetSince(told, was)
+    return failure
 }
 
 // Context values (chapter 11.9). Each fiber has a chain of frames, the
@@ -3796,13 +4454,16 @@ pub fun catchFailure<T>(body: () -> T): Result<T, Failure> {
 // fiber may read it, so that a read takes no lock; a plain object is kept
 // by its key instead, under the frame's number, and the key forgets it
 // when the last fiber holding the frame lets it go.
-shared class ContextFrame(
+open shared class ContextFrame(
     key: Int,
     id: Int,
     parent: ContextFrame?,
     held: ContextHeldValue?,
-    forget: shared (FrameForgotten) -> Unit,
-) : Closeable {
+) {
+    // Whether a frame from here on may say what time it is: a server asks
+    // for the time several times a request, with only its own frame there.
+    internal let tellsTime: Bool = key <= __DRIFT_KEY or (parent?.tellsTime ?? false)
+
     internal fun keyId(): Int = key
     internal fun frameId(): Int = id
     internal fun outer(): ContextFrame? = parent
@@ -3815,9 +4476,17 @@ shared class ContextFrame(
         }
         return parent?.find(a, b, c)
     }
+}
 
+// One whose value its key keeps, and forgets with it.
+shared class ContextKeptFrame(
+    key: Int,
+    id: Int,
+    parent: ContextFrame?,
+    forget: shared (FrameForgotten) -> Unit,
+) : ContextFrame(key, id, parent, null), Closeable {
     pub fun close() {
-        forget(FrameForgotten(id))
+        forget(FrameForgotten(frameId()))
     }
 }
 
@@ -3838,10 +4507,13 @@ fun __contextSwap(frame: ContextFrame?): ContextFrame? = intrinsic()
 // running test's fakes, and what came with a remote task.
 const __FAKES_KEY: Int = 1
 const __ARRIVED_KEY: Int = 2
+// Those of the clocks: with the two above, all that can change the time.
+const __CLOCK_KEY: Int = 3
+const __DRIFT_KEY: Int = 4
 
 // Numbers for the other keys and for frames, unique in the program.
 shared class ContextIds() {
-    var last = __ARRIVED_KEY
+    var last = __DRIFT_KEY
 
     internal fun next(): Int {
         last = last + 1
@@ -3992,25 +4664,27 @@ pub shared class ContextKey<T>(travel: ContextTravel<T>? = null, fixed: Int = 0,
 
     // Sets this key to `value` until the result closes.
     internal fun enter(value: T): ContextRestore {
+        if __shareable<T>() {
+            // The frame holds the value: nothing asks for its number but
+            // what a test sets for its own frame.
+            let number = if id <= __ARRIVED_KEY { __contextIds.next() } else { 0 }
+            return ContextRestore(__contextSwap(ContextFrame(id, number, __contextGet(), ContextHeld<T>(value))))
+        }
         let frame = __contextIds.next()
         let values = store
         let forget: shared (FrameForgotten) -> Unit = { f -> values.forget(f.frame) }
-        let held: ContextHeldValue? = if __shareable<T>() { ContextHeld<T>(value) } else { null }
-        if not __shareable<T>() {
-            store.put(frame, value)
-        }
-        let top = ContextFrame(id, frame, __contextGet(), held, forget)
-        let saved = __contextSwap(top)
+        store.put(frame, value)
+        let saved = __contextSwap(ContextKeptFrame(id, frame, __contextGet(), forget))
         // A plain value is let go by its own fiber, now: a task still
         // running may hold the frame, and would let it go on another.
-        return if __shareable<T>() { ContextRestore(saved) } else { ContextRestore(saved, frame, forget) }
+        return ContextRestore(saved, frame, forget)
     }
 
     // Sets this key to nothing until the result closes: the innermost frame
     // answers, and it holds no value.
     internal fun enterNone(): ContextRestore {
         let forget: shared (FrameForgotten) -> Unit = { _ -> }
-        return ContextRestore(__contextSwap(ContextFrame(id, __contextIds.next(), __contextGet(), null, forget)))
+        return ContextRestore(__contextSwap(ContextKeptFrame(id, __contextIds.next(), __contextGet(), forget)))
     }
 
     /// The value of the innermost `with` around the caller, or null.
@@ -4711,7 +5385,7 @@ pub fun __monotonicNanos(): Int {
     comptime if Target.os() == "none" {
         return nowNanos()
     } else {
-        return if __contextGet() == null { nowNanos() } else { __monotonicInContext() }
+        return if __contextGet()?.tellsTime ?? false { __monotonicInContext() } else { nowNanos() }
     }
 }
 
@@ -4728,7 +5402,7 @@ fun __monotonicInContext(): Int = match __clockInPlace() {
 // million fast (slow below zero) since `anchor` on the true clock.
 value ClockDrift(ppm: Int, anchor: Int)
 
-lazy let __clockDrift: ContextKey<ClockDrift> = ContextKey<ClockDrift>()
+lazy let __clockDrift: ContextKey<ClockDrift> = ContextKey<ClockDrift>(fixed = __DRIFT_KEY)
 
 // `n` nanoseconds of true time as a clock `ppm` parts per million fast
 // counts them, without overflow.
@@ -5321,7 +5995,7 @@ shared class ClockState(start: Int, base: Int) {
     }
 }
 
-lazy let __testClock: ContextKey<ClockState> = ContextKey<ClockState>()
+lazy let __testClock: ContextKey<ClockState> = ContextKey<ClockState>(fixed = __CLOCK_KEY)
 
 /// The clock time is read from: a `TestClock` run around the code, or the
 /// one a test took with `test.clock`; null for the real clock.
@@ -5329,6 +6003,9 @@ pub fun __clockInPlace(): ClockState? {
     comptime if Target.os() == "none" {
         return null
     } else {
+        if not (__contextGet()?.tellsTime ?? false) {
+            return null
+        }
         let run = __testClock.get()
         if run != null {
             return run
@@ -5813,6 +6490,17 @@ pub lazy let test: TestKit = TestKit()
 /// path, `b` a second path or the text to write. The text result is
 /// returned and the status kept for `__fsStatus`.
 pub fun __fs(op: Int, a: String, b: String): String = intrinsic()
+
+/// `__fs` that writes or sends the bytes of `data` from `from` to `until`:
+/// the runtime reads them where they are, without a copy (its flag `LENT`).
+pub fun __fsLent(op: Int, a: String, data: List<u8>, from: Int, until: Int): String {
+    let start = max(from, 0)
+    let end = min(until, data.count)
+    let text = __fs(op + 8000, a, "${__address(data)} $start $end")
+    // Used once more, so that nothing lets go of the list before the end of
+    // the operation.
+    return if __address(data) < 0 { "" } else { text }
+}
 
 /// `__fs` for an operation that never waits, such as closing a socket: code
 /// that holds a lock may call it.
@@ -7448,14 +8136,23 @@ pub enum Scope {
 /// message or fiber (chapter 24.4): they live as long as it does, and its
 /// end closes them, in reverse order of creation.
 pub shared class ComponentScope() : Closeable {
-    let id: Int = __contextIds.next()
+    // Its number, once something asks for it.
+    var id: Int = 0
     var closers: List<shared () -> Unit> = []
 
-    internal fun scopeId(): Int = id
+    internal fun scopeId(): Int {
+        if id == 0 {
+            id = __contextIds.next()
+        }
+        return id
+    }
 
     internal fun onClose(closer: shared () -> Unit) {
         closers.add(closer)
     }
+
+    // Whether it has a component to close.
+    internal fun isUsed(): Bool = not closers.isEmpty
 
     internal fun takeClosers(): List<shared () -> Unit> {
         let out = closers
@@ -7467,6 +8164,9 @@ pub shared class ComponentScope() : Closeable {
     /// for this lock.
     @ParksLocked
     pub fun close() {
+        if closers.isEmpty {
+            return
+        }
         for c in takeClosers().reversed() {
             c()
         }
@@ -7486,6 +8186,26 @@ fun __fiberScopeSwap(scope: ComponentScope?): ComponentScope? = intrinsic()
 pub fun inRequest<R>(body: () -> R): R {
     use scope = ComponentScope()
     return __requestScope.with(scope, body)
+}
+
+/// `catchFailure { inRequest(body) }` for a body that keeps what it makes
+/// itself: the failure that ended it, or null. A server that answers one
+/// request after another gives it the same body each time.
+pub fun __caughtRequest(body: () -> Unit): Failure? {
+    let scope = ComponentScope()
+    let saved = __contextSwap(ContextFrame(__requestScope.keyNumber(), 0, __contextGet(), ContextHeld<ComponentScope>(scope)))
+    let failure = __caught(body)
+    let _ = __contextSwap(saved)
+    if not scope.isUsed() {
+        return failure
+    }
+    // Its components close as a `use` closes them, after a failure too.
+    return __caught {
+        use _scope = scope
+        if failure != null {
+            __raise(failure)
+        }
+    }
 }
 
 /// The instances of one component of scope `Request` or `Fiber` in one
@@ -8872,6 +9592,10 @@ pub fun String.__find(needle: String, from: Int): Int = intrinsic()
 /// starts after the last one found.
 pub fun String.__count(needle: String): Int = intrinsic()
 
+/// 1 when the bytes from byte `at` start with those of `part`, otherwise 0,
+/// also where there are not so many.
+pub fun String.__hasAt(part: String, at: Int): Int = intrinsic()
+
 /// What changing the case of the text takes (`which`: 0 upper, otherwise
 /// lower): 0 when a byte is not ASCII, so that the tables decide; 1 when
 /// all are ASCII and a letter changes; 2 when all are and none does.
@@ -8906,9 +9630,12 @@ fun __utf8Width(b: Int): Int = if b < 0x80 { 1 } else if b < 0xE0 { 2 } else if 
 // The scalar value of the character starting at byte `at`.
 fun __decodeAt(s: String, at: Int): Int {
     let b = s.__byte(at)
-    if b < 0x80 {
-        return b
-    }
+    return if b < 0x80 { b } else { __decodeWide(s, at, b) }
+}
+
+// The character of several bytes at byte `at`, the first of which is `b`.
+@NoInline
+fun __decodeWide(s: String, at: Int, b: Int): Int {
     if b < 0xE0 {
         return (b & 0x1F) << 6 | s.__byte(at + 1) & 0x3F
     }
@@ -9111,8 +9838,6 @@ fun __caseChanges(one: String, long: String, c: Int): Bool =
 // The text with each character's full case mapping (`which`: 0 upper,
 // 1 lower, 2 folded); no copy when nothing changes.
 fun __mapCase(s: String, which: Int): String {
-    let one = if which == 0 { __ucdUpper() } else if which == 1 { __ucdLower() } else { __ucdFold() }
-    let long = if which == 0 { __ucdUpperLong() } else if which == 1 { __ucdLowerLong() } else { __ucdFoldLong() }
     // Text that is all ASCII, the usual case, needs no table and no
     // builder: one pass to see, one to write.
     let ascii = s.__asciiState(which)
@@ -9122,6 +9847,8 @@ fun __mapCase(s: String, which: Int): String {
     if ascii == 1 {
         return s.__asciiCased(which)
     }
+    let one = if which == 0 { __ucdUpper() } else if which == 1 { __ucdLower() } else { __ucdFold() }
+    let long = if which == 0 { __ucdUpperLong() } else if which == 1 { __ucdLowerLong() } else { __ucdFoldLong() }
     // An ASCII byte among others: only its letters change, by 32.
     let first = if which == 0 { 0x61 } else { 0x41 }
     let shift = if which == 0 { -32 } else { 32 }
@@ -9414,6 +10141,7 @@ fun __normalize(s: String, compose: Bool, compat: Bool): String {
 pub value Chars(text: String, at: Int = 0) : Iterator<Char> {
     pub fun iterator(): Chars = self
 
+    @Inline
     pub mut fun next(): Char? {
         if at >= text.byteCount {
             return null
@@ -9423,7 +10151,9 @@ pub value Chars(text: String, at: Int = 0) : Iterator<Char> {
             at += 1
             return Char(b)
         }
-        let c = __decodeAt(text, at)
+        // Apart, so that a loop over text that is mostly ASCII is small
+        // enough for the compiler to look only once where the bytes are.
+        let c = __decodeWide(text, at, b)
         at += __utf8Width(b)
         return Char(c)
     }
@@ -9521,13 +10251,18 @@ pub value Bytes(internal data: List<u8>) : Add, Ord {
         var out = List<u8>()
         out.reserve(n / 2)
         var i = 0
+        // Each digit's value plus 48, and `~` for anything else: which
+        // kind of digit comes next is nothing a processor can guess.
+        let values = "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~0123456789~~~~~~~:;<=>?~~~~~~~~~~~~~~~~~~~~~~~~~~:;<=>?~~~~~~~~~~~~~~~~~~~~~~~~~"
         while i < n {
-            let high = __hexDigit(text.__byte(i))
-            let low = __hexDigit(text.__byte(i + 1))
-            if high < 0 or low < 0 {
+            let a = text.__byte(i)
+            let b = text.__byte(i + 1)
+            let high = values.__byte(a & 127) - 48
+            let low = values.__byte(b & 127) - 48
+            if (a | b) >= 128 or (high | low) >= 16 {
                 return null
             }
-            out.add(u8(high * 16 + low))
+            out.add(u8((high << 4 | low) & 255))
             i += 2
         }
         return Bytes(out)
@@ -9673,6 +10408,27 @@ pub value Bytes(internal data: List<u8>) : Add, Ord {
         var bits = 0
         var ended = false
         var i = 0
+        // Four digits at a time: a table holds each one's value plus 37,
+        // and a character past `d` for anything else, where the loop below
+        // goes on.
+        let values = "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~c~c~dYZ[\\]^_`ab~~~~~~~%&'()*+,-./0123456789:;<=>~~~~d~?@ABCDEFGHIJKLMNOPQRSTUVWX~~~~~"
+        while text.byteCount - i >= 4 {
+            let a = text.__byte(i)
+            let b = text.__byte(i + 1)
+            let c = text.__byte(i + 2)
+            let d = text.__byte(i + 3)
+            let va = values.__byte(a & 127) - 37
+            let vb = values.__byte(b & 127) - 37
+            let vc = values.__byte(c & 127) - 37
+            let vd = values.__byte(d & 127) - 37
+            if (a | b | c | d) >= 128 or (va | vb | vc | vd) >= 64 {
+                break
+            }
+            out.add(u8((va << 2 | vb >> 4) & 255))
+            out.add(u8((vb << 4 | vc >> 2) & 255))
+            out.add(u8((vc << 6 | vd) & 255))
+            i += 4
+        }
         while i < text.byteCount {
             let c = text.__byte(i)
             i += 1
@@ -9741,6 +10497,16 @@ pub value Bytes(internal data: List<u8>) : Add, Ord {
         var out = List<u8>()
         out.reserve((data.count + 2) / 3 * 4)
         var i = 0
+        while data.count - i >= 3 {
+            let b0 = Int(data[i])
+            let b1 = Int(data[i + 1])
+            let b2 = Int(data[i + 2])
+            out.add(u8(digits.__byte(b0 >> 2)))
+            out.add(u8(digits.__byte(((b0 & 3) << 4) | (b1 >> 4))))
+            out.add(u8(digits.__byte(((b1 & 15) << 2) | (b2 >> 6))))
+            out.add(u8(digits.__byte(b2 & 63)))
+            i += 3
+        }
         while i < data.count {
             let b0 = Int(data[i])
             let b1 = if i + 1 < data.count { Int(data[i + 1]) } else { 0 }
@@ -9771,14 +10537,15 @@ pub value Bytes(internal data: List<u8>) : Add, Ord {
     }
 
     // The unsigned integer of `size` bytes at `at`, little-endian unless
-    // `bigEndian`; fails past the end. Inlined: a check and one runtime
-    // read, called once per value by decoders.
+    // `bigEndian`; fails past the end. Inlined: a check and one load,
+    // called once per value by decoders.
     @Inline
     fun unsigned(at: Int, size: Int, bigEndian: Bool): Int {
         if at < 0 or at + size > data.count {
             fail("$size bytes at $at of $count bytes")
         }
-        return data.__readBytes(at, if bigEndian { -size } else { size })
+        let signed = if bigEndian { -size } else { size }
+        return data.__readBytes(at, signed)
     }
 
     pub fun readU8(at: Int): Int = unsigned(at, 1, false)
@@ -10079,7 +10846,8 @@ pub class ByteBuffer(capacity: Int = 0) {
 
     fun addInt(v: Int, size: Int, bigEndian: Bool): ByteBuffer {
         ready(size)
-        data.__addBytes(v, if bigEndian { -size } else { size })
+        let signed = if bigEndian { -size } else { size }
+        data.__addBytes(v, signed)
         return self
     }
 
@@ -10294,8 +11062,10 @@ extend String {
 
     pub fun contains(needle: String): Bool = __find(needle, 0) >= 0
 
+    @Inline
     pub fun startsWith(prefix: String): Bool = __sameBytes(self, 0, prefix)
 
+    @Inline
     pub fun endsWith(suffix: String): Bool =
         suffix.byteCount <= byteCount and __sameBytes(self, byteCount - suffix.byteCount, suffix)
 
@@ -10344,11 +11114,16 @@ extend String {
     /// `["a", "", "b"]`.
     pub fun split(separator: String): List<String> {
         require(separator.byteCount > 0, "split needs a separator that is not empty")
-        // The pieces are counted first, so the list is made once, and
-        // each piece is put in it as it is made.
+        // The list is made once: its pieces are counted first, which is
+        // quick beside making them, but for a short text, which is only
+        // gone through again when it has more than a few.
         var out = List<String>()
-        out.reserve(__count(separator) + 1)
-        out.__splitInto(self, separator)
+        out.reserve(if byteCount < 32 { 4 } else { __count(separator) + 1 })
+        let pieces = out.__splitInto(self, separator)
+        if pieces > out.count {
+            out.reserve(pieces - out.count)
+            _ = out.__splitInto(self, separator)
+        }
         return out
     }
 
@@ -10373,7 +11148,11 @@ extend String {
     /// Without whitespace at either end, at the start, or at the end.
     pub fun trim(): String {
         let start = __spaceEnd(self)
-        return if start == byteCount { "" } else { __slice(start, __spaceStart(self)) }
+        if start == byteCount {
+            return ""
+        }
+        let end = __spaceStart(self)
+        return if start == 0 and end == byteCount { self } else { __slice(start, end) }
     }
 
     pub fun trimStart(): String = __slice(__spaceEnd(self), byteCount)
@@ -10504,6 +11283,29 @@ extend String {
         if radix != 0 {
             return __toIntIn(radix)
         }
+        // A sign and up to 18 digits, which cannot overflow: most numbers.
+        let first = if byteCount > 0 { __byte(0) } else { 0 }
+        let sign = if first == 0x2D or first == 0x2B { 1 } else { 0 }
+        if byteCount - sign > 0 and byteCount - sign <= 18 {
+            var total = 0
+            var at = sign
+            while at < byteCount {
+                let d = __byte(at) - 0x30
+                if d < 0 or d > 9 {
+                    break
+                }
+                total = total * 10 + d
+                at += 1
+            }
+            if at == byteCount {
+                return if first == 0x2D { -total } else { total }
+            }
+        }
+        return __toIntAny()
+    }
+
+    // Every form of a whole number: a base of its own, `_`, 19 digits.
+    fun __toIntAny(): Int? {
         var i = 0
         let negative = byteCount > 0 and __byte(0) == 0x2D
         if byteCount > 0 and (__byte(0) == 0x2D or __byte(0) == 0x2B) {
@@ -10557,10 +11359,52 @@ extend String {
     /// an optional fraction and exponent, `_` only between digits; integer
     /// literals are accepted too. Rounds to nearest. Null for anything else.
     pub fun toFloat(): f64? {
-        let out = StringBuilder(byteCount)
+        // A sign, digits, a point and digits, 15 of them at most: the
+        // digits as a whole number and the power of ten of the fraction are
+        // both exact, so their quotient is rounded once, to the nearest.
+        let first = if byteCount > 0 { __byte(0) } else { 0 }
+        var at = if first == 0x2D or first == 0x2B { 1 } else { 0 }
+        if byteCount - at <= 16 {
+            var total = 0
+            var tens = 1.0
+            let whole = at
+            while at < byteCount {
+                let d = __byte(at) - 0x30
+                if d < 0 or d > 9 {
+                    break
+                }
+                total = total * 10 + d
+                at += 1
+            }
+            var ended = at > whole
+            if ended and at + 1 < byteCount and __byte(at) == 0x2E {
+                at += 1
+                while at < byteCount {
+                    let d = __byte(at) - 0x30
+                    if d < 0 or d > 9 {
+                        break
+                    }
+                    total = total * 10 + d
+                    tens *= 10.0
+                    at += 1
+                }
+            } else {
+                // Without a point there may be 16 digits.
+                ended = ended and at - whole <= 15
+            }
+            if ended and at == byteCount {
+                let value = f64(total) / tens
+                return if first == 0x2D { -value } else { value }
+            }
+        }
+        return __toFloatAny()
+    }
+
+    // Every form of a float: an exponent, `_`, any number of digits.
+    fun __toFloatAny(): f64? {
+        var plain = true
         var i = 0
         if byteCount > 0 and (__byte(0) == 0x2D or __byte(0) == 0x2B) {
-            out.append(__slice(0, 1))
             i = 1
         }
         // 0: digits before the point, 1: after it, 2: in the exponent.
@@ -10573,24 +11417,21 @@ extend String {
             if b >= 0x30 and b <= 0x39 {
                 digits += 1
                 previousDigit = true
-                out.appendChar(Char(b))
             } else if b == 0x5F {
                 if not previousDigit or i >= byteCount or __digit(__byte(i)) < 0 or __digit(__byte(i)) > 9 {
                     return null
                 }
+                plain = false
             } else if b == 0x2E and part == 0 and previousDigit {
                 if i >= byteCount or __digit(__byte(i)) < 0 or __digit(__byte(i)) > 9 {
                     return null
                 }
                 part = 1
                 previousDigit = false
-                out.appendChar('.')
             } else if (b | 0x20) == 0x65 and part < 2 and previousDigit {
                 part = 2
                 previousDigit = false
-                out.appendChar('e')
                 if i < byteCount and (__byte(i) == 0x2D or __byte(i) == 0x2B) {
-                    out.appendChar(Char(__byte(i)))
                     i += 1
                 }
                 if i >= byteCount {
@@ -10603,7 +11444,7 @@ extend String {
         if digits == 0 or not previousDigit {
             return null
         }
-        return __parseFloat(out.build())
+        return __parseFloat(if plain { self } else { replace("_", "") })
     }
 }
 
@@ -10620,12 +11461,19 @@ fun __digit(b: Int): Int {
 }
 
 // Whether `s` has the bytes of `part` starting at byte `at`.
+// Inlined, so that a short literal is compared a byte or a word at a time
+// where it is, with no call.
+@Inline
 fun __sameBytes(s: String, at: Int, part: String): Bool {
-    if at < 0 or at + part.byteCount > s.byteCount {
+    let n = part.byteCount
+    if at < 0 or n > s.byteCount - at {
         return false
     }
+    if n > 7 {
+        return s.__hasAt(part, at) != 0
+    }
     var i = 0
-    while i < part.byteCount {
+    while i < n {
         if s.__byte(at + i) != part.__byte(i) {
             return false
         }
@@ -10659,8 +11507,19 @@ fun __charsBack(s: String, n: Int): Int {
 // The first byte that is not whitespace, or the end.
 fun __spaceEnd(s: String): Int {
     var i = 0
-    while i < s.byteCount and __isSpace(__decodeAt(s, i)) {
-        i += __utf8Width(s.__byte(i))
+    while i < s.byteCount {
+        let b = s.__byte(i)
+        if b < 0x80 {
+            if b > 0x20 or not __isSpace(b) {
+                break
+            }
+            i += 1
+        } else {
+            if not __isSpace(__decodeWide(s, i, b)) {
+                break
+            }
+            i += __utf8Width(b)
+        }
     }
     return i
 }
@@ -10669,6 +11528,14 @@ fun __spaceEnd(s: String): Int {
 fun __spaceStart(s: String): Int {
     var i = s.byteCount
     while i > 0 {
+        let b = s.__byte(i - 1)
+        if b < 0x80 {
+            if b > 0x20 or not __isSpace(b) {
+                break
+            }
+            i -= 1
+            continue
+        }
         let before = __charBefore(s, i)
         if not __isSpace(__decodeAt(s, before)) {
             break
@@ -11634,6 +12501,7 @@ value __RegexProgram(
     ops: List<Int>,
     first: List<Int>,
     second: List<Int>,
+    packed: List<Int>,
     ascii: List<Int>,
     firsts: List<Int>,
     leaps: Bool,
@@ -11647,6 +12515,7 @@ fun __regexCodeOf(p: __RegexProgram): __RegexCode {
     code.ops = p.ops
     code.first = p.first
     code.second = p.second
+    code.packed = p.packed
     code.ascii = p.ascii
     code.firsts = p.firsts
     code.leaps = p.leaps
@@ -11665,6 +12534,9 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
     internal var ops = List<Int>()
     internal var first = List<Int>()
     internal var second = List<Int>()
+    // Each instruction and its first number in one: the instruction in the
+    // low 4 bits, 9 for a split that `runs`.
+    internal var packed = List<Int>()
 
     // Per class, whether each of the 128 ASCII characters is in it.
     internal var ascii = List<Int>()
@@ -11690,6 +12562,7 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
         var k = 0
         while k < ops.count {
             seen.add(0)
+            packed.add((if runs(k) { 9 } else { ops[k] }) | (first[k] << 4))
             k += 1
         }
         k = 0
@@ -11721,7 +12594,49 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
         for sub in looks {
             subs.add(sub.program())
         }
-        return __RegexProgram(classes, slots, names, nameGroups, ops, first, second, ascii, firsts, leaps, subs, lookWidths)
+        return __RegexProgram(classes, slots, names, nameGroups, ops, first, second, packed, ascii, firsts, leaps, subs, lookWidths)
+    }
+
+    // Whether the split at `pc` repeats a class of characters, as many as
+    // there are, and what follows cannot begin with one of them: then only
+    // where the characters end is worth going on from.
+    internal fun runs(pc: Int): Bool {
+        if ops[pc] != 3 or first[pc] != pc + 1 or pc + 2 >= ops.count {
+            return false
+        }
+        return ops[pc + 1] == 2 and ops[pc + 2] == 4 and first[pc + 2] == pc and apart(second[pc], first[pc + 1], 0)
+    }
+
+    // Whether the code at `pc` cannot read an ASCII character of class
+    // `index` first, or ends without reading one.
+    internal fun apart(pc: Int, index: Int, depth: Int): Bool {
+        if depth > 16 {
+            return false
+        }
+        let op = ops[pc]
+        if op == 5 {
+            return apart(pc + 1, index, depth + 1)
+        }
+        if op == 4 {
+            return apart(first[pc], index, depth + 1)
+        }
+        if op == 3 {
+            return apart(first[pc], index, depth + 1) and apart(second[pc], index, depth + 1)
+        }
+        if op == 0 {
+            return first[pc] >= 128 or ascii[index * 128 + first[pc]] == 0
+        }
+        if op == 2 {
+            var c = 0
+            while c < 128 {
+                if ascii[index * 128 + c] == 1 and ascii[first[pc] * 128 + c] == 1 {
+                    return false
+                }
+                c += 1
+            }
+            return true
+        }
+        return op == 6
     }
 
     // Marks the bytes the code at `pc` can read first; false when it can
@@ -11903,6 +12818,38 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
     // test of the sign.
     internal fun coded(id: Int): Int = if id == 0 { -2 } else if ends[id] == 1 { -(id * 256) - 3 } else { id * 256 }
 
+    // Reads `text` on from `start` in the state at `state` of `row`, for
+    // threads that began at `begun`, while every next state is built and no
+    // match may end in it: the place reached, its state and where its
+    // threads began. It changes nothing, so it holds both lists as they are.
+    internal fun usual(text: String, start: Int, state: Int, begun: Int): (Int, Int, Int) {
+        let n = text.byteCount
+        let row = self.row
+        let firsts = self.firsts
+        var pos = start
+        var at = state
+        var from = begun
+        while pos < n {
+            let next = row[at + text.__byte(pos)]
+            if next >= 0 {
+                at = next
+                pos += 1
+            } else if next == -2 {
+                // With nothing under way, a byte no match begins with
+                // changes nothing.
+                pos += 1
+                while pos < n and firsts[text.__byte(pos)] == 0 {
+                    pos += 1
+                }
+                from = pos
+                at = 0
+            } else {
+                break
+            }
+        }
+        return (pos, at, from)
+    }
+
     // Where a search of `text` from `start` must begin to find the first
     // match: no match begins before that place. -1 when there is none.
     // `until` is then the first place after it with no thread under way:
@@ -11921,34 +12868,29 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
         var at = 0
         var ending = false
         until = -1
-        while pos < n {
+        while true {
+            let (reached, state, begun) = usual(text, pos, at, from)
+            pos = reached
+            at = state
+            from = begun
+            if pos >= n {
+                break
+            }
             let b = text.__byte(pos)
             var next = row[at + b]
-            if next < 0 {
+            if next == -1 {
+                next = step(at / 256, b)
                 if next == -1 {
-                    next = step(at / 256, b)
-                    if next == -1 {
-                        return from
-                    }
-                }
-                if next == -2 {
-                    pos += 1
-                    while pos < n and firsts[text.__byte(pos)] == 0 {
-                        pos += 1
-                    }
-                    from = pos
-                    at = 0
-                    continue
-                }
-                if next < 0 {
-                    pos += 1
-                    at = -(next + 3)
-                    ending = true
-                    break
+                    return from
                 }
             }
-            pos += 1
-            at = next
+            // A state built now is read again from `row`.
+            if next < -2 {
+                pos += 1
+                at = -(next + 3)
+                ending = true
+                break
+            }
         }
         if not ending {
             return -1
@@ -12305,21 +13247,28 @@ class __RegexVM(code: __RegexCode, text: String) {
 
     // A search by steps, for a short stretch of text: from each place in
     // `from` to `last` in turn the code is followed one thread at a time,
-    // the preferred way first, and a place in the code is tried once for
-    // a place in the text (`tried`, numbered by `trial`). True when a
-    // match was found: `cur` then holds its marks.
+    // the preferred way first, and a choice in the code is made once for
+    // a place in the text (`tried`, numbered by `trial`): between two
+    // choices there is one way to go. True when a match was found: `cur`
+    // then holds its marks.
     internal fun steps(from: Int, last: Int, n: Int): Bool {
-        let span = last - from + 1
-        let cells = code.ops.count * span
+        let text = self.text
+        let packed = code.packed
+        let ascii = code.ascii
+        let firsts = code.firsts
+        let count = packed.count
+        let cells = count * (last - from + 1)
         while tried.count < cells {
             tried.add(0)
         }
         trial += 1
         let width = code.slots
+        // No character is read from here on.
+        let stop = if last < n { last + 1 } else { n }
         var begin = from
         while begin <= last and begin < n {
             let lead = text.__byte(begin)
-            if code.firsts[lead] == 0 or (lead >= 0x80 and lead < 0xC0) {
+            if firsts[lead] == 0 or (lead >= 0x80 and lead < 0xC0) {
                 begin += 1
                 continue
             }
@@ -12348,16 +13297,11 @@ class __RegexVM(code: __RegexCode, text: String) {
                     pos = jobs[top + 1]
                     going = true
                 }
-                let cell = pc * span + pos - from
-                if pos > last or tried[cell] == trial {
-                    going = false
-                    continue
-                }
-                tried[cell] = trial
-                let op = code.ops[pc]
-                let a = code.first[pc]
+                let word = packed[pc]
+                let op = word & 15
+                let a = word >> 4
                 if op <= 2 {
-                    if pos >= n {
+                    if pos >= stop {
                         going = false
                         continue
                     }
@@ -12372,7 +13316,7 @@ class __RegexVM(code: __RegexCode, text: String) {
                     } else if op == 1 {
                         a == 1 or c != 0x0A
                     } else if c < 128 {
-                        code.ascii[a * 128 + c] == 1
+                        ascii[a * 128 + c] == 1
                     } else {
                         code.inClass(a, c)
                     }
@@ -12382,9 +13326,34 @@ class __RegexVM(code: __RegexCode, text: String) {
                     } else {
                         going = false
                     }
+                } else if pos > last {
+                    going = false
                 } else if op == 4 {
                     pc = a
-                } else if op == 3 {
+                } else if op == 3 or op == 9 {
+                    let cell = (pos - from) * count + pc
+                    if tried[cell] == trial {
+                        going = false
+                        continue
+                    }
+                    tried[cell] = trial
+                    if op == 9 {
+                        // Every character of the class at once, and on from
+                        // the first that is not in it.
+                        let table = (packed[a] >> 4) * 128
+                        var b = 0
+                        while pos < stop {
+                            b = text.__byte(pos)
+                            if b >= 0x80 or ascii[table + b] == 0 {
+                                break
+                            }
+                            pos += 1
+                        }
+                        if pos >= stop or b < 0x80 {
+                            pc = code.second[pc]
+                            continue
+                        }
+                    }
                     if top + 2 > jobs.count {
                         jobs.add(0)
                         jobs.add(0)
@@ -12394,13 +13363,17 @@ class __RegexVM(code: __RegexCode, text: String) {
                     top += 2
                     pc = a
                 } else if op == 5 {
-                    if top + 2 > jobs.count {
-                        jobs.add(0)
-                        jobs.add(0)
+                    // With no choice left open there is no way back that
+                    // would need the mark there was.
+                    if top > 0 {
+                        if top + 2 > jobs.count {
+                            jobs.add(0)
+                            jobs.add(0)
+                        }
+                        jobs[top] = -a - 1
+                        jobs[top + 1] = cur[a]
+                        top += 2
                     }
-                    jobs[top] = -a - 1
-                    jobs[top + 1] = cur[a]
-                    top += 2
                     cur[a] = pos
                     pc += 1
                 } else if op == 7 {

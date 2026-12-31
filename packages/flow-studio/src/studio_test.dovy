@@ -1,0 +1,266 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What flows made in the editor do, what is said of their mistakes, and what
+// those who make them cannot reach.
+
+import dovyflow.{Flows, State}
+import fs
+import http
+import json
+import script.{Limits, ScriptValue}
+import sql
+import sql.{Database}
+
+// A design as the editor sends it.
+fun drawn(steps: String, timing: String = "{}"): String =
+    "{\"mode\":\"steps\",\"timing\":$timing,\"steps\":[$steps]}"
+
+fun box(name: String, kind: String, fields: Map<String, String>, more: String = ""): String =
+    "{\"name\":\"$name\",\"kind\":\"$kind\",\"fields\":${json.encode(fields)}$more}"
+
+fun scriptOnly(text: String): String = json.encode(Design("script", script = text))
+
+fun shop(): Database {
+    let db = sql.memory()
+    db.apply(
+        [sql.Migration("1.sql", "create table sold (shop text not null, amount integer not null)")],
+    ).ok() ?? fail("no table")
+    for (s, n) in [("Paris", 30), ("Paris", 12), ("Lyon", 5)] {
+        db.execute(
+            "insert into sold (shop, amount) values (?, ?)",
+            [sql.SqlValue.Text(s), sql.SqlValue.Integer(n)],
+        ).ok() ?? fail("no row")
+    }
+    return db
+}
+
+fun tools(base: String = "https://shop.example.com/api"): Studio = studioOf(
+    services = [
+        Service(
+            "shop",
+            base,
+            ["Authorization": "Bearer hidden"],
+            methods = ["GET", "POST"],
+            limit = 5s,
+        ),
+    ],
+    databases = [Store("sales") { Ok(shop()) }],
+    tasks = [
+        task(
+            "greet",
+            [Field("who"), Field("times", kind = "number", required = false)],
+            about = "Says hello",
+        ) { run, form ->
+            run.log("greeting")
+            Ok("hello ${form["who"] ?? ""}${form["times"] ?? ""}")
+        },
+    ],
+    runners = [Runner("sh", ["sh", "-c"])],
+    limits = Limits(time = 600ms, output = 65536),
+)
+
+fun problems(source: String): String =
+    (tools().check("f", json.decode<Design>(source).ok() ?? fail("no design"))).problems.map({ "${it.step}/${it.field}${if it.line == 0 { "" } else { ":${it.line}" }}: ${it.message}" }).join("\n")
+
+// Save it, run it once, and give each step with its state and its result.
+fun ran(studio: Studio, source: String, input: String = "null"): Result<Map<String, String>> {
+    let flows = Flows(sql.memory(), [], poll = 1ms, maker = studio.maker())
+    let d = json.decode<Design>(source)?
+    let seen = studio.check("f", d)
+    assert seen.problems.isEmpty, "${seen.problems}"
+    let v = flows.save("f", source, if d.mode == "script" { json.encode(seen.steps) } else { "" })?
+    let id = flows.tryOut("f", v, input)?
+    // A run that asks a person goes no further.
+    for _ in 1..200 {
+        _ = flows.finish(id, 1200ms)?
+        if (flows.steps(id)?).all({ it.state.isOver or it.state == State.Asking }) {
+            break
+        }
+    }
+    var out: Map<String, String> = Map()
+    for s in flows.steps(id)? {
+        out[if s.item < 0 { s.step } else { "${s.step}[${s.item}]" }] = "${s.state} ${s.result ?? s.error}"
+    }
+    for l in flows.lines(id)? {
+        out["log ${l.step}"] = l.line
+    }
+    return Ok(out)
+}
+
+test "boxes: a query, a task for each row, a condition, a script, a question" {
+    let steps = [
+        box("shops", "query", ["database": "sales", "statement": "select shop, sum(amount) as total from sold where amount > {{ input.least }} group by shop order by shop"]),
+        box("greet_all", "task:greet", ["who": "{{ item.shop }}, {{ item.total * 2 }}"], ",\"each\":\"shops\""),
+        box("best", "script", ["script": "var top = 0\nfor s in shops {\n    top = max(top, s.total)\n}\nprint(\"top \$top\")\nreturn [\"top\": top, \"n\": greet_all.count]"], ",\"after\":[\"shops\",\"greet_all\"]"),
+        box("small", "task:greet", ["who": "nobody"], ",\"after\":[\"best\"],\"onlyIf\":\"best.top < 10\""),
+        box("ok", "ask", ["question": "Send {{ best.top }}?"], ",\"after\":[\"best\"]"),
+    ].join(",")
+    let got = ran(tools(), drawn(steps), "{\"least\": 4}")?
+    assert got["shops"] == "Succeeded [{\"shop\":\"Lyon\",\"total\":5},{\"shop\":\"Paris\",\"total\":42}]"
+    assert got["greet_all"] == "Succeeded [\"hello Lyon, 10\",\"hello Paris, 84\"]"
+    assert got["best"] == "Succeeded {\"top\":42,\"n\":2}"
+    assert got["log best"] == "top 42"
+    assert got["small"] == "Skipped "
+    assert got["ok"] == "Asking \"Send 42?\""
+}
+
+test "a value is never a part of a statement, a path or a document" {
+    let hard = "x' or '1'='1"
+    let one = ran(tools(), drawn(box("a", "query", ["database": "sales", "statement": "select count(*) as n from sold where shop = {{ input }}"])), json.encode<String>(hard))?
+    assert one["a"] == "Succeeded [{\"n\":0}]"
+    let vars: Map<String, ScriptValue> = ["input": ScriptValue.text("../x?a=1&b \"q\"")]
+    let sums = tools().sums
+    assert filled(sums, "/orders/{{ input }}", vars, Into.Path)? == "/orders/..%2Fx%3Fa%3D1%26b%20%22q%22"
+    assert filled(sums, "{\"a\": {{ input }}, \"b\": \"<{{ input }}>\"}", vars, Into.Json)? == "{\"a\": \"../x?a=1&b \\\"q\\\"\", \"b\": \"<../x?a=1&b \\\"q\\\">\"}"
+    assert filled(sums, "{{ input }}!", vars, Into.Text)? == "../x?a=1&b \"q\"!"
+}
+
+test "a service is called with its secret, and nothing else of the network" {
+    let router = http.Router()
+        .get("/api/orders") { r -> http.Response.jsonText("{\"total\": 7, \"auth\": \"${r.header("Authorization") ?? ""}\"}") }
+        .post("/api/orders") { r -> http.Response.jsonText("{\"got\": ${r.bodyText().ok() ?? "null"}}") }
+        .get("/api/away") { _ -> http.Response.redirect("http://127.0.0.1:1/secret", 302) }
+        .get("/api/bad") { _ -> http.Response.text("no stock", 500) }
+        .get("/secret") { _ -> http.Response.text("leak") }
+    let server = http.Server(host = "127.0.0.1", port = 0, workers = 4).bind()?
+    // One for each call that is let through.
+    let serving = async { server.serve(router, connections = 4) }
+    let port = server.port
+    let studio = tools("http://127.0.0.1:$port/api")
+    let steps = [
+        box("orders", "service", ["service": "shop", "method": "GET", "path": "/orders?day={{ at }}"]),
+        box("send", "service", ["service": "shop", "method": "POST", "path": "/orders", "body": "{\"sum\": {{ orders.total + 1 }}}"], ",\"after\":[\"orders\"]"),
+        box("away", "service", ["service": "shop", "method": "GET", "path": "/away"], ",\"attempts\":1"),
+        box("bad", "service", ["service": "shop", "method": "GET", "path": "/bad"], ",\"attempts\":1"),
+        box("up", "service", ["service": "shop", "method": "GET", "path": "/{{ input }}"], ",\"attempts\":1"),
+    ].join(",")
+    let got = ran(studio, drawn(steps), "\"../secret\"")?
+    assert (await serving).ok() != null
+    assert got["orders"] == "Succeeded {\"total\":7,\"auth\":\"Bearer hidden\"}"
+    assert got["send"] == "Succeeded {\"got\":{\"sum\":8}}"
+    assert (got["away"] ?? "").startsWith("Failed `shop` answered 302")
+    assert got["bad"] == "Failed `shop` answered 500 to GET /bad: no stock"
+    assert not (got["up"] ?? "").contains("leak")
+}
+
+test "paths that would leave the service are refused" {
+    for p in ["orders", "//evil.com/x", "/../secret", "/a/%2e%2E/b", "/a/..%2fb", "/a b", "/a\\..\\b", "/a\r\nHost: x", "/a#b", "/./x"] {
+        assert pathProblem(p) != "", p
+    }
+    for p in ["/", "/orders", "/orders?from=a..b&to=//x", "/a.b/..c", "/%C3%A9"] {
+        assert pathProblem(p) == "", p
+    }
+}
+
+test "a script makes a step for each shop" {
+    let text = """
+        import flow
+
+        const SHOPS: List<String> = ["paris", "lyon", "nice"]
+
+        let total = flow.step("total", "add")
+        for shop in SHOPS {
+            let sales = flow.step("sales_\$shop", "fetch").with(shop).tries(5)
+            total.after(sales)
+        }
+        let list = flow.step("list", "names")
+        flow.step("greet", "greet").each(list)
+        flow.ask("ok", "Send {{ total }}?").after(total).by("boss")
+
+        fun fetch(shop: String): Any {
+            print("reading \$shop")
+            return flow.query("sales", "select count(*) as n from sold where lower(shop) = ?", [shop])[0].n
+        }
+
+        fun add(): Any {
+            var sum = 0
+            for shop in SHOPS {
+                sum += flow.result("sales_\$shop")
+            }
+            return sum
+        }
+
+        fun names(): Any = ["Ada", "Bob"]
+
+        fun greet(who: String): Any = flow.task("greet", ["who": who])
+        """
+    let seen = tools().check("f", Design("script", script = text))
+    assert seen.problems.isEmpty, "${seen.problems}"
+    assert seen.steps.map({ it.name }) == ["sales_paris", "sales_lyon", "sales_nice", "list", "greet", "total", "ok"]
+    let got = ran(tools(), scriptOnly(text))?
+    assert got["sales_paris"] == "Succeeded 2"
+    assert got["total"] == "Succeeded 3"
+    assert got["greet"] == "Succeeded [\"hello Ada\",\"hello Bob\"]"
+    assert got["ok"] == "Asking \"Send 3?\""
+    assert got["log sales_lyon"] == "reading lyon"
+}
+
+test "a script reaches nothing but what the program gives" {
+    let tries: Map<String, String> = [
+        "import fs\nflow.step(\"a\", \"go\")\nfun go(): Any = fs.read(\"/etc/passwd\")": "fs",
+        "import http\nfun go(): Any = 1": "http",
+        "import os\nfun go(): Any = 1": "os",
+        "import flow\nflow.get(\"shop\", \"/x\")": "only in a function that a step runs",
+        "import flow\nwhile true {\n}": "time",
+        "import flow\nfor i in 0..<501 {\n    flow.step(\"s\$i\", \"go\")\n}\nfun go(): Any = 1": "at most 500",
+    ]
+    for (text, why) in tries {
+        let p = problems(scriptOnly(text))
+        assert p.contains(why), "$text gives $p"
+    }
+    // While a step runs.
+    fun one(body: String): String {
+        let text = "import flow\nflow.step(\"a\", \"go\").tries(1)\nfun go(): Any {\n$body\n}"
+        return (ran(tools(), scriptOnly(text)).ok() ?? fail("it did not run"))["a"] ?? ""
+    }
+    assert one("return flow.get(\"other\", \"/\")").contains("no service `other`; there is shop")
+    assert one("return flow.get(\"shop\", \"//evil.com\")").contains("begins with one")
+    assert one("return flow.send(\"shop\", \"DELETE\", \"/x\", null)").contains("takes GET, POST")
+    assert one("flow.step(\"b\", \"go\")\nreturn 1").contains("made at the top of the script")
+    assert one("return flow.result(\"nothing\")").contains("no result of `nothing`")
+    assert one("while true {\n}").contains("Failed")
+    assert one("var l: List<Int> = []\nwhile true {\n    l.add(1)\n}").contains("Failed")
+}
+
+test "a program typed in the editor reads its values as JSON" {
+    let steps = [
+        box("list", "script", ["script": "return [3, 4]"]),
+        box("each", "run:sh", ["text": "read line\necho \"\$line\" | sed 's/.*\"item\":\\([0-9]\\).*/\\1/'"], ",\"each\":\"list\""),
+        box("bad", "run:sh", ["text": "echo oops >&2; exit 3"], ",\"attempts\":1"),
+    ].join(",")
+    let got = ran(tools(), drawn(steps))?
+    assert got["each"] == "Succeeded [3,4]"
+    assert (got["bad"] ?? "").contains("status 3: oops")
+}
+
+test "mistakes are named where they are" {
+    let steps = [
+        box("a", "service", ["service": "shop", "method": "DELETE", "path": "orders", "body": "{\"x\": }"]),
+        box("b", "query", ["database": "sales", "statement": "select\n'{{ c }}'"], ",\"after\":[\"a\"]"),
+        box("c", "task:greet", ["times": "many"], ",\"attempts\":0"),
+        box("let", "ask", ["question": "{{ }} {{ a.b"]),
+        box("A", "script", ["script": "let x = 1\nreturn x + \"a\" +"]),
+        box("d", "nothing", Map<String, String>()),
+        box("e", "task:gone", Map<String, String>(), ",\"after\":[\"f\"]"),
+        box("r", "run:sh", ["text": "echo {{ input }}"]),
+    ].join(",")
+    let p = problems(drawn(steps, "{\"mode\":\"cron\",\"cron\":\"61 * * * *\"}"))
+    for want in ["/cron: ", "a/method: `shop` takes GET, POST", "a/path: a path begins with `/`", "a/body: this is not JSON", "b/statement:2: to use `c` here, pull a line from it", "b/statement:2: take the quotes", "c/who: fill in the who", "c/times: `many` is not a number", "c/attempts: from 1 to 100", "let/name: `let` has another meaning", "let/question:1: `{{` has no `}}`", "A/name: another step is named `A`", "A/script:2: ", "d/kind: `nothing` is no kind", "e/kind: this program has no task `gone`", "e/after: it waits for `f`", "r/text: it reads"] {
+        assert p.contains(want), "$want is not in\n$p"
+    }
+    let round = problems(drawn("${box("a", "ask", ["question": "?"], ",\"after\":[\"b\"]")},${box("b", "ask", ["question": "?"], ",\"after\":[\"a\"]")}"))
+    assert round.contains("go round in a circle")
+    assert problems(drawn("")).contains("drag a first step")
+    assert problems(scriptOnly("import flow\nlet a = flow.step(\"a\", \"gone\")\n")).contains("a/script:2: `a` runs `gone`")
+    assert problems(scriptOnly("import flow\nflow.step(\"a\", \"go\")\nfun go(x: Int): Any = x")).contains("gives none")
+    assert problems(scriptOnly("import flow\n\nlet n = 1 / 0\n")).contains("/script:3: ")
+}
+
+test "the script of the guide" {
+    let guide = fs.readText("../flow/docs/studio.md")?
+    let text = "import flow\n${guide.split("```dovy\nimport flow\n")[1].split("```")[0]}"
+    let seen = tools().check("f", Design("script", script = text))
+    assert seen.problems.isEmpty, "${seen.problems}"
+    assert seen.steps.map({ it.name }) == ["paris", "lyon", "nice", "total"]
+}

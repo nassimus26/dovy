@@ -125,6 +125,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
 <li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
@@ -210,6 +211,11 @@
 <p>Nothing the callee runs can reach <code>xs</code>, so the list keeps the element until the call returns, and a callee that keeps or returns what it was given counts it then, as with any parameter.</p>
 <p><code>s.chars()</code> is a value, not an object: the cursor of <code>for c in s.chars()</code> lives in the function's own variables, and a one-byte character takes the short way.</p>
 <p>Appending two million list elements to a <code>StringBuilder</code> and walking the ten million characters built went from 3.9 to 2.7 times the instructions of C's <code>memcpy</code> and byte loop.</p>
+</details></li>
+<li><strong>Lambdas lent to a call.</strong> <code>totals.update(key) { n -&gt; (n ?? 0) + item.price }</code> makes a function value at each turn of a loop.<details class="more"><summary>Read more</summary>
+<p>When the function called only calls that parameter, or gives it to functions that only call it, nothing refers to the value once the call returns: what the lambda captured then lies in the frame of the function that wrote it, up to 256 bytes, with no block allocated.</p>
+<p>A captured variable that nothing reassigns is not counted for it either, since the frame, the caller or the list of the loop holds it until then.</p>
+<p>A function that stores the parameter, returns it, runs it in a task or passes it to a method that a subclass or a trait may replace gets a block, as before; so does a lambda followed by an argument that is not a lambda.</p>
 </details></li>
 <li><strong>Rows lent.</strong> In <code>grid[i][j]</code> and <code>grid[i].count</code> the row <code>grid[i]</code> is read only to read from it at once: when the index <code>j</code> only computes (variables, literals, arithmetic), nothing can run between the two readings, so the row is not counted. A grid kept as a list of lists is read at the cost of its two index checks.</li>
 </ul>
@@ -537,10 +543,13 @@ fun first(trees: List&lt;Tree&gt;): Tree = trees[0]</code></pre></div>
 </details></li>
 <li><strong>Exchanging two elements</strong> (<code>xs.swap(i, j)</code>) counts neither.</li>
 <li><strong>Keeping what is lent needs a count.</strong> A function that must keep an argument cannot be <code>@NoCount</code>; the caller makes the object where it is kept, or calls a function that is not marked.</li>
-<li><strong>Reading needs none.</strong> An argument is lent to a call.<details class="more"><summary>Read more</summary>
+<li><strong>Reading needs none.</strong> An argument is lent to a call, and so is what is read from a <code>let</code> field of a local that is not reassigned, <code>job</code> in <code>job.step.run()</code>.<details class="more"><summary>Read more</summary>
 <p>A local that is only given what is lent borrows it, a <code>var</code> that walks a list or a tree included, as long as what it was read from cannot be replaced meanwhile: the way there starts at a parameter that is not reassigned, and goes through <code>let</code> fields, and through <code>var</code> fields that neither the function nor anything it calls assigns.</p>
+<p>A call through <code>any Trait</code> or an <code>open</code> class is taken for a call of every implementation in the program; one through a function value may assign any field.</p>
+<p>The function's own assignment of such a field does no harm before the local has a value, or once nothing reads the local again: a walk that ends by linking a new node counts none of those it passed.</p>
 <p>A <code>var</code> field of a <code>shared class</code> is always counted, since another fiber may assign it.</p>
 </details></li>
+<li><strong>An element of a list</strong> compared with null or as a text needs none, <code>slots[i] == null</code> and <code>names[i] == name</code>, when the list is a local, a field or an element itself and the index only computes: <code>run/elements_compared_in_place.dovy</code>.</li>
 <li><strong>A <code>weak</code> field</strong> is read as a counted reference, which keeps the object while it is used.<details class="more"><summary>Read more</summary>
 <p>Two reads need none, when the object is of a class that is not <code>shared</code>, so that no other fiber can let go of it: a comparison with null (<code>n.up == null</code>), and one field read through it (<code>n.up?.v</code>) whose value holds no reference.</p>
 <p>So does a method called on it, by the rule below.</p>

@@ -1,0 +1,49 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Whole programs that `bench/compare.py` runs beside the benchmarks of
+# manifest.toml, which are also the gates of chapter 27.9. These are for the
+# comparison of languages only. The keys are the same, and one is new:
+# `steps`, true for a program that prints the time of each of its steps on
+# the error output, as a name and microseconds. The report shows them.
+
+[[bench]]
+name = "parcels"
+suite = "apps"
+dir = "apps/parcels"
+size = 200000
+quick_size = 1000
+steps = true
+precision = { float = "none", relative = 0.0 }
+
+[[bench]]
+name = "richards"
+suite = "apps"
+dir = "apps/richards"
+size = 2000
+quick_size = 10
+precision = { float = "none", relative = 0.0 }
+
+[[bench]]
+name = "deltablue"
+suite = "apps"
+dir = "apps/deltablue"
+size = 30000
+quick_size = 100
+precision = { float = "none", relative = 0.0 }
+
+[[bench]]
+name = "havlak"
+suite = "apps"
+dir = "apps/havlak"
+size = 2000
+quick_size = 5
+precision = { float = "none", relative = 0.0 }
+
+[[bench]]
+name = "cd"
+suite = "apps"
+dir = "apps/cd"
+size = 20
+quick_size = 1
+precision = { float = "none", relative = 0.0 }

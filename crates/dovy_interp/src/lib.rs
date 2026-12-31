@@ -231,6 +231,13 @@ const MAX_FRAMES: usize = 64;
 const ERR_SITES: usize = 16;
 const THRESHOLD: usize = 10_000;
 
+/// How many candidates start the next collection, after one that started at
+/// `limit` looked at `marked` blocks and freed `freed` of them: as in the
+/// runtime (`cycles.rs`).
+fn next_limit(limit: usize, marked: usize, freed: usize) -> usize {
+    if freed >= marked / 8 { THRESHOLD } else { (2 * limit).min(marked - freed).max(THRESHOLD) }
+}
+
 // The count word of a block, as the runtime lays it out.
 const STRONG: u64 = 0xFFFF_FFFF;
 const WEAK_ONE: u64 = 1 << 32;
@@ -669,6 +676,10 @@ impl<'p> Machine<'p> {
         if len == 0 {
             return Ok(Vec::new());
         }
+        // An odd word holds the bytes itself, above its lowest one (2.3).
+        if ptr & 1 == 1 {
+            return Ok(ptr.to_le_bytes()[1..].iter().copied().take(len).collect());
+        }
         Ok(self.bytes(ptr, len)?.to_vec())
     }
 
@@ -933,8 +944,9 @@ impl<'p> Machine<'p> {
                 self.weak_release(b)?;
             }
         }
+        let mut marked = 0;
         for &c in &candidates {
-            self.mark_gray(c)?;
+            marked += self.mark_gray(c)?;
         }
         for &c in &candidates {
             self.scan(c)?;
@@ -974,7 +986,10 @@ impl<'p> Machine<'p> {
                 self.weak_release(b)?;
             }
         }
-        self.cycles.limit = if self.cycles.waiting { THRESHOLD.max(2 * self.cycles.roots.len()) } else { THRESHOLD };
+        self.cycles.limit = next_limit(self.cycles.limit, marked, white.len());
+        if self.cycles.waiting {
+            self.cycles.limit = self.cycles.limit.max(2 * self.cycles.roots.len());
+        }
         let nanos = begun.elapsed().as_nanos() as u64;
         self.counted.cycle_runs += 1;
         self.counted.cycles_examined += candidates.len() as u64;
@@ -1010,20 +1025,22 @@ impl<'p> Machine<'p> {
         Ok(found)
     }
 
-    fn mark_gray(&mut self, root: u64) -> Result<(), Raise> {
+    fn mark_gray(&mut self, root: u64) -> Result<usize, Raise> {
+        let mut marked = 0;
         let mut stack = vec![root];
         while let Some(b) = stack.pop() {
             if self.color(b)? == GRAY {
                 continue;
             }
             self.set_color(b, GRAY)?;
+            marked += 1;
             let kids = self.children(b)?;
             for &k in &kids {
                 self.adjust(k, -1)?;
             }
             stack.extend(kids);
         }
-        Ok(())
+        Ok(marked)
     }
 
     fn scan(&mut self, root: u64) -> Result<(), Raise> {
@@ -1724,8 +1741,8 @@ impl<'p> Machine<'p> {
                         if (s as i64) >= 0 || size == 0 {
                             continue;
                         }
-                        let bits = (s >> 32) & 0x7fff_ffff;
-                        let mut i = (bits >> 11 | bits << 20) & 0x7fff_ffff & (size - 1);
+                        let bits = (s >> 33) & 0x3fff_ffff;
+                        let mut i = (bits * size) >> 30;
                         for _ in 0..size {
                             if self.load(table + 32 + 8 * i, MTy::I64)? == 0 {
                                 self.store(table + 32 + 8 * i, MTy::I64, s)?;
@@ -1741,22 +1758,41 @@ impl<'p> Machine<'p> {
                 let (hay, needle) = (self.str_bytes(arg(0)?)?, self.str_bytes(arg(1)?)?);
                 Some(pieces(&hay, &needle).len() as u64 - 1)
             }
+            R::StrHasAt => {
+                let (s, part) = (self.str_bytes(arg(0)?)?, self.str_bytes(arg(1)?)?);
+                let from = usize::try_from(arg(2)? as i64).ok();
+                Some(u64::from(from.and_then(|at| s.get(at..)).is_some_and(|s| s.starts_with(&part))))
+            }
+            R::StrJoin => {
+                let (block, between) = (arg(1)?, self.str_bytes(arg(2)?)?);
+                let n = if block == 0 { 0 } else { self.load(block + 16, MTy::I64)? };
+                let mut text = Vec::new();
+                for i in 0..n {
+                    if i > 0 {
+                        text.extend_from_slice(&between);
+                    }
+                    text.extend_from_slice(&self.str_bytes(block + 32 + 16 * i)?);
+                }
+                self.new_str(arg(0)?, &text)?;
+                None
+            }
             R::SplitInto => {
                 let block = arg(0)?;
                 let (hay, needle) = (self.str_bytes(arg(1)?)?, self.str_bytes(arg(2)?)?);
+                let mut found = 0;
                 if block != 0 {
                     let mut n = self.load(block + 16, MTy::I64)?;
                     let room = self.load(block + 24, MTy::I64)?;
                     for (a, b) in pieces(&hay, &needle) {
-                        if n >= room {
-                            return fault("split into a list without room".to_string());
+                        if found == n && n < room {
+                            self.new_str(block + 32 + 16 * n, &hay[a..b])?;
+                            n += 1;
                         }
-                        self.new_str(block + 32 + 16 * n, &hay[a..b])?;
-                        n += 1;
+                        found += 1;
                     }
                     self.store(block + 16, MTy::I64, n)?;
                 }
-                None
+                Some(found)
             }
             R::OrderStrs => {
                 let (order, keys) = (arg(0)?, arg(1)?);
@@ -1839,6 +1875,22 @@ impl<'p> Machine<'p> {
                 }
                 None
             }
+            R::AppendText => {
+                let (slot, from, until) = (arg(0)?, arg(2)?, arg(3)?);
+                let bytes = self.str_bytes(arg(1)?)?;
+                let part = bytes.get(from as usize..until as usize).map(<[u8]>::to_vec);
+                let Some(part) = part else { return fault("a part beyond its text".to_string()) };
+                self.list_reserve(slot, 1 << 63 | 1, part.len() as u64, 0, 0)?;
+                let out = self.load(slot, MTy::Ptr)?;
+                if out != 0 {
+                    let len = self.load(out + 16, MTy::I64)?;
+                    for (k, b) in part.iter().enumerate() {
+                        self.store(out + 32 + len + k as u64, MTy::I8, u64::from(*b))?;
+                    }
+                    self.store(out + 16, MTy::I64, len + part.len() as u64)?;
+                }
+                None
+            }
             R::CompareBytes => {
                 let mut sides = Vec::new();
                 for i in 0..2 {
@@ -1900,6 +1952,32 @@ impl<'p> Machine<'p> {
                 }
                 None
             }
+            R::QuoteBytes => {
+                let n = arg(2)? as usize;
+                let from = if n > 0 { self.bytes(arg(1)?, n)?.to_vec() } else { Vec::new() };
+                let plain = from.iter().take_while(|b| **b >= b' ' && **b != b'"' && **b != b'\\').count();
+                let mut text = vec![b'"'];
+                text.extend_from_slice(&from[..plain]);
+                if plain == n {
+                    text.push(b'"');
+                }
+                self.bytes_mut(arg(0)?, text.len())?.copy_from_slice(&text);
+                Some(text.len() as u64)
+            }
+            R::IntBytes => {
+                let text = (arg(1)? as i64).to_string();
+                self.bytes_mut(arg(0)?, text.len())?.copy_from_slice(text.as_bytes());
+                Some(text.len() as u64)
+            }
+            R::TurnBytes => {
+                let (n, by) = (arg(1)? as usize, arg(2)? as i64);
+                if n > 0 {
+                    let bytes = self.bytes_mut(arg(0)?, n)?;
+                    let k = by.unsigned_abs() as usize;
+                    if by < 0 { bytes.rotate_left(k) } else { bytes.rotate_right(k) }
+                }
+                None
+            }
             R::StrCount => Some(self.str_bytes(arg(0)?)?.iter().filter(|b| (**b as i8) >= -0x40).count() as u64),
             R::Alloc => Some(self.block(arg(0)?.max(1) as usize, Kind::Heap)),
             R::RemF64 => Some((f64::from_bits(arg(0)?) % f64::from_bits(arg(1)?)).to_bits()),
@@ -1914,16 +1992,18 @@ impl<'p> Machine<'p> {
                 self.release(arg(0)?)?;
                 None
             }
+            // It frees a block when its drop function returns.
+            R::FreeEarly => None,
             R::RetainStr => {
                 let p = arg(0)?;
-                if p != 0 {
+                if p != 0 && p & 1 == 0 {
                     self.retain(p - 16)?;
                 }
                 None
             }
             R::ReleaseStr => {
                 let p = arg(0)?;
-                if p != 0 {
+                if p != 0 && p & 1 == 0 {
                     self.release(p - 16)?;
                 }
                 None
@@ -2087,6 +2167,9 @@ impl<'p> Machine<'p> {
             }
             R::Fs => {
                 let (out, op) = (arg(0)?, arg(1)? as i64);
+                // `LENT`, 8 among the flags: `b` names bytes of a list.
+                let lent = (op / 1000) & 8 != 0;
+                let op = if lent { op - 8000 } else { op };
                 if (60..80).contains(&op) {
                     return unsupported("cryptography");
                 }
@@ -2109,7 +2192,20 @@ impl<'p> Machine<'p> {
                     return unsupported("sockets");
                 }
                 let a = String::from_utf8_lossy(&self.str_bytes(arg(2)?)?).into_owned();
-                let b = self.str_bytes(arg(3)?)?;
+                let mut b = self.str_bytes(arg(3)?)?;
+                if lent {
+                    let words: Vec<u64> =
+                        String::from_utf8_lossy(&b).split(' ').map(|w| w.parse().unwrap_or(0)).collect();
+                    let mut bytes = Vec::new();
+                    if let [block, from, until] = words[..]
+                        && block != 0
+                    {
+                        for at in from..until {
+                            bytes.push(self.load(block + 32 + at, MTy::I8)? as u8);
+                        }
+                    }
+                    b = bytes;
+                }
                 // Standard output and error, written without a line's end
                 // (`term`), in order with `print`.
                 let fd = a.split(' ').next().unwrap_or("");

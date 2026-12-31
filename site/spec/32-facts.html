@@ -125,6 +125,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
 <li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
@@ -640,7 +641,7 @@ operation(0)                     // fails in `half`: requires `x &gt; 0`, x is 0
 }</code></pre></div>
 <details class="deep"><summary>Read more</summary>
 <ul>
-<li><strong>Bounds.</strong> <code>xs[i]</code> with <code>0 &lt;= i and i &lt; xs.count</code> proved has no check, in dev builds too.</li>
+<li><strong>Bounds.</strong> <code>xs[i]</code> with <code>0 &lt;= i and i &lt; xs.count</code> proved has no check, in dev builds too. So have <code>Simd.load(xs, i)</code> and <code>xs.store(i, v)</code> with <code>N</code> lanes, for <code>0 &lt;= i and i + N &lt;= xs.count</code>.</li>
 <li><strong>Conversions.</strong> <code>u16(port)</code> on a <code>Port</code> has no check. <code>u8(port)</code> keeps its check, and the listing says why: a port can be up to 65535.</li>
 <li><strong>Division and remainder.</strong> No zero test where <code>b != 0</code> is a fact.</li>
 <li><strong>Overflow.</strong> <code>a + b</code> has no check where the facts bound the sum inside the type.</li>

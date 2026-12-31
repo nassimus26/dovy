@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Nassim MOUALEK
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-# Jobs, sessions and counters in one database (db/docs/jobs.md).
+# Jobs, sessions and counters in one database (packages/flow/docs/jobs.md).
 [package]
 name = "shop_jobs"
 version = "1.0.0"
@@ -10,5 +10,5 @@ edition = "2027"
 [dependencies]
 dovydb = { path = "../../core" }
 dovydb_sql = { path = "../../sql" }
-dovydb_jobs = { path = "../../jobs" }
-jobs = { path = "../../../packages/jobs" }
+dovydb_flow = { path = "../../flow" }
+dovyflow = { path = "../../../packages/flow" }

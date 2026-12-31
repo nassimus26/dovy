@@ -178,14 +178,16 @@ internal class Wire(internal tcp: TcpStream) {
     // client has gone.
     internal fun fill(count: Int): Bool {
         while buffer.count - at < count {
+            // More at once for a long message.
+            let size = min(max(count - (buffer.count - at), 65536), 262144)
             let s = secure
             let got = if s != null {
-                match s.read(65536) {
+                match s.read(size) {
                     Ok(b) -> b
                     Err(_) -> return false
                 }
             } else {
-                match tcp.read(65536) {
+                match tcp.read(size) {
                     Ok(b) -> b
                     Err(_) -> return false
                 }
@@ -216,6 +218,9 @@ internal class Wire(internal tcp: TcpStream) {
         return body
     }
 
+    // Whether some of the client's next message is here already.
+    internal get hasMore: Bool = buffer.count > at
+
     // The next message's type and body, or null when the client has gone.
     internal fun message(): (Int, Bytes)? {
         if not fill(5) {
@@ -245,6 +250,57 @@ internal class Wire(internal tcp: TcpStream) {
         out.addBytes(b)
     }
 
+    // The rows of `rs` that came as they are stored, as `dataRow` sends
+    // others: each value is written from where it lies.
+    internal fun sendStored(rs: ResultSet, types: List<ColumnType>, formats: List<Int>) {
+        let stored = rs.stored ?? return
+        let width = rs.columns.count
+        // What each column is sent as in the binary format, null as text.
+        var binary = List<ColumnType?>()
+        for c in 0..<width {
+            binary.add(if formatOf(formats, c) == 1 and c < types.count { types[c] } else { null })
+        }
+        let row = stored.values()
+        for i in 0..<stored.count {
+            row.of(i)
+            out.add(u8(68))
+            let start = out.count
+            out.addU32(0)
+            out.addU16(width, true)
+            for c in 0..<width {
+                let kind = row.next()
+                let sent = binary[c]
+                if sent != null and kind != StoredKind.Null {
+                    value(StoredKind.Other, row, datumOf(kind, row), sent)
+                } else {
+                    value(kind, row, row.other, null)
+                }
+            }
+            out.writeU32(start, out.count - start, true)
+        }
+    }
+
+    // One value of a row: its length and its text, or its binary form as `sent`.
+    fun value(kind: StoredKind, row: StoredValues, other: Datum, sent: ColumnType?) {
+        match kind {
+            StoredKind.Null  -> out.addU32(0xFFFFFFFF, true)
+            StoredKind.Whole -> short("${row.number}")
+            StoredKind.True  -> short("t")
+            StoredKind.False -> short("f")
+            StoredKind.Real  -> short(floatText(__f64FromBits(row.number)))
+            StoredKind.Text  -> {
+                out.addU32(row.until - row.from, true)
+                row.textTo(out)
+            }
+            StoredKind.Other -> datum(out, other, sent)
+        }
+    }
+
+    fun short(text: String) {
+        out.addU32(text.byteCount, true)
+        out.addText(text)
+    }
+
     // Write what is buffered; false when the client has gone.
     internal fun flush(): Bool {
         if out.count == 0 {
@@ -256,7 +312,7 @@ internal class Wire(internal tcp: TcpStream) {
         if s != null {
             return s.write(b).ok() != null
         }
-        return tcp.write(b).ok() != null
+        return tcp.__answer(b.toList(), 0, b.count).ok() != null
     }
 }
 
@@ -337,9 +393,37 @@ internal fun typeOfOid(oid: Int): ColumnType? {
     return null
 }
 
+// The longest text kept with what was made of it, and how many a client has.
+const PARSED_BYTES: Int = 4000
+const PARSED: Int = 256
+
 // A statement prepared by `Parse`: null for an empty query.
 internal class Prepared(internal statement: Statement?, internal given: List<ColumnType?>, internal text: String = "", internal canned: Bool = false) {
     internal var described: Description? = null
+    // Which catalog, and whose, it was made from (`Session.standsAt`).
+    internal var mark: (Int, String)? = null
+    internal let ready = readyHere()
+    // Set when it is a `deallocate` or a `discard`.
+    internal var drops: DropCommand? = null
+    // Its row description as sent last, and the formats it was asked in.
+    var shape: (List<Int>, Bytes)? = null
+
+    internal fun rowShape(d: Description, formats: List<Int>): Bytes {
+        let known = shape
+        if known != null and known.0 == formats {
+            return known.1
+        }
+        let made = rowDescription(d.columns, d.types, formats)
+        shape = (formats, made)
+        return made
+    }
+}
+
+// The rows of a page go to the client as they are stored.
+fun readyHere(): Ready {
+    let r = Ready()
+    r.takesStored = true
+    return r
 }
 
 // A statement bound to its parameters by `Bind`.
@@ -359,7 +443,7 @@ internal fun withParams(text: String, params: List<Datum>): String {
             Datum.Null -> "null"
             Datum.B(v) -> if v { "true" } else { "false" }
             Datum.I(v) -> "'$v'"
-            Datum.F(v) -> "'$v'"
+            Datum.F(v) -> "'${floatText(v)}'"
             Datum.S(v) -> "'${v.replace("'", "''")}'"
             Datum.P(v) -> "'${packedText(v).replace("'", "''")}'"
         }
@@ -421,7 +505,7 @@ internal fun formatOf(formats: List<Int>, i: Int): Int {
 // A value as text: PostgreSQL's spelling of booleans and reals.
 internal fun textOf(d: Datum): String = match d {
     Datum.I(v) -> "$v"
-    Datum.F(v) -> "$v"
+    Datum.F(v) -> floatText(v)
     Datum.B(v) -> if v { "t" } else { "f" }
     Datum.S(v) -> v
     Datum.P(v) -> packedText(v)
@@ -439,7 +523,7 @@ internal fun asInt(d: Datum): Int? = match d {
 internal fun asReal(d: Datum): f64? = match d {
     Datum.I(v) -> f64(v)
     Datum.F(v) -> v
-    Datum.S(v) -> v.trim().toFloat()
+    Datum.S(v) -> floatOf(v)
     else -> null
 }
 
@@ -447,38 +531,50 @@ internal fun dataRow(row: List<Datum>, types: List<ColumnType>, formats: List<In
     let b = ByteBuffer()
     b.addU16(row.count, true)
     for i in 0..<row.count {
-        let d = row[i]
-        if d.isNull {
-            b.addU32(0xFFFFFFFF, true)
-            continue
-        }
-        let type = if i < types.count { types[i] } else { ColumnType.Text }
-        if formatOf(formats, i) == 1 {
-            if same(type, ColumnType.Integer) {
-                let n = asInt(d)
-                if n != null {
-                    b.addU32(8, true)
-                    b.addI64(n, true)
-                    continue
-                }
-            } else if same(type, ColumnType.Float) {
-                let x = asReal(d)
-                if x != null {
-                    b.addU32(8, true)
-                    b.addI64(__f64Bits(x), true)
-                    continue
-                }
-            } else if same(type, ColumnType.Boolean) {
-                b.addU32(1, true)
-                b.add(u8(if textOf(d) == "t" { 1 } else { 0 }))
-                continue
-            }
-        }
-        let t = textOf(d).bytes()
-        b.addU32(t.count, true)
-        b.addBytes(t)
+        datum(b, row[i], if formatOf(formats, i) == 1 and i < types.count { types[i] } else { null })
     }
     return b.toBytes()
+}
+
+// The length and the bytes of `d`: its binary form as a `sent`, or its text.
+internal fun datum(b: ByteBuffer, d: Datum, sent: ColumnType?) {
+    if d.isNull {
+        b.addU32(0xFFFFFFFF, true)
+        return
+    }
+    if same(sent, ColumnType.Integer) {
+        let n = asInt(d)
+        if n != null {
+            b.addU32(8, true)
+            b.addI64(n, true)
+            return
+        }
+    } else if same(sent, ColumnType.Float) {
+        let x = asReal(d)
+        if x != null {
+            b.addU32(8, true)
+            b.addI64(__f64Bits(x), true)
+            return
+        }
+    } else if same(sent, ColumnType.Boolean) {
+        b.addU32(1, true)
+        b.add(u8(if textOf(d) == "t" { 1 } else { 0 }))
+        return
+    }
+    let t = textOf(d)
+    b.addU32(t.byteCount, true)
+    b.addText(t)
+}
+
+// The value `row` read last, by itself.
+fun datumOf(kind: StoredKind, row: StoredValues): Datum = match kind {
+    StoredKind.Null  -> Datum.Null
+    StoredKind.Whole -> Datum.I(row.number)
+    StoredKind.Real  -> Datum.F(__f64FromBits(row.number))
+    StoredKind.True  -> Datum.B(true)
+    StoredKind.False -> Datum.B(false)
+    StoredKind.Text  -> Datum.S(row.raw.slice(row.from, row.until).decodeUtf8() ?? "")
+    StoredKind.Other -> row.other
 }
 
 // A parameter sent in the binary format, by its type.
@@ -506,16 +602,12 @@ pub fun splitStatements(text: String): List<String> {
     var out = List<String>()
     let b = text.bytes()
     var start = 0
-    var quote = 0
     var i = 0
     while i < b.count {
         let c = Int(b[i])
-        if quote != 0 {
-            if c == quote {
-                quote = 0
-            }
-        } else if c == 39 or c == 34 {
-            quote = c
+        if c == 39 or c == 34 {
+            // To the closing quote; a doubled one opens the next text.
+            i = b.indexOf(b[i], i + 1) ?? b.count
         } else if c == 59 {
             let piece = b.slice(start, i).decodeUtf8() ?? ""
             if piece.trim() != "" {
@@ -525,7 +617,8 @@ pub fun splitStatements(text: String): List<String> {
         }
         i += 1
     }
-    let last = b.slice(start, b.count).decodeUtf8() ?? ""
+    // Most often one statement, whose text needs no copy.
+    let last = if start == 0 { text } else { b.slice(start, b.count).decodeUtf8() ?? "" }
     if last.trim() != "" {
         out.add(last)
     }
@@ -546,9 +639,14 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
     internal var pending = List<(String, String)>()
     internal var statements: Map<String, Prepared> = Map()
     internal var portals: Map<String, Portal> = Map()
+    // The statements last parsed, by their text.
+    internal var parsed: Map<String, Prepared> = Map()
     // Whether the statements since the last `Sync` run in a transaction
     // this connection opened for them.
     internal var implicit = false
+    // The kind of the message being answered while a failure inside it is
+    // its error alone (0: it ends the connection).
+    internal var answering = 0
 
     internal fun status(): Int {
         let s = if implicit { "I" } else { session.status }
@@ -580,9 +678,9 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
     // that is `alone` in its transaction is left to the session, which runs
     // it again after a serialization failure and takes the steps of queues
     // and counters without a transaction around them.
-    internal fun run(statement: Statement, params: List<Datum>, alone: Bool = false): Result<ResultSet, SqlError> {
+    internal fun run(statement: Statement, params: List<Datum>, alone: Bool = false, ready: Ready? = null): Result<ResultSet, SqlError> {
         if session.status == "I" and alone {
-            return session.run(statement, params)
+            return session.runOpen(statement, params, ready)
         }
         if session.status == "I" and not isControl(statement) {
             _ = session.run(Statement.Begin(null))?
@@ -600,18 +698,7 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                 else -> {}
             }
         }
-        return session.run(statement, params)
-    }
-
-    // Run `body`; a failure inside it is an error sent to the client, and
-    // fails the open block. False when it failed.
-    internal fun guarded(body: () -> Unit): Bool = match catchFailure(body) {
-        Ok(_) -> true
-        Err(e) -> {
-            session.abortBlock()
-            fail(ofFailure(e))
-            false
-        }
+        return session.runOpen(statement, params, ready)
     }
 
     // End the implicit transaction: commit, or roll back after an error.
@@ -641,8 +728,36 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
         wire.send(67, b.toBytes())
     }
 
+    // The answer of a statement that came as `Q`.
+    internal fun sendResult(rs: ResultSet) {
+        if not rs.columns.isEmpty or rs.tag.startsWith("SELECT") {
+            wire.send(84, rowDescription(rs.columns, rs.types, []))
+            for r in rs.rows {
+                wire.send(68, dataRow(r, rs.types, []))
+            }
+            wire.sendStored(rs, rs.types, [])
+        }
+        complete(rs.tag)
+    }
+
     // `Q`: each statement in turn, until one fails.
     internal fun simple(text: String) {
+        if not implicit {
+            let quick = session.runForm(text)
+            if quick != null {
+                var failed = false
+                match quick {
+                    Ok(rs) -> sendResult(rs)
+                    Err(e) -> {
+                        fail(e)
+                        failed = true
+                    }
+                }
+                settle(failed)
+                ready()
+                return
+            }
+        }
         let pieces = splitStatements(text)
         if pieces.isEmpty {
             wire.send(73, Bytes.empty())
@@ -692,6 +807,20 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                     }
                 }
             }
+            let drops = dropCommand(piece)
+            if drops != null {
+                match drops.andThen({ drop(it, pieces.count == 1 and not implicit) }) {
+                    Ok(tag) -> {
+                        complete(tag)
+                        continue
+                    }
+                    Err(e) -> {
+                        fail(e)
+                        failed = true
+                        break
+                    }
+                }
+            }
             let statement = match parse(piece) {
                 Ok(s) -> s
                 Err(e) -> {
@@ -726,13 +855,7 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                         }
                         else -> {}
                     }
-                    if not rs.columns.isEmpty or rs.tag.startsWith("SELECT") {
-                        wire.send(84, rowDescription(rs.columns, rs.types, []))
-                        for r in rs.rows {
-                            wire.send(68, dataRow(r, rs.types, []))
-                        }
-                    }
-                    complete(rs.tag)
+                    sendResult(rs)
                 }
                 Err(e) -> {
                     fail(e)
@@ -740,6 +863,11 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                     break
                 }
             }
+        }
+        if failed and not implicit {
+            // Also after an error that no statement of the session met, such
+            // as one of the syntax.
+            session.abortBlock()
         }
         settle(failed)
         ready()
@@ -952,6 +1080,67 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
         complete(c.verb.upper())
     }
 
+    // Run a `deallocate` or a `discard`; its tag. `alone`: no other
+    // statement stands beside it.
+    internal fun drop(c: DropCommand, alone: Bool): Result<String, SqlError> {
+        if session.status == "E" {
+            return Err(SqlError("current transaction is aborted, commands ignored until end of transaction block", "25P02"))
+        }
+        if c.verb == "deallocate" {
+            let name = c.name
+            if name != null {
+                if statements[name] == null or name == "" {
+                    return Err(SqlError("prepared statement \"$name\" does not exist", "26000"))
+                }
+                statements.remove(name)
+                return Ok("DEALLOCATE")
+            }
+            forgetStatements()
+            return Ok("DEALLOCATE ALL")
+        }
+        if c.what == "ALL" {
+            if session.status != "I" or not alone {
+                return Err(SqlError("DISCARD ALL cannot run inside a transaction block", "25001"))
+            }
+            session.startAfresh(true)?
+            forgetStatements()
+            portals = Map()
+            notifier.unlistenAll(id)
+        } else if c.what == "SEQUENCES" {
+            session.startAfresh(false)?
+        }
+        return Ok("DISCARD ${c.what}")
+    }
+
+    // Every statement with a name; the one without stays, as in PostgreSQL.
+    fun forgetStatements() {
+        let last = statements[""]
+        statements = Map()
+        if last != null {
+            statements[""] = last
+        }
+    }
+
+    // The next message of the client, null once it has left.
+    internal fun next(): (Int, Bytes)? {
+        let limit = session.idleLimit()
+        if limit == null or wire.hasMore {
+            return wire.message()
+        }
+        var got: (Int, Bytes)? = null
+        var heard = false
+        _ = timeout(limit) {
+            got = wire.message()
+            heard = true
+        }
+        if not heard {
+            // The caller rolls the transaction back.
+            wire.send(69, errorBody(SqlError("terminating connection due to idle-in-transaction timeout", "25P03")))
+            _ = wire.flush()
+        }
+        return got
+    }
+
     // The catalog's answer to `text`, or null when it is not a catalog query.
     internal fun cannedAnswer(text: String): Result<CatalogAnswer?, SqlError> {
         let ask = catalog ?? return Ok(null)
@@ -1020,6 +1209,15 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
             for _ in 0..<count {
                 given.add(typeOfOid(r.int32()))
             }
+            // The same text again, as drivers send it that name no statement:
+            // what was made of it still holds while the catalog stands.
+            let mark = session.standsAt()
+            let known = parsed[text]
+            if known != null and known.mark == mark and mark != null and known.given == given {
+                statements[name] = known
+                wire.send(49, Bytes.empty())
+                return Ok(Unit)
+            }
             let pieces = splitStatements(text)
             if pieces.count > 1 {
                 return Err(SqlError("cannot insert multiple commands into a prepared statement", "42601"))
@@ -1031,8 +1229,24 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                 wire.send(49, Bytes.empty())
                 return Ok(Unit)
             }
+            let drops = if pieces.isEmpty { null } else { dropCommand(pieces[0]) }
+            if drops != null {
+                let made = Prepared(null, given)
+                made.drops = drops?
+                statements[name] = made
+                wire.send(49, Bytes.empty())
+                return Ok(Unit)
+            }
             let statement: Statement? = if pieces.isEmpty { null } else { parse(pieces[0])? }
-            statements[name] = Prepared(statement, given)
+            let made = Prepared(statement, given)
+            statements[name] = made
+            if mark != null and text.byteCount <= PARSED_BYTES {
+                if parsed.count >= PARSED {
+                    parsed = Map()
+                }
+                made.mark = mark
+                parsed[text] = made
+            }
             wire.send(49, Bytes.empty())
         } else if kind == 66 {
             // Bind.
@@ -1101,7 +1315,7 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                 if d.columns.isEmpty {
                     wire.send(110, Bytes.empty())
                 } else {
-                    wire.send(84, rowDescription(d.columns, d.types, []))
+                    wire.send(84, p.rowShape(d, []))
                 }
             } else {
                 let portal = portals[name] ?? return Err(SqlError("portal \"$name\" does not exist", "34000"))
@@ -1118,7 +1332,7 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                 if d.columns.isEmpty {
                     wire.send(110, Bytes.empty())
                 } else {
-                    wire.send(84, rowDescription(d.columns, d.types, portal.formats))
+                    wire.send(84, portal.prepared.rowShape(d, portal.formats))
                 }
             }
         } else if kind == 69 {
@@ -1129,19 +1343,25 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                 sendRows(portalAnswer(portal)?, portal.formats)
                 return Ok(Unit)
             }
+            let drops = portal.prepared.drops
+            if drops != null {
+                complete(drop(drops, not implicit)?)
+                return Ok(Unit)
+            }
             let statement = portal.prepared.statement
             if statement == null {
                 wire.send(73, Bytes.empty())
                 return Ok(Unit)
             }
             let d = describeOf(portal.prepared)?
-            let rs = run(statement, portal.params, alone = not implicit and wire.syncNext())?
+            let rs = run(statement, portal.params, alone = not implicit and wire.syncNext(), ready = portal.prepared.ready)?
             // The described types, so binary values match what the client
             // was told.
             let types = if d.types.count == rs.columns.count { d.types } else { rs.types }
             for row in rs.rows {
                 wire.send(68, dataRow(row, types, portal.formats))
             }
+            wire.sendStored(rs, types, portal.formats)
             complete(rs.tag)
         } else if kind == 67 {
             // Close.
@@ -1163,6 +1383,8 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
 // Serve one client until it leaves.
 internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: Access, notifier: Notifier = Notifier(), service: (shared () -> any ReplicationService)? = null, extensions: (shared () -> List<any SqlExtension>)? = null) {
     _ = tcp.setNoDelay(true)
+    // A client whose machine is gone says nothing: the system asks.
+    _ = tcp.setKeepAlive(true)
     let wire = Wire(tcp)
     // Start-up: TLS when asked for and offered, no GSS encryption, then
     // the start-up message and its parameters.
@@ -1289,58 +1511,85 @@ internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: 
     if service != null {
         client.catalog = { text -> (replicationService() ?? fail("no service")).catalogQuery(db, user, text, conn) }
     }
-    while true {
-        let (kind, body) = wire.message() ?? break
-        if kind == 88 {
-            break
+    // An error of an extended message: what follows up to `Sync` is skipped.
+    fun refuse(e: SqlError) {
+        client.fail(e)
+        skipping = true
+        failed = true
+        if not client.implicit and client.session.status == "T" {
+            client.session.abortBlock()
         }
-        if kind == 81 {
-            let text = Reader(body).cstring()
-            let refused = if replicating and isReplicationCommand(text) { client.session.mayReplicate().err() } else { null }
-            if refused != null {
-                client.fail(refused)
-                client.ready()
-            } else if replicating and isReplicationCommand(text) {
-                if not replicationCommand(wire, tcp, db, user, replicationService(), text, conn) {
-                    break
-                }
-                client.ready()
-            } else if replicating and catalogCommand(wire, db, user, replicationService(), text, conn) {
-                client.ready()
-            } else if not client.guarded({ client.simple(text) }) {
-                client.settle(true)
-                client.ready()
+    }
+    // Answer messages until the client leaves.
+    fun answerAll() {
+        while true {
+            let (kind, body) = client.next() ?? return
+            if kind == 88 {
+                return
             }
-            skipping = false
-        } else if kind == 83 {
-            // Sync.
-            client.settle(failed)
+            if kind == 81 {
+                let text = Reader(body).cstring()
+                let refused = if replicating and isReplicationCommand(text) { client.session.mayReplicate().err() } else { null }
+                if refused != null {
+                    client.fail(refused)
+                    client.ready()
+                } else if replicating and isReplicationCommand(text) {
+                    if not replicationCommand(wire, tcp, db, user, replicationService(), text, conn) {
+                        return
+                    }
+                    client.ready()
+                } else if replicating and catalogCommand(wire, db, user, replicationService(), text, conn) {
+                    client.ready()
+                } else {
+                    client.answering = kind
+                    client.simple(text)
+                    client.answering = 0
+                }
+                skipping = false
+            } else if kind == 83 {
+                // Sync.
+                client.settle(failed)
+                client.ready()
+                skipping = false
+                failed = false
+            } else if kind == 72 {
+                // Flush.
+            } else if not skipping {
+                client.answering = kind
+                let refused = client.extended(kind, body).err()
+                client.answering = 0
+                if refused != null {
+                    refuse(refused)
+                }
+            }
+            if kind == 81 or kind == 83 or kind == 72 or wire.out.count > 65536 {
+                if not wire.flush() {
+                    return
+                }
+            }
+        }
+    }
+    // One guard for all of them: a guard for each message costs a tenth of a
+    // read by key.
+    while true {
+        let e = catchFailure({ answerAll() }).err() ?? break
+        let kind = client.answering
+        client.answering = 0
+        if kind == 0 {
+            __raise(e)
+        }
+        let error = client.session.recovered(e)
+        if kind == 81 {
+            client.session.abortBlock()
+            client.fail(error)
+            client.settle(true)
             client.ready()
             skipping = false
-            failed = false
-        } else if kind == 72 {
-            // Flush.
-        } else if not skipping {
-            let done = match catchFailure({ client.extended(kind, body) }) {
-                Ok(r) -> r
-                Err(e) -> Err(ofFailure(e))
-            }
-            match done {
-                Ok(_) -> {}
-                Err(e) -> {
-                    client.fail(e)
-                    skipping = true
-                    failed = true
-                    if not client.implicit and client.session.status == "T" {
-                        client.session.abortBlock()
-                    }
-                }
-            }
-        }
-        if kind == 81 or kind == 83 or kind == 72 or wire.out.count > 65536 {
             if not wire.flush() {
                 break
             }
+        } else {
+            refuse(error)
         }
     }
     // A transaction left open by a client that left is rolled back.
@@ -1557,7 +1806,32 @@ internal value NoticeCommand(internal verb: String, internal channel: String, in
 // `LISTEN ch`, `UNLISTEN ch` or `UNLISTEN *`, `NOTIFY ch [, 'payload']`;
 // null for any other statement. A channel is an identifier: lowercased
 // unless it is quoted.
+// Whether `text`, past its spaces, starts with `word` in any case: a look
+// at its first bytes, however long it is.
+internal fun startsWithWord(text: String, word: String): Bool {
+    var i = 0
+    while i < text.byteCount and Int(text.byteAt(i)) <= 32 {
+        i += 1
+    }
+    if text.byteCount - i < word.byteCount {
+        // Another kind of space may come first.
+        return i < text.byteCount and Int(text.byteAt(i)) >= 128
+    }
+    if Int(text.byteAt(i)) >= 128 {
+        return true
+    }
+    for k in 0..<word.byteCount {
+        if Int(text.byteAt(i + k)) | 32 != Int(word.byteAt(k)) {
+            return false
+        }
+    }
+    return true
+}
+
 internal fun noticeCommand(text: String): Result<NoticeCommand, SqlError>? {
+    if not startsWithWord(text, "listen") and not startsWithWord(text, "unlisten") and not startsWithWord(text, "notify") {
+        return null
+    }
     let t = text.trim()
     let words = t.split(" ")
     if words.isEmpty {
@@ -1588,6 +1862,59 @@ internal fun noticeCommand(text: String): Result<NoticeCommand, SqlError>? {
     return Ok(NoticeCommand(verb, channel, payload))
 }
 
+// `verb` is `deallocate`, with the statement's name or null for all, or
+// `discard`, with what in capitals.
+internal value DropCommand(verb: String, name: String?, what: String = "")
+
+// `DEALLOCATE [PREPARE] {name | ALL}` or `DISCARD {ALL | PLANS | SEQUENCES |
+// TEMP}`; null for any other statement.
+internal fun dropCommand(text: String): Result<DropCommand, SqlError>? {
+    if not startsWithWord(text, "deallocate") and not startsWithWord(text, "discard") {
+        return null
+    }
+    let t = text.trim()
+    let (verb, first) = wordOf(t)
+    if verb != "deallocate" and verb != "discard" {
+        return null
+    }
+    var rest = first
+    if verb == "discard" {
+        let what = rest.upper()
+        return match what {
+            "ALL" | "PLANS" | "SEQUENCES" | "TEMP" -> Ok(DropCommand(verb, null, what))
+            "TEMPORARY" -> Ok(DropCommand(verb, null, "TEMP"))
+            else -> Err(SqlError("syntax error at `$rest`", "42601"))
+        }
+    }
+    let (word, after) = wordOf(rest)
+    if word == "prepare" and after != "" {
+        rest = after
+    }
+    if rest.startsWith("\"") and rest.endsWith("\"") and rest.byteCount > 2 {
+        let name = rest.drop(1).take(rest.charCount() - 2)
+        if name.replace("\"\"", "").contains("\"") {
+            return Err(SqlError("syntax error at `$rest`", "42601"))
+        }
+        return Ok(DropCommand(verb, name.replace("\"\"", "\"")))
+    }
+    let (name, more) = wordOf(rest)
+    if name == "" or more != "" or name.bytes()[0] >= 48 and name.bytes()[0] <= 57 {
+        return Err(SqlError("syntax error at `$rest`", "42601"))
+    }
+    return Ok(DropCommand(verb, if name == "all" { null } else { name }))
+}
+
+// The word `text` starts with, in small letters, and what follows the
+// spaces after it.
+fun wordOf(text: String): (String, String) {
+    let b = text.bytes()
+    var i = 0
+    while i < b.count and (b[i] >= 128 or b[i] == 95 or b[i] == 36 or b[i] >= 48 and b[i] <= 57 or b[i] | 32 >= 97 and b[i] | 32 <= 122) {
+        i += 1
+    }
+    return (text.slice(StrIndex(0), StrIndex(i)).lower(), text.slice(StrIndex(i)).trim())
+}
+
 // ------------------------------------------------------------ SUBSCRIBE
 
 // A value in `COPY`'s text format: `\N` for null, and backslashes, tabs
@@ -1603,6 +1930,9 @@ internal value SubscribeCommand(internal query: String, internal upTo: Int? = nu
 // TO token]`, or either inside `COPY (...) TO STDOUT`; null for any other
 // statement.
 internal fun subscribeCommand(text: String): Result<SubscribeCommand, SqlError>? {
+    if not startsWithWord(text, "copy") and not startsWithWord(text, "subscribe") {
+        return null
+    }
     var t = text.trim()
     let lower = t.lower()
     if lower.startsWith("copy") {

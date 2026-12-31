@@ -232,8 +232,8 @@ test "a look gives the first keys of the memtable, the tables and the writes in 
 fun entriesOf(db: Db, space: String): Int {
     let low = space.bytes()
     var n = 0
-    for (k, _) in db.memtable.entries {
-        if k.key.startsWith(low) {
+    for e in db.memtable.entries {
+        if e.ikey.key.startsWith(low) {
             n += 1
         }
     }

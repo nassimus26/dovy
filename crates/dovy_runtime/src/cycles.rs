@@ -28,8 +28,26 @@ const GRAY: u64 = 1;
 const WHITE: u64 = 2;
 const PURPLE: u64 = 3;
 
-/// Collect once this many candidates are waiting.
+/// The colour of garbage and that of a candidate, in the count word.
+/// `CANDIDATE` has all the bits of a colour: setting them takes any other
+/// colour off.
+pub(crate) const GARBAGE: u64 = WHITE << COLOR_SHIFT;
+pub(crate) const CANDIDATE: u64 = PURPLE << COLOR_SHIFT;
+const _: () = assert!(CANDIDATE == COLOR);
+
+/// Collect once this many candidates are waiting, at first ([`next_limit`]).
 const THRESHOLD: usize = 10_000;
+
+/// How many candidates start the next collection, after one that started at
+/// `limit` looked at `marked` blocks and freed `freed` of them. A
+/// collection looks at all that its candidates reach: in a large tree
+/// whose links change, that is the whole tree, for nothing. So while less
+/// than an eighth of it is garbage the limit doubles, up to one candidate
+/// for each block that lives: the work stays in proportion to the
+/// releases, and what waits to be freed to what the program holds.
+fn next_limit(limit: usize, marked: usize, freed: usize) -> usize {
+    if freed >= marked / 8 { THRESHOLD } else { (2 * limit).min(marked - freed).max(THRESHOLD) }
+}
 
 /// Look for candidates that need no collection every this many: most
 /// candidates die or are taken again soon after they are buffered, and a
@@ -44,6 +62,11 @@ const PURGE_EVERY: usize = 1024;
 /// purple): the collector would drop both first. What is left are the
 /// candidates still worth a collection.
 fn purge() {
+    // The more there are, the more must have come since the last time.
+    let n = state().roots.len;
+    if n > THRESHOLD && !n.is_multiple_of(n.next_power_of_two() / 8) {
+        return;
+    }
     // SAFETY: every root is kept by its weak reference; a block let go
     // here is no longer in the buffer.
     unsafe {
@@ -73,13 +96,18 @@ pub struct State {
     /// a place where a `close()` may run (`collect`).
     waiting: bool,
     /// How many candidates start a collection: more than `THRESHOLD` when
-    /// that many wait.
+    /// that many wait, or when the last ones freed little ([`next_limit`]).
     limit: usize,
 }
 
 impl State {
     pub const fn new() -> Self {
         State { roots: Blocks::new(), found: Blocks::new(), collecting: false, waiting: false, limit: THRESHOLD }
+    }
+
+    /// Whether it holds no candidate and no garbage found waits.
+    pub fn is_empty(&self) -> bool {
+        self.roots.len == 0 && !self.waiting
     }
 }
 
@@ -339,8 +367,9 @@ fn collect(closes: bool) {
         }
         // Only once every root is sorted: marking changes the counts that
         // decide whether a dropped root is freed.
+        let mut marked = 0;
         for i in 0..candidates.len {
-            mark_gray(candidates.get(i), &mut stack);
+            marked += mark_gray(candidates.get(i), &mut stack);
         }
         for i in 0..candidates.len {
             scan(candidates.get(i), &mut stack);
@@ -382,7 +411,10 @@ fn collect(closes: bool) {
             }
         }
         let st = state();
-        st.limit = if st.waiting { THRESHOLD.max(2 * st.roots.len) } else { THRESHOLD };
+        st.limit = next_limit(st.limit, marked, freed as usize);
+        if st.waiting {
+            st.limit = st.limit.max(2 * st.roots.len);
+        }
         st.collecting = false;
         crate::counters::cycle_run(candidates.len as u64, freed, crate::sys::now().saturating_sub(since));
     }
@@ -392,20 +424,24 @@ fn collect(closes: bool) {
     }
 }
 
-/// Subtract the references from within the graph reachable from `root`.
-fn mark_gray(root: *mut u8, stack: &mut Blocks) {
+/// Subtract the references from within the graph reachable from `root`:
+/// how many blocks of it no earlier root reached.
+fn mark_gray(root: *mut u8, stack: &mut Blocks) -> usize {
+    let mut marked = 0;
     stack.push(root);
     while let Some(b) = stack.pop() {
         if color(b) == GRAY {
             continue;
         }
         set_color(b, GRAY);
+        marked += 1;
         let start = stack.len;
         children(b, stack);
         for i in start..stack.len {
             adjust(stack.get(i), -1);
         }
     }
+    marked
 }
 
 /// Restore what is referenced from outside; mark the rest white.

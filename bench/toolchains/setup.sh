@@ -66,6 +66,30 @@ if [ ! -x "$PREFIX/bench-mk/mk" ]; then
     (cd "$PREFIX/bench-mk" && CGO_ENABLED=0 GOTOOLCHAIN=local "$PREFIX/bench-go/bin/go" build -o mk ./cmd/mk)
 fi
 
+# Blood: its newest release, checked against the sums published with it.
+if [ ! -x "$PREFIX/bench-blood/blood" ]; then
+    tag=$(git ls-remote --tags https://github.com/anomalyco/blood | sed 's|.*refs/tags/||' |
+        grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+    base="https://github.com/anomalyco/blood/releases/download/$tag"
+    archive="blood-${tag#v}-linux-x86_64.tar.gz"
+    tmp=$(mktemp -d)
+    curl -fsSL "$base/$archive" -o "$tmp/$archive"
+    curl -fsSL "$base/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
+    (cd "$tmp" && grep "  $archive\$" SHA256SUMS.txt | sha256sum -c - >/dev/null)
+    mkdir -p "$PREFIX/bench-blood"
+    tar -xzf "$tmp/$archive" -C "$PREFIX/bench-blood"
+    rm -rf "$tmp"
+fi
+
+# Blood compiles through clang: the same one as the C references, with the
+# machine's own C library instead of conda's, which its linker needs.
+mkdir -p "$PREFIX/bench-blood-cc"
+cat >"$PREFIX/bench-blood-cc/clang" <<EOF
+#!/bin/sh
+exec "$PREFIX/bench-clang/bin/clang" --no-default-config --target=x86_64-linux-gnu --sysroot=/ "\$@"
+EOF
+chmod +x "$PREFIX/bench-blood-cc/clang"
+
 cat >"$PREFIX/bench-env.sh" <<EOF
 # Written by bench/toolchains/setup.sh: the toolchains of a benchmark run.
 export PATH="$PREFIX/bench-clang/bin:\$PATH"
@@ -77,6 +101,8 @@ export BENCH_RUSTC="$(command -v rustc || echo rustc)"
 export BENCH_GO="$PREFIX/bench-go/bin/go"
 export BENCH_ZIG="$PREFIX/bench-zig/bin/zig"
 export BENCH_MK="$PREFIX/bench-mk/mk"
+export BENCH_BLOOD="$PREFIX/bench-blood/blood"
+export BLOOD_CC="$PREFIX/bench-blood-cc/clang"
 export BENCH_JAVAC="$PREFIX/bench-java/bin/javac"
 export BENCH_JAVA="$PREFIX/bench-java/bin/java"
 export BENCH_DOTNET="$PREFIX/bench-dotnet/lib/dotnet/dotnet"
@@ -91,6 +117,7 @@ EOF
 "$BENCH_GO" version
 echo "zig $("$BENCH_ZIG" version)"
 "$BENCH_MK" version 2>&1 | head -1
+"$BENCH_BLOOD" --version
 "$BENCH_JAVA" -version 2>&1 | head -1
 echo ".NET $("$BENCH_DOTNET" --version)"
 echo "node $("$BENCH_NODE" --version)"

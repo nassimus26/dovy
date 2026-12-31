@@ -58,49 +58,123 @@ internal fun swapRef<T>(words: List<Int>, i: Int, object: T): T {
     return r
 }
 
-// One value that many fibers read and change: `load`, `store`, `swap`,
-// `compareAndSet` and `update { }`, and arithmetic on integers. The value
-// is kept in an object that a word refers to: `load` reads the word, and
-// a change publishes a new object with one compare-and-swap, so `load` is
-// wait-free and the changes are lock-free.
-pub shared class Atomic<T>(initial: T) : Closeable {
-    let words: List<Int> = zeroWords(1)
+// Whether a `T` is kept as the word itself, which needs no object: a
+// constant of each instance, so the other way is dead code.
+fun inWord<T>(): Bool = __sameType<T, Int>() or __sameType<T, Bool>()
 
-    init {
-        __atomicStore(__address(words), 0, __wordOf(Boxed(initial)))
+// `value` as a word that holds it, only when `inWord<T>()`.
+fun toWord<T>(value: T): Int {
+    if __sameType<T, Bool>() {
+        return if __as<T, Bool>(value) { 1 } else { 0 }
     }
-
-    fun box(): Boxed<T> = loadRef(words, 0)
-
-    // The value now.
-    pub fun load(): T = box().value
-
-    pub fun store(value: T) {
-        _ = swapRef(words, 0, Boxed(value))
+    if __sameType<T, Int>() {
+        return __as<T, Int>(value)
     }
+    return 0
+}
 
-    // Stores `value` and returns the value it replaces.
-    pub fun swap(value: T): T = swapRef(words, 0, Boxed(value)).value
+// The value a word holds, only when `inWord<T>()`.
+fun ofWord<T>(word: Int): T {
+    if __sameType<T, Bool>() {
+        return __as<Bool, T>(word != 0)
+    }
+    if __sameType<T, Int>() {
+        return __as<Int, T>(word)
+    }
+    return __wordRef<Boxed<T>>(word).value
+}
 
-    // Replaces the value with `change(value)` and returns the new value.
-    // `change` may run more than once, when another fiber changed the
-    // value meanwhile, so it must have no effect other than its result.
-    pub fun update(change: (T) -> T): T {
-        while true {
-            let old = box()
+// The word of a new value: itself, or the object that holds it.
+fun wordFor<T>(value: T): Int = if inWord<T>() { toWord(value) } else { __wordOf(Boxed(value)) }
+
+// The value of word `i`.
+fun valueAt<T>(words: List<Int>, i: Int): T {
+    if inWord<T>() {
+        return ofWord<T>(__atomicLoad(__address(words), i))
+    }
+    return loadRef<Boxed<T>>(words, i).value
+}
+
+// Puts `value` in word `i` and gives back the one it replaces.
+fun swapAt<T>(words: List<Int>, i: Int, value: T): T {
+    if inWord<T>() {
+        return ofWord<T>(__atomicSwap(__address(words), i, toWord(value)))
+    }
+    return swapRef(words, i, Boxed(value)).value
+}
+
+// Puts `next` in word `i` if it still holds `old`, a value kept as the
+// word itself, and says whether it did.
+fun casWord(words: List<Int>, i: Int, old: Int, next: Int): Bool {
+    if __atomicCas(__address(words), i, old, next) == old {
+        return true
+    }
+    // Counts the retry.
+    __wordRelease(-__wordOf(Boxed(0)))
+    return false
+}
+
+// Replaces the value of word `i` with `change(value)` and returns the new
+// value.
+fun changeAt<T>(words: List<Int>, i: Int, change: (T) -> T): T {
+    while true {
+        if inWord<T>() {
+            let old = __atomicLoad(__address(words), i)
+            let next = change(ofWord<T>(old))
+            if casWord(words, i, old, toWord(next)) {
+                return next
+            }
+        } else {
+            let old = loadRef<Boxed<T>>(words, i)
             let next = change(old.value)
-            if casRef(words, 0, old, Boxed(next)) {
+            if casRef(words, i, old, Boxed(next)) {
                 return next
             }
         }
     }
+}
+
+// One value that many fibers read and change: `load`, `store`, `swap`,
+// `compareAndSet` and `update { }`, and arithmetic on integers. The value
+// is kept in an object that a word refers to, a whole number or a `Bool`
+// in the word itself: `load` reads the word, and a change
+// publishes a new object or number with one compare-and-swap, so `load`
+// is wait-free and the changes are lock-free.
+pub shared class Atomic<T>(initial: T) : Closeable {
+    let words: List<Int> = zeroWords(1)
+
+    init {
+        __atomicStore(__address(words), 0, wordFor(initial))
+    }
+
+    // The value now.
+    pub fun load(): T = valueAt(words, 0)
+
+    pub fun store(value: T) {
+        _ = swapAt(words, 0, value)
+    }
+
+    // Stores `value` and returns the value it replaces.
+    pub fun swap(value: T): T = swapAt(words, 0, value)
+
+    // Replaces the value with `change(value)` and returns the new value.
+    // `change` may run more than once, when another fiber changed the
+    // value meanwhile, so it must have no effect other than its result.
+    pub fun update(change: (T) -> T): T = changeAt(words, 0, change)
 
     // As `update`, returning the value it replaced.
     pub fun getAndUpdate(change: (T) -> T): T {
         while true {
-            let old = box()
-            if casRef(words, 0, old, Boxed(change(old.value))) {
-                return old.value
+            if inWord<T>() {
+                let old = __atomicLoad(__address(words), 0)
+                if casWord(words, 0, old, toWord(change(ofWord<T>(old)))) {
+                    return ofWord<T>(old)
+                }
+            } else {
+                let old = loadRef<Boxed<T>>(words, 0)
+                if casRef(words, 0, old, Boxed(change(old.value))) {
+                    return old.value
+                }
             }
         }
     }
@@ -109,19 +183,31 @@ pub shared class Atomic<T>(initial: T) : Closeable {
     // it did: what `compareAndSet` is built on.
     internal fun storeIf(matches: (T) -> Bool, value: T): Bool {
         while true {
-            let old = box()
-            if not matches(old.value) {
-                return false
-            }
-            if casRef(words, 0, old, Boxed(value)) {
-                return true
+            if inWord<T>() {
+                let old = __atomicLoad(__address(words), 0)
+                if not matches(ofWord<T>(old)) {
+                    return false
+                }
+                if casWord(words, 0, old, toWord(value)) {
+                    return true
+                }
+            } else {
+                let old = loadRef<Boxed<T>>(words, 0)
+                if not matches(old.value) {
+                    return false
+                }
+                if casRef(words, 0, old, Boxed(value)) {
+                    return true
+                }
             }
         }
     }
 
     // Gives up the value when the atomic goes.
     pub fun close() {
-        __wordRelease(__atomicSwap(__address(words), 0, 0))
+        if not inWord<T>() {
+            __wordRelease(__atomicSwap(__address(words), 0, 0))
+        }
     }
 
     pub fun show(): String = "${load()}"
@@ -151,7 +237,7 @@ pub fun Atomic<Int>.max(n: Int): Int = update { if it > n { it } else { n } }
 pub fun Atomic<Int>.min(n: Int): Int = update { if it < n { it } else { n } }
 
 // A fixed number of values, each changed atomically on its own: a word
-// per element refers to its value, as in `Atomic`, so loads are wait-free
+// per element refers to its value or holds it, as in `Atomic`, so loads are wait-free
 // and changes are compare-and-swap loops.
 pub shared class AtomicArray<T>(size: Int, initial: T) : Closeable {
     let words: List<Int> = zeroWords(size)
@@ -159,42 +245,39 @@ pub shared class AtomicArray<T>(size: Int, initial: T) : Closeable {
     init {
         let at = __address(words)
         for i in 0..<size {
-            __atomicStore(at, i, __wordOf(Boxed(initial)))
+            __atomicStore(at, i, wordFor(initial))
         }
     }
 
     pub get count: Int = size
 
-    fun box(index: Int): Boxed<T> {
+    fun check(index: Int) {
         if index < 0 or index >= size {
             fail("index $index is out of range for an AtomicArray of $size")
         }
-        return loadRef(words, index)
     }
 
-    pub fun load(index: Int): T = box(index).value
+    pub fun load(index: Int): T {
+        check(index)
+        return valueAt(words, index)
+    }
 
     pub fun store(index: Int, value: T) {
-        _ = box(index)
-        _ = swapRef(words, index, Boxed(value))
+        check(index)
+        _ = swapAt(words, index, value)
     }
 
     // Stores `value` at `index` and returns the value it replaces.
     pub fun swap(index: Int, value: T): T {
-        _ = box(index)
-        return swapRef(words, index, Boxed(value)).value
+        check(index)
+        return swapAt(words, index, value)
     }
 
     // Replaces the value at `index` with `change(value)` and returns it;
     // `change` may run more than once.
     pub fun update(index: Int, change: (T) -> T): T {
-        while true {
-            let old = box(index)
-            let next = change(old.value)
-            if casRef(words, index, old, Boxed(next)) {
-                return next
-            }
-        }
+        check(index)
+        return changeAt(words, index, change)
     }
 
     // The values, each as it was when read.
@@ -207,6 +290,9 @@ pub shared class AtomicArray<T>(size: Int, initial: T) : Closeable {
     }
 
     pub fun close() {
+        if inWord<T>() {
+            return
+        }
         let at = __address(words)
         for i in 0..<size {
             __wordRelease(__atomicSwap(at, i, 0))
@@ -270,15 +356,15 @@ pub shared class SeqLock<T>(initial: T) : Closeable {
     var turns = 0
 
     init {
-        __atomicStore(__address(words), 0, __wordOf(Boxed(initial)))
+        __atomicStore(__address(words), 0, wordFor(initial))
     }
 
     // A copy of the value.
-    pub fun read(): T = loadRef<Boxed<T>>(words, 0).value
+    pub fun read(): T = valueAt(words, 0)
 
     pub fun write(value: T) {
         turns += 1
-        _ = swapRef(words, 0, Boxed(value))
+        _ = swapAt(words, 0, value)
         _ = __atomicAdd(__address(words), 1, 1)
     }
 
@@ -287,7 +373,7 @@ pub shared class SeqLock<T>(initial: T) : Closeable {
     pub fun update(change: (T) -> T): T {
         turns += 1
         let next = change(read())
-        _ = swapRef(words, 0, Boxed(next))
+        _ = swapAt(words, 0, next)
         _ = __atomicAdd(__address(words), 1, 1)
         return next
     }
@@ -297,6 +383,8 @@ pub shared class SeqLock<T>(initial: T) : Closeable {
     pub get version: Int = __atomicLoad(__address(words), 1)
 
     pub fun close() {
-        __wordRelease(__atomicSwap(__address(words), 0, 0))
+        if not inWord<T>() {
+            __wordRelease(__atomicSwap(__address(words), 0, 0))
+        }
     }
 }

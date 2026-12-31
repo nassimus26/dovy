@@ -138,11 +138,27 @@ fn reached(program: &dovy_mir::Program, packages: &[String]) -> Reached {
                     {
                         out.strings.insert(text.to_string());
                     }
+                    if let dovy_mir::Operand::Const(dovy_mir::Const::Int(word, dovy_mir::MTy::Ptr)) = o
+                        && let Some(text) = short_text(*word)
+                    {
+                        out.strings.insert(text);
+                    }
                 });
             }
         }
     }
     out
+}
+
+/// The text of up to 7 bytes that `word` holds, as the string's own word
+/// (chapter 2.3) of a literal such as `"sha256"`; `None` when it holds none.
+fn short_text(word: i64) -> Option<String> {
+    let [1, bytes @ ..] = word.to_le_bytes() else { return None };
+    let len = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+    if len == 0 || bytes[len..].iter().any(|b| *b != 0) {
+        return None;
+    }
+    String::from_utf8(bytes[..len].to_vec()).ok()
 }
 
 /// Every operand of a statement.

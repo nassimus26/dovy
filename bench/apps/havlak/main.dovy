@@ -1,0 +1,317 @@
+// Copyright 2011 Google Inc.
+// Copyright (c) 2026 Nassim MOUALEK (the changes that README.md lists)
+// SPDX-License-Identifier: Apache-2.0
+
+// Havlak: finds the loops of a program from its control flow graph, nested
+// ones and irreducible ones too, with the algorithm Paul Havlak published in
+// 1997. It is the benchmark that Robert Hundt of Google wrote to compare
+// languages. It measures lists of lists, sets kept as short lists, recursion,
+// and many objects that live for one search only.
+//
+// SIZE is how many times the loops of a graph of 5213 blocks are searched.
+// Those of a small graph are searched 30 times as often, first. The line has
+// the loops kept, the blocks, the loops found again, the deepest nesting, and
+// a check of all loops kept.
+
+const SIZE: Int = 50
+const MOD: Int = 1000000007
+
+// Blocks, loops and nodes are known by their number, NONE where there is
+// none.
+const NONE: Int = -1
+
+class Graph {
+    pub var ins: List<List<Int>> = []
+    pub var outs: List<List<Int>> = []
+
+    pub get count: Int = ins.count
+
+    fun block(name: Int) {
+        while ins.count <= name {
+            ins.add([])
+            outs.add([])
+        }
+    }
+
+    pub fun connect(from: Int, to: Int) {
+        block(max(from, to))
+        outs[from].add(to)
+        ins[to].add(from)
+    }
+
+    fun diamond(start: Int): Int {
+        connect(start, start + 1)
+        connect(start, start + 2)
+        connect(start + 1, start + 3)
+        connect(start + 2, start + 3)
+        return start + 3
+    }
+
+    fun straight(start: Int): Int {
+        connect(start, start + 1)
+        return start + 1
+    }
+
+    // A loop around two others, each around a diamond.
+    pub fun baseLoop(from: Int): Int {
+        let header = straight(from)
+        let first = diamond(header)
+        let between = straight(first)
+        let second = diamond(between)
+        let footer = straight(second)
+        connect(second, between)
+        connect(first, header)
+        connect(footer, from)
+        return straight(footer)
+    }
+
+    pub fun enlarge() {
+        var n = 2
+        for _ in 0..<10 {
+            connect(2, n + 1)
+            n += 1
+            for _ in 0..<10 {
+                let top = n
+                n = straight(n)
+                for _ in 0..<5 {
+                    n = baseLoop(n)
+                }
+                let bottom = straight(n)
+                connect(n, top)
+                n = bottom
+            }
+            connect(n, 1)
+        }
+    }
+}
+
+// A loop with the blocks and the loops in it.
+class Loop(pub let header: Int, pub let reducible: Bool, pub let blocks: List<Int>) {
+    pub var children: List<Int> = []
+    pub var parent: Int = NONE
+    pub var nesting: Int = 0
+    pub var depth: Int = 0
+}
+
+// The loops found. Loop 0 is the root of all.
+class LoopGraph {
+    pub var loops: List<Loop> = [Loop(NONE, true, [])]
+
+    pub fun setParent(loop: Int, parent: Int) {
+        loops[loop].parent = parent
+        loops[parent].children.add(loop)
+    }
+
+    fun nestFrom(at: Int, depth: Int) {
+        let loop = loops[at]
+        loop.depth = depth
+        for child in loop.children {
+            nestFrom(child, depth + 1)
+            loop.nesting = max(loop.nesting, loops[child].nesting + 1)
+        }
+    }
+
+    pub fun nest() {
+        for i in 1..<loops.count {
+            if loops[i].parent == NONE {
+                setParent(i, 0)
+            }
+        }
+        nestFrom(0, 0)
+    }
+}
+
+enum Kind {
+    NonHeader
+    Reducible
+    Own
+    Irreducible
+}
+
+fun fill(xs: inout List<Int>, count: Int, x: Int) {
+    xs.clear()
+    for _ in 0..<count {
+        xs.add(x)
+    }
+}
+
+// The node that stands for all those of its loop.
+fun find(parents: inout List<Int>, node: Int): Int {
+    var root = node
+    while parents[root] != root {
+        root = parents[root]
+    }
+    var at = node
+    while parents[at] != root {
+        let next = parents[at]
+        parents[at] = root
+        at = next
+    }
+    return root
+}
+
+// What is known of the blocks, by their number in a depth-first search. A
+// search uses again the lists of the one before.
+value Finder(
+    number: List<Int> = [],
+    blocks: List<Int> = [],
+    last: List<Int> = [],
+    parents: List<Int> = [],
+    loops: List<Int> = [],
+    back: List<List<Int>> = [],
+    others: List<List<Int>> = [],
+) {
+    mut fun visit(outs: List<List<Int>>, block: Int, current: Int): Int {
+        blocks[current] = block
+        number[block] = current
+        var id = current
+        for target in outs[block] {
+            if number[target] == NONE {
+                id = visit(outs, target, id + 1)
+            }
+        }
+        last[current] = id
+        return id
+    }
+
+    mut fun prepare(size: Int) {
+        fill(&number, size, NONE)
+        fill(&blocks, size, NONE)
+        fill(&last, size, NONE)
+        fill(&loops, size, NONE)
+        parents.clear()
+        for i in 0..<size {
+            parents.add(i)
+        }
+        for i in 0..<back.count {
+            if not back[i].isEmpty {
+                back[i].clear()
+            }
+            if not others[i].isEmpty {
+                others[i].clear()
+            }
+        }
+        while back.count < size {
+            back.add([])
+            others.add([])
+        }
+    }
+
+    // An edge from a block below in the search's tree goes back, and the
+    // others don't.
+    mut fun sortEdges(ins: List<List<Int>>) {
+        for w in 0..<blocks.count {
+            if blocks[w] == NONE {
+                continue
+            }
+            for from in ins[blocks[w]] {
+                let v = number[from]
+                if v == NONE {
+                    continue
+                }
+                if w <= v and v <= last[w] {
+                    back[w].add(v)
+                } else {
+                    if not others[w].contains(v) {
+                        others[w].add(v)
+                    }
+                }
+            }
+        }
+    }
+
+    pub mut fun findLoops(graph: Graph, found: LoopGraph) {
+        prepare(graph.count)
+        visit(graph.outs, 0, 0)
+        sortEdges(graph.ins)
+
+        // From the last block to the first, so that inner loops come before
+        // the ones around them: goes up from the edges back to `w`, and
+        // collects the body of its loop in `pool`.
+        var pool: List<Int> = []
+        var w = blocks.count
+        while w > 0 {
+            w -= 1
+            if blocks[w] == NONE {
+                continue
+            }
+            var kind = Kind.NonHeader
+            pool.clear()
+            for v in back[w] {
+                if v != w {
+                    pool.add(find(&parents, v))
+                } else {
+                    kind = Kind.Own
+                }
+            }
+            if not pool.isEmpty {
+                kind = Kind.Reducible
+            }
+            var at = 0
+            while at < pool.count {
+                for other in others[pool[at]] {
+                    let y = find(&parents, other)
+                    if y < w or y > last[w] {
+                        // Another way into the loop.
+                        kind = Kind.Irreducible
+                        if not others[w].contains(y) {
+                            others[w].add(y)
+                        }
+                    } else if y != w {
+                        if not pool.contains(y) {
+                            pool.add(y)
+                        }
+                    }
+                }
+                at += 1
+            }
+            if kind == Kind.NonHeader {
+                continue
+            }
+            let loop = found.loops.count
+            var body = [blocks[w]]
+            for node in pool {
+                parents[node] = w
+                if loops[node] == NONE {
+                    body.add(blocks[node])
+                }
+            }
+            loops[w] = loop
+            found.loops.add(Loop(blocks[w], kind != Kind.Irreducible, body))
+            for node in pool {
+                if loops[node] != NONE {
+                    found.setParent(loops[node], loop)
+                }
+            }
+        }
+    }
+}
+
+fun mix(check: Int, n: Int): Int = (check * 31 + n) % MOD
+
+fun main() {
+    let graph = Graph()
+    graph.baseLoop(0)
+    graph.connect(0, 2)
+    var finder = Finder()
+    let all = LoopGraph()
+    for _ in 0..<30 * SIZE {
+        finder.findLoops(graph, all)
+    }
+    graph.enlarge()
+    finder.findLoops(graph, all)
+    var again = 0
+    for _ in 0..<SIZE {
+        let loops = LoopGraph()
+        finder.findLoops(graph, loops)
+        again += loops.loops.count
+    }
+    all.nest()
+    var check = 0
+    for loop in all.loops {
+        check = mix(check, loop.depth * 10 + loop.nesting)
+        check = mix(check, loop.blocks.count * 100 + loop.children.count)
+        check = mix(check, loop.header * 2 + (if loop.reducible then 1 else 0))
+    }
+    print("${all.loops.count} ${graph.count} $again ${all.loops[0].nesting} $check")
+}

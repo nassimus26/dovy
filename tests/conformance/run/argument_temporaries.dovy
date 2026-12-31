@@ -1,0 +1,103 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What an argument keeps alive while it is computed is released before a
+// call that changes its receiver (25.5). So the call finds the collection with one holder and changes it in place: the address
+// of its buffer stays the same.
+
+value Items(pub list: List<Int>, pub names: List<String>, same: (Int, Int) -> Bool) {
+    // Calls a function value, so the caller keeps `self` during the call.
+    fun find(x: Int): Int {
+        for i in 0..<list.count {
+            if same(list[i], x) {
+                return i
+            }
+        }
+        return 0
+    }
+
+    fun name(x: Int): String = names[find(x)]
+
+    pub mut fun set(x: Int) {
+        list[find(x)] = x + 1
+    }
+
+    pub mut fun more(x: Int) {
+        list[find(x)] += find(x)
+    }
+
+    pub mut fun swap(x: Int, y: Int) {
+        list.swap(find(x), find(y))
+    }
+
+    pub mut fun insert(x: Int) {
+        list.insert(find(x), x)
+    }
+
+    pub mut fun remove(x: Int): Int = list.removeAt(find(x))
+
+    pub mut fun rename(x: Int) {
+        names[find(x)] = name(x) + "!"
+    }
+
+    pub mut fun nested(x: Int) {
+        list.add(list.removeAt(find(x)) + find(x))
+    }
+}
+
+// Where a list's buffer is.
+fun buffer<T>(xs: List<T>): Int = unsafe {
+    let p = __bufferHold(xs)
+    let at = p?.address ?? 0
+    __bufferRelease(p)
+    at
+}
+
+// An object with a `close()` made for an argument ends with the statement.
+class Ticket(pub let number: Int) : Closeable {
+    fun close() {
+        print("close $number")
+    }
+}
+
+value Log(pub lines: List<Int>) {
+    pub mut fun note(x: Int) {
+        lines.add(x)
+        print("note $x")
+    }
+}
+
+fun main() {
+    var items = Items([5, 6, 7, 8], ["five", "six", "seven", "eight"], { a, b -> a == b })
+    items.list.reserve(4)
+    var at = buffer(items.list)
+    let step = { name: String, now: Int ->
+        print("$name: ${if at == now then "in place" else "copied"}")
+    }
+    items.set(6)
+    step("set", buffer(items.list))
+    items.more(8)
+    step("more", buffer(items.list))
+    items.swap(5, 7)
+    step("swap", buffer(items.list))
+    items.insert(7)
+    step("insert", buffer(items.list))
+    let gone = items.remove(5)
+    step("remove", buffer(items.list))
+    items.nested(7)
+    step("nested", buffer(items.list))
+    at = buffer(items.names)
+    items.rename(8)
+    step("rename", buffer(items.names))
+    print("$gone ${items.list} ${items.names}")
+
+    // A second holder still keeps its own values.
+    let other = items
+    items.set(9)
+    print("${items.list} and ${other.list}")
+
+    var log = Log([])
+    log.note(Ticket(1).number)
+    log.note(Ticket(2).number + Ticket(3).number)
+    print("${log.lines}")
+}

@@ -1,0 +1,99 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Loops over floats inside other loops, compiled for processors with wide
+// vectors and for those without (chapter 27.4): the same numbers, bit for
+// bit, and the same failure at the same place.
+
+value Shape(pub rows: Int, pub cols: Int, pub total: f64)
+
+fun table(rows: Int, cols: Int, start: f64): List<f64> {
+    var out: List<f64> = []
+    for i in 0..<rows * cols {
+        out.add(start + f64(i % 13) / 7.0)
+    }
+    return out
+}
+
+fun product(a: List<f64>, b: List<f64>, n: Int): List<f64> {
+    var out = table(n, n, 0.0)
+    for i in 0..<n {
+        for k in 0..<n {
+            let x = a[i * n + k]
+            for j in 0..<n {
+                out[i * n + j] = out[i * n + j] + x * b[k * n + j]
+            }
+        }
+    }
+    return out
+}
+
+fun smooth(grid: List<List<f32>>, turns: Int): List<List<f32>> {
+    var from = grid
+    var to = grid
+    for _ in 0..<turns {
+        for i in 1..<from.count - 1 {
+            for j in 1..<from[i].count - 1 {
+                to[i][j] = (
+                    from[i - 1][j] + from[i + 1][j] + from[i][j - 1] + from[i][j + 1]
+                ) * 0.25
+            }
+        }
+        let was = from
+        from = to
+        to = was
+    }
+    return from
+}
+
+fun scaled(xs: inout List<f64>, by: f64, times: Int): Shape {
+    for t in 0..<times {
+        for i in 0..<xs.count {
+            xs[i] = xs[i] * by - f64(t)
+        }
+    }
+    var sum = 0.0
+    for x in xs {
+        sum += x
+    }
+    return Shape(times, xs.count, sum)
+}
+
+// Each length from 0 to 9, so that what is left after the last whole
+// vector is of every size.
+fun short(n: Int): f64 {
+    var xs = table(1, n, 1.5)
+    return scaled(&xs, 1.25, 3).total
+}
+
+fun past(xs: List<f64>, n: Int): List<f64> {
+    var out = xs
+    for i in 0..<2 {
+        for j in 0..<n {
+            out[i + j] = xs[i + j] / 3.0 + f64(i)
+        }
+    }
+    return out
+}
+
+fun main() {
+    let c = product(table(17, 17, 0.1), table(17, 17, 0.3), 17)
+    print("${c[0]} ${c[100]} ${c[288]}")
+    var grid: List<List<f32>> = []
+    for i in 0..<11 {
+        var row: List<f32> = []
+        for j in 0..<23 {
+            row.add(f32(i * j % 7))
+        }
+        grid.add(row)
+    }
+    let s = smooth(grid, 5)
+    print("${s[1][1]} ${s[5][11]} ${s[9][21]}")
+    for n in 0..<10 {
+        print("$n ${short(n)}")
+    }
+    let made: (List<f64>, Int) -> List<f64> = past
+    let xs = table(1, 9, 2.0)
+    print(made(xs, 8))
+    print(made(xs, 9).count)
+}

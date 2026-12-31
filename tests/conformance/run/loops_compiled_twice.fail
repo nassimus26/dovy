@@ -1,0 +1,4 @@
+failure: index out of range
+  at past              loops_compiled_twice.dovy:73
+  at main.<lambda:95>  loops_compiled_twice.dovy:95
+  at main              loops_compiled_twice.dovy:98

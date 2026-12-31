@@ -99,8 +99,9 @@ fun failure(status: Int, path: String): IoError {
     return IoError(kind, path, status % 10000)
 }
 
-fun done(op: Int, path: String, other: String = ""): Result<Unit, IoError> {
-    let r = fsCall(op, path, other)
+fun done(op: Int, path: String, other: String = ""): Result<Unit, IoError> = written(fsCall(op, path, other), path)
+
+fun written(r: FsReply, path: String): Result<Unit, IoError> {
     if r.status != 0 {
         return Err(failure(r.status, path))
     }
@@ -137,8 +138,10 @@ pub value DataSync(internal fd: Int, pub path: String) {
 }
 
 pub class File(internal var fd: Int, pub path: String, internal staging: String, pub direct: Bool = false) : Closeable {
-    // Text read past the last line `readLine` gave.
+    // Text read past the last line `readLine` gave: `pending` from byte
+    // `start` on.
     var pending = ""
+    var start = 0
     var atEnd = false
     var finished = false
 
@@ -173,11 +176,19 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
         return answer(op, a, b, path)
     }
 
+    // Writes `bytes` with `op`, `at` being what follows the file's number.
+    fun put(op: Int, bytes: Bytes, at: String = ""): Result<Unit, IoError> {
+        if fd < 0 {
+            return Err(IoError(IoErrorKind.Closed, path))
+        }
+        return written(fsWrite(op, "$fd$at", bytes), path)
+    }
+
     // Up to about `max` bytes of text from the cursor on, never cut inside a
     // character; "" at the end of the file.
     @Live
     pub fun read(max: Int = CHUNK): Result<String, IoError> {
-        if pending != "" {
+        if start < pending.byteCount {
             return Ok(held(max))
         }
         return call(READ_FD, "$max")
@@ -187,58 +198,60 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
     // characters only and one at least.
     fun held(max: Int): String {
         var cut = pending.byteCount
-        if max < cut {
-            cut = if max > 0 { max } else { 1 }
+        if max < cut - start {
+            cut = start + (if max > 0 { max } else { 1 })
             while cut < pending.byteCount and pending.__byte(cut) & 0xC0 == 0x80 {
                 cut += 1
             }
         }
-        let text = pending.__slice(0, cut)
-        pending = pending.__slice(cut, pending.byteCount)
+        let text = pending.__slice(start, cut)
+        start = cut
         return text
     }
 
     // Everything from the cursor to the end.
     @Live
     pub fun readAll(): Result<String, IoError> {
-        var text = pending
+        let text = StringBuilder()
+        text.append(pending.__slice(start, pending.byteCount))
         pending = ""
+        start = 0
         while true {
             let chunk = call(READ_FD, "$CHUNK")?
             if chunk == "" {
                 break
             }
-            text = text + chunk
+            text.append(chunk)
         }
-        return Ok(text)
+        return Ok(text.build())
     }
 
     // The next line without its line ending, or null at the end.
     @Live
     pub fun readLine(): Result<String?, IoError> {
-        var from = 0
+        var from = start
         while true {
             let at = pending.__find("\n", from)
             if at >= 0 {
-                let end = if at > 0 and pending.__find("\r", at - 1) == at - 1 { at - 1 } else { at }
-                let line = pending.__slice(0, end)
-                pending = pending.__slice(at + 1, pending.byteCount)
+                let end = if at > start and pending.__byte(at - 1) == 0x0D { at - 1 } else { at }
+                let line = pending.__slice(start, end)
+                start = at + 1
                 return Ok(line)
             }
+            // What is left has no line ending: it is all that is kept.
+            let left = pending.__slice(start, pending.byteCount)
+            pending = left
+            start = 0
             if atEnd {
-                if pending == "" {
-                    return Ok(null)
-                }
-                let line = pending
                 pending = ""
-                return Ok(line)
+                return Ok(if left == "" { null } else { left })
             }
-            from = pending.byteCount
+            from = left.byteCount
             let chunk = call(READ_FD, "$CHUNK")?
             if chunk == "" {
                 atEnd = true
             } else {
-                pending = pending + chunk
+                pending = left + chunk
             }
         }
         return Ok(null)
@@ -282,7 +295,7 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
     @Live
     pub fun readBytes(max: Int = CHUNK): Result<Bytes, IoError> {
         let flags = binary(0, max)?
-        if pending != "" {
+        if start < pending.byteCount {
             // What `readLine` read ahead comes first.
             return Ok(held(max).bytes())
         }
@@ -318,7 +331,7 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
     @Live
     pub fun writeBytes(bytes: Bytes): Result<Unit, IoError> {
         let flags = binary(0, bytes.count)?
-        call(WRITE_FD + flags, __string(bytes.toList()))?
+        put(WRITE_FD + flags, bytes)?
         return Ok(Unit)
     }
 
@@ -326,7 +339,7 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
     @Live
     pub fun writeBytesAt(offset: Int, bytes: Bytes): Result<Unit, IoError> {
         let flags = binary(offset, bytes.count)?
-        call(WRITE_AT + flags, __string(bytes.toList()), "$offset")?
+        put(WRITE_AT + flags, bytes, " $offset")?
         return Ok(Unit)
     }
 
@@ -482,7 +495,8 @@ pub fun readBytes(path: String): Result<Bytes, IoError> {
 }
 
 // Replace the file's contents with `bytes`, creating it if needed.
-pub fun writeBytes(path: String, bytes: Bytes): Result<Unit, IoError> = done(WRITE, path, __string(bytes.toList()))
+pub fun writeBytes(path: String, bytes: Bytes): Result<Unit, IoError> =
+    written(fsWrite(WRITE, path, bytes), path)
 
 // The file's lines, without their line endings.
 pub fun readLines(path: String): Result<List<String>, IoError> {

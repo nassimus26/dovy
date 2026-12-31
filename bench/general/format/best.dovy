@@ -1,0 +1,31 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// format at its best: every line is written to the same buffer, and its
+// number is read there.
+
+const SIZE: Int = 1000
+
+const COLON: u8 = 58
+
+fun main() {
+    let line = ByteBuffer(capacity = 64)
+    var total = 0
+    var bytes = 0
+    for i in 0..<SIZE {
+        line.clear()
+        line.addText("item-$i:${i * 7 % 1000}")
+        let count = line.count
+        bytes += count
+        var at = 0
+        while line[at] != COLON {
+            at += 1
+        }
+        var value = 0
+        for p in at + 1..<count {
+            value = value * 10 + Int(line[p]) - 48
+        }
+        total += value
+    }
+    print("$total $bytes")
+}

@@ -1,0 +1,14 @@
+letters above 128: true 11%
+one byte: true 0%
+a pattern of 7: true 0%
+noise: true 100%
+noise again far away: true 38%
+eight different bytes: true 42%
+no long match: true 0%
+0 wrong of 2800
+0 cut frames accepted
+compress: a frame of 102 bytes gives 101
+compress: a skippable frame is cut short
+compress: a literal stream does not end where its literals do
+0 wrong of true
+4300000 true 0 12 true

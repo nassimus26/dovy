@@ -1101,6 +1101,10 @@ pub enum RuntimeFn {
     SortStrs,
     CompareBytes,
     AppendBytes,
+    /// `(list, text, from, until)`: the bytes `from..until` of a string
+    /// added to the `List<u8>` whose variable is at `list`, which is made
+    /// its block's only holder and grows for them as `ListReserve` does.
+    AppendText,
     /// `(out, src, at, count)`: `count` little-endian 8-byte integers of
     /// the bytes `src` from `at` added at the end of the list of `Int`
     /// `out`, which has room for them.
@@ -1113,6 +1117,12 @@ pub enum RuntimeFn {
     OrderStrs,
     /// How many times a string holds another, counted as `split` cuts.
     StrCuts,
+    /// `(s: *String, part: *String, at) -> i64`: 1 when `part` is in `s`
+    /// from byte `at`, otherwise 0.
+    StrHasAt,
+    /// `(out: *String, list, separator: *String)`: the strings of a list
+    /// block in one.
+    StrJoin,
     /// The pieces of a string between a separator, put at the end of a
     /// list block of strings that has room for them.
     SplitInto,
@@ -1123,6 +1133,17 @@ pub enum RuntimeFn {
     StrToFloat,
     /// `(to: pointer, from: pointer, count)`: copy bytes that do not overlap.
     CopyBytes,
+    /// `(at: pointer, count, by)`: turn `count` bytes round by `by` bytes,
+    /// the last ones to the start, or the first ones to the end where `by`
+    /// is below 0.
+    TurnBytes,
+    /// `(to, from, count) -> i64`: a `"`, then the bytes before the first
+    /// one a JSON string escapes, and a `"` after them when there is none
+    /// (then the result is `count + 2`). `to` has room for that.
+    QuoteBytes,
+    /// `(to, v: i64) -> i64`: the decimal digits of `v`, at most 20 bytes,
+    /// and how many they are.
+    IntBytes,
     /// `(size, align) -> pointer`
     Alloc,
     /// `(a: f64, b: f64) -> f64`: the remainder, with the sign of `a`.
@@ -1145,8 +1166,17 @@ pub enum RuntimeFn {
     /// when they are too large to have one. The
     /// release backend destroys a block with one plain reference in
     /// place, calling `drop` directly, while the depth is small; anything
-    /// else is `ReleaseInto` (chapter 10.12).
+    /// else is `ReleaseInto` (chapter 10.12). A `class` below 0 says that
+    /// `drop` gives the block's memory back itself (`FreeEarly`), and minus
+    /// it is the size class.
     ReleaseExact,
+    /// `(block, depth, class)`, from the drop function of a class whose few
+    /// references are all read by then: gives the memory of the block back
+    /// before its fields are released, where a drop function called this
+    /// one (`depth` is not 0) and so leaves that to it. The blocks of a
+    /// tree so come back in the order it asked for them, and the next one
+    /// is built through memory in order.
+    FreeEarly,
     /// `Retain` on the block of a string's bytes.
     RetainStr,
     ReleaseStr,
@@ -1451,15 +1481,21 @@ impl RuntimeFn {
             RuntimeFn::SortStrs => "dovy_rt_sort_strs",
             RuntimeFn::CompareBytes => "dovy_rt_compare_bytes",
             RuntimeFn::AppendBytes => "dovy_rt_append_bytes",
+            RuntimeFn::AppendText => "dovy_rt_append_text",
             RuntimeFn::AppendWords => "dovy_rt_append_words",
             RuntimeFn::ReadBytes => "dovy_rt_read_bytes",
             RuntimeFn::AddBytes => "dovy_rt_add_bytes",
             RuntimeFn::Crc32c => "dovy_rt_crc32c",
             RuntimeFn::OrderStrs => "dovy_rt_order_strs",
             RuntimeFn::StrCuts => "dovy_rt_str_cuts",
+            RuntimeFn::StrHasAt => "dovy_rt_str_has_at",
+            RuntimeFn::StrJoin => "dovy_rt_str_join",
             RuntimeFn::SplitInto => "dovy_rt_split_into",
             RuntimeFn::Rehash => "dovy_rt_rehash",
             RuntimeFn::CopyBytes => "dovy_rt_copy_bytes",
+            RuntimeFn::TurnBytes => "dovy_rt_turn_bytes",
+            RuntimeFn::QuoteBytes => "dovy_rt_quote_bytes",
+            RuntimeFn::IntBytes => "dovy_rt_int_bytes",
             RuntimeFn::Alloc => "dovy_rt_alloc",
             RuntimeFn::RemF64 => "dovy_rt_rem_f64",
             RuntimeFn::RemF32 => "dovy_rt_rem_f32",
@@ -1467,6 +1503,7 @@ impl RuntimeFn {
             RuntimeFn::Release => "dovy_rt_release",
             RuntimeFn::ReleaseInto => "dovy_rt_release_into",
             RuntimeFn::ReleaseExact => "dovy_rt_release_exact",
+            RuntimeFn::FreeEarly => "dovy_rt_free_early",
             RuntimeFn::RetainStr => "dovy_rt_retain_str",
             RuntimeFn::ReleaseStr => "dovy_rt_release_str",
             RuntimeFn::RetainDyn => "dovy_rt_retain_dyn",
@@ -1605,15 +1642,21 @@ impl RuntimeFn {
             RuntimeFn::SortStrs => (&[Ptr], None),
             RuntimeFn::CompareBytes => (&[Ptr, Ptr], Some(I64)),
             RuntimeFn::AppendBytes => (&[Ptr, Ptr, I64, I64], None),
+            RuntimeFn::AppendText => (&[Ptr, Ptr, I64, I64], None),
             RuntimeFn::AppendWords => (&[Ptr, Ptr, I64, I64], None),
             RuntimeFn::ReadBytes => (&[Ptr, I64, I64], Some(I64)),
             RuntimeFn::AddBytes => (&[Ptr, I64, I64], None),
             RuntimeFn::Crc32c => (&[Ptr, I64], Some(I64)),
             RuntimeFn::OrderStrs => (&[Ptr, Ptr], None),
             RuntimeFn::StrCuts => (&[Ptr, Ptr], Some(I64)),
-            RuntimeFn::SplitInto => (&[Ptr, Ptr, Ptr], None),
+            RuntimeFn::StrHasAt => (&[Ptr, Ptr, I64], Some(I64)),
+            RuntimeFn::StrJoin => (&[Ptr, Ptr, Ptr], None),
+            RuntimeFn::SplitInto => (&[Ptr, Ptr, Ptr], Some(I64)),
             RuntimeFn::Rehash => (&[Ptr, Ptr], None),
             RuntimeFn::CopyBytes => (&[Ptr, Ptr, I64], None),
+            RuntimeFn::TurnBytes => (&[Ptr, I64, I64], None),
+            RuntimeFn::QuoteBytes => (&[Ptr, Ptr, I64], Some(I64)),
+            RuntimeFn::IntBytes => (&[Ptr, I64], Some(I64)),
             RuntimeFn::Alloc => (&[Ptr, Ptr], Some(Ptr)),
             RuntimeFn::RemF64 => (&[F64, F64], Some(F64)),
             RuntimeFn::RemF32 => (&[F32, F32], Some(F32)),
@@ -1629,6 +1672,7 @@ impl RuntimeFn {
             RuntimeFn::WeakRetain | RuntimeFn::WeakRelease => (&[Ptr], None),
             RuntimeFn::ReleaseInto => (&[Ptr, Ptr], None),
             RuntimeFn::ReleaseExact => (&[Ptr, Ptr, I64, Ptr, I64], None),
+            RuntimeFn::FreeEarly => (&[Ptr, I64, I64], None),
             RuntimeFn::WeakLoad | RuntimeFn::WeakPeek => (&[Ptr], Some(Ptr)),
             RuntimeFn::Identity => (&[Ptr], Some(I64)),
             RuntimeFn::FiberStart => (&[Ptr, Ptr, Ptr], Some(Ptr)),

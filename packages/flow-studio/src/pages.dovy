@@ -1,0 +1,459 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The editor, in the pages of `dovyflow_web`: `/make` draws a flow or
+// writes its script, `/made` lists those made here. The browser sends the
+// whole design with each change it asks about; what is wrong is found here,
+// and every right is checked here, whatever the page shows.
+
+import dovyflow.{Flows, MadeVersion}
+import dovyflow_web.{Desk, away, counted, esc, flowPages, framed, home}
+import http.{Request, Response, percentEncode}
+import json
+import security.{Decision, Principal, Routes, Rule}
+
+// The roles asked for unless `studioPages` is told otherwise.
+pub const AUTHORS: String = "flow-author"
+pub const SCRIPTERS: String = "flow-scripter"
+pub const COMMANDERS: String = "flow-commander"
+
+const MOST_SOURCE: Int = 1048576
+
+value Refused(pub message: String) : Error
+
+// Who may do what, beside `look` and `change` of `flowPages`.
+value Rights(draw: Rule, write: Rule, command: Rule, publish: Rule, twoPeople: Bool)
+
+// The pages of `flowPages`, with the editor. `draw` says who may make and
+// change flows of boxes; `write` who may also use Dovy scripts, which reach
+// only what `studio` offers; `command` who may use its runners, which reach
+// all that the machine lets them; `publish` who decides what runs, the same
+// as `draw` unless given. With `twoPeople`, a version is published by
+// someone else than who saved it.
+pub fun studioPages(
+    studio: Studio,
+    look: Rule,
+    change: Rule,
+    draw: Rule = Rule.withRole(AUTHORS),
+    write: Rule = Rule.withRole(SCRIPTERS),
+    command: Rule = Rule.withRole(COMMANDERS),
+    publish: Rule? = null,
+    twoPeople: Bool = false,
+    at: String = "",
+    reads: shared (Principal?, String) -> Bool = { _, _ -> true },
+    changes: shared (Principal?, String) -> Bool = { _, _ -> true },
+    flows: shared () -> Flows,
+): Routes {
+    let rights = Rights(draw, write, command, publish ?? draw, twoPeople)
+    let desk: shared (Request) -> Desk = { r -> Desk(at, r, flows(), draw, reads, changes, true) }
+    let decides: shared (Request) -> Desk =
+        { r -> Desk(at, r, flows(), rights.publish, reads, changes, true) }
+    return flowPages(look, change, at, reads, changes, making = { allowed(draw) }, flows = flows)
+        .get("$at/make", draw) { r -> page(desk(r)) { d -> editor(studio, rights, d) } }
+        .get("$at/made", draw) { r -> page(desk(r)) { d -> madePage(d) } }
+        .post("$at/make/check", draw) { r -> told(desk(r)) { d ->
+            let a = asked<Drawn>(d)?
+            needs(rights, a.design, [])?
+            let c = studio.check(a.name, a.design)
+            needs(rights, a.design, c.steps)?
+            let code = if a.design.mode == "script" or a.design.steps.count > MOST_STEPS { "" } else { codeOf(studio, a.design) }
+            Ok(json.encode(Seen(c.problems, shapes(c.steps), lacking(studio, a.design, near(d)?), code)))
+        } }
+        .post("$at/make/save", draw) { r -> told(desk(r)) { d -> save(studio, rights, d) } }
+        .get("$at/make/export", draw) { r -> told(desk(r)) { d -> exported(d) } }
+        .post("$at/make/draw", draw) { r -> told(desk(r)) { d ->
+            let a = asked<Drawn>(d)?
+            needs(rights, a.design, [])?
+            let c = studio.check(a.name, a.design)
+            needs(rights, a.design, c.steps)?
+            let made = c.problems.find({ it.field == "script" }) == null
+            let back = if made { drawingOf(studio, a.design.script, c.steps, a.design) } else { Redrawn([], []) }
+            Ok(json.encode(Drawing(c.problems, back.steps, back.lost)))
+        } }
+        .post("$at/make/import", draw) { r -> told(desk(r)) { d -> imported(studio, rights, d) } }
+        .post("$at/make/try", draw) { r -> told(desk(r)) { d -> trial(rights, d) } }
+        .post("$at/make/state", draw) { r -> told(desk(r)) { d -> state(d) } }
+        .post("$at/make/complete", draw) { r -> told(desk(r)) { d ->
+            let a = asked<Typing>(d)?
+            needs(rights, Design(mode = "script"), [])?
+            Ok(
+                json.encode(
+                    studio.host.complete(
+                        a.source,
+                        clamp(a.offset, 0, a.source.byteCount),
+                    ).take(200).map { Offer(it.label, it.kind, it.detail) },
+                ),
+            )
+        } }
+        .post(
+            "$at/make/publish",
+            rights.publish,
+        ) { r -> told(decides(r)) { d -> publishing(rights, d) } }
+        .post("$at/make/off", rights.publish) { r -> told(decides(r)) { d ->
+            let name = mine(d, (asked<Named>(d)?).name)?
+            d.flows.takeOff(name)?
+            Ok("{}")
+        } }
+}
+
+fun allowed(r: Rule): Bool = r.check() == Decision.Allowed
+
+// ------------------------------------------------- what the browser sends
+
+@Derive(Json)
+value Drawn(name: String, design: Design, base: Int = 0, note: String = "")
+
+@Derive(Json)
+value Named(name: String, version: Int = 0, input: String = "null")
+
+@Derive(Json)
+value Of(id: String)
+
+@Derive(Json)
+value Typing(source: String, offset: Int)
+
+fun asked<T>(d: Desk): Result<T> {
+    if d.request.body.count > MOST_SOURCE {
+        return Err(Refused("this flow is too long: at most 1 MB"))
+    }
+    return match json.decode<T>(d.request.bodyText()?) {
+        Ok(x)  -> Ok(x)
+        Err(e) -> Err(Refused(e.message))
+    }
+}
+
+// -------------------------------------------------- what it is answered
+
+@Derive(Json)
+value Offer(label: String, kind: String, detail: String)
+
+@Derive(Json)
+value Trouble(error: String)
+
+@Derive(Json)
+value SeenStep(name: String, kind: String, ask: Bool, after: List<String>, each: String)
+
+// `code` is the script that does what is drawn.
+@Derive(Json)
+value Seen(problems: List<Problem>, steps: List<SeenStep>, missing: List<String>, code: String)
+
+@Derive(Json)
+value Saved(version: Int, problems: List<Problem>, steps: List<SeenStep>, missing: List<String>, versions: List<Kept>)
+
+// A script as a drawing: `lost` is what has no place in it.
+@Derive(Json)
+value Drawing(problems: List<Problem>, steps: List<Block>, lost: List<String>)
+
+// `newest` is the version there is already of a flow with this name.
+@Derive(Json)
+value Taken(flow: String, newest: Int)
+
+@Derive(Json)
+value Brought(flow: String, version: Int)
+
+@Derive(Json)
+value Kept(version: Int, by: String, at: String, note: String)
+
+@Derive(Json)
+value Tried(id: String, link: String)
+
+@Derive(Json)
+value Now(state: String, over: Bool, asking: Bool, steps: List<NowStep>)
+
+@Derive(Json)
+value NowStep(
+    step: String,
+    state: String,
+    took: String,
+    result: String,
+    error: String,
+    items: Int,
+    over: Int,
+)
+
+fun shapes(steps: List<Planned>): List<SeenStep> =
+    steps.map { SeenStep(it.name, if it.kind == "" { it.run } else { it.kind }, it.run == "" and it.kind == "", it.after, it.each) }
+
+fun told(d: Desk, answer: (Desk) -> Result<String>): Response = match answer(d) {
+    Ok(text) -> Response.jsonText(text)
+    Err(e)   -> Response.json(Trouble(e.message), if e is NotAllowed { 403 } else { 400 })
+}
+
+value NotAllowed(pub message: String) : Error
+
+// The flow `name`, when the caller may change it.
+fun mine(d: Desk, name: String): Result<String> =
+    if d.mayChange(name) { Ok(name) } else { Err(NotAllowed("You may not change `$name`.")) }
+
+// A script asks for the right to write them, and a program of the machine
+// for its own, whoever put it there: publishing it is as much as writing it.
+// `steps` are those a script made.
+fun needs(r: Rights, d: Design, steps: List<Planned>): Result<Unit> {
+    if (d.mode == "script" or d.steps.any({ it.kind == "script" })) and not allowed(r.write) {
+        return Err(NotAllowed("This flow has a Dovy script, and you may not write them."))
+    }
+    let commands = if d.mode == "script" { steps.any { it.kind.startsWith("run:") } } else { d.steps.any { it.kind.startsWith("run:") } }
+    if commands and not allowed(r.command) {
+        return Err(NotAllowed("This flow runs a program of the server, and you may not use them."))
+    }
+    return Ok(Unit)
+}
+
+fun kept(d: Desk, name: String): Result<List<Kept>> =
+    Ok(
+        (d.flows.versions(name)?).map { Kept(
+            it.version,
+            it.by,
+            it.at.iso().take(16).replace("T", " "),
+            it.note,
+        ) },
+    )
+
+fun save(studio: Studio, r: Rights, d: Desk): Result<String> {
+    let a = asked<Drawn>(d)?
+    let name = mine(d, a.name)?
+    needs(r, a.design, [])?
+    let c = studio.check(name, a.design)
+    needs(r, a.design, c.steps)?
+    let bad = c.problems.find { it.field == "flow" }
+    if bad != null {
+        return Err(Refused(bad.message))
+    }
+    // With something wrong it is kept as a draft, which nothing can run.
+    let version =
+        d.flows.save(name, json.encode(a.design), json.encode(c.steps), a.base, a.note.take(500))?
+    return Ok(json.encode(Saved(version, c.problems, shapes(c.steps), lacking(studio, a.design, near(d)?), kept(d, name)?)))
+}
+
+// The flows this person may see.
+fun near(d: Desk): Result<List<String>> =
+    Ok((d.flows.all()?).map({ it.name }).filter({ d.mayRead(it) }))
+
+fun exported(d: Desk): Result<String> {
+    let name = mine(d, (d.request.queryParam("name") ?? "").trim())?
+    let v = versionOf(d, name, d.request.queryParam("version")?.toInt() ?? 0)?
+    return packedFlow(name, json.decode<Design>(v.source)?)
+}
+
+// Keep a flow that came in a file as a version nothing runs: publishing it
+// is another step, with its own right. When there is one of its name, it is
+// asked first whether this is its next version (`onto`) or another flow
+// (`name`).
+fun imported(studio: Studio, r: Rights, d: Desk): Result<String> {
+    if d.request.body.count > MOST_SOURCE * 4 {
+        return Err(Refused("This file is too long for a flow."))
+    }
+    let (called, design) = unpackedFlow(d.request.bodyText()?)?
+    let name = mine(d, d.request.queryParam("name")?.trim() ?? called)?
+    needs(r, design, [])?
+    let source = json.encode(design)
+    if source.byteCount > MOST_SOURCE {
+        return Err(Refused("this flow is too long: at most 1 MB"))
+    }
+    let newest = (d.flows.version(name)?)?.version ?? 0
+    if newest > 0 and (d.request.queryParam("onto")?.toInt() ?? 0) != newest {
+        return Ok(json.encode(Taken(name, newest)))
+    }
+    let c = studio.check(name, design)
+    needs(r, design, c.steps)?
+    let bad = c.problems.find { it.field == "flow" }
+    if bad != null {
+        return Err(Refused(bad.message))
+    }
+    let version = d.flows.save(name, source, json.encode(c.steps), newest, "Imported from a file")?
+    return Ok(json.encode(Brought(name, version)))
+}
+
+fun versionOf(d: Desk, name: String, version: Int): Result<MadeVersion> =
+    match d.flows.version(name, version)? {
+        null -> Err(Refused("There is no such version of `$name`."))
+        v    -> Ok(v)
+    }
+
+fun trial(r: Rights, d: Desk): Result<String> {
+    let a = asked<Named>(d)?
+    let name = mine(d, a.name)?
+    let v = versionOf(d, name, a.version)?
+    needs(r, json.decode<Design>(v.source)?, json.decode<List<Planned>>(v.plan)?)?
+    let id = match d.flows.tryOut(name, v.version, a.input) {
+        Ok(id) -> id
+        Err(e) -> return Err(Refused(e.message))
+    }
+    return Ok(json.encode(Tried(id, "${d.at}/run?id=${percentEncode(id)}")))
+}
+
+fun publishing(r: Rights, d: Desk): Result<String> {
+    let a = asked<Named>(d)?
+    let name = mine(d, a.name)?
+    let v = versionOf(d, name, a.version)?
+    needs(r, json.decode<Design>(v.source)?, json.decode<List<Planned>>(v.plan)?)?
+    if r.twoPeople and v.by == (d.who?.id ?? "someone") {
+        return Err(NotAllowed("You saved this version: someone else publishes it."))
+    }
+    d.flows.publish(name, v.version)?
+    return Ok("{}")
+}
+
+fun state(d: Desk): Result<String> {
+    let id = (asked<Of>(d)?).id
+    let run = d.flows.info(id)?
+    if run == null or not d.mayRead(run.flow) {
+        return Err(Refused("There is no run `$id`."))
+    }
+    var out: List<NowStep> = []
+    var asking = false
+    let steps = d.flows.steps(id)?
+    var (items, over): (Map<String, Int>, Map<String, Int>) = (Map(), Map())
+    for s in steps {
+        if s.item >= 0 {
+            items[s.step] = (items[s.step] ?? 0) + 1
+            over[s.step] = (over[s.step] ?? 0) + (if s.state.isOver { 1 } else { 0 })
+        }
+    }
+    for s in steps {
+        if s.item >= 0 {
+            continue
+        }
+        let word = "${s.state}".lower()
+        asking = asking or word == "asking"
+        let (from, to) = (s.started, s.ended)
+        let took =
+            if from == null or to == null { "" } else { short((to.nanos - from.nanos) / 1000000) }
+        out.add(
+            NowStep(
+                s.step,
+                word,
+                took,
+                (s.result ?? "").take(4000),
+                s.error.take(2000),
+                items[s.step] ?? 0,
+                over[s.step] ?? 0,
+            ),
+        )
+    }
+    return Ok(json.encode(Now("${run.state}".lower(), run.state.isOver, asking, out)))
+}
+
+fun short(ms: Int): String = match {
+    ms < 1000  -> "$ms ms"
+    ms < 60000 -> "${ms / 1000}.${ms % 1000 / 100} s"
+    else       -> "${ms / 60000} min ${ms % 60000 / 1000} s"
+}
+
+// ------------------------------------------------------------- the pages
+
+fun page(d: Desk, body: (Desk) -> Result<String>): Response = match body(d) {
+    Ok(html) -> Response.html(html)
+    Err(e)   -> match framed(
+        d,
+        "Not done",
+        "*",
+        "<h1>Not done</h1><p class=\"error\">${esc(e.message)}</p><p><a href=\"${home(d.at)}\">All flows</a></p>",
+        "",
+        LOOK,
+    ) {
+        Ok(html) -> Response.html(html, if e is NotAllowed { 403 } else { 404 })
+        Err(x)   -> Response.json(Trouble(x.message), 500)
+    }
+}
+
+// What imports a flow, in the editor and in the list.
+const CARRY: String = embed("carry.js")
+const FOOT: String = "#foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; } #foot:not(:empty) { margin-bottom: 14px; } #foot p { margin: 0; } #foot .error { color: var(--error); }"
+const CODE: String = embed("editor.js")
+const STYLE: String = embed("editor.css")
+// The button at the bottom of the menu.
+const LOOK: String = "document.getElementById('look').addEventListener('click', () => { const r = document.documentElement; r.dataset.look = r.dataset.look === 'light' ? 'dark' : 'light'; try { localStorage.setItem('dovy-flow-look', r.dataset.look); } catch (e) { } });"
+
+// What the page knows of the program: names, never an address or a secret.
+@Derive(Json)
+value Known(name: String, about: String, title: String = "", methods: List<String> = [], fields: List<Asks> = [])
+
+@Derive(Json)
+value Asks(name: String, label: String, kind: String, choices: List<String>, required: Bool)
+
+@Derive(Json)
+value May(write: Bool, command: Bool, publish: Bool)
+
+@Derive(Json)
+value Start(
+    root: String,
+    name: String,
+    base: Int,
+    version: Int,
+    live: Int,
+    design: Design,
+    versions: List<Kept>,
+    services: List<Known>,
+    databases: List<Known>,
+    tasks: List<Known>,
+    runners: List<Known>,
+    may: May,
+    flows: List<String>,
+)
+
+fun title(name: String): String {
+    let words = name.replace("_", " ").replace("-", " ")
+    return "${words.take(1).upper()}${words.drop(words.take(1).charCount())}"
+}
+
+fun editor(s: Studio, r: Rights, d: Desk): Result<String> {
+    let name = (d.request.queryParam("name") ?? "").trim()
+    var design = Design(mode = if d.request.queryParam("mode") == "script" and allowed(r.write) { "script" } else { "steps" })
+    var (base, version, live) = (0, 0, 0)
+    var versions: List<Kept> = []
+    if name != "" {
+        if not d.mayRead(name) {
+            return Err(Refused("There is no flow `$name` made here."))
+        }
+        _ = mine(d, name)?
+        let newest = d.flows.version(name)? ?? return Err(Refused("There is no flow `$name` made here."))
+        let which = d.request.queryParam("version")?.toInt() ?? newest.version
+        let v = versionOf(d, name, which)?
+        design = json.decode<Design>(v.source)?
+        base = newest.version
+        version = v.version
+        versions = kept(d, name)?
+        live = (d.flows.made()?).find({ it.flow == name })?.live ?? 0
+    }
+    let flows = near(d)?
+    let start = Start(
+        d.at,
+        name,
+        base,
+        version,
+        live,
+        design,
+        versions,
+        services = s.services.map { Known(it.name, it.about, methods = it.methods) },
+        databases = s.databases.map { Known(it.name, it.about) },
+        tasks = s.tasks.map { Known(it.name, it.about, title(it.name), fields = it.fields.map { f -> Asks(f.name, f.label, f.kind, f.choices, f.required) }) },
+        runners = s.runners.map { Known(it.name, it.about) },
+        may = May(allowed(r.write), allowed(r.command), allowed(r.publish)),
+        flows = flows,
+    )
+    let modes = if allowed(r.write) { "<span class=\"modes\" role=\"group\" aria-label=\"How it is made\"><button type=\"button\" data-mode=\"steps\">Draw</button><button type=\"button\" data-mode=\"script\">Script</button></span>" } else { "" }
+    let readOnly = if name == "" { "" } else { " readonly" }
+    let arrow = { d: String -> "<svg width=\"18\" height=\"18\" viewBox=\"0 0 18 18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" aria-hidden=\"true\"><path d=\"$d\"/></svg>" }
+    let tip = { id: String -> "<marker id=\"$id\" viewBox=\"0 0 10 10\" refX=\"7\" refY=\"5\" markerWidth=\"9\" markerHeight=\"9\" markerUnits=\"userSpaceOnUse\" orient=\"auto\"><path d=\"M0 0 L10 5 L0 10 Z\"/></marker>" }
+    let tools = "<div class=\"tools\"><input id=\"name\" value=\"${esc(name)}\" placeholder=\"Name of the flow\" aria-label=\"Name of the flow\" maxlength=\"100\" spellcheck=\"false\" autocomplete=\"off\"$readOnly><span id=\"state\" class=\"badge\"></span>$modes<button type=\"button\" id=\"when\"></button><span class=\"gap\"></span><button type=\"button\" class=\"slim\" id=\"undo\" aria-label=\"Undo\" title=\"Undo\">${arrow("M6.5 3.5 L3 7 L6.5 10.5 M3 7 H11 Q15 7 15 11 Q15 14.5 11 14.5 H8")}</button><button type=\"button\" class=\"slim\" id=\"redo\" aria-label=\"Redo\" title=\"Redo\">${arrow("M11.5 3.5 L15 7 L11.5 10.5 M15 7 H7 Q3 7 3 11 Q3 14.5 7 14.5 H10")}</button><button type=\"button\" id=\"versions\">Versions</button><button type=\"button\" id=\"export\" title=\"Save it as a file, for another Dovy-Flow\">Export</button><button type=\"button\" id=\"import\" title=\"Open the file of a flow\">Import</button><button type=\"button\" id=\"save\">Save</button><button type=\"button\" id=\"try\" title=\"Saves it and runs it once, for real\">Try it</button><button type=\"button\" class=\"main\" id=\"publish\">Publish</button></div>"
+    let stage = "<div class=\"stage\"><div id=\"palette\"></div><div id=\"writer\" hidden></div><div id=\"board\"><div id=\"field\"><div id=\"paper\"><svg id=\"lines\"><defs>${tip("tip")}${tip("tip-on")}${tip("tip-ran")}</defs></svg></div><div id=\"empty\"><b>Drag a first step here</b><span>or press one in the list. Then pull a line from a dot to the next step. An exported flow can be dropped here too.</span></div></div><div id=\"zoom\" role=\"group\" aria-label=\"Size of the drawing\"><button type=\"button\" id=\"less\" aria-label=\"Smaller\">−</button><button type=\"button\" id=\"fit\" title=\"Show all of it\">Fit</button><button type=\"button\" id=\"more\" aria-label=\"Larger\">+</button></div></div><div id=\"side\"><div id=\"panel\" hidden></div><section id=\"same\" aria-label=\"The script of this drawing\"><div class=\"head\"><h2><button type=\"button\" id=\"fold\" aria-expanded=\"true\" aria-controls=\"code\" title=\"Show or hide the script\">Script</button></h2>${if allowed(r.write) { "<button type=\"button\" id=\"open\" title=\"Go on in the script: the drawing follows it\">Open the code editor</button>" } else { "" }}</div><div id=\"code\" tabindex=\"0\"></div></section></div></div>"
+    let known = json.encode(start).replace("<", "\\u003c")
+    let html = "<div id=\"edit\">$tools$stage<div id=\"foot\"></div></div><noscript><p class=\"error\">The editor needs JavaScript.</p></noscript><script type=\"application/json\" id=\"studio\">$known</script>"
+    return framed(d, if name == "" { "New flow" } else { name }, if name == "" { "+" } else { name }, html, STYLE, "$CODE\n$CARRY")
+}
+
+fun madePage(d: Desk): Result<String> {
+    let all = (d.flows.made()?).filter { d.mayRead(it.flow) }
+    let live = all.filter({ it.live > 0 }).count
+    var html = "<div class=\"top\"><div><p class=\"up\">Made here</p><h1>${counted(all.count, "flow")} made in these pages</h1><p class=\"note\">$live live, ${all.count - live} that nothing runs</p></div><div class=\"actions\"><a class=\"button main\" href=\"${d.at}/make\">New flow</a><button type=\"button\" id=\"import\">Import</button></div></div><div id=\"foot\"></div><section class=\"card\">"
+    for m in all {
+        let badge = if m.live == 0 { "<span class=\"badge s-waiting\">not published</span>" } else { "<span class=\"badge s-succeeded\">version ${m.live} is live</span>" }
+        let more = if m.live > 0 and m.newest > m.live { ", version ${m.newest} waits to be published" } else { "" }
+        html += "<a class=\"row\" href=\"${d.at}/make?name=${percentEncode(m.flow)}\"><span><b>${esc(m.flow)}</b><span class=\"note\">${esc(m.by)}, ${away(m.at)}$more</span></span><span>$badge</span></a>"
+    }
+    if all.isEmpty {
+        html += "<p class=\"empty\">No flow yet. Draw a first one: it runs once you publish it.</p>"
+    }
+    return framed(d, "Made here", "*", "$html</section>", FOOT, "importer(${json.encode(d.at).replace("<", "\\u003c")}, out => document.getElementById('foot').replaceChildren(...out));\n$LOOK\n$CARRY")
+}

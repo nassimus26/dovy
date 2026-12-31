@@ -1,0 +1,13 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# The application: it asks for runs, and does the work itself only when it
+# is alone (packages/flow/docs/service.md).
+[package]
+name = "shop"
+version = "1.0.0"
+edition = "2027"
+
+[dependencies]
+dovyflow = { path = "../../../../packages/flow" }
+shop_flows = { path = "../shop-flows" }

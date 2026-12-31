@@ -1,0 +1,683 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Flows in an in-memory database. `packages/flow-check` runs them on the
+// databases themselves, from several processes, some of which die.
+
+import fs
+import json
+import os
+import sql
+import sync.{Atomic, add}
+import time.{Instant}
+import uuid.{Uuid}
+
+value Broken(pub message: String) : Error
+
+fun stateIn(steps: List<StepInfo>, name: String, item: Int = -1): State =
+    (steps.find({ it.step == name and it.item == item }) ?? fail("no step $name")).state
+
+test "a step gets the results of those before it" {
+    let f = Flow("sales")
+    let rows = f.step("rows") { run -> Ok([3, 4, run.input<Int>()]) }
+    let sum = f.step("sum", after = [rows]) { run -> Ok(run.result(rows).sum()) }
+    let most = f.step("most", after = [rows]) { run -> Ok(run.result(rows).max() ?? 0) }
+    f.step("text", after = [sum, most]) { run ->
+        run.log("adding up")
+        Ok("${run.result(sum)} ${run.result(most)}")
+    }
+    let flows = Flows(sql.memory(), [f])
+    let id = flows.start(f, 5)?
+    assert flows.finish(id)? == State.Succeeded
+    let steps = flows.steps(id)?
+    assert steps.map({ it.step }) == ["rows", "sum", "most", "text"]
+    assert steps[3].result == "\"12 5\""
+    assert steps[3].after == ["sum", "most"]
+    assert (flows.lines(id)?).map({ it.line }) == ["adding up"]
+    let info = flows.info(id)? ?? fail("no run")
+    assert info.cause == Cause.Asked
+    assert info.started != null and info.ended != null
+    assert (flows.runs()?).map({ it.id }) == [id]
+}
+
+test "a key starts a run once" {
+    let f = Flow("once")
+    f.step("a") { _ -> Ok(1) }
+    let flows = Flows(sql.memory(), [f])
+    assert flows.start(f, 1, key = "order-7")? == flows.start(f, 2, key = "order-7")?
+    assert (flows.runs()?).count == 1
+}
+
+test "a step is tried again, and what waits for a failed one is blocked" {
+    let tries = Atomic(0)
+    let f = Flow("retry")
+    let a = f.step<Int>("a", backoff = 1ms) { run ->
+        tries.add(1)
+        if run.attempt < 3 { Err(Broken("not yet")) } else { Ok(run.attempt) }
+    }
+    let b = f.step("b", after = [a], attempts = 2, backoff = 1ms) { run -> Ok(run.result(a) / 0) }
+    let c = f.step("c", after = [b]) { _ -> Ok(1) }
+    f.step("tell", after = [c], whenever = When.AnyFailed) { _ -> Ok(1) }
+    f.step("clean", after = [c], whenever = When.Ended) { _ -> Ok(1) }
+    f.step<Int>("stop", after = [a], backoff = 1ms) { _ ->
+        if true { Err(Abandon("no use")) } else { Ok(1) }
+    }
+    let flows = Flows(sql.memory(), [f])
+    let id = flows.start(f, 0)?
+    assert flows.finish(id)? == State.Failed
+    let steps = flows.steps(id)?
+    assert tries.load() == 3
+    assert stateIn(steps, "a") == State.Succeeded
+    assert stateIn(steps, "b") == State.Failed
+    assert stateIn(steps, "c") == State.Blocked
+    assert stateIn(steps, "tell") == State.Succeeded
+    assert stateIn(steps, "clean") == State.Succeeded
+    let tried = flows.tries(id)?
+    assert tried.filter({ it.step == "a" }).map({ it.state }) == [
+        State.Failed,
+        State.Failed,
+        State.Succeeded,
+    ]
+    assert tried.filter({ it.step == "b" }).count == 2
+    assert tried.filter({ it.step == "stop" }).count == 1
+    assert tried[0].error == "not yet"
+}
+
+test "a branch that is not taken is skipped, and joined again" {
+    let f = Flow("choice")
+    let n = f.step("n") { run -> Ok(run.input<Int>()) }
+    let small = f.step(
+        "small",
+        after = [n],
+        onlyIf = { run -> Ok(run.result(n) < 10) },
+    ) { _ -> Ok("small") }
+    let big =
+        f.step("big", after = [n], onlyIf = { run -> Ok(run.result(n) >= 10) }) { _ -> Ok("big") }
+    let after = f.step("after", after = [big]) { _ -> Ok(1) }
+    f.step("join", after = [small, big, after], whenever = When.NoneFailed) { run ->
+        Ok(run.find(small) ?? run.result(big))
+    }
+    let flows = Flows(sql.memory(), [f])
+    let id = flows.start(f, 3)?
+    assert flows.finish(id)? == State.Succeeded
+    let steps = flows.steps(id)?
+    assert stateIn(steps, "big") == State.Skipped
+    assert stateIn(steps, "after") == State.Skipped
+    assert (steps.last ?? fail("no steps")).result == "\"small\""
+}
+
+test "a step for each item, some at once, and only the failed ones again" {
+    let going = Atomic(0)
+    let peak = Atomic(0)
+    let repaired = Atomic(0)
+    let ran = Atomic(0)
+    let f = Flow("files")
+    let names = f.step("names") { _ -> Ok(["a", "bb", "ccc", "dddd", "eeeee"]) }
+    let sizes = f.each<String, Int>("sizes", names, most = 2, attempts = 1) { run, name ->
+        let now = going.add(1)
+        ran.add(1)
+        peak.update { max(it, now) }
+        sleep(5ms)
+        going.add(-1)
+        if name == "ccc" and repaired.load() == 0 { Err(Broken("bad $name")) } else { Ok(
+            name.byteCount * 10 + run.item,
+        ) }
+    }
+    let total = f.step("total", after = [sizes]) { run -> Ok(run.result(sizes).sum()) }
+    let flows = Flows(sql.memory(), [f])
+    let id = flows.start(f, 0)?
+    assert flows.finish(id)? == State.Failed
+    assert peak.load() <= 2
+    assert stateIn(flows.steps(id)?, "sizes", 2) == State.Failed
+    assert stateIn(flows.steps(id)?, "total") == State.Blocked
+    repaired.store(1)
+    flows.restart(id)?
+    assert flows.finish(id)? == State.Succeeded
+    assert ran.load() == 6
+    let steps = flows.steps(id)?
+    assert (
+        steps.find({ it.step == "sizes" and it.item < 0 }) ?? fail("none")
+    ).result == "[10,21,32,43,54]"
+    assert (steps.find({ it.step == "total" }) ?? fail("none")).result == "160"
+    // From a step on: that one and all after it.
+    flows.restart(id, from = "names")?
+    assert flows.finish(id)? == State.Succeeded
+    assert ran.load() == 11
+    assert flows.restart(id, from = "nothing").ok() == null
+    assert total.stepName == "total"
+}
+
+test "steps that use the same thing take turns, over flows and processes" {
+    let going = Atomic(0)
+    let peak = Atomic(0)
+    let make = { name: String ->
+        let f = Flow(name)
+        let xs = f.step("xs") { _ -> Ok([1, 2, 3, 4, 5]) }
+        f.each<Int, Int>("each", xs, uses = "old server") { _, x ->
+            let now = going.add(1)
+            peak.update { max(it, now) }
+            sleep(3ms)
+            going.add(-1)
+            Ok(x)
+        }
+        f
+    }
+    let (f, g) = (make("f"), make("g"))
+    assertThat { Flows(sql.memory(), [f]) }.failsWith("in `limits`")
+    let flows = Flows(sql.memory(), [f, g], limits = ["old server": 2])
+    let id = flows.start(f, 0)?
+    let other = flows.start(g, 0)?
+    let control = flows.control
+    let stopper = async {
+        sleep(500ms)
+        control.stop()
+    }
+    flows.run()
+    await stopper
+    assert flows.finish(id)? == State.Succeeded
+    assert flows.finish(other)? == State.Succeeded
+    assert peak.load() == 2
+}
+
+test "a failure anywhere is told, with its error" {
+    let f = Flow("told")
+    let a = f.step<Int>("a", attempts = 1) { _ -> Err(Broken("no disk")) }
+    f.step("b", after = [a]) { _ -> Ok(1) }
+    f.step("tell", after = f.steps, whenever = When.AnyFailed) { run -> Ok(
+        "${run.errors["a"] ?? ""}, ${run.errors["b"] ?? ""}",
+    ) }
+    let flows = Flows(sql.memory(), [f])
+    let id = flows.start(f, 0)?
+    assert flows.finish(id)? == State.Failed
+    assert (flows.steps(id)?)[2].result == "\"no disk, blocked\""
+}
+
+test "a late run is told, once, and one in time is not" {
+    let told = Atomic(0)
+    let f = Flow("slow")
+    f.step("a") { run ->
+        sleep(1ms * run.input<Int>())
+        Ok(1)
+    }
+    f.late("late", after = 60ms) { _ ->
+        told.add(1)
+        Ok(Unit)
+    }
+    let flows = Flows(sql.memory(), [f], poll = 10ms)
+    let id = flows.start(f, 250)?
+    assert flows.finish(id)? == State.Succeeded
+    assert told.load() == 1
+    let quick = flows.start(f, 0)?
+    assert flows.finish(quick)? == State.Succeeded
+    assert stateIn(flows.steps(quick)?, "late") == State.Skipped
+    assert told.load() == 1
+}
+
+test "a step waits for something outside without using up its attempts" {
+    let asked = Atomic(0)
+    let f = Flow("wait")
+    f.step<Int>("file", attempts = 1) { run ->
+        if asked.add(1) < 5 { Err(Later(2ms, "no file")) } else { Ok(run.attempt) }
+    }
+    let flows = Flows(sql.memory(), [f])
+    let id = flows.start(f, 0)?
+    assert flows.finish(id)? == State.Succeeded
+    assert (flows.steps(id)?)[0].result == "1"
+    assert (flows.steps(id)?)[0].error == ""
+    assert (flows.tries(id)?).count == 1
+}
+
+test "no items is a list of none" {
+    let f = Flow("empty")
+    let none = f.step("none") { _ ->
+        let xs: List<Int> = []
+        Ok(xs)
+    }
+    let each = f.each("each", none) { _, n -> Ok(n) }
+    f.step("count", after = [each]) { run -> Ok(run.result(each).count) }
+    let flows = Flows(sql.memory(), [f])
+    let id = flows.start(f, 0)?
+    assert flows.finish(id)? == State.Succeeded
+}
+
+test "a step past its limit is stopped" {
+    let f = Flow("slow")
+    f.step("a", limit = 20ms, attempts = 1) { _ ->
+        sleep(10s)
+        Ok(1)
+    }
+    let flows = Flows(sql.memory(), [f])
+    let id = flows.start(f, 0)?
+    assert flows.finish(id)? == State.Failed
+    assert (flows.steps(id)?)[0].error == "it ran for longer than PT0.02S"
+}
+
+test "past dates get a run each, once, and those that failed again" {
+    let broken = Atomic(1)
+    let f = Flow("daily", cron = "0 3 * * *")
+    let day = f.step<String>("day", attempts = 1) { run ->
+        if run.at.iso().contains("-03T") and broken.load() == 1 { Err(Broken("no data")) } else { Ok("${run.since.iso()} ${run.at.iso()}") }
+    }
+    let flows = Flows(sql.memory(), [f])
+    let from = Instant.parse("2026-01-01T00:00:00Z") ?? fail("date")
+    let to = Instant.parse("2026-01-05T03:00:00Z") ?? fail("date")
+    assert (flows.backfill(f, from, to, dryRun = true)?).count == 5
+    assert (flows.runs()?).isEmpty
+    let ids = flows.backfill(f, from, to, most = 2)?
+    assert ids.count == 5
+    assert ids[0] == "daily@2026-01-01T03:00:00Z"
+    assert flows.finish(ids[4])? == State.Succeeded
+    for id in ids {
+        flows.finish(id)?
+    }
+    assert (flows.steps(ids[1])?)[0].result == "\"2026-01-01T03:00:00Z 2026-01-02T03:00:00Z\""
+    assert (flows.info(ids[2])?)?.state == State.Failed
+    assert (flows.backfill(f, from, to)?).isEmpty
+    broken.store(0)
+    assert flows.backfill(f, from, to, again = Again.Failed)? == [ids[2]]
+    assert flows.finish(ids[2])? == State.Succeeded
+    assert (flows.backfill(f, from, to, again = Again.All, newestFirst = true)?).count == 5
+    assert flows.finish(ids[0])? == State.Succeeded
+    assert (flows.info(ids[4])?)?.state == State.Succeeded
+    assert day.flowName == "daily"
+}
+
+test "missed ticks get their runs, or the last one does" {
+    let hour = 3600 * 1000
+    let now = nowMillis()
+    let start = Instant((now / hour - 4) * hour * 1000000)
+    let all = Flow("all", every = 1h, from = start, catchUp = true, runsAtOnce = 5)
+    all.step("a") { _ -> Ok(1) }
+    let last = Flow("last", every = 1h, from = start)
+    last.step("a") { _ -> Ok(1) }
+    let flows = Flows(sql.memory(), [all, last])
+    let probe = Flow("probe")
+    assert flows.start(probe, 0).ok() != null
+    let id = runId("last", now / hour * hour)
+    let control = flows.control
+    let stopper = async {
+        sleep(300ms)
+        control.stop()
+    }
+    flows.run()
+    await stopper
+    assert (flows.runs("all")?).count == 5
+    assert (flows.runs("last")?).map({ it.id }) == [id]
+    assert (flows.runs("all")?).all({ it.state == State.Succeeded and it.cause == Cause.Schedule })
+    let first = (flows.runs("all")?).last ?? fail("none")
+    assert first.at == start
+    assert first.since.nanos == start.nanos - hour * 1000000
+}
+
+test "a run is canceled, and what it was doing does not count" {
+    let f = Flow("long")
+    let a = f.step("a") { _ ->
+        sleep(30s)
+        Ok(1)
+    }
+    f.step("b", after = [a]) { _ -> Ok(1) }
+    let db = sql.memory()
+    let flows = Flows(db, [f], lease = 100ms)
+    let id = flows.start(f, 0)?
+    assert flows.restart(id).ok() == null
+    assert flows.finish(id, most = 50ms)? == State.Running
+    // Given back: another process may take it at once.
+    assert stateIn(flows.steps(id)?, "a") == State.Ready
+    flows.cancel(id)?
+    assert flows.finish(id)? == State.Canceled
+    assert stateIn(flows.steps(id)?, "b") == State.Canceled
+    assert flows.cancel("nothing").ok() == null
+}
+
+test "a step whose worker died is taken by another, and its late result is refused" {
+    let f = Flow("dead")
+    let a = f.step("a", attempts = 2) { _ -> Ok("done") }
+    f.step("b", after = [a]) { run -> Ok(run.result(a)) }
+    let db = sql.memory()
+    let flows = Flows(db, [f], lease = 100ms)
+    let id = flows.start(f, 0)?
+    startWaiting(db, nowMillis(), "dead", 1)?
+    // As a process that took it and went.
+    db.execute("update dovy_flow_steps set state = 'running', worker = 'gone', fence = 7, attempt = 1, started = 1, due = 1 where step = 'a'")?
+    assert flows.finish(id)? == State.Succeeded
+    let tries = (flows.tries(id)?).filter({ it.step == "a" })
+    assert tries.count == 2
+    assert tries.any({ it.worker == "gone" and it.state == State.Failed })
+    flows.settle(id, "a", -1, 7, Ending.Done("\"late\""))?
+    assert (flows.steps(id)?)[0].result == "\"done\""
+}
+
+test "attempts lost with their process do not count, but for a step tried once" {
+    let f = Flow("unlucky")
+    f.step("a", attempts = 2) { _ -> Ok(1) }
+    f.step("once", attempts = 1) { _ -> Ok(1) }
+    f.step<Int>("bad", attempts = 2, backoff = 1ms) { _ -> Err(Broken("no")) }
+    let db = sql.memory()
+    let flows = Flows(db, [f], lease = 100ms)
+    let id = flows.start(f, 0)?
+    startWaiting(db, nowMillis(), "unlucky", 1)?
+    for n in 1..5 {
+        for step in ["a", "bad", "once"] {
+            db.execute("update dovy_flow_steps set state = 'running', worker = 'gone', fence = ?, attempt = ?, started = 1, due = 1 where step = ? and state = 'ready'", [num(n), num(n), str(step)])?
+        }
+        flows.expired(nowMillis())?
+    }
+    let steps = flows.steps(id)?
+    assert stateIn(steps, "a") == State.Ready
+    assert stateIn(steps, "once") == State.Failed
+    assert flows.finish(id)? == State.Failed
+    assert stateIn(flows.steps(id)?, "a") == State.Succeeded
+    // Its own two attempts, and the five that were lost.
+    assert (flows.tries(id)?).filter({ it.step == "bad" }).count == 7
+}
+
+test "after the database could not be reached, who lives has time to renew its leases" {
+    let f = Flow("back")
+    f.step("a", attempts = 2) { _ -> Ok(1) }
+    let db = sql.memory()
+    let flows = Flows(db, [f], lease = 1s)
+    let id = flows.start(f, 0)?
+    startWaiting(db, nowMillis(), "back", 1)?
+    // Another has the step, and could not renew its lease either.
+    db.execute("update dovy_flow_steps set state = 'running', worker = 'other', fence = 7, attempt = 1, started = 1, due = ? where step = 'a'", [num(nowMillis() - 200)])?
+    flows.renewed = nowMillis() - 5000
+    assert flows.finish(id, most = 300ms)? == State.Running
+    assert (flows.steps(id)?)[0].attempt == 1
+    // It died, then: nobody renewed it.
+    assert flows.finish(id, most = 5s)? == State.Succeeded
+    assert (flows.steps(id)?)[0].attempt == 2
+}
+
+test "a step that committed its end with its work is not run again" {
+    let db = sql.memory()
+    db.execute("create table paid (n integer)")?
+    let f = Flow("pay")
+    let a = f.step("a", attempts = 1) { _ -> Ok(5) }
+    let flows = Flows(db, [f])
+    let id = flows.start(f, 0)?
+    startWaiting(db, nowMillis(), "pay", 1)?
+    db.execute("update dovy_flow_steps set state = 'running', fence = 9, attempt = 1, due = ? where step = 'a'", [num(nowMillis() + 60000)])?
+    let at = Instant.now()
+    let run = StepRun("pay", id, "a", -1, at, at, Cause.Asked, 1, "0", Map(), Map(), 9, Channel(capacity = 1))
+    assert run.commit(db) {
+        db.execute("insert into paid values (5)")?
+        Ok(5)
+    }? == 5
+    // The process dies here. Another ends the step from what is written.
+    assert flows.finish(id)? == State.Succeeded
+    assert (flows.steps(id)?)[0].result == "5"
+    // An old attempt changes nothing.
+    assert run.commit(db, {
+        db.execute("insert into paid values (6)")?
+        Ok(6)
+    }).ok() == null
+    assert sql.number(db, "select count(*) from paid", [])? == 1
+    assert a.stepName == "a"
+}
+
+test "runs of a flow go on one at a time, and old ones are forgotten" {
+    let f = Flow("turns", keep = 1ms)
+    f.step("a") { _ -> Ok(1) }
+    let db = sql.memory()
+    let flows = Flows(db, [f])
+    let first = flows.start(f, 0)?
+    let second = flows.start(f, 0)?
+    assert startWaiting(db, nowMillis(), "turns", 1)? == 1
+    assert startWaiting(db, nowMillis(), "turns", 1)? == 0
+    assert flows.finish(first)? == State.Succeeded
+    assert flows.finish(second)? == State.Succeeded
+    assert first != second
+    sleep(5ms)
+    flows.purge(nowMillis() + 120000)?
+    assert (flows.runs()?) == []
+    assert sql.number(db, "select count(*) from dovy_flow_steps", [])? == 0
+}
+
+test "a paused flow adds no runs" {
+    let hour = 3600 * 1000
+    let f = Flow("still", every = 1h, from = Instant((nowMillis() / hour) * hour * 1000000))
+    f.step("a") { _ -> Ok(1) }
+    let flows = Flows(sql.memory(), [f])
+    flows.pause("still")?
+    assert (flows.all()?)[0].paused
+    flows.tick(f, nowMillis())?
+    assert (flows.runs()?).isEmpty
+    flows.resume("still")?
+    flows.tick(f, nowMillis())?
+    assert (flows.runs()?).count == 1
+}
+
+test "what a step decides from those before it" {
+    let ok = State.Succeeded
+    let bad = State.Failed
+    let no = State.Skipped
+    assert decide("Succeeded", [ok, State.Running]) == null
+    assert decide("Succeeded", []) == State.Ready
+    assert decide("Succeeded", [ok, no]) == no
+    assert decide("Succeeded", [no, bad]) == State.Blocked
+    assert decide("AnyFailed", [ok, State.Blocked]) == State.Ready
+    assert decide("AnyFailed", [ok]) == no
+    assert decide("AnySucceeded", [ok, bad]) == State.Ready
+    assert decide("AnySucceeded", [no, bad]) == State.Blocked
+    assert decide("NoneFailed", [ok, no]) == State.Ready
+    assert decide("Ended", [bad]) == State.Ready
+}
+
+test "graphs that cannot run are refused" {
+    let f = Flow("f")
+    f.step("a") { _ -> Ok(1) }
+    assertThat { f.step("A") { _ -> Ok(1) } }.failsWith("two steps")
+    assertThat { f.step("a b") { _ -> Ok(1) } }.failsWith("letters")
+    let other = Flow("g").step("x") { _ -> Ok(1) }
+    assertThat { f.step("c", after = [other]) { _ -> Ok(1) } }.failsWith("a step of flow g")
+    assertThat { Flow("h", cron = "nonsense") }.failsWith("flow h")
+}
+
+test "a step asks a person, who says yes, no, or nothing" {
+    let db = sql.memory()
+    let f = Flow("offer")
+    let price = f.step("price") { _ -> Ok(900) }
+    let ok = f.approval("ok", after = [price], role = "sales", within = 1h) { run -> Ok("Send ${run.result(price)} euros?") }
+    let send = f.step("send", after = [ok]) { run -> Ok("sent, said ${run.result(ok).by}") }
+    f.step("end", after = [send], whenever = When.Ended) { run -> Ok(run.find(send) ?? "not sent") }
+    let flows = Flows(db, [f], poll = 10ms)
+    let last = { id: String -> (flows.steps(id).ok() ?? []).find({ it.step == "end" })?.result }
+
+    let yes = flows.start(f, 0)?
+    assert flows.finish(yes, most = 300ms)? == State.Running
+    let asks = (flows.steps(yes)?)[1]
+    assert asks.state == State.Asking
+    assert asks.role == "sales"
+    assert asks.result == "\"Send 900 euros?\""
+    assert flows.answer(yes, "price", true, "ana").err() is NotAsking
+    assert (flows.asking()?).map({ "${it.flow} ${it.step} ${it.role}: ${it.question}" }) == ["offer ok sales: Send 900 euros?"]
+    assert flows.going()? == ["offer": 1]
+    flows.who = "ana"
+    flows.answer(yes, "ok", true, "ana", "go")?
+    assert flows.answer(yes, "ok", false, "bob").err() is NotAsking
+    assert flows.finish(yes)? == State.Succeeded
+    assert last(yes) == "\"sent, said ana\""
+    assert (flows.asking()?).isEmpty and (flows.going()?).isEmpty
+    let kept = flows.actions("offer")?
+    assert kept.map({ "${it.who} ${it.what} ${it.detail}" }) == ["ana approved ok: go"]
+
+    let no = flows.start(f, 0)?
+    assert flows.finish(no, most = 300ms)? == State.Running
+    flows.answer(no, "ok", false, "bob", "too much")?
+    assert flows.finish(no)? == State.Succeeded
+    assert last(no) == "\"not sent\""
+    assert (flows.steps(no)?)[1].error == "refused by bob: too much"
+
+    let silent = flows.start(f, 0)?
+    assert flows.finish(silent, most = 300ms)? == State.Running
+    unanswered(db, nowMillis() + 3700000)?
+    // What follows was made ready at that hour, which is not here yet.
+    db.execute("update dovy_flow_steps set due = 0 where state = 'ready'")?
+    assert flows.finish(silent)? == State.Failed
+    assert (flows.steps(silent)?)[1].error == "nobody answered in time"
+
+    let stopped = flows.start(f, 0)?
+    assert flows.finish(stopped, most = 300ms)? == State.Running
+    flows.cancel(stopped)?
+    assert (flows.steps(stopped)?)[1].state == State.Canceled
+}
+
+// The inputs of the runs of `flow`, oldest first, once there are `n`.
+fun inputs(db: sql.Database, flows: Flows, flow: String, n: Int): List<String> {
+    let scope = TaskScope()
+    for _ in 1..60 {
+        flows.turn(scope, 10ms)
+        if (flows.runs(flow).ok() ?? []).count >= n {
+            break
+        }
+    }
+    scope.close()
+    return ((db.query("select input from dovy_flow_runs where flow = ? order by place, id", [str(flow)]).ok() ?? fail("no runs")).rows).map { textIn(it[0]) }
+}
+
+test "events start one run each, from the position kept with them" {
+    let db = sql.memory()
+    let f = Flow("orders", runsAtOnce = 9)
+    f.step("one") { run -> Ok(run.input<Int>()) }
+    f.on<Int>("numbers", every = 1ms) { position ->
+        let at = position.toInt() ?? 0
+        if at == 2 { Err(Broken("not now")) } else { Ok(Found([Event(at, key = "${at / 2}"), Event(at + 100, key = "same")], "${at + 1}")) }
+    }
+    let flows = Flows(db, [f], poll = 1ms)
+    // 1 has the key of 0, and the look at 2 fails.
+    assert inputs(db, flows, "orders", 5) == ["0", "100"]
+    let w = (flows.watches("orders")?)[0]
+    assert w.error == "not now"
+    assert (flows.runs("orders")?).all({ it.cause == Cause.Event })
+}
+
+test "a file that stopped growing starts a run, once" {
+    let dir = "${os.tempDir()}/flow-files-${Uuid.v4().show()}"
+    fs.createDir(dir)?
+    fs.writeText("$dir/a.csv", "1")?
+    fs.writeText("$dir/b.txt", "1")?
+    let first = newFiles(dir, ".csv", "")?
+    assert first.events.isEmpty
+    fs.writeText("$dir/a.csv", "1,2")?
+    let second = newFiles(dir, ".csv", first.position)?
+    assert second.events.isEmpty
+    let third = newFiles(dir, ".csv", second.position)?
+    assert third.events == [Event("$dir/a.csv")]
+    let fourth = newFiles(dir, ".csv", third.position)?
+    assert fourth.events.isEmpty
+    // Taken away and brought again: another file.
+    fs.remove("$dir/a.csv")?
+    let gone = newFiles(dir, ".csv", fourth.position)?
+    fs.writeText("$dir/a.csv", "1,2")?
+    let back = newFiles(dir, ".csv", (newFiles(dir, ".csv", gone.position)?).position)?
+    assert back.events.count == 1
+    fs.removeAll(dir)?
+}
+
+test "a row whose number was given out early and seen late starts its run" {
+    let db = sql.memory()
+    db.execute("create table orders (id integer primary key)")?
+    db.execute("insert into orders (id) values (7)")?
+    let first = newRows(db, "orders", "id", "")?
+    assert first.events.isEmpty
+    db.execute("insert into orders (id) values (10)")?
+    let second = newRows(db, "orders", "id", first.position)?
+    assert second.events == [Event(10)]
+    db.execute("insert into orders (id) values (9)")?
+    let third = newRows(db, "orders", "id", second.position)?
+    assert third.events == [Event(9)]
+    assert (newRows(db, "orders", "id", third.position)?).events.isEmpty
+    // A minute later the position has passed them.
+    let old = json.encode(RowsSeen(7, [9, 10], [nowMillis() - 70000, nowMillis()]))
+    assert (json.decode<RowsSeen>((newRows(db, "orders", "id", old)?).position)?).low == 9
+}
+
+test "a run that succeeds starts one of the flow that follows it" {
+    let db = sql.memory()
+    let a = Flow("a")
+    a.step("one") { _ -> Ok(1) }
+    let b = Flow("b")
+    b.onRunOf("a")
+    b.step("two") { run -> Ok(run.input<String>()) }
+    let flows = Flows(db, [a, b], poll = 1ms)
+    assert inputs(db, flows, "b", 1).isEmpty
+    let id = flows.start(a, 0)?
+    assert inputs(db, flows, "b", 1) == ["\"$id\""]
+    assert inputs(db, flows, "b", 2).count == 1
+    assert (flows.runs("b")?)[0].at == (flows.info(id)? ?? fail("no run")).at
+}
+
+const SCRIPT: String = """
+    import json, os, sys
+    given = json.load(sys.stdin)
+    print("reading", os.environ["FLOW_RUN"] != "", file=sys.stderr)
+    print("a line before the result")
+    rows = given["results"]["rows"]
+    if rows[0] == 0:
+        sys.exit("no rows")
+    print(json.dumps({"total": sum(rows) + given["input"], "attempt": int(os.environ["FLOW_ATTEMPT"])}))
+"""
+
+@Derive(Json)
+value Total(total: Int, attempt: Int)
+
+test "a program is a step: it reads JSON, and its last line is its result" {
+    if os.run("python3", ["-c", ""]).ok() == null {
+        return Ok(Unit)
+    }
+    let f = Flow("py")
+    let rows = f.step("rows") { run -> Ok([run.input<Int>(), 2, 3]) }
+    let sum = f.program<Total>("sum", ["python3", "-c", SCRIPT], after = [rows], attempts = 1)
+    f.step("last", after = [sum]) { run -> Ok(run.result(sum).total + 1) }
+    f.program<Int>("wrong", ["python3", "-c", "print('hello')"], attempts = 1)
+    f.program<Int>("slow", ["sh", "-c", "sleep 20; echo 1"], attempts = 1, limit = 200ms)
+    f.program<Int>("missing", ["no-such-program"], attempts = 1)
+    let flows = Flows(sql.memory(), [f])
+    let id = flows.start(f, 1)?
+    assert flows.finish(id)? == State.Failed
+    let steps = flows.steps(id)?
+    assert steps[2].result == "8"
+    let lines = (flows.lines(id)?).filter({ it.step == "sum" }).map({ it.line })
+    assert lines.sorted() == ["a line before the result", "reading True"]
+    assert steps[3].error.contains("its last line is not the result: hello")
+    assert steps[4].error.contains("longer")
+    assert steps[5].error.contains("no-such-program")
+
+    let none = flows.start(f, 0)?
+    assert flows.finish(none)? == State.Failed
+    assert (flows.steps(none)?)[1].error == "python3 ended with status 1: no rows"
+}
+
+test "a step tried again does not wait for all that came after it" {
+    let order = Channel<String>(capacity = 100)
+    let f = Flow("one")
+    f.step<Int>("fails_once", backoff = 1ms) { run ->
+        order.send("try ${run.attempt}")
+        if run.attempt == 1 { Err(Broken("no luck")) } else { Ok(1) }
+    }
+    let g = Flow("many")
+    let a = g.step("a") { _ ->
+        sleep(5ms)
+        order.send("a")
+        Ok(1)
+    }
+    g.step("b", after = [a]) { _ ->
+        sleep(5ms)
+        order.send("b")
+        Ok(1)
+    }
+    let flows = Flows(sql.memory(), [f, g], concurrency = 1, poll = 1ms)
+    _ = flows.start(f, 0)?
+    var last = ""
+    for _ in 1..20 {
+        last = flows.start(g, 0)?
+    }
+    assert flows.finish(last, 30s)? == State.Succeeded
+    order.close()
+    var seen: List<String> = []
+    for x in order {
+        seen.add(x)
+    }
+    let again = seen.indexOf("try 2") ?? fail("$seen")
+    assert again < seen.count - 10, "$seen"
+}

@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// regex in Blood, written as main.dovy is, with the `regex` package of
+// Blood's own repository.
+
+namespace bench
+
+priv fn matcher(pattern: str) -> regex.Matcher fails { regex.Refused } {
+    regex.Matcher.compile(pattern, unicode: false)?
+}
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, regex.Refused } {
+    let size = size_arg()
+    let text = ""
+    let x: i64 = 1
+    for _ in 0..size {
+        x = x * 48271 % 2147483647
+        match x % 7 {
+            0 => text.push("user${x % 1000}@mail${x % 50}.example.com ")
+            1 => text.push("2026-12-${10 + x % 20} ")
+            2 => text.push("call +33 6 ${1000 + x % 9000} now ")
+            _ => text.push("lorem ipsum dolor ${x % 100000} sit amet ")
+        }
+    }
+    let mails: u64 = 0
+    let mail_bytes: u64 = 0
+    let found = regex.find_all(matcher("[a-z0-9]+@[a-z0-9]+\\.[a-z.]+")?, text)
+    for m in found.view_of() {
+        mails += 1
+        mail_bytes += m.hi - m.lo
+    }
+    let days: i64 = 0
+    for m in matcher("([0-9]{4})-([0-9]{2})-([0-9]{2})")?.captures_all(text) {
+        if m.group(3) is .Some(g) { days += std.num.parse_i64(text[g.0..g.1]) ?? 0 }
+    }
+    let words: u64 = 0
+    let digits: u64 = 0
+    for m in matcher("(lorem|dolor|amet) ([0-9]+)")?.captures_all(text) {
+        words += 1
+        if m.group(2) is .Some(g) { digits += g.1 - g.0 }
+    }
+    std.sys.Stdio.write_out("${text.len()} $mails $mail_bytes $days $words $digits\n")?
+}

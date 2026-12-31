@@ -3,7 +3,8 @@
 
 // `@NoAlloc` and `@NoFail` follow a function given to another (11.6): a
 // call of the parameter does what the lambda given there does. One that
-// captures is a new block, and one that is not known may do anything.
+// captures is a new block, but for one that a call only calls (10.4), and
+// one that is not known may do anything.
 
 value Cell(pub n: Int) {
     pub fun change(f: (Int) -> Int): Int = twice(n, f)
@@ -22,7 +23,13 @@ fun text(): Int = Cell(1).change { "$it".byteCount }
 fun fails(): Int = twice(1) { it + 1 }
 
 @NoAlloc
-fun captures(k: Int): Int = twice(1) { it.wrappingAdd(k) }
+fun lends(k: Int): Int = twice(1) { it.wrappingAdd(k) }
+
+@NoAlloc
+fun captures(k: Int): Int {
+    let f: (Int) -> Int = { it.wrappingAdd(k) }
+    return twice(1, f)
+}
 
 @NoAlloc
 fun chosen(first: Bool): Int {
@@ -37,5 +44,5 @@ fun chosen(first: Bool): Int {
 fun forwards(f: (Int) -> Int): Int = Cell(2).change(f)
 
 fun main() {
-    print(proved() + text() + fails() + captures(1) + chosen(true) + forwards { it })
+    print(proved() + text() + fails() + lends(1) + captures(1) + chosen(true) + forwards { it })
 }

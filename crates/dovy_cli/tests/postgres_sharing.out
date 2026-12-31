@@ -1,0 +1,25 @@
+mixed: 0 bad, 8229 errors; t 0; tx odd only true
+cancelled: null
+late: null
+late rows: 0
+transaction under load: 1
+lost: some good true, wrong 0, failed at most twice a fiber and cut true, open true, idle = open true
+after: 7
+large: 60000 59999
+large: division by zero [22012]
+big: 0
+one text: 3000000
+back: 3000002
+changed columns: at most one error a connection true; now 1,'q'
+1,'q'
+
+5,'?',true,null
+5,'?',false,9000000000
+-5,4000000000,2.25,1.5,NaN
+ERR value "9000000000" is out of range for type integer [22003]
+ERR syntax error at or near "::" [42601]
+
+none: 0
+counts: 1,1,0
+3
+'"$user", public'

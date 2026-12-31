@@ -698,6 +698,10 @@ enum Origin {
     Plain,
     /// A number read from a block: a tag or a flag the code may test.
     Data,
+    /// The pointer a call gave without a reference: an object that something
+    /// else keeps, or an address. It is counted like any other before it is
+    /// kept or given away.
+    Lent,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -1005,6 +1009,7 @@ impl<'a> Prover<'a> {
             Origin::Uninit => "memory nothing wrote",
             Origin::Plain => "a computed value",
             Origin::Data => "a number read from a block",
+            Origin::Lent => "a value lent by a call",
         };
         if i.origin == Origin::Param { what.into() } else { format!("{what} at b{b}[{n}]") }
     }
@@ -1320,6 +1325,9 @@ impl<'a> Prover<'a> {
     fn release(&self, st: &mut State, v: Av, weak: bool, pos: &Pos) -> Res<()> {
         let s = match Self::block_of(v) {
             Av::Int(0) => return Ok(()),
+            // The word of a literal short enough to lie in it (27.4): odd,
+            // as no block's address is.
+            Av::Int(n) if n & 1 == 1 => return Ok(()),
             Av::Sym(s) => s,
             Av::Int(_) | Av::Cmp { .. } | Av::Ptr(..) => {
                 return self.fail(pos, "releases something that is not a reference".into());
@@ -1976,7 +1984,15 @@ impl<'a> Prover<'a> {
         }
         self.give_args(st, callee, args, vals, pos, born)?;
         match dest {
-            Some(d) => self.result(st, d, &callee.ret_refs, pos, born)?,
+            Some(d) => {
+                self.result(st, d, &callee.ret_refs, pos, born)?;
+                if callee.ret_refs.is_empty() && d.ty == MTy::Ptr {
+                    let (r, off) = self.resolve(st, d, pos, born)?;
+                    if let Av::Sym(s) = self.read(st, r, off, MTy::Ptr, born) {
+                        self.info(st, s).origin = Origin::Lent;
+                    }
+                }
+            }
             None => {
                 if !callee.ret_refs.is_empty() {
                     return self.fail(pos, format!("drops the result of `{}`, which owns references", callee.name));
@@ -2068,7 +2084,7 @@ impl<'a> Prover<'a> {
                 }
                 return Ok(true);
             }
-            R::ListReserve => match vals[0] {
+            R::ListReserve | R::AppendText => match vals[0] {
                 Av::Sym(b) => self.clobber(st, Region::Obj(b), 0, self.program.ptr_bytes),
                 Av::Ptr(r, off) => {
                     let one = [RefSlot { offset: 0, kind: RcKind::Strong, guards: Vec::new() }];
@@ -2123,7 +2139,7 @@ impl<'a> Prover<'a> {
                 if let Av::Sym(s) = vals[0] {
                     let what = self.describe(st, s);
                     let i = self.info(st, s);
-                    if i.locks == 0 && i.origin != Origin::Param && i.origin != Origin::Heap {
+                    if i.locks == 0 && !matches!(i.origin, Origin::Param | Origin::Heap | Origin::Lent) {
                         return self.fail(pos, format!("gives back the lock of {what}, which it does not hold"));
                     }
                     i.locks = (i.locks - 1).max(0);

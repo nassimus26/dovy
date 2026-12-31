@@ -1,0 +1,126 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `compress` (17.2): what a Zstandard frame may say and what it may not.
+// Data of every shape comes back equal; a frame that says another size than
+// it gives, that is cut anywhere, or whose tables are broken is an error and
+// never stops the program; a frame of more than 4 MiB says that a reader
+// needs 4 MiB, not its whole size.
+
+import compress
+
+fun main() {
+    shapes()
+    broken()
+    large()
+}
+
+fun random(n: Int, seed: Int): Bytes {
+    var x = seed
+    let out = ByteBuffer()
+    while out.count < n {
+        x = (x * 1103515245 + 12345) & 0x7FFFFFFF
+        out.add(u8((x >> 16) & 255))
+    }
+    return out.toBytes()
+}
+
+fun shapes() {
+    let words = ["été ", "où ", "garçon ", "Ελλάδα ", "maïs ", "Москва ", "the "]
+    var text = ""
+    var x = 7
+    for _ in 0..<9000 {
+        x = (x * 1103515245 + 12345) & 0x7FFFFFFF
+        text = text + words[(x >> 16) % 7]
+    }
+    let noise = random(70000, 5)
+    let near = ByteBuffer()
+    for b in random(50000, 9) {
+        near.add(u8(Int(b) & 0x83))
+    }
+    let few = near.toBytes()
+    let some: List<(String, Bytes)> = [
+        ("letters above 128", text.bytes()),
+        ("one byte", Bytes.zeros(300000)),
+        ("a pattern of 7", Bytes.of(List.generate(200000) { u8(it % 7) })),
+        ("noise", noise),
+        ("noise again far away", noise + text.bytes() + noise),
+        ("eight different bytes", few),
+        ("no long match", Bytes.of(List.generate(140000) { u8((it * it / 7) & 255) })),
+    ]
+    for (name, data) in some {
+        let z = compress.zstd(data)
+        print("$name: ${compress.unzstd(z).ok() == data} ${z.count * 100 / data.count}%")
+    }
+    var wrong = 0
+    for n in 0..<700 {
+        for d in [
+            text.bytes().slice(n, 2 * n),
+            noise.slice(n, 2 * n),
+            few.slice(0, n),
+            Bytes.zeros(n),
+        ] {
+            if compress.unzstd(compress.zstd(d, checksum = n % 2 == 0)).ok() != d {
+                wrong += 1
+            }
+        }
+    }
+    print("$wrong wrong of 2800")
+}
+
+fun broken() {
+    let data =
+        "one two three four five six seven one two three four five six".bytes() + random(40, 3)
+    let z = compress.zstd(data)
+    var accepted = 0
+    for n in 0..<z.count {
+        if compress.unzstd(z.slice(0, n)) is Ok {
+            accepted += 1
+        }
+    }
+    print("$accepted cut frames accepted")
+    let plain = compress.zstd(data, checksum = false)
+    var size = plain.toList()
+    size[5] = u8(Int(size[5]) + 1)
+    tell(Bytes.of(size))
+    // A frame to skip that says it is longer than the file.
+    tell(plain + (Bytes.fromHex("502a4d180900000061626364") ?? Bytes.empty()))
+    // A code of more letters than there are bytes.
+    tell(
+        Bytes.fromHex(
+            "28b52ffd20ff5d0200f2cf1106e007603f982a83b347df38a049a8304ef5727d923a0304c523e125967dd72d01b79429262ab164aaa7b13e01d308881592afa7f9839de93d379fb3062eb0454d119102fa757100",
+        ) ?? Bytes.empty(),
+    )
+    // Every bit of a small frame the other way round, one at a time.
+    var same = 0
+    var other = 0
+    for i in 0..<z.count * 8 {
+        var bits = z.toList()
+        bits[i / 8] = bits[i / 8] ^ u8(1 << (i % 8))
+        match compress.unzstd(Bytes.of(bits), limit = 1000000) {
+            Ok(b)  -> if b == data { same += 1 } else { other += 1 }
+            Err(_) -> {}
+        }
+    }
+    print("$other wrong of ${z.count * 8 > 500}")
+}
+
+fun tell(z: Bytes) {
+    match compress.unzstd(z) {
+        Ok(b)  -> print("read ${b.count}")
+        Err(e) -> print(e.message)
+    }
+}
+
+fun large() {
+    let part = random(100000, 1)
+    let out = ByteBuffer()
+    for i in 0..<43 {
+        out.addBytes(part.slice(i * 1000, 100000))
+        out.addBytes(part.slice(0, i * 1000))
+    }
+    let data = out.toBytes()
+    let z = compress.zstd(data)
+    // Not a single segment; the window's exponent is 12: 2^22 bytes.
+    print("${data.count} ${z.count < 130000} ${z.readU8(4) & 32} ${z.readU8(5) >> 3} ${compress.unzstd(z).ok() == data}")
+}

@@ -269,6 +269,34 @@ impl<'h> Interp<'h> {
                 let x = args.into_iter().next().unwrap_or(V::Unit);
                 return Ok((V::List(Rc::new(vec![x; n])), Vec::new(), f));
             }
+            // What the prelude's collections ask about their types.
+            let about = match (kind, name.as_str(), targs.as_slice()) {
+                (FuncKind::Free, "__sameType", [a, b]) => Some(V::Bool(a == b)),
+                // Values made here are copied, and none is closed.
+                (FuncKind::Free, "__countsNothing", _) => Some(V::Bool(true)),
+                (FuncKind::Free, "__mayClose" | "__counted" | "__wide", _) => Some(V::Bool(false)),
+                (FuncKind::Free, "__as", _) => args.first().cloned(),
+                _ => None,
+            };
+            if let Some(v) = about {
+                return Ok((v, args, f));
+            }
+            // What the prelude's collections ask about their types.
+            let about = match (kind, name.as_str(), targs.as_slice()) {
+                (FuncKind::Free, "__sameType", [a, b]) => Some(V::Bool(a == b)),
+                // Values made here are copied, and none is closed.
+                (FuncKind::Free, "__countsNothing", _) => Some(V::Bool(true)),
+                (FuncKind::Free, "__mayClose" | "__counted" | "__wide", _) => Some(V::Bool(false)),
+                (FuncKind::Free, "__as", _) => args.first().cloned(),
+                (_, "Int.wrappingMul", _) => match args.as_slice() {
+                    [V::Int(a, ty), V::Int(b, _)] => Some(V::Int((*a as i64).wrapping_mul(*b as i64).into(), *ty)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(v) = about {
+                return Ok((v, args, f));
+            }
             return self.intrinsic(f, &name, kind, args, at).map(|(v, s)| (v, s, f));
         }
         let mut frame = Frame { func: f, locals: vec![None; body.locals.len()], subst };
@@ -390,6 +418,7 @@ impl<'h> Interp<'h> {
             let arg1 = args.get(1).cloned();
             let arg2 = args.get(2).cloned();
             let arg3 = args.get(3).cloned();
+            let args_n = args.get(4).map_or(0, index).max(0) as usize;
             let V::List(list) = &mut args[0] else { return self.fail(at, "a list method on something else") };
             let result = match short {
                 "count" => V::Int(list.len() as i128, IntTy::I64),
@@ -431,8 +460,8 @@ impl<'h> Interp<'h> {
                         if *v >= 0 || size == 0 {
                             continue;
                         }
-                        let bits = ((*v as i64) >> 32) as usize & 0x7fff_ffff;
-                        let mut i = (bits >> 11 | bits << 20) & 0x7fff_ffff & (size - 1);
+                        let bits = ((*v as i64) >> 33) as usize & 0x3fff_ffff;
+                        let mut i = (bits * size) >> 30;
                         for _ in 0..size {
                             if matches!(table[i], V::Int(0, _)) {
                                 table[i] = s.clone();
@@ -440,6 +469,33 @@ impl<'h> Interp<'h> {
                             }
                             i = (i + 1) & (size - 1);
                         }
+                    }
+                    V::Unit
+                }
+                "appendUnset" => {
+                    let n = arg1.as_ref().map_or(0, index).max(0) as usize;
+                    let l = Rc::make_mut(list);
+                    l.resize(l.len() + n, V::Unit);
+                    V::Unit
+                }
+                "copyRunRaw" => {
+                    let (at_, from) = (arg1.as_ref().map_or(0, index).max(0) as usize, arg2);
+                    let start = arg3.as_ref().map_or(0, index).max(0) as usize;
+                    let n = args_n;
+                    let Some(V::List(from)) = from else { return self.fail(at, "a list to copy from") };
+                    let l = Rc::make_mut(list);
+                    for k in 0..n {
+                        match (l.get_mut(at_ + k), from.get(start + k)) {
+                            (Some(to), Some(v)) => *to = v.clone(),
+                            _ => return self.fail(at, "index out of range"),
+                        }
+                    }
+                    V::Unit
+                }
+                "turnRaw" => {
+                    let from = arg1.as_ref().map_or(0, index).max(0) as usize;
+                    if let Some(part) = Rc::make_mut(list).get_mut(from..).filter(|p| !p.is_empty()) {
+                        if matches!(arg2, Some(V::Bool(true))) { part.rotate_right(1) } else { part.rotate_left(1) }
                     }
                     V::Unit
                 }
@@ -541,6 +597,15 @@ impl<'h> Interp<'h> {
                         IntTy::I64,
                     )
                 }
+                "__joinStrings" => {
+                    let texts: Vec<&str> =
+                        list.iter().filter_map(|v| if let V::Str(s) = v { Some(&**s) } else { None }).collect();
+                    let between = match &arg1 {
+                        Some(V::Str(s)) => s.to_string(),
+                        _ => String::new(),
+                    };
+                    V::Str(texts.join(&between).into())
+                }
                 "__splitInto" => {
                     if let (Some(V::Str(text)), Some(V::Str(separator))) = (&arg1, &arg2)
                         && !separator.is_empty()
@@ -548,7 +613,7 @@ impl<'h> Interp<'h> {
                         let pieces = text.split(&**separator).map(|piece| V::Str(piece.into()));
                         Rc::make_mut(list).extend(pieces);
                     }
-                    V::Unit
+                    V::Int(list.len() as i128, IntTy::I64)
                 }
                 "__sortStrings" => {
                     Rc::make_mut(list).sort_by(|a, b| match (a, b) {
@@ -604,6 +669,27 @@ impl<'h> Interp<'h> {
                     let Some(V::Str(s)) = arg1 else { return self.fail(at, "appending something else than text") };
                     Rc::make_mut(list).extend(s.bytes().map(|b| V::Int(i128::from(b), IntTy::U8)));
                     V::Unit
+                }
+                "__appendQuoted" => {
+                    let Some(V::Str(s)) = arg1 else { return self.fail(at, "appending something else than text") };
+                    let plain = s.bytes().take_while(|b| *b >= b' ' && *b != b'"' && *b != b'\\').count();
+                    let l = Rc::make_mut(list);
+                    let before = l.len();
+                    let byte = |b: u8| V::Int(i128::from(b), IntTy::U8);
+                    l.push(byte(b'"'));
+                    l.extend(s.bytes().take(plain).map(byte));
+                    if plain == s.len() {
+                        l.push(byte(b'"'));
+                    }
+                    V::Int((l.len() - before) as i128, IntTy::I64)
+                }
+                "__appendInt" => {
+                    let digits = match &arg1 {
+                        Some(V::Int(v, _)) => v.to_string(),
+                        _ => String::new(),
+                    };
+                    Rc::make_mut(list).extend(digits.bytes().map(|b| V::Int(i128::from(b), IntTy::U8)));
+                    V::Int(digits.len() as i128, IntTy::I64)
                 }
                 "__appendStringPart" => {
                     let Some(V::Str(s)) = arg1 else { return self.fail(at, "appending something else than text") };
@@ -699,6 +785,11 @@ impl<'h> Interp<'h> {
                 let (s, needle) = (text(args.first()).unwrap_or_default(), text(args.get(1)).unwrap_or_default());
                 let n = if needle.is_empty() { 0 } else { s.matches(&*needle).count() };
                 V::Int(n as i128, IntTy::I64)
+            }
+            "String.__hasAt" => {
+                let (s, part) = (text(args.first()).unwrap_or_default(), text(args.get(1)).unwrap_or_default());
+                let from = usize::try_from(int(args.get(2))).ok().and_then(|at| s.as_bytes().get(at..));
+                V::Int(from.is_some_and(|s| s.starts_with(part.as_bytes())).into(), IntTy::I64)
             }
             "String.__asciiState" => {
                 let s = text(args.first()).unwrap_or_default();
@@ -1606,7 +1697,8 @@ pub fn equal(hir: &Hir, a: &V, b: &V) -> bool {
     }
 }
 
-/// A hash consistent with [`equal`]; only compile-time maps use it.
+/// A hash consistent with [`equal`]; only compile-time maps use it. That of
+/// an integer names it among its neighbours, as `mapTag` needs (28.3).
 fn hash(hir: &Hir, v: &V) -> u64 {
     fn mix(h: u64, x: u64) -> u64 {
         (h ^ x).wrapping_mul(0x100_0000_01b3)
@@ -1615,7 +1707,10 @@ fn hash(hir: &Hir, v: &V) -> u64 {
     match v {
         V::Unit | V::Null => {}
         V::Bool(b) => h = mix(h, *b as u64),
-        V::Int(i, _) => h = mix(h, *i as u64),
+        V::Int(i, _) => {
+            h = (*i as u64).wrapping_mul(0x9e37_79b9_678d_fbd7);
+            h ^= h >> 32;
+        }
         V::Float(f, _) => h = mix(h, f.to_bits()),
         V::Char(c) => h = mix(h, *c as u64),
         V::Str(s) => {
@@ -2109,13 +2204,13 @@ impl<'h> Materialize<'h> {
             def: None,
         });
         let mut stmts = vec![Stmt::Let { local: tmp, init: Some(make) }];
-        // The entries as `(key, value)` pairs, and their live flags, which
-        // are empty while no entry was removed.
-        let (V::List(pairs), V::List(live)) = (&a.fields[0], &a.fields[1]) else {
+        // The entries as `(key, value)` pairs, and which of them were
+        // removed, 64 to a word.
+        let (V::List(pairs), V::List(gone)) = (&a.fields[0], &a.fields[1]) else {
             return Err("a map with an unexpected layout".into());
         };
         for (i, pair) in pairs.iter().enumerate() {
-            if live.get(i).is_some_and(|l| !truth(l)) {
+            if matches!(gone.get(i >> 6), Some(V::Int(word, _)) if (*word as i64) >> (i & 63) & 1 != 0) {
                 continue;
             }
             let V::Val(pair) = pair else { return Err("a map with an unexpected layout".into()) };

@@ -269,16 +269,44 @@ pub shared class ListObj() {
 
     // The elements from `start` to `stop`, both included, already in range.
     pub fun range(start: Int, stop: Int): List<Bytes> {
-        var out: List<Bytes> = []
-        var i = start
-        while i <= stop {
-            out.add(ring[(head + i) % ring.count])
-            i += 1
+        if stop < start {
+            return []
         }
+        // The ring turns round once at most: two parts of it.
+        let from = head + start
+        let until = head + stop + 1
+        let end = ring.count
+        if from >= end {
+            return ring.slice(from - end, until - end)
+        }
+        if until <= end {
+            return ring.slice(from, until)
+        }
+        var out = ring.slice(from, end)
+        out.addAll(ring.slice(0, until - end))
         return out
     }
 
     pub fun all(): List<Bytes> = range(0, size - 1)
+
+    // Puts `v` before the first element equal to `near`, or after it; how
+    // many there are then, -1 when none is equal.
+    pub fun insertBy(near: Bytes, v: Bytes, after: Bool): Int {
+        for i in 0..<size {
+            if ring[(head + i) % ring.count] == near {
+                var items = all()
+                items.insert(if after { i + 1 } else { i }, v)
+                ring = items
+                head = 0
+                size += 1
+                longest = max(longest, v.count)
+                used += v.count + ELEMENT_OVERHEAD
+                packed += listpackEntrySize(v)
+                return size
+            }
+        }
+        return -1
+    }
 
     // Replaces every element.
     pub fun replace(items: List<Bytes>) {

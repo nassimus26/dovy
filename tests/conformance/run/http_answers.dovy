@@ -1,0 +1,94 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Which route answers does not depend on how the server finds it (17.5):
+// the first that takes the path, whether written out or with a parameter,
+// `HEAD` as `GET`, and 405 where only the method is wrong. Answers keep
+// their order and their bytes when the client reads slowly, when they are
+// larger than what the system takes at once, and after one that failed.
+
+import http.{Response, Router, Server}
+import net.TcpStream
+
+fun must<T, E>(r: Result<T, E>): T = r.ok() ?? fail("no answer")
+
+fun ask(port: Int, text: String): String {
+    let conn = must(TcpStream.connect("127.0.0.1", port))
+    _ = conn.write(text.bytes())
+    let answer = must(conn.readAll()).decodeUtf8() ?? "not UTF-8"
+    conn.close()
+    return answer
+}
+
+// The status, the `Allow` line and the body of the answer to one request.
+fun asked(port: Int, method: String, path: String): String {
+    let lines = ask(port, "$method $path HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").split("\r\n")
+    let status = lines[0].drop(9)
+    let allow = lines.filter { it.startsWith("Allow") or it.startsWith("Content-Length") }.join(", ")
+    return "$method $path: $status; $allow; '${lines[lines.count - 1]}'"
+}
+
+fun main() {
+    // Longer than a socket's buffers hold.
+    let large = "0123456789abcdef".repeat(400000)
+    let extra = Router()
+        .get("/inner") { _ -> Response.text("inner") }
+        .get("/both") { _ -> Response.text("both, inner") }
+    let router = Router()
+        .get("/first/{id}") { r -> Response.text("parameter ${r.param("id") ?? ""}") }
+        .get("/first/fixed") { _ -> Response.text("never") }
+        .get("/second/fixed") { _ -> Response.text("fixed") }
+        .get("/second/{id}") { r -> Response.text("parameter ${r.param("id") ?? ""}") }
+        .post("/second/fixed") { _ -> Response.text("posted") }
+        .get("/twice") { _ -> Response.text("the first") }
+        .get("/twice") { _ -> Response.text("never") }
+        .post("/only") { _ -> Response.text("only post") }
+        .get("/fails") { r -> if r.query == "" { fail("on purpose") } else { Response.text("went on") } }
+        .get("/large") { _ -> Response.text(large) }
+        .get("/json") { _ -> Response.json(["a": 1]) }
+        .get("/both") { _ -> Response.text("both, outer") }
+        .get("/tail/{all...}") { r -> Response.text("tail ${r.param("all") ?? ""}") }
+        .get("/tail/x") { _ -> Response.text("never") }
+        .include(extra)
+    let listening = must(Server(host = "127.0.0.1", port = 0, workers = 4).bind())
+    let port = listening.port
+    let serving = async { listening.serve(router) }
+
+    for path in ["/first/fixed", "/first/7", "/second/fixed", "/second/7", "/second//fixed/", "/twice", "/both", "/inner", "/tail/x", "/none", "/only", "/json"] {
+        print(asked(port, "GET", path))
+    }
+    for path in ["/second/fixed", "/second/7", "/only", "/none"] {
+        print(asked(port, "HEAD", path))
+        print(asked(port, "POST", path))
+        print(asked(port, "DELETE", path))
+    }
+
+    // Together in one write: the failed one is answered in its place.
+    let several = ["/twice", "/fails", "/fails?x", "/none", "/second/1"].map { "GET $it HTTP/1.1\r\nHost: x\r\n\r\n" }.join("")
+    let together = ask(port, "${several}GET /inner HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    print(together.split("HTTP/1.1 ").drop(1).map { it.take(3) })
+    print(together.endsWith("inner"))
+
+    // Three large answers to a client that begins to read late, while others
+    // are served.
+    let slow = must(TcpStream.connect("127.0.0.1", port))
+    let one = "GET /large HTTP/1.1\r\nHost: x\r\n\r\n"
+    _ = slow.write("$one${one}GET /large HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".bytes())
+    sleep(100ms)
+    print(asked(port, "GET", "/twice"))
+    let all = must(slow.readAll()).decodeUtf8() ?? ""
+    slow.close()
+    let parts = all.split("\r\n\r\n")
+    print("${parts.count} parts")
+    print(parts.drop(1).map { it.startsWith(large) })
+    print(parts[3].byteCount == large.byteCount)
+
+    // One that goes away in the middle of an answer harms nobody.
+    let gone = must(TcpStream.connect("127.0.0.1", port))
+    _ = gone.write(one.bytes())
+    _ = gone.read(100)
+    gone.close()
+    print(asked(port, "GET", "/twice"))
+    listening.close()
+    _ = await serving
+}

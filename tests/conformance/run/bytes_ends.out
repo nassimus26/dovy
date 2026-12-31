@@ -1,0 +1,693 @@
+12 bytes
+at 0
+  readU8 240
+  readI8 -16
+  readU16 61936
+  readU16 big 61681
+  readI16 -3600
+  readI16 big -3855
+  readU32 4092785136
+  readU32 big 4042388211
+  readI32 -202182160
+  readI32 big -252579085
+  readI64 -579005069656919568
+  readI64 big -1084818905618843913
+at 1
+  readU8 241
+  readI8 -15
+  readU16 62193
+  readU16 big 61938
+  readI16 -3343
+  readI16 big -3598
+  readU32 4109628145
+  readU32 big 4059231220
+  readI32 -185339151
+  readI32 big -235736076
+  readI64 -506664896818842895
+  readI64 big -1012478732780767240
+at 4
+  readU8 244
+  readI8 -12
+  readU16 62964
+  readU16 big 62709
+  readI16 -2572
+  readI16 big -2827
+  readU32 4160157172
+  readU32 big 4109760247
+  readI32 -134810124
+  readI32 big -185207049
+  readI64 -289644378304612876
+  readI64 big -795458214266537221
+at 8
+  readU8 248
+  readI8 -8
+  readU16 63992
+  readU16 big 63737
+  readI16 -1544
+  readI16 big -1799
+  readU32 4227529208
+  readU32 big 4177132283
+  readI32 -67438088
+  readI32 big -117835013
+  readI64 8 bytes at 8 of 12 bytes
+  readI64 big 8 bytes at 8 of 12 bytes
+at 10
+  readU8 250
+  readI8 -6
+  readU16 64506
+  readU16 big 64251
+  readI16 -1030
+  readI16 big -1285
+  readU32 4 bytes at 10 of 12 bytes
+  readU32 big 4 bytes at 10 of 12 bytes
+  readI32 4 bytes at 10 of 12 bytes
+  readI32 big 4 bytes at 10 of 12 bytes
+  readI64 8 bytes at 10 of 12 bytes
+  readI64 big 8 bytes at 10 of 12 bytes
+at 11
+  readU8 251
+  readI8 -5
+  readU16 2 bytes at 11 of 12 bytes
+  readU16 big 2 bytes at 11 of 12 bytes
+  readI16 2 bytes at 11 of 12 bytes
+  readI16 big 2 bytes at 11 of 12 bytes
+  readU32 4 bytes at 11 of 12 bytes
+  readU32 big 4 bytes at 11 of 12 bytes
+  readI32 4 bytes at 11 of 12 bytes
+  readI32 big 4 bytes at 11 of 12 bytes
+  readI64 8 bytes at 11 of 12 bytes
+  readI64 big 8 bytes at 11 of 12 bytes
+at 12
+  readU8 1 bytes at 12 of 12 bytes
+  readI8 1 bytes at 12 of 12 bytes
+  readU16 2 bytes at 12 of 12 bytes
+  readU16 big 2 bytes at 12 of 12 bytes
+  readI16 2 bytes at 12 of 12 bytes
+  readI16 big 2 bytes at 12 of 12 bytes
+  readU32 4 bytes at 12 of 12 bytes
+  readU32 big 4 bytes at 12 of 12 bytes
+  readI32 4 bytes at 12 of 12 bytes
+  readI32 big 4 bytes at 12 of 12 bytes
+  readI64 8 bytes at 12 of 12 bytes
+  readI64 big 8 bytes at 12 of 12 bytes
+at -1
+  readU8 1 bytes at -1 of 12 bytes
+  readI8 1 bytes at -1 of 12 bytes
+  readU16 2 bytes at -1 of 12 bytes
+  readU16 big 2 bytes at -1 of 12 bytes
+  readI16 2 bytes at -1 of 12 bytes
+  readI16 big 2 bytes at -1 of 12 bytes
+  readU32 4 bytes at -1 of 12 bytes
+  readU32 big 4 bytes at -1 of 12 bytes
+  readI32 4 bytes at -1 of 12 bytes
+  readI32 big 4 bytes at -1 of 12 bytes
+  readI64 8 bytes at -1 of 12 bytes
+  readI64 big 8 bytes at -1 of 12 bytes
+at -8
+  readU8 1 bytes at -8 of 12 bytes
+  readI8 1 bytes at -8 of 12 bytes
+  readU16 2 bytes at -8 of 12 bytes
+  readU16 big 2 bytes at -8 of 12 bytes
+  readI16 2 bytes at -8 of 12 bytes
+  readI16 big 2 bytes at -8 of 12 bytes
+  readU32 4 bytes at -8 of 12 bytes
+  readU32 big 4 bytes at -8 of 12 bytes
+  readI32 4 bytes at -8 of 12 bytes
+  readI32 big 4 bytes at -8 of 12 bytes
+  readI64 8 bytes at -8 of 12 bytes
+  readI64 big 8 bytes at -8 of 12 bytes
+at 9223372036854775807
+  readU8 integer overflow
+  readI8 integer overflow
+  readU16 integer overflow
+  readU16 big integer overflow
+  readI16 integer overflow
+  readI16 big integer overflow
+  readU32 integer overflow
+  readU32 big integer overflow
+  readI32 integer overflow
+  readI32 big integer overflow
+  readI64 integer overflow
+  readI64 big integer overflow
+at 9223372036854775800
+  readU8 1 bytes at 9223372036854775800 of 12 bytes
+  readI8 1 bytes at 9223372036854775800 of 12 bytes
+  readU16 2 bytes at 9223372036854775800 of 12 bytes
+  readU16 big 2 bytes at 9223372036854775800 of 12 bytes
+  readI16 2 bytes at 9223372036854775800 of 12 bytes
+  readI16 big 2 bytes at 9223372036854775800 of 12 bytes
+  readU32 4 bytes at 9223372036854775800 of 12 bytes
+  readU32 big 4 bytes at 9223372036854775800 of 12 bytes
+  readI32 4 bytes at 9223372036854775800 of 12 bytes
+  readI32 big 4 bytes at 9223372036854775800 of 12 bytes
+  readI64 integer overflow
+  readI64 big integer overflow
+at -9223372036854775808
+  readU8 1 bytes at -9223372036854775808 of 12 bytes
+  readI8 1 bytes at -9223372036854775808 of 12 bytes
+  readU16 2 bytes at -9223372036854775808 of 12 bytes
+  readU16 big 2 bytes at -9223372036854775808 of 12 bytes
+  readI16 2 bytes at -9223372036854775808 of 12 bytes
+  readI16 big 2 bytes at -9223372036854775808 of 12 bytes
+  readU32 4 bytes at -9223372036854775808 of 12 bytes
+  readU32 big 4 bytes at -9223372036854775808 of 12 bytes
+  readI32 4 bytes at -9223372036854775808 of 12 bytes
+  readI32 big 4 bytes at -9223372036854775808 of 12 bytes
+  readI64 8 bytes at -9223372036854775808 of 12 bytes
+  readI64 big 8 bytes at -9223372036854775808 of 12 bytes
+at 4294967296
+  readU8 1 bytes at 4294967296 of 12 bytes
+  readI8 1 bytes at 4294967296 of 12 bytes
+  readU16 2 bytes at 4294967296 of 12 bytes
+  readU16 big 2 bytes at 4294967296 of 12 bytes
+  readI16 2 bytes at 4294967296 of 12 bytes
+  readI16 big 2 bytes at 4294967296 of 12 bytes
+  readU32 4 bytes at 4294967296 of 12 bytes
+  readU32 big 4 bytes at 4294967296 of 12 bytes
+  readI32 4 bytes at 4294967296 of 12 bytes
+  readI32 big 4 bytes at 4294967296 of 12 bytes
+  readI64 8 bytes at 4294967296 of 12 bytes
+  readI64 big 8 bytes at 4294967296 of 12 bytes
+9 bytes
+at 0
+  readU8 242
+  readI8 -14
+  readU16 62450
+  readU16 big 62195
+  readI16 -3086
+  readI16 big -3341
+  readU32 4126471154
+  readU32 big 4076074229
+  readI32 -168496142
+  readI32 big -218893067
+  readI64 -434324723980766222
+  readI64 big -940138559942690567
+at 1
+  readU8 243
+  readI8 -13
+  readU16 62707
+  readU16 big 62452
+  readI16 -2829
+  readI16 big -3084
+  readU32 4143314163
+  readU32 big 4092917238
+  readI32 -151653133
+  readI32 big -202050058
+  readI64 -361984551142689549
+  readI64 big -867798387104613894
+at 1
+  readU8 243
+  readI8 -13
+  readU16 62707
+  readU16 big 62452
+  readI16 -2829
+  readI16 big -3084
+  readU32 4143314163
+  readU32 big 4092917238
+  readI32 -151653133
+  readI32 big -202050058
+  readI64 -361984551142689549
+  readI64 big -867798387104613894
+at 5
+  readU8 247
+  readI8 -9
+  readU16 63735
+  readU16 big 63480
+  readI16 -1801
+  readI16 big -2056
+  readU32 4210686199
+  readU32 big 4160289274
+  readI32 -84281097
+  readI32 big -134678022
+  readI64 8 bytes at 5 of 9 bytes
+  readI64 big 8 bytes at 5 of 9 bytes
+at 7
+  readU8 249
+  readI8 -7
+  readU16 64249
+  readU16 big 63994
+  readI16 -1287
+  readI16 big -1542
+  readU32 4 bytes at 7 of 9 bytes
+  readU32 big 4 bytes at 7 of 9 bytes
+  readI32 4 bytes at 7 of 9 bytes
+  readI32 big 4 bytes at 7 of 9 bytes
+  readI64 8 bytes at 7 of 9 bytes
+  readI64 big 8 bytes at 7 of 9 bytes
+at 8
+  readU8 250
+  readI8 -6
+  readU16 2 bytes at 8 of 9 bytes
+  readU16 big 2 bytes at 8 of 9 bytes
+  readI16 2 bytes at 8 of 9 bytes
+  readI16 big 2 bytes at 8 of 9 bytes
+  readU32 4 bytes at 8 of 9 bytes
+  readU32 big 4 bytes at 8 of 9 bytes
+  readI32 4 bytes at 8 of 9 bytes
+  readI32 big 4 bytes at 8 of 9 bytes
+  readI64 8 bytes at 8 of 9 bytes
+  readI64 big 8 bytes at 8 of 9 bytes
+at 9
+  readU8 1 bytes at 9 of 9 bytes
+  readI8 1 bytes at 9 of 9 bytes
+  readU16 2 bytes at 9 of 9 bytes
+  readU16 big 2 bytes at 9 of 9 bytes
+  readI16 2 bytes at 9 of 9 bytes
+  readI16 big 2 bytes at 9 of 9 bytes
+  readU32 4 bytes at 9 of 9 bytes
+  readU32 big 4 bytes at 9 of 9 bytes
+  readI32 4 bytes at 9 of 9 bytes
+  readI32 big 4 bytes at 9 of 9 bytes
+  readI64 8 bytes at 9 of 9 bytes
+  readI64 big 8 bytes at 9 of 9 bytes
+at -1
+  readU8 1 bytes at -1 of 9 bytes
+  readI8 1 bytes at -1 of 9 bytes
+  readU16 2 bytes at -1 of 9 bytes
+  readU16 big 2 bytes at -1 of 9 bytes
+  readI16 2 bytes at -1 of 9 bytes
+  readI16 big 2 bytes at -1 of 9 bytes
+  readU32 4 bytes at -1 of 9 bytes
+  readU32 big 4 bytes at -1 of 9 bytes
+  readI32 4 bytes at -1 of 9 bytes
+  readI32 big 4 bytes at -1 of 9 bytes
+  readI64 8 bytes at -1 of 9 bytes
+  readI64 big 8 bytes at -1 of 9 bytes
+at -8
+  readU8 1 bytes at -8 of 9 bytes
+  readI8 1 bytes at -8 of 9 bytes
+  readU16 2 bytes at -8 of 9 bytes
+  readU16 big 2 bytes at -8 of 9 bytes
+  readI16 2 bytes at -8 of 9 bytes
+  readI16 big 2 bytes at -8 of 9 bytes
+  readU32 4 bytes at -8 of 9 bytes
+  readU32 big 4 bytes at -8 of 9 bytes
+  readI32 4 bytes at -8 of 9 bytes
+  readI32 big 4 bytes at -8 of 9 bytes
+  readI64 8 bytes at -8 of 9 bytes
+  readI64 big 8 bytes at -8 of 9 bytes
+at 9223372036854775807
+  readU8 integer overflow
+  readI8 integer overflow
+  readU16 integer overflow
+  readU16 big integer overflow
+  readI16 integer overflow
+  readI16 big integer overflow
+  readU32 integer overflow
+  readU32 big integer overflow
+  readI32 integer overflow
+  readI32 big integer overflow
+  readI64 integer overflow
+  readI64 big integer overflow
+at 9223372036854775800
+  readU8 1 bytes at 9223372036854775800 of 9 bytes
+  readI8 1 bytes at 9223372036854775800 of 9 bytes
+  readU16 2 bytes at 9223372036854775800 of 9 bytes
+  readU16 big 2 bytes at 9223372036854775800 of 9 bytes
+  readI16 2 bytes at 9223372036854775800 of 9 bytes
+  readI16 big 2 bytes at 9223372036854775800 of 9 bytes
+  readU32 4 bytes at 9223372036854775800 of 9 bytes
+  readU32 big 4 bytes at 9223372036854775800 of 9 bytes
+  readI32 4 bytes at 9223372036854775800 of 9 bytes
+  readI32 big 4 bytes at 9223372036854775800 of 9 bytes
+  readI64 integer overflow
+  readI64 big integer overflow
+at -9223372036854775808
+  readU8 1 bytes at -9223372036854775808 of 9 bytes
+  readI8 1 bytes at -9223372036854775808 of 9 bytes
+  readU16 2 bytes at -9223372036854775808 of 9 bytes
+  readU16 big 2 bytes at -9223372036854775808 of 9 bytes
+  readI16 2 bytes at -9223372036854775808 of 9 bytes
+  readI16 big 2 bytes at -9223372036854775808 of 9 bytes
+  readU32 4 bytes at -9223372036854775808 of 9 bytes
+  readU32 big 4 bytes at -9223372036854775808 of 9 bytes
+  readI32 4 bytes at -9223372036854775808 of 9 bytes
+  readI32 big 4 bytes at -9223372036854775808 of 9 bytes
+  readI64 8 bytes at -9223372036854775808 of 9 bytes
+  readI64 big 8 bytes at -9223372036854775808 of 9 bytes
+at 4294967296
+  readU8 1 bytes at 4294967296 of 9 bytes
+  readI8 1 bytes at 4294967296 of 9 bytes
+  readU16 2 bytes at 4294967296 of 9 bytes
+  readU16 big 2 bytes at 4294967296 of 9 bytes
+  readI16 2 bytes at 4294967296 of 9 bytes
+  readI16 big 2 bytes at 4294967296 of 9 bytes
+  readU32 4 bytes at 4294967296 of 9 bytes
+  readU32 big 4 bytes at 4294967296 of 9 bytes
+  readI32 4 bytes at 4294967296 of 9 bytes
+  readI32 big 4 bytes at 4294967296 of 9 bytes
+  readI64 8 bytes at 4294967296 of 9 bytes
+  readI64 big 8 bytes at 4294967296 of 9 bytes
+0 bytes
+at 0
+  readU8 1 bytes at 0 of 0 bytes
+  readI8 1 bytes at 0 of 0 bytes
+  readU16 2 bytes at 0 of 0 bytes
+  readU16 big 2 bytes at 0 of 0 bytes
+  readI16 2 bytes at 0 of 0 bytes
+  readI16 big 2 bytes at 0 of 0 bytes
+  readU32 4 bytes at 0 of 0 bytes
+  readU32 big 4 bytes at 0 of 0 bytes
+  readI32 4 bytes at 0 of 0 bytes
+  readI32 big 4 bytes at 0 of 0 bytes
+  readI64 8 bytes at 0 of 0 bytes
+  readI64 big 8 bytes at 0 of 0 bytes
+at 1
+  readU8 1 bytes at 1 of 0 bytes
+  readI8 1 bytes at 1 of 0 bytes
+  readU16 2 bytes at 1 of 0 bytes
+  readU16 big 2 bytes at 1 of 0 bytes
+  readI16 2 bytes at 1 of 0 bytes
+  readI16 big 2 bytes at 1 of 0 bytes
+  readU32 4 bytes at 1 of 0 bytes
+  readU32 big 4 bytes at 1 of 0 bytes
+  readI32 4 bytes at 1 of 0 bytes
+  readI32 big 4 bytes at 1 of 0 bytes
+  readI64 8 bytes at 1 of 0 bytes
+  readI64 big 8 bytes at 1 of 0 bytes
+at -8
+  readU8 1 bytes at -8 of 0 bytes
+  readI8 1 bytes at -8 of 0 bytes
+  readU16 2 bytes at -8 of 0 bytes
+  readU16 big 2 bytes at -8 of 0 bytes
+  readI16 2 bytes at -8 of 0 bytes
+  readI16 big 2 bytes at -8 of 0 bytes
+  readU32 4 bytes at -8 of 0 bytes
+  readU32 big 4 bytes at -8 of 0 bytes
+  readI32 4 bytes at -8 of 0 bytes
+  readI32 big 4 bytes at -8 of 0 bytes
+  readI64 8 bytes at -8 of 0 bytes
+  readI64 big 8 bytes at -8 of 0 bytes
+at -4
+  readU8 1 bytes at -4 of 0 bytes
+  readI8 1 bytes at -4 of 0 bytes
+  readU16 2 bytes at -4 of 0 bytes
+  readU16 big 2 bytes at -4 of 0 bytes
+  readI16 2 bytes at -4 of 0 bytes
+  readI16 big 2 bytes at -4 of 0 bytes
+  readU32 4 bytes at -4 of 0 bytes
+  readU32 big 4 bytes at -4 of 0 bytes
+  readI32 4 bytes at -4 of 0 bytes
+  readI32 big 4 bytes at -4 of 0 bytes
+  readI64 8 bytes at -4 of 0 bytes
+  readI64 big 8 bytes at -4 of 0 bytes
+at -2
+  readU8 1 bytes at -2 of 0 bytes
+  readI8 1 bytes at -2 of 0 bytes
+  readU16 2 bytes at -2 of 0 bytes
+  readU16 big 2 bytes at -2 of 0 bytes
+  readI16 2 bytes at -2 of 0 bytes
+  readI16 big 2 bytes at -2 of 0 bytes
+  readU32 4 bytes at -2 of 0 bytes
+  readU32 big 4 bytes at -2 of 0 bytes
+  readI32 4 bytes at -2 of 0 bytes
+  readI32 big 4 bytes at -2 of 0 bytes
+  readI64 8 bytes at -2 of 0 bytes
+  readI64 big 8 bytes at -2 of 0 bytes
+at -1
+  readU8 1 bytes at -1 of 0 bytes
+  readI8 1 bytes at -1 of 0 bytes
+  readU16 2 bytes at -1 of 0 bytes
+  readU16 big 2 bytes at -1 of 0 bytes
+  readI16 2 bytes at -1 of 0 bytes
+  readI16 big 2 bytes at -1 of 0 bytes
+  readU32 4 bytes at -1 of 0 bytes
+  readU32 big 4 bytes at -1 of 0 bytes
+  readI32 4 bytes at -1 of 0 bytes
+  readI32 big 4 bytes at -1 of 0 bytes
+  readI64 8 bytes at -1 of 0 bytes
+  readI64 big 8 bytes at -1 of 0 bytes
+at 0
+  readU8 1 bytes at 0 of 0 bytes
+  readI8 1 bytes at 0 of 0 bytes
+  readU16 2 bytes at 0 of 0 bytes
+  readU16 big 2 bytes at 0 of 0 bytes
+  readI16 2 bytes at 0 of 0 bytes
+  readI16 big 2 bytes at 0 of 0 bytes
+  readU32 4 bytes at 0 of 0 bytes
+  readU32 big 4 bytes at 0 of 0 bytes
+  readI32 4 bytes at 0 of 0 bytes
+  readI32 big 4 bytes at 0 of 0 bytes
+  readI64 8 bytes at 0 of 0 bytes
+  readI64 big 8 bytes at 0 of 0 bytes
+at -1
+  readU8 1 bytes at -1 of 0 bytes
+  readI8 1 bytes at -1 of 0 bytes
+  readU16 2 bytes at -1 of 0 bytes
+  readU16 big 2 bytes at -1 of 0 bytes
+  readI16 2 bytes at -1 of 0 bytes
+  readI16 big 2 bytes at -1 of 0 bytes
+  readU32 4 bytes at -1 of 0 bytes
+  readU32 big 4 bytes at -1 of 0 bytes
+  readI32 4 bytes at -1 of 0 bytes
+  readI32 big 4 bytes at -1 of 0 bytes
+  readI64 8 bytes at -1 of 0 bytes
+  readI64 big 8 bytes at -1 of 0 bytes
+at -8
+  readU8 1 bytes at -8 of 0 bytes
+  readI8 1 bytes at -8 of 0 bytes
+  readU16 2 bytes at -8 of 0 bytes
+  readU16 big 2 bytes at -8 of 0 bytes
+  readI16 2 bytes at -8 of 0 bytes
+  readI16 big 2 bytes at -8 of 0 bytes
+  readU32 4 bytes at -8 of 0 bytes
+  readU32 big 4 bytes at -8 of 0 bytes
+  readI32 4 bytes at -8 of 0 bytes
+  readI32 big 4 bytes at -8 of 0 bytes
+  readI64 8 bytes at -8 of 0 bytes
+  readI64 big 8 bytes at -8 of 0 bytes
+at 9223372036854775807
+  readU8 integer overflow
+  readI8 integer overflow
+  readU16 integer overflow
+  readU16 big integer overflow
+  readI16 integer overflow
+  readI16 big integer overflow
+  readU32 integer overflow
+  readU32 big integer overflow
+  readI32 integer overflow
+  readI32 big integer overflow
+  readI64 integer overflow
+  readI64 big integer overflow
+at 9223372036854775800
+  readU8 1 bytes at 9223372036854775800 of 0 bytes
+  readI8 1 bytes at 9223372036854775800 of 0 bytes
+  readU16 2 bytes at 9223372036854775800 of 0 bytes
+  readU16 big 2 bytes at 9223372036854775800 of 0 bytes
+  readI16 2 bytes at 9223372036854775800 of 0 bytes
+  readI16 big 2 bytes at 9223372036854775800 of 0 bytes
+  readU32 4 bytes at 9223372036854775800 of 0 bytes
+  readU32 big 4 bytes at 9223372036854775800 of 0 bytes
+  readI32 4 bytes at 9223372036854775800 of 0 bytes
+  readI32 big 4 bytes at 9223372036854775800 of 0 bytes
+  readI64 integer overflow
+  readI64 big integer overflow
+at -9223372036854775808
+  readU8 1 bytes at -9223372036854775808 of 0 bytes
+  readI8 1 bytes at -9223372036854775808 of 0 bytes
+  readU16 2 bytes at -9223372036854775808 of 0 bytes
+  readU16 big 2 bytes at -9223372036854775808 of 0 bytes
+  readI16 2 bytes at -9223372036854775808 of 0 bytes
+  readI16 big 2 bytes at -9223372036854775808 of 0 bytes
+  readU32 4 bytes at -9223372036854775808 of 0 bytes
+  readU32 big 4 bytes at -9223372036854775808 of 0 bytes
+  readI32 4 bytes at -9223372036854775808 of 0 bytes
+  readI32 big 4 bytes at -9223372036854775808 of 0 bytes
+  readI64 8 bytes at -9223372036854775808 of 0 bytes
+  readI64 big 8 bytes at -9223372036854775808 of 0 bytes
+at 4294967296
+  readU8 1 bytes at 4294967296 of 0 bytes
+  readI8 1 bytes at 4294967296 of 0 bytes
+  readU16 2 bytes at 4294967296 of 0 bytes
+  readU16 big 2 bytes at 4294967296 of 0 bytes
+  readI16 2 bytes at 4294967296 of 0 bytes
+  readI16 big 2 bytes at 4294967296 of 0 bytes
+  readU32 4 bytes at 4294967296 of 0 bytes
+  readU32 big 4 bytes at 4294967296 of 0 bytes
+  readI32 4 bytes at 4294967296 of 0 bytes
+  readI32 big 4 bytes at 4294967296 of 0 bytes
+  readI64 8 bytes at 4294967296 of 0 bytes
+  readI64 big 8 bytes at 4294967296 of 0 bytes
+0 bytes
+at 0
+  readU8 1 bytes at 0 of 0 bytes
+  readI8 1 bytes at 0 of 0 bytes
+  readU16 2 bytes at 0 of 0 bytes
+  readU16 big 2 bytes at 0 of 0 bytes
+  readI16 2 bytes at 0 of 0 bytes
+  readI16 big 2 bytes at 0 of 0 bytes
+  readU32 4 bytes at 0 of 0 bytes
+  readU32 big 4 bytes at 0 of 0 bytes
+  readI32 4 bytes at 0 of 0 bytes
+  readI32 big 4 bytes at 0 of 0 bytes
+  readI64 8 bytes at 0 of 0 bytes
+  readI64 big 8 bytes at 0 of 0 bytes
+at 1
+  readU8 1 bytes at 1 of 0 bytes
+  readI8 1 bytes at 1 of 0 bytes
+  readU16 2 bytes at 1 of 0 bytes
+  readU16 big 2 bytes at 1 of 0 bytes
+  readI16 2 bytes at 1 of 0 bytes
+  readI16 big 2 bytes at 1 of 0 bytes
+  readU32 4 bytes at 1 of 0 bytes
+  readU32 big 4 bytes at 1 of 0 bytes
+  readI32 4 bytes at 1 of 0 bytes
+  readI32 big 4 bytes at 1 of 0 bytes
+  readI64 8 bytes at 1 of 0 bytes
+  readI64 big 8 bytes at 1 of 0 bytes
+at -8
+  readU8 1 bytes at -8 of 0 bytes
+  readI8 1 bytes at -8 of 0 bytes
+  readU16 2 bytes at -8 of 0 bytes
+  readU16 big 2 bytes at -8 of 0 bytes
+  readI16 2 bytes at -8 of 0 bytes
+  readI16 big 2 bytes at -8 of 0 bytes
+  readU32 4 bytes at -8 of 0 bytes
+  readU32 big 4 bytes at -8 of 0 bytes
+  readI32 4 bytes at -8 of 0 bytes
+  readI32 big 4 bytes at -8 of 0 bytes
+  readI64 8 bytes at -8 of 0 bytes
+  readI64 big 8 bytes at -8 of 0 bytes
+at -4
+  readU8 1 bytes at -4 of 0 bytes
+  readI8 1 bytes at -4 of 0 bytes
+  readU16 2 bytes at -4 of 0 bytes
+  readU16 big 2 bytes at -4 of 0 bytes
+  readI16 2 bytes at -4 of 0 bytes
+  readI16 big 2 bytes at -4 of 0 bytes
+  readU32 4 bytes at -4 of 0 bytes
+  readU32 big 4 bytes at -4 of 0 bytes
+  readI32 4 bytes at -4 of 0 bytes
+  readI32 big 4 bytes at -4 of 0 bytes
+  readI64 8 bytes at -4 of 0 bytes
+  readI64 big 8 bytes at -4 of 0 bytes
+at -2
+  readU8 1 bytes at -2 of 0 bytes
+  readI8 1 bytes at -2 of 0 bytes
+  readU16 2 bytes at -2 of 0 bytes
+  readU16 big 2 bytes at -2 of 0 bytes
+  readI16 2 bytes at -2 of 0 bytes
+  readI16 big 2 bytes at -2 of 0 bytes
+  readU32 4 bytes at -2 of 0 bytes
+  readU32 big 4 bytes at -2 of 0 bytes
+  readI32 4 bytes at -2 of 0 bytes
+  readI32 big 4 bytes at -2 of 0 bytes
+  readI64 8 bytes at -2 of 0 bytes
+  readI64 big 8 bytes at -2 of 0 bytes
+at -1
+  readU8 1 bytes at -1 of 0 bytes
+  readI8 1 bytes at -1 of 0 bytes
+  readU16 2 bytes at -1 of 0 bytes
+  readU16 big 2 bytes at -1 of 0 bytes
+  readI16 2 bytes at -1 of 0 bytes
+  readI16 big 2 bytes at -1 of 0 bytes
+  readU32 4 bytes at -1 of 0 bytes
+  readU32 big 4 bytes at -1 of 0 bytes
+  readI32 4 bytes at -1 of 0 bytes
+  readI32 big 4 bytes at -1 of 0 bytes
+  readI64 8 bytes at -1 of 0 bytes
+  readI64 big 8 bytes at -1 of 0 bytes
+at 0
+  readU8 1 bytes at 0 of 0 bytes
+  readI8 1 bytes at 0 of 0 bytes
+  readU16 2 bytes at 0 of 0 bytes
+  readU16 big 2 bytes at 0 of 0 bytes
+  readI16 2 bytes at 0 of 0 bytes
+  readI16 big 2 bytes at 0 of 0 bytes
+  readU32 4 bytes at 0 of 0 bytes
+  readU32 big 4 bytes at 0 of 0 bytes
+  readI32 4 bytes at 0 of 0 bytes
+  readI32 big 4 bytes at 0 of 0 bytes
+  readI64 8 bytes at 0 of 0 bytes
+  readI64 big 8 bytes at 0 of 0 bytes
+at -1
+  readU8 1 bytes at -1 of 0 bytes
+  readI8 1 bytes at -1 of 0 bytes
+  readU16 2 bytes at -1 of 0 bytes
+  readU16 big 2 bytes at -1 of 0 bytes
+  readI16 2 bytes at -1 of 0 bytes
+  readI16 big 2 bytes at -1 of 0 bytes
+  readU32 4 bytes at -1 of 0 bytes
+  readU32 big 4 bytes at -1 of 0 bytes
+  readI32 4 bytes at -1 of 0 bytes
+  readI32 big 4 bytes at -1 of 0 bytes
+  readI64 8 bytes at -1 of 0 bytes
+  readI64 big 8 bytes at -1 of 0 bytes
+at -8
+  readU8 1 bytes at -8 of 0 bytes
+  readI8 1 bytes at -8 of 0 bytes
+  readU16 2 bytes at -8 of 0 bytes
+  readU16 big 2 bytes at -8 of 0 bytes
+  readI16 2 bytes at -8 of 0 bytes
+  readI16 big 2 bytes at -8 of 0 bytes
+  readU32 4 bytes at -8 of 0 bytes
+  readU32 big 4 bytes at -8 of 0 bytes
+  readI32 4 bytes at -8 of 0 bytes
+  readI32 big 4 bytes at -8 of 0 bytes
+  readI64 8 bytes at -8 of 0 bytes
+  readI64 big 8 bytes at -8 of 0 bytes
+at 9223372036854775807
+  readU8 integer overflow
+  readI8 integer overflow
+  readU16 integer overflow
+  readU16 big integer overflow
+  readI16 integer overflow
+  readI16 big integer overflow
+  readU32 integer overflow
+  readU32 big integer overflow
+  readI32 integer overflow
+  readI32 big integer overflow
+  readI64 integer overflow
+  readI64 big integer overflow
+at 9223372036854775800
+  readU8 1 bytes at 9223372036854775800 of 0 bytes
+  readI8 1 bytes at 9223372036854775800 of 0 bytes
+  readU16 2 bytes at 9223372036854775800 of 0 bytes
+  readU16 big 2 bytes at 9223372036854775800 of 0 bytes
+  readI16 2 bytes at 9223372036854775800 of 0 bytes
+  readI16 big 2 bytes at 9223372036854775800 of 0 bytes
+  readU32 4 bytes at 9223372036854775800 of 0 bytes
+  readU32 big 4 bytes at 9223372036854775800 of 0 bytes
+  readI32 4 bytes at 9223372036854775800 of 0 bytes
+  readI32 big 4 bytes at 9223372036854775800 of 0 bytes
+  readI64 integer overflow
+  readI64 big integer overflow
+at -9223372036854775808
+  readU8 1 bytes at -9223372036854775808 of 0 bytes
+  readI8 1 bytes at -9223372036854775808 of 0 bytes
+  readU16 2 bytes at -9223372036854775808 of 0 bytes
+  readU16 big 2 bytes at -9223372036854775808 of 0 bytes
+  readI16 2 bytes at -9223372036854775808 of 0 bytes
+  readI16 big 2 bytes at -9223372036854775808 of 0 bytes
+  readU32 4 bytes at -9223372036854775808 of 0 bytes
+  readU32 big 4 bytes at -9223372036854775808 of 0 bytes
+  readI32 4 bytes at -9223372036854775808 of 0 bytes
+  readI32 big 4 bytes at -9223372036854775808 of 0 bytes
+  readI64 8 bytes at -9223372036854775808 of 0 bytes
+  readI64 big 8 bytes at -9223372036854775808 of 0 bytes
+at 4294967296
+  readU8 1 bytes at 4294967296 of 0 bytes
+  readI8 1 bytes at 4294967296 of 0 bytes
+  readU16 2 bytes at 4294967296 of 0 bytes
+  readU16 big 2 bytes at 4294967296 of 0 bytes
+  readI16 2 bytes at 4294967296 of 0 bytes
+  readI16 big 2 bytes at 4294967296 of 0 bytes
+  readU32 4 bytes at 4294967296 of 0 bytes
+  readU32 big 4 bytes at 4294967296 of 0 bytes
+  readI32 4 bytes at 4294967296 of 0 bytes
+  readI32 big 4 bytes at 4294967296 of 0 bytes
+  readI64 8 bytes at 4294967296 of 0 bytes
+  readI64 big 8 bytes at 4294967296 of 0 bytes
+0: 0 [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+65535: 0 [255, 255, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0]
+65536: 0 [0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0]
+4294967295: 0 [255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0]
+4294967296: 0 [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]
+-1: 0 [255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]
+-9223372036854775808: 0 [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128]
+4 bytes at 10 of 12 bytes
+[-168496142, -101124106]
+4 bytes at 11 of 12 bytes
+[-168496142, -117967115, -67438088]
+4 bytes at -2 of 12 bytes
+[-168496142, -202182160]

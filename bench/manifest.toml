@@ -310,7 +310,7 @@ precision = { float = "none", relative = 0.0 }
 
 [[bench]]
 name = "sort"
-library = "Dovy's standard sort is a radix sort for `Int` keys; C's reference is a merge sort written in the program, the others use their library's sort"
+library = "Dovy's standard sort is a radix sort for `Int` keys, and so is C's, written in the program; the others use their library's sort"
 suite = "general"
 dir = "general/sort"
 size = 2000000
@@ -347,7 +347,7 @@ precision = { float = "none", relative = 0.0 }
 
 [[bench]]
 name = "channels"
-library = "Dovy and Go pass messages between fibers; C uses threads with a mutex and condition variables, Rust its standard channel between threads"
+library = "Dovy and Go pass messages between fibers; C uses threads and a lock-free ring written in the program, Rust its standard channel between threads"
 suite = "general"
 dir = "general/channels"
 size = 1000000

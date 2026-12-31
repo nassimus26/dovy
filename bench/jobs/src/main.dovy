@@ -11,10 +11,10 @@
 // embedded (Dovy-DB in this process, its files under HOST).
 
 import dovycache.{CacheClient, Reply, send}
-import dovycache_jobs
+import dovycache_flow
 import dovydb.{Buckets, Catalog, Database, Tables, createBucket}
-import dovydb_jobs
-import jobs.{Backend, Claimed, NewJob}
+import dovydb_flow
+import dovyflow.{Backend, Claimed, NewJob}
 import postgres.{Config, Connection}
 import sql.{SqlValue, Statement}
 
@@ -235,8 +235,8 @@ fun embedded(t: Target): Database = must(Database.open(t.host), "open")
 fun queueOf(t: Target, db: Database?, bell: Bell? = null): any Queue = match t.kind {
     "postgres" -> PgQueue(connect(t), bell)
     "dovydb" -> DovyQueue(connect(t))
-    "redis" -> PackageQueue(dovycache_jobs.backend(CacheClient.connect(t.host, t.port)))
-    else -> PackageQueue(dovydb_jobs.backend(db ?? fail("no database")))
+    "redis" -> PackageQueue(dovycache_flow.backend(CacheClient.connect(t.host, t.port)))
+    else -> PackageQueue(dovydb_flow.backend(db ?? fail("no database")))
 }
 
 fun prepare(t: Target) {
@@ -401,13 +401,15 @@ fun manySuite(t: Target, db: Database?, count: Int, held: Bool) {
 // ---- A cache ----
 
 // Nine reads for a write, over 50,000 keys that live 60 s, values of 100
-// bytes, 32 clients.
-fun cacheSuite(t: Target, db: Database?, seconds: Int) {
+// bytes, 32 clients. A cache may forget what it held in a crash: PostgreSQL's
+// table is unlogged, and Dovy-DB's commits do not wait for the disk. With
+// `durable`, both wait for it.
+fun cacheSuite(t: Target, db: Database?, seconds: Int, durable: Bool) {
     let value = "v".repeat(100)
     if t.kind == "postgres" or t.kind == "dovydb" {
         let c = connect(t)
         _ = must(c.run("drop table if exists cache", []), "drop")
-        _ = must(c.run(if t.kind == "postgres" { "create unlogged table cache (k text primary key, v text not null, expires_at timestamptz not null)" } else { "create table cache (k text primary key, v text not null) with (expire_after = '60 seconds')" }, []), "table")
+        _ = must(c.run(if t.kind == "postgres" { "create ${if durable { "" } else { "unlogged " }}table cache (k text primary key, v text not null, expires_at timestamptz not null)" } else { "create table cache (k text primary key, v text not null) with (expire_after = '60 seconds')" }, []), "table")
         c.close()
     }
     let bucket = if db != null { must(db.transact { tx -> createBucket(Catalog([Tables(), Buckets()]), tx, "cache") }, "bucket") } else { null }
@@ -419,6 +421,9 @@ fun cacheSuite(t: Target, db: Database?, seconds: Int) {
     let run: shared (Int, Bool) -> Unit = { n, filling ->
         let rng = Rand(1000 + n * 7919)
         let c = if t.kind == "postgres" or t.kind == "dovydb" { connect(t) } else { null }
+        if c != null and t.kind == "dovydb" and not durable {
+            _ = must(c.run("set synchronous_commit = off", []), "set")
+        }
         let r = if t.kind == "redis" { CacheClient.connect(t.host, t.port) } else { null }
         let end = now() + seconds * 1000000000
         var i = 0
@@ -438,7 +443,7 @@ fun cacheSuite(t: Target, db: Database?, seconds: Int) {
                 let d = db ?? fail("no database")
                 let b = bucket ?? fail("no bucket")
                 if writing {
-                    must(d.runStep({ kv -> b.put(kv, k, value.bytes(), ttl = 60s) }, false), "put")
+                    must(d.runStep({ kv -> b.put(kv, k, value.bytes(), ttl = 60s) }, durable), "put")
                 } else {
                     let x = d.begin()
                     _ = must(b.get(x, k), "get")
@@ -526,7 +531,8 @@ fun main(args: List<String>) {
         "latency" -> latencySuite(t, db, n)
         "million" -> manySuite(t, db, n, false)
         "held" -> manySuite(t, db, n, true)
-        "cache" -> cacheSuite(t, db, n)
+        "cache" -> cacheSuite(t, db, n, false)
+        "cache-durable" -> cacheSuite(t, db, n, true)
         "counter" -> counterSuite(t, db, n, true)
         "counter-window" -> counterSuite(t, db, n, false)
         else -> fail("no suite `${args[0]}`")

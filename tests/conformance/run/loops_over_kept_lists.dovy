@@ -1,0 +1,207 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `for x in list` goes through the list as it was when the loop started,
+// whether the loop keeps a reference of its own or the variable does
+// (chapter 27.4).
+class Item(pub let name: String) {
+    pub var seen: Int = 0
+}
+
+value Table(rows: List<List<Int>> = [], names: List<String> = [], items: List<Item> = [], total: Int = 0) {
+    pub mut fun fill() {
+        for i in 0..<4 {
+            rows.add([i, i + 1, i + 2])
+            names.add("row $i")
+            items.add(Item("item $i"))
+        }
+    }
+
+    // Other fields change; `rows` does not.
+    pub mut fun sum(): Int {
+        for i in 0..<rows.count {
+            for x in rows[i] {
+                total += x
+                names.add("$x")
+            }
+        }
+        for n in names {
+            total += n.byteCount
+            rows.add([n.byteCount])
+        }
+        return total
+    }
+
+    // The row that the loop goes through changes, or the rows do.
+    pub mut fun grow(i: Int): List<Int> {
+        var out: List<Int> = []
+        for x in rows[i] {
+            out.add(x)
+            if x < 3 {
+                rows[i].add(x + 10)
+            }
+        }
+        for x in rows[i] {
+            out.add(x)
+            rows = []
+        }
+        return out
+    }
+
+    pub mut fun replaced(): List<String> {
+        var out: List<String> = []
+        for n in names {
+            out.add(n)
+            names = ["new"]
+            names.add("text ${out.count}")
+        }
+        for it in items {
+            items.clear()
+            out.add(it.name)
+        }
+        return out
+    }
+
+    mut fun forget() {
+        rows = []
+        names = []
+    }
+
+    // A method of the same value changes it.
+    pub mut fun forgotten(): Int {
+        var n = 0
+        for x in rows[0] {
+            n += x
+            forget()
+        }
+        return n
+    }
+
+    // An element given to an `inout` parameter.
+    pub mut fun given(): List<Int> {
+        var out: List<Int> = []
+        for x in rows[1] {
+            out.add(x)
+            push(&rows[1], x * 100)
+        }
+        return out
+    }
+}
+
+fun push(xs: inout List<Int>, x: Int) {
+    xs.add(x)
+    xs[0] = -1
+}
+
+// The table is in an object that code called by the loop reaches.
+class Holder {
+    pub var table: Table = Table()
+    pub var lists: List<List<Int>> = [[1, 2, 3], [4, 5]]
+
+    pub fun drop() {
+        table = Table()
+        lists = []
+    }
+}
+
+fun walk(t: inout Table, h: Holder): Int {
+    var n = 0
+    for x in t.rows[0] {
+        n += x
+        h.lists.add([x])
+    }
+    return n
+}
+
+fun first(xs: inout List<List<Int>>, h: Holder): Int {
+    var n = 0
+    for x in xs[0] {
+        n = n * 10 + x
+        h.lists.add([n])
+    }
+    return n
+}
+
+fun locals() {
+    var pool: List<String> = ["a", "b", "c"]
+    var out: List<String> = []
+    for p in pool {
+        out.add(p + "1")
+    }
+    for p in pool {
+        if pool.contains("b") {
+            out.add(p)
+        }
+        for q in pool {
+            if q > p {
+                out.add(p + q)
+            }
+        }
+    }
+    for p in pool {
+        pool.add(p + p)
+    }
+    for p in pool {
+        let kept = pool
+        pool.clear()
+        out.add("${kept.count} $p")
+    }
+    print("$pool $out")
+
+    var rows = [["x", "y"], ["z"]]
+    var turns = 0
+    for r in rows {
+        for c in r {
+            turns += 1
+            rows[0] = [c, "w"]
+        }
+    }
+    for c in rows[0] {
+        push2(&rows[0], c)
+        turns += 1
+    }
+    print("$turns $rows")
+}
+
+fun push2(xs: inout List<String>, x: String) {
+    xs[1] = x + "!"
+    xs.add(x)
+}
+
+// Leaves the loop with the list, and from inside.
+fun leave(n: Int): List<Item> {
+    var items = [Item("one"), Item("two"), Item("three")]
+    for it in items {
+        it.seen += 1
+        if it.name.byteCount == n {
+            return items
+        }
+    }
+    items.clear()
+    return items
+}
+
+fun main() {
+    var t = Table()
+    t.fill()
+    print(t.sum())
+    print(t.grow(1))
+    t.fill()
+    let copy = t
+    print(t.given())
+    print("${t.rows[1]} ${copy.rows[1]}")
+    print(t.replaced())
+    print(t.forgotten())
+    print("${copy.names.count} ${copy.rows.count}")
+
+    let h = Holder()
+    h.table.fill()
+    print(walk(&h.table, h))
+    print(first(&h.lists, h))
+    print(h.lists.count)
+    h.drop()
+    locals()
+    for n in [3, 5, 9] {
+        print(leave(n).map { "${it.name} ${it.seen}" })
+    }
+}

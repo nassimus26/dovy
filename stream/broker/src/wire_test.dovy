@@ -7,6 +7,7 @@
 
 import dovydb.{Database}
 import fs
+import encoding.binary
 
 fun bytesOf(write: (Writer) -> Unit): Bytes {
     let w = Writer()
@@ -130,4 +131,28 @@ test "batches with false times and records leave the cleaner and retention runni
     // The newest record of the good key is still there.
     assert p.cleanView().entries.count >= 2
     s.close()
+}
+
+test "an append's own encoding is the general one, and gives its batches their offsets" {
+    let one = buildBatch(0, 1000, -1, -1, -1, 0, [(null, "a".bytes()), (null, "b".bytes())])
+    let two = buildBatch(0, 1001, -1, -1, -1, 0, [(null, Bytes.zeros(40000))])
+    for now in [0, 1798615156155, -1] {
+        for batches in [[one], [one, two], [two, one, one]] {
+            let data = encodeAppend(batches, now)
+            assert data == binary.encode(PartCommand.Append(batches, now))
+            let (read, when) = decodeAppend(data, 700) ?? fail("not read")
+            assert when == now
+            assert read.count == batches.count
+            var offset = 700
+            for (i, (h, raw)) in read.indexed() {
+                assert raw == placed(batches[i], offset, 0)
+                offset += h.lastOffsetDelta + 1
+            }
+            // Cut short or with a byte more, it is not an append.
+            assert decodeAppend(data.slice(0, data.count - 1), 700) == null
+            assert decodeAppend(data + Bytes.zeros(1), 700) == null
+        }
+    }
+    assert decodeAppend(binary.encode(PartCommand.Trim(5)), 0) == null
+    assert decodeAppend(Bytes.empty(), 0) == null
 }

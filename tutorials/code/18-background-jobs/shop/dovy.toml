@@ -10,5 +10,5 @@ edition = "2027"
 
 [dependencies]
 dovydb = { path = "../dovy/db/core" }
-dovydb_jobs = { path = "../dovy/db/jobs" }
-jobs = { path = "../dovy/packages/jobs" }
+dovydb_flow = { path = "../dovy/db/flow" }
+dovyflow = { path = "../dovy/packages/flow" }

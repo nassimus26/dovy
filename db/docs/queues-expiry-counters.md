@@ -48,7 +48,7 @@ bucket.put(tx, "session:42", bytes, ttl = 30min)?
 
 ## Waits woken by a commit
 
-A worker with nothing to do does not ask again and again. It waits, and the commit that adds a job ends the wait, once the job is on disk. So does the time of a delayed job, and the end of the lease of a worker that died. `jobs.Workers` does this by itself; from Dovy, any `Store` has it:
+A worker with nothing to do does not ask again and again. It waits, and the commit that adds a job ends the wait, once the job is on disk. So does the time of a delayed job, and the end of the lease of a worker that died. `dovyflow.Workers` does this by itself; from Dovy, any `Store` has it:
 
 ```dovy
 let due = db.awaitJob("mail", 5s)?       // false when the time passed first
@@ -133,11 +133,11 @@ The ranges move while they are in use. From then on repairs, rebalancing and dra
 | All nodes of `side` are down | Every other table | Queues, counters and the tables kept there: an error, after the time a call may take. A transaction that adds a job |
 | All other nodes are down | Queues and counters, from Dovy and from SQL | Every table, also those on `side`: a statement reads the list of tables, which is with the others |
 
-A transaction that adds a job and writes a row needs both groups: that is the price of having both or neither. If the row must be saved even when the queue cannot be reached, or the two must not share even their software, keep the queue in [Dovy-Cache](../../cache/docs/jobs.md).
+A transaction that adds a job and writes a row needs both groups: that is the price of having both or neither. If the row must be saved even when the queue cannot be reached, or the two must not share even their software, keep the queue in [Dovy-Cache](../../packages/flow/docs/on-dovy-cache.md).
 
 ## When to use Dovy-Cache instead
 
-A database and a cache in one process fail together. When a cache or a queue must keep working while the database is down, or must not take its memory and disk, run [Dovy-Cache](../../cache/docs/README.md) beside it: the `jobs` package has the same API on both.
+A database and a cache in one process fail together. When a cache or a queue must keep working while the database is down, or must not take its memory and disk, run [Dovy-Cache](../../cache/docs/README.md) beside it: the `dovyflow` package has the same API on both.
 
 ## Measured
 
@@ -153,7 +153,22 @@ Counters and the size of a queue are where the engine's work shows. A transactio
 
 ![Cache operations a second: Dovy-DB over SQL 10,375 and in the program 66,130, PostgreSQL 190,739, Redis 189,742, Dovy-Cache 166,702](../../site/img/jobs/cache.svg)
 
-PostgreSQL's queue is three times faster than Dovy-DB's, and its cache in an unlogged table 18 times faster than an expiring table over SQL. These runs came before the log got [a fiber of its own](log-sync.md): until then reads waited for each sync. That change [doubled the cache over SQL](../../bench/results/2026-12-24-log-sync-before-after-linux-arm64.md) and made the queue no faster. The next day a `select` by key came down to [one round trip to the engine](statement-cost.md), which [doubled the cache over SQL again](../../bench/results/2026-12-25-statement-cost-before-after-linux-arm64.md), in runs of before and after. Ten thousand jobs or cache operations a second are enough for most services. For a busier cache, use Dovy-Cache, or Dovy-DB inside the program.
+PostgreSQL's queue is three times faster than Dovy-DB's, and its cache in an unlogged table 18 times faster than an expiring table over SQL. These runs came before the log got [a fiber of its own](log-sync.md): until then reads waited for each sync. That change [doubled the cache over SQL](../../bench/results/2026-12-24-log-sync-before-after-linux-arm64.md) and made the queue no faster. The next day a `select` by key came down to [one round trip to the engine](statement-cost.md), which [doubled the cache over SQL again](../../bench/results/2026-12-25-statement-cost-before-after-linux-arm64.md), in runs of before and after.
+
+**Since 0.5.7** both are faster than PostgreSQL, but for the time a job takes to reach its worker. On another machine, 2 cores a server, PostgreSQL 17 tuned ([every number](../../bench/results/2026-12-30-dovy-db-0.5.7-vs-postgres-linux-x64.md)):
+
+| | Dovy-DB 0.5.7 | PostgreSQL | Dovy-DB 0.5.6 |
+|---|---|---|---|
+| Jobs taken and ended a second | 16,354 | 13,931 | 10,448 |
+| Jobs added a second | 25,276 | 22,816 | 19,013 |
+| From an added job to its worker, median | 1.6 ms | 1.2 ms | 1.5 ms |
+| Cache operations a second, each write on disk | 49,791 | 38,084 | 14,398 |
+| Cache operations a second, not waiting for the disk | 65,788 | 44,464 | 17,348 |
+| One counter raised by 64 clients, a second | 29,377 | 2,112 | 19,739 |
+
+The same machine does not run both tables: compare the columns, not this table with the figures above.
+
+The table's counter is `counter_add`. The same counter kept as a row, `update counters set n = n + 1 where name = 'hits'` from 64 clients, does about 23,700 increments a second in Dovy-DB, where those that wait share a sync, and 2,300 in PostgreSQL. `counter_add` does 28,600, takes no lock and stays the better way for a row that many clients raise.
 
 ## Licence
 

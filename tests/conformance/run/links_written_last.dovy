@@ -1,0 +1,237 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spec: 10.15
+// A variable that walks linked objects counts none of them, even where the
+// function changes a link, as long as nothing reads the variable, or what
+// was read through it, after the change. Where something does, the object
+// it names is still there: `closed` is printed when an object goes, and
+// never before the last use of it.
+
+class Node(pub var key: Int) : Closeable {
+    pub var left: Node? = null
+    pub var right: Node? = null
+
+    pub fun close() { print("closed $key") }
+}
+
+class Tree {
+    pub var root: Node? = null
+
+    pub fun insert(key: Int): Int {
+        let fresh = Node(key)
+        var node = root ?? {
+            root = fresh
+            return 1
+        }
+        var depth = 2
+        while true {
+            if key < node.key {
+                node = node.left ?? {
+                    node.left = fresh
+                    return depth
+                }
+            } else {
+                node = node.right ?? {
+                    node.right = fresh
+                    return depth
+                }
+            }
+            depth += 1
+        }
+        return depth
+    }
+
+    pub fun remove(key: Int): Bool {
+        var parent: Node? = null
+        var node = root ?? return false
+        while node.key != key {
+            parent = node
+            node = (if key < node.key then node.left else node.right) ?? return false
+        }
+        let left = node.left
+        let right = node.right
+        if left != null and right != null {
+            var above = node
+            var least = right
+            while true {
+                let next = least.left ?? break
+                above = least
+                least = next
+            }
+            node.key = least.key
+            if above === node {
+                above.right = least.right
+            } else {
+                above.left = least.right
+            }
+            return true
+        }
+        let child = left ?? right
+        let up = parent
+        if up == null {
+            root = child
+        } else if key < up.key {
+            up.left = child
+        } else {
+            up.right = child
+        }
+        return true
+    }
+
+    // The object is read after its link is cut.
+    pub fun takeRoot(): Int {
+        let top = root ?? return 0
+        root = null
+        return top.key
+    }
+
+    // What was read through the variable is read after the link is cut.
+    pub fun takeLeft(): Int {
+        let top = root ?? return 0
+        let below = top.left ?? return 0
+        let deeper = below.left
+        top.left = null
+        return (deeper?.key ?? 0) + 1000
+    }
+
+    // The next turn reads it again.
+    pub fun cutInLoop(): Int {
+        var sum = 0
+        var node = root
+        while true {
+            let n = node ?? break
+            sum += n.key
+            node = n.right
+            n.right = null
+        }
+        return sum
+    }
+
+    // The name a pattern gives is a part of the object.
+    pub fun matched(): Int {
+        match root {
+            null -> return 0
+            top  -> {
+                root = null
+                return top.key
+            }
+        }
+    }
+
+    pub fun matchedBy(name: Node?): Int {
+        let top = root
+        return match top {
+            null  -> 0
+            found -> {
+                root = name
+                found.key
+            }
+        }
+    }
+
+    // The change comes in an expression that holds the object already.
+    pub fun held(): Int = both(root, {
+        root = null
+        1
+    })
+
+    fun both(node: Node?, n: Int): Int = (node?.key ?? 0) + n
+
+    pub fun swapSides() {
+        let top = root ?? return
+        let left = top.left
+        top.left = top.right
+        top.right = left
+    }
+}
+
+class Link(pub let name: String) {
+    pub var next: Link? = null
+}
+
+class Queue {
+    var first: Link? = null
+    var last: Link? = null
+
+    pub fun push(name: String) {
+        let link = Link(name)
+        let end = last
+        if end == null {
+            first = link
+        } else {
+            end.next = link
+        }
+        last = link
+    }
+
+    pub fun pop(): String? {
+        let head = first ?? return null
+        first = head.next
+        if first == null {
+            last = null
+        }
+        return head.name
+    }
+
+    // The list turned round, each link changed while its neighbours are held.
+    pub fun reverse() {
+        var before: Link? = null
+        var at = first
+        last = at
+        while true {
+            let link = at ?? break
+            at = link.next
+            link.next = before
+            before = link
+        }
+        first = before
+    }
+
+    pub fun show(): String {
+        var out = ""
+        var at = first
+        while true {
+            let link = at ?? break
+            out += link.name
+            at = link.next
+        }
+        return out
+    }
+}
+
+fun filled(keys: List<Int>): Tree {
+    let t = Tree()
+    for k in keys {
+        t.insert(k)
+    }
+    return t
+}
+
+fun main() {
+    let tree = filled([50, 30, 70, 20, 40, 60, 80])
+    print("depth ${tree.insert(65)}")
+    print("removed ${tree.remove(20)} ${tree.remove(50)} ${tree.remove(99)} ${tree.remove(70)}")
+    print("take left ${tree.takeLeft()}")
+    tree.swapSides()
+    print("cut ${tree.cutInLoop()}")
+    print("take root ${tree.takeRoot()}")
+    print("again ${tree.takeRoot()}")
+    print("matched ${filled([1, 2]).matched()}")
+    print("matched by ${filled([3]).matchedBy(Node(4))}")
+    print("held ${filled([5, 6]).held()}")
+    print("cut ${filled([7, 8, 9]).cutInLoop()}")
+
+    let q = Queue()
+    for name in ["a", "b", "c", "d"] { q.push("<$name>") }
+    q.reverse()
+    print(q.show())
+    print("${q.pop() ?? "-"} ${q.pop() ?? "-"}")
+    q.push("e")
+    print(q.show())
+    while true {
+        let name = q.pop() ?? break
+        print(name)
+    }
+    print("empty: ${q.show().isEmpty}")
+}

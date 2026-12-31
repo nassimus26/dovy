@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// fannkuch in Blood, written as main.dovy is.
+
+namespace bench
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let n = size_arg().to_u64()
+    let perm: Vec<u64> = Vec.filled(n, 0)
+    let perm1: Vec<u64> = Vec.from_fn(n) { i => i }
+    let count: Vec<u64> = Vec.filled(n, 0)
+    let max_flips: i64 = 0
+    let checksum: i64 = 0
+    let perm_count: i64 = 0
+    let r = n
+    while true {
+        while r != 1 {
+            count[r - 1] = r
+            r -= 1
+        }
+        for i in 0..n { perm[i] = perm1[i] }
+        let flips: i64 = 0
+        let k = perm[0]
+        while k != 0 {
+            let lo: u64 = 0
+            let hi = k
+            while lo < hi {
+                let t = perm[lo]
+                perm[lo] = perm[hi]
+                perm[hi] = t
+                lo += 1
+                hi -= 1
+            }
+            flips += 1
+            k = perm[0]
+        }
+        if flips > max_flips { max_flips = flips }
+        checksum += if perm_count % 2 == 0 { flips } else { -flips }
+        while true {
+            if r == n {
+                std.sys.Stdio.write_out("$checksum $max_flips\n")?
+                return
+            }
+            let first = perm1[0]
+            for i in 0..r { perm1[i] = perm1[i + 1] }
+            perm1[r] = first
+            count[r] -= 1
+            if count[r] > 0 { break }
+            r += 1
+        }
+        perm_count += 1
+    }
+}

@@ -533,28 +533,7 @@ pub fun cmdLInsert(c: Cx, a: List<Bytes>): Reply {
         Ok(l) -> l ?? return Reply.Integer(0)
         Err(e) -> return e
     }
-    let items = l.all()
-    var out: List<Bytes> = []
-    var found = false
-    for v in items {
-        if not found and v == a[3] {
-            found = true
-            if place == "BEFORE" {
-                out.add(a[4])
-                out.add(v)
-            } else {
-                out.add(v)
-                out.add(a[4])
-            }
-        } else {
-            out.add(v)
-        }
-    }
-    if not found {
-        return Reply.Integer(-1)
-    }
-    l.replace(out)
-    return Reply.Integer(out.count)
+    return Reply.Integer(l.insertBy(a[3], a[4], after = place == "AFTER"))
 }
 
 pub fun cmdLRem(c: Cx, a: List<Bytes>): Reply {

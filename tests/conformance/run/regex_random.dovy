@@ -1,0 +1,60 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Random expressions over random texts: every match and its last group, as one
+// number each fifty expressions. The matcher reads a run of one class of
+// characters at once where what follows cannot begin with one of them.
+fun atom(r: inout Int, depth: Int): String {
+    r = r * 48271 % 2147483647
+    let k = r % 14
+    if k == 0 { return "a" }
+    if k == 1 { return "b" }
+    if k == 2 { return "[a-c]" }
+    if k == 3 { return "[bc1]" }
+    if k == 4 { return "[^a]" }
+    if k == 5 { return "\\d" }
+    if k == 6 { return "\\w" }
+    if k == 7 { return "[é-ü]" }
+    if k == 8 { return "." }
+    if k == 9 { return "\\b" }
+    if k == 10 { return "[aé]" }
+    if depth > 2 { return "c" }
+    let inner = seq(&r, depth + 1)
+    if k == 11 { return "(?:" + inner + ")" }
+    if k == 12 { return "(" + inner + "|" + seq(&r, depth + 1) + ")" }
+    return "(" + inner + ")"
+}
+fun seq(r: inout Int, depth: Int): String {
+    r = r * 48271 % 2147483647
+    let n = 1 + r % 3
+    var out = ""
+    for _ in 0..<n {
+        out += atom(&r, depth)
+        r = r * 48271 % 2147483647
+        let q = r % 9
+        out += if q == 0 or q == 6 or q == 8 { "+" } else if q == 1 or q == 7 { "*" } else if q == 2 { "?" } else if q == 3 { "{1,3}" } else if q == 4 { "+?" } else { "" }
+    }
+    return out
+}
+fun main() {
+    let parts = ["a", "b", "c", "1", " ", "é", "ü", "\n", "aa", "bc"]
+    var r = 7
+    var sum = 0
+    for round in 0..<1500 {
+        let pattern = "(" + seq(&r, 0) + ")" + seq(&r, 1)
+        let t = StringBuilder()
+        r = r * 48271 % 2147483647
+        for _ in 0..<(r % 60) {
+            r = r * 48271 % 2147483647
+            t.append(parts[r % 10])
+        }
+        let text = t.build()
+        for m in Regex(pattern).findAll(text) {
+            sum = (sum * 31 + m.value.byteCount * 7 + (m.group(m.groupCount) ?? "zz").byteCount + 1) % 1000000007
+        }
+        if round % 50 == 0 {
+            print("$round $pattern $sum")
+        }
+    }
+    print(sum)
+}

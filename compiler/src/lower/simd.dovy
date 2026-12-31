@@ -22,28 +22,28 @@ internal value Lanes(pub elem: Type, pub n: Int, pub mty: MTy, pub size: Int)
 fun laneAt(lanes: Lanes, p: Place, i: Int): Place = p.field(i * lanes.size, lanes.mty)
 
 fun laneOf(t: MTy): Lane? = match t {
-    MTy.I8 -> Lane.I8
+    MTy.I8  -> Lane.I8
     MTy.I16 -> Lane.I16
     MTy.I32 -> Lane.I32
     MTy.I64 -> Lane.I64
     MTy.F32 -> Lane.F32
     MTy.F64 -> Lane.F64
-    else -> null
+    else    -> null
 }
 
 fun isHalf(n: Num): Bool = match n {
     Num.Half(_) -> true
-    else -> false
+    else        -> false
 }
 
 fun isFloatNum(n: Num): Bool = match n {
     Num.Float(_) -> true
-    else -> false
+    else         -> false
 }
 
 fun isIntNum(n: Num): Bool = match n {
     Num.Int(_, _) -> true
-    else -> false
+    else          -> false
 }
 
 extend FnLower {
@@ -291,8 +291,8 @@ extend FnLower {
         }
         if name == "loadPtr" {
             // Through a raw pointer: nothing is checked (10.8).
-            let out = outTemp()
             let local = ptrLocal(Operand.Copy(simdParam(0)))
+            let out = outTemp()
             loadFrom(out, lanes, Place(true, local, 0, lanes.mty))
             return Val.Mem(out)
         }
@@ -688,6 +688,51 @@ extend FnLower {
             store(laneAt(lanes, out, i), at(Place(first.deref, first.local, first.offset + i * lanes.size, first.ty)))
             i += 1
         }
+    }
+
+    // The vector of type `t` at the element `first`: `value` stored there,
+    // or, with none, read from there.
+    internal fun wholeVector(first: Place, t: Type, value: Val?): Val {
+        let lanes = lanesOf(t) ?? return unported("a vector of another type")
+        let m = l.mty(t) ?? return unported("a vector that takes no space")
+        if value != null {
+            storeTo(first, self.mem(value, m), lanes)
+            return Val.None
+        }
+        let out = temp(m)
+        loadFrom(out, lanes, first)
+        return Val.Mem(out)
+    }
+
+    // `y.store(start, v)` for a list a loop writes in place, whose block
+    // and count are known.
+    internal fun storeInPlace(e: Int, block: Operand, count: Operand, startE: Int, valueE: Int) {
+        let sv = self.expr(startE)
+        let so = self.op(sv, MTy.I64)
+        let start = compute(MTy.I64, Rvalue.Use(so))
+        let t = self.ty(valueE)
+        let v = self.expr(valueE)
+        let lanes = lanesOf(t)
+        if lanes == null {
+            unported("a store of what is not a vector")
+            return
+        }
+        if not isProved(e) {
+            trapUnless(lanesInside(count, start, lanes.n))
+        }
+        let first = self.elemPlace(block, start, lanes.elem) ?? return
+        wholeVector(first, t, v)
+    }
+
+    // The call `e`, `Simd.load(list, start)`, for such a list.
+    internal fun vectorInPlace(e: Int, block: Operand, count: Operand, start: Operand): Val? {
+        let t = self.ty(e)
+        let lanes = lanesOf(t) ?? return null
+        if not isProved(e) {
+            trapUnless(lanesInside(count, start, lanes.n))
+        }
+        let first = self.elemPlace(block, start, lanes.elem) ?? return null
+        return wholeVector(first, t, null)
     }
 
     fun trapUnless(ok: Operand) {

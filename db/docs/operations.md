@@ -8,9 +8,10 @@ One node's engine takes `Options` when it opens (`Database.open(dir, options)`, 
 
 | Option | Default | What it does |
 |---|---|---|
-| `memtableBytes` | 4 MiB | Writes kept in memory before they are flushed to a table file |
+| `memtableBytes` | 32 MiB | Writes kept in memory, and in the log, before they are written to a table file. More means fewer merges, and a longer replay when the database opens after a crash |
 | `maxTables` | 4 | The number of table files that starts a compaction |
-| `backgroundMerges` | off | Runs compactions in a fiber of their own, beside the writes, so a large merge no longer holds up the flush that started it; writes wait only when the tables reach three times `maxTables` |
+| `backgroundMerges` | on | Writes table files and merges them in fibers of their own, beside the commits. Commits wait only when the disk falls behind: when the memtable reaches twice `memtableBytes` while the last one is still being written, or the tables reach three times `maxTables` |
+| `rowCacheBytes` | 64 MiB | Values read lately, kept where sessions find them without asking the engine ([What a statement costs](statement-cost.md)); 0 keeps none |
 | `blockCacheBytes` | 32 MiB | Decoded table blocks kept in memory, shared by the database's tables |
 | `archive` | none | A directory that receives every finished log segment, for point-in-time recovery ([Backup and restore](backup-and-restore.md)) |
 | `encryption` | none | Encrypts the whole database at rest; tables, collections, columns and fields can also be encrypted on their own ([Security](security.md)) |
@@ -42,7 +43,7 @@ A commit is acknowledged once its log record is synced: on one node, by the node
 ## Capacity
 
 - **Disk.** Plan for the data, plus the log kept for `keepEntries` entries per range, plus a level of table files being compacted. With an archive, the archive grows with every finished segment until retention removes it.
-- **Memory.** Plan for the memtable, the block cache and, on a cluster, the in-memory tail of each range's Raft log.
+- **Memory.** Plan for the memtable (twice, while one is being written out), the block cache, the row cache and, on a cluster, the in-memory tail of each range's Raft log.
 - **Nodes.** Each range needs a majority of its replicas. A factor of 3 survives one lost node per range, and 5 survives two. Readers can be added as read replicas without changing the majority.
 
 ## Not built yet

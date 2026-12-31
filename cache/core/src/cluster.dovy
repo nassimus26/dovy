@@ -1565,11 +1565,10 @@ internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, pee
         }
     }
     scope.every(1s) { link.announce(scope) }
-    // Every node learns where the nodes that join are; the metadata leader
-    // places replicas and groups on them, and away from nodes lost.
-    let graceMs = grace.nanos / 1000000
+    // Every node learns where the nodes that join are. Placing replicas may
+    // wait for a group's leader, and that group may have none until its
+    // nodes know where a restarted one is: so this waits for nothing else.
     scope.spawn {
-        var turn = 0
         while true {
             var live: List<Int> = []
             var readers: List<Int> = []
@@ -1595,6 +1594,15 @@ internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, pee
                 link.members.expect(named, monotonicMs())
             }
             _ = link.members.look(live, monotonicMs())
+            sleep(500ms)
+        }
+    }
+    // The metadata leader places replicas and groups on them, and away from
+    // nodes lost.
+    let graceMs = grace.nanos / 1000000
+    scope.spawn {
+        var turn = 0
+        while true {
             if link.leads(META_GROUP) and link.slots.movingCount() == 0 {
                 link.reconcile(graceMs)
             }

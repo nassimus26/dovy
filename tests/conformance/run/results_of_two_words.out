@@ -1,0 +1,10 @@
+[another text of some length 0, a text of more than seven bytes, another text of some length 2, a text of more than seven bytes]
+a text of more than seven bytes Point(x=0.53125, y=1) Mixed(n=4398046511105, f=0.5) Small(a=0, b=-3) [Point(x=2, y=-2), Point(x=3.5, y=-3)]
+a cat of more than seven bytes 1 true
+a cat of more than seven bytes 2 true
+a cat of more than seven bytes 3 true
+dog 1 true
+dog 2 true
+dog 2 false
+made 1 dog 2 dots.....
+dog 2 false

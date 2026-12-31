@@ -1,0 +1,170 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a step made in the editor may use, all of it named by the program:
+// services with their address and secrets, databases, and tasks written in
+// Dovy. A person chooses among them, and sees no address and no secret.
+
+import dovyflow.{StepRun}
+import http.{Client, Headers, percentEncode}
+import json
+import json.{JsonMember, JsonValue}
+import script.{ScriptValue}
+import sql.{Database, SqlValue}
+
+// A service steps may call: its paths come after `base`, so a step cannot
+// reach another host, and `headers` goes with each call, unseen by those
+// who make flows. Redirects are not followed.
+pub value Service(
+    pub name: String,
+    internal base: String,
+    internal headers: Map<String, String> = Map(),
+    pub methods: List<String> = ["GET", "POST", "PUT", "PATCH", "DELETE"],
+    pub about: String = "",
+    internal limit: Duration = 30s,
+) {
+    init {
+        require(name != "", "a service has a name")
+        require(
+            (base.startsWith("https://") or base.startsWith("http://")) and base.drop(8).contains(".") or base.startsWith("http://localhost") or base.startsWith("http://127."),
+            "service $name: `base` is an address, such as `https://shop.example.com/api`",
+        )
+        require(not base.contains("?") and not base.contains("#"), "service $name: `base` ends before the `?`")
+    }
+}
+
+// A database steps may query, with the rights of the user it is opened
+// with: give it one that may do no more than these steps need.
+pub value Store(
+    pub name: String,
+    pub about: String = "",
+    internal open: shared () -> Result<Database>,
+)
+
+// Something a task asks for in its form. `kind` is `text`, `long` for
+// several lines, or `number`; with `choices`, one of them.
+pub value Field(
+    pub name: String,
+    pub label: String = "",
+    pub kind: String = "text",
+    pub choices: List<String> = [],
+    pub required: Bool = true,
+)
+
+// A step written in Dovy by the program, offered in the editor with a form.
+pub value Task(
+    pub name: String,
+    pub about: String,
+    pub fields: List<Field>,
+    internal run: shared (StepRun, Map<String, String>) -> Result<JsonValue>,
+)
+
+// A program on the machines that run the flows, such as a shell or Python,
+// whose text people type in the editor: `command` is what goes before it, as
+// in `["python3", "-c"]`. It may do all that the user of these machines may,
+// so there is none unless the program gives one, and only those whom
+// `command` of `studioPages` lets in can use it.
+pub value Runner(
+    pub name: String,
+    internal command: List<String>,
+    pub about: String = "",
+    internal dir: String = "",
+    internal env: Map<String, String> = Map(),
+)
+
+// A task whose `body` is given the filled fields by name. What it returns
+// must encode as JSON.
+pub fun task<T>(
+    name: String,
+    fields: List<Field> = [],
+    about: String = "",
+    body: shared (StepRun, Map<String, String>) -> Result<T>,
+): Task {
+    require(name != "", "a task has a name")
+    return Task(name, about, fields, { run, given ->
+        let out = body(run, given)?
+        Ok(json.toJson<T>(out))
+    })
+}
+
+const MOST_ANSWER: Int = 16777216
+
+// Why `path` may not be asked for, or empty.
+internal fun pathProblem(path: String): String {
+    if not path.startsWith("/") {
+        return "a path begins with `/`"
+    }
+    let whole = path.split("?")[0]
+    for c in path.chars() {
+        if c <= ' ' or c == '\\' or c == '#' or c == '\u{7f}' {
+            return "a path has no spaces, `\\` or `#`"
+        }
+    }
+    // `..` would leave what comes after the address of the service.
+    for part in whole.lower().replace("%2e", ".").replace("%2f", "/").replace("%5c", "/").split("/") {
+        if part == ".." or part == "." {
+            return "a path has no `..`"
+        }
+    }
+    return if whole.startsWith("//") { "a path begins with one `/`" } else { "" }
+}
+
+// One call. `nth` tells the calls of one step apart, so that a service that
+// knows `Idempotency-Key` does the same call once, however often the step
+// is tried.
+internal fun ask(s: Service, method: String, path: String, body: String, run: StepRun, nth: Int): Result<JsonValue> {
+    let m = method.upper()
+    if not s.methods.contains(m) {
+        return Err(Wrong("the service `${s.name}` takes ${s.methods.join(", ")}, not `$m`"))
+    }
+    let wrong = pathProblem(path)
+    if wrong != "" {
+        return Err(Wrong("$path: $wrong"))
+    }
+    var headers = Headers().with("Accept", "application/json").with("Idempotency-Key", percentEncode("${run.run}/${run.step}/${run.item}/$nth"))
+    if body != "" {
+        headers = headers.with("Content-Type", if isJson(body) { "application/json" } else { "text/plain; charset=utf-8" })
+    }
+    for (k, v) in s.headers {
+        headers = headers.with(k, v)
+    }
+    let base = if s.base.endsWith("/") { s.base.__slice(0, s.base.byteCount - 1) } else { s.base }
+    use c = Client(maxBody = MOST_ANSWER)
+    let answer = match timeout(s.limit, { c.send(m, "$base$path", body.bytes(), headers) }) {
+        null   -> return Err(Wrong("`${s.name}` did not answer within ${s.limit.millis / 1000} s"))
+        Ok(r)  -> r
+        // Its message may hold the address.
+        Err(e) -> return Err(Wrong("`${s.name}` cannot be reached: ${"${e.kind}".lower()}"))
+    }
+    let text = answer.body.decodeUtf8() ?? ""
+    if answer.status >= 300 {
+        return Err(Wrong("`${s.name}` answered ${answer.status} to $m $path${if text == "" { "" } else { ": ${text.take(300)}" }}"))
+    }
+    return Ok(match json.parse(text) {
+        Ok(j)  -> j
+        Err(_) -> if text == "" { JsonValue.Null } else { JsonValue.Str(text) }
+    })
+}
+
+// One statement: the rows it gives, or how many it changed.
+internal fun query(s: Store, text: String, params: List<SqlValue>): Result<JsonValue> {
+    let open = s.open
+    let db = open()?
+    let first = text.trim().lower()
+    if ["select", "with", "show", "values", "explain", "table"].any({ first.startsWith(it) }) or first.contains("returning") {
+        return rowsJson(db.query(text, params)?)
+    }
+    return Ok(JsonValue.Object([JsonMember("rows", JsonValue.Integer((db.execute(text, params)?).rows))]))
+}
+
+// The values an expression of this step may name.
+internal fun varsOf(run: StepRun, after: List<String>, item: JsonValue?): Map<String, ScriptValue> {
+    var vars: Map<String, ScriptValue> = ["input": scriptOf(run.inputJson), "at": ScriptValue.text(run.at.iso()), "since": ScriptValue.text(run.since.iso())]
+    for a in after {
+        vars[a] = scriptOf(run.resultsJson[a] ?? "null")
+    }
+    if item != null {
+        vars["item"] = toScript(item)
+    }
+    return vars
+}

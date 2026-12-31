@@ -1,0 +1,140 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// fft at its best: the radix-2 transform of main.dovy, with the roots of
+// unity of each pass side by side in one table (those of the pass of half
+// width h start at h), so that a pass reads them in order, and the
+// butterflies done four at a time in `Simd` lanes.
+
+const SIZE: Int = 1024
+const ROUNDS: Int = 5
+
+fun twiddles(n: Int, wr: inout List<f64>, wi: inout List<f64>) {
+    // The angle 2 pi / m for m = 2, 4, ... n.
+    var c = -1.0
+    var s = 0.0
+    var m = 2
+    while m < n {
+        let half = ((1.0 + c) / 2.0).sqrt()
+        s = if m == 2 { 1.0 } else { s / (2.0 * half) }
+        c = half
+        m *= 2
+    }
+    // w^k with w = e^(-2 pi i / n).
+    var r = 1.0
+    var i = 0.0
+    for _ in 0..<n / 2 {
+        wr.add(r)
+        wi.add(i)
+        let next = r * c + i * s
+        i = i * c - r * s
+        r = next
+    }
+}
+
+// The roots of every pass, in the order the passes read them.
+fun passes(w: List<f64>, n: Int): List<f64> {
+    var out: List<f64> = List.generate(n) { 0.0 }
+    var half = n / 2
+    while half >= 1 {
+        let step = n / 2 / half
+        for k in 0..<half {
+            out[half + k] = w[k * step]
+        }
+        half /= 2
+    }
+    out
+}
+
+fun reverse(re: inout List<f64>, im: inout List<f64>) {
+    let n = re.count
+    var j = 0
+    for i in 1..<n {
+        var bit = n / 2
+        while (j & bit) != 0 {
+            j = j ^ bit
+            bit = bit / 2
+        }
+        j = j | bit
+        if i < j {
+            re.swap(i, j)
+            im.swap(i, j)
+        }
+    }
+}
+
+fun load(xs: List<f64>, i: Int): Simd<f64, 4> = Simd.load(xs, i)
+
+fun fft(re: inout List<f64>, im: inout List<f64>, wr: List<f64>, wi: List<f64>, inverse: Bool) {
+    reverse(&re, &im)
+    let n = re.count
+    let sign = if inverse { -1.0 } else { 1.0 }
+    let signs: Simd<f64, 4> = Simd.splat(sign)
+    var half = 1
+    while half < n {
+        for start in (0..<n).step(2 * half) {
+            var k = 0
+            while k + 4 <= half {
+                let a = start + k
+                let b = a + half
+                let c = load(wr, half + k)
+                let s = signs * load(wi, half + k)
+                let (rb, ib) = (load(re, b), load(im, b))
+                let (ra, ia) = (load(re, a), load(im, a))
+                let tr = rb.fma(c, -(ib * s))
+                let ti = rb.fma(s, ib * c)
+                re.store(b, ra - tr)
+                im.store(b, ia - ti)
+                re.store(a, ra + tr)
+                im.store(a, ia + ti)
+                k += 4
+            }
+            while k < half {
+                let a = start + k
+                let b = a + half
+                let c = wr[half + k]
+                let s = sign * wi[half + k]
+                let tr = re[b] * c - im[b] * s
+                let ti = re[b] * s + im[b] * c
+                re[b] = re[a] - tr
+                im[b] = im[a] - ti
+                re[a] = re[a] + tr
+                im[a] = im[a] + ti
+                k += 1
+            }
+        }
+        half *= 2
+    }
+}
+
+fun main() {
+    let n = SIZE
+    var re: List<f64> = []
+    var im: List<f64> = []
+    var x = 1
+    for _ in 0..<n {
+        x = x * 48271 % 2147483647
+        re.add(f64(x % 2001 - 1000) / 1000.0)
+        im.add(0.0)
+    }
+    var wr: List<f64> = []
+    var wi: List<f64> = []
+    twiddles(n, &wr, &wi)
+    wr = passes(wr, n)
+    wi = passes(wi, n)
+    let scale = 1.0 / f64(n)
+    for _ in 0..<ROUNDS {
+        fft(&re, &im, wr, wi, false)
+        fft(&re, &im, wr, wi, true)
+        for k in 0..<n {
+            re[k] = re[k] * scale
+            im[k] = im[k] * scale
+        }
+    }
+    fft(&re, &im, wr, wi, false)
+    var energy = 0.0
+    for k in 0..<n {
+        energy += re[k] * re[k] + im[k] * im[k]
+    }
+    print("$energy ${re[1]} ${im[1]}")
+}

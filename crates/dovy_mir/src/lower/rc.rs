@@ -171,6 +171,28 @@ impl Lower<'_> {
         Some((self.drop_fn(class), crate::size_class(size)))
     }
 
+    /// The size class of the instances of the class `ty` whose drop
+    /// function gives their memory back before it releases their fields
+    /// (`FreeEarly`): the fields that hold a reference are at most four,
+    /// each a `String` or an instance released in place.
+    fn frees_early(&mut self, ty: Ty) -> Option<u32> {
+        let (id, _) = self.tys.adt_of(ty)?;
+        let layout = self.layout(ty);
+        let class = crate::size_class(OBJECT_HEADER + self.program.layout(layout).size);
+        let mut held = 0;
+        for i in 0..self.hir.adt(id).fields.len() {
+            let fty = self.field_ty(ty, i);
+            if self.field(ty, i).is_none() || !self.is_weak(ty, i) && !self.managed(fty) {
+                continue;
+            }
+            if self.is_weak(ty, i) || fty != Ty::Str && self.exact_plain_class(fty).is_none() {
+                return None;
+            }
+            held += 1;
+        }
+        (class != 0 && held > 0 && held <= 4).then_some(class)
+    }
+
     /// The function made by `Work::Drop(ty)`: takes the block's address,
     /// the work list and the depth of the destruction.
     pub(super) fn drop_glue(&mut self, ty: Ty, id: FuncId, package: &[&str]) -> Function {
@@ -219,24 +241,38 @@ impl Lower<'_> {
             self.rc_elems(&mut b, LocalId(0), elem, true);
         } else if self.is_class(ty) {
             let (id, _) = self.tys.adt_of(ty).unwrap();
+            let early = self.frees_early(ty);
+            let mut read = Vec::new();
+            if let Some(class) = early {
+                for i in (0..self.hir.adt(id).fields.len()).rev() {
+                    let fty = self.field_ty(ty, i);
+                    let Some((off, _)) = self.field(ty, i) else { continue };
+                    if self.managed(fty) {
+                        let local = b.local(MTy::Ptr);
+                        let field = Operand::Copy(block.field(off, MTy::Ptr));
+                        b.push(Stmt::Assign(local, Rvalue::Use(field)));
+                        read.push((fty, Operand::Copy(local)));
+                    }
+                }
+                let depth = Operand::Copy(Place::local(LocalId(2), MTy::I64));
+                let class = Operand::Const(Const::Int(i64::from(class), MTy::I64));
+                b.call(RuntimeFn::FreeEarly, vec![Operand::Copy(Place::local(LocalId(0), MTy::Ptr)), depth, class]);
+            }
+            for (fty, held) in read {
+                match self.exact_plain_class(fty) {
+                    Some(exact) => self.release_exact(&mut b, held, fty, exact),
+                    None => b.call(RuntimeFn::ReleaseStr, vec![held]),
+                }
+            }
             // In reverse order of declaration (chapter 10.12).
-            for i in (0..self.hir.adt(id).fields.len()).rev() {
+            let fields = if early.is_some() { 0 } else { self.hir.adt(id).fields.len() };
+            for i in (0..fields).rev() {
                 let fty = self.field_ty(ty, i);
                 let Some((off, mty)) = self.field(ty, i) else { continue };
                 if self.is_weak(ty, i) {
                     b.call(RuntimeFn::WeakRelease, vec![Operand::Copy(block.field(off, mty))]);
-                } else if let Some((drop, class)) = self.exact_plain_class(fty) {
-                    let drop = match drop {
-                        Some(f) => Operand::Const(Const::FuncAddr(f)),
-                        None => Operand::Const(Const::Int(0, MTy::Ptr)),
-                    };
-                    let list = Operand::Copy(Place::local(LocalId(1), MTy::Ptr));
-                    let depth = Operand::Copy(Place::local(LocalId(2), MTy::I64));
-                    let class = Operand::Const(Const::Int(i64::from(class), MTy::I64));
-                    b.call(
-                        RuntimeFn::ReleaseExact,
-                        vec![Operand::Copy(block.field(off, mty)), list, depth, drop, class],
-                    );
+                } else if let Some(exact) = self.exact_plain_class(fty) {
+                    self.release_exact(&mut b, Operand::Copy(block.field(off, mty)), fty, exact);
                 } else {
                     self.know_field(b.func, LocalId(0), OBJECT_HEADER + off, ty, i);
                     self.rc(&mut b, at(block.field(off, mty)), fty, true);
@@ -249,6 +285,21 @@ impl Lower<'_> {
         b.term_to(Terminator::Return, end);
         release_into_list(&mut func);
         func
+    }
+
+    /// In a drop function: release `held`, a field of type `ty`, whose class
+    /// `exact_plain_class` told.
+    fn release_exact(&mut self, b: &mut Builder, held: Operand, ty: Ty, (drop, class): (Option<FuncId>, u32)) {
+        let of = if let Ty::Nullable(_) = ty { self.tys.inner(ty).unwrap() } else { ty };
+        let class = if drop.is_some() && self.frees_early(of).is_some() { -i64::from(class) } else { i64::from(class) };
+        let drop = match drop {
+            Some(f) => Operand::Const(Const::FuncAddr(f)),
+            None => Operand::Const(Const::Int(0, MTy::Ptr)),
+        };
+        let list = Operand::Copy(Place::local(LocalId(1), MTy::Ptr));
+        let depth = Operand::Copy(Place::local(LocalId(2), MTy::I64));
+        let class = Operand::Const(Const::Int(class, MTy::I64));
+        b.call(RuntimeFn::ReleaseExact, vec![held, list, depth, drop, class]);
     }
 
     /// Retain, or release, the references `v` (a `ty`) holds.
@@ -932,6 +983,9 @@ impl FnLower<'_, '_> {
         self.retain(v, ty);
         let t = self.temp(p.ty);
         self.store(t, v);
+        if let Base::Local(l) = t.base {
+            self.pins.insert(l);
+        }
         self.own(at(t), ty)
     }
 

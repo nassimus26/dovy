@@ -142,3 +142,57 @@ test "not-a-number equals itself and no other number" {
     }
     db.close()
 }
+
+test "the text of a float may be NaN or Infinity" {
+    let s = Session(open("float-names"))
+    ok(s, "create table m (id integer primary key, f float)")
+    ok(s, "insert into m values (1, 'NaN'), (2, 'infinity'), (3, '-Inf'), (4, '.5'), (5, null)")
+    assert q(s, "select f::text from m order by f") == ["-Infinity", "0.5", "Infinity", "NaN", "null"]
+    assert q(s, "select id from m where f = 'NaN'::float8") == ["1"]
+    assert q(s, "select id from m where f = 'Infinity'") == ["2"]
+    assert q(s, "select id from m where f < '-1e300' order by id") == ["3"]
+    assert code(s, "insert into m values (6, 'many')") == "22P02"
+    assert code(s, "insert into m values (6, '1_000')") == "22P02"
+    assert code(s, "insert into m values (6, '1e400')") == "22003"
+    assert code(s, "select '1e-400'::float8") == "22003"
+}
+
+test "a wrong name is an error with no rows too" {
+    let s = Session(open("wrong-names"))
+    ok(s, "create table m (id integer primary key, f float, t text)")
+    ok(s, "create table n (id integer primary key)")
+    for round in 0..1 {
+        for given in ["nosuch = 1", "m.id = 1 and nosuch = 1", "m.nosuch = 1", "upper(nosuch) = 'x'", "m.id in (1, nosuch)", "nosuch is null"] {
+            assert code(s, "select id from m where $given") == "42703", given
+            assert code(s, "update m set f = 1 where $given") == "42703", given
+            assert code(s, "delete from m where $given") == "42703", given
+            assert code(s, "select t from m left join n on n.id = m.id and $given") == "42703", given
+        }
+        assert code(s, "update m set f = nosuch") == "42703"
+        assert code(s, "update m set f = nosuch(1) where id = 77") == "42883"
+        assert code(s, "delete from m where nosuch(id)") == "42883"
+        assert code(s, "select nosuch(1) from m") == "42883"
+        assert code(s, "select id from m order by nosuch") == "42703"
+        assert code(s, "select count(*) from m group by nosuch") == "42703"
+        assert code(s, "delete from m where id = 99 returning nosuch") == "42703"
+        assert code(s, "insert into m values (1, 1, 'a') on conflict (id) do update set f = nosuch") == "42703"
+        assert code(s, "insert into m values (9, 1, 'a') on conflict (id) do update set f = 1 where nosuch") == "42703"
+        ok(s, "insert into m values ($round, 2, 'a') on conflict (id) do update set f = excluded.f + m.f")
+    }
+}
+
+test "group by takes a label and a number" {
+    let s = Session(open("group-labels"))
+    ok(s, "create table m (id integer primary key, f float, t text)")
+    ok(s, "insert into m values (1, 1, 'a'), (2, 2, 'bb'), (3, 2, 'c')")
+    assert q(s, "select f, count(*) from m group by 1 order by 1") == ["1|1", "2|2"]
+    assert q(s, "select length(t) as l, count(*) from m group by l order by l") == ["1|2", "2|1"]
+    // A column of the table comes before a label.
+    assert q(s, "select f as id, count(*) from m group by id, f order by f, count(*)") == ["1|1", "2|1", "2|1"]
+}
+
+test "numbers are written as in PostgreSQL" {
+    let s = Session(open("number-forms"))
+    assert q(s, "select .5 + 1.e1, 1_000, 1_0.5") == ["10.5|1000|10.5"]
+    assert code(s, "select 1e400::float8") == "22003"
+}

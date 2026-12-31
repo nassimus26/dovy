@@ -7,7 +7,7 @@ hello hello hello hello zlib
 1 true true
 true
 compress: a gzip member has no trailer
-compress: a gzip member's CRC-32 does not match its data
+compress: code lengths that make no code
 compress: not gzip data
 compress: a gzip member's CRC-32 does not match its data
 compress: a zlib stream's Adler-32 does not match its data

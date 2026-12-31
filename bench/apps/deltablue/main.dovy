@@ -1,0 +1,343 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// DeltaBlue: an incremental constraint solver, after the algorithm that
+// Freeman-Benson, Maloney and Borning published in 1990. Constraints tie
+// variables together, each with a strength; when one is added or taken away,
+// the solver works out again only what changes, and keeps the strongest. It
+// measures small objects that point at each other, lists that grow, and
+// choices that depend on data.
+//
+// SIZE is the length of the chain and the number of pairs. The first line
+// has a check of what the variables held in each of the two problems, the
+// second one of all ROUNDS.
+
+const SIZE: Int = 100
+const ROUNDS: Int = 20
+const MOD: Int = 1000000007
+
+// Variables and constraints are known by their number, NONE where there is
+// none.
+const NONE: Int = -1
+
+// From the strongest to the weakest.
+const REQUIRED: Int = 0
+const PREFERRED: Int = 2
+const STRONG_DEFAULT: Int = 3
+const NORMAL: Int = 4
+const WEAKEST: Int = 6
+
+enum Kind {
+    Stay
+    Edit
+    Equal
+    Scale
+}
+
+enum Direction {
+    None
+    Forward
+    Backward
+}
+
+@Soa
+value Variable(content: Int, by: Int = NONE, mark: Int = 0, walk: Int = WEAKEST, stay: Bool = true)
+
+// `b` is what the constraint sets when it points forward: the one variable
+// of a stay or an edit, the second of the others. The numbers are kept in
+// 32 bits: a plan reads many constraints, and more of them fit in the cache.
+value Constraint(
+    to: i32,
+    kind: Kind,
+    level: i32,
+    from: i32 = -1,
+    scaleAt: i32 = -1,
+    offsetAt: i32 = -1,
+    direction: Direction = Direction.None,
+) {
+    pub get b: Int = Int(to)
+    pub get a: Int = Int(from)
+    pub get scale: Int = Int(scaleAt)
+    pub get offset: Int = Int(offsetAt)
+    pub get strength: Int = Int(level)
+    pub get output: Int = if direction == Direction.Backward then a else b
+    pub get input: Int = if direction == Direction.Backward then b else a
+}
+
+fun execute(c: Constraint, variables: inout VariableSoa) {
+    match c.kind {
+        Equal -> { variables.content[c.output] = variables.content[c.input] }
+        Scale -> {
+            let scale = variables.content[c.scale]
+            let offset = variables.content[c.offset]
+            if c.direction == Direction.Forward {
+                variables.content[c.b] = variables.content[c.a] * scale + offset
+            } else {
+                variables.content[c.a] = (variables.content[c.b] - offset) / scale
+            }
+        }
+        else -> {}
+    }
+}
+
+fun run(plan: List<Int>, constraints: List<Constraint>, variables: inout VariableSoa) {
+    for at in plan {
+        execute(constraints[at], &variables)
+    }
+}
+
+value Planner(
+    variables: VariableSoa = VariableSoa(),
+    readers: List<List<Int>> = [],
+    constraints: List<Constraint> = [],
+    todo: List<Int> = [],
+    mark: Int = 0,
+) {
+    pub mut fun variable(content: Int): Int {
+        variables.add(Variable(content))
+        readers.add([])
+        return variables.count - 1
+    }
+
+    // Chooses which variable to set, if the constraint can be satisfied: one
+    // not yet marked, and held by something weaker.
+    fun choose(at: Int, mark: Int): Direction {
+        let c = constraints[at]
+        let b = variables[c.b]
+        if c.a != NONE {
+            let a = variables[c.a]
+            if a.mark != mark and (b.mark == mark or a.walk > b.walk) {
+                return if c.strength < a.walk then Direction.Backward else Direction.None
+            }
+        }
+        return if b.mark != mark and c.strength < b.walk then Direction.Forward else Direction.None
+    }
+
+    fun known(at: Int, mark: Int): Bool {
+        let v = variables[at]
+        return v.mark == mark or v.stay or v.by == NONE
+    }
+
+    fun inputsKnown(c: Constraint, mark: Int): Bool =
+        c.a == NONE or (known(c.input, mark)
+            and (c.kind != Kind.Scale or (known(c.scale, mark) and known(c.offset, mark))))
+
+    mut fun recalculate(at: Int) {
+        let c = constraints[at]
+        let out = c.output
+        var walk = c.strength
+        var stay = c.kind != Kind.Edit
+        if c.a != NONE {
+            let input = variables[c.input]
+            walk = max(walk, input.walk)
+            stay = input.stay and (c.kind != Kind.Scale or (variables.stay[c.scale] and variables.stay[c.offset]))
+        }
+        variables.walk[out] = walk
+        variables.stay[out] = stay
+        if stay {
+            execute(c, &variables)
+        }
+    }
+
+    // Adds the satisfied constraints that read a variable to those to visit.
+    mut fun addReaders(v: Int) {
+        let by = variables.by[v]
+        for c in readers[v] {
+            if c != by and constraints[c].direction != Direction.None {
+                todo.add(c)
+            }
+        }
+    }
+
+    mut fun propagate(c: Int, mark: Int) {
+        todo.clear()
+        todo.add(c)
+        while true {
+            let d = todo.removeLast() ?? break
+            let out = constraints[d].output
+            require(variables.mark[out] != mark, "a cycle of constraints")
+            recalculate(d)
+            addReaders(out)
+        }
+    }
+
+    // Satisfies a constraint if it can, and gives the one it took the place
+    // of, or NONE.
+    mut fun satisfy(at: Int, mark: Int): Int {
+        constraints[at].direction = choose(at, mark)
+        let c = constraints[at]
+        if c.direction == Direction.None {
+            require(c.strength != REQUIRED, "a required constraint fails")
+            return NONE
+        }
+        if c.a != NONE {
+            variables.mark[c.input] = mark
+        }
+        if c.kind == Kind.Scale {
+            variables.mark[c.scale] = mark
+            variables.mark[c.offset] = mark
+        }
+        let out = c.output
+        let overridden = variables.by[out]
+        if overridden != NONE {
+            constraints[overridden].direction = Direction.None
+        }
+        variables.by[out] = at
+        propagate(at, mark)
+        variables.mark[out] = mark
+        return overridden
+    }
+
+    mut fun incrementalAdd(first: Int) {
+        mark += 1
+        var c = first
+        while c != NONE {
+            c = satisfy(c, mark)
+        }
+    }
+
+    pub mut fun constrain(c: Constraint): Int {
+        let at = constraints.count
+        constraints.add(c)
+        for v in [c.b, c.a, c.scale, c.offset] {
+            if v != NONE {
+                readers[v].add(at)
+            }
+        }
+        incrementalAdd(at)
+        return at
+    }
+
+    // Takes a stay or an edit away, and satisfies what it held back, the
+    // strongest first.
+    mut fun remove(c: Int) {
+        let out = constraints[c].b
+        var at = readers[out].count - 1
+        while readers[out][at] != c {
+            at -= 1
+        }
+        readers[out].removeAt(at)
+        if constraints[c].direction == Direction.None {
+            return
+        }
+        variables.by[out] = NONE
+        variables.walk[out] = WEAKEST
+        variables.stay[out] = true
+        todo.clear()
+        var unsatisfied: List<Int> = []
+        var v = out
+        while true {
+            let by = variables.by[v]
+            for d in readers[v] {
+                if constraints[d].direction == Direction.None {
+                    unsatisfied.add(d)
+                } else if d != by {
+                    recalculate(d)
+                    todo.add(d)
+                }
+            }
+            v = constraints[todo.removeLast() ?? break].output
+        }
+        for strength in REQUIRED..<WEAKEST {
+            for d in unsatisfied {
+                if constraints[d].strength == strength {
+                    incrementalAdd(d)
+                }
+            }
+        }
+    }
+
+    // The constraints to run, in order, when an edited variable changes.
+    mut fun plan(edit: Int): List<Int> {
+        var plan: List<Int> = []
+        mark += 1
+        todo.clear()
+        if constraints[edit].direction != Direction.None {
+            todo.add(edit)
+        }
+        while true {
+            let at = todo.removeLast() ?? break
+            let c = constraints[at]
+            let out = c.output
+            if variables.mark[out] != mark and inputsKnown(c, mark) {
+                plan.add(at)
+                variables.mark[out] = mark
+                addReaders(out)
+            }
+        }
+        return plan
+    }
+
+    // Gives a variable new contents one after another, and tells what `watched`
+    // holds after each, and how many constraints that ran.
+    pub mut fun edit(v: Int, contents: List<Int>, watched: Int): (List<Int>, Int) {
+        let edit = constrain(Constraint(i32(v), Kind.Edit, i32(PREFERRED)))
+        let plan = plan(edit)
+        var seen: List<Int> = []
+        for content in contents {
+            variables.content[v] = content
+            run(plan, constraints, &variables)
+            seen.add(variables.content[watched])
+        }
+        remove(edit)
+        return (seen, plan.count)
+    }
+}
+
+fun mix(check: Int, n: Int): Int = (check * 31 + n) % MOD
+
+// A chain of equal variables: the last one follows the first.
+fun chain(n: Int): Int {
+    var p = Planner()
+    var check = 0
+    for _ in 0..n {
+        p.variable(0)
+    }
+    for i in 0..<n {
+        p.constrain(Constraint(i32(i + 1), Kind.Equal, i32(REQUIRED), from = i32(i)))
+    }
+    p.constrain(Constraint(i32(n), Kind.Stay, i32(STRONG_DEFAULT)))
+    let (seen, steps) = p.edit(0, (0..<100).toList(), n)
+    for content in seen {
+        check = mix(check, content)
+    }
+    return mix(check, steps)
+}
+
+// Pairs of variables tied by one scale and one offset, changed from every
+// side.
+fun projection(n: Int): Int {
+    var p = Planner()
+    var check = 0
+    for i in 0..<n {
+        p.variable(i)
+        p.variable(i)
+    }
+    let scale = p.variable(10)
+    let offset = p.variable(1000)
+    for i in 0..<n {
+        p.constrain(Constraint(i32(2 * i), Kind.Stay, i32(NORMAL)))
+        p.constrain(Constraint(i32(2 * i + 1), Kind.Scale, i32(REQUIRED), from = i32(2 * i), scaleAt = i32(scale), offsetAt = i32(offset)))
+    }
+    for (v, content) in [(2 * n - 2, 17), (2 * n - 1, 1050), (scale, 5), (offset, 2000)] {
+        let (_, steps) = p.edit(v, List.generate(10) { content }, v)
+        check = mix(check, steps)
+        for i in 0..<2 * n {
+            check = mix(check, p.variables.content[i])
+        }
+    }
+    return check
+}
+
+fun main() {
+    var check = 0
+    for r in 0..<ROUNDS {
+        let one = chain(SIZE)
+        let two = projection(SIZE)
+        if r == 0 {
+            print("$one $two")
+        }
+        check = mix(mix(check, one), two)
+    }
+    print(check)
+}

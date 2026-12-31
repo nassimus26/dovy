@@ -1,0 +1,34 @@
+depth 4
+closed 20
+closed 60
+closed 80
+removed true true false true
+closed 30
+closed 40
+take left 1000
+cut 60
+closed 60
+closed 80
+closed 65
+take root 60
+again 0
+closed 1
+closed 2
+matched 1
+closed 3
+matched by 3
+closed 4
+closed 5
+closed 6
+held 6
+closed 8
+closed 9
+cut 24
+closed 7
+<d><c><b><a>
+<d> <c>
+<b><a>e
+<b>
+<a>
+e
+empty: true

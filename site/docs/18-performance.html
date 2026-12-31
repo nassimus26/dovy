@@ -119,6 +119,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
 <li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
@@ -379,7 +380,10 @@ customer1;customer2;customer3;customer4;customer5</div></div>
 <p><code>sh bench/ai/matmul/blas.sh dovy</code> prints both speeds, and the cores each keeps busy, on your machine.</p>
 </details>
 <h2 id="memory">Memory</h2>
-<p>A block of 2 MiB or more (a large tensor, a long list) asks Linux for 2 MiB pages, so first touching 16 MiB is 8 page faults rather than 4096; the system gives them where transparent huge pages are <code>madvise</code> or <code>always</code> and ignores the request elsewhere. <code>DOVY_LARGE_PAGES=0</code> runs a program without asking, for a host where finding large pages stalls.</p>
+<p>A block of 2 MiB or more (a large tensor, a long list) asks Linux for 2 MiB pages, so first touching 16 MiB is 8 page faults rather than 4096, and so does the memory that small objects are taken from, once a program holds more than 8 MiB of it; the system gives them where transparent huge pages are <code>madvise</code> or <code>always</code> and ignores the request elsewhere.</p>
+<details class="more"><summary>Read more</summary>
+<p><code>DOVY_LARGE_PAGES=0</code> runs a program without asking, for a host where finding large pages stalls.</p>
+</details>
 <p>Freed blocks of 1 MiB or more are kept for the next request of their size, so a loop that takes the same arrays again (a training step) does not ask the system for them each time.</p>
 <details class="deep"><summary>Read more</summary>
 <p>A program holds at most its peak of live large blocks and as much again and an eighth.</p>

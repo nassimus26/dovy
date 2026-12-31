@@ -750,14 +750,55 @@ pub fun cmdGetBit(c: Cx, a: List<Bytes>): Reply {
     return Reply.Integer((Int(v[byte]) >> (7 - offset % 8)) & 1)
 }
 
-fun popCount(b: u8): Int {
-    var x = Int(b)
+// How many bits of `w` are set.
+fun ones(w: Int): Int {
+    let pairs = w.wrappingSub((w >> 1) & 0x5555555555555555)
+    let fours = (pairs & 0x3333333333333333).wrappingAdd((pairs >> 2) & 0x3333333333333333)
+    let bytes = fours.wrappingAdd(fours >> 4) & 0x0F0F0F0F0F0F0F0F
+    return (bytes.wrappingMul(0x0101010101010101) >> 56) & 255
+}
+
+// How many words of a string are read at once.
+const WORDS: Int = 512
+
+// How many bits are set in the bytes `from..<until` of `v`.
+fun onesIn(v: Bytes, from: Int, until: Int): Int requires 0 <= from and from <= until {
     var n = 0
-    while x != 0 {
-        n += x & 1
-        x = x >> 1
+    var at = from
+    while until - at >= 8 {
+        let words = min((until - at) / 8, WORDS)
+        for w in v.readI64s(at, words) {
+            n += ones(w)
+        }
+        at += words * 8
+    }
+    while at < until {
+        n += ones(Int(v[at]))
+        at += 1
     }
     return n
+}
+
+// The first byte of `from..<until` that is not `same`, or `until`.
+fun firstUnlike(v: Bytes, from: Int, until: Int, same: u8): Int requires 0 <= from {
+    let whole = if same == 0 { 0 } else { -1 }
+    var at = from
+    while until - at >= 8 {
+        let words = min((until - at) / 8, WORDS)
+        for w in v.readI64s(at, words) {
+            if w != whole {
+                while v[at] == same {
+                    at += 1
+                }
+                return at
+            }
+            at += 8
+        }
+    }
+    while at < until and v[at] == same {
+        at += 1
+    }
+    return at
 }
 
 // `BITCOUNT key [start end [BYTE | BIT]]`
@@ -789,18 +830,13 @@ pub fun cmdBitCount(c: Cx, a: List<Bytes>): Reply {
     }
     if bits {
         let (s, e) = clampRange(start, stop, v.count * 8) ?? return Reply.Integer(0)
-        var n = 0
-        for i in s..e {
-            n += (Int(v[i / 8]) >> (7 - i % 8)) & 1
-        }
-        return Reply.Integer(n)
+        // The bytes that hold them, without the bits before and after.
+        let before = (Int(v[s / 8]) >> (8 - s % 8)) & 255
+        let after = Int(v[e / 8]) & ((1 << (7 - e % 8)) - 1)
+        return Reply.Integer(onesIn(v, s / 8, e / 8 + 1) - ones(before) - ones(after))
     }
     let (s, e) = clampRange(start, stop, v.count) ?? return Reply.Integer(0)
-    var n = 0
-    for i in s..e {
-        n += popCount(v[i])
-    }
-    return Reply.Integer(n)
+    return Reply.Integer(onesIn(v, s, e + 1))
 }
 
 // `BITPOS key bit [start [end [BYTE | BIT]]]`
@@ -842,10 +878,19 @@ pub fun cmdBitPos(c: Cx, a: List<Bytes>): Reply {
     let (s, e) = clampRange(start, stop, total) ?? return Reply.Integer(-1)
     let first = if bits { s } else { s * 8 }
     let last = if bits { e } else { e * 8 + 7 }
-    for i in first..last {
+    let same = if bit == 1 { u8(0) } else { u8(255) }
+    var i = first
+    while i <= last {
+        if i % 8 == 0 {
+            i = firstUnlike(v, i / 8, last / 8 + 1, same) * 8
+            if i > last {
+                break
+            }
+        }
         if ((Int(v[i / 8]) >> (7 - i % 8)) & 1) == bit {
             return Reply.Integer(i)
         }
+        i += 1
     }
     // Looking for a clear bit with no end given: the first bit past the
     // string counts as clear.
@@ -853,6 +898,23 @@ pub fun cmdBitPos(c: Cx, a: List<Bytes>): Reply {
         return Reply.Integer(last + 1)
     }
     return Reply.Integer(-1)
+}
+
+// The bytes of `v` as `count` words, zeros after its end.
+fun wordsOf(v: Bytes, count: Int): List<Int> {
+    let whole = min(v.count / 8, count)
+    var out = v.readI64s(0, whole)
+    if whole < count {
+        var last = 0
+        for i in whole * 8..<v.count {
+            last = last | (Int(v[i]) << ((i - whole * 8) * 8))
+        }
+        out.add(last)
+    }
+    while out.count < count {
+        out.add(0)
+    }
+    return out
 }
 
 // `BITOP AND | OR | XOR | NOT | DIFF | DIFF1 | ANDOR | ONE dest key...`
@@ -880,23 +942,26 @@ pub fun cmdBitOp(c: Cx, a: List<Bytes>): Reply {
         _ = c.db.delete(dest, c.now)
         return Reply.Integer(0)
     }
-    var out: List<u8> = []
-    for i in 0..<longest {
-        var acc = if sources[0].count > i { Int(sources[0][i]) } else { 0 }
-        if op == "NOT" {
-            acc = 255 - acc
-        }
-        for s in sources.drop(1) {
-            let b = if s.count > i { Int(s[i]) } else { 0 }
-            acc = match op {
-                "AND" -> acc & b
-                "OR" -> acc | b
-                else -> acc ^ b
-            }
-        }
-        out.add(u8(acc))
+    // Word by word, the shorter ones going on with zeros.
+    let words = (longest + 7) / 8
+    var acc = wordsOf(sources[0], words)
+    if op == "NOT" {
+        acc = acc.map { -1 - it }
     }
-    c.db.put(dest, Obj.Str(Bytes.of(out)), c.now)
+    for s in sources.drop(1) {
+        let other = wordsOf(s, words)
+        acc = match op {
+            "AND" -> List.generate(words) { i -> acc[i] & other[i] }
+            "OR" -> List.generate(words) { i -> acc[i] | other[i] }
+            else -> List.generate(words) { i -> acc[i] ^ other[i] }
+        }
+    }
+    let out = ByteBuffer()
+    out.reserve(words * 8)
+    for w in acc {
+        out.addI64(w)
+    }
+    c.db.put(dest, Obj.Str(out.toBytes().take(longest)), c.now)
     return Reply.Integer(longest)
 }
 

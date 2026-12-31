@@ -86,7 +86,7 @@ fun simLeader(servers: List<StreamServer?>, topic: String, partition: Int): Stre
     return null
 }
 
-fun simChaos(seed: Int): String {
+fun simChaos(seed: Int, restart: Bool = false): String {
     return deterministic<String>(seed = seed, explore = true) {
         let start = __monotonicNanos()
         var log = List<String>()
@@ -156,6 +156,19 @@ fun simChaos(seed: Int): String {
         let back = sim.restart(2, labels = streamLabels(4)).ok() ?? fail("restart")
         assert soon({ back.nodes().count == 3 })
         put(live, 2, simBroker(sim, 2, 4, back, [peers[0], peers[1], peers[2], RaftPeer(4, back.node)], true))
+        if restart {
+            // Node 1 restarts while node 3's replicas are being moved: it
+            // knows nothing of node 3, and the others hear of its new address
+            // while they wait for partitions that need it.
+            sleep(Duration(300000000))
+            sim.crash(0)
+            put(live, 0, null)
+            servers[0]?.close()
+            sleep(Duration(100000000))
+            let again = sim.restart(0, labels = streamLabels(1)).ok() ?? fail("restart node 1")
+            assert soon({ again.nodes().count == 3 })
+            put(live, 0, simBroker(sim, 0, 1, again, [RaftPeer(1, again.node), peers[1], RaftPeer(4, back.node)], false))
+        }
         scope.join()
         scope.close()
         let now = live.all()
@@ -208,7 +221,11 @@ fun simChaos(seed: Int): String {
         }
         // A partition led from the node cut off takes writes again once
         // another replica leads it: only the writes of that gap may fail.
-        assert told.count >= 110
+        assert told.count >= (if restart { 90 } else { 110 })
+        if restart {
+            // The lost node has no vote on the metadata any more.
+            assert soon({ now.all({ (it?.broker?.link()?.service?.status(META_GROUP)?.membership?.voters ?? []).sorted() == [1, 2, 4] }) }, tries = 4000)
+        }
         log.add("${told.count} acknowledged, ${maybe.count} unknown, $total read, done at ${(__monotonicNanos() - start) / 1000000}ms")
         for s in now {
             s?.close()
@@ -257,5 +274,12 @@ test "simulated clusters keep every acknowledged record under other seeds" {
     // without a leader (no record is lost). About one seed in 200 does so.
     for seed in [2, 3, 7, 11, 16] {
         assert simChaos(seed).contains("acknowledged")
+    }
+}
+
+@Serial
+test "a node that restarts while a lost one is replaced leaves no replica and no vote with the lost one" {
+    for seed in [1, 4, 14] {
+        assert simChaos(seed, restart = true).contains("acknowledged") or fail("seed $seed")
     }
 }

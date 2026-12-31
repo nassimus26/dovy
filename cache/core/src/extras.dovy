@@ -131,7 +131,7 @@ fun hllTau(x0: f64): f64 {
     return z / 3.0
 }
 
-fun hllEstimate(regs: List<u8>): Int {
+fun hllEstimate(regs: Bytes): Int {
     var histogram: List<Int> = []
     for _ in 0..<(HLL_Q + 2) {
         histogram.add(0)
@@ -154,13 +154,18 @@ fun hllEstimate(regs: List<u8>): Int {
     return Int((e + 0.5).floor())
 }
 
-fun hllAt(c: Cx, k: Bytes): Result<List<u8>?, Reply> {
+fun hllBytes(c: Cx, k: Bytes): Result<Bytes?, Reply> {
     let o = c.db.get(k, c.now) ?? return Ok(null)
     let b = asString(o) ?? return Err(wrongType())
     if not isHll(b) {
         return Err(Reply.Error("WRONGTYPE Key is not a valid HyperLogLog string value."))
     }
-    return Ok(b.toList())
+    return Ok(b)
+}
+
+fun hllAt(c: Cx, k: Bytes): Result<List<u8>?, Reply> = match hllBytes(c, k) {
+    Ok(b) -> Ok(b?.toList())
+    Err(e) -> Err(e)
 }
 
 pub fun cmdPfAdd(c: Cx, a: List<Bytes>): Reply {
@@ -192,6 +197,13 @@ fun mergeInto(regs: inout List<u8>, other: List<u8>) {
 }
 
 pub fun cmdPfCount(c: Cx, a: List<Bytes>): Reply {
+    if a.count == 2 {
+        // One key: its registers are read where they are.
+        return match hllBytes(c, a[1]) {
+            Ok(b) -> Reply.Integer(if b == null { 0 } else { hllEstimate(b) })
+            Err(e) -> e
+        }
+    }
     var regs = emptyHll()
     for k in a.drop(1) {
         match hllAt(c, k) {
@@ -202,7 +214,7 @@ pub fun cmdPfCount(c: Cx, a: List<Bytes>): Reply {
             Err(e) -> return e
         }
     }
-    return Reply.Integer(hllEstimate(regs))
+    return Reply.Integer(hllEstimate(Bytes.of(regs)))
 }
 
 pub fun cmdPfMerge(c: Cx, a: List<Bytes>): Reply {

@@ -1,0 +1,117 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// raytracer in Blood, written as main.dovy is: a Copy vector, spheres,
+// one scene. Blood has no arithmetic overloads, so the vector's operators
+// are methods.
+
+namespace bench
+
+@derive(Copy)
+priv struct Vec3 { x: f64, y: f64, z: f64 }
+
+priv fn vec(x: f64, y: f64, z: f64) -> Vec3 { Vec3 { x, y, z } }
+priv fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 { vec(a.x + b.x, a.y + b.y, a.z + b.z) }
+priv fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3 { vec(a.x - b.x, a.y - b.y, a.z - b.z) }
+priv fn Vec3.mul(a: Vec3, k: f64) -> Vec3 { vec(a.x * k, a.y * k, a.z * k) }
+priv fn Vec3.dot(a: Vec3, b: Vec3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+priv fn Vec3.unit(a: Vec3) -> Vec3 { a.mul(1.0 / a.dot(a).sqrt()) }
+
+@derive(Copy)
+priv struct Sphere { center: Vec3, radius: f64, color: Vec3, mirror: f64 }
+
+/// How far along the ray the sphere is met, or -1.
+priv fn Sphere.hit(s: Sphere, origin: Vec3, dir: Vec3) -> f64 {
+    let oc = origin.sub(s.center)
+    let b = oc.dot(dir)
+    let c = oc.dot(oc) - s.radius * s.radius
+    let disc = b * b - c
+    if disc < 0.0 { return -1.0 }
+    let root = disc.sqrt()
+    let near = -b - root
+    if near > 0.000001 { return near }
+    let far = -b + root
+    if far > 0.000001 { far } else { -1.0 }
+}
+
+priv struct Scene { spheres: Vec<Sphere>, light: Vec3 }
+
+priv fn Scene.trace(w: Scene, origin: Vec3, dir: Vec3, depth: i32) -> Vec3 {
+    let best: f64 = -1.0
+    let found: Option<u64> = .None
+    for i in 0..w.spheres.len() {
+        let t = w.spheres[i].hit(origin, dir)
+        if t > 0.0 && (best < 0.0 || t < best) {
+            best = t
+            found = .Some(i)
+        }
+    }
+    let .Some(at) = found else { return sky(dir) }
+    let s = w.spheres[at]
+    let point = origin.add(dir.mul(best))
+    let normal = point.sub(s.center).unit()
+    let diffuse = normal.dot(w.light)
+    if diffuse < 0.0 || w.shadowed(point) { diffuse = 0.0 }
+    let own = s.color.mul(0.15 + 0.85 * diffuse)
+    if s.mirror == 0.0 || depth >= 4 { return own }
+    let bounce = dir.sub(normal.mul(2.0 * dir.dot(normal)))
+    own.mul(1.0 - s.mirror).add(w.trace(point, bounce, depth + 1).mul(s.mirror))
+}
+
+priv fn Scene.shadowed(w: Scene, point: Vec3) -> bool {
+    w.spheres.any { s => s.hit(point, w.light) > 0.0 }
+}
+
+priv fn sky(dir: Vec3) -> Vec3 {
+    let t = 0.5 * (dir.y + 1.0)
+    vec(1.0, 1.0, 1.0).mul(1.0 - t).add(vec(0.5, 0.7, 1.0).mul(t))
+}
+
+priv fn scene() -> Scene {
+    let spheres: Vec<Sphere> = [Sphere { center: vec(0.0, -1000.0, 0.0), radius: 1000.0, color: vec(0.8, 0.8, 0.8), mirror: 0.25 }]
+    let x: i64 = 1
+    for i in 0..10i64 {
+        x = x * 48271 % 2147483647
+        let red = (x % 100).to_f64() / 100.0
+        let green = (x / 100 % 100).to_f64() / 100.0
+        let blue = (x / 10000 % 100).to_f64() / 100.0
+        let radius = 0.3 + (x / 1000000 % 30).to_f64() / 100.0
+        let center = vec((i % 5).to_f64() * 1.5 - 3.0, radius, (i / 5).to_f64() * 2.0 + 1.0)
+        let mirror: f64 = if i % 3 == 0 { 0.6 } else { 0.0 }
+        spheres.push(Sphere { center, radius, color: vec(red, green, blue), mirror })
+    }
+    Scene { spheres, light: vec(-0.5, 1.0, -0.6).unit() }
+}
+
+priv fn clamp(v: f64) -> f64 {
+    if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v }
+}
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let n = size_arg()
+    let world = scene()
+    let eye = vec(0.0, 1.5, -5.0)
+    let size = n.to_f64()
+    let red: f64 = 0.0
+    let green: f64 = 0.0
+    let blue: f64 = 0.0
+    for py in 0..n {
+        for px in 0..n {
+            let color = vec(0.0, 0.0, 0.0)
+            for sub in 0..4i64 {
+                let dx = (px.to_f64() + 0.25 + 0.5 * (sub % 2).to_f64()) / size - 0.5
+                let dy = 0.5 - (py.to_f64() + 0.25 + 0.5 * (sub / 2).to_f64()) / size
+                color = color.add(world.trace(eye, vec(dx, dy - 0.1, 1.0).unit(), 0))
+            }
+            red += clamp(color.x * 0.25)
+            green += clamp(color.y * 0.25)
+            blue += clamp(color.z * 0.25)
+        }
+    }
+    std.sys.Stdio.write_out("$red $green $blue\n")?
+}

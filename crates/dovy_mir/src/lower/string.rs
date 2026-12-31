@@ -46,7 +46,7 @@ impl FnLower<'_, '_> {
         Operand::Copy(out)
     }
 
-    fn fail_unless(&mut self, ok: Operand, kind: TrapKind) {
+    pub(super) fn fail_unless(&mut self, ok: Operand, kind: TrapKind) {
         let (good, bad) = (self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: ok, then: good, els: bad }, bad);
         let site = self.site_here();
@@ -112,6 +112,15 @@ impl FnLower<'_, '_> {
                     dest: Some(ret.expect("a result")),
                     callee: Callee::Runtime(RuntimeFn::StrCuts),
                     args: vec![Operand::Addr(s), Operand::Addr(needle)],
+                });
+            }
+            "String.__hasAt" => {
+                let (s, part) = (self.string_param(0), self.string_param(1));
+                let at = Operand::Copy(self.string_param(2));
+                self.push(Stmt::Call {
+                    dest: Some(ret.expect("a result")),
+                    callee: Callee::Runtime(RuntimeFn::StrHasAt),
+                    args: vec![Operand::Addr(s), Operand::Addr(part), at],
                 });
             }
             "String.__asciiState" => {

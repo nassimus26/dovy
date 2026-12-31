@@ -6,6 +6,33 @@
 
 use crate::{Body, ExprId, ExprKind, FuncDef, Hir, InterpPart, LocalId, Stmt};
 
+/// Whether parameter `p` of `def` is only read during the call, as `ok`
+/// allows it: the list of `Simd.load(list, start)`, or a parameter that a
+/// function whose body is such a load hands on to it.
+fn lent(
+    hir: &Hir,
+    def: &FuncDef,
+    args: &[(usize, ExprId)],
+    p: usize,
+    ok: &dyn Fn(&FuncDef, &[(usize, ExprId)]) -> bool,
+) -> bool {
+    if def.name == "Simd.load" {
+        return p == 0 && ok(def, args);
+    }
+    let Some(body) = def.body.as_ref().filter(|_| matches!(def.kind, crate::FuncKind::Free)) else { return false };
+    let Some(ExprKind::Call { func, args: inner, .. }) = body.single().map(|e| &body.expr(e).kind) else {
+        return false;
+    };
+    let load = hir.func(*func);
+    let Some(x) = body.params.get(p).filter(|_| def.params.len() == body.params.len()) else { return false };
+    load.name == "Simd.load"
+        && ok(load, inner)
+        && inner.iter().all(|(q, a)| {
+            (*q == 0 && matches!(body.expr(*a).kind, ExprKind::Local(l) if l == *x))
+                || only(hir, body, *a, *x, false, &|_, _| false)
+        })
+}
+
 /// Whether `e` uses the variable `x` only as `ok` allows: each call with
 /// `x` as its receiver must satisfy `ok`, `x` is never assigned or given
 /// to an `inout` parameter, and, unless `reads`, it is never used as a
@@ -46,8 +73,8 @@ pub fn only(
             // `&x` given to an `inout` parameter changes it.
             args.iter().all(|(p, a)| {
                 let inout = def.params.get(*p).is_some_and(|q| q.inout);
-                !(inout && matches!(body.expr(*a).kind, ExprKind::Local(l) if l == x))
-                    && only(hir, body, *a, x, reads, ok)
+                let is_x = matches!(body.expr(*a).kind, ExprKind::Local(l) if l == x);
+                !(inout && is_x) && (is_x && lent(hir, def, args, *p, ok) || only(hir, body, *a, x, reads, ok))
             })
         }
         ExprKind::Builtin(_, args) | ExprKind::ListLit(args) => all(args),

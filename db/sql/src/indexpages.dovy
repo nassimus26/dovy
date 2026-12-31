@@ -1,0 +1,381 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `select id, at from t where at between $1 and $2`: the rows of one table
+// that a span of an index names. An entry of the index holds the value of
+// its column and the id of the row, so a statement that shows nothing else,
+// or counts, is answered from the entries; else the columns it shows are
+// read from the bytes of the rows. The span says which rows they are and in
+// which order, so nothing is sorted or cut afterwards.
+
+import dovydb.*
+
+// How many entries are read at most when no row is.
+const ENTRIES: Int = 10000
+
+// Turns the sign bit back (`indexBytes`).
+const LEAST: Int = -9223372036854775807 - 1
+
+// A bound that a filter sets on the column of its span.
+internal value Bound(op: String, low: Expr, high: Expr?)
+
+// How such a page is read. The values it depends on (the bounds, the limit)
+// are worked out from the parameters at each run.
+internal class PagePlan(
+    internal let from: String,
+    internal let table: Table,
+    // The index, and the bounds on its column: `only` when it is one value.
+    internal let ix: IndexDef,
+    internal let only: Expr?,
+    internal let bounds: List<Bound>,
+    internal let descending: Bool,
+    internal let limit: Expr?,
+    internal let offset: Expr?,
+    // It counts the entries, and shows nothing else.
+    internal let counts: Bool,
+    // The entries hold every column shown.
+    internal let held: Bool,
+    internal let picked: List<Int>,
+    internal let names: List<String>,
+    internal let types: List<ColumnType>,
+) {
+    internal let shown = PickedColumns(table.columns, picked)
+    // Whether the rows of a key lie in the order of its values, as far as the
+    // runs so far tell: then they are read without its entries.
+    internal var inTurn = ix.head != null
+}
+
+extend Session {
+    // What `s` shows when it is such a page, null when it asks for more.
+    internal fun indexPageOf(
+        t: any StoreTxn,
+        s: Select,
+        from: String,
+        tbl: Table,
+        params: List<Datum>,
+    ): Result<ResultSet?, SqlError> {
+        let p = self.pagePlan(t, s, from, tbl)? ?? return Ok(null)
+        return self.readPage(t, p, params)
+    }
+
+    // How `s`, over the one table `tbl`, is read as a page.
+    internal fun pagePlan(t: any StoreTxn, s: Select, from: String, tbl: Table): Result<PagePlan?, SqlError> {
+        if tbl.storage != Storage.Rows or db.oneDatabase() == null {
+            return Ok(null)
+        }
+        var only: Expr? = null
+        var bounds = List<Bound>()
+        var column = -1
+        let filter = s.filter
+        if filter == null {
+            // All entries of the key that orders the page, when every row
+            // has one.
+            if s.limit == null or s.orderBy.isEmpty {
+                return Ok(null)
+            }
+            column = columnOf(firstTerm(s) ?? return Ok(null), tbl, s.alias) ?? return Ok(null)
+        } else {
+            let same = givenTo(filter, tbl, s.alias)
+            if same != null {
+                column = same.0
+                only = same.1
+            } else {
+                column = firstColumn(filter, tbl, s.alias) ?? return Ok(null)
+                bounds = boundsOf(filter, tbl, column, s.alias) ?? return Ok(null)
+            }
+        }
+        let type = tbl.columns[column].type
+        if type != ColumnType.Integer and (only == null or type != ColumnType.Text) {
+            return Ok(null)
+        }
+        let ix = (if filter == null { null } else { (indexesOf(t, from)?).find({ it.column == column and it.blind == null and it.spread == 1 }) }) ?? (spanKeys(t, from, tbl)?).find({ it.column == column and (it.filled or filter != null) }) ?? return Ok(null)
+        let counts = not s.items.isEmpty and countsOnly(s)
+        if counts and s.limit != null {
+            return Ok(null)
+        }
+        if not s.orderBy.isEmpty and columnOf(firstTerm(s) ?? return Ok(null), tbl, s.alias) != column {
+            return Ok(null)
+        }
+        var picked = List<Int>()
+        var names = List<String>()
+        if counts {
+            names = s.items.map({ label(it) })
+        } else {
+            (picked, names) = pickedOf(s, tbl) ?? return Ok(null)
+        }
+        let held = picked.all({ it == column or it == tbl.key })
+        // An entry tells of its row only when both end at one time.
+        if held and not self.isSteady(t, from, tbl)? {
+            return Ok(null)
+        }
+        return Ok(PagePlan(from, tbl, ix, only, bounds, not s.orderBy.isEmpty and s.orderBy[0].descending, s.limit, s.offset, counts, held, picked, names, if counts { s.items.map({ ColumnType.Integer }) } else { picked.map({ tbl.columns[it].type }) }))
+    }
+
+    // The page that `p` tells of, null when it must be read another way.
+    internal fun readPage(t: any StoreTxn, p: PagePlan, params: List<Datum>, asStored: Bool = false): Result<ResultSet?, SqlError> {
+        let tbl = p.table
+        let ix = p.ix
+        var most = -1
+        var skip = 0
+        let limit = p.limit
+        if limit != null {
+            let offset = p.offset
+            skip = if offset == null { 0 } else { wholeNow(offset, params) ?? return Ok(null) }
+            most = wholeNow(limit, params) ?? return Ok(null)
+            if skip < 0 or most <= 0 or skip > SPAN_ROWS or most > SPAN_ROWS - skip {
+                return Ok(null)
+            }
+            most += skip
+        }
+        var only: Datum? = null
+        var low = Bytes.empty()
+        var high = low
+        let one = p.only
+        if one != null {
+            let v = asKept(givenNow(one, params) ?? return Ok(null), tbl.columns[ix.column].type) ?? return Ok(null)
+            only = v
+            low = ix.prefix(v)
+            high = after(low)
+        } else {
+            let (first, last) = wholeSpan(p.bounds, params) ?? return Ok(null)
+            if p.bounds.isEmpty {
+                low = ix.all()
+                high = after(low)
+            } else {
+                low = ix.prefix(Datum.I(first))
+                high = if first <= last { after(ix.prefix(Datum.I(last))) } else { low }
+            }
+        }
+        var entries = List<(Bytes, Bytes)>()
+        let named = not p.held and not p.counts
+        if low.compare(high) < 0 {
+            // More than a few rows cost less by a scan of the table; an entry
+            // by itself costs less than a row there.
+            let n = if most >= 0 { most } else if named { SPAN_ROWS + 1 } else { ENTRIES + 1 }
+            var found = List<(Bytes, Bytes)>()
+            var reached = low
+            if named {
+                var r = lift(tbl.valuesNamed(t, low, high, n, p.descending, most < 0, p.inTurn) ?? return Ok(null))?
+                if not r.sure and not self.areNamed(ix, r, low, high, p.descending) {
+                    p.inTurn = false
+                    r = lift(tbl.valuesNamed(t, low, high, n, p.descending, most < 0, false) ?? return Ok(null))?
+                }
+                found = r.rows
+                reached = r.reached
+            } else {
+                (found, reached) = lift(t.kvScanPart(low, high, n, p.descending) ?? return Ok(null))?
+            }
+            let whole = if p.descending { reached.compare(low) <= 0 } else { reached.compare(high) >= 0 }
+            if not whole and (most < 0 or found.count < most) {
+                return Ok(null)
+            }
+            entries = found
+        }
+        if p.counts {
+            let n = Datum.I(entries.count)
+            return Ok(ResultSet(p.names, p.types, [p.names.map({ n })], "SELECT 1"))
+        }
+        if p.descending {
+            entries = entries.reversed()
+        }
+        if most >= 0 and entries.count > most {
+            entries = entries.take(most)
+        }
+        if asStored and not p.held and p.shown.isInOrder {
+            var kept = List<Bytes>()
+            kept.reserve(entries.count)
+            for i in skip..<entries.count {
+                kept.add(entries[i].1)
+            }
+            return Ok(ResultSet(p.names, p.types, [], "SELECT ${kept.count}", StoredRows(kept, p.shown)))
+        }
+        var rows = List<List<Datum>>()
+        rows.reserve(entries.count)
+        if p.held {
+            // The id ends the entry's key, or is its value.
+            let end = if ix.head == null { 8 } else { 0 }
+            for (k, v) in entries {
+                var row = List<Datum>()
+                for c in p.picked {
+                    row.add(
+                        if c == tbl.key { Datum.I(if end == 0 { rowIdOf(v) } else { k.readI64(k.count - 8, bigEndian = true) }) } else { only ?? Datum.I(k.readI64(k.count - 8 - end, bigEndian = true) ^ LEAST) },
+                    )
+                }
+                rows.add(row)
+            }
+        } else {
+            for (_, raw) in entries {
+                rows.add(p.shown.read(raw))
+            }
+        }
+        if skip > 0 {
+            rows = rows.drop(skip)
+        }
+        return Ok(ResultSet(p.names, p.types, rows, "SELECT ${rows.count}"))
+    }
+
+    // Whether each of `r.rows` has a value of its own, in order, whose entry
+    // of the key `ix` is in the part that was read.
+    fun areNamed(ix: IndexDef, r: NamedValues, low: Bytes, high: Bytes, back: Bool): Bool {
+        var least = 0
+        var greatest = 0
+        for i in 0..<r.rows.count {
+            let n = wholeIn(r.rows[i].1, ix.column) ?? return false
+            if i == 0 {
+                least = n
+            } else if n <= greatest {
+                return false
+            }
+            greatest = n
+        }
+        return ix.prefix(Datum.I(least)).compare(if back { r.reached } else { low }) >= 0 and ix.prefix(Datum.I(greatest)).compare(if back { high } else { r.reached }) < 0
+    }
+
+    // Whether the rows of `tbl` never expire: an entry of its indexes is
+    // there exactly when its row is.
+    fun isSteady(t: any StoreTxn, name: String, tbl: Table): Result<Bool, SqlError> {
+        let at = t.kvCatalog()?.at
+        let kept = steady[name]
+        if kept != null and at != null and kept.0 == at {
+            return Ok(kept.1)
+        }
+        let never = not lift(tbl.mayExpire(t))?
+        if at != null {
+            steady[name] = (at, never)
+        }
+        return Ok(never)
+    }
+}
+
+// The column the first condition of `filter` is about.
+fun firstColumn(filter: Expr, tbl: Table, alias: String): Int? = match filter {
+    Expr.Op("and", args) -> firstColumn(args[0], tbl, alias)
+    Expr.Op(_, args)     -> columnOf(args[0], tbl, alias)
+    else                 -> null
+}
+
+// The column and the value of `column = value`, where the value names no
+// column.
+internal fun givenTo(e: Expr, tbl: Table, alias: String): (Int, Expr)? {
+    let args = match e {
+        Expr.Op("=", a) -> a
+        else            -> return null
+    }
+    let left = columnOf(args[0], tbl, alias)
+    if left != null {
+        return if isReckoned(args[1]) { (left, args[1]) } else { null }
+    }
+    let right = columnOf(args[1], tbl, alias) ?? return null
+    return if isReckoned(args[0]) { (right, args[0]) } else { null }
+}
+
+// The bounds of `filter` on `column`, null when it asks for anything else.
+fun boundsOf(filter: Expr, tbl: Table, column: Int, alias: String): List<Bound>? {
+    var conjuncts = List<Expr>()
+    flatten(filter, &conjuncts)
+    var out = List<Bound>()
+    for c in conjuncts {
+        let (op, args) = match c {
+            Expr.Op(o, a) -> (o, a)
+            else          -> return null
+        }
+        let three = op == "between"
+        if args.count != (if three { 3 } else { 2 }) or not (three or op == "=" or op == "<" or op == "<=" or op == ">" or op == ">=") or columnOf(args[0], tbl, alias) != column or not isReckoned(args[1]) or three and not isReckoned(args[2]) {
+            return null
+        }
+        out.add(Bound(op, args[1], if three { args[2] } else { null }))
+    }
+    return out
+}
+
+// The least and the greatest whole number that `bounds` let pass, null when
+// one of them is another value.
+fun wholeSpan(bounds: List<Bound>, params: List<Datum>): (Int, Int)? {
+    let greatest = 9223372036854775807
+    var low = LEAST
+    var high = greatest
+    for b in bounds {
+        let n = wholeNow(b.low, params) ?? return null
+        match b.op {
+            "=" -> {
+                low = max(low, n)
+                high = min(high, n)
+            }
+            ">=" -> { low = max(low, n) }
+            "<=" -> { high = min(high, n) }
+            ">" -> {
+                if n == greatest {
+                    return null
+                }
+                low = max(low, n + 1)
+            }
+            "<" -> {
+                if n == LEAST {
+                    return null
+                }
+                high = min(high, n - 1)
+            }
+            else -> {
+                low = max(low, n)
+                high = min(high, wholeNow(b.high ?? return null, params) ?? return null)
+            }
+        }
+    }
+    return (low, high)
+}
+
+// Whether `e` is a value or a sum of values, the same for every row.
+internal fun isReckoned(e: Expr): Bool = match e {
+    Expr.Lit(_) | Expr.Param(_) -> true
+    Expr.Op(op, args)           -> (op == "+" or op == "-" or op == "*" or op == "/" or op == "%" or op == "neg") and args.all({ isReckoned(it) })
+    else                        -> false
+}
+
+// The value of such an expression, null when it has none or fails.
+internal fun givenNow(e: Expr, params: List<Datum>): Datum? = match e {
+    Expr.Op(_, _) -> {
+        let n = small(e, params)
+        if n != null {
+            Datum.I(n)
+        } else {
+            match eval(e, [], Scope([]), params) {
+                Ok(v)  -> if v.isNull { null } else { v }
+                Err(_) -> null
+            }
+        }
+    }
+    else          -> constant(e, params)
+}
+
+// What sums and products of small whole numbers give, reckoned here; null
+// for all others, among them those that could overflow.
+fun small(e: Expr, params: List<Datum>): Int? {
+    match e {
+        Expr.Op(op, args) -> {
+            if args.count != 2 {
+                return null
+            }
+            let a = small(args[0], params) ?? return null
+            let b = small(args[1], params) ?? return null
+            if a < 0 or b < 0 or a >= 1 << 31 or b >= 1 << 31 {
+                return null
+            }
+            if op == "+" {
+                return a + b
+            }
+            if op == "*" {
+                return a * b
+            }
+            return if op == "%" and b > 0 { a % b } else { null }
+        }
+        else              -> return match constant(e, params) {
+            Datum.I(n) -> n
+            else       -> null
+        }
+    }
+}
+
+fun wholeNow(e: Expr, params: List<Datum>): Int? = match givenNow(e, params) {
+    Datum.I(n) -> n
+    else       -> null
+}

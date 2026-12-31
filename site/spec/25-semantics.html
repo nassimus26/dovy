@@ -125,6 +125,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
 <li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
@@ -243,8 +244,8 @@
 <p>Any other local may be released at its last use instead of at the end of its scope, so a program cannot rely on when a plain local's object is closed or freed; binding it with <code>use</code> fixes that point.</p>
 </details></li>
 <li><strong>Temporaries</strong> of a statement, such as a call's result or the reference a call holds on its receiver, are released by the end of the statement, in reverse order of creation.<details class="more"><summary>Read more</summary>
-<p>Those of a condition (<code>if</code>, <code>while</code>, a guard, the left side of <code>and</code> and <code>or</code>) and of a loop's bounds or list are released before the branch or the body starts, and those of the value of a <code>match</code>, <code>??</code> or <code>?.</code> before an arm or right side that may change them; the value itself is kept for as long as it is used.</p>
-<p>So in <code>if has(k) { list.remove(k) }</code> the test holds nothing by the time <code>remove</code> runs, and a collection with one holder is changed in place (<a href="10-memory.html#103-copies">10.3</a>).</p>
+<p>Those of a condition (<code>if</code>, <code>while</code>, a guard, the left side of <code>and</code> and <code>or</code>) and of a loop's bounds or list are released before the branch or the body starts, and those of the value of a <code>match</code>, <code>??</code> or <code>?.</code> before an arm or right side that may change them, and those of an argument before a call that changes its receiver or an <code>inout</code> argument; the value itself is kept for as long as it is used, and an object whose <code>close()</code> runs stays until the end of the statement when it was made in an argument.</p>
+<p>So in <code>if has(k) { list.remove(k) }</code> the test holds nothing by the time <code>remove</code> runs, and a collection with one holder is changed in place (<a href="10-memory.html#103-copies">10.3</a>), as it is in <code>list[find(k)] = v</code>.</p>
 </details></li>
 <li><strong>Top-level and static <code>lazy let</code></strong> are initialized on first use, once, safely from any fiber; a plain top-level <code>let</code> does not exist (<a href="03-bindings-and-functions.html#32-constants-and-top-level-bindings">3.2</a>).<details class="more"><summary>Read more</summary>
 <p>A failed initialization fails that use and every later one, with the same message. If initializing one requires itself, directly or through others, the program fails with the cycle in the message. The compiler reports a cycle it can see as an error.</p>

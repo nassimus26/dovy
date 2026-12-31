@@ -1,0 +1,3 @@
+failure: index out of range
+  at smallest  simd_loops_bounds.dovy:26
+  at main      simd_loops_bounds.dovy:96

@@ -72,13 +72,22 @@ show name | all | transaction isolation level
 copy t [(c, ...)] from stdin [with (format text | csv, delimiter 'c', null 's', header)]
 ```
 
-`from` and `join` also take a table function: `from vector_search('v', '[1, 0]', 5) v`. The functions are listed in [Data models](data-models.md#mixing-models-in-sql); those of job queues, `queue_add`, `queue_claim` and the others, in [Background jobs](jobs.md#from-sql). `counter_add`, `counter_get` and `counters` are in [Counters](queues-expiry-counters.md#counters). `alter table t set node_group = 'g'` keeps a table on a group of a cluster's nodes ([On nodes of their own](queues-expiry-counters.md#on-nodes-of-their-own)).
+`from` and `join` also take a table function: `from vector_search('v', '[1, 0]', 5) v`. The functions are listed in [Data models](data-models.md#mixing-models-in-sql); those of job queues, `queue_add`, `queue_claim` and the others, in [Background jobs](../../packages/flow/docs/jobs.md#from-sql). `counter_add`, `counter_get` and `counters` are in [Counters](queues-expiry-counters.md#counters). `alter table t set node_group = 'g'` keeps a table on a group of a cluster's nodes ([On nodes of their own](queues-expiry-counters.md#on-nodes-of-their-own)).
 
 Outside `begin ... commit`, each statement (over the wire, each `Sync`) runs in its own transaction.
 
-A filter that sets every column of a primary key or unique constraint equal to a value reads that one row through the key, whatever else the filter holds; a filter on a column with an index reads through the index; any other filter scans the table.
+A filter that sets every column of a primary key or unique constraint equal to a value reads that one row through the key, whatever else the filter holds; a filter `column = value` on a column with an index reads through the index. The rest reads these parts of a table, and else all of it:
+
+- **A span of a whole number primary key or unique column** (`id between a and b`, `id > a`, `id in (...)`) reads the rows of the span through the key when it holds at most about 4,000 rows (10,000 for a `count(*)`), else all rows at once, which is then quicker.
+- **`order by id limit n`** on such a key, also `desc` and with a filter, reads from that end until it has its rows. A page is best asked for with `where id > last order by id limit n`, not with `offset`, which reads the rows it skips.
+- **A span of an indexed column** (integer or text) reads through the index when it holds at most about 4,000 rows, else all rows at once, which is then quicker.
+- **A join** reads its first table by the conditions on that table, and the rows of the next through its key or index when few values are asked for.
+
+What a condition can compute without a row (`2 * 3`, `lower('A')`, `now()`) is computed once, before the first row.
 
 `expire_after` and `expire_at` make the rows of a table expire: see [Queues, expiry and counters](queues-expiry-counters.md#rows-that-expire).
+
+A role may do what it was granted, and `42501` answers the rest: the rights, and the views `dovy_roles` and `dovy_grants`, are in [Users and their rights](user-rights.md).
 
 A role may do what it was granted, and `42501` answers the rest: the rights, and the views `dovy_roles` and `dovy_grants`, are in [Users and their rights](user-rights.md).
 
@@ -86,7 +95,9 @@ A role may do what it was granted, and `42501` answers the rest: the rights, and
 
 `truncate` removes every row of its tables in the statement's transaction (it is a `delete` without a filter, so it rolls back with the transaction). `vacuum` merges the segments of full-text indexes; `analyze` and `checkpoint` are accepted and do nothing: compaction and statistics run by themselves. Storage parameters PostgreSQL tunes its heap with (`fillfactor`, `autovacuum_enabled`, ...) are accepted and ignored.
 
-`set default_transaction_isolation` (or `set session characteristics`) sets the level of the session's later transactions; `set transaction isolation level` changes the open block's level until its first query (25001 after). `set lock_timeout = '5s'` (or a number of milliseconds; 0, the default, is no limit) ends a statement that waits longer for a lock, with 55P03. Other parameters (`application_name`, `extra_float_digits`, `search_path`, ...) are kept for `show` and change nothing else. `show` also answers `server_version`, `server_encoding`, `client_encoding`, `standard_conforming_strings`, `datestyle`, `timezone` and `integer_datetimes`, as PostgreSQL 16 does; an unknown name is 42704.
+`set default_transaction_isolation` (or `set session characteristics`) sets the level of the session's later transactions; `set transaction isolation level` changes the open block's level until its first query (25001 after). `set lock_timeout = '5s'` (or a number of milliseconds; 0, the default, is no limit) ends a statement that waits longer for a lock, with 55P03. `set idle_in_transaction_session_timeout = '30s'` (0, the default, is no limit) closes a connection that leaves its transaction open that long without a statement, and rolls it back: a client whose machine is cut off then gives its locks back. `set synchronous_commit = off` makes the session's commits answer before they are on disk: a crash may lose those of the last 200 ms, never part of one (on a cluster it changes nothing). Other parameters (`application_name`, `extra_float_digits`, `search_path`, ...) are kept for `show` and change nothing else. `show` also answers `server_version`, `server_encoding`, `client_encoding`, `standard_conforming_strings`, `datestyle`, `timezone` and `integer_datetimes`, as PostgreSQL 16 does; an unknown name is 42704.
+
+`deallocate name` and `deallocate all` drop statements that the connection prepared (26000 for a name it does not have), and `discard all`, which poolers send, makes the connection as new: its prepared statements, parameters, role, channels and last sequence values are forgotten. It is refused in a transaction (25001).
 
 `copy ... from stdin` takes the rows the client sends after it (the wire protocol's CopyData), in PostgreSQL's text format (tab-separated, `\N` for null, backslash escapes) or CSV (`"` quoting, an empty unquoted field is null), and inserts them in the statement's transaction: a bad row or a duplicate key loads none of them. `copy ... to` and binary copies are not supported yet. `pgbench -i` loads its tables this way.
 
@@ -104,7 +115,7 @@ Unlike `add column`, both write every row again, in the statement's transaction 
 
 `serial`, `bigserial` and `smallserial` are integer columns whose default is `nextval` of a sequence `<table>_<column>_seq` that the table owns and drops. An identity column `generated always` refuses a value given by `insert` or `update` (428C9).
 
-`nextval('s')`, `currval('s')` (the last value this session took, 55000 before any) and `setval('s', n)` work in `values`, defaults, `set` and a `select` without `from`. A sequence's value belongs to the transaction that took it: unlike PostgreSQL, a rolled-back `nextval` gives its value again, and two transactions taking values wait for each other.
+`nextval('s')`, `currval('s')` (the last value this session took, 55000 before any) and `setval('s', n)` work in `values`, defaults, `set` and a `select` without `from`. As in PostgreSQL, a value is given for good: a rolled-back `nextval` leaves a gap, and two transactions taking values do not wait for each other. A server takes values in blocks, 32 or more at a time: one that is killed leaves a gap of at most what it had taken, one that is closed leaves none. In a [cluster](clusters.md) each node has its own block, so every value is given once, but rows inserted on two nodes are not numbered in the order they came. `setval` counts for the others from its commit on.
 
 A view runs its query each time it is read and can be joined, filtered and read by other views. A materialized view keeps the rows its query gave when it was created or last refreshed; `refresh materialized view` replaces them in one transaction. A table or view that a view reads, or a table another table's foreign key points at, cannot be dropped (2BP01).
 
@@ -126,7 +137,7 @@ Not yet: deferrable unique constraints, `drop column ... cascade`, changing a co
 
 | SQL | Dovy-DB |
 |---|---|
-| `int`, `integer`, `bigint` | 64-bit integer |
+| `smallint`, `int`, `integer`, `bigint` | 64-bit integer, whichever name is used: a `smallint` column holds larger numbers than in PostgreSQL, and clients see a `bigint` |
 | `serial`, `bigserial` | 64-bit integer with a sequence default |
 | `float`, `real`, `double precision` | 64-bit float |
 | `text`, `varchar` | text (UTF-8) |

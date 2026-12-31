@@ -1439,3 +1439,43 @@ test "a range's local keys take its own bounds, not those of the ranges whose id
     assert not inside(baseKey(135754741))
     assert not inside(boundsKey(10))
 }
+
+test "many keys are read in one trip a range, and the commit checks each" {
+    let r = ring("getall")
+    let a = r.dbs[0]
+    let names = ["a1", "h1", "h2", "h3", "p1", "p2", "z1"]
+    a.transact { t ->
+        for n in names {
+            t.put(ck(n), "v-$n".bytes())
+        }
+        Ok(Unit)
+    }.must()
+    for db in r.dbs {
+        let t = db.begin()
+        t.put(ck("h2"), "mine".bytes())
+        t.delete(ck("p2"))
+        let asked = ["z1", "h1", "h2", "h9", "p2", "p1", "h3", "a1", "h1", "p9"]
+        let got = t.kvGetAll(asked.map({ ck(it) })).must()
+        assert got.map({ if it == null { "-" } else { it.decodeUtf8() ?? "?" } }) == ["v-z1", "v-h1", "mine", "-", "-", "v-p1", "v-h3", "v-a1", "v-h1", "-"]
+        t.rollback()
+        assert db.begin().kvGetAll([]).must().isEmpty
+    }
+    // Read by one, written by another: the first can't commit, whether the
+    // key had a value or not.
+    for changed in ["h3", "h9"] {
+        let t = a.begin()
+        _ = t.kvGetAll([ck("h1"), ck("h3"), ck("h9"), ck("p1")]).must()
+        t.put(ck("a1"), "late".bytes())
+        r.dbs[1].transact { u ->
+            u.put(ck(changed), "new".bytes())
+            Ok(Unit)
+        }.must()
+        assert t.commit().err()?.kind == DbErrorKind.Conflict
+    }
+    // One that nobody touched commits.
+    let t = a.begin()
+    _ = t.kvGetAll([ck("h1"), ck("h3"), ck("p1")]).must()
+    t.put(ck("a1"), "in time".bytes())
+    assert t.commit().ok() != null
+    stop(r)
+}

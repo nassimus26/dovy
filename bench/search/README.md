@@ -33,7 +33,14 @@ xychart-beta horizontal
     bar [3.38, 2.18, 6.4, 22.25]
 ```
 
+## Loading since then
+
+The table is of 24 December. Dovy-DB 0.5.7, on another machine (4 cores of a cloud server, 2 for each side, PostgreSQL tuned), loads the same posts at 8,023 a second with the `gin` index, 0.5.6 at 2,060 and PostgreSQL at 5,912. [Every number, also where PostgreSQL leads](../results/2026-12-30-dovy-db-0.5.7-vs-postgres-linux-x64.md).
+
 ## Where Dovy-DB loses
+
+As measured on 24 December:
+
 
 - **Loading**: Elasticsearch loads 5 times faster than the `search` index, and PostgreSQL 5 times faster than Dovy-DB's `gin`. Dovy-DB's loading also suffers the most from a busy machine: from 12 to 30 s for `search` and 19 to 35 s for `gin` over the three runs, against 4.5 to 6.6 s for PostgreSQL.
 - **Updates one at a time**: PostgreSQL does 4 times more a second here, and did 15 times more on a quieter machine.

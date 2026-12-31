@@ -1,0 +1,148 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The sales of each day, added up shop by shop; a bonus for the shops that
+// someone approves; and a look at the stock every quarter of an hour. The
+// pages that show the runs, and where more flows are made, are on
+// http://127.0.0.1:8080. `dovy run` starts it, Ctrl-C ends it; what it did
+// is kept in `data`, and what the flows made in the pages write in `reports`.
+
+import dovydb
+import dovydb_migrate.{EmbeddedDriver}
+import dovydb_sql.{Session}
+import dovyflow.{Flow, Flows, When}
+import dovyflow_studio.{Field, Store, Studio, studioOf, studioPages, task}
+import http.{Server}
+import math.{Random}
+import os
+import security.{Rule, Security}
+import sql
+import time.{Instant}
+
+value Closed(pub message: String) : Error
+
+@Derive(Json)
+value Sales(shop: String, amount: Int)
+
+fun sales(): Flow {
+    let flow = Flow(
+        "sales",
+        cron = "0 3 * * *",
+        zone = "Europe/Paris",
+        from = Instant.now() - 10d,
+        catchUp = true,
+        runsAtOnce = 2,
+    )
+    let shops = flow.step("shops") { _ -> Ok(["Paris", "Lyon", "Lille", "Nantes"]) }
+    let each = flow.each<String, Sales>("sales", shops, most = 2, attempts = 2) { run, shop ->
+        sleep(1ms * Random().between(200, 900))
+        run.log("$shop: the sales of ${run.since.iso().take(10)}")
+        if Random().below(12) == 0 { Err(Closed("$shop does not answer")) } else { Ok(
+            Sales(shop, Random().between(100, 900)),
+        ) }
+    }
+    let total =
+        flow.step("total", after = [each]) { run -> Ok(run.result(each).map({ it.amount }).sum()) }
+    let bonus = flow.step(
+        "bonus",
+        after = [total],
+        onlyIf = { run -> Ok(run.result(total) > 2000) },
+    ) { _ -> Ok("a good day") }
+    flow.step("report", after = [total, bonus], whenever = When.NoneFailed) { run ->
+        Ok("${run.result(total)} euros${if run.find(bonus) == null { "" } else { ", a good day" }}")
+    }
+    flow.step("alert", after = [each, total], whenever = When.AnyFailed) { run ->
+        run.log("the sales of ${run.since.iso().take(10)} are not complete")
+        Ok(true)
+    }
+    return flow
+}
+
+// Starts after each run of `sales` that succeeded, and waits for a yes.
+fun bonuses(): Flow {
+    let flow = Flow("bonuses", runsAtOnce = 20)
+    flow.onRunOf("sales")
+    let amount = flow.step("amount") { _ -> Ok(Random().between(50, 200)) }
+    let ok = flow.approval("ok", after = [amount], within = 24h) { run -> Ok(
+        "Give each shop ${run.result(amount)} euros?",
+    ) }
+    flow.step("pay", after = [amount, ok]) { run ->
+        run.log("agreed by ${run.result(ok).by}")
+        Ok("${run.result(amount)} euros to each shop")
+    }
+    return flow
+}
+
+// Every quarter of an hour. The supplier is slow at times, and says no.
+fun stock(): Flow {
+    let flow =
+        Flow("stock", every = 15min, from = Instant.now() - 6h, catchUp = true, runsAtOnce = 3)
+    let shelves = flow.step("shelves") { _ ->
+        sleep(1ms * Random().between(50, 400))
+        Ok(Random().between(0, 40))
+    }
+    let prices = flow.step("prices") { _ ->
+        sleep(1ms * Random().between(100, 700))
+        Ok(Random().between(3, 9))
+    }
+    flow.step<String>(
+        "order",
+        after = [shelves, prices],
+        attempts = 2,
+        onlyIf = { run -> Ok(run.result(shelves) < 25) },
+    ) { run ->
+        sleep(1ms * Random().between(100, 900))
+        if Random().below(3) == 0 { Err(Closed("the supplier does not answer")) } else { Ok(
+            "${40 - run.result(shelves)} boxes at ${run.result(prices)} euros",
+        ) }
+    }
+    return flow
+}
+
+// What the flows made in the pages may use: the table `totals`, and two
+// functions of this program.
+fun studio(reports: dovydb.Database): Studio = studioOf(
+    databases = [Store("reports") { Ok(on(reports)) }],
+    tasks = [
+        task("sales_of", [Field("shop")]) { _, form ->
+            Ok(Sales(form["shop"] ?? "", Random().between(100, 900)))
+        },
+        task("tell", [Field("text", kind = "long")]) { run, form ->
+            run.log(form["text"] ?? "")
+            Ok(true)
+        },
+    ],
+)
+
+fun main(): Result<Unit> {
+    let kept = dovydb.Database.open("data")?
+    let reports = dovydb.Database.open("reports")?
+    on(reports).execute(
+        "create table if not exists totals (day text not null, amount bigint not null)",
+    )?
+    let studio = studio(reports)
+    // Only this machine reaches these pages, so all may do everything.
+    let all = Rule.public()
+    let pages = studioPages(studio, look = all, change = all, draw = all, write = all) {
+        flowsIn(kept, studio)
+    }
+    let server = async { Server(
+        host = "127.0.0.1",
+        port = 8080,
+    ).serveUntilShutdown(Security([]).protect(pages)) }
+    let flows = flowsIn(kept, studio)
+    let control = flows.control
+    async {
+        os.awaitShutdown()
+        control.stop()
+    }
+    print("http://127.0.0.1:8080")
+    flows.run()
+    (await server)?
+    return Ok(Unit)
+}
+
+fun on(db: dovydb.Database): sql.Database = sql.Database(EmbeddedDriver(Session(db)))
+
+fun flowsIn(kept: dovydb.Database, studio: Studio): Flows =
+    Flows(on(kept), [sales(), bonuses(), stock()], maker = studio.maker())

@@ -1019,7 +1019,8 @@ fun seenIn(f: Function, owners: Set<Int>): SeenLocals {
     return seen
 }
 
-internal fun operandsOf(rv: Rvalue): List<Operand> = match rv {
+// What a computation reads.
+pub fun operandsOf(rv: Rvalue): List<Operand> = match rv {
     Rvalue.Use(o)             -> [o]
     Rvalue.Splat(o)           -> [o]
     Rvalue.Un(_, _, o, _)     -> [o]

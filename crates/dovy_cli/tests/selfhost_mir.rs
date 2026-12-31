@@ -171,6 +171,11 @@ fn the_dovy_compiler_moves_references_as_the_rust_compiler_does() {
         if !want.status.success() {
             continue;
         }
+        // The order of two locks of `locked` is settled with marks that the
+        // text of a program doesn't hold: selfhost_llvm compares it.
+        if String::from_utf8_lossy(&want.stdout).contains("dovy_rt_monitor_enter_order") {
+            continue;
+        }
         let raw = lowered(true);
         assert!(raw.status.success(), "dovy mir-text, unoptimized, failed on {}", program.display());
         std::fs::write(&text, &raw.stdout).unwrap();

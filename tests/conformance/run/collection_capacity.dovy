@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `withCapacity` and `reserve` of the collections (chapter 28.3): the same
+// contents and order as without them, whatever the keys, the room asked for
+// and what was there and removed before.
+
+fun fill<K: Hash>(keys: List<K>, room: Int, name: String) {
+    var plain: Map<K, Int> = [:]
+    var ready = Map<K, Int>.withCapacity(room)
+    var seen = Set<K>.withCapacity(room)
+    for i in 0..<keys.count {
+        plain[keys[i]] = i
+        ready[keys[i]] = i
+        _ = seen.add(keys[i])
+        if i % 5 == 4 {
+            _ = plain.remove(keys[i - 2])
+            _ = ready.remove(keys[i - 2])
+            _ = seen.remove(keys[i - 2])
+        }
+        if i % 37 == 0 {
+            ready.reserve(room)
+            seen.reserve(room)
+        }
+    }
+    require(ready == plain, "$name with room for $room")
+    require(ready.keys == plain.keys and ready.values == plain.values, "the order of $name")
+    require(seen.toList() == plain.keys, "the set of $name")
+    for k in keys {
+        require(ready[k] == plain[k], "a key of $name")
+    }
+}
+
+fun main() {
+    for room in [-1, 0, 1, 5, 6, 7, 12, 100, 1000] {
+        fill(List.generate(200) { it }, room, "ordered numbers")
+        fill(List.generate(200) { it * 7919 % 1009 }, room, "numbers")
+        fill(List.generate(200) { 199 - it }, room, "numbers down")
+        fill(List.generate(200) { "key ${it % 150}" }, room, "texts")
+        fill(List.generate(200) { (it % 13, it % 11) }, room, "pairs")
+    }
+
+    // A map whose keys are 0, 1, 2 and on, given room, and one key more.
+    var ordered: Map<Int, String> = [:]
+    for i in 0..<10 {
+        ordered[i] = "$i"
+    }
+    ordered.reserve(50)
+    ordered[10] = "10"
+    ordered[-3] = "minus three"
+    print(ordered)
+
+    var list = List<Int>.withCapacity(3)
+    require(list.isEmpty, "a new list")
+    for i in 0..<5 {
+        list.add(i)
+    }
+    let other = list
+    list.reserve(10)
+    list.add(5)
+    print("$list $other")
+}

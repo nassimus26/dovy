@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// k-nucleotide in Blood at its best: a base in a byte, and the standard Map
+// made large enough from the start: there are no more k-mers than places in
+// the sequence, nor than 4^k.
+
+namespace bench
+
+const TARGET: [i64; 18] = [2, 2, 3, 0, 3, 3, 3, 3, 0, 0, 3, 3, 3, 0, 3, 0, 2, 3]
+const LENGTHS: [u64; 7] = [1, 2, 3, 4, 6, 12, 18]
+
+priv fn count(seq: [u8], k: u64) -> Map<i64, i64> {
+    let most: u64 = 1
+    let counts: Map<i64, i64> = Map.with_capacity(std.num.min(seq.len(), most << (2 * k)))
+    let one: i64 = 1
+    let mask = (one << (2 * k).to_i64()) - 1
+    let key: i64 = 0
+    for i in 0..seq.len() {
+        key = ((key << 2) | seq[i].to_i64()) & mask
+        if i + 1 >= k {
+            counts.update_or_insert(key, { => 1 }, { mut n => n += 1 })
+        }
+    }
+    counts
+}
+
+priv fn size_arg() -> i64 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() > 0 { std.num.parse_i64(args[0]) ?? 1000 } else { 1000 }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let size = size_arg()
+    let seq: Vec<u8> = Vec.with_capacity(size.to_u64())
+    let x: i64 = 1
+    for _ in 0..size {
+        x = x * 48271 % 2147483647
+        seq.push((x / 8 % 4).to_u8())
+    }
+    for k in LENGTHS {
+        let counts = count(seq, k)
+        let best: i64 = 0
+        for n in counts.values_view() { best = std.num.max(best, n) }
+        let key: i64 = 0
+        for c in TARGET[..k] { key = (key << 2) | c }
+        std.sys.Stdio.write_out("$k ${counts.len()} $best ${counts.lookup(key) ?? 0}\n")?
+    }
+}

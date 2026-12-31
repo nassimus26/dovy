@@ -143,28 +143,26 @@ pub value Deque<T>(front: List<T> = [], back: List<T> = []) : Growable<T>, Doubl
     pub fun show(): String = toList().show()
 
     // Splits the elements in half between the two lists, so that the end
-    // that ran out has elements again: the larger half when `toFront`,
-    // when `front` is the empty one.
+    // that ran out has elements again, the larger half: `front` when
+    // `toFront`, which is then empty and `back` holds them all.
     mut fun rebalance(toFront: Bool) {
-        let all = toList()
-        let n = all.count
-        let split = if toFront { (n + 1) / 2 } else { n / 2 }
-        var f: List<T> = []
-        var b: List<T> = []
-        f.reserve(split)
-        b.reserve(n - split)
-        var i = split - 1
+        let all = if toFront { back } else { front }
+        let half = (all.count + 1) / 2
+        var turned: List<T> = []
+        turned.reserve(half)
+        var i = half - 1
         while i >= 0 {
-            f.add(all[i])
+            turned.add(all[i])
             i -= 1
         }
-        i = split
-        while i < n {
-            b.add(all[i])
-            i += 1
+        let rest = all.slice(half)
+        if toFront {
+            front = turned
+            back = rest
+        } else {
+            front = rest
+            back = turned
         }
-        front = f
-        back = b
     }
 }
 

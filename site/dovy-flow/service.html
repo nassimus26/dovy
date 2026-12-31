@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>From one program to several machines · Dovy-Flow documentation</title>
+<meta name="description" content="The same flows run in two setups. Start with the first, and change to the second without touching the flows.">
+<link rel="canonical" href="https://dovy.cc/dovy-flow/service.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-flow/service.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Flow documentation, From one program to several machines">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="From one program to several machines · Dovy-Flow documentation">
+<meta property="og:description" content="The same flows run in two setups. Start with the first, and change to the second without touching the flows.">
+<meta property="og:url" content="https://dovy.cc/dovy-flow/service.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "From one program to several machines",
+  "description": "The same flows run in two setups. Start with the first, and change to the second without touching the flows.",
+  "url": "https://dovy.cc/dovy-flow/service.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-Flow", "url": "https://dovy.cc/dovy-flow/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Flow documentation", "item": "https://dovy.cc/dovy-flow/index.html"}, {"@type": "ListItem", "position": 3, "name": "From one program to several machines", "item": "https://dovy.cc/dovy-flow/service.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-Flow documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-Flow</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="flows.html">Flows</a></li>
+<li><a href="service.html" aria-current="page">From one program to several machines</a></li>
+<li><a href="web.html">Web pages</a></li>
+<li><a href="studio.html">Make flows in the browser</a></li>
+<li><a href="jobs.html">Jobs</a></li>
+<li><a href="on-dovy-cache.html">Jobs on Dovy-Cache</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-flow.html">Dovy-Flow</a> / <a href="index.html">Documentation</a></p>
+<h1>From one program to several machines</h1>
+<p class="hero-lead">The same flows run in two setups. Start with the first, and change to the second without touching the flows.</p>
+</header>
+<div class="table"><table>
+<tr><th></th><th>Inside your program</th><th>A service of its own</th></tr>
+<tr><td><strong>For</strong></td><td>One program on one machine, and trying things</td><td>A company: no single machine may stop the work</td></tr>
+<tr><td><strong>What runs the flows</strong></td><td>A fiber of your program</td><td>The same small program on two machines or more</td></tr>
+<tr><td><strong>Where their state is</strong></td><td>A SQLite file</td><td>A database that keeps running without one of its machines</td></tr>
+<tr><td><strong>When a machine stops</strong></td><td>The work waits, and goes on when the program starts again</td><td>The others go on with it</td></tr>
+</table></div>
+<p>The example <a href="https://github.com/nassimus26/dovy/blob/main/db/examples/flow-service/service/src/main.dovy"><code>db/examples/flow-service</code></a> has both, in three small packages: the flows, a shop that uses them, and the service.</p>
+<h2 id="inside-your-program">Inside your program</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let control = FlowControl()
+async {
+    os.awaitShutdown()
+    control.stop()
+}
+async { Flows(database().orFail("the database"), flows(), control = control).run() }</code></pre></div>
+<p>Nothing more has to be installed. When the program stops, or its machine does, nothing is lost: a step that was cut runs again from its start, those that had ended do not. A schedule whose date passed meanwhile runs once for the last date, or for each one with <code>catchUp = true</code>.</p>
+<h2 id="a-service-of-its-own">A service of its own</h2>
+<p>Put the flows and the functions they call in a package that your application and the service both use. The service runs them; the application only asks for runs:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">Flows(database()?, flows()).start(ordered(), order, key = "${order.id}")?</code></pre></div>
+<p>So a step is still a function of your application, compiled into the service too. When you change it, deploy the service again, one machine after the other. The key makes a request that is sent twice start one run.</p>
+<p>Start the service on each machine, with the same database:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">DATABASE='postgres://flow@db1:5432,db2:5432,db3:5432/flow' PASSWORD=... ./flow-service</code></pre></div>
+<p><strong>No instance leads the others.</strong> Each starts scheduled runs, takes steps and serves the pages. A date starts one run and a step belongs to one instance, since they agree in the database.</p>
+<h3 id="when-something-stops">When something stops</h3>
+<div class="table"><table>
+<tr><th>What stops</th><th>What happens</th></tr>
+<tr><td>An instance, killed or cut off from the network</td><td>Another runs its steps again from their start, about 5 seconds later. What waited goes on at once</td></tr>
+<tr><td>An instance you stop</td><td>It takes no more steps, lets its own end for as long as <code>run(grace = 8s)</code> says, and hands over what is left at once</td></tr>
+<tr><td>A machine of the database</td><td>The instances connect to one that is left, and go on</td></tr>
+<tr><td>The whole database</td><td>Everything waits, and goes on when it is back</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<p>A step can so run twice. What it writes in the flows' database is still <a href="flows.html#do-something-exactly-once">written once</a>; give other services <code>run.run</code> and <code>run.step</code> as a key.</p>
+<p>An instance says every 2 seconds or so that it lives. One that has said nothing for <code>lease</code>, 5 seconds unless <code>Flows(lease = ...)</code> says otherwise, has lost its steps to the others.</p>
+<ul>
+<li><strong>The database is away for longer than that:</strong> nobody could say anything, so once it is back, each instance keeps its steps.</li>
+<li><strong>An instance stands still for longer than that,</strong> or only it is cut off: its steps start elsewhere, and what it still writes for them is refused.</li>
+<li><strong>A step may take hours:</strong> <code>lease</code> has nothing to do with how long it runs. <code>limit</code> stops one that takes too long.</li>
+</ul>
+</details>
+<h3 id="the-database">The database</h3>
+<div class="table"><table>
+<tr><th>Database</th><th>For several machines</th></tr>
+<tr><td>Dovy-DB</td><td>A <a href="../dovy-db/clusters.html">cluster</a> of three nodes</td></tr>
+<tr><td>PostgreSQL, MySQL</td><td>A primary and a standby that takes over. A commit must wait for the standby (<code>synchronous_standby_names</code> in PostgreSQL), else the last ones are lost with the primary</td></tr>
+<tr><td>SQLite</td><td>One machine only</td></tr>
+</table></div>
+<p>Name every server in the address, separated by commas: each connection goes to one that answers. For a primary with a standby, add <code>target_session_attrs=read-write</code>, which passes over the server that only reads.</p>
+<p>The instances only follow such a switch. For PostgreSQL and MySQL, a tool of your own or your cloud provider decides it; a Dovy-DB cluster does it by itself.</p>
+<p><a href="status.html">How this is tested</a>: instances killed, databases losing a machine, networks cut.</p>
+<h3 id="the-pages">The pages</h3>
+<p>Put a load balancer before the instances. The example answers <code>/health</code> with 200 as long as it reaches the database.</p>
+<p><code>sessionsIn { database() }</code> keeps who is signed in with the flows, so people stay signed in whichever instance answers:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let kept = sessionsIn { database() }
+let sessions = Sessions(kept)
+let door = PasswordSignIn(accountOf, kept)</code></pre></div>
+<h2 id="move-to-another-database">Move to another database</h2>
+<p><code>copyFlows(from, to)</code> copies the flows made in the pages, every run with its history, and where each schedule stands. Stop the programs that serve the flows, copy, and start them with the new address. Runs that were under way go on.</p>
+<h2 id="licence">Licence</h2>
+<p>This documentation is licensed under <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">CC BY-NC-ND 4.0</a>, like Dovy's specification and documentation.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="flows.html"><small>Previous</small>Flows</a><a class="next" href="web.html"><small>Next</small>Web pages</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#inside-your-program">Inside your program</a></li>
+<li><a href="#a-service-of-its-own">A service of its own</a></li>
+<li><a href="#move-to-another-database">Move to another database</a></li>
+<li><a href="#licence">Licence</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

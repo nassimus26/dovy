@@ -1,0 +1,85 @@
+error: `?` returns the error, a `Small`, and this lambda's errors are `Big`
+  --> try_learned_result.dovy:47:16
+   |
+47 |         made = topic("a")?
+   |                ^^^^^^^^^^^
+   |
+help: handle the error with `match`, or make the error types the same
+error: `?` returns the error, a `Small`, and this lambda's errors are `Big`
+  --> try_learned_result.dovy:51:16
+   |
+51 |         seen = topic("a")?
+   |                ^^^^^^^^^^^
+   |
+help: handle the error with `match`, or make the error types the same
+error: `?` returns the error, a `Small`, and this lambda's errors are `Big`
+  --> try_learned_result.dovy:55:15
+   |
+55 |         pet = dog("a")?
+   |               ^^^^^^^^^
+   |
+help: handle the error with `match`, or make the error types the same
+error: `?` returns the error, a `Small`, and this lambda's errors are `Big`
+  --> try_learned_result.dovy:59:15
+   |
+59 |         all = topic("a")?
+   |               ^^^^^^^^^^^
+   |
+help: handle the error with `match`, or make the error types the same
+error: `?` returns null, and this lambda returns an `Int`
+  --> try_learned_result.dovy:63:16
+   |
+63 |         kept = name?
+   |                ^^^^^
+   |
+help: give a default with `??`, or write the type of the lambda with a nullable result
+error: `?` returns the error, and this lambda returns an `Int`
+  --> try_learned_result.dovy:67:16
+   |
+67 |         made = topic("a")?
+   |                ^^^^^^^^^^^
+   |
+help: give the lambda a written type whose result is a `Result`, and its last value as `Ok(...)`; or handle the error with `match`, `.orElse(...)` or `.ok() ?? default`
+error: `?` returns the error, a `Small`, and this lambda's errors are `Big`
+  --> try_learned_result.dovy:71:25
+   |
+71 |         let t: Topic? = topic("a")?
+   |                         ^^^^^^^^^^^
+   |
+help: handle the error with `match`, or make the error types the same
+error: `?` returns the error, a `Small`, and this argument's errors are `Big`
+  --> try_learned_result.dovy:75:16
+   |
+75 |         made = topic("a")?
+   |                ^^^^^^^^^^^
+   |
+help: handle the error with `match`, or make the error types the same
+error: `?` returns the error, a `Small`, and this lambda's errors are `Big`
+  --> try_learned_result.dovy:80:20
+   |
+80 |             made = topic("a")?
+   |                    ^^^^^^^^^^^
+   |
+help: handle the error with `match`, or make the error types the same
+error: `?` returns the error, a `Small`, and this lambda's errors are `Big`
+  --> try_learned_result.dovy:85:16
+   |
+85 |         made = topic("a")?
+   |                ^^^^^^^^^^^
+   |
+help: handle the error with `match`, or make the error types the same
+error: `?` returns the error, a `Small`, and this function's errors are `Big`
+  --> try_learned_result.dovy:89:16
+   |
+89 |         made = topic("a")?
+   |                ^^^^^^^^^^^
+   |
+help: handle the error with `match`, or make the error types the same
+error: `?` returns the error, and this argument returns a `Result<Int, Small>?`
+  --> try_learned_result.dovy:95:25
+   |
+95 |         let t: Topic? = topic("a")?
+   |                         ^^^^^^^^^^^
+   |
+help: give the argument a written type whose result is a `Result`, and its last value as `Ok(...)`; or handle the error with `match`, `.orElse(...)` or `.ok() ?? default`
+error: could not compile `try_learned_result`: 12 errors

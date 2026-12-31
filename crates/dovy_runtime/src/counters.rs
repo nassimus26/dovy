@@ -62,9 +62,11 @@ pub enum C {
     LargeAllocBytes,
     LargeFrees,
     LargeFreeBytes,
+    /// Waits the flight recording had no room for: read by `flight`.
+    WaitsNotNoted,
 }
 
-pub const N: usize = C::LargeFreeBytes as usize + 1;
+pub const N: usize = C::WaitsNotNoted as usize + 1;
 
 /// The names of the counters printed as they are, the first ones.
 const NAMES: [&str; C::CycleNanos as usize + 1] = [
@@ -186,6 +188,13 @@ pub(crate) fn totals() -> [u64; N] {
         }
     });
     out
+}
+
+/// The count of `c`, summed over the carriers.
+pub(crate) fn total(c: C) -> u64 {
+    let mut n = SHARED[c as usize].load(Ordering::Relaxed);
+    crate::fiber::each_counters(|own| n = n.wrapping_add(own[c as usize].load(Ordering::Relaxed)));
+    n
 }
 
 /// What `perf.measure` reads (19.14), in this order: blocks and bytes
