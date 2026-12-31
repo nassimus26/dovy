@@ -48,7 +48,7 @@ extend Window {
             if shape != null {
                 return if reachable(c) then shape else PointerShape.Arrow
             }
-            c = arena.parent[Int(c)]
+            c = arena.parent(c)
         }
         return PointerShape.Arrow
     }

@@ -1,0 +1,12 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-UI's core measured without a GPU: layout, the display list, queries,
+# shaping, rasterizing, 3D scenes, pictures and PNG.
+[package]
+name = "uicpubench"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+ui = { path = "../../core" }

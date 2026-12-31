@@ -128,10 +128,10 @@ internal fun sortState(): State<Int> = state(-1)
 internal fun tableRow(chosen: Bool, site: Int, onClick: () -> Unit, onOpen: () -> Unit, content: () -> Unit) {
     let w = win()
     let e = w.emit(K_CONTROL, Modifier.role(Role.Row), site)
-    let found = w.controls.find(w.arena.props[Int(e)])
+    let found = w.controls.find(w.arena.props(e))
     var p = ControlProps(C_TABLE_ROW, "", true)
     if found == null {
-        w.arena.props[Int(e)] = w.controls.put(p)
+        w.arena.setProps(e, w.controls.put(p))
     } else {
         found.style = C_TABLE_ROW
         p = found
@@ -146,7 +146,7 @@ internal fun tableRow(chosen: Bool, site: Int, onClick: () -> Unit, onOpen: () -
 }
 
 extend Window {
-    internal fun paintTablePart(e: u32, p: ControlProps, b: Rect, ops: inout List<Op>) {
+    internal fun paintTablePart(e: Element, p: ControlProps, b: Rect, ops: inout List<Op>) {
         let pal = palette()
         if p.style == C_TABLE_ROW {
             if p.checkedItem {
@@ -174,7 +174,7 @@ extend Window {
         }
     }
 
-    internal fun measureTablePart(e: u32, p: ControlProps, c: Constraints): Size {
+    internal fun measureTablePart(e: Element, p: ControlProps, c: Constraints): Size {
         if p.style == C_TABLE_ROW {
             let s = measureStack(e, Constraints(c.minW, c.maxW, 40, INF), Align.Center)
             return Size(c.clampW(max(s.w, c.minW)), c.clampH(max(40, s.h)))
@@ -186,7 +186,7 @@ extend Window {
     }
 
     // A click on a header sorts by its column: up, then down, then up.
-    internal fun activateTablePart(e: u32, p: ControlProps) {
+    internal fun activateTablePart(e: Element, p: ControlProps) {
         if p.style == C_TABLE_ROW {
             focusElement(e, false)
             let f = p.onClick ?? return
@@ -198,7 +198,7 @@ extend Window {
         s.value = if now == p.index * 2 then p.index * 2 + 1 else p.index * 2
     }
 
-    internal fun tableKey(e: u32, p: ControlProps, k: Key): Bool {
+    internal fun tableKey(e: Element, p: ControlProps, k: Key): Bool {
         if p.style == C_TABLE_ROW and k == Key.Enter {
             let f = p.onOpen ?? return false
             inWindow(f)

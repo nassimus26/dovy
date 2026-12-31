@@ -270,7 +270,7 @@ const BESIDE: List<String> = ["Gives", "Deprecated", "Inline", "NoInline", "Cold
 
 // Those beside which a function has a `requires` or an `ensures` (32.6):
 // what checks the code of the function, or says how it is compiled.
-const COMPILED: List<String> = ["AsWritten", "Binds", "Consumes", "Hot", "Live", "MustUse", "NoCopy", "NoCount", "Optimize", "ParksLocked", "Suppress"]
+const COMPILED: List<String> = ["AsWritten", "Binds", "Consumes", "Hot", "Live", "MustUse", "NoCopy", "NoCount", "Optimize", "ParksLocked", "Suppress", "When"]
 
 // Those of a route (24.5): the call that a controller makes for a request
 // tests the `requires` first (`webclauses.dovy`), and an `@HttpClient` is

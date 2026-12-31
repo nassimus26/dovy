@@ -5,16 +5,16 @@
 // buffer its pixels are copied to for the CPU (a shell's frame, or a
 // test's comparison with the reference rasterizer).
 
-import ui.{Image, Color}
+import ui.{Image, ImageSide, Color}
 
 /// What the GPU draws a frame into, and reads it back from.
-pub class Target(pub gpu: Gpu, pub width: Int, pub height: Int) {
+pub class Target(pub gpu: Gpu, pub width: ImageSide, pub height: ImageSide) {
     internal var color: GpuImage? = null
     internal var readback: GpuBuffer? = null
     internal var framebuffer: u64 = 0
 
     /// A target of `width` by `height` pixels on `gpu`.
-    pub static fun open(gpu: Gpu, width: Int, height: Int): Result<Target, VulkanError> {
+    pub static fun open(gpu: Gpu, width: ImageSide, height: ImageSide): Result<Target, VulkanError> {
         let t = Target(gpu, width, height)
         t.color = gpu.image(width, height, FORMAT_R8G8B8A8_UNORM, USAGE_COLOR_ATTACHMENT | USAGE_TRANSFER_SRC | USAGE_TRANSFER_DST)?
         t.readback = gpu.buffer(width * height * 4, BUFFER_TRANSFER_DST)?
@@ -54,7 +54,7 @@ pub class Target(pub gpu: Gpu, pub width: Int, pub height: Int) {
         gpu.submit()?
         region.release()
         let n = width * height * 4
-        gpu.bytesDown += n
+        gpu.received(n)
         var px = List<u8>()
         px.reserve(n)
         unsafe {

@@ -12,10 +12,10 @@
 
 import os
 import fs
-import ui.{Op, Window, Image, GlyphAtlas, GpuFrame, GpuShift, GpuBackend, GpuError, drawFrame, GPU_INSTANCE_FLOATS, GPU_PICTURES_SIDE, GPU_ATLAS_SIDE}
+import ui.{Op, Window, Image, ImageSide, ByteCount, TextureAt, GlyphAtlas, GpuFrame, GpuShift, GpuBackend, GpuError, drawFrame, GPU_INSTANCE_FLOATS, GPU_PICTURES_SIDE, GPU_ATLAS_SIDE}
 
-internal const PICTURES_SIDE: Int = GPU_PICTURES_SIDE
-internal const ATLAS_SIDE: Int = GPU_ATLAS_SIDE
+internal const PICTURES_SIDE: ImageSide = GPU_PICTURES_SIDE
+internal const ATLAS_SIDE: ImageSide = GPU_ATLAS_SIDE
 internal const INSTANCE_FLOATS: Int = GPU_INSTANCE_FLOATS
 
 /// What draws display lists into targets on one GPU: the Vulkan back end
@@ -75,7 +75,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     }
 
     internal fun module(code: Bytes): Result<u64, VulkanError> {
-        let words = unsafe { calloc(u64(code.count + 4), 1) ?? fail("out of memory") }
+        let words = unsafe { calloc(u64(code.count) + 4, 1) ?? fail("out of memory") }
         unsafe {
             for i in 0..<code.count {
                 words.offset(i).write(code[i])
@@ -218,6 +218,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
 
     // Copies what changed of the glyph atlas, and the frame's pictures, to
     // their textures; recorded before the render pass.
+    @Suppress("unproved-condition") // Checked: how many bytes the pictures of a frame have together.
     internal fun uploadTextures(f: GpuFrame): Result<Unit, VulkanError> {
         let sl = slot ?? return Err(VulkanError("no frame begun", -1))
         let a = atlasImage ?? return Err(VulkanError("no atlas", -1))
@@ -228,7 +229,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
             }
             let st = sl.atlasStaging ?? return Err(VulkanError("no staging buffer", -1))
             let px = f.atlas.pixels
-            gpu.bytesUp += px.count
+            gpu.sent(px.count)
             copyInto(st.mapped, 0, px, 1)
             gpu.transition(a, LAYOUT_TRANSFER_DST)
             let region = gpu.wholeImage(a)
@@ -246,11 +247,13 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
             sl.picturesStaging = gpu.buffer(PICTURES_SIDE * PICTURES_SIDE * 4, BUFFER_TRANSFER_SRC)?
         }
         let st = sl.picturesStaging ?? return Err(VulkanError("no staging buffer", -1))
-        var offset = 0
+        var offset: ByteCount = 0
         var copying = false
-        for k in 0..<f.pictures.count {
-            let img = f.pictures[k]
-            let at = f.pictureAt[k]
+        let pictures = f.pictures
+        let places = f.pictureAt
+        for k in 0..<min(pictures.count, places.count) {
+            let img = pictures[k]
+            let at = places[k]
             // The texture keeps its pictures from frame to frame: one
             // already there, unchanged, is not copied again.
             if self.holds(at, img) {
@@ -262,7 +265,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
             }
             self.hold(at, img)
             let px = img.rgba()
-            gpu.bytesUp += px.count
+            gpu.sent(px.count)
             copyInto(st.mapped, offset, px, 1)
             let region = Raw(56).u64At(0, u64(offset)).u32At(16, ASPECT_COLOR).u32At(28, 1)
                 .i32At(32, at % 4096).i32At(36, at / 4096).u32At(44, u32(img.width)).u32At(48, u32(img.height)).u32At(52, 1)
@@ -279,7 +282,8 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     }
 
     // Whether the pictures' texture holds `img`, as it is, at `at`.
-    internal fun holds(at: Int, img: Image): Bool {
+    @NoAlloc @NoSuspend
+    internal fun holds(at: TextureAt, img: Image): Bool {
         for h in held {
             if h.at == at and h.image === img {
                 return h.digest == img.fingerprint()
@@ -290,7 +294,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
 
     // Notes that `img` is copied to `at`: what it covers no longer holds
     // the pictures there before.
-    internal fun hold(at: Int, img: Image) {
+    internal fun hold(at: TextureAt, img: Image) {
         let x = at % 4096
         let y = at / 4096
         held = held.filter { h ->
@@ -348,6 +352,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
 
     // The back end (`ui.GpuBackend`), on the target `draw` gave.
 
+    @Suppress("unproved-condition") // Checked: the place of the next slot, of a list a program could grow.
     fun beginFrame(frame: GpuFrame): Result<Unit, GpuError> {
         let width = frame.width
         let height = frame.height
@@ -358,8 +363,9 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         }
         // The slot of the frame before last: waited for (it is done, unless
         // the GPU is two frames behind), then recorded again.
-        let sl = slots[slotAt]
-        slotAt = (slotAt + 1) % slots.count
+        let sl = slots.getOrNull(slotAt) ?? return Err(GpuError("the renderer has no slot for a frame"))
+        let next = slotAt + 1
+        slotAt = if next < slots.count then next else 0
         gpuStep(gpu.waitFence(sl.fence))?
         slot = sl
         let c = chain
@@ -398,8 +404,8 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         }
         let s = scratch ?? return Err(VulkanError("no scratch image", -1))
         let f = sh.from
-        let w = u32(f.x1 - f.x0)
-        let h = u32(f.y1 - f.y0)
+        let w = u32(f.width)
+        let h = u32(f.height)
         let there = Raw(68).u32At(0, ASPECT_COLOR).u32At(12, 1)
             .i32At(16, f.x0).i32At(20, f.y0)
             .u32At(28, ASPECT_COLOR).u32At(40, 1)
@@ -472,7 +478,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
                 self.beginPass(t, img, fb)
                 open = true
             }
-            scissor.i32At(0, c.x0).i32At(4, c.y0).u32At(8, u32(c.x1 - c.x0)).u32At(12, u32(c.y1 - c.y0))
+            scissor.i32At(0, c.x0).i32At(4, c.y0).u32At(8, u32(c.width)).u32At(12, u32(c.height))
             unsafe {
                 vkCmdSetScissor(gpu.cmd, 0, 1, scissor.at)
                 vkCmdDraw(gpu.cmd, 6, u32(b.count), 0, u32(b.first))
@@ -526,7 +532,8 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
             return gpuStep(gpu.submitFrame(0, 0, sl.fence))
         }
         gpuStep(c.recordCopy(t, chainImage))?
-        gpuStep(gpu.submitFrame(sl.acquired, c.done[chainImage], sl.fence))?
+        let done = c.done.getOrNull(chainImage) ?? return Err(GpuError("the swapchain has no image $chainImage"))
+        gpuStep(gpu.submitFrame(sl.acquired, done, sl.fence))?
         return gpuStep(c.queuePresent(chainImage, frame.damage))
     }
 
@@ -536,7 +543,9 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         let sl = slot ?? return Err(VulkanError("no frame begun", -1))
         let verts = f.instances
         let lines = f.lines
-        let bytes = max(verts.count * 4, 4)
+        let vertexBytes = floatBytes(verts)
+        let linesBytes = floatBytes(lines)
+        let bytes = max(vertexBytes, 4)
         let old = sl.vertices
         if old == null or old.size < bytes {
             if old != null {
@@ -547,14 +556,15 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
                     vkFreeMemory(gpu.device, old.memory, null)
                 }
             }
-            sl.vertices = gpu.buffer(max(bytes * 2, 65536), BUFFER_VERTEX)?
+            sl.vertices = gpu.buffer(roomFor(bytes, 65536), BUFFER_VERTEX)?
         }
         let vb = sl.vertices ?? return Err(VulkanError("no vertex buffer", -1))
-        gpu.bytesUp += verts.count * 4 + lines.count * 4
+        gpu.sent(vertexBytes)
+        gpu.sent(linesBytes)
         copyInto(vb.mapped, 0, verts, 4)
         // The lines, and the descriptor pointing at their buffer when it
         // was made again.
-        let lineBytes = max(lines.count * 4, 16)
+        let lineBytes = max(linesBytes, 16)
         let oldLines = sl.lineBuffer
         if oldLines == null or oldLines.size < lineBytes {
             if oldLines != null {
@@ -565,7 +575,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
                     vkFreeMemory(gpu.device, oldLines.memory, null)
                 }
             }
-            let made = gpu.buffer(max(lineBytes * 2, 65536), BUFFER_STORAGE)?
+            let made = gpu.buffer(roomFor(lineBytes, 65536), BUFFER_STORAGE)?
             sl.lineBuffer = made
             let info = Raw(24).u64At(0, made.buffer).u64At(8, 0).u64At(16, u64(made.size))
             let write = Raw(64).u32At(0, ST_WRITE_DESCRIPTOR_SET).u64At(16, sl.set).u32At(24, 0).u32At(32, 1)
@@ -620,6 +630,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
 
     // Writes the pipeline cache to disk for the next run; a cache that
     // cannot be written is only lost.
+    @Suppress("unproved-condition") // Checked: a size that the driver gives.
     internal fun savePipelineCache() {
         if pipelineCache == 0 {
             return
@@ -705,6 +716,7 @@ internal class FrameSlot(internal let cmd: u64, internal let fence: u64, interna
 }
 
 // A Vulkan step's result as the front end's.
+@NoFail @NoSuspend
 fun gpuStep(r: Result<Unit, VulkanError>): Result<Unit, GpuError> = match r {
     Ok(_) -> Ok(())
     Err(e) -> Err(GpuError(e.show()))
@@ -717,16 +729,37 @@ fun gpuValue<T>(r: Result<T, VulkanError>): Result<T, GpuError> = match r {
 
 // A picture in the pictures' texture: at `at` (y * 4096 + x), with the
 // digest of its pixels when copied.
-internal class HeldPicture(internal at: Int, internal image: Image, internal digest: Int, internal width: Int, internal height: Int) {}
+internal class HeldPicture(internal at: TextureAt, internal image: Image, internal digest: Int, internal width: ImageSide, internal height: ImageSide) {}
+
+// The size of an element that is copied: a byte, or four.
+internal type ElementSize = Int where it in 1..4
+
+// The bytes of `values`, floats.
+@NoAlloc @NoSuspend
+internal fun floatBytes(values: List<f32>): ByteCount = fourTimes(values.count)
+
+@Suppress("unproved-condition") // Checked: the size of a list in bytes.
+@NoAlloc @NoSuspend
+internal fun fourTimes(n: Int): ByteCount {
+    let count: ByteCount = n
+    return 4 * count
+}
+
+// The size of a buffer made to hold `bytes`: twice that, so that it is not
+// made again soon.
+@NoAlloc @NoSuspend
+internal fun roomFor(bytes: ByteCount, least: ByteCount): ByteCount = clamp(2 * bytes, least, max(bytes, 1125899906842624))
 
 // Copies `values`, `size` bytes each, to `to` + `offset` bytes, at once.
-internal fun copyInto<T>(to: Ptr<u8>, offset: Int, values: List<T>, size: Int) {
+@Suppress("unproved-condition") // Checked: the size of a list in bytes.
+internal fun copyInto<T>(to: Ptr<u8>, offset: Int, values: List<T>, size: ElementSize) {
     if values.isEmpty {
         return
     }
+    let count: ByteCount = values.count
     unsafe {
         let from = __bufferHold(values)
-        memcpy(to.offset(offset), from, u64(values.count * size))
+        memcpy(to.offset(offset), from, u64(count * size))
         __bufferRelease(from)
     }
 }

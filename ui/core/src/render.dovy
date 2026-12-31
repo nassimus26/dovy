@@ -65,7 +65,7 @@ extend Window {
         return ops
     }
 
-    internal fun paint(e: u32, ops: inout List<Op>) {
+    internal fun paint(e: Element, ops: inout List<Op>) {
         let provided = elTheme[e]
         if provided == null {
             self.paintElement(e, &ops)
@@ -77,13 +77,14 @@ extend Window {
         paintTheme = saved
     }
 
-    internal fun paintElement(e: u32, ops: inout List<Op>) {
-        let k = arena.kind[Int(e)]
+    internal fun paintElement(e: Element, ops: inout List<Op>) {
+        let own = arena.at(e)
+        let k = own.kind
         if isHidden(e) {
             return
         }
         let b = boundsOf(e)
-        let m = modsOf(e)
+        let m = modsAt(e, own)
         let pal = palette()
         let radius = themeNow().radius
         if m != null and m.background != null {
@@ -103,11 +104,11 @@ extend Window {
         }
         let enabled = isEnabled(e)
         if k == K_TEXT {
-            let p = texts.get(arena.props[Int(e)])
+            let p = texts.get(own.props)
             let ink = if m != null and m.role == Role.Alert then pal.error else if m != null and m.ink != null then m.ink ?? pal.ink else pal.ink
             self.paintText(p.text, p.size * textScale(), b, ink, p.weight, &ops)
         } else if k == K_BUTTON {
-            let p = buttons.get(arena.props[Int(e)])
+            let p = buttons.get(own.props)
             let primary = p.role == ButtonRole.Default
             let pressedNow = pressed == e
             let hot = hovered == e and enabled
@@ -134,7 +135,7 @@ extend Window {
             self.paintField(e, b, &ops)
             self.paintBar(e, &ops)
         } else if k == K_CHECK {
-            let p = checks.get(arena.props[Int(e)])
+            let p = checks.get(own.props)
             let box = Rect(b.x + 3, b.y + ((b.h - 18) / 2).floor(), 18, 18)
             if p.value.peek() {
                 ops.add(Op.Round(box, 5, if enabled then pal.accent else pal.line))
@@ -168,12 +169,12 @@ extend Window {
         if clips {
             ops.add(Op.Clip(seen))
         }
-        var c = arena.first[Int(e)]
+        var c: Element = own.first
         while c != 0 {
-            if arena.kind[Int(c)] != K_DIALOG and arena.kind[Int(c)] != K_POPUP {
+            if arena.kind(c) != K_DIALOG and arena.kind(c) != K_POPUP {
                 self.paint(c, &ops)
             }
-            c = arena.next[Int(c)]
+            c = arena.next(c)
         }
         if clips {
             scrollRuns.add(ScrollRun(e, seen, runAt, ops.count))
@@ -195,18 +196,11 @@ extend Window {
     /// The frame drawn by the CPU reference rasterizer, `scale` pixels
     /// per dp (2 on most high-density screens).
     pub fun rasterize(scale: f32 = 1): Image {
-        let img = Image(Int((width * scale).ceil()), Int((height * scale).ceil()))
+        let img = Image(pixelSide(width, scale), pixelSide(height, scale))
         img.scale = f64(scale)
         img.draw(displayList())
         return img
     }
-}
-
-// The mix of four values by fractions in 1/256.
-internal fun bilerp(a: Int, b: Int, c: Int, d: Int, fx: Int, fy: Int): Int {
-    let top = a * (256 - fx) + b * fx
-    let bottom = c * (256 - fx) + d * fx
-    return (top * (256 - fy) + bottom * fy + 32768) / 65536
 }
 
 // A line from (ax, ay) to (bx, by), `half` either side, as a quadrilateral
@@ -241,6 +235,7 @@ internal fun strokeSegment(p: Path, ax: f64, ay: f64, bx: f64, by: f64, half: f6
 }
 
 // The points of a check mark inside `box`.
+@NoFail @NoSuspend
 internal fun checkMark(box: Rect): List<f32> {
     let x = box.x
     let y = box.y
@@ -255,66 +250,63 @@ internal fun checkMark(box: Rect): List<f32> {
     ]
 }
 
-// `a` moved `pct` percent of the way to `b`.
-internal fun blendColor(a: Color, b: Color, pct: Int): Color =
-    Color(
-        u8((Int(a.r) * (100 - pct) + Int(b.r) * pct) / 100),
-        u8((Int(a.g) * (100 - pct) + Int(b.g) * pct) / 100),
-        u8((Int(a.b) * (100 - pct) + Int(b.b) * pct) / 100),
-        a.a,
-    )
+// How far from one colour to another.
+type Percent = Int where it in 0..100
+
+// `a` moved `pct` percent of the way to `b`: between the two, which the
+// compiler cannot see of products.
+@NoAlloc @NoSuspend
+fun partWay(a: u8, b: u8, pct: Percent): u8 = u8((Int(a) * (100 - pct) + Int(b) * pct) / 100)
+
+@NoAlloc @NoSuspend
+internal fun blendColor(a: Color, b: Color, pct: Percent): Color =
+    Color(partWay(a.r, b.r, pct), partWay(a.g, b.g, pct), partWay(a.b, b.b, pct), a.a)
 
 /// An image in 8-bit RGBA, drawn by the reference rasterizer or read from
 /// a PNG file.
-pub class Image(pub width: Int, pub height: Int) {
-    internal var px: List<u8> = List<u8>()
+pub class Image(pub width: ImageSide, pub height: ImageSide) {
+    internal var px: Pixels = Pixels()
     var clips: List<PixelBox> = []
     /// Pixels per dp of the display list drawn into it.
     pub var scale: f64 = 1
 
     init {
-        px = filledBytes(u8(255), width * height * 4)
+        px = Pixels(filledBytes(u8(255), width * height * 4))
     }
 
     /// The pixels, row by row, four bytes each: red, green, blue, alpha.
-    pub fun rgba(): List<u8> = px
+    @NoFail @NoAlloc @NoSuspend
+    pub fun rgba(): List<u8> = px.bytes
 
     /// The pixels as most window systems take them: blue, green, red,
     /// alpha.
+    @NoFail @NoSuspend
     pub fun bgra(): List<u8> {
-        var out = px
-        var i = 0
-        while i < out.count {
-            let r = out[i]
-            out[i] = out[i + 2]
-            out[i + 2] = r
-            i += 4
+        var out = px.bytes
+        for k in 0..<(out.count / 4) {
+            let r = out[4 * k]
+            out[4 * k] = out[4 * k + 2]
+            out[4 * k + 2] = r
         }
         return out
     }
 
     /// Rows `y0` up to `y1` of the pixels as `bgra` gives them: what a
     /// shell sends again when only those rows changed.
-    pub fun bgraRows(y0: Int, y1: Int): List<u8> {
+    pub fun bgraRows(y0: ImageSide, y1: ImageSide): List<u8> {
         var out: List<u8> = []
-        out.reserve((y1 - y0) * width * 4)
-        var i = y0 * width * 4
-        let stop = y1 * width * 4
-        while i < stop {
-            out.add(px[i + 2])
-            out.add(px[i + 1])
-            out.add(px[i])
-            out.add(px[i + 3])
-            i += 4
+        if y1 <= y0 {
+            return out
         }
+        let n = (y1 - y0) * width
+        out.reserve(n * 4)
+        addBgra(&out, px.bytes, y0 * width * 4, n)
         return out
     }
 
     /// The colour of a pixel.
-    pub fun at(x: Int, y: Int): Color {
-        let i = (y * width + x) * 4
-        return Color(px[i], px[i + 1], px[i + 2], px[i + 3])
-    }
+    @NoAlloc @NoSuspend
+    pub fun at(x: ImageSide, y: ImageSide): Color = pixelAt(px.bytes, (y * width + x) * 4)
 
     // A digest of the pixels, kept until they change: what a picture is
     // compared by from one frame to the next.
@@ -322,13 +314,14 @@ pub class Image(pub width: Int, pub height: Int) {
 
     /// A digest of the image's pixels, kept until they change: what tells
     /// a GPU renderer a picture it holds is still the same.
+    @NoAlloc @NoSuspend
     pub fun fingerprint(): Int {
         let known = digest
         if known != null {
             return known
         }
         var h = u64(1469598103934665603)
-        for b in px {
+        for b in px.bytes {
             h = (h ^ u64(b)).wrappingMul(u64(1099511628211))
         }
         let d = Int(h >> u64(1)) ^ (width * 65537 + height)
@@ -340,15 +333,10 @@ pub class Image(pub width: Int, pub height: Int) {
     // an operation whose `bounds` miss it is skipped.
     internal fun redraw(ops: List<Op>, box: PixelBox, bounds: (Op) -> Rect?) {
         digest = null
-        var y = box.y0
-        while y < box.y1 {
-            var i = (y * width + box.x0) * 4
-            let stop = (y * width + box.x1) * 4
-            while i < stop {
-                px[i] = u8(255)
-                i += 1
+        if box.x0 < box.x1 {
+            for y in box.y0..<box.y1 {
+                px.fillRun((y * width + box.x0) * 4, (box.x1 - box.x0) * 4, 255)
             }
-            y += 1
         }
         let saved = clips
         clips = [box]
@@ -394,59 +382,32 @@ pub class Image(pub width: Int, pub height: Int) {
     }
 
     // The box that drawing is limited to now.
-    internal fun window(): PixelBox =
-        if clips.isEmpty then PixelBox(0, 0, width, height) else clips[clips.count - 1]
+    @NoFail @NoAlloc @NoSuspend
+    internal fun window(): PixelBox = clips.last ?? PixelBox(0, 0, width, height)
 
     // Pixel edges are rounded to the nearest whole pixel: one rule for every
     // renderer.
-    internal fun edge(v: f32): Int = Int((f64(v) * scale + 0.5).floor())
+    @NoAlloc @NoSuspend
+    internal fun edge(v: f32): PixelEdge = wholePixel(f64(v) * scale)
 
     // A length in pixels.
+    @NoFail @NoAlloc @NoSuspend
     fun pxOf(v: f32): f64 = f64(v) * scale
 
     internal fun clip(r: Rect) {
-        let w = window()
-        clips.add(
-            PixelBox(
-                max(w.x0, edge(r.x)),
-                max(w.y0, edge(r.y)),
-                min(w.x1, edge(r.x + r.w)),
-                min(w.y1, edge(r.y + r.h)),
-            ),
-        )
+        clips.add(window().meet(edge(r.x), edge(r.y), edge(r.x + r.w), edge(r.y + r.h)))
     }
 
-    internal fun blend(x: Int, y: Int, c: Color) {
-        let i = (y * width + x) * 4
-        let a = Int(c.a)
-        if a == 255 {
-            px[i] = c.r
-            px[i + 1] = c.g
-            px[i + 2] = c.b
-            px[i + 3] = u8(255)
-            return
-        }
-        let inv = 255 - a
-        px[i] = u8((Int(c.r) * a + Int(px[i]) * inv + 127) / 255)
-        px[i + 1] = u8((Int(c.g) * a + Int(px[i + 1]) * inv + 127) / 255)
-        px[i + 2] = u8((Int(c.b) * a + Int(px[i + 2]) * inv + 127) / 255)
-        px[i + 3] = u8(min(255, a + (Int(px[i + 3]) * inv + 127) / 255))
+    internal fun blend(x: ImageSide, y: ImageSide, c: Color) {
+        px.blendAt((y * width + x) * 4, c)
     }
 
     internal fun fillBox(x0: Int, y0: Int, x1: Int, y1: Int, c: Color) {
-        let w = window()
-        let ax = max(x0, w.x0)
-        let ay = max(y0, w.y0)
-        let bx = min(x1, w.x1)
-        let by = min(y1, w.y1)
-        var y = ay
-        while y < by {
-            var x = ax
-            while x < bx {
-                blend(x, y, c)
-                x += 1
+        let b = window().meet(x0, y0, x1, y1)
+        if b.x0 < b.x1 {
+            for y in b.y0..<b.y1 {
+                px.blendRun((y * width + b.x0) * 4, b.x1 - b.x0, c)
             }
-            y += 1
         }
     }
 
@@ -473,44 +434,35 @@ pub class Image(pub width: Int, pub height: Int) {
         let px = pxOf(size)
         let lineH = f64(size * LINE_HEIGHT)
         let base = (f64(y) + (lineH - extentOf(size, weight)) / 2 + ascentOf(size, weight)) * scale
-        let baseY = Int((base + 0.5).floor())
+        let baseY = wholePixel(base)
         var pen = f64(x) * scale
         for s in shape(text, weight) {
             let em = px / f64(fontSet.face(s.face).unitsPerEm)
             pen += f64(s.kern) * em
             let at = pen + f64(s.dx) * em
             let whole = at.floor()
-            let sub = Int(((at - whole) * 4).floor())
+            let sub = quarterOf(at - whole)
             if not s.blank {
                 let m = fontSet.mask(s.face, s.glyph, px, sub)
-                paintMask(m, Int(whole), baseY - Int((f64(s.dy) * em + 0.5).floor()), c)
+                paintMask(m, floorPixel(at), baseY - wholePixel(f64(s.dy) * em), c)
             }
             pen += f64(s.advance) * em
         }
     }
 
     // A coverage mask placed at (`dx`, `dy`), in `c`, inside the clip.
-    internal fun paintMask(m: Mask, dx: Int, dy: Int, c: Color) {
+    internal fun paintMask(m: Mask, dx: GlyphPlace, dy: GlyphPlace, c: Color) {
         if m.w == 0 {
             return
         }
-        let win = window()
-        let x0 = max(win.x0, m.left + dx)
-        let y0 = max(win.y0, m.top + dy)
-        let x1 = min(win.x1, m.left + dx + m.w)
-        let y1 = min(win.y1, m.top + dy + m.h)
-        var yy = y0
-        while yy < y1 {
-            let row = (yy - m.top - dy) * m.w - m.left - dx
-            var xx = x0
-            while xx < x1 {
-                let a = Int(m.alpha[row + xx])
-                if a != 0 {
-                    blend(xx, yy, Color(c.r, c.g, c.b, u8((a * Int(c.a) + 127) / 255)))
-                }
-                xx += 1
-            }
-            yy += 1
+        let left = m.left + dx
+        let top = m.top + dy
+        let b = window().meet(left, top, left + m.w, top + m.h)
+        if b.x0 >= b.x1 {
+            return
+        }
+        for y in b.y0..<b.y1 {
+            px.maskRun((y * width + b.x0) * 4, b.x1 - b.x0, m.alpha, (y - top) * m.w + b.x0 - left, c)
         }
     }
 
@@ -579,32 +531,26 @@ pub class Image(pub width: Int, pub height: Int) {
         let half = max(0.6, s)
         let p = Path()
         for l in iconLines(i) {
-            var k = 0
-            while k + 3 < l.count {
+            // Two numbers a point, and a stroke from each to the next.
+            for j in 0..<(l.count / 2 - 1) {
+                let k = 2 * j
                 strokeSegment(p, ox + f64(l[k]) * s, oy + f64(l[k + 1]) * s, ox + f64(l[k + 2]) * s, oy + f64(l[k + 3]) * s, half)
-                k += 2
             }
-            k = 0
-            while k + 1 < l.count {
-                p.circle(ox + f64(l[k]) * s, oy + f64(l[k + 1]) * s, half)
-                k += 2
+            for j in 0..<(l.count / 2) {
+                p.circle(ox + f64(l[2 * j]) * s, oy + f64(l[2 * j + 1]) * s, half)
             }
         }
         let rings = iconRings(i)
-        var k = 0
-        while k + 2 < rings.count {
-            let cx = ox + f64(rings[k]) * s
-            let cy = oy + f64(rings[k + 1]) * s
-            let rr = f64(rings[k + 2]) * s
+        for j in 0..<(rings.count / 3) {
+            let cx = ox + f64(rings[3 * j]) * s
+            let cy = oy + f64(rings[3 * j + 1]) * s
+            let rr = f64(rings[3 * j + 2]) * s
             p.circle(cx, cy, rr + half)
             p.roundRectHole(cx - (rr - half), cy - (rr - half), 2 * (rr - half), 2 * (rr - half), rr - half)
-            k += 3
         }
         let dots = iconDots(i)
-        k = 0
-        while k + 2 < dots.count {
-            p.circle(ox + f64(dots[k]) * s, oy + f64(dots[k + 1]) * s, f64(dots[k + 2]) * s)
-            k += 3
+        for j in 0..<(dots.count / 3) {
+            p.circle(ox + f64(dots[3 * j]) * s, oy + f64(dots[3 * j + 1]) * s, f64(dots[3 * j + 2]) * s)
         }
         return p
     }
@@ -615,40 +561,28 @@ pub class Image(pub width: Int, pub height: Int) {
         if img.width == 0 or img.height == 0 {
             return
         }
-        let win = window()
-        let x0 = max(win.x0, edge(r.x))
-        let y0 = max(win.y0, edge(r.y))
-        let x1 = min(win.x1, edge(r.x + r.w))
-        let y1 = min(win.y1, edge(r.y + r.h))
-        let w = edge(r.x + r.w) - edge(r.x)
-        let h = edge(r.y + r.h) - edge(r.y)
+        let left = edge(r.x)
+        let top = edge(r.y)
+        let right = edge(r.x + r.w)
+        let bottom = edge(r.y + r.h)
+        let w = right - left
+        let h = bottom - top
         if w <= 0 or h <= 0 {
             return
         }
-        var y = y0
-        while y < y1 {
+        let b = window().meet(left, top, right, bottom)
+        let from = img.px.bytes
+        let endY = img.height - 1
+        if b.x0 >= b.x1 {
+            return
+        }
+        for y in b.y0..<b.y1 {
             // Source position in 1/256 of a pixel, from the centre.
-            let sy = max(0, ((y - edge(r.y)) * 2 + 1) * img.height * 128 / h - 128)
-            let iy = min(img.height - 1, sy / 256)
-            let fy = if iy == img.height - 1 then 0 else sy % 256
-            var x = x0
-            while x < x1 {
-                let sx = max(0, ((x - edge(r.x)) * 2 + 1) * img.width * 128 / w - 128)
-                let ix = min(img.width - 1, sx / 256)
-                let fx = if ix == img.width - 1 then 0 else sx % 256
-                let a = img.at(ix, iy)
-                let b = img.at(min(img.width - 1, ix + 1), iy)
-                let c = img.at(ix, min(img.height - 1, iy + 1))
-                let d = img.at(min(img.width - 1, ix + 1), min(img.height - 1, iy + 1))
-                blend(x, y, Color(
-                    u8(bilerp(Int(a.r), Int(b.r), Int(c.r), Int(d.r), fx, fy)),
-                    u8(bilerp(Int(a.g), Int(b.g), Int(c.g), Int(d.g), fx, fy)),
-                    u8(bilerp(Int(a.b), Int(b.b), Int(c.b), Int(d.b), fx, fy)),
-                    u8(bilerp(Int(a.a), Int(b.a), Int(c.a), Int(d.a), fx, fy)),
-                ))
-                x += 1
-            }
-            y += 1
+            let sy = max(0, ((y - top) * 2 + 1) * img.height * 128 / h - 128)
+            let iy: ImageSide = min(endY, sy / 256)
+            let under: ImageSide = min(endY, iy + 1)
+            let fy = if iy == endY then 0 else sy % 256
+            px.mixRun((y * width + b.x0) * 4, b.x1 - b.x0, from, iy * img.width, under * img.width, img.width, fy, b.x0 - left, w)
         }
     }
 
@@ -659,30 +593,31 @@ pub class Image(pub width: Int, pub height: Int) {
         paintMask(shapeMask(polygonPath(pts)), 0, 0, c)
     }
 
-    internal fun polygonPath(pts: List<f32>): Path {
+    internal fun polygonPath(pts: List<f32>): Path
+        requires pts.count >= 6
+    {
         let p = Path()
         p.moveTo(pxOf(pts[0]), pxOf(pts[1]))
-        var i = 2
-        while i + 1 < pts.count {
-            p.lineTo(pxOf(pts[i]), pxOf(pts[i + 1]))
-            i += 2
+        for j in 1..<(pts.count / 2) {
+            p.lineTo(pxOf(pts[2 * j]), pxOf(pts[2 * j + 1]))
         }
         p.close()
         return p
     }
 
     /// The pixels that differ from `other`'s, or -1 when the sizes differ.
+    @NoFail @NoAlloc @NoSuspend
     pub fun differences(other: Image): Int {
         if width != other.width or height != other.height {
             return -1
         }
+        let mine = px.bytes
+        let its = other.px.bytes
         var n = 0
-        var i = 0
-        while i < px.count {
-            if px[i] != other.px[i] or px[i + 1] != other.px[i + 1] or px[i + 2] != other.px[i + 2] or px[i + 3] != other.px[i + 3] {
+        for k in 0..<(min(mine.count, its.count) / 4) {
+            if colorAt(mine, 4 * k) != colorAt(its, 4 * k) {
                 n += 1
             }
-            i += 4
         }
         return n
     }
@@ -707,20 +642,10 @@ pub class Image(pub width: Int, pub height: Int) {
 
     /// The part of the image inside `r`.
     pub fun crop(r: Rect): Image {
-        let x0 = max(0, edge(r.x))
-        let y0 = max(0, edge(r.y))
-        let x1 = min(width, edge(r.x + r.w))
-        let y1 = min(height, edge(r.y + r.h))
-        let out = Image(max(0, x1 - x0), max(0, y1 - y0))
+        let b = PixelBox(0, 0, width, height).meet(edge(r.x), edge(r.y), edge(r.x + r.w), edge(r.y + r.h))
+        let out = Image(max(0, b.x1 - b.x0), max(0, b.y1 - b.y0))
         for y in 0..<out.height {
-            for x in 0..<out.width {
-                let i = ((y0 + y) * width + x0 + x) * 4
-                let o = (y * out.width + x) * 4
-                out.px[o] = px[i]
-                out.px[o + 1] = px[i + 1]
-                out.px[o + 2] = px[i + 2]
-                out.px[o + 3] = px[i + 3]
-            }
+            out.px.copyRun(y * out.width * 4, px.bytes, ((b.y0 + y) * width + b.x0) * 4, out.width * 4)
         }
         return out
     }
@@ -737,18 +662,14 @@ pub class Image(pub width: Int, pub height: Int) {
         raw.reserve(height * (width * 4 + 1))
         for y in 0..<height {
             raw.add(u8(0))
-            let start = y * width * 4
-            for i in start..<(start + width * 4) {
-                raw.add(px[i])
-            }
+            addRun(&raw, px.bytes, y * width * 4, width * 4)
         }
         var out: List<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
         var ihdr = List<u8>()
         be32(&ihdr, width)
         be32(&ihdr, height)
-        for b in [8, 6, 0, 0, 0] {
-            ihdr.add(u8(b))
-        }
+        let kind: List<u8> = [8, 6, 0, 0, 0]
+        ihdr.addAll(kind)
         chunk(&out, "IHDR", ihdr)
         let z = zlib(Bytes.of(raw))
         var data = List<u8>()
@@ -764,7 +685,7 @@ pub class Image(pub width: Int, pub height: Int) {
     /// An image read from a PNG file of 8-bit RGB or RGBA, or null.
     /// The reference rasterizer's drawing of `ops` on white, `scale`
     /// pixels per dp: what another renderer is compared with.
-    pub static fun drawing(width: Int, height: Int, ops: List<Op>, scale: f32 = 1): Image {
+    pub static fun drawing(width: ImageSide, height: ImageSide, ops: List<Op>, scale: f32 = 1): Image {
         let img = Image(width, height)
         img.scale = f64(scale)
         img.draw(ops)
@@ -791,9 +712,10 @@ pub class Image(pub width: Int, pub height: Int) {
 
     /// An image of `pixels`, four bytes each, red, green, blue and alpha,
     /// row by row: what a GPU renderer read back.
-    pub static fun fromRgba(width: Int, height: Int, pixels: List<u8>): Image {
+    @NoFail @NoSuspend
+    pub static fun fromRgba(width: ImageSide, height: ImageSide, pixels: List<u8>): Image {
         let img = Image(width, height)
-        img.px = pixels
+        img.px = Pixels(pixels)
         return img
     }
 
@@ -801,30 +723,33 @@ pub class Image(pub width: Int, pub height: Int) {
         if file.count < 8 or file[0] != u8(137) or file[1] != u8(80) {
             return null
         }
-        var at = 8
-        var w = 0
-        var h = 0
-        var channels = 0
+        let size: FileSize = file.count
+        var at: FilePlace = 8
+        var w: ImageSide = 0
+        var h: ImageSide = 0
+        var channels: Channels = 4
         var idat = List<u8>()
-        while at + 8 <= file.count {
+        while at + 8 <= size {
             let len = readBe32(file, at)
             let kind = "${Char(Int(file[at + 4]))}${Char(Int(file[at + 5]))}${Char(Int(file[at + 6]))}${Char(Int(file[at + 7]))}"
             let body = at + 8
-            if body + len > file.count {
+            if body + len > size {
                 return null
             }
             if kind == "IHDR" {
-                w = readBe32(file, body)
-                h = readBe32(file, body + 4)
+                let across = readBe32(file, body)
+                let down = readBe32(file, body + 4)
+                if across > 1048576 or down > 1048576 {
+                    return null
+                }
+                w = across
+                h = down
                 let depth = Int(file[body + 8])
                 let colour = Int(file[body + 9])
                 if depth != 8 or file[body + 12] != u8(0) {
                     return null
                 }
-                channels = if colour == 6 then 4 else if colour == 2 then 3 else 0
-                if channels == 0 {
-                    return null
-                }
+                channels = if colour == 6 then 4 else if colour == 2 then 3 else return null
             } else if kind == "IDAT" {
                 for i in body..<(body + len) {
                     idat.add(file[i])
@@ -843,43 +768,44 @@ pub class Image(pub width: Int, pub height: Int) {
             return null
         }
         let img = Image(w, h)
-        var prev = filledBytes(u8(0), stride)
-        var cur = filledBytes(u8(0), stride)
+        var above = filledBytes(0, stride)
         for y in 0..<h {
             let base = y * (stride + 1)
-            let filter = Int(raw[base])
+            var row: List<u8> = []
+            row.reserve(stride)
             for i in 0..<stride {
-                let v = Int(raw[base + 1 + i])
-                let left = if i >= channels then Int(cur[i - channels]) else 0
-                let up = Int(prev[i])
-                let ul = if i >= channels then Int(prev[i - channels]) else 0
-                let pred = match filter {
-                    0    -> 0
-                    1    -> left
-                    2    -> up
-                    3    -> (left + up) / 2
-                    else -> paeth(left, up, ul)
-                }
-                cur[i] = u8((v + pred) & 255)
+                row.add(raw[base + 1 + i])
             }
-            for x in 0..<w {
-                let o = (y * w + x) * 4
-                img.px[o] = cur[x * channels]
-                img.px[o + 1] = cur[x * channels + 1]
-                img.px[o + 2] = cur[x * channels + 2]
-                img.px[o + 3] = if channels == 4 then cur[x * channels + 3] else u8(255)
+            unfilter(&row, above, raw[base], channels)
+            if channels == 4 {
+                img.px.copyRun(y * w * 4, row, 0, w * 4)
+            } else {
+                img.px.expandRgb(y * w * 4, row, w)
             }
-            let t = prev
-            prev = cur
-            cur = t
+            above = row
         }
         return img
     }
 }
 
-// A box of whole pixels, ends excluded.
-internal value PixelBox(x0: Int, y0: Int, x1: Int, y1: Int) {}
+// How long a file is, and a place in one or just past it.
+type FileSize = Int where it in 0..1152921504606846975
+type FilePlace = Int where it in 0..2305843009213693951
 
+// A box of whole pixels of an image, ends excluded.
+internal value PixelBox(x0: ImageSide, y0: ImageSide, x1: ImageSide, y1: ImageSide) {
+    // The part of it from (`ax`, `ay`) up to (`bx`, `by`): empty, with its
+    // ends in this box, where there is none.
+    @NoFail @NoAlloc @NoSuspend
+    internal fun meet(ax: Int, ay: Int, bx: Int, by: Int): PixelBox = PixelBox(
+        min(x1, max(x0, ax)),
+        min(y1, max(y0, ay)),
+        max(x0, min(x1, bx)),
+        max(y0, min(y1, by)),
+    )
+}
+
+@NoFail @NoSuspend
 internal fun filledBytes(v: u8, n: Int): List<u8> {
     var out = List<u8>()
     out.reserve(n)
@@ -889,35 +815,23 @@ internal fun filledBytes(v: u8, n: Int): List<u8> {
     return out
 }
 
-internal fun paeth(a: Int, b: Int, c: Int): Int {
-    let p = a + b - c
-    let pa = if p > a then p - a else a - p
-    let pb = if p > b then p - b else b - p
-    let pc = if p > c then p - c else c - p
-    return if pa <= pb and pa <= pc then a else if pb <= pc then b else c
+@NoAlloc @NoSuspend
+internal fun readBe32(b: Bytes, at: Int): FileNumber
+    requires at <= 2305843009213693952
+{
+    return Int(b[at]) << 24 | Int(b[at + 1]) << 16 | Int(b[at + 2]) << 8 | Int(b[at + 3])
 }
 
-internal fun be32(out: inout List<u8>, v: Int) {
-    out.add(u8((v >> 24) & 255))
-    out.add(u8((v >> 16) & 255))
-    out.add(u8((v >> 8) & 255))
-    out.add(u8(v & 255))
-}
-
-internal fun readBe32(b: Bytes, at: Int): Int =
-    (Int(b[at]) << 24) | (Int(b[at + 1]) << 16) | (Int(b[at + 2]) << 8) | Int(b[at + 3])
+// What four bytes hold.
+type FileNumber = Int where it in 0..4294967295
 
 internal fun chunk(out: inout List<u8>, kind: String, data: List<u8>) {
     be32(&out, data.count)
     var body = List<u8>()
-    for ch in kind.chars() {
-        body.add(u8(Int(ch)))
-    }
-    for b in data {
+    for b in kind.bytes() {
         body.add(b)
     }
-    for b in body {
-        out.add(b)
-    }
+    body.addAll(data)
+    out.addAll(body)
     be32(&out, crc32(Bytes.of(body)))
 }

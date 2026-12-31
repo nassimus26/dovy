@@ -38,6 +38,63 @@ fn a_result_with_a_condition_is_known_where_it_is_used() {
     listed("results", &[&[]]);
 }
 
+/// The ends of what `y * width`, `i % n` or `n & 255` gives.
+#[test]
+fn an_operation_on_two_bounded_values_is_bounded() {
+    listed("ranges", &[&[]]);
+}
+
+/// What `??`, `if` and `match` give, and what was in a nullable value.
+#[test]
+fn what_branches_give_keeps_its_condition() {
+    listed("branches", &[&[]]);
+}
+
+/// A `const` is its value, and a list that is one has its count.
+#[test]
+fn a_constant_is_its_value() {
+    listed("constants", &[&[]]);
+}
+
+/// A function that some builds do not have is called as any other.
+#[test]
+fn a_function_of_some_builds_has_conditions() {
+    listed("builds", &[&[]]);
+}
+
+/// The count of a `var` list, of what a call gives, of a `Bytes` and of an
+/// array.
+#[test]
+fn a_count_is_at_least_zero() {
+    listed("counts", &[&[]]);
+}
+
+/// An `Array<T, N>` has `N` elements.
+#[test]
+fn an_index_of_an_array_is_proved_by_its_type() {
+    listed("arrays", &[&[]]);
+    // The program does the same without the checks, in both builds, and frees
+    // what the elements held.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/facts");
+    for build in [&["run"][..], &["run", "--release"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(build)
+            .arg("arrays.dovy")
+            .current_dir(&dir)
+            .env("DOVY_CHECK_LEAKS", "1")
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "41 42 [0, 0, 41, 0, 0, 1, 0, 0]\n\
+             [Point(x=3, y=1, name=de), Point(x=0, y=1, name=after de), Point(x=0, y=0, name=), \
+             Point(x=0, y=0, name=abc)]\n\
+             77 15 [3, 1, 2] 41\n5 2\n"
+        );
+    }
+}
+
 /// The places of `Simd.load` and `store`, proved or checked (32.9).
 #[test]
 fn the_places_of_vectors_are_listed() {

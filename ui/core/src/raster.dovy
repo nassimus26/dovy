@@ -10,9 +10,13 @@
 
 /// A coverage mask: `alpha` holds `w * h` bytes, the top-left pixel at
 /// (`left`, `top`) in the image.
-pub value Mask(left: Int, top: Int, w: Int, h: Int, alpha: List<u8>) {
+pub value Mask(left: PixelEdge, top: PixelEdge, w: ImageSide, h: ImageSide, alpha: List<u8>) {
+    @NoFail @NoAlloc @NoSuspend
     pub static fun empty(): Mask = Mask(0, 0, 0, 0, [])
 }
+
+/// The side of an image, or -1 for none given.
+pub type SideOrNone = Int where it in -1..1048576
 
 /// A shape to fill, in pixels (y down).
 pub class Path() {
@@ -26,6 +30,7 @@ pub class Path() {
     var maxX: f64 = -1.0e18
     var maxY: f64 = -1.0e18
 
+    @NoFail @NoAlloc @NoSuspend
     fun see(x: f64, y: f64) {
         minX = min(minX, x)
         minY = min(minY, y)
@@ -61,7 +66,7 @@ pub class Path() {
         let dev = ddx * ddx + ddy * ddy
         // As many lines as keep the curve within a fifth of a pixel.
         var n = 1
-        while f64(n * n * n * n) < dev * 0.8 and n < 64 {
+        while n < 64 and f64(n * n * n * n) < dev * 0.8 {
             n += 1
         }
         let x0 = cx
@@ -112,19 +117,19 @@ pub class Path() {
     /// The same contour in reverse, so that it cuts a hole in what it is
     /// inside of (for rings and outlines).
     pub fun roundRectHole(x: f64, y: f64, w: f64, h: f64, radius: f64) {
-        var i = lines.count
+        let had = lines.count
         roundRect(x, y, w, h, radius)
         // Reverse the lines just added, in the list itself: no copy.
         var ls = lines
         lines = []
-        while ls.count - i >= 4 {
+        for k in 0..<((ls.count - had) / 4) {
+            let i = had + 4 * k
             let ax = ls[i]
             let ay = ls[i + 1]
             ls[i] = ls[i + 2]
             ls[i + 1] = ls[i + 3]
             ls[i + 2] = ax
             ls[i + 3] = ay
-            i += 4
         }
         lines = ls
     }
@@ -141,25 +146,25 @@ pub class Path() {
     /// only the clip's part kept, so a clip changes which pixels are drawn
     /// but never their values: a frame drawn again in part has the pixels
     /// of the whole frame.
-    pub fun mask(clipX0: Int, clipY0: Int, clipX1: Int, clipY1: Int, imageW: Int = -1, imageH: Int = -1): Mask {
+    pub fun mask(clipX0: PixelEdge, clipY0: PixelEdge, clipX1: PixelEdge, clipY1: PixelEdge, imageW: SideOrNone = -1, imageH: SideOrNone = -1): Mask {
         close()
         if lines.isEmpty {
             return Mask.empty()
         }
         let whole = imageW >= 0
-        let left = max(if whole then 0 else clipX0, Int(minX.floor()))
-        let top = max(if whole then 0 else clipY0, Int(minY.floor()))
-        let right = min(if whole then imageW else clipX1, Int(maxX.ceil()))
-        let bottom = min(if whole then imageH else clipY1, Int(maxY.ceil()))
-        let keepX0 = max(left, clipX0)
-        let keepY0 = max(top, clipY0)
-        let keepX1 = min(right, clipX1)
-        let keepY1 = min(bottom, clipY1)
+        let left: PixelEdge = max(if whole then 0 else clipX0, floorPixel(minX))
+        let top: PixelEdge = max(if whole then 0 else clipY0, floorPixel(minY))
+        let right: PixelEdge = min(if whole then imageW else clipX1, ceilPixel(maxX))
+        let bottom: PixelEdge = min(if whole then imageH else clipY1, ceilPixel(maxY))
+        let keepX0: PixelEdge = max(left, clipX0)
+        let keepY0: PixelEdge = max(top, clipY0)
+        let keepX1: PixelEdge = min(right, clipX1)
+        let keepY1: PixelEdge = min(bottom, clipY1)
         if keepX1 <= keepX0 or keepY1 <= keepY0 {
             return Mask.empty()
         }
-        let w = right - left
-        let h = keepY1 - top
+        let w: ImageSide = right - left
+        let h: ImageSide = keepY1 - top
         // Lines are drawn relative to the box's corner; the buffer has two
         // spare columns for what falls right of the box.
         let stride = w + 2
@@ -171,19 +176,8 @@ pub class Path() {
         let ox = f64(left)
         let oy = f64(top)
         let ls = lines
-        var i = 0
-        while ls.count - i >= 4 {
-            addClipped(
-                &acc,
-                stride,
-                w,
-                h,
-                ls[i] - ox,
-                ls[i + 1] - oy,
-                ls[i + 2] - ox,
-                ls[i + 3] - oy,
-            )
-            i += 4
+        for k in 0..<(ls.count / 4) {
+            addClipped(&acc, stride, w, h, ls[4 * k] - ox, ls[4 * k + 1] - oy, ls[4 * k + 2] - ox, ls[4 * k + 3] - oy)
         }
         let kw = keepX1 - keepX0
         let skip = keepX0 - left
@@ -191,22 +185,33 @@ pub class Path() {
         var alpha: List<u8> = []
         alpha.reserve(kw * (keepY1 - keepY0))
         for y in (keepY0 - top)..<h {
-            var sum = 0.0
-            let row = y * stride
-            for x in 0..<upto {
-                sum += acc[row + x]
-                if x >= skip {
-                    var a = if sum < 0 then -sum else sum
-                    if a > 1 {
-                        a = 1
-                    }
-                    alpha.add(u8(Int((a * 255 + 0.5).floor())))
-                }
-            }
+            addCover(&alpha, acc, y * stride, upto, skip)
         }
         return Mask(keepX0, keepY0, kw, keepY1 - keepY0, alpha)
     }
 }
+
+// Adds the coverage of a row of the box to `alpha`: the areas of `acc`
+// from `row` on, summed from the left, those of the columns from `skip` up
+// to `upto`.
+fun addCover(alpha: inout List<u8>, acc: List<f64>, row: Int, upto: Int, skip: Int)
+    requires 0 <= row and row + upto <= acc.count
+{
+    var sum = 0.0
+    for x in 0..<upto {
+        sum += acc[row + x]
+        if x >= skip {
+            var a = if sum < 0 then -sum else sum
+            if a > 1 {
+                a = 1
+            }
+            alpha.add(u8(clamp(Int((a * 255 + 0.5).floor()), 0, 255)))
+        }
+    }
+}
+
+// The columns of a row of the coverage buffer: the box's, and two spare.
+type Stride = Int where it in 2..1048578
 
 // Adds a line that may cross the box's left or right edge: split there,
 // the part left of the box drawn on its left edge, where all of its area
@@ -215,9 +220,9 @@ pub class Path() {
 // as the whole shape.
 fun addClipped(
     acc: inout List<f64>,
-    stride: Int,
-    w: Int,
-    h: Int,
+    stride: Stride,
+    w: ImageSide,
+    h: ImageSide,
     ax: f64,
     ay: f64,
     bx: f64,
@@ -236,11 +241,9 @@ fun addClipped(
     }
     ts.add(1.0)
     let sorted = ts.sortedWith { p, q -> if p < q then -1 else if p > q then 1 else 0 }
-    var k = 0
-    while k + 1 < sorted.count {
+    for k in 0..<(sorted.count - 1) {
         let t0 = sorted[k]
         let t1 = sorted[k + 1]
-        k += 1
         let y0 = ay + (by - ay) * t0
         let y1 = ay + (by - ay) * t1
         var x0 = ax + (bx - ax) * t0
@@ -262,9 +265,9 @@ fun addClipped(
 // spare columns; rows outside the box are skipped.
 fun addLine(
     acc: inout List<f64>,
-    stride: Int,
-    w: Int,
-    h: Int,
+    stride: Stride,
+    w: ImageSide,
+    h: ImageSide,
     ax: f64,
     ay: f64,
     bx: f64,
@@ -280,16 +283,14 @@ fun addLine(
     let y1 = if ay < by then by else ay
     let dxdy = (x1 - x0) / (y1 - y0)
     var x = x0
-    var yStart = Int(y0.floor())
+    var yStart: ImageSide = clamp(Int(y0.floor()), 0, 1048576)
     if y0 < 0 {
         x -= y0 * dxdy
         yStart = 0
     }
-    let yEnd = min(h, Int(y1.ceil()))
+    let yEnd = min(h, ceilPixel(y1))
     let limit = f64(w) + 1
-    var y = yStart
-    while y < yEnd {
-        let line = y * stride
+    for y in yStart..<yEnd {
         let dy = min(f64(y + 1), y1) - max(f64(y), y0)
         let xnext = x + dxdy * dy
         let d = dy * dir
@@ -308,40 +309,43 @@ fun addLine(
         if hi > limit {
             hi = limit
         }
-        let loFloor = lo.floor()
-        let loI = Int(loFloor)
-        let hiI = Int(hi.ceil())
-        if hiI <= loI + 1 {
-            let mid = 0.5 * (lo + hi) - loFloor
-            acc[line + loI] += d - d * mid
-            if loI + 1 < stride {
-                acc[line + loI + 1] += d * mid
-            }
-        } else {
-            let s = 1 / (hi - lo)
-            let lof = lo - loFloor
-            let a0 = 0.5 * s * (1 - lof) * (1 - lof)
-            let hif = hi - f64(hiI) + 1
-            let am = 0.5 * s * hif * hif
-            acc[line + loI] += d * a0
-            if hiI == loI + 2 {
-                acc[line + loI + 1] += d * (1 - a0 - am)
-            } else {
-                let a1 = s * (1.5 - lof)
-                acc[line + loI + 1] += d * (a1 - a0)
-                var xi = loI + 2
-                while xi < hiI - 1 {
-                    acc[line + xi] += d * s
-                    xi += 1
-                }
-                let a2 = a1 + f64(hiI - loI - 3) * s
-                acc[line + hiI - 1] += d * (1 - a2 - am)
-            }
-            if hiI < stride {
-                acc[line + hiI] += d * am
-            }
-        }
+        coverRow(&acc, y * stride, stride, lo, hi, d)
         x = xnext
-        y += 1
     }
+}
+
+// Adds the area `d` a line covers in one row, from the column `lo` to `hi`,
+// which are in the box or its spare columns: the row starts at `line`.
+fun coverRow(acc: inout List<f64>, line: Int, stride: Stride, lo: f64, hi: f64, d: f64)
+    requires 0 <= line and line + stride <= acc.count
+{
+    let loFloor = lo.floor()
+    let loI = clamp(Int(loFloor), 0, stride - 1)
+    let hiI = clamp(Int(hi.ceil()), 0, stride - 1)
+    if hiI <= loI + 1 {
+        let mid = 0.5 * (lo + hi) - loFloor
+        acc[line + loI] += d - d * mid
+        if loI + 1 < stride {
+            acc[line + loI + 1] += d * mid
+        }
+        return
+    }
+    let s = 1 / (hi - lo)
+    let lof = lo - loFloor
+    let a0 = 0.5 * s * (1 - lof) * (1 - lof)
+    let hif = hi - f64(hiI) + 1
+    let am = 0.5 * s * hif * hif
+    acc[line + loI] += d * a0
+    if hiI == loI + 2 {
+        acc[line + loI + 1] += d * (1 - a0 - am)
+    } else {
+        let a1 = s * (1.5 - lof)
+        acc[line + loI + 1] += d * (a1 - a0)
+        for xi in (loI + 2)..<(hiI - 1) {
+            acc[line + xi] += d * s
+        }
+        let a2 = a1 + f64(hiI - loI - 3) * s
+        acc[line + hiI - 1] += d * (1 - a2 - am)
+    }
+    acc[line + hiI] += d * am
 }

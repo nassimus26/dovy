@@ -4,12 +4,15 @@
 //! What a private function says of its result without an `ensures`
 //! (chapter 32.6): the facts that hold at every `return`, about the result
 //! and the parameters. Its callers, all in the same file or type, know it.
+//! So do all who read a `const`, whose value is known as a private
+//! function's result is.
 
 use dovy_syntax::SyntaxKind::{ANNOTATION, FUN_DECL, OPEN_KW, OVERRIDE_KW};
 
 use super::{BY_TYPE, Facts, Flow, Form, Key, Linear, Unnamed};
 use crate::check::contract::has_clause;
 use crate::check::known::said_with;
+use crate::check::prove::ASKED;
 use crate::check::{BodyCk, ensure_body};
 use crate::collect::{Cx, Progress, Source, Vis, modifiers, vis_of};
 use crate::{ExprId, FuncId, FuncKind, Ty};
@@ -21,9 +24,26 @@ const MOST_SAID: usize = 16;
 const MOST_DEPTH: usize = 128;
 
 /// Whether what `func` says of its result is inferred: a private function
-/// or method that states no `ensures`.
+/// or method that states no `ensures`, or a `const`, whose value is one and
+/// the same for everybody (32.3).
 pub(crate) fn infers(cx: &Cx, func: FuncId) -> bool {
-    is_private(cx, func) && !has_clause(&cx.hir, func, true)
+    is_const(cx, func) || is_private(cx, func) && !has_clause(&cx.hir, func, true)
+}
+
+/// Whether `func` is a `const` outside the prelude.
+fn is_const(cx: &Cx, func: FuncId) -> bool {
+    matches!(&cx.sources[func.0 as usize], Source::Const { file, .. } if *file != cx.hir.prelude_file)
+}
+
+/// Whether what `func` says of its result rests on the value of a `const`.
+pub(in crate::check) fn by_const(cx: &Cx, func: FuncId) -> bool {
+    cx.hir.by_const.contains(&func) || is_const(cx, func)
+}
+
+/// Whether the body being checked asked for the value of a `const`, or for
+/// what rests on one.
+pub(super) fn reads_const(cx: &Cx) -> bool {
+    cx.incr.running.last().is_some_and(|(_, words)| words.iter().any(|g| by_const(cx, *g)))
 }
 
 /// Whether `func` is a private function or method that has no annotation,
@@ -91,6 +111,14 @@ pub(in crate::check) fn ready(cx: &mut Cx, func: FuncId) -> bool {
         }
     }
     false
+}
+
+/// The only number the result can be, where `form` says so.
+fn one_number(form: &Form) -> Option<i128> {
+    let mut says = Facts::default();
+    says.add(form);
+    let (least, most) = says.range(&Linear::place(ASKED).equals(&Linear::place(0))?);
+    least.filter(|_| least == most)
 }
 
 impl BodyCk<'_> {
@@ -161,6 +189,7 @@ impl Flow<'_, '_> {
     pub(super) fn keep_word(&mut self) {
         let func = self.ck.func;
         self.ck.cx.hir.inferred.remove(&func);
+        self.ck.cx.hir.by_const.remove(&func);
         let Some(all) = self.results.take().filter(|_| self.ck.gives.is_empty()) else { return };
         let says: Vec<Form> = all.list.iter().filter(|f| f.names(0)).map(|f| f.form.clone()).collect();
         if !says.is_empty()
@@ -168,6 +197,9 @@ impl Flow<'_, '_> {
             && self.ck.infers_word(self.ck.cx.hir.funcs[func.0 as usize].ret)
         {
             self.ck.cx.hir.inferred.insert(func, Form::All(says));
+            if reads_const(self.ck.cx) {
+                self.ck.cx.hir.by_const.insert(func);
+            }
         }
     }
 
@@ -187,7 +219,15 @@ impl Flow<'_, '_> {
         if !ready(self.ck.cx, func) {
             return None;
         }
+        if self.any_build && by_const(self.ck.cx, func) {
+            return None;
+        }
         let form = self.ck.cx.hir.inferred.get(&func)?.clone();
+        // A result that is always one number is that number, wherever it is
+        // written: `2 * WIDTH` is a multiple of a constant.
+        if let Some(n) = one_number(&form) {
+            return Some(Linear::constant(n));
+        }
         let result = self.unnamed(e, ty);
         let mut each = vec![result.clone()];
         for i in 0..self.ck.cx.hir.funcs[func.0 as usize].params.len() {
