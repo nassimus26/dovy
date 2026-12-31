@@ -502,7 +502,7 @@ fn builds_at_once(exe: &Path, runtime: &Path, dir: &Path) {
         for i in 0..300 {
             text.push_str(&format!("    x = step{i}(x)\n"));
         }
-        text.push_str(&format!("    print(\"round {round} {{x > 0}}\")\n}}\n"));
+        text.push_str(&format!("    print(\"round {round} ${{x > 0}}\")\n}}\n"));
         std::fs::write(project.join("crowd.dovy"), text).unwrap();
         let builds: Vec<_> = (0..3)
             .map(|_| {

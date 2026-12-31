@@ -2090,7 +2090,7 @@ fn long_program(round: usize) -> String {
     for i in 0..300 {
         text.push_str(&format!("    x = step{i}(x)\n"));
     }
-    text.push_str(&format!("    print(\"round {round} {{x > 0}}\")\n}}\n"));
+    text.push_str(&format!("    print(\"round {round} ${{x > 0}}\")\n}}\n"));
     text
 }
 
