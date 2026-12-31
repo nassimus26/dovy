@@ -1236,9 +1236,14 @@ internal class FactFlow(internal ck: BodyCk) {
         if local.ty.kind == TypeKind.Int or v != null {
             assign(l, v)
         }
+        ofItsType(l)
+    }
+
+    // `l` meets the condition of its type.
+    fun ofItsType(l: Int) {
         for m in ck.met {
             if m.local == l {
-                let at = read(l, local.ty)
+                let at = read(l, body.locals[l].ty)
                 let f = match {
                     ck.program.conds[m.cond].subject == OF_FIELDS -> fieldsAsked(m.cond, { n -> self.part(l, [], n) })
                     else                                          -> if at == null then null else asked(m.cond, at)
@@ -1599,8 +1604,16 @@ internal class FactFlow(internal ck: BodyCk) {
         }
         // A `var` field or an element is no place: each time it is read, it
         // has the condition of its type (32.5).
-        if v == null and x.ty.kind == TypeKind.Int and condOf(e) >= 0 {
-            v = unnamed(e, x.ty)
+        let held = if x.ty.kind == TypeKind.Int then condOf(e) else -1
+        if held >= 0 {
+            let had = v
+            if had == null {
+                v = unnamed(e, x.ty)
+            } else if x.kind == E_NON_NULL or x.kind == E_ELVIS {
+                // What was in a `Port?` is a `Port`, and so is what `??`
+                // gives of two.
+                learn(asked(held, had))
+            }
         }
         if v != null {
             sumsMet(e, v)
@@ -1784,8 +1797,7 @@ internal class FactFlow(internal ck: BodyCk) {
             }
             return null
         }
-        branching(e, x)
-        return null
+        return branching(e, x)
     }
 
     fun called(e: Int, x: Expr): Linear? {
@@ -1899,27 +1911,34 @@ internal class FactFlow(internal ck: BodyCk) {
 
     // The expressions that choose what runs next, and all the others: none
     // gives a number here.
-    fun branching(e: Int, x: Expr) {
+    // What the branches of `e` give, when that is known.
+    fun branching(e: Int, x: Expr): Linear? {
         let k = x.kind
+        let of = branchesOf(x.ty)
         if k == E_IF {
             let t = self.test(x.a)
             goTo(t.yes)
-            valueOf(x.b)
+            self.oneOf(of, x.b, valueOf(x.b))
             self.gives(x.b)
             let end = leave()
             goTo(t.no)
             if x.c >= 0 {
-                valueOf(x.c)
+                self.oneOf(of, x.c, valueOf(x.c))
                 self.gives(x.c)
             }
             let other = leave()
             st = meet(end, other)
             self.givenByBranches(e)
+            return self.ofBranches(e, of)
         } else if k == E_MATCH {
-            matched(x)
+            matched(x, of)
             self.givenByBranches(e)
+            return self.ofBranches(e, of)
         } else if k == E_ELVIS or k == E_SAFE_ACCESS {
             valueOf(x.a)
+            if k == E_ELVIS {
+                self.oneInside(of, x.a)
+            }
             var without = st
             // The other value of `n ?? other` is computed for a null `n`.
             if tests.wanted and tests.more and k == E_ELVIS and body.exprs[x.a].kind == E_LOCAL {
@@ -1930,9 +1949,15 @@ internal class FactFlow(internal ck: BodyCk) {
                     st = st.knowing(constantSum(exact(1)).atMost(at, 0))
                 }
             }
-            valueOf(if k == E_ELVIS then x.b else x.c)
+            let given = valueOf(if k == E_ELVIS then x.b else x.c)
+            if k == E_ELVIS {
+                self.oneOf(of, x.b, given)
+            }
             let taken = leave()
             st = meet(without, taken)
+            if k == E_ELVIS {
+                return self.ofBranches(e, of)
+            }
         } else if k == E_LAMBDA {
             lambdaBody(x.items, x.a, x.b)
         } else if k == E_WHILE {
@@ -1974,6 +1999,7 @@ internal class FactFlow(internal ck: BodyCk) {
                 valueOf(c)
             }
         }
+        return null
     }
 
     // What `a op b` gives, written at `e`, and whether it is proved not to
@@ -2477,8 +2503,9 @@ internal class FactFlow(internal ck: BodyCk) {
         let outerLambda = lambda
         loops = []
         lambda = first
-        // A parameter of a type with a predicate is one of that type.
+        // A parameter of a type with a condition is one of that type.
         for p in params {
+            ofItsType(p)
             self.begun(p)
         }
         valueOf(root)
@@ -2489,7 +2516,7 @@ internal class FactFlow(internal ck: BodyCk) {
 
     // ----------------------------------------------------------- patterns
 
-    fun matched(x: Expr) {
+    fun matched(x: Expr, of: BranchEnds) {
         let subject = if x.a >= 0 then valueOf(x.a) else null
         let had = if subject == null then null else stamped(subject)
         let pats = x.arms.map({ a -> a.pat }).filter { p -> p >= 0 }
@@ -2527,7 +2554,7 @@ internal class FactFlow(internal ck: BodyCk) {
                 rest = meet(rest, t.no)
                 goTo(t.yes)
             }
-            valueOf(arm.body)
+            self.oneOf(of, arm.body, valueOf(arm.body))
             self.gives(arm.body)
             ends.add(leave())
         }

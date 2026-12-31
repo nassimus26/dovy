@@ -419,6 +419,15 @@ impl Near {
     /// else is said of that.
     pub fn ask_operations(&mut self, ck: &BodyCk) {
         self.note_given(ck);
+        // So is a variable given a value of which something is known.
+        for (l, value) in self.gives.clone() {
+            if matches!(ck.ty(value), Ty::Int(_)) && !reads(ck, value, &mut Vec::new()) {
+                let mut of = vec![l];
+                if is_bounded(ck, &[value], &mut of) {
+                    self.say(&of, false, 1);
+                }
+            }
+        }
         let own = super::callers::asks_callers(ck.cx, ck.func);
         for (at, x) in ck.body.exprs.iter().enumerate() {
             let e = ExprId(at as u32);
@@ -490,25 +499,11 @@ impl Near {
         self.say(&of, true, if enough { 2 } else { times });
     }
 
-    /// `parts` are no sums. The operation `e` is read all the same when one
-    /// has a field, an element or a call whose type has a condition, which is
-    /// known wherever it is read.
+    /// `parts` are no sums. The operation `e` is read all the same when
+    /// something is known of what one gives (`is_bounded`).
     fn held(&mut self, ck: &BodyCk, e: ExprId, parts: &[ExprId]) {
-        if ck.cx.hir.conds.is_empty() {
-            return;
-        }
-        let (mut todo, mut of, mut held) = (parts.to_vec(), Vec::new(), false);
-        while let Some(p) = todo.pop() {
-            match ck.kind(p) {
-                ExprKind::Local(l) => of.push(*l),
-                ExprKind::Field { .. } => held |= ck.assigned_cond(p).is_some(),
-                ExprKind::Call { func, .. } => held |= ck.cx.hir.ret_conds.contains_key(func),
-                _ => {}
-            }
-            held |= ck.known_of.contains_key(&p);
-            todo.extend(children(&ck.body, p));
-        }
-        if held {
+        let mut of = Vec::new();
+        if is_bounded(ck, parts, &mut of) {
             self.read.push(e);
             self.sums.extend(parts);
             self.say(&of, true, 2);
@@ -687,6 +682,36 @@ fn holds(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) -> bool {
     true
 }
 
+/// Whether something is known of what `parts` give, that are no sums: a
+/// field, an element or a call whose type has a condition, a number of a
+/// smaller type, a part of a number, or one that branches give. The locals
+/// they name are added.
+fn is_bounded(ck: &BodyCk, parts: &[ExprId], of: &mut Vec<LocalId>) -> bool {
+    let (mut todo, mut found) = (parts.to_vec(), false);
+    while let Some(p) = todo.pop() {
+        let int = matches!(ck.ty(p), Ty::Int(_));
+        found |= ck.known_of.contains_key(&p)
+            || match ck.kind(p) {
+                ExprKind::Local(l) => {
+                    of.push(*l);
+                    false
+                }
+                ExprKind::Field { .. } => ck.assigned_cond(p).is_some(),
+                ExprKind::Call { func, .. } => ck.cx.hir.ret_conds.contains_key(func),
+                ExprKind::Builtin(Builtin::Convert, args) if args.len() == 1 => {
+                    int && matches!(ck.ty(args[0]), Ty::Int(t) if super::ranges::is_narrow(t))
+                }
+                ExprKind::Binary(op, ..) => {
+                    int && matches!(op, BinOp::Div | BinOp::Rem | BinOp::BitAnd | BinOp::Shr)
+                }
+                ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Elvis { .. } => int,
+                _ => false,
+            };
+        todo.extend(children(&ck.body, p));
+    }
+    found
+}
+
 /// Whether the sum `e` may be a small number by itself: a literal that
 /// changes nothing, a sum of its own, or the result of an operation that
 /// says something of it.
@@ -842,12 +867,6 @@ fn reads(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) -> bool {
             None => false,
         },
         ExprKind::Unary(UnOp::Neg, a) => reads(ck, *a, out),
-        // `n & 255` is known whatever `n` is.
-        ExprKind::Binary(BinOp::BitAnd, a, b) if int => {
-            reads(ck, *a, out);
-            reads(ck, *b, out);
-            true
-        }
         ExprKind::Binary(_, a, b) => (int || ty == Ty::Str) && reads(ck, *a, out) && reads(ck, *b, out),
         ExprKind::Interp(parts) => {
             for p in parts {
@@ -888,11 +907,7 @@ fn reads(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) -> bool {
         ExprKind::Builtin(Builtin::ByteCount, args) => {
             args.first().is_some_and(|a| ck.ty(*a) == Ty::Str && reads(ck, *a, out))
         }
-        // The type of what is converted says what it can be.
-        ExprKind::Builtin(Builtin::Convert, args) => {
-            args.len() == 1
-                && (reads(ck, args[0], out) || matches!(ck.ty(args[0]), Ty::Int(t) if super::ranges::is_narrow(t)))
-        }
+        ExprKind::Builtin(Builtin::Convert, args) => args.len() == 1 && reads(ck, args[0], out),
         ExprKind::Block { tail: Some(tail), .. } => reads(ck, *tail, out),
         _ => false,
     }

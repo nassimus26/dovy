@@ -1130,6 +1130,12 @@ impl Flow<'_, '_> {
         if matches!(ty, Ty::Int(_)) || v.is_some() {
             self.assign(l, v);
         }
+        self.of_its_type(l);
+    }
+
+    /// `l` meets the condition of its type.
+    fn of_its_type(&mut self, l: LocalId) {
+        let ty = self.ck.body.locals[l.0 as usize].ty;
         for (_, c) in self.ck.met.clone().into_iter().filter(|m| m.0 == l) {
             if self.ck.cx.hir.conds[c as usize].subject == Subject::Fields {
                 let said = self.fields_asked(c, |f, n| f.part(l, &[], n));
@@ -1432,8 +1438,20 @@ impl Flow<'_, '_> {
         }
         // A `var` field or an element is no place: each time it is read, it
         // has the condition of its type (32.5).
-        if v.is_none() && held.is_some() && matches!(self.ck.ty(e), Ty::Int(_)) {
-            v = Some(self.unnamed(e, self.ck.ty(e)));
+        if let Some(c) = held
+            && matches!(self.ck.ty(e), Ty::Int(_))
+        {
+            match &v {
+                None => v = Some(self.unnamed(e, self.ck.ty(e))),
+                // What was in a `Port?` is a `Port`, and so is what `??` gives
+                // of two.
+                Some(v) if matches!(self.ck.kind(e), ExprKind::NonNull(_) | ExprKind::Elvis { .. }) => {
+                    if let Some(f) = self.asked(c, v) {
+                        self.st.facts.add(&f);
+                    }
+                }
+                _ => {}
+            }
         }
         // A remainder is one of what the variable holds now.
         let kept = if let ExprKind::Local(l) = *self.ck.kind(e) { self.ck.kept_cond(l) } else { held };
@@ -1558,42 +1576,54 @@ impl Flow<'_, '_> {
             }
             ExprKind::If { cond, then, els } => {
                 let t = self.test(cond);
+                let mut of = ranges::Branches::of(ty);
                 self.go_to(t.yes);
-                self.value(then);
+                let v = self.value(then);
+                self.one_of(&mut of, then, v);
                 self.gives(then);
                 let end = std::mem::take(&mut self.st);
                 self.go_to(t.no);
                 if let Some(els) = els {
-                    self.value(els);
+                    let v = self.value(els);
+                    self.one_of(&mut of, els, v);
                     self.gives(els);
                 }
                 let other = std::mem::take(&mut self.st);
                 self.st = self.meet(end, other);
                 self.given_by_branches(e);
-                None
+                self.of_branches(e, of)
             }
             ExprKind::Match { scrutinee, arms } => {
-                self.matched(scrutinee, &arms);
+                let mut of = ranges::Branches::of(ty);
+                self.matched(scrutinee, &arms, &mut of);
                 self.given_by_branches(e);
-                None
+                self.of_branches(e, of)
             }
             ExprKind::Elvis { value: a, default: b } | ExprKind::SafeAccess { base: a, access: b, .. } => {
+                let elvis = matches!(self.ck.kind(e), ExprKind::Elvis { .. });
+                let mut of = ranges::Branches::of(ty);
                 self.value(a);
+                if elvis {
+                    self.one_inside(&mut of, a);
+                }
                 let mut without = self.st.clone();
                 // The other value of `n ?? other` is computed for a null `n`.
                 if let ExprKind::Local(l) = *self.ck.kind(a)
                     && self.tests.more()
-                    && matches!(self.ck.kind(e), ExprKind::Elvis { .. })
+                    && elvis
                     && let Some(at) = self.yes_or_no_of(l, Key::Null(l, Vec::new()))
                 {
                     self.here(self.ck.body.expr(e).span);
                     without = self.st.clone().with(&at.at_most(&Linear::default(), 0));
                     self.st = std::mem::take(&mut self.st).with(&Linear::constant(1).at_most(&at, 0));
                 }
-                self.value(b);
+                let v = self.value(b);
+                if elvis {
+                    self.one_of(&mut of, b, v);
+                }
                 let with = std::mem::take(&mut self.st);
                 self.st = self.meet(without, with);
-                None
+                if elvis { self.of_branches(e, of) } else { None }
             }
             ExprKind::Lambda { ref params, body, locals, .. } => {
                 let params = params.clone();
@@ -2079,8 +2109,9 @@ impl Flow<'_, '_> {
         self.st.live = true;
         let loops = std::mem::take(&mut self.loops);
         let lambda = std::mem::replace(&mut self.lambda, first);
-        // A parameter of a type with a predicate is one of that type.
+        // A parameter of a type with a condition is one of that type.
         for &p in params {
+            self.of_its_type(p);
             self.begun(p);
         }
         self.value(body);
@@ -2089,7 +2120,7 @@ impl Flow<'_, '_> {
         self.go_to(outside);
     }
 
-    fn matched(&mut self, scrutinee: Option<ExprId>, arms: &[crate::Arm]) {
+    fn matched(&mut self, scrutinee: Option<ExprId>, arms: &[crate::Arm], of: &mut ranges::Branches) {
         let v = scrutinee.and_then(|s| self.value(s)).map(|v| (self.stamps_of(&v), v));
         let pats: Vec<PatId> = arms.iter().filter_map(|a| a.pat).collect();
         let subject = scrutinee.map(|s| self.subject(s, &pats, v.as_ref().map(|v| v.1.clone()))).unwrap_or_default();
@@ -2130,7 +2161,8 @@ impl Flow<'_, '_> {
                 other = self.meet(other, t.no);
                 self.go_to(t.yes);
             }
-            self.value(a.body);
+            let v = self.value(a.body);
+            self.one_of(of, a.body, v);
             self.gives(a.body);
             ends.push(std::mem::take(&mut self.st));
             rest = other;

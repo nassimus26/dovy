@@ -6,8 +6,8 @@
 // `i % n`, `n & 255`. It follows crates/dovy_hir/src/check/flow/ranges.rs
 // of the compiler written in Rust.
 
-import types.{Type, TypeKind, intBits}
-import hir.{ASKED, Exact, Form, Linear, exact, placeSum, quotientOf, scaled, small, typeLeast, typeMost}
+import types.{NEVER, Type, TypeKind, intBits}
+import hir.{ASKED, Exact, Form, LEAST, MOST, OF_IT, Linear, exact, placeSum, quotientOf, scaled, small, typeLeast, typeMost}
 
 // The least and the greatest a value can be, where they are an `Int`.
 value NumRange(least: Int?, most: Int?) {
@@ -20,7 +20,72 @@ value WideRange(least: Exact, most: Exact)
 // Whether the type says more of a number than that it is an `Int`.
 internal fun isNarrow(t: Type): Bool = intBits(t.id) < 64
 
+// The range of what each branch gives of an `if`, a `match` or a `??`, the
+// widest of those read so far. `t` is null for a value that is no integer,
+// or once a branch says nothing.
+internal class BranchEnds(var t: Type?) {
+    var isFound: Bool = false
+    var least: Int = 0
+    var most: Int = 0
+
+    internal fun type(): Type? = t
+
+    internal fun add(r: NumRange) {
+        let low = r.least
+        let high = r.most
+        if low == null or high == null {
+            t = null
+            return
+        }
+        least = if isFound then min(least, low) else low
+        most = if isFound then max(most, high) else high
+        isFound = true
+    }
+
+    internal fun ends(): WideRange? = if isFound then WideRange(exact(least), exact(most)) else null
+}
+
+internal fun branchesOf(t: Type): BranchEnds = BranchEnds(if t.kind == TypeKind.Int then t else null)
+
 extend FactFlow {
+    // The branch `at` ends here, and gives `v`: one that does not end gives
+    // nothing.
+    internal fun oneOf(of: BranchEnds, at: Int, v: Linear?) {
+        let t = of.type()
+        if t != null and st.live and body.exprs[at].ty != NEVER {
+            of.add(rangeOf(v, t))
+        }
+    }
+
+    // So does what is in `at`, a value that can be null, by the condition
+    // inside its type.
+    internal fun oneInside(of: BranchEnds, at: Int) {
+        let t = of.type() ?? return
+        let c = ck.knownIn[at] ?? -1
+        var least = typeLeast(t)
+        var most = typeMost(t)
+        let spans = if c >= 0 and ck.program.conds[c].subject == OF_IT then ck.program.conds[c].set.spans else []
+        if not spans.isEmpty {
+            // The ends of a set that has none are no numbers.
+            let low = spans[0].lo
+            let high = spans[spans.count - 1].hi
+            least = if low == LEAST or exact(low).atMost(least) then least else exact(low)
+            most = if high == MOST or most.atMost(exact(high)) then most else exact(high)
+        }
+        of.add(NumRange(small(least), small(most)))
+    }
+
+    // What `e` gives, whose branches were all read: a place of its own
+    // between the ends of `of`, when they say more than its type.
+    internal fun ofBranches(e: Int, of: BranchEnds): Linear? {
+        let t = of.type() ?? return null
+        let all = of.ends() ?? return null
+        if all.least.atMost(typeLeast(t)) and typeMost(t).atMost(all.most) {
+            return null
+        }
+        return placeSum(place(PlaceKey(K_VALUE, e), all.least, all.most))
+    }
+
     // The range of `v`, a value of the type `t`.
     fun rangeOf(v: Linear?, t: Type): NumRange {
         var least: Exact? = null

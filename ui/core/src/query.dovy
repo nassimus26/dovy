@@ -359,7 +359,7 @@ extend Window {
 
     internal fun isViewRoot(e: Element, name: String): Bool {
         let s = arena.scope(e)
-        let sc = scopes[Int(s)] ?? return false
+        let sc = scopeKept(s) ?? return false
         if sc.name != name and not sc.name.endsWith(".$name") {
             return false
         }
@@ -535,7 +535,7 @@ pub value Handle(window: Window, index: Element, gen: u32, identity: u64) {
         }
         var s = window.arena.scope(e)
         while s != 0 {
-            let sc = window.scopes[Int(s)] ?? return null
+            let sc = window.scopeKept(s) ?? return null
             let h = sc.exposed
             if h != null {
                 let t = T.fromHandle(h)
@@ -851,7 +851,7 @@ pub value Handle(window: Window, index: Element, gen: u32, identity: u64) {
     /// Searches inside this element.
     pub fun find(f: Finder, reach: Reach = Reach.Built): Query {
         let e = live()
-        return Query(window, if e == 0 then u32(0) else e, if e == 0 then u32(0) else window.arena.gen(e), f, reach)
+        return Query(window, e, if e == 0 then u32(0) else window.arena.gen(e), f, reach)
     }
 
     /// The child at `index`, counting from 0.

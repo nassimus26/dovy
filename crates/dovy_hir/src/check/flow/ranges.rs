@@ -8,6 +8,7 @@
 
 use super::{Flow, Key, Linear, Unnamed};
 use crate::check::prove::ASKED;
+use crate::conds::{LEAST, MOST, Subject};
 use crate::{BinOp, ExprId, IntTy, Ty};
 
 /// The least and the greatest a value can be, where they are an `Int`.
@@ -18,7 +19,64 @@ pub(super) fn is_narrow(t: IntTy) -> bool {
     t.max() < i64::MAX.into()
 }
 
+/// The range of what each branch gives of an `if`, a `match` or a `??`, the
+/// widest of those read so far.
+pub(super) struct Branches {
+    /// None for a value that is no integer, or once a branch says nothing.
+    t: Option<IntTy>,
+    all: Option<(i64, i64)>,
+}
+
+impl Branches {
+    pub(super) fn of(ty: Ty) -> Branches {
+        let t = if let Ty::Int(t) = ty { Some(t) } else { None };
+        Branches { t, all: None }
+    }
+
+    fn add(&mut self, r: Range) {
+        let Some((l, m)) = r.0.zip(r.1) else {
+            self.t = None;
+            return;
+        };
+        self.all = Some(self.all.map_or((l, m), |a| (a.0.min(l), a.1.max(m))));
+    }
+}
+
 impl Flow<'_, '_> {
+    /// The branch `at` ends here, and gives `v`: one that does not end gives
+    /// nothing.
+    pub(super) fn one_of(&mut self, of: &mut Branches, at: ExprId, v: Option<Linear>) {
+        if let Some(t) = of.t.filter(|_| self.st.live && self.ck.ty(at) != Ty::Never) {
+            of.add(self.range(v.as_ref(), t));
+        }
+    }
+
+    /// So does what is in `at`, a value that can be null, by the condition
+    /// inside its type.
+    pub(super) fn one_inside(&mut self, of: &mut Branches, at: ExprId) {
+        let Some(t) = of.t else { return };
+        let cond = self.ck.known_in.get(&at).map(|c| &self.ck.cx.hir.conds[*c as usize]);
+        let set = cond.filter(|c| c.subject == Subject::It).map(|c| &c.set.0);
+        let (least, most) = match set.and_then(|s| s.first().zip(s.last())) {
+            // The ends of a set that has none are no numbers.
+            Some((low, high)) => (
+                if low.0 == LEAST { t.min() } else { low.0.max(t.min()) },
+                if high.1 == MOST { t.max() } else { high.1.min(t.max()) },
+            ),
+            None => (t.min(), t.max()),
+        };
+        of.add((i64::try_from(least).ok(), i64::try_from(most).ok()));
+    }
+
+    /// What `e` gives, whose branches were all read: a place of its own
+    /// between the ends of `of`, when they say more than its type.
+    pub(super) fn of_branches(&mut self, e: ExprId, of: Branches) -> Option<Linear> {
+        let (t, (least, most)) = of.t.zip(of.all)?;
+        let (least, most) = (i128::from(least), i128::from(most));
+        (t.min() < least || most < t.max())
+            .then(|| Linear::place(self.place(Key::Value(Unnamed::At(e)), least, most)))
+    }
+
     /// The range of `v`, a value of the type `t`.
     fn range(&self, v: Option<&Linear>, t: IntTy) -> Range {
         let (least, most) = match v {

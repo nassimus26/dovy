@@ -44,6 +44,12 @@ fn an_operation_on_two_bounded_values_is_bounded() {
     listed("ranges", &[&[]]);
 }
 
+/// What `??`, `if` and `match` give, and what was in a nullable value.
+#[test]
+fn what_branches_give_keeps_its_condition() {
+    listed("branches", &[&[]]);
+}
+
 /// An `Array<T, N>` has `N` elements.
 #[test]
 fn an_index_of_an_array_is_proved_by_its_type() {

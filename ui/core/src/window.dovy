@@ -13,6 +13,8 @@
 import time.{Date, Instant}
 import os
 
+const CLOSED_TWICE: String = "an element is closed that was not opened"
+
 /// A window and its content.
 internal const RETAINED_BUDGET: Int = 100000
 
@@ -277,17 +279,33 @@ pub class Window(pub title: String, pub content: () -> Unit) {
 
     // ---- scopes ----
 
-    internal fun scopeAt(id: u32): Scope = scopes[Int(id)] ?? fail("a scope that was freed is used")
+    internal fun scopeAt(id: u32): Scope = scopeKept(id) ?? fail("a scope that was freed is used")
 
     internal fun newScope(name: String, identity: u64, parent: u32): u32 {
-        var id: Element = 0
-        if freeScopes.count > 0 {
-            id = freeScopes[freeScopes.count - 1]
-            freeScopes.removeLast()
-        } else {
+        var id = freeScopes.removeLast()
+        if id == null {
             scopes.add(null)
             id = u32(scopes.count - 1)
         }
+        return newScopeAt(id ?? 0, name, identity, parent)
+    }
+
+    // The scope kept at `id`, or null once it was freed.
+    internal fun scopeKept(id: u32): Scope? {
+        let at = Int(id)
+        return if at < scopes.count then scopes[at] else null
+    }
+
+    // Keeps `sc` at `id`, a place `newScope` made.
+    fun keepScope(id: u32, sc: Scope?) {
+        let at = Int(id)
+        if at >= scopes.count {
+            fail("a scope that was never made is written")
+        }
+        scopes[at] = sc
+    }
+
+    fun newScopeAt(id: u32, name: String, identity: u64, parent: u32): u32 {
         let sc = Scope(id, self)
         sc.name = name
         sc.identity = identity
@@ -297,7 +315,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         if parent != 0 {
             sc.depth = scopeAt(parent).depth + 1
         }
-        scopes[Int(id)] = sc
+        keepScope(id, sc)
         return id
     }
 
@@ -307,7 +325,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     }
 
     internal fun markDirty(id: u32) {
-        let sc = scopes[Int(id)] ?? return
+        let sc = scopeKept(id) ?? return
         if not sc.dirty {
             sc.dirty = true
             dirty.add(id)
@@ -321,20 +339,20 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             if c == ancestor {
                 return true
             }
-            let sc = scopes[Int(c)] ?? return false
+            let sc = scopeKept(c) ?? return false
             c = sc.parent
         }
         return false
     }
 
     internal fun disposeScope(id: u32) {
-        let sc = scopes[Int(id)] ?? return
+        let sc = scopeKept(id) ?? return
         if not sc.alive {
             return
         }
         sc.alive = false
         for (_, c) in sc.children {
-            let child = scopes[Int(c)]
+            let child = scopeKept(c)
             if child != null and child.parent == id {
                 disposeScope(c)
             }
@@ -347,7 +365,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
                 d()
             }
         }
-        scopes[Int(id)] = null
+        keepScope(id, null)
         freeScopes.add(id)
     }
 
@@ -428,7 +446,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         if c != 0 and arena.kind(c) == kind and arena.identity(c) == id {
             e = c
         } else {
-            var s = c
+            var s: Element = c
             while s != 0 {
                 if arena.identity(s) == id and arena.kind(s) == kind {
                     e = s
@@ -559,10 +577,8 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             removeElement(c)
             c = nx
         }
-        cursorPrev = cursorStack[cursorStack.count - 1]
-        cursorStack.removeLast()
-        cursorParent = cursorStack[cursorStack.count - 1]
-        cursorStack.removeLast()
+        cursorPrev = cursorStack.removeLast() ?? fail(CLOSED_TWICE)
+        cursorParent = cursorStack.removeLast() ?? fail(CLOSED_TWICE)
     }
 
     // Emits a container, runs its content inside it, and closes it.
@@ -649,9 +665,9 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         let parent = composing
         let ps = scopeAt(parent)
         let found = ps.children[identity]
-        var id: Element = 0
+        var id: u32 = 0
         if found != null {
-            let sc = scopes[Int(found)]
+            let sc = scopeKept(found)
             if sc != null and sc.alive and sc.identity == identity {
                 id = found
             }
@@ -664,7 +680,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         sc.visited = epoch
         // Bring its elements to the cursor, in order.
         if sc.topCount > 0 and sc.firstEl != 0 {
-            var e = sc.firstEl
+            var e: Element = sc.firstEl
             var n = 0
             var moved: List<Element> = []
             while e != 0 and n < sc.topCount {
@@ -766,7 +782,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         // Children that did not run or move this time are gone.
         var gone: List<u64> = []
         for (ident, c) in sc.children {
-            let child = scopes[Int(c)]
+            let child = scopeKept(c)
             if child == null or child.visited != epoch or not child.alive {
                 if child != null and child.alive and child.route != 0 and child.route != currentRoute and routeSlots[child.route] != null {
                     // In a covered route: dehydrated, its state kept.
@@ -808,7 +824,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         let first = if before == 0 then arena.first(cursorParent) else arena.next(before)
         var n = 0
         if cursorPrev != before {
-            var e = first
+            var e: Element = first
             while e != 0 {
                 n += 1
                 if e == cursorPrev {
@@ -851,7 +867,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         if cursorPrev == before or first == 0 {
             return 0
         }
-        var e = first
+        var e: Element = first
         if grouped {
             if arena.kind(first) != K_FRAGMENT {
                 return 0
@@ -1081,7 +1097,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             var best = 0
             var bestDepth = 1000000
             for i in 0..<dirty.count {
-                let sc = scopes[Int(dirty[i])]
+                let sc = scopeKept(dirty[i])
                 let d = if sc == null then -1 else sc.depth
                 if d < bestDepth {
                     bestDepth = d
@@ -1090,7 +1106,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             }
             let id = dirty[best]
             dirty.removeAt(best)
-            let sc = scopes[Int(id)]
+            let sc = scopeKept(id)
             if sc != null and sc.alive and sc.dirty {
                 tracker.frozen = true
                 rerun(id)
@@ -1138,7 +1154,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         elements = arena.live,
         slots = arena.slots,
         recordBytes = RECORD_BYTES,
-        arenaBytes = arena.slots * RECORD_BYTES,
+        arenaBytes = arena.slots * 56,
         scopes = scopes.count - 1 - freeScopes.count,
         modifierEntries = mods.count,
         overrides = overrides.count,
