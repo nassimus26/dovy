@@ -238,6 +238,23 @@ extend Lower {
                         if release {
                             self.knowRelease(b.func, p, ty, false)
                         }
+                        // What a drop function holds the last reference
+                        // to, it destroys in place: a list, and an instance
+                        // of a class known exactly. Only what the marks
+                        // know of: they tell what letting go of it runs
+                        // (`effects`), and a value a `with` set has none.
+                        let known = b.func.releases.any { r -> r.deref == p.deref and r.local == p.local and r.offset == p.offset }
+                        if release and dropping and known {
+                            if listElem(ty) != null {
+                                self.releaseList(b, o, dropFn(ty))
+                                return
+                            }
+                            let exact = exactPlainClass(ty)
+                            if exact != null {
+                                self.releaseExact(b, o, ty, exact)
+                                return
+                            }
+                        }
                     }
                     else             -> {}
                 }

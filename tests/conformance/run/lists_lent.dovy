@@ -1,0 +1,130 @@
+// A list that one variable alone has stays so when it is lent, as it is,
+// to a function that only reads it and changes nothing others see. Where
+// the function keeps it, or something changes it meanwhile, each holder
+// still sees its own list.
+
+value Node(left: Int, right: Int)
+
+class Box(pub var items: List<Int>)
+
+class Keeper {
+    pub var kept: List<Int> = []
+}
+
+fun make(pool: inout List<Node>, depth: Int): Int {
+    let node = if depth == 0 {
+        Node(-1, -1)
+    } else {
+        let left = make(&pool, depth - 1)
+        Node(left, make(&pool, depth - 1))
+    }
+    pool.add(node)
+    pool.count - 1
+}
+
+// Reads only, and calls itself.
+fun check(pool: List<Node>, at: Int): Int {
+    let node = pool[at]
+    var n = 1
+    if node.left >= 0 {
+        n += check(pool, node.left)
+    }
+    if node.right >= 0 {
+        n += check(pool, node.right)
+    }
+    n
+}
+
+fun tree(pool: inout List<Node>, depth: Int): Int {
+    pool.clear()
+    let root = make(&pool, depth)
+    check(pool, root)
+}
+
+fun sum(xs: List<Int>, more: Int): Int {
+    var n = more
+    for x in xs {
+        n += x
+    }
+    n
+}
+
+fun grow(xs: inout List<Int>): Int {
+    xs.add(100)
+    xs.count
+}
+
+// Keeps what it is given.
+fun keep(k: Keeper, xs: List<Int>): Int {
+    k.kept = xs
+    xs.count
+}
+
+// Changes what others see while it holds the list.
+fun peek(xs: List<Int>, b: Box): Int {
+    b.items.add(99)
+    xs.count
+}
+
+fun fill(xs: inout List<Int>, b: Box): Int {
+    xs.add(1)
+    peek(xs, b)
+}
+
+// Says what it reads: not a quiet function.
+fun shown(xs: List<Int>): Int {
+    print("shown ${xs.count}")
+    xs.count
+}
+
+fun twice(xs: inout List<Int>): Int {
+    xs.add(7)
+    let n = shown(xs)
+    xs.add(8)
+    n + sum(xs, 0)
+}
+
+fun main() {
+    var pool: List<Node> = []
+    print(tree(&pool, 4))
+    print(tree(&pool, 6))
+    pool.add(Node(-1, -1))
+    print(pool.count)
+    print(check(pool, pool.count - 2))
+
+    var xs: List<Int> = [1, 2, 3]
+    print(sum(xs, 0))
+    xs.add(4)
+    print(sum(xs, 10))
+    // The list is held while the other argument changes the variable.
+    print(sum(xs, grow(&xs)))
+    print(xs.count)
+
+    let k = Keeper()
+    var ys: List<Int> = [5, 6]
+    print(keep(k, ys))
+    ys.add(7)
+    print(ys.count)
+    print(k.kept.count)
+
+    let b = Box([])
+    print(fill(&b.items, b))
+    print(b.items.count)
+    print(fill(&b.items, b))
+    print(b.items)
+
+    var zs: List<Int> = []
+    print(twice(&zs))
+    print(twice(&zs))
+    print(zs)
+
+    var total = 0
+    var ws: List<Int> = []
+    for i in 0..<1000 {
+        ws.add(i)
+        if i % 100 == 0 {
+            total += sum(ws, 0)
+        }
+    }
+    print(total)
+}
