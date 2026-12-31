@@ -1,6 +1,7 @@
 # Lane 11: tasks, channels, the scheduler and the web server
 
-Branch `lane11-tasks-web`, started from `speed-joined` at `b2f15321f`.
+Branch `lane11-tasks-web`, started from `speed-joined` at `b2f15321f`,
+with `speed-joined` merged again at `1f4f095`.
 Nothing here is released. Figures are in section 4 and what is left in
 section 6.
 
@@ -147,6 +148,16 @@ query.
 - Suites that drive the scheduler: `recorded_runs`, `recorded_order`,
   `recorded_turns`, `recorded_objects`, `recorded_outside`, `switches`,
   `monitor`, `web`, `exit`, `debugger`: all pass.
+
+After the last merge of `speed-joined` (`1f4f095`, the joins of lanes 1,
+2, 3, 4, 7, 8 and 9; no conflict): `errors_are`, the dev builds of the 269
+programs, `selfhost_llvm the_dovy_compiler_builds_programs_that_run` and
+the test of builds at once pass again; release builds of the 75 of them
+that are about tasks, channels, locks, cancellation and scopes pass too.
+The figures of section 4 were taken before that merge; after it the three
+programs take the same time (15 runs in turns, least times: `tasks` 405 ms
+against 413 ms on a busier machine, `pipeline` 30.7 against 31.5,
+`channels` 32.5 against 37.4).
 
 Not tested: nothing was run on Windows, macOS or Arm (checked for types
 only); GitHub CI was not used (`[skip ci]`); the `db/` suites, since
