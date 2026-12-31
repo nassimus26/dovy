@@ -677,3 +677,17 @@ Red Hat Display 450 at 38 px (the size and weight that reproduce the old caption
 (6, 16, 34); the GOP of frames 366-615 is encoded again from the file of commit `d8dd61f` and joined between copied
 parts. Cue 6 of `site/data/dovy-video.vtt` has the new words; `?v=20261231g`. The `.srt` and the scene sources under
 `videos/` still say "low-level language".
+
+### The new lines at the level of the others
+
+The owner heard the new lines quieter, and they were: -14.4 to -16.7 LUFS against -11 to -12.5 for the lines around
+them. Their gain had been set from the demucs `vocals` of the old line, which reads several dB low, and without the
+limiter of `clip.py`. Rule from now on: set a new line's level in the mix, not from a separated voice.
+
+- Each new voice: `volume=G dB, alimiter=limit=0.89:attack=5:release=50:level=false`, with G adjusted until the mixed
+  line (pyloudnorm, 0.4 s blocks) reads the median of the untouched lines around it: -11.7 LUFS, G = +7.8 to +8.0 dB
+  on the desktop, +8.6 dB on the phone (its MCP line).
+- Then every phrase of both files was measured (speech found by level, 183 and 113 phrases): all within 2 dB of the
+  median (-11.8 and -11.7 LUFS) but one short phrase in each (314.04-315.08 desktop, 335.96-337.32 mobile, +2.3 and
+  +2.1 dB), lowered by 1.6 and 1.5 dB. Checked again on the published files: nothing beyond 2 dB.
+- Picture untouched; videos `?v=20261231h`.
