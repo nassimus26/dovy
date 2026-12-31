@@ -671,6 +671,81 @@ unsafe fn destroy(block: *mut u8) {
     }
 }
 
+/// How many drop functions the runtime calls one inside the other: each may
+/// have 48 levels of compiled ones inside, and a chain of objects of any
+/// length must not overflow the stack.
+const DROPS_INSIDE: usize = 4;
+
+/// Destroy a block whose only reference of any kind is given up and that has
+/// no `close()`: nothing can reach it any more, so its contents are released
+/// and its memory freed with no change to its count in between, as compiled
+/// code does for a field whose class it knows.
+///
+/// # Safety
+/// `block` is live, its count word was `c`, the caller's is its only
+/// reference, its type has a drop function or nothing to release and no
+/// `close()`; `list` as for `dovy_rt_release_into`.
+#[inline(always)]
+unsafe fn destroy_alone(block: *mut u8, c: u64, list: *mut cycles::Blocks) {
+    if EXITING.load(Ordering::Relaxed) && left_to_exit() {
+        return;
+    }
+    if c & ATOMIC != 0 {
+        // What the threads that gave up the other references wrote.
+        core::sync::atomic::fence(Ordering::Acquire);
+    }
+    let h = block.cast::<Header>();
+    // SAFETY: guaranteed by the caller; the current fiber's own list and
+    // flag, used by it alone.
+    unsafe {
+        let info = (*h).info;
+        let Some(drop) = (*info).drop else {
+            return free_alone(block);
+        };
+        if (*info).flags & SHALLOW != 0 {
+            // Its contents hold nothing that holds anything in turn: no
+            // work list is needed to keep the depth down.
+            drop(h, core::ptr::null_mut(), 0);
+            return free_alone(block);
+        }
+        if !list.is_null() {
+            // Part of the destruction under way. What it leaves on the list
+            // comes before what the caller releases next, as if it had
+            // waited there itself: the order stays.
+            if (*list).inside < DROPS_INSIDE {
+                (*list).inside += 1;
+                drop(h, list, 0);
+                (*list).inside -= 1;
+                free_alone(block);
+            } else {
+                (*h).count = c - 1 + WEAK_ONE;
+                (*list).push(block);
+            }
+            return;
+        }
+        let Some((work, busy, closing)) = fiber::dying().filter(|d| !*d.1) else {
+            // Inside a destruction that does not know of this release, or on
+            // a thread with no fibers: as a dying block that a weak
+            // reference keeps.
+            (*h).count = c - 1 + WEAK_ONE;
+            return destroy(block);
+        };
+        let from = (*work).len;
+        *busy = true;
+        drop(h, work, 0);
+        free_alone(block);
+        if (*work).len > from {
+            (*work).reverse_from(from);
+            while (*work).len > from
+                && let Some(b) = (*work).pop()
+            {
+                destroy_one(b, Some((work, busy, closing)));
+            }
+        }
+        *busy = false;
+    }
+}
+
 /// How many `close()` calls of dying objects run one inside the other: what
 /// dies in the body of the last waits until it returned, so that a chain
 /// whose every `close()` lets go of the next object does not overflow the
@@ -932,6 +1007,11 @@ unsafe fn release(block: *mut u8, list: *mut cycles::Blocks) {
         // reach it, so it is freed with no change to its count.
         // SAFETY: no reference to the block is left.
         return unsafe { free_alone(block) };
+    }
+    // SAFETY: a block's type information, not null where it is read.
+    if c & (STRONG | WEAK) == 1 && unsafe { (*info).close.is_none() } && !record::on() {
+        // SAFETY: no other reference of any kind is left.
+        return unsafe { destroy_alone(block, c, list) };
     }
     let last = if in_order(c, info) {
         record::step(record::GIVE_UP, block, || give_up(h, load(h)))
