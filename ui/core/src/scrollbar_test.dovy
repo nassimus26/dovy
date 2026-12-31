@@ -115,7 +115,7 @@ test "a text area scrolls by the wheel and by its bar, and comes back to the car
     let screen = render { Notes(text) }
     let w = screen.window
     let e = w.targetAt(50, 40)
-    let p = w.fields.get(w.arena.props[Int(e)])
+    let p = w.fields.get(w.arena.props(e))
     let _ = w.displayList()
     // 10 lines, 4 shown
     p.scrollLine = 0
@@ -149,7 +149,7 @@ test "a table's bar is beside its rows" {
     let w = render(width = 900) { Numbers() }.window
     assert w.barAt(290, 5) == 0
     let e = w.barAt(290, 150)
-    assert e != 0 and w.arena.kind[Int(e)] == K_LAZY
+    assert e != 0 and w.arena.kind(e) == K_LAZY
 }
 
 test "a text on screen is wrapped once, not each time the window is drawn" {

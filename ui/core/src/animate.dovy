@@ -22,7 +22,7 @@ pub enum Easing {
     EaseOut
 }
 
-internal class Anim(internal var from: f32, internal var to: f32, internal var start: Int) : Slot {
+internal class Anim(internal var from: f32, internal var to: f32, internal var start: ClockTime) : Slot {
     internal var value: f32 = to
     internal var running: Bool = false
 }
@@ -109,7 +109,7 @@ extend Window {
         let xs = animating
         animating = []
         for id in xs {
-            let sc = scopes[Int(id)]
+            let sc = scopeKept(id)
             if sc != null and sc.alive {
                 markDirty(id)
             }
@@ -121,7 +121,7 @@ internal const FRAME_NANOS: Int = 16000000
 
 // A frame clock's state: the time it had when last paused, and the
 // window's clock when it last started.
-internal class FrameClock(internal var held: Int, internal var since: Int, internal var running: Bool) : Slot {}
+internal class FrameClock(internal var held: ClockTime, internal var since: ClockTime, internal var running: Bool) : Slot {}
 
 /// The time that has run while `running` since the component first asked
 /// for it: the window's clock, moving frame by frame. While it runs, the

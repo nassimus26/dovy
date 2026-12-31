@@ -11,7 +11,7 @@
 // to one dispatcher, which finds the window it belongs to through a context
 // key set around each dispatch.
 
-import ui.{InputEvent, KeyMods, FrameWork, WindowAction, Dropped}
+import ui.{InputEvent, KeyMods, FrameWork, WindowAction, Dropped, ImageSide, ByteCount, pixelSide}
 import time.{Instant}
 
 // libwayland-client.
@@ -178,10 +178,12 @@ internal class XdgInterfaces(
 // A table of `n` messages, each `name signature`, every argument typed
 // with no interface (libwayland checks none for these).
 internal fun messages(list: List<(String, String)>, nulls: Ptr<u8>): Ptr<u8> = unsafe {
-    let p = calloc(u64(list.count * 24 + 8), 1) ?? fail("out of memory")
-    for i in 0..<list.count {
+    // Each message of the tables below: there are few.
+    let n = min(list.count, 1024)
+    let p = calloc(u64(n * 24 + 8), 1) ?? fail("out of memory")
+    for i in 0..<n {
         let m = list[i]
-        let at = p.offset(i * 24).cast<Ptr<u8>?>()
+        let at = p.offset(24 * i).cast<Ptr<u8>?>()
         at.write(strdup(m.0.toC()))
         at.offset(1).write(strdup(m.1.toC()))
         at.offset(2).write(nulls)
@@ -191,7 +193,7 @@ internal fun messages(list: List<(String, String)>, nulls: Ptr<u8>): Ptr<u8> = u
 
 internal fun iface(
     name: String,
-    version: Int,
+    version: i32,
     requests: List<(String, String)>,
     events: List<(String, String)>,
     nulls: Ptr<u8>,
@@ -199,10 +201,10 @@ internal fun iface(
     unsafe {
         let p = calloc(40, 1) ?? fail("out of memory")
         p.cast<Ptr<u8>?>().write(strdup(name.toC()))
-        p.offset(8).cast<i32>().write(i32(version))
-        p.offset(12).cast<i32>().write(i32(requests.count))
+        p.offset(8).cast<i32>().write(version)
+        p.offset(12).cast<i32>().write(i32(min(requests.count, 1024)))
         p.offset(16).cast<Ptr<u8>?>().write(messages(requests, nulls))
-        p.offset(24).cast<i32>().write(i32(events.count))
+        p.offset(24).cast<i32>().write(i32(min(events.count, 1024)))
         p.offset(32).cast<Ptr<u8>?>().write(messages(events, nulls))
         p
     }
@@ -285,9 +287,9 @@ internal fun coreInterface(name: String): Ptr<u8> = unsafe {
 internal class WlBuffer(
     internal let buffer: Ptr<u8>,
     internal let memory: Ptr<u8>,
-    internal let size: Int,
-    internal let width: Int,
-    internal let height: Int,
+    internal let size: ByteCount,
+    internal let width: ImageSide,
+    internal let height: ImageSide,
 ) {
     internal var busy: Bool = false
 }
@@ -830,7 +832,7 @@ internal class Wayland(internal var app: AppWindow) {
 
     internal fun applyMinSize(w: f32, h: f32) {
         unsafe {
-            wl_proxy_marshal_flags(toplevel, 8, null, 1, 0, i32(Int(w.ceil())), i32(Int(h.ceil())))
+            wl_proxy_marshal_flags(toplevel, 8, null, 1, 0, i32(pixelSide(w, 1)), i32(pixelSide(h, 1)))
             wl_display_flush(display)
         }
     }
@@ -952,7 +954,7 @@ internal class Wayland(internal var app: AppWindow) {
         out.reserve(b.width * b.height * 4)
         unsafe {
             for i in 0..<(b.width * b.height) {
-                let p = b.memory.offset(i * 4)
+                let p = b.memory.offset(4 * i)
                 out.add(p.offset(2).read())
                 out.add(p.offset(1).read())
                 out.add(p.read())
@@ -1036,12 +1038,15 @@ internal fun toplevelStates(args: Ptr<u8>): List<Int> = unsafe {
     out
 }
 
+// Which argument of an event: libwayland takes no more than 20.
+internal type ArgAt = Int where it in 0..19
+
 // The arguments of an event, `union wl_argument` of 8 bytes each.
-internal fun argU32(args: Ptr<u8>, i: Int): u32 = unsafe { args.offset(i * 8).cast<u32>().read() }
-internal fun argI32(args: Ptr<u8>, i: Int): Int =
+internal fun argU32(args: Ptr<u8>, i: ArgAt): u32 = unsafe { args.offset(i * 8).cast<u32>().read() }
+internal fun argI32(args: Ptr<u8>, i: ArgAt): Int =
     unsafe { Int(args.offset(i * 8).cast<i32>().read()) }
-internal fun argFixed(args: Ptr<u8>, i: Int): f32 = f32(argI32(args, i)) / 256
-internal fun argString(args: Ptr<u8>, i: Int): String = unsafe {
+internal fun argFixed(args: Ptr<u8>, i: ArgAt): f32 = f32(argI32(args, i)) / 256
+internal fun argString(args: Ptr<u8>, i: ArgAt): String = unsafe {
     let p = args.offset(i * 8).cast<Ptr<u8>?>().read() ?? return ""
     String.fromC(p)
 }
@@ -1050,8 +1055,8 @@ internal fun argString(args: Ptr<u8>, i: Int): String = unsafe {
 internal fun openWayland(
     app: AppWindow,
     title: String,
-    width: Int,
-    height: Int,
+    width: ImageSide,
+    height: ImageSide,
     scaleFixed: Bool = false,
 ): Result<Wayland, ShellError> {
     let wl = Wayland(app)

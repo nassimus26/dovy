@@ -10,11 +10,18 @@
 
 /// Where one glyph is in the atlas: the box of its coverage there, and
 /// where that box goes relative to the pen on the baseline.
-pub value AtlasSlot(pub x: Int, pub y: Int, pub w: Int, pub h: Int, pub left: Int, pub top: Int) {}
+pub value AtlasSlot(
+    pub x: ImageSide,
+    pub y: ImageSide,
+    pub w: ImageSide,
+    pub h: ImageSide,
+    pub left: PixelEdge,
+    pub top: PixelEdge,
+) {}
 
 /// One glyph of a run: the box of the atlas to copy, and where on the
 /// screen, in pixels.
-pub value GlyphQuad(pub atlas: AtlasSlot, pub x: Int, pub y: Int) {}
+pub value GlyphQuad(pub atlas: AtlasSlot, pub x: GlyphPlace, pub y: GlyphPlace) {}
 
 /// One glyph that is not in the atlas, which has no room for it: its
 /// coverage, and where that goes on the screen, in pixels.
@@ -41,7 +48,7 @@ pub class PlacedText {
 
 /// Glyph masks packed into one image of `width` by `height` coverage
 /// values.
-pub class GlyphAtlas(pub width: Int = 1024, pub height: Int = 1024) {
+pub class GlyphAtlas(pub width: ImageSide = 1024, pub height: ImageSide = 1024) {
     /// The coverage values, row by row, one byte each: empty until the
     /// first glyph is placed, so a window without text pays nothing for
     /// the atlas (30.13); whole from then on, before any back end copies
@@ -51,9 +58,9 @@ pub class GlyphAtlas(pub width: Int = 1024, pub height: Int = 1024) {
     pub var generation: Int = 0
     var slots: Map<Int, AtlasSlot> = [:]
     // The shelf being filled: its top, its height so far, and the next x.
-    var shelfY: Int = 0
-    var shelfH: Int = 0
-    var penX: Int = 0
+    var shelfY: ImageSide = 0
+    var shelfH: ImageSide = 0
+    var penX: ImageSide = 0
 
     /// The glyphs placed since the atlas was last emptied.
     pub get count: Int = slots.count
@@ -68,44 +75,42 @@ pub class GlyphAtlas(pub width: Int = 1024, pub height: Int = 1024) {
     /// The slot of the glyph keyed `key`, placing `m` when it is not there
     /// yet; null when the mask is larger than the whole atlas, or, with
     /// `keep`, when it takes the place of glyphs that are there.
-    pub fun place(key: Int, m: Mask, keep: Bool = false): AtlasSlot? {
-        let known = slots[key]
-        if known != null {
-            return known
-        }
+    pub fun place(key: Int, m: Mask, keep: Bool = false): AtlasSlot? = slots[key] ?? placeNew(key, m, keep)
+
+    fun placeNew(key: Int, m: Mask, keep: Bool): AtlasSlot? {
         // One empty pixel between glyphs, so sampling never bleeds.
         let w = m.w + 1
         let h = m.h + 1
         if w > width or h > height {
             return null
         }
-        let wraps = penX + w > width
-        if (if wraps then shelfY + shelfH else shelfY) + h > height {
+        var x: ImageSide = penX
+        var y: ImageSide = shelfY
+        let wraps = x + w > width
+        if wraps {
+            y = y + shelfH
+            x = 0
+        }
+        if y + h > height {
             if keep {
                 return null
             }
             empty()
+            x = 0
+            y = 0
         } else if wraps {
-            shelfY += shelfH
             shelfH = 0
-            penX = 0
         }
-        if pixels.isEmpty {
-            pixels = filledBytes(u8(0), width * height)
+        // Taken out of its field while it changes, so that it is not copied.
+        var all = Pixels(if pixels.isEmpty then filledBytes(0, width * height) else pixels)
+        pixels = []
+        for k in 0..<m.h {
+            all.copyRun((y + k) * width + x, m.alpha, k * m.w, m.w)
         }
-        let slot = AtlasSlot(penX, shelfY, m.w, m.h, m.left, m.top)
-        var y = 0
-        while y < m.h {
-            var x = 0
-            let from = y * m.w
-            let to = (shelfY + y) * width + penX
-            while x < m.w {
-                pixels[to + x] = m.alpha[from + x]
-                x += 1
-            }
-            y += 1
-        }
-        penX += w
+        pixels = all.bytes
+        let slot = AtlasSlot(x, y, m.w, m.h, m.left, m.top)
+        shelfY = y
+        penX = x + w
         shelfH = max(shelfH, h)
         slots[key] = slot
         return slot
@@ -122,7 +127,8 @@ pub class GlyphAtlas(pub width: Int = 1024, pub height: Int = 1024) {
     }
 
     /// The coverage at (`x`, `y`).
-    pub fun at(x: Int, y: Int): u8 = if pixels.isEmpty then 0 else pixels[y * width + x]
+    @NoAlloc @NoSuspend
+    pub fun at(x: ImageSide, y: ImageSide): u8 = if pixels.isEmpty then 0 else pixels[y * width + x]
 }
 
 /// The quads that draw `text` at (`x`, `y`) dp, `size` dp tall in
@@ -193,7 +199,7 @@ internal fun placedOnce(
     let px = f64(size) * s
     let lineH = f64(size * LINE_HEIGHT)
     let base = (f64(y) + (lineH - extentOf(size, weight)) / 2 + ascentOf(size, weight)) * s
-    let baseY = Int((base + 0.5).floor())
+    let baseY = wholePixel(base)
     var pen = f64(x) * s
     for sh in shape(text, weight) {
         let fi = sh.face
@@ -202,15 +208,13 @@ internal fun placedOnce(
         pen += f64(sh.kern) * em
         let at0 = pen + f64(sh.dx) * em
         let whole = at0.floor()
-        let sub = Int(((at0 - whole) * 4).floor())
+        let sub = quarterOf(at0 - whole)
         if not sh.blank {
             let m = fontSet.mask(fi, g, px, sub)
             if m.w > 0 {
-                let size64 = Int((px * 64).floor())
-                let key = ((fi * 65536 + g) * 1048576 + size64) * 4 + sub
-                let at = atlas.place(key, m, keep)
-                let left = Int(whole) + m.left
-                let top = baseY - Int((f64(sh.dy) * em + 0.5).floor()) + m.top
+                let at = atlas.place(glyphKey(fi, g, px, sub), m, keep)
+                let left = floorPixel(at0) + m.left
+                let top = baseY - wholePixel(f64(sh.dy) * em) + m.top
                 if at != null {
                     out.quads.add(GlyphQuad(at, left, top))
                 } else {
@@ -230,14 +234,10 @@ extend Image {
             let s = q.atlas
             var alpha: List<u8> = []
             alpha.reserve(s.w * s.h)
-            var y = 0
-            while y < s.h {
-                var x = 0
-                while x < s.w {
+            for y in 0..<s.h {
+                for x in 0..<s.w {
                     alpha.add(atlas.at(s.x + x, s.y + y))
-                    x += 1
                 }
-                y += 1
             }
             paintMask(Mask(q.x, q.y, s.w, s.h, alpha), 0, 0, c)
         }

@@ -68,7 +68,7 @@ error: this is never a `Low`: it is at least 1024
    |                   ^
    |
 help: a `Low` meets `1 <= it and it <= 65535 and it < 1024`
-error: this is never a `Pair`: its count is from 0 to 1 or at least 3
+error: this is never a `Pair`: its count is 1
   --> type_condition_places.dovy:70:20
    |
 70 |         print(both(xs))

@@ -13,6 +13,7 @@ mod elements;
 pub(super) mod inferred;
 mod kinds;
 mod parts;
+mod ranges;
 mod stated;
 
 use stated::Counted;
@@ -321,7 +322,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     // they say nothing of what is kept of a `Bool` or of null.
     let grouped =
         tests.near.is_none() && only_operations && !tests.parts && !keeps_flags(&ck.cx.hir) && (quiet || has_loop(ck));
-    let near = if grouped { near::Near::of(ck) } else { None };
+    let near = if grouped && !near::steps_by_branches(ck) { near::Near::of(ck) } else { None };
     let plain = quiet && only_operations && !ck.has_clause(ck.func, false) && !ck.has_clause(ck.func, true);
     let narrow = plain && near.is_some();
     let groups = near.map(|mut n| {
@@ -736,13 +737,26 @@ fn is_list(ck: &BodyCk, ty: Ty) -> bool {
     ck.cx.hir.adt_of(ty).is_some_and(|(a, _)| Some(a) == ck.cx.hir.list)
 }
 
+/// How many elements an `Array<T, N>` has, where that is a number.
+fn array_len(ck: &BodyCk, ty: Ty) -> Option<u32> {
+    match ck.cx.hir.adt_of(ty)? {
+        (a, &[_, Ty::Size(n)]) if Some(a) == ck.cx.hir.array => Some(n),
+        _ => None,
+    }
+}
+
+/// Whether `func` reads or writes one element: `xs[i]`.
+fn is_indexed(ck: &BodyCk, func: FuncId) -> bool {
+    matches!(ck.cx.hir.funcs[func.0 as usize].name.as_str(), "List.get" | "List.set" | "Array.get" | "Array.set")
+}
+
 /// Whether the body has an operation that a proof can keep from being
 /// checked: an element of a list, arithmetic, a conversion. So can what is
 /// known at the call of a private function.
 fn can_fail(ck: &BodyCk) -> bool {
     ck.body.exprs.iter().any(|e| match e.kind {
         ExprKind::Call { func, receiver, .. } => {
-            receiver.is_some() && matches!(ck.cx.hir.funcs[func.0 as usize].name.as_str(), "List.get" | "List.set")
+            receiver.is_some_and(|r| is_list(ck, ck.ty(r)) || array_len(ck, ck.ty(r)).is_some()) && is_indexed(ck, func)
                 || is_vector(ck, func)
                 || callers::asks_callers(ck.cx, func)
         }
@@ -1116,6 +1130,12 @@ impl Flow<'_, '_> {
         if matches!(ty, Ty::Int(_)) || v.is_some() {
             self.assign(l, v);
         }
+        self.of_its_type(l);
+    }
+
+    /// `l` meets the condition of its type.
+    fn of_its_type(&mut self, l: LocalId) {
+        let ty = self.ck.body.locals[l.0 as usize].ty;
         for (_, c) in self.ck.met.clone().into_iter().filter(|m| m.0 == l) {
             if self.ck.cx.hir.conds[c as usize].subject == Subject::Fields {
                 let said = self.fields_asked(c, |f, n| f.part(l, &[], n));
@@ -1416,6 +1436,23 @@ impl Flow<'_, '_> {
             let given = self.opaque.given.get(&e).copied();
             self.meets_opaque(c, given, v.as_ref());
         }
+        // A `var` field or an element is no place: each time it is read, it
+        // has the condition of its type (32.5).
+        if let Some(c) = held
+            && matches!(self.ck.ty(e), Ty::Int(_))
+        {
+            match &v {
+                None => v = Some(self.unnamed(e, self.ck.ty(e))),
+                // What was in a `Port?` is a `Port`, and so is what `??` gives
+                // of two.
+                Some(v) if matches!(self.ck.kind(e), ExprKind::NonNull(_) | ExprKind::Elvis { .. }) => {
+                    if let Some(f) = self.asked(c, v) {
+                        self.st.facts.add(&f);
+                    }
+                }
+                _ => {}
+            }
+        }
         // A remainder is one of what the variable holds now.
         let kept = if let ExprKind::Local(l) = *self.ck.kind(e) { self.ck.kept_cond(l) } else { held };
         if let Some(v) = &v
@@ -1521,8 +1558,8 @@ impl Flow<'_, '_> {
                 self.st = self.meet(t.yes, t.no);
                 None
             }
-            ExprKind::Binary(op, a, b) => {
-                let mut v = self.values(&[a, b]);
+            ExprKind::Binary(op, x, y) => {
+                let mut v = self.values(&[x, y]);
                 let (b, a) = (v.pop()?, v.pop()?);
                 if ty == Ty::Str {
                     return Self::joined(op, a, b);
@@ -1530,7 +1567,7 @@ impl Flow<'_, '_> {
                 if !matches!(ty, Ty::Int(_)) {
                     return None;
                 }
-                self.arithmetic(e, op, a, b, ty)
+                self.arithmetic(e, op, (a, x), (b, y), ty)
             }
             ExprKind::Interp(parts) if self.tests.more() => self.interpolated(e, &parts),
             ExprKind::ListLit(items) => {
@@ -1539,42 +1576,54 @@ impl Flow<'_, '_> {
             }
             ExprKind::If { cond, then, els } => {
                 let t = self.test(cond);
+                let mut of = ranges::Branches::of(ty);
                 self.go_to(t.yes);
-                self.value(then);
+                let v = self.value(then);
+                self.one_of(&mut of, then, v);
                 self.gives(then);
                 let end = std::mem::take(&mut self.st);
                 self.go_to(t.no);
                 if let Some(els) = els {
-                    self.value(els);
+                    let v = self.value(els);
+                    self.one_of(&mut of, els, v);
                     self.gives(els);
                 }
                 let other = std::mem::take(&mut self.st);
                 self.st = self.meet(end, other);
                 self.given_by_branches(e);
-                None
+                self.of_branches(e, of)
             }
             ExprKind::Match { scrutinee, arms } => {
-                self.matched(scrutinee, &arms);
+                let mut of = ranges::Branches::of(ty);
+                self.matched(scrutinee, &arms, &mut of);
                 self.given_by_branches(e);
-                None
+                self.of_branches(e, of)
             }
             ExprKind::Elvis { value: a, default: b } | ExprKind::SafeAccess { base: a, access: b, .. } => {
+                let elvis = matches!(self.ck.kind(e), ExprKind::Elvis { .. });
+                let mut of = ranges::Branches::of(ty);
                 self.value(a);
+                if elvis {
+                    self.one_inside(&mut of, a);
+                }
                 let mut without = self.st.clone();
                 // The other value of `n ?? other` is computed for a null `n`.
                 if let ExprKind::Local(l) = *self.ck.kind(a)
                     && self.tests.more()
-                    && matches!(self.ck.kind(e), ExprKind::Elvis { .. })
+                    && elvis
                     && let Some(at) = self.yes_or_no_of(l, Key::Null(l, Vec::new()))
                 {
                     self.here(self.ck.body.expr(e).span);
                     without = self.st.clone().with(&at.at_most(&Linear::default(), 0));
                     self.st = std::mem::take(&mut self.st).with(&Linear::constant(1).at_most(&at, 0));
                 }
-                self.value(b);
+                let v = self.value(b);
+                if elvis {
+                    self.one_of(&mut of, b, v);
+                }
                 let with = std::mem::take(&mut self.st);
                 self.st = self.meet(without, with);
-                None
+                if elvis { self.of_branches(e, of) } else { None }
             }
             ExprKind::Lambda { ref params, body, locals, .. } => {
                 let params = params.clone();
@@ -1662,6 +1711,8 @@ impl Flow<'_, '_> {
             ExprKind::Builtin(Builtin::Convert, args) if args.len() == 1 => {
                 let v = self.value(args[0]);
                 let (Ty::Int(to), Ty::Int(from)) = (ty, self.ck.ty(args[0])) else { return None };
+                // Whatever it is, it is a number of its type.
+                let v = v.or_else(|| ranges::is_narrow(from).then(|| self.unnamed(args[0], Ty::Int(from))));
                 // It fails unless the number fits.
                 if from.min() < to.min() || to.max() < from.max() {
                     let goal = v.as_ref().and_then(|v| self.between(v, to.min(), to.max()));
@@ -1709,6 +1760,13 @@ impl Flow<'_, '_> {
         if on_list && matches!(self.member(func), "get" | "set") && parts.len() > 1 {
             self.index(e, v[0].clone(), v[1].clone(), 1);
         }
+        // An array has as many elements as its type says.
+        if let Some(n) = receiver.and_then(|r| array_len(self.ck, self.ck.ty(r)))
+            && parts.len() > 1
+            && is_indexed(self.ck, func)
+        {
+            self.index(e, Some(Linear::constant(n.into())), v[1].clone(), 1);
+        }
         if parts.len() == 3 - usize::from(!on_list) && is_vector(self.ck, func) {
             let vector = if on_list { self.ck.ty(parts[2]) } else { ty };
             let list = if on_list { parts[0] } else { self.arg(args, 0) };
@@ -1754,11 +1812,31 @@ impl Flow<'_, '_> {
         }
         let counted = receiver.is_some_and(|r| self.is_counted(self.ck.ty(r)));
         if counted && args.is_empty() && self.member(func) == "count" {
-            return v.swap_remove(0);
+            return v.swap_remove(0).or_else(|| Some(self.some_count(e)));
+        }
+        // An array has as many as its type says.
+        let name = &self.ck.cx.hir.funcs[func.0 as usize].name;
+        if name == "Array.count"
+            && let Some(n) = receiver.and_then(|r| array_len(self.ck, self.ck.ty(r)))
+        {
+            return Some(Linear::constant(n.into()));
+        }
+        if name == "Bytes.count" && self.is_of_prelude(func) {
+            return Some(self.some_count(e));
         }
         // The condition of its result type is known of what it gives (32.3).
         let held = matches!(ty, Ty::Int(_)) && self.ck.cx.hir.ret_conds.contains_key(&func);
         held.then(|| self.unnamed(e, ty))
+    }
+
+    /// The count `e` of a collection that is no place, or of a `Bytes`: all
+    /// that is known is that it is one.
+    fn some_count(&mut self, e: ExprId) -> Linear {
+        Linear::place(self.place(Key::Value(Unnamed::At(e)), 0, i64::MAX.into()))
+    }
+
+    fn is_of_prelude(&self, func: FuncId) -> bool {
+        self.ck.cx.hir.funcs[func.0 as usize].span.file == self.ck.cx.hir.prelude_file
     }
 
     /// The argument given to the parameter `at`.
@@ -1768,20 +1846,27 @@ impl Flow<'_, '_> {
 
     /// What `a op b` gives, written at `e`, and whether it is proved not
     /// to fail.
-    fn arithmetic(&mut self, e: ExprId, op: BinOp, a: Option<Linear>, b: Option<Linear>, ty: Ty) -> Option<Linear> {
+    fn arithmetic(
+        &mut self,
+        e: ExprId,
+        op: BinOp,
+        (a, x): (Option<Linear>, ExprId),
+        (b, y): (Option<Linear>, ExprId),
+        ty: Ty,
+    ) -> Option<Linear> {
         let Ty::Int(t) = ty else { return None };
-        match op {
-            BinOp::Add | BinOp::Sub | BinOp::Mul => {
-                let v = a.zip(b).and_then(|(a, b)| self.sum(op, a, b, ty));
-                self.fits(e, v.as_ref(), t);
-                v
-            }
-            BinOp::Div | BinOp::Rem => {
-                self.divides(e, op, a.as_ref(), b.as_ref(), t);
-                self.sum(op, a?, b?, ty)
-            }
-            _ => None,
+        let adds = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul);
+        if matches!(op, BinOp::Div | BinOp::Rem) {
+            self.divides(e, op, a.as_ref(), b.as_ref(), t);
         }
+        let mut v = a.clone().zip(b.clone()).and_then(|(a, b)| self.sum(op, a, b, ty));
+        if v.is_none() {
+            v = self.ranged(e, op, (a.as_ref(), x), (b.as_ref(), y), t);
+        }
+        if adds {
+            self.fits(e, v.as_ref(), t);
+        }
+        v
     }
 
     /// The result `v` of the operation `e` fits its type `t`.
@@ -1993,7 +2078,7 @@ impl Flow<'_, '_> {
                 let mut v = self.values(&[target, value]);
                 let (b, a) = (v.pop().flatten(), v.pop().flatten());
                 let v = match ty {
-                    Ty::Int(_) => self.arithmetic(target, op, a, b, ty),
+                    Ty::Int(_) => self.arithmetic(target, op, (a, target), (b, value), ty),
                     Ty::Str => Self::joined(op, a, b),
                     _ => None,
                 };
@@ -2044,8 +2129,9 @@ impl Flow<'_, '_> {
         self.st.live = true;
         let loops = std::mem::take(&mut self.loops);
         let lambda = std::mem::replace(&mut self.lambda, first);
-        // A parameter of a type with a predicate is one of that type.
+        // A parameter of a type with a condition is one of that type.
         for &p in params {
+            self.of_its_type(p);
             self.begun(p);
         }
         self.value(body);
@@ -2054,7 +2140,7 @@ impl Flow<'_, '_> {
         self.go_to(outside);
     }
 
-    fn matched(&mut self, scrutinee: Option<ExprId>, arms: &[crate::Arm]) {
+    fn matched(&mut self, scrutinee: Option<ExprId>, arms: &[crate::Arm], of: &mut ranges::Branches) {
         let v = scrutinee.and_then(|s| self.value(s)).map(|v| (self.stamps_of(&v), v));
         let pats: Vec<PatId> = arms.iter().filter_map(|a| a.pat).collect();
         let subject = scrutinee.map(|s| self.subject(s, &pats, v.as_ref().map(|v| v.1.clone()))).unwrap_or_default();
@@ -2095,7 +2181,8 @@ impl Flow<'_, '_> {
                 other = self.meet(other, t.no);
                 self.go_to(t.yes);
             }
-            self.value(a.body);
+            let v = self.value(a.body);
+            self.one_of(of, a.body, v);
             self.gives(a.body);
             ends.push(std::mem::take(&mut self.st));
             rest = other;
@@ -2412,7 +2499,11 @@ impl Flow<'_, '_> {
     /// `var` field of a class: what its type says, and nothing more.
     fn count_at(&mut self, e: ExprId) -> Option<Linear> {
         let at = self.count_of(e);
-        let held = self.ck.held_cond(e);
+        let held = self.ck.held_cond(e).or_else(|| match self.ck.kind(e) {
+            // So does what a call or a constant gives.
+            ExprKind::Call { func, .. } => self.ck.cx.hir.ret_conds.get(func).copied(),
+            _ => None,
+        });
         at.or_else(|| held.map(|_| self.unnamed(e, self.ck.ty(e))))
     }
 

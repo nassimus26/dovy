@@ -18,10 +18,10 @@ pub fun Text(
     let w = win()
     let e = w.emit(K_TEXT, modifier, site)
     let st = style.style()
-    let at = w.arena.props[Int(e)]
+    let at = w.arena.props(e)
     let p = w.texts.find(at)
     if p == null {
-        w.arena.props[Int(e)] = w.texts.put(TextProps(text, st.size, st.heading, st.mono))
+        w.arena.setProps(e, w.texts.put(TextProps(text, st.size, st.heading, st.mono)))
     } else if p.text != text or p.size != st.size or p.heading != st.heading or p.mono != st.mono {
         w.texts.replace(at, TextProps(text, st.size, st.heading, st.mono))
     }
@@ -39,9 +39,9 @@ pub fun Button(
 ) {
     let w = win()
     let e = w.emit(K_BUTTON, modifier, site)
-    let p = w.buttons.find(w.arena.props[Int(e)])
+    let p = w.buttons.find(w.arena.props(e))
     if p == null {
-        w.arena.props[Int(e)] = w.buttons.put(ButtonProps(label, enabled, role, onClick))
+        w.arena.setProps(e, w.buttons.put(ButtonProps(label, enabled, role, onClick)))
     } else {
         p.label = label
         p.enabled = enabled
@@ -106,11 +106,11 @@ internal fun field(
 ): FieldProps {
     let w = win()
     let e = w.emit(K_FIELD, modifier, site)
-    let p = w.fields.find(w.arena.props[Int(e)])
+    let p = w.fields.find(w.arena.props(e))
     w.arena.set(e, F_FOCUSABLE, true)
     if p == null {
         let np = FieldProps(value, label, secure, enabled)
-        w.arena.props[Int(e)] = w.fields.put(np)
+        w.arena.setProps(e, w.fields.put(np))
         return np
     }
     p.value = value
@@ -131,9 +131,9 @@ pub fun Checkbox(
 ) {
     let w = win()
     let e = w.emit(K_CHECK, modifier, site)
-    let p = w.checks.find(w.arena.props[Int(e)])
+    let p = w.checks.find(w.arena.props(e))
     if p == null {
-        w.arena.props[Int(e)] = w.checks.put(CheckProps(value, label, enabled))
+        w.arena.setProps(e, w.checks.put(CheckProps(value, label, enabled)))
     } else {
         p.value = value
         p.label = label
@@ -158,9 +158,9 @@ internal fun line(
 ) {
     let w = win()
     let e = w.emit(kind, modifier, site)
-    let p = w.lines.find(w.arena.props[Int(e)])
+    let p = w.lines.find(w.arena.props(e))
     if p == null {
-        w.arena.props[Int(e)] = w.lines.put(LineProps(gap.v, align, gap.v))
+        w.arena.setProps(e, w.lines.put(LineProps(gap.v, align, gap.v)))
     } else {
         p.gap = gap.v
         p.align = align
@@ -242,9 +242,9 @@ pub fun Grid(
 ) {
     let w = win()
     let e = w.emit(K_GRID, modifier, site)
-    let p = w.grids.find(w.arena.props[Int(e)])
+    let p = w.grids.find(w.arena.props(e))
     if p == null {
-        w.arena.props[Int(e)] = w.grids.put(GridProps(columns, gap.v, rowGap.v))
+        w.arena.setProps(e, w.grids.put(GridProps(columns, gap.v, rowGap.v)))
     } else {
         p.columns = columns
         p.gap = gap.v
@@ -267,10 +267,10 @@ pub fun Scroll(
 ) {
     let w = win()
     let e = w.emit(K_SCROLL, modifier, site)
-    if w.scrolls.find(w.arena.props[Int(e)]) == null {
-        w.arena.props[Int(e)] = w.scrolls.put(ScrollProps(vertical, 0))
+    if w.scrolls.find(w.arena.props(e)) == null {
+        w.arena.setProps(e, w.scrolls.put(ScrollProps(vertical, 0)))
     } else {
-        w.scrolls.get(w.arena.props[Int(e)]).vertical = vertical
+        w.scrolls.get(w.arena.props(e)).vertical = vertical
     }
     w.open(e)
     content()
@@ -288,9 +288,9 @@ pub fun Split(
 ) {
     let w = win()
     let e = w.emit(K_SPLIT, modifier, site)
-    let p = w.splits.find(w.arena.props[Int(e)])
+    let p = w.splits.find(w.arena.props(e))
     if p == null {
-        w.arena.props[Int(e)] = w.splits.put(SplitProps(ratio, vertical))
+        w.arena.setProps(e, w.splits.put(SplitProps(ratio, vertical)))
     } else {
         p.ratio = ratio
         p.vertical = vertical
@@ -312,9 +312,9 @@ pub fun FocusGroup(
 ) {
     let w = win()
     let e = w.emit(K_GROUP, modifier, site)
-    let p = w.groups.find(w.arena.props[Int(e)])
+    let p = w.groups.find(w.arena.props(e))
     if p == null {
-        w.arena.props[Int(e)] = w.groups.put(GroupProps(tab, directional))
+        w.arena.setProps(e, w.groups.put(GroupProps(tab, directional)))
     } else {
         p.tab = tab
         p.directional = directional
@@ -334,12 +334,12 @@ pub fun Adaptive(
 ) {
     let w = win()
     let e = w.emit(K_ADAPTIVE, modifier, site)
-    var p = w.adaptives.find(w.arena.props[Int(e)])
+    var p = w.adaptives.find(w.arena.props(e))
     if p == null {
         let st =
             State<AdaptiveSize>(AdaptiveSize(w.width, w.height), w.tracker, sameFor<AdaptiveSize>())
         let np = AdaptiveProps(st)
-        w.arena.props[Int(e)] = w.adaptives.put(np)
+        w.arena.setProps(e, w.adaptives.put(np))
         p = np
     }
     let props = p ?? fail("lost")
@@ -365,9 +365,9 @@ pub fun Dialog(
 ) {
     let w = win()
     let e = w.emit(K_DIALOG, modifier, site)
-    let p = w.dialogs.find(w.arena.props[Int(e)])
+    let p = w.dialogs.find(w.arena.props(e))
     if p == null {
-        w.arena.props[Int(e)] = w.dialogs.put(DialogProps(title, onDismiss, fullScreenWhenCompact))
+        w.arena.setProps(e, w.dialogs.put(DialogProps(title, onDismiss, fullScreenWhenCompact)))
     } else {
         p.title = title
         p.onDismiss = onDismiss

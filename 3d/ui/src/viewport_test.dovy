@@ -24,9 +24,8 @@ fun viewer(renderer: ViewportRenderer = ViewportRenderer.Cpu, options: RenderOpt
 
 fun pixel(s: Screen, x: Int, y: Int): (Int, Int, Int) {
     let img = s.image()
-    let px = img.rgba()
-    let i = (y * img.width + x) * 4
-    return (Int(px[i]), Int(px[i + 1]), Int(px[i + 2]))
+    let c = img.at(clamp(x, 0, img.width), clamp(y, 0, img.height))
+    return (Int(c.r), Int(c.g), Int(c.b))
 }
 
 fun asImage(s: Screen): image.Image {
@@ -132,29 +131,20 @@ test "Auto draws a scene once a GPU renderer draws the window" {
     screen.resize(200, 160)
     screen.frame()
     let ops = screen.window.displayList()
-    var scenes = 0
-    var meshes = 0
+    // How many meshes each scene has.
+    var scenes: List<Int> = []
     for op in ops {
         match op {
             Op.Scene(_, s) -> {
-                scenes += 1
-                meshes += s.meshes.count
+                scenes.add(s.meshes.count)
             }
             else -> {}
         }
     }
-    assert scenes == 1 and meshes >= 1, "$scenes scenes"
+    assert scenes.count == 1 and (scenes.first ?? 0) >= 1, "${scenes.count} scenes"
     // Points are drawn as squares sorted from far to near.
     let (pts, _) = viewer(ViewportRenderer.Gpu, RenderOptions(mode = DrawMode.Points))
-    var squares = 0
-    for op in pts.window.displayList() {
-        match op {
-            Op.Fill(_, _) -> {
-                squares += 1
-            }
-            else -> {}
-        }
-    }
+    let squares = pts.window.displayList().filter { op -> op is Op.Fill }.count
     assert squares > 6, "$squares squares"
     _ = cpu
 }
@@ -248,14 +238,14 @@ test "a click or tap picks what is under it; a drag picks nothing" {
     _ = screen.image()
     screen.dispatch(InputEvent.PointerDown(100, 80))
     screen.dispatch(InputEvent.PointerUp(101, 81))
-    let h = picks[0] ?? fail("missed the cube")
+    let h = (picks.first ?? null) ?? fail("missed the cube")
     // On the cube's surface, facing the camera.
     let p = h.point
     let onFace = max(max(p.x.abs(), p.y.abs()), p.z.abs())
     assert (onFace - 0.5).abs() < 1e-9, "$p"
     screen.dispatch(InputEvent.PointerDown(5, 5))
     screen.dispatch(InputEvent.PointerUp(5, 5))
-    assert picks.count == 2 and picks[1] == null
+    assert picks.count == 2 and (picks.last ?? null) == null
     screen.dispatch(InputEvent.PointerDown(100, 80))
     screen.dispatch(InputEvent.PointerMove(140, 80))
     screen.dispatch(InputEvent.PointerUp(140, 80))

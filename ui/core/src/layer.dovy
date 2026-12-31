@@ -9,11 +9,17 @@
 
 /// The operations a scrolling container painted: its clip at `first`,
 /// its end at `end`, in a display list.
-pub value ScrollRun(pub element: u32, pub clip: Rect, pub first: Int, pub end: Int)
+pub value ScrollRun(pub element: Element, pub clip: Rect, pub first: OpPlace, pub end: OpPlace)
+
+/// The place of an operation in a display list.
+pub type OpPlace = Int where it in 0..1152921504606846975
 
 /// A move of pixels inside a frame: the box `from` (in pixels) goes
 /// `dx`, `dy` pixels further.
-pub value GpuShift(pub from: GpuClip, pub dx: Int, pub dy: Int)
+pub value GpuShift(pub from: GpuClip, pub dx: PixelMove, pub dy: PixelMove)
+
+/// How far pixels move inside a frame: no further than a frame is wide.
+pub type PixelMove = Int where it in -1048576..1048576
 
 // What scrolling a container gives a frame: the move, and the box in dp
 // that must be drawn again after it (null: nothing).
@@ -42,9 +48,11 @@ pub fun shiftedOp(op: Op, dx: f32, dy: f32): Op = match op {
     Unclip                       -> Op.Unclip
 }
 
+@NoFail @NoAlloc @NoSuspend
 internal fun moved(r: Rect, dx: f32, dy: f32): Rect = Rect(r.x + dx, r.y + dy, r.w, r.h)
 
 // Where an operation is: the corner of its box, or its first point.
+@NoFail @NoAlloc @NoSuspend
 internal fun anchorOf(op: Op): (f32, f32)? = match op {
     Fill(r, _)                   -> (r.x, r.y)
     Stroke(r, _, _)              -> (r.x, r.y)
@@ -62,6 +70,7 @@ internal fun anchorOf(op: Op): (f32, f32)? = match op {
 }
 
 // The part of `a` inside `b`, or null.
+@NoFail @NoAlloc @NoSuspend
 internal fun meetRect(a: Rect?, b: Rect): Rect? {
     let r = a ?? return null
     let x0 = max(r.x, b.x)
@@ -76,6 +85,7 @@ internal fun meetRect(a: Rect?, b: Rect): Rect? {
 
 // Whether `op` paints every pixel of `area` the same, so that moving the
 // pixels of `area` leaves them as they are.
+@NoFail @NoAlloc @NoSuspend
 internal fun even(op: Op, area: Rect): Bool = match op {
     Fill(r, c)          -> c.a == 255 and contains(r, area)
     Round(r, radius, c) -> c.a == 255 and (contains(Rect(r.x + radius, r.y, r.w - 2 * radius, r.h), area)
@@ -85,6 +95,7 @@ internal fun even(op: Op, area: Rect): Bool = match op {
     else                -> false
 }
 
+@NoFail @NoAlloc @NoSuspend
 internal fun contains(r: Rect, area: Rect): Bool =
     r.x <= area.x and r.y <= area.y and r.x + r.w >= area.x + area.w and r.y + r.h >= area.y + area.h
 
@@ -92,7 +103,7 @@ internal fun contains(r: Rect, area: Rect): Bool =
 // its operations agree on; null when it stayed or no move stands out.
 internal fun moveOf(oldOps: List<Op>, old: ScrollRun, ops: List<Op>, run: ScrollRun): (f32, f32)? {
     var at: Map<String, List<(f32, f32)>> = [:]
-    for i in old.first + 1 ..< old.end {
+    for i in old.first + 1 ..< min(old.end, oldOps.count) {
         let a = anchorOf(oldOps[i]) ?? continue
         let k = opKey(shiftedOp(oldOps[i], -a.0, -a.1))
         var list = at[k] ?? []
@@ -104,7 +115,7 @@ internal fun moveOf(oldOps: List<Op>, old: ScrollRun, ops: List<Op>, run: Scroll
     var votes: Map<String, Int> = [:]
     var moves: Map<String, (f32, f32)> = [:]
     var looked = 0
-    for i in run.first + 1 ..< run.end {
+    for i in run.first + 1 ..< min(run.end, ops.count) {
         if looked >= 256 {
             break
         }
@@ -127,7 +138,7 @@ internal fun moveOf(oldOps: List<Op>, old: ScrollRun, ops: List<Op>, run: Scroll
         }
     }
     let m = move ?? return null
-    if (m.0 == 0 and m.1 == 0) or most < 3 or most * 4 < looked {
+    if (m.0 == 0 and m.1 == 0) or most < 3 or (most < 1024 and most * 4 < looked) {
         return null
     }
     return m
@@ -135,28 +146,33 @@ internal fun moveOf(oldOps: List<Op>, old: ScrollRun, ops: List<Op>, run: Scroll
 
 extend Window {
     // The move that scrolling gives the frame of `ops` over the last one
-    // (`oldOps` with `oldRuns`), and what it leaves to draw; null when no
+    // (`last` with `oldRuns`), and what it leaves to draw; null when no
     // container moved its content by whole pixels at `scale`.
     internal fun scrollDamage(
-        oldOps: List<Op>, oldKeys: List<String>, oldRuns: List<ScrollRun>,
-        ops: List<Op>, keys: List<String>, runs: List<ScrollRun>,
-        scale: f64, width: Int, height: Int,
+        last: Drawn, oldRuns: List<ScrollRun>, now: Drawn, runs: List<ScrollRun>,
+        scale: f64, width: ImageSide, height: ImageSide,
     ): ScrollDamage? {
+        let oldOps = last.ops
+        let ops = now.ops
+        let keys = now.keys
         // The containers in both frames, at the same place, the one with
         // the most content first; the first whose content moved.
         var pairs: List<(ScrollRun, ScrollRun)> = []
         for run in runs {
-            if run.first < 0 or run.end >= ops.count or run.end >= keys.count {
+            if run.end >= ops.count {
                 continue
             }
             for old in oldRuns {
-                if old.end < oldOps.count and old.end < oldKeys.count and old.element == run.element and rectKey(old.clip) == rectKey(run.clip) {
+                if old.end < oldOps.count and old.element == run.element and rectKey(old.clip) == rectKey(run.clip) {
                     pairs.add((run, old))
                     break
                 }
             }
         }
-        pairs.sortBy { p -> p.0.first - p.0.end }
+        pairs.sortBy { p ->
+            let run = p.0
+            run.first - run.end
+        }
         var found: ((ScrollRun, ScrollRun), (f32, f32))? = null
         for p in pairs {
             let mv = moveOf(oldOps, p.1, ops, p.0) ?? continue
@@ -171,15 +187,28 @@ extend Window {
         // moved operations gives.
         let fx = f64(m.0) * scale
         let fy = f64(m.1) * scale
-        let dx = Int(fx.round())
-        let dy = Int(fy.round())
+        let dx = edgeOf(fx.round())
+        let dy = edgeOf(fy.round())
         if (fx - f64(dx)).abs() > 0.001 or (fy - f64(dy)).abs() > 0.001 {
             return null
         }
-        let edge = { v: f32 -> Int((f64(v) * scale + 0.5).floor()) }
-        let box = GpuClip(max(0, edge(area.x)), max(0, edge(area.y)), min(width, edge(area.x + area.w)), min(height, edge(area.y + area.h)))
+        // Nothing stays in view of what moves further than a frame is wide.
+        if dx < -1048576 or dx > 1048576 or dy < -1048576 or dy > 1048576 {
+            return null
+        }
+        let box = GpuClip(
+            clamp(wholePixel(f64(area.x) * scale), 0, width),
+            clamp(wholePixel(f64(area.y) * scale), 0, height),
+            clamp(wholePixel(f64(area.x + area.w) * scale), 0, width),
+            clamp(wholePixel(f64(area.y + area.h) * scale), 0, height),
+        )
         // The pixels that stay in view, moved, and the strip they leave.
-        let to = box.meet(GpuClip(box.x0 + dx, box.y0 + dy, box.x1 + dx, box.y1 + dy))
+        let to = GpuClip(
+            clamp(box.x0 + dx, box.x0, 1048576),
+            clamp(box.y0 + dy, box.y0, 1048576),
+            clamp(box.x1 + dx, 0, box.x1),
+            clamp(box.y1 + dy, 0, box.y1),
+        )
         if to.isEmpty {
             return null
         }
@@ -194,11 +223,11 @@ extend Window {
         // The content: what the move does not give is drawn again, where
         // it is now and where the move put what it was.
         var counts: Map<String, Int> = [:]
-        for i in old.first + 1 ..< old.end {
+        for i in old.first + 1 ..< min(old.end, oldOps.count) {
             let k = opKey(shiftedOp(oldOps[i], m.0, m.1))
             counts[k] = (counts[k] ?? 0) + 1
         }
-        for i in run.first + 1 ..< run.end {
+        for i in run.first + 1 ..< min(run.end, ops.count) {
             let n = counts[keys[i]] ?? 0
             if n > 0 {
                 counts[keys[i]] = n - 1
@@ -206,7 +235,7 @@ extend Window {
                 damage = joined(damage, meetRect(opBounds(ops[i]), area))
             }
         }
-        for i in old.first + 1 ..< old.end {
+        for i in old.first + 1 ..< min(old.end, oldOps.count) {
             let moved = shiftedOp(oldOps[i], m.0, m.1)
             let k = opKey(moved)
             let n = counts[k] ?? 0
@@ -219,23 +248,7 @@ extend Window {
         // the container was moved with the content, and is drawn again
         // where it is and where it went, unless it paints the container's
         // box evenly (its background).
-        var restOld: List<Op> = []
-        var restOldKeys: List<String> = []
-        for (i, op) in oldOps.indexed() {
-            if i < old.first or i > old.end {
-                restOld.add(op)
-                restOldKeys.add(oldKeys[i])
-            }
-        }
-        var rest: List<Op> = []
-        var restKeys: List<String> = []
-        for (i, op) in ops.indexed() {
-            if i < run.first or i > run.end {
-                rest.add(op)
-                restKeys.add(keys[i])
-            }
-        }
-        damage = joined(damage, damageBetween(KeyedOps(restOld, restOldKeys), KeyedOps(rest, restKeys)))
+        damage = joined(damage, damageAround(last, Cut(old.first, old.end), now, Cut(run.first, run.end)))
         for (list, cut) in [(oldOps, old), (ops, run)] {
             for (i, op) in list.indexed() {
                 if i >= cut.first and i <= cut.end {
