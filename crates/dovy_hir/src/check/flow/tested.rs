@@ -296,8 +296,22 @@ impl Flow<'_, '_> {
             }
         }
         self.st = here;
-        self.tests.found.push(Tested { range, kind, verdict, facts, written });
+        // Another build may give a constant another value.
+        let told = if verdict != Verdict::Open && self.names_const(range) {
+            Tested::open(range)
+        } else {
+            Tested { range, kind, verdict, facts, written }
+        };
+        self.tests.found.push(told);
         verdict
+    }
+
+    /// Whether the code at `range` names a `const`.
+    fn names_const(&self, range: TextRange) -> bool {
+        self.ck.body.exprs.iter().any(|x| {
+            matches!(x.kind, ExprKind::Call { func, .. } if inferred::is_const(self.ck.cx, func))
+                && range.contains_range(x.span.range)
+        })
     }
 
     /// `facts` without a `byteCount` that the program did not write: a

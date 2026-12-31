@@ -25,15 +25,20 @@ extend Checker {
     // or method that states no `ensures`, or a `const`, whose value is one
     // and the same for everybody (32.3).
     internal fun infersWord(f: Int): Bool {
-        let src = cx.source(f)
-        if src.kind == SOURCE_CONST {
-            return src.file != cx.files.count - 1
+        if cx.source(f).kind == SOURCE_CONST {
+            return self.isConst(f)
         }
         if not self.isPrivateFun(f) {
             return false
         }
         let clauses = program.contracts[f] ?? return true
         return not clauses.any { c -> c.ensures }
+    }
+
+    // Whether `f` is a `const` outside the prelude.
+    internal fun isConst(f: Int): Bool {
+        let src = cx.source(f)
+        return src.kind == SOURCE_CONST and src.file != cx.files.count - 1
     }
 
     // Whether `f` is a private function or method that has no annotation,
