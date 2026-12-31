@@ -627,3 +627,18 @@ level, 0.04 s cross-fades), on the sound of the files above; the picture is copi
   0.20 s of silence (5.90-6.10) are cut out, then `atempo` 1.087.
 - Subtitles: the three cues of `site/data/dovy-video.vtt` and one of `site/videos/fast-readable.vtt` have the new
   words; `?v=20261231c`. Sizes unchanged (25.3 and 16.4 MB).
+
+### Each protocol lights up while it is named
+
+Only the MCP box had a tint while its line was spoken. The other boxes of the web-services scene now get the same
+tint (their border colour at 12.5%, rounded, 0.25 s fades on the desktop and 0.15 s on the phone) while the voice
+names them. Times in the published files:
+
+- Desktop: REST 282.30-284.05, GraphQL 284.20-286.15, gRPC 286.60-288.55, WebSockets · SSE 288.70-290.60, OpenAPI
+  295.30-297.00 and again 300.05-302.10 ("typed clients"), HTTP/2 · HTTP/3 297.10-299.95.
+- Mobile: REST 232.98-233.60, GraphQL 233.62-234.56, gRPC 234.60-235.42, WebSockets · SSE 235.45-236.25, OpenAPI
+  236.30-238.45. Its HTTP/2 · HTTP/3 box is never named and stays as it is.
+
+The scene is encoded again from the files of commit `d8dd61f` (2% faster and the tints in one pass: PNG patches with
+`fade ... alpha=1` and `overlay ... enable=between(t,a,b)`), with the same x264 settings as above, and joined between
+the copied parts. The sound is the one of the entry above; the pages' videos are `?v=20261231d`.
