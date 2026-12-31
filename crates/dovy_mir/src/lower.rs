@@ -2676,7 +2676,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 // needs no reference of its own.
                 // So is the variable of a loop over a list, kept alive by
                 // the block the loop holds.
-                let held = self.lent_path(e) || self.held_field(e, exprs);
+                let held = self.lent_path(e) || self.held_field(e, e, exprs);
                 let lent = held
                     || (self.unchanging_local(e)
                         && matches!(self.body.expr(e).kind, ExprKind::Local(root)
@@ -2708,18 +2708,18 @@ impl<'l, 'a> FnLower<'l, 'a> {
 
     /// Whether `e` reads a `let` field, on a path of such fields from a
     /// variable that nothing reassigns: the variable holds what is there
-    /// until the call returns. None of the other `exprs` names it, so no
-    /// reference of it goes with one of them.
-    fn held_field(&mut self, e: ExprId, exprs: &[ExprId]) -> bool {
+    /// until the call returns. None of `exprs` names it, `part` aside, the
+    /// one that `e` is read for, so no reference of it goes with another.
+    fn held_field(&mut self, e: ExprId, part: ExprId, exprs: &[ExprId]) -> bool {
         let mut root = e;
-        while let ExprKind::Field { base, .. } = self.body.expr(root).kind {
-            root = base;
+        while let ExprKind::Field { base: x, .. } | ExprKind::NonNull(x) = self.body.expr(root).kind {
+            root = x;
         }
         let ExprKind::Local(root) = self.body.expr(root).kind else { return false };
         !matches!(self.body.expr(e).kind, ExprKind::Local(_))
             && !self.by_ref(root)
             && self.stays(e)
-            && exprs.iter().all(|&x| x == e || hir::uses::only(self.l.hir, self.body, x, root, false, &|_, _| false))
+            && exprs.iter().all(|&x| x == part || hir::uses::only(self.l.hir, self.body, x, root, false, &|_, _| false))
     }
 
     /// Whether `r` is a variable of this function that no lambda captures
@@ -2735,12 +2735,16 @@ impl<'l, 'a> FnLower<'l, 'a> {
     /// no lambda captures, `i` only computing, and no other argument of
     /// the call naming `xs`. The callee is given values only, so nothing
     /// it runs reaches `xs`: the list keeps the element until the call
-    /// returns, and lending it needs no reference of its own.
+    /// returns, and lending it needs no reference of its own. So it is with
+    /// `xs` a field that never changes ([`Self::held_field`]).
     fn kept_element(&mut self, e: ExprId, exprs: &[ExprId]) -> Option<(ExprId, ExprId)> {
         let (r, index) = self.list_get(e)?;
-        let ExprKind::Local(root) = self.body.expr(r).kind else { return None };
-        let rd = self.body.local(root);
         let elem = self.l.list_elem(self.ty(r))?;
+        let ExprKind::Local(root) = self.body.expr(r).kind else {
+            let kept = self.quiet_index(index) && self.l.managed(elem) && self.held_field(r, e, exprs);
+            return kept.then_some((r, index));
+        };
+        let rd = self.body.local(root);
         if rd.boxed || rd.inout || rd.is_self || self.cells[root.0 as usize] || !self.quiet_index(index) {
             return None;
         }

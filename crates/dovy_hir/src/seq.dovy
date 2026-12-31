@@ -14,6 +14,10 @@
 pub class Seq<T, E = Never>(pull: () -> Result<T?, E>, finish: () -> Unit) : Iterable<T>, Closeable {
     var over = false
 
+    // The list behind the sequence, when `lazy` made it: `map` and `filter`
+    // read its elements where they are.
+    internal var lent: SeqList<T>? = null
+
     /// The next element, null once the sequence has ended, or the error
     /// that ended it. After the end or an error it gives null.
     pub fun next(): Result<T?, E> {
@@ -56,6 +60,15 @@ pub class Seq<T, E = Never>(pull: () -> Result<T?, E>, finish: () -> Unit) : Ite
     }
 
     internal fun mapNext<U>(transform: (T) -> U): Result<U?, E> {
+        let list = lent
+        if list != null and not over {
+            let i = list.advance()
+            if i < 0 {
+                end()
+                return Ok(null)
+            }
+            return Ok(transform(list.items[i]))
+        }
         let x = next()?
         let v = x ?? return Ok(null)
         return Ok(transform(v))
@@ -68,6 +81,18 @@ pub class Seq<T, E = Never>(pull: () -> Result<T?, E>, finish: () -> Unit) : Ite
     }
 
     internal fun filterNext(predicate: (T) -> Bool): Result<T?, E> {
+        let list = lent
+        if list != null {
+            while not over {
+                let i = list.advance()
+                if i < 0 {
+                    end()
+                } else if predicate(list.items[i]) {
+                    return Ok(list.items[i])
+                }
+            }
+            return Ok(null)
+        }
         while true {
             let x = next()?
             let v = x ?? return Ok(null)
@@ -834,17 +859,29 @@ class SeqCount(start: Int) {
 /// A lazy sequence of the list's elements (chapter 8.6): `map` and
 /// `filter` on it run element by element.
 pub fun List<T>.lazy<T>(): Seq<T> {
-    let items = self
-    let at = SeqCount(0)
-    return Seq<T, Never>({ -> Ok(listNext(items, at)) }, { -> })
+    let list = SeqList<T>(self)
+    let out = Seq<T, Never>({ -> Ok(list.next()) }, { -> })
+    out.lent = list
+    return out
 }
 
-fun listNext<T>(items: List<T>, at: SeqCount): T? {
-    if at.n >= items.count {
-        return null
+// A list and how far a sequence has read it.
+class SeqList<T>(internal items: List<T>) {
+    var at = 0
+
+    // The position of the next element, or -1 after the last one.
+    internal fun advance(): Int {
+        if at >= items.count {
+            return -1
+        }
+        at += 1
+        return at - 1
     }
-    at.n += 1
-    return items[at.n - 1]
+
+    internal fun next(): T? {
+        let i = advance()
+        return if i < 0 { null } else { items[i] }
+    }
 }
 
 /// The channel's elements as they arrive, until it is closed and drained.

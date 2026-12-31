@@ -45,8 +45,8 @@ use std::fmt::Write as _;
 
 use dovy_codegen::{Backend, Capabilities, ENTRY_SYMBOL, Error, Options, PREEMPT_SYMBOL, Triple, cabi};
 use dovy_mir::{
-    Abi, Base, BinOp, BlockId, Callee, Const, Function, Loc, MTy, Num, Operand, PROVED, Place, Program, RuntimeFn,
-    Rvalue, Site, Stmt, Terminator, TrapKind, UnOp, VTABLE_HEADER_WORDS,
+    Abi, Base, BinOp, BlockId, Callee, Const, DbgTy, Function, LayoutId, Loc, MTy, Num, Operand, PROVED, Place,
+    Program, RuntimeFn, Rvalue, Site, Stmt, Terminator, TrapKind, UnOp, VTABLE_HEADER_WORDS,
 };
 
 pub use asm::{DotFeatures, cpu_features, dot_features, find_clang};
@@ -2472,9 +2472,79 @@ impl<'m, 'p> FnGen<'m, 'p> {
             self.emit(format!("store ptr {first}, ptr {dst}, align 8"));
             let after = self.ins(format!("getelementptr inbounds i8, ptr {dst}, i64 8"));
             self.emit(format!("store i64 {second}, ptr {after}, align 8"));
+        } else if let Some(parts) = self.parts(t) {
+            let mut read = Vec::new();
+            for &(at, _, ty) in &parts {
+                let from = self.ins(format!("getelementptr inbounds i8, ptr {src}, i64 {at}"));
+                read.push(self.ins(format!("load {ty}, ptr {from}, align 1")));
+            }
+            for (&(at, _, ty), v) in parts.iter().zip(read) {
+                let to = self.ins(format!("getelementptr inbounds i8, ptr {dst}, i64 {at}"));
+                self.emit(format!("store {ty} {v}, ptr {to}, align 1"));
+            }
         } else if size > 0 {
             self.emit(format!("call void @llvm.memmove.p0.p0.i64(ptr {dst}, ptr {src}, i64 {size}, i1 false)"));
         }
+    }
+
+    /// The parts that a small value with padding is copied by, each with
+    /// its offset, size and type: the tag and the payload of a `T?`, say.
+    /// They are mostly stored one by one just before, and what LLVM makes
+    /// of a move of the whole reads words across the padding, which would
+    /// wait until those stores have left the store buffer.
+    fn parts(&self, t: MTy) -> Option<Vec<(u32, u32, &'static str)>> {
+        let MTy::Agg(id) = t else { return None };
+        let layout = self.m.program.layout(id);
+        if self.m.program.ptr_bytes != 8 || !(9..=48).contains(&layout.size) {
+            return None;
+        }
+        let mut parts = Vec::new();
+        if !self.add_parts(id, 0, &mut parts) {
+            return None;
+        }
+        let (mut end, mut padded) = (0, false);
+        for &(at, size, _) in &parts {
+            if at < end || at - end >= layout.align {
+                return None;
+            }
+            padded |= at > end;
+            end = at + size;
+        }
+        padded |= layout.size > end;
+        (padded && layout.size - end < layout.align).then_some(parts)
+    }
+
+    /// Add the scalars of a layout that starts at `start` to `out`, in the
+    /// order of their offsets; `false` when it has some that are not known,
+    /// or more than six.
+    fn add_parts(&self, id: LayoutId, start: u32, out: &mut Vec<(u32, u32, &'static str)>) -> bool {
+        let layout = self.m.program.layout(id);
+        if layout.class || (layout.fields.is_empty() && layout.size > 0) {
+            return false;
+        }
+        // The two words of a function value or of an `any Trait`.
+        let word = |f: &dovy_mir::LayoutField| matches!(f.ty, DbgTy::Int { bits: 64, .. });
+        if !layout.refs.is_empty() && layout.fields.iter().all(word) {
+            return layout.fields.iter().all(|f| add_part(out, start + f.offset, 8, "ptr"));
+        }
+        for f in layout.fields.iter().chain(layout.variants.iter().flat_map(|v| &v.1)) {
+            let at = start + f.offset;
+            let known = match f.ty {
+                DbgTy::Bool => add_part(out, at, 1, "i8"),
+                DbgTy::Char => add_part(out, at, 4, "i32"),
+                DbgTy::Float { bits: 32 } => add_part(out, at, 4, "float"),
+                DbgTy::Float { bits: 64 } => add_part(out, at, 8, "double"),
+                DbgTy::Int { bits, .. } | DbgTy::Float { bits } => add_whole(out, at, u32::from(bits) / 8),
+                DbgTy::Tag(tag) => add_whole(out, at, u32::from(self.m.program.tags[tag as usize].bytes)),
+                DbgTy::Bytes | DbgTy::Class(_) => add_part(out, at, 8, "ptr"),
+                DbgTy::String => add_part(out, at, 8, "ptr") && add_part(out, at + 8, 8, "i64"),
+                DbgTy::Value(v) => self.add_parts(v, at, out),
+            };
+            if !known {
+                return false;
+            }
+        }
+        true
     }
 
     /// Whether a value is copied word by word. The two words of a `String`
@@ -3642,6 +3712,38 @@ impl<'m, 'p> FnGen<'m, 'p> {
             (Abi::C, None) => self.term_line("ret void".into()),
         }
     }
+}
+
+/// Add the integer of `size` bytes at `at` to `parts` (`FnGen::parts`).
+fn add_whole(parts: &mut Vec<(u32, u32, &'static str)>, at: u32, size: u32) -> bool {
+    match size {
+        1 => add_part(parts, at, 1, "i8"),
+        2 => add_part(parts, at, 2, "i16"),
+        4 => add_part(parts, at, 4, "i32"),
+        8 => add_part(parts, at, 8, "i64"),
+        _ => false,
+    }
+}
+
+/// Add a scalar to `parts`, which stay in the order of their offsets. What
+/// two variants of an enum hold at one place is one part.
+fn add_part(parts: &mut Vec<(u32, u32, &'static str)>, at: u32, size: u32, ty: &'static str) -> bool {
+    let i = parts.partition_point(|p| p.0 < at);
+    let full = parts.len() == 6;
+    match parts.get_mut(i).filter(|p| p.0 == at) {
+        Some(p) if p.1 != size => return false,
+        Some(p) if p.2 == ty || p.2 == "ptr" => {}
+        Some(p) => {
+            p.2 = match size {
+                _ if ty == "ptr" => "ptr",
+                4 => "i32",
+                _ => "i64",
+            }
+        }
+        None if full => return false,
+        None => parts.insert(i, (at, size, ty)),
+    }
+    true
 }
 
 /// For `x + c`, `c + x` or `x - c` with a constant `c`: the variable

@@ -6,7 +6,7 @@
 // (LLVM promotes the scalars to registers), every check MIR asks for, and
 // each failure passed to the handler MIR names or out of the function.
 
-import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, VTABLE_HEADER_WORDS, PROVED, STRING_LAYOUT, localPlace, hexOf, textOf, textOfHex, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
+import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, DbgTy, Foreign, Function, Inline, LayoutField, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, VTABLE_HEADER_WORDS, PROVED, STRING_LAYOUT, localPlace, hexOf, textOf, textOfHex, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
 
 // A value: its text and its LLVM type.
 internal value V(pub text: String, pub ty: String)
@@ -240,6 +240,47 @@ internal fun runFunction(m: Module, func: Function, index: Int, form: Form): Res
     }
     m.code.append(g.text())
     return Ok(())
+}
+
+// A scalar of a value: where it is, its size in bytes and its LLVM type.
+value CopyPart(at: Int, size: Int, ty: String)
+
+fun isWord(t: DbgTy): Bool = match t {
+    DbgTy.Int(bits, _) -> bits == 64
+    else               -> false
+}
+
+// Add the integer of `size` bytes at `at` to `parts` (`FnGen.partsOf`).
+fun addWhole(parts: inout List<CopyPart>, at: Int, size: Int): Bool = match size {
+    1    -> addPart(&parts, at, 1, "i8")
+    2    -> addPart(&parts, at, 2, "i16")
+    4    -> addPart(&parts, at, 4, "i32")
+    8    -> addPart(&parts, at, 8, "i64")
+    else -> false
+}
+
+// Add a scalar to `parts`, which stay in the order of their offsets. What
+// two variants of an enum hold at one place is one part.
+fun addPart(parts: inout List<CopyPart>, at: Int, size: Int, ty: String): Bool {
+    var i = 0
+    while i < parts.count and parts[i].at < at {
+        i += 1
+    }
+    if i < parts.count and parts[i].at == at {
+        let p = parts[i]
+        if p.size != size {
+            return false
+        }
+        if p.ty != ty and p.ty != "ptr" {
+            parts[i] = CopyPart(at, size, if ty == "ptr" then "ptr" else if size == 4 then "i32" else "i64")
+        }
+        return true
+    }
+    if parts.count == 6 {
+        return false
+    }
+    parts.insert(i, CopyPart(at, size, ty))
+    return true
 }
 
 class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan: Plan?, nonNeg: List<Bool>, form: Form) {
@@ -853,9 +894,103 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             emit("store ptr $first, ptr $dst, align 8")
             let after = ins("getelementptr inbounds i8, ptr $dst, i64 8")
             emit("store i64 $second, ptr $after, align 8")
+            return
+        }
+        let parts = partsOf(t)
+        if parts.count > 0 {
+            var read: List<String> = []
+            for p in parts {
+                let from = ins("getelementptr inbounds i8, ptr $src, i64 ${p.at}")
+                read.add(ins("load ${p.ty}, ptr $from, align 1"))
+            }
+            for (i, p) in parts.indexed() {
+                let to = ins("getelementptr inbounds i8, ptr $dst, i64 ${p.at}")
+                emit("store ${p.ty} ${read[i]}, ptr $to, align 1")
+            }
         } else if size > 0 {
             emit("call void @llvm.memmove.p0.p0.i64(ptr $dst, ptr $src, i64 $size, i1 false)")
         }
+    }
+
+    // The parts that a small value with padding is copied by, each with
+    // its offset, size and type: the tag and the payload of a `T?`, say;
+    // none when it is moved whole. They are mostly stored one by one just
+    // before, and what LLVM makes of a move of the whole reads words across
+    // the padding, which would wait until those stores have left the store
+    // buffer.
+    fun partsOf(t: MTy): List<CopyPart> {
+        let id = match t {
+            MTy.Agg(l) -> l
+            else       -> return []
+        }
+        let layout = m.program.layouts[id]
+        if m.program.ptrBytes != 8 or layout.size < 9 or layout.size > 48 {
+            return []
+        }
+        var parts: List<CopyPart> = []
+        if not addParts(id, 0, &parts) {
+            return []
+        }
+        var end = 0
+        var padded = false
+        for p in parts {
+            if p.at < end or p.at - end >= layout.align {
+                return []
+            }
+            padded = padded or p.at > end
+            end = p.at + p.size
+        }
+        padded = padded or layout.size > end
+        return if padded and layout.size - end < layout.align then parts else []
+    }
+
+    // Add the scalars of a layout that starts at `start` to `out`, in the
+    // order of their offsets; `false` when it has some that are not known,
+    // or more than six.
+    fun addParts(id: Int, start: Int, out: inout List<CopyPart>): Bool {
+        let layout = m.program.layouts[id]
+        if layout.isClass or (layout.fields.isEmpty and layout.size > 0) {
+            return false
+        }
+        // The two words of a function value or of an `any Trait`.
+        if not layout.refs.isEmpty and layout.fields.all({ f -> isWord(f.ty) }) {
+            for f in layout.fields {
+                if not addPart(&out, start + f.offset, 8, "ptr") {
+                    return false
+                }
+            }
+            return true
+        }
+        if not addFields(layout.fields, start, &out) {
+            return false
+        }
+        for v in layout.variants {
+            if not addFields(v.fields, start, &out) {
+                return false
+            }
+        }
+        return true
+    }
+
+    fun addFields(fields: List<LayoutField>, start: Int, out: inout List<CopyPart>): Bool {
+        for f in fields {
+            let at = start + f.offset
+            let known = match f.ty {
+                DbgTy.Bool         -> addPart(&out, at, 1, "i8")
+                DbgTy.Char         -> addPart(&out, at, 4, "i32")
+                DbgTy.Float(bits)  -> if bits == 32 then addPart(&out, at, 4, "float") else if bits == 64 then addPart(&out, at, 8, "double") else addWhole(&out, at, bits / 8)
+                DbgTy.Int(bits, _) -> addWhole(&out, at, bits / 8)
+                DbgTy.Tag(tag)     -> addWhole(&out, at, m.program.tags[tag].bytes)
+                DbgTy.Bytes        -> addPart(&out, at, 8, "ptr")
+                DbgTy.Class(_)     -> addPart(&out, at, 8, "ptr")
+                DbgTy.String       -> addPart(&out, at, 8, "ptr") and addPart(&out, at + 8, 8, "i64")
+                DbgTy.Value(v)     -> addParts(v, at, &out)
+            }
+            if not known {
+                return false
+            }
+        }
+        return true
     }
 
     // Whether a value is copied word by word. The two words of a `String`
