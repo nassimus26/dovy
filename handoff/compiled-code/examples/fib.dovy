@@ -1,0 +1,53 @@
+import time.{Instant}
+
+class Node(pub let left: Node?, pub let right: Node?, pub let v: Int)
+
+fun fib(n: Int): Int = if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+
+fun build(depth: Int): Node =
+    if depth == 0 { Node(null, null, 1) } else { Node(build(depth - 1), build(depth - 1), depth) }
+
+fun sum(node: Node?): Int {
+    let n = node ?? return 0
+    return sum(n.left) + sum(n.right) + n.v
+}
+
+fun ack(m: Int, n: Int): Int =
+    if m == 0 { n + 1 } else if n == 0 { ack(m - 1, 1) } else { ack(m - 1, ack(m, n - 1)) }
+
+fun queens(n: Int, row: Int, cols: Int, d1: Int, d2: Int): Int {
+    if row == n {
+        return 1
+    }
+    var count = 0
+    for c in 0..<n {
+        let bit = 1 << c
+        let a = 1 << (row + c)
+        let b = 1 << (row - c + n)
+        if cols & bit == 0 and d1 & a == 0 and d2 & b == 0 {
+            count += queens(n, row + 1, cols | bit, d1 | a, d2 | b)
+        }
+    }
+    return count
+}
+
+fun timed(name: String, f: () -> Int) {
+    let t = Instant.now()
+    let r = f()
+    print("$name $r ${t.elapsed()}")
+}
+
+fun main() {
+    timed("fib") { fib(38) }
+    timed("build") { sum(build(21)) }
+    let t = build(18)
+    timed("sum") {
+        var s = 0
+        for _ in 0..<40 {
+            s += sum(t)
+        }
+        s
+    }
+    timed("ack") { ack(3, 9) }
+    timed("queens") { queens(10, 0, 0, 0, 0) }
+}

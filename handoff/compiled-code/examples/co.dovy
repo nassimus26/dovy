@@ -1,0 +1,76 @@
+import collections.{PriorityQueue, Deque, BitSet, SortedMap}
+import time.{Instant}
+
+fun numbers(n: Int): List<Int> {
+    var out: List<Int> = []
+    var s = 1
+    for _ in 0..<n {
+        s = s * 48271 % 2147483647
+        out.add(s % 1000000)
+    }
+    return out
+}
+
+fun heapRun(): Int {
+    var q = PriorityQueue<Int>()
+    for x in numbers(1000000) {
+        q.push(x)
+    }
+    var check = 0
+    while true {
+        let x = q.pop() ?? break
+        check = (check * 31 + x) % 1000000007
+    }
+    return check
+}
+
+fun dequeRun(): Int {
+    var d = Deque<Int>()
+    var sum = 0
+    for i in 0..<20000000 {
+        d.addLast(i)
+        if d.count > 1000 {
+            sum += d.removeFirst() ?? 0
+        }
+    }
+    return sum
+}
+
+fun bitsRun(): Int {
+    var b = BitSet()
+    for r in 0..<10 {
+        for x in numbers(1000000) {
+            if r % 2 == 0 {
+                b.add(x)
+            } else {
+                b.remove(x / 2)
+            }
+        }
+    }
+    return b.count
+}
+
+fun sortedRun(): Int {
+    var m = SortedMap<Int, Int>()
+    for x in numbers(500000) {
+        m[x] = (m[x] ?? 0) + 1
+    }
+    var sum = 0
+    for (k, v) in m {
+        sum = (sum * 31 + k * v) % 1000000007
+    }
+    return sum
+}
+
+fun timed(name: String, f: () -> Int) {
+    let t = Instant.now()
+    let r = f()
+    print("$name $r ${t.elapsed()}")
+}
+
+fun main() {
+    timed("heap") { heapRun() }
+    timed("deque") { dequeRun() }
+    timed("bits") { bitsRun() }
+    timed("sorted") { sortedRun() }
+}

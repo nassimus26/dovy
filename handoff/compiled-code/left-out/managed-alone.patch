@@ -1,0 +1,133 @@
+diff --git a/crates/dovy_mir/src/lower/alone.rs b/crates/dovy_mir/src/lower/alone.rs
+index 2ebea86a6..ced9719d9 100644
+--- a/crates/dovy_mir/src/lower/alone.rs
++++ b/crates/dovy_mir/src/lower/alone.rs
+@@ -209,7 +209,7 @@ impl<'h> Alone<'h> {
+     /// back.
+     pub(super) fn local(&mut self, body: &Body, l: LocalId) -> bool {
+         let Some(root) = body.root else { return false };
+-        if !self.plain_list(body.local(l).ty) || body.live_lanes.iter().any(|(_, x, _)| *x == l) {
++        if !self.is_list(body.local(l).ty) || body.live_lanes.iter().any(|(_, x, _)| *x == l) {
+             return false;
+         }
+         let results = self.results(body, root);
+@@ -265,7 +265,7 @@ impl<'h> Alone<'h> {
+             }
+             for &l in &body.params {
+                 let local = body.local(l);
+-                if local.inout && !local.is_self && !local.boxed && self.plain_list(local.ty) && self.calm(body, l) {
++                if local.inout && !local.is_self && !local.boxed && self.is_list(local.ty) && self.calm(body, l) {
+                     out.insert((f, l));
+                 }
+             }
+@@ -331,26 +331,30 @@ impl<'h> Alone<'h> {
+             || package.is_some_and(|p| p.starts_with("std.") && !p.starts_with("std.collections"))
+     }
+ 
+-    /// Whether `ty` is a list of numbers, `Bool`s or `Char`s, or of values
+-    /// made of them. The `T` of generic code counts as one: its instances
+-    /// are told apart where they are compiled (`list_alone`).
+-    fn plain_list(&self, ty: Ty) -> bool {
+-        let Some((adt, args)) = self.hir.tys.adt_of(ty) else { return false };
+-        Some(adt) == self.hir.list && args.len() == 1 && self.plain(args[0])
++    /// Whether `ty` is a list.
++    fn is_list(&self, ty: Ty) -> bool {
++        self.hir.adt_of(ty).is_some_and(|(a, _)| Some(a) == self.hir.list)
+     }
+ 
+-    fn plain(&self, ty: Ty) -> bool {
++    /// Whether letting go of a `ty` runs nothing.
++    fn unmanaged(&self, ty: Ty) -> bool {
++        self.plain(ty, false)
++    }
++
++    /// Whether `ty` holds no references: with `open`, as far as it is known
++    /// without its type parameters.
++    fn plain(&self, ty: Ty, open: bool) -> bool {
+         if let Some(inner) = self.hir.tys.inner(ty) {
+-            return self.plain(inner);
++            return self.plain(inner, open);
+         }
+-        if let Some((a, args)) = self.hir.tys.adt_of(ty) {
++        if let Some((a, args)) = self.hir.adt_of(ty) {
+             let def = self.hir.adt(a);
+             return def.kind == AdtKind::Value
+                 && Some(a) != self.hir.list
+-                && args.iter().all(|t| self.plain(*t))
+-                && def.fields.iter().all(|f| self.plain(f.ty));
++                && args.iter().all(|t| self.plain(*t, open))
++                && def.fields.iter().all(|f| self.plain(f.ty, true));
+         }
+-        matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Param(_))
++        matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) || open && matches!(ty, Ty::Param(_))
+     }
+ 
+     fn candidates(&mut self) {
+@@ -361,7 +365,7 @@ impl<'h> Alone<'h> {
+                 continue;
+             }
+             for (k, f) in def.fields.iter().enumerate() {
+-                if !f.weak && self.plain_list(f.ty) {
++                if !f.weak && self.is_list(f.ty) {
+                     self.fields.insert((adt, k));
+                     if def.kind == AdtKind::Value {
+                         self.values.insert(adt);
+@@ -610,7 +614,7 @@ impl<'h> Alone<'h> {
+         let named = body.params.iter().filter(|l| !body.local(**l).is_self).nth(p);
+         let (Some(&l), Some(root), Some(q)) = (named, body.root, def.params.get(p)) else { return false };
+         let outer = self.taking.replace((f, p));
+-        let found = self.plain_list(q.ty)
++        let found = self.is_list(q.ty)
+             && !q.lazy
+             && !q.variadic
+             && !body.local(l).boxed
+@@ -782,7 +786,13 @@ impl<'h> Alone<'h> {
+                 let params = &self.hir.func(*func).params;
+                 let given: Vec<_> = defaults.iter().map(|p| params.get(*p).and_then(|p| p.default)).collect();
+                 given.into_iter().all(|d| d.is_some_and(|d| self.quiet(d)))
+-                    && (!mutates || receiver.is_some_and(|r| matches!(body.expr(r).kind, ExprKind::Local(_))))
++                    && (!mutates
++                        || receiver.is_some_and(|r| {
++                            // An element let go of may run a `close()`.
++                            let list = self.hir.adt_of(body.expr(r).ty).filter(|(a, _)| Some(*a) == self.hir.list);
++                            matches!(body.expr(r).kind, ExprKind::Local(_))
++                                && list.is_none_or(|(_, of)| of.iter().all(|t| self.unmanaged(*t)))
++                        }))
+                     && (self.of_list(*func) || self.quiet(*func))
+             }
+             _ => false,
+diff --git a/crates/dovy_mir/src/lower/list.rs b/crates/dovy_mir/src/lower/list.rs
+index a3b968549..25cbe0998 100644
+--- a/crates/dovy_mir/src/lower/list.rs
++++ b/crates/dovy_mir/src/lower/list.rs
+@@ -1102,7 +1102,7 @@ impl FnLower<'_, '_> {
+                 self.term_to(Terminator::Goto(join), join);
+                 at(out)
+             }
+-            "__clearAlone" if self.l.program.ptr_bytes == 8 => {
++            "__clearAlone" if self.l.program.ptr_bytes == 8 && self.l.retain_elems_fn(lt).is_none() => {
+                 // The block of an empty list may be the constant one.
+                 let p = current(self);
+                 let n = self.block_len(p);
+@@ -1155,8 +1155,8 @@ impl FnLower<'_, '_> {
+                     // Emptied first: a `close()` that an element runs may
+                     // give the variable another list.
+                     let old = self.ptr_local(p);
+-                    let null = self.int(0, MTy::Ptr);
+-                    self.assign(Place { base: Base::Deref(me), offset: 0, ty: MTy::Ptr }, Rvalue::Use(null));
++                    let none = self.empty_list();
++                    self.assign(Place { base: Base::Deref(me), offset: 0, ty: MTy::Ptr }, Rvalue::Use(none));
+                     self.release(Val::Op(Operand::Copy(Place::local(old, MTy::Ptr))), lt);
+                 }
+                 Val::None
+@@ -1314,9 +1314,7 @@ impl FnLower<'_, '_> {
+                 }
+             }
+         };
+-        // One element read may hold what changes the list.
+-        let elem = own.then(|| receiver.and_then(|r| self.l.list_elem(self.ty(r)))).flatten();
+-        if elem.is_some_and(|e| !self.l.managed(e)) { form } else { func }
++        if own { form } else { func }
+     }
+ 
+     /// Where the operation `e` fails, written at `at`; nowhere when it is

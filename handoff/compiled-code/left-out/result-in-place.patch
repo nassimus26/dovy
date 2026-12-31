@@ -1,0 +1,239 @@
+diff --git a/crates/dovy_codegen_llvm/src/lent.rs b/crates/dovy_codegen_llvm/src/lent.rs
+index 750075955..52ccc4348 100644
+--- a/crates/dovy_codegen_llvm/src/lent.rs
++++ b/crates/dovy_codegen_llvm/src/lent.rs
+@@ -20,7 +20,7 @@ fn each_operand(func: &Function, mut f: impl FnMut(&Operand, Option<(&Callee, us
+ }
+ 
+ /// [`each_operand`] of one statement.
+-fn operands(stmt: &Stmt, mut f: impl FnMut(&Operand, Option<(&Callee, usize)>)) {
++pub fn operands(stmt: &Stmt, mut f: impl FnMut(&Operand, Option<(&Callee, usize)>)) {
+     match stmt {
+         Stmt::Assign(_, rv) => match rv {
+             Rvalue::Use(a) | Rvalue::Splat(a) | Rvalue::Un(_, _, a, _) | Rvalue::Cast { value: a, .. } => f(a, None),
+diff --git a/crates/dovy_codegen_llvm/src/lib.rs b/crates/dovy_codegen_llvm/src/lib.rs
+index 5ca0f55d5..4d6379980 100644
+--- a/crates/dovy_codegen_llvm/src/lib.rs
++++ b/crates/dovy_codegen_llvm/src/lib.rs
+@@ -259,6 +259,97 @@ fn read_in_place(func: &Function) -> Vec<dovy_mir::LocalId> {
+     kept
+ }
+ 
++/// Whether `func` makes its result where the caller asked for it: it only
++/// writes it, and from the first write on it neither fails nor reads what
++/// may be the caller's. Made on its own stack first, a result such as `Ok`
++/// or `Err` of a text shared one slot there between forms that are not
++/// alike, and was copied out of it in other pieces than it was written in:
++/// the processor waits for that.
++fn gives_in_place(program: &Program, func: &Function) -> bool {
++    let (Some(t), Some(r)) = (func.ret, func.ret_local) else { return false };
++    if func.abi != Abi::Dovy || !t.is_agg() || (program.size_of(t) == 16 && program.tag_apart(t).is_none()) {
++        return false;
++    }
++    let result = |p: &Place| p.base == Base::Local(r);
++    let mine = |p: &Place| match p.base {
++        Base::Local(l) => l != r && !(func.params.contains(&l) && func.locals[l.0 as usize].is_agg()),
++        Base::Deref(_) => false,
++    };
++    let mut written = vec![false; func.blocks.len()];
++    let mut work = Vec::new();
++    // What is left of a block after its first write, and the blocks that
++    // follow one.
++    let after = |stmts: &[dovy_mir::Statement]| {
++        stmts.iter().all(|s| {
++            let quiet = match &s.kind {
++                Stmt::Copy { src, .. } => mine(src),
++                Stmt::Assign(..) => true,
++                Stmt::Call { callee: Callee::Runtime(rt), .. } => {
++                    use RuntimeFn as R;
++                    matches!(rt, R::Release | R::ReleaseStr | R::ReleaseDyn | R::Retain | R::RetainStr | R::RetainDyn)
++                }
++                Stmt::Call { .. } => false,
++            };
++            let mut own = quiet && !dovy_mir::may_raise(&s.kind);
++            lent::operands(&s.kind, |o, _| {
++                own &= match o {
++                    Operand::Copy(p) | Operand::Addr(p) => mine(p),
++                    Operand::Const(_) => true,
++                }
++            });
++            own
++        })
++    };
++    for (i, b) in func.blocks.iter().enumerate() {
++        for (k, s) in b.stmts.iter().enumerate() {
++            let dst = match &s.kind {
++                Stmt::Assign(dst, _) => Some(dst),
++                Stmt::Copy { dst, src } if !result(src) => Some(dst),
++                Stmt::Copy { .. } => return false,
++                Stmt::Call { dest, .. } => dest.as_ref(),
++            };
++            let mut read = false;
++            lent::operands(&s.kind, |o, _| {
++                read |= matches!(o, Operand::Copy(p) | Operand::Addr(p) if result(p) || p.base == Base::Deref(r));
++            });
++            if read {
++                return false;
++            }
++            if dst.is_some_and(result) {
++                if !after(&b.stmts[k + 1..]) {
++                    return false;
++                }
++                work.push(i);
++                break;
++            }
++        }
++    }
++    // The blocks whose end comes after a write.
++    while let Some(i) = work.pop() {
++        if std::mem::replace(&mut written[i], true) {
++            continue;
++        }
++        let next = match &func.blocks[i].term {
++            Terminator::Goto(t) => vec![*t],
++            Terminator::Branch { cond, then, els } => {
++                if !matches!(cond, Operand::Const(_)) && !matches!(cond, Operand::Copy(p) if mine(p)) {
++                    return false;
++                }
++                vec![*then, *els]
++            }
++            Terminator::Return | Terminator::Unreachable => Vec::new(),
++            Terminator::Fail { .. } | Terminator::Trap { .. } => return false,
++        };
++        for t in next {
++            if !after(&func.blocks[t.0 as usize].stmts) {
++                return false;
++            }
++            work.push(t.0 as usize);
++        }
++    }
++    true
++}
++
+ /// The attributes of a call that a Dovy function makes to `symbol` of the C
+ /// math library: its result depends on its arguments alone. LLVM may
+ /// compute what is exact by itself, and leaves the others to the library,
+@@ -1785,6 +1876,8 @@ struct FnGen<'m, 'p> {
+     /// While a call that no function known here answers is written: what it
+     /// is given in memory, and its result, are copies in slots of their own.
+     apart: bool,
++    /// The result is made where the caller asked for it.
++    ret_in_place: bool,
+     /// The locals nothing else changes ([`lent::own`]).
+     own: Vec<bool>,
+     /// Those slots, and where they go in `out`: after the locals'.
+@@ -1954,6 +2047,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
+             non_negative: non_negative(func),
+             into_values: into_values(func),
+             apart: false,
++            ret_in_place: false,
+             own: lent::own(func),
+             spare: Vec::new(),
+             slots_end: 0,
+@@ -2212,6 +2306,11 @@ impl<'m, 'p> FnGen<'m, 'p> {
+             if in_place.iter().any(|l| l.0 as usize == i) {
+                 continue;
+             }
++            if func.ret_local.is_some_and(|r| r.0 as usize == i) && self.c_plan.is_none() && gives_in_place(program, func) {
++                self.ret_in_place = true;
++                let _ = writeln!(self.out, "  %l{i} = getelementptr i8, ptr %p1, i64 0");
++                continue;
++            }
+             let size = program.size_of(*t).max(1);
+             let align = program.align_of(*t).clamp(1, 16);
+             match t {
+@@ -2465,6 +2564,16 @@ impl<'m, 'p> FnGen<'m, 'p> {
+     fn copy(&mut self, dst: &str, src: &str, t: MTy) {
+         let size = self.m.program.size_of(t);
+         if size > 0 {
++            if let Some((tag, start)) = self.m.program.tag_apart(t)
++                && !self.m.small
++            {
++                self.emit(format!("call void @llvm.memmove.p0.p0.i64(ptr {dst}, ptr {src}, i64 {tag}, i1 false)"));
++                let from = self.ins(format!("getelementptr i8, ptr {src}, i64 {start}"));
++                let to = self.ins(format!("getelementptr i8, ptr {dst}, i64 {start}"));
++                let rest = size - start;
++                self.emit(format!("call void @llvm.memmove.p0.p0.i64(ptr {to}, ptr {from}, i64 {rest}, i1 false)"));
++                return;
++            }
+             self.emit(format!("call void @llvm.memmove.p0.p0.i64(ptr {dst}, ptr {src}, i64 {size}, i1 false)"));
+         }
+     }
+@@ -2474,7 +2583,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
+     /// whole would wait until two stores of a word have left the store
+     /// buffer.
+     fn give(&mut self, dst: &str, src: &str, t: MTy) {
+-        if self.m.program.size_of(t) != 16 {
++        if self.m.program.size_of(t) != 16 || self.m.program.tag_apart(t).is_some() {
+             return self.copy(dst, src, t);
+         }
+         let first = self.ins(format!("load i64, ptr {src}, align 8"));
+@@ -2829,7 +2938,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
+         if sret {
+             let to = dest.expect("an aggregate result has a destination");
+             let mut d = self.addr(to);
+-            if self.apart {
++            if self.apart || !matches!(to.base, Base::Local(_)) {
+                 let slot = self.spare_slot(to.ty);
+                 made = Some((d, slot.clone(), to.ty));
+                 d = slot;
+@@ -3604,8 +3713,10 @@ impl<'m, 'p> FnGen<'m, 'p> {
+         }
+         match (func.abi, result) {
+             (Abi::Dovy, Some((t, r))) if t.is_agg() => {
+-                let dst = self.sret.clone().expect("a hidden result parameter");
+-                self.give(&dst, &Self::local(r), t);
++                if !self.ret_in_place {
++                    let dst = self.sret.clone().expect("a hidden result parameter");
++                    self.give(&dst, &Self::local(r), t);
++                }
+                 self.term_line("ret ptr null".into());
+             }
+             (Abi::Dovy, Some((t, r))) => {
+diff --git a/crates/dovy_mir/src/lib.rs b/crates/dovy_mir/src/lib.rs
+index 7a1d96173..e24854866 100644
+--- a/crates/dovy_mir/src/lib.rs
++++ b/crates/dovy_mir/src/lib.rs
+@@ -25,6 +25,7 @@ mod letgo;
+ mod listed;
+ mod lockorder;
+ pub mod lower;
++pub use lower::unwind::may_raise;
+ pub mod moved;
+ pub mod opt;
+ pub mod reach;
+@@ -335,6 +336,21 @@ impl Program {
+         &self.functions[id.0 as usize]
+     }
+ 
++    /// Where a tag ends and where what it goes with starts, for an enum
++    /// and an optional value with unused bytes between the two.
++    pub fn tag_apart(&self, t: MTy) -> Option<(u32, u32)> {
++        let MTy::Agg(l) = t else { return None };
++        let l = self.layout(l);
++        let first = l.fields.first().filter(|f| f.offset == 0)?;
++        let end = match first.ty {
++            DbgTy::Bool => 1,
++            DbgTy::Tag(t) => u32::from(self.tags[t as usize].bytes),
++            _ => return None,
++        };
++        let next = l.fields[1..].iter().chain(l.variants.iter().flat_map(|v| &v.1)).map(|f| f.offset).min()?;
++        (next > end).then_some((end, next))
++    }
++
+     pub fn layout(&self, id: LayoutId) -> &Layout {
+         &self.layouts[id.0 as usize]
+     }
+diff --git a/crates/dovy_mir/src/lower/unwind.rs b/crates/dovy_mir/src/lower/unwind.rs
+index eeb2bee3a..971a7c80a 100644
+--- a/crates/dovy_mir/src/lower/unwind.rs
++++ b/crates/dovy_mir/src/lower/unwind.rs
+@@ -18,7 +18,7 @@ use crate::{
+ 
+ /// Whether a statement may raise a failure: a call to Dovy code, a raising
+ /// runtime function, or arithmetic that is checked.
+-pub(crate) fn may_raise(s: &Stmt) -> bool {
++pub fn may_raise(s: &Stmt) -> bool {
+     match s {
+         Stmt::Call { callee: Callee::Func(_) | Callee::Indirect(_), .. } => true,
+         Stmt::Call { callee: Callee::Runtime(rt), .. } => rt.raises(),

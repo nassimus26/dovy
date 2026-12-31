@@ -1,0 +1,58 @@
+fun primes(n: Int): List<Int> {
+    var flags: List<Bool> = []
+    for _ in 0..n {
+        flags.add(true)
+    }
+    var out: List<Int> = []
+    for i in 2..n {
+        if flags[i] {
+            out.add(i)
+            var j = i * i
+            while j <= n {
+                flags[j] = false
+                j += i
+            }
+        }
+    }
+    return out
+}
+
+fun rpn(ops: List<Int>): Int {
+    var stack: List<Int> = []
+    for o in ops {
+        if o >= 0 {
+            stack.add(o)
+        } else {
+            let b = stack.removeLast() ?? 0
+            let a = stack.removeLast() ?? 0
+            stack.add(if o == -1 { a + b } else { a * b % 1000003 })
+        }
+    }
+    return stack.removeLast() ?? 0
+}
+
+fun loopHeld(): Int {
+    var xs: List<Int> = []
+    xs.add(1)
+    xs.add(2)
+    var s = 0
+    for x in xs {
+        xs.add(x * 10)
+        s += x
+    }
+    xs.clear()
+    xs.clear()
+    xs.add(5)
+    return s * 100 + xs.count
+}
+
+fun main() {
+    print(primes(20000000).count)
+    var ops: List<Int> = [1]
+    for i in 0..<3000000 {
+        ops.add(i)
+        ops.add(if i % 3 == 0 { -2 } else { -1 })
+    }
+    print(rpn(ops))
+    print(loopHeld())
+}

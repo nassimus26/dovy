@@ -1,0 +1,138 @@
+import time.{Instant}
+
+value Pair(pub let key: Int, pub let at: Int)
+
+fun quick(xs: inout List<Int>, from: Int, until: Int) {
+    var low = from
+    var high = until - 1
+    while low < high {
+        let pivot = xs[(low + high) / 2]
+        var i = low
+        var j = high
+        while i <= j {
+            while xs[i] < pivot {
+                i += 1
+            }
+            while xs[j] > pivot {
+                j -= 1
+            }
+            if i <= j {
+                let t = xs[i]
+                xs[i] = xs[j]
+                xs[j] = t
+                i += 1
+                j -= 1
+            }
+        }
+        if j - low < high - i {
+            quick(&xs, low, j + 1)
+            low = i
+        } else {
+            quick(&xs, i, high + 1)
+            high = j
+        }
+    }
+}
+
+fun root(parent: inout List<Int>, x: Int): Int {
+    var at = x
+    while parent[at] != at {
+        parent[at] = parent[parent[at]]
+        at = parent[at]
+    }
+    return at
+}
+
+fun push(heap: inout List<Pair>, p: Pair) {
+    heap.add(p)
+    var i = heap.count - 1
+    while i > 0 {
+        let up = (i - 1) / 2
+        if heap[up].key <= p.key {
+            break
+        }
+        heap[i] = heap[up]
+        i = up
+    }
+    heap[i] = p
+}
+
+fun pop(heap: inout List<Pair>): Pair? {
+    let last = heap.removeLast() ?? return null
+    if heap.count == 0 {
+        return last
+    }
+    let first = heap[0]
+    var i = 0
+    while 2 * i + 1 < heap.count {
+        var c = 2 * i + 1
+        if c + 1 < heap.count and heap[c + 1].key < heap[c].key {
+            c += 1
+        }
+        if heap[c].key >= last.key {
+            break
+        }
+        heap[i] = heap[c]
+        i = c
+    }
+    heap[i] = last
+    return first
+}
+
+fun numbers(n: Int): List<Int> {
+    var out: List<Int> = []
+    var s = 1
+    for _ in 0..<n {
+        s = s * 48271 % 2147483647
+        out.add(s % 1000000)
+    }
+    return out
+}
+
+fun timed(name: String, f: () -> Int) {
+    let t = Instant.now()
+    let r = f()
+    print("$name $r ${t.elapsed()}")
+}
+
+fun quickRun(): Int {
+    var xs = numbers(2000000)
+    let n = xs.count
+    quick(&xs, 0, n)
+    return xs[1000] + xs[1999999]
+}
+
+fun unionRun(): Int {
+    let n = 1000000
+    let picks = numbers(3000000)
+    var parent = List.generate(n) { i -> i }
+    var sets = n
+    for i in 0..<picks.count / 2 {
+        let a = root(&parent, picks[2 * i])
+        let b = root(&parent, picks[2 * i + 1])
+        if a != b {
+            parent[a] = b
+            sets -= 1
+        }
+    }
+    return sets
+}
+
+fun heapRun(): Int {
+    var heap: List<Pair> = []
+    for (i, x) in numbers(1000000).indexed() {
+        push(&heap, Pair(x, i))
+    }
+    var check = 0
+    while true {
+        let p = pop(&heap) ?? break
+        check = (check * 31 + p.key + p.at) % 1000000007
+    }
+    return check
+}
+
+fun main() {
+    timed("quick") { quickRun() }
+    timed("union") { unionRun() }
+    timed("heap") { heapRun() }
+}
