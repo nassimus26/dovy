@@ -166,7 +166,14 @@ fun sameBefore(data: List<u8>, a: Int, b: Int, most: Int): Int
 // `depth` places that the links lead to: 65536 times its length, and its
 // distance; or 0.
 @Suppress("known-condition")
-internal fun longest(data: List<u8>, links: inout Links, pos: Int, least: Int, most: Int, depth: Int): Int
+internal fun longest(
+    data: List<u8>,
+    links: inout Links,
+    pos: Int,
+    least: Int,
+    most: Int,
+    depth: Int,
+): Int
     requires 9 <= pos and 3 <= least and least <= most and most <= 258 and pos + most <= data.count
 {
     var best = least
@@ -438,7 +445,8 @@ fun lengthen(
 )
     requires 9 <= from and 0 <= count and count <= 4096 and from + count + 8 <= data.count
 {
-    let steps: Simd<u32, 8> = Simd.of([0x70000, 0x60000, 0x50000, 0x40000, 0x30000, 0x20000, 0x10000, 0])
+    let steps: Simd<u32, 8> =
+        Simd.of([0x70000, 0x60000, 0x50000, 0x40000, 0x30000, 0x20000, 0x10000, 0])
     let lanes: Simd<u32, 8> = Simd.of([7, 6, 5, 4, 3, 2, 1, 0])
     covers.clear()
     var to = count
@@ -471,7 +479,11 @@ fun lengthen(
         }
         let back = sameBefore(data, pos - far, pos, i)
         if back >= 8 or len > 240 {
-            covers.add(u64.wrapping(len) | (u64.wrapping(back) << 16) | (u64.wrapping(far) << 32) | (u64.wrapping(i) << 48))
+            covers.add(
+                u64.wrapping(len) | (
+                    u64.wrapping(back) << 16
+                ) | (u64.wrapping(far) << 32) | (u64.wrapping(i) << 48),
+            )
         } else {
             // Eight places at once: those out of reach keep what they have.
             let key = u32.wrapping((len << 16) + 32768 - far)
@@ -728,9 +740,32 @@ internal fun parsePlanned(
             for turn in 1..turns {
                 setPrices(c, &litPrices, &lengthPrices, &distPrices)
                 if effort.shorts {
-                    addUpBoth(data, from, places, shorts, litPrices, lengthPrices, distPrices, best, covers, &costs, &plan)
+                    addUpBoth(
+                        data,
+                        from,
+                        places,
+                        shorts,
+                        litPrices,
+                        lengthPrices,
+                        distPrices,
+                        best,
+                        covers,
+                        &costs,
+                        &plan,
+                    )
                 } else {
-                    addUp(data, from, places, litPrices, lengthPrices, distPrices, best, covers, &costs, &plan)
+                    addUp(
+                        data,
+                        from,
+                        places,
+                        litPrices,
+                        lengthPrices,
+                        distPrices,
+                        best,
+                        covers,
+                        &costs,
+                        &plan,
+                    )
                 }
                 b.pos = from + follow(at - from, places, &plan, b, &tokens)
                 if turn < turns {

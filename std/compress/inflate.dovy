@@ -31,7 +31,6 @@ type Lengths = List<u8> where it.count == 512
 type Totals = List<u8> where it.count == 5120
 const BACK: Int = 4096
 
-
 // A step, from its lowest bit:
 //   bits 0 to 15    its literals, or a mask of the extra bits of its number
 //   bits 16 to 23   how many bytes its match has, 0 to 32
@@ -171,8 +170,8 @@ fun stepsOf(
     var held = p.held
     if start < 0 or to < 0 or start > lastIn or to > lastOut or lastOut > (1 << 60)
         or lastOut > out.count - 600 {
-        return Stop.Input
-    }
+            return Stop.Input
+        }
     var stop = Stop.Input
     // The first look-up needs bits that are there.
     bits = bits | (word(input, start) << (held % 64))

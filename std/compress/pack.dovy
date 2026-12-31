@@ -38,7 +38,9 @@ internal type Tally = List<u32> where it.count == 512
 
 @Inline
 internal fun repeatOf(length: Int, dist: Int, symbol: u8): u32 {
-    return u32.wrapping(length).wrappingAdd(253) | (u32.wrapping(dist).wrappingSub(1) << 9) | (u32(symbol) << 24)
+    return u32.wrapping(length).wrappingAdd(253) | (
+        u32.wrapping(dist).wrappingSub(1) << 9
+    ) | (u32(symbol) << 24)
 }
 
 // What a block is made of so far: where it ends, and how many tokens it has.
@@ -75,7 +77,13 @@ internal fun tally(tokens: Tokens, from: Int, to: Int, firsts: inout Tally, seco
 }
 
 // Adds what `tally` counted to the counts of the symbols, and forgets it.
-internal fun spread(firsts: inout Tally, seconds: inout Tally, codes: LitCodes8, lits: inout Counts, dists: inout Counts) {
+internal fun spread(
+    firsts: inout Tally,
+    seconds: inout Tally,
+    codes: LitCodes8,
+    lits: inout Counts,
+    dists: inout Counts,
+) {
     for c in 0..<256 {
         lits[c] = lits[c].wrappingAdd(Int(firsts[c].wrappingAdd(seconds[256 + c])))
     }
@@ -159,9 +167,8 @@ internal type Links = List<u16> where it.count == 32768
 // How many bits less will do to tell the places of `count` bytes apart: a
 // smaller table takes less time to clear.
 internal fun fewerBits(count: Int): u64 = match {
-    count <= 1024  -> 6
-    count <= 2048  -> 5
-    count <= 4096  -> 4
+    count <= 1024  -> 5
+    count <= 2048  -> 4
     count <= 8192  -> 3
     count <= 16384 -> 2
     count <= 32768 -> 1

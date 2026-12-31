@@ -63,7 +63,17 @@ fun repeatToken(length: Int, dist: Int, codes: DistCodes): u32 =
 // noted before it is known what these two are. With `wide` it goes on by eight
 // places after two that start no match.
 @Suppress("known-condition")
-fun byPairs(data: List<u8>, b: Block, stop: Int, wide: Bool, key: u64, fewer: u64, codes: DistCodes, slots: inout Slots, tokens: inout Tokens)
+fun byPairs(
+    data: List<u8>,
+    b: Block,
+    stop: Int,
+    wide: Bool,
+    key: u64,
+    fewer: u64,
+    codes: DistCodes,
+    slots: inout Slots,
+    tokens: inout Tokens,
+)
     requires stop + 24 <= data.count
 {
     var at = b.pos
@@ -325,13 +335,13 @@ internal fun packFast(data: List<u8>, level: Int, out: inout List<u8>, w: Writer
     var wide = false
     let fewer = fewerBits(data.count)
     let linking = level > 2
-    var slots: Slots = noSlots(if linking { 15 } else { fewer })
-    var longs: Slots = noSlots(if level == 2 { fewer } else { 15 })
+    var slots: Slots = if linking { NO_SLOTS } else { noSlots(fewer) }
+    var longs: Slots = if level == 2 { noSlots(fewer) } else { NO_SLOTS }
     var dear = true
-    var heads: Heads = if linking { noHeads(fewer) } else { unusedHeads() }
-    var shortHeads: Heads = if linking { noHeads(fewer) } else { unusedHeads() }
-    var links: Links = noLinks()
-    var shorts: Links = noLinks()
+    var heads: Heads = if linking { noHeads(fewer) } else { NO_HEADS }
+    var shortHeads: Heads = if linking { noHeads(fewer) } else { NO_HEADS }
+    var links: Links = if linking { noLinks() } else { NO_LINKS }
+    var shorts: Links = if linking { noLinks() } else { NO_LINKS }
     var linked = 9
     while b.pos < data.count {
         var lits: Counts = noCounts()
@@ -415,8 +425,8 @@ internal fun packFast(data: List<u8>, level: Int, out: inout List<u8>, w: Writer
 // Data with few tokens in 256 bytes has more of them hashed.
 fun sizeFor(rate: Int, was: Int): Int = match {
     rate > (if was <= 5 { 56 } else { 70 }) -> 5
-    rate > (if was == 7 { 37 } else { 28 })               -> 6
-    else                                                  -> 7
+    rate > (if was == 7 { 37 } else { 28 }) -> 6
+    else                                    -> 7
 }
 
 const RATES: List<Int> = [110, 70, 33]
@@ -436,6 +446,11 @@ fun renote(data: List<u8>, to: Int, key: u64, fewer: u64, slots: inout Slots)
         slots[slotOf(h, fewer)] = u32.wrapping(h)
     }
 }
+
+// What a level has no use for: made once, and never written.
+lazy let NO_HEADS: Heads = unusedHeads()
+lazy let NO_LINKS: Links = noLinks()
+lazy let NO_SLOTS: Slots = noSlots(15)
 
 fun noSlots(fewer: u64): Slots {
     var out: List<u32> = []
