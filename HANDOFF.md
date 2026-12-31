@@ -5657,8 +5657,17 @@ Not blocked and not done: MLIR's `dovy.kernel` dialect, fusion without
 operations on a device; the per-backend packages, `[gpu] sources`, mixed
 precision for what the backward pass keeps, each variant compared with the
 portable result under `--device`; the benchmark's accuracy and largest batch on
-Metal; genta's text tasks; in Dovy-UI, shaping Indic, Khmer
-and Myanmar text, and scrolling while the program is busy.
+Metal; genta's text tasks; in Dovy-UI, animations of a
+value and a scroll begun while the program is busy, and the same on the other
+systems than the Mac.
+
+Indic, Khmer and Myanmar shaping is on `claude/ui-complex-scripts` (made on
+`release-0.5.7`, kept out of 0.5.7, for 0.6). `ui/core/tools/compare_shaping.sh
+FONT WORDS` compares it with `hb-shape`; the words come from
+`tools/shaping_words.py`, the table of categories (`scripts.dovy`) from
+`script_classes.pl` and `script_table.py`. Malayalam has not been compared: the
+Mac's Malayalam fonts have no GSUB for it. Fonts with CFF outlines (`.otf`,
+some `.ttc`: Kohinoor, Tamil Sangam MN) are not read.
 
 On a busy Mac two tests of `db/core` pass their limit of 60 seconds, with
 `main`'s compiler too: "intents that came and went leave nothing behind them"
