@@ -562,7 +562,7 @@ const ENDS: Int = 736
 // Where the distances of each number of bits start.
 const BACK_STARTS: Int = 752
 // The short lengths: the bits that spell each and how many, its bytes.
-const RUNS: Int = 776
+const RUN_WORDS: Int = 776
 const RUN_SIZES: Int = 808
 const RUN_BYTES: Int = 840
 // The steps of the code of the lengths.
@@ -749,7 +749,7 @@ fun fillSteps(
                 totals[at] = u8.wrapping(n + extra) + NUMBER
                 var more = 0
                 while more < 1 << extra and base + more <= SHORT and runCount < 32 {
-                    bench[RUNS + runCount] = at + (more << n)
+                    bench[RUN_WORDS + runCount] = at + (more << n)
                     bench[RUN_SIZES + runCount] = n + extra
                     bench[RUN_BYTES + runCount] = base + more
                     runCount += 1
@@ -781,7 +781,7 @@ fun fillSteps(
             let size = bench[RUN_SIZES + r]
             let rest = n - size
             if rest >= 1 {
-                let word = bench[RUNS + r]
+                let word = bench[RUN_WORDS + r]
                 let bytes = bench[RUN_BYTES + r]
                 var j = bench[BACK_STARTS + rest + 1] - 1
                 while j >= bench[BACK_STARTS + rest] {
