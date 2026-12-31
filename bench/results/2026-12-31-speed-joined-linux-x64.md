@@ -81,10 +81,9 @@ Found by instruction count, which does not move, then by time. Each cause was fo
 State on `80da1cc`, 41 rounds each:
 
 - `nbody` 1.12 (in pairs 1.116, middle half 1.074 to 1.130), 640.4 M instructions: as before, lane 7's `1851740`.
-- `dispatch` **1.05** (in pairs 1.047, best runs 1.07) with the same instructions (148.3 M). Its code changed at this step and had not before. The join is not found yet.
-- `sort` **1.04** (in pairs 1.055, middle half 1.014 to 1.109) with 2.4% fewer instructions than 0.5.7. Not found yet.
+- `pipeline` **+12.6% instructions** (128.8 M to 145.1 M), about 3% more time. Join: `main` (`fdd0b9e`, main at `590ac4243`). Commit: `f2789e36b` "Every empty list has a block: reading a list no longer looks for a missing one" (128.8 M at `a2137b331`, the commit before it; 145.1 M at it). The same commit gives `richards` -14% and `sort` -2.4%. Timed alone, 61 rounds in turn, builds of the joins before and after: 36.9 ms and 38.0 ms at the median, 29.3 and 30.3 at the best run.
+- `dispatch` 1.05 and `sort` 1.04 in the table are **not confirmed**. `dispatch`'s code changes at lane 10's second join (`d70ea2d`), `sort`'s there and at `main`'s join. Built again in another folder and timed in turn over 61 rounds, 0.5.7 and the joins before and after: `dispatch` 75.2, 75.2, 74.7, 74.6 ms (best 58.4, 59.1, 58.4, 58.4); `sort` 47.1, 46.7, 45.1, 44.9 ms. So with the same code at another place in memory the loss is gone: it is placement, not the join.
 - `binary-trees` 1.04 (in pairs 1.037, middle half 0.960 to 1.131) although it runs 27% fewer instructions than 0.5.7. Worth a look: less work, no less time.
-- `pipeline` **+12.6% instructions** against `d8b3844` (128.8 M to 145.1 M); time 1.01. Not found yet.
 - `interpreter` is repaired: 2,329 M instructions, 1.4% below 0.5.7, time 0.97. `int-sum` still +2.6% instructions, time level.
 - From lane 11's first join (`2cab067`): `channels` +17% instructions (322.2 M to 377.9 M, counted alone) in 0.77 of the time.
 - Gains against 0.5.7 in instructions: `richards` -40%, `binary-trees` -27%, `havlak` -18%, `deltablue` -21%, `graph` -25%, `hashmap` -12%; `tasks` takes about 0.37 of its time.
