@@ -5581,6 +5581,20 @@ review, and two of its findings were withdrawn). State:
   its own, which takes the lock twice; and a large value given back by a
   function that is not `@Inline`.
 
+### Counting less (31 Dec), branch `claude/rc-fast-path`
+
+- **Done:** `taken` (`crates/dovy_mir/src/taken.rs`, `compiler/src/mir/taken.dovy`):
+  `let first = task.input` and then `task.input = first.link` count nothing.
+  Plain `richards`: 75.3 to 67.4 billion instructions (10.6% fewer), 11.4 to
+  10.5 billion cycles, on a Mac. `cd`, `deltablue`, `havlak`, `inventory` and
+  `json` run the same number of instructions as before.
+- **Tried and not kept:** a shorter release sequence for the header of today
+  (3.7% of the cycles of plain `richards`); leaving out the test of whether a
+  list is shared (list literals need it: a program crashed).
+- **What counting still costs:** plain `richards` with no counting at all takes
+  6.3 billion cycles. The counts left are in reads that give an object back
+  (`return tasks[i]`), in loops over linked objects and in `append(p, works)`.
+
 ### Numbers and vectors (31 Dec), branch `lane1-numbers`
 
 Not merged into `main`. `LANE1-README.md` on the branch has the figures, the
