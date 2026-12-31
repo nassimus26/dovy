@@ -40,11 +40,13 @@ extend FnLower {
         if list < 0 {
             return null
         }
+        // The changes end at the first statement that is none of `t`, so
+        // that a long run of reads is not gone through once for each.
         var last = at + 1
-        while last < count and not storesIt(stmts[last], t) {
+        while last < count and changesPart(stmts[last], t) {
             last += 1
         }
-        if last == count or last == at + 1 {
+        if last == count or last == at + 1 or not storesIt(stmts[last], t) {
             return null
         }
         let store = stmts[last].a
@@ -85,6 +87,18 @@ extend FnLower {
             steps.add(stmts[i])
         }
         return Change(read, t, steps)
+    }
+
+    // Whether `s` assigns to a field of `t`, or calls a member of one.
+    fun changesPart(s: HStmt, t: Int): Bool {
+        if s.kind == S_ASSIGN or s.kind == S_COMPOUND {
+            return partOf(s.a, t)
+        }
+        let e = if s.kind == S_EXPR then s.a else if s.kind == S_LET then s.b else -1
+        return e >= 0 and body.exprs[e].kind == E_CALL and body.exprs[e].b >= 0 and partOf(
+            body.exprs[e].b,
+            t,
+        )
     }
 
     // Whether `s` is `xs[i] = t`.

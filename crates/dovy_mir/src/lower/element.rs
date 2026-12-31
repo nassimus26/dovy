@@ -48,7 +48,20 @@ impl<'a> FnLower<'_, 'a> {
             }),
             _ => false,
         };
-        let last = after.iter().position(is_store).filter(|n| *n > 0)?;
+        // The changes end at the first statement that is none of `t`, so
+        // that a long run of reads is not gone through once for each.
+        let changes = |s: &HStmt| match s {
+            HStmt::Assign { target, .. } | HStmt::CompoundAssign { target, .. } => self.part_of(*target, local),
+            HStmt::Expr(e) | HStmt::Let { init: Some(e), .. } => match self.body.expr(*e).kind {
+                ExprKind::Call { receiver: Some(r), .. } => self.part_of(r, local),
+                _ => false,
+            },
+            HStmt::Use { .. } | HStmt::Let { init: None, .. } => false,
+        };
+        let last = after.iter().take_while(|s| changes(s)).count();
+        if last == 0 || !after.get(last).is_some_and(is_store) {
+            return None;
+        }
         let (steps, rest) = (&after[..last], &after[last + 1..]);
         let HStmt::Expr(store) = after[last] else { return None };
         let (to, args) = self.map_call(store, "List.set")?;
