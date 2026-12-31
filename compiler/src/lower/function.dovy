@@ -376,6 +376,20 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // The ranges of the elements of the local lists of integers, once
     // asked for.
     pub var rangesMade: Bool = false
+    // The intervals of its `Int` locals, for loops that only fill lists,
+    // once asked for.
+    pub var numbersMade: Bool = false
+    internal var numbers: Analysis? = null
+    // The lists that trade places in a loop around and are each their
+    // block's only user in it, how many there were before each loop, and
+    // while they are looked for the `t` of each trade (lists.dovy).
+    pub var alone: List<Int> = []
+    pub var aloneBefore: List<Int> = []
+    // While a loop is written twice for the loops inside it (nest.dovy),
+    // and in the copy where they are proven in range, their accesses.
+    pub var nested: Bool = false
+    pub var trusted: List<Int> = []
+    pub var tradeTemps: List<Int> = []
     // While the stage-by-stage form of a chain whose fused loop failed
     // is written: no chain is fused, and these expressions, computed
     // before the loop, are not computed again.
@@ -2149,6 +2163,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if vector != null {
             return vector
         }
+        if self.swapInPlace(e) {
+            return Val.None
+        }
         let known = self.knownGet(e)
         if known != null {
             return self.getKnown(e, known)
@@ -2937,6 +2954,11 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     }
 
     fun block(e: Int, x: Expr, t: Type, dropsValue: Bool): Val {
+        let steps = self.stepped(x)
+        if steps != null {
+            self.steppedLoop(steps)
+            return Val.None
+        }
         openScope()
         // The step of a counted `while` is not part of its body.
         let count = if skipLast == e then x.stmts.count - 1 else x.stmts.count
@@ -2988,7 +3010,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // Whether the statements from `at` on are `let t = a; a = b; b = t`,
     // two variables that trade what they refer to: each reference then
     // only moves, and none is counted. Nothing else reads `t`.
-    fun swaps(stmts: List<HStmt>, at: Int, count: Int): Bool {
+    internal fun swaps(stmts: List<HStmt>, at: Int, count: Int): Bool {
         if at + 3 > count or stmts[at].kind != S_LET or stmts[at + 1].kind != S_ASSIGN or stmts[at + 2].kind != S_ASSIGN {
             return false
         }

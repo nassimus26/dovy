@@ -13,6 +13,7 @@
 // made here, and the runtime grows and copies blocks.
 
 import check.{E_LIT, E_LOCAL, E_LAMBDA, E_SIZE_PARAM, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_WHILE, E_RETURN, E_BREAK, E_CONTINUE, E_INTERP, E_NEW, E_LIFT, E_NON_NULL, E_IS_NULL, E_UPCAST, E_VARIANT, E_FOR_EACH, E_FOR_RANGE, E_LIST_LIT, E_DOWNCAST, E_TRY, E_CAST, E_ELVIS}
+import check.children
 import check.{Body, Expr, L_STR, L_UNIT, L_NULL}
 import check.{S_LET, S_EXPR, S_USE}
 import hir.{AdtKind, FuncKind, FuncDef, decidedByTypes, heldBy}
@@ -30,7 +31,10 @@ internal value InPlace(pub local: Int, pub block: Operand)
 internal value Restore(pub local: Int, pub count: Operand?)
 
 // Whether something was seen.
-internal class Flag(pub var set: Bool)
+internal class Flag(pub var set: Bool) {
+    // Whether it is, or also, by `swap`.
+    pub var swapped: Bool = false
+}
 
 // The lists on the way to an element, each with its index.
 internal value Step(pub list: Int, pub index: Int)
@@ -527,6 +531,9 @@ extend FnLower {
     // when a `set` is met. (`uses::only` of crates/dovy_hir/src/uses.rs.)
     internal fun usesOnly(e: Int, x: Int, members: Bool, wrote: Flag): Bool = usesIn(body, e, x, members, wrote)
 
+    // `List.swap`, which changes neither the block nor the count.
+    internal fun isSwap(f: Int): Bool = l.hir.funcs[f].name == "List.swap" and l.funcFile(f) == l.preludeFile
+
     // Whether `f` is `Simd.load` with a body the compiler provides.
     internal fun isLoad(f: Int): Bool = l.hir.funcs[f].name == "Simd.load" and l.isIntrinsicFn(f)
 
@@ -585,10 +592,12 @@ extend FnLower {
                 let name = lastName(def.name)
                 let onList = def.owner == l.list and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod)
                 let ours = l.isIntrinsicFn(ex.a)
-                if onList and (name == "set" or name == "store") and ours {
+                let swap = isSwap(ex.a)
+                if (onList and (name == "set" or name == "store") and ours) or swap {
                     wrote.set = true
+                    wrote.swapped = wrote.swapped or swap
                 }
-                if not (onList and ours and (name == "get" or name == "set" or name == "count" or name == "store"
+                if not swap and not (onList and ours and (name == "get" or name == "set" or name == "count" or name == "store"
                         or name == "__prefetch")) {
                             return false
                         }
@@ -643,7 +652,17 @@ extend FnLower {
             return usesIn(body, ex.a, x, members, wrote)
         }
         if k == E_BLOCK {
+            var traded = 0
             for s in ex.stmts {
+                if traded > 0 {
+                    traded -= 1
+                    continue
+                }
+                if s.kind == S_LET and tradeTemps.contains(s.a) {
+                    // `let t = a; a = b; b = t`
+                    traded = 2
+                    continue
+                }
                 if s.kind == S_LET {
                     // Declared here: not the variable of the code around.
                     if s.a == x or not usesIn(body, s.b, x, members, wrote) {
@@ -719,6 +738,14 @@ extend FnLower {
             }
             y += 1
         }
+        aloneBefore.add(alone.count)
+        for v in trading(parts) {
+            let place = varPlace(v)
+            if place != null {
+                reserveOp(Operand.Addr(place), localTys[v], intOp(0, MTy.Ptr))
+                alone.add(v)
+            }
+        }
         var restore: List<Restore> = []
         for v in saved {
             let lt = localTys[v]
@@ -730,7 +757,9 @@ extend FnLower {
                 let n = listLen(Operand.Copy(place))
                 let count = temp(MTy.I64)
                 assign(count, Rvalue.Use(n))
-                reserveOp(Operand.Addr(place), lt, intOp(0, MTy.Ptr))
+                if not alone.contains(v) {
+                    reserveOp(Operand.Addr(place), lt, intOp(0, MTy.Ptr))
+                }
                 // Its block does not move until the loop ends: read it
                 // once, so the optimizer knows where the elements are.
                 let block = compute(MTy.Ptr, Rvalue.Use(Operand.Copy(place)))
@@ -742,8 +771,99 @@ extend FnLower {
         return restore
     }
 
+    // The list variables that a loop of `parts` uses as one that it
+    // writes in place, or makes trade places with another of them, when it
+    // writes some and they do trade. Such a loop never shares them.
+    fun trading(parts: List<Int>): List<Int> {
+        var pairs: List<(Int, Int)> = []
+        var temps: List<Int> = []
+        var left = parts
+        while not left.isEmpty {
+            let e = left.removeAt(left.count - 1)
+            for c in children(body, e) {
+                left.add(c)
+            }
+            let x = body.exprs[e]
+            if x.kind != E_BLOCK {
+                continue
+            }
+            var i = 0
+            while i < x.stmts.count {
+                let s = x.stmts[i]
+                // From a map's value on, statements are lowered as one
+                // step of its change (`updateSteps`), not three as a trade.
+                if s.kind == S_LET and s.b >= 0 and body.exprs[s.b].kind == E_ELVIS {
+                    break
+                }
+                if self.swaps(x.stmts, i, x.stmts.count) {
+                    pairs.add((body.exprs[x.stmts[i + 1].a].a, body.exprs[x.stmts[i + 2].a].a))
+                    temps.add(s.a)
+                }
+                i += 1
+            }
+        }
+        if pairs.isEmpty {
+            return []
+        }
+        var named: List<Int> = []
+        for (a, b) in pairs {
+            named.add(a)
+            named.add(b)
+        }
+        tradeTemps = temps
+        var out: List<Int> = []
+        var writes: List<Int> = []
+        var y = 0
+        while y < body.locals.count {
+            if named.contains(y) and tradesOnly(parts, y, &writes) {
+                out.add(y)
+            }
+            y += 1
+        }
+        tradeTemps = []
+        // Each only trades with another of them.
+        var at = 0
+        while at < out.count {
+            let v = out[at]
+            let held = out
+            if pairs.any({ (a, b) -> (a == v and not held.contains(b)) or (b == v and not held.contains(a)) }) {
+                out.removeAt(at)
+                at = 0
+            } else {
+                at += 1
+            }
+        }
+        for v in out {
+            if writes.contains(v) {
+                return out
+            }
+        }
+        return []
+    }
+
+    fun tradesOnly(parts: List<Int>, y: Int, writes: inout List<Int>): Bool {
+        let def = body.locals[y]
+        if not l.isList(localTys[y]) or def.isSelf or not (def.mutable or def.isInout) or alone.contains(y) or inPlace.any({ it.local == y }) {
+            return false
+        }
+        let wrote = Flag(false)
+        for p in parts {
+            if not usesOnly(p, y, true, wrote) {
+                return false
+            }
+        }
+        if wrote.set {
+            writes.add(y)
+        }
+        return true
+    }
+
     // After the loop: as before `beginInPlace`.
     internal fun endInPlace(restore: List<Restore>) {
+        let before = aloneBefore.removeAt(aloneBefore.count - 1)
+        while alone.count > before {
+            alone.removeAt(alone.count - 1)
+        }
         var i = restore.count - 1
         while i >= 0 {
             let r = restore[i]
@@ -789,13 +909,17 @@ extend FnLower {
             return false
         }
         let y = body.exprs[x.b].a
-        let block = inPlaceBlock(y) ?? return false
+        let known = inPlaceBlock(y)
+        let counted = listCounts[y]
+        let found = known != null and counted != null
+        if not found and not alone.contains(y) {
+            return false
+        }
         let def = l.hir.funcs[x.a]
         let name = lastName(def.name)
         if (name != "set" and name != "store") or x.items.count != 2 {
             return false
         }
-        let n = listCounts[y] ?? return false
         let elem = l.listElem(ty(x.b)) ?? return false
         var indexE = -1
         var valueE = -1
@@ -813,8 +937,15 @@ extend FnLower {
             return false
         }
         if name == "store" {
-            self.storeInPlace(e, block, n, indexE, valueE)
+            if known == null or counted == null {
+                return false
+            }
+            self.storeInPlace(e, known, counted, indexE, valueE)
             return true
+        }
+        let slot = varPlace(y)
+        if not found and slot == null {
+            return false
         }
         let iv = expr(indexE)
         let io = op(iv, MTy.I64)
@@ -822,12 +953,73 @@ extend FnLower {
         // `replace` takes the value: taking it here as well counted a
         // local's reference twice.
         let v = expr(valueE)
+        var block = intOp(0, MTy.Ptr)
+        var n = block
+        if known != null and counted != null {
+            block = known
+            n = counted
+        } else if slot != null {
+            block = compute(MTy.Ptr, Rvalue.Use(Operand.Copy(slot)))
+            n = compute(MTy.I64, Rvalue.Use(listLen(block)))
+        }
         if not isProved(e) {
             checkIndexAgainst(n, index)
         }
         let p = elemPlace(block, index, elem)
         if p != null {
             replace(p, v, elem)
+        }
+        return true
+    }
+
+    // `y.swap(i, j)` for a list a loop writes in place: the two indices
+    // checked against the count read before the loop, as `swap` checks
+    // them, then the elements exchanged. False when `e` is not one.
+    internal fun swapInPlace(e: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b < 0 or body.exprs[x.b].kind != E_LOCAL {
+            return false
+        }
+        let y = body.exprs[x.b].a
+        let block = inPlaceBlock(y) ?? return false
+        let n = listCounts[y] ?? return false
+        if x.items.count != 2 or x.places[0] != 0 or x.places[1] != 1 or not isSwap(x.a) or not x.more.isEmpty {
+            return false
+        }
+        let b = l.bodyOf(x.a) ?? return false
+        var refuse = -1
+        for at in b.exprs {
+            if refuse < 0 and at.kind == E_CALL and l.hir.funcs[at.a].name == "__noElement" {
+                refuse = at.a
+            }
+        }
+        if refuse < 0 {
+            return false
+        }
+        let elem = l.listElem(ty(x.b)) ?? return false
+        var index: List<Operand> = []
+        for item in x.items {
+            let v = expr(item)
+            let o = op(v, MTy.I64)
+            index.add(compute(MTy.I64, Rvalue.Use(o)))
+        }
+        for i in index {
+            // Counted without a sign, one below zero is past every count.
+            let ok = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, Num.Int(64, false), i, n, l.noSite()))
+            let fine = newBlock()
+            let refused = newBlock()
+            termTo(Terminator.Branch(ok, fine, refused), refused)
+            let f = l.funcId(refuse, [])
+            push(Stmt.Call(null, Callee.Func(f), [i, n]))
+            termTo(Terminator.Goto(fine), fine)
+        }
+        let a = elemPlace(block, index[0], elem)
+        let c = elemPlace(block, index[1], elem)
+        if a != null and c != null {
+            let t = temp(a.ty)
+            store(t, at(a))
+            store(a, at(c))
+            store(c, at(t))
         }
         return true
     }

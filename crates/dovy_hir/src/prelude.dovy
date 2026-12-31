@@ -432,8 +432,12 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// &xs[j])` would do, were the same storage passed twice allowed).
     /// Fails unless both exist.
     pub mut fun swap(i: Int, j: Int) {
-        require(i >= 0 and i < count, "index $i is out of range for a list of $count")
-        require(j >= 0 and j < count, "index $j is out of range for a list of $count")
+        if i < 0 or i >= count {
+            __noElement(i, count)
+        }
+        if j < 0 or j >= count {
+            __noElement(j, count)
+        }
         __exchange(i, j)
     }
 
@@ -905,6 +909,14 @@ pub value List<T>() : Growable<T>, Buildable<T> {
         }
         return __string(out)
     }
+}
+
+// The failure of an index a list of `count` elements doesn't have, away
+// from the function that finds it, which is then small enough to be
+// compiled where it is called.
+@Cold
+fun __noElement(index: Int, count: Int) {
+    fail("index $index is out of range for a list of $count")
 }
 
 // `__mergeSortOrd` for `List.sort()`, whose elements have no `Ord` bound:
@@ -13727,7 +13739,7 @@ extend Range<Int> {
     /// `(0..<100).step(10)` is 0, 10, ..., 90.
     pub fun step(by: Int): RangeIterator {
         if by <= 0 {
-            fail("a range's step is positive, and it is $by")
+            __noStep(by)
         }
         return RangeIterator(self.first(), self.last(), by)
     }
@@ -13762,6 +13774,11 @@ extend Range<Int> {
         }
         return if self.inclusive { u } else { u - 1 }
     }
+}
+
+@Cold
+fun __noStep(by: Int) {
+    fail("a range's step is positive, and it is $by")
 }
 
 extend Range<Char> {

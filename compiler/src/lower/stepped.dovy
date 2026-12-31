@@ -1,0 +1,173 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `for x in (a..<b).step(k)` (chapter 27.4;
+// crates/dovy_mir/src/lower/stepped.rs).
+//
+// The checker writes such a loop as any `for` over a cursor: the range's
+// `step` makes one, an object, and each turn asks it for the next integer
+// or null. Here it is the loop itself: a counter from `a` up to the last
+// integer, by `k`. The bounds and the step are computed in the order they
+// are written, and a step that is not positive fails as `step` does.
+
+import check.{E_LIT, E_LOCAL, E_CALL, E_LIFT, E_WHILE, E_BLOCK, E_ELVIS, E_BREAK, S_LET, S_EXPR, L_BOOL, Expr}
+import types.{INT}
+import mir.{BinOp, Callee, MTy, Num, Operand, Place, PROVED, Rvalue, Stmt, Terminator, localPlace}
+
+// The parts of such a loop. `refuse` is the prelude's function that fails
+// for a step that is not positive.
+internal value Stepped(pub start: Int, pub end: Int, pub inclusive: Bool, pub by: Int, pub refuse: Int, pub v: Int, pub loopE: Int)
+
+extend FnLower {
+    // The loop that the block `x` is, if it is one whose variable is a
+    // plain one.
+    internal fun stepped(x: Expr): Stepped? {
+        let s = steppedParts(x) ?? return null
+        if body.locals[s.v].boxed or cells[s.v] or not (localTys[s.v] == INT) or locals[s.v] < 0 {
+            return null
+        }
+        return s
+    }
+
+    // The loop that the block `x` is, if it is one.
+    internal fun steppedParts(x: Expr): Stepped? {
+        if x.stmts.count != 1 or x.a < 0 or x.stmts[0].kind != S_LET {
+            return null
+        }
+        let cursor = x.stmts[0].a
+        let made = x.stmts[0].b
+        if not preludeCall(made, "RangeIterator.iterator", 0) {
+            return null
+        }
+        let step = body.exprs[made].b
+        if not preludeCall(step, "Range<Int>.step", 1) {
+            return null
+        }
+        let range = body.exprs[step].b
+        if not preludeCall(range, "Range", 3) or body.exprs[range].b >= 0 {
+            return null
+        }
+        let given = body.exprs[range].items
+        let start = boundOf(given[0])
+        let end = boundOf(given[1])
+        let flag = body.exprs[given[2]]
+        if start < 0 or end < 0 or flag.kind != E_LIT or flag.lit.kind != L_BOOL {
+            return null
+        }
+        let w = body.exprs[x.a]
+        if w.kind != E_WHILE {
+            return null
+        }
+        let always = body.exprs[w.a]
+        let turn = body.exprs[w.b]
+        if always.kind != E_LIT or always.lit.kind != L_BOOL or always.lit.int != 1 or turn.kind != E_BLOCK {
+            return null
+        }
+        if turn.a >= 0 or turn.stmts.count != 2 or turn.stmts[0].kind != S_LET or turn.stmts[0].b < 0 or turn.stmts[1].kind != S_EXPR {
+            return null
+        }
+        let next = body.exprs[turn.stmts[0].b]
+        if next.kind != E_ELVIS or not preludeCall(next.a, "RangeIterator.next", 0) {
+            return null
+        }
+        let asked = body.exprs[body.exprs[next.a].b]
+        let left = body.exprs[next.b]
+        if asked.kind != E_LOCAL or asked.a != cursor or left.kind != E_BREAK or left.a > 0 {
+            return null
+        }
+        let v = turn.stmts[0].a
+        let b = l.bodyOf(body.exprs[step].a) ?? return null
+        for e in b.exprs {
+            if e.kind == E_CALL and l.hir.funcs[e.a].name == "__noStep" {
+                return Stepped(start, end, flag.lit.int == 1, body.exprs[step].items[0], e.a, v, turn.stmts[1].a)
+            }
+        }
+        return null
+    }
+
+    // The `Int` a bound of a range is made of, or -1: one left out is
+    // null, and one that is there a value made one that may be null.
+    fun boundOf(e: Int): Int {
+        let x = body.exprs[e]
+        return if x.kind == E_LIFT and body.exprs[x.a].ty == INT then x.a else -1
+    }
+
+    // Whether `e` calls the prelude's function `name`, with so many
+    // arguments in their order.
+    fun preludeCall(e: Int, name: String, count: Int): Bool {
+        if e < 0 {
+            return false
+        }
+        let x = body.exprs[e]
+        if x.kind != E_CALL or not x.more.isEmpty or x.items.count != count {
+            return false
+        }
+        for i in 0..<count {
+            if x.places[i] != i {
+                return false
+            }
+        }
+        return l.hir.funcs[x.a].name == name and l.cx.source(x.a).file == l.preludeFile
+    }
+
+    internal fun steppedLoop(s: Stepped) {
+        let num = Num.Int(64, true)
+        let st = site(s.end)
+        openTemps()
+        let vals = evalArgs([s.start, s.end, s.by], 0, false)
+        let i = temp(MTy.I64)
+        let last = temp(MTy.I64)
+        let by = temp(MTy.I64)
+        assign(i, Rvalue.Use(op(vals[0], MTy.I64)))
+        assign(last, Rvalue.Use(op(vals[1], MTy.I64)))
+        assign(by, Rvalue.Use(op(vals[2], MTy.I64)))
+        closeTemps()
+        let zero = intOp(0, MTy.I64)
+        let fine = newBlock()
+        let refused = newBlock()
+        let ok = compute(MTy.I8, Rvalue.Bin(BinOp.Gt, num, Operand.Copy(by), zero, st))
+        termTo(Terminator.Branch(ok, fine, refused), refused)
+        let refuse = l.funcId(s.refuse, [])
+        push(Stmt.Call(null, Callee.Func(refuse), [Operand.Copy(by)]))
+        termTo(Terminator.Goto(fine), fine)
+        if not s.inclusive {
+            assign(last, Rvalue.Bin(BinOp.Sub, num, Operand.Copy(last), intOp(1, MTy.I64), st))
+        }
+        let restore = self.beginInPlace([s.loopE], [])
+        let nest = self.nestOf(s.v, s.loopE)
+        if nest != null {
+            // The last turn's integer: as many steps as there is room for.
+            let first = compute(MTy.I64, Rvalue.Use(Operand.Copy(i)))
+            let room = compute(MTy.I64, Rvalue.Bin(BinOp.SubWrap, num, Operand.Copy(last), first, l.noSite()))
+            let left = compute(MTy.I64, Rvalue.Bin(BinOp.Rem, Num.Int(64, false), room, Operand.Copy(by), PROVED))
+            let end = compute(MTy.I64, Rvalue.Bin(BinOp.SubWrap, num, Operand.Copy(last), left, l.noSite()))
+            let ok = self.nestTest(nest, s.v, first, end)
+            self.nestTwice(nest, ok, { eachStep(s, i, last, by, st) })
+        } else {
+            eachStep(s, i, last, by, st)
+        }
+        self.endInPlace(restore)
+    }
+
+    // The loop from `i` up to `last` by `by`, more than zero.
+    fun eachStep(s: Stepped, i: Place, last: Place, by: Place, st: Int) {
+        let num = Num.Int(64, true)
+        let turn = newBlock()
+        let latch = newBlock()
+        let step = newBlock()
+        let exit = newBlock()
+        let some = compute(MTy.I8, Rvalue.Bin(BinOp.Le, num, Operand.Copy(i), Operand.Copy(last), st))
+        termTo(Terminator.Branch(some, turn, exit), turn)
+        assign(localPlace(locals[s.v], MTy.I64), Rvalue.Use(Operand.Copy(i)))
+        loopBody(latch, exit, s.loopE)
+        termTo(Terminator.Goto(latch), latch)
+        // `i <= last`, so what is left is no less than zero and is counted
+        // without a sign: a step past `last`, or past the last `Int`, is
+        // more than that.
+        let left = compute(MTy.I64, Rvalue.Bin(BinOp.SubWrap, num, Operand.Copy(last), Operand.Copy(i), st))
+        let more = compute(MTy.I8, Rvalue.Bin(BinOp.Ge, Num.Int(64, false), left, Operand.Copy(by), st))
+        termTo(Terminator.Branch(more, step, exit), step)
+        assign(i, Rvalue.Bin(BinOp.AddWrap, num, Operand.Copy(i), Operand.Copy(by), st))
+        termTo(Terminator.Goto(turn), exit)
+    }
+}

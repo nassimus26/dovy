@@ -11,8 +11,8 @@
 import check.{B_ADD, B_SUB, B_MUL, B_DIV, B_REM, B_POW, B_BIT_AND, B_BIT_OR, B_BIT_XOR, B_SHL, B_SHR}
 import hir.{FuncDef}
 import mir.{BinOp, MTy, Num, Operand, Place, Rvalue, Terminator, UnOp}
-import mir.{localPlace, numTy}
-import types.{Type, TypeKind, STR}
+import mir.{localPlace, numTy, PROVED}
+import types.{Type, TypeKind, INT, STR}
 
 extend FnLower {
     internal fun forRange(v: Int, start: Int, end: Int, inclusive: Bool, loopBody0: Int) {
@@ -41,11 +41,24 @@ extend FnLower {
             unported("a `for` whose indices a test may prove in range")
         }
         if plan.isEmpty {
-            rangeLoop(i, last, num, st, inclusive, 1, loopBody0)
+            let nest = if ty(start) == INT then self.nestOf(v, loopBody0) else null
+            if nest != null {
+                let first = compute(m, Rvalue.Use(Operand.Copy(i)))
+                var end = compute(m, Rvalue.Use(Operand.Copy(last)))
+                if not inclusive {
+                    end = compute(m, Rvalue.Bin(BinOp.SubWrap, num, end, intOp(1, m), l.noSite()))
+                }
+                let ok = self.nestTest(nest, v, first, end)
+                self.nestTwice(nest, ok, { rangeLoop(i, last, num, st, inclusive, 1, loopBody0) })
+            } else {
+                rangeLoop(i, last, num, st, inclusive, 1, loopBody0)
+            }
+        } else if self.trusts(plan) {
+            self.trustedLoop(plan, v, i, last, num, st, inclusive, 1, loopBody0)
         } else {
             // The loop twice: without the index checks a test before it
             // proves, and as written for when the test does not hold.
-            let begun = self.affineBegin(plan, i, last, inclusive)
+            let begun = self.affineBegin(plan, v, i, last, self.exprSpan(end), inclusive)
             let fast = newBlock()
             let slow = newBlock()
             let done = newBlock()
@@ -60,6 +73,20 @@ extend FnLower {
             termTo(Terminator.Goto(done), done)
         }
         self.endInPlace(restore)
+    }
+
+    // Before the tests of a counted `while` written twice: one without a
+    // turn goes to the block given back, past them. Such a loop often goes
+    // on from where another left its variable, a few turns or none, and
+    // the tests would take longer than it. (A `for` keeps the test of its
+    // first turn with the loop, where the optimizer proves more with it.)
+    internal fun ifATurn(i: Place, last: Place): Int {
+        let num = Num.Int(64, true)
+        let runs = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, num, Operand.Copy(i), Operand.Copy(last), l.noSite()))
+        let tests = newBlock()
+        let none = newBlock()
+        termTo(Terminator.Branch(runs, tests, none), tests)
+        return none
     }
 
     // The loop of `for i in ..`, with `i` at its first value and `last`
@@ -86,7 +113,9 @@ extend FnLower {
         }
         // Past the test above, `i < last` in an inclusive range, so the
         // step cannot overflow (the loop's variable is a `let`).
-        assign(i, Rvalue.Bin(if inclusive or by != 1 then BinOp.AddWrap else BinOp.Add, num, Operand.Copy(i), intOp(by, m), st))
+        // By several at a time, `last` was found to be a list's count at most.
+        let add = if inclusive then BinOp.AddWrap else BinOp.Add
+        assign(i, Rvalue.Bin(add, num, Operand.Copy(i), intOp(by, m), if inclusive or by == 1 then st else PROVED))
         // And `i <= last` holds after it: the next turn needs no test.
         termTo(Terminator.Goto(if inclusive then bodyB else cond), exit)
     }
