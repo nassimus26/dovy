@@ -39,18 +39,19 @@ internal fun tooLong(limit: Int): CompressError =
 
 // The bytes of a DEFLATE stream, `limit` at most when given.
 pub fun inflate(stream: Bytes, limit: Int? = null): Result<Bytes, CompressError> {
-    let (data, _) = inflateAt(stream, 0, limit ?? UNLIMITED, 0)?
+    let (data, _, _) = inflateAt(stream, 0, limit ?? UNLIMITED, 0, false)?
     return Ok(data)
 }
 
 // The bytes of the stream that starts at `from`, and where it ends. `hint`
-// is how many they may be, or 0.
+// is how many they may be, or 0. With `sums` their Adler-32 is given too.
 fun inflateAt(
     stream: Bytes,
     from: Int,
     limit: Int,
     hint: Int,
-): Result<(Bytes, Int), CompressError> {
+    sums: Bool,
+): Result<(Bytes, Int, Int), CompressError> {
     let input = stream.toList()
     // Not more than the stream can be believed to hold: its first bytes
     // decide nothing.
@@ -59,9 +60,9 @@ fun inflateAt(
     let size = max(0, min(limit, min(likely, left * 16 + 64)))
     var out: List<u8> = []
     // A little more, unless it is much: the fast loop stops before the end.
-    out.__addUnset(if size < 65536 { size + 1024 } else { size }, u8(0))
-    return match inflateInto(input, from, &out, limit) {
-        Ok(r)    -> Ok((Bytes.of(out).slice(0, r.to), r.at))
+    out.__addUnset(if size < 65536 { size + 1600 } else { size }, u8(0))
+    return match inflateInto(input, from, &out, limit, sums) {
+        Ok(r)    -> Ok((Bytes.of(out).slice(0, r.to), r.at, r.sum))
         Err(why) -> Err(if why == TOO_LONG { tooLong(limit) } else { CompressError(why) })
     }
 }
@@ -128,7 +129,7 @@ pub fun gunzip(file: Bytes, limit: Int? = null): Result<Bytes, CompressError> {
         // The file ends with the length of its last member, most often its
         // only one.
         let hint = if members == 0 { file.readU32(file.count - 4) } else { 0 }
-        let (data, end) = match inflateAt(file, p, most - out.count, hint) {
+        let (data, end, _) = match inflateAt(file, p, most - out.count, hint, false) {
             Ok(r)  -> r
             Err(e) -> return Err(if e == tooLong(most - out.count) { tooLong(most) } else { e })
         }
@@ -185,8 +186,8 @@ pub fun unzlib(stream: Bytes, limit: Int? = null): Result<Bytes, CompressError> 
     if (flg & 32) != 0 {
         return Err(CompressError("zlib streams with a preset dictionary are not read"))
     }
-    let (data, end) = inflateAt(stream, 2, limit ?? UNLIMITED, 0)?
-    if end + 4 > stream.count or stream.readU32(end, bigEndian = true) != adler32(data) {
+    let (data, end, sum) = inflateAt(stream, 2, limit ?? UNLIMITED, 0, true)?
+    if end + 4 > stream.count or stream.readU32(end, bigEndian = true) != sum {
         return Err(CompressError("a zlib stream's Adler-32 does not match its data"))
     }
     return Ok(data)

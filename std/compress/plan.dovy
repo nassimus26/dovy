@@ -199,7 +199,7 @@ internal fun longest(data: List<u8>, links: inout Links, pos: Int, least: Int, m
 // What is known of a match at a place, in one number: from bit 24 on how many
 // bytes before it are the same too, from bit 16 on how many from it on, 8 at
 // most of each, and below how near it is, 32768 less its distance. After
-// `choose` bit 31 is set as well, until the match is measured in full.
+// `chooseSteps` bit 31 is set as well, until the match is measured in full.
 internal type Keys = List<u32> where it.count == 4352
 
 // The lowest number of a match of eight bytes or more that is not measured.
@@ -234,7 +234,7 @@ fun measure(data: List<u8>, from: Int, count: Int, links: Links, keys: inout Key
 // Gives each place the longest of its own match and those that the next three
 // places have, where they reach back to it.
 // Says in `flags` which are of eight bytes or more.
-fun choose(count: Int, keys: Keys, best: inout Keys, flags: inout Flags)
+fun chooseSteps(count: Int, keys: Keys, best: inout Keys, flags: inout Flags)
     requires 0 <= count and count <= 4096
 {
     let known: Simd<u32, 16> = Simd.splat(0x80FFFFFF)
@@ -717,7 +717,7 @@ internal fun parsePlanned(
             }
             c.linked = from + places
             measure(data, from, places, links, &keys)
-            choose(places, keys, &best, &flags)
+            chooseSteps(places, keys, &best, &flags)
             packFlags(places, flags, &bits)
             lengthen(data, from, places, effort.tries, &links, bits, &best, &covers)
             tokensOf(places, &best)
