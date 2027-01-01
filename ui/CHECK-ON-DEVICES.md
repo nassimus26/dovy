@@ -11,7 +11,7 @@ From the repository, with Xcode's command line tools and `dovy` on the `PATH`. T
 | `ui/shell-macos/hand-check.sh input` | A real click and real keys, accents included, reach the window | `input: ok` |
 | `ui/shell-macos/hand-check.sh voiceover` | Another process reads the elements as VoiceOver does and presses the button; VoiceOver says "Press me, button" when AppleScript may control it (VoiceOver Utility > General) | `voiceover: ok` |
 | `ui/shell-macos/hand-check.sh drag` | An element's text and its file are dropped in another program's window | `drag: ok` |
-| `ui/shell-macos/hand-check.sh notch` | On a Mac with a notch, in full screen, the safe area is the notch's height and the content starts under it | `notch: ok`, after `the notch takes 32` (or that screen's height) |
+| `ui/shell-macos/hand-check.sh notch` | On a Mac with a notch, the program's window goes in full screen and its content starts under the notch, wherever macOS puts the window; needs no Accessibility permission. Passed on a MacBook Pro on 31 December 2026 | `notch: ok`, after `the notch takes 32` (or that screen's height) |
 
 `ui/shell-macos/hand-check.sh` with no argument runs the four and ends with `hand-check.sh: ok`.
 

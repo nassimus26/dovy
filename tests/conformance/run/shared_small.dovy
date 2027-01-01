@@ -1,0 +1,164 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Shared classes whose every method is a few steps (11.6): in a release
+// build their lock is a short one. Many tasks lose no update, a method that
+// fails gives the lock back, also while others wait for it, and a method that
+// calls another or waits keeps the lock of its class whole, as does `locked`.
+
+shared class Totals {
+    var parcels: Int = 0
+    var minutes: Int = 0
+
+    pub fun pass(late: Int) {
+        parcels += 1
+        minutes += late
+    }
+
+    // Two fields that change together are read together.
+    pub get apart: Int = minutes - parcels * 3
+
+    pub get count: Int = parcels
+}
+
+shared class Small(var level: i8) {
+    pub fun raise(n: i8) {
+        level += n
+    }
+
+    pub fun lower(n: i8) {
+        require(level >= n, "too low")
+        level -= n
+    }
+
+    pub get now: Int = Int(level)
+}
+
+// Its method calls another of the same object: the lock is taken twice.
+shared class Twice {
+    var n: Int = 0
+
+    pub fun one() {
+        n += 1
+    }
+
+    pub fun two() {
+        one()
+        one()
+    }
+
+    pub get value: Int = n
+}
+
+// One method waits, so the short ones beside it must not have a lock of
+// their own.
+shared class Gate {
+    var passed: Int = 0
+
+    pub fun pass() {
+        passed += 1
+    }
+
+    pub fun waitFor(n: Int) {
+        waitUntil { passed >= 1000 }
+        require(passed >= n)
+    }
+}
+
+// Its objects are taken two at a time.
+shared class Purse(var coins: Int) {
+    pub fun put(n: Int) {
+        coins += n
+    }
+
+    pub get amount: Int = coins
+}
+
+fun transfer(from: Purse, to: Purse) {
+    locked(from, to) {
+        from.put(-1)
+        to.put(1)
+    }
+}
+
+fun crowd(tasks: Int, work: shared (Int) -> Unit) {
+    var all: List<Task<Unit>> = []
+    for t in 0..<tasks {
+        all.add(async { work(t) })
+    }
+    for t in all {
+        await t
+    }
+}
+
+fun main() {
+    let totals = Totals()
+    let torn = Totals()
+    crowd(16) { t ->
+        for i in 0..<5000 {
+            totals.pass(3)
+            if totals.apart != 0 {
+                torn.pass(1)
+            }
+        }
+    }
+    print("${totals.count} ${totals.apart} ${torn.count}")
+
+    // Failures in the middle, with others waiting.
+    let small = Small(0)
+    let failed = Totals()
+    crowd(8) { t ->
+        for i in 0..<200 {
+            let up = catchFailure { small.raise(100) }
+            match up {
+                Ok(_)  -> small.lower(100)
+                Err(_) -> failed.pass(0)
+            }
+            let down = catchFailure { small.lower(101) }
+            match down {
+                Ok(_)  -> print("lowered too far")
+                Err(_) -> failed.pass(0)
+            }
+        }
+    }
+    print("${small.now} ${failed.count >= 1600}")
+    small.raise(127)
+    let over = catchFailure { small.raise(1) }
+    match over {
+        Ok(_)  -> print("raised too far")
+        Err(f) -> print(f.message)
+    }
+    print(small.now)
+
+    let twice = Twice()
+    crowd(8) { t ->
+        for i in 0..<1000 {
+            twice.two()
+        }
+    }
+    print(twice.value)
+
+    let gate = Gate()
+    let waiting = async { gate.waitFor(1000) }
+    crowd(4) { t ->
+        for i in 0..<250 {
+            gate.pass()
+        }
+    }
+    await waiting
+    print("passed")
+
+    let a = Purse(5000)
+    let b = Purse(5000)
+    crowd(8) { t ->
+        for i in 0..<500 {
+            if t % 2 == 0 {
+                transfer(a, b)
+            } else {
+                transfer(b, a)
+            }
+            a.put(1)
+        }
+    }
+    print("${a.amount} ${b.amount}")
+}

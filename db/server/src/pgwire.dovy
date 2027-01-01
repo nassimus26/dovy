@@ -1484,7 +1484,11 @@ internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: 
         let f: shared () -> List<any SqlExtension> = making
         more = f()
     }
-    let client = Client(wire, Session(db, schema, extensions = more, role = user, users = access.users.map({ it.user }), trusted = not login.guarded), notifier, notifier.join())
+    let session = Session(db, schema, extensions = more, role = user, users = access.users.map({ it.user }), trusted = not login.guarded)
+    // What `inet_server_addr()` answers: a loopback address tells a tool
+    // that the database is on its machine.
+    session.serverAddress = tcp.localAddress().ok()?.host
+    let client = Client(wire, session, notifier, notifier.join())
     client.ready()
     if not wire.flush() {
         return

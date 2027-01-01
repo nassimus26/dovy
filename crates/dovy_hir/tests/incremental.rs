@@ -840,3 +840,18 @@ fn the_imports_of_a_body_not_checked_again_are_used() {
         assert_eq!(hir.warnings.len(), *unused, "step {n}: {:?}", hir.warnings);
     }
 }
+
+/// A condition that names a call of a predicate is not one over the
+/// parameters: it is not left to the callers, whatever the text around it.
+/// The edit is the one the random run found in this program.
+#[test]
+fn a_condition_over_a_call_is_not_left_to_callers() {
+    let before = include_str!("../../../tests/conformance/run/contract_foreign.dovy");
+    let after = before.replacen(
+        "        Err(e) -> print(\"$name: ${e.message}\")\n    }\n",
+        "        Err(e) -> print(\"$name: ${e.message}\")\n \"   }\n",
+        1,
+    );
+    let diags = same_after_an_edit(before, &after);
+    assert!(diags.iter().any(|d| d.message.starts_with("unterminated string")), "{diags:?}");
+}

@@ -116,7 +116,7 @@
 <ul>
 <li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
-<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
@@ -548,6 +548,10 @@ Err(the row of `orders` with the key 1 was changed since it was read)</div></div
 <ul>
 <li><code>@Version</code> (an <code>Int</code>) makes <code>update</code> and <code>save</code> refuse a row that changed since it was read (<code>Err(Conflict)</code>), and <code>save</code> returns the row with its new version. <code>remove(x)</code> deletes the row as it was read, with the same check.</li>
 <li><code>@CreatedAt</code> and <code>@UpdatedAt</code> (<code>Instant</code>) are written by <code>insert</code> and by every update; <code>@CreatedBy</code> and <code>@UpdatedBy</code> take the user given to <code>db.asAuditor(user) { ... }</code>.</li>
+<li>An <code>Instant</code> is written as its nanoseconds since 1970.<details class="more"><summary>Read more</summary>
+<p>It is read from a <code>bigint</code> column, and from the text a time column gives back, so a row read from a <code>timestamptz</code> column of Dovy-DB or PostgreSQL has its time.</p>
+<p>The <code>postgres</code> and <code>mysql</code> drivers write it to a time column (<code>timestamptz</code>, <code>timestamp</code>, <code>datetime</code>) as a time in UTC, to the microsecond; MariaDB does not say which parameters are times, so declare the column <code>bigint</code> there, as wherever the nanoseconds matter.</p>
+</details></li>
 <li>A method marked <code>@BeforeInsert</code>, <code>@BeforeUpdate</code> or <code>@BeforeWrite</code> returns the row to write, so normalizing or refusing a row is ordinary code (<code>internal</code>, so the generated class can call it).</li>
 </ul>
 <details class="deep"><summary>Read more</summary>
@@ -969,8 +973,11 @@ fun main(): Result&lt;Unit&gt; {
 <tr><td><code>CreateDrop</code></td><td>Same as <code>Create</code>, and drops it when the session closes. Use it in tests</td></tr>
 <tr><td><code>None</code></td><td>Does nothing</td></tr>
 </table></div>
-<p>Without <code>[sql] schema</code>, the default depends on the profile: dev <code>Migrate</code>, test <code>CreateDrop</code>, prod <code>Validate</code>. <code>Create</code> and <code>CreateDrop</code> are refused on a database on another machine unless <code>allowRemoteCreate = true</code>.</p>
-<p>The history is the <code>dovy_migrations</code> table: name, version, description, kind, checksum, installed_on, execution_ms and success. The lock is a PostgreSQL advisory lock, MySQL's <code>GET_LOCK</code>, or for other databases a row in <code>dovy_migrations_lock</code>, which another process takes over once it is stale.</p>
+<p>Without <code>[sql] schema</code>, the default depends on the profile: dev <code>Migrate</code>, test <code>CreateDrop</code>, prod <code>Validate</code>. <code>Create</code> and <code>CreateDrop</code> are refused on a database on another machine unless <code>allowRemoteCreate = true</code>. A file, the database in memory and an embedded Dovy-DB are on this machine; a PostgreSQL or Dovy-DB server is when the connection reached it at <code>127.0.0.1</code> or <code>::1</code>, or over a socket of the machine.</p>
+<details class="deep"><summary>Read more</summary>
+<p>The history is the <code>dovy_migrations</code> table: name, version, description, kind, checksum, installed_on, execution_ms and success.</p>
+<p>The lock is a PostgreSQL advisory lock, MySQL's <code>GET_LOCK</code>, or for other databases a row in <code>dovy_migrations_lock</code>, which another process takes over once it is stale.</p>
+</details>
 <h3 id="dovy-dbs-documents-and-other-models">Dovy-DB's documents and other models</h3>
 <p>Collections live in Dovy-DB's storage layer, which SQL does not reach, so an embedded Dovy-DB is versioned by the <code>dovydb_migrate</code> package (<code>db/migrate</code>). It runs the same migrator on the database, so its tables and its other models share one history, one order and one lock. A document step is a <code>.dovydb</code> file with one command a line:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">-- migrations/0003_posts.dovydb

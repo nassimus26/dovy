@@ -9,7 +9,7 @@ day, so each entry compares builds measured minutes apart.
 
 **Goal.** Dovy-AI faster than PyTorch on every model of the AI suite:
 training step and inference, on one thread and on every core. Then no
-area (compiler, runtime, collections, JSON, HTTP, Dovy-UI, Dovy-Stream)
+area (compiler, runtime, collections, JSON, HTTP, Dovy-UI, Dovy-Broker)
 left with an obvious hot spot.
 
 How to rerun:

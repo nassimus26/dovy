@@ -1,18 +1,18 @@
 $ dovy check constants.dovy --facts
 constants.dovy
   SHIFT
-    10  proved   -4: Offset                      known while compiling
+    13  proved   -4: Offset                      known while compiling
   Grid.at
-    22  proved   cells[y * Grid.WIDTH + x]       0 <= x (line 18), x <= 3 (line 18), 0 <= y (line 18), 0 <= cells.count % 4 (line 18), 4 * (cells.count / 4) + cells.count % 4 <= cells.count (line 18), y < cells.count / 4 (line 18)
-    22  proved   y * Grid.WIDTH                  0 <= y (line 18), 0 <= cells.count % 4 (line 18), 4 * (cells.count / 4) + cells.count % 4 <= cells.count (line 18), y < cells.count / 4 (line 18)
-    22  proved   y * Grid.WIDTH + x              0 <= x (line 18), x <= 3 (line 18), 0 <= y (line 18), 0 <= cells.count % 4 (line 18), 4 * (cells.count / 4) + cells.count % 4 <= cells.count (line 18), y < cells.count / 4 (line 18)
+    25  proved   cells[y * Grid.WIDTH + x]       0 <= x (line 21), x <= 3 (line 21), 0 <= y (line 21), 0 <= cells.count % 4 (line 21), 4 * (cells.count / 4) + cells.count % 4 <= cells.count (line 21), y < cells.count / 4 (line 21)
+    25  proved   y * Grid.WIDTH                  0 <= y (line 21), 0 <= cells.count % 4 (line 21), 4 * (cells.count / 4) + cells.count % 4 <= cells.count (line 21), y < cells.count / 4 (line 21)
+    25  proved   y * Grid.WIDTH + x              0 <= x (line 21), x <= 3 (line 21), 0 <= y (line 21), 0 <= cells.count % 4 (line 21), 4 * (cells.count / 4) + cells.count % 4 <= cells.count (line 21), y < cells.count / 4 (line 21)
   eleventh
-    28  proved   xs[11]                          12 <= xs.count (line 27)
+    31  proved   xs[11]                          12 <= xs.count (line 30)
   scaled
-    35  proved   i * HALF                        0 <= i (line 32), i <= 11 (line 32)
-    35  proved   i * HALF + ROW[2] % 10          0 <= i (line 32), i <= 11 (line 32)
-    35  proved   i * HALF + ROW[2] % 10 + SHIFT  0 <= i (line 32), i <= 11 (line 32)
+    38  proved   i * HALF                        0 <= i (line 35), i <= 11 (line 35)
+    38  proved   i * HALF + ROW[2] % 10          0 <= i (line 35), i <= 11 (line 35)
+    38  proved   i * HALF + ROW[2] % 10 + SHIFT  0 <= i (line 35), i <= 11 (line 35)
   later
-    41  checked  ROW[FROM - 1]                   needs an index of the list
-    41  checked  FROM - 1                        needs a result that fits the type
+    44  checked  ROW[FROM - 1]                   needs an index of the list
+    44  checked  FROM - 1                        needs a result that fits the type
 1 file: 10 conditions, 8 proved, 2 checked

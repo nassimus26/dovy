@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // What an operation on two values that are no constants gives, by the least
 // and the greatest each can be (32.9, 12), and the condition of a field, an
 // element or a call in the middle of a sum (32.5).

@@ -31,7 +31,7 @@ pub(crate) fn infers(cx: &Cx, func: FuncId) -> bool {
 }
 
 /// Whether `func` is a `const` outside the prelude.
-fn is_const(cx: &Cx, func: FuncId) -> bool {
+pub(super) fn is_const(cx: &Cx, func: FuncId) -> bool {
     matches!(&cx.sources[func.0 as usize], Source::Const { file, .. } if *file != cx.hir.prelude_file)
 }
 

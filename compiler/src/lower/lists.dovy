@@ -4,10 +4,12 @@
 // `List<T>` (chapter 28.3), as crates/dovy_mir/src/lower/list.rs and
 // lower/inplace.rs.
 //
-// A list is the address of a heap block, or null or a constant empty
-// block when it has never held
-// an element: the block header, the length, the capacity, then the
-// elements, stored inline. Copies of a list share the block, counted like
+// A list is the address of a heap block, or, when it has never held an
+// element, of a constant empty one: the block header, the length, the
+// capacity, then the elements, stored inline. On a target with 32-bit
+// addresses null is the empty list. Elsewhere null is only what a list
+// leaves behind when it is moved out, or what a variable holds before its
+// first value: it is let go of, and never read. Copies of a list share the block, counted like
 // any other; a change first makes the block unique (copy on write). The
 // prelude declares `List`; the members whose body is `intrinsic()` are
 // made here, and the runtime grows and copies blocks.
@@ -19,7 +21,7 @@ import check.{S_LET, S_EXPR, S_USE}
 import hir.{AdtKind, FuncKind, FuncDef, decidedByTypes, heldBy}
 import types.{Type, TypeKind}
 import mir.{BinOp, Callee, Const, Inline, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind}
-import mir.{localPlace, runtimeSymbol, hexOf, littleHex, STRING_LAYOUT, LIST_LEN, LIST_ROOM, LIST_ELEMS}
+import mir.{localPlace, runtimeSymbol, hexOf, littleHex, STRING_LAYOUT, LIST_LEN, LIST_CAP, LIST_ELEMS}
 
 // The bits of a block's count that say how many hold it.
 internal const LIST_UNIQUE_MASK: Int = -4035225266123964417
@@ -283,7 +285,7 @@ extend FnLower {
     fun growAlone(slot: Operand, lt: Type, p: Operand) {
         let n = blockLen(p)
         let block = ptrLocal(p)
-        let room = compute(MTy.I64, Rvalue.Use(Operand.Copy(Place(true, block, LIST_ROOM, MTy.I64))))
+        let room = compute(MTy.I64, Rvalue.Use(Operand.Copy(Place(true, block, LIST_CAP, MTy.I64))))
         let full = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, Num.Int(64, false), n, room, l.noSite()))
         let more = newBlock()
         let done = newBlock()
@@ -328,18 +330,28 @@ extend FnLower {
         return t.local
     }
 
-    // The length of the list `p`: 0 when null.
+    // The length of the list `p`. A list is never null where one is read
+    // (`emptyList`), but on a target whose addresses have 32 bits, where
+    // null is the empty list.
     internal fun listLen(p: Operand): Operand {
         let out = temp(MTy.I64)
-        assign(out, Rvalue.Use(intOp(0, MTy.I64)))
+        let wide = l.program.ptrBytes == 8
+        if not wide {
+            assign(out, Rvalue.Use(intOp(0, MTy.I64)))
+        }
         let block = ptrLocal(p)
+        isListBlock(block)
+        let len = Rvalue.Use(Operand.Copy(Place(true, block, LIST_LEN, MTy.I64)))
+        if wide {
+            assign(out, len)
+            return Operand.Copy(out)
+        }
         let s = l.noSite()
         let isSet = compute(MTy.I8, Rvalue.Bin(BinOp.Ne, l.ptrNum(), Operand.Copy(localPlace(block, MTy.Ptr)), intOp(0, MTy.Ptr), s))
         let yes = newBlock()
         let join = newBlock()
         termTo(Terminator.Branch(isSet, yes, join), yes)
-        isListBlock(block)
-        assign(out, Rvalue.Use(Operand.Copy(Place(true, block, LIST_LEN, MTy.I64))))
+        assign(out, len)
         termTo(Terminator.Goto(join), join)
         return Operand.Copy(out)
     }
@@ -575,9 +587,10 @@ extend FnLower {
     }
 
     // A new empty list: one constant block that is never counted, with no
-    // element and no room, which the first change copies. It is empty as
-    // null is, but a loop that adds to the list then has no null to look
-    // for at each step, and LLVM keeps the list's length in a register.
+    // element and no room, which the first change copies. No read of a
+    // list then looks for a null first (`listLen`), nor does a loop that
+    // adds to one, and LLVM keeps its length in a register. Whatever makes
+    // an empty list gives this one.
     internal fun emptyList(): Operand {
         if l.program.ptrBytes != 8 {
             return intOp(0, MTy.Ptr)
@@ -1857,12 +1870,9 @@ extend FnLower {
                 let s = l.noSite()
                 let u64n = Num.Int(64, false)
                 let lp = ptrLocal(current)
-                let check = newBlock()
                 let keep = newBlock()
                 let drop = newBlock()
                 let join = newBlock()
-                let isSet = compute(MTy.I8, Rvalue.Bin(BinOp.Ne, l.ptrNum(), Operand.Copy(localPlace(lp, MTy.Ptr)), intOp(0, MTy.Ptr), s))
-                termTo(Terminator.Branch(isSet, check, join), check)
                 let count = Operand.Copy(Place(true, lp, 0, MTy.I64))
                 let masked = compute(MTy.I64, Rvalue.Bin(BinOp.And, u64n, count, intOp(LIST_UNIQUE_MASK, MTy.I64), s))
                 let alone = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, u64n, masked, intOp(1, MTy.I64), s))
@@ -1870,13 +1880,13 @@ extend FnLower {
                 assign(Place(true, lp, LIST_LEN, MTy.I64), Rvalue.Use(intOp(0, MTy.I64)))
                 termTo(Terminator.Goto(join), drop)
                 release(Val.Op(Operand.Copy(localPlace(lp, MTy.Ptr))), lt)
-                assign(Place(true, me, 0, MTy.Ptr), Rvalue.Use(self.emptyList()))
+                assign(Place(true, me, 0, MTy.Ptr), Rvalue.Use(emptyList()))
                 termTo(Terminator.Goto(join), join)
             } else {
                 // Emptied first: a `close()` that an element runs may give
                 // the variable another list.
                 let old = ptrLocal(current)
-                assign(Place(true, me, 0, MTy.Ptr), Rvalue.Use(intOp(0, MTy.Ptr)))
+                assign(Place(true, me, 0, MTy.Ptr), Rvalue.Use(emptyList()))
                 release(Val.Op(Operand.Copy(localPlace(old, MTy.Ptr))), lt)
             }
         } else if name == "appendCopies" {
@@ -2066,6 +2076,8 @@ extend FnLower {
         } else if name == "__takeText" {
             let out = temp(MTy.Agg(STRING_LAYOUT))
             push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.TakeText)), [Operand.Addr(out), slot]))
+            // The runtime leaves null, which no read of a list expects.
+            assign(Place(true, me, 0, MTy.Ptr), Rvalue.Use(emptyList()))
             result = at(out)
         } else if name == "__appendDigits" {
             push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.AppendInt)), [slot, Operand.Copy(params[0])]))

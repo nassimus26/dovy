@@ -90,7 +90,7 @@ fun buildPartsIn(program: Program, irs: List<String>, triple: String, moduleName
             index += 1
             continue
         }
-        var optimize = ["-target", triple, "-x", "ir", "-S", "-O3"]
+        var optimize = ["-target", llvmTriple(triple), "-x", "ir", "-S", "-O3"]
         optimize.addAll(wholeFunctions(triple))
         optimize.addAll(movesKept(triple))
         optimize.addAll(inlined(ir.byteCount))
@@ -193,7 +193,7 @@ internal fun joinedTable(clang: String, triple: String, first: ObjFile, info: De
     }
     let source = fs.join(dir, "table.s")
     let tableObject = fs.join(dir, "table.o")
-    if write(source, table).isErr() or runTool(clang, ["-target", triple, "-c", source, "-o", tableObject]).isErr() {
+    if write(source, table).isErr() or runTool(clang, ["-target", llvmTriple(triple), "-c", source, "-o", tableObject]).isErr() {
         return false
     }
     let linker = os.env("DOVY_LINKER") ?? "cc"

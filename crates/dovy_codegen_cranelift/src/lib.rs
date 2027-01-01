@@ -142,9 +142,9 @@ struct Ctx {
 impl Ctx {
     /// Data the running program holds, for a patch: under its name, or the
     /// pointer to it where `pointers` says so.
-    fn program_data(&mut self, name: &str) -> Result<ClDataId, cranelift_module::ModuleError> {
+    fn program_data(&mut self, name: &str) -> Result<ClDataId, Box<cranelift_module::ModuleError>> {
         if !self.pointers {
-            return self.module.declare_data(name, Linkage::Import, true, false);
+            return Ok(self.module.declare_data(name, Linkage::Import, true, false)?);
         }
         let id = self.module.declare_data(&format!("__imp_{name}"), Linkage::Import, true, false)?;
         self.imported.insert(id);

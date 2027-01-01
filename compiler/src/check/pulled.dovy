@@ -436,6 +436,17 @@ class PullPass(ck: Checker, pass: SharePass) {
         let key = f * 2 + reach
         let mine = facts[f]
         let b = ck.bodies[f]
+        // A function the compiler provides, or one without a body, does not
+        // show what its result is made of: an element read from a list is
+        // what the list was given, so the result counts as holding every
+        // parameter, `self` first.
+        if b == null or opaque(b) {
+            var all: List<Place> = []
+            for p in 0..<program.funcs[f].params.count + 2 {
+                all.add(Place(p, reach))
+            }
+            return all
+        }
         if fresh.add(key) and mine != null and b != null {
             let (outer, looked, before) = (out, seen, walked)
             out = []
@@ -574,6 +585,23 @@ class PullPass(ck: Checker, pass: SharePass) {
             }
         }
     }
+}
+
+// Whether the body `b` is not written in Dovy: it is `intrinsic()`.
+fun opaque(b: Body): Bool {
+    var at = b.root
+    while at >= 0 {
+        let x = b.exprs[at]
+        if x.kind == E_BUILTIN {
+            return x.a == BI_INTRINSIC
+        }
+        if (x.kind == E_BLOCK and x.stmts.count == 0) or x.kind == E_RETURN {
+            at = x.a
+        } else {
+            return false
+        }
+    }
+    return true
 }
 
 // What the call `at` gives for the parameter `p`, `self` first, or -1.

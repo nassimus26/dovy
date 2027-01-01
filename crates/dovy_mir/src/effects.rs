@@ -374,10 +374,13 @@ impl Found {
 /// program has no heap (`freestanding`, chapter 23.8): its `main` is held
 /// to `@NoAlloc` too, and has no task to give way to. The order in which
 /// `locked` takes two locks is settled here, once those of the whole
-/// program are known.
+/// program are known, and which classes have a short one.
 pub fn check(program: &mut Program, bare: bool) -> Vec<Breach> {
     let (out, firsts) = proved(program, bare);
     crate::lockorder::settle(program, &firsts);
+    if dovy_hir::facts::release() {
+        crate::lockorder::shorten(program);
+    }
     out
 }
 
@@ -1117,7 +1120,9 @@ fn read(
                             // let go of in place runs, they are asked.
                             let marked = *rt == RuntimeFn::ReleaseExact
                                 && matches!(args.first(), Some(Operand::Copy(p)) if f.marks.releases.iter().any(|(at, o, _)| *at == p.base && *o == p.offset));
-                            if marked || matches!(rt, RuntimeFn::Release | RuntimeFn::ReleaseInto | RuntimeFn::ReleaseDyn) {
+                            if marked
+                                || matches!(rt, RuntimeFn::Release | RuntimeFn::ReleaseInto | RuntimeFn::ReleaseDyn)
+                            {
                                 mine.extend(
                                     released((b, k), args)
                                         .into_iter()
@@ -1712,7 +1717,7 @@ fn runtime(rt: RuntimeFn, effect: Effect) -> Option<&'static str> {
             | OrderStrs | StrCuts | StrHasAt | SplitInto | Rehash | StrToFloat | CopyBytes | TurnBytes | QuoteBytes | IntBytes | RemF64 | RemF32 | Retain
             | Release | ReleaseInto | ReleaseExact | FreeEarly | RetainStr | ReleaseStr | RetainDyn | ReleaseDyn | HashMix
             | HashStr | HashF64 | HashSeed | HashFinish | WeakRelease | WeakLoad | WeakPeek | CatchEnter
-            | CatchLeave | TasksFailing | Shield | MonitorEnter | MonitorExit | MonitorEnterPair | MonitorEnterOrder | MonitorExitPair
+            | CatchLeave | TasksFailing | Shield | MonitorEnter | MonitorExit | ShortEnter | ShortExit | MonitorEnterPair | MonitorEnterOrder | MonitorExitPair
             | Rethrow | CheckCancelled | IsTimeout | Now | WallNow | CpuNow | ArgCount | SetExitStatus | PrintError
             | ErrStart | ErrPass | FsStatus | ContextGet | FiberScopeGet | IsA | Poll | MainEnd | UseCycles | Cover
             | AtomicLoad | AtomicStore | AtomicSwap | AtomicCas | AtomicAdd | EpochEnter | EpochLeave | Stripe

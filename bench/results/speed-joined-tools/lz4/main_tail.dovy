@@ -1,0 +1,67 @@
+
+// The benchmark: one LZ4 frame of about 1 MB when decoded, made of runs of
+// literals and of matches of mixed lengths and offsets, decoded ROUNDS times.
+const ROUNDS: Int = 60
+
+fun frame(): Bytes {
+    var out = List<u8>()
+    for b in [0x04, 0x22, 0x4D, 0x18, 0x40, 0x40, 0x00] {
+        out.add(u8(b))
+    }
+    var block = List<u8>()
+    var seed = 12345
+    var made = 0
+    while made < 1000000 {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let literals = 1 + (seed / 65536) % 14
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let extra = (seed / 65536) % 15
+        block.add(u8(literals * 16 + extra))
+        for i in 0..<literals {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            block.add(u8((seed / 65536) % 251))
+        }
+        made += literals
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let offset = 1 + (seed / 65536) % min(made, 60000)
+        block.add(u8(offset % 256))
+        block.add(u8(offset / 256))
+        made += extra + 4
+    }
+    // The last sequence of a block is literals only.
+    block.add(u8(5 * 16))
+    for i in 0..<5 {
+        block.add(u8(i))
+    }
+    let size = block.count
+    out.add(u8(size % 256))
+    out.add(u8((size / 256) % 256))
+    out.add(u8((size / 65536) % 256))
+    out.add(u8(0))
+    for b in block {
+        out.add(b)
+    }
+    for i in 0..<4 {
+        out.add(u8(0))
+    }
+    return Bytes.of(out)
+}
+
+fun main() {
+    let data = frame()
+    var total = 0
+    var sum = 0
+    for r in 0..<ROUNDS {
+        match unlz4Frame(data) {
+            Ok(b) -> {
+                total += b.count
+                sum = (sum + b[b.count / 2 + r] + b[b.count - 1]) % 1000003
+            }
+            Err(e) -> {
+                print(e.message)
+                return
+            }
+        }
+    }
+    print("$total $sum")
+}

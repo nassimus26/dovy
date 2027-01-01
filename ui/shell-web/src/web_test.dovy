@@ -162,7 +162,7 @@ test "a frame message is a header and the box's pixels" {
     assert(Int(m[4]) + Int(m[5]) * 256 == 400)
     assert(Int(m[28]) == 150)
     let px = img.rgba()
-    assert(m[32] == px[(20 * 400 + 10) * 4])
+    assert(m[32] == byteAt(px, (20 * 400 + 10) * 4))
 }
 
 test "a prerendered page shows the first frame and its DOM before any script runs" {
@@ -337,11 +337,20 @@ fun counterPage(browser: String): Result<Unit, any Error> {
     return Ok(())
 }
 
+// The byte `i` of `b`.
+@Suppress("unproved-condition") // Checked: sizes, places and counts of a test's own.
+fun byteAt(b: List<u8>, i: Int): u8 = b[i]
+
 // The header's `i`th 32-bit value.
+@Suppress("unproved-condition") // Checked: sizes, places and counts of a test's own.
 fun headerAt(m: Bytes, i: Int): Int {
     let b = m.toList()
     return Int(b[i * 4]) | (Int(b[i * 4 + 1]) << 8) | (Int(b[i * 4 + 2]) << 16) | (Int(b[i * 4 + 3]) << 24)
 }
+
+// How many rows there are from `from` up to `to`.
+@Suppress("unproved-condition") // Checked: sizes, places and counts of a test's own.
+fun rowsBetween(from: Int, to: Int): Int = to - from
 
 test "a GPU frame carries only the glyph atlas rows that changed" {
     let w = counterWindow()
@@ -358,7 +367,7 @@ test "a GPU frame carries only the glyph atlas rows that changed" {
     w.settle()
     let second = (g.next(w, 1).ok() ?? fail("no frame")) ?? fail("no message")
     assert(headerAt(second, 17) == shelf)
-    assert(headerAt(second, 8) == g.frame.atlas.filledTo - shelf)
+    assert(headerAt(second, 8) == rowsBetween(shelf, g.frame.atlas.filledTo))
     assert(headerAt(second, 8) < 64)
     // Up to "Clicked 10", then "Clicked 11", whose glyphs are all there:
     // no rows.
@@ -473,6 +482,7 @@ const GPU_DRIVER: String = """
 
 // Whether GPU pixels show the reference rasterizer's: each colour channel
 // within a level, within two on a few pixels (where two roundings meet).
+@Suppress("unproved-condition") // Checked: sizes, places and counts of a test's own.
 fun nearly(a: List<u8>, b: List<u8>): Bool {
     if a.count != b.count {
         print("sizes differ: ${a.count} and ${b.count}")
@@ -695,7 +705,7 @@ fun scrollPage(browser: String, query: String, renderer: String): Result<Unit, a
     print("GPU frames ${host.gpuFrames}, moved ${host.gpuMoves}")
     assert(host.gpuMoves > 0)
     let refs = host.gpuReferences
-    assert(nearly(hexOf(out, "scrolled"), refs[refs.count - 1]))
+    assert(nearly(hexOf(out, "scrolled"), refs.last ?? fail("no reference")))
     return Ok(())
 }
 

@@ -464,6 +464,7 @@ The features other ORMs grew one by one are annotations on the row type, and eac
 
 - `@Version` (an `Int`) makes `update` and `save` refuse a row that changed since it was read (`Err(Conflict)`), and `save` returns the row with its new version. `remove(x)` deletes the row as it was read, with the same check.
 - `@CreatedAt` and `@UpdatedAt` (`Instant`) are written by `insert` and by every update; `@CreatedBy` and `@UpdatedBy` take the user given to `db.asAuditor(user) { ... }`.
+- An `Instant` is written as its nanoseconds since 1970. It is read from a `bigint` column, and from the text a time column gives back, so a row read from a `timestamptz` column of Dovy-DB or PostgreSQL has its time. The `postgres` and `mysql` drivers write it to a time column (`timestamptz`, `timestamp`, `datetime`) as a time in UTC, to the microsecond; MariaDB does not say which parameters are times, so declare the column `bigint` there, as wherever the nanoseconds matter.
 - A method marked `@BeforeInsert`, `@BeforeUpdate` or `@BeforeWrite` returns the row to write, so normalizing or refusing a row is ordinary code (`internal`, so the generated class can call it).
 - `@SoftDelete` with a `@DeletedAt` field makes `delete` mark the row, every generated read skip it, and adds `restore`, `purge` and `allDeleted`.
 - `sql.openTransaction.require()` is the database whose transaction is open around the caller, for a function that writes without being given one; marked `@Requires(sql.openTransaction)`, it compiles only when called inside `db.transaction { }` or a `@Transactional` method. A task started inside is not in the transaction.
@@ -928,7 +929,7 @@ fun main(): Result<Unit> {
 | `CreateDrop` | Same as `Create`, and drops it when the session closes. Use it in tests |
 | `None` | Does nothing |
 
-Without `[sql] schema`, the default depends on the profile: dev `Migrate`, test `CreateDrop`, prod `Validate`. `Create` and `CreateDrop` are refused on a database on another machine unless `allowRemoteCreate = true`.
+Without `[sql] schema`, the default depends on the profile: dev `Migrate`, test `CreateDrop`, prod `Validate`. `Create` and `CreateDrop` are refused on a database on another machine unless `allowRemoteCreate = true`. A file, the database in memory and an embedded Dovy-DB are on this machine; a PostgreSQL or Dovy-DB server is when the connection reached it at `127.0.0.1` or `::1`, or over a socket of the machine.
 
 The history is the `dovy_migrations` table: name, version, description, kind, checksum, installed_on, execution_ms and success. The lock is a PostgreSQL advisory lock, MySQL's `GET_LOCK`, or for other databases a row in `dovy_migrations_lock`, which another process takes over once it is stale.
 

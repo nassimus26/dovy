@@ -122,7 +122,7 @@
 <ul>
 <li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
-<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
@@ -183,7 +183,7 @@
 <tr><td><code>cluster</code></td><td>Nodes, membership, <code>Remote&lt;T&gt;</code>, remote tasks and channels, placement, sharded objects, <code>Replicated</code>, leases and leaders (<code>cluster.consensus</code>), distributed datasets, the simulated cluster for tests; <a href="29-distributed-execution.html">chapter 29</a></td></tr>
 <tr><td><code>crypto</code></td><td>Hashes, HMAC, key derivation, AEAD ciphers, signatures, key exchange, post-quantum ML-KEM and ML-DSA, secure random, password hashing, X.509 parsing and validation as separate steps, the algorithm registry <code>crypto.algorithms</code>, key stores (17.11)<details class="more"><summary>Read more</summary><ul><li><code>crypto.records.RecordCipher</code> seals records before they are sent to a broker or a store (a key per record by HKDF, AES-256-GCM or ChaCha20-Poly1305, named keys that rotate)</li></ul></details></td></tr>
 <tr><td><code>encoding</code></td><td>Base64, hex, URL, Dovy's binary format (<code>encoding.binary</code>, 29.3), ASN.1 DER (<code>encoding.der</code>)</td></tr>
-<tr><td><code>compress</code></td><td>gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked<details class="more"><summary>Read more</summary><ul><li><code>xxh64</code>), Brotli read and written (<code>compress.brotli</code>, <code>decode</code> and <code>encode</code>), zip archives read and written (<code>compress.zip</code>, <a href="#1713-archives">17.13</a>)</li></ul></details></td></tr>
+<tr><td><code>compress</code></td><td>gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked<details class="more"><summary>Read more</summary><ul><li><code>ZstdWriter</code> writes many and keeps its tables between them; <code>xxh64</code>), Brotli read and written (<code>compress.brotli</code>, <code>decode</code> and <code>encode</code>), zip archives read and written (<code>compress.zip</code>, <a href="#1713-archives">17.13</a>)</li></ul></details></td></tr>
 <tr><td><code>archive</code></td><td>tar archives read, written and unpacked in memory and onto disk, with no external program (<a href="#1713-archives">17.13</a>)</td></tr>
 <tr><td><code>image</code>, <code>audio</code>, <code>video</code></td><td>PNG and baseline JPEG read, PNG written, resizing; WAV and FLAC read and written, resampling, the short-time Fourier transform and mel spectrograms; video frames and sound through ffmpeg (<a href="#1714-images-sound-and-video">17.14</a>)</td></tr>
 <tr><td><code>log</code></td><td>Structured logging with levels and context</td></tr>

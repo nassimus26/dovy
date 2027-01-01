@@ -106,6 +106,20 @@ fun vkZeroed(size: Int): Ptr<u8> {
 // A storage buffer in memory the program and the device both see.
 value VkMapped(internal let buffer: u64, internal let memory: u64, internal let base: Int, internal let size: Int)
 
+// Vulkan's devices with a compute queue, none of them opened. Two cards of
+// one model have one identifier but for their place, which is then added.
+internal fun vulkanDevices(): Result<List<DeviceInfo>, GpuError> {
+    let v = Vulkan.library()?
+    var out: List<DeviceInfo> = []
+    let gpus = v.gpus()?
+    for (i, gpu) in gpus.indexed() {
+        let (name, id) = v.describe(gpu.0)
+        let before = out.filter { it.id == id or it.id.startsWith("$id#") }.count
+        out.add(DeviceInfo(Backend.Vulkan, i, name, if before == 0 then id else "$id#$before"))
+    }
+    return Ok(out)
+}
+
 /// A Vulkan device: its queue, the heap, and the kernels' pipelines.
 internal class Vulkan(table: Ptr<u8>, pub var name: String) {
     internal var device: u64 = 0
@@ -130,7 +144,16 @@ internal class Vulkan(table: Ptr<u8>, pub var name: String) {
     /// counted from.
     internal get base: Int = heap.base
 
-    internal static fun open(): Result<Vulkan, GpuError> {
+    internal static fun open(index: Int = 0): Result<Vulkan, GpuError> {
+        let v = Vulkan.library()?
+        let found = v.gpus()?
+        if index < 0 or index >= found.count {
+            return Err(GpuError(if found.isEmpty then "no Vulkan device with a compute queue" else "no Vulkan device $index: there ${if found.count == 1 then "is one" else "are ${found.count}"}"))
+        }
+        return v.start(found[index].0, found[index].1)
+    }
+
+    internal static fun library(): Result<Vulkan, GpuError> {
         unsafe {
             var lib = dlopen(cString("libvulkan.so.1"), 2)
             if lib == null {
@@ -147,8 +170,7 @@ internal class Vulkan(table: Ptr<u8>, pub var name: String) {
                 }
                 table.cast<Ptr<Unit>?>().offset(i).write(f)
             }
-            let v = Vulkan(table, "")
-            return v.start()
+            return Ok(Vulkan(table, ""))
         }
     }
 
@@ -159,7 +181,8 @@ internal class Vulkan(table: Ptr<u8>, pub var name: String) {
         return Ok(Unit)
     }
 
-    internal fun start(): Result<Vulkan, GpuError> {
+    // The devices with a compute queue, each with that queue's family.
+    internal fun gpus(): Result<List<(u64, u32)>, GpuError> {
         // An instance for Vulkan 1.1, whose SPIR-V 1.3 the kernels are.
         let app = VkCells(48).u32At(0, u32(0)).u32At(44, u32(4198400))
         let info = VkCells(64).u32At(0, u32(1)).ptrAt(24, app.at)
@@ -173,7 +196,6 @@ internal class Vulkan(table: Ptr<u8>, pub var name: String) {
         }
         check("vkCreateInstance", made)?
         let instance = out.readU64(0)
-        // The first device with a compute queue.
         let enumerate = unsafe { table.cast<VkEnumerate>().offset(1).read() }
         let count = VkCells(4)
         check("vkEnumeratePhysicalDevices", unsafe { enumerate(instance, count.at, null) })?
@@ -184,7 +206,7 @@ internal class Vulkan(table: Ptr<u8>, pub var name: String) {
         let devices = VkCells(n * 8)
         check("vkEnumeratePhysicalDevices", unsafe { enumerate(instance, count.at, devices.at) })?
         let families = unsafe { table.cast<VkGetInto2>().offset(3).read() }
-        var found = false
+        var all: List<(u64, u32)> = []
         for i in 0..<n {
             let d = devices.readU64(i * 8)
             let fc = VkCells(4)
@@ -192,17 +214,41 @@ internal class Vulkan(table: Ptr<u8>, pub var name: String) {
             let nf = Int(fc.readU32(0))
             let props = VkCells(nf * 24)
             unsafe { families(d, fc.at, props.at) }
+            var family = -1
             for f in 0..<nf {
-                if not found and (props.readU32(f * 24) & u32(2)) != u32(0) {
-                    physical = d
-                    family = u32(f)
-                    found = true
+                if family < 0 and (props.readU32(f * 24) & u32(2)) != u32(0) {
+                    family = f
                 }
             }
+            if family >= 0 {
+                all.add((d, u32(family)))
+            }
+            fc.release()
+            props.release()
         }
-        if not found {
-            return Err(GpuError("no Vulkan device with a compute queue"))
+        for c in [app, info, out, count, devices] {
+            c.release()
         }
+        return Ok(all)
+    }
+
+    // The name of a device, and what names it from one run to the next: its
+    // vendor, its kind and the UUID its driver keeps its pipelines by.
+    internal fun describe(gpu: u64): (String, String) {
+        let props = VkCells(824)
+        let properties = unsafe { table.cast<VkGetInto>().offset(2).read() }
+        unsafe { properties(gpu, props.at) }
+        let named = unsafe { String.fromC(props.at.offset(20)) }
+        let uuid = List.generate(16) { i -> Int(unsafe { props.at.offset(276 + i).read() }) }
+        let id = "vulkan:${Int(props.readU32(8))}-${Int(props.readU32(12))}-${hexGroups(uuid)}"
+        props.release()
+        return (named, id)
+    }
+
+    internal fun start(gpu: u64, of: u32): Result<Vulkan, GpuError> {
+        physical = gpu
+        family = of
+        let out = VkCells(8)
         let props = VkCells(824)
         let properties = unsafe { table.cast<VkGetInto>().offset(2).read() }
         unsafe { properties(physical, props.at) }
@@ -277,7 +323,7 @@ internal class Vulkan(table: Ptr<u8>, pub var name: String) {
         let allocateCommands = unsafe { table.cast<VkAllocateSets>().offset(22).read() }
         check("vkAllocateCommandBuffers", unsafe { allocateCommands(device, commandInfo.at, out.at) })?
         commands = out.readU64(0)
-        for c in [app, info, out, count, devices, props, priority, queueInfo, deviceInfo, bindings, setInfo, setLayout, layoutInfo, poolSize, poolInfo, allocInfo, infos, writes, commandPoolInfo, commandInfo] {
+        for c in [out, props, priority, queueInfo, deviceInfo, bindings, setInfo, setLayout, layoutInfo, poolSize, poolInfo, allocInfo, infos, writes, commandPoolInfo, commandInfo] {
             c.release()
         }
         return Ok(self)

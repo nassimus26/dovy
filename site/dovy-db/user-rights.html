@@ -113,7 +113,7 @@
 <p class="side-group">Ecosystem products</p>
 <ul>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
-<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
@@ -218,7 +218,7 @@ grant select on open_orders to reporting;</code></pre></div>
 <ul>
 <li>No rights on single columns: grant <code>select</code> on a view of them.</li>
 <li>No <code>with grant option</code>, <code>createrole</code>, <code>createdb</code> or <code>valid until</code>; one schema, <code>public</code>.</li>
-<li>Every role can see the names in <code>dovy_roles</code>, <code>dovy_grants</code> and <code>dovy_publications</code>, and an error can tell that a table exists. <code>LISTEN</code> and <code>NOTIFY</code> are open to all.</li>
+<li>Every role can see the names in <code>dovy_roles</code>, <code>dovy_grants</code> and <code>dovy_publications</code>, and an error can tell that a table exists. <code>information_schema.tables</code> and <code>information_schema.columns</code> show a role the tables it may read. <code>LISTEN</code> and <code>NOTIFY</code> are open to all.</li>
 <li>A <code>repeatable read</code> or <code>serializable</code> transaction keeps the rights it started with until it ends.</li>
 <li>On a cluster, a change of a role itself (its groups, <code>superuser</code>) reaches the other nodes within a second; a right on a table, at once. The port the nodes talk to each other on (<code>--cluster</code>) asks for no password: keep it on a private network.</li>
 <li>Rights protect a database behind its server. Who can read its files, or a backup, can read its data: see <a href="security.html">encryption at rest</a>. Backups hold the roles and their password keys.</li>

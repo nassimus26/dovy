@@ -34,7 +34,7 @@
 // (driver/msvc.dovy).
 
 import codegen.{isWasm, buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
-import driver.{linkWasm, prerenderPage, fusedObjects, pythonTypes, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, projectOf, allSwitches, shownOf, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, rsBridgeAgain, settleWorkspace, BuildUnit, Fetching}
+import driver.{linkWasm, objectsLocked, prerenderPage, fusedObjects, pythonTypes, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, projectOf, allSwitches, shownOf, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, rsBridgeAgain, settleWorkspace, BuildUnit, Fetching}
 import fs
 import check.{clusterManifest, CostPart, costLine, costsText, factsText, Session}
 import lower.{checkUnitProgram, Checked, LiveCell}
@@ -741,7 +741,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         }
         stampPath = cache.path(cacheKey(["output", absolutePath(request.output), "${request.release}"]) + ".stamp")
         // A program that holds its bill is linked twice, by the build.
-        let again = not embed and not (program_ and request.record and (request.sizeReport or request.clusterManifest)) and linkedAgain(cache, stampPath, fingerprint, runtime, request.output, triple, libs, request.debugger) and recordsCurrent(request.output, billed, provenance) and (tests != null or emittedKept(request, base))
+        let again = not embed and not (program_ and request.record and (request.sizeReport or request.clusterManifest)) and objectsLocked(unit.outDir, unit.name) { linkedAgain(cache, stampPath, fingerprint, runtime, request.output, triple, libs, request.debugger) } and recordsCurrent(request.output, billed, provenance) and (tests != null or emittedKept(request, base))
         if again {
             // The warnings of the build that made the objects.
             printErrorText(fs.readText("$stampPath.warnings.stamp").ok() ?? "")
@@ -880,7 +880,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         }
         let quick = buildQuick(program, triple, null, unit.name, os.cpuCount(), optimized, cache, explain, cpu)?
         times.mark("objects")
-        let linked = finishAll(quick.objects)
+        let linked = objectsLocked(unit.outDir, unit.name) { finishAll(quick.objects) }
         times.mark("link")
         if linked.isOk() {
             remember(cache, stampPath, fingerprint, quick.objects, warnings)
@@ -905,26 +905,16 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         times.mark("objects")
         var paths: List<String> = []
         index = 0
-        for bytes in objects {
-            let path = "$base.$index.${if windows then "obj" else "o"}"
-            if fs.writeBytes(path, bytes).ok() == null {
-                return Err("cannot write $path")
-            }
-            paths.add(path)
+        for _ in objects {
+            paths.add("$base.$index.${if windows then "obj" else "o"}")
             index += 1
         }
-        let linked = finishAll(paths)
-        times.mark("link")
-        if linked.ok() != null {
-            remember(cache, stampPath, fingerprint, paths, warnings)
+        let linked = objectsLocked(unit.outDir, unit.name) {
+            linkWritten(paths, objects, finishAll) { remember(cache, stampPath, fingerprint, paths, warnings) }
         }
+        times.mark("link")
         if linked.ok() != null and extension == "" {
             shipPython(unit, request.output)?
-        }
-        if os.env("DOVY_KEEP_LLVM") == null {
-            for path in paths {
-                let _ = fs.remove(path)
-            }
         }
         return linked
     }
@@ -948,20 +938,35 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     }
     times.mark("object")
     let objectPath = base + (if windows then ".obj" else ".o")
-    if fs.writeBytes(objectPath, object).ok() == null {
-        return Err("cannot write $objectPath")
+    let linked = objectsLocked(unit.outDir, unit.name) {
+        linkWritten([objectPath], [object], finishAll) { remember(cache, stampPath, fingerprint, [objectPath], warnings) }
     }
-    let linked = finishAll([objectPath])
     times.mark("link")
     if linked.ok() != null {
-        remember(cache, stampPath, fingerprint, [objectPath], warnings)
         done()
     }
     if linked.ok() != null and extension == "" {
         shipPython(unit, request.output)?
     }
+    return linked
+}
+
+// Write `objects` at `paths`, link them with `finish`, have them kept
+// when that went well, and remove them.
+fun linkWritten(paths: List<String>, objects: List<Bytes>, finish: (List<String>) -> Result<Unit, String>, keep: () -> Unit): Result<Unit, String> {
+    for i in 0..<paths.count {
+        if fs.writeBytes(paths[i], objects[i]).ok() == null {
+            return Err("cannot write ${paths[i]}")
+        }
+    }
+    let linked = finish(paths)
+    if linked.isOk() {
+        keep()
+    }
     if os.env("DOVY_KEEP_LLVM") == null {
-        let _ = fs.remove(objectPath)
+        for path in paths {
+            let _ = fs.remove(path)
+        }
     }
     return linked
 }
@@ -1114,12 +1119,15 @@ fun linkOrExtension(request: BuildRequest, unit: BuildUnit, program: Program, ob
 }
 
 // Where release builds go beside dev builds (`release_paths`):
-// `target/release` in a project, a `release` folder for a single file.
+// `target/release` in a project, `target/<target>/release` for another
+// target, a `release` folder for a single file.
 fun releaseDir(outDir: String, release: Bool): String {
     if not release {
         return outDir
     }
-    if outDir.endsWith("target/dev") {
+    let above = parentOf(parentOf(outDir))
+    let crossed = outDir.endsWith("/dev") and (above == "target" or above.endsWith("/target"))
+    if outDir.endsWith("target/dev") or crossed {
         return outDir.__slice(0, outDir.byteCount - 3) + "release"
     }
     return fs.join(outDir, "release")
@@ -1298,7 +1306,7 @@ fun unitFingerprint(cache: ObjectCache, request: BuildRequest, unit: BuildUnit, 
     if tests != null {
         parts.add("tests ${tests.runner} ${tests.cover}")
     }
-    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy", "reflection.dovy"] {
+    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy", "doubles.dovy", "reflection.dovy"] {
         parts.add(fs.readText(fs.join(request.prelude, name)).ok() ?? "")
     }
     for m in unit.migrationTexts {

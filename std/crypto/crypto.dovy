@@ -25,6 +25,10 @@ const DECAPSULATE: Int = 76
 const HEADER_MASK: Int = 77
 const ENCRYPT: Int = 78
 const DECRYPT: Int = 79
+const RECORD_KEY: Int = 90
+const SEAL_RECORDS: Int = 91
+const OPEN_RECORD: Int = 92
+const DROP_RECORD_KEY: Int = 93
 
 pub enum CryptoErrorKind {
     // A ciphertext or signature that does not authenticate, or a key or
@@ -207,6 +211,51 @@ pub value AeadKey(pub algorithm: Aead, @Hidden internal secret: Bytes) {
 
     pub fun openSealed(sealed: Sealed, aad: Bytes = Bytes.empty()): Result<Bytes, CryptoError> =
         open(sealed.nonce, sealed.ciphertext, aad)
+}
+
+/// The key of one direction of a TLS 1.3 connection (RFC 8446, 5), which
+/// AWS-LC keeps ready to use until this object goes. No number may be used
+/// twice.
+pub shared class __RecordKey(algorithm: Aead, secret: Bytes, iv: Bytes) : Closeable {
+    let handle = match recordCall(RECORD_KEY, algorithm.name, __string(secret.add(iv).toList())) {
+        Ok(h) -> h
+        Err(e) -> fail(e.message)
+    }
+
+    /// The bytes of `data` from `from` to `until` as records of the type
+    /// `kind`, the first with the number `first`, as they go to the peer.
+    pub fun seal(kind: Int, first: Int, data: List<u8>, from: Int, until: Int): String {
+        let out = __fsLent(SEAL_RECORDS, "$handle $first $kind", data, from, until)
+        require(__fsStatus() == 0, "a record that cannot be sealed")
+        return out
+    }
+
+    /// The same for the bytes of a text.
+    pub fun sealText(kind: Int, first: Int, text: String): String {
+        let out = __fs(SEAL_RECORDS, "$handle $first $kind", text)
+        require(__fsStatus() == 0, "a record that cannot be sealed")
+        return out
+    }
+
+    /// The type and the content of the record that `data` holds from `from`
+    /// to `until`, its header with it.
+    pub fun open(number: Int, data: List<u8>, from: Int, until: Int): Result<(Int, String), CryptoError> {
+        let out = __fsLent(OPEN_RECORD, "$handle $number", data, from, until)
+        let status = __fsStatus()
+        if status >= 10000 {
+            return Err(CryptoError(CryptoErrorKind.Invalid, if status == 80000 { "a record with no content type" } else { "a record that does not authenticate" }))
+        }
+        return Ok((status, out))
+    }
+
+    pub fun close() {
+        _ = __fs(DROP_RECORD_KEY, handle, "")
+    }
+}
+
+fun recordCall(op: Int, a: String, b: String): Result<String, CryptoError> {
+    let out = __fs(op, a, b)
+    return if __fsStatus() == 0 { Ok(out) } else { Err(CryptoError(CryptoErrorKind.Invalid, "a key of ${a}")) }
 }
 
 // An X25519 key pair, for key agreement.

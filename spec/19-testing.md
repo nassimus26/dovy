@@ -256,6 +256,15 @@ test "a failed rate lookup falls back to the last known rate" {
 
 `stub(f) { ... }` replaces a top-level or static function, and `stub(binding, value)` a `lazy let`, for the rest of the test. The replacement is held in the test's context ([11.9](11-concurrency.md#119-context-values)), so it applies to the test's own fibers and to those it starts, never to tests running in parallel, and it ends with the test. In the test build, calls to a function that some test stubs check the context; every other call is direct.
 
+**Status (doubles).** `dovy test` generates the doubles a project's tests ask for, beside the type or function they stand for; a normal build has none.
+
+- A mock of a trait is a class implementing it; `spy(x)` of an `any Trait` is one that holds `x`.
+- A mock or a spy of a class is an object of that class. The class's methods ask a table of the test build, by the object's address, whether the object is a double, where the design above reads a bit of its header. `mock<C>()` builds the object with empty arguments and skips the `init` blocks of `C`; the initializers of the fields in its body run.
+- Stubbed: methods and `get` properties, with `returns`, `fails`, `answers` and `where =`. A call record has one field per parameter, a variadic one as a `List`.
+- `stub(f) { ... }` takes a top-level function with a written result type, and `stub(name, value)` a `lazy let` with a written type. The replacement must be able to cross fibers, so it captures values and `shared class` objects only.
+
+Not yet: mocks of generic classes and of traits with fields; generic methods, and methods whose result type is not written, of a doubled type (they stay real); fields of a class header stubbed like properties; a spy behind a generic trait; `stub` of a static function, and of a function with `inout`, lazy or variadic parameters; a mock or a spy of a class used from a fiber other than the one that made it.
+
 ### Fakes for the outside world
 
 The standard library reads time, randomness, the file system, the network, the environment and the database through context values, with the real implementation as the default. Each test starts with fresh fakes it can drive:
@@ -271,6 +280,8 @@ The standard library reads time, randomness, the file system, the network, the e
 | `test.database()` | A real empty database with the migrations applied, rolled back after the test ([24.10](24-conveniences.md#2410-testing-these-features)) | `use db = test.database()` |
 
 A test that needs the real thing asks for it: `test.realClock()`, `test.realDisk()`, `test.network.allow("api.example.com:443")`. Outgoing network access is refused by default in tests, so a test can never call a production service by accident.
+
+When the bytes on the wire matter, `http.StubServer` is a real server on the test's own machine, on a free port: `use api = StubServer.start()?`, then `api.on("GET", "/rates").returns(200, json)`, with `.after(50ms)` to answer late and `.fails()` to close the connection without an answer. `api.url` is its address, `api.requests` lists the requests it received, `api.requestsTo(method, path)` those of one route and `api.unmatched` those no rule answered, which get a 404. A path ending in `*` takes every path that starts like it, and the last rule given that matches answers.
 
 **Status (test fakes).** `test` is a binding of the prelude. `dovy test` gives each test fresh fakes:
 
@@ -354,6 +365,7 @@ bench "parsing a large document" {
 | `dovy test --tag slow`, `--skip-tag slow` | Select by `@Tag` |
 | `dovy test --format teamcity` | Results as TeamCity service messages on standard output, as each test ends, for IDE test trees |
 | `dovy test --target linux-arm64` | The tests built for another target and run through its runner program, such as qemu |
+| `dovy test --device cuda,metal,cpu` | The tests once on each device named, the one `gpu.Device.best()` then opens; a device the machine lacks is told as skipped, never as passed, and a run on none fails ([27.7](27-performance.md)) |
 | `dovy test --no-run` | Build the test runner and print its path, without running it |
 | `dovy test --update-snapshots` | Write the files that `assertSnapshot` and `assertExpands` compare with, instead of comparing (19.10) |
 | `dovy test --update-goldens` | Write the golden images that `toMatchGolden` compares with, instead of comparing ([30.12](30-user-interfaces.md#3012-testing-component-tests-and-application-tests)) |

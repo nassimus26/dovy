@@ -1832,9 +1832,18 @@ fn llvm_triple(triple: &Triple) -> String {
     if matches!(triple.architecture, target_lexicon::Architecture::Riscv32(_)) {
         return "riscv32-unknown-none-elf".into();
     }
+    // clang refuses `ios-sim`, and takes iOS without a version for iOS 7: the
+    // oldest release Dovy links for is part of the triple (`clang_triple`).
+    let text = triple.to_string();
+    if text.ends_with("apple-ios-sim") {
+        return "arm64-apple-ios16.0-simulator".into();
+    }
+    if text.ends_with("apple-ios") {
+        return "arm64-apple-ios16.0".into();
+    }
     // target-lexicon and LLVM spell triples alike (LLVM takes `aarch64`
     // for Apple's `arm64` too).
-    triple.to_string()
+    text
 }
 
 // --------------------------------------------------------------- functions

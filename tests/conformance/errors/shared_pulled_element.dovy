@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A sequence or a function read out of a list or a map is the one that was
+// put there: a concurrent stage that pulls it runs its functions in another
+// fiber, so they can use only what is safe to share (chapters 11.5 and
+// 28.7), whether the element is read where the stage is, in a function that
+// is given the collection, or is a function given to `map`.
+
+class Tally() {
+    pub var n: Int = 0
+}
+
+shared class Box(pub let n: Int)
+
+fun counted(xs: List<Int>, t: Tally): Seq<Int> = xs.lazy().map { x ->
+    t.n += 1
+    x
+}
+
+fun first(all: List<Seq<Int>>): Seq<Int> = all[0].buffer(1)
+
+fun main() {
+    let t = Tally()
+    let listed = [counted([1, 2], t)]
+    let a = listed[0].buffer(1)
+    let named = ["a": counted([1, 2], t)]
+    let b = (named["a"] ?? [0].lazy()).buffer(1)
+    let c = [[1, 2].lazy().map { it + t.n }][0].merge([3].lazy())
+    let d = first([counted([1, 2], t)])
+    let steps: List<(Int) -> Int> = [{ x -> x + t.n }]
+    let e = [1, 2].lazy().map(steps[0]).buffer(1)
+    t.n += 1
+    // These are fine.
+    let box = Box(1)
+    let boxed = [[1, 2].lazy().map { it + box.n }]
+    let f = boxed[0].buffer(1)
+    let plain: List<(Int) -> Int> = [{ x -> x + box.n }]
+    let g = [1, 2].lazy().map(plain[0]).buffer(1)
+}

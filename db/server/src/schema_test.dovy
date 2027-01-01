@@ -1,0 +1,94 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A program's schema and rows on the server, through the PostgreSQL
+// driver and `migrate` (24.6): an `Instant` in the `timestamptz` column
+// `dovy db diff` writes, and `Create` and `CreateDrop` on a server of this
+// machine, from the types and from the migrations.
+
+import dovydb.*
+import fs
+import migrate
+import migrate.{Mode, Tables, schema}
+import postgres
+import sql
+import sql.{Crud}
+import time.{Instant}
+
+@Table("notes")
+value Note(@Id id: Int, body: String, @CreatedAt createdAt: Instant = Instant(0))
+
+@Repository
+trait NoteRepo : Crud<Note, Int> {
+}
+
+fun schemaServer(name: String): (Database, PgServer, sql.Database) {
+    let dir = ".dovy-build/schema-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let db = match Database.open(dir) {
+        Ok(d)  -> d
+        Err(e) -> fail(e.message)
+    }
+    let server = match PgServer.start(db) {
+        Ok(s)  -> s
+        Err(e) -> fail(e.detail)
+    }
+    let c = match postgres.connect(
+        postgres.Config(host = "127.0.0.1", port = server.port, tls = postgres.TlsMode.Disable),
+    ) {
+        Ok(c)  -> c
+        Err(e) -> fail(e.message)
+    }
+    return (db, server, c)
+}
+
+test "an Instant is read from the timestamptz column that dovy db diff writes" {
+    let (db, server, c) = schemaServer("instant")
+    assert c.execute(
+        "create table notes (id bigint primary key, body text not null, createdAt timestamptz not null)",
+        [],
+    ).ok() != null
+    let notes: any NoteRepo = NoteRepoImpl(c)
+    let made = notes.insert(Note(1, "first"))
+    assert made.ok() != null, "${made.err()?.message}"
+    let read = notes.get(1)
+    assert read.ok() != null, "${read.err()?.message}"
+    assert read.ok()?.createdAt == made.ok()?.createdAt
+    assert (read.ok()?.createdAt ?? Instant(0)) > Instant(0)
+    server.close()
+    db.close()
+}
+
+test "Create and CreateDrop take a server of this machine as local" {
+    let (db, server, c) = schemaServer("local")
+    // What `migrate` asks, of this server as of PostgreSQL.
+    assert c.query("select coalesce(host(inet_server_addr()), 'local')", []).ok()?.rows == [[sql.SqlValue.Text("127.0.0.1")]]
+    let made = c.schema(Mode.CreateDrop, tables = Tables().add<Note>())
+    assert made.ok() != null, "${made.err()?.message}"
+    assert made.ok()?.tables == ["notes"]
+    assert c.query("select count(*) from notes", []).ok() != null
+    made.ok()?.close()
+    assert c.query("select count(*) from notes", []).ok() == null
+    server.close()
+    db.close()
+}
+
+test "CreateDrop applies the migrations and drops what they made" {
+    let (db, server, c) = schemaServer("migrations")
+    let dir = ".dovy-build/schema-test-steps-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    _ = fs.writeText(fs.join(dir, "0001_notes.sql"), "create table notes (id bigint primary key, body text not null, createdAt timestamptz not null);\n")
+    assert c.execute("create table kept (id bigint primary key)", []).ok() != null
+    let made = c.schema(Mode.CreateDrop, migrations = dir, allowRemote = true)
+    assert made.ok() != null, "${made.err()?.message}"
+    assert (made.ok()?.tables ?? []).contains("notes")
+    assert not (made.ok()?.tables ?? []).contains("kept")
+    // The catalog a tool written for PostgreSQL reads.
+    let live = c.query("select table_name::text, column_name::text from information_schema.columns where table_schema = current_schema() and table_name = ? order by ordinal_position", [sql.SqlValue.Text("notes")])
+    assert (live.ok()?.rows ?? []).map({ it[1] }) == [sql.SqlValue.Text("id"), sql.SqlValue.Text("body"), sql.SqlValue.Text("createdat")], "${live.ok()?.rows} ${live.err()?.message}"
+    made.ok()?.close()
+    assert c.query("select count(*) from notes", []).ok() == null
+    assert c.query("select count(*) from kept", []).ok() != null
+    server.close()
+    db.close()
+}

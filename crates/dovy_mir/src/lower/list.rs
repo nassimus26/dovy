@@ -4,8 +4,11 @@
 //! `List<T>` (chapter 28.3).
 //!
 //! A list is the address of a heap block, or, when it has never held an
-//! element, null or a constant empty block: the block header, the length, the capacity, then the
-//! elements, stored inline. Copies of a list share the block, counted like
+//! element, of a constant empty one: the block header, the length, the
+//! capacity, then the elements, stored inline. On a target with 32-bit
+//! addresses null is the empty list. Elsewhere null is only what a list
+//! leaves behind when it is moved out, or what a variable holds before its
+//! first value: it is let go of, and never read. Copies of a list share the block, counted like
 //! any other; a change first makes the block unique (copy on write). The
 //! prelude declares `List`; the members whose body is `intrinsic()` are
 //! made here, and the runtime grows and copies blocks.
@@ -18,7 +21,7 @@ use dovy_hir::{ExprId, ExprKind, FuncKind, Ty};
 use super::rc::at;
 use super::{FnLower, Val};
 use crate::{
-    Base, BinOp, Callee, Const, LIST_ELEMS, LIST_LEN, LIST_ROOM, LIST_UNIQUE_MASK, LocalId, MTy, Num, Operand, Place,
+    Base, BinOp, Callee, Const, LIST_CAP, LIST_ELEMS, LIST_LEN, LIST_UNIQUE_MASK, LocalId, MTy, Num, Operand, Place,
     RuntimeFn, Rvalue, Stmt, Terminator, TrapKind,
 };
 
@@ -141,9 +144,10 @@ impl FnLower<'_, '_> {
     }
 
     /// A new empty list: one constant block that is never counted, with no
-    /// element and no room, which the first change copies. It is empty as
-    /// null is, but a loop that adds to the list then has no null to look
-    /// for at each step, and LLVM keeps the list's length in a register.
+    /// element and no room, which the first change copies. No read of a
+    /// list then looks for a null first ([`Self::list_len`]), nor does a
+    /// loop that adds to one, and LLVM keeps its length in a register.
+    /// Whatever makes an empty list gives this one.
     pub(super) fn empty_list(&mut self) -> Operand {
         if self.l.program.ptr_bytes != 8 {
             return self.int(0, MTy::Ptr);
@@ -624,6 +628,9 @@ impl FnLower<'_, '_> {
                     callee: Callee::Runtime(RuntimeFn::TakeText),
                     args: vec![Operand::Addr(out), slot],
                 });
+                // The runtime leaves null, which no read of a list expects.
+                let empty = self.empty_list();
+                self.assign(Place { base: Base::Deref(me), offset: 0, ty: MTy::Ptr }, Rvalue::Use(empty));
                 at(out)
             }
             // `bytes.__appendDigits(n)`: the digits of `n`, with no string
@@ -1161,15 +1168,7 @@ impl FnLower<'_, '_> {
                     let site = self.l.program.add_data(Vec::new());
                     let u64n = Num::Int { bits: 64, signed: false };
                     let lp = self.ptr_local(p);
-                    let (check, keep, drop, join) =
-                        (self.new_block(), self.new_block(), self.new_block(), self.new_block());
-                    let null = self.int(0, MTy::Ptr);
-                    let num = self.l.ptr_num();
-                    let set = self.compute(
-                        MTy::I8,
-                        Rvalue::Bin(BinOp::Ne, num, Operand::Copy(Place::local(lp, MTy::Ptr)), null, site),
-                    );
-                    self.term_to(Terminator::Branch { cond: set, then: check, els: join }, check);
+                    let (keep, drop, join) = (self.new_block(), self.new_block(), self.new_block());
                     let count = Operand::Copy(Place { base: Base::Deref(lp), offset: 0, ty: MTy::I64 });
                     let mask = self.int(LIST_UNIQUE_MASK as i64, MTy::I64);
                     let masked = self.compute(MTy::I64, Rvalue::Bin(BinOp::And, u64n, count, mask, site));
@@ -1180,15 +1179,15 @@ impl FnLower<'_, '_> {
                     self.assign(Place { base: Base::Deref(lp), offset: LIST_LEN, ty: MTy::I64 }, Rvalue::Use(zero));
                     self.term_to(Terminator::Goto(join), drop);
                     self.release(Val::Op(Operand::Copy(Place::local(lp, MTy::Ptr))), lt);
-                    let none = self.empty_list();
-                    self.assign(Place { base: Base::Deref(me), offset: 0, ty: MTy::Ptr }, Rvalue::Use(none));
+                    let empty = self.empty_list();
+                    self.assign(Place { base: Base::Deref(me), offset: 0, ty: MTy::Ptr }, Rvalue::Use(empty));
                     self.term_to(Terminator::Goto(join), join);
                 } else {
                     // Emptied first: a `close()` that an element runs may
                     // give the variable another list.
                     let old = self.ptr_local(p);
-                    let null = self.int(0, MTy::Ptr);
-                    self.assign(Place { base: Base::Deref(me), offset: 0, ty: MTy::Ptr }, Rvalue::Use(null));
+                    let empty = self.empty_list();
+                    self.assign(Place { base: Base::Deref(me), offset: 0, ty: MTy::Ptr }, Rvalue::Use(empty));
                     self.release(Val::Op(Operand::Copy(Place::local(old, MTy::Ptr))), lt);
                 }
                 Val::None
@@ -1204,12 +1203,23 @@ impl FnLower<'_, '_> {
 
     // ------------------------------------------------------------ helpers
 
-    /// The length of the list `p`: 0 when null.
+    /// The length of the list `p`. A list is never null where one is read
+    /// ([`Self::empty_list`]), but on a target whose addresses have 32
+    /// bits, where null is the empty list.
     pub(super) fn list_len(&mut self, p: Operand) -> Operand {
         let out = self.temp(MTy::I64);
-        let zero = self.int(0, MTy::I64);
-        self.assign(out, Rvalue::Use(zero));
+        let wide = self.l.program.ptr_bytes == 8;
+        if !wide {
+            let zero = self.int(0, MTy::I64);
+            self.assign(out, Rvalue::Use(zero));
+        }
         let block = self.ptr_local(p);
+        self.func.list_blocks.insert(block);
+        let len = Place { base: Base::Deref(block), offset: LIST_LEN, ty: MTy::I64 };
+        if wide {
+            self.assign(out, Rvalue::Use(Operand::Copy(len)));
+            return Operand::Copy(out);
+        }
         let site = self.l.program.add_data(Vec::new());
         let null = self.int(0, MTy::Ptr);
         let num = self.l.ptr_num();
@@ -1217,8 +1227,6 @@ impl FnLower<'_, '_> {
             .compute(MTy::I8, Rvalue::Bin(BinOp::Ne, num, Operand::Copy(Place::local(block, MTy::Ptr)), null, site));
         let (yes, join) = (self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: set, then: yes, els: join }, yes);
-        let len = Place { base: Base::Deref(block), offset: LIST_LEN, ty: MTy::I64 };
-        self.func.list_blocks.insert(block);
         self.assign(out, Rvalue::Use(Operand::Copy(len)));
         self.term_to(Terminator::Goto(join), join);
         Operand::Copy(out)
@@ -1241,7 +1249,7 @@ impl FnLower<'_, '_> {
     fn grow_alone(&mut self, slot: Operand, lt: Ty, p: Operand) {
         let n = self.block_len(p);
         let block = self.ptr_local(p);
-        let room = Place { base: Base::Deref(block), offset: LIST_ROOM, ty: MTy::I64 };
+        let room = Place { base: Base::Deref(block), offset: LIST_CAP, ty: MTy::I64 };
         let room = self.compute(MTy::I64, Rvalue::Use(Operand::Copy(room)));
         let site = self.l.program.add_data(Vec::new());
         let full = self.compute(MTy::I8, Rvalue::Bin(BinOp::Eq, Num::Int { bits: 64, signed: false }, n, room, site));

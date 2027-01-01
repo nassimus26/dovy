@@ -103,6 +103,8 @@ internal class TestsSeen {
     internal var inside = 0
     // Where a `let` was given a value written in the source.
     internal var written: Set<Int> = []
+    // The places of what was computed from such values: `price * count`.
+    internal var computed: Set<Int> = []
 }
 
 extend BodyCk {
@@ -299,16 +301,26 @@ extend FactFlow {
             }
             if verdict != OPEN {
                 for k in (if verdict == ALWAYS then yes else no).used {
-                    written = written or tests.written.contains(st.facts.lines[k])
+                    written = written or isFromWritten(k)
                 }
                 // The text of a value without a name is not kept.
                 facts = asWritten(reasons(if verdict == ALWAYS then holds else other).1).map { f -> named(f) }
             }
         }
         st = here
-        tests.found.add(KnownTest(start, end, kind, verdict, facts, written))
+        // Another build may give a constant another value.
+        let told = if verdict != OPEN and self.namesConst(start, end) then OPEN else verdict
+        if told == OPEN {
+            facts = []
+            written = false
+        }
+        tests.found.add(KnownTest(start, end, kind, told, facts, written))
         return verdict
     }
+
+    // Whether the code from `start` to `end` names a `const`.
+    fun namesConst(start: Int, end: Int): Bool =
+        body.exprs.any { x -> x.kind == E_CALL and start <= x.start and x.end <= end and ck.ck.isConst(x.a) }
 
     // `facts` without a `byteCount` that the program did not write: a
     // comparison of texts, or a text given to a variable, says how long it
@@ -653,6 +665,51 @@ extend FactFlow {
         }
     }
 
+    // Whether the fact `k` says what a value written in the source is, or
+    // what one computed from such values lies between.
+    fun isFromWritten(k: Int): Bool {
+        let at = st.facts.lines[k]
+        return if at == BY_TYPE then placesIn(st.facts.facts[k]).any { p -> tests.computed.contains(p) }
+        else tests.written.contains(at)
+    }
+
+    // `v` was computed from `a` and `b`: what a test says of it rests on the
+    // values written in the source that these are known by, if any is.
+    internal fun computes(v: Linear, a: Linear?, b: Linear?) {
+        if not tests.wanted or (tests.written.isEmpty and tests.computed.isEmpty) {
+            return
+        }
+        var of: List<Int> = []
+        if a != null {
+            of.addAll(a.places)
+        }
+        if b != null {
+            of.addAll(b.places)
+        }
+        var next = 0
+        while next < of.count {
+            let p = of[next]
+            next += 1
+            for k in 0..<st.facts.lines.count {
+                let places = placesIn(st.facts.facts[k])
+                if not places.contains(p) {
+                    continue
+                }
+                if isFromWritten(k) {
+                    for q in v.places {
+                        tests.computed.add(q)
+                    }
+                    return
+                }
+                for q in places {
+                    if not of.contains(q) {
+                        of.add(q)
+                    }
+                }
+            }
+        }
+    }
+
     // Whether `e` is a value written in the source: `20`, `[1, 2]`.
     fun isWritten(e: Int): Bool {
         let x = body.exprs[e]
@@ -962,7 +1019,7 @@ fun reasonOf(pass: LintPass, file: Int, t: KnownTest): String {
         }
     }
     if lines.isEmpty {
-        return "its type leaves no other answer"
+        return if t.written then "the values written for it leave no other answer" else "its type leaves no other answer"
     }
     let named = t.facts.all({ f -> f.0 != "" })
     if named and t.facts.count == 1 {

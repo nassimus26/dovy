@@ -13,4 +13,8 @@ Err(no)
 [1 [], 1 [], 1 [['tea', true]]]
 pipeline failed: no table `nowhere` [42P01]
 [['tea']]
+Ok(())
+[[1, 852068815753194, -946684800000001], [2, 852068815753194, null], [3, 852068815753194, 0], [4, null, -946684800000000], [5, 852068815753194, -946684799999999]]
+server: integer parameters came in the binary format
+[[6, 852068815753195, 852068815753194]]
 server: integer parameters came in the binary format

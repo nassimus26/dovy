@@ -96,6 +96,11 @@ fn programs_and_c_libraries_build_for_android() {
         let (m, bytes) = elf(&so);
         assert_eq!(m, machine, "{target}: wrong machine for the library");
         assert!(contains(&bytes, b"mathlib_add"), "{target}: the library exports no mathlib_add");
+        // The release build beside the dev one, where `apk.sh` takes it.
+        let built = dovy(&lib, &["build", "--release", "--target", target]);
+        assert!(built.status.success(), "{target}: {}", text(&built.stderr));
+        let release = lib.join("target").join(target).join("release/libmathlib.so");
+        assert!(release.is_file(), "{target}: no {}:\n{}", release.display(), text(&built.stderr));
         if device_abi().as_deref() == Some(abi) {
             let to = "/data/local/tmp/dovy-hi";
             assert!(Command::new("adb").arg("push").arg(&exe).arg(to).output().unwrap().status.success());

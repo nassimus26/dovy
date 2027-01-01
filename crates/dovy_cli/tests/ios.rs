@@ -74,6 +74,11 @@ fn hello_world_builds_for_the_ios_simulator_and_runs_there() {
     assert!(exe.is_file(), "no program at {}", exe.display());
     let build = Command::new("vtool").arg("-show-build").arg(&exe).output().expect("vtool runs");
     assert!(text(&build.stdout).contains("IOSSIMULATOR"), "not an iOS Simulator program:\n{}", text(&build.stdout));
+    // The release build beside the dev one, where `bundle.sh` takes it.
+    let built = dovy(dir.path(), &["build", "--release", "--target", "ios-arm64-sim"]);
+    assert!(built.status.success(), "the release build failed:\n{}", text(&built.stderr));
+    let release = dir.path().join("target/ios-arm64-sim/release/hi");
+    assert!(release.is_file(), "no program at {}:\n{}", release.display(), text(&built.stderr));
     let Some((sim, ours)) = simulator() else {
         eprintln!("skipped running it: no booted simulator (DOVY_TEST_SIMULATOR=1 boots one)");
         return;

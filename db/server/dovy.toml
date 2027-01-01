@@ -18,4 +18,5 @@ dovydb_documents = { path = "../documents" }
 # it with.
 [dev-dependencies]
 postgres = { path = "../../db-drivers/postgres" }
+migrate = { path = "../../db-drivers/migrate" }
 dovydb_search = { path = "../search" }

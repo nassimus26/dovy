@@ -588,12 +588,14 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             package_only: false,
         };
         add_script_dependencies(&mut unit, &path, triple, deps)?;
+        let bindings = crate::cachelock::bindings(&unit.out_dir, unit.files.iter().map(|f| f.text.as_str()));
         crate::cimport::add_bindings(&mut unit)?;
         crate::cppbridge::add_bindings(&mut unit)?;
         crate::gobridge::add_bindings(&mut unit)?;
         crate::rustbridge::add_bindings(&mut unit)?;
         crate::openapi::add_bindings(&mut unit)?;
         crate::proto::add_bindings(&mut unit)?;
+        drop(bindings);
         crate::stdlib::add(&mut unit);
         crate::python::add_environment(&mut unit, None);
         return Ok(unit);
@@ -746,12 +748,14 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             graph.packages[0].manifest.version.as_ref().map_or_else(|| "0.1.0".to_string(), |v| v.to_string());
         unit.java_lib = Some(crate::java::add_glue(&mut unit, config, &version)?);
     }
+    let bindings = crate::cachelock::bindings(&unit.out_dir, unit.files.iter().map(|f| f.text.as_str()));
     crate::cimport::add_bindings(&mut unit)?;
     crate::cppbridge::add_bindings(&mut unit)?;
     crate::gobridge::add_bindings(&mut unit)?;
     crate::rustbridge::add_bindings(&mut unit)?;
     crate::openapi::add_bindings(&mut unit)?;
     crate::proto::add_bindings(&mut unit)?;
+    drop(bindings);
     crate::stdlib::add(&mut unit);
     crate::python::add_environment(&mut unit, python.as_deref());
     unit.python_env = python;

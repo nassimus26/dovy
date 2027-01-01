@@ -88,7 +88,8 @@ impl FnLower<'_, '_> {
         }
         let (elem, _) = self.l.array_of(self.ty(r))?;
         self.l.mty(elem)?;
-        let array = if writes { self.place(r) } else { self.read_place(r) }.expect("an array with elements takes space");
+        let array =
+            if writes { self.place(r) } else { self.read_place(r) }.expect("an array with elements takes space");
         let index = self.expr(args.iter().find(|a| a.0 == 0).expect("an index").1);
         let index = self.op(index, MTy::I64);
         let value = args.iter().find(|a| a.0 == 1).map(|a| self.expr(a.1));
@@ -133,6 +134,8 @@ impl FnLower<'_, '_> {
     /// checked; `None` when the elements take no space.
     fn elem_at(&mut self, base: Operand, index: Operand, elem: Ty) -> Option<Place> {
         let emty = self.l.mty(elem)?;
+        // Inside the array: neither overflows, nor is it a failure of the
+        // function (34.6).
         let size = self.l.program.size_of(emty);
         let addr = self.compute(MTy::Ptr, Rvalue::Offset(base, index, size));
         let l = self.ptr_local(addr);

@@ -358,7 +358,7 @@ pub fn host(state: &Path) -> Result<ExitCode, Failure> {
     write(&file, "import jupyter.live as live\n\nfun main() = live.serve()\n")?;
     let unit = load(&file, state)?;
     let program = crate::check_and_lower(&unit, None, None)?;
-    let (object, runtime) = crate::emit_object(&unit, &program, false, &plain())?;
+    let (object, runtime, _held) = crate::emit_object(&unit, &program, false, &plain())?;
     // A later cell may import `crypto`, whose runtime has everything the
     // plain one has.
     if let Ok(bytes) = targets::crypto_runtime(targets::current()) {
@@ -461,7 +461,7 @@ pub fn build(state: &Path) -> Result<ExitCode, Failure> {
     for note in notes {
         eprintln!("{note}");
     }
-    let (object, _) = crate::emit_object(&unit, &program, false, &plain())?;
+    let (object, _, _held) = crate::emit_object(&unit, &program, false, &plain())?;
     let lib = state.join(format!("cell-{number:05}.{}", if cfg!(target_os = "macos") { "dylib" } else { "so" }));
     let mut cmd = Command::new(std::env::var("DOVY_LINKER").unwrap_or_else(|_| "cc".into()));
     cmd.arg("-shared").arg("-o").arg(&lib).arg(&object);

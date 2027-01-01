@@ -700,7 +700,8 @@ extend Lower {
             // of a trait extending it is called through when it is passed
             // as this trait. A default too, which the object's own type
             // may replace.
-            fl.forwardToTable(forward, targs[hir.traits[def.owner].generics.count].id)
+            let own = hir.traits[def.owner].generics.count
+            fl.forwardToTable(forward, targs[own].id, not makingLent and not lentSlot(f, targs[0..<own]).from.isEmpty)
         } else if body.root >= 0 {
             if makingGiven {
                 fl.holdGiven(givenTo(f, targs))
@@ -1373,7 +1374,7 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         if said != null {
             said.lowered(effectsSaid(l.program, said.asked(), not said.project))
         }
-        for b in effectBreaches(l.program, l.cx.bareMain) {
+        for b in effectBreaches(l.program, l.cx.bareMain, l.cx.release) {
             let func = l.program.functions[b.func]
             let file = func.loc.file
             let text = if file < texts.count then texts[file] else ""

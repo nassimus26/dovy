@@ -9,7 +9,8 @@
 #                                 musl systems (itself static)
 #   dovy-db-linux-ARCH.tar.gz     \
 #   dovy-cache-linux-ARCH.tar.gz   > static servers: any Linux, and the
-#   dovy-stream-linux-ARCH.tar.gz /  `scratch` images of server.Dockerfile
+#   dovy-broker-linux-ARCH.tar.gz /  `scratch` images of server.Dockerfile
+#   dovy-stream-linux-ARCH.tar.gz   dovy-broker again, under its name before 0.5.7
 #   dovy-serve-linux-ARCH.tar.gz    the server of `.dovy` pages (`dovy serve`,
 #                                 chapter 31.11): one static file to copy to
 #                                 a host, beside `dovy` or in a site's cgi-bin
@@ -55,7 +56,7 @@ pack() { # NAME FILE...: a folder NAME with the files, as OUT/NAME.tar.gz
 "$dovy" build --release tools/monitor -o "$stage/dovy-monitor"
 strip "$stage/dovy-monitor"
 pack "dovy-linux-$arch-musl" "$dovy" "$stage/dovy-monitor" README.md
-for server in db/node:dovy-db cache/server:dovy-cache stream/server:dovy-stream hosting/serve:dovy-serve; do
+for server in db/node:dovy-db cache/server:dovy-cache stream/server:dovy-broker hosting/serve:dovy-serve; do
   dir=${server%%:*}
   name=${server#*:}
   "$dovy" build --release "$dir" -o "$stage/$name"
@@ -69,5 +70,11 @@ for server in db/node:dovy-db cache/server:dovy-cache stream/server:dovy-stream 
   fi
   "$stage/$name" --help >/dev/null 2>&1 || true
   pack "$name-linux-$arch" "$stage/$name" "$stage/$name.sbom.json"
+  if [ "$name" = dovy-broker ]; then
+    # `dovy-stream` until 0.6: what downloads or starts it goes on.
+    cp "$stage/$name" "$stage/dovy-stream"
+    cp "$stage/$name.sbom.json" "$stage/dovy-stream.sbom.json"
+    pack "dovy-stream-linux-$arch" "$stage/dovy-stream" "$stage/dovy-stream.sbom.json"
+  fi
 done
 ls -l "$out"

@@ -1,4 +1,4 @@
-error: a @Fused function returns a `Tensor<f32>` or a `Tensor<f64>`
+error: a @Fused function returns a `Tensor<f32>` or a `Tensor<f64>`, or a tuple of them
   --> fused.dovy:10:5
    |
 10 | fun counts(x: Tensor<f32>): Int = x.count
@@ -18,4 +18,24 @@ error: a @Fused function computes element by element: `let`s and one result, mad
    |
 20 |     var y = x
    |     ^^^^^^^^^
-error: could not compile `fused`: 4 errors
+error: this @Fused function returns a tuple of 2 tensors, written `(a, b)`
+  --> fused.dovy:25:56
+   |
+25 | fun pair(x: Tensor<f64>): (Tensor<f64>, Tensor<f64>) = x * 2.0
+   |                                                        ^^^^^^^
+error: expected `(Tensor<f64>, Tensor<f64>)`, found `Tensor<f64>`
+  --> fused.dovy:25:56
+   |
+25 | fun pair(x: Tensor<f64>): (Tensor<f64>, Tensor<f64>) = x * 2.0
+   |                                                        ^^^^^^^
+error: a @Fused function returns a tensor computed from its tensors
+  --> fused.dovy:28:5
+   |
+28 | fun mixed(x: Tensor<f64>, k: f64): (Tensor<f64>, Tensor<f64>) = (x, k * 2.0)
+   |     ^^^^^
+error: expected `Tensor<f64>`, found `f64`
+  --> fused.dovy:28:69
+   |
+28 | fun mixed(x: Tensor<f64>, k: f64): (Tensor<f64>, Tensor<f64>) = (x, k * 2.0)
+   |                                                                     ^^^^^^^
+error: could not compile `fused`: 8 errors

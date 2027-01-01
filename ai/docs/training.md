@@ -166,6 +166,39 @@ fun main(): Result<Unit> {
 }
 ```
 
+## On several GPUs
+
+`Device.all()` lists the machine's GPUs, and `replicasOn` puts a replica of the model on each device it is given, with an optimizer of its own. A step gives each replica its rows of the batch, averages the gradients across the devices and moves them all alike, so they hold the same parameters bit for bit and the training is the one a single device makes on the whole batch.
+
+```kotlin dovy
+import gpu.{Device}
+import gpu.tensor.{DeviceIds, crossEntropy}
+import ml.{Linear, ReLU, Sequential}
+import ml.device.{DeviceAdam, replicasOn}
+import tensor.{Tensor, randn}
+
+fun main(): Result<Unit> {
+    let model = Sequential([Linear(8, 32, seed = 1), ReLU(), Linear(32, 3, seed = 2)])
+    let gpus = Device.all()
+    // Without a GPU, two devices on the CPU show the same thing.
+    let devices = if gpus.isEmpty { [Device.cpu(), Device.cpu()] } else { gpus.map { it.open()? } }
+    let team = replicasOn(model, devices) { ps -> DeviceAdam(ps, rate = 0.01) }?
+
+    let x: Tensor<f32> = randn([64, 8], seed = 3)
+    let labels = List.generate(64) { i -> i % 3 }
+    for _ in 0..<5 {
+        let _ = team.step(labels.count) { r ->
+            let made = crossEntropy(r.net.forwardFrom(r.share(x)), DeviceIds(r.shareOf(labels), [r.rows], r.net.device))
+            r.net.backwardParameters(made.grad)
+            made.value
+        }?
+    }
+    print(team.agree())                          // true: every replica, bit for bit
+    team.pull()                                  // the trained parameters, back in `model`
+    Ok(Unit)
+}
+```
+
 ## Pitfalls
 
 - **Seed every random tensor**, so a run can be repeated exactly.

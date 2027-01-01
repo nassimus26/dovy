@@ -122,7 +122,7 @@
 <ul>
 <li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
-<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
@@ -391,6 +391,27 @@ test "inserting a user" {
 <p>The replacement is held in the test's context (<a href="11-concurrency.html#119-context-values">11.9</a>), so it applies to the test's own fibers and to those it starts, never to tests running in parallel, and it ends with the test.</p>
 <p>In the test build, calls to a function that some test stubs check the context; every other call is direct.</p>
 </details>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status (doubles).</strong> <code>dovy test</code> generates the doubles a project's tests ask for, beside the type or function they stand for; a normal build has none.</p>
+<ul>
+<li>A mock of a trait is a class implementing it; <code>spy(x)</code> of an <code>any Trait</code> is one that holds <code>x</code>.</li>
+<li>A mock or a spy of a class is an object of that class.<details class="more"><summary>Read more</summary>
+<p>The class's methods ask a table of the test build, by the object's address, whether the object is a double, where the design above reads a bit of its header.</p>
+<p><code>mock&lt;C&gt;()</code> builds the object with empty arguments and skips the <code>init</code> blocks of <code>C</code>; the initializers of the fields in its body run.</p>
+</details></li>
+<li>Stubbed: methods and <code>get</code> properties, with <code>returns</code>, <code>fails</code>, <code>answers</code> and <code>where =</code>. A call record has one field per parameter, a variadic one as a <code>List</code>.</li>
+<li><code>stub(f) { ... }</code> takes a top-level function with a written result type, and <code>stub(name, value)</code> a <code>lazy let</code> with a written type. The replacement must be able to cross fibers, so it captures values and <code>shared class</code> objects only.</li>
+</ul>
+<p>Not yet:</p>
+<ul>
+<li>mocks of generic classes and of traits with fields;</li>
+<li>generic methods, and methods whose result type is not written, of a doubled type (they stay real);</li>
+<li>fields of a class header stubbed like properties;</li>
+<li>a spy behind a generic trait;</li>
+<li><code>stub</code> of a static function, and of a function with <code>inout</code>, lazy or variadic parameters;</li>
+<li>a mock or a spy of a class used from a fiber other than the one that made it.</li>
+</ul>
+</details>
 <h3 id="fakes-for-the-outside-world">Fakes for the outside world</h3>
 <div class="table"><table>
 <tr><th>Fake</th><th>Lets you</th></tr>
@@ -414,6 +435,9 @@ test "inserting a user" {
 <tr><td><code>test.database()</code></td><td>A real empty database with the migrations applied, rolled back after the test (<a href="24-conveniences.html#2410-testing-these-features">24.10</a>)</td><td><code>use db = test.database()</code></td></tr>
 </table></div>
 <p>A test that needs the real thing asks for it: <code>test.realClock()</code>, <code>test.realDisk()</code>, <code>test.network.allow("api.example.com:443")</code>. Outgoing network access is refused by default in tests, so a test can never call a production service by accident.</p>
+<p>When the bytes on the wire matter, <code>http.StubServer</code> is a real server on the test's own machine, on a free port: <code>use api = StubServer.start()?</code>, then <code>api.on("GET", "/rates").returns(200, json)</code>, with <code>.after(50ms)</code> to answer late and <code>.fails()</code> to close the connection without an answer.</p>
+<p><code>api.url</code> is its address, <code>api.requests</code> lists the requests it received, <code>api.requestsTo(method, path)</code> those of one route and <code>api.unmatched</code> those no rule answered, which get a 404.</p>
+<p>A path ending in <code>*</code> takes every path that starts like it, and the last rule given that matches answers.</p>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (test fakes).</strong> <code>test</code> is a binding of the prelude. <code>dovy test</code> gives each test fresh fakes:</p>
@@ -512,6 +536,7 @@ test "inserting a user" {
 <tr><td><code>dovy test --tag slow</code>, <code>--skip-tag slow</code></td><td>Select by <code>@Tag</code></td></tr>
 <tr><td><code>dovy test --format teamcity</code></td><td>Results as TeamCity service messages on standard output, as each test ends, for IDE test trees</td></tr>
 <tr><td><code>dovy test --target linux-arm64</code></td><td>The tests built for another target and run through its runner program, such as qemu</td></tr>
+<tr><td><code>dovy test --device cuda,metal,cpu</code></td><td>The tests once on each device named, the one <code>gpu.Device.best()</code> then opens; a device the machine lacks is told as skipped, never as passed, and a run on none fails (<a href="27-performance.html">27.7</a>)</td></tr>
 <tr><td><code>dovy test --no-run</code></td><td>Build the test runner and print its path, without running it</td></tr>
 <tr><td><code>dovy test --update-snapshots</code></td><td>Write the files that <code>assertSnapshot</code> and <code>assertExpands</code> compare with, instead of comparing (19.10)</td></tr>
 <tr><td><code>dovy test --update-goldens</code></td><td>Write the golden images that <code>toMatchGolden</code> compares with, instead of comparing (<a href="30-user-interfaces.html#3012-testing-component-tests-and-application-tests">30.12</a>)</td></tr>

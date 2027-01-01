@@ -104,7 +104,7 @@
 <ul>
 <li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
-<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
 <li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
@@ -258,6 +258,34 @@ fun main(): Result&lt;Unit&gt; {
     print(mixedRefusal(dev))                     // why not, "" where it runs
     Ok(Unit)
 }</code></pre></div>
+<h2 id="on-several-gpus">On several GPUs</h2>
+<p><code>Device.all()</code> lists the machine's GPUs, and <code>replicasOn</code> puts a replica of the model on each device it is given, with an optimizer of its own. A step gives each replica its rows of the batch, averages the gradients across the devices and moves them all alike, so they hold the same parameters bit for bit and the training is the one a single device makes on the whole batch.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device}
+import gpu.tensor.{DeviceIds, crossEntropy}
+import ml.{Linear, ReLU, Sequential}
+import ml.device.{DeviceAdam, replicasOn}
+import tensor.{Tensor, randn}
+
+fun main(): Result&lt;Unit&gt; {
+    let model = Sequential([Linear(8, 32, seed = 1), ReLU(), Linear(32, 3, seed = 2)])
+    let gpus = Device.all()
+    // Without a GPU, two devices on the CPU show the same thing.
+    let devices = if gpus.isEmpty { [Device.cpu(), Device.cpu()] } else { gpus.map { it.open()? } }
+    let team = replicasOn(model, devices) { ps -&gt; DeviceAdam(ps, rate = 0.01) }?
+
+    let x: Tensor&lt;f32&gt; = randn([64, 8], seed = 3)
+    let labels = List.generate(64) { i -&gt; i % 3 }
+    for _ in 0..&lt;5 {
+        let _ = team.step(labels.count) { r -&gt;
+            let made = crossEntropy(r.net.forwardFrom(r.share(x)), DeviceIds(r.shareOf(labels), [r.rows], r.net.device))
+            r.net.backwardParameters(made.grad)
+            made.value
+        }?
+    }
+    print(team.agree())                          // true: every replica, bit for bit
+    team.pull()                                  // the trained parameters, back in `model`
+    Ok(Unit)
+}</code></pre></div>
 <h2 id="pitfalls">Pitfalls</h2>
 <ul>
 <li><strong>Seed every random tensor</strong>, so a run can be repeated exactly.</li>
@@ -276,6 +304,7 @@ fun main(): Result&lt;Unit&gt; {
 <li><a href="#loading-data">Loading data</a></li>
 <li><a href="#schedules-and-clipping">Schedules and clipping</a></li>
 <li><a href="#mixed-precision">Mixed precision</a></li>
+<li><a href="#on-several-gpus">On several GPUs</a></li>
 <li><a href="#pitfalls">Pitfalls</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>

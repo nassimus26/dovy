@@ -1,42 +1,42 @@
 $ dovy check branches.dovy --facts
 branches.dovy
   need
-     8  proved   e: El                             e <= 99 (line 8)
+    11  proved   e: El                             e <= 99 (line 11)
   needP
-     9  proved   e: Pt                             0 <= e (line 9), e <= 9 (line 9)
+    12  proved   e: Pt                             0 <= e (line 12), e <= 9 (line 12)
   S
-    11  proved   1: El                             known while compiling
+    14  proved   1: El                             known while compiling
   popped
-    16  proved   a: El                             a <= 99 (line 16)
+    19  proved   a: El                             a <= 99 (line 19)
   orZero
-    17  proved   s.xs.removeLast() ?? 0: El        known while compiling
+    20  proved   s.xs.removeLast() ?? 0: El        known while compiling
   either
-    18  proved   if c then a else b: El            known while compiling
+    21  proved   if c then a else b: El            known while compiling
   kept
-    19  proved   it: El                            it <= 99 (line 19)
+    22  proved   it: El                            it <= 99 (line 22)
   found
-    21  proved   r: El                             r <= 99 (line 21)
+    24  proved   r: El                             r <= 99 (line 24)
   held
-    23  proved   r: El                             r <= 99 (line 23)
+    26  proved   r: El                             r <= 99 (line 26)
   orNone
-    24  proved   a ?? 0: Pt                        known while compiling
+    27  proved   a ?? 0: Pt                        known while compiling
   firstOf
-    26  proved   f: Pt                             0 <= f (line 26), f <= 9 (line 26)
+    29  proved   f: Pt                             0 <= f (line 29), f <= 9 (line 29)
   other
-    27  proved   match p { 0 -> 1 else -> p }: Pt  known while compiling
+    30  proved   match p { 0 -> 1 else -> p }: Pt  known while compiling
   lastOf
-    30  proved   x: Pt                             x == xs.last ?? 0 (line 29)
+    33  proved   x: Pt                             x == xs.last ?? 0 (line 32)
   past
-    31  checked  (a ?? 3) + 1                      needs a ?? 3 <= 9223372036854775806
+    34  checked  (a ?? 3) + 1                      needs a ?? 3 <= 9223372036854775806
   less
-    32  proved   5 - (a ?? 3)                      known while compiling
+    35  proved   5 - (a ?? 3)                      known while compiling
   divided
-    33  proved   100 / (if c then x + 1 else 3)    known while compiling
-    33  proved   x + 1                             0 <= x (line 33), x <= 9 (line 33)
+    36  proved   100 / (if c then x + 1 else 3)    known while compiling
+    36  proved   x + 1                             0 <= x (line 36), x <= 9 (line 36)
   byZero
-    34  checked  100 / (if c then x else 3)        needs if c then x else 3 != 0
+    37  checked  100 / (if c then x else 3)        needs if c then x else 3 != 0
   unknown
-    36  checked  v: Pt                             needs it in 0..9
+    39  checked  v: Pt                             needs it in 0..9
   squared
-    40  proved   v * v                             known while compiling
+    43  proved   v * v                             known while compiling
 1 file: 20 conditions, 17 proved, 3 checked

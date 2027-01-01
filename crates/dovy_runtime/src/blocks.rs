@@ -13,11 +13,14 @@ pub(crate) struct Blocks {
     ptr: *mut *mut u8,
     pub(crate) len: usize,
     cap: usize,
+    /// Destructions that run one inside the other without a place in the
+    /// list, where it is a fiber's work list (`destroy_alone`).
+    pub(crate) inside: usize,
 }
 
 impl Blocks {
     pub(crate) const fn new() -> Self {
-        Blocks { ptr: core::ptr::null_mut(), len: 0, cap: 0 }
+        Blocks { ptr: core::ptr::null_mut(), len: 0, cap: 0, inside: 0 }
     }
 
     pub(crate) fn push(&mut self, b: *mut u8) {

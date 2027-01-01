@@ -113,7 +113,7 @@
 <p class="side-group">Ecosystem products</p>
 <ul>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
-<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
@@ -189,7 +189,7 @@ let db = ClusterDatabase.start("/var/lib/dovydb", on, 1, peers, layout)?</code><
 <details class="deep"><summary>Read more</summary>
 <p>A range keeps serving while it is repaired as long as a majority of its replicas is alive, so a range that must survive a lost node needs three replicas.</p>
 <p>Until the members' views agree, two nodes may both coordinate; a move already made does nothing, so the work is safe to run twice.</p>
-<p>The watch is <code>cluster.rebalancing</code> of the standard library (29.6), which Dovy-Cache and Dovy-Stream use for their shards and partitions too.</p>
+<p>The watch is <code>cluster.rebalancing</code> of the standard library (29.6), which Dovy-Cache and Dovy-Broker use for their shards and partitions too.</p>
 <p>Tested by a node that joins under writes and takes its share, then a node lost under writes whose ranges come back to three replicas on the others, with every acknowledged commit on every live node.</p>
 <p>A node told about a split or a move after a client used the old layout answers <code>MOVED</code>. The client learns the new layout and the transaction fails with <code>40001</code>, so <code>transact</code> runs it again.</p>
 </details>

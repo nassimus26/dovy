@@ -39,7 +39,8 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
   the domain requires. For distributed systems that means rebalancing when
   a node joins or is lost, failover, replication, upgrades, security,
   observability and failure tests. Build it once in `std/cluster`, so that
-  Dovy-DB, Dovy-Cache and Dovy-Stream share it.
+  Dovy-DB, Dovy-Cache and Dovy-Broker share it. (Dovy-Broker was named
+  Dovy-Stream before 0.6; the history below keeps the old name.)
 - **At most 6 lanes at once** (the token cost). Each lane is one session on
   its own branch, `claude/<topic>`.
 - **Priority:** Phase 4, the compiler written in Dovy, comes before
@@ -2987,7 +2988,14 @@ that compares their dumps.
    New `math.Random` (xoshiro256**, `run/math_random.dovy`; runtime op 56 = entropy).
    Then `test.network` (only loopback by default), `test.http` (rules answered in
    `http.send`/`Client`/h3, `fakedResponse`), `test.disk` in `fs` (SimDisk set with the new
-   `ContextKey.setForTest`). Left for 19.7: `select` deadlines under `test.clock`. Relations to and from composite-key rows (`by` names an `@Embedded` field;
+   `ContextKey.setForTest`). Left for 19.7: `select` deadlines under `test.clock`. 31 Dec: test doubles (19.7) in the Rust
+   compiler: `crates/dovy_hir/src/doubles.rs` (a pass of the test view that rewrites `mock<T>()`,
+   `stub(...)` and member-naming calls to same-length names and appends generated source; `redirect`
+   swaps a doubled method for a dispatcher and keeps the body as `__real_<name>`), the prelude's
+   `doubles.dovy`, `spy` in `check.rs`, `where =` as a named argument in the parser, and
+   `std/http/stub.dovy` (`http.StubServer`); tests `build.rs` `dovy_test_makes_mocks_spies_and_stubs`
+   over `tests/doubles/`. Left: the same pass in the Dovy-written compiler (`compiler/src` only lists
+   the new prelude and std files), and the "Not yet" list of the status paragraph of 19.7. Relations to and from composite-key rows (`by` names an `@Embedded` field;
    `run/orm_composite_relations.dovy`; owned/@ManyToMany still refused). `@Filter` conditions checked against the migrations; `@On(phase = Phase.X)`
    (`run/events_phases.dovy`). Mappers are components of `wire` (`run/mappers_wire.dovy`). Left for the ORM: `groupBy` keys typed as `K`
    (tried 17 Dec: blocked on `fromValue<K>` inside a generic type's method, "expanded for each
@@ -5400,50 +5408,38 @@ Several trainings and several GPUs (23 Dec, the same branch; roadmap 5.4,
   several fibers would need a lock around every launch and a rule for whose
   `synchronize` is told a failure; it was not built. Tested by
   `run/gpu_two_devices`.
-- Opening. There are `openCuda`, `openRocm`, `openVulkan`, `openMetal` and
-  `best`, without arguments, and all take the first GPU: ordinal 0 for CUDA and
-  HIP, the first with a compute queue for Vulkan, the system's default for
-  Metal. Missing: a count or list of devices (`cuDeviceGetCount`,
-  `hipGetDeviceCount`, `MTLCopyAllDevices`; Vulkan already enumerates), opening
-  by index, and an identifier that lasts (`cuDeviceGetUuid`,
-  `vkGetPhysicalDeviceProperties2`, Metal's `registryID`). Until then a process
-  chooses with `CUDA_VISIBLE_DEVICES` or `HIP_VISIBLE_DEVICES`, so one process
-  cannot use two GPUs. Closing: a GPU's queue, context and compiled kernels last
-  as long as the process (`releaseMemory()` gives back only the pool), which a
-  program that opens a device for each of many trainings would feel.
+- Opening (31 Dec, branch `claude/ui-ai-finish-cee496`). `Device.all()`,
+  `list(backend)`, `openAt`, `openId`, `named`, and an index for each
+  `open...`; `best()` honours `DOVY_DEVICE`. A GPU's queue, context and
+  compiled kernels still last as long as the process (`releaseMemory()` gives
+  back only the pool), which a program that opens a device for each of many
+  trainings would feel.
 
-What a step of synchronized replicas needs, none of it built:
+Synchronized replicas (31 Dec, `std/ml/device/replicas.dovy`):
 
-1. Opening each GPU, as above.
-2. Copies between devices of a run of elements, for the first parameters and
-   for gradients: `cuMemcpyPeer`/`cuMemcpyDtoD` (HIP the same) where the
-   devices see each other, else through pinned memory of the host; on Metal,
-   memory of one device is not bindable on another, so through shared memory.
-   Today only `toList()` and `writeTo`, which wait and go through a list.
-3. Events between queues, so that a copy waits on the GPU for the kernels
-   before it and the next kernels for the copy (`cuEventRecord`,
-   `cuStreamWaitEvent`, `MTLSharedEvent`); today only `synchronize()`.
-4. The average of a gradient block over the devices, in place: with
-   `ParameterStore.grads` one block per model, it is one ring or tree over
-   one run of `f32`. Shares of a batch of unequal size need weights. NCCL and
-   RCCL where installed; the pieces it is made of (`addTo`, `scaledAdd`) exist.
-   Its order must be fixed, so that every replica gets the same bits.
-5. In `ml.device`: the place between `backward` and `step` where it goes.
-   `settleGradients` first (a parameter no `backward` reached counts as zeros
-   on every replica), then the average, then the limit on the norm, which is
-   computed inside `adamStep`/`sgdStep` and so sees the averaged gradients.
-   The blocks are `internal` and need an entry. Buffers that layers write
-   (running statistics) are averaged too or taken from one replica, and
-   dropout needs a seed for each replica.
-6. Fibers: a replica per fiber cannot hand its tensors to another, so the
-   exchange needs a shareable handle of a block (device, address, count,
-   event), or one fiber that queues the work of all devices, which `queued()`
-   makes cheap and which needs nothing new of the compiler.
-7. A replica that fails: the step fails on all, before any applies it.
-8. Optimizer state is the same everywhere: save one, and copy it on resuming.
+- One fiber drives all devices; the queues of the GPUs run at once. A step is:
+  each replica's `work` on its rows, `settleGradients`, the weighted average of
+  the gradient blocks (each device sums one span, in the order of the
+  replicas, then hands it to the others, so every replica gets the same bits),
+  the optimizers, then the average of the layers' running statistics.
+- A copy between devices waits for the source's queue (`synchronize`), then
+  goes by `cuMemcpyPeer` (`hipMemcpyDtoD`) or, where that is refused, through
+  the host. Events between queues (`cuStreamWaitEvent`, `MTLSharedEvent`)
+  would save that wait; not built, and not worth it before a measurement on
+  two real GPUs.
+- Blocked: NCCL and RCCL, and any timing, need a Linux machine with two CUDA
+  or ROCm GPUs. `DOVY_STANDIN_GPUS=2` on `tests/gpu/cuda/standin.c` checks
+  that no GPU is given another's memory; it says nothing of speed.
+
+Vendor kernels and `--device` (31 Dec): `device.load(path)`
+(`std/gpu/modules.dovy`); `dovy test --device` in both compilers. CUDA and
+ROCm files have only run on the stand-in, and a `.metallib` was only loaded: the
+Mac used has no Metal compiler (`xcodebuild -downloadComponent MetalToolchain`),
+with which the test makes one and launches it. On a Mac the stand-in for CUDA needs
+LLVM's `llc` on `PATH`, ROCm also `DOVY_LLD` (Homebrew's `lld`).
 
 `ml.cluster.DataParallel` (std/ml/cluster/trainer.dovy) has the same step
-between nodes on CPUs, with buffers averaged by rows, to follow for 4 and 5.
+between nodes on CPUs, with buffers averaged by rows: another way to look at the steps above.
 
 The stand-ins for CUDA and Metal take calls from any thread now, one at a
 time, as `run/gpu_two_devices` asks. The Metal one compiles on a Mac with
@@ -5566,8 +5562,8 @@ review, and two of its findings were withdrawn). State:
 
 ### Dovy-UI on types the compiler checks (31 Dec), lanes 6 and 7
 
-- Branches `lane6-modern-stream-ui`, then `lane7-ui` on top of it, neither
-  merged. `LANE6-README.md` and `LANE7-README.md` at the root hold the
+- Branches `lane6-modern-stream-ui`, then `lane7-ui` on top of it, both in
+  `main` through `speed-joined`. `LANE6-README.md` and `LANE7-README.md` at the root hold the
   figures, the API changes, the gaps left in the compiler and what is left.
   Lane 7 was ended by the owner with the suite `selfhost` half run: finish it
   before a merge.
@@ -5583,14 +5579,167 @@ review, and two of its findings were withdrawn). State:
   its own, which takes the lock twice; and a large value given back by a
   function that is not `@Inline`.
 
+### Counting less (31 Dec), branch `claude/rc-fast-path`
+
+- **Done:** `taken` (`crates/dovy_mir/src/taken.rs`, `compiler/src/mir/taken.dovy`):
+  `let first = task.input` and then `task.input = first.link` count nothing.
+  Plain `richards`: 75.3 to 67.4 billion instructions (10.6% fewer), 11.4 to
+  10.5 billion cycles, on a Mac. `cd`, `deltablue`, `havlak`, `inventory` and
+  `json` run the same number of instructions as before.
+- **Tried and not kept:** a shorter release sequence for the header of today
+  (3.7% of the cycles of plain `richards`); leaving out the test of whether a
+  list is shared (list literals need it: a program crashed).
+- **What counting still costs:** plain `richards` with no counting at all takes
+  6.3 billion cycles. The counts left are in reads that give an object back
+  (`return tasks[i]`), in loops over linked objects and in `append(p, works)`.
+
+### The joined speed work (31 Dec), `speed-joined`
+
+In `main`, with the task and lock work of `claude/project-thread-zihph5`. Lanes 1
+to 12 are in it; `SPEED-JOINED.md` has the figures, the suites and the failures
+that are open. A list is never null where it is read: whatever empties one must
+leave `empty_list()` (`emptyList()`), also after a runtime function that leaves
+null, as `dovy_rt_take_text` does.
+
 ### Numbers and vectors (31 Dec), branch `lane1-numbers`
 
-Not merged into `main`. `LANE1-README.md` on the branch has the figures, the
+In `main` through `speed-joined`. `LANE1-README.md` has the figures, the
 tests and what is left. `lower/nest.rs` and `lower/nest.dovy` prove the indices
-of short loops once, before the loop around them. `main` needs one fix of the
-branch in any case: `carry_plan` in `affine.rs` (`carryPlan` in `affine.dovy`)
+of short loops once, before the loop around them. The branch
+also repaired `carry_plan` in `affine.rs` (`carryPlan` in `affine.dovy`), which
 carried an element from turn to turn although the loop also wrote the list
-elsewhere, which gave wrong results.
+elsewhere and gave wrong results.
+
+### Tasks, channels, the scheduler and the web server (31 Dec), branch `lane11-tasks-web`
+
+In 0.5.7 through `speed-joined`. `LANE11-README.md` has
+what was joined (the runtime after 0.5.7, the web server, the scheduler part of
+the Dovy DB branch, builds at once with its test), the figures with C and Rust
+beside, the tests and what is left. One repair that `main` needs in any case:
+a program with other errors is still told what its tasks share through a field
+whose type is not written (`sharing::late`, `sharedLate`; it was why
+`shared_channel` lost two messages). Whoever takes the repair of small shared
+classes of one family (`8c36d7a`) needs the branch's version of `shortenLocks`
+in `compiler/src/mir/lockorder.dovy`: the first one did not compile. The `db/`
+changes of
+`after-057-dovy-db-one-row-writes` are left for lane 5.
+
+### Finishing 5.4 and 5.5 (31 December)
+
+Done, Dovy-AI: several GPUs in one program and replicas of a model on them;
+`device.load` for a vendor's kernels; `dovy test --device`; `sin` and `cos` on
+vector lanes and several results in `@Fused` functions.
+
+Dovy-UI is on the branch `claude/ui-finish-mac`, not merged here: it is
+`lane9-ui-finish` with a macOS window that goes in and out of full screen from
+the program, and the checks a Mac can run. `hand-check.sh notch` passes there
+on a MacBook with a notch (AppKit puts the full-screen window below the
+housing, so the safe area is 0), and `sim-check.sh` in the iOS Simulator.
+`lane7-ui` (the text shaper and the renderers rewritten) and `lane9-ui-finish`
+are in `main`.
+
+Blocked, with what each needs:
+
+| Row | Needs |
+|---|---|
+| 5.4 `gpu`: runs and measurements on CUDA and ROCm | a machine with an NVIDIA GPU, one with an AMD GPU |
+| 5.4 several GPUs: NCCL, RCCL, timings | a Linux machine with two GPUs |
+| 5.4 benchmark: accuracy and the largest batch on CUDA | the same NVIDIA machine |
+| 5.4 `.metallib` kernels launched | Xcode's Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`) |
+| 5.4 Hugging Face pipelines | a Python with PyTorch and `transformers`, and one small model |
+| 5.4 Jupyter's kept process | Windows, and Linux with musl |
+| 5.5 desktop: real keyboard and mouse, VoiceOver, a drag to another program | a person, or the Accessibility permission for the terminal |
+| 5.5 desktop and live reload on Windows, Vulkan memory | real Windows with MSVC; a real Vulkan GPU |
+| 5.5 mobile: signing, and runs on devices | an Apple developer account, an iPhone, an Android phone |
+
+Not blocked and not done: MLIR's `dovy.kernel` dialect, fusion without
+`@Fused`, linear algebra through MLIR; fusing a program's own chains of
+operations on a device; the per-backend packages, `[gpu] sources`, mixed
+precision for what the backward pass keeps, each variant compared with the
+portable result under `--device`; the benchmark's accuracy and largest batch on
+Metal; genta's text tasks; in Dovy-UI, shaping Indic, Khmer
+and Myanmar text, and scrolling while the program is busy.
+
+On a busy Mac two tests of `db/core` pass their limit of 60 seconds, with
+`main`'s compiler too: "intents that came and went leave nothing behind them"
+and "a transaction that is open, and a slot, still see the intents deleted
+after them" (`passing_test.dovy`; thousands of small transactions). They make
+`selfhost_test` fail there, at `core`; the rest of it passes with that project
+left out.
+
+The Done figure of 5.4 is 86%, the weighted average of the rows of its two
+tables: 74% for the first (weights of 100%), 98% for the bindings of data
+science libraries (another 100%). The several-GPUs row still has no weight.
+
+### Reference counts: results lent (31 December)
+
+- Done, both compilers: a function lends its result when nothing it runs
+  assigns a field on the way to what it gives, with variables of its own
+  and other work before (`lower/lending.rs`, `lower/lending.dovy`), and a
+  trait member called on `any Trait` does when every implementation does
+  (`lent_slot`): the tables hold the `$lent` versions and a caller that
+  keeps the result counts it. `run/lent_results`.
+- Measured in instructions (callgrind): `bench/apps/richards` 1,432 M to
+  1,101 M at size 100 (C 309 M, Rust 456 M), `mapreduce` 1,951 M to
+  1,546 M at size 300000; deltablue, havlak, inventory, interpreter, json,
+  graph, logs and cd unchanged.
+- Left in richards: the packets taken out of a field and put in another
+  (`let first = works ?? ...`, `works = first.link`), which the
+  count-removal pass of `taken.rs` is for; then the checks on list
+  elements, the overflow checks and the 10 instructions each call spends
+  on its frame and stack test.
+- To test a change of this kind in minutes: diff `dovy mir` of the
+  conformance programs under an unchanged compiler and the new one, run
+  only those that differ, without `--verify-mir` for those that import the
+  cluster or HTTP library (2 minutes each with it).
+
+### Dovy-UI checked on a Mac (31 December, branch `claude/ui-finish-mac`)
+
+`lane9-ui-finish` with a macOS window that goes in and out of full screen from
+the program (`AppWindow.setFullScreen`). In 0.5.7.
+
+- `ui/shell-macos/hand-check.sh notch` passes on a MacBook Pro. AppKit puts the
+  full-screen window under the housing (949 of 982 points), so the safe area is
+  0, not the housing's 32: the script now accepts both, and asks for no
+  permission when `notch` is its only part.
+- `ui/shell-ios/sim-check.sh` passes in the iOS Simulator (iOS 27). The CLI
+  needs `DOVY_RUNTIME_TARGETS=aarch64-apple-ios-sim` and rustup's cargo in
+  `DOVY_RUNTIME_CARGO`.
+- `RELEASE=1 ui/shell-ios/sim-check.sh` and, on an Android 15 emulator,
+  `apk.sh -a arm64-v8a -r` then `emulator-check.sh` pass, on Vulkan and on the
+  CPU. Three faults of release builds were repaired for that: a project built
+  with `--release --target T` went to `target/T/dev/release` and goes to
+  `target/T/release`, where the scripts look (both compilers); clang refused
+  the triple `aarch64-apple-ios-sim` (both compilers); the objects of a larger
+  program for iOS were combined with `ld.lld`, which does not read Mach-O (the
+  Rust compiler). `dovy build --release --target ios-arm64` links; nothing was
+  signed or put on an iPhone.
+- `ui/shell-macos/check.sh` passes, 49 of 49 on Metal and on the CPU.
+- `dovyc` has no iOS toolchain: it asks for a sysroot instead of finding
+  Xcode's SDK, and given one its link misses `dovy_rt_main_closed`.
+- For Android on a Mac, `ld.lld` must be on the PATH or in `DOVY_LLD`.
+- Motion while the program is busy (`ui/core/src/stage.dovy`, package `ui`;
+  `ui/metal/src/standin.dovy`): after each frame with a fling or a spinner in
+  it the macOS shell keeps a shareable copy (`Window.hold`), and lends it to a
+  second fiber around everything that may call the program
+  (`AppWindow.lent`). That fiber draws only when the program is 1.5 frames
+  late, on the same CAMetalLayer, with a `Gpu` and `Renderer` of its own opened
+  then; `Stage.rejoin` takes the drawing back and `Window.rejoined` moves the
+  list on, the queued momentum events paying for what was already shown.
+  Check: `DOVY_CHECK_ONLY=gliding` in `ui/shell-macos/check`. AppKit gives
+  events to the main thread only, so a scroll begun while the program is busy
+  cannot start. Next: value animations, then iOS (same layer, same renderer),
+  Windows and Linux.
+- An autorelease pool belongs to its thread. `Objc.pool` now runs on the
+  runtime's dedicated thread, one at a time, when the fiber is not the main
+  thread's own: the Metal tests, which open pools in parallel fibers, crashed
+  in `objc_autoreleasePoolPop` on every run before. `openWindow` pins its
+  fiber to the main thread, as the Windows shell does.
+- With the screen locked the system gives an accessibility client the
+  application in place of its windows: that part of `check.sh` is skipped then.
+- Left on a Mac: `hand-check.sh input voiceover drag`, which needs the
+  Accessibility permission and nobody touching the machine for a minute; and
+  `device.sh`, which needs an iPhone, a team and its profiles.
 
 ## Deploying dovy.cc
 

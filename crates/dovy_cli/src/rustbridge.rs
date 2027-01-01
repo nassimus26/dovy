@@ -1195,7 +1195,9 @@ pub fn with_uses(unit: &Unit, program: &dovy_mir::Program) -> Result<Option<Unit
     // The files are added again, in the same places: after the others.
     let link = again.c_libs.link.len();
     let count = again.files.len();
+    let held = crate::cachelock::bindings(&again.out_dir, again.files.iter().map(|f| f.text.as_str()));
     add_bindings(&mut again)?;
+    drop(held);
     let made: Vec<File> = again.files.split_off(count);
     again.file_scope.truncate(count.min(again.file_scope.len()));
     again.c_libs.link.truncate(link);

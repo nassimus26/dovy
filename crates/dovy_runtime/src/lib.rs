@@ -671,6 +671,81 @@ unsafe fn destroy(block: *mut u8) {
     }
 }
 
+/// How many drop functions the runtime calls one inside the other: each may
+/// have 48 levels of compiled ones inside, and a chain of objects of any
+/// length must not overflow the stack.
+const DROPS_INSIDE: usize = 4;
+
+/// Destroy a block whose only reference of any kind is given up and that has
+/// no `close()`: nothing can reach it any more, so its contents are released
+/// and its memory freed with no change to its count in between, as compiled
+/// code does for a field whose class it knows.
+///
+/// # Safety
+/// `block` is live, its count word was `c`, the caller's is its only
+/// reference, its type has a drop function or nothing to release and no
+/// `close()`; `list` as for `dovy_rt_release_into`.
+#[inline(always)]
+unsafe fn destroy_alone(block: *mut u8, c: u64, list: *mut cycles::Blocks) {
+    if EXITING.load(Ordering::Relaxed) && left_to_exit() {
+        return;
+    }
+    if c & ATOMIC != 0 {
+        // What the threads that gave up the other references wrote.
+        core::sync::atomic::fence(Ordering::Acquire);
+    }
+    let h = block.cast::<Header>();
+    // SAFETY: guaranteed by the caller; the current fiber's own list and
+    // flag, used by it alone.
+    unsafe {
+        let info = (*h).info;
+        let Some(drop) = (*info).drop else {
+            return free_alone(block);
+        };
+        if (*info).flags & SHALLOW != 0 {
+            // Its contents hold nothing that holds anything in turn: no
+            // work list is needed to keep the depth down.
+            drop(h, core::ptr::null_mut(), 0);
+            return free_alone(block);
+        }
+        if !list.is_null() {
+            // Part of the destruction under way. What it leaves on the list
+            // comes before what the caller releases next, as if it had
+            // waited there itself: the order stays.
+            if (*list).inside < DROPS_INSIDE {
+                (*list).inside += 1;
+                drop(h, list, 0);
+                (*list).inside -= 1;
+                free_alone(block);
+            } else {
+                (*h).count = c - 1 + WEAK_ONE;
+                (*list).push(block);
+            }
+            return;
+        }
+        let Some((work, busy, closing)) = fiber::dying().filter(|d| !*d.1) else {
+            // Inside a destruction that does not know of this release, or on
+            // a thread with no fibers: as a dying block that a weak
+            // reference keeps.
+            (*h).count = c - 1 + WEAK_ONE;
+            return destroy(block);
+        };
+        let from = (*work).len;
+        *busy = true;
+        drop(h, work, 0);
+        free_alone(block);
+        if (*work).len > from {
+            (*work).reverse_from(from);
+            while (*work).len > from
+                && let Some(b) = (*work).pop()
+            {
+                destroy_one(b, Some((work, busy, closing)));
+            }
+        }
+        *busy = false;
+    }
+}
+
 /// How many `close()` calls of dying objects run one inside the other: what
 /// dies in the body of the last waits until it returned, so that a chain
 /// whose every `close()` lets go of the next object does not overflow the
@@ -784,6 +859,9 @@ unsafe fn gave_one_up(h: *mut Header) -> bool {
             (*h).count = c - 1;
         } else if waits {
             (*h).count = (c - 1) | cycles::CANDIDATE;
+        } else if (*(*h).info).flags & CYCLIC == 0 {
+            // It is in no cycle: nobody has to look at it.
+            (*h).count = c - 1;
         } else {
             return false;
         }
@@ -933,11 +1011,21 @@ unsafe fn release(block: *mut u8, list: *mut cycles::Blocks) {
         // SAFETY: no reference to the block is left.
         return unsafe { free_alone(block) };
     }
+    // SAFETY: a block's type information, not null where it is read.
+    if c & (STRONG | WEAK) == 1 && unsafe { (*info).close.is_none() } && !record::on() {
+        // SAFETY: no other reference of any kind is left.
+        return unsafe { destroy_alone(block, c, list) };
+    }
     let last = if in_order(c, info) {
         record::step(record::GIVE_UP, block, || give_up(h, load(h)))
-    } else if atomic(c) {
+    } else if atomic(c) && c & (STRONG | WEAK) != 1 {
         give_up(h, c)
     } else {
+        if c & ATOMIC != 0 {
+            // The only reference of any kind, so no other thread reaches the
+            // block; what those that gave up the others wrote is seen here.
+            core::sync::atomic::fence(Ordering::Acquire);
+        }
         // SAFETY: guaranteed by the caller; only this thread uses the block.
         unsafe {
             (*h).count = c - 1;
@@ -1025,7 +1113,12 @@ unsafe fn weak_release(block: *mut u8) {
     if c & IMMORTAL != 0 {
         return;
     }
-    let gone = if atomic(c) {
+    let gone = if c & (STRONG | WEAK) == WEAK_ONE {
+        // The last reference of any kind: no other thread reaches the block,
+        // so it needs no change of its count.
+        core::sync::atomic::fence(Ordering::Acquire);
+        true
+    } else if atomic(c) {
         let old = count_of(h).fetch_sub(WEAK_ONE, Ordering::Release);
         let gone = old & (STRONG | WEAK) == WEAK_ONE;
         if gone {
@@ -3388,6 +3481,10 @@ pub unsafe extern "C" fn dovy_rt_str_find(s: *const Str, needle: *const Str, fro
 pub unsafe extern "C" fn dovy_rt_str_ascii_state(s: *const Str, which: i64) -> i64 {
     // SAFETY: guaranteed by the caller.
     let s = unsafe { &*s };
+    if !(0..16).contains(&which) {
+        // SAFETY: guaranteed by the caller.
+        return run_end(unsafe { s.bytes() }, which);
+    }
     // One pass, eight bytes at a time: every byte's top bit, and whether
     // a letter of the case to change is among them.
     let first = if which == 0 { b'a' } else { b'A' };
@@ -3410,6 +3507,50 @@ pub unsafe extern "C" fn dovy_rt_str_ascii_state(s: *const Str, which: i64) -> i
         2
     }
 }
+
+/// Where the run of bytes that `which` names ends: from 16 on, of those
+/// from 0x20 to 0x7E, from byte `which - 16` on; below zero, of those of an
+/// HTTP token, from byte `-1 - which` on.
+fn run_end(t: &[u8], which: i64) -> i64 {
+    if which < 0 {
+        let from = ((-1 - which) as usize).min(t.len());
+        return (from + t[from..].iter().position(|b| !TOKEN[*b as usize]).unwrap_or(t.len() - from)) as i64;
+    }
+    let from = ((which - 16) as usize).min(t.len());
+    let mut at = from;
+    let (words, _) = t[from..].as_chunks::<8>();
+    for w in words {
+        // The top bit of a byte below 0x20, or above 0x7E; what a byte
+        // borrows or carries reaches only those after it.
+        let w = u64::from_le_bytes(*w);
+        let other = (w.wrapping_sub(0x2020_2020_2020_2020) | w.wrapping_add(0x0101_0101_0101_0101) | w) & TOPS;
+        if other != 0 {
+            return at as i64 + i64::from(other.trailing_zeros() / 8);
+        }
+        at += 8;
+    }
+    while at < t.len() && (0x20..0x7F).contains(&t[at]) {
+        at += 1;
+    }
+    at as i64
+}
+
+/// The bytes of a token (RFC 9110, 5.6.2).
+static TOKEN: [bool; 256] = {
+    let mut is = [false; 256];
+    let mut b = 0;
+    while b < 128 {
+        is[b] = (b as u8).is_ascii_alphanumeric();
+        b += 1;
+    }
+    let marks = b"!#$%&'*+-.^_`|~";
+    let mut i = 0;
+    while i < marks.len() {
+        is[marks[i] as usize] = true;
+        i += 1;
+    }
+    is
+};
 
 /// The top bit of each byte of a word.
 const TOPS: u64 = 0x8080_8080_8080_8080;
@@ -3745,11 +3886,7 @@ mod trace {
         fn start_of(self, f: usize) -> usize {
             let at = HEADER + f * FUNCTION;
             let start = self.u64_at(at);
-            if start != 0 && self.u32_at(at + 36) != 0 {
-                (self.0 as usize + at).wrapping_add(start)
-            } else {
-                start
-            }
+            if start != 0 && self.u32_at(at + 36) != 0 { (self.0 as usize + at).wrapping_add(start) } else { start }
         }
 
         fn bytes(self, off: usize, len: usize) -> &'static [u8] {

@@ -264,7 +264,7 @@ extend FnLower {
         var out = acc
         if k == END_COLLECT {
             let slot = temp(MTy.Ptr)
-            assign(slot, Rvalue.Use(intOp(0, MTy.Ptr)))
+            assign(slot, Rvalue.Use(self.emptyList()))
             self.reserveOp(Operand.Addr(slot), ty(e), n)
             // Owned from here, so that a failing stage releases it.
             own(Val.Op(Operand.Copy(slot)), ty(e))
@@ -508,7 +508,7 @@ extend FnLower {
         var out = acc
         if k == END_COLLECT {
             let slot = temp(MTy.Ptr)
-            assign(slot, Rvalue.Use(intOp(0, MTy.Ptr)))
+            assign(slot, Rvalue.Use(self.emptyList()))
             self.reserveOp(Operand.Addr(slot), ty(e), n)
             own(Val.Op(Operand.Copy(slot)), ty(e))
             out = slot
