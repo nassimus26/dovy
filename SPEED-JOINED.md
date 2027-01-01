@@ -253,6 +253,8 @@ Linux x86-64, 4 cores, clang 18, rustc 1.101. Each row names the commit it ran o
 | `dovy_mir` unit tests | `2ce8342e` | `every_conformance` and the others right; `mutated_programs_never_break_the_front_end` found no fault but took 696 s, over its 600 s limit, with three suites beside it |
 | `dovy_hir` unit tests | `2ce8342e` | 22 right; `incremental_check_equals_a_check_from_scratch` **ended the compiler** at `known.rs:108` after 36 minutes. The input: `tests/conformance/run/contract_foreign.dovy` after its first random edit, ` "   }` in place of the `    }` that ends the `match` of `shown` (place 227, seed 7). Repaired by the release session in `d4acf1b4c` |
 | The same input, both compilers, with `d4acf1b4c` | `c5f6cff0` | right: four errors, the same from `dovy` and `dovyc`, from scratch and after the edit. New test `a_condition_over_a_call_is_not_left_to_callers` in `crates/dovy_hir/tests/incremental.rs`: fails at `known.rs:108` without the repair, passes with it |
+| `dovy_hir` unit tests, with the whole `incremental_check_equals_a_check_from_scratch` | `c5f6cff0` (holds `d4acf1b4c`) | right: 47 unit, 24 incremental (2299 s), `no_fail_edits` |
+| `selfhost_lsp`, alone | `c5f6cff0` | right, 25 passed: the failure on `2ce8342e` was the 2-second limit under load |
 | A method with a parameter without its type, under `@Transactional` | `c5f6cff0` | was: the Rust compiler ended at `derive.rs:242`, the Dovy compiler said the error twice. **Repaired in both** in `c5f6cff0`, test `errors/transactional_untyped`, the same output from both. Error programs and ten `transactional*` and `contract*` programs right after it |
 
 Findings that are not repaired here:
