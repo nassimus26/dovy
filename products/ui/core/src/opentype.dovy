@@ -238,8 +238,9 @@ internal class Layout(data: Bytes) {
             return true
         }
         if flag & 16 != 0 {
+            // Without the set it names, a lookup sees every mark.
             let sets = gdef + self.u16(gdef + 12)
-            return self.coverage(sets + self.u32(sets + 4 + filter * 4), it.glyph) >= 0
+            return gdef == 0 or self.coverage(sets + self.u32(sets + 4 + filter * 4), it.glyph) >= 0
         }
         let only = flag >> 8
         return only == 0 or gdef > 0 and self.classOf(gdef + self.u16(gdef + 10), it.glyph) == only
@@ -912,7 +913,7 @@ internal class Layout(data: Bytes) {
     }
 
     // Marks moved from their own pen to the glyph they sit on.
-    internal fun settle() {
+    internal fun settle(back: Bool) {
         for i in 0..<run.count {
             let it = run[i]
             if it.follows >= 0 {
@@ -923,7 +924,7 @@ internal class Layout(data: Bytes) {
             }
             it.dx += run[it.onto].dx
             for k in it.onto..<i {
-                it.dx -= run[k].advance
+                it.dx += if back then run[k + 1].advance else -run[k].advance
             }
         }
     }

@@ -10,6 +10,18 @@ Type), with the letters of a few words each, cut with hb-subset for the
 same tests. They are under the SIL Open Font License 1.1, whose text is in
 ../OFL.txt.
 
+NotoSansJavanese-words.ttf, NotoSerifBalinese-words.ttf,
+NotoSansSundanese-words.ttf, NotoSansCham-words.ttf,
+NotoSansTaiTham-words.ttf, NotoSansBatak-words.ttf,
+NotoSansKawi-words.ttf, NotoSerifMakasar-words.ttf and
+NotoSansHanifiRohingya-words.ttf are cut the same way from Noto Sans
+Javanese, Noto Serif Balinese, Noto Sans Sundanese, Noto Sans Cham, Noto
+Sans Tai Tham, Noto Sans Batak, Noto Serif Makasar and Noto Sans Hanifi
+Rohingya (Copyright 2022 The Noto Project Authors,
+https://github.com/notofonts) and Noto Sans Kawi (Copyright 2023 The Noto
+Project Authors, https://github.com/notofonts/kawi). They are under the SIL
+Open Font License 1.1 too.
+
 SplitLetter-words.ttf is one letter and one mark of Padauk 5.001 (Copyright
 (c) 2002-2022 SIL International, with Reserved Font Names "Padauk", "Namkio"
 and "Deemawso"), cut the same way and renamed, as those names are reserved.

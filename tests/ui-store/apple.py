@@ -67,9 +67,10 @@ elif name == "xcrun" and args[0] == "actool":
 elif name == "xcrun" and args[:3] == ["devicectl", "list", "devices"]:
     print("My iPhone   my-iphone.local   D0C2A7B1-3F5E-4A6B-9C8D-0123456789AB   available (paired)   iPhone 17")
 elif name == "xcrun" and "--console" in args:
-    print("dovy-ui-test: renderer metal, 40 frames, 41 beats")
-    print("dovy-ui-test: against the reference rasterizer: 12 pixels differ, by at most 1")
-    print(f"dovy-ui-test: {os.environ.get('VERDICT', 'passed')}")
+    # A phone's console ends its lines with a carriage return as well.
+    print("dovy-ui-test: renderer metal, 40 frames, 41 beats", end="\r\n")
+    print(f"dovy-ui-test: against the reference rasterizer: 12 pixels differ, by at most {os.environ.get('LEVELS', '1')}", end="\r\n")
+    print(f"dovy-ui-test: {os.environ.get('VERDICT', 'passed')}", end="\r\n")
 elif name == "dovy":
     # `dovy build --target ios-arm64 [--release]` in the project.
     kind = "release" if "--release" in args else "dev"

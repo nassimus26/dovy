@@ -578,35 +578,53 @@ fn table(
         names.extend_from_slice(s.as_bytes());
         (off, s.len())
     };
+    // The first table names every function, in order: a failure gives the
+    // runtime its function's number. Another part's table has only those
+    // whose code it holds and those inlined there.
+    let whole = list.is_some();
+    let by_symbol: HashMap<&str, usize> =
+        program.functions.iter().enumerate().map(|(i, f)| (f.symbol.as_str(), i)).collect();
+    let function_of = |symbol: &str| {
+        by_symbol.get(symbol).or_else(|| by_symbol.get(symbol.split('.').next().unwrap_or(symbol))).copied()
+    };
+    let mut listed = vec![whole; program.functions.len()];
+    for f in info.codes.iter().filter_map(|c| function_of(&c.symbol)) {
+        listed[f] = true;
+    }
+    for f in info.inlined.iter().filter_map(|i| i.function) {
+        listed[f] = true;
+    }
     // Glue the runtime calls has no name, so traces leave it out; a drop
     // function's tells the runtime which type it is of.
     let func_names: Vec<(usize, usize)> = program
         .functions
         .iter()
-        .map(|f| if f.abi == Abi::C && !f.name.starts_with("drop ") { (0, 0) } else { name(&f.name) })
+        .zip(&listed)
+        .map(
+            |(f, listed)| {
+                if !listed || f.abi == Abi::C && !f.name.starts_with("drop ") { (0, 0) } else { name(&f.name) }
+            },
+        )
         .collect();
     let file_names: Vec<(usize, usize)> = program.table_files().iter().map(|f| name(f)).collect();
-    let by_symbol: HashMap<&str, usize> =
-        program.functions.iter().enumerate().map(|(i, f)| (f.symbol.as_str(), i)).collect();
 
-    // One entry per MIR function, in order; then one without a name, for
+    // One entry per MIR function listed, in order; then one without a name, for
     // inlined functions the debug information does not name; then one per
     // other piece of code: a clone LLVM made (`f.constprop.0`, named as
     // `f`), or code with no MIR function (`dovy_entry`, whose name traces
     // leave out but whose inlined calls they show).
-    let n_mir = program.functions.len();
-    let nameless = n_mir;
-    let mut entries: Vec<((usize, usize), Option<&super::dwarf::Code>)> =
-        func_names.iter().map(|n| (*n, None)).collect();
+    let mut number = vec![0; program.functions.len()];
+    let mut entries: Vec<((usize, usize), Option<&super::dwarf::Code>)> = Vec::new();
+    for (f, name) in func_names.iter().enumerate().filter(|(f, _)| listed[*f]) {
+        number[f] = entries.len();
+        entries.push((*name, None));
+    }
+    let nameless = entries.len();
     entries.push(((0, 0), None));
     for c in &info.codes {
         match by_symbol.get(c.symbol.as_str()) {
-            Some(&f) if entries[f].1.is_none() => entries[f].1 = Some(c),
-            _ => {
-                let base = c.symbol.split('.').next().unwrap_or(&c.symbol);
-                let n = by_symbol.get(base).map_or((0, 0), |&f| func_names[f]);
-                entries.push((n, Some(c)));
-            }
+            Some(&f) if entries[number[f]].1.is_none() => entries[number[f]].1 = Some(c),
+            _ => entries.push((function_of(&c.symbol).map_or((0, 0), |f| func_names[f]), Some(c))),
         }
     }
     let n = entries.len();
@@ -614,11 +632,11 @@ fn table(
     let rows_off = files_off + file_names.len() * FILE;
     let total_rows: usize = entries.iter().filter_map(|e| e.1).map(|c| c.rows.len()).sum();
     let inlines_off = rows_off + total_rows * ROW;
-    let handlers_off = inlines_off + info.inlined.len() * INLINE;
-    // On ELF, in the place of the handlers: for each section of the code,
-    // which the linker keeps in one piece, its first and its last entry by
+    let names_off = inlines_off + info.inlined.len() * INLINE;
+    // On ELF, just before the table: for each section of the code, which
+    // the linker keeps in one piece, its first and its last piece of code by
     // address, from which the runtime knows where the code lies without
-    // reading every entry.
+    // reading the entries.
     let mut ends: Vec<(usize, usize, usize)> = Vec::new();
     if !darwin && !coff {
         for (i, c) in entries.iter().enumerate().filter_map(|(i, e)| Some((i, e.1?))) {
@@ -636,7 +654,6 @@ fn table(
             }
         }
     }
-    let names_off = handlers_off + ends.len() * 8;
 
     let mut out = String::new();
     if darwin {
@@ -646,22 +663,25 @@ fn table(
     } else {
         out += "\t.section\t.data.rel.ro.dovy_trace_table,\"aw\",@progbits\n";
     }
-    let sym = quoted(symbol, darwin);
-    let _ = writeln!(out, "\t.p2align\t3\n\t.globl\t{sym}\n{sym}:");
-    for v in [n, file_names.len(), files_off, rows_off, names_off, handlers_off, inlines_off, built] {
-        let _ = writeln!(out, "\t.long\t{v}");
-    }
     // On ELF an address is written as its distance from its entry, which
     // the entry's last word says: an absolute one is a relocation, for
     // which the loader writes to the page of every entry as the program
     // starts. A library's exported function may be another's by then, and
     // `dovy_entry` is found by its name: theirs stay absolute.
     let exported: std::collections::HashSet<usize> = program.exports.iter().map(|e| e.func.0 as usize).collect();
-    let near = |symbol: &str| {
-        let base = symbol.split('.').next().unwrap_or(symbol);
-        let f = by_symbol.get(symbol).or_else(|| by_symbol.get(base));
-        !darwin && !coff && f.is_some_and(|f| !exported.contains(f))
-    };
+    let near = |symbol: &str| !darwin && !coff && function_of(symbol).is_some_and(|f| !exported.contains(&f));
+    out += "\t.p2align\t3\n";
+    for c in ends.iter().flat_map(|(_, low, high)| [*low, *high]).filter_map(|i| entries[i].1) {
+        let near = near(&c.symbol);
+        let from = if near { "-." } else { "" };
+        let _ = writeln!(out, "\t.quad\t{}{from}", quoted(&c.symbol, darwin));
+        let _ = writeln!(out, "\t.long\t{}\n\t.long\t{}", c.size, usize::from(near));
+    }
+    let sym = quoted(symbol, darwin);
+    let _ = writeln!(out, "\t.globl\t{sym}\n{sym}:");
+    for v in [n, file_names.len(), files_off, rows_off, names_off, ends.len() * 2, inlines_off, built] {
+        let _ = writeln!(out, "\t.long\t{v}");
+    }
     let mut first_row = 0;
     for ((name_off, name_len), code) in &entries {
         match code {
@@ -694,11 +714,8 @@ fn table(
         }
     }
     for i in &info.inlined {
-        let function = i.function.unwrap_or(nameless);
+        let function = i.function.map_or(nameless, |f| number[f]);
         let _ = writeln!(out, "\t.long\t{function}\n\t.long\t{}\n\t.long\t{}\n\t.long\t{}", i.file, i.line, i.parent);
-    }
-    for (_, low, high) in &ends {
-        let _ = writeln!(out, "\t.long\t{low}\n\t.long\t{high}");
     }
     if !names.is_empty() {
         out += "\t.ascii\t\"";
