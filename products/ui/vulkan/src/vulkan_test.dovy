@@ -351,6 +351,17 @@ test "the pipeline cache is kept on disk, and a damaged one never stops the rend
     gpu.close()
 }
 
+test "a cache is as long as the driver says, and never shorter than its header" {
+    let data = Raw(64).u32At(0, 32)
+    assert(cacheLength(data, 64, 50) == 50)
+    assert(cacheLength(data, 32, 20) == 32)
+    // No room for a header was asked for, or more is said than asked.
+    assert(cacheLength(data, 20, 20) == 20)
+    assert(cacheLength(data, 2, 2) == 2)
+    assert(cacheLength(data, 64, 90) == 64)
+    data.release()
+}
+
 test "a file replaced while others read it is never found empty or in part" {
     let path = "${pipelineCacheDir()}/replaced-${__monotonicNanos()}.bin"
     let _ = fs.createDir(pipelineCacheDir(), parents = true)
