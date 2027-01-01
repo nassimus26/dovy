@@ -114,13 +114,22 @@ fun git(args: List<String>, what: String): Result<String, String> {
 internal fun cacheRepo(url: String, cache: String): Result<String, String> {
     let dir = joinPath(joinPath(cache, "git"), hexDigest(url.bytes()).__slice(0, 24))
     if not isFile(joinPath(dir, "HEAD")) {
-        match fs.createDir(dir, parents = true) {
-            Err(e) -> return Err("cannot create the cache: ${e.message}")
-            else -> {}
-        }
-        git(["init", "--bare", "-q", dir], "cannot create the cache")?
+        cacheLocked { cacheRepoMade(dir) }?
     }
     return Ok(dir)
+}
+
+fun cacheRepoMade(dir: String): Result<Unit, String> {
+    // Another `dovy` may have made it during the wait.
+    if isFile(joinPath(dir, "HEAD")) {
+        return Ok(Unit)
+    }
+    match fs.createDir(dir, parents = true) {
+        Err(e) -> return Err("cannot create the cache: ${e.message}")
+        else -> {}
+    }
+    git(["init", "--bare", "-q", dir], "cannot create the cache")?
+    return Ok(Unit)
 }
 
 // A reference a repository advertises, with the commit it ends at
@@ -171,7 +180,12 @@ fun isFullHash(s: String): Bool {
 
 // Fetch the commit `refname` names (a tag or branch ref, or a commit
 // hash), without history, into the cache; the commit's hash (`fetch`).
-internal fun gitFetch(url: String, refname: String, cache: String): Result<String, String> {
+// Git refuses a second fetch into a repository while one runs, so commands
+// run at once, in several projects, take turns.
+internal fun gitFetch(url: String, refname: String, cache: String): Result<String, String> =
+    cacheLocked { gitFetchHeld(url, refname, cache) }
+
+fun gitFetchHeld(url: String, refname: String, cache: String): Result<String, String> {
     let gitDir = "--git-dir=${cacheRepo(url, cache)?}"
     let hash = isFullHash(refname)
     if hash {
@@ -202,7 +216,10 @@ internal fun cachedRef(url: String, refname: String, cache: String): String? {
 
 // The full hash of the commit an abbreviated hash names, fetching the
 // repository's branches and tags with their history (`resolve_prefix`).
-internal fun resolvePrefix(url: String, prefix: String, cache: String): Result<String, String> {
+internal fun resolvePrefix(url: String, prefix: String, cache: String): Result<String, String> =
+    cacheLocked { resolvePrefixHeld(url, prefix, cache) }
+
+fun resolvePrefixHeld(url: String, prefix: String, cache: String): Result<String, String> {
     let gitDir = "--git-dir=${cacheRepo(url, cache)?}"
     git([gitDir, "fetch", "-q", url, "+refs/tags/*:refs/tags/*", "+refs/heads/*:refs/remotes/origin/*"], "cannot fetch from $url")?
     let out = os.run("git", [gitDir, "rev-parse", "--verify", "-q", "$prefix^{commit}"]).ok()
@@ -256,7 +273,10 @@ internal fun unpackInto(url: String, commit: String, dir: String, cache: String,
 // The files under `dir` (`""` for all) of `commit`, which must have been
 // fetched from `url`, in path order; null when it has no directory `dir`
 // (`files_if_any`).
-internal fun filesIfAny(url: String, commit: String, dir: String, cache: String): Result<List<PkgFile>?, String> {
+internal fun filesIfAny(url: String, commit: String, dir: String, cache: String): Result<List<PkgFile>?, String> =
+    cacheLocked { filesIfAnyHeld(url, commit, dir, cache) }
+
+fun filesIfAnyHeld(url: String, commit: String, dir: String, cache: String): Result<List<PkgFile>?, String> {
     let tmp = scratchDir(cache, "$url $commit $dir")?
     let got = unpackInto(url, commit, dir, cache, tmp)
     let files = match got {
@@ -274,7 +294,10 @@ internal fun filesIfAny(url: String, commit: String, dir: String, cache: String)
 // The source of `commit` of `url` (its directory `dir`) kept in the
 // cache under its checksum, which must be `expect` when given: the
 // checksum and the directory (the second half of `materialize`).
-internal fun extractCommit(url: String, commit: String, dir: String, cache: String, expect: String?): Result<(String, String), String> {
+internal fun extractCommit(url: String, commit: String, dir: String, cache: String, expect: String?): Result<(String, String), String> =
+    cacheLocked { extractCommitHeld(url, commit, dir, cache, expect) }
+
+fun extractCommitHeld(url: String, commit: String, dir: String, cache: String, expect: String?): Result<(String, String), String> {
     let tmp = scratchDir(cache, "$url $commit")?
     match unpackInto(url, commit, dir, cache, tmp) {
         Ok(true) -> {}
