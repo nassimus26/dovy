@@ -106,55 +106,74 @@ What the table says:
 
 ## 2. What was done
 
-Five steps, each in both compilers, in this order on the branch:
+Each in both compilers, in this order on the branch:
 
-1. **Joined `compilers-after-057`** (`a4c3b5f`, not this lane's work): lists that one variable, field or `inout` parameter alone has skip the shared test and the empty-list test; a short function that calls itself has the call written in place once. It was not in `speed-joined`.
-2. **Drop functions destroy in place** (`5ef5789`). A drop function that holds the only reference to a list, or to an element whose class is known exactly, releases the elements by a direct call and frees the block, where it called the runtime, which put the block on a work list (about 300 instructions an object on that way). Only where the compiler's marks say what letting go runs, so the checks of effects (a `close()` that parks under a lock) answer as before; a value a `with` set is left to the runtime. Test `lists_dropped_in_place`.
-3. **A list lent as it is stays its variable's alone** (`1bc247d`). Giving a list, not `inout`, to a function used to end "one variable alone has it" for the whole function. It now stays when the function keeps nothing of the list, changes nothing others see, and the other arguments change nothing either. A function that calls itself can be such a function. Test `lists_lent`, which also has the cases that must keep each holder's own list (kept by the function, changed while lent, changed by another argument).
-4. **The first block of a list comes from the pool** (`c1a61ef`). The first `add` to a list with no block, or to the shared empty one, called `dovy_rt_list_reserve`. Release builds take the block from the thread's pool in a helper written into the program (`dovy.list.grow`), out of line.
-5. **Joined `speed-joined`** at `1f4f095a` (`ccce154`), no conflict.
+1. **Joined `compilers-after-057`** (`a4c3b5f`, not this lane's work): lists that one variable, field or `inout` parameter alone has skip the shared test and the empty-list test. It was not in `speed-joined`.
+2. **Drop functions destroy in place** (`5ef5789`). A drop function that holds the only reference to a list, or to an element whose class is known exactly, releases the elements by a direct call and frees the block, where it called the runtime, which put the block on a work list. Only where the compiler's marks say what letting go runs; a value a `with` set is left to the runtime. Test `lists_dropped_in_place`.
+3. **A list lent as it is stays its variable's alone** (`1bc247d`). Test `lists_lent`.
+4. **The first block of a list comes from the pool** (`c1a61ef`), in a helper written into the program (`dovy.list.grow`), out of line.
+5. **Joined `speed-joined`** at `1f4f095a` (`ccce154`), and again at `9f8d6a0d` (`df72c79d`), which brings the other account's work on counting (an object taken out of a field, results lent by functions).
+6. **A list of lists that one field alone has is changed where it is** (`f74c6456`). `rows[w].add(v)` and `rows[w][i] = v` made the list of the rows unique before each change, a call of the runtime. Where nothing but the field refers to that list, the test is left out; the row itself is tested as before, so a row read out of the list is its reader's own. Test `rows_alone`.
+7. **A value that holds lists, lent to a function that only reads it, keeps them its alone** (`0c2cdb9f`). Giving a value to a parameter counted as a copy, which ended "alone" for every list of its type and of the values in it: in cd one call `collide(map, ...)` did that to the lists of the whole tree. A parameter is never changed and what the function does with it is looked at in its own body, so the value is only lent; the call is refused where another argument or the receiver changes the variable, or a lambda takes it. Test `values_lent`.
+
+Also on the branch, for the 0.5.7 release (see the top): the stack probe of development builds for Windows (`cb768afb`, `d3edf95f`) and the two GPU tests (`8cd91789`).
 
 ## 3. Before and after
 
-Millions of instructions (callgrind), sizes of `lane10/sizes.txt`. "Start" is `b2f15321f`; "after step 1" is the join alone; "now" is step 4; after the join of step 5 the seven programs counted again (richards plain, deltablue, havlak, cd, both binary-trees, json) are unchanged.
+Millions of instructions (callgrind), sizes of `lane10/sizes.txt`. "Start" is `b2f15321f`; "now" is `0c2cdb9f`.
 
-| Program | C | Start | After step 1 | Now | Now / start | Now / C |
-|---|---|---|---|---|---|---|
-| richards | 754 | 2,886 | 1,842 | 1,842 | 0.64 | 2.44 |
-| richards, plain | 754 | 3,579 | 3,579 | 3,579 | 1.00 | 4.75 |
-| deltablue | 405 | 1,116 | 917 | 913 | 0.82 | 2.26 |
-| havlak | 513 | 916 | 870 | 796 | 0.87 | 1.55 |
-| cd | 737 | 1,250 | 1,248 | 1,245 | 1.00 | 1.69 |
-| binary-trees | 265 | 561 | 482 | 407 | 0.73 | 1.54 |
-| binary-trees, plain | 265 | 655 | 633 | 633 | 0.97 | 2.39 |
-| list | 67 | 92 | 79 | 79 | 0.86 | 1.18 |
-| graph | 96 | 167 | 122 | 121 | 0.72 | 1.26 |
-| json | 122 | 230 | 230 | 224 | 0.97 | 1.84 |
-| regex | 474 | 98 | 99 | 96 | 0.98 | 0.20 |
+| Program | C | Start | Now | Now / start | Now / C |
+|---|---|---|---|---|---|
+| richards | 754 | 2,886 | 1,742 | 0.60 | 2.31 |
+| richards, plain | 754 | 3,579 | 2,310 | 0.65 | 3.06 |
+| deltablue | 405 | 1,116 | 896 | 0.80 | 2.22 |
+| havlak | 513 | 916 | 684 | 0.75 | 1.33 |
+| cd | 737 | 1,250 | 1,102 | 0.88 | 1.50 |
+| binary-trees | 265 | 561 | 399 | 0.71 | 1.50 |
+| binary-trees, plain | 265 | 655 | 630 | 0.96 | 2.38 |
+| list | 67 | 92 | 79 | 0.86 | 1.18 |
+| graph | 96 | 167 | 121 | 0.72 | 1.25 |
+| json | 122 | 230 | 217 | 0.94 | 1.79 |
+| hashmap | 13 | 36 | 32 | 0.91 | 2.59 |
+| knucleotide | 28 | 103 | 91 | 0.88 | 3.23 |
+| map | 326 | 186 | 171 | 0.92 | 0.52 |
+| regex | 474 | 98 | 92 | 0.94 | 0.19 |
 
-What this lane's own three changes give, against step 1: havlak 0.915, binary-trees 0.845, json 0.974, regex 0.968, deltablue 0.995, cd 0.998, graph 0.996.
+**Whose work is what.** The joins bring much of this. Counted one step at a time:
 
-**No program is slower.** All 45 programs of `lane10/sizes.txt` were counted before and after. Two move by more than 1% without a cause in the code: `parcels` and `set`. The same `parcels` binary gives 1,105 to 1,237 million from one run to the next (it hashes addresses), so its figures say nothing at this scale and it is left out of the table; `set` moved by +3.9%, +1.1% and -1.5% in three counts of builds that differ in nothing it runs.
+| Step | Program | Before | After | |
+|---|---|---|---|---|
+| join of step 1 | richards | 2,886 | 1,842 | -36% |
+| join of step 1 | deltablue, graph | 1,116, 167 | 917, 122 | -18%, -27% |
+| this lane, steps 2 to 4 | binary-trees | 482 | 407 | -15.5% |
+| this lane, steps 2 to 4 | havlak | 870 | 796 | -8.5% |
+| this lane, steps 2 to 4 | json, regex | 230, 99 | 224, 96 | -2.6%, -3.2% |
+| this lane, step 6 | havlak | 796 | 780 | -2.0% |
+| second join of step 5 | richards, plain | 3,579 | 2,310 | -35% |
+| second join of step 5 | havlak | 780 | 684 | -12% |
+| this lane, step 7 | cd | 1,197 | 1,102 | -7.9% |
 
-**Times.** At the start, median of 7 runs, Dovy / C in ms: binary-trees 321 / 274, graph 466 / 410, parcels 722 / 376, richards 1,189 / 636, deltablue 513 / 469, havlak 412 / 303, cd 489 / 399 (a build overlapped the end of that run). **Not measured again after the changes:** the machine ran the test suites until the end of the session, and times taken beside them say nothing. The after-figures above are instructions only.
+**No program is slower.** All 45 programs of `lane10/sizes.txt` were counted at the start and now: 25 are more than 1% faster, none is more than 1% slower. `parcels` is left out of the tables: the same binary gives 1,098 to 1,237 million from one run to the next (it hashes addresses), and once 1,529 while the machine was full.
+
+**Times.** At the start, median of 7 runs, Dovy / C in ms: binary-trees 321 / 274, graph 466 / 410, parcels 722 / 376, richards 1,189 / 636, deltablue 513 / 469, havlak 412 / 303, cd 489 / 399. **Not measured again:** the machine ran test suites until the end of the session, and times taken beside them say nothing. The after-figures are instructions only.
 
 ## 4. What was tested, and what was not
 
-On this branch at `04ed2b0` (all five steps):
+On the branch at `df72c79d` (steps 1 to 6, with the second join):
 
-- `selfhost_lower` 4 of 4 and `selfhost_llvm` 3 of 3: the compiler in Dovy lowers and writes the same LLVM IR as the Rust one, the new helper included.
-- Release-build conformance, with `DOVY_CONFORMANCE=required`: shards 0 to 19 of 24 passed. **Shards 20 to 23 did not run**: the session was cut.
-- Development-build conformance, 24 of 24 shards with the leak check, on steps 1 to 3, **before** step 5. Not run again after the join.
-- `lists_dropped_in_place` and `lists_lent`: same output from the compiler of the start and the new one, development and release builds, `DOVY_CHECK_LEAKS=1`, no leak.
-- The MIR of both compilers compared on `lists_alone`, `fields_alone`, `inout_list_grown`, `raft_large_entries`, `close_inside_close`, the two new programs and binary-trees: the same.
-- **Not run:** the memory proof (`cargo test --release -p dovy_mir --lib every_conformance`); `mixed_builds_run_as_specified`; the times.
+- Development-build conformance: 24 of 24 shards, with the leak check.
+- The memory proof (`cargo test --release -p dovy_mir --lib every_conformance`): passes.
+- Release-build conformance: shards 0 to 6 of 24 passed, then I stopped the run to free the machine for the release's clock hang. On the branch before the second join (`04ed2b0`), shards 0 to 19 had passed.
 
-On `release-0.5.7` at `2ce8342ea`, which holds this branch, asked for by the merge session:
+On the branch at `0c2cdb9f` (step 7 added):
 
-- Leak check, development and release builds, on `field_taken`, `lent_results`, `lists_lent`, `lists_dropped_in_place`: exit 0, expected output, no leak.
-- `release_builds_run_as_specified`, parts 0 to 29 of 60: see the top of this file.
+- `selfhost_lower` 4 of 4 and `selfhost_llvm` 3 of 3: the compiler in Dovy writes the same MIR and LLVM IR as the Rust one.
+- The MIR of both compilers compared on `values_lent`, `rows_alone`, `lists_lent`, `lists_alone`, `fields_alone`, cd and havlak: the same.
+- Step 6: the 84 conformance programs with lists of lists; step 7: the 275 with values that hold lists. Each in development and release builds with `DOVY_CHECK_LEAKS=1`: same output as expected and no leak (three `script_*` programs need `dovy` on the path and differ the same way with the compiler before the change).
+- **Running when this was written, results not known:** development conformance, the memory proof, release conformance and `mixed_builds_run_as_specified`, all 24 shards each, on `0c2cdb9f`. Until they end, step 7 has passed no full conformance run.
+- **Not run:** the times.
 
-A fault found and fixed on the way: with step 2 the compiler in Dovy refused `openapi_import` and `raft_large_entries` ("holds the lock ... may park"), because the in-place release named the drop function of a value that a `with` holds, which the marks leave out on purpose. Step 2 now takes the in-place way only where a mark exists, and both compilers ask the marks.
+A fault found and fixed on the way: with step 2 the compiler in Dovy refused `openapi_import` and `raft_large_entries` ("holds the lock ... may park"), because the in-place release named the drop function of a value that a `with` holds, which the marks leave out on purpose. Step 2 takes the in-place way only where a mark exists.
 
 ## 5. Tried, does not pay
 
@@ -166,10 +185,21 @@ A fault found and fixed on the way: with step 2 the compiler in Dovy refused `op
 
 ## 6. What is left, and where Dovy does more than C
 
-- **Lists of lists** (`rows[w].add(v)`): havlak 4.7%, cd 4.2% (the program built as if no list were shared). The outer list is made unique (`reserve(.., 0)` in `lower/element.rs`) and the inner `add` tests again; the "alone" rules cover only lists of numbers. Needs: fields whose rows never leave the outer list, and the alone forms for the row. The next step for this lane.
-- **Counting of holders** is what C does not do at all. Built with no counting and no freeing (an upper bound, and it misses some forms): plain richards 11.5%, havlak 13.7%, json 10.6%, deltablue 6.5%. In plain richards a store of a reference costs 7 to 8 instructions for the new holder and 9 to 12 for the old one.
-- **Plain binary-trees**, 2.39 times C: making a node is 12 instructions from the pool plus 5 to fill it, taking it apart 39 (`drop$$Node`), against about 40 for C's `malloc` and `free` together. The rest is in `check` and `make` (stack test, overflow tests, the test of a failed call): lane 12.
-- **richards** (best form), 2.44 times C: nothing of objects is left in it; index and overflow checks, lane 12.
+Measured on `0c2cdb9f` by building with no counting and no freeing (an upper bound: it also leaves out the freeing that C does), and with no shared-list test:
+
+| Program | Counting and freeing | Shared-list tests |
+|---|---|---|
+| binary-trees, plain | 37% | 0 |
+| havlak | 16% | 2.9% |
+| richards, plain | 11% | 1.0% |
+| json | 9% | 3.1% |
+| deltablue | 7% | 0.7% |
+| cd | 2.6% | under 5.3% (before step 7) |
+
+- **Plain richards, 3.06 times C.** The walk `last = last.link` in `append` no longer counts (the other account's work). What is left in `append` is 160 of its 245 million instructions, a fixed cost each call: the old link of the packet let go, the packet counted for the link that takes it, and the result counted for the caller, which puts it into the field the argument came from. Removing it needs "the result is one of the parameters" to reach the caller. Not started: it is next to the other account's work on lent results, and should be agreed with it first.
+- **havlak, 1.33 times C.** About 7% is counting in `findLoops`: each `for v in back[w]` and `for other in others[pool[at]]` holds its row while it runs. The second must: the loop changes `others[w]`, which may be the same row. The first could be lent (nothing in the loop reaches `back`). The rest of the 16% is freeing, which C does too: `pool::dealloc` and `dovy_rt_free_dead` are 5% of the program.
+- **Rows themselves** (`rows[w].add(v)`): the row is still tested for a second holder, rightly, because a row can be read out. Leaving it out needs "no row of this field is ever held elsewhere".
+- **Plain binary-trees, 2.38 times C:** making a node is 12 instructions from the pool plus 5 to fill it, taking it apart 39 (`drop$$Node`), against about 40 for C's `malloc` and `free` together. The rest is in `check` and `make` (stack test, overflow tests, the test of a failed call): lane 12.
 - **A list freed** costs 63 instructions (`dovy_rt_free_dead` 14, `pool::dealloc` 49, which looks the size class up by address).
 
 ## Tools
