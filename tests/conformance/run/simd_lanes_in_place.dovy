@@ -7,7 +7,7 @@
 // elements it had (27.5, 14.5).
 
 fun clampAll(xs: inout List<f32>, lo: f32, hi: f32) {
-    for (i, v) in xs.lanes(Simd<f32, 8>.splat(0.0)).indexed() {
+    for (i, v) in xs.lanes(Simd<f32, 4>.splat(0.0)).indexed() {
         xs.storePartial(i, v.max(Simd.splat(lo)).min(Simd.splat(hi)))
     }
 }
