@@ -951,7 +951,8 @@ fn completion_fits_the_place() {
     };
     // Packages, then a package's declarations.
     let l = labels(&mut c, &doc, pos(0, 7));
-    has(&l, &["math", "time", "fs"]);
+    has(&l, &["dovy.math", "dovy.time", "dovy.fs", "dovy.format.json", "dovy.caching"]);
+    assert!(!l.iter().any(|x| x == "math" || x == "dovy.cache"), "{l:?}");
     let l = labels(&mut c, &doc, pos(0, 13));
     has(&l, &["BigInt", "Decimal"]);
     // The arms a `match` is missing.
@@ -993,6 +994,76 @@ fun moved(s: Span): Span requires s.low < 9 ensures result. {
     return s
 }
 "#;
+
+/// A project with a package of its own, one of another publisher (`foo`) and
+/// one named as a package of Dovy's (`kv`).
+fn with_packages(own: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let write = |file: &str, text: &str| {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    for dep in ["foo", "kv"] {
+        write(&format!("{dep}/dovy.toml"), &format!("[package]\nname = \"{dep}\"\nversion = \"0.1.0\"\n"));
+        write(&format!("{dep}/src/lib.dovy"), &format!("pub fun {dep}Answer(): Int = 42\n"));
+    }
+    write(
+        "app/dovy.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nfoo = { path = \"../foo\" }\nkv = { path = \"../kv\" }\n",
+    );
+    write(&format!("app/src/{own}/it.dovy"), "pub fun mine(): Int = 1\n");
+    write("app/src/main.dovy", ROOTED);
+    let app = root.join("app");
+    (dir, app)
+}
+
+const ROOTED: &str = "import math.{PI}\nimport dovy.math.{PI}\nimport dovy.format.json\nimport dovy.kv.kvAnswer\nimport json.encode\n\nfun main() {}\n";
+
+#[test]
+fn imports_are_proposed_under_the_root() {
+    for own in ["orders", "fs", "dovy"] {
+        let (_dir, root) = with_packages(own);
+        let doc = uri(&root.join("src/main.dovy"));
+        let mut c = Client::start(&root);
+        initialize(&mut c, &root);
+        c.notify(
+            "textDocument/didOpen",
+            json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": ROOTED } }),
+        );
+        c.diagnostics(&doc);
+        let l = labels(&mut c, &doc, pos(0, 7));
+        let count = |n: &str| l.iter().filter(|x| *x == n).count();
+        assert_eq!((count(own), count("foo"), count("dovy.foo"), count(&format!("dovy.{own}"))), (1, 1, 0, 0), "{l:?}");
+        if own == "dovy" {
+            // A project's own `dovy` comes first: there is no root.
+            assert_eq!(
+                (count("json"), count("kv"), count("dovy.kv"), count("dovy.format.json")),
+                (1, 1, 0, 0),
+                "{l:?}"
+            );
+            continue;
+        }
+        assert_eq!((count("dovy.format.json"), count("json"), count("dovy.kv"), count("kv")), (1, 0, 1, 0), "{l:?}");
+        // After `dovy.`, the packages and the groups, each once.
+        let l = labels(&mut c, &doc, pos(1, 12));
+        let count = |n: &str| l.iter().filter(|x| *x == n).count();
+        assert_eq!(
+            (count("format"), count("math"), count("kv"), count("foo"), count("orders")),
+            (1, 1, 1, 0, 0),
+            "{l:?}"
+        );
+        // After a group, its packages; after a package, its declarations, by
+        // either name.
+        let l = labels(&mut c, &doc, pos(2, 19));
+        assert!(l.iter().any(|x| x == "json") && l.iter().any(|x| x == "yaml"), "{l:?}");
+        assert!(labels(&mut c, &doc, pos(3, 15)).iter().any(|x| x == "kvAnswer"));
+        assert!(labels(&mut c, &doc, pos(4, 12)).iter().any(|x| x == "encode"));
+        assert!(labels(&mut c, &doc, pos(0, 13)).iter().any(|x| x == "PI"));
+        assert!(labels(&mut c, &doc, pos(1, 18)).iter().any(|x| x == "PI"));
+    }
+}
 
 #[test]
 fn completion_in_a_condition() {

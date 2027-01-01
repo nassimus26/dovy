@@ -15,7 +15,9 @@
 // with `spec`, `docs` and `tests/porting` beside it. The tracer is
 // `py_profile.py`, the same file as the one of src/compiler-rs/dovy_cli/src.
 
+import driver.stdModuleNames
 import fs
+import hir.officialImport
 import json
 import json.JsonValue
 import os
@@ -25,7 +27,7 @@ const PY_PROFILER: String = embed("py_profile.py")
 
 // The kit's own index, which tells a model how to use the rest.
 const PYTHON_README: String =
-    "# Dovy porting kit: Python\n\nWritten by `dovy migrate kit --from python` for `dovy` {version}. It teaches a model to translate Python into Dovy that behaves the same (spec 16.1).\n\nRead in this order:\n\n1. `docs/05-dovy-for-python-developers.md`: the language from a Python developer's side, and the forms whose results differ.\n2. `spec/16-migration.md`: the pipeline, the compatibility table (16.4), the construct mapping (16.5) and the library mappings, with PyTorch to `ml` (16.6). Follow these tables; a translation that departs from them must say why.\n3. `compat/`: the source of `compat.py` (`import compat.py`), which keeps Python's behaviour where Dovy's own forms differ.\n4. `pairs/`: each `x.py` beside its translation `x.dovy`. Both print the same; the Dovy test suite checks it on every release.\n5. `SPEC.md` and `spec/`: the full specification, with the grammar in chapter 22.\n\nRules for a translation:\n\n- Translate one unit at a time, in dependency order, and give a source map from each Dovy line to the Python lines it comes from.\n- Keep Python's behaviour: use a `compat.py` form wherever Dovy's own form could give a different result, and a native form only where the operands make the two agree.\n- Type every function's parameters and results; use `dyn` only for values whose type changes at run time.\n"
+    "# Dovy porting kit: Python\n\nWritten by `dovy migrate kit --from python` for `dovy` {version}. It teaches a model to translate Python into Dovy that behaves the same (spec 16.1).\n\nRead in this order:\n\n1. `docs/05-dovy-for-python-developers.md`: the language from a Python developer's side, and the forms whose results differ.\n2. `spec/16-migration.md`: the pipeline, the compatibility table (16.4), the construct mapping (16.5) and the library mappings, with PyTorch to `ml` (16.6). Follow these tables; a translation that departs from them must say why.\n3. `compat/`: the source of `compat.py` (`import dovy.compat.py`), which keeps Python's behaviour where Dovy's own forms differ.\n4. `pairs/`: each `x.py` beside its translation `x.dovy`. Both print the same; the Dovy test suite checks it on every release.\n5. `SPEC.md` and `spec/`: the full specification, with the grammar in chapter 22.\n\nRules for a translation:\n\n- Translate one unit at a time, in dependency order, and give a source map from each Dovy line to the Python lines it comes from.\n- Keep Python's behaviour: use a `compat.py` form wherever Dovy's own form could give a different result, and a native form only where the operands make the two agree.\n- Type every function's parameters and results; use `dyn` only for values whose type changes at run time.\n"
 
 // `dovyc migrate ARGS`: the exit status.
 internal fun migrateCommand(args: List<String>): Int {
@@ -139,8 +141,7 @@ internal fun kitFiles(language: String): Result<List<(String, String)>, String> 
     }
     let request = buildRequest(["build", "."])?
     let std = request.std
-    let home = migrateParent(if std.endsWith("/") or std.endsWith("\\") then std.__slice(0, std.byteCount - 1) else std)
-    let base = if home == "" then "." else home
+    let base = kitHome(std)
     var files: List<(String, String)> = [("README.md", PYTHON_README.replace("{version}", VERSION))]
     // The specification, the guide, the compatibility library, the pairs:
     // where each is read, and where the kit holds it.
@@ -164,6 +165,18 @@ internal fun kitFiles(language: String): Result<List<(String, String)>, String> 
         files.add((w.1, text))
     }
     return Ok(files)
+}
+
+// The directory that holds `spec` and `docs`: the one of the standard
+// library, or in a repository of Dovy, whose library is `src/std`, the one
+// above it.
+fun kitHome(std: String): String {
+    let home = migrateParent(if std.endsWith("/") or std.endsWith("\\") then std.__slice(0, std.byteCount - 1) else std)
+    let beside = if home == "" then "." else home
+    if fs.exists(fs.join(beside, "spec")) {
+        return beside
+    }
+    return if home == "" then ".." else fs.join(home, "..")
 }
 
 fun kitListed(dir: String, shown: String): Result<List<String>, String> {
@@ -1098,8 +1111,7 @@ fun unitNamed(units: List<PyUnit>, name: String): Int {
 fun kitGuide(): Result<String, String> {
     let request = buildRequest(["build", "."])?
     let std = request.std
-    let home = migrateParent(if std.endsWith("/") or std.endsWith("\\") then std.__slice(0, std.byteCount - 1) else std)
-    let path = fs.join(fs.join(if home == "" then "." else home, "docs"), "05-dovy-for-python-developers.md")
+    let path = fs.join(fs.join(kitHome(std), "docs"), "05-dovy-for-python-developers.md")
     return match fs.readText(path) {
         Ok(t)  -> Ok(t)
         Err(_) -> Err("the guide for Python developers is read beside the standard library ($std), and $path is not there: run `dovyc` with the `std` of a Dovy repository or installation")
@@ -1157,6 +1169,7 @@ fun assembleProject(
     translated: List<String?>,
 ): Result<List<(Int, String, Int, Int)>, String> {
     var spans: List<(Int, String, Int, Int)> = []
+    let standard = stdModuleNames()
     var f = 0
     while f < names.count {
         let name = names[f]
@@ -1171,8 +1184,10 @@ fun assembleProject(
             var code: List<String> = []
             for line in mgLines(translated[u] ?? "") {
                 if line.startsWith("import ") {
-                    if not imports.contains(line) {
-                        imports.add(line)
+                    // Under the official name (17.2), whichever one it was written with.
+                    let named = officialImport(line, standard)
+                    if not imports.contains(named) {
+                        imports.add(named)
                     }
                 } else {
                     code.add(line)

@@ -78,6 +78,8 @@ pub struct Analysis {
     /// Where each type and trait is declared: file and declaration.
     pub(super) adt_decls: Vec<Option<(usize, usize)>>,
     pub(super) trait_decls: Vec<Option<(usize, usize)>>,
+    /// The packages the project depends on, by the names it imports.
+    pub deps: Vec<String>,
 }
 
 const FIELD_DECLS: &[SyntaxKind] = &[FIELD, BODY_FIELD, PROPERTY, VARIANT_FIELD];
@@ -114,8 +116,16 @@ fn written(name: &str) -> bool {
 impl Analysis {
     pub fn new(files: Vec<File>, hir: Hir, diags: Vec<dovy_hir::Diagnostic>) -> Analysis {
         let decls = files.iter().map(|f| collect_decls(&f.parse.syntax())).collect();
-        let mut a =
-            Analysis { files, hir, diags, occs: Vec::new(), decls, adt_decls: Vec::new(), trait_decls: Vec::new() };
+        let mut a = Analysis {
+            files,
+            hir,
+            diags,
+            occs: Vec::new(),
+            decls,
+            adt_decls: Vec::new(),
+            trait_decls: Vec::new(),
+            deps: Vec::new(),
+        };
         a.adt_decls = (0..a.hir.adts.len()).map(|i| a.find_adt_decl(AdtId(i as u32))).collect();
         a.trait_decls = (0..a.hir.traits.len()).map(|i| a.find_trait_decl(TraitId(i as u32))).collect();
         a.index();

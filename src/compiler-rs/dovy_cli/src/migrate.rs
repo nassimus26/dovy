@@ -159,7 +159,7 @@ Read in this order:
 
 1. `docs/05-dovy-for-python-developers.md`: the language from a Python developer's side, and the forms whose results differ.
 2. `spec/16-migration.md`: the pipeline, the compatibility table (16.4), the construct mapping (16.5) and the library mappings, with PyTorch to `ml` (16.6). Follow these tables; a translation that departs from them must say why.
-3. `compat/`: the source of `compat.py` (`import compat.py`), which keeps Python's behaviour where Dovy's own forms differ.
+3. `compat/`: the source of `compat.py` (`import dovy.compat.py`), which keeps Python's behaviour where Dovy's own forms differ.
 4. `pairs/`: each `x.py` beside its translation `x.dovy`. Both print the same; the Dovy test suite checks it on every release.
 5. `SPEC.md` and `spec/`: the full specification, with the grammar in chapter 22.
 
@@ -926,6 +926,7 @@ fn assemble(
     translated: &[Option<String>],
 ) -> Result<Vec<(usize, String, usize, usize)>, String> {
     let mut spans = Vec::new();
+    let standard = crate::stdlib::modules();
     for (f, name) in names.iter().enumerate() {
         // The first file holds `main`, so it is the package's main file.
         let file = format!("{}.dovy", if f == 0 { "main".to_string() } else { dovy_file_name(name) });
@@ -938,8 +939,10 @@ fn assemble(
             let mut code = Vec::new();
             for line in translated[u].as_deref().unwrap_or("").lines() {
                 if line.starts_with("import ") {
-                    if !imports.iter().any(|i| i == line) {
-                        imports.push(line.to_string());
+                    // Under the official name (17.2), whichever one it was written with.
+                    let line = dovy_hir::official_import(line, |m| standard.contains(m));
+                    if !imports.contains(&line) {
+                        imports.push(line);
                     }
                 } else {
                     code.push(line);
@@ -1431,5 +1434,46 @@ mod tests {
         let account = unit("Account", serde_json::json!([{"check": "class", "text": "f"}]));
         assert_eq!(departures(&account, "internal value Account(pub x: Int)").len(), 1);
         assert!(departures(&account, "internal class Account(var x: Int)").is_empty());
+    }
+
+    #[test]
+    fn a_translation_imports_by_the_official_names_once() {
+        let standard = crate::stdlib::modules();
+        let official = |l: &str| dovy_hir::official_import(l, |m| standard.contains(m));
+        let pairs = [
+            ("import json", "import dovy.format.json"),
+            ("import json.{encode}", "import dovy.format.json.{encode}"),
+            ("import cache.{Cached}", "import dovy.caching.{Cached}"),
+            ("import cache", "import dovy.caching"),
+            ("import compat.py", "import dovy.compat.py"),
+            ("import math.BigInt", "import dovy.math.BigInt"),
+            ("import math.*", "import dovy.math.*"),
+            ("import format.json as j", "import dovy.format.json as j"),
+            ("import golang", "import dovy.interop.go as golang"),
+            ("import golang.{GoError}", "import dovy.interop.go.{GoError}"),
+            ("import golang as g // the bridge", "import dovy.interop.go as g // the bridge"),
+            ("import python.numpy as np", "import dovy.interop.python.numpy as np"),
+            ("import dovy.format.json", "import dovy.format.json"),
+            ("import foo.{Bar}", "import foo.{Bar}"),
+            ("import py \"math\"", "import py \"math\""),
+            ("import c \"fs.h\" as fs", "import c \"fs.h\" as fs"),
+        ];
+        for (written, wanted) in pairs {
+            assert_eq!(official(written), wanted);
+            // A second time changes nothing.
+            assert_eq!(official(wanted), wanted);
+        }
+        // Two units that import one package, in the two forms: one import.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        let units = [unit("a", serde_json::json!([])), unit("b", serde_json::json!([]))];
+        let code = [
+            Some("import json\n\ninternal fun a(): String = json.encode(1)".to_string()),
+            Some("import dovy.format.json\n\ninternal fun b(): String = json.encode(2)".to_string()),
+        ];
+        assemble(dir.path(), &[], &["app.py".to_string()], &units, &[0, 1], &code).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("src/main.dovy")).unwrap();
+        assert_eq!(text.matches("import ").count(), 1, "{text}");
+        assert!(text.contains("\nimport dovy.format.json\n"), "{text}");
     }
 }

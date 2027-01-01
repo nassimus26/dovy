@@ -1360,7 +1360,7 @@ fn repository(
     if class.contains("security.__")
         && !text.lines().any(|l| crate::packages::plain_import(l.trim()) == "import security")
     {
-        return Err("it reads `@Owned` rows, so write `import security` too, which says who the caller is".into());
+        return Err("it reads `@Owned` rows, so write `import dovy.security` too, which says who the caller is".into());
     }
     Ok(class.replace(OWNED_FROM, "${security.__owned(\"").replace(OWNED_TO, "\")}"))
 }

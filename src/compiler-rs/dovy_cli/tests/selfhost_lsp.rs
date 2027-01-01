@@ -674,6 +674,56 @@ fun moved(s: Span): Span requires s.low < 9 ensures result. {
 }
 "#;
 
+/// A project with a package of its own, one of another publisher (`foo`) and
+/// one named as a package of Dovy's (`kv`).
+fn with_packages(own: &str) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = paths::real(dir.path());
+    let write = |file: &str, text: &str| {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    for dep in ["foo", "kv"] {
+        write(&format!("{dep}/dovy.toml"), &format!("[package]\nname = \"{dep}\"\nversion = \"0.1.0\"\n"));
+        write(&format!("{dep}/src/lib.dovy"), &format!("pub fun {dep}Answer(): Int = 42\n"));
+    }
+    write(
+        "app/dovy.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nfoo = { path = \"../foo\" }\nkv = { path = \"../kv\" }\n",
+    );
+    write(&format!("app/src/{own}/it.dovy"), "pub fun mine(): Int = 1\n");
+    write("app/src/main.dovy", ROOTED);
+    let app = root.join("app");
+    (dir, app)
+}
+
+const ROOTED: &str = "import math.{PI}\nimport dovy.math.{PI}\nimport dovy.format.json\nimport dovy.kv.kvAnswer\nimport json.encode\n\nfun main() {}\n";
+
+#[test]
+fn imports_are_proposed_under_the_root() {
+    for own in ["orders", "fs", "dovy"] {
+        let (_dir, root) = with_packages(own);
+        let doc = uri(&root.join("src/main.dovy"));
+        let mut c = Pair::start(&root, "imports under the root");
+        c.initialize(&root, json!({}));
+        c.open(&doc, ROOTED);
+        c.diagnostics("diagnostics of the imports", &doc);
+        for (label, at) in [
+            ("imports: packages", pos(0, 7)),
+            ("imports: a package's declarations, without the root", pos(0, 13)),
+            ("imports: after the root", pos(1, 12)),
+            ("imports: a package's declarations", pos(1, 18)),
+            ("imports: after a group", pos(2, 19)),
+            ("imports: after a dependency", pos(3, 15)),
+            ("imports: after a package's short name", pos(4, 12)),
+        ] {
+            c.request(label, "textDocument/completion", json!({ "textDocument": { "uri": doc }, "position": at }));
+        }
+        c.finish();
+    }
+}
+
 #[test]
 fn completion_in_a_condition() {
     let (_dir, root) = project(MAIN);

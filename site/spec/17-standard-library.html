@@ -247,7 +247,9 @@
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status:</strong> implemented in both compilers. The language servers complete the names without the root, and <code>dovy migrate</code> writes those.</p>
+<p><strong>Status:</strong> implemented in both compilers.</p>
+<p>The language servers propose the official names, and complete a path written without the root all the same: <code>import dovy.</code> gives the packages and the groups, <code>import dovy.format.</code> the packages of the group.</p>
+<p>A package of the project, or of another publisher, is proposed by its own name. <code>dovy migrate</code> writes the official names, and keeps the name the code uses where the two differ (<code>import dovy.interop.go as golang</code>).</p>
 <p><strong>Groups.</strong> Packages that belong together also have a name under their group, so that a program can say where a package sits among the others.</p>
 <p>Both names give the same declarations, a program may use either or both, and the short names stay: nothing written for them changes.</p>
 <div class="table"><table>
