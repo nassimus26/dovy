@@ -1,0 +1,185 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Motion while the program is busy (30.3): a box that widens by an
+// animation goes on widening on the screen while the program's own code
+// runs for 250 ms, and never steps back once the window draws again. The
+// screen's own pixels are read, from inside the busy code.
+
+@When(os = "windows")
+import ui.{View, Column, Box, Button, Text, State, state, animate, Motion, Easing, Modifier, Dp, Color}
+@When(os = "windows")
+import time.{Instant}
+
+// The program's long work: `ms` of it, once, looking at the screen as it
+// goes.
+@When(os = "windows")
+class Work {
+    var ms: Int = 0
+    var look: () -> Int = { 0 }
+    var seen: List<Int> = []
+    var asked: State<Int>? = null
+    var far: State<Bool>? = null
+
+    fun ask() {
+        let a = asked ?? return
+        a.value = a.peek() + 1
+    }
+
+    fun run() {
+        if ms == 0 {
+            return
+        }
+        let end = Instant.now() + Duration(ms * 1000000)
+        ms = 0
+        while Instant.now() < end {
+            seen.add(look())
+            let next = Instant.now() + 15ms
+            while Instant.now() < next {}
+        }
+    }
+}
+
+@When(os = "windows")
+@View
+fun Slow(work: Work, asked: State<Int>) {
+    Text("asked ${asked.value}")
+    work.run()
+}
+
+@When(os = "windows")
+@View
+fun Slide(work: Work) {
+    let asked = state(0)
+    let far = state(false)
+    work.asked = asked
+    work.far = far
+    let width = animate(if far.value then f32(280) else f32(20), Motion.Tween(900ms, Easing.EaseInOut))
+    Column {
+        Box(modifier = Modifier.width(Dp(width)) + Modifier.height(Dp(40)) + Modifier.background(Color(20, 90, 200, 255)) + Modifier.id("slide")) {}
+        Slow(work, asked)
+        Button("Work") { work.run() }
+    }
+}
+
+// How wide the blue box is in `pixels`, `w` a row.
+@When(os = "windows")
+fun blue(pixels: List<u8>, w: Int): Int {
+    var n = 0
+    for x in 0..<w {
+        let at = (20 * w + x) * 4
+        if at + 2 < pixels.count and Int(pixels.get(at)) < 60 and Int(pixels.get(at + 2)) > 160 {
+            n += 1
+        }
+    }
+    return n
+}
+
+// The screen's pixels under the window, as the person sees them: what the
+// swapchain shows is in no bitmap of the window's.
+@When(os = "windows")
+fun onScreen(app: AppWindow): List<u8> {
+    let w = Int(app.window.width)
+    let h = 40
+    var out: List<u8> = []
+    unsafe {
+        let p = calloc(1, 8) ?? fail("out of memory")
+        ClientToScreen(app.hwnd, p)
+        let x = p.cast<i32>().read()
+        let y = p.offset(4).cast<i32>().read()
+        free(p)
+        let dc = GetDC(null)
+        let mem = CreateCompatibleDC(dc)
+        let bmp = CreateCompatibleBitmap(dc, i32(w), i32(h))
+        let old = SelectObject(mem, bmp)
+        BitBlt(mem, 0, 0, i32(w), i32(h), dc, x, y, SRCCOPY)
+        SelectObject(mem, old)
+        let buf = calloc(u64(w * h * 4), 1) ?? fail("out of memory")
+        let bmi = calloc(1, 44) ?? fail("out of memory")
+        bitmapHeader(bmi, w, h)
+        GetDIBits(mem, bmp, 0, u32(h), buf, bmi, 0)
+        for i in 0..<(w * h) {
+            let q = buf.offset(i * 4)
+            out.add(q.offset(2).read())
+            out.add(q.offset(1).read())
+            out.add(q.read())
+            out.add(u8(255))
+        }
+        free(bmi)
+        free(buf)
+        DeleteObject(bmp)
+        DeleteDC(mem)
+        ReleaseDC(null, dc)
+    }
+    return out
+}
+
+// The widths seen while the program was busy and after, in order.
+@When(os = "windows")
+fun goesOn(app: AppWindow, work: Work, begin: () -> Unit) {
+    let far = work.far ?? fail("no state")
+    // The first late frame opens the second renderer, which a software
+    // device takes long to do.
+    far.value = true
+    app.runFor(100ms)
+    work.ms = 250
+    begin()
+    app.runFor(1200ms)
+    work.seen = []
+    far.value = false
+    app.runFor(1200ms)
+    far.value = true
+    app.runFor(150ms)
+    let before = app.carriedFrames
+    work.ms = 250
+    begin()
+    while work.ms > 0 {
+        app.pump()
+    }
+    let carried = app.carriedFrames - before
+    let during = work.seen
+    // The window's own first frame after: the screen shows it a moment
+    // later, and the next one soon after that.
+    let back = blue(app.screenshot(), Int(app.window.width))
+    assert(back >= (during.last ?? 0))
+    var after: List<Int> = []
+    for _ in 0..<6 {
+        after.add(work.look())
+        app.runFor(20ms)
+    }
+    print("$carried frames in 250 ms, widths $during then $after")
+    assert(carried >= 4)
+    assert((during.last ?? 0) > (during.first ?? 0) + 40)
+    var last = 0
+    for widths in [during, after] {
+        for w in widths {
+            assert(w >= last)
+            last = w
+        }
+    }
+    app.runFor(900ms)
+    assert(work.look() == 280)
+    // Nothing moves: nothing is carried on.
+    let still = app.carriedFrames
+    work.ms = 250
+    begin()
+    while work.ms > 0 {
+        app.pump()
+    }
+    assert(app.carriedFrames == still)
+}
+
+@When(os = "windows")
+@Serial
+test "motion goes on while the program is busy building, and never steps back" {
+    let work = Work()
+    let app = openWindow("busy build", 300, 200, scale = 1) { Slide(work) }?
+    if app.renderer != "d3d12" {
+        print("no Direct3D 12 device: test skipped")
+        app.close()
+        return Ok(())
+    }
+    work.look = { blue(onScreen(app), Int(app.window.width)) }
+    goesOn(app, work) { work.ask() }
+    app.close()
+}

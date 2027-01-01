@@ -11,8 +11,8 @@
 
 import os
 import time.{Instant}
-import ui.{Window, PointerShape, Dropped, InputEvent, Key, KeyMods, AmbientRoot, Command, Device, Insets, PointerKind, FramePacer, refreshInterval, refreshRate, Image, Op, Rect, displayList, pixelSide, Stage, HeldFrame, hold, glides, rejoined}
-import uimetal.{Objc, Id, Quad, Gpu, Renderer, Surface, Target, loadObjc, drawWhileBusy}
+import ui.{Window, PointerShape, Dropped, InputEvent, Key, KeyMods, AmbientRoot, Command, Device, Insets, PointerKind, FramePacer, refreshInterval, refreshRate, Image, Op, Rect, displayList, pixelSide, Stage, HeldFrame, hold, glides, rejoined, catchUp}
+import uimetal.{addressOf, Objc, Id, Quad, Gpu, Renderer, Surface, Target, loadObjc, drawWhileBusy}
 
 pub value ShellError(pub message: String) : Error {}
 
@@ -117,6 +117,8 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
     // What draws while the program is busy (`Stage`): the last frame when
     // something in it moves by itself, and when it was shown.
     internal var stage: Stage? = null
+    // Whether it drew since the clock last moved.
+    internal var carriedOn: Bool = false
     internal var standIn: TaskScope? = null
     internal var held: HeldFrame? = null
     internal var heldAt: Int = 0
@@ -324,9 +326,13 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
             return body()
         }
         let st = stage ?? self.startStandIn()
+        let drawnBefore = st.frames
         st.hold(f, heldAt, __monotonicNanos(), scale, pacer.interval.nanos)
         let r = body()
         let far = st.rejoin()
+        if st.frames > drawnBefore {
+            carriedOn = true
+        }
         if far != 0 {
             ui.rejoined(far)
         }
@@ -413,7 +419,14 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
         let now = Instant.now()
         let step = now - lastTick
         lastTick = now
-        ui.tick(if step > 100ms then 100ms else step)
+        // A pause of the program holds animations, unless they went on.
+        if carriedOn and step > 100ms {
+            ui.catchUp(step - 16ms)
+            ui.tick(16ms)
+        } else {
+            ui.tick(if step > 100ms then 100ms else step)
+        }
+        carriedOn = false
         ui.settle()
         let since = Instant.now() - lastBlink
         if since >= 530ms {

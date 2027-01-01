@@ -133,10 +133,10 @@ pub class AppWindow(internal var ui: Window) {
         let _ = ui.takePatches()
         let way = wl
         if way != null {
-            way.pump()
+            self.lent { way.pump() }
             let now = Instant.now()
             if open and pacer.due(now) {
-                self.tick()
+                self.beat()
                 way.present(false)
                 pacer.ranAt(now)
             }
@@ -152,13 +152,13 @@ pub class AppWindow(internal var ui: Window) {
                 if Int(XFilterEvent(event, 0)) != 0 {
                     continue
                 }
-                self.handle(event ?? fail("no event buffer"))
+                self.lent { self.handle(event ?? fail("no event buffer")) }
             }
         }
         drag?.pump()
         let now = Instant.now()
         if open and pacer.due(now) {
-            self.tick()
+            self.beat()
             self.present(false)
             self.placeNatives()
             pacer.ranAt(now)
@@ -259,6 +259,16 @@ pub class AppWindow(internal var ui: Window) {
         }
     }
 
+    // A frame's turn. When building it took so long that what moves went on
+    // without it, the clock catches up before the frame is shown: else the
+    // motion would step back to where it was when the build began.
+    internal fun beat() {
+        self.lent { self.tick() }
+        if gpu?.busy?.carriedOn == true {
+            self.lent { self.tick() }
+        }
+    }
+
     // Moves the window's clock and the caret's blink on.
     internal fun tick() {
         // The window's clock follows real time, at most 100 ms a step.
@@ -267,7 +277,12 @@ pub class AppWindow(internal var ui: Window) {
         lastTick = now
         self.applyMinSize()
         self.showPointer()
-        ui.tick(if step > 100ms then 100ms else step)
+        let busy = gpu?.busy
+        if busy != null {
+            busy.advance(ui, step)
+        } else {
+            ui.tick(if step > 100ms then 100ms else step)
+        }
         ui.settle()
         // The caret blinks: shown for 530 ms, hidden for 530 ms.
         let since = Instant.now() - lastBlink
@@ -455,6 +470,7 @@ pub class AppWindow(internal var ui: Window) {
 
     // Puts the frame on the screen when it changed, or when `always`.
     internal fun present(always: Bool) {
+        self.takeBack()
         let way = wl
         if way != null {
             way.present(always)
@@ -526,6 +542,7 @@ pub class AppWindow(internal var ui: Window) {
     pub fun screenshot(): List<u8> {
         let way = wl
         if way != null {
+            self.takeBack()
             // A frame the swapchain presented never was in the shell's
             // buffers.
             let direct = gpu?.presentedPixels()
@@ -761,6 +778,9 @@ pub fun openWindow(
         }
     }
     unsafe {
+        // Vulkan shows frames on this connection from the fiber that draws
+        // while the program is busy.
+        XInitThreads()
         let d = XOpenDisplay(null) ?? return Err(
             ShellError("no X display: set DISPLAY, or run under Xvfb"),
         )

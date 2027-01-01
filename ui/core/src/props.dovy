@@ -97,11 +97,12 @@ internal value TextProps(
     internal get weight: Weight = if mono then Weight.Mono else if heading then Weight.SemiBold else Weight.Regular
 }
 
-internal class ButtonProps(
-    internal var label: String,
-    internal var enabled: Bool,
-    internal var role: ButtonRole,
-    internal var onClick: () -> Unit,
+// Inline too, as what most screens are full of.
+internal value ButtonProps(
+    internal label: String,
+    internal enabled: Bool,
+    internal role: ButtonRole,
+    internal onClick: () -> Unit,
 ) {}
 
 internal class FieldProps(
@@ -136,11 +137,11 @@ internal class CheckProps(
     internal var enabled: Bool,
 ) {}
 
-// Row, Column, Flow and Stack.
-internal class LineProps(
-    internal var gap: f32,
-    internal var align: Align,
-    internal var lineGap: f32,
+// Row, Column, Flow and Stack; inline in its pool.
+internal value LineProps(
+    internal gap: f32,
+    internal align: Align,
+    internal lineGap: f32,
 ) {}
 
 /// The size of one track of a `Grid`.

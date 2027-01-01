@@ -834,6 +834,12 @@
   // frame is drawn when the browser draws, soon after an event or while
   // something moves, and looked for now and then otherwise (the caret, a
   // task that changed the state).
+  // The other shells keep motion going while the program's code is busy,
+  // from a second fiber (ui/core/src/busy.dovy). A page cannot: the
+  // program, this script and every draw on the canvas share the page's one
+  // thread, and the browser shows a canvas only once that thread is free.
+  // A worker drawing on an OffscreenCanvas would have to own the canvas for
+  // good, with the renderer and its memory apart from the program's.
   function connectProgram() {
     let calls = Promise.resolve();
     let timer = 0, asked = 0;

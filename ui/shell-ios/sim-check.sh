@@ -57,6 +57,7 @@ grep -Eq 'by at most [012]$' "$log" || { echo "sim-check.sh: Metal's frame is mo
 grep -q 'dovy-ui-test: tap reached the button' "$log" || { echo "sim-check.sh: the tap did not reach the button"; exit 1; }
 grep -q 'dovy-ui-test: keyboard up, typed text reached' "$log" || { echo "sim-check.sh: the keyboard or typed text failed"; exit 1; }
 grep -q 'dovy-ui-test: composition shown, committed; dictation inserted; caret in the field' "$log" || { echo "sim-check.sh: text input with composition failed"; exit 1; }
+grep -q 'dovy-ui-test: the spinner turned while the program was busy' "$log" || { echo "sim-check.sh: the spinner stopped while the program was busy"; exit 1; }
 grep -q 'dovy-ui-test: VoiceOver reads .* as expected; activate clicked' "$log" || { echo "sim-check.sh: VoiceOver's elements failed"; exit 1; }
 grep -q 'dovy-ui-test: gestures recognisers attached; pinch, pan and long press reached the element' "$log" || { echo "sim-check.sh: gestures failed"; exit 1; }
 grep -q 'dovy-ui-test: passed' "$log" || { echo "sim-check.sh: the lifecycle check failed"; exit 1; }

@@ -48,6 +48,26 @@ pub class Swapchain(pub gpu: Gpu, internal chain: Com) {
         return Ok(c)
     }
 
+    // The swapchain of a window for another fiber, on its own `Gpu`. It
+    // holds the back buffers only while it draws (`letGo`): the window
+    // cannot make them another size while anything does.
+    internal static fun beside(gpu: Gpu, h: ScreenHandles): Result<Swapchain, D3dError> {
+        let c = Swapchain(gpu, comAt(h.chain) ?? return Err(D3dError("no swapchain", -1)))
+        c.width = h.width
+        c.height = h.height
+        c.takeBuffers()?
+        return Ok(c)
+    }
+
+    // Ends `beside`, once the GPU is done with the back buffers.
+    internal fun letGo() {
+        gpu.idle()
+        for b in buffers {
+            release(b.resource)
+        }
+        buffers = []
+    }
+
     internal fun takeBuffers(): Result<Unit, D3dError> {
         let out = Raw(8)
         let ri = iidResource()

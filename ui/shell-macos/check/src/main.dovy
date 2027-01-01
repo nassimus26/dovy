@@ -100,6 +100,16 @@ class Bench(pub app: AppWindow, pub m: Mac, pub model: Model, pub r: Report) {
         return (f64(b.x + b.w / 2), f64(app.window.height - b.y - b.h / 2))
     }
 
+    // Runs the window until it has made two frames more: a change made now
+    // has then reached it and its menus, however slow the machine.
+    pub fun frames() {
+        let from = app.pacer.frames
+        let end = Instant.now() + 3s
+        while app.pacer.frames < from + 2 and Instant.now() < end {
+            app.runFor(20ms)
+        }
+    }
+
     // A mouse event through the application's own queue.
     pub fun mouse(kind: u64, x: f64, y: f64, flags: u64 = 0) {
         let ev = m.mouse(win, kind, x, y, flags)
@@ -358,7 +368,7 @@ fun checkMenus(b: Bench) {
     b.r.check("the menu bar has the system's menus and the window's commands") {
         // Commands are reached from what has the focus (30.9).
         b.handle("Name").focus()
-        b.app.runFor(40ms)
+        b.frames()
         let bar = titles(b, b.m.rt.send(b.m.app(), "mainMenu"))
         b.r.same(bar.drop(1).join(","), "File,Edit,View,Window", "the bar")
         let save = itemNamed(b, "File", "Save")
@@ -371,14 +381,14 @@ fun checkMenus(b: Bench) {
     b.r.check("a menu item runs its command, and a disabled one is grey and stops its keys") {
         b.model.log.value = ""
         b.model.canSave.value = true
-        b.app.runFor(40ms)
+        b.frames()
         let pick = { menu: String, title: String ->
             b.app.inside {
                 let m = menuNamed(b, menu)
                 let _ = b.m.rt.send(m, "update")
                 let _ = b.m.rt.sendU(m, "performActionForItemAtIndex:", b.m.rt.getU(m, "numberOfItems") * 0 + u64(titles(b, m).indexOf(title) ?? 0))
             }
-            b.app.runFor(40ms)
+            b.frames()
         }
         pick("File", "Save")
         b.r.same(b.model.log.value, "save;", "from the menu")
@@ -387,7 +397,7 @@ fun checkMenus(b: Bench) {
         b.key(96, "\u{f708}")
         b.r.same(b.model.log.value, "save;save;refresh;", "F5")
         b.model.canSave.value = false
-        b.app.runFor(40ms)
+        b.frames()
         b.app.inside {
             let _ = b.m.rt.send(menuNamed(b, "File"), "update")
         }
@@ -401,7 +411,7 @@ fun checkMenus(b: Bench) {
         b.model.name.value = "text"
         b.handle("Name").focus()
         b.handle("Name").selectText(0, 0)
-        b.app.runFor(40ms)
+        b.frames()
         b.app.inside {
             b.r.that(not b.m.flag1(b.view, "validateMenuItem:", itemNamed(b, "Edit", "Copy")), "Copy without a selection")
             let _ = b.m.rt.send1(b.view, "selectAll:", null)
@@ -568,7 +578,7 @@ fun checkAccessibility(b: Bench) {
         b.r.same(b.text(item, "accessibilityRole"), "AXMenuItem", "the menu's item")
         let _ = rt.send(item, "retain")
         b.key(53, "\u{1b}")
-        b.app.runFor(50ms)
+        b.frames()
         b.r.same(b.text(item, "accessibilityRole"), "", "after the menu closed")
         rt.release(item)
         b.r.that(axFind(b, v, "Name") == field, "Name is another object")
@@ -635,13 +645,13 @@ fun checkDevice(b: Bench) {
         // of it the bar covers.
         let full = u64(15 | 0x8000)
         let _ = b.m.rt.sendU(b.win, "setStyleMask:", full)
-        b.app.runFor(50ms)
+        b.frames()
         let safe = b.app.window.deviceFacts.safeArea.top
         b.r.that(safe > 10 and b.app.safeArea.top == safe, "the title bar covers $safe")
         let title = (b.app.window.find(byText("Settings")).first() ?? fail("no title")).bounds.y
         b.r.that(title >= safe, "the content is under the bar, at $title")
         let _ = b.m.rt.sendU(b.win, "setStyleMask:", 15)
-        b.app.runFor(50ms)
+        b.frames()
         b.r.that(b.app.window.deviceFacts.safeArea.top == 0, "the safe area stayed")
     }
 }
@@ -709,14 +719,14 @@ fun checkEmbedding(b: Bench) {
         place()
         b.r.that(not b.m.flag(native, "isHidden"), "hidden")
         let _ = unsafe { rt.ff(b.win, rt.sel("setContentSize:"), 420, 420) }
-        b.app.runFor(50ms)
+        b.frames()
         b.r.that(b.app.window.height == 420, "the window is ${b.app.window.height} high")
         place()
         b.model.shown.value = false
-        b.app.runFor(50ms)
+        b.frames()
         b.r.that(b.m.flag(native, "isHidden"), "shown without its element")
         b.model.shown.value = true
-        b.app.runFor(50ms)
+        b.frames()
         b.r.that(not b.m.flag(native, "isHidden"), "still hidden")
         b.app.releaseNative(addressOf(native))
         b.r.that(rt.send(native, "superview") == null, "still in the window")
@@ -748,7 +758,13 @@ fun checkEmbedding(b: Bench) {
                     let _ = unsafe { rt.ouu(b.m.app(), rt.sel("postEvent:atStart:"), u64(addressOf(ev)), 0) }
                     w.pump()
                 }
-                b.r.that(seen?.value == 1, "clicks: ${seen?.value ?? -1}")
+                let got = seen?.value ?? -1
+                if got != 1 {
+                    let hit = unsafe { rt.ff(rt.send(host, "contentView"), rt.sel("hitTest:"), f64(e.x + e.w / 2), 200 - f64(e.y + e.h / 2))
+ }
+                    print("        window ${Int(rt.getU(host, "windowNumber"))}, visible ${b.m.flag(host, "isVisible")}, the view ${w.nativeView}, under the click ${addressOf(hit)}, button at ${e.x} ${e.y} ${e.w} ${e.h}")
+                }
+                b.r.that(got == 1, "clicks: $got")
                 let _ = unsafe { rt.ff(idFrom(w.nativeView), rt.sel("setFrameSize:"), 260, 120) }
                 w.pump()
                 b.r.that(w.window.width == 260 and w.window.height == 120, "the host's size is not followed")
@@ -850,7 +866,7 @@ fun checkWindow(b: Bench) {
         b.r.that(b.app.open, "closed")
         let before = b.app.presented
         b.model.name.value = "changed"
-        b.app.runFor(50ms)
+        b.frames()
         b.r.that(b.app.presented == before, "drew in the Dock")
         let _ = b.m.rt.send1(b.win, "deminiaturize:", null)
         b.app.runFor(900ms)
@@ -874,7 +890,7 @@ fun checkWindow(b: Bench) {
     b.r.check("the window is no smaller than the program's minimum") {
         b.app.window.minWidth = 300
         b.app.window.minHeight = 200
-        b.app.runFor(50ms)
+        b.frames()
         let least = unsafe { b.m.rt.pair(b.win, b.m.rt.sel("contentMinSize")) }
         b.r.that(least.a == 300 and least.b == 200, "its minimum is ${least.a} x ${least.b}")
     }
@@ -924,7 +940,17 @@ fun Wait(busy: State<Int>) {
     }
 }
 
-// The list glides on, and a spinner turns, while the program is busy.
+@View
+fun Slide(busy: State<Int>, far: State<Bool>) {
+    let width = animate(if far.value then f32(280) else f32(20), Motion.Tween(600ms, Easing.EaseInOut))
+    Column {
+        Slow(busy)
+        Box(modifier = Modifier.width(Dp(width)) + Modifier.height(40.dp) + Modifier.background(Color(20, 90, 200, 255)) + Modifier.id("slide")) {}
+    }
+}
+
+// The list glides on, a spinner turns and an animated width grows while the
+// program is busy.
 fun checkGliding(b: Bench) {
     var held: State<Int>? = null
     let open = { title: String, spins: Bool ->
@@ -984,10 +1010,41 @@ fun checkGliding(b: Bench) {
         app.runFor(50ms)
         let frames = app.carriedFrames
         busy.value = 400
-        app.pump()
+        // Until a frame is due.
+        app.runFor(20ms)
         let carried = app.carriedFrames - frames
         print("  $carried frames in 400 ms")
         b.r.that(if app.renderer == "metal" then carried >= 8 else carried == 0, "$carried frames while busy")
+        app.close()
+    }
+    b.r.check("an animated width grows while the program is busy, and does not go back") {
+        var cells: (State<Int>, State<Bool>)? = null
+        let app = uishellmac.openWindow("Dovy animation check", width = 300, height = 400) {
+            let busy = state(0)
+            let far = state(false)
+            cells = cells ?? (busy, far)
+            Slide(busy, far)
+        }.ok() ?? fail("no window")
+        let (busy, far) = cells ?? fail("no state")
+        let wide = { -> (app.window.find(byId("slide")).first() ?? fail("no box")).bounds.w }
+        app.runFor(50ms)
+        far.value = true
+        app.runFor(150ms)
+        let before = wide()
+        let frames = app.carriedFrames
+        busy.value = 250
+        app.runFor(20ms)
+        let carried = app.carriedFrames - frames
+        busy.value = 0
+        app.runFor(20ms)
+        let after = wide()
+        print("  $carried frames in 250 ms, from $before dp wide to $after")
+        if app.renderer == "metal" {
+            b.r.that(carried >= 6, "$carried frames while busy")
+            b.r.that(after > 180, "the window went on from $after dp")
+        } else {
+            b.r.that(carried == 0, "the CPU carried $carried frames")
+        }
         app.close()
     }
 }

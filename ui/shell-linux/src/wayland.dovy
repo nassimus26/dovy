@@ -476,6 +476,8 @@ internal class Wayland(internal var app: AppWindow) {
                 }
             }
             WlKind.XdgSurface -> {
+                // No frame of the size before is shown after the answer.
+                app.takeBack()
                 unsafe {
                     wl_proxy_marshal_flags(xdgSurface, 4, null, 1, 0, argU32(args, 0))
                 }

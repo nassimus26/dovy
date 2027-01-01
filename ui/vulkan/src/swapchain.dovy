@@ -22,6 +22,9 @@ pub class Swapchain(pub gpu: Gpu) {
     // Frames are drawn upright and the system rotates them (Android, whose
     // surface reports the display's rotation as its current transform).
     internal var upright: Bool = false
+    // Another `Swapchain`'s, drawn to in turns with it (`beside`): never
+    // made again here, and never waited for long.
+    internal var borrowed: Bool = false
     /// The size of the images, in pixels.
     pub var width: ImageSide = 0
     pub var height: ImageSide = 0
@@ -72,6 +75,18 @@ pub class Swapchain(pub gpu: Gpu) {
         s.upright = true
         s.start(width, height)?
         return Ok(s)
+    }
+
+    // The swapchain of a window for another fiber, on its own `Gpu`.
+    internal static fun beside(gpu: Gpu, h: ScreenHandles): Swapchain {
+        let s = Swapchain(gpu)
+        s.borrowed = true
+        s.swapchain = h.swapchain
+        s.images = h.images
+        s.done = h.done
+        s.width = h.width
+        s.height = h.height
+        return s
     }
 
     internal fun start(wantW: Int, wantH: Int): Result<Unit, VulkanError> {
@@ -213,6 +228,9 @@ pub class Swapchain(pub gpu: Gpu) {
     // when the window changed. -1 when there is none to draw to now (a
     // minimized window): the frame is drawn and not presented.
     internal fun acquireFor(t: Target, semaphore: u64): Result<Int, VulkanError> {
+        if borrowed {
+            return self.acquireSoon(semaphore)
+        }
         if stale or t.width != width or t.height != height {
             self.build(t.width, t.height)?
             if stale {
@@ -234,6 +252,30 @@ pub class Swapchain(pub gpu: Gpu) {
             return Err(VulkanError("vkAcquireNextImageKHR", r))
         }
         return Ok(Int(index.readU32(0)))
+    }
+
+    // The next image of a swapchain that is another fiber's, or -1 when
+    // there is none within a few milliseconds or the window changed: that
+    // fiber waits for the turn to end, and makes the swapchain again.
+    internal fun acquireSoon(semaphore: u64): Result<Int, VulkanError> {
+        if stale {
+            return Ok(-1)
+        }
+        let index = Raw(4)
+        let r = Int(unsafe { vkAcquireNextImageKHR(gpu.device, swapchain, 8000000, semaphore, 0, index.at) })
+        let at = Int(index.readU32(0))
+        index.release()
+        if r == NOT_READY or r == TIMEOUT {
+            return Ok(-1)
+        }
+        if r == OUT_OF_DATE {
+            stale = true
+            return Ok(-1)
+        }
+        if r != 0 and r != SUBOPTIMAL {
+            return Err(VulkanError("vkAcquireNextImageKHR", r))
+        }
+        return Ok(at)
     }
 
     // Records the copy of `t` into image `index`, made ready to present.

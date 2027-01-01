@@ -347,6 +347,9 @@ value Placed(
 /// The glyphs of one line of `text`, left to right.
 internal fun shape(text: String, weight: Weight): List<Shaped> {
     let cs = text.chars().toList()
+    if hasComplex(cs) {
+        return shapeMixed(cs, weight)
+    }
     var out: List<Shaped> = []
     if not needsShaping(cs) {
         // The plain path.
@@ -577,7 +580,9 @@ internal fun charEdges(text: String, size: f32, weight: Weight = Weight.Regular)
             for (j, c) in letters.indexed() {
                 let at = if isRtl then pen + w - part * f64(j + 1) else pen + part * f64(j)
                 if c < edges.count {
-                    edges[c] = CharEdges(f32(at), f32(at + part), edges[c].isRtl)
+                    // The glyphs of a syllable are all its first character's.
+                    let isMore = c < isPlaced.count and isPlaced[c]
+                    edges[c] = CharEdges(if isMore then edges[c].left else f32(at), f32(at + part), edges[c].isRtl)
                 }
                 if c < isPlaced.count {
                     isPlaced[c] = true

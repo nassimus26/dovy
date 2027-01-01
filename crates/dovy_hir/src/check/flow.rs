@@ -2316,9 +2316,8 @@ impl Flow<'_, '_> {
         {
             let numbers: Vec<usize> =
                 changed.iter().copied().filter(|&p| matches!(self.places[p].key, Key::Local(_))).collect();
-            let counts: Vec<usize> = (0..first)
-                .filter(|p| matches!(self.places[*p].key, Key::Count(_) | Key::FieldCount(..)))
-                .collect();
+            let counts: Vec<usize> =
+                (0..first).filter(|p| matches!(self.places[*p].key, Key::Count(_) | Key::FieldCount(..))).collect();
             for &p in &numbers {
                 let i = Linear::place(p);
                 let mut offers = vec![Linear::default().at_most(&i, 0)];
