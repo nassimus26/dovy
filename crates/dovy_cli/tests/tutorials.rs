@@ -1995,8 +1995,8 @@ const SECTION_PAGES: &[SectionPage] = &[
         file: "benchmarks.html",
         source: "index.html",
         id: "benchmarks",
-        title: "Dovy benchmarks: the same programs in Dovy, C, Rust, Go, Java, Python and five more",
-        description: "Thirty programs written the same way in Dovy, C, Rust, Go, Zig, Mk, Java, C#, JavaScript, PHP and Python: run time, peak memory and build time, with every result and every loss published.",
+        title: "Dovy benchmarks: the same programs in Dovy, C, Rust, Go, Java, Python and six more",
+        description: "Thirty-eight programs written the same way in Dovy, C, Rust, Go, Zig, Mk, Blood, Java, C#, JavaScript, PHP and Python: run time, peak memory and build time, with every result and every loss published.",
         product: None,
     },
     SectionPage {

@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A parameter without its type in a method that a transaction runs is one
+// error of the method, said once: the wrapper written from the signature
+// is not made, and the calls of the method still find it (24.6).
+
+import sql
+
+class Accounts(db: sql.Database) {
+    @Transactional
+    pub fun pay(cents: Int, note): Result<Int> {
+        return Ok(cents)
+    }
+
+    pub fun twice(cents: Int): Result<Int> {
+        let a = pay(cents, "a")?
+        return Ok(a + pay(cents, "b")?)
+    }
+}
+
+fun main() {
+}

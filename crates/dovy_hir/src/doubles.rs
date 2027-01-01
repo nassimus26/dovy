@@ -245,6 +245,27 @@ impl<'a> Index<'a> {
         self.pick(name, self.types.get(name)?, file)
     }
 
+    /// Whether `name`, in the call `call` of `file`, is a function or a
+    /// variable of the program: one of a block, a function or a type around
+    /// the call, a top-level one of its package, or one the file imports.
+    fn declares(&self, name: &str, file: usize, call: &SyntaxNode) -> bool {
+        let around = |n: &SyntaxNode| {
+            n.ancestors()
+                .skip(1)
+                .find(|a| matches!(a.kind(), BLOCK | BODY | LAMBDA | FUN_DECL) || a.parent().is_none())
+                .is_some_and(|scope| scope.text_range().contains_range(call.text_range()))
+        };
+        let found = self.funs.get(name).map_or(&[][..], |f| f);
+        let pkg = |f: usize| self.packages.get(f).copied().unwrap_or("");
+        found.iter().any(|(f, _)| pkg(*f) == pkg(file) && *f + 1 != self.files.len())
+            || self.files[file].syntax().descendants().any(|n| match n.kind() {
+                FUN_DECL | PARAM => name_of(&n).is_some_and(|own| own == name) && around(&n),
+                BIND_PAT => n.text() == name && around(&n),
+                IMPORT => n.text().to_string().split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| w == name),
+                _ => false,
+            })
+    }
+
     fn fun_named(&self, name: &str, file: usize) -> Option<(usize, SyntaxNode)> {
         self.pick(name, self.funs.get(name)?, file)
     }
@@ -486,6 +507,16 @@ fn trait_mock(ix: &Index<'_>, t: &Target) -> Result<String, String> {
     ))
 }
 
+/// Whether `node` is in a `test` or `bench` block, or in the function that
+/// the test view makes of one.
+fn in_test_block(node: &SyntaxNode) -> bool {
+    node.ancestors().any(|a| match a.kind() {
+        TEST_DECL | BENCH_DECL => true,
+        FUN_DECL => name_of(&a).is_some_and(|n| n.starts_with("__test_") || n.starts_with("__bench_")),
+        _ => false,
+    })
+}
+
 /// The errors found, as (file, where, what).
 pub(crate) type Errors = Vec<(usize, TextRange, String)>;
 
@@ -496,7 +527,10 @@ fn spaces(n: usize) -> String {
 /// The files with their doubles: the edits of the calls that make and
 /// drive them, and what is generated beside each doubled type. `None`
 /// when no file makes a double.
-pub(crate) fn with_doubles(files: &[Parse], packages: &[&str]) -> Option<(Vec<Parse>, Errors)> {
+///
+/// `mock`, `stub` and `spy` make doubles in test code alone, and where the
+/// program has no function of its own by that name.
+pub(crate) fn with_doubles(files: &[Parse], packages: &[&str], tests: &[bool]) -> Option<(Vec<Parse>, Errors)> {
     let wanted = |p: &Parse| {
         let t = p.text();
         t.contains("mock<") || t.contains("spy(") || t.contains("stub(")
@@ -530,6 +564,14 @@ pub(crate) fn with_doubles(files: &[Parse], packages: &[&str]) -> Option<(Vec<Pa
         }
         for call in parse.syntax().descendants().filter(|n| n.kind() == CALL_EXPR) {
             let Some(callee) = call.children().next() else { continue };
+            let in_test = || tests.get(file).is_some_and(|t| *t) || in_test_block(&call);
+            if callee.kind() == PATH_EXPR
+                && ["mock", "stub", "spy"]
+                    .iter()
+                    .any(|n| callee.text() == *n && (!in_test() || ix.declares(n, file, &call)))
+            {
+                continue;
+            }
             // `mock<T>(...)`.
             if callee.kind() == PATH_EXPR
                 && callee.text() == "mock"

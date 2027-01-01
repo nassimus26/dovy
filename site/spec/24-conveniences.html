@@ -1392,6 +1392,11 @@ schema = "migrations/"</code></pre></div>
 <li><code>Create</code> and <code>CreateDrop</code> build the schema from <code>Tables().add&lt;T&gt;()</code> or the migrations, <code>CreateDrop</code> dropping it when its session closes, both refused on a database on another machine unless <code>allowRemote</code>;</li>
 <li><code>None</code>.</li>
 </ul>
+<ul>
+<li>A file and the database in memory are on this machine, and so is an embedded Dovy-DB;</li>
+<li>PostgreSQL and a Dovy-DB server are asked the address the connection reached them at (<code>inet_server_addr()</code>) and are local at <code>127.0.0.1</code> or <code>::1</code>, or over a socket of the machine;</li>
+<li>a server that does not answer, and MySQL reached from another host, are remote.</li>
+</ul>
 <p>Without <code>[sql] schema</code> the mode follows the profile: dev <code>Migrate</code>, test <code>CreateDrop</code>, prod <code>Validate</code>.</p>
 <p>In <code>std/sql</code>, <code>db.apply(migrations)</code> and <code>db.migrate(dir)</code> keep their behaviour for one release, marked deprecated: the standard library cannot depend on a package, so they are not forwarders but use the same <code>dovy_migrations</code> table.</p>
 <p><strong>The commands.</strong> <code>dovy db new &lt;name&gt;</code> writes the next numbered file.</p>
@@ -1801,6 +1806,10 @@ value Account(
 <p><code>@CreatedAt</code> and <code>@UpdatedAt</code> on <code>Instant</code> fields, as in Spring Data's auditing, Hibernate's <code>@CreationTimestamp</code>, Django's <code>auto_now_add</code> and <code>auto_now</code>, Rails' and Ecto's timestamps and GORM's <code>CreatedAt</code>/<code>UpdatedAt</code>: <code>insert</code> sets both, every update sets <code>@UpdatedAt</code> and never writes <code>@CreatedAt</code>, and the row returned by <code>insert</code> and <code>save</code> carries the values written.</p>
 <p><code>@CreatedBy</code> and <code>@UpdatedBy</code> (a <code>String</code>, or nullable) take the auditor of the database (<code>db.asAuditor(user) { ... }</code>, a context value set for a request, for instance from its authenticated user, 24.5, and seen by the tasks it starts).</p>
 <p>The time is the clock in context (a <code>TestClock</code> in tests), so a test can assert the exact stamps.</p>
+<p>An <code>Instant</code> is written as its nanoseconds since 1970, a whole number, and read from a whole number, from those digits where a text column kept them (SQLite's <code>text</code>, a time column of Dovy-DB) and from the text a time column gives back: <code>2026-12-09 10:15:30.25+00</code>, a time without an offset, which is UTC, and ISO 8601.</p>
+<p>The <code>postgres</code> and <code>mysql</code> drivers send that whole number as a time to a parameter the server says is one (PostgreSQL's <code>timestamptz</code> and <code>timestamp</code>, MySQL's <code>datetime</code> and <code>timestamp</code>): in UTC, to the microsecond, what is under one dropped, so the column <code>dovy db diff</code> proposes holds a time that SQL compares with <code>now()</code>.</p>
+<p>PostgreSQL says the types of a statement's parameters when it describes it, so the first time a statement with a whole number among its parameters runs on a connection, the driver asks for them before it binds: one more round trip, once.</p>
+<p>MySQL says them when it prepares (8.0.22 and later); MariaDB does not, and there the column of an <code>Instant</code> is a <code>bigint</code>, which also keeps the nanoseconds everywhere.</p>
 <p><strong>Lifecycle hooks.</strong> An <code>internal</code> (or <code>pub</code>) method of the row type marked <code>@BeforeInsert</code>, <code>@BeforeUpdate</code> or <code>@BeforeWrite</code> (both) takes no parameter and returns the row to write, <code>T</code> or <code>Result&lt;T&gt;</code>: the repository writes what it returns, and an <code>Err</code> stops the write.</p>
 <p>They replace JPA's <code>@PrePersist</code>/<code>@PreUpdate</code>, Rails' <code>before_save</code>, GORM's <code>BeforeSave</code> and Django's <code>pre_save</code> signal, without their mutation: the hook gives a new value, so the caller's value never changes under it.</p>
 <p>Since values check their constraints when they are made (24.1), a row that breaks one never reaches the database, which is what Ecto's changesets and Rails' validations add to those ORMs.</p>

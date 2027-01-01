@@ -951,11 +951,26 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     return linked
 }
 
+// Writes `bytes` as the file `path`; false when it cannot. On Windows it
+// tries again for some seconds: the old file, deleted or not, refuses a new
+// one while a virus scanner has it open.
+fun replaced(path: String, bytes: Bytes): Bool {
+    var left = if WINDOWS then 25 else 0
+    while fs.writeBytes(path, bytes).ok() == null {
+        if left == 0 {
+            return false
+        }
+        left -= 1
+        sleep(200ms)
+    }
+    return true
+}
+
 // Write `objects` at `paths`, link them with `finish`, have them kept
 // when that went well, and remove them.
 fun linkWritten(paths: List<String>, objects: List<Bytes>, finish: (List<String>) -> Result<Unit, String>, keep: () -> Unit): Result<Unit, String> {
     for i in 0..<paths.count {
-        if fs.writeBytes(paths[i], objects[i]).ok() == null {
+        if not replaced(paths[i], objects[i]) {
             return Err("cannot write ${paths[i]}")
         }
     }
@@ -1273,9 +1288,24 @@ fun link(objects: List<String>, runtime: String, output: String, triple: String,
         }
     }
     args.addAll(tail)
-    let out = match os.run(program, args) {
+    var out = match os.run(program, args) {
         Ok(o)  -> o
         Err(e) -> return Err("cannot run $program: ${e.message}")
+    }
+    // Windows refuses to write an executable that is open, and a virus
+    // scanner opens the one that the last build wrote: it is soon done. A
+    // program that still runs is refused after the wait. Windows says there
+    // is no such file while the old one, deleted, is still open.
+    var left = 25
+    // The executable, and what the linker writes beside it.
+    let written = if output.endsWith(".exe") then output.dropLast(4) else output
+    while left > 0 and not out.success and triple.contains("windows") and (out.stdout.contains("LNK1104") or out.stdout.contains("LNK1201")) and out.stdout.contains(written) {
+        left -= 1
+        sleep(200ms)
+        out = match os.run(program, args) {
+            Ok(o)  -> o
+            Err(e) -> return Err("cannot run $program: ${e.message}")
+        }
     }
     if not out.success {
         return Err("linking failed\n  command: $program ${args.join(" ")}\n${out.stdout}${out.stderr}")

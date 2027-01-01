@@ -107,3 +107,12 @@ test "the welcome screen in the dark theme matches its golden image" {
     screen.window.setTheme(Theme.dark)
     expect(screen).toMatchGolden("welcome-dark.png")
 }
+
+test "text in a clip whose end is before its start draws nothing" {
+    let img = Image(80, 60)
+    let before = img.px
+    for area in [Rect(0, 40, 80, -30), Rect(50, 0, -40, 60), Rect(50, 40, -45, -35)] {
+        img.draw([Op.Clip(area), Op.Glyphs(-4, 2, "MMMM", 14, Color(0, 0, 0, 255)), Op.Glyphs(20, 28, "MMMM", 14, Color(0, 0, 0, 255)), Op.Unclip])
+    }
+    assert img.px == before
+}

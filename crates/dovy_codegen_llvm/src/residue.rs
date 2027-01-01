@@ -81,6 +81,7 @@ fn classify(callee: &str, first_arg: Option<i64>) -> Option<(Kind, String)> {
         "dovy_rt_alloc" | "dovy_rt_alloc_class" => Some((Kind::Alloc, "allocation".to_string())),
         "dovy_rt_list_reserve"
         | "dovy.list.reserve"
+        | "dovy.list.grow"
         | "dovy_rt_append_text"
         | "dovy_rt_append_int"
         | "dovy_rt_append_text_to"

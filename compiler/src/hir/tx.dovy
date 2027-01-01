@@ -389,6 +389,17 @@ extend Collector {
             let at = if n >= 0 then n else spot.node
             genAt[made] = spot.tree.starts[at]
             genEnd[made] = spot.tree.ends[at]
+        } else {
+            // No wrapper was made, its signature has an error that is
+            // already said: the method keeps its name, and its callers
+            // still find it.
+            var back = members[id]
+            back.remove(inner)
+            back[name] = m
+            members[id] = back
+            var seen = memberVis[id] ?? [:]
+            seen.remove(inner)
+            memberVis[id] = seen
         }
         return ""
     }

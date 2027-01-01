@@ -41,7 +41,7 @@ P
   if [ -n "$S" ]; then echo "again with 41: $S"; cd /opt/w/new; python3 bench/compare.py --runs 41 --only "$S" --no-builds --languages Dovy,C --dovy /opt/c/dovy-$T --commit $T --dovy-before /opt/c/dovy-057 --before-name "Dovy 0.5.7" --json /opt/m/r/tip-$T-41b.json --out /opt/m/r/tip-$T-41b.md > /dev/null 2> /opt/m/r/tip-$T-41b.err; echo /opt/m/r/tip-$T-41b.json >> /opt/m/r/files.list; fi
 fi
 cp /opt/m/r/ir.json /opt/m/r/ir-before-$T.json
-python3 /opt/m/bin/ir.py $W /opt/m/r/ir.json --jobs 4 --cols main --only "$CH" > /opt/m/tip/$T/ir.log 2>&1
+python3 /opt/m/bin/ir.py $W /opt/m/r/ir.json --jobs 1 --cols main --only "$CH" > /opt/m/tip/$T/ir.log 2>&1
 python3 - $T "$CH" <<'P'
 import json,sys
 T,ch=sys.argv[1],sys.argv[2].split(",")
