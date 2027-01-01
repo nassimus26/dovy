@@ -342,6 +342,7 @@ mod os {
         // unless the program listens for them itself.
         sys::handle_free(SIGINT, on_end);
         sys::handle_free(SIGTERM, on_end);
+        sys::handle_free(SIGHUP, on_end);
         // SAFETY: a function that lives as long as the program.
         unsafe { atexit(at_exit) };
         let until = sys::now() + GO_WITHIN;
@@ -355,10 +356,11 @@ mod os {
         fiber::dovy_rt_preempt_poll();
     }
 
+    const SIGHUP: c_int = 1;
     const SIGINT: c_int = 2;
     const SIGTERM: c_int = 15;
 
-    /// `SIGINT` or `SIGTERM` came; a second one ends the program at once.
+    /// `SIGINT`, `SIGTERM` or `SIGHUP` came; a second one ends the program at once.
     unsafe extern "C" fn on_end(sig: c_int, _: *const u8, _: *const u8) {
         if HELD.load(Ordering::SeqCst) == RUNS && ENDED_BY.swap(sig, Ordering::SeqCst) == 0 {
             if HELD.compare_exchange(RUNS, OVER, Ordering::SeqCst, Ordering::SeqCst).is_ok() {

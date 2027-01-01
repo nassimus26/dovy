@@ -324,6 +324,19 @@ const ASK_EVERY: Duration = 50ms
 // How long a program told to stop has before it is told again.
 const TO_STOP: Duration = 3s
 
+// Whether the recording is to end: Ctrl-C, a request to end, or the terminal
+// that closes, which is how an editor ends a task.
+class Stop(hangups: os.SignalEvents) {
+    var hungUp = false
+
+    pub fun asked(): Bool {
+        if hangups.arrived() {
+            hungUp = true
+        }
+        return hungUp or os.shutdownAsked() != null
+    }
+}
+
 // `dovy profile KIND [options] -- PROGRAM [ARGUMENTS]`: the exit status is
 // the program's.
 fun launch(args: List<String>): Result<Int, any Error> {
@@ -338,7 +351,8 @@ fun launch(args: List<String>): Result<Int, any Error> {
         return Err(ToolError("`dovy profile` does not run on Windows yet"))
     }
     // From here on Ctrl-C ends the recording, not this program.
-    _ = os.shutdownAsked()
+    let stop = Stop(os.signals(os.Signal.Hangup))
+    _ = stop.asked()
     let child = os.start(
         command[0],
         command.drop(1),
@@ -376,7 +390,7 @@ fun launch(args: List<String>): Result<Int, any Error> {
         }
         let passed = Instant.now() - start
         let time = p.time
-        if os.shutdownAsked() != null or (time != null and passed >= time) {
+        if stop.asked() or (time != null and passed >= time) {
             break
         }
         if p.kind == "wall" {
@@ -389,7 +403,7 @@ fun launch(args: List<String>): Result<Int, any Error> {
             // The looks are as far from each other as asked, the questions
             // whether it still runs closer.
             while Instant.now() - start < Duration(looks.count * 1000000000 / p.hz) {
-                if os.shutdownAsked() != null or (program.ask("state").ok() ?? "").startsWith("runs") == false {
+                if stop.asked() or (program.ask("state").ok() ?? "").startsWith("runs") == false {
                     break
                 }
                 sleep(min(ASK_EVERY, Duration(looks.count * 1000000000 / p.hz) - (Instant.now() - start)))
@@ -406,7 +420,7 @@ fun launch(args: List<String>): Result<Int, any Error> {
     }
     // The program goes on from here, or ends.
     program.close()
-    let status = ended(child)?
+    let status = ended(child, stop)?
     match text {
         Ok(t)  -> keep(p, t, "${child.id}")?
         Err(e) -> return Err(
@@ -420,14 +434,14 @@ fun launch(args: List<String>): Result<Int, any Error> {
 
 // Waits for the end of the program. One that this program was told to stop
 // with was told too by the terminal; it is told again when it stays.
-fun ended(child: os.Process): Result<Int, any Error> {
+fun ended(child: os.Process, stop: Stop): Result<Int, any Error> {
     var told: Instant? = null
     while true {
         let status = child.waitFor(100ms)?
         if status != null {
             return Ok(status)
         }
-        if os.shutdownAsked() != null {
+        if stop.asked() {
             let since = told ?? Instant.now()
             if told != null and Instant.now() - since >= TO_STOP {
                 child.signal(15)?

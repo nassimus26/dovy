@@ -255,7 +255,7 @@ fn a_program_is_recorded_from_its_start_to_its_end() {
     assert!(status == Some(3) && text.contains("x free 150"), "{text}");
 
     // Ended by a signal: the recording is whole, the status is the signal's.
-    let signalled = |args: &[&str], file: &str, both: bool| {
+    let signalled = |args: &[&str], file: &str, signal: &str, both: bool| {
         let mut c = profile(args);
         let mut child = Running(c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
         let mut line = String::new();
@@ -264,7 +264,7 @@ fn a_program_is_recorded_from_its_start_to_its_end() {
         let pid = line.trim().rsplit(' ').next().unwrap().to_string();
         std::thread::sleep(std::time::Duration::from_millis(700));
         let mut kill = Command::new("kill");
-        kill.args(["-INT", &pid]);
+        kill.args([signal, &pid]);
         if both {
             kill.arg(child.0.id().to_string());
         }
@@ -274,14 +274,19 @@ fn a_program_is_recorded_from_its_start_to_its_end() {
         std::io::Read::read_to_string(child.0.stdout.as_mut().unwrap(), &mut text).unwrap();
         (status.code(), text, std::fs::read_to_string(tmp.join(file)).unwrap_or_default())
     };
-    // Ctrl-C in a terminal, and Stop in an editor, reach `dovy` as well.
-    for (both, file) in [(false, "cut.dovyrec"), (true, "stopped.dovyrec")] {
-        let (status, _, kept) = signalled(&["cpu", "--quiet", "-o", file, "--", program, "1000000", "x"], file, both);
-        assert!(status == Some(130) && kept.contains("\thot "), "{status:?} {kept}");
+    // Ctrl-C in a terminal, Stop in an editor and a terminal that closes
+    // reach `dovy` as well.
+    for (signal, both, file, ended) in [
+        ("-INT", false, "cut.dovyrec", 130),
+        ("-INT", true, "stopped.dovyrec", 130),
+        ("-HUP", true, "closed.dovyrec", 129),
+    ] {
+        let (status, _, kept) = signalled(&["cpu", "--quiet", "-o", file, "--", program, "1000000", "x"], file, signal, both);
+        assert!(status == Some(ended) && kept.contains("\thot "), "{status:?} {kept}");
     }
     // A program that listens for the signal ends in its own way.
     let (status, text, kept) =
-        signalled(&["locks", "-o", "locks.html", "--", waiting.to_str().unwrap()], "locks.dovyrec", false);
+        signalled(&["locks", "-o", "locks.html", "--", waiting.to_str().unwrap()], "locks.dovyrec", "-INT", false);
     assert!(status == Some(0) && text.contains("in order") && kept.starts_with("waits "), "{status:?} {text} {kept}");
     let (_, text) = run(&["diff", "locks.dovyrec", "locks.dovyrec"]);
     assert!(text.contains("waits for"), "{text}");
