@@ -55,6 +55,16 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
   detailed roadmap are not pages of the site (`work_page` in
   `crates/dovy_cli/tests/tutorials.rs`).
 
+## Release 0.5.7: found while checking it, left for 0.6.0
+
+- Several `dovy test` of one project at once, macOS Arm: a test program is now and then ended with SIGKILL before its first test
+  (12 of 40 runs of `crates/dovy_cli/tests/doubles`, four at a time; none of 40 on a project with one test). Likely another run
+  writes the program again while this one starts it; not looked into. 0.5.6 has it too, and worse (13 of 40 on the small project).
+- `dovy serve` ended with a plain `kill` leaves its `dovy-serve` running, which keeps the port.
+- `dovy monitor` and `dovy profile` say that no process of yours runs where the `kill` program is not installed (small images).
+- When a release is out: `python3 tools/site/release_version.py X.Y.Z`, then bless the tutorials test. winget gets new versions only
+  with a `WINGET_TOKEN` secret in `nassimus26/dovy-packages`; it gives 0.2.0 until then.
+
 ## Release 0.5.6 (30 December 2026)
 
 - Released from `main` c8be7af20, with 23 downloads. It is 0.5.5 with repairs of Dovy-DB (values of different types, savepoints, full
