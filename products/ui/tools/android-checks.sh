@@ -68,7 +68,10 @@ store() {
     pass=$(head -c 24 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9')
     keytool -genkeypair -keystore "$work/upload.jks" -alias upload -keyalg RSA -keysize 2048 -validity 2 \
         -dname "CN=Dovy check" -storepass "$pass" -keypass "$pass" >/dev/null 2>&1 || return 1
-    DOVY_ANDROID_STORE_PASS=$pass products/ui/shell-android/store.sh -k "$work/upload.jks"
+    # The Android plugin the example names refuses Gradle 9.6 and later: one
+    # it takes, through a wrapper of this run's own.
+    mkdir -p "$work/gradle" && (cd "$work/gradle" && touch settings.gradle.kts && gradle -q wrapper --gradle-version 8.14.3) || return 1
+    GRADLE="$work/gradle/gradlew" DOVY_ANDROID_STORE_PASS=$pass products/ui/shell-android/store.sh -k "$work/upload.jks"
 }
 export -f store
 export work
