@@ -19,7 +19,7 @@ extend FnLower {
         if not inclusive and self.intSumRange(v, start, end, loopBody0) {
             return
         }
-        if not inclusive and self.fillLoop(v, start, end, -1, loopBody0) {
+        if self.fillLoop(v, start, end, inclusive, -1, loopBody0) {
             return
         }
         let num = l.num(ty(start))

@@ -368,6 +368,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             through: Vec::new(),
             skip_last: None,
             wrap: false,
+            in_range: false,
             counters: HashSet::new(),
             quiet: false,
             lent_result: false,
