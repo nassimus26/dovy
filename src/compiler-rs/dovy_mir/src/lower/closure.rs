@@ -223,9 +223,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
         exprs.extend_from_slice(args);
         let mut vals = self.eval_args(&exprs, Some(false)).into_iter();
         // The call holds the closure, which the call could replace; a
-        // `let` or a parameter that is never reassigned it cannot.
+        // `let` or a parameter that is never reassigned it cannot, nor a
+        // `let` field of an object that lives until this function returns.
         let f = vals.next().unwrap();
-        let f = if self.unchanging_local(callee) { f } else { self.pin(f, fty) };
+        let f = if self.unchanging_local(callee) || self.lent_path(callee) { f } else { self.pin(f, fty) };
         let layout = self.l.fn_layout();
         let fat = self.mem(f, MTy::Agg(layout));
         let p = self.l.program.ptr_bytes;
