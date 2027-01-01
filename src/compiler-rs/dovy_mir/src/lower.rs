@@ -18,6 +18,7 @@ mod alone;
 mod array;
 mod borrow;
 mod called;
+mod carried;
 mod close;
 mod closure;
 mod counter;
@@ -5500,17 +5501,22 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 last,
                 &mut |f| f.range_loop(i, last, num, site, inclusive, 1, body),
                 inclusive,
+                Some((body, false)),
             );
         } else {
             // The loop twice: without the index checks a test before it
             // proves, and as written for when the test does not hold.
             let end_in = self.expr_span(end);
             let (ok, proven) = self.affine_begin(&plan, (var, i), (last, end_in), inclusive);
+            let sums = self.row_sums((&plan, &proven), body, (var, i, last), (inclusive, false), ok);
             let (fast, slow, done) = (self.new_block(), self.new_block(), self.new_block());
-            self.term_to(Terminator::Branch { cond: ok, then: fast, els: slow }, fast);
+            self.term_to(Terminator::Branch { cond: sums.unwrap_or(ok), then: fast, els: slow }, fast);
             let outer = std::mem::replace(&mut self.proven, proven);
+            let sure = self.in_range;
+            self.in_range |= sums.is_some();
             self.carry_start();
             self.range_loop(i, last, num, site, inclusive, 1, body);
+            self.in_range = sure;
             self.proven = outer;
             self.term_to(Terminator::Goto(done), slow);
             self.range_loop(i, last, num, site, inclusive, 1, body);
@@ -5546,7 +5552,16 @@ impl<'l, 'a> FnLower<'l, 'a> {
         if self.trusts(plan) {
             let outer_skip = self.skip_last.replace(body);
             let by = wide.map_or(1, |w| w.1);
-            self.trusted_loop(plan, var, i, last, &mut |f| f.range_loop(i, last, num, site, false, by, body), false);
+            let row = wide.is_none().then_some((body, true));
+            self.trusted_loop(
+                plan,
+                var,
+                i,
+                last,
+                &mut |f| f.range_loop(i, last, num, site, false, by, body),
+                false,
+                row,
+            );
             self.skip_last = outer_skip;
             self.end_in_place(restore);
             return;
@@ -5557,13 +5572,20 @@ impl<'l, 'a> FnLower<'l, 'a> {
         // is then far from the end of `Int` too.
         let none = self.if_a_turn(i, last);
         let (ok, proven) = self.affine_begin(plan, (var, i), (last, last_in), false);
+        let sums = match wide {
+            Some(_) => None,
+            None => self.row_sums((plan, &proven), body, (var, i, last), (false, true), ok),
+        };
         let (fast, other) = (self.new_block(), self.new_block());
         let (slow, done) = if wide.is_some() { (none, other) } else { (other, none) };
-        self.term_to(Terminator::Branch { cond: ok, then: fast, els: slow }, fast);
+        self.term_to(Terminator::Branch { cond: sums.unwrap_or(ok), then: fast, els: slow }, fast);
         let outer_skip = self.skip_last.replace(body);
         let outer = std::mem::replace(&mut self.proven, proven);
+        let sure = self.in_range;
+        self.in_range |= sums.is_some();
         self.carry_start();
         self.range_loop(i, last, num, site, false, wide.map_or(1, |w| w.1), body);
+        self.in_range = sure;
         self.proven = outer;
         self.term_to(Terminator::Goto(done), slow);
         if wide.is_some() {
@@ -5578,7 +5600,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     /// The loop that `write` makes, its accesses proven in range before a
-    /// loop around it (`nest`).
+    /// loop around it (`nest`). `row`: its body, when it goes on by one, and
+    /// whether that ends with the step, for what its sums are (`carried`).
     fn trusted_loop(
         &mut self,
         plan: &[affine::Access],
@@ -5587,6 +5610,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         last: Place,
         write: &mut dyn FnMut(&mut Self),
         inclusive: bool,
+        row: Option<(ExprId, bool)>,
     ) {
         let nowhere = (i128::from(i64::MIN), i128::from(i64::MAX));
         let (_, proven) = self.affine_begin(plan, (var, i), (last, nowhere), inclusive);
@@ -5602,9 +5626,25 @@ impl<'l, 'a> FnLower<'l, 'a> {
             self.term_to(Terminator::Branch { cond: runs, then: start, els: done }, start);
             done
         });
+        let yes = self.int(1, MTy::I8);
+        let sums =
+            row.and_then(|(body, step)| self.row_sums((plan, &proven), body, (var, i, last), (inclusive, step), yes));
         let outer = std::mem::replace(&mut self.proven, proven);
-        self.carry_start();
-        write(self);
+        if let Some(ok) = sums {
+            let (fast, slow, end) = (self.new_block(), self.new_block(), self.new_block());
+            self.term_to(Terminator::Branch { cond: ok, then: fast, els: slow }, fast);
+            let sure = std::mem::replace(&mut self.in_range, true);
+            self.carry_start();
+            write(self);
+            self.in_range = sure;
+            self.term_to(Terminator::Goto(end), slow);
+            self.carry_start();
+            write(self);
+            self.term_to(Terminator::Goto(end), end);
+        } else {
+            self.carry_start();
+            write(self);
+        }
         self.proven = outer;
         if let Some(done) = done {
             self.term_to(Terminator::Goto(done), done);

@@ -261,8 +261,10 @@ extend FnLower {
     }
 
     // The loop over `v`, kept in `i`, up to `last`, its accesses proven in
-    // range before a loop around it.
-    internal fun trustedLoop(plan: List<Access>, v: Int, i: Place, last: Place, num: Num, st: Int, inclusive: Bool, by: Int, loopE: Int) {
+    // range before a loop around it. `row`: whether its sums may be looked
+    // at once (carried.dovy), as it goes on by one; `counted`: whether its
+    // body ends with that step.
+    internal fun trustedLoop(plan: List<Access>, v: Int, i: Place, last: Place, num: Num, st: Int, inclusive: Bool, by: Int, loopE: Int, row: Bool, counted: Bool) {
         let begun = self.affineBegin(plan, v, i, last, ALL, inclusive)
         // An element carried from turn to turn is read before the first,
         // which must then run.
@@ -274,10 +276,28 @@ extend FnLower {
             done = newBlock()
             termTo(Terminator.Branch(runs, start, done), start)
         }
+        let known = Begun(intOp(1, MTy.I8), begun.proven)
+        let sums = if row then self.rowSums(known, plan, loopE, v, i, last, inclusive, counted) else null
         let outer = proven
         proven = begun.proven
-        self.carryStart()
-        self.rangeLoop(i, last, num, st, inclusive, by, loopE)
+        if sums != null {
+            let fast = newBlock()
+            let slow = newBlock()
+            let end = newBlock()
+            termTo(Terminator.Branch(sums, fast, slow), fast)
+            let sure = inRange
+            inRange = true
+            self.carryStart()
+            self.rangeLoop(i, last, num, st, inclusive, by, loopE)
+            inRange = sure
+            termTo(Terminator.Goto(end), slow)
+            self.carryStart()
+            self.rangeLoop(i, last, num, st, inclusive, by, loopE)
+            termTo(Terminator.Goto(end), end)
+        } else {
+            self.carryStart()
+            self.rangeLoop(i, last, num, st, inclusive, by, loopE)
+        }
         proven = outer
         if done >= 0 {
             termTo(Terminator.Goto(done), done)

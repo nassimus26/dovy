@@ -1,0 +1,346 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The sums of a row that is made from the element before (chapter 27.4;
+// src/compiler-rs/dovy_mir/src/lower/carried.rs).
+//
+// `curr[j] = min(min(prev[j] + 1, curr[j - 1] + 1), prev[j - 1] + cost)`
+// adds small numbers to elements, and each sum could overflow only if an
+// element were near the ends of `Int`. Where the loop's indices are proven
+// before it (affine.dovy), the elements it will read of the lists it does
+// not write are looked at there too, many at a time, with the element the
+// first turn goes on from: when all are below 2^60 either way and the loop
+// has fewer than 2^32 turns, each adding a small number, no sum of the
+// loop can overflow, and its copy without index checks has no test of
+// them. Otherwise the loop runs as written, and fails where it says.
+
+import check.{E_LIT, E_LOCAL, E_FIELD, E_CALL, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF}
+import check.{S_LET, S_EXPR, B_ADD, B_SUB, B_MUL, B_EQ, U_NOT, L_INT}
+import mir.{BinOp, MTy, Num, Operand, Place, Rvalue, Terminator}
+import types.INT
+
+// What the elements looked at are below, either way.
+const ROW_ELEMENT: Int = 1 << 60
+
+// What the loop's variable, an index of a list less a small number, and
+// what the loop stores are below, without what each turn adds.
+const ROW_FIXED: Int = 1 << 61
+
+// What the carried element is always below: what is stored, and at most
+// `ROW_GROWTH` more for each of fewer than `ROW_TURNS` turns.
+const ROW_CARRIED: Int = 1 << 62
+const ROW_GROWTH: Int = 1 << 20
+const ROW_TURNS: Int = 1 << 32
+
+// What an `Int` is at most, either way: the larger of a number and, when it
+// is made of the carried element, that element and a number more (-1 when
+// it is not made of it).
+value RowMost(fixed: Int, carried: Int) {
+    internal fun either(other: RowMost): RowMost =
+        RowMost(max(fixed, other.fixed), max(carried, other.carried))
+
+    // Of a sum or a difference, when it is an `Int` for certain.
+    internal fun plus(other: RowMost): RowMost? {
+        if carried >= 0 and other.carried >= 0 {
+            return null
+        }
+        let sum = fixed.checkedAdd(other.fixed) ?? return null
+        var more = -1
+        if carried >= 0 {
+            more = carried.checkedAdd(other.fixed) ?? return null
+        } else if other.carried >= 0 {
+            more = other.carried.checkedAdd(fixed) ?? return null
+        }
+        return RowMost(sum, more).fits()
+    }
+
+    internal fun fits(): RowMost? {
+        let top = 9223372036854775807
+        return if fixed < top and carried < top - ROW_CARRIED then self else null
+    }
+}
+
+// A loop's body as it is read: its accesses, its variable, the `let`s read
+// so far, the accesses whose elements must be small, and how many sums are
+// made of elements.
+class RowRead(pub plan: List<Access>, pub loopVar: Int) {
+    pub var lets: List<(Int, RowMost)> = []
+    pub var reads: List<Int> = []
+    pub var sums: Int = 0
+}
+
+// A list read, by one of its accesses, and the first and the last place
+// from the loop's variable.
+value RowSpan(access: Int, low: Int, high: Int)
+
+extend FnLower {
+    // Before the loop over `loopE` whose accesses `ok` says are in range:
+    // whether its sums are too, when what it computes is a row as above.
+    // Null, having emitted nothing, when it is not. `counted`: the last
+    // statement of the body is the step of its variable.
+    internal fun rowSums(
+        begun: Begun,
+        plan: List<Access>,
+        loopE: Int,
+        of: Int,
+        v: Place,
+        last: Place,
+        inclusive: Bool,
+        counted: Bool,
+    ): Operand? {
+        let reads = rowReads(plan, loopE, of, counted)
+        var spans: List<RowSpan> = []
+        for r in reads {
+            let a = plan[r]
+            let at = shiftOffset(a.shift) ?? return null
+            var k = 0
+            while k < spans.count {
+                let b = plan[spans[k].access]
+                if b.list == a.list and b.hasPath == a.hasPath and samePath(b.path, a.path) {
+                    break
+                }
+                k += 1
+            }
+            if k < spans.count {
+                spans[k] = RowSpan(spans[k].access, min(spans[k].low, at), max(spans[k].high, at))
+            } else {
+                spans.add(RowSpan(r, at, at))
+            }
+        }
+        if spans.isEmpty or spans.count > 2 {
+            return null
+        }
+        let int = Num.Int(64, true)
+        let unsigned = Num.Int(64, false)
+        let s = l.noSite()
+        let result = temp(MTy.I8)
+        assign(result, Rvalue.Use(intOp(0, MTy.I8)))
+        let ready = newBlock()
+        let join = newBlock()
+        termTo(Terminator.Branch(begun.ok, ready, join), ready)
+        let turns =
+            compute(MTy.I64, Rvalue.Bin(BinOp.SubWrap, int, Operand.Copy(last), Operand.Copy(v), s))
+        let few =
+            compute(MTy.I8, Rvalue.Bin(BinOp.Lt, unsigned, turns, intOp(ROW_TURNS - 1, MTy.I64), s))
+        // An element plus 2^60 is below 2^61, as a number without a sign,
+        // when it is small; so is every number whose bits theirs have.
+        let all = temp(MTy.I64)
+        assign(all, Rvalue.Use(intOp(0, MTy.I64)))
+        for p in begun.proven {
+            if p.carry == null or p.carryWrite {
+                continue
+            }
+            var at = compute(MTy.I64, Rvalue.Use(Operand.Copy(v)))
+            let base = p.at.base
+            if base != null {
+                at = compute(MTy.I64, Rvalue.Bin(BinOp.AddWrap, int, base, at, s))
+            }
+            addSmall(all, p.block, at, s)
+            break
+        }
+        for x in spans {
+            let k = temp(MTy.I64)
+            assign(k, Rvalue.Bin(BinOp.AddWrap, int, Operand.Copy(v), intOp(x.low, MTy.I64), s))
+            let past = intOp(x.high + (if inclusive then 1 else 0), MTy.I64)
+            let end = compute(MTy.I64, Rvalue.Bin(BinOp.AddWrap, int, Operand.Copy(last), past, s))
+            // The loop has a turn, as an element is carried.
+            let head = newBlock()
+            let exit = newBlock()
+            termTo(Terminator.Goto(head), head)
+            addSmall(all, begun.proven[x.access].block, Operand.Copy(k), s)
+            assign(k, Rvalue.Bin(BinOp.AddWrap, int, Operand.Copy(k), intOp(1, MTy.I64), s))
+            let more = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, int, Operand.Copy(k), end, s))
+            termTo(Terminator.Branch(more, head, exit), exit)
+        }
+        let small = compute(
+            MTy.I8,
+            Rvalue.Bin(BinOp.Lt, unsigned, Operand.Copy(all), intOp(2 * ROW_ELEMENT, MTy.I64), s),
+        )
+        assign(result, Rvalue.Bin(BinOp.And, Num.Int(8, false), few, small, s))
+        termTo(Terminator.Goto(join), join)
+        return Operand.Copy(result)
+    }
+
+    // The bits of an element plus 2^60 among those of `all`.
+    fun addSmall(all: Place, block: Operand, index: Operand, s: Int) {
+        let int = Num.Int(64, true)
+        let place = self.elemPlace(block, index, INT) ?? fail("lowering: an `Int` takes space")
+        let x = compute(
+            MTy.I64,
+            Rvalue.Bin(BinOp.AddWrap, int, Operand.Copy(place), intOp(ROW_ELEMENT, MTy.I64), s),
+        )
+        assign(all, Rvalue.Bin(BinOp.Or, int, Operand.Copy(all), x, s))
+    }
+
+    // The accesses of `plan` whose elements keep every sum of the body in
+    // range when they are small, and the element the first turn goes on
+    // from is; none when its sums are not such.
+    fun rowReads(plan: List<Access>, loopE: Int, of: Int, counted: Bool): List<Int> {
+        let x = body.exprs[loopE]
+        if x.kind != E_BLOCK or x.a >= 0 {
+            return []
+        }
+        var write = -1
+        for k in 0..<plan.count {
+            if plan[k].write {
+                if write >= 0 {
+                    return []
+                }
+                write = k
+            }
+        }
+        if write < 0 or plan[write].carry < 0 {
+            return []
+        }
+        let elem = l.listElem(localTys[plan[write].list]) ?? return []
+        if not (elem == INT) {
+            return []
+        }
+        let row = RowRead(plan, of)
+        var stored: RowMost? = null
+        let n = x.stmts.count - (if counted then 1 else 0)
+        for k in 0..<n {
+            let s = x.stmts[k]
+            if s.kind == S_LET and s.b >= 0 {
+                let (reads, sums) = (row.reads.count, row.sums)
+                let most = rowMost(s.b, row)
+                if most != null {
+                    row.lets.add((s.a, most))
+                    continue
+                }
+                while row.reads.count > reads {
+                    row.reads.removeLast()
+                }
+                row.sums = sums
+                if not sumsFit(s.b, row) {
+                    return []
+                }
+            } else if s.kind == S_EXPR and s.a == plan[write].call {
+                let c = body.exprs[s.a]
+                var value_ = -1
+                for i in 0..<c.items.count {
+                    if c.places[i] == 1 {
+                        value_ = c.items[i]
+                    }
+                }
+                if value_ < 0 {
+                    return []
+                }
+                stored = rowMost(value_, row) ?? return []
+            } else {
+                return []
+            }
+        }
+        let most = stored ?? return []
+        if most.fixed > ROW_FIXED or most.carried > ROW_GROWTH or row.sums < 2 {
+            return []
+        }
+        return row.reads
+    }
+
+    // What the `Int` expression `e` is at most, when it is made of numbers
+    // known to be small and no step of it can overflow.
+    fun rowMost(e: Int, row: RowRead): RowMost? {
+        if not (ty(e) == INT) {
+            return null
+        }
+        let x = body.exprs[e]
+        if x.kind == E_LIT {
+            if x.lit.kind != L_INT or x.lit.text != "" or x.lit.int == -9223372036854775807 - 1 {
+                return null
+            }
+            return RowMost(max(x.lit.int, -x.lit.int), -1).fits()
+        }
+        if x.kind == E_LOCAL {
+            if x.a == row.loopVar {
+                return RowMost(ROW_FIXED, -1)
+            }
+            for (name, most) in row.lets {
+                if name == x.a {
+                    return most
+                }
+            }
+            let span = self.intSpan(x.a)
+            if not self.plainVars(e) or span.lo < -ROW_FIXED or span.hi > ROW_FIXED {
+                return null
+            }
+            return RowMost(max(max(span.lo, -span.lo), max(span.hi, -span.hi)), -1)
+        }
+        if x.kind == E_BINARY and (x.c == B_ADD or x.c == B_SUB or x.c == B_MUL) {
+            let a = rowMost(x.a, row) ?? return null
+            let b = rowMost(x.b, row) ?? return null
+            let plain = a.carried < 0 and b.carried < 0
+            if a.fixed >= ROW_ELEMENT or b.fixed >= ROW_ELEMENT or not plain {
+                row.sums += 1
+            }
+            if x.c != B_MUL {
+                return a.plus(b)
+            }
+            let product = a.fixed.checkedMul(b.fixed) ?? return null
+            return if plain then RowMost(product, -1).fits() else null
+        }
+        if x.kind == E_IF and x.c >= 0 {
+            if not sumsFit(x.a, row) {
+                return null
+            }
+            let a = rowMost(x.b, row) ?? return null
+            let b = rowMost(x.c, row) ?? return null
+            return a.either(b)
+        }
+        if x.kind == E_BLOCK and x.stmts.isEmpty and x.a >= 0 {
+            return rowMost(x.a, row)
+        }
+        if x.kind != E_CALL {
+            return null
+        }
+        if self.leastOf(e) {
+            let a = rowMost(x.items[0], row) ?? return null
+            let b = rowMost(x.items[1], row) ?? return null
+            return a.either(b)
+        }
+        for k in 0..<row.plan.count {
+            let a = row.plan[k]
+            if a.call != e {
+                continue
+            }
+            if a.write or a.lanes > 0 or a.row >= 0 {
+                return null
+            }
+            if a.carry >= 0 {
+                return RowMost(0, 0)
+            }
+            if shiftOffset(a.shift) == null or row.plan.any({ it.write and it.list == a.list }) {
+                return null
+            }
+            row.reads.add(k)
+            return RowMost(ROW_ELEMENT, -1)
+        }
+        return null
+    }
+
+    // Whether no step of `e` with `Int` can overflow, whatever `e` is.
+    fun sumsFit(e: Int, row: RowRead): Bool {
+        let x = body.exprs[e]
+        if x.kind == E_LIT or x.kind == E_LOCAL {
+            return true
+        }
+        if x.kind == E_FIELD or x.kind == E_UNARY and x.b == U_NOT {
+            return sumsFit(x.a, row)
+        }
+        if x.kind == E_LOGIC or x.kind == E_BINARY and x.c >= B_EQ {
+            return sumsFit(x.a, row) and sumsFit(x.b, row)
+        }
+        if x.kind == E_BINARY {
+            return rowMost(e, row) != null
+        }
+        if x.kind == E_IF {
+            return sumsFit(x.a, row) and sumsFit(x.b, row) and (x.c < 0 or sumsFit(x.c, row))
+        }
+        if x.kind == E_BLOCK {
+            return x.stmts.isEmpty and x.a >= 0 and sumsFit(x.a, row)
+        }
+        return x.kind == E_CALL and (
+            x.b < 0 or sumsFit(x.b, row)
+        ) and x.items.all { sumsFit(it, row) }
+    }
+}
