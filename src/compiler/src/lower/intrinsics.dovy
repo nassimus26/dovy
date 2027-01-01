@@ -369,7 +369,7 @@ extend FnLower {
             term(Terminator.Return)
             return true
         }
-        if free and (name == "__mayClose" or name == "__counted" or name == "__wide") {
+        if free and (name == "__mayClose" or name == "__counted") {
             // What the prelude asks about the type argument of this
             // instance, a constant of the instance.
             let r = func.retLocal
