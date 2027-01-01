@@ -1,7 +1,7 @@
 name: Regenerate (temporary)
 on:
   push:
-    branches: [claude/std-groups]
+    branches: [std-groups]
 jobs:
   regenerate:
     runs-on: ubuntu-latest
