@@ -54,19 +54,23 @@ extend FnLower {
                 rangeLoop(i, last, num, st, inclusive, 1, loopBody0)
             }
         } else if self.trusts(plan) {
-            self.trustedLoop(plan, v, i, last, num, st, inclusive, 1, loopBody0)
+            self.trustedLoop(plan, v, i, last, num, st, inclusive, 1, loopBody0, true, false)
         } else {
             // The loop twice: without the index checks a test before it
             // proves, and as written for when the test does not hold.
             let begun = self.affineBegin(plan, v, i, last, self.exprSpan(end), inclusive)
+            let sums = self.rowSums(begun, plan, loopBody0, v, i, last, inclusive, false)
             let fast = newBlock()
             let slow = newBlock()
             let done = newBlock()
-            termTo(Terminator.Branch(begun.ok, fast, slow), fast)
+            termTo(Terminator.Branch(sums ?? begun.ok, fast, slow), fast)
             let outer = proven
             proven = begun.proven
+            let sure = inRange
+            inRange = inRange or sums != null
             self.carryStart()
             rangeLoop(i, last, num, st, inclusive, 1, loopBody0)
+            inRange = sure
             proven = outer
             termTo(Terminator.Goto(done), slow)
             rangeLoop(i, last, num, st, inclusive, 1, loopBody0)

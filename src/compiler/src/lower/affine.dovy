@@ -1839,7 +1839,7 @@ extend FnLower {
         if self.trusts(c.plan) {
             let outerSkip = skipLast
             skipLast = loopBody0
-            trustedLoop(c.plan, c.j, i, last, num, st, false, if wide then c.step else 1, loopBody0)
+            trustedLoop(c.plan, c.j, i, last, num, st, false, if wide then c.step else 1, loopBody0, not wide, true)
             skipLast = outerSkip
             self.endInPlace(restore)
             return
@@ -1850,7 +1850,8 @@ extend FnLower {
         // `j` is then far from the end of `Int` too.
         let none = self.ifATurn(i, last)
         let begun = affineBegin(c.plan, c.j, i, last, lastIn, false)
-        let ok = begun.ok
+        let sums = if wide then null else self.rowSums(begun, c.plan, loopBody0, c.j, i, last, false, true)
+        let ok = sums ?? begun.ok
         let fast = newBlock()
         let other = newBlock()
         let slow = if wide then none else other
@@ -1860,8 +1861,11 @@ extend FnLower {
         skipLast = loopBody0
         let outer = proven
         proven = begun.proven
+        let sure = inRange
+        inRange = inRange or sums != null
         carryStart()
         self.rangeLoop(i, last, num, st, false, if wide then c.step else 1, loopBody0)
+        inRange = sure
         proven = outer
         termTo(Terminator.Goto(done), slow)
         if wide {
@@ -1934,7 +1938,7 @@ extend FnLower {
     }
 
     // Whether `e` calls the prelude's `min` or `max` of two values.
-    fun leastOf(e: Int): Bool {
+    internal fun leastOf(e: Int): Bool {
         let x = body.exprs[e]
         if x.kind != E_CALL or x.b >= 0 or x.items.count != 2 {
             return false
@@ -1976,7 +1980,7 @@ extend FnLower {
 
 // What an index adds to the loop's variable alone, when it is made of
 // literals only.
-fun shiftOffset(shift: Lin): Int? {
+internal fun shiftOffset(shift: Lin): Int? {
     if not shift.plain() {
         return null
     }

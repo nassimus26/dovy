@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A row made from the element before and from another row: the sums of the
+// whole loop are found to fit by one look at the elements it reads
+// (chapter 27.4). Where one may not fit, the loop runs with a test of each,
+// and fails at the turn that overflows or not at all.
+
+const TOP: Int = 9223372036854775807
+
+fun costs(a: List<Int>, b: List<Int>, prev: List<Int>, curr: inout List<Int>, at: Int) {
+    curr[0] = at
+    for j in 1..<prev.count {
+        let cost = if a[j - 1] == b[at] { 0 } else { 1 }
+        curr[j] = min(min(prev[j] + 1, curr[j - 1] + 1), prev[j - 1] + cost)
+    }
+}
+
+fun distance(a: List<Int>, b: List<Int>): Int {
+    var prev: List<Int> = List.generate(a.count + 1) { it }
+    var curr = prev.copy()
+    for i in 0..<b.count {
+        costs(a, b, prev, &curr, i)
+        curr[0] = i + 1
+        for j in 1..a.count {
+            let cost = if a[j - 1] == b[i] { 0 } else { 1 }
+            curr[j] = min(min(prev[j] + 1, curr[j - 1] + 1), prev[j - 1] + cost)
+        }
+        let row = prev
+        prev = curr
+        curr = row
+    }
+    return prev[a.count]
+}
+
+// The longest way through, with what each place gives, in a `while`.
+fun longest(up: List<Int>, row: inout List<Int>, start: Int, gain: Int) {
+    row[0] = start
+    var j = 1
+    while j < up.count {
+        row[j] = max(up[j] + 3, max(row[j - 1] - 2, up[j - 1] + 5))
+        j += 1
+    }
+    print("longest ${row.take(6)} ${row.last} $gain")
+}
+
+fun grown(up: List<Int>, row: inout List<Int>) {
+    for j in 1..<up.count {
+        row[j] = max(up[j] + 1, row[j - 1] + 2)
+    }
+}
+
+class Kept(pub var row: List<Int>)
+
+fun tried(name: String, up: List<Int>, start: Int) {
+    let kept = Kept(List.generate(up.count) { -7 })
+    kept.row[0] = start
+    match catchFailure({ -> grown(up, &kept.row) }) {
+        Ok(_)  -> print("$name: ${kept.row}")
+        Err(f) -> print("$name: ${f.message} ${kept.row}")
+    }
+}
+
+fun main() {
+    let a: List<Int> = List.generate(40) { it * 7 % 11 }
+    let b: List<Int> = List.generate(33) { it * 5 % 13 }
+    print(distance(a, b))
+    print(distance(b, a))
+    print(distance([], b))
+    print(distance([1], [1]))
+
+    var row: List<Int> = List.generate(20) { 0 }
+    longest(List.generate(20) { it * it % 17 - 9 }, &row, 4, 1)
+    longest(List.generate(20) { -it * 1000000007 }, &row, -4, 2)
+    longest(List.generate(20) { TOP - 100 + it }, &row, 4, 3)
+    longest(List.generate(20) { -TOP + 1 + it }, &row, 4, 4)
+
+    tried("small", [0, 1, 2, 30, 4, 5, 6, 7], 1)
+    tried("first element", [0, 1, 2, 3, 4, 5, 6, 7], TOP - 7)
+    tried("the other row", [0, 1, 2, 3, TOP, 5, 6, 7], 1)
+    tried("the other row's last", [0, 1, 2, 3, 4, 5, 6, TOP], 1)
+    tried("nothing read there", [TOP, 1, 2, 3, 4, 5, 6, 7], 1)
+    tried("large, and none fails", [0, 1, TOP - 20, 3, 4, 5, 6, 7], 1)
+    tried("far below", [0, 1, 2, -TOP - 1, 4, 5, 6, 7], -TOP)
+    tried("one element", [0], 5)
+}
