@@ -1,0 +1,207 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What is computed from the elements of a list whose range is known, by a
+// joined `map`, `filter` and `fold` too, needs no overflow check where the
+// ranges show it cannot fail (27.4). Each case has a neighbour just past
+// the end of `Int`, which must still fail, with the effects before it.
+
+fun why<T>(body: () -> T): String {
+    match catchFailure(body) {
+        Ok(_)  -> return "no failure"
+        Err(f) -> return f.message
+    }
+}
+
+fun filled(): List<Int> {
+    var xs: List<Int> = []
+    for i in 0..<100 {
+        xs.add(i * 37 % 100)
+    }
+    return xs
+}
+
+fun joined(): Int {
+    var xs: List<Int> = []
+    for i in 0..<100 {
+        xs.add(i * 37 % 100)
+    }
+    var total = 0
+    for round in 1..5 {
+        total += xs.map { it * 3 + round }.filter { it % 2 == 0 }.map { it - 1000 }.fold(0) { a, b -> (a + b) % 1009 }
+    }
+    return total
+}
+
+// 99 * 93165374109644200 is the last product below the end of `Int`.
+fun lastProduct(): Int {
+    var xs: List<Int> = []
+    for i in 0..<100 {
+        xs.add(i * 37 % 100)
+    }
+    return xs.map { it * 93165374109644200 }.fold(0) { a, b -> if a > b then a else b }
+}
+
+fun pastProduct(): Int {
+    var xs: List<Int> = []
+    for i in 0..<100 {
+        xs.add(i * 37 % 100)
+    }
+    return xs.map { it * 93165374109644201 }.fold(0) { a, b -> if a > b then a else b }
+}
+
+// The ends themselves are results, and one further is a failure.
+fun atTheEnd(add: Int): Int {
+    var xs: List<Int> = []
+    for i in 0..<4 {
+        xs.add(i % 4)
+    }
+    var last = 0
+    for x in xs {
+        last = x + 9223372036854775804 + add
+    }
+    return last
+}
+
+fun atTheStart(): Int {
+    var xs: List<Int> = []
+    for i in 0..<4 {
+        xs.add(i % 4)
+    }
+    return xs.map { -9223372036854775805 - it }.fold(0) { a, b -> if a < b then a else b }
+}
+
+fun pastTheStart(): Int {
+    var xs: List<Int> = []
+    for i in 0..<4 {
+        xs.add(i % 4)
+    }
+    return xs.map { -9223372036854775806 - it }.fold(0) { a, b -> if a < b then a else b }
+}
+
+// The sum itself grows without a bound.
+fun sumGrows(): Int {
+    var xs: List<Int> = []
+    for i in 0..<100 {
+        xs.add(i * 37 % 100)
+    }
+    var total = 9223372036854775000
+    for x in xs {
+        total += x
+    }
+    return total
+}
+
+// A `for` variable with elements: nested, and with a start and an end
+// that are not known.
+fun nested(): Int {
+    var xs: List<Int> = []
+    for i in 0..<10 {
+        xs.add(i % 10)
+    }
+    var total = 0
+    for a in 1..3 {
+        for b in a..4 {
+            total = (total + xs.map { it * a + b }.fold(0) { s, v -> (s + v) % 1000 }) % 100000
+        }
+    }
+    return total
+}
+
+fun unknownEnds(from: Int, to: Int): Int {
+    var xs: List<Int> = []
+    for i in 0..<10 {
+        xs.add(i % 10)
+    }
+    var total = 0
+    for a in from..<to {
+        total = (total + xs.map { it * a }.fold(0) { s, v -> (s + v) % 1000 }) % 100000
+    }
+    return total
+}
+
+// By steps, and a loop with no turn.
+fun stepped(step: Int): Int {
+    var xs: List<Int> = []
+    for i in 0..<10 {
+        xs.add(i % 10)
+    }
+    var total = 0
+    for a in (0..100).step(step) {
+        total = (total + xs.map { it * a }.fold(0) { s, v -> (s + v) % 1000 }) % 100000
+    }
+    return total
+}
+
+fun noTurn(): Int {
+    var xs: List<Int> = []
+    for i in 0..<10 {
+        xs.add(i % 10)
+    }
+    var total = 7
+    for a in 5..<5 {
+        total += xs.map { it * a }.fold(0) { s, v -> s + v }
+    }
+    return total
+}
+
+// A local that a lambda or a call writes may hold anything.
+fun raise(x: inout Int) {
+    x = 9223372036854775807
+}
+
+fun byInout(): Int {
+    var xs: List<Int> = []
+    for i in 0..<10 {
+        xs.add(i % 10)
+    }
+    var by = 1
+    raise(&by)
+    let times = by
+    return xs.map { it * times }.fold(0) { s, v -> if s > v then s else v }
+}
+
+fun byLambda(): Int {
+    var xs: List<Int> = []
+    for i in 0..<10 {
+        xs.add(i % 10)
+    }
+    var by = 1
+    let up = { -> by = 9223372036854775807 }
+    up()
+    return xs.map { it * by }.fold(0) { s, v -> if s > v then s else v }
+}
+
+// The elements before the one that fails are printed first.
+fun effectsFirst(): Int {
+    var xs: List<Int> = []
+    for i in 0..<5 {
+        xs.add(i % 5)
+    }
+    var last = 0
+    for x in xs {
+        last = x * 3074457345618258603
+        print("$x: $last")
+    }
+    return last
+}
+
+fun main() {
+    print(filled().count)
+    print(joined())
+    print(lastProduct())
+    print(why(pastProduct))
+    print(atTheEnd(0))
+    print(why { -> atTheEnd(1) })
+    print(atTheStart())
+    print(why(pastTheStart))
+    print(why(sumGrows))
+    print(nested())
+    print(unknownEnds(1, 6))
+    print(why { -> unknownEnds(9223372036854775800, 9223372036854775807) })
+    print(stepped(7))
+    print(noTurn())
+    print(why(byInout))
+    print(why(byLambda))
+    print(why(effectsFirst))
+}

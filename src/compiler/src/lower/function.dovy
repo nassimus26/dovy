@@ -368,6 +368,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     pub var handlers: Map<String, Int> = [:]
     pub var inHandler: Bool = false
     pub var forcedUnwind: Int = -1
+    // What the stage-by-stage forms of joined chains give: they fail as the
+    // loop did, so no value comes from there that the loop does not
+    // compute (`within`).
+    pub var computedAgain: List<Int> = []
     // The `use` bindings: per local, the expression that closes it.
     pub var uses: Map<Int, Int> = [:]
     // The variables of loops whose lists take the blocks that the turn

@@ -167,6 +167,7 @@ impl<'a> Lower<'a> {
             rooms: HashMap::new(),
             forced_unwind: None,
             stage_by_stage: Vec::new(),
+            computed_again: Vec::new(),
             viewed: None,
             reached: HashMap::new(),
             elem_ranges: None,

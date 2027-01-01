@@ -350,6 +350,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             rooms: std::collections::HashMap::new(),
             forced_unwind: None,
             stage_by_stage: Vec::new(),
+            computed_again: Vec::new(),
             viewed: None,
             reached: Default::default(),
             elem_ranges: None,
