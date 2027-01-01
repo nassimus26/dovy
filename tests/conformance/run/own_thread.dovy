@@ -78,8 +78,18 @@ fun main() {
     // other fiber runs.
     let first = Marks()
     let calm = TaskScope()
+    // One that asks to and ends before it waits goes nowhere; the tasks
+    // started meanwhile, by it or others, run as ever.
+    let meanwhile = Marks()
+    calm.spawn {
+        if unsafe { join(thread) } == 1 {
+            for _ in 0..<20 {
+                calm.spawn { meanwhile.began(false) }
+            }
+        }
+    }
     calm.spawn { goBeside(first, thread, window) }
-    while first.both().0 < 5 {
+    while first.both().0 < 5 or meanwhile.both().0 < 20 {
         sleep(1ms)
     }
     calm.close()

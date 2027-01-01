@@ -1391,6 +1391,11 @@ unsafe fn rest_give(r: *mut Rest) {
     let w = worker();
     // SAFETY: as in `fiber_new`; the rest is guaranteed by the caller.
     unsafe {
+        // It asked to join another's thread, and ended without a wait to
+        // take it there.
+        if !(*r).joins.is_null() {
+            JOINING.fetch_sub(1, Ordering::SeqCst);
+        }
         core::ptr::drop_in_place(r);
         records::give(if w.is_null() { null_mut() } else { &raw mut (*w).rests }, &RESTS, r);
     }
@@ -2172,6 +2177,10 @@ static JOINING: AtomicUsize = AtomicUsize::new(0);
 unsafe fn join_thread(f: *mut Fiber) {
     // SAFETY: guaranteed by the caller.
     unsafe {
+        // A fiber that has not started has no `Rest`, and joins nothing.
+        if (*f).rest.is_null() {
+            return;
+        }
         let to = (*(*f).rest).joins;
         if !to.is_null() && off_cpu(f).load(Ordering::SeqCst) {
             (*(*f).rest).joins = null_mut();
