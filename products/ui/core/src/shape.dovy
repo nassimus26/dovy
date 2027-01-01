@@ -78,6 +78,10 @@ internal fun bidiClassOf(c: Int): BidiClass {
     if (c >= 0x0700 and c <= 0x08ff) or (c >= 0xfb50 and c <= 0xfdff) or (c >= 0xfe70 and c <= 0xfefe) {
         return BidiClass.AL
     }
+    // Hanifi Rohingya.
+    if c >= 0x10d00 and c <= 0x10d3f {
+        return if c >= 0x10d30 and c <= 0x10d39 then BidiClass.AN else if c >= 0x10d24 and c <= 0x10d27 then BidiClass.NSM else BidiClass.AL
+    }
     if c == 0xa0 or (c >= 0x2000 and c <= 0x200a) {
         return BidiClass.WS
     }

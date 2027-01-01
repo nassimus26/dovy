@@ -100,6 +100,44 @@ lazy let MORE_WORDS: List<(String, String, String)> = [
     ("NotoSerifTibetan", "ཟ\u{200d}ྜྷ", "24+599|188+0|196@30,-348+0"),
     ("NotoSerifTibetan", "ཟ\u{200c}ྜྷ", "24+599|188@-577,-110+0|196@-547,-458+0"),
     ("NotoSerifTibetan", "ཅཹ༘", "11+636|207@-678,-257+0|159@-493,-737+0|143@-597,0+0|137@-62,-323+0"),
+    ("NotoSansJavanese", "ꦲꦏ꧀ꦱꦫ", "17+1195|7+1221|74+830|14+915"),
+    ("NotoSansJavanese", "ꦏꦿꦠꦺꦴꦤ꧀", "33+1465|21+677|10+1183|18+413|11+989|32+391"),
+    ("NotoSansJavanese", "ꦔꦪꦺꦴꦒꦾꦏꦂꦠ", "9+976|21+677|13+1383|18+413|8+938|25+376|7+1221|6@-250,10+0|10+1183"),
+    ("NotoSansJavanese", "ꦱꦸꦒꦼꦁ", "16+1088|19+0|8+938|23@9,10+0"),
+    ("NotoSansJavanese", "ꦥ꧀ꦭꦼ", "12+963|72@-163,0+0|22@-56,10+0"),
+    ("NotoSerifBalinese", "ᬅᬓ᭄ᬱᬭ", "3+1103|5+1111|30+642|10+845"),
+    ("NotoSerifBalinese", "ᬲ᭄ᬯᬲ᭄ᬢ᭄ᬬᬲ᭄ᬢᬸ", "13+808|29@-1,0+0|13+808|23@-1,0+0|34+291|13+808|23@-1,0+0|15@-1,-489+0"),
+    ("NotoSerifBalinese", "ᬓ᭄ᬭᬫ", "5+1111|44+0|8+854"),
+    ("NotoSerifBalinese", "ᬥᬃᬫ", "7+920|2@-240,0+0|8+854"),
+    ("NotoSerifBalinese", "ᬓᭀ", "16+483|37+1343"),
+    ("NotoSerifBalinese", "ᬆ", "3+1103|14+447"),
+    ("NotoSerifBalinese", "ᬆᬃ", "4+1402|2@-529,0+0"),
+    ("NotoSansSundanese", "ᮃᮊ᮪ᮞᮛ", "3+871|4+793|15+264|8+797|7+535"),
+    ("NotoSansSundanese", "ᮕᮢᮘᮥ", "5+793|9@-168,0+0|6+970|13@56,0+0"),
+    ("NotoSansSundanese", "ᮊᮦ", "14+375|4+793"),
+    ("NotoSansSundanese", "ᮊᮤᮀ", "4+793|12@-115,30+0"),
+    ("NotoSansCham", "ꨌꩌ", "6+981|11@-9,0+0"),
+    ("NotoSansCham", "ꨣꨮꩀ", "7+840|16+0|8+898"),
+    ("NotoSansCham", "ꨆꨴ", "20+400|5+855"),
+    ("NotoSansCham", "ꨆꨴꨯꨱ", "12+538|20+400|5+855|15@-7,0+0"),
+    ("NotoSansCham", "ꨆꨳꨩ", "5+855|9+542|13@-12,0+0"),
+    ("NotoSansTaiTham", "ᩃᩣ᩠ᨶᨶᩣ", "28+981|30+565|34+0|51+703"),
+    ("NotoSansTaiTham", "ᨲ᩠ᩅᩫᨾᩮᩬᩥᨦ", "23+1016|38+0|48+0|15+1214|47+0|46+0|22+694"),
+    ("NotoSansTaiTham", "ᨻᩕᩡ", "10+986|31+497"),
+    ("NotoSansBatak", "ᯅᯖᯂ᯲", "7+1080|13+797|5+1040|18+549"),
+    ("NotoSansBatak", "ᯅᯪᯂ᯲", "7+1080|19+0|5+1040|15+483|18+549"),
+    ("NotoSansBatak", "ᯔᯉᯮᯰ", "11+1054|10+1088|17+0"),
+    ("NotoSansKawi", "𑼂𑼒𑼴", "1+760|18@-714,0+0|7+464"),
+    ("NotoSansKawi", "𑼒𑽂𑼬", "9+254|1+760"),
+    ("NotoSansKawi", "𑼒𑽂𑼓𑼶", "1+760|22@-669,0+0|19@-648,0+0"),
+    ("NotoSansKawi", "𑼒𑼾𑼴", "28+440|1+760|7+464"),
+    ("NotoSansKawi", "𑼱𑽂𑼮𑼱𑽂𑼡𑼶", "6+651|25@-614,0+0|6+651|24@-680,0+0|19@-590,0+0"),
+    ("NotoSerifMakasar", "𑻠𑻳𑻴", "4+716|7@-11,-59+0|8@36,-2+0"),
+    ("NotoSerifMakasar", "𑻠𑻵", "5+229|4+716"),
+    ("NotoSerifMakasar", "𑻠𑻶", "4+716|6+279"),
+    ("NotoSansHanifiRohingya", "𐴌𐴟𐴇𐴥𐴝𐴚𐴒𐴙𐴝", "44+629|33+341|25+583|29+661|45+584|50@392,0+0|13+756|41+665|18+545"),
+    ("NotoSansHanifiRohingya", "𐴀𐴝𐴡𐴤", "51@293,0+0|36+586|45+584|10+488"),
+    ("NotoSansHanifiRohingya", "𐴓𐴢𐴙", "35+364|48+386|22+389"),
     ("SplitLetter", "ဩ့", "6+172|1+990|4@-214,0+0"),
 ]
 
@@ -109,12 +147,22 @@ test "words in fonts of their own have HarfBuzz's glyphs, places and widths" {
         "NotoSansKhmer": embedBytes("../fonts/test/NotoSansKhmer-words.ttf"),
         "NotoSansSinhala": embedBytes("../fonts/test/NotoSansSinhala-words.ttf"),
         "NotoSerifTibetan": embedBytes("../fonts/test/NotoSerifTibetan-words.ttf"),
+        "NotoSansJavanese": embedBytes("../fonts/test/NotoSansJavanese-words.ttf"),
+        "NotoSerifBalinese": embedBytes("../fonts/test/NotoSerifBalinese-words.ttf"),
+        "NotoSansSundanese": embedBytes("../fonts/test/NotoSansSundanese-words.ttf"),
+        "NotoSansCham": embedBytes("../fonts/test/NotoSansCham-words.ttf"),
+        "NotoSansTaiTham": embedBytes("../fonts/test/NotoSansTaiTham-words.ttf"),
+        "NotoSansBatak": embedBytes("../fonts/test/NotoSansBatak-words.ttf"),
+        "NotoSansKawi": embedBytes("../fonts/test/NotoSansKawi-words.ttf"),
+        "NotoSerifMakasar": embedBytes("../fonts/test/NotoSerifMakasar-words.ttf"),
+        "NotoSansHanifiRohingya": embedBytes("../fonts/test/NotoSansHanifiRohingya-words.ttf"),
         "SplitLetter": embedBytes("../fonts/test/SplitLetter-words.ttf"),
     ]
     for (name, word, glyphs) in MORE_WORDS {
         let font = Font.parse(name, fonts[name] ?? fail("no font $name")) ?? fail("$name does not parse")
         let cs = word.chars().toList()
-        let ours = printed(shapeWith(font, 0, cs, 0, cs.count, scriptAt(Int(cs[0]))) ?? fail("$name lacks the script"))
+        let script = scriptAt(Int(cs[0]))
+        let ours = printed(shapeWith(font, 0, cs, 0, cs.count, script, SCRIPTS[script].first == ROHINGYA) ?? fail("$name lacks the script"))
         assert ours == glyphs, "$word is $ours"
     }
 }
@@ -132,6 +180,17 @@ test "a line keeps the letters around a shaped word, in either direction" {
     let back = shape("\u{5d0} ಕರ್ಮ", Weight.Regular)
     assert(back.count == word.count + 2)
     assert(back[0].glyph == word[0].glyph)
+}
+
+test "Rohingya is read from the right, its digits from the left" {
+    assert(addFont("NotoSansHanifiRohingya (test subset)", embedBytes("../fonts/test/NotoSansHanifiRohingya-words.ttf")))
+    let word = shape("\u{10d13}\u{10d22}\u{10d19}", Weight.Regular)
+    assert(word.map { it.first } == [2, 1, 0])
+    let line = shape("\u{10d13}\u{10d22}\u{10d19} \u{10d31}\u{10d32}", Weight.Regular)
+    assert(line.map { it.first } == [4, 5, 3, 2, 1, 0])
+    // The caret starts at the right edge.
+    let edges = charEdges("\u{10d13}\u{10d22}\u{10d19}", 16)
+    assert(edges[0].isRtl and edges[0].left == edges[1].right and edges[1].left == edges[2].right and edges[2].left == 0)
 }
 
 test "the caret goes from syllable to syllable" {
@@ -165,7 +224,7 @@ fun syllablesOf(text: String): String {
             Shaper.Indic   -> r.indic()
             Shaper.Khmer   -> r.khmer()
             Shaper.Myanmar -> r.myanmar()
-            Shaper.Universal -> r.universal()
+            else            -> r.universal()
         }
         out.add((if reading == Reading.Broken and n > 0 then "?" else "") + "${max(n, 1)}")
         i += max(n, 1)
@@ -186,6 +245,13 @@ test "words are cut into syllables" {
     assert(syllablesOf("ෝ") == "?1")
     assert(syllablesOf("བསྒྲུབས་") == "1 4 1 1 1")
     assert(syllablesOf("ྒ") == "?1")
+    assert(syllablesOf("ꦲꦏ꧀ꦱꦫ") == "1 3 1")
+    assert(syllablesOf("ᬲ᭄ᬯᬲ᭄ᬢ᭄ᬬ") == "3 5")
+    assert(syllablesOf("ꨆꨳꨩ") == "3")
+    assert(syllablesOf("ᨠᩥ᩠ᨶ") == "4")
+    assert(syllablesOf("ꦏꦿꦠꦺꦴ") == "2 3")
+    assert(syllablesOf("𑼂𑼒𑼴") == "3")
+    assert(syllablesOf("ꦺ") == "?1")
 }
 
 // Words of the file `SHAPING_WORDS` in the font `SHAPING_FONT`, written to
@@ -199,7 +265,8 @@ test "words compared with HarfBuzz from outside" {
     for line in text.split("\n") {
         let cs = line.chars().toList()
         if not cs.isEmpty {
-            let glyphs = shapeWith(font, 0, cs, 0, cs.count, scriptAt(Int(cs[0]))) ?? fail("the font lacks the script")
+            let script = scriptAt(Int(cs[0]))
+            let glyphs = shapeWith(font, 0, cs, 0, cs.count, script, SCRIPTS[script].first == ROHINGYA) ?? fail("the font lacks the script")
             out.append("[${printed(glyphs)}]\n")
         }
     }
