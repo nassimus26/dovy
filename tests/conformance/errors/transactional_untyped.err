@@ -1,0 +1,11 @@
+error: the parameter `note` needs a type: `note: Type`
+  --> transactional_untyped.dovy:12:29
+   |
+12 |     pub fun pay(cents: Int, note): Result<Int> {
+   |                             ^^^^
+error: expected `:`
+  --> transactional_untyped.dovy:12:33
+   |
+12 |     pub fun pay(cents: Int, note): Result<Int> {
+   |                                 ^
+error: could not compile `transactional_untyped`: 2 errors

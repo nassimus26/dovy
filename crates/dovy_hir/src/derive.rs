@@ -239,7 +239,14 @@ pub(crate) fn add_member(
         cx.hir.generated.push((id, text.to_string()));
     }
     let parse = dovy_syntax::parse(text);
-    assert!(parse.errors().is_empty(), "generated `{member}` of `{name}` parses:\n{text}\n{:?}", parse.errors());
+    if !parse.errors().is_empty() {
+        // A member written from the user's own signature repeats its
+        // mistake, a parameter without a type for one. The file's error
+        // is already said; without one, the fault is the compiler's.
+        let said = cx.diags.iter().any(|d| d.file == file);
+        assert!(said, "generated `{member}` of `{name}` parses:\n{text}\n{:?}", parse.errors());
+        return None;
+    }
     let node = parse.tree().decls().find(|d| d.kind() == FUN_DECL)?;
     let generics = cx.hir.adts[id.0 as usize].generics.clone();
     let outer = std::mem::replace(&mut cx.scope, generics);
