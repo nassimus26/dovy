@@ -71,6 +71,13 @@ store() {
     # The Android plugin the example names refuses Gradle 9.6 and later: one
     # it takes, through a wrapper of this run's own.
     mkdir -p "$work/gradle" && (cd "$work/gradle" && touch settings.gradle.kts && gradle -q wrapper --gradle-version 8.14.3) || return 1
+    # And a Java that Gradle runs on: GitHub's machines have several, and
+    # name each.
+    local jdk=${JAVA_HOME_21_X64:-${JAVA_HOME_17_X64:-${JAVA_HOME:-}}}
+    if [ -n "$jdk" ]; then
+        export JAVA_HOME=$jdk PATH="$jdk/bin:$PATH"
+    fi
+    java -version
     GRADLE="$work/gradle/gradlew" DOVY_ANDROID_STORE_PASS=$pass ui/shell-android/store.sh -k "$work/upload.jks"
 }
 export -f store
