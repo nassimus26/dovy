@@ -176,6 +176,107 @@ fn a_running_program_is_watched_and_profiled() {
     assert!(closed.0.try_wait().unwrap().is_none(), "attaching ended the program");
 }
 
+/// `dovy profile KIND -- PROGRAM`: the recording starts with the program and
+/// holds it to its end, however it ends, and the program is not changed.
+#[test]
+fn a_program_is_recorded_from_its_start_to_its_end() {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join("recorded");
+    std::fs::create_dir_all(&tmp).unwrap();
+    // One that only computes, which no signal reaches: it never waits.
+    let source = tmp.join("counted.dovy");
+    std::fs::write(
+        &source,
+        "import os\n\nclass Kept(pub let n: Int)\n\nfun hot(n: Int): Int {\n    var x = n\n    for i in 0..<3000000 {\n        \
+         x = (x * 1103515245 + 12345 + i) % 2147483647\n    }\n    return x\n}\n\nfun main(args: List<String>): Int {\n    \
+         let rounds = args[0].toInt() ?? 0\n    var x = 0\n    var kept: List<Kept> = []\n    for _ in 0..<rounds {\n        \
+         x = hot(x % 7)\n        kept.add(Kept(x))\n    }\n    print(\"${args[1]} ${os.env(\"DOVY_PROFILED\") ?? \"free\"} \
+         ${kept.count}\")\n    return 3\n}\n",
+    )
+    .unwrap();
+    let waits = tmp.join("waiting.dovy");
+    std::fs::write(
+        &waits,
+        "import os\n\nfun main() {\n    os.awaitShutdown()\n    sleep(300ms)\n    print(\"in order\")\n}\n",
+    )
+    .unwrap();
+    let (program, waiting, tool) = std::thread::scope(|s| {
+        let program = s.spawn(|| build(&source, "recorded/counted"));
+        let waiting = s.spawn(|| build(&waits, "recorded/waiting"));
+        let tool =
+            build(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools/monitor"), "recorded/dovy-monitor");
+        (program.join().unwrap(), waiting.join().unwrap(), tool)
+    });
+    let profile = |args: &[&str]| {
+        let mut c = dovy();
+        c.arg("profile").args(args).env("DOVY_MONITOR", &tool).current_dir(&tmp);
+        c
+    };
+    let run = |args: &[&str]| {
+        let out = profile(args).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let program = program.to_str().unwrap();
+
+    // All of it: the time it took, its output, its arguments, its status.
+    let (status, text) = run(&["cpu", "-o", "all.dovyrec", "--", program, "150", "--for"]);
+    assert_eq!(status, Some(3), "{text}");
+    assert!(text.contains("--for free 150") && text.contains("hot") && text.contains("dev/"), "{text}");
+    let kept = std::fs::read_to_string(tmp.join("all.dovyrec")).unwrap();
+    assert!(kept.starts_with("dovyrec 1 99 cpu dev/"), "{kept}");
+    // One that ends at once is held until its recording is read.
+    let (status, text) = run(&["cpu", "--quiet", "-o", "none.dovyrec", "--", program, "0", "x"]);
+    assert_eq!(status, Some(3), "{text}");
+    assert!(text.contains("recording: none.dovyrec") && !text.contains("own"), "{text}");
+    let none = std::fs::read_to_string(tmp.join("none.dovyrec")).unwrap();
+    assert!(!none.contains("\tpoll") && !none.contains("semwait"), "the wait for the tool was recorded: {none}");
+    // Every kind, and every kind read back.
+    let (_, text) = run(&["memory", "--all", "-o", "memory.dovyrec", "--", program, "50", "x"]);
+    assert!(text.contains("allocated at") && text.contains("main ("), "{text}");
+    let (_, text) = run(&["wall", "--hz", "50", "-o", "wall.dovyrec", "--", program, "100", "x"]);
+    assert!(text.contains("hot"), "{text}");
+    for (file, kind, unit) in [("all", "cpu", "samples"), ("memory", "memory", "bytes"), ("wall", "wall", "samples")] {
+        let (status, text) = run(&["export", &format!("{file}.dovyrec"), "--format", "json", "-o", "-"]);
+        assert_eq!(status, Some(0), "{text}");
+        for w in [format!("\"kind\":\"{kind}\""), format!("\"unit\":\"{unit}\""), "counted.dovy:".to_string()] {
+            assert!(text.contains(&w), "no `{w}`: {text}");
+        }
+    }
+    // After `--for` the program goes on without the tool.
+    let (status, text) = run(&["cpu", "--for", "100ms", "--quiet", "-o", "part.dovyrec", "--", program, "150", "x"]);
+    assert!(status == Some(3) && text.contains("x free 150"), "{text}");
+
+    // Ended by a signal: the recording is whole, the status is the signal's.
+    let signalled = |args: &[&str], file: &str| {
+        let mut c = profile(args);
+        let mut child = Running(c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+        let mut line = String::new();
+        let mut said = std::io::BufReader::new(child.0.stderr.take().unwrap());
+        said.read_line(&mut line).unwrap();
+        let pid = line.trim().rsplit(' ').next().unwrap().to_string();
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        assert!(Command::new("kill").args(["-INT", &pid]).status().unwrap().success(), "{line}");
+        let status = child.0.wait().unwrap();
+        let mut text = String::new();
+        std::io::Read::read_to_string(child.0.stdout.as_mut().unwrap(), &mut text).unwrap();
+        (status.code(), text, std::fs::read_to_string(tmp.join(file)).unwrap_or_default())
+    };
+    let (status, _, kept) =
+        signalled(&["cpu", "--quiet", "-o", "cut.dovyrec", "--", program, "1000000", "x"], "cut.dovyrec");
+    assert!(status == Some(130) && kept.contains("\thot "), "{status:?} {kept}");
+    // A program that listens for the signal ends in its own way.
+    let (status, text, kept) =
+        signalled(&["locks", "-o", "locks.html", "--", waiting.to_str().unwrap()], "locks.dovyrec");
+    assert!(status == Some(0) && text.contains("in order") && kept.starts_with("waits "), "{status:?} {text} {kept}");
+    let (_, text) = run(&["diff", "locks.dovyrec", "locks.dovyrec"]);
+    assert!(text.contains("waits for"), "{text}");
+
+    // What cannot be recorded is said, and does not hang.
+    let (status, text) = run(&["cpu", "--", "/bin/echo", "hello"]);
+    assert!(status == Some(1) && text.contains("it is not a Dovy program"), "{text}");
+    let (status, text) = run(&["cpu", "--", "./missing"]);
+    assert!(status == Some(1) && text.contains("missing"), "{text}");
+}
+
 /// `[profile] flight-recorder` in `dovy.toml`: off, back on by the
 /// environment for one run, and how often it looks; a changed setting is in
 /// the next build.

@@ -391,13 +391,15 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Record where a running program spends its time, and read such
-    /// recordings (chapter 20.9).
+    /// Record where a program spends its time, one that runs or one it
+    /// starts, and read such recordings (chapter 20.9).
     #[command(disable_help_flag = true)]
     Profile {
         /// The arguments of `dovy-monitor profile`: `cpu PID [--for 30s]
-        /// [--hz N] [-o FILE]`, `show FILE`, `diff BEFORE AFTER` or
-        /// `export FILE --format html|folded|pprof`.
+        /// [--hz N] [-o FILE]`, the same for `wall`, `locks` and `memory`,
+        /// `cpu -- PROGRAM [ARGUMENTS]` to start a program and record all
+        /// of it, `show FILE`, `diff BEFORE AFTER` or `export FILE
+        /// --format html|folded|pprof|json`.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },

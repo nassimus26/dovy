@@ -26,7 +26,7 @@ pub value Recording(
     pub get kept: Int = samples - lost
 }
 
-const HEAD: String = "dovyrec 1"
+pub const HEAD: String = "dovyrec 1"
 
 // Reads what the runtime answers to `cpu read`.
 pub fun parseRecording(text: String, hz: Int): Result<Recording, any Error> {
@@ -134,6 +134,8 @@ pub fun wallText(looks: List<String>, nanos: Int): String {
     return out.build()
 }
 
+pub fun isWaits(text: String): Bool = text.startsWith("waits ")
+
 pub fun isMemory(text: String): Bool = text.startsWith("memory ")
 
 // The allocations and the live blocks of `memory read`. A live block
@@ -194,12 +196,10 @@ pub fun weighed(events: List<Event>): Recording {
     return Recording(0, total, 0, 1, stacks)
 }
 
-// Writes a `.dovyrec` file: a line `dovyrec 1 HZ`, then the runtime's text.
-pub fun save(path: String, text: String, hz: Int): Result<Unit, any Error> {
-    fs.writeText(path, "$HEAD $hz\n$text")?
-    return Ok(Unit)
-}
-
+// Reads the `.dovyrec` file of the processor, of wall-clock time or of the
+// flight recorder. The first line is `dovyrec 1 HZ`, then since 0.6 the kind
+// (`cpu` or `wall`) and the build, `PROFILE/BACKEND/VERSION`; the rest is the
+// runtime's text.
 pub fun load(path: String): Result<Recording, any Error> {
     let text = fs.readText(path)?
     if isFlight(text) {
@@ -210,8 +210,102 @@ pub fun load(path: String): Result<Recording, any Error> {
     if not text.startsWith("$HEAD ") or end < 0 {
         return Err(ToolError("$path is not a recording this version reads"))
     }
-    let hz = text.__slice(HEAD.byteCount + 1, end).toInt() ?? 99
+    let hz = text.__slice(HEAD.byteCount + 1, end).split(" ")[0].toInt() ?? 99
     return parseRecording(text.__slice(end + 1, text.byteCount), hz)
+}
+
+// One measure of a recording as stacks: a flame graph is drawn of each.
+pub value Graph(pub name: String, pub unit: String, pub recording: Recording)
+
+// A recording of any kind, with what its first line says of it.
+pub value Graphs(
+    pub kind: String,
+    // `PROFILE/BACKEND/VERSION`, empty in a file that does not say.
+    pub build: String,
+    pub nanos: Int,
+    pub samples: Int,
+    pub lost: Int,
+    pub hz: Int,
+    pub graphs: List<Graph>,
+)
+
+pub fun graphsOf(text: String, path: String): Result<Graphs, any Error> {
+    let end = text.__find("\n", 0)
+    let head = (if end < 0 { text } else { text.__slice(0, end) }).split(" ")
+    let word = { i: Int -> if i < head.count { head[i] } else { "" } }
+    if isWaits(text) {
+        let all = parseWaits(text)
+        let waits = all.filter { it.what != "holder" }
+        let held = all.filter { it.what == "holder" }.map { it.copy(what = "") }
+        let graphs = [
+            Graph("Waits", "nanoseconds", weighed(waits)),
+            Graph("Locks held while others waited", "nanoseconds", weighed(held)),
+        ]
+        return Ok(Graphs("locks", word(2), word(1).toInt() ?? 0, all.map { it.count }.sum(), 0, 0, graphs))
+    }
+    if isMemory(text) {
+        let (made, live) = parseMemory(text)
+        let graphs = [
+            Graph("Allocated", "bytes", weighed(made)),
+            Graph("Still live", "bytes", weighed(live)),
+        ]
+        return Ok(Graphs("memory", word(3), word(1).toInt() ?? 0, made.map { it.count }.sum(), 0, 0, graphs))
+    }
+    if isFlight(text) {
+        let f = parseFlight(text)?
+        let graphs = [
+            Graph("Processor time", "samples", f.cpu),
+            Graph("Waits of 1 ms or more", "nanoseconds", weighed(f.waits)),
+            Graph("Allocated, from samples", "bytes", weighed(f.memory.map { it.copy(what = "") })),
+        ]
+        return Ok(Graphs("flight", "", f.span, f.cpu.samples, 0, f.cpu.hz, graphs))
+    }
+    let r = load(path)?
+    let wall = word(3) == "wall"
+    return Ok(
+        Graphs(
+            if wall { "wall" } else { "cpu" },
+            word(4),
+            r.nanos,
+            r.samples,
+            r.lost,
+            r.hz,
+            [Graph(if wall { "Every fiber" } else { "Processor time" }, "samples", r)],
+        ),
+    )
+}
+
+// A recording for other programs, such as the editors: `frames` holds each
+// function and place once, and a stack is its amount, then the numbers of
+// its frames, innermost first.
+pub fun json(all: Graphs): String {
+    let frames = Table()
+    let graphs = StringBuilder()
+    for g in all.graphs {
+        if graphs.byteCount > 0 {
+            graphs.append(",")
+        }
+        graphs.append("\n{\"name\":${quoted(g.name)},\"unit\":${quoted(g.unit)},\"total\":${g.recording.kept},\"stacks\":[")
+        var first = true
+        for s in g.recording.stacks {
+            graphs.append("${if first { "" } else { "," }}\n[${s.count}")
+            first = false
+            for f in s.frames {
+                graphs.append(",${frames.id("${f.name}\t${f.place}")}")
+            }
+            graphs.append("]")
+        }
+        graphs.append("]}")
+    }
+    let out = StringBuilder()
+    out.append("{\"version\":1,\"kind\":${quoted(all.kind)},\"build\":${quoted(all.build)},\"nanos\":${all.nanos},")
+    out.append("\"samples\":${all.samples},\"lost\":${all.lost},\"hz\":${all.hz},\"frames\":[")
+    for i in 0..<frames.count {
+        let parts = frames.names[i].split("\t")
+        out.append("${if i == 0 { "" } else { "," }}\n[${quoted(parts[0])},${quoted(parts[1])}]")
+    }
+    out.append("],\"graphs\":[${graphs.build()}]}\n")
+    return out.build()
 }
 
 // Of a function or a line: the samples it was running in, and those it

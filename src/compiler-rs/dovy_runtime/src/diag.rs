@@ -14,6 +14,12 @@
 //! start a thread, so one starts when a carrier first has nothing to run,
 //! or at the next poll of compiled code after the signal.
 //!
+//! A program that `dovy profile KIND -- PROGRAM` starts finds
+//! `DOVY_PROFILED` in its environment: it listens at once, runs `fun main`
+//! only when the tool says `go`, and when it ends it stays until the tool
+//! has read the recording and leaves. So a recording holds the program from
+//! its first instruction to its last, however short it runs.
+//!
 //! A request is a line; the answer is a line with its length in bytes,
 //! then the bytes. An unknown request is answered with `?`.
 //!
@@ -143,6 +149,10 @@ mod os {
         false
     }
     pub fn start() {}
+    pub fn ended() {}
+    pub fn held() -> bool {
+        false
+    }
     pub fn symbol(_: usize) -> &'static [u8] {
         b""
     }
@@ -256,6 +266,142 @@ mod os {
         }
     }
 
+    /// Set by a tool that starts the program and records all of it.
+    const PROFILED_NAME: &[u8] = b"DOVY_PROFILED\0";
+    /// Where a program that a tool started is: [`FREE`] when none did,
+    /// [`READY`] until the tool says `go`, then [`RUNS`]; [`OVER`] once it
+    /// has ended, and [`FREE`] again when the tool has left.
+    static HELD: AtomicU32 = AtomicU32::new(FREE);
+    const FREE: u32 = 0;
+    const READY: u32 = 1;
+    const RUNS: u32 = 2;
+    const OVER: u32 = 3;
+    /// Before the program knows whether it can answer.
+    const ASKED_FOR: u32 = 4;
+    /// The signal that ended it, 0 for none.
+    static ENDED_BY: AtomicI32 = AtomicI32::new(0);
+    /// The pipe the thread tells `main` through that `HELD` changed.
+    static GATE: [AtomicI32; 2] = [AtomicI32::new(-1), AtomicI32::new(-1)];
+    /// How long the program waits for the tool to say `go`, in nanoseconds.
+    const GO_WITHIN: u64 = 10_000_000_000;
+
+    /// Make a pipe that the programs this one starts do not get.
+    fn new_pipe(to: &[AtomicI32; 2]) -> bool {
+        let mut fds: [c_int; 2] = [-1, -1];
+        // SAFETY: `fds` holds two descriptors; F_SETFD with FD_CLOEXEC, and
+        // F_SETFL so that a handler never waits to write.
+        unsafe {
+            if pipe(fds.as_mut_ptr()) != 0 {
+                return false;
+            }
+            for (fd, to) in fds.iter().zip(to) {
+                fcntl(*fd, 2, 1 as c_int);
+                fcntl(*fd, 4, NONBLOCK);
+                to.store(*fd, Ordering::SeqCst);
+            }
+        }
+        true
+    }
+
+    /// Wait until the thread says that `HELD` changed, a tenth of a second
+    /// at most: the caller looks at it again.
+    fn at_gate() {
+        let mut gate = PollFd { fd: GATE[0].load(Ordering::SeqCst), events: POLLIN, revents: 0 };
+        let mut byte = 0u8;
+        // SAFETY: one descriptor, and a byte that is writable.
+        unsafe {
+            poll(&mut gate, 1, 100);
+            read(gate.fd, (&raw mut byte).cast(), 1);
+        }
+    }
+
+    /// Change `HELD` and tell `main`, which may wait for it.
+    fn let_go(to: u32) {
+        HELD.store(to, Ordering::SeqCst);
+        let byte = 1u8;
+        // SAFETY: `write` to a pipe that does not wait.
+        unsafe { write(GATE[1].load(Ordering::SeqCst), (&raw const byte).cast(), 1) };
+    }
+
+    /// Listen, and wait for the tool that started the program.
+    #[cold]
+    fn hold() {
+        // Looked for here, where it may take its time: a handler walks stacks.
+        crate::trace::code();
+        if !new_pipe(&GATE) {
+            HELD.store(FREE, Ordering::SeqCst);
+            return;
+        }
+        HELD.store(READY, Ordering::SeqCst);
+        start_thread();
+        if STATE.load(Ordering::SeqCst) != 2 {
+            HELD.store(FREE, Ordering::SeqCst);
+            return;
+        }
+        // The signals that end a program end it after its recording is read,
+        // unless the program listens for them itself.
+        sys::handle_free(SIGINT, on_end);
+        sys::handle_free(SIGTERM, on_end);
+        // SAFETY: a function that lives as long as the program.
+        unsafe { atexit(at_exit) };
+        let until = sys::now() + GO_WITHIN;
+        while HELD.load(Ordering::SeqCst) == READY {
+            if sys::now() > until {
+                let _ = HELD.compare_exchange(READY, FREE, Ordering::SeqCst, Ordering::SeqCst);
+            }
+            at_gate();
+        }
+        // What the tool asked for counts from the first instruction.
+        fiber::dovy_rt_preempt_poll();
+    }
+
+    const SIGINT: c_int = 2;
+    const SIGTERM: c_int = 15;
+
+    /// `SIGINT` or `SIGTERM` came; a second one ends the program at once.
+    unsafe extern "C" fn on_end(sig: c_int, _: *const u8, _: *const u8) {
+        if HELD.load(Ordering::SeqCst) == RUNS && ENDED_BY.swap(sig, Ordering::SeqCst) == 0 {
+            if HELD.compare_exchange(RUNS, OVER, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                wake();
+            }
+        } else {
+            sys::again(sig);
+        }
+    }
+
+    extern "C" fn at_exit() {
+        ended();
+    }
+
+    /// Whether the program waits for its tool: there is nothing to record.
+    pub fn held() -> bool {
+        matches!(HELD.load(Ordering::SeqCst), READY | OVER)
+    }
+
+    /// The program has ended, and what it holds is not released yet: a tool
+    /// that started it reads its recording now. Without one, nothing.
+    pub fn ended() {
+        if HELD.load(Ordering::SeqCst) == FREE {
+            return;
+        }
+        if HELD.compare_exchange(RUNS, OVER, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            wake();
+        }
+        while HELD.load(Ordering::SeqCst) == OVER {
+            at_gate();
+        }
+    }
+
+    /// The tool that started the program has left.
+    fn released() {
+        let sig = ENDED_BY.load(Ordering::SeqCst);
+        if sig != 0 {
+            // What waits in `ended` goes on waiting: the signal ends it.
+            sys::again(sig);
+        }
+        let_go(FREE);
+    }
+
     /// Take over both signals, unless something else has or
     /// `DOVY_DIAGNOSTICS` is `off`.
     pub fn init() {
@@ -269,11 +415,23 @@ mod os {
             // SAFETY: a C string; no other thread runs yet.
             unsafe { unsetenv(ENDS_NAME.as_ptr().cast()) };
         }
+        if sys::env_value(PROFILED_NAME).is_some() {
+            unsafe extern "C" {
+                fn unsetenv(name: *const c_char) -> c_int;
+            }
+            // SAFETY: as above.
+            unsafe { unsetenv(PROFILED_NAME.as_ptr().cast()) };
+            HELD.store(ASKED_FOR, Ordering::SeqCst);
+        }
         let begin = BEGIN.load(Ordering::Relaxed);
         if !begin.is_null() {
             // SAFETY: only `use_monitor` stores here, a `fn()`.
             let begin: fn() = unsafe { core::mem::transmute(begin) };
             begin();
+        }
+        // Without what answers a tool there is none to wait for.
+        if HELD.load(Ordering::SeqCst) == ASKED_FOR {
+            HELD.store(FREE, Ordering::SeqCst);
         }
     }
 
@@ -302,6 +460,9 @@ mod os {
             TAKEN.store(quit || attach, Ordering::Relaxed);
             if quit || attach {
                 crate::flight::init();
+                if HELD.load(Ordering::SeqCst) == ASKED_FOR {
+                    hold();
+                }
             }
         }
     }
@@ -331,20 +492,9 @@ mod os {
         if STATE.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_err() {
             return;
         }
-        let mut fds: [c_int; 2] = [-1, -1];
-        // SAFETY: `fds` holds two descriptors; F_SETFD with FD_CLOEXEC, and
-        // F_SETFL so that a handler never waits to write.
-        unsafe {
-            if pipe(fds.as_mut_ptr()) != 0 {
-                return;
-            }
-            fcntl(fds[0], 2, 1 as c_int);
-            fcntl(fds[1], 2, 1 as c_int);
-            fcntl(fds[0], 4, NONBLOCK);
-            fcntl(fds[1], 4, NONBLOCK);
+        if !new_pipe(&WAKE) {
+            return;
         }
-        WAKE[0].store(fds[0], Ordering::SeqCst);
-        WAKE[1].store(fds[1], Ordering::SeqCst);
         // Not `sys::thread_spawn`: this thread touches no object of the
         // program, whose counts may stay as they are for one thread.
         let mut t = 0;
@@ -481,12 +631,18 @@ mod os {
     extern "C" fn serve(_: *mut c_void) -> *mut c_void {
         const CLIENTS: usize = 8;
         let mut fds = [PollFd { fd: -1, events: POLLIN, revents: 0 }; CLIENTS + 2];
-        let mut lines = [const { Line { bytes: [0; 256], len: 0 } }; CLIENTS];
+        let mut lines = [const { Line { bytes: [0; 256], len: 0, holds: false } }; CLIENTS];
         fds[0].fd = WAKE[0].load(Ordering::SeqCst);
+        if HELD.load(Ordering::SeqCst) != FREE {
+            fds[1].fd = open_socket();
+        }
         loop {
             // SAFETY: `fds` holds the descriptors counted; one of -1 is
             // left out.
             unsafe { poll(fds.as_mut_ptr(), fds.len(), crate::sampler::wait_millis()) };
+            if HELD.load(Ordering::SeqCst) == OVER {
+                crate::sampler::stop();
+            }
             crate::sampler::tick();
             if fds[0].revents != 0 {
                 let mut bytes = [0u8; 64];
@@ -515,7 +671,7 @@ mod os {
                         unsafe { fcntl(c, 2, 1 as c_int) };
                         no_sigpipe(c);
                         fds[i + 2] = PollFd { fd: c, events: POLLIN, revents: 0 };
-                        lines[i].len = 0;
+                        (lines[i].len, lines[i].holds) = (0, false);
                     }
                     _ => {
                         if c >= 0 {
@@ -532,6 +688,9 @@ mod os {
                     fds[i + 2].fd = -1;
                     fds[i + 2].revents = 0;
                     crate::sampler::left();
+                    if lines[i].holds {
+                        released();
+                    }
                 }
             }
         }
@@ -581,6 +740,8 @@ mod os {
     struct Line {
         bytes: [u8; 256],
         len: usize,
+        /// The tool started the program, which stays until it leaves.
+        holds: bool,
     }
 
     impl Line {
@@ -596,7 +757,26 @@ mod os {
             self.len += n as usize;
             while let Some(end) = self.bytes[..self.len].iter().position(|b| *b == b'\n') {
                 let mut out = Text::new();
-                crate::sampler::request(&self.bytes[..end], &mut out);
+                match &self.bytes[..end] {
+                    b"go" => {
+                        crate::sampler::restart();
+                        self.holds = HELD.load(Ordering::SeqCst) == READY;
+                        if self.holds {
+                            let_go(RUNS);
+                        }
+                        out.push(if self.holds { b"ok\n" } else { b"!it runs already\n" });
+                    }
+                    b"state" => match (HELD.load(Ordering::SeqCst), ENDED_BY.load(Ordering::SeqCst)) {
+                        (OVER, 0) => out.push(b"ended\n"),
+                        (OVER, sig) => {
+                            out.push(b"signal ");
+                            out.int(sig as u64);
+                            out.push(b"\n");
+                        }
+                        _ => out.push(b"runs\n"),
+                    },
+                    line => crate::sampler::request(line, &mut out),
+                }
                 let mut head = Text::new();
                 head.int(out.bytes().len() as u64);
                 head.push(b"\n");
