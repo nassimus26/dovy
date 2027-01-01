@@ -26,6 +26,8 @@ test "children keep their order through inserts and detaches" {
     assert(a.gen(w) == 2)
 }
 
+// The count is of the whole program, so no other test runs meanwhile.
+@Serial
 test "a text, a button and a row cost no object of their own (30.13)" {
     let w = Window("") {}
     let press: () -> Unit = { () }
