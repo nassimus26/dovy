@@ -214,6 +214,7 @@ The element written twice in one turn of a loop (lane 1's note): `loops_in_loops
 | lane2-text, lane3-list-values, lane4-library, lane8-shared-tasks | none; reports and one lock file | none needed |
 | lane9-ui-finish (`c10b52802`) | `swapchain.dovy`: lane 9's shared factory with lane 7's sizes | `ui/d3d12`, `ui/core`: right, after the repair below |
 | lane10-objects (`a4c3b5f41`), lane12-checks-maps (`b90dbb8ef`) | Both had joined `compilers-after-057`: one name for a block's room, `LIST_CAP` | Error programs, the six programs they touch in both build modes, `selfhost_lower`, `costs`, `facts`: right |
+| lane10-objects (`5e64c20f7`): a list of lists one field alone has is changed where it is; a value that holds lists, lent to a function that only reads it, keeps them | none | `rows_alone` and `values_lent` in development, release and mixed builds with the memory proof; `selfhost_lower`, `selfhost_mir`, `dovy_mir` over every conformance program, all development conformance, `costs`: right. Instructions on the 45 programs of `lane10/sizes.txt`, before and with it: `cd` 0.921, `havlak` 0.961, `set` 0.982, all others 0.996 to 1.004; none slower. Times not yet measured on the sum |
 | lane11-tasks-web (`3dec63901`) | `spec/decisions.md`: both lanes' rows | Error programs, its eight programs in both build modes, `selfhost_lower`, `costs`, `facts`: right |
 
 ### Repairs made while joining
@@ -270,7 +271,7 @@ Linux x86-64, 4 cores, clang 18, rustc 1.101. Each row names the commit it ran o
 | `build`, `facts`, `gpu`, `ui_previews`, `--bin dovy` of `dovy_cli`; `dovy_hir` incremental, all 24 | `72e9c071b` | right, and `interp` (8250 s) and `selfhost` (7437 s) too |
 | `files_lines_read`, `fs_modified`, `ml_activations`, `ml_torch_names`, development and release builds | `13952fc69` (holds `ad41b49a1`) | right. `build` and `selfhost` are running on it |
 | Final candidate: `project-rs` of book 2 chapter 17 (prints `5`, `Ok(42)`, `error: invalid digit found in string`); `monitor` (3), `walk` (3), `explain` (10) of `dovy_cli`, Linux x64 | `5c8a24494` itself | right |
-| `build` of `dovy_cli`; `selfhost` is running | `13952fc69` (holds `ad41b49a1`) | right |
+| `build` and `selfhost` (11) of `dovy_cli` | `13952fc69` (holds `ad41b49a1`) | right |
 | Mixed builds with the memory proof (`DOVY_VERIFY_MIR=1`), all 24 shards | `d981d364d` | right, every shard |
 
 Findings that are not repaired here:
