@@ -348,9 +348,11 @@ impl<'h> Alone<'h> {
         let Some((adt, args)) = self.hir.tys.adt_of(ty) else { return false };
         Some(adt) == self.hir.list
             && args.len() == 1
-            && self.hir.tys.adt_of(args[0]).is_some_and(|(a, of)| {
-                Some(a) == self.hir.list && of.len() == 1 && self.plain(of[0], false)
-            })
+            && self
+                .hir
+                .tys
+                .adt_of(args[0])
+                .is_some_and(|(a, of)| Some(a) == self.hir.list && of.len() == 1 && self.plain(of[0], false))
     }
 
     /// Whether `ty` holds no references: with `open`, as far as it is known
