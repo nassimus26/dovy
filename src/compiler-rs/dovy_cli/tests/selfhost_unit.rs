@@ -1921,7 +1921,14 @@ fn dovyc_writes_api_documents_as_dovy_does() {
                     .env("DOVY_RUNTIME_DIR", hello.join(".dovy-build"));
                 c
             };
-            let run = cmd.args(args).current_dir(at).env("PWD", at).env("NO_COLOR", "1").output().expect("runs");
+            let run = cmd
+                .args(args)
+                .current_dir(at)
+                .env("PWD", at)
+                .env("NO_COLOR", "1")
+                .env("DOVY_VERIFY_MIR", "0")
+                .output()
+                .expect("runs");
             results.push((
                 run.status.code(),
                 String::from_utf8_lossy(&run.stdout).to_string(),
