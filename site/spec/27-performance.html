@@ -209,7 +209,7 @@
 <p>A short function that calls itself, such as one that walks a tree, has those calls written in place once, so that it does two levels of the work each time it runs.</p>
 </details></li>
 <li><strong>Checks proven away.</strong> Integer arithmetic is checked for overflow (chapter 2), and a release build removes each check it can prove never fails.<details class="more"><summary>Read more</summary>
-<p>It gives the optimizer what the language guarantees and machine code does not show: a list's count is between 0 and 2^56, and a local that only ever receives values that are not negative (a loop counter, a count, checked sums and products of such) is not negative.</p>
+<p>It gives the optimizer what the language guarantees and machine code does not show: a list's count is between 0 and 2^56, a text's length is not negative, and a local that only ever receives values that are not negative (a loop counter, a count, checked sums and products of such) is not negative.</p>
 <p>Sums of loop indices then need no check.</p>
 </details></li>
 <li><strong>Profile-guided optimization.</strong> <code>--pgo profile.data</code> uses a recorded profile.<details class="more"><summary>Read more</summary>
