@@ -4879,6 +4879,10 @@ fun dotsShare(arg: Ptr<Unit>?, i: Int) {
 // so that `b` goes by once. One run is added to `c` as it is; several
 // are summed apart first, group by group, as `dotProducts` does.
 unsafe fun dotsPart(a: Ptr<f32>, aRow: Int, b: Ptr<f32>, bColumn: Int, c: Ptr<f32>, ldc: Int, m: Int, k: Int, n: Int) {
+    if WIDE and n < 4 {
+        unsafe { dotsByRows(a, aRow, b, bColumn, c, ldc, m, k, n) }
+        return
+    }
     unsafe {
         if k <= DOT_RUN {
             var j = 0
@@ -4918,6 +4922,45 @@ unsafe fun dotsPart(a: Ptr<f32>, aRow: Int, b: Ptr<f32>, bColumn: Int, c: Ptr<f3
             j += 12
         }
         free(part.cast<u8>())
+    }
+}
+
+// `dotsPart` for fewer than 4 columns (a matrix by a vector): the same
+// sums, each row of `a` gone along once from end to end, so that a matrix
+// larger than the caches comes from memory once.
+unsafe fun dotsByRows(a: Ptr<f32>, aRow: Int, b: Ptr<f32>, bColumn: Int, c: Ptr<f32>, ldc: Int, m: Int, k: Int, n: Int) {
+    unsafe {
+        var i = 0
+        while i < m {
+            let rows = if m - i >= 4 { 4 } else { 1 }
+            let x = a.offset(i * aRow)
+            for j in 0..<n {
+                let (y, to) = (b.offset(j * bColumn), c.offset(i * ldc + j))
+                var g0 = 0
+                while g0 < k {
+                    let gn = if k - g0 < DOT_GROUP { k - g0 } else { DOT_GROUP }
+                    var sums: Simd<f32, 4> = Simd.splat(f32(0))
+                    var p0 = 0
+                    while p0 < gn {
+                        let kn = if gn - p0 < DOT_RUN { gn - p0 } else { DOT_RUN }
+                        let at = g0 + p0
+                        let run: Simd<f32, 4> = if rows == 4 {
+                            dot4x1In16(x.offset(at), aRow, y.offset(at), kn)
+                        } else {
+                            Simd.splat(dotIn16(x.offset(at), y.offset(at), kn))
+                        }
+                        sums = if k <= DOT_RUN { run } else { sums + run }
+                        p0 += DOT_RUN
+                    }
+                    for q in 0..<rows {
+                        let e = to.offset(q * ldc)
+                        e.write(e.read() + sums.get(q))
+                    }
+                    g0 += DOT_GROUP
+                }
+            }
+            i += rows
+        }
     }
 }
 
@@ -5087,6 +5130,78 @@ unsafe fun dotIn16(a: Ptr<f32>, b: Ptr<f32>, k: Int): f32 {
             p += 16
         }
         return sumByHalves((s0 + s1) + (s2 + s3)) + restIn16(a.offset(p), b.offset(p), k - p)
+    }
+}
+
+// `dotIn16` of 4 rows at once: the processor fetches the four from memory
+// together.
+unsafe fun dot4x1In16(a: Ptr<f32>, aRow: Int, b: Ptr<f32>, k: Int): Simd<f32, 4> {
+    unsafe {
+        var s00: Simd<f32, 16> = Simd.splat(f32(0))
+        var s01: Simd<f32, 16> = Simd.splat(f32(0))
+        var s02: Simd<f32, 16> = Simd.splat(f32(0))
+        var s03: Simd<f32, 16> = Simd.splat(f32(0))
+        var s10: Simd<f32, 16> = Simd.splat(f32(0))
+        var s11: Simd<f32, 16> = Simd.splat(f32(0))
+        var s12: Simd<f32, 16> = Simd.splat(f32(0))
+        var s13: Simd<f32, 16> = Simd.splat(f32(0))
+        var s20: Simd<f32, 16> = Simd.splat(f32(0))
+        var s21: Simd<f32, 16> = Simd.splat(f32(0))
+        var s22: Simd<f32, 16> = Simd.splat(f32(0))
+        var s23: Simd<f32, 16> = Simd.splat(f32(0))
+        var s30: Simd<f32, 16> = Simd.splat(f32(0))
+        var s31: Simd<f32, 16> = Simd.splat(f32(0))
+        var s32: Simd<f32, 16> = Simd.splat(f32(0))
+        var s33: Simd<f32, 16> = Simd.splat(f32(0))
+        let (a1, a2, a3) = (a.offset(aRow), a.offset(2 * aRow), a.offset(3 * aRow))
+        var p = 0
+        while p + 64 <= k {
+            let y0: Simd<f32, 16> = Simd.loadPtr(b.offset(p))
+            let y1: Simd<f32, 16> = Simd.loadPtr(b.offset(p + 16))
+            let y2: Simd<f32, 16> = Simd.loadPtr(b.offset(p + 32))
+            let y3: Simd<f32, 16> = Simd.loadPtr(b.offset(p + 48))
+            s00 = fused16(a.offset(p), y0, s00)
+            s01 = fused16(a.offset(p + 16), y1, s01)
+            s02 = fused16(a.offset(p + 32), y2, s02)
+            s03 = fused16(a.offset(p + 48), y3, s03)
+            s10 = fused16(a1.offset(p), y0, s10)
+            s11 = fused16(a1.offset(p + 16), y1, s11)
+            s12 = fused16(a1.offset(p + 32), y2, s12)
+            s13 = fused16(a1.offset(p + 48), y3, s13)
+            s20 = fused16(a2.offset(p), y0, s20)
+            s21 = fused16(a2.offset(p + 16), y1, s21)
+            s22 = fused16(a2.offset(p + 32), y2, s22)
+            s23 = fused16(a2.offset(p + 48), y3, s23)
+            s30 = fused16(a3.offset(p), y0, s30)
+            s31 = fused16(a3.offset(p + 16), y1, s31)
+            s32 = fused16(a3.offset(p + 32), y2, s32)
+            s33 = fused16(a3.offset(p + 48), y3, s33)
+            p += 64
+        }
+        while p + 16 <= k {
+            let y: Simd<f32, 16> = Simd.loadPtr(b.offset(p))
+            s00 = fused16(a.offset(p), y, s00)
+            s10 = fused16(a1.offset(p), y, s10)
+            s20 = fused16(a2.offset(p), y, s20)
+            s30 = fused16(a3.offset(p), y, s30)
+            p += 16
+        }
+        let (y, rest) = (b.offset(p), k - p)
+        return Simd.of([
+            sumByHalves((s00 + s01) + (s02 + s03)) + restIn16(a.offset(p), y, rest),
+            sumByHalves((s10 + s11) + (s12 + s13)) + restIn16(a1.offset(p), y, rest),
+            sumByHalves((s20 + s21) + (s22 + s23)) + restIn16(a2.offset(p), y, rest),
+            sumByHalves((s30 + s31) + (s32 + s33)) + restIn16(a3.offset(p), y, rest),
+        ])
+    }
+}
+
+// `s` plus the 16 elements at `a` times `y`.
+@Inline
+unsafe fun fused16(a: Ptr<f32>, y: Simd<f32, 16>, s: Simd<f32, 16>): Simd<f32, 16> {
+    unsafe {
+        let x: Simd<f32, 16> = Simd.loadPtr(a)
+        return x.fma(y, s)
     }
 }
 

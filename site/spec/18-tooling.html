@@ -207,7 +207,7 @@ checks = "test --release"</code></pre></div>
 <li>A name is made of letters, digits, <code>-</code>, <code>_</code>, <code>.</code> and <code>:</code>. A task that is not a string or a list of strings stops every command that reads the manifest.</li>
 </ul>
 <p>The tool is one static binary with no dependencies. It contains the compiler, the Cranelift and LLVM backends, the formatter, the test runner, the language server and the package manager.</p>
-<p>The MLIR backend for tensors and GPU kernels is a toolchain component, fetched and checked against its signature the first time a project imports <code>tensor</code> or <code>gpu</code>, and pinned to the compiler's version (<a href="21-implementation.html#what-is-given-up">21.8</a>).</p>
+<p>The MLIR backend for tensors and GPU kernels is a toolchain component, which <code>dovy toolchain mlir</code> fetches and checks against its SHA-256, pinned to the compiler's version (<a href="21-implementation.html#what-is-given-up">21.8</a>).</p>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
 <p>Status: implemented in both compilers, tested by the <code>selfhost_unit</code> test <code>dovyc_runs_tasks_and_watches_runs_as_dovy_does</code>.</p>

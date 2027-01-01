@@ -239,6 +239,17 @@ pub fn asset_for(os: &str, arch: &str) -> Option<String> {
     }
 }
 
+/// The archive of MLIR's tools for this machine (chapter 21.8), which
+/// releases have for Linux (tools/packaging/build-mlir.sh).
+pub fn mlir_asset_for(os: &str, arch: &str) -> Option<String> {
+    asset_for(os, arch).filter(|_| os == "linux").map(|a| a.replacen("dovy-", "dovy-mlir-", 1))
+}
+
+/// Where the MLIR tools of this version are, once downloaded.
+pub fn mlir_dir() -> PathBuf {
+    home().join(format!("mlir-{}", env!("CARGO_PKG_VERSION")))
+}
+
 fn this_asset() -> Result<String, String> {
     asset_for(std::env::consts::OS, std::env::consts::ARCH)
         .ok_or_else(|| format!("no prebuilt dovy for {} on {}", std::env::consts::OS, std::env::consts::ARCH))
@@ -287,9 +298,29 @@ pub fn fetch(github: &str, mirror: &str) -> (Vec<Release>, Vec<String>) {
     (merge(vec![gh, mi]), errors)
 }
 
-/// Downloads `release`'s archive `asset_name` (each URL in turn), checks
-/// its SHA-256, unpacks it into `home/<version>` and returns the binary.
+/// Downloads `release`'s archive `asset_name` into `home/<version>` and
+/// returns the binary.
 pub fn install(release: &Release, asset_name: &str, home: &Path) -> Result<PathBuf, String> {
+    download_into(release, asset_name, home, &release.version.to_string(), exe())
+}
+
+/// Downloads `release`'s archive of MLIR's tools into
+/// `home/mlir-<version>` and returns their directory.
+pub fn install_mlir(release: &Release, asset_name: &str, home: &Path) -> Result<PathBuf, String> {
+    let opt = download_into(release, asset_name, home, &format!("mlir-{}", release.version), "bin/mlir-opt")?;
+    Ok(opt.with_file_name(""))
+}
+
+/// Downloads `release`'s archive `asset_name` (each URL in turn), checks
+/// its SHA-256, unpacks it into `home/<folder>` and returns the path of
+/// `file` there, which it must have.
+fn download_into(
+    release: &Release,
+    asset_name: &str,
+    home: &Path,
+    folder: &str,
+    file: &str,
+) -> Result<PathBuf, String> {
     let version = release.version.to_string();
     let asset = release.asset(asset_name).ok_or_else(|| format!("dovy {version} has no {asset_name}"))?;
     let expected = match &asset.sha256 {
@@ -324,7 +355,7 @@ pub fn install(release: &Release, asset_name: &str, home: &Path) -> Result<PathB
         return Err(format!("checksum mismatch for {asset_name} of dovy {version}: expected {expected}, got {actual}"));
     }
     std::fs::create_dir_all(home).map_err(|e| format!("cannot create {}: {e}", home.display()))?;
-    let staging = home.join(format!(".{version}.partial"));
+    let staging = home.join(format!(".{folder}.partial"));
     let _ = std::fs::remove_dir_all(&staging);
     let unpacked = if asset_name.ends_with(".zip") {
         unzip(&bytes, asset_name, &staging)
@@ -335,14 +366,14 @@ pub fn install(release: &Release, asset_name: &str, home: &Path) -> Result<PathB
         let _ = std::fs::remove_dir_all(&staging);
         return Err(e);
     }
-    if !staging.join(exe()).is_file() {
+    if !staging.join(file).is_file() {
         let _ = std::fs::remove_dir_all(&staging);
-        return Err(format!("the archive of dovy {version} does not contain {}", exe()));
+        return Err(format!("the archive of dovy {version} does not contain {file}"));
     }
-    let dest = home.join(&version);
+    let dest = home.join(folder);
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::rename(&staging, &dest).map_err(|e| format!("cannot move dovy {version} in place: {e}"))?;
-    Ok(dest.join(exe()))
+    Ok(dest.join(file))
 }
 
 /// A zip (the Windows archives) through the system's `tar`, which reads
@@ -526,6 +557,10 @@ pub enum Action {
     /// Make a version the `dovy` in ~/.dovy/bin (where the install scripts
     /// put it), downloading it first when needed.
     Use { version: Option<String> },
+    /// Download MLIR's tools for this version of dovy, checked against
+    /// their SHA-256: builds then compile `@Fused` functions through them
+    /// (chapter 27.6).
+    Mlir,
     /// Delete a downloaded toolchain.
     Remove { version: String },
     /// Print the path of a downloaded toolchain's binary.
@@ -593,6 +628,23 @@ pub fn run(action: &Action, offline: bool) -> Result<(), String> {
                     eprintln!("warning: this project's dovy.toml asks for dovy {q}");
                 }
             }
+            Ok(())
+        }
+        Action::Mlir => {
+            let dir = mlir_dir();
+            if !dir.join("bin/mlir-opt").is_file() {
+                let asset = mlir_asset_for(std::env::consts::OS, std::env::consts::ARCH).ok_or(
+                    "releases have MLIR's tools for Linux alone: install LLVM with MLIR, and name its `bin` directory in DOVY_MLIR",
+                )?;
+                if offline {
+                    return Err("--offline: MLIR's tools are not downloaded".into());
+                }
+                let releases = fetch_listed();
+                let release = choose(&releases, Some(env!("CARGO_PKG_VERSION")), None)?;
+                install_mlir(release, &asset, &home)?;
+                eprintln!("Installed MLIR's tools in {}", dir.display());
+            }
+            println!("{}", dir.join("bin").display());
             Ok(())
         }
         Action::Remove { version } => {
@@ -717,6 +769,27 @@ mod tests {
         let listed: Vec<String> = downloaded(&home).iter().map(|(v, _)| v.to_string()).collect();
         assert_eq!(listed, ["0.9.1"], "llvm/ is not a toolchain version");
 
+        // MLIR's tools are beside the versions, and are not one.
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        let mut h = tar::Header::new_gnu();
+        h.set_size(0);
+        h.set_mode(0o755);
+        h.set_cksum();
+        tar.append_data(&mut h, "dovy-mlir-linux-x64/bin/mlir-opt", &b""[..]).unwrap();
+        let bytes = tar.into_inner().unwrap().finish().unwrap();
+        std::fs::write(dir.join("dovy-mlir-linux-x64.tar.gz"), &bytes).unwrap();
+        let mut with = releases[0].clone();
+        with.assets.push(Asset {
+            name: "dovy-mlir-linux-x64.tar.gz".into(),
+            size: 0,
+            urls: vec![url("dovy-mlir-linux-x64.tar.gz")],
+            sha256: Some(dovy_pkg::hex_digest(&bytes)),
+        });
+        let tools = install_mlir(&with, "dovy-mlir-linux-x64.tar.gz", &home).unwrap();
+        assert_eq!(tools, home.join("mlir-0.9.1/bin/"));
+        assert!(tools.join("mlir-opt").is_file());
+        assert_eq!(downloaded(&home).len(), 1);
+
         // A wrong checksum leaves nothing behind.
         let mut bad = releases[0].clone();
         bad.version = v("0.9.2");
@@ -749,5 +822,7 @@ mod tests {
         assert_eq!(asset_for("macos", "aarch64").as_deref(), Some("dovy-macos-arm64.tar.gz"));
         assert_eq!(asset_for("windows", "x86_64").as_deref(), Some("dovy-windows-x64.zip"));
         assert_eq!(asset_for("linux", "riscv64"), None);
+        assert_eq!(mlir_asset_for("linux", "aarch64").as_deref(), Some("dovy-mlir-linux-arm64.tar.gz"));
+        assert_eq!(mlir_asset_for("macos", "aarch64"), None);
     }
 }

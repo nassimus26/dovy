@@ -63,7 +63,7 @@ checks = "test --release"
 - A name is made of letters, digits, `-`, `_`, `.` and `:`. A task that is not a string or a list of strings stops every command that reads the manifest.
 - Status: implemented in both compilers, tested by the `selfhost_unit` test `dovyc_runs_tasks_and_watches_runs_as_dovy_does`.
 
-The tool is one static binary with no dependencies. It contains the compiler, the Cranelift and LLVM backends, the formatter, the test runner, the language server and the package manager. The MLIR backend for tensors and GPU kernels is a toolchain component, fetched and checked against its signature the first time a project imports `tensor` or `gpu`, and pinned to the compiler's version ([21.8](21-implementation.md#what-is-given-up)).
+The tool is one static binary with no dependencies. It contains the compiler, the Cranelift and LLVM backends, the formatter, the test runner, the language server and the package manager. The MLIR backend for tensors and GPU kernels is a toolchain component, which `dovy toolchain mlir` fetches and checks against its SHA-256, pinned to the compiler's version ([21.8](21-implementation.md#what-is-given-up)).
 
 ## 18.2 Diagnostics
 

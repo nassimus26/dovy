@@ -20,6 +20,7 @@ One command does everything: it builds, runs, tests, formats and documents progr
 | `dovy toolchain list` | Lists the releases of Dovy (GitHub and the dovy.cc mirror) and the downloaded ones, and which fit `[package] dovy`; `--all` adds pre-releases and nightly builds |
 | `dovy toolchain install [VERSION]` | Downloads a release into `~/.dovy/toolchains/VERSION`, checked against its SHA-256: a version, `latest` or a requirement such as `0.3`; none means the newest that fits `dovy.toml` |
 | `dovy toolchain use [VERSION]` | Makes a version the `dovy` in `~/.dovy/bin`, downloading it if needed; `remove` and `which` delete one or print its path ([Toolchains](24-tools-and-plugins.md#toolchains-download-a-version-of-dovy)) |
+| `dovy toolchain mlir` | Downloads MLIR's tools for this version of `dovy`, on Linux, with which builds compile `@Fused` functions ([Fused functions](13-ai-and-numbers.md)) |
 
 Useful build options:
 

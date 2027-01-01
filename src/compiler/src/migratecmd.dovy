@@ -127,6 +127,15 @@ fun migrateWrite(result: Result<Unit, fs.IoError>, what: String): Result<Unit, S
     Err(e) -> Err("$what: ${e.message}")
 }
 
+// The directory that holds `spec`, `docs` and `tests`. An installation has
+// them beside the library; the repository keeps the library in `src`, one
+// directory further in.
+fun kitBase(std: String): String {
+    let home = migrateParent(if std.endsWith("/") or std.endsWith("\\") then std.__slice(0, std.byteCount - 1) else std)
+    let beside = if home == "" then "." else home
+    return if fs.exists(fs.join(beside, "spec")) then beside else fs.join(beside, "..")
+}
+
 // The files of a language's kit, with its index first: each one's path in
 // the kit and its text.
 internal fun kitFiles(language: String): Result<List<(String, String)>, String> {
@@ -139,8 +148,7 @@ internal fun kitFiles(language: String): Result<List<(String, String)>, String> 
     }
     let request = buildRequest(["build", "."])?
     let std = request.std
-    let home = migrateParent(if std.endsWith("/") or std.endsWith("\\") then std.__slice(0, std.byteCount - 1) else std)
-    let base = if home == "" then "." else home
+    let base = kitBase(std)
     var files: List<(String, String)> = [("README.md", PYTHON_README.replace("{version}", VERSION))]
     // The specification, the guide, the compatibility library, the pairs:
     // where each is read, and where the kit holds it.
@@ -1098,8 +1106,7 @@ fun unitNamed(units: List<PyUnit>, name: String): Int {
 fun kitGuide(): Result<String, String> {
     let request = buildRequest(["build", "."])?
     let std = request.std
-    let home = migrateParent(if std.endsWith("/") or std.endsWith("\\") then std.__slice(0, std.byteCount - 1) else std)
-    let path = fs.join(fs.join(if home == "" then "." else home, "docs"), "05-dovy-for-python-developers.md")
+    let path = fs.join(fs.join(kitBase(std), "docs"), "05-dovy-for-python-developers.md")
     return match fs.readText(path) {
         Ok(t)  -> Ok(t)
         Err(_) -> Err("the guide for Python developers is read beside the standard library ($std), and $path is not there: run `dovyc` with the `std` of a Dovy repository or installation")

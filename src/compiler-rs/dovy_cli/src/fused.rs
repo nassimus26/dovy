@@ -31,7 +31,8 @@ const PASSES: [&str; 10] = [
 ];
 
 /// `mlir-opt` and `mlir-translate`: from `DOVY_MLIR` (their directory),
-/// the toolchain component or `PATH`, or beside clang.
+/// the toolchain component of this version (`dovy toolchain mlir`), LLVM's
+/// tools or `PATH`, or beside clang.
 pub(crate) fn tools() -> Option<(PathBuf, PathBuf)> {
     let pair = |dir: &Path| {
         let (o, t) = (dir.join("mlir-opt"), dir.join("mlir-translate"));
@@ -39,6 +40,9 @@ pub(crate) fn tools() -> Option<(PathBuf, PathBuf)> {
     };
     if let Some(dir) = std::env::var_os("DOVY_MLIR") {
         return pair(Path::new(&dir));
+    }
+    if let Some(component) = pair(&crate::toolchains::mlir_dir().join("bin")) {
+        return Some(component);
     }
     if let (Some(o), Some(t)) = (crate::toolchain::tool("mlir-opt"), crate::toolchain::tool("mlir-translate")) {
         return Some((o, t));

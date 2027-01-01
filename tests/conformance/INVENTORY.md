@@ -380,10 +380,10 @@ with no program is a gap of the suite (chapter 25.10).
 | 5.1 Database: Dovy-DB: 100% | none |
 | 5.2 Distributed cache: Dovy-Cache: 100% | run/trait_constants.dovy, run/trait_member_again.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/declaration_mistakes.dovy, errors/trait_constants.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
 | 5.3 Message broker: Dovy-Broker: 100% | run/contract_trait_object.dovy, run/inherited_fields_shown.dovy, run/trait_extends_show.dovy, run/trait_fields.dovy, run/trait_lambda.dovy, run/trait_lambda_more.dovy |
-| 5.4 Deep learning: Dovy-AI: 90% | run/inheritance.dovy, errors/inheritance.dovy |
+| 5.4 Deep learning: Dovy-AI: 92% | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 User interfaces: Dovy-UI: 98% | run/delegation.dovy, errors/delegation.dovy |
 | 5.6 Workflows and jobs: Dovy-Flow: 95% | run/dynamic_show.dovy, run/inheritance.dovy, run/inherited_fields.dovy, errors/declaration_mistakes.dovy, errors/inherited_fields.dovy |
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-199 of 379 sections named; 252 programs name no section.
+199 of 379 sections named; 253 programs name no section.
