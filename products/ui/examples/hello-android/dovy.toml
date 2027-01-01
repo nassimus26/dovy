@@ -8,8 +8,8 @@
 # `products/ui/shell-android/emulator-check.sh` runs it with DOVY_UI_TEST=1: after
 # the first frame it compares Vulkan's frame with the reference
 # rasterizer's, taps, types and composes through the input method, reads
-# the accessibility nodes, pinches, pans and holds, then checks the
-# lifecycle once the script has sent it to the background and back.
+# the accessibility nodes, pinches, pans and holds, watches a spinner while
+# the program is busy, then checks the lifecycle once the script has sent it to the background and back.
 # The Gradle project beside it (android/) builds the same app with the
 # Gradle plugin (editors/gradle-android) and Android Studio.
 [package]
