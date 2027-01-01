@@ -40,7 +40,8 @@ fn has_naga() -> bool {
 }
 
 /// The programs compared.
-const PROGRAMS: [&str; 9] = [
+const PROGRAMS: [&str; 10] = [
+    "tests/conformance/run/tensor_chains.dovy",
     "tests/conformance/run/gpu_kernels.dovy",
     "tests/conformance/run/gpu_shared.dovy",
     "tests/conformance/run/gpu_math.dovy",

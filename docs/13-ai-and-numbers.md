@@ -68,7 +68,25 @@ Tensor[2, 3]([[3, 9, 1], [7, 2, 8]])
 Tensor[2, 2, 2]([[[0, 1], [2, 3]], [[4, 5], [6, 7]]])
 ```
 
-**Fused element-wise functions.** `x * w + bias` on tensors makes a new tensor for each operation. Mark a function `@Fused` and its body runs as one loop over the elements, with no tensor in between. Its parameters are tensors of one shape and scalars of their element type (`f32` or `f64`), and its body is `let`s and one result made of `+`, `-`, `*`, `/`, number literals and the methods `exp`, `log`, `log1p`, `tanh`, `sqrt`, `sin`, `cos`, `abs`, `relu` and `neg`. A build that finds MLIR's tools (`mlir-opt` and `mlir-translate`, in `DOVY_MLIR`, on `PATH` or beside clang) compiles the loop through MLIR into a kernel linked with the program. Other builds and the interpreter run the same operations as a loop written in Dovy. Both call the C library's functions on each element, so the results are the same bytes. Chains of arithmetic run about four times faster this way. `tanh` and `exp` are slower than the tensor methods for now, which compute them on vector polynomials.
+**Chains of operations.** An expression of several element-wise operations on `f32` tensors, such as `(x * w + bias).tanh() - x`, is computed in one pass: the compiler writes one function for it, and no tensor is made in between. On a device's tensors (`gpu.tensor`), the whole expression is one kernel, launched once. There is nothing to mark, and the results are those of the operations one by one. Write the chain as one expression: an intermediate result with a name of its own is a tensor of its own.
+
+```kotlin dovy
+import tensor.{Tensor, vector}
+
+fun update(x: Tensor<f32>, w: Tensor<f32>, bias: f32): Tensor<f32> = (x * w + bias).relu() - x
+
+fun main() {
+    let x = vector([f32(1), f32(-2), f32(0.5)])
+    let w = vector([f32(2), f32(0.25), f32(-1)])
+    print(update(x, w, 0.5).toList())
+}
+```
+
+```text
+[1.5, 2, -0.5]
+```
+
+**Fused element-wise functions.** Mark a function `@Fused` and its whole body, its `let`s included, runs as one loop over the elements, for `f64` tensors too. Its parameters are tensors of one shape and scalars of their element type (`f32` or `f64`), and its body is `let`s and one result made of `+`, `-`, `*`, `/`, number literals and the methods `exp`, `log`, `log1p`, `tanh`, `sqrt`, `sin`, `cos`, `abs`, `relu` and `neg`. A build that finds MLIR's tools (`mlir-opt` and `mlir-translate`, in `DOVY_MLIR`, on `PATH` or beside clang) compiles the loop through MLIR into a kernel linked with the program. Other builds and the interpreter run the same operations as a loop written in Dovy. Both call the C library's functions on each element, so the results are the same bytes. Chains of arithmetic run about four times faster this way. `tanh` and `exp` are slower than the tensor methods for now, which compute them on vector polynomials.
 
 ```kotlin dovy
 import tensor.{Tensor, vector}

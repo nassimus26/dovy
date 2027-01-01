@@ -193,8 +193,21 @@ Tensor[1]([0.9999999999999999])
 Tensor[2, 3]([[-3, -9, -1], [-7, -2, -8]])
 Tensor[2, 3]([[3, 9, 1], [7, 2, 8]])
 Tensor[2, 2, 2]([[[0, 1], [2, 3]], [[4, 5], [6, 7]]])</div></div>
-<p><strong>Fused element-wise functions.</strong> <code>x * w + bias</code> on tensors makes a new tensor for each operation. Mark a function <code>@Fused</code> and its body runs as one loop over the elements, with no tensor in between.</p>
+<p><strong>Chains of operations.</strong> An expression of several element-wise operations on <code>f32</code> tensors, such as <code>(x * w + bias).tanh() - x</code>, is computed in one pass: the compiler writes one function for it, and no tensor is made in between.</p>
 <details class="deep"><summary>Read more</summary>
+<p>On a device's tensors (<code>gpu.tensor</code>), the whole expression is one kernel, launched once. There is nothing to mark, and the results are those of the operations one by one.</p>
+<p>Write the chain as one expression: an intermediate result with a name of its own is a tensor of its own.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, vector}
+
+fun update(x: Tensor&lt;f32&gt;, w: Tensor&lt;f32&gt;, bias: f32): Tensor&lt;f32&gt; = (x * w + bias).relu() - x
+
+fun main() {
+    let x = vector([f32(1), f32(-2), f32(0.5)])
+    let w = vector([f32(2), f32(0.25), f32(-1)])
+    print(update(x, w, 0.5).toList())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[1.5, 2, -0.5]</div></div>
+<p><strong>Fused element-wise functions.</strong> Mark a function <code>@Fused</code> and its whole body, its <code>let</code>s included, runs as one loop over the elements, for <code>f64</code> tensors too.</p>
 <p>Its parameters are tensors of one shape and scalars of their element type (<code>f32</code> or <code>f64</code>), and its body is <code>let</code>s and one result made of <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code>, number literals and the methods <code>exp</code>, <code>log</code>, <code>log1p</code>, <code>tanh</code>, <code>sqrt</code>, <code>sin</code>, <code>cos</code>, <code>abs</code>, <code>relu</code> and <code>neg</code>.</p>
 <p>A build that finds MLIR's tools (<code>mlir-opt</code> and <code>mlir-translate</code>, in <code>DOVY_MLIR</code>, on <code>PATH</code> or beside clang) compiles the loop through MLIR into a kernel linked with the program. Other builds and the interpreter run the same operations as a loop written in Dovy.</p>
 <p>Both call the C library's functions on each element, so the results are the same bytes. Chains of arithmetic run about four times faster this way. <code>tanh</code> and <code>exp</code> are slower than the tensor methods for now, which compute them on vector polynomials.</p>

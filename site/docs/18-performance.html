@@ -273,6 +273,7 @@ a * b                 2496 in rows of 104, rank 2         20800      42.96     0
 <details class="deep"><summary>Read more</summary>
 <p><code>GMAC/s</code> is billions of multiply-adds a second. The first line gives the time in these operations and the time from the first of them to the end of the program: the difference is spent elsewhere.</p>
 <p>An operation is timed on the thread that asks for it, so those of several tasks at once add up to more than the time that passed, and <code>parts</code> counts the loops of all of them.</p>
+<p><code>chain</code> is an expression of several element-wise operations computed in one pass.</p>
 <p>Three things the table often shows in a model written by hand, and what <code>tensor</code> has for each:</p>
 <ul>
 <li>Many calls of a small operation on the same small shape (a recurrent cell written with tensors makes about forty results a step).<details class="more"><summary>Read more</summary>

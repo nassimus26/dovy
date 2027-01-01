@@ -1,0 +1,469 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Fusion without `@Fused` (chapter 27.6), as chains.rs: a chain of
+// element-wise operations a program writes on tensors, `(a * b + k).tanh()`,
+// becomes a call of one function that computes it in one pass, with no
+// tensor in between. The function is written here, as Dovy source, next to
+// the operations it stands for, one for each different chain: a `@Kernel`
+// and its launch for `gpu.tensor.DeviceTensor`s, a call of `tensor`'s loop
+// over blocks (`chained`) for `tensor.Tensor<f32>`s. Where the tensors'
+// shapes differ, it runs the operations one by one.
+//
+// The chains are found once every body is checked, so by the types, and
+// the functions have the text and the names chains.rs gives them.
+
+import types.{Type, TypeKind, F32}
+import hir.{FuncKind, ITEM_ADT, ITEM_FUNC, launcherName}
+
+// Chains longer than this are cut: a kernel takes so many arguments, and
+// the loop over blocks so many steps.
+const MOST_OPS: Int = 12
+const MOST_TENSORS: Int = 6
+const MOST_NUMBERS: Int = 8
+
+// The tensor type of a package, and the file and place its chains are
+// written in: those of one of its functions.
+value Home(onDevice: Bool, adt: Int, file: Int, at: Int, end: Int)
+
+// An operation: its name as a method; what the step is called in the plan
+// of the loop over blocks, "" for one only a device has; and its kernel's
+// code of `a` (and `b`).
+value Operation(method: String, step: String, code: String)
+
+// Of two tensors.
+const PAIRS: List<Operation> = [
+    Operation("add", "+", "{a} + {b}"),
+    Operation("sub", "-", "{a} - {b}"),
+    Operation("mul", "*", "{a} * {b}"),
+    Operation("div", "/", "{a} / {b}"),
+    Operation("maximum", "", "if {b} > {a} then {b} else {a}"),
+    Operation("minimum", "", "if {b} < {a} then {b} else {a}"),
+    Operation("reluBackward", "", "if {b} > 0.0 then {a} else 0.0"),
+    Operation("tanhBackward", "", "{a} * (1.0 - {b} * {b})"),
+    Operation("sigmoidBackward", "", "{a} * {b} * (1.0 - {b})"),
+    Operation("geluBackward", "", "{a} * geluSlope({b})"),
+    Operation("geluExactBackward", "", "{a} * geluExactSlope({b})"),
+    Operation("siluBackward", "", "zippedOf(SILU_BACK, {a}, {b}, 1.0, 1.0)"),
+]
+
+// Of a tensor and a number.
+const SCALED: List<Operation> = [
+    Operation("add", "+", "mulAdd(1.0, {a}, {b})"),
+    Operation("sub", "-", "mulAdd(1.0, {a}, {b})"),
+    Operation("mul", "*", "mulAdd({b}, {a}, 0.0)"),
+    Operation("div", "/", "mulAdd({b}, {a}, 0.0)"),
+]
+
+// What the launch passes for the number of each of `SCALED`.
+const PASSED: List<String> = ["{k}", "-{k}", "{k}", "1.0 / {k}"]
+
+// Of one tensor.
+const SINGLES: List<Operation> = [
+    Operation("neg", "n", "mulAdd(-1.0, {a}, 0.0)"),
+    Operation("relu", "r", "if {a} > 0.0 then {a} else 0.0"),
+    Operation("exp", "e", "{a}.exp()"),
+    Operation("tanh", "t", "{a}.tanh()"),
+    Operation("gelu", "g", "geluOf({a})"),
+    Operation("geluExact", "x", "geluExactOf({a})"),
+    Operation("silu", "s", "{a} * sigmoidOf({a})"),
+    Operation("sqrt", "q", "{a}.sqrt()"),
+    Operation("sigmoid", "", "sigmoidOf({a})"),
+    Operation("log", "", "{a}.log()"),
+    Operation("square", "", "{a} * {a}"),
+    Operation("abs", "", "{a}.abs()"),
+]
+
+const PAIR: Int = 0
+const WITH_NUMBER: Int = 1
+const SINGLE: Int = 2
+
+// What an expression is in a chain: entry `i` of a table, of the tensor
+// `a`, and of the tensor or the number `b`; `turned` when the number is
+// written first, which for `-` and `/` is an operation of its own.
+value ChainStep(table: Int, i: Int, a: Int, b: Int, turned: Bool) {
+    // The tensors it is of, in the order they are worked out.
+    internal fun operands(): List<Int> = if table == PAIR { [a, b] } else { [a] }
+}
+
+// A value of a chain: its name in the kernel, in the steps, and as the
+// operations written one by one.
+value ChainValue(code: String, step: String, plain: String)
+
+fun braced(text: String, a: String, b: String): String = text.replace("{a}", a).replace("{b}", b)
+
+// `"x0", "x1"`... `n` of them.
+fun numbered(n: Int, p: String): List<String> {
+    var out: List<String> = []
+    for i in 0..<n {
+        out.add("$p$i")
+    }
+    return out
+}
+
+fun isPlain(body: Body, e: Int): Bool {
+    let x = body.exprs[e]
+    if x.kind == E_LOCAL or x.kind == E_LIT {
+        return true
+    }
+    if x.kind == E_FIELD or x.kind == E_NON_NULL {
+        return isPlain(body, x.a)
+    }
+    // `f32(0.5)`.
+    return x.kind == E_BUILTIN and x.a == BI_CONVERT and x.items.all({ a -> body.exprs[a].kind == E_LIT })
+}
+
+// A chain while it is read.
+class Chain(body: Body, steps: Map<Int, ChainStep>) {
+    // The tensors and the numbers it is of.
+    internal var tensors: List<Int> = []
+    internal var numbers: List<Int> = []
+    // Both, in the order the program works them out: each expression with
+    // its place, a number's after every tensor's, as -1 and below.
+    internal var order: List<Int> = []
+    internal var slots: List<Int> = []
+    // The tensors read before the last operand that is more than a
+    // variable, which may have changed what a variable holds.
+    var before: Int = 0
+    // Its name: every operand and operation, in the order they are met.
+    var name: List<String> = []
+    // The lines of the kernel's body, and what the launch passes for each
+    // number.
+    var lines: List<String> = []
+    var passed: List<String> = []
+    // The steps of the loop over blocks, without where each result goes,
+    // and where.
+    var plan: List<String> = []
+    var places: List<String> = []
+    internal var ops: Int = 0
+    // An operand that is more than a variable came after an operation.
+    internal var late: Bool = false
+
+    // The place of `e` among the tensors: a variable met twice has one.
+    fun tensorAt(e: Int): Int {
+        operand(e)
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            for i in before..<tensors.count {
+                let o = body.exprs[tensors[i]]
+                if o.kind == E_LOCAL and o.a == x.a {
+                    return i
+                }
+            }
+        }
+        tensors.add(e)
+        order.add(e)
+        slots.add(tensors.count - 1)
+        return tensors.count - 1
+    }
+
+    fun numberAt(e: Int): Int {
+        operand(e)
+        numbers.add(e)
+        order.add(e)
+        slots.add(0 - numbers.count)
+        return numbers.count - 1
+    }
+
+    // Notes `e`, an operand, when it is more than a variable.
+    fun operand(e: Int) {
+        if not isPlain(body, e) {
+            late = late or ops > 0
+            before = tensors.count
+        }
+    }
+
+    // Reads `e`, whose result goes to the place `depth` of those kept
+    // between steps.
+    internal fun read(e: Int, depth: Int): ChainValue {
+        let step = steps[e]
+        if step == null {
+            let known = tensors.count
+            let i = tensorAt(e)
+            if i == known {
+                lines.add("let e$i = x$i[i]")
+            }
+            name.add("x$i")
+            return ChainValue("e$i", "ABCDEF".__slice(i % 6, i % 6 + 1), "x$i")
+        }
+        var method = ""
+        var mark = ""
+        var code = ""
+        var plain = ""
+        var first = ""
+        var second = "."
+        if step.table == SINGLE {
+            let a = read(step.a, depth)
+            let o = SINGLES[step.i]
+            (method, mark, first) = (o.method, o.step, a.step)
+            code = braced(o.code, a.code, "")
+            plain = "${a.plain}.${o.method}()"
+        } else if step.table == PAIR {
+            let a = read(step.a, depth)
+            // What `a` is keeps its place while `b` is worked out.
+            let b = read(step.b, if a.step < ":" { depth + 1 } else { depth })
+            let o = PAIRS[step.i]
+            (method, mark, first, second) = (o.method, o.step, a.step, b.step)
+            code = braced(o.code, a.code, b.code)
+            plain = "${a.plain}.${o.method}(${b.plain})"
+        } else {
+            let before = if step.turned { numberAt(step.b) } else { -1 }
+            let a = read(step.a, depth)
+            let k = if before >= 0 { before } else { numberAt(step.b) }
+            let o = SCALED[step.i]
+            passed.add(PASSED[step.i].replace("{k}", "k$k"))
+            (method, mark) = (o.method, o.step)
+            code = braced(o.code, a.code, "k$k")
+            name.add("k$k")
+            let number = "abcdefgh".__slice(k % 8, k % 8 + 1)
+            // `k - x` and `k / x`; the others take their two sides in
+            // either order.
+            if step.turned and (method == "sub" or method == "div") {
+                plain = if method == "sub" { "${a.plain}.subtractedFrom(k$k)" } else { "${a.plain}.dividing(k$k)" }
+                method = "${method}From"
+                (first, second) = (number, a.step)
+            } else {
+                plain = "${a.plain}.$method(k$k)"
+                (first, second) = (a.step, number)
+            }
+        }
+        let v = ops
+        ops += 1
+        name.add(method)
+        lines.add("let v$v: f32 = $code")
+        plan.add("$mark$first$second")
+        places.add("$depth")
+        return ChainValue("v$v", "$depth", plain)
+    }
+
+    internal get key: String = name.join("_")
+
+    // The function that computes it on the CPU.
+    internal fun onCpu(plain: String): String {
+        let xs = numbered(tensors.count, "x")
+        let ks = numbered(numbers.count, "k")
+        var steps = ""
+        for (i, s) in plan.indexed() {
+            // The last result is the chain's.
+            steps = "$steps$s${if i == plan.count - 1 { "=" } else { places[i] }}"
+        }
+        var params = xs.map { x -> "$x: Tensor<f32>" }
+        for k in ks {
+            params.add("$k: f32")
+        }
+        let least = if ops > 2 { "CHAIN_LEAST" } else { "CHAIN_LEAST_TWO" }
+        return "internal fun chained_$key(${params.join(", ")}): Tensor<f32> {\n    if x0.count >= $least {\n        let y = chained(\"$steps\", [${xs.join(", ")}], [${ks.join(", ")}])\n        if y != null {\n            return y\n        }\n    }\n    return $plain\n}\n"
+    }
+
+    // The kernel that computes it.
+    internal fun kernel(last: String): String {
+        var code = StringBuilder()
+        code.append("@Kernel\ninternal fun chain_$key(thread: Thread")
+        for x in numbered(tensors.count, "x") {
+            code.append(", $x: GpuSlice<f32>")
+        }
+        code.append(", y: GpuSlice<f32>")
+        for k in numbered(numbers.count, "k") {
+            code.append(", $k: f32")
+        }
+        code.append(") {\n    let i = thread.global.x\n")
+        for line in lines {
+            code.append("    $line\n")
+        }
+        code.append("    y[i] = $last\n}\n")
+        return code.build()
+    }
+
+    // The function that launches it.
+    internal fun onDevice(plain: String): String {
+        let xs = numbered(tensors.count, "x")
+        var params = xs.map { x -> "$x: DeviceTensor" }
+        for k in numbered(numbers.count, "k") {
+            params.add("$k: f32")
+        }
+        var text = StringBuilder()
+        text.append("internal fun chained_$key(${params.join(", ")}): DeviceTensor {\n")
+        if xs.count > 1 {
+            let differ = xs.filter({ x -> x != "x0" }).map { x -> "$x.shape != x0.shape" }
+            text.append("    if ${differ.join(" or ")} {\n        return $plain\n    }\n")
+        }
+        text.append("    let y = room(x0.device, x0.shape)\n    if y.count > 0 {\n        done(${launcherName("chain_$key")}(")
+        for x in xs {
+            text.append("$x.slice, ")
+        }
+        text.append("y.slice, ")
+        for k in passed {
+            text.append("$k, ")
+        }
+        text.append("on = x0.device, threads = y.count))\n    }\n    return y\n}\n")
+        return text.build()
+    }
+}
+
+class Fusion(ck: Checker) {
+    var made: Map<String, Int> = [:]
+
+    fun isF32(ty: Type): Bool = ty.kind == TypeKind.Float and ty.id == F32
+
+    fun isTensor(home: Home, ty: Type): Bool {
+        let types = ck.program.types
+        return types.adtOf(ty) == home.adt and types.argsOf(ty).all({ a -> self.isF32(a) })
+    }
+
+    // The operation `e` is, on the tensors of `home`; null for any other
+    // expression.
+    fun stepOf(home: Home, body: Body, e: Int): ChainStep? {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b < 0 or not x.more.isEmpty or x.items.count > 1 or not isTensor(home, x.ty) {
+            return null
+        }
+        let def = ck.program.funcs[x.a]
+        // A type's second `add` is `add$1`.
+        let name = (def.name.split(".").last ?? "").split("\$")[0]
+        let own = def.kind == FuncKind.Method and def.owner == home.adt
+        let find = { table: List<Operation> ->
+            var at = -1
+            for (i, o) in table.indexed() {
+                if o.method == name and (home.onDevice or o.step != "") {
+                    at = i
+                }
+            }
+            at
+        }
+        if x.items.isEmpty {
+            let i = if own { find(SINGLES) } else { -1 }
+            return if i < 0 { null } else { ChainStep(SINGLE, i, x.b, -1, false) }
+        }
+        let other = x.items[0]
+        let ty = body.exprs[other].ty
+        if own and isF32(ty) {
+            let i = find(SCALED)
+            return if i < 0 { null } else { ChainStep(WITH_NUMBER, i, x.b, other, false) }
+        }
+        if own and isTensor(home, ty) {
+            let i = find(PAIRS)
+            return if i < 0 { null } else { ChainStep(PAIR, i, x.b, other, false) }
+        }
+        // `k * x` is a method the package of the tensor gives numbers.
+        let from = ck.cx.source(x.a).file
+        if isF32(body.exprs[x.b].ty) and isTensor(home, ty) and from >= 0 and ck.cx.pkgOf(from) == ck.cx.pkgOf(home.file) {
+            let i = find(SCALED)
+            return if i < 0 { null } else { ChainStep(WITH_NUMBER, i, other, x.b, true) }
+        }
+        return null
+    }
+
+    internal fun home(package: String, tensor: String, anchor: String, onDevice: Bool): Home? {
+        let adt = ck.cx.pkgItem(package, tensor) ?? return null
+        let f = ck.cx.pkgItem(package, anchor) ?? return null
+        if adt.kind != ITEM_ADT or f.kind != ITEM_FUNC {
+            return null
+        }
+        let src = ck.cx.source(f.id)
+        if src.node < 0 {
+            return null
+        }
+        return Home(onDevice, adt.id, src.file, src.tree.starts[src.node], src.tree.ends[src.node])
+    }
+
+    // The function that computes `chain`, declared the first time; -1 when
+    // it does not resolve.
+    fun functionOf(home: Home, chain: Chain, last: ChainValue): Int {
+        let key = "${home.onDevice} ${chain.key}"
+        let known = made[key]
+        if known != null {
+            return known
+        }
+        var text = ""
+        if home.onDevice {
+            if not ck.cx.declareKernel(home.file, chain.kernel(last.code), "chain_${chain.key}", home.at, home.end) {
+                return -1
+            }
+            text = chain.onDevice(last.plain)
+        } else {
+            text = chain.onCpu(last.plain)
+        }
+        let name = "chained_${chain.key}"
+        let f = ck.cx.declareGenerated(home.file, text, name, home.at, home.end)
+        if f >= 0 {
+            ck.cx.nameGenerated(home.file, name, f)
+            made[key] = f
+        }
+        return f
+    }
+
+    internal fun fuse(home: Home, body: Body) {
+        var steps: Map<Int, ChainStep> = [:]
+        var inner: Set<Int> = Set()
+        var order: List<Int> = []
+        for e in 0..<body.exprs.count {
+            let step = stepOf(home, body, e) ?? continue
+            steps[e] = step
+            order.add(e)
+            for o in step.operands() {
+                inner.add(o)
+            }
+        }
+        if order.count < 2 {
+            return
+        }
+        var roots = order.filter { e -> not inner.contains(e) }
+        var at = 0
+        while at < roots.count {
+            let root = roots[at]
+            at += 1
+            let chain = Chain(body, steps)
+            let last = chain.read(root, 0)
+            if chain.ops < 2 {
+                continue
+            }
+            if chain.late or chain.ops > MOST_OPS or chain.tensors.count > MOST_TENSORS or chain.numbers.count > MOST_NUMBERS {
+                // Without its last operation, then.
+                let step = steps[root] ?? continue
+                for o in step.operands() {
+                    if steps.containsKey(o) {
+                        roots.add(o)
+                    }
+                }
+                continue
+            }
+            let f = functionOf(home, chain, last)
+            if f < 0 {
+                continue
+            }
+            let x = body.exprs[root]
+            x.a = f
+            x.b = -1
+            // Worked out in the order written.
+            x.items = chain.order
+            x.places = chain.slots.map { i -> if i >= 0 { i } else { chain.tensors.count - 1 - i } }
+            x.more = []
+            x.tys = []
+        }
+    }
+}
+
+// Makes each chain of two operations or more a call of the function that
+// computes it.
+pub fun fuseChains(ck: Checker) {
+    let fusion = Fusion(ck)
+    let written = ck.program.funcs.count
+    for home in [
+        fusion.home("std.tensor", "Tensor", "chained", false),
+        fusion.home("std.gpu.tensor", "DeviceTensor", "mappedOf", true),
+    ] {
+        if home == null {
+            continue
+        }
+        for f in 0..<written {
+            let body = ck.bodies[f] ?? continue
+            fusion.fuse(home, body)
+        }
+    }
+    ck.adopt()
+    var f = written
+    while f < ck.program.funcs.count {
+        ck.ensure(f)
+        f += 1
+    }
+}

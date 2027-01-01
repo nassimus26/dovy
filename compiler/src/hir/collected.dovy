@@ -2225,6 +2225,49 @@ pub class Collected(c: Collector) {
         return f
     }
 
+    // Declares the kernel `name` written in `text`, as `declareGenerated`
+    // does, with the functions made next to it; false when it does not
+    // resolve.
+    pub fun declareKernel(file: Int, text: String, name: String, at: Int, end: Int): Bool {
+        let f = declareGenerated(file, text, name, at, end)
+        if f < 0 {
+            return false
+        }
+        nameGenerated(file, name, f)
+        let src = sources[f]
+        let before = c.program.funcs.count
+        var fallbacks: Map<Int, FuncSource> = [:]
+        c.expandKernel(file, src.tree, src.node, f)
+        for g in before..<c.program.funcs.count {
+            let spot = c.funcSpots[g]
+            while sources.count <= g {
+                sources.add(FuncSource(SOURCE_NONE, -1, c.files[0], -1))
+            }
+            if spot != null {
+                c.funcSpots.remove(g)
+                sources[g] = FuncSource(SOURCE_GENERATED, file, spot.tree, spot.node)
+                wrapAts[g] = at
+                wrapEnds[g] = end
+                // The default of a launcher's `block`.
+                let params = spot.tree.child(spot.node, Kind.PARAM_LIST)
+                for p in c.program.funcs[g].params {
+                    if p.fallback >= 0 and params >= 0 {
+                        for node in spot.tree.nodes(params) {
+                            if (boundName(spot.tree, node) ?? "") == p.name {
+                                fallbacks[p.fallback] = FuncSource(SOURCE_DEFAULT, file, spot.tree, initializer(spot.tree, node))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for g in fallbacks.keys {
+            let source = fallbacks[g] ?? continue
+            sources[g] = source
+        }
+        return true
+    }
+
     // Makes the function `f` reachable by `name` in the package of `file`,
     // as a function the compiler wrote there (`__autoShard_f`).
     pub fun nameGenerated(file: Int, name: String, f: Int) {

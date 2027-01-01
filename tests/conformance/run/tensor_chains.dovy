@@ -1,0 +1,154 @@
+// Chains of element-wise operations on tensors (27.6): each is computed in
+// one pass, on the CPU and on a device, and gives the numbers its
+// operations give one by one, bit for bit. Tensors that broadcast, and
+// views, run the operations.
+
+import tensor.{Tensor, randn}
+import gpu.{Backend, Device}
+import os
+import gpu.tensor.{DeviceTensor, to}
+
+fun same(name: String, n: Int, a: Tensor<f32>, b: Tensor<f32>, loose: Bool = false) {
+    let (x, y) = (a.toList(), b.toList())
+    var bad = if a.shape == b.shape { 0 } else { -1 }
+    for i in 0..<x.count {
+        // A Vulkan driver may join the operations of a kernel, which moves
+        // the last bits.
+        if loose and (x[i] - y[i]).abs() < f32(1e-5) {
+            continue
+        }
+        if x[i] != y[i] or f32(1) / x[i] != f32(1) / y[i] {
+            bad += 1
+        }
+    }
+    print("$name of $n: $bad differ")
+}
+
+fun steps(a: Tensor<f32>, b: Tensor<f32>, k: f32): Tensor<f32> {
+    let p = a * b
+    let q = p + k
+    let r = q.tanh()
+    let s = f32(2) * r
+    let t = b / k
+    let u = s - t
+    let v = f32(1) - u
+    let w = v.relu()
+    let x = w + f32(0.5)
+    let y = x.sqrt()
+    let z = y.gelu()
+    let g = -z
+    return f32(3) / g
+}
+
+fun chain(a: Tensor<f32>, b: Tensor<f32>, k: f32): Tensor<f32> =
+    f32(3) / -((f32(1) - (f32(2) * (a * b + k).tanh() - b / k)).relu() + f32(0.5)).sqrt().gelu()
+
+fun deviceSteps(a: DeviceTensor, b: DeviceTensor, k: f32): DeviceTensor {
+    let p = a * b
+    let q = p + k
+    let r = q.tanh()
+    let s = r - b
+    let t = s / k
+    let u = t.sigmoid()
+    let v = a.maximum(b)
+    let w = u - v
+    return -w
+}
+
+fun deviceChain(a: DeviceTensor, b: DeviceTensor, k: f32): DeviceTensor =
+    -((((a * b + k).tanh() - b) / k).sigmoid() - a.maximum(b))
+
+fun open(): Device = match os.env("DOVY_TEST_DEVICE") ?? "cpu" {
+    "cuda" -> Device.openCuda().orFail("CUDA")
+    "rocm" -> Device.openRocm().orFail("ROCm")
+    "vulkan" -> Device.openVulkan().orFail("Vulkan")
+    "metal" -> Device.openMetal().orFail("Metal")
+    else -> Device.cpu()
+}
+
+// A number written first, a function of a number worked out between two
+// operations, one tensor several times, and a chain inside a chain's
+// operand.
+class Counter {
+    var asked: Int = 0
+
+    internal fun next(): f32 {
+        asked += 1
+        return f32(asked)
+    }
+
+    internal fun scaled(a: Tensor<f32>): Tensor<f32> = a * next()
+}
+
+fun odd(a: Tensor<f32>, c: Counter): Tensor<f32> = (f32(2) / (a * a + c.next()) - a).silu() * c.next()
+
+fun oddSteps(a: Tensor<f32>, c: Counter): Tensor<f32> {
+    let p = a * a
+    let q = p + c.next()
+    let r = f32(2) / q
+    let s = r - a
+    let t = s.silu()
+    return t * c.next()
+}
+
+// What is asked before the first operation is asked in the order written,
+// and a variable changed in between is read twice.
+fun asking(a: Tensor<f32>, c: Counter): Tensor<f32> = c.next() * (c.scaled(a) - a) / c.next()
+
+fun changing(a: Tensor<f32>): Tensor<f32> {
+    var x = a
+    let change = { ->
+        x = x + f32(1)
+        a
+    }
+    return x * (change() - x) + x
+}
+
+// What a parameter is when its step writes it stays what was read.
+fun reassigned(x: Tensor<f32>): Tensor<f32> {
+    var w = x
+    for _ in 0..<3 {
+        w = (w * f32(0.5) + x).exp() - w
+    }
+    return w
+}
+
+fun reassignedSteps(x: Tensor<f32>): Tensor<f32> {
+    var w = x
+    for _ in 0..<3 {
+        let p = w * f32(0.5)
+        let q = p + x
+        let r = q.exp()
+        w = r - w
+    }
+    return w
+}
+
+fun main() {
+    for n in [1, 17, 1023, 1024, 5000, 32768, 100001] {
+        let a = randn<f32>([n], seed = 1)
+        let b = randn<f32>([n], seed = 2)
+        same("host", n, chain(a, b, f32(0.3)), steps(a, b, f32(0.3)))
+    }
+    let m = randn<f32>([64, 100], seed = 3)
+    let row = randn<f32>([100], seed = 4)
+    same("broadcast", 0, chain(m, row, f32(0.3)), steps(m, row, f32(0.3)))
+    let t = randn<f32>([100, 64], seed = 4).t
+    same("view", 0, chain(m, t, f32(0.3)), steps(m, t, f32(0.3)))
+    let a = randn<f32>([3000], seed = 5)
+    same("order", 3000, odd(a, Counter()), oddSteps(a, Counter()))
+    let two = a * f32(2)
+    let less = two - a
+    same("asking", 3000, asking(a, Counter()), less / f32(3))
+    let b = a + f32(1)
+    let d = a - b
+    let p = a * d
+    same("changing", 3000, changing(a), p + b)
+    same("reassigned", 3000, reassigned(a), reassignedSteps(a))
+    let dev = open()
+    for n in [1, 17, 5000] {
+        let a = randn<f32>([n], seed = 1)
+        let b = randn<f32>([n], seed = 2)
+        same("device", n, deviceChain(a.to(dev), b.to(dev), f32(0.3)).toCpu(), deviceSteps(a.to(dev), b.to(dev), f32(0.3)).toCpu(), dev.backend == Backend.Vulkan)
+    }
+}

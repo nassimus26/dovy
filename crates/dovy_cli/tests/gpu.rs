@@ -1134,7 +1134,9 @@ fn runs_on_every_device(name: &str) {
             assert!(o.status.success(), "the Metal source of `{k}` does not compile:\n{}", text(&o.stderr));
         }
     }
-    assert!(kernels.len() > 10, "{kernels:?}");
+    // Every tensor program has many kernels; one of chains has theirs.
+    let chains = kernels.iter().filter(|k| k.starts_with("chain_")).count();
+    assert!(if name == "tensor_chains" { chains > 0 } else { kernels.len() > 10 }, "{kernels:?}");
     let amd = nvptx && emit.join(format!("{}.gfx90a.hsaco", kernels[0])).is_file();
     for (device, blas, product) in [
         ("cuda", false, "dtProductTiles over"),
@@ -1147,6 +1149,7 @@ fn runs_on_every_device(name: &str) {
         }
         if let Some((got, log)) = on_cuda(dir.path(), &exe, &emit, &kernels, device, blas) {
             assert_eq!(got, want, "on {device}, with its library of products {blas}");
+            let product = if name == "tensor_chains" { "chain_x0_x1_mul" } else { product };
             assert!(log.contains(product), "{device}: no `{product}`:\n{log}");
         }
     }
@@ -1165,6 +1168,20 @@ fn runs_on_every_device(name: &str) {
 #[test]
 fn device_tensors_compute_the_same_on_every_device() {
     runs_on_every_device("gpu_tensor");
+}
+
+/// A chain of operations a program writes is one kernel (27.6).
+#[test]
+fn chains_of_operations_are_one_kernel_on_every_device() {
+    runs_on_every_device("tensor_chains");
+    let dir = tempfile::tempdir().unwrap();
+    let exe = built(dir.path(), "tests/conformance/run/tensor_chains.dovy", None);
+    let want = std::fs::read_to_string(root().join("tests/conformance/run/tensor_chains.out")).unwrap();
+    if let Some((got, log)) = on_metal(dir.path(), &exe, false) {
+        assert_eq!(got, want, "on Metal");
+        // Only the stand-in names the launches.
+        assert!(cfg!(target_os = "macos") || log.contains("chain_x0_x1_mul"), "{log}");
+    }
 }
 
 #[test]

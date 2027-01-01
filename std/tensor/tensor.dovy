@@ -2925,6 +2925,7 @@ const PROFILE_UPDATE = 27
 const PROFILE_MAP = 30
 const PROFILE_ZIP = 31
 const PROFILE_ADD_VIEW = 34
+const PROFILE_CHAIN = 35
 
 lazy let PROFILED: Bool = unsafe { dovy_rt_profile_on() } != 0
 
@@ -3562,6 +3563,202 @@ fun elementPart(arg: Ptr<Unit>?, i: Int) {
             } else {
                 softmaxAt<8>(op, out, x, y, from, len, n, scale, causal)
             }
+        }
+    }
+}
+
+// --- Chains of element-wise operations ---
+//
+// A chain the program writes, `(a * b + k).tanh()`, is compiled to one
+// function (27.6) that calls `chained`: the operations run one after the
+// other on a block that stays in the cache, then on the next block, and no
+// tensor is made in between. Each runs by the loop it has on its own, so
+// the numbers are the same, bit for bit.
+
+// Elements from which a chain goes through `chained`: shorter, its plan
+// costs more than the tensors it saves. Two operations make one tensor to
+// save, which pays only once it no longer fits in the cache.
+const CHAIN_LEAST = 1024
+const CHAIN_LEAST_TWO = 65536
+// The elements of a block, and of an index of the parallel loop.
+const CHAIN_BLOCK = 4096
+const CHAIN_GROUP = 32768
+// A plan of `chained`: 0 the address of the result, 1 the elements, 2 the
+// steps, 3 the blocks kept between steps, 4 where the steps start, in
+// slots; then the address of each tensor, the numbers, one a slot, and the
+// steps, of four slots: the operation, its operands and the block written.
+const CHAIN_HEAD = 5
+const CHAIN_NUMBER = 1000
+
+// The chain `steps` of `xs` and the numbers `ks`; null when it is not for
+// this loop: tensors of several shapes, or not contiguous. A step is four
+// characters: the operation, its two operands and where its result goes.
+// An operand is a tensor (`A` the first), a number (`a` the first), a
+// block kept (`0` the first) or none (`.`); a result goes to a block kept,
+// or to the chain's own (`=`).
+internal fun chained(steps: String, xs: List<Tensor<f32>>, ks: List<f32>): Tensor<f32>? {
+    let first = xs[0]
+    for x in xs {
+        if not x.isContiguous or x.dims != first.dims {
+            return null
+        }
+    }
+    let n = first.count
+    if n == 0 {
+        return null
+    }
+    let begun = profileStart()
+    var out = unset(f32(0), n)
+    let count = steps.byteCount / 4
+    let head = CHAIN_HEAD + xs.count + ks.count
+    unsafe {
+        let plan = malloc(u64((head + count * 4) * 8)) ?? fail("out of memory")
+        let oh = __bufferHold(out) ?? fail("an empty run")
+        setPtr(plan, 0, oh)
+        setSlot(plan, 1, n)
+        setSlot(plan, 2, count)
+        setSlot(plan, 4, head)
+        for (i, x) in xs.indexed() {
+            let xh = __bufferHold(x.data) ?? fail("an empty run")
+            setPtr(plan, CHAIN_HEAD + i, xh.offset(x.start * 4))
+        }
+        for (i, k) in ks.indexed() {
+            plan.offset((CHAIN_HEAD + xs.count + i) * 8).cast<f32>().write(k)
+        }
+        var kept = 0
+        for s in 0..<count {
+            let at = head + s * 4
+            setSlot(plan, at, Int(steps.byteAt(s * 4)))
+            setSlot(plan, at + 1, chainOperand(Int(steps.byteAt(s * 4 + 1)), xs.count))
+            setSlot(plan, at + 2, chainOperand(Int(steps.byteAt(s * 4 + 2)), xs.count))
+            let to = Int(steps.byteAt(s * 4 + 3)) - 0x30
+            if to <= 9 {
+                kept = max(kept, to + 1)
+            }
+            setSlot(plan, at + 3, if to <= 9 { to } else { -1 })
+        }
+        setSlot(plan, 3, kept)
+        let parts = (n + CHAIN_GROUP - 1) / CHAIN_GROUP
+        if parts < 2 {
+            chainPart(plan.cast<Unit>(), 0)
+        } else {
+            dovy_rt_parallel(chainPart, plan.cast<Unit>(), parts)
+        }
+        for (i, x) in xs.indexed() {
+            __bufferRelease(slotPtr(plan, CHAIN_HEAD + i).offset(0 - x.start * 4))
+        }
+        __bufferRelease(oh)
+        free(plan)
+    }
+    profileNote(begun, PROFILE_CHAIN, 1, n, first.rank, first.dims.last ?? 1)
+    return Tensor(out, first.dims, rowMajor(first.dims), 0, first.kind)
+}
+
+// An operand of a step in the plan: the slot of a tensor, `CHAIN_NUMBER`
+// more than the slot of a number, or a block kept, as -1 and below; 0 for
+// none.
+fun chainOperand(c: Int, tensors: Int): Int {
+    if c >= 0x61 {
+        return CHAIN_NUMBER + CHAIN_HEAD + tensors + c - 0x61
+    }
+    if c >= 0x41 {
+        return CHAIN_HEAD + c - 0x41
+    }
+    return if c >= 0x30 { 0 - 1 - (c - 0x30) } else { 0 }
+}
+
+// Index `i` of the loop of `chained` whose plan is at `arg`.
+fun chainPart(arg: Ptr<Unit>?, i: Int) {
+    if arg == null {
+        return
+    }
+    unsafe {
+        let p = arg.cast<u8>()
+        let out = slotPtr(p, 0).cast<f32>()
+        let n = slot(p, 1)
+        let steps = slot(p, 2)
+        let kept = slot(p, 3)
+        let head = slot(p, 4)
+        let room = malloc(u64(max(kept, 1) * CHAIN_BLOCK * 4)) ?? fail("out of memory")
+        let blocks = room.cast<f32>()
+        var from = i * CHAIN_GROUP
+        let to = if n - from < CHAIN_GROUP { n } else { from + CHAIN_GROUP }
+        while from < to {
+            let len = if to - from < CHAIN_BLOCK { to - from } else { CHAIN_BLOCK }
+            for s in 0..<steps {
+                let at = head + s * 4
+                let (x, y, place) = (slot(p, at + 1), slot(p, at + 2), slot(p, at + 3))
+                let o = if place < 0 { out.offset(from) } else { blocks.offset(place * CHAIN_BLOCK) }
+                let a = chainAt(p, x, from, blocks)
+                let b = if y == 0 { a } else { chainAt(p, y, from, blocks) }
+                chainStep(slot(p, at), o, a, if x >= CHAIN_NUMBER { 0 } else { 1 }, b, if y >= CHAIN_NUMBER { 0 } else { 1 }, len)
+            }
+            from += len
+        }
+        free(room)
+    }
+}
+
+// Where operand `x` of a step is read: a number, a block kept, or a tensor
+// from its element `from`.
+unsafe fun chainAt(p: Ptr<u8>, x: Int, from: Int, blocks: Ptr<f32>): Ptr<f32> {
+    unsafe {
+        if x < 0 {
+            return blocks.offset((0 - 1 - x) * CHAIN_BLOCK)
+        }
+        if x >= CHAIN_NUMBER {
+            return p.offset((x - CHAIN_NUMBER) * 8).cast<f32>()
+        }
+        return slotPtr(p, x).cast<f32>().offset(from)
+    }
+}
+
+// Operation `op` of a chain on `n` elements, each operand in steps of 0
+// (a number) or 1.
+unsafe fun chainStep(op: Int, out: Ptr<f32>, a: Ptr<f32>, sa: Int, b: Ptr<f32>, sb: Int, n: Int) {
+    unsafe {
+        match op {
+            0x2b -> spreadAt(0, out, a, sa, b, sb, n) // +
+            0x2d -> spreadAt(1, out, a, sa, b, sb, n) // -
+            0x2a -> spreadAt(2, out, a, sa, b, sb, n) // *
+            0x2f -> spreadAt(3, out, a, sa, b, sb, n) // /
+            0x6e -> aloneAt(false, out, a, n) // n
+            0x72 -> cheapAt(ELEMENT_RELU, out, a, a, n) // r
+            0x71 -> aloneAt(true, out, a, n) // q
+            else -> {
+                let fn = match op {
+                    0x65 -> 0 // e
+                    0x74 -> 1 // t
+                    0x67 -> 2 // g
+                    0x78 -> 4 // x
+                    else -> 6 // s
+                }
+                if WIDE {
+                    lanesAt<16>(fn, out, a, a, n)
+                } else {
+                    lanesAt<8>(fn, out, a, a, n)
+                }
+            }
+        }
+    }
+}
+
+// The square root of the `n` elements at `a`, or the elements times -1,
+// into `out`.
+unsafe fun aloneAt(root: Bool, out: Ptr<f32>, a: Ptr<f32>, n: Int) {
+    var i = 0
+    unsafe {
+        let minus: Simd<f32, 16> = Simd.splat(f32(-1))
+        while i + 16 <= n {
+            let v: Simd<f32, 16> = Simd.loadPtr(a.offset(i))
+            let r = if root { v.sqrt() } else { v * minus }
+            r.storePtr(out.offset(i))
+            i += 16
+        }
+        while i < n {
+            let v = a.offset(i).read()
+            out.offset(i).write(if root { v.sqrt() } else { v * f32(-1) })
+            i += 1
         }
     }
 }
