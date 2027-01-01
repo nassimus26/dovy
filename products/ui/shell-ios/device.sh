@@ -171,6 +171,10 @@ sleep 3
 xcrun devicectl device process launch --device "$device" "$id" > /dev/null || true
 wait_for 'dovy-ui-test: \(passed\|failed\)'
 kill $pid 2> /dev/null || true
+wait $pid 2> /dev/null || true
+# A device's console ends its lines with a carriage return as well.
+tr -d '\r' < "$log" > "$tmp/device.log"
+cp "$tmp/device.log" "$log"
 grep 'dovy-ui' "$log" || true
 grep -q 'dovy-ui-test: renderer metal' "$log" || fail "the frame was not drawn by Metal (the whole log: $log)"
 grep -Eq 'by at most [012]$' "$log" || fail "Metal's frame is more than two levels off the reference (the whole log: $log)"
