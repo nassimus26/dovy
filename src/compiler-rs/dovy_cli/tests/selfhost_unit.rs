@@ -753,10 +753,8 @@ fn dovyc_lays_out_the_units_of_dovy() {
     };
     let exe = dovyc(&base);
     let work = base.join("repo");
-    for part in ["db", "db-drivers", "packages", "tutorials", "compiler", "ui", "ai"] {
-        if root().join(part).is_dir() {
-            copy_tree(&root().join(part), &work.join(part));
-        }
+    for part in ["src/packages", "src/compiler", "products/flow", "products/db", "products/ui", "tutorials"] {
+        copy_tree(&root().join(part), &work.join(part));
     }
     std::fs::copy(root().join("dovy.toml"), work.join("dovy.toml")).unwrap();
     let mut projects = Vec::new();
