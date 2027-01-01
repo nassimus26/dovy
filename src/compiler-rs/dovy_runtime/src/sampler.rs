@@ -42,11 +42,11 @@ impl Sample {
     }
 
     /// Called by the handler, on the carrier: the stack that runs at `pc`,
-    /// from `sp` to `high`, with frame pointer `fp`.
+    /// from `sp` to `high`, with frame pointer `fp` and link register `link`.
     ///
     /// # Safety
     /// The words from `sp` to `high` can be read.
-    pub(crate) unsafe fn take(&self, pc: usize, sp: usize, fp: usize, high: usize, fiber: u64) {
+    pub(crate) unsafe fn take(&self, pc: usize, link: usize, sp: usize, fp: usize, high: usize, fiber: u64) {
         if self.state.load(Ordering::Acquire) != ASKED {
             return;
         }
@@ -54,7 +54,11 @@ impl Sample {
         // As a return address is, one past the instruction it stands for.
         pcs[0] = pc + 1;
         // SAFETY: guaranteed by the caller.
-        let n = unsafe { walk(sp, fp, high, &mut pcs, 1) };
+        let n = unsafe {
+            pcs[1] = crate::walk::unrecorded(crate::trace::code(), pc, sp, link, high);
+            let from = if pcs[1] == 0 { 1 } else { 2 };
+            walk(sp, fp, high, &mut pcs, from)
+        };
         for (to, from) in self.stack.iter().zip(&pcs[..n]) {
             to.store(*from, Ordering::Relaxed);
         }

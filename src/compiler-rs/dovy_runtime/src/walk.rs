@@ -89,3 +89,75 @@ pub(crate) unsafe fn record((low, end): (usize, usize), sp: usize, fp: usize, hi
     }
     0
 }
+
+/// The return address of the function whose first or last instructions are
+/// at `pc`, where no frame record of its own is found from the frame
+/// pointer: that one is its caller's still, or again, and a walk from there
+/// would leave the caller out. 0 anywhere else, and when the address is not
+/// in Dovy code. `link` is the link register, where there is one.
+///
+/// # Safety
+/// The words from `sp` to `high` can be read, and the code.
+pub(crate) unsafe fn unrecorded((low, end): (usize, usize), pc: usize, sp: usize, link: usize, high: usize) -> usize {
+    if pc < low || pc >= end {
+        return 0;
+    }
+    #[cfg(target_arch = "x86_64")]
+    let back = {
+        let _ = link;
+        // SAFETY: code of this program, up to its end.
+        let code = unsafe { core::slice::from_raw_parts(pc as *const u8, (end - pc).min(4)) };
+        let at = match code {
+            // `push rbp`; `ret`, also behind `vzeroupper`.
+            [0x55, ..] | [0xc3, ..] | [0xc5, 0xf8, 0x77, 0xc3] => sp,
+            // `mov rbp, rsp`, once `rbp` is pushed.
+            [0x48, 0x89, 0xe5, ..] => sp + 8,
+            _ => return 0,
+        };
+        if !at.is_multiple_of(8) || high.checked_sub(8).is_none_or(|last| at > last) {
+            return 0;
+        }
+        // SAFETY: between `sp` and `high`.
+        unsafe { (at as *const usize).read_volatile() }
+    };
+    #[cfg(target_arch = "aarch64")]
+    let back = {
+        let _ = (sp, high);
+        /// The most instructions that save or load registers in a row.
+        const MOST: usize = 16;
+        let mut found = 0;
+        for i in 0..MOST.min((end - pc) / 4) {
+            // SAFETY: code of this program, up to its end.
+            let w = unsafe { (pc as *const u32).add(i).read_volatile() };
+            // `ret`, or `add x29, sp, #n`, which the record is whole at.
+            if w == 0xd65f_03c0 || w & 0xff80_03ff == 0x9100_03fd {
+                found = link;
+                break;
+            }
+            // `add` and `sub` of the stack pointer.
+            if w & 0xbf80_03ff == 0x9100_03ff {
+                continue;
+            }
+            // Saves and loads of one register or two in the stack.
+            let pair = w & 0x3a00_0000 == 0x2800_0000;
+            let one = w & 0x3a00_0000 == 0x3800_0000;
+            if !(pair || one) || (w >> 5) & 31 != 31 {
+                break;
+            }
+            // Before a load of the frame pointer or the link register, the
+            // record is the function's own.
+            let loads = if pair { w >> 22 & 1 != 0 } else { w >> 22 & 3 != 0 };
+            let kept = |r: u32| r & 31 == 29 || r & 31 == 30;
+            if loads && w >> 26 & 1 == 0 && (kept(w) || pair && kept(w >> 10)) {
+                break;
+            }
+        }
+        found
+    };
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    let back = {
+        let _ = (sp, link, high);
+        0
+    };
+    if back > low && back <= end { back } else { 0 }
+}

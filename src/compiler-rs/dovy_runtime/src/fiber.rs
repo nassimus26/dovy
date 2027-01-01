@@ -7660,7 +7660,7 @@ pub(crate) unsafe extern "C" fn on_profile(_: i32, _: *const u8, context: *const
     unsafe {
         let (pc, sp, fp) = sys::registers(context);
         let (sp, fp, high, id) = bounds(w, sp, fp);
-        (*w).sample.take(pc, sp, fp, high, id);
+        (*w).sample.take(pc, sys::link(context), sp, fp, high, id);
     }
 }
 
