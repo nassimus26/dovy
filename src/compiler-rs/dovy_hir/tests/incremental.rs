@@ -666,6 +666,14 @@ fn a_changed_condition_checks_the_bodies_that_name_it_again() {
 /// (32.6): one whose body says something else has them checked again, and
 /// one whose body says the same does not.
 #[test]
+fn a_condition_that_says_no_more_reads_every_body_again() {
+    // While a condition is on fields, no body is read in groups, those of
+    // the prelude too; without the field it is on nothing.
+    let text = "type Span = Pair where it.low <= it.high\n\nvalue Pair(low: Int, high: Int)\n\nfun main() {}\n";
+    same_after_an_edit(text, &text.replace(", high: Int", ", gh: Int"));
+}
+
+#[test]
 fn what_a_body_says_of_its_result_checks_its_callers_again() {
     let before = "type Port = Int where 1 <= it and it <= 65535\n\nfun first(n: Int): Int {\n    if n < 80 {\n        return 80\n    }\n    return if n > 90 then 90 else n\n}\n\nfun second(n: Int): Int = first(n)\n\nfun low(n: Int): Port = second(n)\n\nfun main() {\n    print(low(3))\n}\n";
     let mut s = Session::new();
