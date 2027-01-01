@@ -7,12 +7,12 @@
 
 // ------------------------------------------------------------ benchmarks
 
-const LANGS = ["C", "Rust", "Go", "Zig", "Mk", "Java", "C#", "JavaScript", "PHP", "Python"];
+const LANGS = ["C", "Rust", "Go", "Zig", "Mk", "Blood", "Java", "C#", "JavaScript", "PHP", "Python"];
 // A language written for fewer than this share of the programs shown is
 // left out of the means (its programs stay in the other views).
 const COVERAGE = 0.5;
 // The languages shown per program until the reader picks others.
-const CLOSE = new Set(["C", "Rust", "Go", "Java", "C#", "Python"]);
+const CLOSE = new Set(["C", "Rust", "Go", "Blood", "Java", "C#", "Python"]);
 // Languages with no build. Their start time is not a build time, so the
 // build views leave them out.
 const INTERPRETED = new Set(["JavaScript", "PHP", "Python"]);
