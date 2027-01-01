@@ -90,10 +90,11 @@ class RecordingTest {
     fun theToolchainIsToldApart() {
         assertNull(Profiling.problem("usage:\n  dovy profile KIND [options] -- PROGRAM [ARGUMENTS]"))
         val missing = "error: `dovy profile` runs `dovy-monitor`, which is not beside `dovy` nor on PATH: it ships in the release archives"
-        assertTrue(Profiling.problem(missing)!!.startsWith("dovy-monitor is missing"))
+        assertTrue(Profiling.problem(missing, windows = false)!!.startsWith("dovy-monitor is missing"))
+        assertEquals(Profiling.NOT_ON_WINDOWS, Profiling.problem(missing, windows = true))
         // 0.5.7 attaches to a running program only, and 0.1 has no profiler.
-        assertTrue(Profiling.problem("usage:\n  dovy profile cpu PID [--for 30s]")!!.contains("0.6"))
-        assertTrue(Profiling.problem("error: unrecognized subcommand 'profile'")!!.contains("0.6"))
+        assertTrue(Profiling.problem("usage:\n  dovy profile cpu PID [--for 30s]", windows = false)!!.contains("0.5.8"))
+        assertTrue(Profiling.problem("error: unrecognized subcommand 'profile'", windows = false)!!.contains("0.5.8"))
     }
 
     @Test

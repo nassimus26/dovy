@@ -54,15 +54,20 @@ import java.time.format.DateTimeFormatter
 
 /** The `dovy profile` commands the plugin runs, and what their answers mean. */
 object Profiling {
+    /** Said before anything is built on Windows, and when a recording is opened there. */
+    const val NOT_ON_WINDOWS = "Recording a program, and reading a recording, works on macOS and Linux, not on Windows yet."
+
     /** Whether this toolchain records a program from its start; else why not, for the user. */
-    fun problem(output: String): String? = when {
+    fun problem(output: String, windows: Boolean = SystemInfo.isWindows): String? = when {
         // `dovy` found `dovy-monitor`, and its usage has what is needed.
         "-- PROGRAM" in output -> null
+        // No release for Windows has `dovy-monitor`: another toolchain would not help.
+        windows -> NOT_ON_WINDOWS
         "dovy-monitor" in output && "which is not beside" in output ->
             "dovy-monitor is missing: it does the recording, and the release archives of Dovy have it beside dovy. " +
                 "Choose a downloaded toolchain in Settings | Languages & Frameworks | Dovy, or set DOVY_MONITOR to its path."
         else ->
-            "This version of Dovy cannot record a program from its start: Run with Profiling needs Dovy 0.6 or later. " +
+            "This version of Dovy cannot record a program from its start: Run with Profiling needs Dovy 0.5.8 or later. " +
                 "Tools | Download Dovy Toolchain… has the releases."
     }
 
@@ -149,7 +154,7 @@ class DovyProfileRunner : AsyncProgramRunner<RunnerSettings>() {
         val project = environment.project
         val configuration = environment.runProfile as DovyRunConfiguration
         val kind = DovyProfileExecutor.kindOf(environment.executor.id) ?: throw ExecutionException("Nothing to record")
-        if (SystemInfo.isWindows) throw ExecutionException("dovy profile runs on macOS and Linux, not on Windows yet.")
+        if (SystemInfo.isWindows) throw ExecutionException(Profiling.NOT_ON_WINDOWS)
         FileDocumentManager.getInstance().saveAllDocuments()
         val promise = AsyncPromise<RunContentDescriptor?>()
         object : Task.Backgroundable(project, "Building ${configuration.name} for profiling", true) {

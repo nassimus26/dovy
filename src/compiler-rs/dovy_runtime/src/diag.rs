@@ -399,6 +399,7 @@ mod os {
         let sig = ENDED_BY.load(Ordering::SeqCst);
         if sig != 0 {
             // What waits in `ended` goes on waiting: the signal ends it.
+            remove_socket();
             sys::again(sig);
         }
         let_go(FREE);

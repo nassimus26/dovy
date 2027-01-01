@@ -13,6 +13,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import {
   KINDS,
+  NOT_ON_WINDOWS,
   ProfileKind,
   buildArguments,
   buildTarget,
@@ -160,7 +161,7 @@ export class DovyProfiling implements vscode.Disposable, vscode.CustomReadonlyEd
    */
   async build(name: string, cwd: string, args: (release: boolean) => string[]): Promise<string | undefined> {
     if (process.platform === "win32") {
-      throw new Refused("dovy profile runs on macOS and Linux, not on Windows yet.");
+      throw new Refused(NOT_ON_WINDOWS);
     }
     return vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: `Building ${name} for profiling`, cancellable: true },

@@ -197,7 +197,7 @@ pub fun weighed(events: List<Event>): Recording {
 }
 
 // Reads the `.dovyrec` file of the processor, of wall-clock time or of the
-// flight recorder. The first line is `dovyrec 1 HZ`, then since 0.6 the kind
+// flight recorder. The first line is `dovyrec 1 HZ`, then since 0.5.8 the kind
 // (`cpu` or `wall`) and the build, `PROFILE/BACKEND/VERSION`; the rest is the
 // runtime's text.
 pub fun load(path: String): Result<Recording, any Error> {

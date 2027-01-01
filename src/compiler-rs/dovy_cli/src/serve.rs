@@ -30,6 +30,9 @@ fn find(name: &str, named: &str) -> Option<PathBuf> {
 fn start(command: &str, name: &str, source: &str, named: &str, args: &[&str]) -> Result<ExitCode, String> {
     let name = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
     let Some(program) = find(&name, named) else {
+        if cfg!(windows) && source == "tools/monitor" {
+            return Err(format!("`dovy {command}` works on macOS and Linux, not on Windows yet"));
+        }
         return Err(format!(
             "`dovy {command}` runs `{name}`, which is not beside `dovy` nor on PATH: it ships in the release archives, \
              or build it with `dovy build --release {source} -o {name}` (or set {named} to its path)"

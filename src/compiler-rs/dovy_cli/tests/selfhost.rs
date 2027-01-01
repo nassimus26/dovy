@@ -1113,3 +1113,26 @@ fn the_dovy_compiler_checks_incrementally_as_from_scratch() {
     let failures = failures.into_inner().unwrap();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// `dovyc profile` and `dovyc monitor` run their tool in their own place,
+/// as `dovy` does: a signal sent to the compiler reaches it.
+#[cfg(unix)]
+#[test]
+fn the_tool_takes_the_place_of_dovyc() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dovyc(dir.path());
+    let tool = dir.path().join("tells-its-id");
+    std::fs::write(&tool, "#!/bin/sh\necho \"$$|$1|$2|$#\"\nexit 7\n").unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let child = Command::new(&exe)
+        .args(["profile", "a b", ""])
+        .env("DOVY_MONITOR", &tool)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let id = child.id();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("{id}|profile|a b|3\n"));
+    assert_eq!(out.status.code(), Some(7));
+}

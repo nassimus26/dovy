@@ -39,20 +39,26 @@ export const KINDS: ProfileKind[] = [
   },
 ];
 
+/** Said before anything is built on Windows, and when a recording is opened there. */
+export const NOT_ON_WINDOWS =
+  "Recording a program, and reading a recording, works on macOS and Linux, not on Windows yet.";
+
 /**
  * Whether the toolchain whose `dovy profile` printed `output` records a
  * program from its start; else why not, for the user.
  */
-export function problem(output: string): string | undefined {
+export function problem(output: string, platform: string = process.platform): string | undefined {
   // `dovy` found `dovy-monitor`, and its usage has what is needed.
   if (output.includes("-- PROGRAM")) return undefined;
+  // No release for Windows has `dovy-monitor`: another toolchain would not help.
+  if (platform === "win32") return NOT_ON_WINDOWS;
   if (output.includes("dovy-monitor") && output.includes("which is not beside")) {
     return (
       "dovy-monitor is missing: it does the recording, and the release archives of Dovy have it beside dovy. " +
       "Choose a downloaded toolchain, or set DOVY_MONITOR to its path."
     );
   }
-  return "This version of Dovy cannot record a program from its start: Run with Profiling needs Dovy 0.6 or later.";
+  return "This version of Dovy cannot record a program from its start: Run with Profiling needs Dovy 0.5.8 or later.";
 }
 
 /**
@@ -117,9 +123,9 @@ export function recordingFile(
 }
 
 /** Why `dovy profile export` failed, from what it printed. */
-export function exportError(output: string): string {
+export function exportError(output: string, platform: string = process.platform): string {
   if (output.includes("unknown format") || output.includes("which is not beside")) {
-    return problem(output) ?? output;
+    return problem(output, platform) ?? output;
   }
   return output.trim().replace(/^error: /, "") || "dovy profile export failed";
 }

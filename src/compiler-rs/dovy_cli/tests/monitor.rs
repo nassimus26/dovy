@@ -234,7 +234,9 @@ fn a_program_is_recorded_from_its_start_to_its_end() {
     assert!(text.contains("allocated at") && text.contains("main ("), "{text}");
     let (_, text) = run(&["wall", "--hz", "50", "-o", "wall.dovyrec", "--", program, "100", "x"]);
     assert!(text.contains("hot"), "{text}");
-    for (file, kind, unit) in [("all", "cpu", "nanoseconds"), ("memory", "memory", "bytes"), ("wall", "wall", "nanoseconds")] {
+    for (file, kind, unit) in
+        [("all", "cpu", "nanoseconds"), ("memory", "memory", "bytes"), ("wall", "wall", "nanoseconds")]
+    {
         let (status, text) = run(&["export", &format!("{file}.dovyrec"), "--format", "json", "-o", "-"]);
         assert_eq!(status, Some(0), "{text}");
         for w in [format!("\"kind\":\"{kind}\""), format!("\"unit\":\"{unit}\""), "counted.dovy:".to_string()] {
@@ -281,7 +283,8 @@ fn a_program_is_recorded_from_its_start_to_its_end() {
         ("-INT", true, "stopped.dovyrec", 130),
         ("-HUP", true, "closed.dovyrec", 129),
     ] {
-        let (status, _, kept) = signalled(&["cpu", "--quiet", "-o", file, "--", program, "1000000", "x"], file, signal, both);
+        let (status, _, kept) =
+            signalled(&["cpu", "--quiet", "-o", file, "--", program, "1000000", "x"], file, signal, both);
         assert!(status == Some(ended) && kept.contains("\thot "), "{status:?} {kept}");
     }
     // A program that listens for the signal ends in its own way.
@@ -296,6 +299,21 @@ fn a_program_is_recorded_from_its_start_to_its_end() {
     assert!(status == Some(1) && text.contains("it is not a Dovy program"), "{text}");
     let (status, text) = run(&["cpu", "--", "./missing"]);
     assert!(status == Some(1) && text.contains("missing"), "{text}");
+}
+
+/// The tool takes the place of `dovy`, so that what an editor or a terminal
+/// sends to `dovy` reaches it, with the arguments as they were.
+#[test]
+fn the_tool_takes_the_place_of_dovy() {
+    use std::os::unix::fs::PermissionsExt;
+    let tool = Path::new(env!("CARGO_TARGET_TMPDIR")).join("tells-its-id");
+    std::fs::write(&tool, "#!/bin/sh\necho \"$$|$1|$2|$#\"\nexit 7\n").unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let child = dovy().args(["profile", "a b", ""]).env("DOVY_MONITOR", &tool).stdout(Stdio::piped()).spawn().unwrap();
+    let id = child.id();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("{id}|profile|a b|3\n"));
+    assert_eq!(out.status.code(), Some(7));
 }
 
 /// `[profile] flight-recorder` in `dovy.toml`: off, back on by the

@@ -41,7 +41,7 @@ Run with Profiling stands beside Run and Debug, in the toolbar's menu (⋮), on 
 2. It starts the program with `dovy profile KIND -- PROGRAM`, which records it until it ends or Stop is pressed. The recording goes to `target/profile/` of the project, which version control leaves out, or to the IDE's system folder for a file of no project.
 3. It opens the result: the flame graph, then the call tree from `main` with the total time, the share and the own time of each call, the functions and the lines. A double-click or Enter opens the source. Your code only leaves out the library's frames, and Compare With… shows each function's change since another recording.
 
-The times are estimates from samples, 999 a second for the processor's time: a call that took less than a few milliseconds in all may not show, and the processor's time of a program on several cores can be longer than its run. Any `.dovyrec` file opens in the same view. It needs Dovy 0.6 or later, with `dovy-monitor` beside `dovy` (the release archives have it) or named by `DOVY_MONITOR`.
+The times are estimates from samples, 999 a second for the processor's time: a call that took less than a few milliseconds in all may not show, and the processor's time of a program on several cores can be longer than its run. Any `.dovyrec` file opens in the same view. It needs Dovy 0.5.8 or later, with `dovy-monitor` beside `dovy` (the release archives have it) or named by `DOVY_MONITOR`.
 
 ## VS Code
 

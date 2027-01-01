@@ -30,11 +30,14 @@ const [cpu, , , locks] = r.KINDS;
 // The toolchains are told apart.
 assert.equal(r.problem("usage:\n  dovy profile KIND [options] -- PROGRAM [ARGUMENTS]"), undefined);
 const missing = "error: `dovy profile` runs `dovy-monitor`, which is not beside `dovy` nor on PATH: it ships in the release archives";
-assert.match(r.problem(missing), /^dovy-monitor is missing/);
-assert.match(r.exportError(missing), /^dovy-monitor is missing/);
+assert.match(r.problem(missing, "linux"), /^dovy-monitor is missing/);
+assert.match(r.exportError(missing, "darwin"), /^dovy-monitor is missing/);
+// No release has it for Windows, so no other toolchain is proposed there.
+assert.equal(r.problem(missing, "win32"), r.NOT_ON_WINDOWS);
+assert.equal(r.exportError(missing, "win32"), r.NOT_ON_WINDOWS);
 // 0.5.7 attaches to a running program only, and 0.1 has no profiler.
-assert.match(r.problem("usage:\n  dovy profile cpu PID [--for 30s]"), /0\.6/);
-assert.match(r.problem("error: unrecognized subcommand 'profile'"), /0\.6/);
+assert.match(r.problem("usage:\n  dovy profile cpu PID [--for 30s]", "linux"), /0\.5\.8/);
+assert.match(r.problem("error: unrecognized subcommand 'profile'", "linux"), /0\.5\.8/);
 assert.equal(r.exportError("error: a.dovyrec is no recording\n"), "a.dovyrec is no recording");
 
 // The commands.

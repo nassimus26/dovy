@@ -18,7 +18,7 @@ Support for the [Dovy](https://github.com/nassimus26/dovy) programming language.
 2. It runs in a terminal under `dovy profile`, until it ends or you stop it: a click on **Profiling** in the status bar, **Dovy: Stop Profiling**, Ctrl-C, or closing the terminal. What was recorded until then is kept, in `target/profile/` of the project, or in the extension's storage for a file of no project.
 3. The result opens: the flame graph, then the call tree from `main` with the total time, the share and the own time of each call, the functions and the lines. A double-click or Enter opens the source. **Your code only** leaves out the library's frames, and **Compare With…** shows each function's change since another recording.
 
-The times are estimates from samples, 999 a second for the processor's time: a call that took less than a few milliseconds in all may not show, and the processor's time of a program on several cores can be longer than its run. Any `.dovyrec` file opens in the same view. It needs Dovy 0.6 or later, with `dovy-monitor` beside `dovy` (the release archives have it) or named by `DOVY_MONITOR`.
+The times are estimates from samples, 999 a second for the processor's time: a call that took less than a few milliseconds in all may not show, and the processor's time of a program on several cores can be longer than its run. Any `.dovyrec` file opens in the same view. It needs Dovy 0.5.8 or later, with `dovy-monitor` beside `dovy` (the release archives have it) or named by `DOVY_MONITOR`.
 
 ## Toolchains
 
