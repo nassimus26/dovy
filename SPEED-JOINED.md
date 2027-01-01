@@ -267,7 +267,8 @@ Linux x86-64, 4 cores, clang 18, rustc 1.101. Each row names the commit it ran o
 | `project-rs` again, the book's way: the crate in `crates/textkit`, added with `dovy add --rust --path crates/textkit` | `72e9c071b` (holds `077cd4ecb`) | right: `5`, `Ok(42)`, `error: invalid digit found in string`. The book's text is not in the repository, so the error line is not compared word for word |
 | Conformance programs `test_clock`, `test_clock_exact`, `cluster_clock_drift`, three `channel_*`, six `shared_*`, development and release builds | `72e9c071b` | right |
 | `explain` | `72e9c071b` | right |
-| Mixed builds with the memory proof (`DOVY_VERIFY_MIR=1`), shards 0 to 4 and 12 to 16 of 24 | `d981d364d` | right; the other fourteen are running |
+| `build`, `facts`, `gpu`, `ui_previews`, `--bin dovy` of `dovy_cli`; `dovy_hir` incremental, all 24 | `72e9c071b` | right. `interp` and `selfhost` are running |
+| Mixed builds with the memory proof (`DOVY_VERIFY_MIR=1`), shards 0 to 6 and 12 to 17 of 24 | `d981d364d` | right; the other eleven are running |
 
 Findings that are not repaired here:
 
