@@ -6,7 +6,14 @@ Dovy-UI is the `ui` package ([chapter 30](../spec/30-user-interfaces.md)). It la
 
 ## A project that uses Dovy-UI
 
-Until the package registry carries it, Dovy-UI comes from the Dovy repository. Clone it next to your project:
+Make a project and add Dovy-UI to it:
+
+```bash
+dovy new hotel
+cd hotel && dovy add ui
+```
+
+To build against its sources instead, as this page does, clone the Dovy repository next to your project:
 
 ```bash
 git clone https://github.com/nassimus26/dovy
@@ -155,7 +162,7 @@ In the calendar the arrows move by a day and a week, Page Up and Page Down by a 
 
 ## In a window
 
-A shell opens the interface in a window of the system and gives it the pointer, the keys, the input method, the clipboard and the screen's scale. Add the shell of your system to `dovy.toml`, `uishell = { path = "../dovy/products/ui/shell-linux" }` on Linux or `uishell = { path = "../dovy/products/ui/shell-windows" }` on Windows; both are the package `uishell`, with the same API. Then `main` opens the form:
+A shell opens the interface in a window of the system and gives it the pointer, the keys, the input method, the clipboard and the screen's scale. Add the shell of your system to `dovy.toml`, `uishell = { version = "0.5", package = "uishelllinux" }` on Linux or `uishell = { version = "0.5", package = "uishellwindows" }` on Windows; both are the package `uishell`, with the same API. Then `main` opens the form:
 
 ```kotlin
 // hotel/src/main.dovy

@@ -19,7 +19,7 @@ This guide covers the model (components, state, effects), work that loads data, 
 
 ## A project
 
-Until the package registry carries it, Dovy-UI comes from the Dovy repository, cloned next to the project (`git clone https://github.com/nassimus26/dovy`):
+`dovy add ui` adds Dovy-UI to a project. To build against its sources instead, clone the Dovy repository next to the project (`git clone https://github.com/nassimus26/dovy`) and name the package by path:
 
 ```toml
 # file: mail/dovy.toml

@@ -4,12 +4,12 @@ This page takes Dovy-DB from nothing to a running database: embedded in a Dovy p
 
 ## Embedding the database
 
-Add the packages to `dovy.toml`. These paths are for a program inside this repository; a project outside it names the repository instead (see [Building by module](../../../docs/03-building-by-module.md)).
+Add the packages to your project, with `dovy add dovydb` and `dovy add dovydb_sql`, or in `dovy.toml` (see [Building by module](../../../docs/03-building-by-module.md)):
 
 ```toml
 [dependencies]
-dovydb = { path = "products/db/core" }
-dovydb_sql = { path = "products/db/sql" }
+dovydb = "0.5"
+dovydb_sql = "0.5"
 ```
 
 Open a directory, then run SQL in a session:

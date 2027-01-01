@@ -23,15 +23,15 @@ The cluster runtime and Raft come from the standard library (`cluster`, `cluster
 
 ## Depending on it
 
-From another project, name the packages by the repository and their directory:
+From another project, add the packages by name, with `dovy add dovydb` or in `dovy.toml`:
 
 ```toml
 [dependencies]
-dovydb     = { git = "github.com/nassimus26/dovy", dir = "products/db/core", version = "0.1" }
-dovydb_sql = { git = "github.com/nassimus26/dovy", dir = "products/db/sql", version = "0.1" }
+dovydb     = "0.5"
+dovydb_sql = "0.5"
 ```
 
-Until the first versions are tagged (`products/db/core/v0.1.0` and so on), depend on a commit, or on a local checkout with `{ path = "../dovy/products/db/core" }`.
+To build against the sources, name a local checkout: `{ path = "../dovy/products/db/core" }`.
 
 ## In this repository
 

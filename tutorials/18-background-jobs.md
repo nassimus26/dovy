@@ -13,7 +13,14 @@ For work that may be forgotten when the program stops, a task is enough: see [Co
 
 ## The project
 
-The packages come from the Dovy repository. Clone it next to your project:
+Make a project and add the packages to it:
+
+```bash
+dovy new shop
+cd shop && dovy add dovydb && dovy add dovydb_flow && dovy add dovyflow
+```
+
+To build against their sources instead, as this page does, clone the Dovy repository next to your project:
 
 ```bash
 git clone https://github.com/nassimus26/dovy

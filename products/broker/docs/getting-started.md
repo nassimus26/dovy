@@ -66,7 +66,7 @@ sudo apt install librdkafka-dev   # Debian and Ubuntu
 
 ```toml
 [dependencies]
-kafka = { path = "src/packages/kafka" }
+kafka = "0.5"
 ```
 
 Settings are librdkafka's configuration properties, by name. Every call that waits parks its fiber, never a thread, and returns a `Result`.
