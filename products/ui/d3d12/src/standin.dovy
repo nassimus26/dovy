@@ -4,11 +4,11 @@
 // The fiber that draws in a window while the program is busy (30.3,
 // `ui.Stage`). A window has one swapchain, so this fiber draws on the
 // window's own, with a renderer, a target and command lists of its own,
-// opened the first time the program is late. The calls of a DXGI swapchain
+// opened the first time something moves. The calls of a DXGI swapchain
 // are one fiber's at a time: the stage gives turns, and every call here
 // that touches it is made in one.
 
-import ui.{BusyTries, Stage, StageTurn, Image, ImageSide, after}
+import ui.{BusyTries, Stage, StageTurn, Image, ImageSide, Op, Rect, Color, after}
 
 /// A window's device, queue and swapchain, as another fiber may know them:
 /// their addresses.
@@ -57,7 +57,15 @@ internal class StandIn(internal gpu: Gpu, internal renderer: Renderer) {
                 return null
             }
         }
-        return StandIn(gpu, renderer)
+        let hand = StandIn(gpu, renderer)
+        // Some drivers finish the shaders at the first draw, which takes
+        // longer than the program may be busy.
+        let t = Target.open(gpu, h.width, h.height).ok()
+        if t != null {
+            hand.target = t
+            let _ = renderer.draw(t, [Op.Fill(Rect(0, 0, 1, 1), Color(255, 255, 255, 255))])
+        }
+        return hand
     }
 
     // Draws the turn's frame; false when the screen did not take it.
@@ -92,7 +100,23 @@ internal class StandIn(internal gpu: Gpu, internal renderer: Renderer) {
 pub fun drawWhileBusy(stage: Stage, screen: BusyScreen) {
     var hand: StandIn? = null
     let tries = BusyTries()
-    while stage.awaitMotion() {
+    while true {
+        // Opened without a turn, since it touches no swapchain: the shaders
+        // take a while to compile, and the window would wait for them.
+        if hand == null and not tries.over {
+            let _ = catchFailure {
+                let h = screen.now()
+                if h != null {
+                    hand = StandIn.open(h)
+                }
+            }
+            if hand == null and screen.now() != null {
+                tries.drew("no second renderer")
+            }
+        }
+        if not stage.awaitMotion() {
+            break
+        }
         let step = clamp(stage.interval, 1, 1000000000)
         if tries.over {
             // Closed only once the window no longer draws.
@@ -100,7 +124,8 @@ pub fun drawWhileBusy(stage: Stage, screen: BusyScreen) {
             continue
         }
         // Late by half a frame, the program is busy.
-        let turn = stage.takeTurn(__monotonicNanos(), step + step / 2)
+        let turn =
+            if hand == null then null else stage.takeTurn(__monotonicNanos(), step + step / 2)
         if turn == null {
             sleep(Duration(step / 4))
             continue
@@ -112,7 +137,6 @@ pub fun drawWhileBusy(stage: Stage, screen: BusyScreen) {
         let failure = catchFailure {
             let h = screen.now()
             if h != null {
-                hand = hand ?? StandIn.open(h)
                 let drew = hand?.draw(turn, stage.density, h)
                 match drew {
                     Ok(yes) -> {
