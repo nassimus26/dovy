@@ -351,6 +351,26 @@ test "the pipeline cache is kept on disk, and a damaged one never stops the rend
     gpu.close()
 }
 
+test "a file replaced while others read it is never found empty or in part" {
+    let path = "${pipelineCacheDir()}/replaced-${__monotonicNanos()}.bin"
+    let _ = fs.createDir(pipelineCacheDir(), parents = true)
+    replaceFile(path, Bytes(List.generate(60000) { _ -> u8(1) }))
+    let writers = TaskScope()
+    for n in 1..<3 {
+        writers.spawn {
+            for _ in 0..<100 {
+                replaceFile(path, Bytes(List.generate(60000) { _ -> u8(n) }))
+            }
+        }
+    }
+    for _ in 0..<300 {
+        let found = fs.readBytes(path).ok() ?? fail("no file")
+        assert(found.count == 60000)
+    }
+    writers.join()
+    fs.remove(path).ok() ?? fail("cannot remove the file")
+}
+
 class Item(pub id: Int, pub name: String) {}
 
 @View

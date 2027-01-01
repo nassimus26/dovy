@@ -647,7 +647,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
                         bytes.add(unsafe { data.at.offset(i).read() })
                     }
                     let _ = fs.createDir(pipelineCacheDir(), parents = true)
-                    let _ = fs.writeBytes(pipelineCachePath(), Bytes(bytes))
+                    replaceFile(pipelineCachePath(), Bytes(bytes))
                 }
                 data.release()
             }
@@ -762,6 +762,18 @@ internal fun copyInto<T>(to: Ptr<u8>, offset: Int, values: List<T>, size: Elemen
         let from = __bufferHold(values)
         memcpy(to.offset(offset), from, u64(count * size))
         __bufferRelease(from)
+    }
+}
+
+// Puts `bytes` in the file at `path` in one step: a renderer, of this
+// program or another, that reads it at the same time finds the file of
+// before or the new one, never an empty one or a part. What cannot be
+// written is left.
+internal fun replaceFile(path: String, bytes: Bytes) {
+    let staging = "$path.${__monotonicNanos()}"
+    let kept = fs.writeBytes(staging, bytes).ok() != null and fs.rename(staging, path).ok() != null
+    if not kept {
+        let _ = fs.remove(staging)
     }
 }
 
