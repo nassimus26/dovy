@@ -86,9 +86,27 @@ expect(11, "0xFF_FF", "constant.numeric.hex");
 expect(12, "'\\u{1F600}'", "constant.character");
 expect(13, "if", "keyword.control");
 expect(13, "null", "constant.language.null");
-expect(13, "and", "keyword.operator.word");
+expect(13, "and", "keyword.other.operator");
 expect(13, "print", "entity.name.function.call");
 expect(14, "MAX_RETRIES", "variable.other.constant");
+
+// Every reserved word of chapter 1.4 has a keyword's colour wherever it
+// stands. VS Code's themes draw `keyword.operator` like plain text.
+const lexical = readFileSync(join(here, "..", "..", "..", "spec", "01-lexical.md"), "utf8");
+const words = lexical.slice(lexical.indexOf("## 1.4")).match(/```[a-z]*\n([^`]*)```/)[1].trim().split(/\s+/);
+if (words.length < 30) throw new Error(`chapter 1.4 lists ${words.length} reserved words`);
+const coloured = ["keyword.", "storage.", "constant.language.", "variable.language."];
+for (const word of words) {
+  for (const line of [`x ${word} y`, `x ${word} (y)`, `x ${word}(y)`, `x ${word}: y`, `x ${word}`]) {
+    const token = grammar.tokenizeLine(line, vsctm.INITIAL).tokens.find((t) => t.startIndex <= 2 && 2 < t.endIndex);
+    const scope = token.scopes.at(-1);
+    if (!coloured.some((c) => scope.startsWith(c)) || scope.startsWith("keyword.operator.")) {
+      failed++;
+      console.log(`not ok - the reserved word \`${word}\` in ${JSON.stringify(line)} looks like plain text: ${scope}`);
+    }
+  }
+}
+console.log(`${words.length} reserved words: ${words.join(" ")}`);
 
 if (failed > 0) {
   console.log(`${failed} grammar check(s) failed`);

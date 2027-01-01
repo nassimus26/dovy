@@ -35,6 +35,14 @@ Install: Settings > Plugins > the gear > Install Plugin from Disk, and choose th
 
 What it does: highlighting from the shared grammar, `dovy lsp` through the platform's LSP client, run configurations for `dovy run`, `build`, `test` and `check` (from the gutter icons on `main` and on each `test`, or from the context menu of a file or project), links from errors to their lines, and the Debug button on a `run` configuration through `dovy dap`.
 
+Run with Profiling stands beside Run and Debug, in the toolbar's menu (⋮), on the gutter icons and in the run configuration's menu, for `run` and `test` configurations. It works on macOS and Linux, not on Windows yet, where it says so before building anything. It records the processor's time, the wall time, the memory, or the locks and waits:
+
+1. It builds the program as `dovy build --release` does. Only when LLVM's tools are missing does it measure the dev build, and it says so; the result always names the build.
+2. It starts the program with `dovy profile KIND -- PROGRAM`, which records it until it ends or Stop is pressed. The recording goes to `target/profile/` of the project, which version control leaves out, or to the IDE's system folder for a file of no project.
+3. It opens the result: the flame graph, then the call tree from `main` with the total time, the share and the own time of each call, the functions and the lines. A click on a row, or moving to it with the arrow keys, shows its method in an editor beside the recording: in your code, in your packages and in Dovy's library; a row of Lines shows the line. A double-click, or Jump to Source (F4, Cmd/Ctrl-Down), goes into the source. In the flame graph a click enlarges a frame and selects its row, and a double-click goes into its source. Your code only leaves out the library's frames, and Compare With… shows each function's change since another recording.
+
+The times are estimates from samples, 999 a second for the processor's time: a call that took less than a few milliseconds in all may not show, and the processor's time of a program on several cores can be longer than its run. Any `.dovyrec` file opens in the same view. It needs Dovy 0.5.8 or later, with `dovy-monitor` beside `dovy` (the release archives have it) or named by `DOVY_MONITOR`.
+
 ## VS Code
 
 Needs Node.js 20 or newer.
@@ -43,11 +51,11 @@ Needs Node.js 20 or newer.
 cd editors/vscode
 npm install
 npm run compile            # copies the shared grammar and icons, type-checks, bundles out/extension.js
-npm test                   # the grammar through VS Code's TextMate engine, and the LSP round trip
+npm test                   # the grammar, the readers of what dovy prints, a recording (with DOVY set), the LSP round trip
 npm run package            # dovy.vsix
 code --install-extension dovy.vsix
 ```
 
 To work on the extension, open `editors/vscode` in VS Code and press F5 after `npm run compile` (or run `npm run watch`).
 
-What it does: highlighting, `dovy lsp`, a `dovy` debug type over `dovy dap` (F5 on a `.dovy` file debugs it without a `launch.json`), tasks to build, run, test and check each project with a `dovy.toml` with a problem matcher, and Run and Debug buttons on `.dovy` editors. Settings: `dovy.path`, `dovy.server.enable`, `dovy.server.extraEnv`, `dovy.trace.server`. Dovy: Select Toolchain (or the version in the status bar) lists the releases of Dovy and downloads one.
+What it does: highlighting, `dovy lsp`, a `dovy` debug type over `dovy dap` (F5 on a `.dovy` file debugs it without a `launch.json`), tasks to build, run, test and check each project with a `dovy.toml` with a problem matcher, and Run, Debug and Run with Profiling buttons on `.dovy` editors. Run with Profiling records and shows what the IntelliJ plugin does (its [README](vscode/README.md#run-with-profiling) has the details); both only show what `dovy profile export` works out, and VS Code shows its page as it is. Settings: `dovy.path`, `dovy.server.enable`, `dovy.server.extraEnv`, `dovy.trace.server`. Dovy: Select Toolchain (or the version in the status bar) lists the releases of Dovy and downloads one.

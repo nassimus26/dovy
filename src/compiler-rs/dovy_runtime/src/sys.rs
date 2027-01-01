@@ -1314,7 +1314,7 @@ mod imp {
         ASKED.load(Ordering::SeqCst) as i64
     }
 
-    pub use fault::{handle_free, registers};
+    pub use fault::{again, handle_free, registers};
 
     /// The signal a carrier is interrupted with, for a look at its stack.
     const SIGPROF: c_int = 27;

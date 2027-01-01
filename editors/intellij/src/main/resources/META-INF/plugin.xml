@@ -23,6 +23,11 @@
           linked to their lines.</li>
       <li>Debugging through <code>dovy dap</code>: line breakpoints with conditions, stepping, threads, variables
           and evaluation.</li>
+      <li>Run with Profiling, beside Run and Debug, through <code>dovy profile</code>: builds the program optimized,
+          records it from its start until it ends or is stopped (processor time, wall time, memory, or locks and
+          waits), then shows the call tree with the time of each call, a flame graph, and the functions and lines,
+          each showing its source at a click. <code>.dovyrec</code> files open in the same view, and two can be compared.
+          On macOS and Linux, not on Windows yet, with Dovy 0.5.8 or later.</li>
       <li>Test results as a tree, from <code>dovy test --format teamcity</code>, with each test linked to its source.</li>
       <li>Dovy in File &gt; New &gt; Project, through <code>dovy new</code>.</li>
       <li>The dependencies in <code>dovy.lock</code> under External Libraries, so their sources open and navigate.</li>
@@ -52,7 +57,9 @@
                   language="Dovy" extensions="dovy"/>
         <lang.parserDefinition language="Dovy" implementationClass="dev.dovy.intellij.DovyParserDefinition"/>
         <lang.syntaxHighlighterFactory language="Dovy"
-                implementationClass="org.jetbrains.plugins.textmate.language.syntax.highlighting.TextMateSyntaxHighlighterFactory"/>
+                implementationClass="dev.dovy.intellij.DovySyntaxHighlighterFactory"/>
+        <additionalTextAttributes scheme="Default" file="colorSchemes/DovyDefault.xml"/>
+        <additionalTextAttributes scheme="Darcula" file="colorSchemes/DovyDarcula.xml"/>
         <editorHighlighterProvider filetype="Dovy"
                 implementationClass="org.jetbrains.plugins.textmate.language.syntax.highlighting.TextMateEditorHighlighterProvider"/>
         <braceMatcher filetype="Dovy" implementationClass="org.jetbrains.plugins.textmate.editor.TextMateBraceMatcher"/>
@@ -78,6 +85,11 @@
         <postStartupActivity implementation="dev.dovy.intellij.toolchain.DovyToolchainCheck"/>
 
         <programRunner implementation="dev.dovy.intellij.debug.DovyDebugRunner"/>
+        <executor implementation="dev.dovy.intellij.profile.DovyProfileExecutor" id="DovyProfile" order="last"/>
+        <programRunner implementation="dev.dovy.intellij.profile.DovyProfileRunner"/>
+        <fileType name="Dovy Recording" implementationClass="dev.dovy.intellij.profile.DovyRecordingFileType"
+                  fieldName="INSTANCE" extensions="dovyrec"/>
+        <fileEditorProvider implementation="dev.dovy.intellij.profile.DovyRecordingEditorProvider"/>
         <xdebugger.breakpointType implementation="dev.dovy.intellij.debug.DovyLineBreakpointType"/>
 
         <toolWindow id="Dovy Previews" anchor="right" secondary="false" canCloseContents="false"

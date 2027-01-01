@@ -1,0 +1,427 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the editors and the page show of a recording: the call tree, the
+// functions and the lines of each of its graphs, with all its frames and
+// with the project's alone. It is worked out here once, as JSON; the page
+// below draws it in a browser and in VS Code, and the plugin for IntelliJ
+// draws it with the IDE's own components.
+
+// Whose code a place is in.
+fun originOf(place: String): String = match {
+    place.isEmpty         -> "native"
+    place.startsWith("<") -> "library"
+    else                  -> "project"
+}
+
+// What one function or line weighs, and the places it was seen at.
+class Seen(pub let name: String) {
+    pub var own = 0
+    pub var total = 0
+    // Its own share in the recording compared with, in percent.
+    pub var before: f64? = null
+    var places: Map<String, Int> = [:]
+
+    pub fun at(place: String, amount: Int) {
+        if not place.isEmpty {
+            places[place] = (places.get(place) ?? 0) + amount
+        }
+    }
+
+    // The place that weighs most stands for it.
+    pub fun place(): String {
+        var best = ""
+        var most = -1
+        for (p, n) in places {
+            if n > most or (n == most and p < best) {
+                best = p
+                most = n
+            }
+        }
+        return best
+    }
+
+    pub fun json(): String {
+        let where_ = place()
+        let change = before
+        let old = if change == null { "" } else { ",\"before\":$change" }
+        return "\"name\":${quoted(name)},\"place\":${quoted(where_)},\"origin\":\"${originOf(where_)}\",\"own\":$own,\"total\":$total$old"
+    }
+}
+
+// A function called from its parent's, all the calls made there together.
+class Call(name: String) {
+    pub let seen = Seen(name)
+    var children: Map<String, Call> = [:]
+
+    pub fun child(name: String): Call {
+        let known = children.get(name)
+        if known != null {
+            return known
+        }
+        let made = Call(name)
+        children[name] = made
+        return made
+    }
+
+    pub fun sorted(): List<Call> = children.values.sortedBy { it.seen.name }.sortedBy { -it.seen.total }
+}
+
+// The stacks with the project's frames alone: a caller takes over what the
+// library did for it.
+fun projectOnly(r: Recording): Recording =
+    r.copy(
+        stacks = r.stacks.map { s ->
+            let own = s.frames.filter { originOf(it.place) == "project" }
+            Stack(s.count, if own.isEmpty { [Frame("(outside your code)", "")] } else { own })
+        },
+    )
+
+// The call tree as a list, each call after the one that made it, whose
+// number is its `parent`: a deep recursion is then no deeper in the JSON.
+fun calls(r: Recording): String {
+    let root = Call("all")
+    for s in r.stacks {
+        root.seen.total += s.count
+        var at = root
+        for f in s.frames.reversed() {
+            at = at.child(f.name)
+            at.seen.total += s.count
+            at.seen.at(f.place, s.count)
+        }
+        at.seen.own += s.count
+    }
+    let out = StringBuilder()
+    var written = 0
+    var left: List<(Call, Int)> = [(root, -1)]
+    while not left.isEmpty {
+        let (call, parent) = left[left.count - 1]
+        left.removeLast()
+        if written > 0 {
+            out.append(",\n")
+        }
+        out.append("{\"parent\":$parent,${call.seen.json()}}")
+        for c in call.sorted().reversed() {
+            left.add((c, written))
+        }
+        written += 1
+    }
+    return out.build()
+}
+
+// The functions or the lines, by what `key` gives of a frame, the largest
+// own first; a frame whose key is empty counts for nothing.
+fun rowsOf(r: Recording, key: (Frame) -> String): List<Seen> {
+    var rows: Map<String, Seen> = [:]
+    for s in r.stacks {
+        var met: Map<String, Bool> = [:]
+        for i in 0..<s.frames.count {
+            let f = s.frames[i]
+            let k = key(f)
+            if k.isEmpty {
+                continue
+            }
+            let row = rows.get(k) ?? Seen(k)
+            rows[k] = row
+            if i == 0 {
+                row.own += s.count
+            }
+            // A recursive function counts once in a stack.
+            if not met.containsKey(k) {
+                met[k] = true
+                row.total += s.count
+                row.at(f.place, s.count)
+            }
+        }
+    }
+    return rows.values.sortedBy { it.name }.sortedBy { -it.total }.sortedBy { -it.own }
+}
+
+fun share(amount: Int, total: Int): f64 = if total > 0 { 100.0 * f64(amount) / f64(total) } else { 0.0 }
+
+// The rows with each one's share in `before`, those that are gone included,
+// the largest change first. Shares, not times: the two programs may have
+// run for different times.
+fun compared(now: Recording, before: Recording, key: (Frame) -> String): List<Seen> {
+    var old: Map<String, Seen> = [:]
+    for o in rowsOf(before, key) {
+        old[o.name] = o
+    }
+    var rows = rowsOf(now, key)
+    var here: Map<String, Bool> = [:]
+    for row in rows {
+        here[row.name] = true
+        row.before = share(old.get(row.name)?.own ?? 0, before.kept)
+    }
+    for (name, o) in old {
+        if not here.containsKey(name) {
+            let gone = Seen(name)
+            gone.at(o.place(), 1)
+            gone.before = share(o.own, before.kept)
+            rows.add(gone)
+        }
+    }
+    return rows.sortedBy { -(share(it.own, now.kept) - (it.before ?? 0.0)).abs() }
+}
+
+fun side(now: Recording, before: Recording?): String {
+    let rows = { key: (Frame) -> String ->
+        (if before == null { rowsOf(now, key) } else { compared(now, before, key) }).map { "{${it.json()}}" }.join(",\n")
+    }
+    return "{\"calls\":[${calls(now)}],\n\"functions\":[${rows({ f: Frame -> f.name })}],\n\"lines\":[${rows({ f: Frame -> f.place })}]}"
+}
+
+// Samples as the time they stand for.
+fun timed(g: Graph): Graph {
+    let r = g.recording
+    if g.unit != "samples" or r.hz <= 0 {
+        return g
+    }
+    let nanos = { n: Int -> n * 1000000000 / r.hz }
+    let stacks = r.stacks.map { s -> Stack(nanos(s.count), s.frames) }
+    return Graph(g.name, "nanoseconds", r.copy(samples = stacks.map { it.count }.sum(), lost = 0, stacks = stacks))
+}
+
+// The line above the graph: what was measured, for how long, and of which
+// build.
+fun summary(all: Graphs): String {
+    let time = brief(all.nanos)
+    var parts = match all.kind {
+        "memory" -> ["Memory", "${all.samples} allocations recorded in $time"]
+        "locks"  -> ["Locks and waits", "${all.samples} waits in $time"]
+        "wall"   -> ["Wall time", "${all.samples} samples in $time, ${all.hz} a second"]
+        "flight" -> ["Flight recorder", "${all.samples} samples in $time, ${all.hz} a second"]
+        else     -> ["Processor time", "${all.samples} samples in $time, ${all.hz} a second"]
+    }
+    if all.lost > 0 {
+        parts.add("${all.lost} of them without room for their stacks")
+    }
+    let build = all.build.split("/")
+    if build.count == 3 {
+        let what = if build[0] == "release" { "release build" } else { "dev build, not optimized" }
+        parts.add("$what (${build[1]}, Dovy ${build[2]})")
+    }
+    return parts.join(" · ")
+}
+
+// The recording as JSON, with the change since `before` when there is one.
+internal fun viewOf(all: Graphs, before: Graphs?, beforeName: String): String {
+    let out = StringBuilder()
+    let compares = if before == null { "" } else { " · compared with ${beforeName.split("/").last ?? ""}" }
+    let empty = all.graphs.all { it.recording.stacks.isEmpty }
+    out.append("{\"version\":1,\"kind\":${quoted(all.kind)},\"build\":${quoted(all.build)},")
+    out.append("\"summary\":${quoted(summary(all) + compares)},\"compared\":${before != null},\"empty\":$empty,")
+    out.append("\"nanos\":${all.nanos},\"samples\":${all.samples},\"lost\":${all.lost},\"hz\":${all.hz},\"graphs\":[")
+    for i in 0..<all.graphs.count {
+        let g = timed(all.graphs[i])
+        let other = before?.graphs?.find { it.name == g.name }
+        let old = if other == null { null } else { timed(other).recording }
+        let oldOwn = if old == null { null } else { projectOnly(old) }
+        if i > 0 {
+            out.append(",")
+        }
+        out.append("\n{\"name\":${quoted(g.name)},\"unit\":${quoted(g.unit)},\"total\":${g.recording.kept},\n")
+        out.append("\"all\":${side(g.recording, old)},\n\"own\":${side(projectOnly(g.recording), oldOwn)}}")
+    }
+    out.append("]}\n")
+    return out.build()
+}
+
+// A page of its own that draws `view`. In a browser it stands alone; in VS
+// Code it asks the extension to open a source or to compare.
+internal fun webPage(view: String, title: String): String {
+    let safe = title.replace("&", "&amp;").replace("<", "&lt;")
+    return PAGE.replace("@TITLE@", safe).replace("@VIEW@", view)
+}
+
+const PAGE: String = r"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>@TITLE@</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+body{--bg:var(--vscode-editor-background,#fcfcfb);--ink:var(--vscode-foreground,#1c1c1a);--dim:var(--vscode-descriptionForeground,#62615c);--rule:var(--vscode-panel-border,#deddd6);--field:var(--vscode-input-background,#fff);--pick:var(--vscode-list-activeSelectionBackground,#dbe9fb);--pickink:var(--vscode-list-activeSelectionForeground,#1c1c1a);--project:#f47230;--library:#6aabf1;--native:#c8c8c4}
+body.dark,body.vscode-dark,body.vscode-high-contrast:not(.vscode-high-contrast-light){color-scheme:dark;--bg:var(--vscode-editor-background,#1a1a19);--ink:var(--vscode-foreground,#f1f0ec);--dim:var(--vscode-descriptionForeground,#a3a29b);--rule:var(--vscode-panel-border,#3b3b38);--field:var(--vscode-input-background,#262624);--pick:var(--vscode-list-activeSelectionBackground,#17395f);--pickink:var(--vscode-list-activeSelectionForeground,#fff);--project:#e76624;--library:#519ced;--native:#8c8c88}
+*{box-sizing:border-box}
+body{margin:0;padding:10px 12px;height:100vh;display:flex;flex-direction:column;gap:8px;background:var(--bg);color:var(--ink);font:13px var(--vscode-font-family,system-ui,sans-serif)}
+h1{font-size:15px;margin:0}
+#bar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
+input[type=search],select,button{font:inherit;color:var(--ink);background:var(--field);border:1px solid var(--rule);border-radius:4px;padding:3px 8px}
+button{cursor:pointer}
+#flame{position:relative;flex:0 1 auto;max-height:45vh;min-height:60px;overflow-y:auto;overflow-x:hidden}
+#flame div{position:absolute;height:18px;padding:0 4px;font-size:11px;line-height:17px;color:#191919;border:solid var(--bg);border-width:0 1px 1px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+#flame div.off{opacity:.3}
+#foot{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px;color:var(--dim);min-height:1.4em}
+.key{display:inline-block;width:10px;height:10px;margin:0 5px 0 12px}
+.project{background:var(--project)}.library{background:var(--library)}.native{background:var(--native)}
+#tabs{display:flex;gap:4px;border-bottom:1px solid var(--rule)}
+#tabs button{background:none;border:0;border-bottom:2px solid transparent;border-radius:0;padding:5px 10px}
+#tabs button[aria-selected=true]{border-color:var(--project)}
+#rows{flex:1 1 200px;min-height:120px;overflow:auto;outline-offset:-1px}
+table{border-collapse:collapse;width:100%;table-layout:fixed}
+th{position:sticky;top:0;background:var(--bg);text-align:left;font-weight:600;border-bottom:1px solid var(--rule);z-index:1}
+th.sort{cursor:pointer}th,td{padding:2px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+td.n,th.n{text-align:right;width:92px;font-variant-numeric:tabular-nums}.at{width:28%}
+#rows{container-type:inline-size}
+@container (max-width:820px){.at{display:none}}
+@container (max-width:620px){.spare{display:none}}
+@container (max-width:400px){.spare2{display:none}}
+tr.on td{background:var(--pick);color:var(--pickink)}
+.tw{display:inline-block;width:16px;cursor:pointer;text-align:center}td .key{margin:0 6px 0 0}
+</style></head><body>
+<h1>@TITLE@</h1><div id="summary"></div>
+<div id="bar"><select id="which" aria-label="Measure"></select><input id="find" type="search" placeholder="Find a function" aria-label="Find a function">
+<label title="Leave out the frames of Dovy's library, the runtime and C: their time goes to the function that called them"><input id="own" type="checkbox"> Your code only</label>
+<button id="compare" hidden>Compare With…</button></div>
+<div id="flame"></div>
+<div id="foot"><span id="say"></span><span><i class="key project"></i>Your code and packages<i class="key library"></i>Dovy's library<i class="key native"></i>Runtime, C and the system</span></div>
+<div id="tabs" role="tablist"></div><div id="rows" tabindex="0"></div>
+<script>
+const view=@VIEW@;
+const host=typeof acquireVsCodeApi==='function'?acquireVsCodeApi():null,$=id=>document.getElementById(id);
+const MOST=2000,TABS=[['calls','Call Tree'],['functions','Functions'],['lines','Lines']];
+let graph,side,nodes,top_,tab='calls',list=[],picked=-1,sort=null;
+if(host){document.querySelector('h1').remove();$('compare').hidden=false}
+else{const q=matchMedia('(prefers-color-scheme:dark)'),f=()=>document.body.classList.toggle('dark',q.matches);q.onchange=f;f()}
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e};
+function show(v){
+ if(graph.unit==='bytes'){if(v<1024)return v+' B';let i=-1;do{v/=1024;i++}while(v>=1024&&i<3);return v.toFixed(1)+' '+['KiB','MiB','GiB','TiB'][i]}
+ if(graph.unit!=='nanoseconds')return String(v);
+ return v<1e3?v+' ns':v<1e6?(v/1e3).toFixed(1)+' µs':v<1e9?(v/1e6).toFixed(1)+' ms':(v/1e9).toFixed(2)+' s'}
+const part=v=>graph.total>0?100*v/graph.total:0,pc=v=>v.toFixed(1)+'%';
+const say=t=>{$('say').textContent=t};
+function hint(){say(top_.up?`${top_.name}: ${show(top_.total)}, ${pc(part(top_.total))}. Esc or the top frame shows the whole graph.`:'Click a frame to enlarge it'+(host?', double-click it for its source. A click on a row shows its source.':'.'))}
+let asked=0;
+// The source of a row: shown while one goes through the rows, or entered with the keyboard too.
+function open(n,enter,wait){clearTimeout(asked);if(host&&n)asked=setTimeout(()=>host.postMessage({type:'open',name:n.name,place:n.place,origin:n.origin,line:list[picked]===n&&tab==='lines',enter:!!enter}),wait||0)}
+function fill(){
+ graph=view.graphs[+$('which').value];side=$('own').checked?graph.own:graph.all;
+ nodes=side.calls.map(n=>({...n,down:[],shut:true}));
+ for(const n of nodes)if(n.parent>=0){n.up=nodes[n.parent];n.up.down.push(n)}
+ for(let n=nodes[0];n;n=n.down[0])n.shut=false;
+ top_=nodes[0];hint();draw();rows()}
+function draw(){
+ const g=$('flame'),find=$('find').value.trim().toLowerCase(),w=g.clientWidth,out=document.createDocumentFragment();let deep=0;
+ const box=(n,x,width,y)=>{deep=Math.max(deep,y);const d=el('div',n.up?n.origin:'native',width>24?n.name:'');
+  d.title=`${n.name}\n${show(n.total)} (${pc(part(n.total))}), itself ${show(n.own)}\n${n.place}`;
+  d.style.cssText=`left:${x}px;width:${Math.max(width,1)}px;top:${y*18}px`;if(width<6)d.style.padding=d.style.borderRightWidth=0;
+  if(find&&!n.name.toLowerCase().includes(find))d.classList.add('off');
+  // A frame that is clicked moves, so the second click of two is asked of the first.
+  d.onclick=e=>{if(e.detail===2)return open(n.up?n:null,true);top_=n;hint();draw();choose(n)};out.append(d)};
+ const above=[];for(let p=top_.up;p;p=p.up)above.unshift(p);
+ above.forEach((n,i)=>box(n,0,w,i));
+ const left=[[top_,0,w,above.length]];
+ while(left.length){const [n,x,width,y]=left.pop();box(n,x,width,y);let at=x;
+  for(const c of n.down){const cw=n.total>0?width*c.total/n.total:0;if(cw>=.5)left.push([c,at,cw,y+1]);at+=cw}}
+ g.replaceChildren(out);g.style.flexBasis=(deep+1)*18+'px'}
+function rows(){
+ const find=$('find').value.trim().toLowerCase(),cols=[],has=n=>!find||n.name.toLowerCase().includes(find)||n.place.toLowerCase().includes(find);
+ // The columns left out first, so that a narrow view keeps the names.
+ const spare=tab==='calls'?['Own','Total %']:['Total %','Own %'];
+ const num=(t,order,text)=>cols.push({t,order,text,css:'n'+(t===spare[0]||tab!=='calls'&&t===spare[1]?' spare':t===spare[1]||t==='Before'?' spare2':'')});
+ const change=n=>part(n.own)-n.before;
+ if(tab==='calls'){
+  num('Total',n=>n.total,n=>show(n.total));num('Total %',n=>n.total,n=>pc(part(n.total)));num('Own',n=>n.own,n=>show(n.own));
+  list=[];const left=[...nodes[0].down].reverse();
+  while(left.length){const n=left.pop();list.push(n);if(!n.shut)for(let i=n.down.length;i--;)left.push(n.down[i])}
+ }else{
+  if(view.compared){num('Change',n=>Math.abs(change(n)),n=>(change(n)<0?'−':'+')+pc(Math.abs(change(n))));num('Before',n=>n.before,n=>pc(n.before))}
+  num('Own',n=>n.own,n=>show(n.own));num('Own %',n=>n.own,n=>pc(part(n.own)));num('Total',n=>n.total,n=>show(n.total));num('Total %',n=>n.total,n=>pc(part(n.total)));
+  list=side[tab].filter(has);
+  const by=sort&&cols.find(c=>c.t===sort);if(by)list=[...list].sort((a,b)=>by.order(b)-by.order(a));
+ }
+ const depth=n=>{let d=0;for(let p=n.up;p&&p.up;p=p.up)d++;return d};
+ const table=el('table'),head=el('tr');head.append(el('th','',tab==='calls'?'Call':tab==='lines'?'Line':'Function'));
+ for(const c of cols){const h=el('th',c.css+(tab==='calls'?'':' sort'),c.t);if(tab!=='calls')h.onclick=()=>{sort=c.t;picked=-1;rows()};head.append(h)}
+ if(tab!=='lines')head.append(el('th','at','Where'));table.append(head);
+ list.slice(0,MOST).forEach((n,i)=>{const r=el('tr',i===picked?'on':''),name=el('td');name.title=n.place&&n.place!==n.name?n.name+'\n'+n.place:n.name;
+  if(tab==='calls'){name.style.paddingLeft=8+depth(n)*16+'px';const t=el('span','tw',n.down.length?(n.shut?'▸':'▾'):'');t.onclick=e=>{e.stopPropagation();picked=i;n.shut=!n.shut;rows()};name.append(t)}
+  name.append(el('i','key '+n.origin),n.name);r.append(name);
+  for(const c of cols)r.append(el('td',c.css,c.text(n)));
+  if(tab!=='lines'){const w=el('td','at',n.place);w.title=n.place;r.append(w)}
+  r.onclick=()=>{pick(i);open(n)};r.ondblclick=()=>open(n,true);table.append(r)});
+ const box=$('rows'),at=box.scrollTop;box.replaceChildren(table);box.scrollTop=at;
+ if(list.length>MOST)box.append(el('p','',`${list.length-MOST} more rows: find a function to see fewer.`));
+ if(!list.length)box.append(el('p','','Nothing here'));
+ for(const b of $('tabs').children)b.setAttribute('aria-selected',String(b.dataset.tab===tab))}
+// The row of a frame, in the tree opened down to it or among the functions.
+function choose(n){
+ if(tab==='calls'){for(let p=n.up;p;p=p.up)p.shut=false;picked=-1;rows()}
+ pick(tab==='calls'?list.indexOf(n):tab==='functions'?list.findIndex(f=>f.name===n.name):-1)}
+function pick(i){const r=$('rows').querySelectorAll('tr');r[picked+1]?.classList.remove('on');picked=i;const on=r[i+1];if(on){on.classList.add('on');on.scrollIntoView({block:'nearest'})}}
+for(const [id,title] of TABS){const b=el('button','',title);b.setAttribute('role','tab');b.dataset.tab=id;b.onclick=()=>{tab=id;picked=-1;sort=null;$('rows').scrollTop=0;rows()};$('tabs').append(b)}
+$('rows').onkeydown=e=>{const n=list[picked],last=Math.min(list.length,MOST)-1;
+ const was=n;
+ if(e.key==='ArrowDown'&&(e.metaKey||e.ctrlKey)||e.key==='F4')open(n,true);
+ else if(e.key==='ArrowDown')pick(Math.min(picked+1,last));else if(e.key==='ArrowUp')pick(Math.max(picked-1,0));
+ else if(e.key==='Enter')open(n);
+ else if(tab==='calls'&&n&&e.key==='ArrowRight'&&n.down.length){if(n.shut){n.shut=false;rows()}else pick(picked+1)}
+ else if(tab==='calls'&&n&&e.key==='ArrowLeft'){if(!n.shut&&n.down.length){n.shut=true;rows()}else if(n.up&&n.up.up)pick(list.indexOf(n.up))}
+ else return;e.preventDefault();if(list[picked]!==was)open(list[picked],false,120)};
+document.onkeydown=e=>{if(e.key==='Escape'&&top_&&top_.up){top_=nodes[0];hint();draw()}};
+$('find').oninput=()=>{picked=-1;draw();rows()};$('own').onchange=$('which').onchange=()=>{picked=-1;fill()};
+$('compare').onclick=()=>host.postMessage({type:'compare'});
+addEventListener('message',e=>{if(e.data&&e.data.type==='say')say(e.data.text)});
+$('summary').textContent=view.summary;
+view.graphs.forEach((g,i)=>$('which').append(new Option(g.name,i)));$('which').hidden=view.graphs.length<2;
+if(view.empty){for(const id of ['bar','flame','foot','tabs','rows'])$(id).style.display='none';$('summary').textContent+=': nothing was recorded'}
+else{$('which').value=String(Math.max(0,view.graphs.findIndex(g=>g.total>0)));fill();onresize=draw}
+</script></body></html>
+"""
+
+// `main` calls `work`, which recurses once and calls the library.
+@When(test)
+fun sample(hot: Int): Graphs {
+    let work = Frame("work", "src/main.dovy:3")
+    let main_ = Frame("main", "src/main.dovy:9")
+    let stacks = [
+        Stack(hot, [work, main_]),
+        Stack(10, [work, work, Frame("main", "src/main.dovy:10")]),
+        Stack(80 - hot, [Frame("List.sort<Int>", "<prelude>:40"), work, main_]),
+        Stack(10, [Frame("memcpy", "")]),
+    ]
+    return Graphs(
+        "cpu",
+        "release/llvm/0.6.0",
+        1000000000,
+        100,
+        0,
+        100,
+        [Graph("Processor time", "samples", Recording(1000000000, 100, 0, 100, stacks))],
+    )
+}
+
+test "the call tree holds the whole execution" {
+    let r = timed(sample(60).graphs[0]).recording
+    let tree = calls(r)
+    // 100 samples a second: each stands for 10 ms.
+    assert tree.contains("{\"parent\":-1,\"name\":\"all\",\"place\":\"\",\"origin\":\"native\",\"own\":0,\"total\":1000000000}"), tree
+    assert tree.contains("{\"parent\":0,\"name\":\"main\",\"place\":\"src/main.dovy:9\",\"origin\":\"project\",\"own\":0,\"total\":900000000}"), tree
+    assert tree.contains("{\"parent\":1,\"name\":\"work\",\"place\":\"src/main.dovy:3\",\"origin\":\"project\",\"own\":600000000,\"total\":900000000}"), tree
+}
+
+test "a recursive function counts once in a stack" {
+    let row = rowsOf(sample(60).graphs[0].recording, { it.name })[0]
+    assert row.name == "work" and row.own == 70 and row.total == 90
+}
+
+test "your code only gives the library's time to its caller" {
+    let rows = rowsOf(projectOnly(sample(60).graphs[0].recording), { it.name })
+    assert rows.map { "${it.name} ${it.own}" } == ["work 90", "(outside your code) 10", "main 0"]
+}
+
+test "two recordings compare by share, the largest change first" {
+    let (now, before) = (sample(60).graphs[0].recording, sample(20).graphs[0].recording)
+    let rows = compared(now, before, { it.name })
+    assert rows.take(2).map { it.name }.sorted() == ["List.sort<Int>", "work"]
+    assert rows.find { it.name == "work" }?.before == 30.0
+}
+
+test "the test runner's place holds a space" {
+    let frames = framesOf(["1", "__run <test runner>:23", "Map.get<Int, String> <prelude>:3047", "main src/main.dovy:3"])
+    assert frames.map { it.name } == ["__run", "Map.get<Int, String>", "main"]
+    assert frames.map { originOf(it.place) } == ["library", "library", "project"]
+}
+
+test "the summary says what was measured" {
+    let text = viewOf(sample(60), sample(20), "/tmp/old.dovyrec")
+    assert text.contains("Processor time · 100 samples in 1.0 s, 100 a second · release build (llvm, Dovy 0.6.0) · compared with old.dovyrec"), text
+}

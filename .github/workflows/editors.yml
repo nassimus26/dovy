@@ -13,6 +13,7 @@ on:
       - src/compiler-rs/dovy_cli/src/main.rs
       - src/compiler-rs/dovy_cli/src/dap.rs
       - src/compiler-rs/dovy_cli/src/test.rs
+      - tools/monitor/**
       - spec/01-lexical.md
       - spec/22-grammar.md
       - .github/workflows/editors.yml
@@ -36,6 +37,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build dovy
         run: cargo build --release -p dovy_cli
+      - name: Build dovy-monitor, for Run with Profiling
+        run: target/release/dovy build tools/monitor -o target/release/dovy-monitor
       - uses: actions/setup-node@v4
         with:
           node-version: 22

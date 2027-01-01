@@ -199,14 +199,18 @@
         },
         {
           "match": "\\b(and|or|not|is|as)\\b",
-          "name": "keyword.operator.word.dovy"
+          "name": "keyword.other.operator.dovy"
         },
         {
           "match": "\\b(fun|class|enum|trait|extend|let|var|const|init)\\b",
           "name": "keyword.declaration.dovy"
         },
         {
-          "match": "\\b(pub|internal|protected|override|static|unsafe|inout|mut|weak|shared|open|lazy|comptime|dyn|some|any|out|by|on|get|set|field|read)\\b(?!\\s*[:=(])",
+          "match": "\\b(pub|internal|protected|override|static|unsafe|inout|mut|weak)\\b",
+          "name": "storage.modifier.dovy"
+        },
+        {
+          "match": "\\b(shared|open|lazy|comptime|dyn|some|any|out|by|on|get|set|field|read)\\b(?!\\s*[:=(])",
           "name": "storage.modifier.dovy"
         },
         {
@@ -222,8 +226,12 @@
           "name": "constant.language.null.dovy"
         },
         {
-          "match": "\\b(self|Self|super|it)\\b",
-          "name": "variable.language.dovy"
+          "match": "\\b(self|Self|super)\\b",
+          "name": "variable.language.self.dovy"
+        },
+        {
+          "match": "\\bit\\b",
+          "name": "variable.language.it.dovy"
         }
       ]
     },

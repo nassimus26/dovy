@@ -404,6 +404,11 @@ const FILES: &[(&str, &str, &str)] = &[
     ("media.video", "media/video.dovy", include_str!("../../../std/media/video.dovy")),
 ];
 
+/// The text of `src/std/PATH`.
+pub(crate) fn source(path: &str) -> Option<&'static str> {
+    FILES.iter().find(|(_, p, _)| *p == path).map(|(_, _, text)| *text)
+}
+
 /// The top-level modules of the standard library.
 pub(crate) fn modules() -> BTreeSet<&'static str> {
     FILES.iter().map(|(p, _, _)| p.split('.').next().unwrap_or(p)).collect()

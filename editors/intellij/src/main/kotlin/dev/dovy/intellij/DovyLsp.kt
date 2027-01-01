@@ -5,12 +5,15 @@ package dev.dovy.intellij
 
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.ide.plugins.PluginManagerCore
+import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.lsp.api.LspClient
 import com.intellij.platform.lsp.api.LspIntegrationProvider
 import com.intellij.platform.lsp.api.ProjectWideLspClientDescriptor
+import com.intellij.platform.lsp.api.customization.LspCustomization
+import com.intellij.platform.lsp.api.customization.LspSemanticTokensCustomizer
 import com.intellij.platform.lsp.api.lsWidget.LspClientWidgetItem
 import org.jetbrains.plugins.textmate.api.TextMateBundleProvider
 
@@ -31,6 +34,10 @@ class DovyLspServerSupportProvider : LspIntegrationProvider {
 
 class DovyLspServerDescriptor(project: Project) : ProjectWideLspClientDescriptor(project, "Dovy") {
     override fun isSupportedFile(file: VirtualFile): Boolean = file.isDovy() || file.isDovyConfig()
+
+    override val lspCustomization: LspCustomization = object : LspCustomization() {
+        override val semanticTokensCustomizer: LspSemanticTokensCustomizer = DovySemanticTokens
+    }
 
     override fun createCommandLine(): GeneralCommandLine =
         GeneralCommandLine(DovySettings.dovyExecutable(project), "lsp")
@@ -64,16 +71,26 @@ fun VirtualFile.isDovyConfig(): Boolean {
 /**
  * The TextMate bundle built from editors/grammar, shipped in the plugin's
  * directory. The Dovy file type's highlighter is TextMate's, which finds
- * this bundle by the file's extension.
+ * this bundle by the file's extension. Without it Dovy code has no colours,
+ * so its absence is reported.
  */
 class DovyTextMateBundleProvider : TextMateBundleProvider {
     override fun getBundles(): List<TextMateBundleProvider.PluginBundle> {
-        val plugin = PluginManagerCore.getPlugin(PluginId.getId("dev.dovy")) ?: return emptyList()
+        val plugin = PluginManagerCore.getPlugin(PluginId.getId("dev.dovy"))
+        if (plugin == null) {
+            LOG.error("The Dovy plugin is not found: Dovy code has no colours")
+            return emptyList()
+        }
         val bundle = plugin.pluginPath.resolve("textmate").resolve("dovy")
         return if (java.nio.file.Files.isDirectory(bundle)) {
             listOf(TextMateBundleProvider.PluginBundle("Dovy", bundle))
         } else {
+            LOG.error("The Dovy grammar is missing from the plugin, so Dovy code has no colours: $bundle")
             emptyList()
         }
+    }
+
+    private companion object {
+        val LOG = logger<DovyTextMateBundleProvider>()
     }
 }

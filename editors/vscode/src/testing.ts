@@ -9,6 +9,8 @@ import * as cp from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { DovyProfiling } from "./profiling";
+import { KINDS, projectOf, recordArguments, testBuildArguments, testLine } from "./recording";
 import { findTests, TeamCityReader, TestEvent } from "./teamcity";
 
 /** What the last run reported: test names by outcome. */
@@ -28,6 +30,7 @@ export class DovyTests implements vscode.Disposable {
   constructor(
     private readonly dovy: () => string,
     private readonly env: () => Record<string, string>,
+    private readonly profiling: DovyProfiling,
   ) {
     this.controller = vscode.tests.createTestController("dovy", "Dovy");
     this.controller.resolveHandler = async (item) => {
@@ -39,6 +42,9 @@ export class DovyTests implements vscode.Disposable {
       vscode.TestRunProfileKind.Run,
       (request, token) => this.run(request, token),
       true,
+    );
+    this.controller.createRunProfile("Run with Profiling", vscode.TestRunProfileKind.Run, (request, token) =>
+      this.profile(request, token),
     );
     const watcher = vscode.workspace.createFileSystemWatcher("**/*.dovy");
     watcher.onDidCreate((uri) => this.update(uri));
@@ -168,6 +174,85 @@ export class DovyTests implements vscode.Disposable {
     }
   }
 
+  /**
+   * Records the tests of the request while they run, optimized, and shows
+   * the recording. The runner does not name its tests, so a test is marked
+   * when all of them passed, or when it ran alone.
+   */
+  private async profile(request: vscode.TestRunRequest, token: vscode.CancellationToken): Promise<void> {
+    const kind = await this.profiling.chooseKind();
+    if (kind === undefined) return;
+    const run = this.controller.createTestRun(request);
+    try {
+      for (const [root, filter] of this.plan(request)) {
+        if (token.isCancellationRequested) break;
+        await this.profiling.telling(async () => {
+          const name = filter ?? path.basename(root);
+          const program = await this.profiling.build(name, root, (release) => testBuildArguments(release, filter));
+          if (program === undefined) return undefined;
+          const file = this.profiling.fileFor(root, name, kind);
+          const status = await this.record(name, root, recordArguments(kind, file, program), run, token);
+          const asked = (request.include ?? []).filter((i) => projectOf(i.uri?.fsPath) === root);
+          for (const item of asked) {
+            if (status === 0) run.passed(item);
+            else if (asked.length === 1 && item.parent) run.failed(item, new vscode.TestMessage("its output says why"));
+          }
+          return this.profiling.show(name, file);
+        });
+      }
+    } finally {
+      run.end();
+    }
+  }
+
+  /** Runs `dovy profile`, whose program is a test runner, which speaks in marked lines; its exit status. */
+  private record(
+    name: string,
+    cwd: string,
+    args: string[],
+    run: vscode.TestRun,
+    token: vscode.CancellationToken,
+  ): Promise<number | null> {
+    run.appendOutput(`> dovy ${args.join(" ")}\r\n`);
+    return new Promise((resolve, reject) => {
+      const child = cp.spawn(this.dovy(), args, {
+        cwd,
+        env: { ...process.env, ...this.env() },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      this.profiling.follow(child.pid, name);
+      let rest = "";
+      const say = (lines: string[]) => {
+        for (const line of lines) {
+          const text = testLine(line.replace(/\r$/, ""));
+          if (text !== undefined) run.appendOutput(`${text}\r\n`);
+        }
+      };
+      child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+        const lines = (rest + chunk).split("\n");
+        rest = lines.pop() ?? "";
+        say(lines);
+      });
+      child.stderr
+        .setEncoding("utf8")
+        .on("data", (chunk: string) => run.appendOutput(chunk.replace(/\r?\n/g, "\r\n")));
+      const cancel = token.onCancellationRequested(() => child.kill("SIGINT"));
+      const end = () => {
+        cancel.dispose();
+        this.profiling.unfollow(child.pid);
+      };
+      child.on("error", (e) => {
+        end();
+        reject(e);
+      });
+      child.on("close", (status) => {
+        if (rest !== "") say([rest]);
+        end();
+        resolve(status);
+      });
+    });
+  }
+
   private runProject(
     root: string,
     filter: string | undefined,
@@ -245,18 +330,6 @@ export class DovyTests implements vscode.Disposable {
       });
       child.on("close", () => done());
     });
-  }
-}
-
-/** The directory of the nearest `dovy.toml` above `file`. */
-function projectOf(file: string | undefined): string | undefined {
-  if (!file) return undefined;
-  let dir = fs.existsSync(file) && fs.statSync(file).isDirectory() ? file : path.dirname(file);
-  for (;;) {
-    if (fs.existsSync(path.join(dir, "dovy.toml"))) return dir;
-    const up = path.dirname(dir);
-    if (up === dir) return undefined;
-    dir = up;
   }
 }
 

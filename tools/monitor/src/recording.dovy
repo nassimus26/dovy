@@ -26,7 +26,7 @@ pub value Recording(
     pub get kept: Int = samples - lost
 }
 
-const HEAD: String = "dovyrec 1"
+pub const HEAD: String = "dovyrec 1"
 
 // Reads what the runtime answers to `cpu read`.
 pub fun parseRecording(text: String, hz: Int): Result<Recording, any Error> {
@@ -53,8 +53,11 @@ pub fun parseRecording(text: String, hz: Int): Result<Recording, any Error> {
 fun framesOf(parts: List<String>): List<Frame> {
     var frames: List<Frame> = []
     for k in 1..<parts.count {
-        // The place follows the last space: names hold spaces.
-        let cut = parts[k].lastIndexOf(" ")?.byte ?? -1
+        // The place follows the last space: names hold spaces. One place
+        // does too, `<test runner>:12`.
+        let space = parts[k].lastIndexOf(" ")?.byte ?? -1
+        let cut =
+            if parts[k].drop(space + 1).startsWith("runner>:") { parts[k].lastIndexOf(" <")?.byte ?? space } else { space }
         let place = if cut < 0 { "" } else { parts[k].__slice(cut + 1, parts[k].byteCount) }
         let isPlace = place.contains(":")
         // Without a line, the place is the file and a colon.
@@ -134,6 +137,8 @@ pub fun wallText(looks: List<String>, nanos: Int): String {
     return out.build()
 }
 
+pub fun isWaits(text: String): Bool = text.startsWith("waits ")
+
 pub fun isMemory(text: String): Bool = text.startsWith("memory ")
 
 // The allocations and the live blocks of `memory read`. A live block
@@ -194,12 +199,10 @@ pub fun weighed(events: List<Event>): Recording {
     return Recording(0, total, 0, 1, stacks)
 }
 
-// Writes a `.dovyrec` file: a line `dovyrec 1 HZ`, then the runtime's text.
-pub fun save(path: String, text: String, hz: Int): Result<Unit, any Error> {
-    fs.writeText(path, "$HEAD $hz\n$text")?
-    return Ok(Unit)
-}
-
+// Reads the `.dovyrec` file of the processor, of wall-clock time or of the
+// flight recorder. The first line is `dovyrec 1 HZ`, then since 0.5.8 the kind
+// (`cpu` or `wall`) and the build, `PROFILE/BACKEND/VERSION`; the rest is the
+// runtime's text.
 pub fun load(path: String): Result<Recording, any Error> {
     let text = fs.readText(path)?
     if isFlight(text) {
@@ -210,8 +213,69 @@ pub fun load(path: String): Result<Recording, any Error> {
     if not text.startsWith("$HEAD ") or end < 0 {
         return Err(ToolError("$path is not a recording this version reads"))
     }
-    let hz = text.__slice(HEAD.byteCount + 1, end).toInt() ?? 99
+    let hz = text.__slice(HEAD.byteCount + 1, end).split(" ")[0].toInt() ?? 99
     return parseRecording(text.__slice(end + 1, text.byteCount), hz)
+}
+
+// One measure of a recording as stacks: a flame graph is drawn of each.
+pub value Graph(pub name: String, pub unit: String, pub recording: Recording)
+
+// A recording of any kind, with what its first line says of it.
+pub value Graphs(
+    pub kind: String,
+    // `PROFILE/BACKEND/VERSION`, empty in a file that does not say.
+    pub build: String,
+    pub nanos: Int,
+    pub samples: Int,
+    pub lost: Int,
+    pub hz: Int,
+    pub graphs: List<Graph>,
+)
+
+pub fun graphsOf(text: String, path: String): Result<Graphs, any Error> {
+    let end = text.__find("\n", 0)
+    let head = (if end < 0 { text } else { text.__slice(0, end) }).split(" ")
+    let word = { i: Int -> if i < head.count { head[i] } else { "" } }
+    if isWaits(text) {
+        let all = parseWaits(text)
+        let waits = all.filter { it.what != "holder" }
+        let held = all.filter { it.what == "holder" }.map { it.copy(what = "") }
+        let graphs = [
+            Graph("Waits", "nanoseconds", weighed(waits)),
+            Graph("Locks held while others waited", "nanoseconds", weighed(held)),
+        ]
+        return Ok(Graphs("locks", word(2), word(1).toInt() ?? 0, all.map { it.count }.sum(), 0, 0, graphs))
+    }
+    if isMemory(text) {
+        let (made, live) = parseMemory(text)
+        let graphs = [
+            Graph("Allocated", "bytes", weighed(made)),
+            Graph("Still live", "bytes", weighed(live)),
+        ]
+        return Ok(Graphs("memory", word(3), word(1).toInt() ?? 0, made.map { it.count }.sum(), 0, 0, graphs))
+    }
+    if isFlight(text) {
+        let f = parseFlight(text)?
+        let graphs = [
+            Graph("Processor time", "samples", f.cpu),
+            Graph("Waits of 1 ms or more", "nanoseconds", weighed(f.waits)),
+            Graph("Allocated, from samples", "bytes", weighed(f.memory.map { it.copy(what = "") })),
+        ]
+        return Ok(Graphs("flight", "", f.span, f.cpu.samples, 0, f.cpu.hz, graphs))
+    }
+    let r = load(path)?
+    let wall = word(3) == "wall"
+    return Ok(
+        Graphs(
+            if wall { "wall" } else { "cpu" },
+            word(4),
+            r.nanos,
+            r.samples,
+            r.lost,
+            r.hz,
+            [Graph(if wall { "Every fiber" } else { "Processor time" }, "samples", r)],
+        ),
+    )
 }
 
 // Of a function or a line: the samples it was running in, and those it
@@ -399,36 +463,7 @@ fun message(out: ByteBuffer, field: Int, body: (ByteBuffer) -> Unit) {
     out.addBytes(bytes)
 }
 
-// The tree of a flame graph: a function called from its parent's.
-class Node(name: String) {
-    pub var count = 0
-    var children: Map<String, Node> = Map()
-
-    pub fun child(name: String): Node {
-        let known = children.get(name)
-        if known != null {
-            return known
-        }
-        let made = Node(name)
-        children[name] = made
-        return made
-    }
-
-    pub fun json(out: StringBuilder) {
-        out.append("{\"n\":${quoted(name)},\"v\":$count,\"c\":[")
-        var first = true
-        for key in children.keys.sorted() {
-            if not first {
-                out.append(",")
-            }
-            first = false
-            children.get(key)?.json(out)
-        }
-        out.append("]}")
-    }
-}
-
-fun quoted(text: String): String {
+internal fun quoted(text: String): String {
     let out = StringBuilder()
     out.append("\"")
     for c in text.chars() {
@@ -443,63 +478,6 @@ fun quoted(text: String): String {
     out.append("\"")
     return out.build()
 }
-
-// A page of its own with the flame graph: a click opens a frame, the
-// field finds functions.
-pub fun flameGraph(r: Recording, title: String): String {
-    let root = Node("all")
-    for s in r.stacks {
-        root.count += s.count
-        var at = root
-        for f in s.frames.reversed() {
-            at = at.child(f.name)
-            at.count += s.count
-        }
-    }
-    let tree = StringBuilder()
-    root.json(tree)
-    let safe = title.replace("&", "&amp;").replace("<", "&lt;")
-    return PAGE.replace("@TITLE@", safe).replace("@TREE@", tree.build())
-}
-
-const PAGE: String = r"""
-<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>@TITLE@</title>
-<style>
-:root{color-scheme:light dark;--bg:#fcfcfb;--ink:#1c1c1a;--dim:#6b6a65}
-@media(prefers-color-scheme:dark){:root{--bg:#1a1a19;--ink:#f1f0ec;--dim:#a3a29b}}
-body{margin:16px;background:var(--bg);color:var(--ink);font:13px system-ui,sans-serif}
-h1{font-size:16px;margin:0 0 8px}#info{color:var(--dim);height:1.5em;margin:6px 0;overflow:hidden}
-#g{position:relative;overflow:hidden}
-#g div{position:absolute;height:18px;box-sizing:border-box;border:1px solid var(--bg);border-radius:3px;padding:0 4px;font:11px/16px ui-monospace,monospace;color:#1c1c1a;white-space:nowrap;overflow:hidden;cursor:pointer}
-#g div:hover{outline:2px solid var(--ink);z-index:1}#g div.off{opacity:.3}
-</style></head><body>
-<h1>@TITLE@</h1>
-<label>Find <input id="q" type="search"></label> <button id="r">Whole graph</button>
-<div id="info"></div><div id="g"></div>
-<script>
-const tree=@TREE@,g=document.getElementById('g'),info=document.getElementById('info'),q=document.getElementById('q');
-let top_=tree;
-const parents=new Map();(function link(n){for(const c of n.c){parents.set(c,n);link(c)}})(tree);
-function shade(s){let h=0;for(const c of s)h=(h*31+c.charCodeAt(0))>>>0;return `hsl(${20+h%30} 85% ${66+h%12}%)`}
-function say(n){info.textContent=`${n.n}: ${n.v} samples, ${(100*n.v/Math.max(tree.v,1)).toFixed(1)}%`}
-function draw(){
- g.textContent='';const w=g.clientWidth,find=q.value.toLowerCase();let deep=0;
- function box(n,x,width,y){
-  if(width<1)return;deep=Math.max(deep,y);
-  const d=document.createElement('div');d.textContent=width>30?n.n:'';d.title=`${n.n} (${n.v})`;
-  d.style.cssText=`left:${x}px;width:${width}px;top:${y*18}px;background:${shade(n.n)}`;
-  if(find&&!n.n.toLowerCase().includes(find))d.className='off';
-  d.onmouseenter=()=>say(n);d.onclick=()=>{top_=n;draw()};g.append(d);
- }
- const up=[];for(let p=parents.get(top_);p;p=parents.get(p))up.unshift(p);
- up.forEach((n,i)=>box(n,0,w,i));
- (function lay(n,x,width,y){box(n,x,width,y);if(width<1)return;let at=x;for(const c of n.c){const cw=width*c.v/Math.max(n.v,1);lay(c,at,cw,y+1);at+=cw}})(top_,0,w,up.length);
- g.style.height=(deep+1)*18+'px';
-}
-q.oninput=draw;onresize=draw;document.getElementById('r').onclick=()=>{top_=tree;draw()};say(tree);draw();
-</script></body></html>
-"""
 
 // What the flight recorder kept (`dovy profile dump`, or the file a program
 // that failed left): the last looks at the stacks, the waits of a
