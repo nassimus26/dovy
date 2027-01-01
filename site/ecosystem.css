@@ -30,7 +30,6 @@ a.poc-chip:hover { text-decoration: none; background: color-mix(in srgb, var(--p
 .poc-item .poc-doc svg { width: 18px; height: 18px; }
 .poc-item a.poc-doc:hover { background: color-mix(in srgb, var(--p) 22%, var(--surface)); transform: scale(1.1); }
 .poc-item .poc-tile { padding-bottom: 32px; }
-.poc-item-soon .poc-tile { margin-bottom: 19px; }
 .poc-more-center { text-align: center; }
 
 /* Showcase band on the home page */
