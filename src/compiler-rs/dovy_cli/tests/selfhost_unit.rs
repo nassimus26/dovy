@@ -3546,6 +3546,14 @@ fn dovyc_runs_notebook_cells_as_dovy_does() {
     assert_eq!(cell("cell", "  \n"), (Some(0), String::new(), String::new()));
     // A declaration made again replaces the earlier one in the cells run
     // again too; imports, types and extensions are kept.
+    // One import, by whichever of its names each cell writes it: not kept.
+    let (_, script, _) = cell(
+        "script",
+        "import dovy.jupyter\nimport json\nimport dovy.json\nimport dovy.format.json\nimport dovy.cache\nimport cache\nimport dovy.caching\n",
+    );
+    assert!(script.starts_with("import jupyter\nimport json\nimport dovy.cache\nimport cache\n\n"), "{script}");
+    let (code, out, err) = cell("cell", "import dovy.jupyter\nimport dovy.math\nx - 1\n");
+    assert_eq!((code, out.as_str()), (Some(0), "41\n"), "{err}");
     let (code, out, err) = cell("cell", "import math\nfun twice(n: Int): Int = n * 3\n\"${twice(x)}\"\n");
     assert_eq!((code, out.as_str()), (Some(0), "186\n"), "{err}");
     let more = "value P(a: Int)\nextend Int {\n    fun dbl(): Int = self * 2\n}\nfor i in 0..<2 {\n    print(i)\n}\n[P(1).a, 2].map { it.dbl() }\n";
@@ -3562,7 +3570,7 @@ fn dovyc_runs_notebook_cells_as_dovy_does() {
         files
     };
     assert_eq!(kept("rust"), kept("dovy"));
-    assert_eq!(kept("dovy").len(), 5, "four cells and the notebook's script");
+    assert_eq!(kept("dovy").len(), 6, "five cells and the notebook's script");
 
     // The script an editor sees while a cell is written, which the kernel
     // gives `dovy lsp` for completion and inspection: the cursor's place

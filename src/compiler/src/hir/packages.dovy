@@ -207,6 +207,26 @@ pub fun officialImport(line: String, standard: List<String>): String {
     return "import $named$bound$after"
 }
 
+// What an import line imports, the same text however the line names it:
+// `import json`, `import dovy.json` and `import dovy.format.json` are one
+// import, for what gathers the imports of several texts into one file.
+pub fun importKey(line: String, standard: List<String>): String {
+    let own = plainImport(line)
+    if own != line {
+        let rest = own.__slice(7, own.byteCount)
+        var end = 0
+        while end < rest.byteCount and wordByte(Int(rest.__byte(end))) {
+            end += 1
+        }
+        let first = rest.__slice(0, end)
+        // `dovy.cache` is another package than the library's `cache`.
+        if rootName(first) == first and standard.contains(first) {
+            return officialImport(own, standard)
+        }
+    }
+    return officialImport(line, standard)
+}
+
 internal value Import(
     file: Int,
     kind: Int,

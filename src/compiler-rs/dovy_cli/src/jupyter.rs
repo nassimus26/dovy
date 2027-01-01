@@ -231,6 +231,14 @@ fn name_of(node: &SyntaxNode) -> Option<String> {
     node.children().find(|c| c.kind() == SyntaxKind::NAME).map(|n| n.text().to_string())
 }
 
+/// What an import line of a cell imports: the kernel's own `import jupyter`
+/// and a cell's `import dovy.jupyter` are one.
+pub(crate) fn import_key(line: &str) -> String {
+    static STANDARD: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let standard = STANDARD.get_or_init(|| crate::stdlib::modules().into_iter().map(|m| m.to_string()).collect());
+    dovy_hir::import_key(line, |m| standard.iter().any(|s| s == m))
+}
+
 /// The script of the kept cells and a new one.
 fn compose(cells: &[String], new: &str) -> Result<String, String> {
     let mut imports: Vec<String> = vec!["import jupyter".to_string()];
@@ -240,7 +248,7 @@ fn compose(cells: &[String], new: &str) -> Result<String, String> {
     for (i, text) in cells.iter().map(String::as_str).chain(std::iter::once(new)).enumerate() {
         let parts = split(text, i + 1)?;
         for import in parts.imports {
-            if !imports.contains(&import) {
+            if !imports.iter().any(|i| import_key(i) == import_key(&import)) {
                 imports.push(import);
             }
         }
@@ -389,6 +397,11 @@ mod tests {
         assert!(s.contains("fun f(): Int = 2") && !s.contains("fun f(): Int = 1"));
         assert!(s.contains("jupyter.show(\nx + f()\n)"));
         assert_eq!(s.matches("if true {").count(), 2);
+        // One import, by whichever of its names each cell writes it.
+        let cells = vec!["import dovy.jupyter\nimport dovy.json\nimport cache\n".to_string()];
+        let s =
+            compose(&cells, "import json\nimport dovy.format.json\nimport dovy.cache\nimport dovy.caching\n").unwrap();
+        assert!(s.starts_with("import jupyter\nimport dovy.json\nimport cache\nimport dovy.cache\n\n"), "{s}");
         assert!(split("let = \n", 1).is_err());
     }
 

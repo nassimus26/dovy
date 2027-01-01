@@ -21,7 +21,9 @@
 // `cell.new` and `session.new`; the kernel puts those in place once the
 // cell has run, so a cell that fails leaves the session as it was.
 
+import driver.stdModuleNames
 import fs
+import hir.importKey
 import os
 import lower.{liveAlias, LiveCell, MadeLine}
 import syntax.{Kind, Tree}
@@ -244,9 +246,11 @@ fun cellSource(cells: List<CellParts>, session: NotebookSession, number: Int, le
         c += 1
     }
     var seen: List<String> = []
+    let standard = stdModuleNames()
     for i in imports {
-        if not seen.contains(i) {
-            seen.add(i)
+        let key = importKey(i, standard)
+        if not seen.contains(key) {
+            seen.add(key)
             out.add("$i\n")
         }
     }

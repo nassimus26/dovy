@@ -22,7 +22,9 @@
 // file as the one of src/compiler-rs/dovy_cli/src (a test compares what the two
 // compilers install).
 
+import driver.stdModuleNames
 import fs
+import hir.importKey
 import os
 import syntax.{parseSnippet, Kind, Tree}
 
@@ -355,7 +357,11 @@ internal fun splitCell(cell: String, number: Int): Result<CellParts, String> {
 
 // The script of the kept cells and a new one.
 internal fun notebookScript(cells: List<String>, new: String): Result<String, String> {
+    let standard = stdModuleNames()
     var imports = ["import jupyter"]
+    // What is imported already, by whichever of its names: the kernel's own
+    // `import jupyter` and a cell's `import dovy.jupyter` are one.
+    var imported = [importKey("import jupyter", standard)]
     var keys: List<String> = []
     var decls: List<String> = []
     var bodies: List<String> = []
@@ -366,7 +372,9 @@ internal fun notebookScript(cells: List<String>, new: String): Result<String, St
     while i < texts.count {
         let parts = splitCell(texts[i], i + 1)?
         for line in parts.imports {
-            if not imports.contains(line) {
+            let key = importKey(line, standard)
+            if not imported.contains(key) {
+                imported.add(key)
                 imports.add(line)
             }
         }

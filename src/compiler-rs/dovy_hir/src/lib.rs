@@ -100,7 +100,7 @@ pub use constraints::is_constraint;
 pub use dovy_syntax::{TextRange, TextSize};
 pub use effects::children as expr_children;
 pub use marks::marked;
-pub use packages::{official_import, official_name, official_package, plain_import, root_name};
+pub use packages::{import_key, official_import, official_name, official_package, plain_import, root_name};
 pub use ty::{AdtId, FloatTy, IntTy, ParamId, Ty, TyDisplay, TyId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

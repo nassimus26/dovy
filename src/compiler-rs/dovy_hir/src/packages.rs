@@ -859,6 +859,19 @@ pub fn official_import(line: &str, standard: impl Fn(&str) -> bool) -> String {
     format!("import {named}{bound}{after}")
 }
 
+/// What an import line imports, the same text however the line names it:
+/// `import json`, `import dovy.json` and `import dovy.format.json` are one
+/// import, for what gathers the imports of several texts into one file.
+pub fn import_key(line: &str, standard: impl Fn(&str) -> bool) -> String {
+    let own = plain_import(line);
+    let first = own.strip_prefix("import ").and_then(|r| r.split(|c: char| !(c.is_alphanumeric() || c == '_')).next());
+    // `dovy.cache` is another package than the library's `cache`.
+    if own != line && first.is_some_and(|f| root_name(f) == f && standard(f)) {
+        return official_import(&own, standard);
+    }
+    official_import(line, standard)
+}
+
 /// The packages Dovy publishes beside the standard library, by their own
 /// names: only these, and the standard library, have a name under `dovy`.
 const PUBLISHED: &[&str] = &[

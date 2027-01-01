@@ -28,7 +28,7 @@ use std::process::{Command, ExitCode};
 use dovy_hir::live;
 use dovy_syntax::{SyntaxKind, SyntaxNode, TextRange};
 
-use crate::jupyter::{Parts, kept, split, stdin};
+use crate::jupyter::{Parts, import_key, kept, split, stdin};
 use crate::{Failure, project, targets};
 
 /// A value the session keeps.
@@ -286,7 +286,7 @@ fn compose(
         }
     }
     let mut seen = BTreeSet::new();
-    for i in imports.into_iter().filter(|i| seen.insert(i.clone())) {
+    for i in imports.into_iter().filter(|i| seen.insert(import_key(i))) {
         out.text.push_str(&i);
         out.text.push('\n');
     }
