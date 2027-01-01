@@ -7,7 +7,7 @@
 //! instead of restarting it; a change no patch can carry restarts it.
 
 // Where a program can reload its functions in place.
-#![cfg(any(target_os = "linux", target_os = "macos"))]
+#![cfg(any(target_os = "linux", target_os = "macos", all(target_os = "windows", target_arch = "x86_64")))]
 
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
@@ -16,7 +16,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    // Without the `\\?\` Windows puts before it.
+    PathBuf::from(root.to_str().unwrap().trim_start_matches(r"\\?\"))
 }
 
 const PROGRAM: &str = r#"import ui.{Window, Text, state}
@@ -41,6 +43,20 @@ fun main() {
     }
 }
 "#;
+
+/// The program with Windows' own name for the process's number.
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+fn for_windows() -> String {
+    PROGRAM.replace(
+        "@Foreign(\"getpid\")\nunsafe fun getpid(): c.Int",
+        "@Foreign(\"GetCurrentProcessId\")\nunsafe fun getpid(): u32",
+    )
+}
+
+#[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
+fn for_windows() -> String {
+    unreachable!()
+}
 
 /// The lines of the watch's output, from both of its streams, as they come.
 fn lines(child: &mut std::process::Child) -> mpsc::Receiver<String> {
@@ -74,7 +90,8 @@ fn until(rx: &mpsc::Receiver<String>, what: &str, seen: &mut Vec<String>, from: 
 
 #[test]
 fn a_changed_function_is_loaded_into_the_running_program() {
-    scenario(PROGRAM, None, &[]);
+    let program = if cfg!(windows) { for_windows() } else { PROGRAM.to_string() };
+    scenario(&program, None, &[]);
 }
 
 /// The same under Wine, for a Windows program linked by MinGW's
@@ -107,10 +124,7 @@ fn under_wine(target: &str, runtime: &str) {
         eprintln!("skipped: needs the runtime of {target} in this dovy and {wine}");
         return;
     }
-    let program = PROGRAM.replace(
-        "@Foreign(\"getpid\")\nunsafe fun getpid(): c.Int",
-        "@Foreign(\"GetCurrentProcessId\")\nunsafe fun getpid(): u32",
-    );
+    let program = for_windows();
     let prefix = std::env::temp_dir().join(format!("dovy-hot-wine-{target}-{}", std::process::id()));
     // Wine 9 aborts at start when TMPDIR is set.
     let runner = format!("env -u TMPDIR WINEDEBUG=-all WINEPREFIX={} {wine}", prefix.display());

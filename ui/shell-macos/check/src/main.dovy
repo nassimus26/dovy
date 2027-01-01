@@ -758,6 +758,12 @@ fun checkEmbedding(b: Bench) {
                     let _ = unsafe { rt.ouu(b.m.app(), rt.sel("postEvent:atStart:"), u64(addressOf(ev)), 0) }
                     w.pump()
                 }
+                // Events posted to a window made a moment ago may take a turn
+                // or two of the queue.
+                let end = Instant.now() + 2s
+                while seen?.value == 0 and Instant.now() < end {
+                    w.runFor(20ms)
+                }
                 let got = seen?.value ?? -1
                 if got != 1 {
                     let hit = unsafe { rt.ff(rt.send(host, "contentView"), rt.sel("hitTest:"), f64(e.x + e.w / 2), 200 - f64(e.y + e.h / 2))
@@ -1040,6 +1046,8 @@ fun checkGliding(b: Bench) {
             cells = cells ?? (busy, far)
             Slide(busy, far)
         }.ok() ?? fail("no window")
+        // Macs of a test service have "Reduce motion" on, which the shell obeys.
+        app.window.reducedMotion = false
         let (busy, far) = cells ?? fail("no state")
         let wide = { -> (app.window.find(byId("slide")).first() ?? fail("no box")).bounds.w }
         app.runFor(50ms)
