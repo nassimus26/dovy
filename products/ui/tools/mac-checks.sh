@@ -23,6 +23,11 @@ case " $want " in
         export DOVY_RUNTIME_TARGETS ;;
 esac
 cargo build --release -p dovy_cli || exit 1
+# A virtual Mac draws a frame in 100 ms and more.
+if [ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ]; then
+    DOVY_CHECK_SLOW=6
+    export DOVY_CHECK_SLOW
+fi
 DOVY="$root/target/release/dovy"
 PATH="$root/target/release:$PATH"
 export DOVY PATH
