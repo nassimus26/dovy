@@ -76,14 +76,19 @@ internal class Connection(tcp: TcpStream, secure: TlsStream? = null) {
         }
     }
 
-    // The same without TLS, from where the bytes are. Most answers leave at
-    // once: only one that waits for its client has a time to keep.
+    // The same without TLS, from where the bytes are. What the system takes
+    // at once leaves first, each time: only what waits for the client has a
+    // time to keep, and is short, since what counts is that the client reads.
     fun answer(data: List<u8>): Result<Unit, HttpError> {
-        var at = match tcp.__answerNow(data, 0, data.count) {
-            Ok(n) -> n
-            Err(e) -> return Err(netFailure(e))
-        }
-        while at < data.count {
+        var at = 0
+        while true {
+            at += match tcp.__answerNow(data, at, data.count) {
+                Ok(n) -> n
+                Err(e) -> return Err(netFailure(e))
+            }
+            if at >= data.count {
+                return Ok(Unit)
+            }
             let end = min(at + 65536, data.count)
             watch?.writing()
             let r = tcp.__answer(data, at, end)
@@ -93,8 +98,10 @@ internal class Connection(tcp: TcpStream, secure: TlsStream? = null) {
                 Err(e) -> return Err(netFailure(e))
             }
             at = end
+            if at >= data.count {
+                return Ok(Unit)
+            }
         }
-        return Ok(Unit)
     }
 
     // Sends `text`, a whole answer.
