@@ -3,6 +3,7 @@
 
 package dev.dovy.intellij
 
+import dev.dovy.intellij.profile.Columns
 import dev.dovy.intellij.profile.Declaration
 import dev.dovy.intellij.profile.FlameGraph
 import dev.dovy.intellij.profile.Origin
@@ -39,6 +40,20 @@ class RecordingTest {
         "nanos":1000000000,"samples":100,"lost":0,"hz":100,
         "graphs":[{"name":"Processor time","unit":"nanoseconds","total":1000000000,"all":$side,"own":$side}]}""",
     )
+
+    @Test
+    fun aNarrowViewKeepsTheNames() {
+        val tree = listOf("Call", "Total", "Total %", "Own", "Where")
+        assertEquals(listOf(488, 84, 84, 84, 260), Columns.fit(1000, tree))
+        // Where is narrowed, then hidden, then the own time and the share.
+        assertEquals(listOf(300, 84, 84, 84, 148), Columns.fit(700, tree))
+        assertEquals(listOf(348, 84, 84, 84, 0), Columns.fit(600, tree))
+        assertEquals(listOf(232, 84, 84, 0, 0), Columns.fit(400, tree))
+        assertEquals(listOf(216, 84, 0, 0, 0), Columns.fit(300, tree))
+        // Columns that were moved keep their places.
+        assertEquals(listOf(0, 84, 232, 84, 0), Columns.fit(400, listOf("Where", "Total", "Call", "Total %", "Own")))
+        assertEquals(listOf(232, 84, 0, 84, 0, 0), Columns.fit(400, listOf("Function", "Own", "Own %", "Total", "Total %", "Where")))
+    }
 
     @Test
     fun theCallTreeHoldsTheWholeExecutionWithItsTimes() {

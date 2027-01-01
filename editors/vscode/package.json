@@ -1,7 +1,7 @@
 {
   "name": "dovy",
   "displayName": "Dovy",
-  "description": "Dovy language support: highlighting, the dovy language server, debugging through dovy dap, profiling, and tasks to build, run and test.",
+  "description": "Dovy language support: highlighting, the dovy language server, debugging through dovy dap, profiling on macOS and Linux, and tasks to build, run and test.",
   "version": "0.5.7",
   "publisher": "nmoualek",
   "license": "MIT OR Apache-2.0",

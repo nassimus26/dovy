@@ -31,6 +31,7 @@ import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.UserDataHolderBase
+import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.toNioPathOrNull
@@ -58,6 +59,8 @@ import dev.dovy.intellij.preview.Previews
 import java.awt.BorderLayout
 import java.awt.Dimension
 import java.awt.FlowLayout
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
@@ -309,13 +312,17 @@ class RecordingView(private val project: Project, private val file: Path) : JPan
             if (table === functions) columns += text("Where", 260) { it.place }
             table.setModelAndUpdateColumns(ListTableModel(columns.toTypedArray(), rows, 1, SortOrder.DESCENDING))
             table.updateColumnSizes()
+            fit(table)
         }
     }
 
-    private fun table(ofLines: Boolean) = TableView<Share>().apply {
+    private fun table(ofLines: Boolean) = object : TableView<Share>() {
+        override fun getToolTipText(e: MouseEvent): String? = tip(rowAtPoint(e.point).takeIf { it >= 0 }?.let { getRow(it) })
+    }.apply {
         setShowGrid(false)
         emptyText.text = "Nothing here"
         opens(this, { selectedObject }, ofLines)
+        fits(this)
     }
 
     private fun text(name: String, width: Int, value: (Share) -> String) = object : ColumnInfo<Share, String>(name) {
@@ -345,7 +352,10 @@ class RecordingView(private val project: Project, private val file: Path) : JPan
             column("Own") { g.show(it.own) },
             column("Where") { it.place },
         )
-        val table = TreeTable(ListTreeTableModelOnColumns(top, columns))
+        fun call(table: TreeTable, row: Int) = (table.tree.getPathForRow(row)?.lastPathComponent as? DefaultMutableTreeNode)?.userObject as? CallNode
+        val table = object : TreeTable(ListTreeTableModelOnColumns(top, columns)) {
+            override fun getToolTipText(e: MouseEvent): String? = tip(call(this, rowAtPoint(e.point)))
+        }
         table.setRootVisible(false)
         table.tree.showsRootHandles = true
         table.setTreeCellRenderer(object : com.intellij.ui.ColoredTreeCellRenderer() {
@@ -357,26 +367,41 @@ class RecordingView(private val project: Project, private val file: Path) : JPan
                 append(n.name)
             }
         })
-        for (i in 1..3) table.columnModel.getColumn(i).apply {
-            cellRenderer = RIGHT
-            preferredWidth = JBUI.scale(84)
-            minWidth = JBUI.scale(if (i == 2) 56 else 68)
-            maxWidth = JBUI.scale(120)
-        }
-        table.columnModel.getColumn(0).preferredWidth = JBUI.scale(520)
-        table.columnModel.getColumn(4).preferredWidth = JBUI.scale(260)
+        for (i in 1..3) table.columnModel.getColumn(i).cellRenderer = RIGHT
+        fits(table)
         var at: DefaultMutableTreeNode? = top
         while (at != null) {
             table.tree.expandPath(TreePath(at.path))
             at = if (at.childCount > 0) at.getChildAt(0) as DefaultMutableTreeNode else null
         }
-        opens(table, { (table.tree.getPathForRow(table.selectedRow)?.lastPathComponent as? DefaultMutableTreeNode)?.userObject as? CallNode }) { e ->
+        opens(table, { call(table, table.selectedRow) }) { e ->
             // The arrow of a row only opens and closes it. The tree draws the
             // first column, so it has the table's coordinates there.
             table.columnAtPoint(e.point) != 0 || !TreeUtil.isLocationInExpandControl(table.tree, e.x, e.y)
         }
         calls = table
         return table
+    }
+
+    /** The whole name of a row and its place, which a narrow view cuts or leaves out. */
+    private fun tip(row: Placed?): String? =
+        row?.let { listOf(it.name, it.place).filter(String::isNotEmpty).distinct().joinToString("<br>", "<html>") { t -> StringUtil.escapeXmlEntities(t) } }
+
+    /** Keeps room for the names of [table] at every width. */
+    private fun fits(table: JTable) = table.addComponentListener(object : ComponentAdapter() {
+        override fun componentResized(e: ComponentEvent) = fit(table)
+    })
+
+    private fun fit(table: JTable) {
+        if (table.width <= 0) return
+        val columns = table.columnModel.columns.toList()
+        val widths = Columns.fit((table.width / JBUI.scale(1f)).toInt(), columns.map { table.model.getColumnName(it.modelIndex) })
+        for ((column, width) in columns.zip(widths)) {
+            // A column with no width is hidden.
+            column.minWidth = 0
+            column.maxWidth = if (width == 0) 0 else Int.MAX_VALUE
+            column.preferredWidth = JBUI.scale(width)
+        }
     }
 
     /** Selects the row of [n], a frame of the graph, in the tree and among the functions. */
