@@ -27,7 +27,7 @@
 
 import check.{Body, Expr, LocalDef, Stmt, children}
 import check.{E_LIT, E_LOCAL, E_SIZE_PARAM, E_LAMBDA, E_CCALLBACK, E_CALL_VALUE, E_FIELD, E_CALL, E_NEW, E_VARIANT, E_MATCH, E_BUILTIN, E_LIFT, E_NON_NULL, E_IS_NULL, E_ELVIS, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_WHILE, E_FOR_EACH, E_LIST_LIT, E_FOR_RANGE, E_RETURN, E_BREAK, E_CONTINUE, E_INTERP}
-import check.{S_LET, S_EXPR, S_USE, S_ASSIGN, P_FIELDS, BI_CONVERT, BI_BYTE_COUNT, BI_CHAR_COUNT, BI_REQUIRE, BI_ASSERT, BI_FAIL}
+import check.{S_LET, S_EXPR, S_USE, S_ASSIGN, S_COMPOUND, P_FIELDS, BI_CONVERT, BI_BYTE_COUNT, BI_CHAR_COUNT, BI_REQUIRE, BI_ASSERT, BI_FAIL}
 import hir.{AdtDef, AdtKind, FuncDef, FuncKind, SOURCE_LAZY_GETTER, SOURCE_NONE}
 import types.{Type, TypeKind, STR}
 
@@ -152,6 +152,22 @@ fun under(body: Body, root: Int, lambdas: Bool): List<Int> {
 }
 
 // Whether `e` names a place: a variable, or a field of one.
+// The variable that `e` is, is a part of, or reads an element of; -1 when
+// it is none.
+fun rootOf(body: Body, e: Int): Int {
+    let x = body.exprs[e]
+    if x.kind == E_LOCAL {
+        return x.a
+    }
+    if x.kind == E_FIELD {
+        return rootOf(body, x.a)
+    }
+    if x.kind == E_CALL and x.b >= 0 {
+        return rootOf(body, x.b)
+    }
+    return -1
+}
+
 fun inPlace(body: Body, e: Int): Bool {
     let x = body.exprs[e]
     return x.kind == E_LOCAL or x.kind == E_FIELD and inPlace(body, x.a)
@@ -873,6 +889,71 @@ internal class Alone(l: Lower) {
 
     // Whether calling `f` changes only its own variables, and its receiver
     // when it is a method that changes it.
+    // Whether the value that is argument `i` of the call `x`, given as it
+    // is to a parameter, is only lent: the function has it for the call
+    // and no longer (what it does with the parameter is looked at in its
+    // own body, where a copy of it ends what its type's lists have), a
+    // parameter is never changed, and nothing else in the call changes the
+    // variable it is in. So the lists of the value are still its alone
+    // when the call returns.
+    fun lentValue(body: Body, x: Expr, i: Int): Bool {
+        let callee = l.hir.funcs[x.a]
+        let a = x.items[i]
+        let p = x.places[i]
+        if p >= callee.params.count or callee.kind == FuncKind.Member or callee.kind == FuncKind.Ctor or replaced(x.a) or l.bodyOf(x.a) == null {
+            return false
+        }
+        let q = callee.params[p]
+        if q.isInout or q.isLazy or q.variadic or value(q.ty) != valueOf(body, a) or not inPlace(body, a) {
+            return false
+        }
+        let root = rootOf(body, a)
+        if root < 0 or body.locals[root].boxed {
+            return false
+        }
+        // Nothing else in the call changes the variable, and nothing runs
+        // code that is not looked at.
+        if x.b >= 0 and (callee.kind == FuncKind.MutMethod and rootOf(body, x.b) == root or changesIn(body, x.b, root)) {
+            return false
+        }
+        for (k, other) in x.items.indexed() {
+            let at = x.places[k]
+            let isInout = at < callee.params.count and callee.params[at].isInout
+            if isInout and rootOf(body, other) == root or changesIn(body, other, root) or not still(body, other, false) {
+                return false
+            }
+        }
+        return true
+    }
+
+    // Whether evaluating `e` may change the variable `root` or what is in
+    // it.
+    fun changesIn(body: Body, e: Int, root: Int): Bool {
+        for i in under(body, e, true) {
+            let x = body.exprs[i]
+            if x.kind == E_CALL {
+                let def = l.hir.funcs[x.a]
+                if x.b >= 0 and def.kind == FuncKind.MutMethod and rootOf(body, x.b) == root {
+                    return true
+                }
+                for (k, a) in x.items.indexed() {
+                    let p = x.places[k]
+                    if p < def.params.count and def.params[p].isInout and rootOf(body, a) == root {
+                        return true
+                    }
+                }
+            } else if x.kind == E_BLOCK {
+                let written = x.stmts.any { (it.kind == S_ASSIGN or it.kind == S_COMPOUND) and rootOf(body, it.a) == root }
+                if written {
+                    return true
+                }
+            } else if x.kind == E_LAMBDA and x.places.contains(root) {
+                return true
+            }
+        }
+        return false
+    }
+
     fun quiet(f: Int): Bool {
         if quieting == f {
             return true
@@ -1106,7 +1187,7 @@ internal class Alone(l: Lower) {
             let v = valueOf(body, a)
             if v >= 0 {
                 let ok = p < params.count and value(params[p].ty) == v and not params[p].isLazy and not params[p].variadic and (if isInout then inPlace(body, a) else made(body, a))
-                if not ok {
+                if not ok and not lentValue(body, x, i) {
                     shares(body, a)
                 }
             }
