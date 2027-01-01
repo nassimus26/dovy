@@ -320,36 +320,99 @@ pub fun dropStore(name: String) {
 
 pub fun storeNamed(name: String): CacheStore? = stores.get(name)
 
-// `load()`'s value, kept in `store` under `key`: what another process kept
-// there is taken as it is.
-pub fun throughStore<V>(store: CacheStore, key: Bytes, ttl: Duration?, load: () -> V): V {
-    let hit = store.get(key)
-    if hit != null {
-        match binary.decode<V>(hit) {
-            Ok(v) -> return v
-            Err(_) -> {}
+// The keys of shared stores that a fiber of this process is loading, so
+// that a key missing in a store is loaded once at a time here, as a key of
+// a `Cache` is.
+shared class StoreLoads() {
+    var loading: Set<Bytes> = Set()
+    var ended = 0
+
+    // How many loads have ended: what a fiber reads before it looks in the
+    // store, and gives to `claim`.
+    internal fun count(): Int = ended
+
+    // Whether the caller is the one to load `key`. False after waiting for
+    // the fiber that was loading it, and when a load ended since the
+    // caller read `seen`: the store may hold the value now, so the caller
+    // looks again. With `seen` below zero it does not ask that: for a
+    // caller that looked several times already, while loads of other keys
+    // kept ending.
+    internal fun claim(key: Bytes, seen: Int): Bool {
+        if loading.contains(key) {
+            waitUntil { not loading.contains(key) }
+            return false
         }
+        if seen >= 0 and ended != seen {
+            return false
+        }
+        loading.add(key)
+        return true
     }
-    let v = load()
-    store.put(key, binary.encode(v), ttl)
-    return v
+
+    internal fun release(key: Bytes) {
+        loading.remove(key)
+        ended += 1
+    }
 }
 
-// The same for a `Result`: only an `Ok` value is kept.
-pub fun throughStoreOk<T, E>(store: CacheStore, key: Bytes, ttl: Duration?, load: () -> Result<T, E>): Result<T, E> {
-    let hit = store.get(key)
-    if hit != null {
-        match binary.decode<T>(hit) {
-            Ok(v) -> return Ok(v)
-            Err(_) -> {}
+lazy let storeLoads: StoreLoads = StoreLoads()
+
+// Ends the load of a key when its fiber is done with it, however it ends.
+class StoreLoading(key: Bytes) : Closeable {
+    pub fun close() {
+        storeLoads.release(key)
+    }
+}
+
+// `load()`'s value, kept in `store` under `key`: what another process kept
+// there is taken as it is. `load` runs once per key at a time in this
+// process: a fiber missing a key another fiber is loading waits for that
+// load and reads the store again.
+pub fun throughStore<V>(store: CacheStore, key: Bytes, ttl: Duration?, load: () -> V): V {
+    var looks = 0
+    while true {
+        looks += 1
+        let seen = if looks > 3 { -1 } else { storeLoads.count() }
+        let hit = store.get(key)
+        if hit != null {
+            match binary.decode<V>(hit) {
+                Ok(v) -> return v
+                Err(_) -> {}
+            }
+        }
+        if storeLoads.claim(key, seen) {
+            use _loading = StoreLoading(key)
+            let v = load()
+            store.put(key, binary.encode(v), ttl)
+            return v
         }
     }
-    let r = load()
-    match r {
-        Ok(v) -> store.put(key, binary.encode(v), ttl)
-        Err(_) -> {}
+}
+
+// The same for a `Result`: only an `Ok` value is kept, and a fiber that
+// waited for a load that failed tries its own.
+pub fun throughStoreOk<T, E>(store: CacheStore, key: Bytes, ttl: Duration?, load: () -> Result<T, E>): Result<T, E> {
+    var looks = 0
+    while true {
+        looks += 1
+        let seen = if looks > 3 { -1 } else { storeLoads.count() }
+        let hit = store.get(key)
+        if hit != null {
+            match binary.decode<T>(hit) {
+                Ok(v) -> return Ok(v)
+                Err(_) -> {}
+            }
+        }
+        if storeLoads.claim(key, seen) {
+            use _loading = StoreLoading(key)
+            let r = load()
+            match r {
+                Ok(v) -> store.put(key, binary.encode(v), ttl)
+                Err(_) -> {}
+            }
+            return r
+        }
     }
-    return r
 }
 
 // The caches `@Cached` made in this process, by the qualified name of the
