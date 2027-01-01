@@ -50,6 +50,25 @@ fun digitsFrom(s: String, from: Int): Int {
     return n
 }
 
+// The text in a field, read through the object at every step.
+class Reader(text: String) {
+    var at: Int = 0
+
+    pub fun number(): Int {
+        var n = 0
+        while at < text.byteCount and text.byteAt(at) >= 48 and text.byteAt(at) <= 57 {
+            n = n * 10 + Int(text.byteAt(at) - 48)
+            at += 1
+        }
+        return n
+    }
+
+    pub fun skip(): Int {
+        at += 1
+        return Int(text.byteAt(at - 1))
+    }
+}
+
 fun at(s: String, i: Int): Int = Int(s.byteAt(i))
 
 fun main() {
@@ -62,6 +81,8 @@ fun main() {
     print(digitsFrom("77", 0))
     print(digitsFrom("77", 2))
     print(at("abc", 2))
+    let reader = Reader("12,345;6")
+    print("${reader.number()} ${reader.skip()} ${reader.number()} ${reader.skip()} ${reader.number()} ${reader.number()}")
     let short = "abc"
     var reached = 0
     for i in 0..<4 {

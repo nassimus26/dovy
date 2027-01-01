@@ -925,7 +925,8 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             // Both read before either is written, as `memmove` would.
             let first = ins("load ptr, ptr $src, align 8")
             let next = ins("getelementptr inbounds i8, ptr $src, i64 8")
-            let second = ins("load i64, ptr $next, align 8")
+            // The length, which is never negative.
+            let second = ins("load i64, ptr $next, align 8, !range !${m.lengthRange}")
             emit("store ptr $first, ptr $dst, align 8")
             let after = ins("getelementptr inbounds i8, ptr $dst, i64 8")
             emit("store i64 $second, ptr $after, align 8")
