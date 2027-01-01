@@ -128,10 +128,10 @@
 <p class="hero-lead">This page takes Dovy-DB from nothing to a running database: embedded in a Dovy program, then served over PostgreSQL's protocol, then reached from <code>psql</code> or any PostgreSQL driver.</p>
 </header>
 <h2 id="embedding-the-database">Embedding the database</h2>
-<p>Add the packages to <code>dovy.toml</code>. These paths are for a program inside this repository; a project outside it names the repository instead (see <a href="../docs/03-building-by-module.html">Building by module</a>).</p>
+<p>Add the packages to your project, with <code>dovy add dovydb</code> and <code>dovy add dovydb_sql</code>, or in <code>dovy.toml</code> (see <a href="../docs/03-building-by-module.html">Building by module</a>):</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[dependencies]
-dovydb = { path = "products/db/core" }
-dovydb_sql = { path = "products/db/sql" }</code></pre></div>
+dovydb = "0.5"
+dovydb_sql = "0.5"</code></pre></div>
 <p>Open a directory, then run SQL in a session:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovydb.*
 import dovydb_sql.*
