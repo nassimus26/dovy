@@ -353,7 +353,7 @@ of the keys inside a map's, a list's or a variant's values.
 - The language evolution (step 6) is part of 0.6 (owner, 2026-12-27: "0.6
   will include the new specs"). It keeps its own figure, and the site and README
   say that the headline does not count it yet.
-- The headline figure is **to 0.6, ready to use** (owner, 2026-12-26: 1.0 is too
+- The headline figure is **to 0.6** (owner, 2026-12-26: 1.0 is too
   much to promise while nobody outside uses the stack): the units done in
   Phases 0 to 5 and 7 over 115.2, that is every phase but version 0.7 (8),
   without the migration demo. When a row's Done changes, update it with
@@ -365,7 +365,7 @@ of the keys inside a map's, a list's or a variant's values.
   2026-12-16: about 62% (77.0 of 125.1 units; Phase 7 grew to 14.4 units with scripts in a running program, chapter 31). Phase 4 is done (100%); its quiet-machine gate run is in Phase 7's "Performance in depth" row.
   Since 2026-12-15, Phase 5 "Ecosystem" (named "Proofs of concept"
   until the rename that day) holds every product as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
-  5.4 Dovy-AI, 5.5 Dovy-UI); the language evolution is step 6, Version 0.6: ready to use
+  5.4 Dovy-AI, 5.5 Dovy-UI); the language evolution is step 6, Version 0.6
   Phase 7, version 0.7 Phase 8, and the migration demo has no number for the moment and is not shown
   on the site or in the README (Phase 6 until 27 December: older notes below use it).
 - `bench/results/HISTORY.md` and `bench/results/*.json|md` hold benchmark runs; see
