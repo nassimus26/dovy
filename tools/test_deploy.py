@@ -48,8 +48,8 @@ with tempfile.TemporaryDirectory() as tmp:
     logos = ["dovy-logo-light.svg", "dovy-logo-dark.svg", "dovy-app-icon.svg", "dovy-favicon.svg",
              "dovy-favicon-32.png", "dovy-app-icon-gradient-512.png"]
     stubs = {f"assets/logo/{name}": "x" for name in logos}
-    stubs |= {f"{d}/a.md": "x" for d in ("docs", "tutorials", "spec", "docs/ai", ".claude/skills/dovy")}
-    stubs |= {name: "x" for name in ("SPEC.md", "LICENSE-DOCS", "COMMERCIAL-LICENSE.md", ".claude/skills/dovy/SKILL.md",
+    stubs |= {f"{d}/a.md": "x" for d in ("docs", "tutorials", "spec", "docs/ai", "docs/ai/skill")}
+    stubs |= {name: "x" for name in ("SPEC.md", "LICENSE-DOCS", "COMMERCIAL-LICENSE.md", "docs/ai/skill/SKILL.md",
                                      "bench/results/1-languages-linux-x64.json")}
     write(main, stubs)
     shutil.copy(root / "deploy.sh", main / "deploy.sh")

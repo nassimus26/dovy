@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Commit everything that is not ignored, then rebase on origin/main and push.
-# Refuses to commit private files (Claude session transcripts) or any file
+# Refuses to commit private files (notes and logs) or any file
 # over 50 MB, so a stray big or private file never reaches the public repo.
 set -euo pipefail
 cd "$(dirname "$0")"
