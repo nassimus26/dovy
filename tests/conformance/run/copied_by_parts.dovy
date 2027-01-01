@@ -1,0 +1,96 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Small values with padding are copied part by part: what each variant
+// holds, whatever its types, comes through results, `T?`, lists and
+// function values as it was.
+
+trait Named : Show {
+    fun name(): String
+}
+
+class Dog(tag: String) : Named {
+    pub fun name(): String = "dog $tag"
+
+    pub override fun show(): String = name()
+}
+
+enum Mixed {
+    Small(a: u8, b: u8)
+    Wide(n: Int)
+    Real(x: f64)
+    Half(x: f32, c: Char)
+    Text(s: String)
+    Rows(r: List<Int>)
+    Both(flag: Bool, s: String)
+    Boxed(it: any Named)
+    Call(f: (Int) -> Int)
+    Maybe(n: Int?)
+    Deep(r: Result<i16?, String>)
+    Nothing
+}
+
+value Uneven(a: i8, b: i64, c: i16, d: f32)
+
+fun show(m: Mixed): String = match m {
+    Small(a, b)   -> "small $a $b"
+    Wide(n)       -> "wide $n"
+    Real(x)       -> "real $x"
+    Half(x, c)    -> "half $x $c"
+    Text(s)       -> "text $s"
+    Rows(r)       -> "rows $r"
+    Both(flag, s) -> "both $flag $s"
+    Boxed(it)     -> "boxed ${it.name()}"
+    Call(f)       -> "call ${f(20)}"
+    Maybe(n)      -> "maybe ${n ?? -1}"
+    Deep(r)       -> "deep $r"
+    Nothing       -> "nothing"
+}
+
+fun passOn<T>(x: T, times: Int): Result<T?, String> {
+    if times == 0 {
+        return Ok(x)
+    }
+    let y = passOn(x, times - 1)?
+    let z = y ?? return Ok(null)
+    return Ok(z)
+}
+
+fun all(more: Int): List<Mixed> = [
+    Mixed.Small(200, 7),
+    Mixed.Wide(-9_000_000_000 - more),
+    Mixed.Real(-0.5),
+    Mixed.Half(1.25, 'é'),
+    Mixed.Text("a text longer than one word $more"),
+    Mixed.Text("tiny"),
+    Mixed.Rows([1, 2, more]),
+    Mixed.Both(true, "both of them, $more"),
+    Mixed.Boxed(Dog("rex $more")),
+    Mixed.Call({ n -> n + more }),
+    Mixed.Maybe(null),
+    Mixed.Maybe(more),
+    Mixed.Deep(Ok(null)),
+    Mixed.Deep(Ok(-3)),
+    Mixed.Deep(Err("an error with $more")),
+    Mixed.Nothing,
+]
+
+fun main() {
+    let mixed = all(4)
+    for m in mixed {
+        let same = passOn(m, 3).ok() ?? null
+        print(show(same ?? Mixed.Nothing))
+    }
+    let changed = mixed.lazy().map { m -> show(m) }.filter { s -> s.byteCount % 2 == 0 }.toList()
+    print(changed.count)
+    var kept = 0
+    for m in mixed.lazy().filter({ m -> show(m).byteCount > 8 }) {
+        kept += show(m).byteCount
+    }
+    print(kept)
+
+    let u = Uneven(-1, 1 << 40, -300, 2.5)
+    let list = [u, u.copy(a = 5), u.copy(d = -1.0)]
+    print(list.lazy().map { x -> x }.toList() == list)
+    print(passOn(list[1], 2))
+}
