@@ -485,9 +485,14 @@ mod imp {
             unsafe { ws_recv(s, buf, len.min(i32::MAX as usize) as c_int, flags) as isize }
         }
 
+        /// The most one `send` hands over. Windows takes all it is given while
+        /// its own buffer has room, however much that is: an answer of 32 MB
+        /// would count as written to a client that reads none of it.
+        const MOST_SENT: usize = 256 * 1024;
+
         pub unsafe fn send(s: Sock, buf: *const c_void, len: usize, flags: c_int) -> isize {
             // SAFETY: the caller's.
-            unsafe { ws_send(s, buf, len.min(i32::MAX as usize) as c_int, flags) as isize }
+            unsafe { ws_send(s, buf, len.min(MOST_SENT) as c_int, flags) as isize }
         }
 
         pub unsafe fn sendto(
