@@ -605,17 +605,23 @@ internal class Wayland(internal var app: AppWindow) {
         }
         while display != null {
             let n = NOTES.take(q.address) ?? break
-            if n.from == WlKind.Pointer {
-                self.follow(n.e)
-                continue
-            }
-            let args = addressed(n.args) ?? continue
-            if n.from == WlKind.Keyboard {
-                self.keyboardEvent(n.opcode, args)
-            } else {
-                self.textInputEvent(n.opcode, args)
-            }
+            // Each by itself: the scrolls read while its handler ran reach
+            // the window before the next event does.
+            app.lent { self.handleNoted(n) }
             self.dropNoted(n)
+        }
+    }
+
+    internal fun handleNoted(n: Noted) {
+        if n.from == WlKind.Pointer {
+            self.follow(n.e)
+            return
+        }
+        let args = addressed(n.args) ?? return
+        if n.from == WlKind.Keyboard {
+            self.keyboardEvent(n.opcode, args)
+        } else {
+            self.textInputEvent(n.opcode, args)
         }
     }
 
@@ -818,10 +824,12 @@ internal class Wayland(internal var app: AppWindow) {
             }
             self.takeInput()
         }
-        self.pumpDrop()
-        self.pumpWrites()
-        self.syncTextInput()
-        self.repeat()
+        app.lent {
+            self.pumpDrop()
+            self.pumpWrites()
+            self.syncTextInput()
+            self.repeat()
+        }
         // What the events above were answered with goes now, not when the
         // window next waits.
         unsafe {
