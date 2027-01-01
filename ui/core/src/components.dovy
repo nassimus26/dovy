@@ -39,15 +39,7 @@ pub fun Button(
 ) {
     let w = win()
     let e = w.emit(K_BUTTON, modifier, site)
-    let p = w.buttons.find(w.arena.props(e))
-    if p == null {
-        w.arena.setProps(e, w.buttons.put(ButtonProps(label, enabled, role, onClick)))
-    } else {
-        p.label = label
-        p.enabled = enabled
-        p.role = role
-        p.onClick = onClick
-    }
+    w.arena.setProps(e, w.buttons.set(w.arena.props(e), ButtonProps(label, enabled, role, onClick)))
     w.arena.set(e, F_FOCUSABLE, true)
 }
 
@@ -158,14 +150,7 @@ internal fun line(
 ) {
     let w = win()
     let e = w.emit(kind, modifier, site)
-    let p = w.lines.find(w.arena.props(e))
-    if p == null {
-        w.arena.setProps(e, w.lines.put(LineProps(gap.v, align, gap.v)))
-    } else {
-        p.gap = gap.v
-        p.align = align
-        p.lineGap = gap.v
-    }
+    w.arena.setProps(e, w.lines.set(w.arena.props(e), LineProps(gap.v, align, gap.v)))
     w.open(e)
     content()
     w.close(e)

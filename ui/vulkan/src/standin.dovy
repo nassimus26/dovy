@@ -8,7 +8,7 @@
 // wants one user of a queue and of a swapchain at a time: the stage gives
 // turns, and every call here that touches either is made in one.
 
-import ui.{Stage, StageTurn, Image, ImageSide, after}
+import ui.{BusyTries, Stage, StageTurn, Image, ImageSide, after}
 
 /// A window's device and swapchain, as another fiber may know them.
 internal value ScreenHandles(
@@ -107,10 +107,10 @@ internal class StandIn(internal gpu: Gpu, internal renderer: Renderer) {
 /// device is closed.
 pub fun drawWhileBusy(stage: Stage, screen: BusyScreen) {
     var hand: StandIn? = null
-    var failed = false
+    let tries = BusyTries()
     while stage.awaitMotion() {
         let step = clamp(stage.interval, 1, 1000000000)
-        if failed {
+        if tries.over {
             // Closed only once the window no longer draws.
             sleep(Duration(100000000))
             continue
@@ -123,6 +123,7 @@ pub fun drawWhileBusy(stage: Stage, screen: BusyScreen) {
         }
         let began = __monotonicNanos()
         var shown = false
+        var why: String? = null
         // The turn is given back whatever happens.
         let failure = catchFailure {
             let h = screen.now()
@@ -133,15 +134,22 @@ pub fun drawWhileBusy(stage: Stage, screen: BusyScreen) {
                     Ok(yes) -> {
                         shown = yes
                     }
-                    else    -> {
-                        failed = true
+                    Err(e)  -> {
+                        why = e.show()
+                    }
+                    null    -> {
+                        why = "no second renderer"
                     }
                 }
             }
         }
-        if failure is Err {
-            failed = true
+        match failure {
+            Ok(_)  -> {}
+            Err(f) -> {
+                why = f.message
+            }
         }
+        tries.drew(why)
         stage.drew(turn, shown)
         let spent = clamp(__monotonicNanos().wrappingSub(began), 0, 1000000000)
         let left = step - spent

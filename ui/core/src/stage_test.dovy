@@ -219,3 +219,16 @@ test "nothing is held once the animations have ended, nor when only one frame wa
     let (_, ended) = panelAt(1600)
     assert(ended == null)
 }
+
+test "a frame that fails while the program is busy is tried again, three times at most" {
+    let tries = BusyTries()
+    tries.drew("no memory")
+    tries.drew("no memory")
+    assert(not tries.over)
+    tries.drew(null)
+    tries.drew("no memory")
+    tries.drew("no memory")
+    assert(not tries.over)
+    tries.drew("no memory")
+    assert(tries.over)
+}

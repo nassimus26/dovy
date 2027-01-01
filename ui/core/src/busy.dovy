@@ -101,3 +101,24 @@ pub class BusyFrames {
         scope = null
     }
 }
+
+/// How the drawing fiber's frames go: one may fail, on a machine short of
+/// memory say, and three in a row end the motion, which is said once.
+pub class BusyTries {
+    var failures: Int = 0
+
+    /// Whether the fiber has given up.
+    pub get over: Bool = failures >= 3
+
+    /// A frame was drawn, or not because of `why`.
+    pub fun drew(why: String?) {
+        if why == null {
+            failures = 0
+            return
+        }
+        failures = min(failures, 3) + 1
+        if failures == 3 {
+            printError("dovy-ui: nothing moves any more while the program is busy ($why)")
+        }
+    }
+}

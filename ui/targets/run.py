@@ -60,7 +60,8 @@ Found with `uitargets probe` (PROBE_MAPS=1), `/proc/PID/pagemap` and valgrind's 
 - CPU renderer, 7.4 to 7.9 MB from run to run over a bare X11 window: 4.1 MB is the program's own pages (3.1 MB of its code, of 5 MB, since what runs together lies together; the rest constants and method tables), 1.9 MB the frame the window keeps (800 by 600 pixels), 0.4 MB the libraries of Wayland, XInput and the keymaps, 0.3 MB the heap, and the rest the runtime. The stack trace tables, 4.4 MB of the file, are read only when a stack is walked.
 - Vulkan on lavapipe, about 50 MB over a bare Vulkan window from run to run: half of it is lavapipe compiling Dovy-UI's shaders with LLVM, 6 MB is GPU memory (the target, its read-back buffer, staging), the rest as on the CPU. On a machine without a GPU the shell draws with the reference rasterizer unless `DOVY_UI_RENDERER=vulkan`, so this applies only when Vulkan is asked for there.
 - A screen opened 1,000 times: what grows, about 150 KB in the half-minute the measure takes, is the runtime's flight recorder filling its ring of a fixed size, as in a program without a window; with `DOVY_FLIGHT_RECORDER=off` the same run ends 24 KB (0.2%) above its start. No element or object stays.
-- Per element: the heap of a row of a text and a button is about 169 bytes an element; the rest of that figure is code first used while they are built, which varies from run to run.
+- Per element: 56 bytes are the record; the rest of a row of a text and a button is its pools, its closures, the row's own string and the cache of wrapped text. What a text, a button and a row are is kept inline in the pools, with no object of its own.
+- The application's size, 15.5 MB on 1 January 2027: the shaping of Indic, Khmer, Myanmar, Sinhala and Tibetan text and the motion while the program is busy take about 0.8 MB of it, their stack trace and debug tables included.
 """
 
 
