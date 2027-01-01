@@ -245,6 +245,7 @@ pub fn add(args: &AddArgs, offline: bool) -> Result<(), String> {
                 let (fetch_url, _) = dovy_pkg::manifest::normalize_url(url)?;
                 let cache = dovy_pkg::resolve::dovy_home().join("cache");
                 let dir = args.dir.clone().unwrap_or_default();
+                let _held = crate::cachelock::hold();
                 let newest = dovy_pkg::git::list_refs(&fetch_url, &cache)?
                     .iter()
                     .filter_map(|r| Version::from_tag(r.name.strip_prefix("refs/tags/")?, &dir))

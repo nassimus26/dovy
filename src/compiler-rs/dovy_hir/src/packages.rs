@@ -765,6 +765,113 @@ pub fn root_name(first: &str) -> &str {
     ROOT_NAMES.iter().find(|(k, _)| *k == first).map_or(first, |(_, v)| *v)
 }
 
+/// The packages of the standard library that belong to a group (17.2), and
+/// the group with the name there.
+const GROUPED: &[(&str, &str)] = &[
+    ("json", "format.json"),
+    ("yaml", "format.yaml"),
+    ("toml", "format.toml"),
+    ("xml", "format.xml"),
+    ("csv", "format.csv"),
+    ("avro", "format.avro"),
+    ("proto", "format.proto"),
+    ("parquet", "format.parquet"),
+    ("golang", "interop.go"),
+    ("python", "interop.python"),
+    ("rustbridge", "interop.rust"),
+    ("cppbridge", "interop.cpp"),
+    ("javalib", "interop.java"),
+    ("log", "observe.log"),
+    ("metrics", "observe.metrics"),
+    ("trace", "observe.trace"),
+    ("otel", "observe.otel"),
+    ("perf", "observe.perf"),
+    ("ml", "ai.ml"),
+    ("learn", "ai.learn"),
+    ("tensor", "ai.tensor"),
+    ("gpu", "ai.gpu"),
+    ("image", "media.image"),
+    ("audio", "media.audio"),
+    ("video", "media.video"),
+];
+
+/// The packages that are parts of a product or of a family, whose names do
+/// not join the two with `_`, or whose family other publishers may extend.
+const PARTS: &[(&str, &str)] = &[
+    ("dovylua", "cache.lua"),
+    ("dovy3dui", "three.ui"),
+    ("uishell", "ui.shell"),
+    ("uimetal", "ui.metal"),
+    ("uivulkan", "ui.vulkan"),
+    ("uid3d12", "ui.d3d12"),
+    ("uiweb", "ui.web"),
+    ("security_ldap", "security.ldap"),
+    ("security_kerberos", "security.kerberos"),
+    ("security_saml", "security.saml"),
+    ("keystore_java", "keystore.java"),
+];
+
+/// The official name (17.2) of a package of the standard library, or of
+/// something in it, from its own: `dovy.format.json` for `json`,
+/// `dovy.caching` for `cache`, `dovy.math.BigInt` for `math.BigInt`.
+pub fn official_name(path: &str) -> String {
+    let (first, rest) = path.split_at(path.find('.').unwrap_or(path.len()));
+    let named = GROUPED.iter().find(|(own, _)| *own == first).map_or(first, |(_, under)| *under);
+    let named = if first == "cache" { "caching" } else { named };
+    format!("dovy.{named}{rest}")
+}
+
+/// The official name of a package Dovy publishes beside the standard
+/// library: `dovy.postgres`, `dovy.db.sql` for `dovydb_sql`. `None` for
+/// another publisher's.
+pub fn official_package(path: &str) -> Option<String> {
+    let (first, rest) = path.split_at(path.find('.').unwrap_or(path.len()));
+    if let Some((_, under)) = PARTS.iter().find(|(own, _)| *own == first) {
+        return Some(format!("dovy.{under}{rest}"));
+    }
+    let (base, part) = match first.split_once('_') {
+        Some((b, p)) if b.starts_with("dovy") => (b, format!(".{p}")),
+        _ => (first, String::new()),
+    };
+    let named = ROOT_NAMES.iter().find(|(_, own)| *own == base).map_or(base, |(k, _)| *k);
+    PUBLISHED.contains(&base).then(|| format!("dovy.{named}{part}{rest}"))
+}
+
+/// An import line with the official name of what it imports from the
+/// standard library: `import dovy.caching.{Cached}` for
+/// `import cache.{Cached}`. `standard` says whether a name is one of its
+/// packages. Every other line is left as it is, and so is a line that has
+/// the root already.
+pub fn official_import(line: &str, standard: impl Fn(&str) -> bool) -> String {
+    let Some(rest) = line.strip_prefix("import ") else { return line.to_string() };
+    let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.')).unwrap_or(rest.len());
+    let (path, after) = (rest[..end].trim_end_matches('.'), &rest[rest[..end].trim_end_matches('.').len()..]);
+    let first = path.split('.').next().unwrap_or(path);
+    // `import py "numpy"` names a module of another language.
+    if !standard(first) || after.trim_start().starts_with('"') {
+        return line.to_string();
+    }
+    let named = official_name(path);
+    // `dovy.interop.go` is used as `go`, and the file's code says `golang`.
+    let keeps = path.contains('.') || first == "cache" || named.ends_with(&format!(".{path}"));
+    let code = after.split("//").next().unwrap_or(after).trim();
+    let bound = if !keeps && code.is_empty() { format!(" as {path}") } else { String::new() };
+    format!("import {named}{bound}{after}")
+}
+
+/// What an import line imports, the same text however the line names it:
+/// `import json`, `import dovy.json` and `import dovy.format.json` are one
+/// import, for what gathers the imports of several texts into one file.
+pub fn import_key(line: &str, standard: impl Fn(&str) -> bool) -> String {
+    let own = plain_import(line);
+    let first = own.strip_prefix("import ").and_then(|r| r.split(|c: char| !(c.is_alphanumeric() || c == '_')).next());
+    // `dovy.cache` is another package than the library's `cache`.
+    if own != line && first.is_some_and(|f| root_name(f) == f && standard(f)) {
+        return official_import(&own, standard);
+    }
+    official_import(line, standard)
+}
+
 /// The packages Dovy publishes beside the standard library, by their own
 /// names: only these, and the standard library, have a name under `dovy`.
 const PUBLISHED: &[&str] = &[

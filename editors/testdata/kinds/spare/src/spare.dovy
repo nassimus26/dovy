@@ -1,0 +1,10 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+pub fun lent(n: Int): Int { // row: lent
+    var x = (n) % 1000
+    for i in 0..<9000000 {
+        x = (x * 1103515245 + 12345 + i) % 2147483647
+    }
+    return x
+}

@@ -265,6 +265,9 @@ fn cpu() -> &'static mut Cpu {
 /// How long the diagnostics thread waits for a request, in milliseconds:
 /// until the next sample is due, or for good (-1).
 pub(crate) fn wait_millis() -> i32 {
+    if crate::diag::held() {
+        return -1;
+    }
     let c = cpu();
     if c.every != 0 {
         // The rest, less than a millisecond, is waited in `tick`.
@@ -277,6 +280,10 @@ pub(crate) fn wait_millis() -> i32 {
 
 /// Take the samples that are due.
 pub(crate) fn tick() {
+    // Before `main` and after it there is nothing to see.
+    if crate::diag::held() {
+        return;
+    }
     let c = cpu();
     let now = sys::now();
     crate::flight::tick(now, c.every == 0);
@@ -284,8 +291,15 @@ pub(crate) fn tick() {
         return;
     }
     if now < c.next {
+        if c.next - now >= 1_000_000 {
+            // Woken for something else: `poll` waits for the rest.
+            return;
+        }
         // Less than a millisecond, which `poll` cannot wait.
         sys::pause(c.next - now);
+    }
+    if crate::diag::held() {
+        return;
     }
     // Samples missed are not made up for: they would all be of one moment.
     c.next = (c.next + c.every).max(sys::now());
@@ -314,11 +328,26 @@ pub(crate) fn left() {
     crate::watch::stop();
 }
 
-fn stop() {
+/// Stop the CPU profiler, if it runs; what it recorded stays.
+pub(crate) fn stop() {
     let c = cpu();
     if c.every != 0 {
         c.ran = sys::now() - c.started;
         c.every = 0;
+    }
+}
+
+/// Have a recording of the CPU profiler that was just started begin now.
+pub(crate) fn restart() {
+    let c = cpu();
+    if c.every != 0 {
+        fiber::each_sample(|s| {
+            s.read(&mut [0; DEPTH]);
+        });
+        c.stacks.clear();
+        (c.samples, c.lost) = (0, 0);
+        c.started = sys::now();
+        c.next = c.started + c.every;
     }
 }
 

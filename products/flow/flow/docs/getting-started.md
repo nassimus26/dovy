@@ -2,13 +2,21 @@
 
 A program that saves an order and sends its email a moment later, whatever crashes in between. For work in several steps, start with [flows](flows.md).
 
-The packages come from the Dovy repository. Clone it beside your project, and name them in its `dovy.toml`:
+Add the packages to your project:
+
+```sh
+dovy add dovydb
+dovy add dovydb_flow
+dovy add dovyflow
+```
+
+They are then in its `dovy.toml`:
 
 ```toml
 [dependencies]
-dovydb = { path = "../dovy/products/db/core" }
-dovydb_flow = { path = "../dovy/products/db/flow" }
-dovyflow = { path = "../dovy/products/flow/flow" }
+dovydb = "0.5"
+dovydb_flow = "0.5"
+dovyflow = "0.5"
 ```
 
 A job is a function with `@Job`. Add a call of it in the transaction that saves the order, then let workers run it:

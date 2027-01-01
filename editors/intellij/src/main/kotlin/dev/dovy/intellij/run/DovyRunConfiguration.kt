@@ -134,7 +134,12 @@ class DovyRunConfiguration(project: Project, factory: ConfigurationFactory, name
                 args += extra
             }
         }
-        return GeneralCommandLine(DovySettings.dovyExecutable(project))
+        return dovy(args)
+    }
+
+    /** `dovy` with [args], in this configuration's directory and environment. */
+    fun dovy(args: List<String>): GeneralCommandLine =
+        GeneralCommandLine(DovySettings.dovyExecutable(project))
             .withParameters(args)
             .withWorkingDirectory(effectiveWorkingDirectory())
             .withParentEnvironmentType(
@@ -149,7 +154,6 @@ class DovyRunConfiguration(project: Project, factory: ConfigurationFactory, name
                     it.withEnvironment("DOVY_UI_INSPECT", Inspector.file(project).toString())
                 }
             }
-    }
 
     override fun getState(executor: Executor, environment: ExecutionEnvironment): RunProfileState =
         object : CommandLineState(environment) {

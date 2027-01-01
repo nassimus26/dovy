@@ -115,7 +115,10 @@
 <p>The shells for Linux (X11) and Windows run today; macOS, the web, iOS and Android are next. Everything on this page runs: the documentation's tests build it and run its tests.</p>
 </details>
 <h2 id="a-project-that-uses-dovy-ui">A project that uses Dovy-UI</h2>
-<p>Until the package registry carries it, Dovy-UI comes from the Dovy repository. Clone it next to your project:</p>
+<p>Make a project and add Dovy-UI to it:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy new hotel
+cd hotel &amp;&amp; dovy add ui</code></pre></div>
+<p>To build against its sources instead, as this page does, clone the Dovy repository next to your project:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">git clone https://github.com/nassimus26/dovy
 dovy new hotel</code></pre></div>
 <p>and name the <code>ui</code> package in the project's <code>dovy.toml</code>:</p>
@@ -226,7 +229,7 @@ test "a booking needs a name and a day" {
 test result: ok. 2 passed, 0 failed; 0.01 s</div></div>
 <p>In the calendar the arrows move by a day and a week, Page Up and Page Down by a month, Enter chooses and Escape closes; every day is named by its full date, so <code>byLabel("Sunday, February 1, 2026")</code> finds it too.</p>
 <h2 id="in-a-window">In a window</h2>
-<p>A shell opens the interface in a window of the system and gives it the pointer, the keys, the input method, the clipboard and the screen's scale. Add the shell of your system to <code>dovy.toml</code>, <code>uishell = { path = "../dovy/products/ui/shell-linux" }</code> on Linux or <code>uishell = { path = "../dovy/products/ui/shell-windows" }</code> on Windows; both are the package <code>uishell</code>, with the same API. Then <code>main</code> opens the form:</p>
+<p>A shell opens the interface in a window of the system and gives it the pointer, the keys, the input method, the clipboard and the screen's scale. Add the shell of your system to <code>dovy.toml</code>, <code>uishell = { version = "0.5", package = "uishelllinux" }</code> on Linux or <code>uishell = { version = "0.5", package = "uishellwindows" }</code> on Windows; both are the package <code>uishell</code>, with the same API. Then <code>main</code> opens the form:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">// hotel/src/main.dovy
 import dovy.ui.*
 import dovy.ui.shell

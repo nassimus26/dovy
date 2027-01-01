@@ -154,8 +154,9 @@ class Resolver(
     pub var vendor: Map<String, String> = [:]
     pub var warnings: List<String> = []
     pub var nodes: Map<String, Node> = [:]
-    // Version tags by URL, newest first, and every ref by URL.
+    // Version tags by package, newest first, and every ref by URL.
     pub var tags: Map<String, List<Tagged>> = [:]
+    pub var refs: Map<String, List<RemoteRef>> = [:]
     // Registry indexes read, by URL, and whether each is the newest.
     pub var indexes: Map<String, Index> = [:]
     pub var freshIndexes: Map<String, Bool> = [:]
@@ -208,16 +209,28 @@ class Resolver(
         return s
     }
 
-    // The version tags of a repository, newest first (`tags_of`).
-    pub fun tagsOf(url: String, id: String, dir: String): Result<List<Tagged>, String> {
-        let known = tags[url]
+    // Every ref of a repository, listed once.
+    fun refsOf(url: String): Result<List<RemoteRef>, String> {
+        let known = refs[url]
         if known != null {
             return Ok(known)
         }
         network("listing the versions of $url")?
-        let refs = listRefs(url, opts.cache)?
+        let listed = listRefs(url, opts.cache)?
+        refs[url] = listed
+        return Ok(listed)
+    }
+
+    // The version tags of a package, newest first (`tags_of`). A repository
+    // can hold several packages, each with versions of its own.
+    pub fun tagsOf(url: String, id: String, dir: String): Result<List<Tagged>, String> {
+        let known = tags[id]
+        if known != null {
+            return Ok(known)
+        }
+        let listed = refsOf(url)?
         var found: List<Tagged> = []
-        for r in refs {
+        for r in listed {
             if not r.name.startsWith("refs/tags/") {
                 continue
             }
@@ -251,7 +264,7 @@ class Resolver(
             sorted = kept
             published[id] = Published(pb.index, pb.name, entries)
         }
-        tags[url] = sorted
+        tags[id] = sorted
         return Ok(sorted)
     }
 

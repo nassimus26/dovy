@@ -136,7 +136,8 @@ pub fn call_at(a: &Analysis, file: usize, offset: usize) -> Option<(SyntaxNode, 
 }
 
 /// In an `import`: the packages, or after `pkg.` the declarations of the
-/// package.
+/// package. What Dovy publishes is proposed by its official name, under the
+/// root `dovy` (17.2); a path written without it is completed all the same.
 fn imports(a: &Analysis, rest: &str) -> Vec<Item> {
     let path = rest.trim().trim_end_matches(['{', ' ']).trim_end_matches('.');
     let path = path.split(',').next().unwrap_or(path).trim();
@@ -144,9 +145,30 @@ fn imports(a: &Analysis, rest: &str) -> Vec<Item> {
     let packages: BTreeSet<&str> = a.hir.file_packages.iter().filter(|p| !p.is_empty()).map(String::as_str).collect();
     // How the program names each package: `time` for `std.time`.
     let named = |p: &str| p.strip_prefix("std.").unwrap_or(p).to_string();
+    let first = |p: &str| p.split('.').next().unwrap_or(p).to_string();
+    // The project's own packages and its dependencies, which come before
+    // the standard library's; one named `dovy` leaves no root.
+    let mut others: BTreeSet<String> = packages.iter().filter(|p| !p.starts_with("std.")).map(|p| first(p)).collect();
+    others.extend(a.deps.iter().cloned());
+    let official = |p: &str| {
+        let own = named(p);
+        if others.contains("dovy") {
+            return own;
+        }
+        if !p.starts_with("std.") {
+            return if a.deps.contains(&first(p)) { dovy_hir::official_package(p).unwrap_or(own) } else { own };
+        }
+        let name = dovy_hir::official_name(&own);
+        let under = first(name.strip_prefix("dovy.").unwrap_or(&name));
+        if others.contains(dovy_hir::root_name(&under)) { own } else { name }
+    };
+    let mut known: BTreeSet<String> = packages.iter().map(|p| official(p)).collect();
+    known.extend(crate::stdlib::modules().into_iter().map(|m| official(&format!("std.{m}"))));
     if written_dot {
         let files: Vec<usize> = (0..a.files.len())
-            .filter(|f| a.hir.file_packages.get(*f).is_some_and(|p| !p.is_empty() && named(p) == path))
+            .filter(|f| {
+                a.hir.file_packages.get(*f).is_some_and(|p| !p.is_empty() && (named(p) == path || official(p) == path))
+            })
             .collect();
         let mut out = Vec::new();
         let mut seen = BTreeSet::new();
@@ -163,19 +185,19 @@ fn imports(a: &Analysis, rest: &str) -> Vec<Item> {
                 }
             }
         }
-        // Subpackages: `orders.` offers `orders.pricing`'s last part.
-        for p in &packages {
-            if let Some(sub) = named(p).strip_prefix(&format!("{path}."))
-                && seen.insert(sub.to_string())
-            {
-                out.push(Item::new(sub.split('.').next().unwrap_or(sub), Member::Module, ""));
+        // Subpackages: `orders.` offers the next part of `orders.pricing`.
+        known.extend(packages.iter().map(|p| named(p)));
+        for p in &known {
+            if let Some(sub) = p.strip_prefix(&format!("{path}.")) {
+                let part = first(sub);
+                if seen.insert(part.clone()) {
+                    out.push(Item::new(part, Member::Module, ""));
+                }
             }
         }
         return out;
     }
-    let mut names: BTreeSet<String> = packages.iter().map(|p| named(p)).collect();
-    names.extend(crate::stdlib::modules().into_iter().map(str::to_string));
-    names.into_iter().map(|n| Item::new(n, Member::Module, "")).collect()
+    known.into_iter().map(|n| Item::new(n, Member::Module, "")).collect()
 }
 
 /// After `Type.`: its variants and static functions.

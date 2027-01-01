@@ -79,18 +79,18 @@ A module is a set of packages, so a project uses one by depending on the package
 ```toml
 [dependencies]
 # Dovy-DB embedded in the program: the engine and the relational model.
-dovydb     = { git = "github.com/nassimus26/dovy", dir = "products/db/core", version = "0.1" }
-dovydb_sql = { git = "github.com/nassimus26/dovy", dir = "products/db/sql", version = "0.1" }
+dovydb     = "0.5"
+dovydb_sql = "0.5"
 ```
 
 A program that talks to another vendor's database depends on its driver the same way, and keeps writing against `sql`:
 
 ```toml
 [dependencies]
-postgres = { git = "github.com/nassimus26/dovy", dir = "src/packages/drivers/postgres", version = "0.1" }
+postgres = "0.5"
 ```
 
-Versions of a package in a subdirectory are tags such as `products/db/core/v0.1.0`; until the first ones are published, depend on a commit or on a local checkout (`{ path = "../dovy/products/db/core" }`).
+`dovy add dovydb` writes such a line and locks the version. Since 0.5.7 every package of Dovy has the version of the release it comes from: take them all from one release. To build against the sources, name a local checkout: `{ path = "../dovy/products/db/core" }`.
 
 Three things keep a program from paying for what it does not use, inside a module as well as between modules:
 

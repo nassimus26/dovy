@@ -5,10 +5,10 @@ name: check
 
 on:
   pull_request:
-    paths: ["src/packages/**"]
+    paths: ["packages/**"]
   push:
     branches: [main]
-    paths: ["src/packages/**"]
+    paths: ["packages/**"]
 
 permissions:
   contents: read

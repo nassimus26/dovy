@@ -1224,10 +1224,13 @@ fn dovyc_resolves_git_and_registry_dependencies_as_dovy_does() {
     git_in(&mono, &["init", "-q"]);
     write(&mono, "packages/core/dovy.toml", "[package]\nname = \"core\"\nversion = \"1.2.0\"\n");
     write(&mono, "packages/core/src/main.dovy", "pub fun c(): Int = 1\n");
+    write(&mono, "packages/other/dovy.toml", "[package]\nname = \"other\"\nversion = \"2.0.0\"\n");
+    write(&mono, "packages/other/src/main.dovy", "pub fun o(): Int = 2\n");
     write(&mono, "README", "mono\n");
     git_in(&mono, &["add", "-A"]);
     git_in(&mono, &["commit", "-q", "-m", "core"]);
     git_in(&mono, &["tag", "packages/core/v1.2.0"]);
+    git_in(&mono, &["tag", "packages/other/v2.0.0"]);
     // The registry's index: 0.2.0 and 0.2.1 published, 1.0.0 yanked.
     let index = base.join("index");
     std::fs::create_dir_all(&index).unwrap();
@@ -1291,6 +1294,14 @@ fn dovyc_resolves_git_and_registry_dependencies_as_dovy_does() {
             ),
         ),
         ("dir", format!("core = {{ git = \"{}\", dir = \"packages/core\", version = \"1\" }}", url("mono"))),
+        // Two packages of one repository, with versions of their own.
+        (
+            "dirs",
+            format!(
+                "core = {{ git = \"{0}\", dir = \"packages/core\", version = \"1\" }}\nother = {{ git = \"{0}\", dir = \"packages/other\", version = \"2\" }}",
+                url("mono")
+            ),
+        ),
         ("registry", "lib = \"0.2\"".to_string()),
         ("registry-yanked", "lib = \"1\"".to_string()),
         ("registry-missing", "nothere = \"1\"".to_string()),
@@ -1340,6 +1351,7 @@ fn dovyc_resolves_git_and_registry_dependencies_as_dovy_does() {
         };
         let manifest = format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\n{extra}[dependencies]\n{deps}\n");
         let (ok, _, lock, _) = check(name, &manifest, None);
+        assert!(ok || *name != "dirs", "two packages of one repository do not resolve");
         if ok && !lock.is_empty() {
             // From the lock file just written, with an empty cache.
             check(&format!("{name}-locked"), &manifest, Some(&lock));
@@ -1794,6 +1806,33 @@ fn dovyc_edits_the_dependencies_as_dovy_does() {
     assert!(step(&["search", "nothing"]).1.starts_with("No package matches `nothing` in "));
     let named = step(&["add", "lib"]);
     assert!(named.1 == "Added lib 0.3.1\n" && named.2.contains("\nlib = \"0.3\"\n"), "{named:?}");
+    // Several projects at once, with one empty cache between them.
+    for who in ["rust", "dovy"] {
+        let several: Vec<_> = (0..6)
+            .map(|i| {
+                let app = base.join(who).join(format!("at-once-{i}"));
+                write(&app, "dovy.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n");
+                write(&app, "src/main.dovy", "fun main() {\n}\n");
+                let mut cmd = Command::new(if who == "rust" { Path::new(env!("CARGO_BIN_EXE_dovy")) } else { &exe });
+                cmd.args(["add", "lib"])
+                    .current_dir(&app)
+                    .env("PWD", &app)
+                    .env("DOVY_STD", root().join("src/std"))
+                    .env("DOVY_PRELUDE", root().join("src/compiler-rs/dovy_hir/src"))
+                    .env("DOVY_HOME", base.join(who).join("home-at-once"))
+                    .env("DOVY_REGISTRY", format!("file://{}", index.display()))
+                    .env("NO_COLOR", "1")
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .expect("starts")
+            })
+            .collect();
+        for one in several {
+            let out = one.wait_with_output().unwrap();
+            assert!(out.status.success(), "{who}, several `add` at once: {}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
     assert_eq!(step(&["add", "lib@0.3", "--name", "same", "--features", "x"]).0, Some(0));
     assert_eq!(step(&["add", "lib@9"]).0, Some(1));
     assert_eq!(step(&["add", "unknown"]).0, Some(1));
@@ -1882,7 +1921,14 @@ fn dovyc_writes_api_documents_as_dovy_does() {
                     .env("DOVY_RUNTIME_DIR", hello.join(".dovy-build"));
                 c
             };
-            let run = cmd.args(args).current_dir(at).env("PWD", at).env("NO_COLOR", "1").output().expect("runs");
+            let run = cmd
+                .args(args)
+                .current_dir(at)
+                .env("PWD", at)
+                .env("NO_COLOR", "1")
+                .env("DOVY_VERIFY_MIR", "0")
+                .output()
+                .expect("runs");
             results.push((
                 run.status.code(),
                 String::from_utf8_lossy(&run.stdout).to_string(),
@@ -3500,6 +3546,14 @@ fn dovyc_runs_notebook_cells_as_dovy_does() {
     assert_eq!(cell("cell", "  \n"), (Some(0), String::new(), String::new()));
     // A declaration made again replaces the earlier one in the cells run
     // again too; imports, types and extensions are kept.
+    // One import, by whichever of its names each cell writes it: not kept.
+    let (_, script, _) = cell(
+        "script",
+        "import dovy.jupyter\nimport json\nimport dovy.json\nimport dovy.format.json\nimport dovy.cache\nimport cache\nimport dovy.caching\n",
+    );
+    assert!(script.starts_with("import jupyter\nimport json\nimport dovy.cache\nimport cache\n\n"), "{script}");
+    let (code, out, err) = cell("cell", "import dovy.jupyter\nimport dovy.math\nx - 1\n");
+    assert_eq!((code, out.as_str()), (Some(0), "41\n"), "{err}");
     let (code, out, err) = cell("cell", "import math\nfun twice(n: Int): Int = n * 3\n\"${twice(x)}\"\n");
     assert_eq!((code, out.as_str()), (Some(0), "186\n"), "{err}");
     let more = "value P(a: Int)\nextend Int {\n    fun dbl(): Int = self * 2\n}\nfor i in 0..<2 {\n    print(i)\n}\n[P(1).a, 2].map { it.dbl() }\n";
@@ -3516,7 +3570,7 @@ fn dovyc_runs_notebook_cells_as_dovy_does() {
         files
     };
     assert_eq!(kept("rust"), kept("dovy"));
-    assert_eq!(kept("dovy").len(), 5, "four cells and the notebook's script");
+    assert_eq!(kept("dovy").len(), 6, "five cells and the notebook's script");
 
     // The script an editor sees while a cell is written, which the kernel
     // gives `dovy lsp` for completion and inspection: the cursor's place

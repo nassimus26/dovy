@@ -153,7 +153,7 @@ fun main(): Result&lt;Unit&gt; {
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">brew install librdkafka        # macOS
 sudo apt install librdkafka-dev   # Debian and Ubuntu</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[dependencies]
-kafka = { path = "src/packages/kafka" }</code></pre></div>
+kafka = "0.5"</code></pre></div>
 <p>Settings are librdkafka's configuration properties, by name. Every call that waits parks its fiber, never a thread, and returns a <code>Result</code>.</p>
 <h3 id="produce">Produce</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import kafka.*

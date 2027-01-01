@@ -85,6 +85,32 @@ const INVALID_PARAMS: i64 = -32602;
 const INVALID_REQUEST: i64 = -32600;
 const REQUEST_FAILED: i64 = -32803;
 
+/// The file where the library's source `display` is shown, `<prelude>` or
+/// `<std>/time/date.dovy`, whose text is `text`: written when it is not
+/// there yet.
+fn library_file(display: &str, text: &str) -> Option<PathBuf> {
+    let dir = std::env::temp_dir().join("dovy-lsp-sources").join(env!("CARGO_PKG_VERSION"));
+    let rel = display.strip_prefix("<std>/").map(|r| format!("src/std/{r}")).unwrap_or_else(|| "prelude.dovy".into());
+    let path = dir.join(rel);
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        std::fs::write(&path, text).ok()?;
+    }
+    Some(path)
+}
+
+/// `dovy lsp --source NAME`: the file where a source of the library is
+/// shown, named as in a stack trace. The editors open the rows of a
+/// recording with it.
+pub fn source(name: &str) -> Result<PathBuf, String> {
+    let text = match name.strip_prefix("<std>/") {
+        Some(path) => crate::stdlib::source(path),
+        None => (name == "<prelude>").then_some(dovy_hir::PRELUDE),
+    };
+    let text = text.ok_or_else(|| format!("the library has no source `{name}`"))?;
+    library_file(name, text).ok_or_else(|| format!("cannot write the source `{name}`"))
+}
+
 /// Serve the protocol on standard input and output until the editor says
 /// `exit`. Whether it said `shutdown` first.
 pub fn run() -> Result<bool, String> {
@@ -630,7 +656,9 @@ impl Server {
             parse: parses.last().cloned().unwrap_or_else(|| dovy_syntax::parse(dovy_hir::PRELUDE)),
             user: false,
         });
-        let analysis = Analysis::new(files, hir, diags);
+        let mut analysis = Analysis::new(files, hir, diags);
+        let deps = p.unit.scopes.first().map_or(&[][..], |s| &s.deps);
+        analysis.deps = deps.iter().filter(|(_, v)| !v.starts_with("std.")).map(|(k, _)| k.clone()).collect();
         p.dirty = false;
         if !p.single {
             let srcs: Vec<crate::config::meta::Source> = analysis
@@ -960,15 +988,7 @@ impl Server {
         if let Some(path) = &f.path {
             return Some(self.uris.get(path).cloned().unwrap_or_else(|| path_to_uri(path)));
         }
-        let dir = std::env::temp_dir().join("dovy-lsp-sources").join(env!("CARGO_PKG_VERSION"));
-        let rel =
-            f.display.strip_prefix("<std>/").map(|r| format!("src/std/{r}")).unwrap_or_else(|| "prelude.dovy".into());
-        let path = dir.join(rel);
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(f.text.as_str()) {
-            std::fs::create_dir_all(path.parent()?).ok()?;
-            std::fs::write(&path, &f.text).ok()?;
-        }
-        Some(path_to_uri(&path))
+        Some(path_to_uri(&library_file(&f.display, &f.text)?))
     }
 
     fn hover(&mut self, params: &Value) -> Result<Value, (i64, String)> {

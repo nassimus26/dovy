@@ -95,6 +95,7 @@ pub extern "C" fn dovy_rt_main_bare(argc: c_int, argv: *const *const c_char, ent
         fiber::release_main_scope();
         // The tasks that still run read what is released below.
         fiber::release_root_scope();
+        diag::ended();
         // Cycles still alive at the end are freed, so that the leak check
         // sees only real leaks; then the `lazy let`s. Cycles go first: a
         // `close()` of an object in one may use a `lazy let` (a timeout

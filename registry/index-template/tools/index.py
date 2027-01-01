@@ -51,7 +51,7 @@ def git(*args, cwd=None, check=True):
 
 def package_dir(name):
     ab = (name + "__")[:2]
-    return f"src/packages/{ab}/{name}"
+    return f"packages/{ab}/{name}"
 
 
 def version_key(v):
@@ -156,10 +156,16 @@ def checksum(files):
     return "sha256:" + h.hexdigest()
 
 
-def verify_source(e):
-    """The tag, commit, manifest and checksum of an entry, fetched."""
+def verify_source(e, listed, fetched):
+    """The tag, commit, manifest and checksum of an entry, fetched.
+
+    `listed` and `fetched` keep each repository's tags and each commit: a
+    release that publishes many packages of one repository fetches it once.
+    """
     url = fetch_url(e["repository"])
-    refs = git("ls-remote", "--tags", url).decode().split("\n")
+    if url not in listed:
+        listed[url] = git("ls-remote", "--tags", url).decode().split("\n")
+    refs = listed[url]
     tag_ref = f"refs/tags/{e['tag']}"
     found = {}
     for line in filter(None, refs):
@@ -170,18 +176,21 @@ def verify_source(e):
         raise ValueError(f"{url} has no tag {e['tag']}")
     if commit != e["commit"]:
         raise ValueError(f"the tag {e['tag']} of {url} points to {commit}, not {e['commit']}")
-    with tempfile.TemporaryDirectory() as tmp:
-        git("init", "-q", "--bare", tmp)
-        git("fetch", "-q", "--depth", "1", url, tag_ref, cwd=tmp)
-        prefix = f"{e['dir']}/" if e["dir"] else ""
-        listing = git("ls-tree", "-r", "-z", commit, "--", prefix or ".", cwd=tmp).decode().split("\0")
-        files = []
-        for item in filter(None, listing):
-            meta, path = item.split("\t", 1)
-            mode, kind, sha = meta.split()
-            if kind != "blob" or mode not in ("100644", "100755"):
-                continue
-            files.append((path[len(prefix):], git("cat-file", "blob", sha, cwd=tmp)))
+    if (url, commit) not in fetched:
+        tmp = tempfile.TemporaryDirectory()
+        git("init", "-q", "--bare", tmp.name)
+        git("fetch", "-q", "--depth", "1", url, tag_ref, cwd=tmp.name)
+        fetched[url, commit] = tmp
+    at = fetched[url, commit].name
+    prefix = f"{e['dir']}/" if e["dir"] else ""
+    listing = git("ls-tree", "-r", "-z", commit, "--", prefix or ".", cwd=at).decode().split("\0")
+    files = []
+    for item in filter(None, listing):
+        meta, path = item.split("\t", 1)
+        mode, kind, sha = meta.split()
+        if kind != "blob" or mode not in ("100644", "100755"):
+            continue
+        files.append((path[len(prefix):], git("cat-file", "blob", sha, cwd=at)))
     manifest = dict(files).get("dovy.toml")
     if manifest is None:
         raise ValueError(f"the tag {e['tag']} has no dovy.toml" + (f" in {e['dir']}" if e["dir"] else ""))
@@ -244,12 +253,13 @@ def check(args):
                 if clash:
                     problems.append(f"{path}: `{e['name']}` is too close to the published `{clash[0]}`")
     if not args.no_fetch:
+        listed, fetched = {}, {}
         for path in changed:
             e = parsed.get(path)
             if e is None:
                 continue
             try:
-                verify_source(e)
+                verify_source(e, listed, fetched)
                 print(f"ok  {e['name']} {e['version']}  {e['repository']} {e['tag']}")
             except (ValueError, RuntimeError) as err:
                 problems.append(f"{path}: {err}")

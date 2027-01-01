@@ -198,13 +198,13 @@ DOVY_MODULES=core,db cargo test --workspace   # the language and the database</c
 <p>A module is a set of packages, so a project uses one by depending on the packages it needs, like any other dependency (<a href="../spec/12-modules-and-packages.html">chapter 12.4</a>). Nothing is installed beside the <code>dovy</code> tool, and a project that does not depend on a module never downloads or compiles it.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[dependencies]
 # Dovy-DB embedded in the program: the engine and the relational model.
-dovydb     = { git = "github.com/nassimus26/dovy", dir = "products/db/core", version = "0.1" }
-dovydb_sql = { git = "github.com/nassimus26/dovy", dir = "products/db/sql", version = "0.1" }</code></pre></div>
+dovydb     = "0.5"
+dovydb_sql = "0.5"</code></pre></div>
 <p>A program that talks to another vendor's database depends on its driver the same way, and keeps writing against <code>sql</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[dependencies]
-postgres = { git = "github.com/nassimus26/dovy", dir = "src/packages/drivers/postgres", version = "0.1" }</code></pre></div>
+postgres = "0.5"</code></pre></div>
 <details class="deep"><summary>Read more</summary>
-<p>Versions of a package in a subdirectory are tags such as <code>products/db/core/v0.1.0</code>; until the first ones are published, depend on a commit or on a local checkout (<code>{ path = "../dovy/products/db/core" }</code>).</p>
+<p><code>dovy add dovydb</code> writes such a line and locks the version. Since 0.5.7 every package of Dovy has the version of the release it comes from: take them all from one release. To build against the sources, name a local checkout: <code>{ path = "../dovy/products/db/core" }</code>.</p>
 <p>Three things keep a program from paying for what it does not use, inside a module as well as between modules:</p>
 <ul>
 <li><strong>Packages.</strong> A module is split into packages along what people choose separately…<details class="more"><summary>Read more</summary>

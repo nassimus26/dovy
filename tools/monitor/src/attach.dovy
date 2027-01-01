@@ -140,6 +140,12 @@ fun sweep(dir: String) {
     }
 }
 
+// The program `pid`, if it listens already.
+pub fun listening(pid: Int): Attached? {
+    let stream = TcpStream.connectUnix("/tmp/dovy-${userId()}/$pid.sock").ok() ?? return null
+    return Attached(pid, stream)
+}
+
 // Attaches to the program `pid`: leaves word that a tool wants its socket,
 // and sends it `SIGURG`, which a program that is not a Dovy one ignores.
 pub fun attach(pid: Int): Result<Attached, any Error> {
@@ -150,9 +156,9 @@ pub fun attach(pid: Int): Result<Attached, any Error> {
     }
     sweep(dir)
     // It may listen already, for a tool before this one.
-    let open = TcpStream.connectUnix(socket).ok()
+    let open = listening(pid)
     if open != null {
-        return Ok(Attached(pid, open))
+        return Ok(open)
     }
     fs.writeText("$dir/$pid.attach", "")?
     if output("kill", ["-URG", "$pid"]) == null {

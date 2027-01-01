@@ -894,8 +894,10 @@ mod imp {
                         // SAFETY: `err` has room for the option.
                         unsafe { getsockopt(fd, c::SOL_SOCKET, c::SO_ERROR, (&raw mut err).cast(), &raw mut len) };
                         // Linux says a socket is ready as it is watched,
-                        // before it connects: that is no answer yet.
-                        if !cfg!(any(target_os = "linux", target_os = "android")) || err != 0 || !connecting(fd) {
+                        // before it connects, and anywhere the poller may
+                        // still tell of the socket that had this number
+                        // before: that is no answer yet.
+                        if err != 0 || !connecting(fd) {
                             break true;
                         }
                     };

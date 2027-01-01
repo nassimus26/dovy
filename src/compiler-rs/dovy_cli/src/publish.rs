@@ -29,6 +29,8 @@ fn declared() -> Vec<(String, String)> {
 
 /// A registry's index: fresh unless offline.
 pub fn open_index(registry: Option<&str>, offline: bool) -> Result<Index, String> {
+    // Commands run at once, in several projects, fetch into one cache.
+    let _held = crate::cachelock::hold();
     let url = registry::index_url(registry, &declared(), &dovy_pkg::resolve::dovy_home())?;
     Index::open(&url, &cache(), offline, !offline)
 }
@@ -141,7 +143,8 @@ pub fn publish(args: &PublishArgs, offline: bool) -> Result<(), String> {
     let (url, _) = normalize_url(&repo)?;
     let cache = cache();
 
-    // The tag, as anyone will fetch it.
+    // The tag, as anyone will fetch it, into the cache every command shares.
+    let _held = crate::cachelock::hold();
     let refs = dovy_pkg::git::list_refs(&url, &cache)?;
     let wanted = tag_of(&version, &dir);
     let bare = if dir.is_empty() { version.to_string() } else { wanted.clone() };
