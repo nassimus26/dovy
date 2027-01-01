@@ -1,0 +1,12 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a mask leaves starts at 0: one less can be -1, and the read is checked (chapter 32.4).
+fun main() {
+    let xs = [1, 2, 3, 4]
+    var s = 0
+    for i in 0..<20 {
+        s += xs[(i & 3) - 1]
+    }
+    print(s)
+}

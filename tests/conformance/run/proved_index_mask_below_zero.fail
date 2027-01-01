@@ -1,0 +1,2 @@
+failure: index out of range
+  at main  proved_index_mask_below_zero.dovy:9

@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The new value of a counted entry reads other entries and the count of the same map.
+fun main() {
+    var m: Map<Int, Int> = [:]
+    var x = 11
+    for k in 0..<3000 {
+        x = x * 48271 % 2147483647
+        let a = x % 97
+        let b = x / 7 % 97
+        m[a] = (m[a] ?? 0) + (m[b] ?? 1) % 1000 + m.count
+        if k % 5 == 0 {
+            m[b] = (m[b] ?? 0) - (m[a] ?? 0) % 7
+        }
+    }
+    var s = 0
+    for (k, v) in m {
+        s = (s * 31 + k + v) % 1000000007
+    }
+    print("${m.count} $s")
+}
