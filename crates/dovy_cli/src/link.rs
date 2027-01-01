@@ -93,6 +93,15 @@ pub fn link(
         }
         result = cmd.output().map_err(|e| missing_linker(triple, &e.to_string()))?;
     }
+    // Windows refuses to write an executable that is open, and a virus
+    // scanner opens the one that the last build wrote: it is soon done. A
+    // program that still runs is refused after the wait.
+    let mut left = HELD_TRIES;
+    while left > 0 && triple.contains("windows") && held(&result, output) {
+        left -= 1;
+        std::thread::sleep(HELD_WAIT);
+        result = cmd.output().map_err(|e| missing_linker(triple, &e.to_string()))?;
+    }
     if !result.status.success() {
         return Err(format!(
             "linking failed\n  command: {shown}\n{}{}",
@@ -101,6 +110,46 @@ pub fn link(
         ));
     }
     Ok(())
+}
+
+/// How often a link, or a write, is tried again while another program holds
+/// the file, and the wait before each.
+const HELD_TRIES: u32 = 25;
+const HELD_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Whether Microsoft's linker failed to open `output` or a file it writes
+/// beside it (`.map`, `.pdb`), in a directory that is there. Not whether the
+/// file is: the linker deletes the old one first, and Windows says there is
+/// none while a program still has it open.
+fn held(out: &std::process::Output, output: &Path) -> bool {
+    let stem = output.with_extension("");
+    let written = |l: &str| l.contains("LNK1104") || l.contains("LNK1201");
+    !out.status.success()
+        && output.parent().is_some_and(|d| d.as_os_str().is_empty() || d.is_dir())
+        && String::from_utf8_lossy(&out.stdout).lines().any(|l| written(l) && l.contains(&*stem.to_string_lossy()))
+}
+
+/// `write`, which replaces the file `path`, tried again for some seconds
+/// while Windows refuses it because another program, such as a virus
+/// scanner, has the old one open. A deleted file that is still open refuses
+/// a new one of its name as if access were denied, and is not seen.
+pub fn replacing<T>(path: &Path, mut write: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    const ACCESS_DENIED: i32 = 5;
+    const SHARING_VIOLATION: i32 = 32;
+    let mut left = if cfg!(windows) { HELD_TRIES } else { 0 };
+    loop {
+        let result = write();
+        let held = match result.as_ref().err().and_then(std::io::Error::raw_os_error) {
+            Some(SHARING_VIOLATION) => true,
+            Some(ACCESS_DENIED) => !path.exists(),
+            _ => false,
+        };
+        if left == 0 || !held {
+            return result;
+        }
+        left -= 1;
+        std::thread::sleep(HELD_WAIT);
+    }
 }
 
 /// The signal that ended the linker, when one did: the program run, or
@@ -193,12 +242,19 @@ pub fn combine(objects: &[&Path], output: &Path) -> Result<(), String> {
     // `DOVY_LINK_PARTS` asks for the list on any system, which is how the
     // tests of the other systems cover it.
     if crate::targets::current().contains("windows") || std::env::var_os("DOVY_LINK_PARTS").is_some() {
-        std::fs::copy(objects[0], output).map_err(|e| format!("cannot write {}: {e}", output.display()))?;
+        replacing(output, || std::fs::copy(objects[0], output))
+            .map_err(|e| format!("cannot write {}: {e}", output.display()))?;
         let list: String = objects[1..].iter().map(|o| format!("{}\n", o.display())).collect();
-        return std::fs::write(parts_file(output), list)
-            .map_err(|e| format!("cannot write {}: {e}", parts_file(output).display()));
+        let parts = parts_file(output);
+        return replacing(&parts, || std::fs::write(&parts, &list))
+            .map_err(|e| format!("cannot write {}: {e}", parts.display()));
     }
-    let mut cmd = if crate::targets::cross() {
+    let mut cmd = if crate::targets::ios(crate::targets::current()) {
+        // Mach-O, which `ld.lld` does not read: Xcode's own linker.
+        let mut c = crate::toolchain::current()?.linker();
+        c.arg("-nostdlib");
+        c
+    } else if crate::targets::cross() {
         // `lld` itself: it reads objects of every architecture.
         let lld = crate::toolchain::tool("ld.lld").ok_or("combining the objects of a mixed build needs `ld.lld`")?;
         Command::new(lld)

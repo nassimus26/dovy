@@ -12,7 +12,7 @@
 // the frames, Metal on the view's own CAMetalLayer, the reference
 // rasterizer as the layer's contents when Metal fails.
 
-import ui.{utf16Count, GesturePhase, Window, InputEvent, Key, KeyMods, AmbientRoot, Device, PointerKind, Insets, Image, Op, Rect, displayList}
+import ui.{utf16Count, GesturePhase, Window, InputEvent, Key, KeyMods, AmbientRoot, Device, PointerKind, Insets, Image, Op, Rect, displayList, pixelSide}
 import uimetal.{Objc, Id, Gpu, Renderer, Surface, Target, Pair, Quad, SendO, SendOO, SendOOO, SendOOOO, SendB, SendS, SendFFFF, GetF, GetQuad, Lookup, loadObjc}
 import os
 import time.{Instant}
@@ -617,8 +617,8 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
         if metal == null or view == null {
             return
         }
-        let pw = Int((ui.width * scale).ceil())
-        let ph = Int((ui.height * scale).ceil())
+        let pw = pixelSide(ui.width, scale)
+        let ph = pixelSide(ui.height, scale)
         let s = surface
         if s != null {
             s.resize(pw, ph, scale)
@@ -718,8 +718,8 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
     pub fun screenshot(): Image {
         let g = gpu
         let r = metal
-        let w = Int((ui.width * scale).ceil())
-        let h = Int((ui.height * scale).ceil())
+        let w = pixelSide(ui.width, scale)
+        let h = pixelSide(ui.height, scale)
         if g != null and r != null {
             match Target.open(g, w, h) {
                 Ok(t) -> {

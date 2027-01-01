@@ -5,6 +5,7 @@
 // waits again, not for a while in real time: a task that computes before it
 // sleeps, one that hands work to a server started outside the clock, and
 // one that reads a file are all at their next wait when the clock moves on.
+// So is one that waits for a lock somebody outside the clock holds.
 
 import fs
 import os
@@ -21,6 +22,24 @@ fun compute(): Int {
 }
 
 value Ask(n: Int, reply: Channel<Int>)
+
+// Its lock is held for a while by whoever calls `hold`.
+shared class Desk {
+    var closed = false
+    var calls = 0
+
+    pub fun hold(): Bool {
+        let start = __wallNanos()
+        while __wallNanos() - start < 1_000_000 {
+            calls += 1
+        }
+        return not closed
+    }
+
+    pub fun close() {
+        closed = true
+    }
+}
 
 fun main() {
     let asks = Channel<Ask>(capacity = 4)
@@ -111,4 +130,28 @@ fun main() {
     print(await late)
     asks.close()
     await server
+
+    print("-- a lock held outside the clock")
+    let desk = Desk()
+    let holder = async {
+        while desk.hold() {
+            sleep(100us)
+        }
+    }
+    let waited = CopyOnWriteList<Int>()
+    let began = clock.nanos
+    clock.run {
+        let caller = async {
+            for _ in 1..20 {
+                let _ = desk.hold()
+                sleep(1s)
+                waited.add((clock.nanos - began) / 1_000_000_000)
+            }
+        }
+        clock.advance(20s)
+        print(waited.snapshot() == (1..20).toList())
+        caller.cancel()
+    }
+    desk.close()
+    await holder
 }

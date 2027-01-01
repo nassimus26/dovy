@@ -116,7 +116,7 @@
 <ul>
 <li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
-<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
@@ -392,10 +392,10 @@ wrote phone.png, tablet.png, desktop.png and dark.png</div></div>
 <h2 id="building-for-each-device">Building for each device</h2>
 <div class="table"><table>
 <tr><th>Device</th><th>Shell</th><th>Drawing</th><th>Accessibility</th><th>Status</th></tr>
-<tr><td>Linux</td><td><code>ui/shell-linux</code></td><td>X11, Wayland next</td><td>AT-SPI next</td><td>Runs</td></tr>
-<tr><td>Windows</td><td><code>ui/shell-windows</code></td><td>GDI</td><td>UI Automation next</td><td>Runs</td></tr>
-<tr><td>macOS</td><td>Metal</td><td>NSAccessibility</td><td>Next</td></tr>
-<tr><td>The web</td><td><code>--target wasm32-web</code>, with <code>--prerender</code> for a page that shows its first frame before the program loads</td><td>WebGPU, or WebGL 2, in a canvas</td><td>ARIA through a semantic DOM layer</td><td>Tested in Chrome; tried in Safari on iOS (the Simulator, drawing on the processor)</td></tr>
+<tr><td>Linux</td><td><code>ui/shell-linux</code></td><td>Vulkan, or the processor, on X11 and Wayland</td><td>AT-SPI</td><td>Runs</td></tr>
+<tr><td>Windows</td><td><code>ui/shell-windows</code></td><td>Direct3D 12, or the processor</td><td>UI Automation</td><td>Tested under Wine</td></tr>
+<tr><td>macOS</td><td><code>ui/shell-macos</code></td><td>Metal, or the processor</td><td>NSAccessibility</td><td>Runs</td></tr>
+<tr><td>The web</td><td><code>--target wasm32-web</code>, with <code>--prerender</code> for a page that shows its first frame before the program loads</td><td>WebGPU, or WebGL 2, in a canvas</td><td>ARIA through a semantic DOM layer</td><td>Tested in Chrome and Firefox; tried in Safari on iOS (the Simulator, drawing on the processor)</td></tr>
 <tr><td>iOS, Android</td><td>Metal, Vulkan</td><td>the platform's</td><td>Run in the iOS Simulator and the Android emulator, not yet on a phone</td></tr>
 </table></div>
 <h2 id="performance-targets">Performance targets</h2>

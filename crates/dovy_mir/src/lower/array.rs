@@ -9,7 +9,7 @@
 //! prelude declares `Array`; its members whose body is `intrinsic()` are
 //! made here, and they index the elements at run time.
 
-use dovy_hir::Ty;
+use dovy_hir::{ExprId, ExprKind, Ty};
 
 use super::rc::at;
 use super::{FnLower, Val};
@@ -68,6 +68,59 @@ impl FnLower<'_, '_> {
         self.term(Terminator::Return);
     }
 
+    /// `a[i]`, or `a[i] = v`, for an array that a variable or a field holds
+    /// and an index proved to be in it: the element is read or written where
+    /// it is, with no check and no copy of the array.
+    pub(super) fn array_in_place(&mut self, e: ExprId) -> Option<Val> {
+        if !self.proved(e) {
+            return None;
+        }
+        let ExprKind::Call { func, receiver: Some(r), ref args, .. } = self.body.expr(e).kind else { return None };
+        let writes = match self.l.hir.func(func).name.as_str() {
+            "Array.get" if args.len() == 1 => false,
+            "Array.set" if args.len() == 2 => true,
+            _ => return None,
+        };
+        let args = args.clone();
+        // What is computed after the array was found must leave it there.
+        if !self.is_held_array(r, writes) || args.iter().any(|a| self.may_write(a.1)) {
+            return None;
+        }
+        let (elem, _) = self.l.array_of(self.ty(r))?;
+        self.l.mty(elem)?;
+        let array =
+            if writes { self.place(r) } else { self.read_place(r) }.expect("an array with elements takes space");
+        let index = self.expr(args.iter().find(|a| a.0 == 0).expect("an index").1);
+        let index = self.op(index, MTy::I64);
+        let value = args.iter().find(|a| a.0 == 1).map(|a| self.expr(a.1));
+        let place = self.elem_at(Operand::Addr(array), index, elem).expect("the elements take space");
+        match value {
+            Some(v) => {
+                self.replace(place, v, elem);
+                Some(Val::None)
+            }
+            None => {
+                // Read once into a temporary, which owns what it counts.
+                let t = self.temp(place.ty);
+                self.store(t, at(place));
+                if self.l.managed(elem) {
+                    self.retain(at(t), elem);
+                }
+                Some(self.own(at(t), elem))
+            }
+        }
+    }
+
+    /// Whether `e` is a variable or a field: to write in it, one reached
+    /// from a variable by fields alone, or it may be the copy of a list.
+    fn is_held_array(&self, e: ExprId, writes: bool) -> bool {
+        match self.body.expr(e).kind {
+            ExprKind::Local(_) => true,
+            ExprKind::Field { base, .. } => !writes || self.is_held_array(base, true),
+            _ => false,
+        }
+    }
+
     /// The address of the array `self`: the caller's in a `mut fun`.
     fn array_base(&mut self, me: LocalId) -> Operand {
         if self.self_by_ref {
@@ -81,6 +134,8 @@ impl FnLower<'_, '_> {
     /// checked; `None` when the elements take no space.
     fn elem_at(&mut self, base: Operand, index: Operand, elem: Ty) -> Option<Place> {
         let emty = self.l.mty(elem)?;
+        // Inside the array: neither overflows, nor is it a failure of the
+        // function (34.6).
         let size = self.l.program.size_of(emty);
         let addr = self.compute(MTy::Ptr, Rvalue::Offset(base, index, size));
         let l = self.ptr_local(addr);

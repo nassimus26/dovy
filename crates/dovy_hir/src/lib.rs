@@ -33,6 +33,7 @@ mod derive;
 mod diff;
 mod docquery;
 mod docrepo;
+mod doubles;
 pub mod effects;
 pub mod embed;
 mod exhaust;
@@ -451,6 +452,9 @@ pub struct Hir {
     /// Each `lazy let`'s getter, and the initializer it runs once
     /// (chapter 3.1).
     pub lazy_lets: std::collections::HashMap<FuncId, FuncId>,
+    /// In a test build, each `lazy let` that a test stubs, by its getter,
+    /// and the function its readers call instead (chapter 19.7).
+    pub stub_readers: std::collections::HashMap<FuncId, FuncId>,
     /// The prelude's `Lazy<T>`, the type of a `lazy` parameter.
     pub lazy: Option<AdtId>,
     /// The prelude's `Provider<T>` (chapter 24.4): it holds only a shared
@@ -479,6 +483,9 @@ pub struct Hir {
     /// What each private function was found to say of its result, place 0,
     /// and of its parameters, from place 1 (32.6).
     pub(crate) inferred: std::collections::HashMap<FuncId, check::prove::Form>,
+    /// Those of them whose body reads the value of a `const`, which another
+    /// build may change.
+    pub(crate) by_const: std::collections::HashSet<FuncId>,
     /// Per extended class: the function that computes its fields for a
     /// subclass's constructor, and the value type that holds them.
     pub parent_inits: std::collections::HashMap<AdtId, (FuncId, AdtId)>,
@@ -2263,6 +2270,8 @@ pub const PRELUDE: &str = concat!(
     "\n",
     include_str!("assertions.dovy"),
     "\n",
+    include_str!("doubles.dovy"),
+    "\n",
     include_str!("reflection.dovy")
 );
 
@@ -3025,6 +3034,8 @@ fn after_bodies(cx: &mut collect::Cx, all: &[Parse], diags: &mut Vec<Diagnostic>
     // What generic code hands to other fibers (chapter 11.5).
     if diags.is_empty() {
         sharing::check(&cx.hir, diags);
+    } else {
+        sharing::late(&cx.hir, diags);
     }
     // Ambient values and child modifiers of Dovy-UI (spec 30.11).
     if diags.is_empty() {

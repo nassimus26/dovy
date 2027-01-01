@@ -369,7 +369,7 @@ extend Lower {
     // program that implements the trait. `null` when some are not known
     // here: a generic type's, those of a trait the compiler itself
     // implements for types, and what other cells of a live session have.
-    fun implementers(member: Int, targs: List<Type>): List<CalledFn>? {
+    internal fun implementers(member: Int, targs: List<Type>): List<CalledFn>? {
         let def = hir.funcs[member]
         if def.kind != FuncKind.Member or session != null or funcFile(member) == preludeFile {
             return null

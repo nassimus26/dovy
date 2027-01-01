@@ -1,0 +1,184 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a dying object's lists hold dies with it, in the order of 10.12,
+// whether its drop code destroys a list and its elements where it runs or
+// leaves them to the work list: lists of numbers, of lists, of instances
+// of one class, of values with lists inside, of nothing; lists and
+// elements that another holder keeps; chains longer than the drop code
+// follows in place; elements with a weak reference to them.
+
+shared class Log() {
+    var lines: List<String> = []
+    pub fun write(line: String) {
+        lines.add(line)
+    }
+    pub fun take(): String {
+        let all = lines.join(" ")
+        lines = []
+        return all
+    }
+}
+
+lazy let log: Log = Log()
+
+class Bell(name: String) : Closeable {
+    pub fun close() {
+        log.write(name)
+    }
+}
+
+// One class exactly, and no `close()` of its own.
+class Leaf(pub let n: Int, pub let bell: Bell)
+
+class Branch(pub let name: String, pub var leaves: List<Leaf>, pub var rows: List<List<Int>>, pub let bell: Bell) {
+    pub var words: List<String> = []
+    pub var spare: List<Leaf> = []
+}
+
+value Pair(pub let xs: List<Int>, pub let leaf: Leaf)
+
+class Holder(pub var pairs: List<Pair>, pub var maybe: List<Leaf?>, pub var nested: List<List<Leaf>>)
+
+class Node(pub var kids: List<Node>, pub let bell: Bell?) {
+    pub weak var up: Node? = null
+}
+
+fun leaf(name: String, n: Int): Leaf = Leaf(n, Bell("$name.$n"))
+
+fun branch(name: String, n: Int): Branch {
+    var leaves: List<Leaf> = []
+    var rows: List<List<Int>> = []
+    for i in 0..<n {
+        leaves.add(leaf(name, i))
+        rows.add([i, i + 1, i + 2])
+    }
+    let b = Branch(name, leaves, rows, Bell(name))
+    b.words = ["$name one", "$name two, long enough to have a block of its own"]
+    return b
+}
+
+fun said(what: String) {
+    print("$what: ${log.take()}")
+}
+
+// The leaves in order, each before the next, the branch's own bell first:
+// it is the last field declared before the two with defaults.
+fun plain() {
+    let b = branch("a", 4)
+    said("alive")
+}
+
+// A list that something else holds stays, with all it holds.
+fun listKept(): List<Leaf> {
+    let b = branch("b", 3)
+    return b.leaves
+}
+
+// One element that something else holds stays; the others go.
+fun leafKept(): Leaf {
+    let b = branch("c", 3)
+    return b.leaves[1]
+}
+
+fun rowsKept(): Int {
+    let b = branch("d", 3)
+    let rows = b.rows
+    let row = rows[2]
+    var sum = 0
+    for r in rows {
+        sum += r.count
+    }
+    return sum + row[0]
+}
+
+fun holder() {
+    let h = Holder(
+        [Pair([1, 2], leaf("p", 0)), Pair([], leaf("p", 1))],
+        [leaf("m", 0), null, leaf("m", 2)],
+        [[leaf("n", 0), leaf("n", 1)], [], [leaf("n", 2)]],
+    )
+    said("holder alive")
+}
+
+// A chain of lists of one node each, longer than the 48 levels the drop
+// code follows in place, a bell every 40 nodes.
+fun chain(n: Int): Node {
+    var top = Node([], Bell("end"))
+    for i in 1..n {
+        top = Node([top], if i % 40 == 0 then Bell("at $i") else null)
+    }
+    return top
+}
+
+// A full tree: every node is in its parent's list only.
+fun tree(depth: Int): Node {
+    if depth == 0 {
+        return Node([], null)
+    }
+    let node = Node([tree(depth - 1), tree(depth - 1), tree(depth - 1)], null)
+    for kid in node.kids {
+        kid.up = node
+    }
+    return node
+}
+
+fun count(node: Node): Int {
+    var n = 1
+    for kid in node.kids {
+        n += count(kid)
+    }
+    return n
+}
+
+// A node that was held twice and is held once again when its list goes.
+fun heldTwice() {
+    let kid = Node([], Bell("twice"))
+    var holder = Node([kid, Node([], Bell("once"))], null)
+    let again = holder.kids[0]
+    said("held")
+    holder = Node([], null)
+    said("holder gone")
+    print(again.kids.count)
+}
+
+// The element's weak reference outlives it and reads as nothing.
+fun weakly(): Bool {
+    let parent = Node([], Bell("parent"))
+    let kid = Node([], Bell("kid"))
+    kid.up = parent
+    var keep = Node([kid], null)
+    let before = keep.kids[0].up != null
+    keep = Node([], null)
+    return before
+}
+
+fun main() {
+    plain()
+    said("plain")
+    let kept = listKept()
+    said("list kept")
+    print(kept.count)
+    let one = leafKept()
+    said("leaf kept")
+    print(one.n)
+    print(rowsKept())
+    said("rows kept")
+    holder()
+    said("holder")
+    var long = chain(130)
+    long = Node([], null)
+    said("chain")
+    let big = tree(8)
+    print(count(big))
+    heldTwice()
+    said("held twice")
+    print(weakly())
+    said("weak")
+    var many: List<Branch> = []
+    for i in 0..<2000 {
+        many.add(branch("x", 3))
+    }
+    many = []
+    print(log.take().byteCount)
+}

@@ -11,7 +11,7 @@ From the repository, with Xcode's command line tools and `dovy` on the `PATH`. T
 | `ui/shell-macos/hand-check.sh input` | A real click and real keys, accents included, reach the window | `input: ok` |
 | `ui/shell-macos/hand-check.sh voiceover` | Another process reads the elements as VoiceOver does and presses the button; VoiceOver says "Press me, button" when AppleScript may control it (VoiceOver Utility > General) | `voiceover: ok` |
 | `ui/shell-macos/hand-check.sh drag` | An element's text and its file are dropped in another program's window | `drag: ok` |
-| `ui/shell-macos/hand-check.sh notch` | On a Mac with a notch, in full screen, the safe area is the notch's height and the content starts under it | `notch: ok`, after `the notch takes 32` (or that screen's height) |
+| `ui/shell-macos/hand-check.sh notch` | On a Mac with a notch, the program's window goes in full screen and its content starts under the notch, wherever macOS puts the window; needs no Accessibility permission. Passed on a MacBook Pro on 31 December 2026 | `notch: ok`, after `the notch takes 32` (or that screen's height) |
 
 `ui/shell-macos/hand-check.sh` with no argument runs the four and ends with `hand-check.sh: ok`.
 
@@ -44,4 +44,10 @@ On any machine with the Android SDK, an NDK and a JDK, the phone connected with 
 
 ## Windows
 
-On Windows 10 or later, in `ui/shell-windows`: `dovy test` ends with no failure. Then drag **Files** and **Text** elements to Explorer and Notepad, text from a browser onto a drop target, and run `dovy run --watch` on an application, change a function and save: the window changes without closing.
+On Windows 10 or later with a GPU, Rust, and Visual Studio's C++ tools, from the repository.
+
+| Step | Command or action | Expected |
+|---|---|---|
+| 1 | `cargo build --release -p dovy_cli`, then in `ui/shell-windows`: `..\..\target\release\dovy test` | No failure, and no line that says `no DXGI swapchain`: Direct3D 12 draws the embedded window itself |
+| 2 | `cargo test --release -p dovy_cli --test hot_reload` | `a_changed_function_is_loaded_into_the_running_program ... ok`, linked by Microsoft's linker |
+| 3 | Drag an element that carries a file to Explorer, one that carries text to WordPad, and text from a browser onto a drop target | The file is copied, the text appears where the pointer was, the target takes the text |

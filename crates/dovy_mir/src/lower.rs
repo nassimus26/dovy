@@ -129,6 +129,8 @@ fn lower_with(
         funcs: HashMap::new(),
         boxed_funcs: HashMap::new(),
         lending: HashMap::new(),
+        lent_slots: HashMap::new(),
+        lets_followed: 0,
         self_returning: HashMap::new(),
         unchecked: None,
         update_alone: None,
@@ -159,6 +161,7 @@ fn lower_with(
         names_kept: dovy_hir::costs_report::counts_asked()
             || hir.annotations.iter().any(|u| hir.builtin_name_of(u.ann) == Some("NoCount")),
         drops: HashMap::new(),
+        dropping: false,
         closers: HashMap::new(),
         eq_fns: HashMap::new(),
         hash_fns: HashMap::new(),
@@ -276,6 +279,7 @@ fn lower_with(
             let owners = crate::moved::owners(&func);
             crate::opt::moves(&mut func);
             crate::moved::last_uses(&l.program, &mut func, owners);
+            crate::taken::taken(&mut func);
         }
         l.program.functions.push(func);
     }
@@ -487,6 +491,11 @@ struct Lower<'a> {
     self_returning: HashMap<hir::FuncId, bool>,
     /// What [`Lower::lends`] found, by function instance.
     lending: HashMap<(hir::FuncId, Vec<Ty>), Option<lending::Kept<hir::LocalId>>>,
+    /// What [`Lower::lent_slot`] found, by trait member and the trait's
+    /// arguments.
+    lent_slots: HashMap<(hir::FuncId, Vec<Ty>), Option<lending::Kept<usize>>>,
+    /// The `let` variables followed so far by [`Lower::lends`].
+    lets_followed: u32,
     /// `List.getUnchecked` and `List.__setUnchecked`, once a proved index
     /// has asked for them.
     unchecked: Option<[hir::FuncId; 3]>,
@@ -518,6 +527,9 @@ struct Lower<'a> {
     names_kept: bool,
     /// The drop function of each type stored in a heap block.
     drops: HashMap<Ty, Option<FuncId>>,
+    /// Whether the function being made is a drop function: what it lets go
+    /// of last, it destroys in place where it can ([`Lower::rc_ptr`]).
+    dropping: bool,
     /// Per `Closeable` class: what the runtime calls to close an instance.
     closers: HashMap<Ty, FuncId>,
     /// Per recursive value or enum type: the function comparing two of
@@ -1151,6 +1163,8 @@ impl<'a> Lower<'a> {
         // has versions that read it from the box.
         let scalar = !self.by_ref(concrete) && self.mty(concrete).is_some_and(|m| !m.is_agg());
         for (m, args) in members {
+            // Every implementation lends its result: the entry counts none.
+            let lent = self.lent_slot(m, &args).is_some();
             let mut targs = args;
             targs.push(concrete);
             // The return the trait declares, against the implementation's.
@@ -1169,7 +1183,10 @@ impl<'a> Lower<'a> {
                 .then_some(declared);
             let (f, t) = self.expanded(f, t);
             let shim = Shim { recv: scalar, ret, ..Shim::default() };
-            if shim != Shim::default() {
+            if lent {
+                assert!(shim == Shim::default(), "a lent entry of a table for a value in a box");
+                funcs.push(self.lent_id(f, t));
+            } else if shim != Shim::default() {
                 let key = (f, t, shim);
                 let id = match self.boxed_funcs.get(&key) {
                     Some(id) => *id,
@@ -2267,7 +2284,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             // of a trait extending it is called through when it is passed
             // as this trait (chapter 5.2). A default too, which the object's
             // own type may replace.
-            f.forward_to_table(slot, key);
+            let g = f.l.hir.trait_def(trait_).generics.len();
+            let counts = !shim.lent && f.l.lent_slot(id, &targs[..g]).is_some();
+            f.forward_to_table(slot, key, counts);
         } else if let Some(root) = body.root {
             if shim.given {
                 let given = f.l.given(id, targs);
@@ -2320,7 +2339,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
 
     /// The body that calls slot `slot` of the receiver's table with the
     /// same arguments, and returns what it returns.
-    fn forward_to_table(&mut self, slot: usize, key: u32) {
+    /// `counts`: the entry counts no reference for what it gives
+    /// ([`Lower::lent_slot`]), and this function is called for a result
+    /// that owns one.
+    fn forward_to_table(&mut self, slot: usize, key: u32, counts: bool) {
         let p = self.l.program.ptr_bytes;
         let params = self.func.params.clone();
         let Some(&recv) = params.first() else {
@@ -2345,6 +2367,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
         }
         let dest = self.func.ret_local.map(|r| Place::local(r, self.func.locals[r.0 as usize]));
         self.push(Stmt::Call { dest, callee: Callee::Indirect(callee), args });
+        if counts && let Some(d) = dest {
+            self.retain(Val::Op(Operand::Copy(d)), self.ret_ty);
+        }
         self.term(Terminator::Return);
     }
 
@@ -2946,6 +2971,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ExprKind::Call { .. } if let Some(v) = self.set_in_place(e) => v,
             ExprKind::Call { .. } if let Some(v) = self.load_in_place(e) => v,
             ExprKind::Call { .. } if let Some(v) = self.swap_in_place(e) => v,
+            ExprKind::Call { .. } if let Some(v) = self.array_in_place(e) => v,
             ExprKind::Call { receiver: Some(r), args, .. } if self.known_get(e).is_some() => {
                 // `xs[i]` on a list parameter whose count was read at entry:
                 // checked against that count, then read in place.
@@ -3673,6 +3699,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             _ => None,
         };
+        let lent_slot = dyn_slot.is_some()
+            && match self.l.hir.func(func).kind {
+                FuncKind::Trait { trait_, .. } => {
+                    let g = self.l.hir.trait_def(trait_).generics.len();
+                    self.l.lent_slot(func, &targs[..g]).is_some()
+                }
+                _ => false,
+            };
         // `super.m()` naming a trait's default runs that default.
         let keep = dyn_slot.is_some() || (direct && matches!(self.l.hir.func(func).kind, FuncKind::Trait { .. }));
         let (func, targs) = if keep { (func, targs) } else { self.l.resolve(func, targs) };
@@ -3931,7 +3965,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
         if lent {
             return v;
         }
-        let v = self.own(v, ret_ty);
+        // The entries of the table count no reference for what they
+        // give ([`Lower::lent_slot`]): this caller keeps it, and counts.
+        let v = if lent_slot { self.pin(v, ret_ty) } else { self.own(v, ret_ty) };
         match boxed_as {
             Some(t) => self.box_val(v, ret_ty, t),
             None => v,
@@ -5787,7 +5823,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let wrap = self.wrap;
                 self.wrap |= self.proven_let(*local);
                 let kept = match (init, self.locals[local.0 as usize]) {
-                    (Some(e), Some(l)) => self.from_rooms(l, *e, self.local_tys[local.0 as usize]),
+                    (Some(e), Some(l)) => self.build_from_rooms(l, *e, self.local_tys[local.0 as usize]),
                     _ => None,
                 };
                 let v = match (kept, init) {

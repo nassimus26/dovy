@@ -192,7 +192,7 @@ pub trait Expectable {
 }
 
 pub class QueryExpectation(internal var q: Query, internal var whole: Bool = false) {
-    internal fun found(): List<u32> {
+    internal fun found(): List<Element> {
         q.window.settle()
         return q.evaluate()
     }
@@ -227,7 +227,7 @@ pub class QueryExpectation(internal var q: Query, internal var whole: Bool = fal
         }
     }
 
-    internal fun one(): u32 {
+    internal fun one(): Element {
         let xs = found()
         if xs.count != 1 {
             fail("expected one element, found ${near()}")
@@ -268,10 +268,10 @@ pub class QueryExpectation(internal var q: Query, internal var whole: Bool = fal
         }
     }
 
-    fun checkedOf(e: u32): Bool? {
+    fun checkedOf(e: Element): Bool? {
         let w = q.window
-        return match w.arena.kind[Int(e)] {
-            K_CHECK   -> w.checks.get(w.arena.props[Int(e)]).value.peek()
+        return match w.arena.kind(e) {
+            K_CHECK   -> w.checks.get(w.arena.props(e)).value.peek()
             K_CONTROL -> w.controlChecked(e)
             else      -> null
         }

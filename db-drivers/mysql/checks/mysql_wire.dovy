@@ -445,8 +445,12 @@ fun serve(stream: TcpStream, db: MemoryDriver, n: Int, secure: TlsServerConfig?)
             out.addU16(0)
             peer.send(out.toBytes())
             if params > 0 {
-                for _ in 0..<params {
-                    peer.send(columnDef("?", 253))
+                // The table `stamps` has a `datetime` and a `timestamp`
+                // column, which its statements name second and third; the
+                // type of a parameter is said as MySQL 8 says it.
+                let times = text.contains("stamps")
+                for i in 0..<params {
+                    peer.send(columnDef("?", if times and i == 1 { 12 } else if times and i == 2 { 7 } else { 253 }))
                 }
                 peer.send(eof(status))
             }
@@ -470,6 +474,12 @@ fun serve(stream: TcpStream, db: MemoryDriver, n: Int, secure: TlsServerConfig?)
                         values.add(SqlValue.Null)
                     } else if kinds[i] == 8 {
                         values.add(SqlValue.Integer(m.int(8)))
+                    } else if kinds[i] == 12 {
+                        // A time in the binary format, kept as its text.
+                        let size = m.int(1)
+                        let date = "${m.int(2)}-${m.int(1)}-${m.int(1)}"
+                        let clock = if size >= 7 { " ${m.int(1)}:${m.int(1)}:${m.int(1)}" } else { "" }
+                        values.add(SqlValue.Text("$date$clock${if size >= 11 { ".${m.int(4)}" } else { "" }}"))
                     } else if kinds[i] == 1 {
                         values.add(SqlValue.Boolean(m.int(1) == 1))
                     } else {
@@ -543,6 +553,22 @@ fun main(): Result<Unit> {
     }
     print(r)
     print(repo.count()?)
+
+    // An `Instant` is written as its nanoseconds after 1970 (24.6). To a
+    // parameter that the server says is a `datetime` or a `timestamp` it
+    // is sent as that time in UTC, to the microsecond; to another, as the
+    // whole number it is.
+    db.apply([Migration("0002_stamps.sql", "create table stamps (id integer primary key, at text, seen text)")])?
+    let nanos = 1798753615753194999
+    let stamp = "insert into stamps (id, at, seen) values (?, ?, ?)"
+    db.execute(stamp, [SqlValue.Integer(1), SqlValue.Integer(nanos), SqlValue.Integer(-1)])?
+    db.execute(stamp, [SqlValue.Integer(2), SqlValue.Integer(0), SqlValue.Null])?
+    let inBlock: Result<Unit> = db.transaction {
+        db.execute(stamp, [SqlValue.Integer(nanos), SqlValue.Integer(951782400000000000), SqlValue.Integer(1000)])?
+        Ok(())
+    }
+    print(inBlock)
+    print((db.query("select id, at, seen from stamps order by id", [])?).rows)
     conn.close()
     await server
     return Ok(())

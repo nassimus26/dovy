@@ -238,6 +238,23 @@ extend Lower {
                         if release {
                             self.knowRelease(b.func, p, ty, false)
                         }
+                        // What a drop function holds the last reference
+                        // to, it destroys in place: a list, and an instance
+                        // of a class known exactly. Only what the marks
+                        // know of: they tell what letting go of it runs
+                        // (`effects`), and a value a `with` set has none.
+                        let known = b.func.releases.any { r -> r.deref == p.deref and r.local == p.local and r.offset == p.offset }
+                        if release and dropping and known {
+                            if listElem(ty) != null {
+                                self.releaseList(b, o, dropFn(ty))
+                                return
+                            }
+                            let exact = exactPlainClass(ty)
+                            if exact != null {
+                                self.releaseExact(b, o, ty, exact)
+                                return
+                            }
+                        }
                     }
                     else             -> {}
                 }
@@ -2168,6 +2185,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if self.swapInPlace(e) {
             return Val.None
         }
+        let inArray = self.arrayInPlace(e)
+        if inArray != null {
+            return inArray
+        }
         let known = self.knownGet(e)
         if known != null {
             return self.getKnown(e, known)
@@ -2222,6 +2243,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         // A trait member called on a trait type goes through the table.
         var dynSlot = -1
+        var lentSlot = false
         if l.hir.funcs[f].kind == FuncKind.Member {
             let g = l.hir.traits[l.hir.funcs[f].owner].generics.count
             if g < targs.count and targs[g].kind == TypeKind.Dyn {
@@ -2229,6 +2251,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 if dynSlot < 0 {
                     return unported("a member the trait type does not reach")
                 }
+                lentSlot = not l.lentSlot(f, targs[0..<g]).from.isEmpty
             }
         }
         if l.hir.funcs[f].kind == FuncKind.Member and dynSlot < 0 {
@@ -2498,7 +2521,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if lent {
             return resultOf(dest)
         }
-        let v = own(resultOf(dest), retTy)
+        // The entries of the table count no reference for what they give
+        // (`lentSlot`): this caller keeps it, and counts.
+        let v = if lentSlot then pin(resultOf(dest), retTy) else own(resultOf(dest), retTy)
         let wanted = boxedAs
         if wanted != null {
             return self.boxVal(v, retTy, wanted)

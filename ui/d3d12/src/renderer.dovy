@@ -11,10 +11,10 @@
 // flight: a frame is recorded once the GPU is done with the one before.
 
 import os
-import ui.{Op, Window, Image, GlyphAtlas, GpuFrame, GpuShift, GpuBackend, GpuError, drawFrame, GPU_INSTANCE_FLOATS, GPU_PICTURES_SIDE, GPU_ATLAS_SIDE}
+import ui.{Op, Window, Image, ImageSide, ByteCount, TextureAt, GlyphAtlas, GpuFrame, GpuShift, GpuBackend, GpuError, drawFrame, GPU_INSTANCE_FLOATS, GPU_PICTURES_SIDE, GPU_ATLAS_SIDE}
 
-internal const PICTURES_SIDE: Int = GPU_PICTURES_SIDE
-internal const ATLAS_SIDE: Int = GPU_ATLAS_SIDE
+internal const PICTURES_SIDE: ImageSide = GPU_PICTURES_SIDE
+internal const ATLAS_SIDE: ImageSide = GPU_ATLAS_SIDE
 internal const INSTANCE_FLOATS: Int = GPU_INSTANCE_FLOATS
 // The shapes' lines, 4096 to a row of a float texture.
 internal const LINES_ROW: Int = 4096
@@ -37,7 +37,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     internal var linesImage: GpuImage? = null
     // The buffers the CPU writes for a frame, one set per frame in
     // flight: the set of the frame being recorded is `up`.
-    internal let uploads: List<Uploads> = [Uploads(), Uploads()]
+    internal let uploads: Array<Uploads, 2> = [Uploads(), Uploads()]
     // The pictures the pictures' texture holds, where, and their digests.
     internal var held: List<HeldPicture> = []
     // The swapchain the frame being drawn goes to.
@@ -175,7 +175,8 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     }
 
     // Writes the view of `img` at `slot` of the heap.
-    internal fun view(img: GpuImage, slot: Int) {
+    @Suppress("unproved-condition") // Checked: an address in the heap the driver gave.
+    internal fun view(img: GpuImage, slot: HeapSlot) {
         let d = gpu.dev
         let desc = Raw(40).u32At(0, img.format).u32At(4, 4).u32At(8, DEFAULT_SHADER_4_COMPONENT_MAPPING).u32At(20, 1)
         unsafe {
@@ -189,13 +190,13 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
 
     // A lines texture with room for `rows` rows, made again (and its view
     // written) when the one there is smaller. Called when the GPU is idle.
-    internal fun linesFor(rows: Int): Result<GpuImage, D3dError> {
+    internal fun linesFor(rows: ImageSide): Result<GpuImage, D3dError> {
         let had = linesImage
         if had != null and had.height >= rows {
             return Ok(had)
         }
         release(had?.resource)
-        let made = gpu.image(LINES_ROW, max(rows * 2, 16), FORMAT_R32G32B32A32_FLOAT)?
+        let made = gpu.image(LINES_ROW, clamp(rows * 2, 16, 1048576), FORMAT_R32G32B32A32_FLOAT)?
         linesImage = made
         self.view(made, 0)
         return Ok(made)
@@ -254,6 +255,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
 
     // Moves the pixels of `sh.from` in `img` by `sh.dx`, `sh.dy`, through
     // the scratch texture.
+    @Suppress("unproved-condition") // Checked: the box that moves lies inside the frame, before and after.
     internal fun moveLayer(img: GpuImage, sh: GpuShift): Result<Unit, D3dError> {
         let had = scratch
         if had == null or had.width != img.width or had.height != img.height {
@@ -262,14 +264,17 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         }
         let s = scratch ?? return Err(D3dError("no scratch texture", -1))
         let f = sh.from
-        let w = f.x1 - f.x0
-        let h = f.y1 - f.y0
+        // Inside the frame, before the move and after it.
+        let x: ImageSide = f.x0
+        let y: ImageSide = f.y0
+        let w = f.width
+        let h = f.height
         gpu.transition(img, STATE_COPY_SOURCE)
         gpu.transition(s, STATE_COPY_DEST)
-        gpu.copyBox(img, f.x0, f.y0, w, h, s, f.x0, f.y0)
+        gpu.copyBox(img, x, y, w, h, s, x, y)
         gpu.transition(s, STATE_COPY_SOURCE)
         gpu.transition(img, STATE_COPY_DEST)
-        gpu.copyBox(s, f.x0, f.y0, w, h, img, f.x0 + sh.dx, f.y0 + sh.dy)
+        gpu.copyBox(s, x, y, w, h, img, x + sh.dx, y + sh.dy)
         return Ok(())
     }
 
@@ -278,6 +283,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         return gpuStep(self.uploadTextures(frame))
     }
 
+    @Suppress("unproved-condition") // Checked: the size of a buffer, in 32 bits.
     fun drawBatches(frame: GpuFrame): Result<Unit, GpuError> {
         let t = current ?? return Err(GpuError("no target to draw into"))
         let img = t.color ?? return Err(GpuError("the target has no texture"))
@@ -372,27 +378,30 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     // A buffer of at least `bytes` in `had`'s place: `had` when it is big
     // enough, else a new one twice that (`had` is the recording slot's,
     // which the GPU is done with).
-    internal fun grown(had: GpuBuffer?, bytes: Int): Result<GpuBuffer, D3dError> {
+    internal fun grown(had: GpuBuffer?, bytes: ByteCount): Result<GpuBuffer, D3dError> {
         if had != null and had.size >= bytes {
             return Ok(had)
         }
         release(had?.resource)
-        return gpu.buffer(max(bytes * 2, 65536))
+        return gpu.buffer(roomFor(bytes, 65536))
     }
 
     // The instances into the vertex buffer, the lines into their texture.
+    @Suppress("unproved-condition") // Checked: how many rows the lines of a frame take.
     internal fun uploadBuffers(f: GpuFrame): Result<Unit, D3dError> {
         let verts = f.instances
         let lines = f.lines
-        let vb = self.grown(up.vertices, verts.count * 4)?
+        let vertexBytes = floatBytes(verts)
+        let vb = self.grown(up.vertices, vertexBytes)?
         up.vertices = vb
-        gpu.bytesUp += verts.count * 4 + lines.count * 4
+        gpu.sent(vertexBytes)
+        gpu.sent(floatBytes(lines))
         copyInto(vb.mapped, 0, verts, 4)
         let n = lines.count / 4
         if n == 0 {
             return Ok(())
         }
-        let rows = (n + LINES_ROW - 1) / LINES_ROW
+        let rows: ImageSide = (n - 1) / LINES_ROW + 1
         let li = self.linesFor(rows)?
         let st = self.grown(up.linesStaging, rows * LINES_ROW * 16)?
         up.linesStaging = st
@@ -405,6 +414,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
 
     // Copies what changed of the glyph atlas, and the frame's pictures, to
     // their textures.
+    @Suppress("unproved-condition") // Checked: how many bytes the pictures of a frame have together.
     internal fun uploadTextures(f: GpuFrame): Result<Unit, D3dError> {
         let a = atlasImage ?? return Err(D3dError("no atlas", -1))
         if f.atlasChanged {
@@ -412,7 +422,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
             let st = self.grown(up.atlasStaging, ATLAS_SIDE * ATLAS_SIDE)?
             up.atlasStaging = st
             let px = f.atlas.pixels
-            gpu.bytesUp += px.count
+            gpu.sent(px.count)
             copyInto(st.mapped, 0, px, 1)
             gpu.transition(a, STATE_COPY_DEST)
             gpu.copyToImage(st, 0, ATLAS_SIDE, a, 0, 0, ATLAS_SIDE, ATLAS_SIDE)
@@ -424,11 +434,15 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         let p = picturesImage ?? return Err(D3dError("no pictures texture", -1))
         // What the pictures to copy take in the staging buffer, rows
         // 256-byte aligned, each picture 512-byte aligned.
-        var need = 0
-        for k in 0..<f.pictures.count {
-            let img = f.pictures[k]
-            if not self.holds(f.pictureAt[k], img) {
-                need = align(need, PLACEMENT_ALIGNMENT) + align(img.width * 4, TEXTURE_PITCH_ALIGNMENT) * img.height
+        var need: StagingBytes = 0
+        let pictures = f.pictures
+        let places = f.pictureAt
+        let n = min(pictures.count, places.count)
+        for k in 0..<n {
+            let img = pictures[k]
+            if not self.holds(places[k], img) {
+                let pitch: RowBytes = align(img.width * 4, TEXTURE_PITCH_ALIGNMENT)
+                need = align(need, PLACEMENT_ALIGNMENT) + pitch * img.height
             }
         }
         if need == 0 {
@@ -437,10 +451,10 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         let st = self.grown(up.picturesStaging, need + PLACEMENT_ALIGNMENT)?
         up.picturesStaging = st
         gpu.transition(p, STATE_COPY_DEST)
-        var offset = 0
-        for k in 0..<f.pictures.count {
-            let img = f.pictures[k]
-            let at = f.pictureAt[k]
+        var offset: StagingBytes = 0
+        for k in 0..<n {
+            let img = pictures[k]
+            let at = places[k]
             // The texture keeps its pictures from frame to frame: one
             // already there, unchanged, is not copied again.
             if self.holds(at, img) {
@@ -449,9 +463,9 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
             self.hold(at, img)
             offset = align(offset, PLACEMENT_ALIGNMENT)
             let px = img.rgba()
-            gpu.bytesUp += px.count
+            gpu.sent(px.count)
             let row = img.width * 4
-            let pitch = align(row, TEXTURE_PITCH_ALIGNMENT)
+            let pitch: RowBytes = align(row, TEXTURE_PITCH_ALIGNMENT)
             if pitch == row {
                 copyInto(st.mapped, offset, px, 1)
             } else {
@@ -467,7 +481,8 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     }
 
     // Whether the pictures' texture holds `img`, as it is, at `at`.
-    internal fun holds(at: Int, img: Image): Bool {
+    @NoAlloc @NoSuspend
+    internal fun holds(at: TextureAt, img: Image): Bool {
         for h in held {
             if h.at == at and h.image === img {
                 return h.digest == img.fingerprint()
@@ -478,7 +493,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
 
     // Notes that `img` is copied to `at`: what it covers no longer holds
     // the pictures there before.
-    internal fun hold(at: Int, img: Image) {
+    internal fun hold(at: TextureAt, img: Image) {
         let x = at % 4096
         let y = at / 4096
         held = held.filter { h ->
@@ -517,7 +532,24 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     }
 }
 
-internal fun align(n: Int, to: Int): Int = (n + to - 1) / to * to
+// `n` bytes, up to the next multiple of 256 or 512.
+@NoFail @NoAlloc @NoSuspend
+internal fun align(n: StagingBytes, to: Alignment): Int
+    ensures n <= result and result < n + to
+{
+    let past = n % to
+    return if past > 0 then n + (to - past) else n
+}
+
+type Alignment = Int where it in 1..512
+
+// What a frame copies through one buffer, and a row of a picture in it.
+internal type StagingBytes = Int where it in 0..1125899906842624
+
+internal type RowBytes = Int where it in 0..4194816
+
+// A view of the heap: the lines, the atlas and the pictures.
+internal type HeapSlot = Int where it in 0..7
 
 // A Direct3D step's result as the front end's.
 fun gpuStep(r: Result<Unit, D3dError>): Result<Unit, GpuError> = match r {
@@ -527,16 +559,34 @@ fun gpuStep(r: Result<Unit, D3dError>): Result<Unit, GpuError> = match r {
 
 // A picture in the pictures' texture: at `at` (y * 4096 + x), with the
 // digest of its pixels when copied.
-internal class HeldPicture(internal at: Int, internal image: Image, internal digest: Int, internal width: Int, internal height: Int) {}
+internal class HeldPicture(internal at: TextureAt, internal image: Image, internal digest: Int, internal width: ImageSide, internal height: ImageSide) {}
+
+// The bytes of `values`, floats.
+@Suppress("unproved-condition") // Checked: the size of a list in bytes.
+@NoAlloc @NoSuspend
+internal fun floatBytes(values: List<f32>): ByteCount {
+    let count: ByteCount = values.count
+    return 4 * count
+}
+
+// The size of a buffer made to hold `bytes`: twice that, so that it is not
+// made again soon.
+@NoAlloc @NoSuspend
+internal fun roomFor(bytes: ByteCount, least: ByteCount): ByteCount = clamp(2 * bytes, least, max(bytes, 1125899906842624))
+
+// The size of an element that is copied: a byte, or four.
+internal type ElementSize = Int where it in 1..4
 
 // Copies `values`, `size` bytes each, to `to` + `offset` bytes, at once.
-internal fun copyInto<T>(to: Ptr<u8>, offset: Int, values: List<T>, size: Int) {
+@Suppress("unproved-condition") // Checked: the size of a list in bytes.
+internal fun copyInto<T>(to: Ptr<u8>, offset: Int, values: List<T>, size: ElementSize) {
     if values.isEmpty {
         return
     }
+    let count: ByteCount = values.count
     unsafe {
         let from = __bufferHold(values)
-        memcpy(to.offset(offset), from, u64(values.count * size))
+        memcpy(to.offset(offset), from, u64(count * size))
         __bufferRelease(from)
     }
 }

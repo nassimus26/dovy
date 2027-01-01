@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Every empty list has a block, so that reading one never looks for a
+// missing one first (chapter 27.4). The lists that share it stay apart: a
+// change of one is seen by no other. An index into an empty list fails as
+// any index out of range does.
+
+class Box {
+    pub var items: List<Int> = []
+    pub var names: List<String> = []
+}
+
+value Pair(left: List<Int>, right: List<String>)
+
+fun fails(name: String, body: () -> Unit) {
+    match catchFailure(body) {
+        Ok(_)        -> print("$name: no failure")
+        Err(failure) -> print("$name: ${failure.message}")
+    }
+}
+
+// The list changed in place belongs to the turn of the outer loop.
+fun rows(n: Int): List<List<Int>> {
+    var all: List<List<Int>> = []
+    for i in 0..n {
+        var row: List<Int> = []
+        for j in 0..<i {
+            row.add(j)
+        }
+        for j in 0..<row.count {
+            row[j] = row[j] * 2
+        }
+        all.add(row)
+    }
+    all
+}
+
+fun main() {
+    var a: List<Int> = []
+    var b: List<Int> = []
+    a.add(1)
+    print("$a $b ${b.count}")
+
+    // Emptied, alone and while something else holds the elements.
+    let kept = a
+    a.clear()
+    print("$a $kept ${a.count}")
+    a.clear()
+    a.add(2)
+    a.clear()
+    print("$a ${a.count} ${a.isEmpty}")
+    var texts = ["x", "y"]
+    texts.clear()
+    print("$texts ${texts.count}")
+    texts.add("z")
+    print("$texts $b")
+
+    // Chains that keep nothing, or start from nothing.
+    let none = kept.filter { it > 5 }
+    print("$none ${none.count} ${none.map { it + 1 }.count}")
+    let nothing = b.map { it * 2 }.filter { it > 0 }
+    print("$nothing ${nothing == none} ${nothing == b}")
+    var grown = kept.map { it + 1 }.filter { it > 9 }
+    grown.add(3)
+    print("$grown $none")
+
+    // In objects, values, maps and other lists.
+    let box = Box()
+    print("${box.items.count} ${box.names.count}")
+    box.items.add(4)
+    box.items.clear()
+    print("${box.items} ${Box().items}")
+    let pair = Pair([], [])
+    print("${pair.left.count + pair.right.count} ${pair == Pair(b, texts.filter { it == "" })}")
+    var groups: Map<Int, List<Int>> = [:]
+    groups[1] = []
+    groups.update(1) {
+        var l = it ?? []
+        l.add(5)
+        l
+    }
+    groups.update(2) { it ?? [] }
+    print("${groups[1]} ${groups[2]} ${groups[2]?.count}")
+    groups.clear()
+    print(groups.count)
+    print(rows(3))
+    let maybe: List<Int>? = []
+    let missing: List<Int>? = null
+    print("${maybe?.count} ${missing?.count} ${maybe == missing}")
+
+    // The last element taken out, and what is left.
+    var one = [7]
+    print("${one.removeLast()} ${one.removeLast()} $one")
+    for x in b {
+        print(x)
+    }
+    print("${b.sorted()} ${b.reversed()} ${b.first} ${b.sum()}")
+
+    fails("read") { print(b[0]) }
+    fails("cleared") { print(texts.filter { it == "" }[0]) }
+    fails("field") { box.items[0] = 1 }
+    fails("negative") { print(box.items[-1]) }
+}

@@ -670,7 +670,7 @@ impl<'p> Module<'p> {
         }
         let first = m.files.first().copied().unwrap_or(m.no_file);
         m.unit = m.md(format!(
-            "distinct !DICompileUnit(language: DW_LANG_C99, file: !{first}, producer: \"dovy\", isOptimized: true, runtimeVersion: 0, emissionKind: LineTablesOnly)"
+            "distinct !DICompileUnit(language: DW_LANG_C99, file: !{first}, producer: \"dovy\", isOptimized: true, runtimeVersion: 0, emissionKind: LineTablesOnly, nameTableKind: None)"
         ));
         m.sub_ty = m.md("!DISubroutineType(types: !{})".into());
         m.unlikely = m.md("!{!\"branch_weights\", i32 1, i32 2000}".into());
@@ -878,7 +878,10 @@ impl<'p> Module<'p> {
                      \x20 ret void\n\
                      load:\n\
                      \x20 %c = load i64, ptr %p, align 8\n\
-                     \x20 %one = icmp eq i64 %c, 1\n\
+                     \x20 %lst = icmp eq i64 %class, 4294967296\n\
+                     \x20 %m = and i64 %c, -4035225266123964417\n\
+                     \x20 %own = select i1 %lst, i64 %m, i64 %c\n\
+                     \x20 %one = icmp eq i64 %own, 1\n\
                      \x20 %shallow = icmp ult i64 %depth, 48\n\
                      \x20 %ok = and i1 %one, %shallow\n\
                      \x20 br i1 %ok, label %direct, label %generic\n\
@@ -891,7 +894,8 @@ impl<'p> Module<'p> {
                      \x20 %gone = icmp slt i64 %class, 0\n\
                      \x20 br i1 %gone, label %done, label %free\n\
                      free:\n\
-                     \x20 %sized = icmp ne i64 %class, 0\n\
+                     \x20 %low = and i64 %class, 4294967295\n\
+                     \x20 %sized = icmp ne i64 %low, 0\n\
                      \x20 br i1 %sized, label %pooled, label %any\n\
                      pooled:\n\
                      {push}\
@@ -1255,6 +1259,75 @@ impl<'p> Module<'p> {
         }
     }
 
+    /// What `ListReserve` calls when the list is not held by its variable
+    /// alone with room enough. A list that has no block, or the empty one
+    /// a constant holds, gets its first here, with room for four elements
+    /// as the runtime gives it, from the thread's pool where it is at hand.
+    /// Anything else is the runtime's. Out of line: the functions that add
+    /// to lists stay as short as with the call to the runtime.
+    fn growing(&mut self) -> &'static str {
+        let name = "@\"dovy.list.grow\"";
+        let ListTags { count, len, room, .. } = self.list_tags;
+        self.runtime("dovy_rt_alloc_class", &["i64"], Some("ptr"), false);
+        let alloc = self.pool_alloc();
+        self.declare(
+            name,
+            format!(
+                "define internal void {name}(ptr %own, ptr %size, ptr %extra, ptr %retain, ptr %info) noinline nounwind {{\n\
+                 entry:\n\
+                 \x20 %old = load ptr, ptr %own, align 8\n\
+                 \x20 %null = icmp eq ptr %old, null\n\
+                 \x20 br i1 %null, label %make, label %head\n\
+                 head:\n\
+                 \x20 %c = load atomic i64, ptr %old monotonic, align 8, !tbaa !{count}\n\
+                 \x20 %lp = getelementptr i8, ptr %old, i64 16\n\
+                 \x20 %len = load i64, ptr %lp, align 8, !tbaa !{len}\n\
+                 \x20 %imm = icmp slt i64 %c, 0\n\
+                 \x20 %bare = icmp eq i64 %len, 0\n\
+                 \x20 %first = and i1 %imm, %bare\n\
+                 \x20 br i1 %first, label %kind, label %slow\n\
+                 kind:\n\
+                 \x20 %kp = getelementptr i8, ptr %old, i64 8\n\
+                 \x20 %its = load ptr, ptr %kp, align 8\n\
+                 \x20 %typed = icmp ne ptr %its, null\n\
+                 \x20 %mine = select i1 %typed, ptr %its, ptr %info\n\
+                 \x20 br label %make\n\
+                 make:\n\
+                 \x20 %inf = phi ptr [ %info, %entry ], [ %mine, %kind ]\n\
+                 \x20 %sz = ptrtoint ptr %size to i64\n\
+                 \x20 %each = and i64 %sz, 9223372036854775807\n\
+                 \x20 %want = ptrtoint ptr %extra to i64\n\
+                 \x20 %less = add i64 %want, -1\n\
+                 \x20 %few = icmp ult i64 %less, 4\n\
+                 \x20 %small = icmp ule i64 %each, 56\n\
+                 \x20 %here = and i1 %few, %small\n\
+                 \x20 br i1 %here, label %fresh, label %slow\n\
+                 fresh:\n\
+                 \x20 %four = shl i64 %each, 2\n\
+                 \x20 %bytes = add i64 %four, 47\n\
+                 \x20 %class = lshr i64 %bytes, 4\n\
+                 \x20 %blk = call ptr {alloc}(i64 %class)\n\
+                 \x20 %sh = lshr i64 %sz, 63\n\
+                 \x20 %at = shl i64 %sh, 59\n\
+                 \x20 %one = or i64 %at, 1\n\
+                 \x20 store i64 %one, ptr %blk, align 8, !tbaa !{count}\n\
+                 \x20 %bi = getelementptr i8, ptr %blk, i64 8\n\
+                 \x20 store ptr %inf, ptr %bi, align 8\n\
+                 \x20 %bl = getelementptr i8, ptr %blk, i64 16\n\
+                 \x20 store i64 0, ptr %bl, align 8, !tbaa !{len}\n\
+                 \x20 %br = getelementptr i8, ptr %blk, i64 24\n\
+                 \x20 store i64 4, ptr %br, align 8, !tbaa !{room}\n\
+                 \x20 store ptr %blk, ptr %own, align 8\n\
+                 \x20 ret void\n\
+                 slow:\n\
+                 \x20 call void @\"dovy_rt_list_reserve\"(ptr %own, ptr %size, ptr %extra, ptr %retain, ptr %info)\n\
+                 \x20 ret void\n\
+                 }}"
+            ),
+        );
+        name
+    }
+
     /// The inline fast path of `ListReserve`, defined in the module on
     /// first use: a list held only by its variable, with room for `extra`
     /// more elements, needs nothing, which is what nearly every `add` in a
@@ -1270,6 +1343,7 @@ impl<'p> Module<'p> {
         let name = "@\"dovy.list.reserve\"";
         let ListTags { slot, count, len, room, .. } = self.list_tags;
         self.declare("@llvm.assume", "declare void @llvm.assume(i1 noundef)".to_string());
+        let grow = self.growing();
         // STRONG | WEAK | IMMORTAL | BUFFERED of the runtime's count word.
         let mask: i64 = -4035225266123964417;
         self.declare(
@@ -1300,7 +1374,7 @@ impl<'p> Module<'p> {
                  \x20 ret void\n\
                  slow:\n\
                  \x20 store ptr %old, ptr %own, align 8\n\
-                 \x20 call void @\"dovy_rt_list_reserve\"(ptr %own, ptr %size, ptr %extra, ptr %retain, ptr %info)\n\
+                 \x20 call void {grow}(ptr %own, ptr %size, ptr %extra, ptr %retain, ptr %info)\n\
                  \x20 %new = load ptr, ptr %own, align 8\n\
                  \x20 %there = icmp ne ptr %new, null\n\
                  \x20 %asked = ptrtoint ptr %extra to i64\n\
@@ -1758,9 +1832,18 @@ fn llvm_triple(triple: &Triple) -> String {
     if matches!(triple.architecture, target_lexicon::Architecture::Riscv32(_)) {
         return "riscv32-unknown-none-elf".into();
     }
+    // clang refuses `ios-sim`, and takes iOS without a version for iOS 7: the
+    // oldest release Dovy links for is part of the triple (`clang_triple`).
+    let text = triple.to_string();
+    if text.ends_with("apple-ios-sim") {
+        return "arm64-apple-ios16.0-simulator".into();
+    }
+    if text.ends_with("apple-ios") {
+        return "arm64-apple-ios16.0".into();
+    }
     // target-lexicon and LLVM spell triples alike (LLVM takes `aarch64`
     // for Apple's `arm64` too).
-    triple.to_string()
+    text
 }
 
 // --------------------------------------------------------------- functions

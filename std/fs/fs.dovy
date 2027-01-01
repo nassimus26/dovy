@@ -30,10 +30,10 @@ pub value IoError(pub kind: IoErrorKind, pub path: String, pub code: Int = 0) : 
             IoErrorKind.InvalidData       -> "not valid UTF-8 text"
             IoErrorKind.Unsupported       -> "not supported on this system"
             IoErrorKind.Other             -> match code {
-                5 -> "input/output error"
-                28 -> "no space left on device"
+                5   -> "input/output error"
+                28  -> "no space left on device"
                 122 -> "disk quota exceeded"
-                _ -> "error $code"
+                _   -> "error $code"
             }
             IoErrorKind.Closed            -> "already closed"
             IoErrorKind.Misaligned        -> "direct I/O needs offsets and counts in multiples of $DIRECT_ALIGNMENT bytes"
@@ -100,7 +100,6 @@ fun failure(status: Int, path: String): IoError {
 }
 
 fun done(op: Int, path: String, other: String = ""): Result<Unit, IoError> = written(fsCall(op, path, other), path)
-
 fun written(r: FsReply, path: String): Result<Unit, IoError> {
     if r.status != 0 {
         return Err(failure(r.status, path))
@@ -482,21 +481,8 @@ pub fun stdout(): File = File(1, "<stdout>", "")
 /// The program's standard error as a file.
 pub fun stderr(): File = File(2, "<stderr>", "")
 
-// Make a create, rename or delete in the directory durable.
-pub fun syncDir(path: String): Result<Unit, IoError> = done(SYNC_DIR, path)
-
 // The whole file as text.
 pub fun readText(path: String): Result<String, IoError> = answer(READ, path, "", path)
-
-// The whole file as bytes.
-pub fun readBytes(path: String): Result<Bytes, IoError> {
-    let data = answer(READ + BINARY, path, "", path)?
-    return Ok(data.bytes())
-}
-
-// Replace the file's contents with `bytes`, creating it if needed.
-pub fun writeBytes(path: String, bytes: Bytes): Result<Unit, IoError> =
-    written(fsWrite(WRITE, path, bytes), path)
 
 // The file's lines, without their line endings.
 pub fun readLines(path: String): Result<List<String>, IoError> {
@@ -510,6 +496,19 @@ pub fun readLines(path: String): Result<List<String>, IoError> {
     }
     return Ok(lines)
 }
+
+// The whole file as bytes.
+pub fun readBytes(path: String): Result<Bytes, IoError> {
+    let data = answer(READ + BINARY, path, "", path)?
+    return Ok(data.bytes())
+}
+
+// Replace the file's contents with `bytes`, creating it if needed.
+pub fun writeBytes(path: String, bytes: Bytes): Result<Unit, IoError> =
+    written(fsWrite(WRITE, path, bytes), path)
+
+// Make a create, rename or delete in the directory durable.
+pub fun syncDir(path: String): Result<Unit, IoError> = done(SYNC_DIR, path)
 
 // Replace the file's contents with `text`, creating it if needed.
 pub fun writeText(path: String, text: String): Result<Unit, IoError> = done(WRITE, path, text)

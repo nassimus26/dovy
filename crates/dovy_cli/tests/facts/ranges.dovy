@@ -1,0 +1,87 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What an operation on two values that are no constants gives, by the least
+// and the greatest each can be (32.9, 12), and the condition of a field, an
+// element or a call in the middle of a sum (32.5).
+
+type Side = Int where it in 0..65535
+
+type Offset = Int where it in -100..100
+
+type Way = Int where it in 1..8
+
+type Three = List<Int> where it.count == 3
+
+const PARTS: Three = [1, 2, 3]
+
+class Image(let width: Side, let height: Side, internal var shift: Offset = 0) {
+    internal fun place(x: Side, y: Side): Int = (y * width + x) * 4
+
+    internal fun total(): Int {
+        var n = 0
+        for y in 0..<height {
+            for x in 0..<width {
+                n = n.wrappingAdd((y * width + x) * 4)
+            }
+        }
+        return n
+    }
+
+    // A `var` field is no place, and has its condition each time.
+    internal fun moved(): Int = shift * 3 - 7
+}
+
+internal fun blended(a: u8, b: u8, alpha: u8): u8 {
+    let by = Int(alpha)
+    let mixed = Int(a) * by + Int(b) * (255 - by)
+    return u8((mixed + 127) / 255)
+}
+
+internal fun signs(a: Offset, b: Offset): (Int, u8) {
+    let p = a * b
+    return (p + 10000, u8(p + 10000))
+}
+
+internal fun turned(xs: List<Int>, i: Side): Int {
+    if xs.isEmpty {
+        return 0
+    }
+    return xs[i % xs.count] + xs[(i + 1) % xs.count]
+}
+
+internal fun shared(n: Side, by: Way): Side = n / by
+
+internal fun left(n: Offset, by: Way): Offset = n % by
+
+internal fun masked(n: Int): u8 = u8(n & 255)
+
+internal fun packed(b: List<u8>): Int = Int(b[0]) << 24 | Int(b[1]) << 16
+
+internal fun high(n: u32): u8 = u8(n >> 24)
+
+internal fun summed(sides: List<Side>): Int = if sides.count < 2 then 0 else sides[0] * sides[1] + 1
+
+internal fun last(): Int = PARTS[2]
+
+// Each of these can fail.
+internal fun open(a: Int, b: Int): Int = a * b
+
+internal fun byZero(a: Side, b: Side): Int = a / b
+
+internal fun negative(n: Int, by: Way): u8 = u8(n % by)
+
+internal fun cut(n: Int): u8 = u8(n >> 4)
+
+internal fun grown(a: Side, b: u64): u64 = u64(a) * b
+
+internal fun past(xs: Three, i: Side, by: Way): Int = xs[i % by]
+
+fun main() {
+    let img = Image(4, 3)
+    img.shift = -100
+    print("${img.place(1, 2)} ${img.total()} ${img.moved()} ${blended(255, 0, 128)}")
+    print("${signs(-100, 100)} ${turned([5, 6, 7], 5)} ${shared(9, 2)} ${left(-9, 4)} ${masked(-1)}")
+    print("${packed([1, 2])} ${high(4278190080)} ${summed([3, 4])} ${last()} ${open(2, 3)} ${byZero(7, 2)}")
+    print("${negative(9, 4)} ${cut(255)} ${grown(2, 3)} ${past([1, 2, 3], 9, 8)}")
+}

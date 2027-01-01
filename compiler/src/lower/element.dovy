@@ -322,10 +322,14 @@ extend FnLower {
             stageVals.add(if l.managed(t) then pin(v, t) else snapshot(v))
             stageExprs.add(a)
         }
+        // The list of the rows needs no test where its field alone has it.
+        let alone = self.fieldAlone(rowsOf(c.read))
         var slot = place(rowsOf(c.read)) ?? fail("lowering: a list takes space")
         for (i, read) in reads.indexed() {
             let lt = ty(self.listGet(read))
-            self.reserve(Operand.Addr(slot), lt, 0)
+            if i > 0 or not alone {
+                self.reserve(Operand.Addr(slot), lt, 0)
+            }
             let element = l.listElem(lt) ?? fail("lowering: a list")
             slot = self.elemPlace(Operand.Copy(slot), places[i], element) ?? fail("lowering: an element takes space")
         }

@@ -1,0 +1,73 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An index of an `Array<T, N>` is proved by the length its type says (32.3),
+// and is then read and written where the array is, with no check (32.10).
+
+type Cell = Int where it in 0..7
+
+value Point(x: Int, y: Int, name: String = "")
+
+class Board {
+    internal var cells: Array<Int, 8> = Array.filled(0)
+    internal var named: Array<Point, 4> = Array.filled(Point(0, 0))
+
+    internal fun put(at: Cell, n: Int): Int {
+        cells[at] = n
+        cells[7 - at] += 1
+        return cells[at] + cells[7 - at]
+    }
+
+    internal fun rename(at: Cell, name: String) {
+        named[at % 4].name = name
+        named[(at + 1) % 4] = Point(at, 1, "after " + named[at % 4].name)
+    }
+}
+
+class Shelf(internal let board: Board) {}
+
+// Nothing here can fail (34.6).
+@NoFail
+internal fun sum(xs: Array<Int, 5>): Int {
+    var n = 0
+    for i in 0..<5 {
+        n = n.wrappingAdd(xs[i])
+    }
+    return n
+}
+
+@NoFail
+internal fun turned(xs: Array<Int, 3>, by: Cell): Array<Int, 3> {
+    var out = xs
+    for i in 0..<3 {
+        out[(i + by) % 3] = xs[i]
+    }
+    return out
+}
+
+// What the index is computed with changes the array.
+internal fun shifted(b: Board): Int {
+    fun next(): Int {
+        b.cells = Array.filled(9)
+        return 2
+    }
+    return b.cells[next() & 7]
+}
+
+// Each of these can fail.
+internal fun open(xs: Array<Int, 5>, i: Int): Int = xs[i]
+
+internal fun past(xs: Array<Int, 5>, i: Cell): Int = xs[i]
+
+fun main() {
+    let b = Board()
+    print("${b.put(2, 40)} ${b.put(5, 1)} ${b.cells}")
+    b.rename(3, "ab" + "c")
+    b.rename(0, "d" + "e")
+    print(b.named)
+    let shelf = Shelf(b)
+    let at: Cell = 6
+    shelf.board.cells[at] = 77
+    print("${shelf.board.cells[at]} ${sum([1, 2, 3, 4, 5])} ${turned([1, 2, 3], 4)} ${shifted(b)}")
+    print("${open([1, 2, 3, 4, 5], 4)} ${past([1, 2, 3, 4, 5], 1)}")
+}

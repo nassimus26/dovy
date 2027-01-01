@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A list in a field is its field's alone as long as nothing in the
 // program shares it: writes to it then test nothing. Each type here
 // shares its list in one way, and what was shared must stay as it was.

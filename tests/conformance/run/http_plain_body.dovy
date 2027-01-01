@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Requests with a body on one kept connection (chapter 17.2): whole, in
+// pieces, several at once, with a length said twice or that is no number;
+// and header names and values with one odd byte at each place.
+
+import http.{Response, Router, Server}
+import net.{TcpStream}
+
+fun ask(port: Int, pieces: List<String>): String {
+    let c = TcpStream.connect("127.0.0.1", port).ok() ?? return "no connection"
+    for p in pieces {
+        _ = c.writeText(p)
+        if pieces.count > 1 {
+            sleep(5ms)
+        }
+    }
+    _ = c.shutdownWrite()
+    let got = timeout(5s) { c.readText().ok() ?? "lost" } ?? "timed out"
+    c.close()
+    // The first line and the body of each answer.
+    return got.split("HTTP/1.1 ").filter { a -> a != "" }.map { a ->
+        "${a.split("\r\n")[0]}: ${a.split("\r\n\r\n").last ?? ""}"
+    }.join(" | ")
+}
+
+fun post(length: String, body: String, more: String = ""): String =
+    "POST /say HTTP/1.1\r\nHost: x\r\nContent-Length: $length\r\n$more\r\n$body"
+
+fun main() {
+    let app = Router()
+        .post("/say") { r -> Response.text("[${r.body.decodeUtf8() ?? "?"}]") }
+        .get("/x") { r -> Response.text("<${r.header("X-Value") ?? "none"}>") }
+    let server =
+        Server(host = "127.0.0.1", port = 0, workers = 4, maxBody = 1000).bind().ok() ?? return
+    let running = async { server.serve(app) }
+    let port = server.port
+    print(ask(port, [post("5", "hello")]))
+    print(
+        ask(
+            port,
+            [
+                post("5", "hello") + post("0", "") + post(
+                    "3",
+                    "abc",
+                    "Connection: Keep-Alive\r\n",
+                ) + "GET /x HTTP/1.1\r\nHost: x\r\n\r\n",
+            ],
+        ),
+    )
+    print(
+        ask(
+            port,
+            [
+                "POST /say HTTP/1.1\r\nHost: x\r\ncontent-LENGTH:  11 \r\n\r",
+                "\nhel",
+                "lo wo",
+                "rldGET /x HTTP/1.1\r\nHost: x\r\nX-Value:  a b \r\n\r\n",
+            ],
+        ),
+    )
+    print(ask(port, [post("5", "hello", "Content-Length: 5\r\n") + post("2", "ok")]))
+    print(ask(port, [post("5", "hello", "Content-Length: 6\r\n")]))
+    print(ask(port, [post("+5", "hello")]))
+    print(ask(port, [post("", "hello")]))
+    print(ask(port, [post("1001", "y".repeat(1001))]))
+    print(ask(port, [post("9", "short")]))
+    print(ask(port, [post("5", "hello", "Connection: close\r\n") + post("2", "no")]))
+    // One odd byte at each place of a value and of a name.
+    var taken = 0
+    var refused = 0
+    for odd in ["\u{1}", "\u{1f}", "\u{7f}", "é", "~", " "] {
+        for at in 0..<19 {
+            let value = "a".repeat(at) + odd + "b".repeat(18 - at)
+            let got = ask(port, ["GET /x HTTP/1.1\r\nHost: x\r\nX-Value: $value\r\n\r\n"])
+            if got == "200 OK: <${value.trim()}>" { taken += 1 } else if got.startsWith("400") { refused += 1 } else { print(got) }
+        }
+    }
+    print("values: $taken taken, $refused refused")
+    taken = 0
+    refused = 0
+    for odd in ["(", "\"", "é", " ", "{", "~", "|"] {
+        for at in 0..<11 {
+            let name = "a".repeat(at) + odd + "b".repeat(10 - at)
+            let got = ask(port, ["GET /x HTTP/1.1\r\nHost: x\r\n$name: 1\r\n\r\n"])
+            if got.startsWith("200") { taken += 1 } else if got.startsWith("400") { refused += 1 } else { print(got) }
+        }
+    }
+    print("names: $taken taken, $refused refused")
+    server.close()
+    running.cancel()
+}

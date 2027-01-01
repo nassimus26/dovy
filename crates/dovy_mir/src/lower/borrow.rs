@@ -179,7 +179,7 @@ impl Lower<'_> {
 
     /// The topmost class of the line of `adt`: a field has the same index
     /// in all of them.
-    fn top_of(&self, mut adt: hir::AdtId) -> hir::AdtId {
+    pub(super) fn top_of(&self, mut adt: hir::AdtId) -> hir::AdtId {
         while let Some((up, _)) = self.hir.adt(adt).parent.and_then(|p| self.tys.adt_of(p)) {
             adt = up;
         }
@@ -367,7 +367,7 @@ impl Lower<'_> {
     /// the program that implements the trait. `None` when some are not
     /// known here: a generic type's, those of a trait the compiler itself
     /// implements for types, and what other cells of a live session have.
-    fn implementers(&mut self, member: hir::FuncId, targs: &[Ty]) -> Option<Vec<(hir::FuncId, Vec<Ty>)>> {
+    pub(super) fn implementers(&mut self, member: hir::FuncId, targs: &[Ty]) -> Option<Vec<(hir::FuncId, Vec<Ty>)>> {
         let hir = self.hir;
         let def = hir.func(member);
         let hir::FuncKind::Trait { trait_, .. } = def.kind else { return None };

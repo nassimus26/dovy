@@ -15,7 +15,7 @@ pub value Dropped(pub files: List<String> = [], pub text: String = "") {}
 
 extend Window {
     // The element at (x, y) or around it that takes drops, or 0.
-    internal fun dropTargetAt(x: f32, y: f32): u32 {
+    internal fun dropTargetAt(x: f32, y: f32): Element {
         if dropCallbacks.isEmpty or x < 0 or y < 0 {
             return 0
         }
@@ -24,7 +24,7 @@ extend Window {
             if dropCallbacks.containsKey(c) and isEnabled(c) and reachable(c) {
                 return c
             }
-            c = arena.parent[Int(c)]
+            c = arena.parent(c)
         }
         return 0
     }
@@ -34,7 +34,7 @@ extend Window {
         let over = self.dropTargetAt(x, y)
         if over != dropOver {
             dropOver = over
-            repaints += 1
+            needsPaint()
         }
     }
 
@@ -43,7 +43,7 @@ extend Window {
         let at = self.dropTargetAt(x, y)
         if dropOver != 0 {
             dropOver = 0
-            repaints += 1
+            needsPaint()
         }
         if at != 0 {
             let f = dropCallbacks[at] ?? return
@@ -64,7 +64,7 @@ extend Window {
                 dragFrom = (x, y)
                 return
             }
-            c = arena.parent[Int(c)]
+            c = arena.parent(c)
         }
     }
 
@@ -85,7 +85,7 @@ extend Window {
             return false
         }
         dragPress = 0
-        if arena.kind[Int(e)] == 0 {
+        if arena.kind(e) == 0 {
             return false
         }
         let give = dragCallbacks[e] ?? return false
@@ -123,7 +123,7 @@ extend Window {
 
     // The outline of the element a drag is over.
     internal fun paintDropTarget(ops: inout List<Op>) {
-        if dropOver == 0 or arena.kind[Int(dropOver)] == 0 {
+        if dropOver == 0 or arena.kind(dropOver) == 0 {
             return
         }
         let b = boundsOf(dropOver)

@@ -964,57 +964,80 @@ fn on_cuda(
     device: &str,
     blas: bool,
 ) -> Option<(String, String)> {
-    if !cfg!(target_os = "linux") || !have("clang", "--version") {
+    on_cuda_with(dir, exe, emit, kernels, device, blas, &[])
+}
+
+/// `on_cuda` with the variables `set`: `DOVY_STANDIN_GPUS` is how many GPUs the machine has.
+fn on_cuda_with(
+    dir: &Path,
+    exe: &Path,
+    emit: &Path,
+    kernels: &[String],
+    device: &str,
+    blas: bool,
+    set: &[(&str, &str)],
+) -> Option<(String, String)> {
+    if cfg!(windows) || !have("clang", "--version") {
         skip("clang", "no clang for the stand-in CUDA");
         return None;
     }
-    // Each kernel's signature, from its IR, as C.
-    let mut declared = String::new();
+    // Each kernel called from its arguments packed, in LLVM's IR, as the kernels are: C has no way
+    // to say on every processor how an argument by value is passed there.
+    let mut called = String::new();
     let (mut calls, mut sizes, mut syncs) = (String::new(), String::new(), String::new());
     for k in kernels {
         let ir = std::fs::read_to_string(emit.join(format!("{k}.host.ll"))).unwrap();
         let line = ir.lines().find(|l| l.starts_with(&format!("define void @\"{k}\"("))).expect("the kernel's entry");
         let params = &line[line.find('(').unwrap() + 1..line.rfind(')').unwrap()];
-        let types: Vec<String> = params
-            .split(", ")
-            .map(|p| match p.split(' ').next().unwrap() {
-                "ptr" if p.contains("byval([") => {
-                    let n: usize = p[p.find('[').unwrap() + 1..p.find(" x i8").unwrap()].parse().unwrap();
-                    // One of two words or fewer would go in registers.
-                    assert!(n > 16 && n.is_multiple_of(8), "{k}: {p}");
-                    format!("struct {{ long x[{}]; }}", n / 8)
+        let (mut types, mut loads, mut passed, mut sized) = (Vec::new(), String::new(), Vec::new(), String::new());
+        for (i, p) in params.split(", ").enumerate() {
+            // The type and its attributes, without the name.
+            let ty = p.rsplit_once(" %").expect("a named parameter").0;
+            let size = match ty.split(' ').next().unwrap() {
+                "ptr" if ty.contains("byval([") => {
+                    let n: usize = ty[ty.find('[').unwrap() + 1..ty.find(" x i8").unwrap()].parse().unwrap();
+                    assert!(n.is_multiple_of(8), "{k}: {p}");
+                    n
                 }
-                "ptr" => "void *".into(),
-                "i64" => "long".into(),
-                "i32" => "int".into(),
-                "float" => "float".into(),
-                "double" => "double".into(),
+                "ptr" | "i64" | "double" => 8,
+                "i32" | "float" => 4,
                 other => panic!("{k}: a parameter of type {other}"),
-            })
-            .collect();
-        for (i, t) in types.iter().enumerate() {
-            declared += &format!("typedef {t} {k}_{i};\n");
+            };
+            loads += &format!("  %s{i} = getelementptr ptr, ptr %a, i64 {i}\n  %p{i} = load ptr, ptr %s{i}\n");
+            if ty.contains("byval([") {
+                passed.push(format!("{ty} %p{i}"));
+            } else {
+                loads += &format!("  %v{i} = load {}, ptr %p{i}\n", ty.split(' ').next().unwrap());
+                passed.push(format!("{ty} %v{i}"));
+            }
+            types.push(ty);
+            sized += &format!("out[{i}] = {size}; ");
         }
-        let names: Vec<String> = (0..types.len()).map(|i| format!("{k}_{i}")).collect();
-        let passed: Vec<String> = (0..types.len()).map(|i| format!("*({k}_{i} *)a[{i}]")).collect();
-        let sized: Vec<String> = (0..types.len()).map(|i| format!("out[{i}] = sizeof({k}_{i});")).collect();
-        declared += &format!("void {k}({});\n", names.join(", "));
-        calls += &format!("    if (!strcmp(name, \"{k}\")) {{ {k}({}); return 1; }}\n", passed.join(", "));
-        sizes += &format!("    if (!strcmp(name, \"{k}\")) {{ {} return {}; }}\n", sized.join(" "), types.len());
+        called += &format!(
+            "declare void @\"{k}\"({})\ndefine void @\"call_{k}\"(ptr %a) {{\n{loads}  call void @\"{k}\"({})\n  ret void\n}}\n",
+            types.join(", "),
+            passed.join(", ")
+        );
+        calls += &format!("    if (!strcmp(name, \"{k}\")) {{ void call_{k}(void **); call_{k}(a); return 1; }}\n");
+        sizes += &format!("    if (!strcmp(name, \"{k}\")) {{ {sized}return {}; }}\n", types.len());
         if ir.contains("call void @dovy_barrier") {
             syncs += &format!("    if (!strcmp(name, \"{k}\")) return 1;\n");
         }
     }
     let header = format!(
-        "{declared}static int dispatch(const char *name, void **a) {{\n{calls}    return 0;\n}}\n\
+        "static int dispatch(const char *name, void **a) {{\n{calls}    return 0;\n}}\n\
          static int sizes(const char *name, size_t *out) {{\n{sizes}    return -1;\n}}\n\
          static int syncs(const char *name) {{\n{syncs}    return 0;\n}}\n"
     );
     std::fs::write(dir.join("dispatch.h"), header).unwrap();
+    std::fs::write(dir.join("calls.ll"), called).unwrap();
     let mut c = Command::new("clang");
-    c.args(["-O1", "-shared", "-fPIC", "-Wno-override-module", "-I"])
-        .arg(dir)
-        .arg(root().join("tests/gpu/cuda/standin.c"));
+    c.args(["-O1", "-shared", "-fPIC", "-Wno-override-module", "-I"]).arg(dir);
+    if cfg!(target_os = "macos") {
+        // For `makecontext`.
+        c.args(["-D_XOPEN_SOURCE=700", "-D_DARWIN_C_SOURCE", "-Wno-deprecated-declarations"]);
+    }
+    c.arg(root().join("tests/gpu/cuda/standin.c")).arg(dir.join("calls.ll"));
     for k in kernels {
         c.arg(emit.join(format!("{k}.host.ll")));
     }
@@ -1024,11 +1047,12 @@ fn on_cuda(
     let library = if blas { dir.join("libcuda.so.1") } else { dir.join("none.so") };
     let run = Command::new(exe)
         .env("DOVY_TEST_DEVICE", device)
-        .env("LD_LIBRARY_PATH", dir)
+        .env("DOVY_CUDA_LIBRARY", dir.join("libcuda.so.1"))
         .env("DOVY_HIP_LIBRARY", dir.join("libcuda.so.1"))
         .env("DOVY_CUBLAS_LIBRARY", &library)
         .env("DOVY_ROCBLAS_LIBRARY", &library)
         .env("DOVY_CUDA_LOG", "1")
+        .envs(set.iter().copied())
         .output()
         .expect("the program runs");
     assert!(run.status.success(), "{}{}", text(&run.stdout), text(&run.stderr));
@@ -1119,6 +1143,126 @@ fn a_tapes_operations_compute_the_same_on_every_device() {
 #[test]
 fn trainings_at_once_keep_apart_on_every_device() {
     runs_on_every_device("gpu_two_devices");
+}
+
+/// `dovy test --device` runs the tests once on each device named, which is the one `Device.best()`
+/// opens; one the machine does not have is said to be skipped, and a run on none fails.
+#[test]
+fn tests_run_once_on_each_device_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| {
+        let at = dir.path().join(name);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    };
+    write("dovy.toml", "[package]\nname = \"devices\"\nversion = \"0.1.0\"\n");
+    write(
+        "src/main.dovy",
+        "import gpu.{Device}\nimport gpu.tensor.{to}\nimport tensor.{Tensor, tensor}\n\n\
+         fun main() {}\n\n\
+         test \"a sum on the device\" {\n    let on = Device.best().orFail(\"a device\")\n    \
+         print(\"tested on ${on.backend}\")\n    let x: Tensor<f32> = tensor([1.0, 2.0], [2])\n    \
+         assert (x.to(on) + x.to(on)).toList() == [2.0, 4.0], \"wrong on ${on.backend}\"\n    \
+         assert on.backend.show() == \"Cpu\", \"on ${on.backend}\"\n}\n",
+    );
+    let run = |devices: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_dovy"));
+        c.args(["test", "--device", devices]).current_dir(dir.path()).env("NO_COLOR", "1");
+        c.env_remove("DOVY_HIP_LIBRARY").env_remove("DOVY_METAL_LIBRARY");
+        let o = c.output().unwrap();
+        (o.status.success(), text(&o.stdout) + &text(&o.stderr))
+    };
+    let (ok, said) = run("cpu,rocm");
+    if !Path::new("/opt/rocm").exists() {
+        assert!(ok, "{said}");
+        assert!(said.contains("skipped on rocm: libamdhip64"), "{said}");
+        let (ok, said) = run("rocm");
+        assert!(!ok && said.contains("no test ran"), "{said}");
+    }
+    assert!(said.contains("on cpu:") && said.contains("1 passed, 0 failed"), "{said}");
+    let (ok, said) = run("cpu,metal");
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        // The test wants the CPU: it runs, and fails, on the other.
+        assert!(!ok && said.contains("1 passed, 0 failed") && said.contains("on Metal"), "{said}");
+    } else {
+        assert!(ok && said.contains("skipped on metal: it needs a Mac"), "{said}");
+    }
+    let (ok, said) = run("gpu");
+    assert!(!ok && said.contains("`--device` takes"), "{said}");
+}
+
+/// `Device.load` takes the files a vendor's tools make and launches their kernels by name.
+#[test]
+fn kernels_of_a_vendor_file_are_launched_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let emit = dir.path().join("kernels");
+    let exe = built(dir.path(), "tests/gpu/modules/modules.dovy", Some(&emit));
+    let want = |files: usize| {
+        "[12.5, 25, 37.5, 50]\nno such kernel: true, no blocks: true\n".repeat(files)
+            + &["none.metal", "none.ptx", "none.hsaco", "none.txt", "none"]
+                .map(|f| format!("{f} refused: true\n"))
+                .concat()
+    };
+    let source = root().join("tests/gpu/modules/axpy.metal");
+    let mut files = vec![source.to_str().unwrap().to_string()];
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        let library = dir.path().join("axpy.metallib");
+        let made = Command::new("xcrun").args(["metal", "-o"]).arg(&library).arg(&source).output();
+        if made.is_ok_and(|o| o.status.success()) {
+            files.push(library.to_str().unwrap().to_string());
+        } else {
+            skip("metallib", "no Metal compiler for a .metallib");
+        }
+    }
+    if let Some((got, _)) = on_metal_with(dir.path(), &exe, false, &[("DOVY_TEST_MODULES", &files.join(":"))]) {
+        assert_eq!(got, want(files.len()), "on Metal, {files:?}");
+    }
+    for (device, file) in [("cuda", "axpy.ptx"), ("rocm", "axpy.gfx90a.hsaco")] {
+        let file = emit.join(file);
+        if !std::fs::metadata(&file).is_ok_and(|m| m.len() > 0) {
+            // The backend whose LLVM target is missing, as the other checks name it: `clang`
+            // is the compiler of the stand-ins, which a machine has without these targets.
+            skip(if device == "cuda" { "ptx" } else { "amdgpu" }, "no LLVM target for the stand-in");
+            continue;
+        }
+        let set = [("DOVY_TEST_MODULES", file.to_str().unwrap())];
+        let kernels = ["axpy".to_string()];
+        let Some((got, _)) = on_cuda_with(dir.path(), &exe, &emit, &kernels, device, false, &set) else { return };
+        assert_eq!(got, want(1), "on {device}");
+    }
+}
+
+/// Replicas of one model on several devices hold the same parameters and take one device's steps; on
+/// a machine with two GPUs and with three, whose memories are apart, their gradients go from one to
+/// the other, or through the program where the driver cannot.
+#[test]
+fn replicas_on_several_devices_train_as_one() {
+    runs_on_every_device("ml_device_replicas");
+    let dir = tempfile::tempdir().unwrap();
+    let emit = dir.path().join("kernels");
+    let exe = built(dir.path(), "tests/conformance/run/ml_device_replicas.dovy", Some(&emit));
+    let want = std::fs::read_to_string(root().join("tests/conformance/run/ml_device_replicas.out")).unwrap();
+    let mut kernels: Vec<String> = Vec::new();
+    for file in std::fs::read_dir(&emit).unwrap() {
+        let file = file.unwrap().file_name().into_string().unwrap();
+        kernels.extend(file.strip_suffix(".host.ll").map(str::to_string));
+    }
+    // Without LLVM's targets the kernels have no code for the stand-in to take.
+    let has = |file: String| std::fs::metadata(emit.join(file)).is_ok_and(|m| m.len() > 0);
+    for (device, there) in
+        [("cuda", has(format!("{}.ptx", kernels[0]))), ("rocm", has(format!("{}.gfx90a.hsaco", kernels[0])))]
+    {
+        for set in [&[("DOVY_STANDIN_GPUS", "2")][..], &[("DOVY_STANDIN_GPUS", "3"), ("DOVY_STANDIN_NO_PEER", "1")]] {
+            if !there {
+                skip(if device == "cuda" { "ptx" } else { "amdgpu" }, "no LLVM target for the stand-in");
+                continue;
+            }
+            let Some((got, log)) = on_cuda_with(dir.path(), &exe, &emit, &kernels, device, false, set) else { return };
+            assert_eq!(got, want, "on {device} with {set:?}");
+            assert!(!log.contains("with memory of GPU"), "{device}, {set:?}:\n{log}");
+            assert_eq!(log.contains("bytes from GPU 1 to GPU 0"), set.len() == 1, "{device}, {set:?}:\n{log}");
+        }
+    }
 }
 
 #[test]

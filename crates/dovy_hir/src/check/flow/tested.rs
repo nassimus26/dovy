@@ -16,7 +16,7 @@ use super::near::{self, Near};
 use super::parts::question;
 use super::{BodyCk, Flow, Key, Linear, Place, Stamps, State, Test, Unnamed, inferred, is_temp, stated};
 use crate::check::opaque::{is_opaque, shown_text};
-use crate::check::prove::{BY_TYPE, Exact, Form, Ineq};
+use crate::check::prove::{BY_TYPE, Exact, Fact, Form, Ineq};
 use crate::contracts::Asks;
 use crate::facts_report;
 use crate::tested::{Kind, Tested, Verdict};
@@ -57,6 +57,8 @@ pub(super) struct Tests {
     pub matters: Vec<bool>,
     /// Where a `let` was given a value written in the source.
     written: HashSet<u32>,
+    /// The places of what was computed from such values: `price * count`.
+    computed: HashSet<usize>,
 }
 
 /// What was found of the tests read since some point.
@@ -76,6 +78,24 @@ pub(super) struct Answers {
 }
 
 impl Answers {
+    /// Whether a test has one answer.
+    pub fn any(&self) -> bool {
+        self.found.iter().any(|t| t.verdict != Verdict::Open)
+    }
+
+    /// Of the answers told, keeps those that `other` gives too, a reading
+    /// in which no `const` has a value. What this build proved is still
+    /// settled.
+    pub fn keep(&mut self, other: &Answers) {
+        for t in self.found.iter_mut().filter(|t| t.verdict != Verdict::Open) {
+            let mut same = other.found.iter().filter(|o| o.range == t.range);
+            *t = match same.next() {
+                Some(first) if first.verdict == t.verdict && same.all(|o| o.verdict == t.verdict) => first.clone(),
+                _ => Tested { verdict: Verdict::Open, facts: Vec::new(), written: false, ..t.clone() },
+            };
+        }
+    }
+
     /// Adds the answers of a second reading of the same body.
     pub fn join(&mut self, other: Answers) {
         for t in self.found.iter_mut().filter(|t| t.verdict == Verdict::Open) {
@@ -288,15 +308,28 @@ impl Flow<'_, '_> {
             let known = if yes.proved && exact { Some((Verdict::Always, yes, f)) } else { None };
             if let Some((v, proof, goal)) = known.or_else(|| no.proved.then_some((Verdict::Never, no, &not))) {
                 verdict = v;
-                let used = proof.used.iter().map(|&n| self.st.facts.list[n].at).filter(|&at| at != BY_TYPE);
-                written = used.into_iter().any(|at| self.tests.written.contains(&at));
+                written = proof.used.iter().any(|&n| self.is_from_written(&self.st.facts.list[n]));
                 facts = self.as_written(self.reasons(Some(goal)).1);
                 leave_nameless(&mut facts);
             }
         }
         self.st = here;
-        self.tests.found.push(Tested { range, kind, verdict, facts, written });
+        // Another build may give a constant another value.
+        let told = if verdict != Verdict::Open && self.names_const(range) {
+            Tested::open(range)
+        } else {
+            Tested { range, kind, verdict, facts, written }
+        };
+        self.tests.found.push(told);
         verdict
+    }
+
+    /// Whether the code at `range` names a `const`.
+    fn names_const(&self, range: TextRange) -> bool {
+        self.ck.body.exprs.iter().any(|x| {
+            matches!(x.kind, ExprKind::Call { func, .. } if inferred::is_const(self.ck.cx, func))
+                && range.contains_range(x.span.range)
+        })
     }
 
     /// `facts` without a `byteCount` that the program did not write: a
@@ -367,9 +400,15 @@ impl Flow<'_, '_> {
     pub(super) fn may_be_number(&self, e: ExprId) -> bool {
         match self.ck.kind(e) {
             ExprKind::Block { stmts, .. } => stmts.is_empty(),
-            ExprKind::Call { func, .. } => stated::is_bound(self.ck, *func) || inferred::infers(self.ck.cx, *func),
-            // One that gives a whole number is a place of its own.
-            ExprKind::If { els: Some(_), .. } => matches!(self.ck.body.exprs[e.0 as usize].ty, Ty::Int(_)),
+            // How many a list or a map holds is a number of its own,
+            // whatever it is the count of.
+            ExprKind::Call { func, receiver, args, .. } => {
+                stated::is_bound(self.ck, *func)
+                    || inferred::infers(self.ck.cx, *func)
+                    || (args.is_empty()
+                        && receiver.is_some_and(|r| self.is_counted(self.ck.ty(r)))
+                        && self.member(*func) == "count")
+            }
             ExprKind::Lit(_)
             | ExprKind::Unary(..)
             | ExprKind::Binary(..)
@@ -582,6 +621,40 @@ impl Flow<'_, '_> {
                 self.forget(l);
             }
             self.holds(l, value);
+        }
+    }
+
+    /// Whether `f` says what a value written in the source is, or what one
+    /// computed from such values lies between.
+    fn is_from_written(&self, f: &Fact) -> bool {
+        if f.at == BY_TYPE {
+            f.form.places().iter().any(|p| self.tests.computed.contains(p))
+        } else {
+            self.tests.written.contains(&f.at)
+        }
+    }
+
+    /// `v` was computed from `from`: what a test says of it rests on the
+    /// values written in the source that these are known by, if any is.
+    pub(super) fn computes(&mut self, v: &Linear, from: [Option<&Linear>; 2]) {
+        if !self.tests.wanted || (self.tests.written.is_empty() && self.tests.computed.is_empty()) {
+            return;
+        }
+        let mut of: Vec<usize> = from.into_iter().flatten().flat_map(|l| l.terms.iter().map(|t| t.0)).collect();
+        let mut next = 0;
+        while let Some(&p) = of.get(next) {
+            next += 1;
+            for f in self.st.facts.list.iter() {
+                let places = f.form.places();
+                if !places.contains(&p) {
+                    continue;
+                }
+                if self.is_from_written(f) {
+                    self.tests.computed.extend(v.terms.iter().map(|t| t.0));
+                    return;
+                }
+                of.extend(places.iter().filter(|q| !of.contains(q)).copied().collect::<Vec<_>>());
+            }
         }
     }
 

@@ -25,7 +25,7 @@ Dovy-Cache keeps the data types of Redis, with the same commands and the same se
 
 ## Pub/sub
 
-`SUBSCRIBE`, `PSUBSCRIBE`, `PUBLISH` and sharded pub/sub (`SSUBSCRIBE`, `SPUBLISH`) work as in Redis. Messages are not stored: a subscriber gets the messages published while it listens. For messages that must be kept, use a stream here, or [Dovy-Stream](../../stream/docs/overview.md).
+`SUBSCRIBE`, `PSUBSCRIBE`, `PUBLISH` and sharded pub/sub (`SSUBSCRIBE`, `SPUBLISH`) work as in Redis. Messages are not stored: a subscriber gets the messages published while it listens. For messages that must be kept, use a stream here, or [Dovy-Broker](../../stream/docs/overview.md).
 
 ## How values are stored
 

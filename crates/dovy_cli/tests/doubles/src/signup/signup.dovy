@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+trait Mailer {
+    fun send(to: String): Result<Unit>
+    fun count(): Int
+    get name: String
+}
+
+class SignupService(mailer: any Mailer) {
+    pub fun register(email: String): Result<Unit> {
+        mailer.send(email)?
+        return Ok(())
+    }
+    pub fun sent(): Int = mailer.count()
+}
+
+
+test "sends a welcome mail" {
+    let mailer = mock<Mailer>()
+    mailer.returns(Mailer.send, Ok(()))
+    let service = SignupService(mailer)
+
+    service.register("ada@example.com")?
+
+    assert mailer.calls(Mailer.send).count == 1
+    assert mailer.calls(Mailer.send)[0].to == "ada@example.com"
+}
+
+test "strict" {
+    let mailer = mock<Mailer>()
+    let service = SignupService(mailer)
+    let r = catchFailure { service.sent() }
+    assert r.ok() == null
+    mailer.returns(Mailer.count, 3)
+    mailer.returns(Mailer.count, 7, where = { true })
+    assert service.sent() == 7
+    mailer.answers(Mailer.send) { call -> if call.to == "x" { Ok(()) } else { fail("no") } }
+    mailer.returns(Mailer.name, "Ada")
+    assert mailer.name == "Ada"
+    assert mailer.calls().count == 3
+    mailer.assertNoOtherCalls()
+}
+
+test "relaxed" {
+    let mailer = mock<Mailer>(relaxed = true)
+    assert SignupService(mailer).sent() == 0
+    mailer.fails(Mailer.count, "boom")
+    let r = catchFailure { mailer.count() }
+    assert r.ok() == null
+    assertCallOrder(mailer.calls(Mailer.count))
+}

@@ -28,6 +28,7 @@ pub mod lower;
 pub mod moved;
 pub mod opt;
 pub mod reach;
+mod taken;
 mod unset;
 pub mod vector;
 pub mod verify;
@@ -137,6 +138,13 @@ pub fn size_class(size: u32) -> u32 {
 /// The offsets in a list's block of its length and of its first element.
 pub const LIST_LEN: u32 = 16;
 pub const LIST_CAP: u32 = 24;
+/// How many elements a list's block has room for, from its start.
+pub const LIST_ROOM: u32 = 24;
+/// The last argument of `RuntimeFn::ReleaseExact` for a list, where a
+/// class's instance gives its size class: the list's block is its holder's
+/// alone when the bits of [`LIST_UNIQUE_MASK`] say one, whatever the bit
+/// that makes its counts atomic, and its memory is freed by its address.
+pub const EXACT_LIST: i64 = 1 << 32;
 /// The bits of a block's count that say whether anything but one strong
 /// reference holds it (strong and weak counts, buffered for the cycle
 /// collector, immortal), as the runtime reads them: masked, a list block
@@ -1240,6 +1248,10 @@ pub enum RuntimeFn {
     /// instance, which is the first `MONITOR` bytes of its fields.
     MonitorEnter,
     MonitorExit,
+    /// `(object)`: the same for a class whose methods are a few instructions
+    /// long and never wait: the lock is never waited for in a queue.
+    ShortEnter,
+    ShortExit,
     /// `(object, key)`: `waitUntil` parking. Fibers waiting on one object
     /// with the same key, when it is not 0, wait on the same condition
     /// (one that reads only the object): the runtime wakes one of them at
@@ -1553,6 +1565,8 @@ impl RuntimeFn {
             RuntimeFn::Sleep => "dovy_rt_sleep",
             RuntimeFn::MonitorEnter => "dovy_rt_monitor_enter",
             RuntimeFn::MonitorExit => "dovy_rt_monitor_exit",
+            RuntimeFn::ShortEnter => "dovy_rt_short_enter",
+            RuntimeFn::ShortExit => "dovy_rt_short_exit",
             RuntimeFn::MonitorWait => "dovy_rt_monitor_wait",
             RuntimeFn::MonitorRewait => "dovy_rt_monitor_rewait",
             RuntimeFn::MonitorEnterPair => "dovy_rt_monitor_enter_pair",
@@ -1708,7 +1722,9 @@ impl RuntimeFn {
             RuntimeFn::CatchLeave | RuntimeFn::Shield => (&[I64], None),
             RuntimeFn::FiberWait | RuntimeFn::FiberJoin => (&[Ptr], None),
             RuntimeFn::Sleep => (&[I64], None),
-            RuntimeFn::MonitorEnter | RuntimeFn::MonitorExit => (&[Ptr], None),
+            RuntimeFn::MonitorEnter | RuntimeFn::MonitorExit | RuntimeFn::ShortEnter | RuntimeFn::ShortExit => {
+                (&[Ptr], None)
+            }
             RuntimeFn::MonitorWait | RuntimeFn::MonitorRewait => (&[Ptr, I64], None),
             RuntimeFn::MonitorEnterPair | RuntimeFn::MonitorEnterOrder | RuntimeFn::MonitorExitPair => {
                 (&[Ptr, Ptr], None)

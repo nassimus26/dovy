@@ -97,7 +97,8 @@ pub(super) fn said_with(form: &Form, each: &[Linear]) -> Option<Form> {
     said_with_calls(form, each, &[])
 }
 
-/// The same, and its calls of predicates said of `calls`.
+/// The same, and its calls of predicates said of `calls`. `None` when one
+/// of them is not among those: nothing is known of it then.
 pub(super) fn said_with_calls(form: &Form, each: &[Linear], calls: &[usize]) -> Option<Form> {
     let all = |parts: &[Form]| parts.iter().map(|p| said_with_calls(p, each, calls)).collect::<Option<Vec<_>>>();
     Some(match form {
@@ -105,7 +106,7 @@ pub(super) fn said_with_calls(form: &Form, each: &[Linear], calls: &[usize]) -> 
             let mut sum = Linear::default();
             for &(p, c) in &i.terms {
                 let part = match p.checked_sub(CALLED) {
-                    Some(k) => Linear::place(calls[k]),
+                    Some(k) => Linear::place(*calls.get(k)?),
                     None => each[p].clone(),
                 };
                 sum = sum.plus(&part.times(c.into())?)?;

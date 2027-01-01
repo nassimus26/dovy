@@ -1659,11 +1659,11 @@ const PRODUCTS: &[Product] = &[
         ],
     },
     Product {
-        slug: "dovy-stream",
+        slug: "dovy-broker",
         dir: "stream/docs",
-        name: "Dovy-Stream",
+        name: "Dovy-Broker",
         tagline: "The event-streaming broker that Kafka clients connect to, with consensus built in and tiered storage.",
-        intro: "Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: \
+        intro: "Dovy-Broker is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: \
                 partitioned logs replicated by Raft, rebalanced when nodes come and go, and tiered to object storage. The broker runs today as \
                 one node or as a Raft-replicated cluster, tested with librdkafka, kafka-python and Kafka's Java client and tools; \
                 transactions and tiered storage are next. Each page says which is which.",
@@ -1944,12 +1944,12 @@ const SECTION_PAGES: &[SectionPage] = &[
         product: Some("dovy-cache"),
     },
     SectionPage {
-        file: "dovy-stream.html",
+        file: "dovy-broker.html",
         source: "ecosystem.html",
         id: "stream",
-        title: "Dovy-Stream: a Kafka-compatible event-streaming broker written in Dovy",
-        description: "Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: Raft-replicated partitions, exactly-once delivery and tiered storage, benchmarked against Apache Kafka.",
-        product: Some("dovy-stream"),
+        title: "Dovy-Broker: a Kafka-compatible event-streaming broker written in Dovy",
+        description: "Dovy-Broker is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: Raft-replicated partitions, exactly-once delivery and tiered storage, benchmarked against Apache Kafka.",
+        product: Some("dovy-broker"),
     },
     SectionPage {
         file: "dovy-ai.html",

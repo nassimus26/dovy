@@ -13,6 +13,8 @@
 import time.{Date, Instant}
 import os
 
+const CLOSED_TWICE: String = "an element is closed that was not opened"
+
 /// A window and its content.
 internal const RETAINED_BUDGET: Int = 100000
 
@@ -21,13 +23,13 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal let tracker: Tracker = Tracker()
     internal var scopes: List<Scope?> = [null]
     internal var freeScopes: List<u32> = []
-    internal var root: u32 = 0
+    internal var root: Element = 0
     internal var rootScope: u32 = 0
     // The composer's state while building.
     internal var composing: u32 = 0
-    internal var cursorParent: u32 = 0
-    internal var cursorPrev: u32 = 0
-    internal var cursorStack: List<u32> = []
+    internal var cursorParent: Element = 0
+    internal var cursorPrev: Element = 0
+    internal var cursorStack: List<Element> = []
     internal var keyStack: List<u64> = []
     // Live reload (reload.dovy): the state saved before a rebuild, by
     // identity, waiting for its slots; the file it goes to.
@@ -53,7 +55,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var olderWraps: Map<WrapKey, Wrapped> = [:]
     internal var wrapFonts: Int = 0
     // The scroll bar the pointer holds, and where on its thumb.
-    internal var barHeld: u32 = 0
+    internal var barHeld: Element = 0
     internal var barGrip: f32 = 0
     /// Asked when the person closes the window (its button, the menu, the
     /// system): `false` keeps it open. A program that must finish first, or
@@ -87,9 +89,9 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     pub var height: f32 = 600
     pub var rtl: Bool = false
     // The element a pointer pressed and still holds, or 0.
-    internal var pressed: u32 = 0
+    internal var pressed: Element = 0
     // The element under the pointer, or 0.
-    internal var hovered: u32 = 0
+    internal var hovered: Element = 0
     // Changes to what is shown that are not frames.
     internal var repaints: Int = 0
     internal var writesSeen: Int = 0
@@ -140,17 +142,17 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var menuClosers: List<() -> Unit> = []
     // The open context menu (its `ContextMenu` element, 0 for none), where
     // it opened and what had the focus before (contextmenu.dovy).
-    internal let contextState: State<u32> = State<u32>(0, tracker, { a, b -> a == b })
+    internal let contextState: State<Element> = State<Element>(0, tracker, { a, b -> a == b })
     internal var contextAt: (f32, f32) = (0, 0)
-    internal var contextReturn: u32 = 0
+    internal var contextReturn: Element = 0
     // What a drop on an element runs, and the element a drag from another
     // application is over now (dragdrop.dovy).
-    internal var dropCallbacks: Map<u32, (Dropped) -> Unit> = [:]
-    internal var dropOver: u32 = 0
+    internal var dropCallbacks: Map<Element, (Dropped) -> Unit> = [:]
+    internal var dropOver: Element = 0
     // What a drag of an element carries, the element pressed and where,
     // and what a drag inside the window carries now.
-    internal var dragCallbacks: Map<u32, () -> Dropped?> = [:]
-    internal var dragPress: u32 = 0
+    internal var dragCallbacks: Map<Element, () -> Dropped?> = [:]
+    internal var dragPress: Element = 0
     internal var dragFrom: (f32, f32) = (0, 0)
     internal var dragging: Dropped? = null
     /// Takes a drag of an element out of the window (`Modifier.onDrag`), as
@@ -159,11 +161,11 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     pub var dragOut: ((Dropped, Rect) -> Bool)? = null
     // What gestures on an element run, and the elements a pinch and a pan
     // under way go to (gestures.dovy).
-    internal var gestureCallbacks: Map<u32, Gestures> = [:]
-    internal var pinchTarget: u32 = 0
-    internal var panTarget: u32 = 0
+    internal var gestureCallbacks: Map<Element, Gestures> = [:]
+    internal var pinchTarget: Element = 0
+    internal var panTarget: Element = 0
     // The element that took the press of the pointer under way.
-    internal var pointerCapture: u32 = 0
+    internal var pointerCapture: Element = 0
     /// Whether a GPU renderer (Vulkan, Metal) draws this window: set by
     /// the renderer when it draws a frame of it, so that a component can
     /// leave the GPU work that suits it (filling triangles of a `Canvas`).
@@ -171,32 +173,38 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     pub var gpuDrawn: Bool = false
     set gpuDrawn(v) {
         if v != field {
-            repaints += 1
+            needsPaint()
         }
         field = v
     }
     internal var toastList: List<Toast> = []
     // The element emitted last, for components that adjust it.
-    internal var lastEmitted: u32 = 0
+    internal var lastEmitted: Element = 0
     // The modifier waiting for the first element emitted into
     // `rootParent`: a component's root (30.2).
     internal var rootMods: Modifier? = null
     // The theme provided around an element, for the elements built under
     // a `provide(theme) { }`, and the one in force while painting.
-    internal var elTheme: Map<u32, State<Theme>> = [:]
+    internal var elTheme: Map<Element, State<Theme>> = [:]
     internal var paintTheme: Theme? = null
-    internal var rootParent: u32 = 0
+    internal var rootParent: Element = 0
     // Whether the last frame drawn holds a spinner, which turns with time.
     internal var spinning: Bool = false
+    // The first operation of each spinner of the last display list, the
+    // fling under way and the pictures held for the fiber that draws while
+    // the program is busy (stage.dovy).
+    internal var spinRuns: List<Int> = []
+    internal var gliding: Glide? = null
+    internal var heldPictures: Map<Int, HeldPicture> = [:]
     // When the pointer came over `hovered`, on the window's clock.
-    internal var hoverSince: Int = 0
+    internal var hoverSince: ClockTime = 0
     internal let lazies: Slab<LazyProps> = Slab<LazyProps>()
     // Lazy items being built, and the keyed slots made inside them, which
     // outlive their item's recycling (30.10).
     internal var lazyDepth: Int = 0
     // The window's clock in nanoseconds, the components with an animation
     // running, and the system's reduced-motion setting (animate.dovy).
-    pub var clock: Int = 0
+    pub var clock: ClockTime = 0
     // Today, and the clock when it was read (datepicker.dovy).
     internal var todayCache: (Int, Date)? = null
     internal var animating: Set<u32> = []
@@ -221,17 +229,17 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal let deviceState: State<Device> = State<Device>(Device(), tracker, { a, b -> a == b })
     internal var retainable: Set<u64> = []
     // Sparse side tables, present only for the elements that need them.
-    internal var mods: Map<u32, Mods> = [:]
-    internal var layoutCallbacks: Map<u32, (Rect) -> Unit> = [:]
-    internal var ids: Map<String, u32> = [:]
-    internal var overrides: Map<u32, Override> = [:]
+    internal var mods: Map<Element, Mods> = [:]
+    internal var layoutCallbacks: Map<Element, (Rect) -> Unit> = [:]
+    internal var ids: Map<String, Element> = [:]
+    internal var overrides: Map<Element, Override> = [:]
     internal var rules: List<Rule> = []
     // Focus (30.9).
     internal var focusedIdentity: u64 = 0
-    internal var focusedEl: u32 = 0
+    internal var focusedEl: Element = 0
     internal var keyboardModality: Bool = false
     internal var removedFocus: Bool = false
-    internal var autofocusPending: List<u32> = []
+    internal var autofocusPending: List<Element> = []
     // Diagnostics for `ui.test` and the inspector.
     internal var problems: List<String> = []
     internal var runCounts: Map<String, Int> = [:]
@@ -242,11 +250,11 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var ruleIds: Int = 0
     internal var lastStopIndex: Int = 0
     // The member each group or single stop last held, by identity.
-    internal var remembered: Map<u32, u64> = [:]
-    internal var commandSets: Map<u32, List<CommandSet>> = [:]
+    internal var remembered: Map<Element, u64> = [:]
+    internal var commandSets: Map<Element, List<CommandSet>> = [:]
     // Open modal surfaces, by element, with the identity focused before
     // each opened; and where focus goes back to when one closes.
-    internal var trapOpeners: Map<u32, u64> = [:]
+    internal var trapOpeners: Map<Element, u64> = [:]
     internal var restoreTo: u64 = 0
 
     /// The device facts the window was last given (30.4).
@@ -277,17 +285,38 @@ pub class Window(pub title: String, pub content: () -> Unit) {
 
     // ---- scopes ----
 
-    internal fun scopeAt(id: u32): Scope = scopes[Int(id)] ?? fail("a scope that was freed is used")
+    internal fun scopeAt(id: u32): Scope = scopeKept(id) ?? fail("a scope that was freed is used")
 
     internal fun newScope(name: String, identity: u64, parent: u32): u32 {
-        var id: u32 = 0
-        if freeScopes.count > 0 {
-            id = freeScopes[freeScopes.count - 1]
-            freeScopes.removeLast()
-        } else {
+        var id = freeScopes.removeLast()
+        if id == null {
             scopes.add(null)
             id = u32(scopes.count - 1)
         }
+        return newScopeAt(id ?? 0, name, identity, parent)
+    }
+
+    // The scope kept at `id`, or null once it was freed.
+    internal fun scopeKept(id: u32): Scope? {
+        let at = Int(id)
+        return if at < scopes.count then scopes[at] else null
+    }
+
+    // Keeps `sc` at `id`, a place `newScope` made.
+    fun keepScope(id: u32, sc: Scope?) {
+        let at = Int(id)
+        if at >= scopes.count {
+            fail("a scope that was never made is written")
+        }
+        scopes[at] = sc
+    }
+
+    // The next frame is painted again.
+    internal fun needsPaint() {
+        repaints += 1
+    }
+
+    fun newScopeAt(id: u32, name: String, identity: u64, parent: u32): u32 {
         let sc = Scope(id, self)
         sc.name = name
         sc.identity = identity
@@ -297,7 +326,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         if parent != 0 {
             sc.depth = scopeAt(parent).depth + 1
         }
-        scopes[Int(id)] = sc
+        keepScope(id, sc)
         return id
     }
 
@@ -307,7 +336,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     }
 
     internal fun markDirty(id: u32) {
-        let sc = scopes[Int(id)] ?? return
+        let sc = scopeKept(id) ?? return
         if not sc.dirty {
             sc.dirty = true
             dirty.add(id)
@@ -321,20 +350,20 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             if c == ancestor {
                 return true
             }
-            let sc = scopes[Int(c)] ?? return false
+            let sc = scopeKept(c) ?? return false
             c = sc.parent
         }
         return false
     }
 
     internal fun disposeScope(id: u32) {
-        let sc = scopes[Int(id)] ?? return
+        let sc = scopeKept(id) ?? return
         if not sc.alive {
             return
         }
         sc.alive = false
         for (_, c) in sc.children {
-            let child = scopes[Int(c)]
+            let child = scopeKept(c)
             if child != null and child.parent == id {
                 disposeScope(c)
             }
@@ -347,7 +376,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
                 d()
             }
         }
-        scopes[Int(id)] = null
+        keepScope(id, null)
         freeScopes.add(id)
     }
 
@@ -405,10 +434,10 @@ pub class Window(pub title: String, pub content: () -> Unit) {
 
     // ---- the cursor ----
 
-    internal fun candidate(): u32 =
-        if cursorPrev == 0 then arena.first[Int(cursorParent)] else arena.next[Int(cursorPrev)]
+    internal fun candidate(): Element =
+        if cursorPrev == 0 then arena.first(cursorParent) else arena.next(cursorPrev)
 
-    internal fun place(e: u32) {
+    internal fun place(e: Element) {
         let c = candidate()
         if c != e {
             arena.detach(e)
@@ -421,20 +450,20 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     // time when its identity matches, moved if it is further on.
     // `site` is the call's site (13.2), which tells apart the calls of
     // one component; 0 where none was given.
-    internal fun emit(kind: u16, m: Modifier, site: Int = 0): u32 {
+    internal fun emit(kind: u16, m: Modifier, site: Int = 0): Element {
         let id = if site == 0 then nextIdentity(kindName(kind)) else nextIdentityAt(bitsOf(site))
         let c = candidate()
-        var e: u32 = 0
-        if c != 0 and arena.kind[Int(c)] == kind and arena.identity[Int(c)] == id {
+        var e: Element = 0
+        if c != 0 and arena.kind(c) == kind and arena.identity(c) == id {
             e = c
         } else {
-            var s = c
+            var s: Element = c
             while s != 0 {
-                if arena.identity[Int(s)] == id and arena.kind[Int(s)] == kind {
+                if arena.identity(s) == id and arena.kind(s) == kind {
                     e = s
                     break
                 }
-                s = arena.next[Int(s)]
+                s = arena.next(s)
             }
             if e == 0 {
                 e = arena.alloc(kind, composing, id)
@@ -444,7 +473,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             }
         }
         place(e)
-        arena.scope[Int(e)] = composing
+        arena.setScope(e, composing)
         let root = rootMods
         if root != null and cursorParent == rootParent {
             rootMods = null
@@ -463,7 +492,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         return e
     }
 
-    internal fun setMods(e: u32, m: Modifier) {
+    internal fun setMods(e: Element, m: Modifier) {
         let had = arena.has(e, F_HAS_MODS)
         if m.isEmpty {
             if had {
@@ -504,7 +533,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         if r.id != null {
             let name = r.id ?? ""
             let prior = ids[name]
-            if prior != null and prior != e and arena.kind[Int(prior)] != 0 {
+            if prior != null and prior != e and arena.kind(prior) != 0 {
                 problems.add("two elements have the id \"$name\"")
             }
             ids[name] = e
@@ -515,7 +544,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         arena.set(e, F_HAS_MODS, true)
     }
 
-    internal fun dropMods(e: u32) {
+    internal fun dropMods(e: Element) {
         let old = mods[e]
         if old != null and old.id != null {
             let name = old.id ?? ""
@@ -537,10 +566,14 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         arena.set(e, F_HAS_MODS, false)
     }
 
-    internal fun modsOf(e: u32): Mods? = if arena.has(e, F_HAS_MODS) then mods[e] else null
+    internal fun modsOf(e: Element): Mods? = if arena.has(e, F_HAS_MODS) then mods[e] else null
+
+    // The same for a reader that has the record of `e` already.
+    @Inline
+    internal fun modsAt(e: Element, r: Record): Mods? = if (r.flags & F_HAS_MODS) != 0 then mods[e] else null
 
     // Opens `e` for its children: the cursor moves into it.
-    internal fun open(e: u32) {
+    internal fun open(e: Element) {
         cursorStack.add(cursorParent)
         cursorStack.add(cursorPrev)
         cursorParent = e
@@ -548,21 +581,19 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     }
 
     // Closes `e`: what is left after the cursor is gone.
-    internal fun close(e: u32) {
-        var c = candidate()
+    internal fun close(e: Element) {
+        var c: Element = candidate()
         while c != 0 {
-            let nx = arena.next[Int(c)]
+            let nx = arena.next(c)
             removeElement(c)
             c = nx
         }
-        cursorPrev = cursorStack[cursorStack.count - 1]
-        cursorStack.removeLast()
-        cursorParent = cursorStack[cursorStack.count - 1]
-        cursorStack.removeLast()
+        cursorPrev = cursorStack.removeLast() ?? fail(CLOSED_TWICE)
+        cursorParent = cursorStack.removeLast() ?? fail(CLOSED_TWICE)
     }
 
     // Emits a container, runs its content inside it, and closes it.
-    internal fun container(kind: u16, m: Modifier, content: () -> Unit): u32 {
+    internal fun container(kind: u16, m: Modifier, content: () -> Unit): Element {
         let e = emit(kind, m)
         open(e)
         content()
@@ -571,10 +602,10 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     }
 
     // Frees `e` and everything below it.
-    internal fun removeElement(e: u32) {
-        var c = arena.first[Int(e)]
+    internal fun removeElement(e: Element) {
+        var c: Element = arena.first(e)
         while c != 0 {
-            let nx = arena.next[Int(c)]
+            let nx = arena.next(c)
             removeElement(c)
             c = nx
         }
@@ -586,8 +617,8 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             removedFocus = true
             focusedEl = 0
         }
-        let k = arena.kind[Int(e)]
-        let p = arena.props[Int(e)]
+        let k = arena.kind(e)
+        let p = arena.props(e)
         match k {
             K_TEXT     -> texts.drop(p)
             K_BUTTON   -> buttons.drop(p)
@@ -647,7 +678,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         let found = ps.children[identity]
         var id: u32 = 0
         if found != null {
-            let sc = scopes[Int(found)]
+            let sc = scopeKept(found)
             if sc != null and sc.alive and sc.identity == identity {
                 id = found
             }
@@ -660,12 +691,12 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         sc.visited = epoch
         // Bring its elements to the cursor, in order.
         if sc.topCount > 0 and sc.firstEl != 0 {
-            var e = sc.firstEl
+            var e: Element = sc.firstEl
             var n = 0
-            var moved: List<u32> = []
+            var moved: List<Element> = []
             while e != 0 and n < sc.topCount {
                 moved.add(e)
-                e = arena.next[Int(e)]
+                e = arena.next(e)
                 n += 1
             }
             for m in moved {
@@ -750,9 +781,9 @@ pub class Window(pub title: String, pub content: () -> Unit) {
                 sc.keyedSeen = []
                 self.dropCommands(id)
                 self.runBody(sc, body)
-                var c = candidate()
-                while c != 0 and scopeWithin(arena.scope[Int(c)], id) {
-                    let nx = arena.next[Int(c)]
+                var c: Element = candidate()
+                while c != 0 and scopeWithin(arena.scope(c), id) {
+                    let nx = arena.next(c)
                     removeElement(c)
                     c = nx
                 }
@@ -762,7 +793,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         // Children that did not run or move this time are gone.
         var gone: List<u64> = []
         for (ident, c) in sc.children {
-            let child = scopes[Int(c)]
+            let child = scopeKept(c)
             if child == null or child.visited != epoch or not child.alive {
                 if child != null and child.alive and child.route != 0 and child.route != currentRoute and routeSlots[child.route] != null {
                     // In a covered route: dehydrated, its state kept.
@@ -801,16 +832,16 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             }
         }
         // Where its elements are now.
-        let first = if before == 0 then arena.first[Int(cursorParent)] else arena.next[Int(before)]
+        let first = if before == 0 then arena.first(cursorParent) else arena.next(before)
         var n = 0
         if cursorPrev != before {
-            var e = first
+            var e: Element = first
             while e != 0 {
                 n += 1
                 if e == cursorPrev {
                     break
                 }
-                e = arena.next[Int(e)]
+                e = arena.next(e)
             }
         }
         sc.firstEl = if n > 0 then first else 0
@@ -842,21 +873,21 @@ pub class Window(pub title: String, pub content: () -> Unit) {
 
     // How many roots the run that started after `before` gave: the
     // elements it left at the cursor's level, or those inside its group.
-    internal fun rootCount(before: u32, grouped: Bool): Int {
-        let first = if before == 0 then arena.first[Int(cursorParent)] else arena.next[Int(before)]
+    internal fun rootCount(before: Element, grouped: Bool): Int {
+        let first = if before == 0 then arena.first(cursorParent) else arena.next(before)
         if cursorPrev == before or first == 0 {
             return 0
         }
-        var e = first
+        var e: Element = first
         if grouped {
-            if arena.kind[Int(first)] != K_FRAGMENT {
+            if arena.kind(first) != K_FRAGMENT {
                 return 0
             }
             var n = 0
-            var k = arena.first[Int(first)]
+            var k: Element = arena.first(first)
             while k != 0 {
                 n += 1
-                k = arena.next[Int(k)]
+                k = arena.next(k)
             }
             return n
         }
@@ -866,7 +897,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             if e == cursorPrev {
                 break
             }
-            e = arena.next[Int(e)]
+            e = arena.next(e)
         }
         return n
     }
@@ -881,9 +912,9 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             cursorParent = root
             cursorPrev = 0
             runScope(id)
-            var c = candidate()
+            var c: Element = candidate()
             while c != 0 {
-                let nx = arena.next[Int(c)]
+                let nx = arena.next(c)
                 removeElement(c)
                 c = nx
             }
@@ -901,13 +932,13 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         cursorPrev = arena.prevSibling(sc.firstEl)
         runScope(id)
         // What is left of its old elements after the cursor is gone.
-        var c = candidate()
+        var c: Element = candidate()
         while c != 0 {
-            let owner = arena.scope[Int(c)]
+            let owner = arena.scope(c)
             if not scopeWithin(owner, id) {
                 break
             }
-            let nx = arena.next[Int(c)]
+            let nx = arena.next(c)
             removeElement(c)
             c = nx
         }
@@ -1077,7 +1108,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             var best = 0
             var bestDepth = 1000000
             for i in 0..<dirty.count {
-                let sc = scopes[Int(dirty[i])]
+                let sc = scopeKept(dirty[i])
                 let d = if sc == null then -1 else sc.depth
                 if d < bestDepth {
                     bestDepth = d
@@ -1086,7 +1117,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             }
             let id = dirty[best]
             dirty.removeAt(best)
-            let sc = scopes[Int(id)]
+            let sc = scopeKept(id)
             if sc != null and sc.alive and sc.dirty {
                 tracker.frozen = true
                 rerun(id)
@@ -1123,7 +1154,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal fun noticeWrites() {
         if tracker.writes != writesSeen {
             writesSeen = tracker.writes
-            repaints += 1
+            needsPaint()
         }
     }
 
@@ -1134,7 +1165,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         elements = arena.live,
         slots = arena.slots,
         recordBytes = RECORD_BYTES,
-        arenaBytes = arena.slots * RECORD_BYTES,
+        arenaBytes = arena.slots * 56,
         scopes = scopes.count - 1 - freeScopes.count,
         modifierEntries = mods.count,
         overrides = overrides.count,
@@ -1156,10 +1187,10 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         }
         let i = parts[0].toInt() ?? return null
         let g = parts[1].toInt() ?? return null
-        if i <= 0 or i >= arena.gen.count or Int(arena.gen[i]) != g or arena.kind[i] == 0 {
+        if i <= 0 or i > arena.slots or Int(arena.gen(Element(i))) != g or arena.kind(Element(i)) == 0 {
             return null
         }
-        return self.handle(u32(i))
+        return self.handle(Element(i))
     }
 
     pub fun runs(name: String): Int = runCounts[name] ?? runCounts["ui.$name"] ?? 0
@@ -1177,7 +1208,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     /// The boxes of the elements that take drops now, for a shell whose
     /// system asks about a drag where the window cannot be read.
     pub fun dropBoxes(): List<Rect> =
-        dropCallbacks.keys.filter { arena.kind[Int(it)] != 0 and self.isEnabled(it) and self.reachable(it) }.map { self.boundsOf(it) }
+        dropCallbacks.keys.filter { arena.kind(it) != 0 and self.isEnabled(it) and self.reachable(it) }.map { self.boundsOf(it) }
 
     /// Hands one event of input to the window (`dispatch`), for a shell.
     pub fun send(event: InputEvent) {
@@ -1225,7 +1256,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     /// its type and size above it; null takes the highlight away.
     pub fun highlight(h: Handle?) {
         inspected = h
-        repaints += 1
+        needsPaint()
     }
 
     /// The element highlighted, as the inspector shows it.
@@ -1273,7 +1304,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             self.advance(d)
             toastList = toastList.filter { it.until > clock }
             if toastList.count != before or hovered != 0 or spinning {
-                repaints += 1
+                needsPaint()
             }
         }
     }
@@ -1283,8 +1314,8 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     pub fun setCaret(on: Bool) {
         if caretOn != on {
             caretOn = on
-            if focusedEl != 0 and arena.kind[Int(focusedEl)] == K_FIELD {
-                repaints += 1
+            if focusedEl != 0 and arena.kind(focusedEl) == K_FIELD {
+                needsPaint()
             }
         }
     }

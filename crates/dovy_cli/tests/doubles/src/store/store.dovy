@@ -1,0 +1,102 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+trait Mailer {
+    fun send(to: String): Result<Unit>
+}
+
+value Row(id: Int, name: String)
+
+class InMemoryDb() {
+    var rows: Map<Int, Row> = [1: Row(1, "ada")]
+    var reads = 0
+
+    pub fun find(id: Int): Row? {
+        reads += 1
+        return rows[id]
+    }
+
+    pub fun put(row: Row) {
+        rows[row.id] = row
+    }
+
+    pub get size: Int = rows.count
+}
+
+class Cache(size: Int) {
+    var kept: Map<Int, Row> = [:]
+    pub fun get(id: Int): Row? = kept[id]
+    pub fun keep(row: Row) {
+        kept[row.id] = row
+    }
+}
+
+class CachedRepo(db: InMemoryDb, cache: Cache) {
+    pub fun find(id: Int): Row? {
+        let hit = cache.get(id)
+        if hit != null {
+            return hit
+        }
+        let row = db.find(id) ?? return null
+        cache.keep(row)
+        return row
+    }
+}
+
+class Signup(mailer: any Mailer, db: InMemoryDb, port: Int, onDone: (String) -> Unit) {
+    init {
+        require(port > 0, "bad port")
+    }
+    pub fun register(email: String): Result<Int> {
+        mailer.send(email)?
+        onDone(email)
+        return Ok(db.size)
+    }
+}
+
+
+test "the cache is consulted before the database" {
+    let db = spy(InMemoryDb())
+    let repo = CachedRepo(db, Cache(size = 10))
+    repo.find(1)
+    repo.find(1)
+    assert db.calls(InMemoryDb.find).count == 1
+    assert db.calls(InMemoryDb.find)[0].id == 1
+}
+
+test "a spy can be stubbed, the rest stays real" {
+    let db = spy(InMemoryDb())
+    db.returns(InMemoryDb.find, Row(9, "stub"), where = { it.id == 9 })
+    assert db.find(9) == Row(9, "stub")
+    assert db.find(1) == Row(1, "ada")
+    assert db.size == 1
+    assert db.calls().count == 3
+}
+
+test "a mock of a final class" {
+    let db = mock<InMemoryDb>()
+    db.returns(InMemoryDb.find, Row(2, "bob"))
+    db.returns(InMemoryDb.size, 42)
+    let repo = CachedRepo(db, Cache(size = 1))
+    assert repo.find(2) == Row(2, "bob")
+    assert db.size == 42
+    db.put(Row(3, "c"))
+    assert db.calls(InMemoryDb.put)[0].row.id == 3
+    let real = InMemoryDb()
+    assert real.find(1) == Row(1, "ada")
+}
+
+test "a strict mock of a class fails on a call without a stub" {
+    let db = mock<InMemoryDb>()
+    let r = catchFailure { db.find(1) }
+    assert r.ok() == null
+    let relaxed = mock<InMemoryDb>(relaxed = true)
+    assert relaxed.find(1) == null
+}
+
+test "a mock of a class that holds others" {
+    let s = mock<Signup>()
+    s.returns(Signup.register, Ok(5))
+    assert s.register("a")? == 5
+    assert s.calls(Signup.register)[0].email == "a"
+}

@@ -156,6 +156,42 @@ fn programs_build_for_other_targets() {
     assert!(!o.status.success());
 }
 
+/// A frame of more bytes than the guard pages under a task's stack: the
+/// function touches every page on its way down, so the system gives each
+/// one memory whatever it keeps under the page last touched. Development
+/// builds for Windows touched one address every 64 KB, and under Wine,
+/// which keeps one guard page, the second step was outside the stack's
+/// memory: a segmentation fault.
+#[test]
+fn frames_larger_than_the_guard_pages_run_in_tasks_on_other_targets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let home = dir.join("home");
+    write_tree(
+        dir,
+        &[(
+            "pages.dovy",
+            "value R(a: Int = 0, b: Int = 0, c: Int = 0, d: Int = 0, e: Int = 0, f: Int = 0, g: Int = 0)\n\nclass Page {\n    var at: Array<R, 1024> = Array.filled(R())\n\n    pub fun sum(): Int {\n        var n = 0\n        for i in 0..<1024 {\n            n += at[i].a + i\n        }\n        n\n    }\n}\n\nfun main() {\n    let task = async { Page().sum() }\n    print(await task)\n    print(Page().sum())\n}\n",
+        )],
+    );
+    for t in targets() {
+        for release in [false, true] {
+            let mut args = vec!["pages.dovy"];
+            if release {
+                args.push("--release");
+            }
+            let Some(o) = build(dir, &home, &t, &args) else { break };
+            assert!(o.status.success(), "{} {args:?}: {}", t.name, stderr(&o));
+            let exe_name = if t.name.starts_with("windows") { "pages.exe" } else { "pages" };
+            let mut exe = dir.join(t.name);
+            if release {
+                exe = exe.join("release");
+            }
+            check_exe(&t, &exe.join(exe_name), "523776\n523776\n");
+        }
+    }
+}
+
 #[test]
 fn unknown_or_uncarried_targets_say_why() {
     let tmp = tempfile::tempdir().unwrap();

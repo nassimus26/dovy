@@ -1,0 +1,254 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Runs of 8-bit RGBA pixels, which the reference rasterizer draws with.
+// Where a run starts and how long it is is asked of the caller, once; what
+// is done to each of its bytes is then proved to stay in the list.
+
+/// The side of an image, in pixels.
+pub type ImageSide = Int where it in 0..1048576
+
+/// An edge of something drawn, in pixels from the image's top left corner.
+pub type PixelEdge = Int where it in -8589934592..8589934592
+
+/// Where a glyph is drawn, in pixels: an edge, less how far it is raised or
+/// from its pen.
+pub type GlyphPlace = Int where it in -17179869184..17179869184
+
+// A channel of a colour as an `Int`.
+internal type Byte = Int where it in 0..255
+
+/// How far two edges are from each other.
+internal type PixelLength = Int where it in -17179869184..17179869184
+
+// A fraction in 1/256.
+internal type Fraction = Int where it in 0..256
+
+// `v` as an edge, for a `v` that is whole. What is further out than an edge
+// can be is out of every image all the same.
+@NoAlloc @NoSuspend
+internal fun edgeOf(v: f64): PixelEdge = clamp(Int(v), -8589934592, 8589934592)
+
+// `v` pixels to the nearest whole one: one rule for every renderer.
+@NoAlloc @NoSuspend
+internal fun wholePixel(v: f64): PixelEdge = edgeOf((v + 0.5).floor())
+
+// The whole pixel `v` is in, and the one it reaches up to.
+@NoAlloc @NoSuspend
+internal fun floorPixel(v: f64): PixelEdge = edgeOf(v.floor())
+
+@NoAlloc @NoSuspend
+internal fun ceilPixel(v: f64): PixelEdge = edgeOf(v.ceil())
+
+/// The pixels that a side of `length` dp takes at `scale` pixels per dp: the
+/// size of a window's image, as every shell and back end counts it.
+@NoAlloc @NoSuspend
+pub fun pixelSide(length: f32, scale: f32): ImageSide = clamp(Int((length * scale).ceil()), 0, 1048576)
+
+// `c` over `under`, `a` of 255 parts of it. The compiler cannot see that a
+// mean stays between the two, which is about a product: the conversion is
+// checked.
+@NoAlloc @NoSuspend
+fun over(c: u8, under: u8, a: u8): u8 = u8((Int(c) * Int(a) + Int(under) * (255 - Int(a)) + 127) / 255)
+
+// The pixels of an image, row by row, four bytes each: red, green, blue and
+// alpha. A value of its own, so that what draws in it changes it in its
+// place.
+internal value Pixels(internal bytes: List<u8> = []) {
+    // Draws `c` over the pixel at byte `i`.
+    internal mut fun blendAt(i: Int, c: Color)
+        requires 0 <= i and i + 4 <= bytes.count
+        ensures bytes.count == old(bytes.count)
+    {
+        if c.a == 255 {
+            bytes[i] = c.r
+            bytes[i + 1] = c.g
+            bytes[i + 2] = c.b
+            bytes[i + 3] = 255
+            return
+        }
+        bytes[i] = over(c.r, bytes[i], c.a)
+        bytes[i + 1] = over(c.g, bytes[i + 1], c.a)
+        bytes[i + 2] = over(c.b, bytes[i + 2], c.a)
+        bytes[i + 3] = u8(min(255, Int(c.a) + (Int(bytes[i + 3]) * (255 - Int(c.a)) + 127) / 255))
+    }
+
+    // Draws `c` over `n` pixels from byte `at` on.
+    internal mut fun blendRun(at: Int, n: Int, c: Color)
+        requires 0 <= at and at + 4 * n <= bytes.count
+    {
+        for k in 0..<n {
+            blendAt(at + 4 * k, c)
+        }
+    }
+
+    // Draws `c` over `n` pixels from byte `at` on, each covered as `alpha` says
+    // from `from` on.
+    internal mut fun maskRun(at: Int, n: Int, alpha: List<u8>, from: Int, c: Color)
+        requires 0 <= at and at + 4 * n <= bytes.count
+        requires 0 <= from and from + n <= alpha.count
+    {
+        for k in 0..<n {
+            let a = Int(alpha[from + k])
+            if a != 0 {
+                blendAt(at + 4 * k, Color(c.r, c.g, c.b, u8((a * Int(c.a) + 127) / 255)))
+            }
+        }
+    }
+
+    // Draws `n` pixels of an image of `width` over those from byte `at` on,
+    // scaled so that the image is `w` wide. Each is the mix of the four
+    // nearest pixels: of the row that begins at pixel `row` of `from`, and
+    // `fy` parts of the one that begins at `below`. The first is the pixel
+    // `skipped` of the `w`.
+    internal mut fun mixRun(at: Int, n: Int, from: List<u8>, row: Int, below: Int, width: ImageSide, fy: Fraction, skipped: PixelLength, w: PixelLength)
+        requires 0 <= at and at + 4 * n <= bytes.count
+        requires 0 < width and 0 < w
+        requires 0 <= row and 4 * row + 4 * width <= from.count
+        requires 0 <= below and 4 * below + 4 * width <= from.count
+    {
+        let end = width - 1
+        for k in 0..<n {
+            // Source position in 1/256 of a pixel, from the centre.
+            let across: PixelLength = skipped + k
+            let sx = max(0, (across * 2 + 1) * width * 128 / w - 128)
+            let ix: ImageSide = min(end, sx / 256)
+            let fx = if ix == end then 0 else sx % 256
+            let next: ImageSide = min(end, ix + 1)
+            let p = 4 * (row + ix)
+            let q = 4 * (row + next)
+            let s = 4 * (below + ix)
+            let t = 4 * (below + next)
+            blendAt(at + 4 * k, Color(
+                bilerp(from[p], from[q], from[s], from[t], fx, fy),
+                bilerp(from[p + 1], from[q + 1], from[s + 1], from[t + 1], fx, fy),
+                bilerp(from[p + 2], from[q + 2], from[s + 2], from[t + 2], fx, fy),
+                bilerp(from[p + 3], from[q + 3], from[s + 3], from[t + 3], fx, fy),
+            ))
+        }
+    }
+
+    // Sets `n` bytes from `at` on to `v`.
+    @NoFail @NoSuspend
+    internal mut fun fillRun(at: Int, n: Int, v: u8)
+        requires 0 <= at and at + n <= bytes.count
+    {
+        for k in 0..<n {
+            bytes[at + k] = v
+        }
+    }
+
+    // Copies `n` bytes of `from`, from `start` on, to `at` in `px`.
+    @NoFail @NoSuspend
+    internal mut fun copyRun(at: Int, from: List<u8>, start: Int, n: Int)
+        requires 0 <= at and at + n <= bytes.count
+        requires 0 <= start and start + n <= from.count
+    {
+        for k in 0..<n {
+            bytes[at + k] = from[start + k]
+        }
+    }
+
+    // Writes `n` pixels of three bytes to `px` from byte `at` on, opaque.
+    @NoFail @NoSuspend
+    internal mut fun expandRgb(at: Int, row: List<u8>, n: Int)
+        requires 0 <= at and at + 4 * n <= bytes.count and 3 * n <= row.count
+    {
+        for k in 0..<n {
+            bytes[at + 4 * k] = row[3 * k]
+            bytes[at + 4 * k + 1] = row[3 * k + 1]
+            bytes[at + 4 * k + 2] = row[3 * k + 2]
+            bytes[at + 4 * k + 3] = 255
+        }
+    }
+}
+
+// Adds `n` bytes of `from`, from `start` on, to `out`.
+internal fun addRun(out: inout List<u8>, from: List<u8>, start: Int, n: Int)
+    requires 0 <= start and start + n <= from.count
+{
+    for k in 0..<n {
+        out.add(from[start + k])
+    }
+}
+
+// Adds `n` pixels of `from`, from byte `start` on, to `out` as blue, green,
+// red and alpha.
+internal fun addBgra(out: inout List<u8>, from: List<u8>, start: Int, n: Int)
+    requires 0 <= start and start + 4 * n <= from.count
+{
+    for k in 0..<n {
+        out.add(from[start + 4 * k + 2])
+        out.add(from[start + 4 * k + 1])
+        out.add(from[start + 4 * k])
+        out.add(from[start + 4 * k + 3])
+    }
+}
+
+// The pixel at byte `i`.
+@NoFail @NoAlloc @NoSuspend
+internal fun colorAt(px: List<u8>, i: Int): Color
+    requires 0 <= i and i + 4 <= px.count
+{
+    return Color(px[i], px[i + 1], px[i + 2], px[i + 3])
+}
+
+// The pixel at byte `i`, for an `i` of which nothing is known: tested once
+// for its four bytes.
+@Inline
+internal fun pixelAt(px: List<u8>, i: Int): Color {
+    require(i >= 0 and i <= px.count - 4, "no pixel at byte $i of ${px.count}")
+    return Color(px[i], px[i + 1], px[i + 2], px[i + 3])
+}
+
+// The mix of four values by fractions in 1/256. As in `over`, that it is
+// one of a byte is about products.
+@NoAlloc @NoSuspend
+internal fun bilerp(a: u8, b: u8, c: u8, d: u8, fx: Fraction, fy: Fraction): u8 {
+    let top = Int(a) * (256 - fx) + Int(b) * fx
+    let bottom = Int(c) * (256 - fx) + Int(d) * fx
+    return u8((top * (256 - fy) + bottom * fy + 32768) / 65536)
+}
+
+// `v` as four bytes, the highest first, added to `out`.
+internal fun be32(out: inout List<u8>, v: Int) {
+    out.add(u8((v >> 24) & 255))
+    out.add(u8((v >> 16) & 255))
+    out.add(u8((v >> 8) & 255))
+    out.add(u8(v & 255))
+}
+
+// PNG's predictor from the bytes on the left, above and above on the left.
+@NoFail @NoAlloc @NoSuspend
+fun paeth(a: Byte, b: Byte, c: Byte): Byte {
+    let p = a + b - c
+    let pa = if p > a then p - a else a - p
+    let pb = if p > b then p - b else b - p
+    let pc = if p > c then p - c else c - p
+    return if pa <= pb and pa <= pc then a else if pb <= pc then b else c
+}
+
+// The bytes of a pixel in a PNG file: RGB, or RGBA.
+internal type Channels = Int where it in 3..4
+
+// Undoes the filter of a row: `row` holds its bytes as the file has them,
+// `above` those of the row before.
+@NoFail @NoSuspend
+internal fun unfilter(row: inout List<u8>, above: List<u8>, filter: u8, channels: Channels)
+    requires above.count == row.count
+{
+    for i in 0..<row.count {
+        let up = Int(above[i])
+        let left = if i >= channels then Int(row[i - channels]) else 0
+        let corner = if i >= channels then Int(above[i - channels]) else 0
+        let guess = match filter {
+            0    -> 0
+            1    -> left
+            2    -> up
+            3    -> (left + up) / 2
+            else -> paeth(left, up, corner)
+        }
+        row[i] = u8((Int(row[i]) + guess) & 255)
+    }
+}
+

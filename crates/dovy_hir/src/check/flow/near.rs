@@ -263,8 +263,16 @@ impl Near {
         };
         let mut of = Vec::new();
         if !reads(ck, a, &mut of) || !reads(ck, b, &mut of) {
+            // One side is no sum, and something is known of it.
+            let mut of = Vec::new();
+            if is_bounded(ck, &[a, b], &mut of) {
+                self.sums.extend([a, b]);
+                of.iter().for_each(|l| self.say(&[*l], true, 1));
+            }
             return;
         }
+        // What names no variable is read for this alone.
+        self.sums.extend([a, b].into_iter().filter(|e| is_count(ck, *e)));
         // What the type says can be enough: `u >= 0`, `xs.count < 0`.
         let call = |e: ExprId| matches!(ck.kind(e), ExprKind::Call { .. } | ExprKind::Builtin(Builtin::ByteCount, _));
         let enough = least != i128::from(i64::MIN)
@@ -419,6 +427,17 @@ impl Near {
     /// else is said of that.
     pub fn ask_operations(&mut self, ck: &BodyCk) {
         self.note_given(ck);
+        // So is a variable given a value of which something is known.
+        for (l, value) in self.gives.clone() {
+            if matches!(ck.ty(value), Ty::Int(_)) && !reads(ck, value, &mut Vec::new()) {
+                // Each by itself: what a loop is tried with follows the
+                // groups, which the other compiler has without this.
+                let mut of = vec![l];
+                if is_bounded(ck, &[value], &mut of) {
+                    of.iter().for_each(|l| self.say(&[*l], true, 2));
+                }
+            }
+        }
         let own = super::callers::asks_callers(ck.cx, ck.func);
         for (at, x) in ck.body.exprs.iter().enumerate() {
             let e = ExprId(at as u32);
@@ -429,6 +448,14 @@ impl Near {
                 {
                     // It says one thing itself, once it is done.
                     self.operation(ck, e, &[*r, args[0].1], (0, matches!(ck.kind(*r), ExprKind::ListLit(_))), own);
+                }
+                // How many an array has is said by its type.
+                ExprKind::Call { func, receiver: Some(r), args, .. }
+                    if super::is_indexed(ck, *func)
+                        && super::array_len(ck, ck.ty(*r)).is_some()
+                        && !args.is_empty() =>
+                {
+                    self.operation(ck, e, &[args[0].1], (0, true), own);
                 }
                 ExprKind::Call { func, receiver, args, .. } if super::is_vector(ck, *func) && args.len() == 2 => {
                     let at = usize::from(receiver.is_none());
@@ -482,26 +509,14 @@ impl Near {
         self.say(&of, true, if enough { 2 } else { times });
     }
 
-    /// `parts` are no sums. The operation `e` is read all the same when one
-    /// has a field whose type has a condition, which is known wherever the
-    /// field is read.
+    /// `parts` are no sums. The operation `e` is read all the same when
+    /// something is known of what one gives (`is_bounded`).
     fn held(&mut self, ck: &BodyCk, e: ExprId, parts: &[ExprId]) {
-        if !ck.cx.hir.field_conds {
-            return;
-        }
-        let (mut todo, mut of, mut held) = (parts.to_vec(), Vec::new(), false);
-        while let Some(p) = todo.pop() {
-            match ck.kind(p) {
-                ExprKind::Local(l) => of.push(*l),
-                ExprKind::Field { .. } => held |= ck.assigned_cond(p).is_some(),
-                _ => {}
-            }
-            todo.extend(children(&ck.body, p));
-        }
-        if held {
+        let mut of = Vec::new();
+        if is_bounded(ck, parts, &mut of) {
             self.read.push(e);
             self.sums.extend(parts);
-            self.say(&of, true, 2);
+            of.iter().for_each(|l| self.say(&[*l], true, 2));
         }
     }
 
@@ -677,6 +692,41 @@ fn holds(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) -> bool {
     true
 }
 
+/// Whether `e` asks how many a collection has.
+fn is_count(ck: &BodyCk, e: ExprId) -> bool {
+    matches!(ck.ty(e), Ty::Int(_))
+        && matches!(ck.kind(e), ExprKind::Call { func, args, .. }
+            if args.is_empty() && ck.cx.hir.func(*func).name.ends_with(".count"))
+}
+
+/// Whether something is known of what `parts` give, that are no sums: a
+/// field, an element or a call whose type has a condition, a number of a
+/// smaller type, a part of a number, or one that branches give. The locals
+/// they name are added.
+fn is_bounded(ck: &BodyCk, parts: &[ExprId], of: &mut Vec<LocalId>) -> bool {
+    let (mut todo, mut found) = (parts.to_vec(), false);
+    while let Some(p) = todo.pop() {
+        let int = matches!(ck.ty(p), Ty::Int(_));
+        found |= ck.known_of.contains_key(&p)
+            || match ck.kind(p) {
+                ExprKind::Local(l) => {
+                    of.push(*l);
+                    false
+                }
+                ExprKind::Field { .. } => ck.assigned_cond(p).is_some(),
+                ExprKind::Call { func, .. } => ck.cx.hir.ret_conds.contains_key(func) || is_count(ck, p),
+                ExprKind::Builtin(Builtin::Convert, args) if args.len() == 1 => {
+                    int && matches!(ck.ty(args[0]), Ty::Int(t) if super::ranges::is_narrow(t))
+                }
+                ExprKind::Binary(op, ..) => int && matches!(op, BinOp::Div | BinOp::Rem | BinOp::BitAnd | BinOp::Shr),
+                ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Elvis { .. } => int,
+                _ => false,
+            };
+        todo.extend(children(&ck.body, p));
+    }
+    found
+}
+
 /// Whether the sum `e` may be a small number by itself: a literal that
 /// changes nothing, a sum of its own, or the result of an operation that
 /// says something of it.
@@ -751,6 +801,19 @@ pub(super) struct Held {
     pub arg: Option<String>,
     /// The count that a yes says `of` has at least.
     pub least: i128,
+}
+
+/// Whether a variable is moved by what branches give, `i += if c then 2 else
+/// 1`. What a loop keeps of it can hang on all that the body says: a reading
+/// of its group alone could prove less, or more.
+pub(super) fn steps_by_branches(ck: &BodyCk) -> bool {
+    let by_branches = |s: &Stmt| match *s {
+        Stmt::CompoundAssign { value, .. } => {
+            matches!(ck.ty(value), Ty::Int(_)) && matches!(ck.kind(value), ExprKind::If { .. } | ExprKind::Match { .. })
+        }
+        _ => false,
+    };
+    ck.body.exprs.iter().any(|e| matches!(&e.kind, ExprKind::Block { stmts, .. } if stmts.iter().any(by_branches)))
 }
 
 /// Whether something of the body is learned for its tests alone.
@@ -862,11 +925,16 @@ fn reads(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) -> bool {
             reads(ck, *r, out);
             true
         }
-        ExprKind::Call { func, receiver: Some(r), args, .. } => {
-            args.is_empty()
-                && is_counted(ck, ck.ty(*r))
-                && ck.cx.hir.func(*func).name.ends_with(".count")
-                && reads(ck, *r, out)
+        // Of what is no variable, that it is a count.
+        ExprKind::Call { receiver: Some(r), .. } => {
+            if !is_count(ck, e) {
+                return false;
+            }
+            let had = out.len();
+            if !is_counted(ck, ck.ty(*r)) || !reads(ck, *r, out) {
+                out.truncate(had);
+            }
+            true
         }
         ExprKind::ListLit(_) => is_list(ck, ty),
         ExprKind::Builtin(Builtin::ByteCount, args) => {

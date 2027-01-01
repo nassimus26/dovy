@@ -20,7 +20,8 @@
 #   notch      in full screen on a screen with a notch, the content starts
 #              under it (left out, and said so, on a screen without one)
 #
-# The terminal needs System Settings > Privacy & Security > Accessibility.
+# The terminal needs System Settings > Privacy & Security > Accessibility,
+# but for `notch` alone.
 # Each part prints `NAME: ok`, or what came instead; the last line is
 # `hand-check.sh: ok` when every part asked for passed.
 set -u
@@ -42,16 +43,18 @@ other=
 finish() {
     [ -z "$app" ] || kill "$app" 2> /dev/null
     [ -z "$other" ] || kill "$other" 2> /dev/null
-    rm -f "$tmp/hand" "$tmp/window" "$tmp/log" "$tmp/drops"
+    rm -f "$tmp/hand" "$tmp/window" "$tmp/log" "$tmp/drops" "$tmp/check"
     rmdir "$tmp" 2> /dev/null
 }
 trap finish EXIT
 swiftc -O -o "$tmp/hand" "$here/hand/hand.swift" || fail "hand.swift does not compile"
 hand() { "$tmp/hand" "$@"; }
-hand trusted || fail "allow this terminal under System Settings > Privacy & Security > Accessibility, then run it again"
-"$DOVY" build -o "$tmp/window" "$here/hand" > /dev/null || fail "the window does not build"
-"$tmp/window" > "$tmp/log" 2>&1 &
-app=$!
+if [ "$parts" != notch ]; then
+    hand trusted || fail "allow this terminal under System Settings > Privacy & Security > Accessibility, then run it again"
+    "$DOVY" build -o "$tmp/window" "$here/hand" > /dev/null || fail "the window does not build"
+    "$tmp/window" > "$tmp/log" 2>&1 &
+    app=$!
+fi
 
 # Waits up to five seconds for a line of the window's.
 said() {
@@ -66,8 +69,10 @@ said() {
     tail -5 "$tmp/log" | sed 's/^/    /' >&2
     return 1
 }
-said ready || fail "the window did not open"
-sleep 0.5
+if [ -n "$app" ]; then
+    said ready || fail "the window did not open"
+    sleep 0.5
+fi
 
 input() {
     hand click $(hand find $app "Press me") && said "pressed 1" || return 1
@@ -137,18 +142,12 @@ notch() {
         echo "  this screen has no notch: not checked"
         return 0
     fi
-    hand full $app on || return 1
-    sleep 3
-    ok=0
-    line=$(grep '^safe area' "$tmp/log" | tail -1)
-    echo "  the notch takes $high; the window says: $line"
-    safe=$(echo "$line" | sed 's/^safe area \([0-9]*\).*/\1/')
-    top=$(echo "$line" | sed 's/.*content at \([0-9]*\).*/\1/')
-    [ "$safe" = "$high" ] && [ "$top" -ge "$high" ] || { echo "  the content is not under the notch" >&2; ok=1; }
-    hand full $app off
-    sleep 3
-    grep '^safe area' "$tmp/log" | tail -1 | grep -q '^safe area 0' || { echo "  the safe area stayed after full screen" >&2; ok=1; }
-    return $ok
+    echo "  the notch takes $high"
+    # The program puts its own window in full screen, which needs no
+    # permission, and reads where macOS put it: under the notch, with a safe
+    # area of 0, or over it with a safe area of its height.
+    "$DOVY" build -o "$tmp/check" "$here/check" > /dev/null || return 1
+    DOVY_UI_ACTIVATE=1 DOVY_CHECK_ONLY=fullscreen "$tmp/check"
 }
 
 bad=0

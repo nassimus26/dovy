@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@When` says which builds have a function, and nothing of its calls: its
+// parameters and its result have conditions, and it has clauses (32.2).
+
+type Port = Int where it in 1..65535
+
+@When(os != "windows")
+internal fun next(p: Port): Port = if p == 65535 then 1 else p + 1
+
+@When(os != "windows")
+internal fun half(n: Int): Int
+    requires n >= 0
+    ensures result <= n
+{
+    return n / 2
+}
+
+@When(os == "windows")
+internal fun next(p: Port): Port = p
+
+@When(os == "windows")
+internal fun half(n: Int): Int
+    requires n >= 0
+    ensures result <= n
+{
+    return n / 2
+}
+
+fun main() {
+    let xs = [1, 2, 3, 4]
+    print("${next(65535)} ${next(80)} ${xs[half(3)]}")
+}

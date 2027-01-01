@@ -612,6 +612,89 @@ class ProofSearch(forms: List<Form>, froms: List<u64>) {
     }
 }
 
+// The place that stands for the sum whose range is asked, a number no other
+// place has.
+pub const ASKED: Int = CALLED - 1
+
+// The least and the greatest of `ASKED` in every case read so far, each null
+// when there is no end.
+class EndsSearch {
+    var isFound = false
+    pub var least: Exact? = null
+    pub var most: Exact? = null
+
+    // Reads every case of the forms still to split, the last taken first, as
+    // `ProofSearch.closed` does. False when a limit is passed.
+    pub fun read(todo: List<Form>, held: List<HeldIneq>): Bool {
+        var next = todo
+        var now = held
+        while next.count > 0 {
+            match next.removeLast() ?? Form.All([]) {
+                Form.One(i)     -> hold(HeldIneq(i, 0), &now)
+                Form.All(parts) -> {
+                    for p in parts.reversed() {
+                        next.add(p)
+                    }
+                }
+                Form.Any(parts) -> {
+                    for p in parts {
+                        var inner = next
+                        inner.add(p)
+                        if not read(inner, now) {
+                            return false
+                        }
+                    }
+                    return true
+                }
+            }
+        }
+        while true {
+            // A case that cannot be has no numbers.
+            if contradiction(now) != null {
+                return true
+            }
+            if now.count > MOST_INEQS {
+                return false
+            }
+            var last = -1
+            for h in now {
+                for p in h.ineq.places {
+                    if p != ASKED {
+                        last = max(last, p)
+                    }
+                }
+            }
+            if last < 0 {
+                break
+            }
+            now = withoutPlace(now, last)
+        }
+        let low = endOf(now, -1)
+        let high = endOf(now, 1)
+        if isFound {
+            let l = least
+            let m = most
+            least = if l == null or low == null then null else if l.atMost(low) then l else low
+            most = if m == null or high == null then null else if high.atMost(m) then m else high
+        } else {
+            least = low
+            most = high
+        }
+        isFound = true
+        return true
+    }
+
+    // In normal form the coefficient of a place alone is 1 or -1.
+    fun endOf(held: List<HeldIneq>, sign: Int): Exact? {
+        for h in held {
+            if h.ineq.places == [ASKED] and h.ineq.coeffs == [sign] {
+                return if sign < 0 then h.ineq.k.negated() else h.ineq.k
+            }
+        }
+        return null
+    }
+}
+
 // What a query holds while its facts are collected: the contrary of the
 // goal first, then facts for as long as they pass no limit.
 class ProofQuery(against: Form) {
@@ -1058,6 +1141,23 @@ pub value Known(
             ) or facts.any({ f -> sameForm(f, g) })
             else            -> facts.any { f -> sameForm(f, g) }
         }
+    }
+
+    // The least and the greatest of `ASKED`, which `same` says is a sum of
+    // places, where the facts hold (32.9, 12): each null when nothing bounds
+    // it.
+    pub fun range(same: Form): (Exact?, Exact?) {
+        let query = ProofQuery(same)
+        if query.limit != "" {
+            return (null, null)
+        }
+        var todo: List<Form> = []
+        for k in query.collect(self).reversed() {
+            todo.add(facts[k])
+        }
+        todo.add(same)
+        let found = EndsSearch()
+        return if found.read(todo, []) then (found.least, found.most) else (null, null)
     }
 
     // The position of the fact that is `g`, or a smaller bound of the same

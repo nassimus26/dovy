@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+pub value Letter(pub to: String, pub text: String)
+
+pub trait Base {
+    fun ping(): Bool
+}
+
+pub trait Mailer : Base {
+    fun send(letter: Letter): Result<Int>
+    fun sendAll(letters: Letter...): Int
+    fun describe(): String = "mailer"
+}
+
+pub trait Store<T> {
+    fun put(key: String, item: T)
+    fun find(key: String): T?
+}

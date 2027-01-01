@@ -543,3 +543,21 @@ trait Shape {
     );
     assert_eq!(crate::format::format(text).unwrap(), text);
 }
+
+/// `where = { ... }` names an argument (19.7), the one keyword that does,
+/// and `where` keeps its meaning after a signature.
+#[test]
+fn where_names_an_argument() {
+    let p = ok("m.returns(Rates.get, 3, where = { it.from == 1 })");
+    let names: Vec<String> = p
+        .syntax()
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::ARG)
+        .filter_map(|a| a.children().find(|n| n.kind() == SyntaxKind::NAME))
+        .map(|n| n.text().to_string())
+        .collect();
+    assert_eq!(names, ["where"]);
+    let bound = parse("fun show<T>(x: T): String where T: Show = x.show()\n");
+    assert!(bound.errors().is_empty(), "{:?}", bound.errors());
+    assert!(!parse_snippet("f(where)").errors().is_empty());
+}

@@ -161,7 +161,11 @@ extend Lower {
                 }
                 let actual = tys.subst(fdef.ret, fsub)
                 let boxed = not (declared == actual) and declared.kind == TypeKind.Dyn and actual.kind != TypeKind.Dyn
-                if scalar or boxed {
+                if not lentSlot(m.func, t.args).from.isEmpty {
+                    // Every implementation lends its result: the entry
+                    // counts none.
+                    funcs.add(lentId(r.func, r.targs))
+                } else if scalar or boxed {
                     funcs.add(boxedId(r.func, r.targs, scalar, if boxed then declared else null))
                 } else {
                     funcs.add(funcId(r.func, r.targs))
@@ -229,7 +233,9 @@ extend FnLower {
 
     // The body that calls slot `slot` of the receiver's table with the
     // same arguments, and returns what it returns.
-    internal fun forwardToTable(slot: Int, key: Int) {
+    // `counts`: the entry counts no reference for what it gives
+    // (`lentSlot`), and this function is called for a result that owns one.
+    internal fun forwardToTable(slot: Int, key: Int, counts: Bool) {
         let p = l.program.ptrBytes
         if func.params.count == 0 {
             term(Terminator.Unreachable)
@@ -258,6 +264,9 @@ extend FnLower {
             dest = localPlace(r, func.locals[r])
         }
         push(Stmt.Call(dest, Callee.Indirect(callee), args))
+        if counts and r != null {
+            retain(Val.Op(Operand.Copy(localPlace(r, func.locals[r]))), retTy)
+        }
         term(Terminator.Return)
     }
 

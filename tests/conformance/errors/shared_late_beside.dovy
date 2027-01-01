@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A class with a field whose type is not written is known to hold a plain
+// object only once every body is checked (chapters 11.5 and 11.6). What a
+// task takes of it is refused then, also in a program with other errors:
+// each is said the first time, none hides another.
+
+class Tally() {
+    pub var n: Int = 0
+}
+
+lazy let kept = Store<Tally>(1)
+
+fun main() {
+    // Known at once: the type of every field of a `Signal` is written.
+    let s = Signal<Tally>(Tally())
+    let set = async { s.set(Tally()) }
+    // Known late.
+    let c = Store<Tally>(1)
+    let put = async { c.put(Tally()) }
+    let given: shared () -> Int = { -> c.count }
+    c.put(Tally())
+    await set
+    await put
+    print(given())
+}
+
+shared class Shelf<T>(let limit: Int) {
+    var slots: List<T> = []
+
+    pub fun put(item: T) {
+        if slots.count < limit {
+            slots.add(item)
+        }
+    }
+
+    pub get count: Int = slots.count
+}
+
+shared class Store<T>(pub let capacity: Int = 0) {
+    let shelf = Shelf<T>(max(capacity, 1))
+
+    pub fun put(item: T) {
+        shelf.put(item)
+    }
+
+    pub get count: Int = shelf.count
+}

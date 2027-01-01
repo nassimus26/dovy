@@ -52,6 +52,8 @@ pub(super) struct Alone<'h> {
     fresh: HashMap<FuncId, bool>,
     /// Per function: whether it changes nothing that others see.
     quiet: HashMap<FuncId, bool>,
+    /// The one being looked at: it may call itself.
+    quieting: Option<FuncId>,
 }
 
 /// What was found: the fields of the program whose list nothing else refers
@@ -201,6 +203,7 @@ impl<'h> Alone<'h> {
             taking: None,
             fresh: HashMap::new(),
             quiet: HashMap::new(),
+            quieting: None,
         }
     }
 
@@ -339,6 +342,17 @@ impl<'h> Alone<'h> {
         Some(adt) == self.hir.list && args.len() == 1 && self.plain(args[0], true)
     }
 
+    /// Whether `ty` is a list of such lists, all its types known: what
+    /// holds the rows is looked at as any list is, the rows are not.
+    fn rows(&self, ty: Ty) -> bool {
+        let Some((adt, args)) = self.hir.tys.adt_of(ty) else { return false };
+        Some(adt) == self.hir.list
+            && args.len() == 1
+            && self.hir.tys.adt_of(args[0]).is_some_and(|(a, of)| {
+                Some(a) == self.hir.list && of.len() == 1 && self.plain(of[0], false)
+            })
+    }
+
     /// Whether `ty` holds no references: with `open`, as far as it is known
     /// without its type parameters.
     fn plain(&self, ty: Ty, open: bool) -> bool {
@@ -363,7 +377,7 @@ impl<'h> Alone<'h> {
                 continue;
             }
             for (k, f) in def.fields.iter().enumerate() {
-                if !f.weak && self.plain_list(f.ty) {
+                if !f.weak && (self.plain_list(f.ty) || self.rows(f.ty)) {
                     self.fields.insert((adt, k));
                     if def.kind == AdtKind::Value {
                         self.values.insert(adt);
@@ -631,11 +645,17 @@ impl<'h> Alone<'h> {
             let ok = match &body.expr(e).kind {
                 ExprKind::Lambda { captures, .. } => !captures.contains(&l),
                 ExprKind::Call { func, receiver, args, .. } => {
-                    let handed = args.iter().all(|(p, a)| {
-                        let inout = self.hir.func(*func).params.get(*p).is_some_and(|q| q.inout);
-                        !is_l(*a) || inout && self.takes_in_place(*func, *p)
-                    });
-                    handed && (!receiver.is_some_and(is_l) || self.of_list(*func))
+                    let handed = args.iter().all(|(p, a)| !is_l(*a) || self.takes_in_place(*func, *p));
+                    // Lent as it is, the list is held while the function
+                    // runs: nothing may change what others see meanwhile,
+                    // nor while the other arguments are made.
+                    let lent = args
+                        .iter()
+                        .any(|(p, a)| is_l(*a) && !self.hir.func(*func).params.get(*p).is_some_and(|q| q.inout));
+                    let calm = !lent
+                        || self.quiet(*func)
+                            && receiver.iter().chain(args.iter().map(|(_, a)| a)).all(|a| self.still(body, *a, false));
+                    handed && calm && (!receiver.is_some_and(is_l) || self.of_list(*func))
                 }
                 ExprKind::ForEach { .. } => true,
                 ExprKind::Block { stmts, tail } => {
@@ -710,13 +730,82 @@ impl<'h> Alone<'h> {
         })
     }
 
+    /// Whether the value `a`, given as it is to the parameter `p` of `func`,
+    /// is only lent: the function has it for the call and no longer (what
+    /// it does with the parameter is looked at in its own body, where a
+    /// copy of it ends what its type's lists have), a parameter is never
+    /// changed, and nothing else in the call changes the variable `a` is
+    /// in. So the lists of the value are still its alone when the call
+    /// returns.
+    fn lent_value(
+        &mut self,
+        body: &Body,
+        func: FuncId,
+        receiver: Option<ExprId>,
+        args: &[(usize, ExprId)],
+        p: usize,
+        a: ExprId,
+    ) -> bool {
+        let hir = self.hir;
+        let callee = hir.func(func);
+        let Some(q) = callee.params.get(p) else { return false };
+        let plain = !matches!(callee.kind, FuncKind::Trait { .. } | FuncKind::Ctor { .. })
+            && !hir.virtuals.contains(&func)
+            && !hir.lazy_lets.contains_key(&func)
+            && callee.body.is_some();
+        if !plain || q.inout || q.lazy || q.variadic || self.value(q.ty) != self.value(body.expr(a).ty) {
+            return false;
+        }
+        let Some(root) = root_of(body, a).filter(|_| in_place(body, a)) else { return false };
+        if body.local(root).boxed {
+            return false;
+        }
+        // Nothing else in the call changes the variable, and nothing runs
+        // code that is not looked at.
+        let mutates = matches!(callee.kind, FuncKind::Method { mutates: true, .. });
+        if receiver.is_some_and(|r| mutates && root_of(body, r) == Some(root) || self.changes_in(body, r, root)) {
+            return false;
+        }
+        args.iter().all(|&(at, x)| {
+            let inout = callee.params.get(at).is_some_and(|q| q.inout);
+            !(inout && root_of(body, x) == Some(root)) && !self.changes_in(body, x, root) && self.still(body, x, false)
+        })
+    }
+
+    /// Whether evaluating `e` may change the variable `root` or what is in
+    /// it.
+    fn changes_in(&self, body: &Body, e: ExprId, root: LocalId) -> bool {
+        under(body, e, true).into_iter().any(|x| match &body.expr(x).kind {
+            ExprKind::Call { func, receiver, args, .. } => {
+                let callee = self.hir.func(*func);
+                let mutates = matches!(callee.kind, FuncKind::Method { mutates: true, .. });
+                receiver.is_some_and(|r| mutates && root_of(body, r) == Some(root))
+                    || args.iter().any(|&(at, a)| {
+                        callee.params.get(at).is_some_and(|q| q.inout) && root_of(body, a) == Some(root)
+                    })
+            }
+            ExprKind::Block { stmts, .. } => stmts.iter().any(|s| match s {
+                Stmt::Assign { target, .. } | Stmt::CompoundAssign { target, .. } => {
+                    root_of(body, *target) == Some(root)
+                }
+                _ => false,
+            }),
+            ExprKind::Lambda { captures, .. } => captures.contains(&root),
+            _ => false,
+        })
+    }
+
     /// Whether calling `f` changes only its own variables, and its receiver
     /// when it is a method that changes it.
     fn quiet(&mut self, f: FuncId) -> bool {
+        if self.quieting == Some(f) {
+            return true;
+        }
         if let Some(known) = self.quiet.get(&f) {
             return *known;
         }
         self.quiet.insert(f, false);
+        let outer = self.quieting.replace(f);
         let hir = self.hir;
         let def = hir.func(f);
         // Making a value makes no object, nor do its fields' first values.
@@ -726,6 +815,7 @@ impl<'h> Alone<'h> {
             && !hir.virtuals.contains(&f)
             && !hir.lazy_lets.contains_key(&f)
             && def.body.as_ref().is_some_and(|b| b.root.is_some_and(|r| self.still(b, r, true)));
+        self.quieting = outer;
         self.quiet.insert(f, found);
         found
     }
@@ -981,7 +1071,7 @@ impl<'h> Alone<'h> {
                         && !q.variadic
                         && if q.inout { in_place(body, a) } else { self.made(body, a) }
                 });
-                if !ok {
+                if !ok && !self.lent_value(body, func, receiver, args, p, a) {
                     self.shares(body, a);
                 }
             }
@@ -1019,6 +1109,16 @@ impl<'h> Alone<'h> {
 }
 
 /// Whether `e` names a place: a variable, or a field of one.
+/// The variable that `e` is, is a part of, or reads an element of.
+fn root_of(body: &Body, e: ExprId) -> Option<LocalId> {
+    match &body.expr(e).kind {
+        ExprKind::Local(l) => Some(*l),
+        ExprKind::Field { base, .. } => root_of(body, *base),
+        ExprKind::Call { receiver: Some(r), .. } => root_of(body, *r),
+        _ => None,
+    }
+}
+
 fn in_place(body: &Body, e: ExprId) -> bool {
     match body.expr(e).kind {
         ExprKind::Local(_) => true,

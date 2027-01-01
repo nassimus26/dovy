@@ -5,7 +5,8 @@
 import fs
 
 fun main() {
-    let path = "fs_modified.tmp"
+    // Its own: the suites run side by side in this folder.
+    let path = "fs_modified-${__wallNanos()}.tmp"
     let _ = fs.writeText(path, "one")
     let first = fs.modified(path).ok() ?? -1
     // After 2020-01-01 and before 2200.

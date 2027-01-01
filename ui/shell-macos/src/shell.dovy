@@ -11,8 +11,8 @@
 
 import os
 import time.{Instant}
-import ui.{Window, PointerShape, Dropped, InputEvent, Key, KeyMods, AmbientRoot, Command, Device, Insets, PointerKind, FramePacer, refreshInterval, refreshRate, Image, Op, Rect, displayList}
-import uimetal.{Objc, Id, Quad, Gpu, Renderer, Surface, Target, loadObjc}
+import ui.{Window, PointerShape, Dropped, InputEvent, Key, KeyMods, AmbientRoot, Command, Device, Insets, PointerKind, FramePacer, refreshInterval, refreshRate, Image, Op, Rect, displayList, pixelSide, Stage, HeldFrame, hold, glides, rejoined}
+import uimetal.{Objc, Id, Quad, Gpu, Renderer, Surface, Target, loadObjc, drawWhileBusy}
 
 pub value ShellError(pub message: String) : Error {}
 
@@ -57,6 +57,8 @@ internal const FLAG_OPTION: u64 = 0x80000
 internal const FLAG_COMMAND: u64 = 0x100000
 // Titled, closable, miniaturizable, resizable.
 internal const WINDOW_STYLE: u64 = 15
+// `NSWindowStyleMaskFullScreen`.
+internal const FULL_SCREEN: u64 = 0x4000
 internal const NO_KEY: u64 = 0xffff
 
 // CoreGraphics' calls for the frames drawn on the CPU.
@@ -111,6 +113,13 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
     internal var metal: Renderer? = null
     internal var surface: Surface? = null
     internal var drawnFrame: Int = -1
+    internal var pinned: Bool = false
+    // What draws while the program is busy (`Stage`): the last frame when
+    // something in it moves by itself, and when it was shown.
+    internal var stage: Stage? = null
+    internal var standIn: TaskScope? = null
+    internal var held: HeldFrame? = null
+    internal var heldAt: Int = 0
     /// Pixels per dp: the window's backing scale (2 on Retina screens).
     pub var scale: f32 = 1
     internal var lastBlink: Instant = Instant.now()
@@ -171,6 +180,24 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
     /// The window's address (an `NSWindow *`), 0 when the view is embedded.
     pub get nativeWindow: Int = addressOf(nswindow)
 
+    /// Whether the window has a space of its own, without a title bar or the
+    /// menu bar. It is so from the start of the system's animation; the
+    /// content's size and `safeArea` follow at its end. An embedded view
+    /// never is.
+    pub get fullScreen: Bool = nswindow != null and rt.getU(nswindow, "styleMask") & FULL_SCREEN != 0
+
+    /// Puts the window in full screen, or back (30.6), as its green button
+    /// does. Nothing happens when it is so already, or for an embedded view.
+    pub fun setFullScreen(on: Bool) {
+        if nswindow != null and on != self.fullScreen {
+            self.inside {
+                rt.pool {
+                    let _ = rt.send1(nswindow, "toggleFullScreen:", null)
+                }
+            }
+        }
+    }
+
     /// The window's content, for queries and handles (30.10).
     pub get window: Window = ui
 
@@ -194,7 +221,7 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
                 if ev == null {
                     break
                 }
-                let _ = rt.send1(app, "sendEvent:", ev)
+                self.lent { rt.send1(app, "sendEvent:", ev) }
             }
         }
         self.follow()
@@ -204,7 +231,7 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
         let _ = ui.takePatches()
         let now = Instant.now()
         if open and pacer.due(now) {
-            self.tick()
+            self.lent { self.tick() }
             self.present(false)
             pacer.ranAt(now)
         }
@@ -281,11 +308,51 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
             rt.pool {
                 let ev = self.nextEvent(f64(most.nanos) / 1e9)
                 if ev != null {
-                    let _ = rt.send1(app, "sendEvent:", ev)
+                    self.lent { rt.send1(app, "sendEvent:", ev) }
                 }
             }
         }
     }
+
+    // Runs `body`, which may call the program: when it is long, another
+    // fiber keeps what moves by itself moving, and the content goes on
+    // from there.
+    internal fun lent<T>(body: () -> T): T {
+        let f = held
+        // A fling that ended is not carried on.
+        if f == null or metal == null or f.glide != null and not ui.glides {
+            return body()
+        }
+        let st = stage ?? self.startStandIn()
+        st.hold(f, heldAt, __monotonicNanos(), scale, pacer.interval.nanos)
+        let r = body()
+        let far = st.rejoin()
+        if far != 0 {
+            ui.rejoined(far)
+        }
+        return r
+    }
+
+    internal fun startStandIn(): Stage {
+        let st = Stage()
+        let scope = TaskScope()
+        let layer = addressOf(surface?.layer)
+        scope.spawn { drawWhileBusy(st, layer) }
+        stage = st
+        standIn = scope
+        return st
+    }
+
+    internal fun stopStandIn() {
+        held = null
+        stage?.close()
+        standIn?.close()
+        stage = null
+        standIn = null
+    }
+
+    /// Frames shown while the program's own code was busy.
+    pub get carriedFrames: Int = stage?.frames ?? 0
 
     // Follows the window's size, backing scale and visibility.
     internal fun follow() {
@@ -320,7 +387,7 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
             ui.send(InputEvent.Resize(w, h))
         }
         self.syncDevice()
-        surface?.resize(Int((w * scale).ceil()), Int((h * scale).ceil()), scale)
+        surface?.resize(pixelSide(w, scale), pixelSide(h, scale), scale)
     }
 
     // The pointer the interface asks for. A shape of its own is set again at
@@ -409,9 +476,12 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
         canvas = null
         rt.release(cpuLayer)
         cpuLayer = null
+        unpin(pinned)
+        pinned = false
     }
 
     internal fun stopMetal() {
+        self.stopStandIn()
         metal?.close()
         metal = null
         surface?.close()
@@ -486,6 +556,8 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
             match r.present(s, ops, scale, ui) {
                 Ok(true)  -> {
                     presented += 1
+                    held = ui.hold(ops)
+                    heldAt = __monotonicNanos()
                 }
                 // No drawable (hidden or minimised): try again next time.
                 Ok(false) -> {
@@ -570,8 +642,8 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
     pub fun screenshot(): Image {
         let g = gpu
         let r = metal
-        let w = Int((ui.width * scale).ceil())
-        let h = Int((ui.height * scale).ceil())
+        let w = pixelSide(ui.width, scale)
+        let h = pixelSide(ui.height, scale)
         if g != null and r != null {
             match Target.open(g, w, h) {
                 Ok(t)  -> {
@@ -669,6 +741,13 @@ internal fun displayHz(rt: Objc, window: Id): f64 {
 // icon either).
 internal fun activates(): Bool = os.env("DOVY_UI_ACTIVATE") != "0"
 
+// The fiber may move between threads again.
+fun unpin(pinned: Bool) {
+    if pinned {
+        unsafe { __pinLeave() }
+    }
+}
+
 /// Opens a window titled `title` showing `content`, `width` by `height`
 /// dp. `scale` is the pixels per dp; 0 takes the screen's. Call it from
 /// `main`: AppKit works only on the main thread. With `parent`, the
@@ -687,15 +766,23 @@ pub fun openWindow(
     if not onMac() {
         return Err(ShellError("the macOS shell runs only on macOS"))
     }
+    // A fiber that is not the main thread's own may run on it for a while:
+    // it stays there until the window closes.
+    let pinned = unsafe { __pinEnter() == 1 }
     if not onMainThread() {
+        unpin(pinned)
         return Err(ShellError("the macOS shell opens windows on the main thread only (call it from main)"))
     }
     let rt = match loadObjc() {
         Ok(r)  -> r
-        Err(e) -> return Err(ShellError(e.show()))
+        Err(e) -> {
+            unpin(pinned)
+            return Err(ShellError(e.show()))
+        }
     }
     let _ = unsafe { dlopen("/System/Library/Frameworks/AppKit.framework/AppKit".toC(), 1) }
     if rt.cls("NSApplication") == null {
+        unpin(pinned)
         return Err(ShellError("no AppKit"))
     }
     let ui = Window(title, content)
@@ -704,6 +791,7 @@ pub fun openWindow(
     let k = Native(rt, unsafe { dlopen("/usr/lib/libobjc.A.dylib".toC(), 1) })
     makeClasses(k)
     let w = AppWindow(ui, rt, k)
+    w.pinned = pinned
     w.graphics = loadGraphics()
     let make = rt.colorSpace
     if make != null and rt.srgbName != null {
@@ -801,8 +889,8 @@ extend AppWindow {
             self.useCpuLayer()
             return
         }
-        let pw = Int((ui.width * scale).ceil())
-        let ph = Int((ui.height * scale).ceil())
+        let pw = pixelSide(ui.width, scale)
+        let ph = pixelSide(ui.height, scale)
         match Gpu.open() {
             Ok(g)  -> {
                 gpu = g
