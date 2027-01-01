@@ -142,7 +142,7 @@ fun main(): Result&lt;Unit&gt; {
 }</code></pre></div>
 <h2 id="how-it-is-built">How it is built</h2>
 <ul>
-<li><strong>One kernel language, every vendor.</strong> A <code>@Kernel</code> function is compiled through MLIR, to PTX for CUDA, AMDGPU code for ROCm and SPIR-V for Vulkan; for Metal and WebGPU, the SPIR-V is translated to Metal Shading Language and WGSL at build time.<details class="more"><summary>Read more</summary>
+<li><strong>One kernel language, every vendor.</strong> A <code>@Kernel</code> function is compiled to PTX for CUDA, AMDGPU code for ROCm and SPIR-V for Vulkan (for CUDA and ROCm through MLIR with <code>DOVY_KERNELS=mlir</code>); for Metal and WebGPU, the SPIR-V is translated to Metal Shading Language and WGSL at build time.<details class="more"><summary>Read more</summary>
 <p>The kernel is embedded in the binary for every enabled backend, and <code>Device.best()</code> chooses at run time.</p>
 </details></li>
 <li><strong>No hidden slow path.</strong> A kernel may use value types, <code>Simd</code>, <code>Array</code>, the mathematical functions of <code>f32</code> and <code>f64</code>, <code>GpuSlice</code> and shared memory; allocation, class references, fibers and I/O are compile errors inside it.</li>

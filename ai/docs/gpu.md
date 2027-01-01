@@ -27,7 +27,7 @@ fun main(): Result<Unit> {
 
 ## How it is built
 
-- **One kernel language, every vendor.** A `@Kernel` function is compiled through MLIR, to PTX for CUDA, AMDGPU code for ROCm and SPIR-V for Vulkan; for Metal and WebGPU, the SPIR-V is translated to Metal Shading Language and WGSL at build time. The kernel is embedded in the binary for every enabled backend, and `Device.best()` chooses at run time.
+- **One kernel language, every vendor.** A `@Kernel` function is compiled to PTX for CUDA, AMDGPU code for ROCm and SPIR-V for Vulkan (for CUDA and ROCm through MLIR with `DOVY_KERNELS=mlir`); for Metal and WebGPU, the SPIR-V is translated to Metal Shading Language and WGSL at build time. The kernel is embedded in the binary for every enabled backend, and `Device.best()` chooses at run time.
 - **No hidden slow path.** A kernel may use value types, `Simd`, `Array`, the mathematical functions of `f32` and `f64`, `GpuSlice` and shared memory; allocation, class references, fibers and I/O are compile errors inside it.
 - **Control.** Thread, block and grid indices, `gpu.sync()`, atomics, warp and subgroup operations, tensor-core matrix operations where the device has them, streams.
 - **Launch graphs.** `dev.capture { step(batch) }` records a training step's kernels, copies and collectives once, and `graph.replay(...)` runs them again with one call, through CUDA graphs or Metal indirect command buffers.

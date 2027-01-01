@@ -15,6 +15,8 @@ import mir.{Place, Operand, Const, Rvalue, MTy, Num, BinOp, UnOp}
 // supports.
 pub const PTX_ARCH: String = "sm_70"
 
+internal const PTX_DATALAYOUT: String = "e-i64:64-i128:128-v16:16-v32:32-n16:32:64"
+
 const UPPER_HEX: String = "0123456789ABCDEF"
 
 pub fun hex16(bits: Int): String {
@@ -66,15 +68,15 @@ fun llTy(t: MTy): String = match t {
 pub fun intMin(bits: Int): Int = if bits >= 64 then -9223372036854775807 - 1 else -(1 << (bits - 1))
 
 // The exponent of the largest value of an integer, 2^e - 1.
-fun maxExp(bits: Int, signed: Bool): Int = if signed then bits - 1 else bits
+internal fun maxExp(bits: Int, signed: Bool): Int = if signed then bits - 1 else bits
 
 // 2^e - 1 as an `i64` (2^64 - 1 is -1).
-fun maxOf(e: Int): Int = if e >= 64 then -1 else if e == 63 then 9223372036854775807 else (1 << e) - 1
+internal fun maxOf(e: Int): Int = if e >= 64 then -1 else if e == 63 then 9223372036854775807 else (1 << e) - 1
 
 // The smallest value of an integer.
-fun minOf(bits: Int, signed: Bool): Int = if signed then intMin(bits) else 0
+internal fun minOf(bits: Int, signed: Bool): Int = if signed then intMin(bits) else 0
 
-fun pow2(e: Int): f64 {
+internal fun pow2(e: Int): f64 {
     var v = 1.0
     for _ in 0..<e {
         v = v * 2.0
@@ -82,7 +84,7 @@ fun pow2(e: Int): f64 {
     return v
 }
 
-fun isComparison(op: BinOp): Bool = op == BinOp.Eq or op == BinOp.Ne or op == BinOp.Lt or op == BinOp.Le or op == BinOp.Gt or op == BinOp.Ge
+internal fun isComparison(op: BinOp): Bool = op == BinOp.Eq or op == BinOp.Ne or op == BinOp.Lt or op == BinOp.Le or op == BinOp.Gt or op == BinOp.Ge
 
 class PtxWriter(let k: Kernel) {
     internal var out: StringBuilder = StringBuilder()
@@ -544,7 +546,9 @@ pub fun ptxIr(k: Kernel, mathLl: String): String {
         var regs: List<String> = []
         for name in ["tid", "ctaid", "ntid", "nctaid"] {
             let v = w.ins("call i32 @llvm.nvvm.read.ptx.sreg.$name.$axis()")
-            regs.add(w.ins("zext i32 $v to i64"))
+            // Never past 2^31: widened with its sign, LLVM sees that and
+            // drops the overflow checks of most index arithmetic.
+            regs.add(w.ins("sext i32 $v to i64"))
         }
         let base = w.ins("mul i64 ${regs[1]}, ${regs[2]}")
         let global = w.ins("add i64 $base, ${regs[0]}")
@@ -654,7 +658,7 @@ pub fun ptxIr(k: Kernel, mathLl: String): String {
     let body = w.out.build()
     var out = StringBuilder()
     out.append("; A Dovy kernel (chapter 27.7), written by dovy_codegen_gpu.\n")
-    out.append("target datalayout = \"e-i64:64-i128:128-v16:16-v32:32-n16:32:64\"\n")
+    out.append("target datalayout = \"$PTX_DATALAYOUT\"\n")
     out.append("target triple = \"nvptx64-nvidia-cuda\"\n\n")
     // The block's shared arrays, in the GPU's shared memory.
     for i in 0..<flat.shared.count {
@@ -713,10 +717,23 @@ pub fun ptxIr(k: Kernel, mathLl: String): String {
 pub fun hostIr(ir: String): String {
     var out = StringBuilder()
     for line in ir.lines() {
-        if line.startsWith("target ") or line.startsWith("!nvvm") or line.startsWith("!0 = ") {
+        if line.startsWith("target ") or line.startsWith("!") {
             continue
         }
         var l = line
+        // A shared array's address inside an instruction, as MLIR's
+        // translation writes it.
+        let inside = "addrspacecast (ptr addrspace(3) "
+        var i = l.__find(inside, 0)
+        while i >= 0 {
+            let rest = l.__slice(i + inside.byteCount, l.byteCount)
+            let end = rest.__find(" to ptr)", 0)
+            if end < 0 {
+                break
+            }
+            l = "${l.__slice(0, i)}${rest.__slice(0, end)}${rest.__slice(end + 8, rest.byteCount)}"
+            i = l.__find(inside, 0)
+        }
         let cast = "addrspacecast ptr addrspace(3) "
         let at = l.__find(cast, 0)
         if at >= 0 {

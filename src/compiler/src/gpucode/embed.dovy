@@ -222,7 +222,7 @@ internal fun emitText(dir: String, file: String, text: String) {
 
 // Compile kernel `id` of `program`, named `name`, for every backend; with
 // `emit`, also write each form there.
-fun compileKernel(program: Program, id: Int, name: String, emit: String, mathPath: String): Result<Code, Refusal> {
+fun compileKernel(program: Program, id: Int, name: String, emit: String, mathPath: String, mlirTools: (String, String)?): Result<Code, Refusal> {
     let k = readKernel(program, id, name)?
     let loc = program.functions[id].loc
     var mathLl = ""
@@ -238,8 +238,22 @@ fun compileKernel(program: Program, id: Int, name: String, emit: String, mathPat
             }
         }
     }
-    let ir = ptxIr(k, mathLl)
-    let amd = amdIr(ir)
+    var ir = ""
+    var amd = ""
+    if throughMlir() {
+        let dialect = mathPath.replace("math/math.ll", "dialect/dovy_kernel.mlir")
+        ir = match mlirIr(k, MlirForm.Cuda, mlirTools, dialect, mathLl, emit) {
+            Ok(text) -> text
+            Err(e) -> return Err(Refusal(e, loc))
+        }
+        amd = match mlirIr(k, MlirForm.Rocm, mlirTools, dialect, mathLl, emit) {
+            Ok(text) -> text
+            Err(e) -> return Err(Refusal(e, loc))
+        }
+    } else {
+        ir = ptxIr(k, mathLl)
+        amd = amdIr(ir)
+    }
     let ptx = match ptxCompile(ir, name) {
         Ok(p) -> p
         Err(e) -> return Err(Refusal(e, loc))
@@ -306,8 +320,10 @@ fun compileKernel(program: Program, id: Int, name: String, emit: String, mathPat
 
 // Compile every kernel of `program` and put its code in the program; the
 // kernels a GPU cannot run, with why and where. `prelude` is the directory
-// of the prelude, beside which the mathematical library's IR is.
-pub fun embedKernels(program: Program, prelude: String): List<Refusal> {
+// of the prelude, beside which the mathematical library's IR is;
+// `mlirTools`, `mlir-opt` and `mlir-translate` when kernels go through
+// them.
+pub fun embedKernels(program: Program, prelude: String, mlirTools: (String, String)?): List<Refusal> {
     let emit = os.env("DOVY_EMIT_KERNELS") ?? ""
     let mathPath = fs.join(prelude, "../../dovy_codegen_gpu/math/math.ll")
     // Each stub, by its file and name.
@@ -330,7 +346,7 @@ pub fun embedKernels(program: Program, prelude: String): List<Refusal> {
             refused.add(unmade(program, i, name))
             continue
         }
-        let code = match compileKernel(program, id, name, emit, mathPath) {
+        let code = match compileKernel(program, id, name, emit, mathPath, mlirTools) {
             Ok(c) -> c
             Err(r) -> {
                 refused.add(r)

@@ -544,7 +544,8 @@ fun main(): Result&lt;Unit&gt; {
 <p>For Vulkan, the build translates that WGSL to SPIR-V with naga and embeds it, written for blocks of 64 threads, a launch writing its own size over the entry point's <code>LocalSize</code>; <code>spirv-val</code> accepts it.</p>
 <p><code>Device.openVulkan()</code> opens the first Vulkan device through the loader (<code>libvulkan.so.1</code>), loaded when called: its memory is one heap mapped into the program (64 MB, <code>DOVY_VULKAN_HEAP</code> megabytes up to 256), a <code>GpuBuffer</code> a piece of it, read and written in place, and a launch gives the kernel each slice's offset in it.</p>
 <p>The launchers run there as on CUDA, with the CPU's results (<code>tests/gpu.rs</code>, on lavapipe); a kernel with no Vulkan form says why at its launch. Since its integers hold 32 bits, <code>Device.best()</code> does not choose Vulkan.</p>
-<p>The MLIR path and the controls above beyond <code>Thread</code> are not built yet.</p>
+<p>With <code>DOVY_KERNELS=mlir</code> the build takes the kernels to CUDA and ROCm through MLIR instead, in the <code>dovy.kernel</code> dialect (<a href="21-implementation.html">21.8</a>), with the same checks and results; <code>DOVY_EMIT_KERNELS</code> then also writes that form (<code>name.kernel.mlir</code>) and what it is lowered to.</p>
+<p>The controls above beyond <code>Thread</code> are not built yet.</p>
 </details>
 <h3 id="tensors-on-a-device">Tensors on a device</h3>
 <p><code>x.to(dev)</code> copies a tensor to the GPU, and <code>toCpu()</code> brings it back:</p>

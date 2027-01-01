@@ -56,7 +56,7 @@ fun fusedParent(path: String): String {
 
 // `mlir-opt` and `mlir-translate`: from `DOVY_MLIR` (their directory),
 // the toolchain component or `PATH`, or beside clang.
-fun fusedTools(): (String, String)? {
+pub fun fusedTools(): (String, String)? {
     let named = os.env("DOVY_MLIR")
     if named != null {
         return fusedPair(named)

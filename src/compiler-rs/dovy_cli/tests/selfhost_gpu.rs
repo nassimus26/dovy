@@ -115,6 +115,17 @@ fn runtime_dir() -> PathBuf {
 /// `dovyc build`, with the standard library, the prelude and the runtime
 /// of this repository.
 fn dovyc_build(dir: &Path, program: &Path, exe: &Path, emit: Option<&Path>) -> std::process::Output {
+    dovyc_build_by(dir, program, exe, emit, None)
+}
+
+/// `dovyc_build` with `DOVY_KERNELS`, the way kernels take to LLVM IR.
+fn dovyc_build_by(
+    dir: &Path,
+    program: &Path,
+    exe: &Path,
+    emit: Option<&Path>,
+    by: Option<&str>,
+) -> std::process::Output {
     let mut c = Command::new(dovyc());
     c.env("DOVY_RUNTIME_DIR", runtime_dir())
         .env("DOVY_STD", root().join("src/std"))
@@ -128,14 +139,31 @@ fn dovyc_build(dir: &Path, program: &Path, exe: &Path, emit: Option<&Path>) -> s
     if let Some(e) = emit {
         c.env("DOVY_EMIT_KERNELS", e);
     }
+    if let Some(way) = by {
+        c.env("DOVY_KERNELS", way);
+    }
     c.output().expect("runs dovyc")
 }
 
 fn dovy_build(dir: &Path, program: &Path, exe: &Path, emit: Option<&Path>) -> std::process::Output {
+    dovy_build_by(dir, program, exe, emit, None)
+}
+
+/// `dovy_build` with `DOVY_KERNELS`, the way kernels take to LLVM IR.
+fn dovy_build_by(
+    dir: &Path,
+    program: &Path,
+    exe: &Path,
+    emit: Option<&Path>,
+    by: Option<&str>,
+) -> std::process::Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_dovy"));
     c.env("NO_COLOR", "1").current_dir(dir).arg("build").arg(program).arg("-o").arg(exe);
     if let Some(e) = emit {
         c.env("DOVY_EMIT_KERNELS", e);
+    }
+    if let Some(way) = by {
+        c.env("DOVY_KERNELS", way);
     }
     c.output().expect("runs dovy")
 }
@@ -155,6 +183,35 @@ fn the_dovy_compiler_writes_the_kernels_this_one_writes() {
     if all {
         programs.extend(MORE_PROGRAMS);
     }
+    writes_alike(&programs, None);
+}
+
+/// Through MLIR (21.8) too: the `dovy.kernel` dialect, what it is lowered
+/// to, and what comes of that.
+#[test]
+fn the_dovy_compiler_writes_the_same_kernels_through_mlir() {
+    let all = std::env::var_os("DOVY_SELFHOST_ALL").is_some_and(|v| v == "1");
+    let few = ["tests/conformance/run/gpu_kernels.dovy", "tests/conformance/run/gpu_own_kernels.dovy"];
+    let mut programs: Vec<&str> = if all { PROGRAMS.to_vec() } else { few.to_vec() };
+    if all {
+        programs.extend(MORE_PROGRAMS);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let first = root().join(programs[0]);
+    let out = dovy_build_by(dir.path(), &first, &dir.path().join("r"), None, Some("mlir"));
+    if text(&out.stderr).contains("needs `mlir-opt` and `mlir-translate`") {
+        let refused = dovyc_build_by(dir.path(), &first, &dir.path().join("d"), None, Some("mlir"));
+        assert_eq!(text(&refused.stderr), text(&out.stderr));
+        let required = std::env::var("DOVY_GPU_REQUIRED").unwrap_or_default();
+        assert!(!required.split(',').map(str::trim).any(|b| b == "mlir" || b == "all"), "{}", text(&out.stderr));
+        eprintln!("skipped: {}", text(&out.stderr).trim());
+        return;
+    }
+    writes_alike(&programs, Some("mlir"));
+}
+
+/// Both compilers write the kernels of `programs` alike, by the way `by`.
+fn writes_alike(programs: &[&str], by: Option<&str>) {
     let dir = tempfile::tempdir().unwrap();
     let mut differences = Vec::new();
     let mut compared = 0;
@@ -165,9 +222,9 @@ fn the_dovy_compiler_writes_the_kernels_this_one_writes() {
         let work = dir.path().join(&name);
         let (want, got) = (work.join("rust"), work.join("dovyc"));
         std::fs::create_dir_all(&work).unwrap();
-        let out = dovy_build(&work, &path, &work.join("r"), Some(&want));
+        let out = dovy_build_by(&work, &path, &work.join("r"), Some(&want), by);
         assert!(out.status.success(), "dovy build failed on {program}:\n{}", text(&out.stderr));
-        let out = dovyc_build(&work, &path, &work.join("d"), Some(&got));
+        let out = dovyc_build_by(&work, &path, &work.join("d"), Some(&got), by);
         assert!(out.status.success(), "dovyc build failed on {program}:\n{}", text(&out.stderr));
         let made = files(&got);
         for f in files(&want) {

@@ -31,7 +31,7 @@ const PASSES: [&str; 9] = [
 
 /// `mlir-opt` and `mlir-translate`: from `DOVY_MLIR` (their directory),
 /// the toolchain component or `PATH`, or beside clang.
-fn tools() -> Option<(PathBuf, PathBuf)> {
+pub(crate) fn tools() -> Option<(PathBuf, PathBuf)> {
     let pair = |dir: &Path| {
         let (o, t) = (dir.join("mlir-opt"), dir.join("mlir-translate"));
         (o.is_file() && t.is_file()).then_some((o, t))

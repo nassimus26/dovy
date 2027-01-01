@@ -34,7 +34,7 @@
 // (driver/msvc.dovy).
 
 import codegen.{isWasm, buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
-import driver.{linkWasm, objectsLocked, prerenderPage, fusedObjects, pythonTypes, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, projectOf, allSwitches, shownOf, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, rsBridgeAgain, settleWorkspace, BuildUnit, Fetching}
+import driver.{linkWasm, objectsLocked, prerenderPage, fusedObjects, fusedTools, pythonTypes, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, projectOf, allSwitches, shownOf, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, rsBridgeAgain, settleWorkspace, BuildUnit, Fetching}
 import fs
 import check.{clusterManifest, CostPart, costLine, costsText, factsText, Session}
 import lower.{checkUnitProgram, Checked, LiveCell}
@@ -45,7 +45,7 @@ import driver.{addProbes, compatibilityReport, summariesWithPaths, render, rende
 import hir.Problem
 import syntax.{Kind, Tree}
 import mir.{countsReport, cover, hexOf, optimize, readMir, writeMir, Program, SourceFile, textOf}
-import gpucode.{embedKernels, embedSources, offsetAt, sourcesRead, GpuSources}
+import gpucode.{embedKernels, embedSources, offsetAt, sourcesRead, throughMlir, GpuSources}
 import os
 
 // The system this compiler runs on, which it builds for.
@@ -841,7 +841,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     // `@Kernel` functions (chapter 27.7), compiled for GPUs and put in the
     // program, as the compiler written in Rust does: after the passes
     // over the MIR, which it runs as it lowers.
-    let refused = embedKernels(program, request.prelude)
+    let refused = embedKernels(program, request.prelude, if throughMlir() then fusedTools() else null)
     if not refused.isEmpty {
         let color = colored()
         for r in refused {

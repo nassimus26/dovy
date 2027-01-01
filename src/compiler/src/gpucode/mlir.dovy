@@ -1,0 +1,856 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A kernel through MLIR (chapter 21.8), as src/compiler-rs/
+// dovy_codegen_gpu/src/mlir.rs writes it: as operations of the
+// `dovy.kernel` dialect, and lowered from them to MLIR's `gpu` and `llvm`
+// dialects, which `mlir-opt` takes to NVIDIA's or AMD's own and
+// `mlir-translate` to LLVM IR. Checks and conversions are `ptxIr`'s, so a
+// kernel means the same by either way.
+
+import mir.{Place, Operand, Const, Rvalue, MTy, Num, BinOp, UnOp}
+import fs
+import os
+
+// Which form of a kernel is written: operations of `dovy.kernel`, or what
+// they are lowered to for NVIDIA's GPUs or AMD's (local variables in the
+// private address space, a value parameter in the argument segment).
+internal enum MlirForm {
+    Dialect
+    Cuda
+    Rocm
+}
+
+// The passes that take the lowered form to LLVM's dialect.
+fun mlirPasses(form: MlirForm): String {
+    let to = if form == MlirForm.Rocm then "rocdl" else "nvvm"
+    return "--pass-pipeline=builtin.module(gpu.module(convert-gpu-to-$to,convert-arith-to-llvm,reconcile-unrealized-casts))"
+}
+
+fun mlTy(t: MTy): String = match t {
+    MTy.I8  -> "i8"
+    MTy.I16 -> "i16"
+    MTy.I32 -> "i32"
+    MTy.I64 -> "i64"
+    MTy.F32 -> "f32"
+    MTy.F64 -> "f64"
+    else    -> "ptr"
+}
+
+fun mlNum(n: Num): String = match n {
+    Num.Int(bits, signed) -> if signed then "i$bits" else "u$bits"
+    Num.Float(bits)       -> "f$bits"
+    Num.Half(_)           -> fail("halves are written out in lowering")
+}
+
+fun mlBin(op: BinOp): String = match op {
+    BinOp.Add     -> "add"
+    BinOp.Sub     -> "sub"
+    BinOp.Mul     -> "mul"
+    BinOp.Div     -> "div"
+    BinOp.Rem     -> "rem"
+    BinOp.Shl     -> "shl"
+    BinOp.Shr     -> "shr"
+    BinOp.And     -> "and"
+    BinOp.Or      -> "or"
+    BinOp.Xor     -> "xor"
+    BinOp.AddWrap -> "addWrap"
+    BinOp.SubWrap -> "subWrap"
+    BinOp.MulWrap -> "mulWrap"
+    BinOp.Eq      -> "eq"
+    BinOp.Ne      -> "ne"
+    BinOp.Lt      -> "lt"
+    BinOp.Le      -> "le"
+    BinOp.Gt      -> "gt"
+    BinOp.Ge      -> "ge"
+}
+
+fun orOne(n: Int): Int = if n > 1 then n else 1
+
+class MlirWriter(let k: Kernel, let form: MlirForm) {
+    internal let high: Bool = form == MlirForm.Dialect
+    internal var out: StringBuilder = StringBuilder()
+    internal var next: Int = 0
+
+    // A type as this form writes it: an address is `!dovy.ref` in the
+    // dialect, a pointer once lowered.
+    internal fun t(name: String): String = if name != "ptr" then name else if high then "!dovy.ref" else "!llvm.ptr"
+
+    internal fun ins(rhs: String): String {
+        next += 1
+        out.append("    %t$next = $rhs\n")
+        return "%t$next"
+    }
+
+    internal fun line(s: String) {
+        out.append("    $s\n")
+    }
+
+    internal fun label(l: String) {
+        out.append("  ^$l:\n")
+    }
+
+    internal fun opText(name: String, args: List<String>, attrs: String, from: List<String>, to: String): String {
+        let types = from.map { x -> t(x) }.join(", ")
+        let given = if attrs.isEmpty then "" else " {$attrs}"
+        return "\"dovy.kernel.$name\"(${args.join(", ")})$given : ($types) -> $to"
+    }
+
+    // An operation of `dovy.kernel` with a result.
+    internal fun op(name: String, args: List<String>, attrs: String, from: List<String>, to: String): String = ins(opText(name, args, attrs, from, t(to)))
+
+    // One without.
+    internal fun act(name: String, args: List<String>, attrs: String, from: List<String>) {
+        line(opText(name, args, attrs, from, "()"))
+    }
+
+    // A constant, by its text in MLIR.
+    internal fun constant(v: String, ty: String): String = if high then op("constant", [], "value = $v : $ty", [], ty) else ins("llvm.mlir.constant($v : $ty) : $ty")
+
+    internal fun jump(to: String) {
+        line("${if high then "cf.br" else "llvm.br"} ^$to")
+    }
+
+    internal fun fork(cond: String, yes: String, no: String) {
+        line("${if high then "cf.cond_br" else "llvm.cond_br"} $cond, ^$yes, ^$no")
+    }
+
+    // Branch to the failure when `cond` (an `i1`) holds.
+    internal fun check(cond: String) {
+        next += 1
+        let ok = "ok$next"
+        fork(cond, "fail", ok)
+        label(ok)
+    }
+
+    internal fun icmp(cc: String, a: String, b: String, ty: String): String = ins("arith.cmpi $cc, $a, $b : $ty")
+
+    internal fun fcmp(cc: String, a: String, b: String, ty: String): String = ins("arith.cmpf $cc, $a, $b : $ty")
+
+    // The address `offset` bytes after `base`.
+    internal fun field(base: String, offset: Int): String {
+        if offset == 0 {
+            return base
+        }
+        if high {
+            return op("field", [base], "offset = $offset : i64", ["ptr"], "ptr")
+        }
+        return ins("llvm.getelementptr $base[$offset] : (!llvm.ptr) -> !llvm.ptr, i8")
+    }
+
+    internal fun addr(p: Place): String {
+        let base = if p.deref then loadAt("%l${p.local}", "ptr") else "%l${p.local}"
+        return field(base, p.offset)
+    }
+
+    internal fun loadAt(at: String, ty: String): String = if high then op("load", [at], "", ["ptr"], ty) else ins("llvm.load $at : !llvm.ptr -> ${t(ty)}")
+
+    internal fun storeAt(at: String, v: String, ty: String) {
+        if high {
+            act("store", [v, at], "", [ty, "ptr"])
+        } else {
+            line("llvm.store $v, $at : ${t(ty)}, !llvm.ptr")
+        }
+    }
+
+    internal fun load(p: Place): String {
+        let a = addr(p)
+        return loadAt(a, mlTy(p.ty))
+    }
+
+    internal fun store(p: Place, v: String) {
+        let a = addr(p)
+        storeAt(a, v, mlTy(p.ty))
+    }
+
+    internal fun copy(dst: String, src: String, bytes: Int) {
+        if high {
+            act("copy", [dst, src], "bytes = $bytes : i64", ["ptr", "ptr"])
+            return
+        }
+        let n = constant("$bytes", "i64")
+        line("\"llvm.intr.memcpy\"($dst, $src, $n) <{isVolatile = false}> : (!llvm.ptr, !llvm.ptr, i64) -> ()")
+    }
+
+    // An operand as a value of type `want`.
+    internal fun operand(o: Operand, want: String): String {
+        var v = ""
+        var ty = ""
+        match o {
+            Operand.Copy(p)  -> {
+                v = load(p)
+                ty = mlTy(p.ty)
+            }
+            Operand.Addr(p)  -> {
+                v = addr(p)
+                ty = "ptr"
+            }
+            Operand.Const(c) -> match c {
+                Const.Int(n, ct) -> {
+                    ty = if ct == MTy.Ptr then "i64" else mlTy(ct)
+                    v = constant("$n", ty)
+                }
+                Const.F32(bits)  -> {
+                    ty = "f32"
+                    v = constant("0x${hex16(unsignedOf(bits)).drop(8)}", ty)
+                }
+                Const.F64(bits)  -> {
+                    ty = "f64"
+                    v = constant(floatConst(f64Value(bits)), ty)
+                }
+                else             -> fail("refused by `flatten`")
+            }
+        }
+        return coerce(v, ty, want)
+    }
+
+    // The bits of `v` as another type: widened with zeros or cut.
+    internal fun coerce(v: String, from: String, to: String): String {
+        if from == to {
+            return v
+        }
+        if high {
+            return op("bits", [v], "", [from], to)
+        }
+        if from == "ptr" and to.startsWith("i") {
+            let w = ins("llvm.ptrtoint $v : !llvm.ptr to i64")
+            return if to == "i64" then w else ins("arith.trunci $w : i64 to $to")
+        }
+        if from.startsWith("i") and to == "ptr" {
+            let w = if from == "i64" then v else ins("arith.extui $v : $from to i64")
+            return ins("llvm.inttoptr $w : i64 to !llvm.ptr")
+        }
+        if from.startsWith("i") and to.startsWith("i") {
+            let fb = from.drop(1).toInt(10) ?? 64
+            let tb = to.drop(1).toInt(10) ?? 64
+            return ins("${if fb < tb then "arith.extui" else "arith.trunci"} $v : $from to $to")
+        }
+        return ins("arith.bitcast $v : $from to $to")
+    }
+
+    internal fun rvalue(rv: Rvalue, dest: MTy): String = match rv {
+        Rvalue.Use(o)                   -> operand(o, mlTy(dest))
+        Rvalue.Bin(o, num, a, b, _)     -> {
+            let ty = mlTy(numMty(num))
+            let av = operand(a, ty)
+            let bv = operand(b, ty)
+            binary(o, num, av, bv)
+        }
+        Rvalue.Offset(a, b, scale)      -> {
+            let av = operand(a, "ptr")
+            let bv = operand(b, "i64")
+            if high {
+                op("offset", [av, bv], "step = $scale : i64", ["ptr", "i64"], "ptr")
+            } else {
+                let by = constant("$scale", "i64")
+                let off = ins("arith.muli $bv, $by overflow<nuw> : i64")
+                ins("llvm.getelementptr $av[$off] : (!llvm.ptr, i64) -> !llvm.ptr, i8")
+            }
+        }
+        Rvalue.Un(o, num, a, _)         -> {
+            let av = operand(a, mlTy(numMty(num)))
+            unary(o, num, av)
+        }
+        Rvalue.Cast(from, to, value, _) -> {
+            let v = operand(value, mlTy(numMty(from)))
+            if high {
+                op("cast", [v], "from = \"${mlNum(from)}\", to = \"${mlNum(to)}\"", [mlTy(numMty(from))], mlTy(numMty(to)))
+            } else {
+                cast(from, to, v)
+            }
+        }
+        Rvalue.Fma(num, a, b, c)        -> {
+            let ty = mlTy(numMty(num))
+            let av = operand(a, ty)
+            let bv = operand(b, ty)
+            let cv = operand(c, ty)
+            if high then op("fma", [av, bv, cv], "", [ty, ty, ty], ty) else intrinsic("llvm.fma.$ty", [av, bv, cv], ty)
+        }
+        Rvalue.Select(num, c, a, b)     -> {
+            let ty = mlTy(numMty(num))
+            let cv = operand(c, "i8")
+            let av = operand(a, ty)
+            let bv = operand(b, ty)
+            if high {
+                op("select", [cv, av, bv], "", ["i8", ty, ty], ty)
+            } else {
+                let set = truth(cv)
+                ins("arith.select $set, $av, $bv : $ty")
+            }
+        }
+        Rvalue.Splat(_)                 -> fail("refused by `flatten`")
+    }
+
+    // A `Bool`, a byte, as an `i1`.
+    internal fun truth(c: String): String {
+        if high {
+            return op("truth", [c], "", ["i8"], "i1")
+        }
+        let zero = constant("0", "i8")
+        return icmp("ne", c, zero, "i8")
+    }
+
+    internal fun intrinsic(name: String, args: List<String>, ty: String): String = ins("llvm.call_intrinsic \"$name\"(${args.join(", ")}) : (${args.map { _ -> ty }.join(", ")}) -> $ty")
+
+    internal fun unary(o: UnOp, num: Num, a: String): String {
+        let ty = mlTy(numMty(num))
+        if high {
+            let name = if o == UnOp.Neg then "neg" else if o == UnOp.Not then "not" else "sqrt"
+            return op("unary", [a], "op = \"$name\", type = \"${mlNum(num)}\"", [ty], ty)
+        }
+        if o == UnOp.Not {
+            let ones = constant("-1", ty)
+            return ins("arith.xori $a, $ones : $ty")
+        }
+        return match num {
+            Num.Float(_)          -> if o == UnOp.Neg then ins("arith.negf $a : $ty") else intrinsic("llvm.sqrt.$ty", [a], ty)
+            Num.Int(bits, signed) -> {
+                if signed {
+                    let least = constant("${intMin(bits)}", ty)
+                    let isMin = icmp("eq", a, least, ty)
+                    check(isMin)
+                }
+                let zero = constant("0", ty)
+                ins("arith.subi $zero, $a : $ty")
+            }
+            Num.Half(_)           -> fail("halves are written out in lowering")
+        }
+    }
+
+    internal fun binary(o: BinOp, num: Num, a: String, b: String): String {
+        let ty = mlTy(numMty(num))
+        if high {
+            let attrs = "op = \"${mlBin(o)}\", type = \"${mlNum(num)}\""
+            return if isComparison(o) then op("compare", [a, b], attrs, [ty, ty], "i8") else op("arith", [a, b], attrs, [ty, ty], ty)
+        }
+        return match num {
+            Num.Float(_)          -> {
+                let name = if o == BinOp.Add then "addf" else if o == BinOp.Sub then "subf" else if o == BinOp.Mul then "mulf" else if o == BinOp.Div then "divf" else ""
+                if name != "" {
+                    return ins("arith.$name $a, $b : $ty")
+                }
+                let cc = if o == BinOp.Eq then "oeq" else if o == BinOp.Ne then "une" else if o == BinOp.Lt then "olt" else if o == BinOp.Le then "ole" else if o == BinOp.Gt then "ogt" else "oge"
+                let c = fcmp(cc, a, b, ty)
+                ins("arith.extui $c : i1 to i8")
+            }
+            Num.Int(bits, signed) -> intBinary(o, bits, signed, ty, a, b)
+            Num.Half(_)           -> fail("halves are written out in lowering")
+        }
+    }
+
+    internal fun intBinary(o: BinOp, bits: Int, signed: Bool, ty: String, a: String, b: String): String {
+        if o == BinOp.Add or o == BinOp.Sub or o == BinOp.Mul {
+            let name = if o == BinOp.Add then "add" else if o == BinOp.Sub then "sub" else "mul"
+            let sign = if signed then "s" else "u"
+            let pair = ins("\"llvm.intr.$sign$name.with.overflow\"($a, $b) : ($ty, $ty) -> !llvm.struct<($ty, i1)>")
+            let over = ins("llvm.extractvalue $pair[1] : !llvm.struct<($ty, i1)>")
+            check(over)
+            return ins("llvm.extractvalue $pair[0] : !llvm.struct<($ty, i1)>")
+        }
+        if o == BinOp.Div or o == BinOp.Rem {
+            let zero = constant("0", ty)
+            let byZero = icmp("eq", b, zero, ty)
+            check(byZero)
+            if not signed {
+                return ins("arith.${if o == BinOp.Div then "divui" else "remui"} $a, $b : $ty")
+            }
+            let ones = constant("-1", ty)
+            let minusOne = icmp("eq", b, ones, ty)
+            if o == BinOp.Div {
+                let least = constant("${intMin(bits)}", ty)
+                let isMin = icmp("eq", a, least, ty)
+                let over = ins("arith.andi $isMin, $minusOne : i1")
+                check(over)
+                return ins("arith.divsi $a, $b : $ty")
+            }
+            let one = constant("1", ty)
+            let d = ins("arith.select $minusOne, $one, $b : $ty")
+            return ins("arith.remsi $a, $d : $ty")
+        }
+        if o == BinOp.Shl or o == BinOp.Shr {
+            let width = constant("$bits", ty)
+            let outOf = icmp("uge", b, width, ty)
+            check(outOf)
+            return ins("arith.${if o == BinOp.Shl then "shli" else if signed then "shrsi" else "shrui"} $a, $b : $ty")
+        }
+        let name = if o == BinOp.And then "andi" else if o == BinOp.Or then "ori" else if o == BinOp.Xor then "xori" else if o == BinOp.AddWrap then "addi" else if o == BinOp.SubWrap then "subi" else if o == BinOp.MulWrap then "muli" else ""
+        if name != "" {
+            return ins("arith.$name $a, $b : $ty")
+        }
+        let cc = if o == BinOp.Eq then "eq" else if o == BinOp.Ne then "ne" else if o == BinOp.Lt then (if signed then "slt" else "ult") else if o == BinOp.Le then (if signed then "sle" else "ule") else if o == BinOp.Gt then (if signed then "sgt" else "ugt") else (if signed then "sge" else "uge")
+        let c = icmp(cc, a, b, ty)
+        return ins("arith.extui $c : i1 to i8")
+    }
+
+    // An integer of `ty` as an `i64`.
+    internal fun wide(v: String, ty: String, signed: Bool): String = if ty == "i64" then v else ins("${if signed then "arith.extsi" else "arith.extui"} $v : $ty to i64")
+
+    // A failure when `v`, an `i64`, is `cc` the number `k`.
+    internal fun bound(cc: String, v: String, n: Int) {
+        let limit = constant("$n", "i64")
+        let outOf = icmp(cc, v, limit, "i64")
+        check(outOf)
+    }
+
+    internal fun cast(from: Num, to: Num, v: String): String {
+        let fromTy = mlTy(numMty(from))
+        let toTy = mlTy(numMty(to))
+        match from {
+            Num.Int(fb, fs)  -> match to {
+                Num.Int(tb, ts) -> {
+                    let w = wide(v, fromTy, fs)
+                    if fs {
+                        if minOf(tb, ts) > minOf(fb, fs) {
+                            bound("slt", w, minOf(tb, ts))
+                        }
+                        if maxExp(tb, ts) < maxExp(fb, fs) {
+                            bound("sgt", w, maxOf(maxExp(tb, ts)))
+                        }
+                    } else if maxExp(tb, ts) < maxExp(fb, fs) {
+                        bound("ugt", w, maxOf(maxExp(tb, ts)))
+                    }
+                    return if tb < 64 then ins("arith.trunci $w : i64 to $toTy") else w
+                }
+                Num.Float(_)    -> {
+                    let w = wide(v, fromTy, fs)
+                    return ins("${if fs then "arith.sitofp" else "arith.uitofp"} $w : i64 to $toTy")
+                }
+                Num.Half(_)     -> fail("halves are written out in lowering")
+            }
+            Num.Float(fbits) -> match to {
+                Num.Int(bits, signed) -> {
+                    let x = if fbits == 32 then ins("arith.extf $v : f32 to f64") else v
+                    let whole = intrinsic("llvm.trunc.f64", [x], "f64")
+                    let part = fcmp("une", whole, x, "f64")
+                    check(part)
+                    let lo = constant(floatConst(if signed then -pow2(bits - 1) else 0.0), "f64")
+                    let below = fcmp("olt", x, lo, "f64")
+                    let hi = constant(floatConst(if signed then pow2(bits - 1) else pow2(bits)), "f64")
+                    let above = fcmp("oge", x, hi, "f64")
+                    let outOf = ins("arith.ori $below, $above : i1")
+                    check(outOf)
+                    let r = ins("${if signed then "arith.fptosi" else "arith.fptoui"} $x : f64 to i64")
+                    return if bits < 64 then ins("arith.trunci $r : i64 to $toTy") else r
+                }
+                Num.Float(_)          -> {
+                    if fbits == 32 {
+                        return ins("arith.extf $v : f32 to f64")
+                    }
+                    let r = ins("arith.truncf $v : f64 to f32")
+                    let ar = intrinsic("llvm.fabs.f32", [r], "f32")
+                    let av = intrinsic("llvm.fabs.f64", [v], "f64")
+                    let inf32 = constant("0x7F800000", "f32")
+                    let rInf = fcmp("oeq", ar, inf32, "f32")
+                    let inf = constant(floatConst(1.0 / 0.0), "f64")
+                    let vFin = fcmp("olt", av, inf, "f64")
+                    let over = ins("arith.andi $rInf, $vFin : i1")
+                    check(over)
+                    return r
+                }
+                Num.Half(_)           -> fail("halves are written out in lowering")
+            }
+            Num.Half(_)      -> fail("halves are written out in lowering")
+        }
+    }
+
+    // A local variable of `size` bytes.
+    internal fun slot(i: Int, size: Int, align: Int) {
+        if high {
+            line("%l$i = ${opText("slot", [], "bytes = $size : i64, align = $align : i64", [], t("ptr"))}")
+            return
+        }
+        let amd = form == MlirForm.Rocm
+        let name = if amd then "%a$i" else "%l$i"
+        line("$name = llvm.alloca %one x !llvm.array<$size x i8> {alignment = $align : i64} : (i64) -> !llvm.ptr${if amd then "<5>" else ""}")
+        if amd {
+            line("%l$i = llvm.addrspacecast $name : !llvm.ptr<5> to !llvm.ptr")
+        }
+    }
+
+    // Where the thread is: `what` along `axis`.
+    internal fun thread(what: String, axis: String): String {
+        if high {
+            return op("thread", [], "what = \"$what\", axis = \"$axis\"", [], "i64")
+        }
+        let name = if what == "local" then "thread_id" else if what == "block" then "block_id" else if what == "blockSize" then "block_dim" else "grid_dim"
+        let v = ins("gpu.$name $axis")
+        return ins("arith.index_cast $v : index to i64")
+    }
+
+    internal fun stmt(s: FStmt) {
+        match s {
+            FStmt.Assign(p, rv)              -> {
+                let v = rvalue(rv, p.ty)
+                let from = match rv {
+                    Rvalue.Use(_)               -> mlTy(p.ty)
+                    Rvalue.Bin(o, num, _, _, _) -> if isComparison(o) then "i8" else mlTy(numMty(num))
+                    Rvalue.Un(_, num, _, _)     -> mlTy(numMty(num))
+                    Rvalue.Fma(num, _, _, _)    -> mlTy(numMty(num))
+                    Rvalue.Select(num, _, _, _) -> mlTy(numMty(num))
+                    Rvalue.Cast(_, to, _, _)    -> mlTy(numMty(to))
+                    Rvalue.Offset(_, _, _)      -> "ptr"
+                    Rvalue.Splat(_)             -> mlTy(p.ty)
+                }
+                let c = coerce(v, from, mlTy(p.ty))
+                store(p, c)
+            }
+            FStmt.Barrier                    -> {
+                if high {
+                    act("sync", [], "", [])
+                } else {
+                    line("gpu.barrier")
+                }
+            }
+            FStmt.Shared(dest, index, count) -> {
+                var p = ""
+                if high {
+                    p = op("shared", [], "index = $index : i64", [], "ptr")
+                } else {
+                    let g = ins("llvm.mlir.addressof @dovy_shared_$index : !llvm.ptr<3>")
+                    p = ins("llvm.addrspacecast $g : !llvm.ptr<3> to !llvm.ptr")
+                }
+                let base = addr(dest)
+                let a = field(base, k.slicePtr)
+                storeAt(a, p, "ptr")
+                let n = constant("$count", "i64")
+                let c = field(base, k.sliceCount)
+                storeAt(c, n, "i64")
+            }
+            FStmt.Math(dest, symbol, args)   -> {
+                let ty = if mathIsF32(symbol) then "f32" else "f64"
+                var vs: List<String> = []
+                for a in args {
+                    vs.add(operand(a, ty))
+                }
+                let types = vs.map { _ -> ty }
+                let v = if high then op("math", vs, "name = \"$symbol\"", types, ty) else ins("llvm.call @dovy_gpu_$symbol(${vs.join(", ")}) : (${types.join(", ")}) -> $ty")
+                if dest != null {
+                    let c = coerce(v, ty, mlTy(dest.ty))
+                    store(dest, c)
+                }
+            }
+            FStmt.Copy(dst, src)             -> match dst.ty {
+                MTy.Agg(l) -> {
+                    let d = addr(dst)
+                    let from = addr(src)
+                    copy(d, from, k.program.layouts[l].size)
+                }
+                else       -> {
+                    let v = load(src)
+                    store(dst, v)
+                }
+            }
+        }
+    }
+}
+
+// A mathematical function a kernel calls, and how many numbers it takes.
+value MathCall(symbol: String, args: Int)
+
+// The mathematical functions the kernel calls, each once.
+fun mathCalls(k: Kernel): List<MathCall> {
+    var made: List<MathCall> = []
+    for b in k.flat.blocks {
+        for s in b.stmts {
+            match s {
+                FStmt.Math(_, symbol, args) -> {
+                    if not made.any({ m -> m.symbol == symbol }) {
+                        made.add(MathCall(symbol, args.count))
+                    }
+                }
+                else                        -> {}
+            }
+        }
+    }
+    return made
+}
+
+// The kernel in `form`, as a module of MLIR.
+fun mlirWrite(k: Kernel, form: MlirForm): String {
+    let w = MlirWriter(k, form)
+    let flat = k.flat
+    let high = w.high
+    var params: List<String> = []
+    for i in 0..<k.entry.count {
+        match k.entry[i] {
+            EntryParam.Scalar(t) -> params.add("%p$i: ${w.t(mlTy(t))}")
+            EntryParam.Slice     -> {
+                params.add("%p${i}_ptr: ${w.t("ptr")}")
+                params.add("%p${i}_count: i64")
+            }
+            EntryParam.Bytes(l)  -> {
+                let size = orOne(k.program.layouts[l].size)
+                params.add(match form {
+                    MlirForm.Dialect -> "%p$i: !dovy.ref {dovy.bytes = $size : i64}"
+                    MlirForm.Cuda    -> "%p$i: !llvm.ptr {llvm.byval = !llvm.array<$size x i8>, llvm.align = 8 : i64}"
+                    MlirForm.Rocm    -> "%k$i: !llvm.ptr<4> {llvm.byref = !llvm.array<$size x i8>, llvm.align = 8 : i64}"
+                })
+            }
+        }
+    }
+    params.add("%threads: i64")
+    params.add("%failed: ${w.t("ptr")}")
+    let given = params.join(", ")
+    w.out.append(match form {
+        MlirForm.Dialect -> "  func.func @\"${flat.name}\"($given) attributes {dovy.kernel, dovy.shared = [${flat.shared.map { n -> "$n" }.join(", ")}]} {\n"
+        MlirForm.Cuda    -> "  llvm.func @\"${flat.name}\"($given) attributes {nvvm.kernel} {\n"
+        MlirForm.Rocm    -> "  llvm.func @\"${flat.name}\"($given) attributes {rocdl.kernel} {\n"
+    })
+    if not high {
+        w.line("%one = llvm.mlir.constant(1 : i64) : i64")
+    }
+    for i in 0..<flat.locals.count {
+        match flat.locals[i] {
+            MTy.Agg(l) -> w.slot(i, orOne(k.program.layouts[l].size), orOne(k.program.layouts[l].align))
+            else       -> {
+                let n = scalarSize(flat.locals[i], 8)
+                w.slot(i, n, n)
+            }
+        }
+    }
+    if form == MlirForm.Rocm {
+        for i in 0..<k.entry.count {
+            match k.entry[i] {
+                EntryParam.Bytes(_) -> w.line("%p$i = llvm.addrspacecast %k$i : !llvm.ptr<4> to !llvm.ptr")
+                else                -> {}
+            }
+        }
+    }
+    var dims: List<List<String>> = []
+    for axis in ["x", "y", "z"] {
+        var at: List<String> = []
+        for what in ["local", "block", "blockSize", "gridSize"] {
+            at.add(w.thread(what, axis))
+        }
+        var global = ""
+        if high {
+            global = w.thread("global", axis)
+        } else {
+            let base = w.ins("arith.muli ${at[1]}, ${at[2]} : i64")
+            global = w.ins("arith.addi $base, ${at[0]} : i64")
+        }
+        dims.add([global, at[0], at[1], at[2], at[3]])
+    }
+    // The threads past the last one of the launch, in its last block.
+    let gid = dims[0][0]
+    let past = if high then w.op("past", [gid, "%threads"], "", ["i64", "i64"], "i1") else w.icmp("sge", gid, "%threads", "i64")
+    w.fork(past, "done", "start")
+    w.label("start")
+    for d in 0..<5 {
+        for axis in 0..<3 {
+            w.store(Place(false, flat.params[0], k.thread.dims[d] + k.thread.xyz[axis], MTy.I64), dims[axis][d])
+        }
+    }
+    for i in 0..<k.entry.count {
+        let local = flat.params[i + 1]
+        match k.entry[i] {
+            EntryParam.Scalar(_) -> w.store(Place(false, local, 0, flat.locals[local]), "%p$i")
+            EntryParam.Slice     -> {
+                w.store(Place(false, local, k.slicePtr, MTy.Ptr), "%p${i}_ptr")
+                w.store(Place(false, local, k.sliceCount, MTy.I64), "%p${i}_count")
+            }
+            EntryParam.Bytes(l)  -> w.copy("%l$local", "%p$i", orOne(k.program.layouts[l].size))
+        }
+    }
+    w.jump("b0")
+    let live = reachable(flat)
+    for b in 0..<flat.blocks.count {
+        if not live[b] {
+            continue
+        }
+        let block = flat.blocks[b]
+        w.label("b$b")
+        for s in block.stmts {
+            w.stmt(s)
+        }
+        match block.term {
+            FTerm.Goto(t)         -> w.jump("b$t")
+            FTerm.Branch(c, a, e) -> {
+                let cv = w.operand(c, "i8")
+                let set = w.truth(cv)
+                w.fork(set, "b$a", "b$e")
+            }
+            FTerm.Return          -> w.jump("done")
+            FTerm.Fail            -> w.jump("fail")
+        }
+    }
+    w.label("fail")
+    // The first thread to fail is the one reported.
+    if high {
+        w.act("fail", [gid, "%failed"], "", ["i64", "ptr"])
+    } else {
+        let index = w.ins("arith.addi $gid, %one : i64")
+        let none = w.constant("0", "i64")
+        let _ = w.ins("llvm.cmpxchg %failed, $none, $index monotonic monotonic : !llvm.ptr, i64")
+    }
+    w.jump("done")
+    w.label("done")
+    w.line(if high then "func.return" else "llvm.return")
+    let body = "${w.out.build()}  }\n"
+    if high {
+        return "// Kernel `${flat.name}` in the `dovy.kernel` dialect.\nmodule {\n$body}\n"
+    }
+    var out = StringBuilder()
+    out.append("gpu.module @dovy {\n")
+    for i in 0..<flat.shared.count {
+        out.append("  llvm.mlir.global internal @dovy_shared_$i() {addr_space = 3 : i32, alignment = 16 : i64} : !llvm.array<${flat.shared[i]} x i8>\n")
+    }
+    for m in mathCalls(k) {
+        let ty = if mathIsF32(m.symbol) then "f32" else "f64"
+        out.append("  llvm.func @dovy_gpu_${m.symbol}($ty${", $ty".repeat(m.args - 1)}) -> $ty\n")
+    }
+    out.append(body)
+    out.append("}\n")
+    return out.build()
+}
+
+// The byte offset of the last `}` of `text` before `end`.
+fun lastBrace(text: String, end: Int): Int {
+    var at = end - 1
+    while at >= 0 and text.__byte(at) != 0x7D {
+        at -= 1
+    }
+    return at
+}
+
+// What `mlir-opt` made of the lowered form, as the module
+// `mlir-translate` takes: the kernel's own, out of the `gpu` dialect's,
+// with the target named, whose layout says how values are aligned.
+fun mlirInner(text: String, form: MlirForm): String? {
+    let at = text.__find("gpu.module @", 0)
+    if at < 0 {
+        return null
+    }
+    let open = text.__find("{", at)
+    var end = lastBrace(text, text.byteCount)
+    // The module's end closes what `mlir-opt` wraps everything in.
+    if text.__slice(0, at).contains("module") {
+        end = lastBrace(text, end)
+    }
+    if open < 0 or end < open {
+        return null
+    }
+    let (layout, triple) = if form == MlirForm.Rocm then (AMD_DATALAYOUT, "amdgcn-amd-amdhsa") else (PTX_DATALAYOUT, "nvptx64-nvidia-cuda")
+    return "module attributes {llvm.data_layout = \"$layout\", llvm.target_triple = \"$triple\"} ${text.__slice(open, end)}}\n"
+}
+
+// What the mathematical functions use of LLVM's.
+const MATH_DECLARES: List<String> = [
+    "declare double @llvm.copysign.f64(double, double)",
+    "declare double @llvm.fabs.f64(double)",
+    "declare double @llvm.fma.f64(double, double, double)",
+    "declare double @llvm.sqrt.f64(double)",
+    "declare float @llvm.fabs.f32(float)",
+    "declare float @llvm.fma.f32(float, float, float)",
+    "declare i1 @llvm.is.fpclass.f64(double, i32 immarg)",
+    "declare i32 @llvm.smax.i32(i32, i32)",
+    "declare i32 @llvm.smin.i32(i32, i32)",
+]
+
+// The name a line of LLVM IR declares, from its `@` to its `(`.
+fun declaredName(line: String): String {
+    let at = line.__find("@", 0)
+    let end = if at < 0 then -1 else line.__find("(", at)
+    return if end < 0 then "" else line.__slice(at, end)
+}
+
+// The LLVM IR `mlir-translate` wrote, ready for `llc`: the mathematical
+// functions the kernel calls added.
+fun mlirFinish(k: Kernel, form: MlirForm, ir: String, mathLl: String): String {
+    let called = mathCalls(k).map { m -> "dovy_gpu_${m.symbol}" }
+    var out = StringBuilder()
+    out.append("; A Dovy kernel (chapter 27.7), written through MLIR.\n")
+    var there: Set<String> = []
+    for line in ir.lines() {
+        if line.startsWith("; ModuleID") or line.startsWith("source_filename") {
+            continue
+        }
+        if line.startsWith("declare") {
+            let name = declaredName(line)
+            if name.startsWith("@__ockl_get_") or called.contains(name.drop(1)) {
+                continue
+            }
+            there.add(name)
+        }
+        // The entry's name in quotes, as the direct path writes it.
+        out.append(if line.startsWith("define ") then line.replace("@${k.flat.name}(", "@\"${k.flat.name}\"(") else line)
+        out.append("\n")
+    }
+    out.append("\n")
+    var extra = ""
+    if not called.isEmpty {
+        extra = "${mathIr(mathLl, called)}\n"
+    }
+    if form == MlirForm.Rocm {
+        extra = "$extra${amdSizes()}"
+    }
+    // Each declaration once: a module may have a name once.
+    for line in extra.lines() {
+        if line.startsWith("declare") and there.contains(declaredName(line)) {
+            continue
+        }
+        out.append(line)
+        out.append("\n")
+    }
+    if not called.isEmpty {
+        for d in MATH_DECLARES {
+            if not there.contains(declaredName(d)) {
+                out.append(d)
+                out.append("\n")
+            }
+        }
+    }
+    return out.build()
+}
+
+// Whether kernels go through MLIR (`DOVY_KERNELS=mlir`) instead of
+// straight to LLVM IR.
+pub fun throughMlir(): Bool = os.env("DOVY_KERNELS") == "mlir"
+
+fun mlirRun(tool: String, args: List<String>, what: String, name: String): Result<String, String> {
+    let done = match os.run(tool, args) {
+        Ok(o)  -> o
+        Err(e) -> return Err("cannot run $what: ${e.message}")
+    }
+    return if done.success then Ok(done.stdout) else Err("$what refused kernel `$name`:\n${done.stderr.trimEnd()}")
+}
+
+// The kernel's LLVM IR through MLIR: written in the `dovy.kernel` dialect
+// (declared to MLIR by the file `dialect`), which `mlir-opt` checks, and
+// lowered from it.
+internal fun mlirIr(k: Kernel, form: MlirForm, tools: (String, String)?, dialect: String, mathLl: String, emit: String): Result<String, String> {
+    let name = k.flat.name
+    let (opt, translate) = tools ?? return Err("`DOVY_KERNELS=mlir` needs `mlir-opt` and `mlir-translate`: name their directory in `DOVY_MLIR`, or put them on `PATH`")
+    let dir = freshDir("dovyc-mlir-$name")?
+    let made = mlirIn(dir, k, form, opt, translate, dialect, mathLl, emit)
+    let _ = fs.removeAll(dir)
+    return made
+}
+
+fun mlirIn(dir: String, k: Kernel, form: MlirForm, opt: String, translate: String, dialect: String, mathLl: String, emit: String): Result<String, String> {
+    let name = k.flat.name
+    fun write(file: String, text: String): Result<String, String> {
+        let path = fs.join(dir, file)
+        if fs.writeText(path, text).ok() == null {
+            return Err("cannot write $path")
+        }
+        if emit != "" {
+            let _ = fs.createDir(emit, true)
+            emitText(emit, "$name.$file", text)
+        }
+        return Ok(path)
+    }
+    if form == MlirForm.Cuda {
+        let kernel = write("kernel.mlir", mlirWrite(k, MlirForm.Dialect))?
+        let _ = mlirRun(opt, ["--irdl-file=$dialect", kernel], "mlir-opt", name)?
+    }
+    let lowered = write(if form == MlirForm.Rocm then "rocm.mlir" else "cuda.mlir", mlirWrite(k, form))?
+    let llvm = mlirRun(opt, [lowered, mlirPasses(form)], "mlir-opt", name)?
+    let inner = mlirInner(llvm, form) ?? return Err("mlir-opt gave no module for kernel `$name`")
+    let input = fs.join(dir, "llvm.mlir")
+    if fs.writeText(input, inner).ok() == null {
+        return Err("cannot write $input")
+    }
+    let ir = mlirRun(translate, ["--mlir-to-llvmir", input], "mlir-translate", name)?
+    return Ok(mlirFinish(k, form, ir, mathLl))
+}

@@ -22,6 +22,8 @@ use crate::{EntryParam, FStmt, FTerm, Kernel, reachable};
 /// supports, so the code runs on every GPU a current driver drives.
 pub const ARCH: &str = "sm_70";
 
+pub(crate) const DATALAYOUT: &str = "e-i64:64-i128:128-v16:16-v32:32-n16:32:64";
+
 fn ty(t: MTy) -> &'static str {
     match t {
         MTy::I8 => "i8",
@@ -39,11 +41,11 @@ fn float_const(v: f64) -> String {
     format!("0x{:016X}", v.to_bits())
 }
 
-fn int_min(bits: u8) -> i64 {
+pub(crate) fn int_min(bits: u8) -> i64 {
     if bits >= 64 { i64::MIN } else { -(1i64 << (bits - 1)) }
 }
 
-fn int_range(bits: u8, signed: bool) -> (i128, i128) {
+pub(crate) fn int_range(bits: u8, signed: bool) -> (i128, i128) {
     if signed { (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1) } else { (0, (1i128 << bits) - 1) }
 }
 
@@ -376,7 +378,7 @@ const MATH_LL: &str = include_str!("../math/math.ll");
 
 /// The functions of [`MATH_LL`] named `called` and those they call, with
 /// the constants they read: `llc` keeps every function it is given.
-fn math_ir(called: &[String]) -> String {
+pub(crate) fn math_ir(called: &[String]) -> String {
     // Each definition and constant of the library, by its name.
     let mut parts: Vec<(String, &str)> = Vec::new();
     let mut rest = MATH_LL;
@@ -452,7 +454,9 @@ pub fn llvm_ir(k: &Kernel) -> String {
     // Where the thread is.
     let sreg = |w: &mut Writer, name: &str| {
         let v = w.ins(format!("call i32 @llvm.nvvm.read.ptx.sreg.{name}()"));
-        w.ins(format!("zext i32 {v} to i64"))
+        // Never past 2^31: widened with its sign, LLVM sees that and drops
+        // the overflow checks of most index arithmetic.
+        w.ins(format!("sext i32 {v} to i64"))
     };
     let mut dims = Vec::new();
     for axis in ["x", "y", "z"] {
@@ -570,7 +574,7 @@ pub fn llvm_ir(k: &Kernel) -> String {
     let body = w.out;
     let mut out = String::new();
     out.push_str("; A Dovy kernel (chapter 27.7), written by dovy_codegen_gpu.\n");
-    out.push_str("target datalayout = \"e-i64:64-i128:128-v16:16-v32:32-n16:32:64\"\n");
+    let _ = writeln!(out, "target datalayout = \"{DATALAYOUT}\"");
     out.push_str("target triple = \"nvptx64-nvidia-cuda\"\n\n");
     // The block's shared arrays, in the GPU's shared memory.
     for (i, bytes) in flat.shared.iter().enumerate() {
@@ -644,10 +648,17 @@ pub fn llvm_ir(k: &Kernel) -> String {
 pub fn host_ir(ir: &str) -> String {
     let mut out = String::new();
     for line in ir.lines() {
-        if line.starts_with("target ") || line.starts_with("!nvvm") || line.starts_with("!0 = ") {
+        if line.starts_with("target ") || line.starts_with('!') {
             continue;
         }
         let mut l = line.to_string();
+        // A shared array's address inside an instruction, as MLIR's
+        // translation writes it.
+        while let Some(at) = l.find("addrspacecast (ptr addrspace(3) ") {
+            let rest = &l[at + "addrspacecast (ptr addrspace(3) ".len()..];
+            let Some(end) = rest.find(" to ptr)") else { break };
+            l = format!("{}{}{}", &l[..at], &rest[..end], &rest[end + " to ptr)".len()..]);
+        }
         // Shared memory is ordinary memory on the host, and the barrier a
         // function the harness defines.
         if let Some(at) = l.find("addrspacecast ptr addrspace(3) ") {
@@ -704,7 +715,7 @@ pub(crate) fn optimize(input: &std::path::Path, output: &std::path::Path, triple
 
 /// A directory of its own for the files of one kernel: two kernels of one
 /// name, in two files or packages, are compiled at the same time.
-pub(crate) fn fresh_dir(what: &str, name: &str) -> Result<PathBuf, String> {
+pub fn fresh_dir(what: &str, name: &str) -> Result<PathBuf, String> {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("dovy-{what}-{}-{n}-{name}", std::process::id()));

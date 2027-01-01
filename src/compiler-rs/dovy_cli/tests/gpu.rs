@@ -1525,3 +1525,99 @@ fn a_kernel_metal_refuses_gives_way_to_the_portable_one() {
         assert!(dir.path().join(format!("dovy-{k}.metal")).is_file(), "no source of {k}");
     }
 }
+
+/// `mlir-opt`, when MLIR's tools and LLVM's with the NVPTX target are here.
+fn mlir_opt() -> Option<PathBuf> {
+    let named = std::env::var_os("DOVY_MLIR").map(|d| PathBuf::from(d).join("mlir-opt"));
+    let clang = Command::new("clang").arg("-print-prog-name=mlir-opt").output().ok();
+    let beside = clang.map(|o| PathBuf::from(text(&o.stdout).trim()));
+    let opt = [named, Some("mlir-opt".into()), beside]
+        .into_iter()
+        .flatten()
+        .find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()));
+    if opt.is_none() || !have("clang", "--version") {
+        skip("mlir", "mlir-opt or clang is missing");
+        return None;
+    }
+    opt
+}
+
+/// With `DOVY_KERNELS=mlir` a kernel is written in the `dovy.kernel`
+/// dialect and lowered by MLIR (21.8), and computes what it does by the
+/// direct path: its shared memory, its barriers, its failures, values by
+/// their bytes, mathematics, tensors.
+#[test]
+fn kernels_through_mlir_compute_the_same() {
+    if mlir_opt().is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let emit = dir.path().join("kernels");
+    let exe = dir.path().join("program");
+    let program = root().join("tests/conformance/run/gpu_tape.dovy");
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["build", program.to_str().unwrap(), "-o", exe.to_str().unwrap()])
+        .current_dir(dir.path())
+        .env("NO_COLOR", "1")
+        .env("DOVY_KERNELS", "mlir")
+        .env("DOVY_EMIT_KERNELS", &emit)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}{}", text(&out.stdout), text(&out.stderr));
+    let mut kernels = Vec::new();
+    for file in std::fs::read_dir(&emit).unwrap() {
+        let name = file.unwrap().file_name().into_string().unwrap();
+        if let Some(k) = name.strip_suffix(".host.ll") {
+            assert!(emit.join(format!("{k}.kernel.mlir")).is_file(), "`{k}` was not written in the dialect");
+            kernels.push(k.to_string());
+        }
+    }
+    let want = std::fs::read_to_string(root().join("tests/conformance/run/gpu_tape.out")).unwrap();
+    let nvptx = Command::new("llc").arg("--version").output().is_ok_and(|o| text(&o.stdout).contains("nvptx64"));
+    for device in ["cuda", "rocm"] {
+        if !nvptx || device == "rocm" && !emit.join(format!("{}.gfx90a.hsaco", kernels[0])).is_file() {
+            continue;
+        }
+        if let Some((got, _)) = on_cuda(dir.path(), &exe, &emit, &kernels, device, false) {
+            assert_eq!(got, want, "on {device}");
+        }
+    }
+}
+
+/// The dialect is declared to MLIR: a kernel whose operations do not fit
+/// together is refused by `mlir-opt`.
+#[test]
+fn the_kernel_dialect_refuses_what_does_not_fit() {
+    let Some(opt) = mlir_opt() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let dialect = root().join("src/compiler-rs/dovy_codegen_gpu/dialect/dovy_kernel.mlir");
+    let check = |op: &str| {
+        let file = dir.path().join("kernel.mlir");
+        let module = format!(
+            "func.func @k(%p: !dovy.ref, %i: i64, %f: f32) attributes {{dovy.kernel}} {{\n  {op}\n  func.return\n}}\n"
+        );
+        std::fs::write(&file, module).unwrap();
+        let o = Command::new(&opt).arg(format!("--irdl-file={}", dialect.display())).arg(&file).output().unwrap();
+        (o.status.success(), text(&o.stderr))
+    };
+    for good in [
+        r#"%0 = "dovy.kernel.arith"(%i, %i) {op = "add", type = "i64"} : (i64, i64) -> i64"#,
+        r#"%0 = "dovy.kernel.load"(%p) : (!dovy.ref) -> f32"#,
+        r#""dovy.kernel.sync"() : () -> ()"#,
+    ] {
+        let (ok, said) = check(good);
+        assert!(ok, "{good}\n{said}");
+    }
+    for (bad, why) in [
+        (
+            r#"%0 = "dovy.kernel.arith"(%i, %f) {op = "add", type = "i64"} : (i64, f32) -> i64"#,
+            "expected 'i64' but got 'f32'",
+        ),
+        (r#"%0 = "dovy.kernel.load"(%i) : (i64) -> f32"#, "expected base type 'dovy.ref'"),
+        (r#"%0 = "dovy.kernel.arith"(%i, %i) {type = "i64"} : (i64, i64) -> i64"#, "op"),
+        (r#""dovy.kernel.launch"() : () -> ()"#, "unregistered operation"),
+    ] {
+        let (ok, said) = check(bad);
+        assert!(!ok && said.contains(why), "{bad}\n{said}");
+    }
+}

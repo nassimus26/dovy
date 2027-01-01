@@ -24,6 +24,7 @@
 //! past the count return at once, as the CPU never runs them.
 
 pub mod amdgpu;
+pub mod mlir;
 pub mod msl;
 pub mod ptx;
 pub mod spirv;
