@@ -1,0 +1,135 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The fiber that draws in a window while the program is busy (30.3,
+// `ui.Stage`). A window has one swapchain, so this fiber draws on the
+// window's own, with a renderer, a target and command lists of its own,
+// opened the first time the program is late. The calls of a DXGI swapchain
+// are one fiber's at a time: the stage gives turns, and every call here
+// that touches it is made in one.
+
+import ui.{Stage, StageTurn, Image, ImageSide, after}
+
+/// A window's device, queue and swapchain, as another fiber may know them:
+/// their addresses.
+internal value ScreenHandles(
+    device: Int,
+    queue: Int,
+    chain: Int,
+    width: ImageSide,
+    height: ImageSide,
+)
+
+/// The swapchain a window shows its frames through at this moment, for the
+/// fiber that draws while the program is busy.
+pub shared class BusyScreen {
+    var handles: ScreenHandles? = null
+
+    internal fun put(h: ScreenHandles?) {
+        handles = h
+    }
+
+    internal fun now(): ScreenHandles? = handles
+}
+
+/// Says that the window shows its frames through `c`; before each
+/// `Stage.hold`, since a resize changes it.
+pub fun BusyScreen.shows(c: Swapchain?) {
+    let d = c?.gpu?.device
+    let q = c?.gpu?.queue
+    if c == null or d == null or q == null {
+        self.put(null)
+        return
+    }
+    self.put(ScreenHandles(d.address, q.address, c.chain.address, c.width, c.height))
+}
+
+internal class StandIn(internal gpu: Gpu, internal renderer: Renderer) {
+    internal var target: Target? = null
+    internal var pictures: Map<Int, Image> = [:]
+
+    internal static fun open(h: ScreenHandles): StandIn? {
+        let gpu = Gpu.beside(h).ok() ?? return null
+        let renderer = match Renderer.open(gpu) {
+            Ok(r)  -> r
+            Err(_) -> {
+                gpu.close()
+                return null
+            }
+        }
+        return StandIn(gpu, renderer)
+    }
+
+    // Draws the turn's frame; false when the screen did not take it.
+    internal fun draw(turn: StageTurn, scale: f32, h: ScreenHandles): Result<Bool, D3dError> {
+        let old = target
+        if old == null or old.width != h.width or old.height != h.height {
+            old?.close()
+            target = null
+            target = Target.open(gpu, h.width, h.height)?
+        }
+        let t = target ?? return Ok(false)
+        var known: Map<Int, Image> = if pictures.count > 64 then [:] else pictures
+        let ops = turn.frame.after(turn.elapsed, scale, &known)
+        pictures = known
+        let c = Swapchain.beside(gpu, h)?
+        let drew = renderer.show(t, c, ops, scale)
+        c.letGo()
+        drew?
+        return Ok(true)
+    }
+
+    internal fun close() {
+        target?.close()
+        renderer.close()
+        gpu.close()
+    }
+}
+
+/// Draws on the swapchain of `screen` for `stage` until the window closes.
+/// Runs in a task of its own, which has to end before the window's own
+/// device is closed.
+pub fun drawWhileBusy(stage: Stage, screen: BusyScreen) {
+    var hand: StandIn? = null
+    var failed = false
+    while stage.awaitMotion() {
+        let step = clamp(stage.interval, 1, 1000000000)
+        if failed {
+            // Closed only once the window no longer draws.
+            sleep(Duration(100000000))
+            continue
+        }
+        // Late by half a frame, the program is busy.
+        let turn = stage.takeTurn(__monotonicNanos(), step + step / 2)
+        if turn == null {
+            sleep(Duration(step / 4))
+            continue
+        }
+        let began = __monotonicNanos()
+        var shown = false
+        // The turn is given back whatever happens.
+        let failure = catchFailure {
+            let h = screen.now()
+            if h != null {
+                hand = hand ?? StandIn.open(h)
+                let drew = hand?.draw(turn, stage.density, h)
+                match drew {
+                    Ok(yes) -> {
+                        shown = yes
+                    }
+                    else    -> {
+                        failed = true
+                    }
+                }
+            }
+        }
+        if failure is Err {
+            failed = true
+        }
+        stage.drew(turn, shown)
+        let spent = clamp(__monotonicNanos().wrappingSub(began), 0, 1000000000)
+        let left = step - spent
+        sleep(Duration(max(left, step / 4)))
+    }
+    hand?.close()
+}

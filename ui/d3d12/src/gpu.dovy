@@ -96,9 +96,20 @@ internal fun addRef(o: Com) {
     }
 }
 
+// The object at an address, for a fiber that may not be given it.
+@Suppress("unproved-condition") // Checked: an address, which `Ptr.address` gave.
+internal fun comAt(address: Int): Com? = unsafe {
+    let s = Raw(8).u64At(0, u64(address))
+    let o = s.readPtr(0)
+    s.release()
+    o
+}
+
 /// A Direct3D 12 device ready to draw Dovy-UI frames.
 pub class Gpu {
     internal var device: Com? = null
+    // Whether the device is another `Gpu`'s (`beside`).
+    internal var borrowed: Bool = false
     internal var queue: Com? = null
     // The allocators, one per frame in flight, and the fence value of the
     // last submission recorded into each.
@@ -127,7 +138,6 @@ pub class Gpu {
 
     /// The default adapter's device, or why there is none (no Windows, no
     /// d3d12.dll, no adapter with feature level 11.0).
-    @Suppress("unproved-condition") // Checked: the allocator made just above.
     pub static fun open(): Result<Gpu, D3dError> {
         let create = d3dSymbol("d3d12.dll", "D3D12CreateDevice") ?? return Err(D3dError("no d3d12.dll", -1))
         let serialize = d3dSymbol("d3d12.dll", "D3D12SerializeRootSignature") ?? return Err(D3dError("no D3D12SerializeRootSignature", -1))
@@ -160,6 +170,38 @@ pub class Gpu {
         m(d, qd.at, qi.at, out.at)
     } })?
         g.queue = out.readPtr(0)
+        for raw in [out, iid, qd, qi] {
+            raw.release()
+        }
+        g.startLists(d)?
+        return Ok(g)
+    }
+
+    // The device and queue of a window's `Gpu` for another fiber, with
+    // lists and a fence of its own; the two draw in turns. That `Gpu`
+    // outlives this one.
+    internal static fun beside(h: ScreenHandles): Result<Gpu, D3dError> {
+        let serialize = d3dSymbol("d3d12.dll", "D3D12SerializeRootSignature") ?? return Err(D3dError("no D3D12SerializeRootSignature", -1))
+        let compile = d3dSymbol("d3dcompiler_47.dll", "D3DCompile") ?? return Err(D3dError("no d3dcompiler_47.dll", -1))
+        let d = comAt(h.device) ?? return Err(D3dError("no Direct3D device", -1))
+        let q = comAt(h.queue) ?? return Err(D3dError("no queue", -1))
+        let g = Gpu()
+        g.serializeRoot = unsafe { serialize.cast<FnSerializeRoot>().read() }
+        g.compile = unsafe { compile.cast<FnCompile>().read() }
+        g.borrowed = true
+        addRef(d)
+        addRef(q)
+        g.device = d
+        g.queue = q
+        g.startLists(d)?
+        return Ok(g)
+    }
+
+    // The allocators, the list and the fence.
+    @Suppress("unproved-condition") // Checked: the allocator made just above.
+    internal fun startLists(d: Com): Result<Unit, D3dError> {
+        let g = self
+        let out = Raw(8)
         let ai = iidCommandAllocator()
         for _ in 0..<FRAMES_IN_FLIGHT {
             check("CreateCommandAllocator", unsafe { unsafe {
@@ -188,10 +230,10 @@ pub class Gpu {
     } })?
         g.fence = out.readPtr(0)
         g.event = newEvent()
-        for raw in [out, iid, qd, qi, ai, li, fi] {
+        for raw in [out, ai, li, fi] {
             raw.release()
         }
-        return Ok(g)
+        return Ok(())
     }
 
     internal get dev: Com = device ?? fail("no Direct3D device")
@@ -445,7 +487,9 @@ pub class Gpu {
         fence = null
         queue = null
         device = null
-        common.leave()
+        if not borrowed {
+            common.leave()
+        }
     }
 
     // The process's DXGI factory.
