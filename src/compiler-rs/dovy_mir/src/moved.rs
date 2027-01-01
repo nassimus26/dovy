@@ -15,7 +15,11 @@
 //! the tests that count them go with them. What a `match`, a `?` or a `??`
 //! takes out of such a variable moves alone, when the rest is only let go
 //! of, and so does a field of an object made here, when nothing else of
-//! the object is read again.
+//! the object is read again. What is taken out may itself be a `T?`, whose
+//! flag says whether there is anything to count.
+//!
+//! What a variable was emptied of is then not released either, where it is
+//! empty on every way there ([`empty`]).
 
 use crate::fast::{Before, HashMap, HashSet};
 use crate::{
@@ -171,6 +175,127 @@ fn given_on(func: &Function, k: usize) -> Option<Vec<(FuncId, usize)>> {
     Some(out)
 }
 
+/// Neither count nor release what a local was emptied of, where nothing was
+/// written there since on any way to the statement: what a variable gave
+/// away ([`last_uses`]), and what it holds before it is given a value.
+pub(crate) fn empty(program: &Program, func: &mut Function) {
+    // A trait value with no table holds nothing.
+    let counted = |s: &Statement| match &s.kind {
+        Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::RetainDyn | RuntimeFn::ReleaseDyn), args } => {
+            match args[..] {
+                [_, Operand::Copy(table)] => Some(table),
+                _ => None,
+            }
+        }
+        _ => retained(&s.kind).or_else(|| released(&s.kind)),
+    };
+    let null = |s: &Statement| match &s.kind {
+        Stmt::Assign(d @ Place { base: Base::Local(_), .. }, Rvalue::Use(Operand::Const(Const::Int(0, _)))) => Some(*d),
+        _ => None,
+    };
+    // The places followed: those counted or released, and written null.
+    let mut slots: Vec<(LocalId, u32)> = Vec::new();
+    for s in func.blocks.iter().flat_map(|b| &b.stmts) {
+        if let Some(p @ Place { base: Base::Local(l), .. }) = counted(s) {
+            slots.push((l, p.offset));
+        }
+    }
+    slots.sort_unstable();
+    slots.dedup();
+    let mut kept = vec![false; slots.len()];
+    let of = |slots: &[(LocalId, u32)], l: LocalId| {
+        let first = slots.partition_point(|s| s.0 < l);
+        first..first + slots[first..].partition_point(|s| s.0 == l)
+    };
+    for d in func.blocks.iter().flat_map(|b| &b.stmts).filter_map(null) {
+        for k in of(&slots, base(&d)) {
+            kept[k] |= d.offset <= slots[k].1 && slots[k].1 + program.ptr_bytes <= d.offset + program.size_of(d.ty);
+        }
+    }
+    let addressed: HashSet<LocalId> = crate::opt::addressed_locals(func).into_iter().collect();
+    let mut k = 0;
+    slots.retain(|s| {
+        k += 1;
+        kept[k - 1] && !addressed.contains(&s.0)
+    });
+    if slots.is_empty() {
+        return;
+    }
+    // What a statement does to the places that are empty.
+    let step = |s: &Statement, at: &mut [bool]| {
+        let dst = match &s.kind {
+            Stmt::Assign(d, _) | Stmt::Copy { dst: d, .. } => *d,
+            Stmt::Call { dest: Some(d), .. } => *d,
+            Stmt::Call { .. } => return,
+        };
+        let Base::Local(l) = dst.base else { return };
+        let (start, end) = (dst.offset, dst.offset + program.size_of(dst.ty));
+        let nulls = null(s).is_some();
+        for k in of(&slots, l) {
+            let (from, to) = (slots[k].1, slots[k].1 + program.ptr_bytes);
+            if from < end && start < to {
+                at[k] = nulls && start <= from && to <= end;
+            }
+        }
+    };
+    let n = slots.len();
+    let mut known: Vec<Option<Vec<bool>>> = vec![None; func.blocks.len()];
+    known[0] = Some(vec![false; n]);
+    let mut queue = vec![0];
+    while let Some(b) = queue.pop() {
+        let mut at = known[b].clone().unwrap_or_default();
+        let mut go = |to: BlockId, at: &[bool]| match &mut known[to.0 as usize] {
+            Some(was) => {
+                let mut less = false;
+                for (w, a) in was.iter_mut().zip(at) {
+                    less |= *w && !*a;
+                    *w &= *a;
+                }
+                if less {
+                    queue.push(to.0 as usize);
+                }
+            }
+            new => {
+                *new = Some(at.to_vec());
+                queue.push(to.0 as usize);
+            }
+        };
+        let block = &func.blocks[b];
+        for s in &block.stmts {
+            // A call that fails may have written its result or not.
+            let before = (s.unwind.is_some() || block.unwind.is_some()).then(|| at.clone());
+            step(s, &mut at);
+            if let Some(before) = before {
+                let both: Vec<bool> = before.iter().zip(&at).map(|(x, y)| *x && *y).collect();
+                for to in s.unwind.iter().chain(&block.unwind) {
+                    go(*to, &both);
+                }
+            }
+        }
+        if let Some(to) = block.unwind {
+            go(to, &at);
+        }
+        match block.term {
+            Terminator::Goto(t) => go(t, &at),
+            Terminator::Branch { then, els, .. } => {
+                go(then, &at);
+                go(els, &at);
+            }
+            _ => {}
+        }
+    }
+    for (b, block) in func.blocks.iter_mut().enumerate() {
+        let Some(mut at) = known[b].take() else { continue };
+        block.stmts.retain(|s| {
+            let nothing = counted(s).is_some_and(
+                |p| matches!(p.base, Base::Local(l) if slots.binary_search(&(l, p.offset)).is_ok_and(|k| at[k])),
+            );
+            step(s, &mut at);
+            !nothing
+        });
+    }
+}
+
 /// Count nothing where the block itself wrote `null`, as in a `weak` field
 /// that starts with none.
 fn nulls(func: &mut Function) {
@@ -267,10 +392,19 @@ fn moved(program: &Program, func: &mut Function, seen: &Seen, at: (usize, usize)
     }
     let whole = if named == l { group(func, &held, at, false) } else { None };
     let whole = whole.and_then(|g| {
-        let k = copied(&func.blocks[g.end.0], g.end.1, l, &held)?;
+        let whole = |dst: &Place, src: &Place| {
+            src.base == Base::Local(l)
+                && base(dst) != l
+                && src.offset == 0
+                && (src.ty.is_agg() || matches!(&held[..], [h] if h.at == *src))
+        };
+        let k = copied(&func.blocks[g.end.0], g.end.1, l, whole)?;
         Some((g, k, held.iter().collect()))
     });
-    let Some((group, k, gone)) = whole.or_else(|| part(program, func, &held, named, from, at)) else { return false };
+    let found = whole
+        .or_else(|| part(program, func, &held, named, from, at))
+        .or_else(|| if named == l { choice(program, func, &held, at) } else { None });
+    let Some((group, k, gone)) = found else { return false };
     let (to, from) = group.end;
     if again(func, seen, (to, k + 1), (named, l), &held)
         || aliases(func, l, (to, k)).into_iter().any(|a| read_after(func, seen, (to, k + 1), a, &[]).is_some())
@@ -538,10 +672,55 @@ fn part<'a>(
             && base(dst) != named
             && base(dst) != base(&from)
         {
-            return Some((Group { end: (at.0, end), inside: Vec::new() }, k, gone));
+            return Some((Group { end: (at.0, end), ..Group::default() }, k, gone));
         }
         if mentions(&s.kind, named) || mentions(&s.kind, base(&from)) {
             return None;
+        }
+    }
+    None
+}
+
+/// The same for a part that says itself what it holds, such as the `T?` of
+/// a `Result<T?, E>`: `group` counts it, and the part is all that the
+/// tests look at, so what is emptied after the copy is of the part alone.
+fn choice<'a>(
+    program: &Program,
+    func: &Function,
+    held: &'a [Held],
+    at: (usize, usize),
+) -> Option<(Group, usize, Vec<&'a Held>)> {
+    let l = base(&held.first()?.at);
+    // The first reference counted, past the tests before it.
+    let (mut b, mut i) = at;
+    let mut far = 0;
+    let place = loop {
+        if let Some(p) = func.blocks[b].stmts.get(i).and_then(|s| retained(&s.kind)) {
+            break p;
+        }
+        far += 1;
+        let (p, (then, _)) = tested(&func.blocks[b], i).filter(|_| far <= held.len())?;
+        if p.base != Base::Local(l) {
+            return None;
+        }
+        (b, i) = (then.0 as usize, 0);
+    };
+    for first in (0..held.len()).filter(|k| held[*k].at == place) {
+        for end in first + 1..=held.len() {
+            let some = &held[first..end];
+            let Some(group) = group(func, some, at, false) else { continue };
+            let size = |p: &Place| program.size_of(p.ty);
+            let part = |dst: &Place, src: &Place| {
+                let within = |p: &Place| p.offset >= src.offset && p.offset + size(p) <= src.offset + size(src);
+                let inside = |k: usize| within(&held[k].at);
+                src.base == Base::Local(l)
+                    && base(dst) != l
+                    && group.tests.iter().all(within)
+                    && (0..held.len()).all(|k| inside(k) == (first..end).contains(&k))
+            };
+            if let Some(k) = copied(&func.blocks[group.end.0], group.end.1, l, part) {
+                return Some((group, k, some.iter().collect()));
+            }
         }
     }
     None
@@ -578,11 +757,14 @@ fn tested(block: &Block, i: usize) -> Option<(Place, (BlockId, BlockId))> {
 }
 
 /// Statements that count what a local holds, or let go of it.
+#[derive(Default)]
 struct Group {
     /// The first statement after them.
     end: (usize, usize),
     /// The blocks that hold nothing else.
     inside: Vec<usize>,
+    /// What says whether there is anything to count.
+    tests: Vec<Place>,
 }
 
 /// The statements from `at` on that retain, or release, each of `held`.
@@ -591,11 +773,12 @@ fn group(func: &Function, held: &[Held], at: (usize, usize), release: bool) -> O
     let (mut b, mut i) = at;
     let mut left = held.iter();
     let mut inside = Vec::new();
+    let mut tests = Vec::new();
     // Where each test that holds joins the path on which it does not.
     let mut joins: Vec<usize> = Vec::new();
     loop {
         if joins.is_empty() && left.len() == 0 {
-            return Some(Group { end: (b, i), inside });
+            return Some(Group { end: (b, i), inside, tests });
         }
         let block = &func.blocks[b];
         if let Some(s) = block.stmts.get(i)
@@ -618,6 +801,7 @@ fn group(func: &Function, held: &[Held], at: (usize, usize), release: bool) -> O
                 return None;
             }
             joins.push(els.0 as usize);
+            tests.push(p);
             then.0 as usize
         };
         if b != at.0 {
@@ -918,18 +1102,12 @@ fn held(program: &Program, func: &Function, l: LocalId) -> Vec<Held> {
 
 /// The statement of the block that copies what `l` holds, retained just
 /// before `i`, to its new owner, when nothing before it can fail or
-/// touches `l`.
-fn copied(block: &Block, i: usize, l: LocalId, held: &[Held]) -> Option<usize> {
+/// touches `l`. `whole` says whether a copy is that one.
+fn copied(block: &Block, i: usize, l: LocalId, whole: impl Fn(&Place, &Place) -> bool) -> Option<usize> {
     for (k, s) in block.stmts.iter().enumerate().skip(i) {
         if s.unwind.is_some() {
             return None;
         }
-        let whole = |dst: &Place, src: &Place| {
-            src.base == Base::Local(l)
-                && base(dst) != l
-                && src.offset == 0
-                && (src.ty.is_agg() || matches!(held, [h] if h.at == *src))
-        };
         match &s.kind {
             Stmt::Assign(dst, Rvalue::Use(Operand::Copy(src))) if whole(dst, src) => return Some(k),
             Stmt::Copy { dst, src } if whole(dst, src) => return Some(k),

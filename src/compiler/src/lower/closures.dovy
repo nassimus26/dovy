@@ -484,9 +484,10 @@ extend FnLower {
         }
         let vals = evalArgs(exprs, 1, false)
         // The call holds the closure, which the call could replace; a
-        // `let` or a parameter that is never reassigned it cannot.
+        // `let` or a parameter that is never reassigned it cannot, nor a
+        // `let` field of an object that lives until this function returns.
         var f = vals[0]
-        if not unchangingLocal(callee) {
+        if not (unchangingLocal(callee) or lentPath(callee)) {
             f = pin(f, fty)
         }
         let fat = mem(f, MTy.Agg(l.fnLayout()))

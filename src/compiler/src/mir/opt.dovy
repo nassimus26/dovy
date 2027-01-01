@@ -1081,6 +1081,7 @@ internal fun moveIn(program: Program, f: Function) {
         let owners = ownersIn(f)
         moves(f)
         lastUses(program, f, owners)
+        empty(program, f)
         taken(f)
     }
 }

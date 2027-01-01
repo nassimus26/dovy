@@ -280,6 +280,7 @@ fn lower_with(
             let owners = crate::moved::owners(&func);
             crate::opt::moves(&mut func);
             crate::moved::last_uses(&l.program, &mut func, owners);
+            crate::moved::empty(&l.program, &mut func);
             crate::taken::taken(&mut func);
         }
         l.program.functions.push(func);

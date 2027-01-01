@@ -15,7 +15,12 @@
 // whose value says which it holds, such as a `Result`: the tests that count
 // them go with them. What a `match`, a `?` or a `??` takes out of such a
 // variable moves alone, when the rest is only let go of, and so does a
-// field of an object made here, when nothing else of it is read again.
+// field of an object made here, when nothing else of it is read again. What
+// is taken out may itself be a `T?`, whose flag says whether there is
+// anything to count.
+//
+// What a variable was emptied of is then not released either, where it is
+// empty on every way there (`empty`).
 
 const RETAIN_ONE = "dovy_rt_retain"
 const RETAIN_TEXT = "dovy_rt_retain_str"
@@ -228,6 +233,186 @@ fun keepsName(names: Set<Int>, rv: Rvalue, o: Operand): Bool {
     }
 }
 
+// A place of a local that is counted or released, and written null.
+value Slot(internal local: Int, internal offset: Int)
+
+// Neither count nor release what a local was emptied of, where nothing was
+// written there since on any way to the statement: what a variable gave
+// away (`lastUses`), and what it holds before it is given a value.
+internal fun empty(program: Program, f: Function) {
+    // The slots of each local that are counted, and those written null.
+    var counted: Map<Int, List<Int>> = [:]
+    for block in f.blocks {
+        for s in block.stmts {
+            let p = countedIn(s.kind) ?? continue
+            if not p.deref {
+                var of = counted[p.local] ?? []
+                if not of.contains(p.offset) {
+                    of.add(p.offset)
+                    counted[p.local] = of
+                }
+            }
+        }
+    }
+    let addressed = addressedLocals(f)
+    var slots: List<Slot> = []
+    // The numbers of the slots of each local.
+    var ofLocal: Map<Int, List<Int>> = [:]
+    for block in f.blocks {
+        for s in block.stmts {
+            let d = emptiedBy(s.kind) ?? continue
+            if addressed.contains(d.local) {
+                continue
+            }
+            for o in counted[d.local] ?? continue {
+                if o < d.offset or o + program.ptrBytes > d.offset + program.sizeOf(d.ty) {
+                    continue
+                }
+                let slot = Slot(d.local, o)
+                if not slots.contains(slot) {
+                    var of = ofLocal[d.local] ?? []
+                    of.add(slots.count)
+                    ofLocal[d.local] = of
+                    slots.add(slot)
+                }
+            }
+        }
+    }
+    if slots.isEmpty {
+        return
+    }
+    let known = EmptySlots()
+    for _ in f.blocks {
+        known.at.add(null)
+    }
+    known.at[0] = slots.map { _ -> false }
+    var queue = [0]
+    while not queue.isEmpty {
+        let b = queue.removeLast() ?? break
+        var at = known.at[b] ?? continue
+        let block = f.blocks[b]
+        for s in block.stmts {
+            let handler = s.unwind ?? block.unwind
+            let before = at
+            at = emptyAfter(program, slots, ofLocal, s.kind, at)
+            if handler != null {
+                // A call that fails may have written its result or not.
+                var both = at
+                for k in 0..<both.count {
+                    both[k] = both[k] and before[k]
+                }
+                for to in [s.unwind, block.unwind] {
+                    if to != null and known.meet(to, both) {
+                        queue.add(to)
+                    }
+                }
+            }
+        }
+        let unwind = block.unwind
+        var next: List<Int> = if unwind != null then [unwind] else []
+        match block.term {
+            Terminator.Goto(t)            -> next.add(t)
+            Terminator.Branch(_, yes, no) -> {
+                next.add(yes)
+                next.add(no)
+            }
+            else                          -> {}
+        }
+        for to in next {
+            if known.meet(to, at) {
+                queue.add(to)
+            }
+        }
+    }
+    for (b, block) in f.blocks.indexed() {
+        var at = known.at[b] ?? continue
+        var kept: List<Statement> = []
+        for s in block.stmts {
+            let p = countedIn(s.kind)
+            var nothing = false
+            if p != null and not p.deref {
+                nothing = (
+                    ofLocal[p.local] ?? []
+                ).any { k -> slots[k].offset == p.offset and at[k] }
+            }
+            at = emptyAfter(program, slots, ofLocal, s.kind, at)
+            if not nothing {
+                kept.add(s)
+            }
+        }
+        if kept.count < block.stmts.count {
+            block.stmts = kept
+        }
+    }
+}
+
+// The slots empty at the start of each block, once some way there is known.
+class EmptySlots {
+    internal var at: List<List<Bool>?> = []
+
+    // Notes that a way to the block `to` leaves the slots `now` empty;
+    // whether that is less than what was known of it.
+    internal fun meet(to: Int, now: List<Bool>): Bool {
+        var was = at[to] ?? {
+            at[to] = now
+            return true
+        }
+        var less = false
+        for k in 0..<now.count {
+            if was[k] and not now[k] {
+                was[k] = false
+                less = true
+            }
+        }
+        if less {
+            at[to] = was
+        }
+        return less
+    }
+}
+
+// The slots that are empty after `s`, given those before it.
+fun emptyAfter(
+    program: Program,
+    slots: List<Slot>,
+    ofLocal: Map<Int, List<Int>>,
+    s: Stmt,
+    before: List<Bool>,
+): List<Bool> {
+    let dst = setBy(s) ?? return before
+    if dst.deref {
+        return before
+    }
+    let of = ofLocal[dst.local] ?? return before
+    var at = before
+    let nulls = emptiedBy(s) != null
+    let stop = dst.offset + program.sizeOf(dst.ty)
+    for k in of {
+        let from = slots[k].offset
+        let to = from + program.ptrBytes
+        if from < stop and dst.offset < to {
+            at[k] = nulls and dst.offset <= from and to <= stop
+        }
+    }
+    return at
+}
+
+// The place of a local that `s` writes null or zero.
+fun emptiedBy(s: Stmt): Place? = match s {
+    Stmt.Assign(d, Rvalue.Use(Operand.Const(Const.Int(0, _)))) if not d.deref -> d
+    else                                                                      -> null
+}
+
+// The place that says whether `s` counts or releases anything. A trait
+// value with no table holds nothing.
+fun countedIn(s: Stmt): Place? = match s {
+    Stmt.Call(dest, Callee.Runtime(symbol), args) if dest == null and args.count == 2 and (symbol == RETAIN_TRAIT or symbol == RELEASE_TRAIT) -> match args[1] {
+        Operand.Copy(p) -> p
+        else            -> null
+    }
+    else                                                                                                                                      -> retainedBy(s) ?? releasedBy(s)
+}
+
 // Count nothing where the block itself wrote `null`, as in a `weak` field
 // that starts with none.
 fun nulls(f: Function) {
@@ -382,13 +567,23 @@ fun movesAt(program: Program, f: Function, seen: SeenLocals, b: Int, i: Int): Bo
     var gone = held
     var found = whole
     if k < 0 {
-        let some = partAt(program, f, held, named, from, b, i) ?? return false
-        let alone = Group()
-        alone.block = b
-        alone.at = some.end
-        found = alone
-        k = some.copy
-        gone = some.gone
+        let some = partAt(program, f, held, named, from, b, i)
+        if some != null {
+            let alone = Group()
+            alone.block = b
+            alone.at = some.end
+            found = alone
+            k = some.copy
+            gone = some.gone
+        } else {
+            if named != l {
+                return false
+            }
+            let choice = choiceAt(program, f, held, b, i) ?? return false
+            found = choice.group
+            k = choice.copy
+            gone = choice.gone
+        }
     }
     let group = found ?? return false
     let block = f.blocks[group.block]
@@ -711,6 +906,103 @@ fun partAt(program: Program, f: Function, held: List<HeldRef>, named: Int, from:
     return null
 }
 
+// A part that says itself what it holds: the statements that count it, the
+// one that copies it and the references that go.
+class Choice(internal let group: Group, internal let copy: Int, internal let gone: List<HeldRef>)
+
+// Such a part, such as the `T?` of a `Result<T?, E>`, retained from
+// statement `i` of block `b` on. It is all that the tests look at, so what
+// is emptied after the copy is of the part alone.
+fun choiceAt(program: Program, f: Function, held: List<HeldRef>, b: Int, i: Int): Choice? {
+    let l = held[0].place.local
+    // The first reference counted, past the tests before it.
+    var block = b
+    var at = i
+    var far = 0
+    var place: Place? = null
+    while place == null {
+        let stmts = f.blocks[block].stmts
+        if at < stmts.count {
+            place = retainedBy(stmts[at].kind)
+        }
+        if place == null {
+            far += 1
+            if far > held.count {
+                return null
+            }
+            let p = testedAt(f.blocks[block], at) ?? return null
+            if p.deref or p.local != l {
+                return null
+            }
+            block = match f.blocks[block].term {
+                Terminator.Branch(_, yes, _) -> yes
+                else                         -> return null
+            }
+            at = 0
+        }
+    }
+    for first in 0..<held.count {
+        if held[first].place != place {
+            continue
+        }
+        for end in first + 1..held.count {
+            let some = held.slice(first, end)
+            let group = groupAt(f, some, b, i, false) ?? continue
+            let k = partCopiedAt(program, f.blocks[group.block], group, held, first, end)
+            if k >= 0 {
+                return Choice(group, k, some)
+            }
+        }
+    }
+    return null
+}
+
+// The statement of `block` that copies the part of a local that holds the
+// references `first..<end` of `held` and no other, and everything `group`
+// tests, as `copiedAt` finds that of a whole local.
+fun partCopiedAt(program: Program, block: Block, group: Group, held: List<HeldRef>, first: Int, end: Int): Int {
+    let l = held[0].place.local
+    var k = group.at
+    while k < block.stmts.count {
+        let s = block.stmts[k]
+        if s.unwind != null {
+            return -1
+        }
+        var to = -1
+        var read: Place? = null
+        match s.kind {
+            Stmt.Assign(dst, Rvalue.Use(Operand.Copy(src))) -> {
+                to = dst.local
+                read = src
+            }
+            Stmt.Copy(dst, src)                             -> {
+                to = dst.local
+                read = src
+            }
+            else                                            -> {}
+        }
+        let src = read
+        if src != null and not src.deref and src.local == l and to != l {
+            let tested = group.tests.all { isWithin(program, it, src) }
+            var exact = tested
+            for (j, h) in held.indexed() {
+                exact = exact and isWithin(program, h.place, src) == (j >= first and j < end)
+            }
+            if exact {
+                return k
+            }
+        }
+        if mentions(s.kind, l) {
+            return -1
+        }
+        k += 1
+    }
+    return -1
+}
+
+// Whether all of `p` is in the part `of` of the same local.
+fun isWithin(program: Program, p: Place, of: Place): Bool = p.offset >= of.offset and p.offset + program.sizeOf(p.ty) <= of.offset + program.sizeOf(of.ty)
+
 // The local whose references may be counted from statement `i` on, or -1:
 // the one it retains, or tests to know which it holds.
 fun firstCounted(block: Block, i: Int): Int {
@@ -756,6 +1048,8 @@ class Group {
     internal var at: Int = 0
     // The blocks that hold nothing else.
     internal var inside: List<Int> = []
+    // What says whether there is anything to count.
+    internal var tests: List<Place> = []
 }
 
 // The statements from `(from, at)` on that retain, or release, each of
@@ -799,6 +1093,7 @@ fun groupAt(f: Function, held: List<HeldRef>, from: Int, at: Int, release: Bool)
             if p.deref or p.local != l {
                 return null
             }
+            group.tests.add(p)
             match block.term {
                 Terminator.Branch(_, yes, no) -> {
                     joins.add(no)
