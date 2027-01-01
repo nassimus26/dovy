@@ -47,3 +47,29 @@ fn a_stack_that_is_not_known_is_not_read() {
         }
     }
 }
+
+#[test]
+fn what_an_earlier_call_left_is_no_frame() {
+    let mut stack = vec![0usize; 32];
+    let at = |i: usize, s: &[usize]| s.as_ptr() as usize + i * 8;
+    // Two records of the runtime's, then those of the Dovy function that
+    // called it and of its caller.
+    (stack[4], stack[5]) = (at(8, &stack), 0x9000);
+    (stack[8], stack[9]) = (at(14, &stack), 0x1100);
+    (stack[14], stack[15]) = (at(20, &stack), 0x1200);
+    (stack[20], stack[21]) = (0, 0x1300);
+    // Left in an unused part of the runtime's frame.
+    (stack[2], stack[3]) = (at(20, &stack), 0x1200);
+    (stack[6], stack[7]) = (at(20, &stack), 0x1200);
+    let (sp, high) = (at(0, &stack), at(32, &stack));
+    // SAFETY: the stack is the slice.
+    let first = unsafe { walk::record(CODE, sp, at(4, &stack), high) };
+    assert_eq!(first, at(8, &stack));
+    assert_eq!(frames(&stack, first), [0x1100, 0x1200, 0x1300]);
+    assert_eq!(frames(&stack, 0)[0], 0x1200, "a search finds what was left");
+    // No frame pointer, or records that lead out of the stack.
+    for fp in [0, 1, high - 8, high, usize::MAX - 15] {
+        // SAFETY: the stack is the slice.
+        assert_eq!(unsafe { walk::record(CODE, sp, fp, high) }, 0, "from {fp:#x}");
+    }
+}

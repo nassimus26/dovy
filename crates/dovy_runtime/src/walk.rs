@@ -64,3 +64,28 @@ pub(crate) unsafe fn walk(
     }
     n
 }
+
+/// The frame record of the Dovy function that called the runtime, whose code
+/// at `sp` keeps the frame pointer `fp`: the first of the records from there
+/// on that returns to Dovy code, or 0 when they lead to none. A search would
+/// also find what an earlier call left in the unused parts of the runtime's
+/// frames, such as a record of that function's caller.
+///
+/// # Safety
+/// As for [`walk`].
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) unsafe fn record((low, end): (usize, usize), sp: usize, fp: usize, high: usize) -> usize {
+    let Some(last) = high.checked_sub(16).filter(|&last| sp <= last) else { return 0 };
+    // SAFETY: only addresses between `sp` and `high` are read.
+    let word = |a: usize| unsafe { (a as *const usize).read_volatile() };
+    let (mut at, mut fp) = (sp, fp);
+    while fp >= at && fp <= last && fp.is_multiple_of(8) {
+        let back = word(fp + 8);
+        if back > low && back <= end {
+            return fp;
+        }
+        at = fp + 16;
+        fp = word(fp);
+    }
+    0
+}

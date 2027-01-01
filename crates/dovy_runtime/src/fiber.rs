@@ -1566,7 +1566,32 @@ pub(crate) fn own_frames_at(out: &mut [usize; crate::diag::DEPTH], from: usize, 
     crate::trace::own_frames(out, from)
 }
 
-/// The same from the frame record at `fp`, or 0 to search for the first.
+/// The frame pointer of the function this is put into, which the runtime is
+/// built to keep (`dovy_cli`'s `build.rs`; macOS always does).
+#[cfg(not(windows))]
+#[inline(always)]
+fn frame_pointer() -> usize {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let fp: usize;
+        // SAFETY: reads a register.
+        unsafe { core::arch::asm!("mov {}, x29", out(reg) fp, options(nomem, nostack, preserves_flags)) };
+        fp
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let fp: usize;
+        // SAFETY: reads a register.
+        unsafe { core::arch::asm!("mov {}, rbp", out(reg) fp, options(nomem, nostack, preserves_flags)) };
+        fp
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    0
+}
+
+/// The same from the frame record at `fp`, or 0 for the first: the runtime's
+/// own records lead to it, and it is searched for where they do not, as when
+/// C runs on another stack.
 #[cfg(not(windows))]
 pub(crate) fn own_frames_at(out: &mut [usize; crate::diag::DEPTH], from: usize, fp: usize) -> usize {
     let here = 0u8;
@@ -1576,7 +1601,11 @@ pub(crate) fn own_frames_at(out: &mut [usize; crate::diag::DEPTH], from: usize, 
     }
     // SAFETY: this thread's worker; `bounds` gives words of a stack.
     unsafe {
-        let (sp, fp, high, _) = bounds(w, &raw const here as usize, fp);
+        let own = &raw const here as usize;
+        let (sp, mut fp, high, _) = bounds(w, own, fp);
+        if fp == 0 && sp == own {
+            fp = crate::walk::record(crate::trace::code(), sp, frame_pointer(), high);
+        }
         crate::diag::walk(sp, fp, high, out, from)
     }
 }
