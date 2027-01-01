@@ -275,6 +275,7 @@ copy t [(c, ...)] from stdin [with (format text | csv, delimiter 'c', null 's', 
 <tr><td><code>geometry</code>, <code>geography</code>, with a type and an SRID</td><td>text: hexadecimal EWKB, with the extension <code>Gis()</code> (<a href="geospatial.html">Geospatial data</a>)</td></tr>
 <tr><td><code>timestamp</code>, <code>timestamptz</code>, <code>date</code>, <code>time</code>, <code>interval</code></td><td>text: the ISO form, which sorts in time order</td></tr>
 </table></div>
+<p>A whole number written to a time column is kept as its digits, as in any text column. That is what Dovy's object mapping reads back as an <code>Instant</code> (its nanoseconds since 1970), but SQL that compares the column with <code>now()</code> needs the ISO form: write that, or declare the column <code>bigint</code> and compare numbers.</p>
 <h2 id="expressions">Expressions</h2>
 <ul>
 <li>Literals, parameters, columns (<code>c</code> or <code>t.c</code>).</li>
@@ -283,7 +284,23 @@ copy t [(c, ...)] from stdin [with (format text | csv, delimiter 'c', null 's', 
 <li><code>is [not] null</code>, <code>[not] in (...)</code>, <code>between</code>, <code>like</code>.</li>
 <li>Functions: <code>count</code>, <code>sum</code>, <code>avg</code>, <code>min</code>, <code>max</code>, <code>lower</code>, <code>upper</code>, <code>length</code>, <code>coalesce</code>, <code>abs</code>, <code>nextval</code>, <code>currval</code>, <code>setval</code>.</li>
 <li>The clock, in UTC: <code>now()</code>, <code>current_timestamp</code>, <code>localtimestamp</code>, <code>current_date</code>, <code>current_time</code> (<code>2026-12-15 21:04:05.123+00</code>).</li>
-<li>What tools ask a server: <code>version()</code>, <code>current_database()</code>, <code>current_schema</code>, <code>current_user</code>.</li>
+<li>What tools ask a server: <code>version()</code>, <code>current_database()</code>, <code>current_schema</code>, <code>current_user</code>, and <code>inet_server_addr()</code>, the address the connection reached the server at (null in a program that embeds the database), with <code>host(address)</code>, its text without a netmask.<details class="more"><summary>Read more</summary>
+<p><code>select coalesce(host(inet_server_addr()), 'local')</code> is how <code>migrate</code> tells a server of its own machine (<code>127.0.0.1</code>, <code>::1</code>) from another.</p>
+</details></li>
+<li>A table is named <code>notes</code> or <code>public.notes</code>: one schema holds every table, and any other schema is refused (<code>3F000</code>).</li>
+</ul>
+<h2 id="the-schema-for-tools">The schema, for tools</h2>
+<p><code>information_schema.columns</code> and <code>information_schema.tables</code> answer what a migration tool or an object mapping asks before it changes a schema, in <code>from</code> and in a <code>join</code>:</p>
+<div class="table"><table>
+<tr><th>View</th><th>Columns</th></tr>
+<tr><td><code>information_schema.tables</code></td><td><code>table_schema</code> (<code>public</code>), <code>table_name</code>, <code>table_type</code> (<code>BASE TABLE</code>)</td></tr>
+<tr><td><code>information_schema.columns</code></td><td><code>table_schema</code>, <code>table_name</code>, <code>column_name</code>, <code>ordinal_position</code> (from 1), <code>data_type</code> (the type the column is kept as: <code>bigint</code>, <code>double precision</code>, <code>text</code> or <code>boolean</code>)</td></tr>
+</table></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">select table_name, column_name from information_schema.columns
+where table_schema = current_schema() order by table_name, ordinal_position</code></pre></div>
+<p>They list tables, not views or collections, and a role sees the tables it may read. The other views and columns of PostgreSQL's <code>information_schema</code> are not there, nor is <code>pg_catalog</code>.</p>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li>On collections: <code>doc-&gt;'member'</code> (JSON), <code>doc-&gt;&gt;'member'</code> (text), <code>-&gt;&gt;n</code> (array element), and casts <code>::int</code>, <code>::float</code>, <code>::text</code>, <code>::boolean</code>.</li>
 </ul>
 <ul>
@@ -292,6 +309,7 @@ copy t [(c, ...)] from stdin [with (format text | csv, delimiter 'c', null 's', 
 <p><code>create extension</code> accepts the names of what is linked (<code>postgis</code>, <code>unaccent</code>) and fails with <code>0A000</code> for others.</p>
 </details></li>
 </ul>
+</details>
 <h2 id="collections">Collections</h2>
 <p>A document collection reads as a relation <code>(id text, doc text)</code>. <code>insert into people (doc) values ('{"_id": "ada", "name": "Ada"}')</code> adds a document; <code>where</code>, <code>order by</code>, joins and aggregates work on it like on a table.</p>
 <h2 id="errors">Errors</h2>
@@ -310,6 +328,7 @@ copy t [(c, ...)] from stdin [with (format text | csv, delimiter 'c', null 's', 
 <li><a href="#live-queries">Live queries</a></li>
 <li><a href="#types">Types</a></li>
 <li><a href="#expressions">Expressions</a></li>
+<li><a href="#the-schema-for-tools">The schema, for tools</a></li>
 <li><a href="#collections">Collections</a></li>
 <li><a href="#errors">Errors</a></li>
 </ul>

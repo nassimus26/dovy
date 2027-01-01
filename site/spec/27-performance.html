@@ -206,6 +206,7 @@
 </details></li>
 <li><strong>Inlining.</strong> A release build writes a small function into its callers, so that its checks and copies are optimized with the code around the call.<details class="more"><summary>Read more</summary>
 <p>To leave room for the code of failed checks, a function is taken up to nearly twice the size LLVM allows by default. <code>--explain</code> names each call that was not inlined, and why; <code>@NoInline</code> keeps a function apart.</p>
+<p>A short function that calls itself, such as one that walks a tree, has those calls written in place once, so that it does two levels of the work each time it runs.</p>
 </details></li>
 <li><strong>Checks proven away.</strong> Integer arithmetic is checked for overflow (chapter 2), and a release build removes each check it can prove never fails.<details class="more"><summary>Read more</summary>
 <p>It gives the optimizer what the language guarantees and machine code does not show: a list's count is between 0 and 2^56, and a local that only ever receives values that are not negative (a loop counter, a count, checked sums and products of such) is not negative.</p>
@@ -359,6 +360,11 @@
 </details></li>
 <li><strong>No copy for a read during a write.</strong> Copy on write copies a collection that something else still holds.<details class="more"><summary>Read more</summary>
 <p>A value that is held only to be read during a call, such as <code>self</code> while <code>xs[i] = width(xs.count)</code> computes its right side, is not kept past what it is read for when the call cannot change anything the caller holds, so the write that follows finds the list unique and does not copy it.</p>
+</details></li>
+<li><strong>No test for a list that only one place has.</strong> A write <code>xs[i] = v</code> first asks whether something else holds the list, and so do <code>add</code>, <code>removeLast</code> and <code>clear</code>.<details class="more"><summary>Read more</summary>
+<p>The compiler reads the program for the lists where nothing ever does: a list made for its variable or its field, and only used there through <code>[]</code>, <code>count</code>, <code>add</code> and the like, with no other variable and no lambda that takes it.</p>
+<p>An <code>inout</code> parameter counts too when every call gives it such a list. These lists are changed where they are, without a question.</p>
+<p>It holds for elements without references (numbers, <code>Bool</code>s, <code>Char</code>s, and values made of them), for the fields of a class, for those of a value that no code copies, and so for a <code>PriorityQueue&lt;Int&gt;</code> or a <code>Deque&lt;Int&gt;</code> in a variable.</p>
 </details></li>
 </ul>
 <p><code>dovy build --release --explain</code> writes a report, per function, of every check and reference-count operation that remains inside a loop, every loop that was not vectorized with the reason, and every allocation in a loop.</p>
