@@ -4,9 +4,10 @@
 // Runs inside VS Code (see run-in-vscode.mjs): the extension activates on
 // the project, `dovy lsp` reports errors, hovers, and the Show Generated
 // Code command opens what `@Data` produced, and the Test Explorer runs a
-// project's tests.
+// project's tests, and Run with Profiling records programs and shows them.
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const path = require("node:path");
 const vscode = require("vscode");
 
@@ -102,7 +103,35 @@ async function run() {
   const summary = await ext.exports.runTests();
   assert.deepEqual(summary.passed, ["adds"], JSON.stringify(summary));
   assert.deepEqual(summary.failed, ["fails"], JSON.stringify(summary));
-  step("test explorer; all passed");
+  step("test explorer");
+  // Run with Profiling: a program recorded to its end, then one that is stopped.
+  if (process.env.DOVY_TEST_PROFILING !== "1") {
+    step("no dovy-monitor beside dovy: profiling is not tried; all passed");
+    return;
+  }
+  const hot = vscode.Uri.file(path.join(root, "hot", "src", "main.dovy"));
+  const file = await ext.exports.profileFile(hot, "cpu");
+  assert.ok(file, "a recording was made");
+  assert.equal(path.dirname(file), path.join(root, "hot", "target", "profile"));
+  const shown = await until("the recording's page", () => ext.exports.shownRecording());
+  assert.equal(shown.file, file);
+  assert.match(shown.html, /"name":"hot"/);
+  const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
+  assert.equal(tab.input.viewType, "dovy.recording");
+  assert.ok(await shown.open("src/main.dovy:4"), "the source opened");
+  assert.equal(vscode.window.activeTextEditor.document.uri.fsPath, hot.fsPath);
+  assert.equal(vscode.window.activeTextEditor.selection.start.line, 3);
+  step("profiling");
+  const endless = vscode.Uri.file(path.join(root, "endless", "src", "main.dovy"));
+  const recorded = ext.exports.profileFile(endless, "wall");
+  await until("the program to run", () =>
+    vscode.tasks.taskExecutions.some((e) => e.task.name.includes("profile")),
+  );
+  await new Promise((r) => setTimeout(r, 3000));
+  await vscode.commands.executeCommand("dovy.stopProfiling");
+  const stopped = await recorded;
+  assert.ok(stopped && fs.existsSync(stopped), "what was recorded until the stop is kept");
+  step("stop profiling; all passed");
 }
 
 module.exports = { run };

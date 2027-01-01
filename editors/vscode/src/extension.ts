@@ -16,6 +16,8 @@ import {
 import { DovyInspector } from "./inspector";
 import { InspectNode } from "./inspecttree";
 import { DovyPreviews, PreviewImage } from "./previews";
+import { DovyProfiling, ShownRecording } from "./profiling";
+import { KINDS, ProfileKind } from "./recording";
 import { DovyTests, TestSummary } from "./testing";
 import { DovyToolchains, ToolchainState } from "./toolchainui";
 
@@ -35,6 +37,10 @@ export interface DovyApi {
   /** The inspector's tree of the window last running, and its file. */
   inspectorNodes(): InspectNode[];
   inspectorFile(): string;
+  /** Runs a file with profiling and shows the recording, whose file it gives. */
+  profileFile(uri: vscode.Uri, kind: ProfileKind["id"]): Promise<string | undefined>;
+  /** The recording last shown. */
+  shownRecording(): ShownRecording | undefined;
   /** The dovy in use, its version and the project's `[package] dovy`. */
   toolchain(): Promise<ToolchainState>;
 }
@@ -90,7 +96,25 @@ export async function activate(context: vscode.ExtensionContext): Promise<DovyAp
     }),
   );
 
-  const tests = new DovyTests(dovyPath, extraEnv);
+  const profiling = new DovyProfiling(dovyPath, runEnv, context.globalStorageUri, output);
+  const profile = async (uri: vscode.Uri | undefined, kind: () => Promise<ProfileKind | undefined>) => {
+    const file = currentDovyFile(uri);
+    const chosen = file && (await kind());
+    if (file === undefined || chosen === undefined) {
+      return undefined;
+    }
+    await vscode.workspace.save(file);
+    return profiling.profileFile(file, chosen);
+  };
+  context.subscriptions.push(
+    profiling,
+    vscode.commands.registerCommand("dovy.profileFile", (uri?: vscode.Uri) => profile(uri, async () => KINDS[0])),
+    vscode.commands.registerCommand("dovy.profileFileAs", (uri?: vscode.Uri) =>
+      profile(uri, () => profiling.chooseKind()),
+    ),
+  );
+
+  const tests = new DovyTests(dovyPath, extraEnv, profiling);
   context.subscriptions.push(tests);
   const previews = new DovyPreviews(dovyPath, extraEnv, output);
   context.subscriptions.push(
@@ -111,6 +135,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<DovyAp
     showPreviews: (uri?: vscode.Uri) => previews.show(uri),
     inspectorNodes: () => tree.nodes(),
     inspectorFile: () => tree.file,
+    profileFile: (uri, kind) => profile(uri, async () => KINDS.find((k) => k.id === kind)),
+    shownRecording: () => profiling.last(),
     toolchain: () => toolchains.refresh(),
   };
 }

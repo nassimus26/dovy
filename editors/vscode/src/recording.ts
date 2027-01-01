@@ -1,0 +1,168 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Run with Profiling without the editor: the `dovy profile` commands the
+// extension runs, and what their answers mean. What a recording says is
+// worked out by `dovy profile export`; nothing here reads the file itself.
+
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+/** What is recorded, as `dovy profile` names it. */
+export interface ProfileKind {
+  id: "cpu" | "wall" | "memory" | "locks";
+  title: string;
+  detail: string;
+  options: string[];
+}
+
+/** The kinds, the one a plain Run with Profiling records first. */
+export const KINDS: ProfileKind[] = [
+  {
+    id: "cpu",
+    title: "Processor time",
+    detail: "Where the program computes, 999 samples a second",
+    options: ["--hz", "999"],
+  },
+  {
+    id: "wall",
+    title: "Wall time",
+    detail: "Where every fiber is, also while it waits",
+    options: [],
+  },
+  { id: "memory", title: "Memory", detail: "What allocates, and what is still live at the end", options: [] },
+  {
+    id: "locks",
+    title: "Locks and waits",
+    detail: "Waits for locks, channels, tasks and calls to C",
+    options: [],
+  },
+];
+
+/**
+ * Whether the toolchain whose `dovy profile` printed `output` records a
+ * program from its start; else why not, for the user.
+ */
+export function problem(output: string): string | undefined {
+  // `dovy` found `dovy-monitor`, and its usage has what is needed.
+  if (output.includes("-- PROGRAM")) return undefined;
+  if (output.includes("dovy-monitor") && output.includes("which is not beside")) {
+    return (
+      "dovy-monitor is missing: it does the recording, and the release archives of Dovy have it beside dovy. " +
+      "Choose a downloaded toolchain, or set DOVY_MONITOR to its path."
+    );
+  }
+  return "This version of Dovy cannot record a program from its start: Run with Profiling needs Dovy 0.6 or later.";
+}
+
+/**
+ * What to build to run `file` of the project at `root`: the project for one
+ * of its sources, which may use its packages, else the file alone.
+ */
+export function buildTarget(file: string, root: string | undefined): string {
+  return root !== undefined && file.startsWith(path.join(root, "src") + path.sep) ? root : file;
+}
+
+/** `dovy build` of `target`, a file or a project; a file of no project is built to `script`. */
+export function buildArguments(target: string, release: boolean, script?: string): string[] {
+  return ["build", ...(release ? ["--release"] : []), target, ...(script === undefined ? [] : ["-o", script])];
+}
+
+/** `dovy test --no-run`: the runner of a project's tests, of those `filter` names when it is given. */
+export function testBuildArguments(release: boolean, filter?: string): string[] {
+  return ["test", ...(release ? ["--release"] : []), "--no-run", ...(filter === undefined ? [] : [filter])];
+}
+
+/** The programs that `dovy build` or `dovy test --no-run` says it built. */
+export function built(output: string): string[] {
+  return output
+    .split(/\r?\n/)
+    .filter((l) => l.startsWith("Built "))
+    .map((l) => l.slice("Built ".length).trim());
+}
+
+/** A release build needs LLVM's tools, which a dev build does without. */
+export function lacksReleaseTools(output: string): boolean {
+  return /\b(clang|llvm)\b/i.test(output) && /not found|could not be run|cannot run|needs|install/i.test(output);
+}
+
+export function recordArguments(kind: ProfileKind, file: string, program: string): string[] {
+  return ["profile", kind.id, "--quiet", ...kind.options, "-o", file, "--", program];
+}
+
+/** `format` of the recording in `file`, with the change since `against`. */
+export function exportArguments(file: string, format: "html" | "json", against?: string): string[] {
+  const change = against === undefined ? [] : ["--against", against];
+  return ["profile", "export", file, "--format", format, ...change, "-o", "-"];
+}
+
+/**
+ * Where a recording goes: `target/profile` of the project at `root`, which
+ * version control leaves out with the rest of the build, or `elsewhere` for
+ * a file of no project.
+ */
+export function recordingFile(
+  root: string | undefined,
+  elsewhere: string,
+  name: string,
+  kind: ProfileKind,
+  at: Date,
+): string {
+  const dir = root === undefined ? elsewhere : path.join(root, "target", "profile");
+  const safe = name.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "program";
+  const two = (n: number) => String(n).padStart(2, "0");
+  const day = `${at.getFullYear()}${two(at.getMonth() + 1)}${two(at.getDate())}`;
+  const time = `${two(at.getHours())}${two(at.getMinutes())}${two(at.getSeconds())}`;
+  return path.join(dir, `${safe}-${kind.id}-${day}-${time}.dovyrec`);
+}
+
+/** Why `dovy profile export` failed, from what it printed. */
+export function exportError(output: string): string {
+  if (output.includes("unknown format") || output.includes("which is not beside")) {
+    return problem(output) ?? output;
+  }
+  return output.trim().replace(/^error: /, "") || "dovy profile export failed";
+}
+
+/** Why there is nothing in the recording that `json` is the export of; undefined when there is something. */
+export function nothingRecorded(json: string): string | undefined {
+  const r = JSON.parse(json) as { kind: string; empty: boolean; nanos: number };
+  if (!r.empty) return undefined;
+  if (r.kind === "locks") return "no fiber waited for a lock, a channel, a task or a call to C.";
+  if (r.kind === "memory") return "it allocated less than the 512 KiB between two samples.";
+  return `it ended after ${(r.nanos / 1e6).toFixed(1)} ms, before the first sample: give it more to do.`;
+}
+
+/** A line of the test runner for `dovy test`: what to show of it, undefined for nothing. */
+export function testLine(line: string): string | undefined {
+  if (!line.startsWith("\u0001")) return line;
+  const [what, , ms] = line.slice(1).trim().split(" ");
+  return what === "pass" || what === "fail" ? `test ${what}ed (${ms ?? 0} ms)` : undefined;
+}
+
+/**
+ * The file and line (from 0) of a place such as `src/main.dovy:12`, which
+ * is from one of `bases`; undefined for the library's and for what is not
+ * on this machine.
+ */
+export function findPlace(place: string, bases: string[]): { file: string; line: number } | undefined {
+  if (place === "" || place.startsWith("<")) return undefined;
+  const at = /^(.*):(\d+)$/.exec(place);
+  const name = at ? at[1] : place;
+  const line = at ? Math.max(0, Number(at[2]) - 1) : 0;
+  const all = path.isAbsolute(name) ? [name] : bases.map((b) => path.join(b, name));
+  const file = all.find((f) => fs.statSync(f, { throwIfNoEntry: false })?.isFile());
+  return file === undefined ? undefined : { file, line };
+}
+
+/** The directory of the nearest `dovy.toml` above `file`. */
+export function projectOf(file: string | undefined): string | undefined {
+  if (!file) return undefined;
+  let dir = fs.statSync(file, { throwIfNoEntry: false })?.isDirectory() ? file : path.dirname(file);
+  for (;;) {
+    if (fs.existsSync(path.join(dir, "dovy.toml"))) return dir;
+    const up = path.dirname(dir);
+    if (up === dir) return undefined;
+    dir = up;
+  }
+}

@@ -51,11 +51,11 @@ Needs Node.js 20 or newer.
 cd editors/vscode
 npm install
 npm run compile            # copies the shared grammar and icons, type-checks, bundles out/extension.js
-npm test                   # the grammar through VS Code's TextMate engine, and the LSP round trip
+npm test                   # the grammar, the readers of what dovy prints, a recording (with DOVY set), the LSP round trip
 npm run package            # dovy.vsix
 code --install-extension dovy.vsix
 ```
 
 To work on the extension, open `editors/vscode` in VS Code and press F5 after `npm run compile` (or run `npm run watch`).
 
-What it does: highlighting, `dovy lsp`, a `dovy` debug type over `dovy dap` (F5 on a `.dovy` file debugs it without a `launch.json`), tasks to build, run, test and check each project with a `dovy.toml` with a problem matcher, and Run and Debug buttons on `.dovy` editors. Settings: `dovy.path`, `dovy.server.enable`, `dovy.server.extraEnv`, `dovy.trace.server`. Dovy: Select Toolchain (or the version in the status bar) lists the releases of Dovy and downloads one.
+What it does: highlighting, `dovy lsp`, a `dovy` debug type over `dovy dap` (F5 on a `.dovy` file debugs it without a `launch.json`), tasks to build, run, test and check each project with a `dovy.toml` with a problem matcher, and Run, Debug and Run with Profiling buttons on `.dovy` editors. Run with Profiling records and shows what the IntelliJ plugin does (its [README](vscode/README.md#run-with-profiling) has the details); both only show what `dovy profile export` works out, and VS Code shows its page as it is. Settings: `dovy.path`, `dovy.server.enable`, `dovy.server.extraEnv`, `dovy.trace.server`. Dovy: Select Toolchain (or the version in the status bar) lists the releases of Dovy and downloads one.

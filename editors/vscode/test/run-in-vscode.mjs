@@ -44,6 +44,20 @@ writeFileSync(
   path.join(project, "calc", "src", "main.dovy"),
   'fun add(a: Int, b: Int): Int = a + b\n\nfun main() {\n    print(add(1, 2))\n}\n\ntest "adds" {\n    assert(add(1, 2) == 3)\n}\n\ntest "fails" {\n    assert(add(1, 2) == 4)\n}\n',
 );
+// Programs for Run with Profiling: one that computes for a while and ends,
+// and one that only Stop ends. It needs dovy-monitor beside dovy.
+const program = (name, text) => {
+  mkdirSync(path.join(project, name, "src"), { recursive: true });
+  writeFileSync(path.join(project, name, "dovy.toml"), `[package]\nname = "${name}"\nversion = "0.1.0"\n`);
+  writeFileSync(path.join(project, name, "src", "main.dovy"), text);
+};
+program(
+  "hot",
+  "fun hot(n: Int): Int {\n    var x = n\n    for i in 0..<200000000 {\n        x = (x * 1103515245 + 12345 + i) % 2147483647\n    }\n    return x\n}\n\nfun main() {\n    print(hot(hot(3)))\n}\n",
+);
+program("endless", "fun main() {\n    while true {\n        sleep(10ms)\n    }\n}\n");
+const monitor = process.env.DOVY_MONITOR ?? path.join(path.dirname(dovy), "dovy-monitor");
+const profiling = process.platform !== "win32" && existsSync(monitor);
 // Outside Windows the editor runs dovy through a script that keeps its
 // standard error, shown when the tests fail.
 const log = path.join(project, "dovy-stderr.log");
@@ -71,6 +85,7 @@ try {
     version: process.env.VSCODE_VERSION ?? "stable",
     extensionDevelopmentPath: extension,
     extensionTestsPath: path.join(here, "in-vscode.cjs"),
+    extensionTestsEnv: { DOVY_TEST_PROFILING: profiling ? "1" : "0" },
     launchArgs: [project, "--disable-extensions", "--disable-workspace-trust", "--skip-welcome"],
   });
 } catch (e) {
