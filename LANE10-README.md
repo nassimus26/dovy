@@ -170,7 +170,9 @@ On the branch at `0c2cdb9f` (step 7 added):
 - `selfhost_lower` 4 of 4 and `selfhost_llvm` 3 of 3: the compiler in Dovy writes the same MIR and LLVM IR as the Rust one.
 - The MIR of both compilers compared on `values_lent`, `rows_alone`, `lists_lent`, `lists_alone`, `fields_alone`, cd and havlak: the same.
 - Step 6: the 84 conformance programs with lists of lists; step 7: the 275 with values that hold lists. Each in development and release builds with `DOVY_CHECK_LEAKS=1`: same output as expected and no leak (three `script_*` programs need `dovy` on the path and differ the same way with the compiler before the change).
-- **Running when this was written, results not known:** development conformance, the memory proof, release conformance and `mixed_builds_run_as_specified`, all 24 shards each, on `0c2cdb9f`. Until they end, step 7 has passed no full conformance run.
+- Full runs at `031a498a` (step 7 and its inventory line): development conformance 24 of 24 shards, the memory proof passes, release conformance 24 of 24 shards.
+- **Running when this was written, result not known:** `mixed_builds_run_as_specified`, 24 shards, at the same commit.
+- The join of `speed-joined` at `61e3eac7` (`f2f6e229`) came after those runs. It changes nothing in the lowering; with it only the build and this lane's own nine test programs were run (same output, no leak). **No full run on the joined head.**
 - **Not run:** the times.
 
 A fault found and fixed on the way: with step 2 the compiler in Dovy refused `openapi_import` and `raft_large_entries` ("holds the lock ... may park"), because the in-place release named the drop function of a value that a `with` holds, which the marks leave out on purpose. Step 2 takes the in-place way only where a mark exists.
@@ -200,7 +202,7 @@ Measured on `0c2cdb9f` by building with no counting and no freeing (an upper bou
 - **havlak, 1.33 times C. Here Dovy does more than C.** The MIR of `findLoops` has one counted row left: `for other in others[pool[at]]` holds its row while it runs, because the loop changes `others[w]`, which the compiler cannot show to be another row (the program knows it is; C just reads on). `for v in back[w]` is already lent, with no counting. The rest of the 16% is freeing, which C does too: `pool::dealloc` and `dovy_rt_free_dead` are 5% of the program.
 - **Rows themselves** (`rows[w].add(v)`): the row is still tested for a second holder, rightly, because a row can be read out. Leaving it out needs "no row of this field is ever held elsewhere".
 - **Plain binary-trees, 2.38 times C:** making a node is 12 instructions from the pool plus 5 to fill it, taking it apart 39 (`drop$$Node`), against about 40 for C's `malloc` and `free` together. The rest is in `check` and `make` (stack test, overflow tests, the test of a failed call): lane 12.
-- **A list freed** costs 63 instructions (`dovy_rt_free_dead` 14, `pool::dealloc` 49, which looks the size class up by address).
+- **A list freed** costs 63 instructions (`dovy_rt_free_dead` 14, `pool::dealloc` 49, which looks the size class up by address). Giving the size from the compiler would save the look-up, about 15 of the 63: under 1% of havlak, the program that frees most lists. **Not built: does not pay.**
 
 ## Tools
 
