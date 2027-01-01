@@ -1,0 +1,240 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Vectors in a SQL database (chapter 24): the embeddings of texts or
+// pictures, kept beside the rows they describe and in the same
+// transactions, and searched for those nearest to another.
+//
+//     let notes = vector.Vectors<Note>(db, "notes", dims = 384)
+//     notes.put("n1", embed(text), Note("Groceries"))?
+//     for hit in notes.nearest(embed("what to buy"), 5)? {
+//         print("${hit.key} ${hit.distance}")
+//     }
+//
+// The search is exact: it measures every vector of the space, inside
+// PostgreSQL, and in the program with other databases. That suits tens of
+// thousands of vectors; there is no index for millions.
+
+import json
+import sql
+import sql.{Database, SqlValue}
+
+// How distance is measured, as in Dovy-DB. Smaller is nearer for each.
+pub enum Metric {
+    // The squared Euclidean distance.
+    L2
+    // One minus the cosine similarity.
+    Cosine
+    // The negated dot product.
+    Dot
+}
+
+// A vector found, with what was kept with it.
+pub value Hit<T>(pub key: String, pub item: T, pub distance: f64)
+
+// A length a column is made for, in characters.
+type Width = Int where it in 1..1024
+
+// How wide a column of `n` characters is: MySQL counts bytes.
+fun widthIn(dialect: String, n: Width): Int = if dialect == "mysql" { n * 4 } else { n }
+
+// The longest space and key, in characters.
+const MAX_SPACE: Width = 64
+const MAX_KEY: Width = 512
+
+// How many vectors the program reads at a time where it measures them.
+const PAGE: Int = 500
+
+// A key or a vector that cannot be kept or looked for.
+pub value VectorError(pub detail: String) : Error {
+    pub get message: String = detail
+}
+
+// Make the table if it is missing. Call it once, outside a transaction.
+pub fun prepare(db: Database): Result<Unit> {
+    // Keys are compared byte by byte in every database (as in `kv`).
+    let (name, item, numbers) = match db.dialect() {
+        "postgres" -> ("varchar(%) collate \"C\"", "text", "double precision[]")
+        "mysql"    -> ("varbinary(%)", "longtext character set utf8mb4", "longtext")
+        else       -> ("varchar(%)", "text", "text")
+    }
+    let space = name.replace("%", "${widthIn(db.dialect(), MAX_SPACE)}")
+    let key = name.replace("%", "${widthIn(db.dialect(), MAX_KEY)}")
+    db.execute("create table if not exists dovy_vectors (space $space not null, item_key $key not null, dims bigint not null, numbers $numbers not null, item $item not null, primary key (space, item_key))")?
+    return Ok(Unit)
+}
+
+// The vectors of one `space` of `db`, of `dims` numbers each, every one with
+// an item of type `T`. Vectors of another length kept in the space, from
+// another model, are not searched.
+pub class Vectors<T>(let db: Database, let space: String, let dims: Int, let metric: Metric = Metric.Cosine) {
+    // Keep `numbers` and `item` under `key`, in place of what it had.
+    pub fun put(key: String, numbers: List<f64>, item: T): Result<Unit> {
+        if key == "" or key.charCount() > MAX_KEY {
+            return Err(VectorError("a key has 1 to $MAX_KEY characters, and this one has ${key.charCount()}"))
+        }
+        if space == "" or space.charCount() > MAX_SPACE {
+            return Err(VectorError("a space has 1 to $MAX_SPACE characters, and `$space` has ${space.charCount()}"))
+        }
+        let size = SqlValue.Integer(dims)
+        let kept = SqlValue.Text(literal(ready(numbers)?))
+        let note = SqlValue.Text(json.encode(item))
+        let row = [SqlValue.Text(space), SqlValue.Text(key), size, kept, note]
+        let mark = if db.dialect() == "postgres" { "cast(? as double precision[])" } else { "?" }
+        let insert = "insert into dovy_vectors (space, item_key, dims, numbers, item) values (?, ?, ?, $mark, ?)"
+        match db.dialect() {
+            "mysql"  -> db.execute("$insert on duplicate key update dims = values(dims), numbers = values(numbers), item = values(item)", row)?
+            "memory" -> {
+                let done = db.execute("update dovy_vectors set dims = ?, numbers = ?, item = ? where space = ? and item_key = ?", [size, kept, note, SqlValue.Text(space), SqlValue.Text(key)])?
+                if done.rows == 0 {
+                    _ = db.execute(insert, row)?
+                }
+            }
+            else -> db.execute("$insert on conflict (space, item_key) do update set dims = excluded.dims, numbers = excluded.numbers, item = excluded.item", row)?
+        }
+        return Ok(Unit)
+    }
+
+    // What is kept with `key`, or null.
+    pub fun get(key: String): Result<T?> {
+        let rows = db.query("select item from dovy_vectors where space = ? and item_key = ?", [SqlValue.Text(space), SqlValue.Text(key)])?
+        if rows.rows.isEmpty {
+            return Ok(null)
+        }
+        return Ok(json.decode<T>(textIn(rows.rows[0][0]))?)
+    }
+
+    // Remove `key`: whether it was there.
+    pub fun delete(key: String): Result<Bool> =
+        Ok((db.execute("delete from dovy_vectors where space = ? and item_key = ?", [SqlValue.Text(space), SqlValue.Text(key)])?).rows == 1)
+
+    // How many vectors a search measures.
+    pub fun count(): Result<Int> =
+        Ok(sql.number(db, "select count(*) from dovy_vectors where space = ? and dims = ?", [SqlValue.Text(space), SqlValue.Integer(dims)])?)
+
+    // The `k` vectors nearest to `to`, nearest first, and by key where two
+    // are as near. With `among`, only those keys: what a query of yours
+    // chose.
+    pub fun nearest(to: List<f64>, k: Int, among: List<String>? = null): Result<List<Hit<T>>> {
+        let target = ready(to)?
+        if k < 1 or among?.isEmpty == true {
+            return Ok([])
+        }
+        return if db.dialect() == "postgres" { inServer(target, k, among) } else { inProgram(target, k, among) }
+    }
+
+    fun inServer(target: List<f64>, k: Int, among: List<String>?): Result<List<Hit<T>>> {
+        let sum = match metric {
+            Metric.L2     -> "sum((a - b) * (a - b))"
+            Metric.Cosine -> "1 - sum(a * b)"
+            Metric.Dot    -> "-sum(a * b)"
+        }
+        var params = [SqlValue.Text(literal(target)), SqlValue.Text(space), SqlValue.Integer(dims)]
+        var only = ""
+        if among != null {
+            only = " and item_key in (?)"
+            params.add(SqlValue.Many(among.map { SqlValue.Text(it) }))
+        }
+        params.add(SqlValue.Integer(k))
+        let rows = db.query("select item_key, item, distance from (select item_key, item, (select $sum from unnest(numbers, cast(? as double precision[])) as pair(a, b)) as distance from dovy_vectors where space = ? and dims = ?$only) as measured order by distance, item_key limit ?", params)?
+        var out = List<Hit<T>>()
+        for r in rows.rows {
+            out.add(Hit(textIn(r[0]), json.decode<T>(textIn(r[1]))?, realIn(r[2])))
+        }
+        return Ok(out)
+    }
+
+    // Reads the vectors a page at a time and keeps the nearest. That each has
+    // `dims` numbers is checked as it is read: the database holds them as text.
+    @Suppress("unproved-condition")
+    fun inProgram(target: List<f64>, k: Int, among: List<String>?): Result<List<Hit<T>>> {
+        let shown = if db.dialect() == "mysql" { "convert(item_key using utf8mb4)" } else { "item_key" }
+        let wanted = among?.toSet()
+        var best = List<(f64, String, String)>()
+        var last = ""
+        while true {
+            let rows = db.query("select $shown, numbers, item from dovy_vectors where space = ? and dims = ? and item_key > ? order by item_key limit $PAGE", [SqlValue.Text(space), SqlValue.Integer(dims), SqlValue.Text(last)])?
+            for r in rows.rows {
+                last = textIn(r[0])
+                if wanted != null and not wanted.contains(last) {
+                    continue
+                }
+                let d = between(numbersIn(textIn(r[1])), target)
+                if best.count == k and d >= best[k - 1].0 {
+                    continue
+                }
+                // Keys come in order, so one as near goes after.
+                var at = best.count
+                while at > 0 and best[at - 1].0 > d {
+                    at -= 1
+                }
+                best.insert(at, (d, last, textIn(r[2])))
+                if best.count > k {
+                    _ = best.removeAt(k)
+                }
+            }
+            if rows.rows.count < PAGE {
+                break
+            }
+        }
+        var out = List<Hit<T>>()
+        for (d, key, item) in best {
+            out.add(Hit(key, json.decode<T>(item)?, d))
+        }
+        return Ok(out)
+    }
+
+    // `numbers` checked, and of length one when only the angle counts.
+    fun ready(numbers: List<f64>): Result<List<f64>> {
+        if dims < 1 or numbers.count != dims {
+            return Err(VectorError("the vectors of `$space` have $dims numbers, and this one has ${numbers.count}"))
+        }
+        var squares = 0.0
+        for x in numbers {
+            squares += x * x
+        }
+        // Also what an infinity, a NaN or a number too large gives.
+        if not (squares < 1.0e300) {
+            return Err(VectorError("a vector's numbers must be finite, and not too large"))
+        }
+        if metric != Metric.Cosine {
+            return Ok(numbers)
+        }
+        if squares == 0.0 {
+            return Err(VectorError("a vector of zeros has no direction to compare by its angle"))
+        }
+        let length = squares.sqrt()
+        return Ok(numbers.map { it / length })
+    }
+
+    fun between(a: List<f64>, b: List<f64>): f64
+        requires a.count == dims and b.count == dims
+    {
+        var sum = 0.0
+        for i in 0..<dims {
+            sum += if metric == Metric.L2 { (a[i] - b[i]) * (a[i] - b[i]) } else { a[i] * b[i] }
+        }
+        return match metric {
+            Metric.L2     -> sum
+            Metric.Cosine -> 1.0 - sum
+            Metric.Dot    -> -sum
+        }
+    }
+}
+
+// As PostgreSQL writes an array.
+fun literal(numbers: List<f64>): String = "{${numbers.map({ "$it" }).join(",")}}"
+
+fun numbersIn(text: String): List<f64> = text.replace("{", "").replace("}", "").split(",").map { it.toFloat() ?? 0.0 }
+
+fun textIn(v: SqlValue): String = match v {
+    SqlValue.Text(s) -> s
+    else             -> v.show()
+}
+
+fun realIn(v: SqlValue): f64 = match v {
+    SqlValue.Real(x)    -> x
+    SqlValue.Integer(n) -> f64(n)
+    SqlValue.Text(s)    -> s.toFloat() ?? 0.0
+    else                -> 0.0
+}

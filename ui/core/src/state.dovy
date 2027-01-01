@@ -1,0 +1,230 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import json
+
+// Reactive state (30.2): `state(v)` keeps a value at this place in the
+// tree; reading `.value` while a component runs subscribes the component,
+// and writing marks its subscribers dirty, so only they run again.
+
+/// Anything kept in a component's slots.
+pub trait Slot {
+    // Whether the slot holds something worth keeping when its lazy item is
+    // recycled: a state the program changed (30.10).
+    fun changedByProgram(): Bool = false
+
+    // Live reload (30.8): the slot's value as JSON with its type's name,
+    // when it is a state of a plain value; null otherwise.
+    fun reloadText(): (String, String)? = null
+
+    // Whether the slot is a `state(...)` (the inspector counts them).
+    fun isState(): Bool = false
+
+    // Takes the value saved before a reload; false when it is not a plain
+    // value of the same type.
+    fun reloadFrom(type: String, text: String): Bool = false
+
+    // The type of value a state holds, for the reload's report.
+    fun reloadType(): String = ""
+}
+
+// Something that reads state and is told when it changes: a component's
+// scope, or a `derived` value.
+internal trait Observer {
+    fun invalidate()
+    fun observerKey(): Int
+}
+
+// The window that owns a state cell, as seen by the cell: who is reading
+// now, and where to report a change.
+internal class Tracker() {
+    internal var readers: List<any Observer> = []
+    internal var frozen: Bool = false
+    internal var writesRefused: Int = 0
+    // Writes of state so far, so live reload saves only after a change.
+    internal var writes: Int = 0
+
+    internal fun read(subs: Subscribers) {
+        if readers.isEmpty {
+            return
+        }
+        subs.add(readers[readers.count - 1])
+    }
+}
+
+// The observers of one cell, each once.
+internal class Subscribers() {
+    var list: List<any Observer> = []
+
+    internal fun add(r: any Observer) {
+        let k = r.observerKey()
+        for s in list {
+            if s.observerKey() == k {
+                return
+            }
+        }
+        list.add(r)
+    }
+
+    // Tells every observer, and forgets them: each subscribes again when
+    // it reads the cell next.
+    internal fun notify() {
+        let old = list
+        list = []
+        for s in old {
+            s.invalidate()
+        }
+    }
+
+    internal get count: Int = list.count
+}
+
+/// A value kept at one place in the tree across runs of its component.
+pub class State<T>(initial: T, tracker: Tracker, same: (T, T) -> Bool) : Slot {
+    var stored: T = initial
+    var written: Bool = false
+    let subs: Subscribers = Subscribers()
+    // Made by `provide`, so the elements built under it take its value
+    // (a provided theme paints its subtree).
+    internal var provided: Bool = false
+    // Live reload (reload.dovy): its type's name, and how a plain value
+    // is written and read back; set by `state`, which knows `T`.
+    internal var typeName: String = ""
+    internal var saveFn: (T) -> (String, String)? = { _ -> null }
+    internal var loadFn: (String) -> T? = { _ -> null }
+
+    override fun changedByProgram(): Bool = written
+
+    override fun isState(): Bool = not provided
+
+    pub get value: T {
+        tracker.read(subs)
+        return stored
+    }
+
+    pub set value(v) {
+        if not same(stored, v) {
+            stored = v
+            written = true
+            changed()
+        }
+    }
+
+    // Reads the value without subscribing.
+    pub fun peek(): T = stored
+
+    // A value given while components run, such as a provided ambient: its
+    // readers run again in the same rebuild.
+    internal fun provideValue(v: T) {
+        if not same(stored, v) {
+            stored = v
+            subs.notify()
+        }
+    }
+
+    internal fun changed() {
+        if tracker.frozen {
+            tracker.writesRefused += 1
+        }
+        tracker.writes += 1
+        subs.notify()
+    }
+
+    override fun reloadType(): String = typeName
+
+    override fun reloadText(): (String, String)? {
+        let f = saveFn
+        return f(stored)
+    }
+
+    override fun reloadFrom(type: String, text: String): Bool {
+        if type != typeName {
+            return false
+        }
+        let f = loadFn
+        let v = f(text)
+        if v == null {
+            return false
+        }
+        stored = v
+        written = true
+        subs.notify()
+        return true
+    }
+}
+
+/// A value computed from other state, recomputed only after one of them
+/// changed, and passing the change on only when its result differs.
+pub class Derived<T>(
+    compute: () -> T,
+    tracker: Tracker,
+    same: (T, T) -> Bool,
+    key: Int,
+) : Slot, Observer {
+    var cached: T? = null
+    var stale: Bool = true
+    let subs: Subscribers = Subscribers()
+
+    pub get value: T {
+        tracker.read(subs)
+        if stale {
+            refresh()
+        }
+        return cached ?? fail("a derived value was read before it was computed")
+    }
+
+    fun refresh() {
+        tracker.readers.add(self)
+        let v = compute()
+        tracker.readers.removeLast()
+        stale = false
+        cached = v
+    }
+
+    internal fun invalidate() {
+        let before = cached
+        stale = true
+        if before == null {
+            return
+        }
+        refresh()
+        let after = cached ?? fail("lost")
+        if same(before, after) {
+            return
+        }
+        subs.notify()
+    }
+
+    internal fun observerKey(): Int = key
+}
+
+// Whether two values of `T` are equal, where `T` has `==`; otherwise every
+// write counts as a change.
+internal fun sameFor<T>(): (T, T) -> Bool {
+    comptime if T.implements<Eq>() {
+        return { a, b -> a == b }
+    } else {
+        return { _a, _b -> false }
+    }
+}
+
+
+// A plain value (a number, a `Bool`, a `String`) as its type's name and
+// JSON, as live reload saves it; null for any other type.
+internal fun plainText<T>(v: T): (String, String)? {
+    comptime if T.name == "Int" or T.name == "i64" or T.name == "i32" or T.name == "f64" or T.name == "f32" or T.name == "Bool" or T.name == "String" {
+        return (T.name, json.encode(v))
+    } else {
+        return null
+    }
+}
+
+// The plain value `text` holds, as `plainText` wrote it; null when it does
+// not read as a `T`.
+internal fun plainValue<T>(text: String): T? {
+    comptime if T.name == "Int" or T.name == "i64" or T.name == "i32" or T.name == "f64" or T.name == "f32" or T.name == "Bool" or T.name == "String" {
+        return json.decode<T>(text).ok()
+    } else {
+        return null
+    }
+}

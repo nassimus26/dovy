@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import perf
+
+test "children keep their order through inserts and detaches" {
+    let a = Arena()
+    let root = a.alloc(1, 0, 0)
+    let x = a.alloc(2, 0, 0)
+    let y = a.alloc(2, 0, 0)
+    let z = a.alloc(2, 0, 0)
+    a.insertAfter(root, 0, x)
+    a.insertAfter(root, x, z)
+    a.insertAfter(root, x, y)
+    assert(a.children(root) == [x, y, z])
+    assert(a.lastChild(root) == z)
+    a.detach(y)
+    assert(a.children(root) == [x, z])
+    a.insertAfter(root, 0, y)
+    assert(a.children(root) == [y, x, z])
+    a.detach(z)
+    assert(a.lastChild(root) == x)
+    a.release(z)
+    let w = a.alloc(3, 0, 0)
+    assert(w == z)
+    assert(a.gen(w) == 2)
+}
+
+// The count is of the whole program, so no other test runs meanwhile.
+@Serial
+test "a text, a button and a row cost no object of their own (30.13)" {
+    let w = Window("") {}
+    let press: () -> Unit = { () }
+    // Only the pools' lists grow.
+    perf.assertMaxAllocations(60) {
+        for _ in 0..<1000 {
+            let _ = w.texts.put(TextProps("Row", 14, false, false))
+            let _ = w.buttons.put(ButtonProps("Open", true, ButtonRole.Normal, press))
+            let _ = w.lines.put(LineProps(8, Align.Start, 8))
+        }
+    }
+}

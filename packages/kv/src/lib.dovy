@@ -1,0 +1,203 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Keys and values in a SQL database (chapter 24): a second store is not
+// needed for sessions, counters of attempts or saved answers, and a value
+// changes in the same transaction as the rows beside it.
+//
+//     let carts = kv.KeyValues<Cart>(db, "carts")
+//     carts.put("ada", cart, ttl = 30min)?
+//     let cart = carts.get("ada")?
+//
+// Values are kept as JSON in the table `dovy_kv`, which `prepare` makes.
+// A key that has expired reads as missing at once; `purge` frees its row.
+
+import json
+import sql
+import sql.{Database, SqlValue}
+import time.{Instant}
+
+// A key with its value, as `scan` gives them.
+pub value Entry<V>(pub key: String, pub value: V)
+
+// A length a column is made for, in characters.
+type Width = Int where it in 1..1024
+
+// How wide a column of `n` characters is: MySQL counts bytes.
+fun widthIn(dialect: String, n: Width): Int = if dialect == "mysql" { n * 4 } else { n }
+
+// The longest space and key, in characters: what MySQL can index.
+const MAX_SPACE: Width = 64
+const MAX_KEY: Width = 512
+
+// A key or a space that cannot be kept.
+pub value KeyError(pub detail: String) : Error {
+    pub get message: String = detail
+}
+
+// Make the table if it is missing. Call it once, outside a transaction.
+pub fun prepare(db: Database): Result<Unit> {
+    // Keys are compared byte by byte, so that upper and lower case differ
+    // and a scan gives one order in every database. MySQL's text ignores
+    // spaces at the end even in its binary collation, so its keys are bytes.
+    let (name, item) = match db.dialect() {
+        "postgres" -> ("varchar(%) collate \"C\"", "text")
+        "mysql"    -> ("varbinary(%)", "longtext character set utf8mb4 collate utf8mb4_bin")
+        else       -> ("varchar(%)", "text")
+    }
+    let space = name.replace("%", "${widthIn(db.dialect(), MAX_SPACE)}")
+    let key = name.replace("%", "${widthIn(db.dialect(), MAX_KEY)}")
+    db.execute("create table if not exists dovy_kv (space $space not null, item_key $key not null, item $item not null, expires bigint not null, primary key (space, item_key))")?
+    return Ok(Unit)
+}
+
+// Free the rows of the keys that have expired, in every space: how many.
+pub fun purge(db: Database): Result<Int> =
+    Ok((db.execute("delete from dovy_kv where expires > 0 and expires <= ?", [SqlValue.Integer(nowMillis())])?).rows)
+
+// The keys of one `space` of `db`, whose values are of type `V`.
+pub class KeyValues<V>(let db: Database, let space: String) {
+    // The value of `key`, or null when it has none or it has expired.
+    pub fun get(key: String): Result<V?> {
+        let rows = db.query("select item from dovy_kv where space = ? and item_key = ? and (expires = 0 or expires > ?)", [SqlValue.Text(space), SqlValue.Text(key), SqlValue.Integer(nowMillis())])?
+        if rows.rows.isEmpty {
+            return Ok(null)
+        }
+        return Ok(json.decode<V>(textIn(rows.rows[0][0]))?)
+    }
+
+    // Give `key` the value `value`, for `ttl` or for good. It replaces the
+    // value and the expiry it had.
+    pub fun put(key: String, value: V, ttl: Duration? = null): Result<Unit> {
+        check(key)?
+        let item = SqlValue.Text(json.encode(value))
+        let until = SqlValue.Integer(endOf(ttl))
+        let insert = "insert into dovy_kv (space, item_key, item, expires) values (?, ?, ?, ?)"
+        let row = [SqlValue.Text(space), SqlValue.Text(key), item, until]
+        match db.dialect() {
+            "mysql"  -> db.execute("$insert on duplicate key update item = values(item), expires = values(expires)", row)?
+            "memory" -> {
+                let done = db.execute("update dovy_kv set item = ?, expires = ? where space = ? and item_key = ?", [item, until, SqlValue.Text(space), SqlValue.Text(key)])?
+                if done.rows == 0 {
+                    _ = db.execute(insert, row)?
+                }
+            }
+            else -> db.execute("$insert on conflict (space, item_key) do update set item = excluded.item, expires = excluded.expires", row)?
+        }
+        return Ok(Unit)
+    }
+
+    // Give `key` a value if it has none: whether it was given.
+    pub fun putIfAbsent(key: String, value: V, ttl: Duration? = null): Result<Bool> {
+        check(key)?
+        db.execute("delete from dovy_kv where space = ? and item_key = ? and expires > 0 and expires <= ?", [SqlValue.Text(space), SqlValue.Text(key), SqlValue.Integer(nowMillis())])?
+        let row = [SqlValue.Text(space), SqlValue.Text(key), SqlValue.Text(json.encode(value)), SqlValue.Integer(endOf(ttl))]
+        let columns = "into dovy_kv (space, item_key, item, expires) values (?, ?, ?, ?)"
+        if db.dialect() == "memory" {
+            return match db.execute("insert $columns", row) {
+                Ok(_)  -> Ok(true)
+                Err(e) -> if e.kind == sql.DbErrorKind.Constraint { Ok(false) } else { Err(e) }
+            }
+        }
+        let text = if db.dialect() == "mysql" { "insert ignore $columns" } else { "insert $columns on conflict (space, item_key) do nothing" }
+        return Ok((db.execute(text, row)?).rows == 1)
+    }
+
+    // Replace the value of `key` if it still is `expected`: whether it was.
+    // Its expiry stays.
+    pub fun compareAndSet(key: String, expected: V, value: V): Result<Bool> {
+        let before = json.encode(expected)
+        let after = json.encode(value)
+        if before == after {
+            // MySQL counts a row set to what it was as not changed.
+            return Ok(sql.number(db, "select count(*) from dovy_kv where space = ? and item_key = ? and item = ? and (expires = 0 or expires > ?)", [SqlValue.Text(space), SqlValue.Text(key), SqlValue.Text(before), SqlValue.Integer(nowMillis())])? == 1)
+        }
+        let done = db.execute("update dovy_kv set item = ? where space = ? and item_key = ? and item = ? and (expires = 0 or expires > ?)",
+            [SqlValue.Text(after), SqlValue.Text(space), SqlValue.Text(key), SqlValue.Text(before), SqlValue.Integer(nowMillis())])?
+        return Ok(done.rows == 1)
+    }
+
+    // Let `key` expire after `ttl` from now; null for never. Whether the
+    // key is there.
+    pub fun expire(key: String, ttl: Duration?): Result<Bool> {
+        if get(key)? == null {
+            return Ok(false)
+        }
+        db.execute("update dovy_kv set expires = ? where space = ? and item_key = ?", [SqlValue.Integer(endOf(ttl)), SqlValue.Text(space), SqlValue.Text(key)])?
+        return Ok(true)
+    }
+
+    // Remove `key`: whether it had a value.
+    pub fun delete(key: String): Result<Bool> {
+        let there = get(key)? != null
+        db.execute("delete from dovy_kv where space = ? and item_key = ?", [SqlValue.Text(space), SqlValue.Text(key)])?
+        return Ok(there)
+    }
+
+    // The keys that start with `prefix` and their values, in the order of
+    // their bytes: at most `limit`, those past the key `after`. The next
+    // page starts after the last key of this one.
+    pub fun scan(prefix: String = "", after: String = "", limit: Int = 100): Result<List<Entry<V>>> {
+        var bounds = "item_key > ?"
+        var params = [SqlValue.Text(space), SqlValue.Integer(nowMillis()), SqlValue.Text(after)]
+        if prefix != "" {
+            // The keys from the prefix to the first text after all those
+            // that start with it, which the primary key's index finds.
+            bounds = "item_key > ? and item_key >= ?"
+            params.add(SqlValue.Text(prefix))
+            let end = pastPrefix(prefix)
+            if end != "" {
+                bounds = "$bounds and item_key < ?"
+                params.add(SqlValue.Text(end))
+            }
+        }
+        params.add(SqlValue.Integer(limit))
+        let shown = if db.dialect() == "mysql" { "convert(item_key using utf8mb4)" } else { "item_key" }
+        let rows = db.query("select $shown, item from dovy_kv where space = ? and (expires = 0 or expires > ?) and $bounds order by item_key limit ?", params)?
+        var out = List<Entry<V>>()
+        for r in rows.rows {
+            out.add(Entry(textIn(r[0]), json.decode<V>(textIn(r[1]))?))
+        }
+        return Ok(out)
+    }
+
+    fun check(key: String): Result<Unit> {
+        if key == "" or key.charCount() > MAX_KEY {
+            return Err(KeyError("a key has 1 to $MAX_KEY characters, and this one has ${key.charCount()}"))
+        }
+        if space == "" or space.charCount() > MAX_SPACE {
+            return Err(KeyError("a space has 1 to $MAX_SPACE characters, and `$space` has ${space.charCount()}"))
+        }
+        return Ok(Unit)
+    }
+}
+
+fun nowMillis(): Int = Instant.now().nanos / 1000000
+
+// When what is written now for `ttl` ends, 0 for never. Checked when it runs:
+// a `ttl` of centuries fails.
+@Suppress("unproved-condition")
+fun endOf(ttl: Duration?): Int = if ttl == null { 0 } else { nowMillis() + ttl.millis }
+
+// The first text after every text that starts with `prefix`, in the order of
+// bytes; "" when there is none.
+fun pastPrefix(prefix: String): String {
+    var codes = List<Int>()
+    for c in prefix.chars() {
+        codes.add(Int(c))
+    }
+    while not codes.isEmpty {
+        let last = codes.removeAt(codes.count - 1)
+        if last < 0x10FFFF {
+            // No character has a code from D800 to DFFF.
+            codes.add(if last == 0xD7FF { 0xE000 } else { last + 1 })
+            return codes.map { "${Char(it)}" }.join("")
+        }
+    }
+    return ""
+}
+
+fun textIn(v: SqlValue): String = match v {
+    SqlValue.Text(s) -> s
+    else             -> v.show()
+}

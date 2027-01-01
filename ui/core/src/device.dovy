@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Device facts as state (30.4): the window's size and orientation, the
+// safe area (notches, rounded corners), the on-screen keyboard, the kind
+// of pointer, whether it hovers, and the system's text size. A component
+// reads them with `device()`, so a change reruns only the components that
+// read them, and lays out again only what they build. A shell gives the
+// platform's facts with `window.setDevice`; component tests set them on
+// the screen. Under touch, tap targets grow to 48 dp.
+
+/// What points at the interface.
+pub enum PointerKind { Mouse, Touch, Pen }
+
+/// Whether the window is taller than it is wide.
+pub enum Orientation { Portrait, Landscape }
+
+/// Space kept free at each edge of the window, in dp.
+pub value Insets(top: f32 = 0, right: f32 = 0, bottom: f32 = 0, left: f32 = 0) {
+    pub get horizontal: f32 = left + right
+    pub get vertical: f32 = top + bottom
+}
+
+/// The device facts of a window (30.4).
+@AmbientDefault
+pub value Device(
+    width: f32 = 800,
+    height: f32 = 600,
+    pointer: PointerKind = PointerKind.Mouse,
+    hover: Bool = true,
+    safeArea: Insets = Insets(),
+    keyboard: f32 = 0,
+    textScale: f32 = 1,
+) {
+    pub get orientation: Orientation = if height > width then Orientation.Portrait else Orientation.Landscape
+
+    /// Whether the pointer is a finger.
+    pub get touch: Bool = pointer == PointerKind.Touch
+
+    /// The smallest a tap target may be, in dp: 48 under touch, else 24.
+    pub get minTarget: f32 = if touch then 48 else 24
+
+    /// The same facts with another size.
+    pub fun sized(w: f32, h: f32): Device = Device(w, h, pointer, hover, safeArea, keyboard, textScale)
+}
+
+/// The device facts where this component runs (30.4).
+pub fun device(): Device = ambient<Device>()

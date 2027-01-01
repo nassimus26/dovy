@@ -1,0 +1,37 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A title bar the window draws itself (30.6).
+
+test "a window's own title bar sits above the content and asks its shell to move, maximize, minimize and close" {
+    var asked: List<String> = []
+    let screen = render(width = 400, height = 300) {
+        Text("Body")
+    }
+    let w = screen.window
+    w.drawTitleBar { a -> asked.add(a.name) }
+    w.frame()
+    assert w.drawsTitleBar
+    // The content starts under the bar, the window's title on it.
+    let body = screen.find(byText("Body")).first() ?? fail("no body")
+    assert body.bounds.y >= TITLE_BAR_HEIGHT.v
+    assert screen.find(byText(w.title)).count == 1
+    screen.find(byLabel("Close")).click()
+    screen.find(byLabel("Minimize")).click()
+    screen.find(byLabel("Maximize")).click()
+    assert asked == ["Close", "Minimize", "Maximize"]
+    // A press on the bar moves the window; a second one at once is a
+    // double press, which maximizes it.
+    asked = []
+    w.dispatch(InputEvent.PointerDown(150, 18))
+    w.dispatch(InputEvent.PointerUp(150, 18))
+    w.dispatch(InputEvent.PointerDown(150, 18))
+    w.dispatch(InputEvent.PointerUp(150, 18))
+    assert asked == ["Move", "Maximize"]
+    // Taken away: the content back at the top.
+    w.drawTitleBar(null)
+    w.frame()
+    assert not w.drawsTitleBar
+    assert screen.find(byLabel("Close")).count == 0
+    assert (screen.find(byText("Body")).first() ?? fail("no body")).bounds.y < TITLE_BAR_HEIGHT.v
+}

@@ -5,16 +5,13 @@
 # tables, with secondary indexes, run in the core's transactions.
 [package]
 name = "dovydb_sql"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "SQL over Dovy-DB"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-dovydb = { path = "../core" }
-dovydb_documents = { path = "../documents" }
+dovydb = { version = "0.5.7" }
+dovydb_documents = { version = "0.5.7" }
 
 # The other models, to test queries that mix them with tables.
-[dev-dependencies]
-dovydb_vectors = { path = "../vectors" }
-dovydb_geo = { path = "../geo" }
-dovydb_graph = { path = "../graph" }
-dovydb_timeseries = { path = "../timeseries" }

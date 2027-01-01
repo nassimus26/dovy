@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Embedding both ways on X11 (30.6): a Dovy-UI window inside another
+// program's window (`openWindow(parent = ...)`, or `DOVY_UI_PARENT` for a
+// program another starts), and another program's window, such as a map
+// or a video, inside a Dovy-UI tree (`AppWindow.embedNative`), kept over
+// the element it stands for.
+
+import os
+import ui.{Screen, byId}
+
+// Another program's window shown over the element with id `id`.
+internal class NativeView(internal let xid: u64, internal let id: String) {
+    internal var shown: Bool = false
+    internal var x: Int = -1
+    internal var y: Int = -1
+    internal var w: Int = 0
+    internal var h: Int = 0
+}
+
+// The window to open inside: `parent`, else `DOVY_UI_PARENT` (decimal or
+// `0x` hexadecimal), else none.
+internal fun parentWindow(parent: Int): Int {
+    if parent != 0 {
+        return parent
+    }
+    let text = (os.env("DOVY_UI_PARENT") ?? "").trim()
+    if text.startsWith("0x") {
+        var n = 0
+        for b in text.drop(2).bytes() {
+            let v = Int(b)
+            let d = if v >= 48 and v <= 57 then v - 48 else if v >= 97 and v <= 102 then v - 87 else if v >= 65 and v <= 70 then v - 55 else return 0
+            n = n * 16 + d
+        }
+        return n
+    }
+    return text.toInt() ?? 0
+}
+
+extend AppWindow {
+    // Puts each embedded window over its element, at its size, and hides
+    // those whose element is not shown.
+    internal fun placeNatives() {
+        if natives.isEmpty or display == null {
+            return
+        }
+        let screen = Screen(ui)
+        unsafe {
+            for n in natives {
+                let b = screen.find(byId(n.id)).first()?.bounds
+                if b == null {
+                    if n.shown {
+                        XUnmapWindow(display, n.xid)
+                        n.shown = false
+                    }
+                    continue
+                }
+                let x = Int((b.x * scale).round())
+                let y = Int((b.y * scale).round())
+                let w = max(1, Int((b.w * scale).round()))
+                let h = max(1, Int((b.h * scale).round()))
+                if x != n.x or y != n.y or w != n.w or h != n.h {
+                    XMoveResizeWindow(display, n.xid, i32(x), i32(y), u32(w), u32(h))
+                    n.x = x
+                    n.y = y
+                    n.w = w
+                    n.h = h
+                }
+                if not n.shown {
+                    XMapWindow(display, n.xid)
+                    n.shown = true
+                }
+            }
+            XFlush(display)
+        }
+    }
+}
+
+// The window `w` sits in, as the X server says.
+internal fun parentOf(d: Ptr<Unit>?, w: u64): u64 = unsafe {
+    let out = calloc(4, 8) ?? fail("out of memory")
+    var parent = u64(0)
+    if Int(XQueryTree(d, w, out, out.offset(8), out.offset(16), out.offset(24))) != 0 {
+        parent = out.offset(8).cast<u64>().read()
+        let kids = out.offset(16).cast<Ptr<u8>?>().read()
+        if kids != null {
+            XFree(kids)
+        }
+    }
+    free(out)
+    parent
+}

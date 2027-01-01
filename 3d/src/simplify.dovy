@@ -1,0 +1,138 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Simplification by vertex clustering (Rossignac and Borrel): space is cut
+// into a grid of cells, the vertices of each cell become one at their mean
+// (their colours and texture coordinates averaged too), and the faces left
+// with fewer than three cells, or the same three cells as another face,
+// are dropped. It is fast (linear in the mesh) and keeps the overall
+// shape; a fine detail smaller than a cell disappears. `simplified(n)`
+// looks for the finest grid that leaves at most `n` faces.
+
+/// The mesh clustered on a grid of `cells` cells along its longest side.
+pub fun clustered(mesh: Mesh, cells: Int): Mesh {
+    if mesh.faces.isEmpty or cells < 1 {
+        return mesh
+    }
+    let b = mesh.bounds()
+    let size = b.size
+    let longest = max(size.x, max(size.y, size.z))
+    if longest <= 0 {
+        return mesh
+    }
+    let step = longest / f64(cells)
+    let nx = max(1, Int((size.x / step).floor()) + 1)
+    let ny = max(1, Int((size.y / step).floor()) + 1)
+    // The cell of each vertex, numbered in order of first use.
+    var cellIndex = Map<Int, Int>()
+    var vertexCell: List<Int> = []
+    vertexCell.reserve(mesh.positions.count)
+    var sums: List<Vec3> = []
+    var counts: List<Int> = []
+    var colorSums: List<Vec4> = []
+    var uvSums: List<Vec2> = []
+    let colored = mesh.hasColors
+    let textured = mesh.hasUvs
+    for (i, p) in mesh.positions.indexed() {
+        let cx = min(cells, Int(((p.x - b.min.x) / step).floor()))
+        let cy = min(cells, Int(((p.y - b.min.y) / step).floor()))
+        let cz = min(cells, Int(((p.z - b.min.z) / step).floor()))
+        let key = (cz * (ny + 1) + cy) * (nx + 1) + cx
+        var k = cellIndex[key] ?? -1
+        if k < 0 {
+            k = sums.count
+            cellIndex[key] = k
+            sums.add(Vec3.ZERO)
+            counts.add(0)
+            if colored {
+                colorSums.add(Vec4(0, 0, 0, 0))
+            }
+            if textured {
+                uvSums.add(Vec2.ZERO)
+            }
+        }
+        vertexCell.add(k)
+        sums[k] = sums[k] + p
+        counts[k] += 1
+        if colored {
+            let c = mesh.colors[i]
+            let s = colorSums[k]
+            colorSums[k] = Vec4(s.x + f64(c.r), s.y + f64(c.g), s.z + f64(c.b), s.w + f64(c.a))
+        }
+        if textured {
+            uvSums[k] = uvSums[k] + mesh.uvs[i]
+        }
+    }
+    var ps: List<Vec3> = []
+    var cs: List<Rgba> = []
+    var ts: List<Vec2> = []
+    for k in 0..<sums.count {
+        let n = f64(counts[k])
+        ps.add(sums[k] / n)
+        if colored {
+            let s = colorSums[k]
+            cs.add(Rgba(u8((s.x / n).round()), u8((s.y / n).round()), u8((s.z / n).round()), u8((s.w / n).round())))
+        }
+        if textured {
+            ts.add(uvSums[k] * (1 / n))
+        }
+    }
+    var seen = Set<String>()
+    var fs: List<Face> = []
+    var fm: List<Int> = []
+    for (i, f) in mesh.faces.indexed() {
+        let a = vertexCell[f.a]
+        let bb = vertexCell[f.b]
+        let c = vertexCell[f.c]
+        if a == bb or bb == c or a == c {
+            continue
+        }
+        // The same triangle in any rotation, and either way round, is one.
+        let lo = min(a, min(bb, c))
+        let hi = max(a, max(bb, c))
+        let mid = a + bb + c - lo - hi
+        if not seen.add("$lo,$mid,$hi") {
+            continue
+        }
+        fs.add(Face(a, bb, c))
+        if not mesh.faceMaterials.isEmpty {
+            fm.add(mesh.faceMaterials[i])
+        }
+    }
+    let out = Mesh(ps, fs, cs, [], ts, mesh.materials, fm, mesh.name)
+    return if mesh.normals.isEmpty then out else out.withNormals()
+}
+
+/// The mesh simplified to at most `faces` faces by vertex clustering, on
+/// the finest grid that leaves that many (found by bisection on the
+/// number of cells). A mesh with no more faces than that is returned as
+/// it is.
+pub fun simplified(mesh: Mesh, faces: Int): Mesh {
+    if mesh.faceCount <= faces {
+        return mesh
+    }
+    var lo = 1
+    var hi = 2
+    var best = clustered(mesh, 1)
+    // Grow until too many faces are left, then bisect.
+    while true {
+        let m = clustered(mesh, hi)
+        if m.faceCount > faces or hi >= 4096 {
+            break
+        }
+        best = m
+        lo = hi
+        hi *= 2
+    }
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        let m = clustered(mesh, mid)
+        if m.faceCount <= faces {
+            best = m
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    return best
+}

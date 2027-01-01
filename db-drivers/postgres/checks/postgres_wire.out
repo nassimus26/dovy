@@ -1,0 +1,20 @@
+password authentication failed [28P01]
+secure: true, version: 17.0 (dovy test)
+1 2 bread's crust
+[eggs, milk]
+[1, 2]
+0
+1
+Todo(id=1, title=oat milk, done=true, score=2.25)
+Err(Constraint: `todos` has a row with the key 1 already [23502])
+Err(Schema: no table `nowhere` [42P01])
+Err(no)
+3
+[1 [], 1 [], 1 [['tea', true]]]
+pipeline failed: no table `nowhere` [42P01]
+[['tea']]
+Ok(())
+[[1, 852068815753194, -946684800000001], [2, 852068815753194, null], [3, 852068815753194, 0], [4, null, -946684800000000], [5, 852068815753194, -946684799999999]]
+server: integer parameters came in the binary format
+[[6, 852068815753195, 852068815753194]]
+server: integer parameters came in the binary format

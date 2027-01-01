@@ -1,0 +1,364 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The built-in components: text, input and the layout containers (30.2,
+// 30.4). Each is a plain function that emits one element at the cursor;
+// a content block runs inside it.
+
+internal fun win(): Window = currentWindow.get() ?? fail("a component is called outside a window")
+
+/// A run of text.
+@Component
+pub fun Text(
+    text: String,
+    style: Type = Type.Body,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+) {
+    let w = win()
+    let e = w.emit(K_TEXT, modifier, site)
+    let st = style.style()
+    let at = w.arena.props(e)
+    let p = w.texts.find(at)
+    if p == null {
+        w.arena.setProps(e, w.texts.put(TextProps(text, st.size, st.heading, st.mono)))
+    } else if p.text != text or p.size != st.size or p.heading != st.heading or p.mono != st.mono {
+        w.texts.replace(at, TextProps(text, st.size, st.heading, st.mono))
+    }
+}
+
+/// A button that runs `onClick` when pressed by pointer, touch or keys.
+@Component
+pub fun Button(
+    label: String,
+    enabled: Bool = true,
+    role: ButtonRole = ButtonRole.Normal,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    onClick: () -> Unit,
+) {
+    let w = win()
+    let e = w.emit(K_BUTTON, modifier, site)
+    w.arena.setProps(e, w.buttons.set(w.arena.props(e), ButtonProps(label, enabled, role, onClick)))
+    w.arena.set(e, F_FOCUSABLE, true)
+}
+
+/// A text field bound two ways to `value`: typing writes the state, and
+/// writing the state shows in the field. Enter runs `onSubmit` when one
+/// is given.
+@Component
+pub fun TextField(
+    value: State<String>,
+    label: String,
+    enabled: Bool = true,
+    modifier: Modifier = Modifier.NONE,
+    onSubmit: (() -> Unit)? = null,
+    @CallSite site: Int = 0,
+) {
+    let p = field(value, label, false, enabled, modifier, site)
+    p.onSubmit = onSubmit
+}
+
+/// A text field of several lines, `rows` of them shown: Enter starts a
+/// new line, long lines wrap, and the arrows move by line.
+@Component
+pub fun TextArea(
+    value: State<String>,
+    label: String,
+    rows: Int = 4,
+    enabled: Bool = true,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+) {
+    let p = field(value, label, false, enabled, modifier, site)
+    p.multiline = true
+    p.rows = max(1, rows)
+}
+
+/// A text field whose text is not shown, and is never readable through a
+/// found handle (30.10).
+@Component
+pub fun SecureField(
+    value: State<String>,
+    label: String,
+    enabled: Bool = true,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+) {
+    field(value, label, true, enabled, modifier, site)
+}
+
+internal fun field(
+    value: State<String>,
+    label: String,
+    secure: Bool,
+    enabled: Bool,
+    modifier: Modifier,
+    site: Int,
+): FieldProps {
+    let w = win()
+    let e = w.emit(K_FIELD, modifier, site)
+    let p = w.fields.find(w.arena.props(e))
+    w.arena.set(e, F_FOCUSABLE, true)
+    if p == null {
+        let np = FieldProps(value, label, secure, enabled)
+        w.arena.setProps(e, w.fields.put(np))
+        return np
+    }
+    p.value = value
+    p.label = label
+    p.secure = secure
+    p.enabled = enabled
+    return p
+}
+
+/// A checkbox bound two ways to `value`.
+@Component
+pub fun Checkbox(
+    value: State<Bool>,
+    label: String,
+    enabled: Bool = true,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+) {
+    let w = win()
+    let e = w.emit(K_CHECK, modifier, site)
+    let p = w.checks.find(w.arena.props(e))
+    if p == null {
+        w.arena.setProps(e, w.checks.put(CheckProps(value, label, enabled)))
+    } else {
+        p.value = value
+        p.label = label
+        p.enabled = enabled
+    }
+    w.arena.set(e, F_FOCUSABLE, true)
+}
+
+/// Empty space; with `Modifier.weight` it takes what a row or column
+/// leaves.
+pub fun Spacer(modifier: Modifier = Modifier.NONE, @CallSite site: Int = 0) {
+    win().emit(K_SPACER, modifier, site)
+}
+
+internal fun line(
+    kind: u16,
+    gap: Dp,
+    align: Align,
+    modifier: Modifier,
+    site: Int,
+    content: () -> Unit,
+) {
+    let w = win()
+    let e = w.emit(kind, modifier, site)
+    w.arena.setProps(e, w.lines.set(w.arena.props(e), LineProps(gap.v, align, gap.v)))
+    w.open(e)
+    content()
+    w.close(e)
+}
+
+/// Children side by side; arrows Left and Right move focus along it.
+@Component
+@Container
+pub fun Row(
+    gap: Dp = 0.dp,
+    align: Align = Align.Start,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    content: () -> Unit,
+) {
+    line(K_ROW, gap, align, modifier, site, content)
+}
+
+/// Children one under the other; arrows Up and Down move focus along it.
+@Component
+@Container
+pub fun Column(
+    gap: Dp = 0.dp,
+    align: Align = Align.Start,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    content: () -> Unit,
+) {
+    line(K_COLUMN, gap, align, modifier, site, content)
+}
+
+/// Children on top of each other, the last on top.
+@Component
+@Container
+pub fun Stack(
+    align: Align = Align.Start,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    content: () -> Unit,
+) {
+    line(K_STACK, 0.dp, align, modifier, site, content)
+}
+
+/// Children left to right, wrapping into lines.
+@Component
+@Container
+pub fun Flow(
+    gap: Dp = 0.dp,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    content: () -> Unit,
+) {
+    line(K_FLOW, gap, Align.Start, modifier, site, content)
+}
+
+/// A container with no layout of its own: its children are stacked.
+@Component
+@Container
+pub fun Box(modifier: Modifier = Modifier.NONE, @CallSite site: Int = 0, content: () -> Unit) {
+    line(K_BOX, 0.dp, Align.Start, modifier, site, content)
+}
+
+/// Children in columns of fixed, fraction or automatic size; arrows move
+/// focus by row and column.
+@Component
+@Container
+pub fun Grid(
+    columns: List<Track>,
+    gap: Dp = 0.dp,
+    rowGap: Dp = 0.dp,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    content: () -> Unit,
+) {
+    let w = win()
+    let e = w.emit(K_GRID, modifier, site)
+    let p = w.grids.find(w.arena.props(e))
+    if p == null {
+        w.arena.setProps(e, w.grids.put(GridProps(columns, gap.v, rowGap.v)))
+    } else {
+        p.columns = columns
+        p.gap = gap.v
+        p.rowGap = rowGap.v
+    }
+    w.open(e)
+    content()
+    w.close(e)
+}
+
+/// Content larger than the space given, scrolled.
+@Component
+@Container
+@Scrolls("vertical")
+pub fun Scroll(
+    vertical: Bool = true,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    content: () -> Unit,
+) {
+    let w = win()
+    let e = w.emit(K_SCROLL, modifier, site)
+    if w.scrolls.find(w.arena.props(e)) == null {
+        w.arena.setProps(e, w.scrolls.put(ScrollProps(vertical, 0)))
+    } else {
+        w.scrolls.get(w.arena.props(e)).vertical = vertical
+    }
+    w.open(e)
+    content()
+    w.close(e)
+}
+
+/// Two panes sharing the space by `ratio`.
+@Component
+pub fun Split(
+    ratio: f32 = 0.5,
+    vertical: Bool = false,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    content: () -> Unit,
+) {
+    let w = win()
+    let e = w.emit(K_SPLIT, modifier, site)
+    let p = w.splits.find(w.arena.props(e))
+    if p == null {
+        w.arena.setProps(e, w.splits.put(SplitProps(ratio, vertical)))
+    } else {
+        p.ratio = ratio
+        p.vertical = vertical
+    }
+    w.open(e)
+    content()
+    w.close(e)
+}
+
+/// Makes its content one unit of the focus order (30.9): with `Tab.Each`
+/// Tab visits every member then leaves; with `Tab.Single` it is one stop.
+/// Members are reordered by `Modifier.focusOrder`, numbered locally.
+pub fun FocusGroup(
+    tab: Tab = Tab.Each,
+    directional: Directional = Directional.Structural,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    content: () -> Unit,
+) {
+    let w = win()
+    let e = w.emit(K_GROUP, modifier, site)
+    let p = w.groups.find(w.arena.props(e))
+    if p == null {
+        w.arena.setProps(e, w.groups.put(GroupProps(tab, directional)))
+    } else {
+        p.tab = tab
+        p.directional = directional
+    }
+    w.open(e)
+    content()
+    w.close(e)
+}
+
+/// Chooses a layout by the space it is given, not by the screen (30.4):
+/// its content runs again, in the same frame, when the size class of that
+/// space changes.
+pub fun Adaptive(
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    content: (AdaptiveSize) -> Unit,
+) {
+    let w = win()
+    let e = w.emit(K_ADAPTIVE, modifier, site)
+    var p = w.adaptives.find(w.arena.props(e))
+    if p == null {
+        let st =
+            State<AdaptiveSize>(AdaptiveSize(w.width, w.height), w.tracker, sameFor<AdaptiveSize>())
+        let np = AdaptiveProps(st)
+        w.arena.setProps(e, w.adaptives.put(np))
+        p = np
+    }
+    let props = p ?? fail("lost")
+    let size = props.size.value
+    w.open(e)
+    content(size)
+    w.close(e)
+}
+
+/// A modal surface (30.9): it traps focus, so Tab cycles inside it and
+/// nothing behind it can be reached, and gives focus back to what opened
+/// it when it closes. Escape calls `onDismiss`. On a compact width (30.2)
+/// it fills the window as a full-screen sheet, clear of the safe area and
+/// the keyboard, unless `fullScreenWhenCompact` is false.
+@Component
+pub fun Dialog(
+    title: String,
+    onDismiss: () -> Unit,
+    fullScreenWhenCompact: Bool = true,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    content: () -> Unit,
+) {
+    let w = win()
+    let e = w.emit(K_DIALOG, modifier, site)
+    let p = w.dialogs.find(w.arena.props(e))
+    if p == null {
+        w.arena.setProps(e, w.dialogs.put(DialogProps(title, onDismiss, fullScreenWhenCompact)))
+    } else {
+        p.title = title
+        p.onDismiss = onDismiss
+        p.sheet = fullScreenWhenCompact
+    }
+    w.open(e)
+    content()
+    w.close(e)
+}

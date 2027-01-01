@@ -7,7 +7,8 @@
 # transaction, and `dovycache_flow` in Dovy-Cache. No database in here.
 [package]
 name = "dovyflow"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
 description = "Dovy-Flow, background and scheduled jobs: queues with leases, fences, retries, delays and schedules"
 keywords = ["jobs", "queue", "background", "workers"]
 license = "MIT OR Apache-2.0"

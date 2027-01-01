@@ -1,0 +1,227 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Damage and frame pacing (30.3): a shell asks for the frame with
+// `drawn`, and the window keeps the last frame it drew with its display
+// list. When nothing on the screen changed it gives the same image back
+// without drawing; when something did, it compares the two display lists,
+// takes the box around every operation that is new or gone, and draws
+// again only the operations that reach into that box, clipped to it. The
+// pixels are the same as a whole frame's, since the reference rasterizer
+// computes each pixel from the operations over it alone.
+
+/// What the last call of `drawn` did, for shells and tests.
+pub enum FrameWork {
+    /// Nothing had changed: the last image, not drawn again.
+    Kept
+    /// Only the box `damage` (in pixels) was drawn again.
+    Partial(damage: Rect)
+    /// The whole frame was drawn.
+    Whole
+}
+
+// A display list with the key of each of its operations (`opKey`).
+internal value KeyedOps(internal ops: List<Op>, internal keys: List<String>) {}
+
+// One key for each operation.
+internal type Drawn = KeyedOps where it.ops.count == it.keys.count
+
+// The operations of a display list from `first` to `end`.
+internal value Cut(first: OpPlace, end: OpPlace) {
+    @Inline
+    internal fun holds(i: Int): Bool = i >= first and i <= end
+}
+
+internal const NOTHING_DRAWN: Drawn = KeyedOps([], [])
+
+internal fun drawnOf(ops: List<Op>): Drawn = KeyedOps(ops, ops.map { opKey(it) })
+
+// The last frame drawn, and its display list.
+internal class LastFrame(internal image: Image, internal var list: Drawn, internal scale: f32) {}
+
+extend Window {
+    // The frame for a shell to show (`Window.drawn`), drawn again only
+    // where it changed since the last call.
+    internal fun drawnFrame(scale: f32): Image {
+        let list = drawnOf(displayList())
+        let last = lastFrame
+        if last == null or last.scale != scale or last.image.width != pixelSide(width, scale)
+            or last.image.height != pixelSide(height, scale) {
+            return wholeFrame(list, scale)
+        }
+        let damage = damageBetween(last.list, list) ?? {
+            lastWork = FrameWork.Kept
+            framesKept += 1
+            last.list = list
+            return last.image
+        }
+        let img = last.image
+        let px = PixelBox(
+            clamp(floorPixel(f64(damage.x) * f64(scale)) - 1, 0, img.width),
+            clamp(floorPixel(f64(damage.y) * f64(scale)) - 1, 0, img.height),
+            clamp(ceilPixel(f64(damage.x + damage.w) * f64(scale)) + 1, 0, img.width),
+            clamp(ceilPixel(f64(damage.y + damage.h) * f64(scale)) + 1, 0, img.height),
+        )
+        if px.x1 <= px.x0 or px.y1 <= px.y0 {
+            lastWork = FrameWork.Kept
+            framesKept += 1
+            last.list = list
+            return img
+        }
+        // Most of the frame: drawing it whole costs no more.
+        if (px.x1 - px.x0) * (px.y1 - px.y0) * 2 > img.width * img.height {
+            return wholeFrame(list, scale)
+        }
+        img.redraw(list.ops, px, { op -> opBounds(op) })
+        last.list = list
+        lastWork = FrameWork.Partial(Rect(f32(px.x0), f32(px.y0), f32(px.x1 - px.x0), f32(px.y1 - px.y0)))
+        framesPartial += 1
+        return img
+    }
+
+    internal fun wholeFrame(list: Drawn, scale: f32): Image {
+        let img = Image(pixelSide(width, scale), pixelSide(height, scale))
+        img.scale = f64(scale)
+        img.draw(list.ops)
+        lastFrame = LastFrame(img, list, scale)
+        lastWork = FrameWork.Whole
+        framesWhole += 1
+        return img
+    }
+
+    // The box, in dp, around the operations of `now` that `old` does not
+    // have, and of `old` that are gone; null when the two draw the same.
+    internal fun damageBetween(old: Drawn, now: Drawn): Rect? = damageAround(old, null, now, null)
+
+    // The same, of the operations that are not in `oldCut` or `cut`.
+    internal fun damageAround(old: Drawn, oldCut: Cut?, now: Drawn, cut: Cut?): Rect? {
+        let oldOps = old.ops
+        let oldKeys = old.keys
+        let ops = now.ops
+        let keys = now.keys
+        var counts: Map<String, Int> = [:]
+        for i in 0..<oldKeys.count {
+            if oldCut == null or not oldCut.holds(i) {
+                let k = oldKeys[i]
+                counts[k] = (counts[k] ?? 0) + 1
+            }
+        }
+        var box: Rect? = null
+        for i in 0..<keys.count {
+            if cut != null and cut.holds(i) {
+                continue
+            }
+            let k = keys[i]
+            let n = counts[k] ?? 0
+            if n > 0 {
+                counts[k] = n - 1
+            } else {
+                box = joined(box, opBounds(ops[i]))
+            }
+        }
+        for i in 0..<oldKeys.count {
+            if oldCut != null and oldCut.holds(i) {
+                continue
+            }
+            let k = oldKeys[i]
+            let n = counts[k] ?? 0
+            if n > 0 {
+                counts[k] = n - 1
+                box = joined(box, opBounds(oldOps[i]))
+            }
+        }
+        return box
+    }
+
+    // The box, in dp, that an operation can change, with a margin for
+    // antialiasing; a clip changes what the operations inside it show.
+    internal fun opBounds(op: Op): Rect? = match op {
+        Fill(r, _)                   -> grown(r, 1)
+        Stroke(r, _, w)              -> grown(r, w + 1)
+        Glyphs(x, y, t, size, _)     -> glyphBounds(x, y, t, size, Weight.Regular)
+        Text(x, y, t, size, wt, _)   -> glyphBounds(x, y, t, size, wt)
+        Round(r, _, _)               -> grown(r, 1)
+        RoundStroke(r, _, _, w)      -> grown(r, w + 1)
+        Shadow(r, radius, blur, _)   -> grown(r, blur + radius + 2)
+        Polygon(pts, _)              -> polygonBounds(pts)
+        Icon(r, _, _)                -> grown(r, 2)
+        Picture(r, _)                -> grown(r, 1)
+        Scene(r, _)                  -> grown(r, 1)
+        Clip(r)                      -> grown(r, 1)
+        Unclip                       -> null
+    }
+
+    internal fun glyphBounds(x: f32, y: f32, t: String, size: f32, weight: Weight): Rect {
+        let key = "$size/${weight.name}/$t"
+        let s = damageTextSizes[key] ?? {
+            if damageTextSizes.count >= 4096 {
+                damageTextSizes = [:]
+            }
+            let m = textSize(t, size, INF, weight)
+            damageTextSizes[key] = m
+            m
+        }
+        return Rect(x - size, y - size, s.w + 2 * size, s.h + 2 * size)
+    }
+}
+
+// The text that stands for an operation: two operations with the same key
+// draw the same pixels. A picture is keyed by its object, since its pixels
+// can change.
+internal fun opKey(op: Op): String = match op {
+    Fill(r, c)                     -> "F${rectKey(r)}${colorKey(c)}"
+    Stroke(r, c, w)                -> "S${rectKey(r)}${colorKey(c)}/$w"
+    Glyphs(x, y, t, size, c)       -> "G$x,$y,$size${colorKey(c)}:$t"
+    Text(x, y, t, size, wt, c)     -> "T$x,$y,$size,${wt.name}${colorKey(c)}:$t"
+    Round(r, radius, c)            -> "R${rectKey(r)}/$radius${colorKey(c)}"
+    RoundStroke(r, radius, c, w)   -> "O${rectKey(r)}/$radius/$w${colorKey(c)}"
+    Shadow(r, radius, blur, c)     -> "H${rectKey(r)}/$radius/$blur${colorKey(c)}"
+    Polygon(pts, c)                -> "P${pts.map { "$it" }.join(",")}${colorKey(c)}"
+    Icon(r, i, c)                  -> "I${rectKey(r)}${i.name}${colorKey(c)}"
+    Picture(r, img)                -> "M${rectKey(r)}#${img.fingerprint()}"
+    Scene(r, s)                    -> "Z${rectKey(r)}#${s.key()}"
+    Clip(r)                        -> "C${rectKey(r)}"
+    Unclip                         -> "U"
+}
+
+@NoFail @NoSuspend
+internal fun rectKey(r: Rect): String = "(${r.x},${r.y},${r.w},${r.h})"
+
+@NoFail @NoSuspend
+internal fun colorKey(c: Color): String = "#${c.r},${c.g},${c.b},${c.a}"
+
+@NoFail @NoAlloc @NoSuspend
+internal fun grown(r: Rect, by: f32): Rect = Rect(r.x - by, r.y - by, r.w + 2 * by, r.h + 2 * by)
+
+@NoFail @NoAlloc @NoSuspend
+internal fun polygonBounds(pts: List<f32>): Rect? {
+    if pts.count < 2 {
+        return null
+    }
+    var x0 = pts[0]
+    var y0 = pts[1]
+    var x1 = x0
+    var y1 = y0
+    for i in 1..<(pts.count / 2) {
+        x0 = min(x0, pts[2 * i])
+        x1 = max(x1, pts[2 * i])
+        y0 = min(y0, pts[2 * i + 1])
+        y1 = max(y1, pts[2 * i + 1])
+    }
+    return grown(Rect(x0, y0, x1 - x0, y1 - y0), 1)
+}
+
+// The box around both, either of which may be missing.
+@NoFail @NoAlloc @NoSuspend
+internal fun joined(a: Rect?, b: Rect?): Rect? {
+    let p = a ?? return b
+    let q = b ?? return p
+    let x0 = min(p.x, q.x)
+    let y0 = min(p.y, q.y)
+    return Rect(x0, y0, max(p.x + p.w, q.x + q.w) - x0, max(p.y + p.h, q.y + q.h) - y0)
+}
+
+// Whether two boxes share some area.
+@NoFail @NoAlloc @NoSuspend
+internal fun overlaps(a: Rect, b: Rect): Bool =
+    a.x < b.x + b.w and b.x < a.x + a.w and a.y < b.y + b.h and b.y < a.y + a.h

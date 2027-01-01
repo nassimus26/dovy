@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The router (30.11): covered routes keep their state and focus.
+
+enum Screen0 {
+    Inbox
+    Message(id: Int)
+}
+
+@View
+fun Inbox(r: Router<Screen0>) {
+    let filter = state("")
+    Column {
+        TextField(filter, label = "Filter")
+        Button("Open 7") { r.go(Screen0.Message(7)) }
+    }
+}
+
+@View
+fun Message(r: Router<Screen0>, id: Int) {
+    let reply = state("")
+    Column {
+        Text("message $id")
+        TextField(reply, label = "Reply")
+        Button("Back") { r.back() }
+    }
+}
+
+@View
+fun MailApp() {
+    let r = router(Screen0.Inbox)
+    Routes(r) { route ->
+        match route {
+            Inbox       -> Inbox(r)
+            Message(id) -> Message(r, id)
+        }
+    }
+}
+
+test "a covered route keeps its state and its focus, and Back brings both back" {
+    let screen = render { MailApp() }
+    screen.find(byLabel("Filter")).type("urgent")
+    screen.find(byLabel("Open 7")).focus()
+    screen.find(byLabel("Open 7")).click()
+    expect(screen.find(byText("message 7"))).toFindOne()
+    // The inbox is dehydrated: none of its elements are left.
+    expect(screen.find(byLabel("Filter"))).toFindNone()
+    screen.find(byLabel("Reply")).type("on my way")
+    screen.find(byLabel("Back")).click()
+    expect(screen.find(byLabel("Filter"))).toHaveText("urgent")
+    expect(screen.find(byLabel("Open 7"))).toBeFocused()
+}
+
+test "a route left by Back is gone with its state" {
+    let screen = render { MailApp() }
+    screen.find(byLabel("Open 7")).click()
+    screen.find(byLabel("Reply")).type("draft")
+    screen.find(byLabel("Back")).click()
+    screen.find(byLabel("Open 7")).click()
+    expect(screen.find(byLabel("Reply"))).toHaveText("")
+}

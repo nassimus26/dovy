@@ -1,0 +1,79 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Previews (30.12): a function marked `@Preview` shows a component in one
+// setting (a size, a theme, touch, a text size, a reading direction). The annotation registers
+// it at compile time, so `previews()` lists every preview of the program
+// with no list kept by hand; `drawPreview` draws one with the reference
+// rasterizer and `writePreviews` writes them all as PNG files, for the
+// editors and for review.
+
+/// One `@Preview` function and its setting.
+pub value PreviewEntry(
+    pub name: String,
+    pub width: Int,
+    pub height: Int,
+    pub dark: Bool,
+    pub touch: Bool,
+    pub textScale: f32,
+    pub rtl: Bool,
+    pub show: shared () -> Unit,
+) {}
+
+// Every `@Preview` function of the program, in source order.
+comptime let previewList = Registry<PreviewEntry>()
+
+/// Shows the function's component as a preview, `width` by `height` dp,
+/// in the dark theme when `dark`, under touch when `touch`, with text
+/// `textScale` times its size, laid out right to left when `rtl`;
+/// `name` defaults to the function's.
+pub annotation Preview(
+    name: String = "",
+    width: Int = 360,
+    height: Int = 640,
+    dark: Bool = false,
+    touch: Bool = false,
+    textScale: f32 = 1,
+    rtl: Bool = false,
+) on Function {
+    comptime fun apply(target: FunctionDecl) = previewList.add(
+        PreviewEntry(if name == "" then target.name else name, width, height, dark, touch, textScale, rtl, target.reference),
+    )
+}
+
+/// Every preview of the program, in source order.
+pub fun previews(): List<PreviewEntry> = previewList.all()
+
+/// The preview's window, run to idle: a screen to look into or test.
+pub fun showPreview(p: PreviewEntry): Screen {
+    let show = p.show
+    let screen = render(width = f32(p.width), height = f32(p.height), rtl = p.rtl) { show() }
+    if p.dark {
+        screen.window.setTheme(Theme.dark)
+    }
+    screen.setDevice(
+        Device(
+            width = f32(p.width),
+            height = f32(p.height),
+            pointer = if p.touch then PointerKind.Touch else PointerKind.Mouse,
+            hover = not p.touch,
+            textScale = p.textScale,
+        ),
+    )
+    return screen
+}
+
+/// The preview drawn by the reference rasterizer, `scale` pixels per dp.
+pub fun drawPreview(p: PreviewEntry, scale: f32 = 1): Image = showPreview(p).window.rasterize(scale)
+
+/// Writes each preview as `<dir>/<name>.png`, at `scale` pixels per dp;
+/// gives the paths written.
+pub fun writePreviews(dir: String, scale: f32 = 2): List<String> {
+    var out: List<String> = []
+    for p in previews() {
+        let path = "$dir/${p.name}.png"
+        writeFile(path, drawPreview(p, scale).png())
+        out.add(path)
+    }
+    return out
+}

@@ -6,5 +6,7 @@
 # libraries, and the cjson, cmsgpack and bit libraries Redis gives scripts.
 [package]
 name = "dovylua"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "The Lua interpreter of Dovy-Cache's scripts"
 license = "MIT OR Apache-2.0"

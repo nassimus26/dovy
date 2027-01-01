@@ -1,0 +1,122 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Drag and drop with other applications (30.1): files and text dropped on
+// the view (NSDraggingDestination), and an element dragged out of it
+// (NSDraggingSource, `Modifier.onDrag`). AppKit runs the drag itself; the
+// core hears of it as `DragOver`, `DragLeave` and `Drop`.
+
+import ui.{InputEvent, Dropped, Rect}
+import uimetal.{Id}
+
+internal const DRAG_NONE: u64 = 0
+internal const DRAG_COPY: u64 = 1
+
+internal fun addDragMethods(k: Native, view: Id) {
+    k.add(view, "draggingEntered:", impU1(dragOver), "Q@:@")
+    k.add(view, "draggingUpdated:", impU1(dragOver), "Q@:@")
+    k.add(view, "draggingExited:", impV1(dragLeft), "v@:@")
+    k.add(view, "prepareForDragOperation:", impB1(dragReady), "B@:@")
+    k.add(view, "performDragOperation:", impB1(dragDropped), "B@:@")
+    k.add(view, "draggingSession:sourceOperationMaskForDraggingContext:", impU2(dragMask), "Q@:@q")
+    k.conform(view, "NSDraggingDestination")
+    k.conform(view, "NSDraggingSource")
+}
+
+internal fun dragOver(me: Id, cmd: Id, info: Id): u64 {
+    let w = windowOf(me) ?? return DRAG_NONE
+    let (x, y) = w.dragAt(info)
+    w.ui.send(InputEvent.DragOver(x, y))
+    return if w.ui.takesDropAt(x, y) then DRAG_COPY else DRAG_NONE
+}
+
+internal fun dragLeft(me: Id, cmd: Id, info: Id) {
+    let w = windowOf(me) ?? return
+    w.ui.send(InputEvent.DragLeave)
+}
+
+internal fun dragReady(me: Id, cmd: Id, info: Id): u8 = 1
+
+internal fun dragDropped(me: Id, cmd: Id, info: Id): u8 {
+    let w = windowOf(me) ?? return 0
+    let (x, y) = w.dragAt(info)
+    let taken = w.ui.takesDropAt(x, y)
+    let d = droppedOn(w.k, w.rt.send(info, "draggingPasteboard"))
+    if not taken or d == null {
+        w.ui.send(InputEvent.DragLeave)
+        return 0
+    }
+    w.ui.send(InputEvent.Drop(x, y, d))
+    return 1
+}
+
+internal fun dragMask(me: Id, cmd: Id, session: Id, context: u64): u64 = DRAG_COPY
+
+// What a drag's pasteboard carries: the paths of files, else text; null
+// when it is neither.
+internal fun droppedOn(k: Native, board: Id): Dropped? {
+    let rt = k.rt
+    // Files only: a web page's address is text.
+    let only = unsafe { rt.ooo(rt.cls("NSDictionary"), rt.sel("dictionaryWithObject:forKey:"), rt.sendB(rt.cls("NSNumber"), "numberWithBool:", true), k.constant("NSPasteboardURLReadingFileURLsOnlyKey")) }
+    let urls = unsafe { rt.ooo(board, rt.sel("readObjectsForClasses:options:"), k.arrayOf([rt.cls("NSURL")]), only) }
+    let paths = k.items(urls).map { rt.text(rt.send(it, "path")) }.filter { it != "" }
+    if not paths.isEmpty {
+        return Dropped(files = paths)
+    }
+    let text = textOn(k, board) ?? return null
+    return Dropped(text = text)
+}
+
+// What the pasteboard of a drag out is given: a URL for each file, else
+// the text.
+internal fun carried(k: Native, d: Dropped): List<Id> {
+    let rt = k.rt
+    if d.files.isEmpty {
+        return [rt.string(d.text)]
+    }
+    return d.files.map { rt.send1(rt.cls("NSURL"), "fileURLWithPath:", rt.string(it)) }
+}
+
+extend AppWindow {
+    internal fun startDrops() {
+        let types = k.arrayOf([k.constant("NSPasteboardTypeFileURL"), k.constant("NSPasteboardTypeString")])
+        let _ = rt.send1(view, "registerForDraggedTypes:", types)
+        ui.dragOut = { d, box -> self.dragOut(d, box) }
+    }
+
+    // The point of a drag in dp from the content's top-left.
+    internal fun dragAt(info: Id): (f32, f32) {
+        let p = unsafe { rt.pair(info, rt.sel("draggingLocation")) }
+        return self.fromWindow(p.a, p.b)
+    }
+
+    // The dragging items of `d`, each shown as its element at `box`.
+    internal fun dragItems(d: Dropped, box: Rect): List<Id> {
+        let whole = ui.drawn(scale)
+        let shown = self.pictureOf(whole, box)
+        let frame = self.inView(box)
+        return carried(k, d).map { writer ->
+            let it = rt.send(rt.send1(rt.send(rt.cls("NSDraggingItem"), "alloc"), "initWithPasteboardWriter:", writer), "autorelease")
+            unsafe {
+                let call = k.msg.cast<SendFrames>().read()
+                call(it, rt.sel("setDraggingFrame:contents:"), frame.x, frame.y, frame.w, frame.h, shown)
+            }
+            it
+        }
+    }
+
+    // Hands the drag to AppKit, from the mouse event being handled. AppKit
+    // takes the pointer from here until the drop.
+    internal fun dragOut(d: Dropped, box: Rect): Bool {
+        let ev = pressing
+        if ev == null or (d.files.isEmpty and d.text == "") {
+            return false
+        }
+        return rt.pool {
+            let session = unsafe {
+                rt.oooo(view, rt.sel("beginDraggingSessionWithItems:event:source:"), k.arrayOf(self.dragItems(d, box)), ev, view)
+            }
+            session != null
+        }
+    }
+}

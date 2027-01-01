@@ -1,0 +1,118 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A mesh as flat screen shapes, sorted from the farthest to the nearest:
+// the painter's algorithm. Each face is shaded once, at its centre, and
+// drawing the triangles in order hides what is behind without a depth
+// buffer. This is what a vector renderer draws: Dovy-UI's display list,
+// whose GPU renderers (Vulkan, Metal) fill the triangles on the GPU, an
+// SVG file, a plotter. Faces that cross each other can be drawn in the
+// wrong order, which the CPU rasterizer's depth buffer never does.
+
+/// A shaded triangle on the screen, in pixels from the top-left corner.
+pub value ScreenTriangle(pub a: Vec2, pub b: Vec2, pub c: Vec2, pub depth: f64, pub color: Rgba) {}
+
+/// An edge on the screen.
+pub value ScreenLine(pub a: Vec2, pub b: Vec2, pub depth: f64, pub color: Rgba) {}
+
+/// The shapes of a mesh on the screen, each list from the farthest to the
+/// nearest.
+pub value ScreenShapes(
+    pub triangles: List<ScreenTriangle>,
+    pub lines: List<ScreenLine>,
+    pub points: List<ScreenTriangle>,
+) {}
+
+/// The faces, edges or points of `mesh` through `camera`, as `options`
+/// says (`width`, `height`, `mode`, shading, lights, culling; `samples` is
+/// not used), from the farthest to the nearest.
+pub fun project(mesh: Mesh, camera: Camera, options: RenderOptions = RenderOptions()): ScreenShapes {
+    let w = max(1, options.width)
+    let h = max(1, options.height)
+    let aspect = f64(w) / f64(h)
+    let view = camera.view()
+    let frame = Frame(1, 1, options, lightingOf(options, view), camera.orthographic)
+    let verts = pipelineVertices(mesh, camera, options, aspect)
+    let sx = { c: Vec4 -> Vec4((c.x / c.w + 1) / 2 * f64(w), (1 - c.y / c.w) / 2 * f64(h), c.z / c.w, 1 / c.w) }
+    var tris: List<ScreenTriangle> = []
+    let solid = options.mode == DrawMode.Solid or options.mode == DrawMode.SolidWireframe
+    let several = mesh.materials.count > 1 and not mesh.faceMaterials.isEmpty
+    if solid {
+        for (fi, f) in mesh.faces.indexed() {
+            let m = if several then mesh.materialOf(fi) else mesh.material
+            let a = verts[f.a]
+            let b = verts[f.b]
+            let c = verts[f.c]
+            let poly = clipNear([a, b, c])
+            if poly.count < 3 {
+                continue
+            }
+            let ss = poly.map { sx(it.clip) }
+            let area = (ss[1].x - ss[0].x) * (ss[2].y - ss[0].y) - (ss[1].y - ss[0].y) * (ss[2].x - ss[0].x)
+            let front = area < 0
+            if options.cullBackFaces and not front {
+                continue
+            }
+            let centre = (a.pos + b.pos + c.pos) / 3.0
+            var n = (b.pos - a.pos).cross(c.pos - a.pos).normalized()
+            if options.smooth and mesh.hasNormals {
+                let avg = (a.n + b.n + c.n).normalized()
+                if avg.lengthSquared > 0 {
+                    n = if avg.dot(n) < 0 then -avg else avg
+                }
+            }
+            if not front {
+                n = -n
+            }
+            var col = Vec4((a.col.x + b.col.x + c.col.x) / 3, (a.col.y + b.col.y + c.col.y) / 3, (a.col.z + b.col.z + c.col.z) / 3, (a.col.w + b.col.w + c.col.w) / 3)
+            if several and not mesh.hasColors {
+                let l = linearRgb(m.baseColor)
+                col = Vec4(l.x, l.y, l.z, f64(m.baseColor.a) / 255)
+            }
+            let viewDir = if camera.orthographic then Vec3.Z else (-centre).normalized()
+            let lit = shadePoint(Vec3(col.x, col.y, col.z), n, viewDir, centre, m, frame.lighting)
+            let rgba = Rgba(srgbByte(lit.x), srgbByte(lit.y), srgbByte(lit.z), u8(clamp((col.w * 255).round(), 0.0, 255.0)))
+            var depth = 0.0
+            for s in ss {
+                depth += s.z
+            }
+            depth = depth / f64(ss.count)
+            for k in 1..<ss.count - 1 {
+                tris.add(ScreenTriangle(Vec2(ss[0].x, ss[0].y), Vec2(ss[k].x, ss[k].y), Vec2(ss[k + 1].x, ss[k + 1].y), depth, rgba))
+            }
+        }
+    }
+    var lines: List<ScreenLine> = []
+    if options.mode == DrawMode.Wireframe or options.mode == DrawMode.SolidWireframe {
+        for (x, y) in mesh.edges() {
+            let a = verts[x]
+            let b = verts[y]
+            let da = a.clip.z + a.clip.w
+            let db = b.clip.z + b.clip.w
+            if da < 0 or db < 0 {
+                continue
+            }
+            let s0 = sx(a.clip)
+            let s1 = sx(b.clip)
+            // A small bias puts an edge in front of its own faces.
+            lines.add(ScreenLine(Vec2(s0.x, s0.y), Vec2(s1.x, s1.y), (s0.z + s1.z) / 2 - 0.001, options.lineColor))
+        }
+    }
+    var points: List<ScreenTriangle> = []
+    if options.mode == DrawMode.Points {
+        let r = max(options.pointSize / 2, 0.5)
+        for v in verts {
+            if v.clip.z + v.clip.w < 0 or v.clip.w <= 0 {
+                continue
+            }
+            let s = sx(v.clip)
+            let fixed = options.pointColor
+            let c = fixed ?? Rgba(srgbByte(v.col.x), srgbByte(v.col.y), srgbByte(v.col.z))
+            points.add(ScreenTriangle(Vec2(s.x - r, s.y - r), Vec2(s.x + r, s.y + r), Vec2(s.x, s.y), s.z, c))
+        }
+    }
+    tris.sortBy { -it.depth }
+    lines.sortBy { -it.depth }
+    points.sortBy { -it.depth }
+    return ScreenShapes(tris, lines, points)
+}

@@ -1,0 +1,126 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Scenes: node trees, instancing, animation, and glTF scenes read and
+// written.
+
+import math.{π}
+import fs
+import os
+import uuid.{Uuid}
+
+fun close3(a: Vec3, b: Vec3): Bool = (a - b).length < 1e-6
+
+// A table: a top and four legs, one leg mesh shown by four nodes, under
+// a root that lifts the whole table by 1; the top turns about y.
+fun table(): Scene {
+    let leg = cube(1).transformed(Mat4.scaling(Vec3(0.1, 1, 0.1)))
+    let top = cube(1).transformed(Mat4.scaling(Vec3(2, 0.1, 1))).withMaterial(Material(name = "wood", baseColor = Rgba(150, 100, 60)))
+    var s = Scene(name = "table").addingMesh(leg).addingMesh(top)
+    s = s.adding(Node(name = "table", transform = Transform(translation = Vec3(0, 1, 0))))
+    s = s.adding(Node(name = "top", transform = Transform(translation = Vec3(0, 0.55, 0)), mesh = 1), parent = 0)
+    for (i, (x, z)) in [(-0.9, -0.4), (0.9, -0.4), (0.9, 0.4), (-0.9, 0.4)].indexed() {
+        s = s.adding(Node(name = "leg$i", transform = Transform(translation = Vec3(x, 0, z)), mesh = 0), parent = 0)
+    }
+    let turn = Channel(1, AnimatedProperty.Rotation, [0, 1, 2], [
+        0, 0, 0, 1,
+        0, (π / 4).sin(), 0, (π / 4).cos(),
+        0, (π / 2).sin(), 0, (π / 2).cos(),
+    ])
+    let lift = Channel(0, AnimatedProperty.Translation, [0, 2], [0, 1, 0, 0, 3, 0])
+    s.animations = [Animation("spin", [turn, lift])]
+    return s
+}
+
+test "nodes place their meshes: transforms compose down the tree, a mesh shown by four nodes is drawn four times" {
+    let s = table()
+    s.validate()?
+    let inst = s.instances()
+    assert inst.count == 5
+    assert inst.filter { it.mesh == 0 }.count == 4
+    let world = s.worldMatrices()
+    assert close3(world[2].point(Vec3.ZERO), Vec3(-0.9, 1, -0.4))
+    assert close3(world[1].point(Vec3.ZERO), Vec3(0, 1.55, 0))
+    let flat = s.flattened()
+    assert flat.vertexCount == 5 * 24 and flat.faceCount == 5 * 12
+    // Each instance brings its materials along.
+    assert flat.materials.count == 5 and flat.materials.filter { it.name == "wood" }.count == 1
+    let b = s.bounds()
+    assert close3(b.min, Vec3(-1, 0.5, -0.5)) and close3(b.max, Vec3(1, 1.6, 0.5)), "$b"
+    assert (flat.bounds().min - b.min).length < 1e-9
+}
+
+test "a scene's indices are checked" {
+    var s = table()
+    s.nodes[2].mesh = 7
+    assert s.validate().ok() == null
+    var cyc = table()
+    cyc.nodes[2].children = [0]
+    assert cyc.validate().ok() == null
+}
+
+test "channels sample linearly, by steps, spherically and along cubic splines" {
+    let s = table()
+    let a = s.animations[0]
+    assert a.duration == 2
+    // Halfway through the first second: half of a quarter turn about y.
+    let half = s.at(0, 0.5)
+    let q = half.nodes[1].transform.rotation
+    let angle = 2 * q.w.acos()
+    assert (angle - π / 4).abs() < 1e-9, "$angle"
+    assert close3(half.nodes[0].transform.translation, Vec3(0, 1.5, 0))
+    // Outside the keys, held; looping wraps round.
+    assert close3(s.at(0, 9).nodes[0].transform.translation, Vec3(0, 3, 0))
+    assert close3(s.at(0, 2.5, looping = true).nodes[0].transform.translation, Vec3(0, 1.5, 0))
+    // Steps hold each key.
+    let step = Channel(0, AnimatedProperty.Scale, [0, 1], [1, 1, 1, 2, 2, 2], Interpolation.Step)
+    assert step.sample(0.99) == [1.0, 1.0, 1.0] and step.sample(1) == [2.0, 2.0, 2.0]
+    // A cubic spline goes through its keys; with zero tangents it eases.
+    let cubic = Channel(0, AnimatedProperty.Translation, [0, 1], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0], Interpolation.CubicSpline)
+    assert cubic.sample(0) == [0.0, 0.0, 0.0] and cubic.sample(1) == [4.0, 0.0, 0.0]
+    assert (cubic.sample(0.5)[0] - 2).abs() < 1e-12 and cubic.sample(0.25)[0] < 1
+}
+
+test "a scene goes through glTF and GLB with its tree, its instances and its animation" {
+    let s = table()
+    for back in [decodeGlbScene(encodeGlbScene(s))?, decodeGltfScene(encodeGltfScene(s))?] {
+        assert back.meshes.count == 2 and back.nodes.count == 6 and back.roots == [0]
+        assert back.nodes[0].children == [1, 2, 3, 4, 5]
+        assert back.instances().count == 5
+        assert back.meshes[1].material.name == "wood"
+        let a = back.animations[0]
+        assert a.name == "spin" and a.channels.count == 2
+        assert a.channels[0].property == AnimatedProperty.Rotation and a.channels[0].times == [0.0, 1.0, 2.0]
+        let w0 = s.at(0, 1.3).worldMatrices()
+        let w1 = back.at(0, 1.3).worldMatrices()
+        for i in 0..<w0.count {
+            assert close3(w0[i].point(Vec3(1, 2, 3)), w1[i].point(Vec3(1, 2, 3))), "node $i"
+        }
+    }
+    // The leg's vertices are written once, for its four nodes.
+    let text = encodeGltfScene(s)
+    assert text.contains("\"meshes\":[{\"name\":")
+    // Read as one mesh, the same file is the flattened scene.
+    let flat = decodeGltf(text)?
+    assert flat.faceCount == s.flattened().faceCount
+    assert (flat.area() - s.flattened().area()).abs() < 1e-5
+}
+
+test "loadScene and saveScene: glTF keeps the tree, other formats get it flattened" {
+    let dir = "${os.tempDir()}/dovy3d-scene-${Uuid.v4()}"
+    _ = fs.createDir(dir, parents = true)
+    let s = table()
+    saveScene("$dir/table.glb", s)?
+    saveScene("$dir/table.obj", s)?
+    let glb = loadScene("$dir/table.glb")?
+    assert glb.nodes.count == 6 and glb.animations.count == 1
+    let obj = loadScene("$dir/table.obj")?
+    assert obj.nodes.count == 1 and obj.meshes[0].faceCount == 60
+    assert obj.name == "table"
+}
+
+test "golden: an instanced scene" {
+    let s = table().at(0, 0.5)
+    let flat = s.flattened()
+    expectGolden(render(flat, Camera.of(flat), RenderOptions(width = 128, height = 128, samples = 2)), "scene-table.png")
+}

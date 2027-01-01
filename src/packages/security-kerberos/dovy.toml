@@ -5,7 +5,8 @@
 # 7.5). The tickets are opened by MIT Kerberos.
 [package]
 name = "security_kerberos"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
 description = "Sign-in with Kerberos tickets over HTTP Negotiate (SPNEGO), for company networks and Active Directory"
 keywords = ["security", "kerberos", "spnego", "authentication"]
 license = "MIT OR Apache-2.0"

@@ -1,0 +1,316 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What an agent may call: the methods of a service marked `@Tool`, each with
+// its name, what it does, the JSON Schema of what it takes and gives, and a
+// function that calls it with JSON. Nothing here knows a protocol.
+
+import http.Response
+import json
+import json.{JsonValue, JsonMember}
+import log
+import web
+
+// On a `pub` method of a service: an agent may call it. `description` tells
+// the agent what it does and when to use it. The hints tell its host how
+// careful to be: they are said to the host, and nothing checks them.
+pub annotation Tool(
+    description: String,
+    // What agents call it: the method's own name unless given.
+    name: String = "",
+    // It changes nothing.
+    readOnly: Bool = false,
+    // It may delete or overwrite something.
+    destructive: Bool = true,
+    // Calling it again with the same arguments changes nothing more.
+    idempotent: Bool = false,
+) on Function
+
+// On a parameter of a tool: what it is, for the agent.
+pub annotation About(text: String) on Parameter
+
+// An error whose message the agent may read, to try again or to tell its
+// user. The message of an error nobody foresaw goes to the log only: it may
+// hold SQL, a path or an address.
+pub value ToolError(pub message: String) : Error
+
+// What a call gave: the result as text and as JSON, or, when it failed,
+// the message for the agent.
+internal value Answer(
+    internal text: String,
+    internal result: JsonValue? = null,
+    internal failed: Bool = false,
+)
+
+// A method an agent may call.
+internal value Offered(
+    internal name: String,
+    internal description: String,
+    internal readOnly: Bool,
+    internal destructive: Bool,
+    internal idempotent: Bool,
+    internal input: JsonValue,
+    // Null for a method that gives nothing.
+    internal output: JsonValue?,
+    internal call: shared (JsonValue) -> Answer,
+)
+
+// The methods of `service` marked `@Tool`, in the order they are written.
+internal fun offeredBy<T>(service: T): List<Offered> {
+    var out: List<Offered> = []
+    comptime for m in T.methods {
+        comptime if m.annotation<Tool>() != null {
+            comptime for a in m.annotations {
+                comptime if a.name == "Allow" {
+                    compileError(
+                        "`${T.name}.${m.name}` is a tool, and `@Allow` is checked on a route only: put `@Tool` on a method marked `@Auth`, or that asks `Principal.current()`",
+                    )
+                }
+            }
+            comptime if m.isStatic or m.isMut or m.isGeneric {
+                compileError("`${T.name}.${m.name}` cannot be a tool: a static, `mut` or generic method is not called on the service")
+            }
+            var properties: List<JsonMember> = []
+            var required: List<JsonValue> = []
+            var defs = Definitions()
+            comptime for p in m.params {
+                comptime if p.isInout or p.isLazy or p.isVariadic {
+                    compileError("`${T.name}.${m.name}` cannot be a tool: `${p.name}` is `inout`, `lazy` or variadic")
+                }
+                comptime for a in p.annotations {
+                    comptime if a.name == "Body" or a.name == "Validated" or a.name == "RequestHeader" {
+                        compileError(
+                            "`${T.name}.${m.name}` cannot be a tool: `@${a.name}` on `${p.name}` is for a route, and what the route checks would not be checked for an agent; put `@Tool` on a method of its own",
+                        )
+                    }
+                }
+                // Compiled for its errors, never called.
+                let _: () -> Unit = { noCaller<p.type>() }
+                comptime if p.hasDefault and p.type.kind != Nullable {
+                    compileError("`${T.name}.${m.name}` cannot be a tool: write `${p.name}` as a nullable parameter, and its default in the method with `??`")
+                }
+                var s = defs.take(json.schemaOf<p.type>())
+                let about = p.annotation<About>()?.text
+                if about != null {
+                    s = with(s, "description", JsonValue.Str(about))
+                }
+                properties.add(JsonMember(p.name, s))
+                comptime if p.type.kind != Nullable {
+                    required.add(JsonValue.Str(p.name))
+                }
+            }
+            var input = [
+                JsonMember("type", JsonValue.Str("object")),
+                JsonMember("properties", JsonValue.Object(properties)),
+                JsonMember("additionalProperties", JsonValue.Bool(false)),
+            ]
+            if not required.isEmpty {
+                input.add(JsonMember("required", JsonValue.Array(required)))
+            }
+            if not defs.all.isEmpty {
+                input.add(JsonMember("\$defs", JsonValue.Object(defs.all)))
+            }
+            let takes = properties
+            let given = m.annotation<Tool>()?.name ?? ""
+            let name = if given == "" then m.name else given
+            out.add(Offered(
+                name,
+                m.annotation<Tool>()?.description ?? "",
+                m.annotation<Tool>()?.readOnly ?? false,
+                m.annotation<Tool>()?.destructive ?? true,
+                m.annotation<Tool>()?.idempotent ?? false,
+                JsonValue.Object(input),
+                outputOf<m.returnType>(),
+                { args ->
+                    called(name, "${T.name}.${m.name}: ", takes, args) {
+                        Ok(answerOf<m.returnType>(name, service.call(m) { p -> argument<p.type>(args, p.name, p.annotation<Hidden>() != null)? }))
+                    }
+                },
+            ))
+        }
+    }
+    return out
+}
+
+// A compile error when a `T` can hold the caller or the request, at any
+// depth: the agent would say who calls. It is only compiled: a type that
+// holds itself would make it call itself for ever.
+fun noCaller<T>() {
+    comptime if T.qualifiedName == "std.security.Principal" or T.qualifiedName == "std.http.Request" {
+        compileError(
+            "a parameter of a tool holds a `${T.name}`: the agent would say who calls; read `Principal.current()` in the method",
+        )
+    } else if T.kind == Nullable {
+        noCaller<T.inner>()
+    } else {
+        comptime for a in T.typeArgs {
+            noCaller<a>()
+        }
+        comptime if T.name != "List" and T.name != "Map" and T.name != "Set" {
+            comptime for f in T.fields {
+                noCaller<f.type>()
+            }
+            comptime for v in T.variants {
+                comptime for f in v.fields {
+                    noCaller<f.type>()
+                }
+            }
+            comptime if T.kind == Class {
+                // Its private fields too: JSON gives them.
+                comptime for p in T.constructor.params {
+                    noCaller<p.type>()
+                }
+            }
+        }
+    }
+}
+
+// The object types several parameters use, each once: `\$defs` of a schema.
+internal class Definitions(internal var all: List<JsonMember> = []) {
+    // The schema `s` of one parameter, its own definitions kept here.
+    internal fun take(s: JsonValue): JsonValue {
+        let members = match s {
+            JsonValue.Object(ms) -> ms
+            _                    -> return s
+        }
+        for m in members {
+            if m.key == "\$defs" {
+                match m.value {
+                    JsonValue.Object(defs) -> {
+                        for d in defs {
+                            if not all.any({ it.key == d.key }) {
+                                all.add(d)
+                            }
+                        }
+                    }
+                    _                      -> {}
+                }
+            }
+        }
+        return JsonValue.Object(members.filter({ it.key != "\$schema" and it.key != "title" and it.key != "\$defs" }))
+    }
+}
+
+fun with(s: JsonValue, key: String, value: JsonValue): JsonValue = match s {
+    JsonValue.Object(members) -> {
+        var out = members.filter({ it.key != key })
+        out.add(JsonMember(key, value))
+        JsonValue.Object(out)
+    }
+    _                         -> s
+}
+
+// The schema of what a method returning an `R` gives, null for nothing.
+fun outputOf<R>(): JsonValue? {
+    comptime if R.name == "Unit" {
+        return null
+    } else if R.name == "Result" {
+        comptime for a in R.typeArgs {
+            // The first is what an `Ok` holds; an error has no schema.
+            comptime if a.name != "any Error" and not a.implements<Error>() {
+                return outputOf<a>()
+            }
+        }
+        return null
+    } else {
+        let s = match json.schemaOf<R>() {
+            JsonValue.Object(ms) -> JsonValue.Object(ms.filter({ it.key != "\$schema" and it.key != "title" }))
+            other                -> other
+        }
+        // A named object type is a reference: that it is an object is said
+        // beside it, for the readers that look no further.
+        return if s.get("\$ref") != null then with(s, "type", JsonValue.Str("object")) else s
+    }
+}
+
+// The argument `name` of a call as a `T`, or what is wrong with it. One the
+// agent leaves out is null where it may be.
+fun argument<T>(args: JsonValue, name: String, hidden: Bool): Result<T, String> {
+    let sent = args.get(name)
+    comptime if T.kind != Nullable {
+        if sent == null {
+            return Err("`$name` is missing")
+        }
+    }
+    return match json.fromJson<T>(sent ?? JsonValue.Null) {
+        Ok(x)  -> Ok(x)
+        Err(e) -> Err(if hidden then "`$name`: the value cannot be read" else "`$name`: ${e.message}")
+    }
+}
+
+// The answer of `body`, whatever it does: a bug in a tool does not stop the
+// server, and the agent is not told what failed.
+fun called(name: String, method: String, takes: List<JsonMember>, args: JsonValue, body: () -> Result<Answer, String>): Answer {
+    match args {
+        JsonValue.Object(sent) -> {
+            for m in sent {
+                if not takes.any({ it.key == m.key }) {
+                    let names = takes.map({ it.key }).join(", ")
+                    return Answer("`${m.key}` is not an argument of `$name`, which takes ${if names == "" then "none" else names}", failed = true)
+                }
+            }
+        }
+        _                      -> return Answer("the arguments are a JSON object", failed = true)
+    }
+    return match catchFailure(body) {
+        Ok(outcome)  -> match outcome {
+            Ok(answer) -> answer
+            Err(wrong) -> Answer(wrong, failed = true)
+        }
+        Err(failure) -> {
+            // A constraint of a parameter that does not hold: the method
+            // says `Stock.reserve: count: must be greater than 0`.
+            let said = failure.message
+            let about = if said.startsWith(method) then said.replace(method, "") else ""
+            if takes.any({ about.startsWith("${it.key}: ") }) then Answer(about, failed = true) else unexpected(name, said)
+        }
+    }
+}
+
+fun unexpected(name: String, what: String): Answer {
+    log.logger("mcp").error("a tool failed", [log.field("tool", name), log.field("error", what)])
+    return Answer("the tool failed", failed = true)
+}
+
+fun answerOf<R>(name: String, r: R): Answer {
+    comptime if R.name == "Unit" {
+        return Answer("done")
+    } else if R.name == "Result" {
+        return match r {
+            Ok(x)  -> answerOf(name, x)
+            Err(e) -> refusal(name, e)
+        }
+    } else if R.name == "String" {
+        return Answer(r, JsonValue.Str(r))
+    } else {
+        let v = json.toJson(r)
+        return Answer(json.encode(v), v)
+    }
+}
+
+// What the agent is told of an error: the message of a `ToolError`, and what
+// a route would tell (`web.failure`): an `HttpStatus` under 500, the
+// constraints that do not hold, and that the caller may not. Anything else,
+// a text included, goes to the log.
+fun refusal<E>(name: String, e: E): Answer {
+    comptime if E.name == "ToolError" {
+        return Answer(e.message, failed = true)
+    } else if E.name == "HttpStatus" {
+        return if e.status >= 400 and e.status < 500 then told(name, web.failure(e)) else unexpected(name, "$e")
+    } else if E.name == "ValidationErrors" or E.name == "Denied" {
+        return told(name, web.failure(e))
+    } else if E.name == "any Error" {
+        if e is ToolError {
+            return Answer(e.message, failed = true)
+        }
+        let kind = e.kindName
+        return if kind == "Unauthenticated" or kind == "Forbidden" then told(name, web.failure(e)) else unexpected(name, "$e")
+    } else {
+        return unexpected(name, "$e")
+    }
+}
+
+fun told(name: String, r: Response): Answer {
+    let text = r.body.decodeUtf8() ?? return unexpected(name, "an answer that is not text")
+    return Answer(text, failed = true)
+}

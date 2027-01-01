@@ -5,13 +5,12 @@
 # buttons to start, stop and restart them (products/flow/flow/docs/web.md).
 [package]
 name = "dovyflow_web"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
 description = "Web pages for Dovy-Flow: watch flows and their runs, start, cancel, restart and backfill them"
 keywords = ["flow", "workflow", "jobs", "dashboard"]
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-dovyflow = { path = "../flow" }
+dovyflow = { version = "0.5.7" }
 
-[dev-dependencies]
-sqlite = { path = "../../../src/packages/drivers/sqlite" }

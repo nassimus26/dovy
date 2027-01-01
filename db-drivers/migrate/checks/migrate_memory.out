@@ -1,0 +1,46 @@
+status before:
+  Pending 0001_create_todos.sql
+  Pending 0002_add_due.sql
+applied: [0001_create_todos.sql, 0002_add_due.sql, 0003_backfill.dovy]
+history:
+  0001 create todos Versioned 16 true
+  0002 add due Versioned 16 true
+  0003 backfill Code 16 true
+again: []
+validate: Ok(())
+edited: Err(Schema: 0002_add_due.sql changed after it was applied: write a new migration, or run `dovy db repair` once the edit is reviewed)
+repair: [took the new checksum of 0002_add_due.sql]
+after repair: []
+gap:
+  OutOfOrder 0001.5_late.sql
+refused: true
+out of order: [0001.5_late.sql]
+repeatable: [R_seed.sql]
+unchanged: []
+changed: [R_seed.sql]
+late rows: [[1], [2]]
+contexts:
+  Ignored 0004_test_data.sql
+  Pending 0005_guarded.sql
+applied: [0005_guarded.sql]
+with test: [0004_test_data.sql]
+undo 0003: Err(Schema: 0003_backfill.dovy has no `-- down` section, so it cannot be undone)
+undo: [0002_add_due.sql]
+columns: [id, title]
+pending again:
+  Pending 0002_add_due.sql
+validate: true
+the database does not match the migrations:
+  0002_add_due.sql is not applied
+  column `todos.due` is missing
+baseline:
+  Baseline << baseline 0002 >>
+  BelowBaseline 0001_create_todos.sql
+  BelowBaseline 0001.5_late.sql
+  BelowBaseline 0002_add_due.sql
+  Pending R_seed.sql
+baseline again: true
+created: [notes]
+dropped: true
+validate empty: true
+modes: Migrate CreateDrop Validate CreateDrop

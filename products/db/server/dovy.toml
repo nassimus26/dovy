@@ -6,17 +6,15 @@
 # database without serving it does not depend on this package.
 [package]
 name = "dovydb_server"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "Dovy-DB as a server, for PostgreSQL's clients"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-dovydb = { path = "../core" }
-dovydb_sql = { path = "../sql" }
-dovydb_documents = { path = "../documents" }
+dovydb = { version = "0.5.7" }
+dovydb_sql = { version = "0.5.7" }
+dovydb_documents = { version = "0.5.7" }
 
 # The PostgreSQL driver of `db-drivers`, which the server's tests talk to
 # it with.
-[dev-dependencies]
-postgres = { path = "../../../src/packages/drivers/postgres" }
-migrate = { path = "../../../src/packages/drivers/migrate" }
-dovydb_search = { path = "../search" }

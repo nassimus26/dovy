@@ -8,20 +8,15 @@
 # triangles to fill; elsewhere it draws with Dovy-3D's CPU rasterizer.
 [package]
 name = "dovy3dui"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
 description = "Dovy-3D's Viewport3D component for Dovy-UI: orbit, pan and zoom by mouse, touch and keys"
 keywords = ["3d", "ui", "viewer", "mesh"]
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-dovy3d = { path = ".." }
-ui = { path = "../../ui/core" }
+dovy3d = { version = "0.5.7" }
+ui = { version = "0.5.7" }
 
-[dev-dependencies]
-# The viewport's triangles drawn by the Vulkan renderer in the tests
-# (lavapipe in the cloud; skipped without a Vulkan device).
-uivulkan = { path = "../../ui/vulkan" }
-
-# Each condition is proved, or its function says why it is checked.
 [lints]
 unproved-condition = "deny"

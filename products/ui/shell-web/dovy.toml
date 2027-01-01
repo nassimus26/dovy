@@ -8,11 +8,13 @@
 # WebAssembly.
 [package]
 name = "uiweb"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "Dovy-UI in a browser"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-ui = { path = "../core" }
+ui = { version = "0.5.7" }
 
 # Each condition is proved, or its function says why it is checked.
 [lints]

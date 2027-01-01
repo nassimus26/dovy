@@ -5,8 +5,10 @@
 # range reads, downsampling and retention, in the core's transactions.
 [package]
 name = "dovydb_timeseries"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "Measures over time in Dovy-DB"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-dovydb = { path = "../core" }
+dovydb = { version = "0.5.7" }

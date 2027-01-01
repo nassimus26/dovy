@@ -1,0 +1,139 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+@View
+fun Files(log: State<String>, dropped: State<String>) {
+    Column(gap = 8.dp, modifier = Modifier.padding(16.dp)) {
+        Button("Before") { log.value = log.peek() + "before;" }
+        ContextMenu(menu = {
+            MenuItem("Rename", shortcut = "F2") { log.value = log.peek() + "rename;" }
+            MenuDivider()
+            MenuItem("Delete") { log.value = log.peek() + "delete;" }
+            MenuItem("Share", enabled = false) { log.value = log.peek() + "share;" }
+        }) {
+            Button("report.txt") { log.value = log.peek() + "open;" }
+        }
+        let take = Modifier.onDrop { d -> dropped.value = "${d.files.join(",")}|${d.text}" }
+        Column(modifier = Modifier.size(200.dp, 60.dp) + Modifier.label("Inbox") + Modifier.role(Role.Group) + take) {
+            Text("Drop files here")
+        }
+    }
+}
+
+fun files(): (Screen, State<String>, State<String>) {
+    var a: State<String>? = null
+    var b: State<String>? = null
+    let screen = render(width = 360, height = 320) {
+        let log = state("")
+        let dropped = state("")
+        a = log
+        b = dropped
+        Files(log, dropped)
+    }
+    return (screen, a ?? fail("no state"), b ?? fail("no state"))
+}
+
+test "a secondary click opens the context menu at the pointer, and an item runs" {
+    let (screen, log, _) = files()
+    expect(screen.find(byRole(Role.MenuItem))).toFindNone()
+    screen.contextClick(byLabel("report.txt"))
+    expect(screen.find(byRole(Role.MenuItem))).toFind(3)
+    expect(screen.find(byRole(Role.Separator))).toFindOne()
+    expect(screen.find(byLabel("Share"))).toBeDisabled()
+    expect(screen.find(byLabel("Rename"))).toBeFocused()
+    // At the pointer: its corner where the click was.
+    let b = screen.find(byLabel("report.txt")).first()?.bounds ?? fail("no button")
+    let menu = screen.find(byRole(Role.Menu)).first()?.bounds ?? fail("no menu")
+    assert(menu.x == b.x + b.w / 2 and menu.y == b.y + b.h / 2)
+    screen.find(byLabel("Delete")).click()
+    assert(log.value == "delete;")
+    expect(screen.find(byRole(Role.MenuItem))).toFindNone()
+}
+
+test "a secondary click outside every context menu opens none and closes one open" {
+    let (screen, _, _) = files()
+    screen.contextClick(byLabel("report.txt"))
+    expect(screen.find(byRole(Role.MenuItem))).toFind(3)
+    screen.contextClick(byLabel("Before"))
+    expect(screen.find(byRole(Role.MenuItem))).toFindNone()
+}
+
+test "the Menu key and Shift+F10 open it under the focused element; Escape gives the focus back" {
+    let (screen, log, _) = files()
+    screen.find(byLabel("report.txt")).focus()
+    screen.press(Key.ContextMenu)
+    expect(screen.find(byLabel("Rename"))).toBeFocused()
+    let b = screen.find(byLabel("report.txt")).first()?.bounds ?? fail("no button")
+    let menu = screen.find(byRole(Role.Menu)).first()?.bounds ?? fail("no menu")
+    assert(menu.x == b.x and menu.y == b.y + b.h)
+    screen.press(Key.Escape)
+    expect(screen.find(byRole(Role.MenuItem))).toFindNone()
+    expect(screen.find(byLabel("report.txt"))).toBeFocused()
+    screen.pressKeys(Shift + Key.F10)
+    screen.press(Key.Down)
+    expect(screen.find(byLabel("Delete"))).toBeFocused()
+    screen.press(Key.Enter)
+    assert(log.value == "delete;")
+    expect(screen.find(byLabel("report.txt"))).toBeFocused()
+    // Outside a context menu the keys do nothing.
+    screen.find(byLabel("Before")).focus()
+    screen.press(Key.ContextMenu)
+    expect(screen.find(byRole(Role.MenuItem))).toFindNone()
+}
+
+test "a menu near the window's edge opens toward the inside" {
+    let screen = render(width = 300, height = 200) {
+        Column(modifier = Modifier.fill()) {
+            ContextMenu(menu = { MenuItem("Copy") {} }, modifier = Modifier.fill()) {
+                Text("area", modifier = Modifier.fill())
+            }
+        }
+    }
+    screen.dispatch(InputEvent.ContextMenu(290, 190))
+    let menu = screen.find(byRole(Role.Menu)).first()?.bounds ?? fail("no menu")
+    assert(menu.x + menu.w <= 290 and menu.y + menu.h <= 190)
+}
+
+test "a drop from another application reaches the element that takes it" {
+    let (screen, _, dropped) = files()
+    screen.dropOn(byLabel("Inbox"), Dropped(files = ["/tmp/a.txt", "/tmp/b.png"]))
+    assert(dropped.value == "/tmp/a.txt,/tmp/b.png|")
+    screen.dropOn(byLabel("Inbox"), Dropped(text = "hello"))
+    assert(dropped.value == "|hello")
+}
+
+test "a drop elsewhere is refused; a drag over a target outlines it until it leaves" {
+    let (screen, _, dropped) = files()
+    let inbox = screen.find(byLabel("Inbox")).first()?.bounds ?? fail("no inbox")
+    let x = inbox.x + inbox.w / 2
+    let y = inbox.y + inbox.h / 2
+    assert(screen.window.takesDropAt(x, y))
+    assert(not screen.window.takesDropAt(5, 5))
+    let before = screen.image()
+    screen.dispatch(InputEvent.DragOver(x, y))
+    assert(screen.image().differences(before) > 0)
+    screen.dispatch(InputEvent.DragLeave)
+    assert(screen.image().differences(before) == 0)
+    screen.dispatch(InputEvent.Drop(5, 5, Dropped(text = "lost")))
+    assert(dropped.value == "")
+}
+
+test "file dialogs answer through the window's dialogs, and a window without a shell has none" {
+    var chosen = "unset"
+    var saved: String? = "unset"
+    let screen = render(width = 300, height = 200) {
+        Column {
+            Button("Open") { chosen = chooseFile(filters = [FileFilter("Text", ["*.txt"])]) ?? "none" }
+            Button("Save") { saved = chooseSaveFile(name = "notes.txt") }
+        }
+    }
+    screen.find(byLabel("Open")).click()
+    assert(chosen == "none")
+    let dialogs = ScriptedFileDialogs([FileChoice.Chosen(["/home/a/notes.txt"]), FileChoice.Cancelled])
+    screen.window.fileDialogs = dialogs
+    screen.find(byLabel("Open")).click()
+    assert(chosen == "/home/a/notes.txt")
+    screen.find(byLabel("Save")).click()
+    assert(saved == null)
+    assert(dialogs.asked == ["open Open", "save Save notes.txt"])
+}

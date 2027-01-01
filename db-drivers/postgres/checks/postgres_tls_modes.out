@@ -1,0 +1,15 @@
+a server without TLS
+  '': failed; the server was told who connects: true
+  '?sslmode=prefer': failed; the server was told who connects: true
+  '?sslmode=require': refused, no TLS; the server was told who connects: false
+  '?sslmode=verify-ca': refused, no TLS; the server was told who connects: false
+  '?sslmode=verify-full': refused, no TLS; the server was told who connects: false
+  '?application_name=x&sslmode=verify-ca': refused, no TLS; the server was told who connects: false
+a server nobody vouches for
+  '': failed; the server was told who connects: false
+  '?sslmode=prefer': failed; the server was told who connects: false
+  '?sslmode=require': failed; the server was told who connects: false
+  '?sslmode=verify-ca': failed; the server was told who connects: false
+  '?sslmode=verify-full': failed; the server was told who connects: false
+  '?application_name=x&sslmode=verify-ca': failed; the server was told who connects: false
+data before TLS: the server sent data before TLS began; the server was told who connects: false

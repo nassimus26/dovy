@@ -5,11 +5,11 @@
 # with analyzers per language, BM25 and PostgreSQL's text-search functions.
 [package]
 name = "dovydb_search"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "Full-text search in Dovy-DB"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-dovydb = { path = "../core" }
+dovydb = { version = "0.5.7" }
 
-[dev-dependencies]
-dovydb_sql = { path = "../sql" }

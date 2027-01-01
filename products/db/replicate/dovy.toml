@@ -7,12 +7,14 @@
 # exactly once and in commit order.
 [package]
 name = "dovydb_replicate"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "Keep Dovy-DB in step with PostgreSQL, in both directions"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-dovydb = { path = "../core" }
-dovydb_sql = { path = "../sql" }
-postgres = { path = "../../../src/packages/drivers/postgres" }
-dovydb_server = { path = "../server" }
+dovydb = { version = "0.5.7" }
+dovydb_sql = { version = "0.5.7" }
+postgres = { version = "0.5.7" }
+dovydb_server = { version = "0.5.7" }
 

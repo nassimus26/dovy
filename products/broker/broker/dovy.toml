@@ -5,13 +5,13 @@
 # partitions stored in Dovy-DB.
 [package]
 name = "dovystream"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "Dovy-Broker, a message broker for Kafka's clients, inside your program or as a server"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-dovydb = { path = "../../db/core" }
+dovydb = { version = "0.5.7" }
 
 # The Kafka client of `src/packages/kafka` (librdkafka), which the broker's
 # tests talk to it with.
-[dev-dependencies]
-kafka = { path = "../../../src/packages/kafka" }

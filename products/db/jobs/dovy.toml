@@ -4,9 +4,11 @@
 # The name `dovydb_flow` had before (products/db/flow), for programs written then.
 [package]
 name = "dovydb_jobs"
-version = "0.2.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "The former name of dovydb_flow, for programs that import dovydb_jobs"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-dovydb = { path = "../core" }
-dovydb_flow = { path = "../flow" }
+dovydb = { version = "0.5.7" }
+dovydb_flow = { version = "0.5.7" }

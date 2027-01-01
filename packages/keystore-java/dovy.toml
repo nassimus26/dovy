@@ -1,0 +1,7 @@
+[package]
+name = "keystore_java"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "Java key stores (JKS, JCEKS, BKS) read through crypto.keystore"
+keywords = ["crypto", "keystore", "java", "jks"]
+license = "MIT OR Apache-2.0"

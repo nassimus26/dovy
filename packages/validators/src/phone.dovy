@@ -1,0 +1,218 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Phone numbers: the country codes of ITU-T E.164, and for the countries
+// below, the prefix dialled before a national number and how many digits
+// one has. That a number is in use is not known here.
+
+// `trunk` is dialled before a national number inside the country, and
+// dropped after the country code.
+value Numbering(code: Int, trunk: String, min: Int, max: Int)
+
+// The numbering of a region (ISO 3166-1, two letters).
+internal fun numbering(region: String): Numbering? = match region {
+    "US" -> Numbering(1, "1", 10, 10)
+    "CA" -> Numbering(1, "1", 10, 10)
+    "RU" -> Numbering(7, "8", 10, 10)
+    "KZ" -> Numbering(7, "8", 10, 10)
+    "EG" -> Numbering(20, "0", 8, 10)
+    "ZA" -> Numbering(27, "0", 9, 9)
+    "GR" -> Numbering(30, "", 10, 10)
+    "NL" -> Numbering(31, "0", 9, 9)
+    "BE" -> Numbering(32, "0", 8, 9)
+    "FR" -> Numbering(33, "0", 9, 9)
+    "ES" -> Numbering(34, "", 9, 9)
+    "HU" -> Numbering(36, "06", 8, 9)
+    "IT" -> Numbering(39, "", 6, 11)
+    "RO" -> Numbering(40, "0", 9, 9)
+    "CH" -> Numbering(41, "0", 9, 9)
+    "AT" -> Numbering(43, "0", 4, 13)
+    "GB" -> Numbering(44, "0", 7, 10)
+    "DK" -> Numbering(45, "", 8, 8)
+    "SE" -> Numbering(46, "0", 7, 10)
+    "NO" -> Numbering(47, "", 8, 8)
+    "PL" -> Numbering(48, "", 9, 9)
+    "DE" -> Numbering(49, "0", 4, 13)
+    "PE" -> Numbering(51, "0", 8, 9)
+    "MX" -> Numbering(52, "", 10, 10)
+    "AR" -> Numbering(54, "0", 10, 11)
+    "BR" -> Numbering(55, "0", 10, 11)
+    "CL" -> Numbering(56, "", 9, 9)
+    "CO" -> Numbering(57, "", 10, 10)
+    "MY" -> Numbering(60, "0", 8, 10)
+    "AU" -> Numbering(61, "0", 9, 9)
+    "ID" -> Numbering(62, "0", 7, 12)
+    "PH" -> Numbering(63, "0", 8, 10)
+    "NZ" -> Numbering(64, "0", 8, 10)
+    "SG" -> Numbering(65, "", 8, 8)
+    "TH" -> Numbering(66, "0", 8, 9)
+    "JP" -> Numbering(81, "0", 9, 10)
+    "KR" -> Numbering(82, "0", 8, 10)
+    "VN" -> Numbering(84, "0", 9, 10)
+    "CN" -> Numbering(86, "0", 10, 11)
+    "TR" -> Numbering(90, "0", 10, 10)
+    "IN" -> Numbering(91, "0", 10, 10)
+    "PK" -> Numbering(92, "0", 9, 10)
+    "MA" -> Numbering(212, "0", 9, 9)
+    "DZ" -> Numbering(213, "0", 8, 9)
+    "TN" -> Numbering(216, "", 8, 8)
+    "NG" -> Numbering(234, "0", 8, 10)
+    "KE" -> Numbering(254, "0", 7, 10)
+    "PT" -> Numbering(351, "", 9, 9)
+    "LU" -> Numbering(352, "", 4, 11)
+    "IE" -> Numbering(353, "0", 7, 10)
+    "IS" -> Numbering(354, "", 7, 9)
+    "MT" -> Numbering(356, "", 8, 8)
+    "CY" -> Numbering(357, "", 8, 8)
+    "FI" -> Numbering(358, "0", 5, 12)
+    "BG" -> Numbering(359, "0", 7, 9)
+    "LT" -> Numbering(370, "0", 8, 8)
+    "LV" -> Numbering(371, "", 8, 8)
+    "EE" -> Numbering(372, "", 7, 8)
+    "UA" -> Numbering(380, "0", 9, 9)
+    "HR" -> Numbering(385, "0", 8, 9)
+    "SI" -> Numbering(386, "0", 8, 8)
+    "CZ" -> Numbering(420, "", 9, 9)
+    "SK" -> Numbering(421, "0", 9, 9)
+    "HK" -> Numbering(852, "", 8, 8)
+    "BD" -> Numbering(880, "0", 8, 10)
+    "TW" -> Numbering(886, "0", 8, 9)
+    "SA" -> Numbering(966, "0", 8, 9)
+    "AE" -> Numbering(971, "0", 8, 9)
+    "IL" -> Numbering(972, "0", 8, 9)
+    else -> null
+}
+
+// A region whose numbers follow the country code `code`, or "".
+internal fun regionOf(code: Int): String = match code {
+    1    -> "US"
+    7    -> "RU"
+    20   -> "EG"
+    27   -> "ZA"
+    30   -> "GR"
+    31   -> "NL"
+    32   -> "BE"
+    33   -> "FR"
+    34   -> "ES"
+    36   -> "HU"
+    39   -> "IT"
+    40   -> "RO"
+    41   -> "CH"
+    43   -> "AT"
+    44   -> "GB"
+    45   -> "DK"
+    46   -> "SE"
+    47   -> "NO"
+    48   -> "PL"
+    49   -> "DE"
+    51   -> "PE"
+    52   -> "MX"
+    54   -> "AR"
+    55   -> "BR"
+    56   -> "CL"
+    57   -> "CO"
+    60   -> "MY"
+    61   -> "AU"
+    62   -> "ID"
+    63   -> "PH"
+    64   -> "NZ"
+    65   -> "SG"
+    66   -> "TH"
+    81   -> "JP"
+    82   -> "KR"
+    84   -> "VN"
+    86   -> "CN"
+    90   -> "TR"
+    91   -> "IN"
+    92   -> "PK"
+    212  -> "MA"
+    213  -> "DZ"
+    216  -> "TN"
+    234  -> "NG"
+    254  -> "KE"
+    351  -> "PT"
+    352  -> "LU"
+    353  -> "IE"
+    354  -> "IS"
+    356  -> "MT"
+    357  -> "CY"
+    358  -> "FI"
+    359  -> "BG"
+    370  -> "LT"
+    371  -> "LV"
+    372  -> "EE"
+    380  -> "UA"
+    385  -> "HR"
+    386  -> "SI"
+    420  -> "CZ"
+    421  -> "SK"
+    852  -> "HK"
+    880  -> "BD"
+    886  -> "TW"
+    966  -> "SA"
+    971  -> "AE"
+    972  -> "IL"
+    else -> ""
+}
+
+internal fun hasPhones(region: String): Bool = numbering(region) != null
+
+// Whether `n`, of `count` digits, is a country code: one starts no other.
+internal fun isCountryCode(n: Int, count: Int): Bool {
+    return match count {
+        1    -> n == 1 or n == 7
+        2    -> n == 20 or n == 27 or (
+            n >= 30 and n <= 34
+        ) or n == 36 or n == 39 or n == 40 or n == 41
+            or (n >= 43 and n <= 49) or (n >= 51 and n <= 58) or (n >= 60 and n <= 66)
+            or n == 81 or n == 82 or n == 84 or n == 86 or (n >= 90 and n <= 95) or n == 98
+        else -> (n >= 211 and n <= 213) or n == 216 or n == 218 or (
+            n >= 220 and n <= 269 and n != 259
+        )
+            or n == 290 or n == 291 or (n >= 297 and n <= 299) or (n >= 350 and n <= 359)
+            or (n >= 370 and n <= 383) or (n >= 385 and n <= 387) or n == 389
+            or n == 420 or n == 421 or n == 423 or (
+                n >= 500 and n <= 509
+            ) or (n >= 590 and n <= 599)
+            or n == 670 or (
+                n >= 672 and n <= 683
+            ) or (n >= 685 and n <= 692) or n == 800 or n == 808
+            or n == 850 or n == 852 or n == 853 or n == 855 or n == 856 or n == 870 or n == 878
+            or (n >= 880 and n <= 883) or n == 886 or n == 888 or (n >= 960 and n <= 968)
+            or (n >= 970 and n <= 977) or n == 979 or (n >= 992 and n <= 996) or n == 998
+    }
+}
+
+// Whether `s` is a phone number: `+`, a country code and the number; or,
+// with a `region`, as it is dialled there. Spaces, hyphens, dots and
+// parentheses may separate its digits.
+pub fun isPhone(s: String, region: String = ""): Bool {
+    let plus = s.startsWith("+")
+    let d = digitsOf(s, if plus { 1 } else { 0 }, s.byteCount, loose = true)
+    if d.count == 0 or d.count > 15 {
+        return false
+    }
+    if plus {
+        for k in 1..3 {
+            if d.count > k and isCountryCode(d.head(k), k) {
+                let of = numbering(regionOf(d.head(k)))
+                return if of != null { sized(d, k, of) } else { d.count >= 7 }
+            }
+        }
+        return false
+    }
+    let of = numbering(region) ?? return false
+    let trunk = of.trunk.byteCount
+    if trunk > 0 and d.count > trunk and d.head(trunk) == modulo(of.trunk, 0, trunk, 100) {
+        return sized(d, trunk, of)
+    }
+    // North America's 1 may be left out; the others' prefix may not.
+    return (trunk == 0 or of.code == 1) and sized(d, 0, of)
+}
+
+// Whether `d` holds a national number from `from` on.
+internal fun sized(d: Digits, from: Int, of: Numbering): Bool {
+    let n = d.count - from
+    // An area code of North America starts with 2 to 9.
+    return n >= of.min and n <= of.max and (of.code != 1 or d.at(from) >= 2)
+}

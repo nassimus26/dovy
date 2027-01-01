@@ -5,8 +5,10 @@
 # then.
 [package]
 name = "dovycache_jobs"
-version = "0.2.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "The former name of dovycache_flow, for programs that import dovycache_jobs"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-dovycache_flow = { path = "../flow" }
+dovycache_flow = { version = "0.5.7" }

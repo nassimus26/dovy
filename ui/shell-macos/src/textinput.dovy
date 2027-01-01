@@ -1,0 +1,391 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Text input through the system's input methods (NSTextInputClient): the
+// methods that compose (Chinese, Japanese, Korean), dead keys, the accent
+// menu of a held key, dictation, the character palette, and the person's
+// own key bindings.
+//
+// A key in a text field goes to `interpretKeyEvents:`, which answers with
+// text (`insertText:replacementRange:`), a composition
+// (`setMarkedText:selectedRange:replacementRange:`) or an editing command
+// (`doCommandBySelector:`). The system sees the field as a document of
+// UTF-16 units with the composition at the caret (`ui.TextModel`), and
+// places its candidates by `firstRectForCharacterRange:actualRange:`.
+
+import ui.{InputEvent, Key, KeyMods, Handle, Shortcut, TextModel, NoMods, utf16Count}
+import uimetal.{Id, Quad}
+
+internal fun addTextMethods(k: Native, view: Id) {
+    k.add(view, "insertText:replacementRange:", impInsert(insertText), "v@:@$RANGE")
+    k.add(view, "insertText:", impV1(insertPlain), "v@:@")
+    k.add(view, "setMarkedText:selectedRange:replacementRange:", impMark(setMarked), "v@:@$RANGE$RANGE")
+    k.add(view, "unmarkText", impV(unmark), "v@:")
+    k.add(view, "hasMarkedText", impB(hasMarked), "B@:")
+    k.add(view, "markedRange", impRange(markedRange), "$RANGE@:")
+    k.add(view, "selectedRange", impRange(selectedRange), "$RANGE@:")
+    k.add(view, "validAttributesForMarkedText", impO(noAttributes), "@@:")
+    k.add(view, "attributedSubstringForProposedRange:actualRange:", impSub(substring), "@@:$RANGE^$RANGE")
+    k.add(view, "firstRectForCharacterRange:actualRange:", impFirst(firstRect), "$RECT@:$RANGE^$RANGE")
+    k.add(view, "characterIndexForPoint:", impAtU(indexAt), "Q@:{CGPoint=dd}")
+    k.add(view, "doCommandBySelector:", impV1(doCommand), "v@::")
+    k.conform(view, "NSTextInputClient")
+}
+
+// The text of an `NSString` or an `NSAttributedString`.
+internal fun plainText(k: Native, s: Id): String =
+    k.rt.text(if k.isKind(s, "NSAttributedString") then k.rt.send(s, "string") else s)
+
+internal fun insertText(me: Id, cmd: Id, text: Id, at: u64, count: u64) {
+    let w = windowOf(me) ?? return
+    let t = typed(plainText(w.k, text))
+    if at != NOT_FOUND {
+        w.replaceText(Int(at), Int(at + count), t)
+    } else {
+        w.commitText(t)
+    }
+}
+
+internal fun insertPlain(me: Id, cmd: Id, text: Id) {
+    insertText(me, cmd, text, NOT_FOUND, 0)
+}
+
+internal fun setMarked(me: Id, cmd: Id, text: Id, from: u64, count: u64, at: u64, length: u64) {
+    let w = windowOf(me) ?? return
+    // The text the composition replaces, when the method names some.
+    if at != NOT_FOUND and w.marked == "" {
+        w.selectUnits(Int(at), Int(at + length))
+    }
+    let first = if from == NOT_FOUND then 0 else Int(from)
+    w.mark(plainText(w.k, text), first, first + Int(count))
+}
+
+internal fun unmark(me: Id, cmd: Id) {
+    let w = windowOf(me) ?? return
+    w.commitText(w.marked)
+}
+
+internal fun hasMarked(me: Id, cmd: Id): u8 {
+    let w = windowOf(me) ?? return 0
+    return if w.marked != "" then 1 else 0
+}
+
+internal fun markedRange(me: Id, cmd: Id): Range {
+    let w = windowOf(me) ?? return Range(NOT_FOUND, 0)
+    let (a, b) = w.model().markedRange ?? return Range(NOT_FOUND, 0)
+    return Range(u64(a), u64(b - a))
+}
+
+internal fun selectedRange(me: Id, cmd: Id): Range {
+    let w = windowOf(me) ?? return Range(NOT_FOUND, 0)
+    if w.field() == null {
+        return Range(NOT_FOUND, 0)
+    }
+    let (a, b) = w.model().selection
+    return Range(u64(a), u64(b - a))
+}
+
+internal fun noAttributes(me: Id, cmd: Id): Id {
+    let w = current.get() ?? return null
+    return w.k.array()
+}
+
+// Writes the range answered for, cut to the document.
+internal fun answerRange(to: Id, a: Int, b: Int) {
+    let p = to ?? return
+    unsafe {
+        p.cast<u64>().write(u64(a))
+        p.cast<u8>().offset(8).cast<u64>().write(u64(b - a))
+    }
+}
+
+internal fun substring(me: Id, cmd: Id, at: u64, count: u64, actual: Id): Id {
+    let w = windowOf(me) ?? return null
+    let m = w.model()
+    if w.field() == null or at == NOT_FOUND or Int(at) > m.length {
+        return null
+    }
+    let a = Int(at)
+    let b = min(a + Int(min(count, u64(m.length))), m.length)
+    answerRange(actual, a, b)
+    let s = w.rt.send1(w.rt.send(w.rt.cls("NSAttributedString"), "alloc"), "initWithString:", w.rt.string(m.textIn(a, b)))
+    return w.rt.send(s, "autorelease")
+}
+
+// Where the characters are drawn, on the screen: the candidates' place.
+internal fun firstRect(me: Id, cmd: Id, at: u64, count: u64, actual: Id): Quad {
+    let w = windowOf(me) ?? return Quad(0, 0, 0, 0)
+    let f = w.field() ?? return Quad(0, 0, 0, 0)
+    let m = w.model()
+    let a = if at == NOT_FOUND then m.selection.0 else min(Int(at), m.length)
+    let b = min(a + Int(min(count, u64(m.length))), m.length)
+    answerRange(actual, a, b)
+    let s = f.caretRect(m.fieldIndex(a)) ?? return Quad(0, 0, 0, 0)
+    let e = f.caretRect(m.fieldIndex(b)) ?? s
+    // The range's first line: to its end when on the same line.
+    let width = if e.y == s.y and e.x > s.x then e.x - s.x else s.w
+    return w.onScreen(s.x, s.y, width, s.h)
+}
+
+internal fun indexAt(me: Id, cmd: Id, x: f64, y: f64): u64 {
+    let w = windowOf(me) ?? return NOT_FOUND
+    let f = w.field() ?? return NOT_FOUND
+    let (px, py) = w.fromScreen(x, y)
+    let b = f.bounds
+    if px < b.x or py < b.y or px >= b.x + b.w or py >= b.y + b.h {
+        return NOT_FOUND
+    }
+    return u64(w.offsetNear(px, py))
+}
+
+// An editing command of the system's key bindings, as the key the core
+// edits with.
+internal fun doCommand(me: Id, cmd: Id, sel: Id) {
+    let w = windowOf(me) ?? return
+    w.command(w.k.selName(sel))
+}
+
+// The key and modifiers that do what `name` asks, or null.
+internal fun commandKey(name: String): (Key, KeyMods)? {
+    let extends = name.endsWith("AndModifySelection:")
+    let plain = if extends then "${name.dropLast(19)}:" else name
+    let k = match plain {
+        "moveLeft:"                      -> (Key.Left, NoMods)
+        "moveBackward:"                  -> (Key.Left, NoMods)
+        "moveRight:"                     -> (Key.Right, NoMods)
+        "moveForward:"                   -> (Key.Right, NoMods)
+        "moveUp:"                        -> (Key.Up, NoMods)
+        "moveDown:"                      -> (Key.Down, NoMods)
+        "moveWordLeft:"                  -> (Key.Left, KeyMods(alt = true))
+        "moveWordBackward:"              -> (Key.Left, KeyMods(alt = true))
+        "moveWordRight:"                 -> (Key.Right, KeyMods(alt = true))
+        "moveWordForward:"               -> (Key.Right, KeyMods(alt = true))
+        "moveToLeftEndOfLine:"           -> (Key.Home, NoMods)
+        "moveToBeginningOfLine:"         -> (Key.Home, NoMods)
+        "moveToBeginningOfParagraph:"    -> (Key.Home, NoMods)
+        "moveToRightEndOfLine:"          -> (Key.End, NoMods)
+        "moveToEndOfLine:"               -> (Key.End, NoMods)
+        "moveToEndOfParagraph:"          -> (Key.End, NoMods)
+        "moveToBeginningOfDocument:"     -> (Key.Home, KeyMods(primary = true))
+        "moveToEndOfDocument:"           -> (Key.End, KeyMods(primary = true))
+        "scrollToBeginningOfDocument:"   -> (Key.Home, NoMods)
+        "scrollToEndOfDocument:"         -> (Key.End, NoMods)
+        "scrollPageUp:"                  -> (Key.PageUp, NoMods)
+        "pageUp:"                        -> (Key.PageUp, NoMods)
+        "scrollPageDown:"                -> (Key.PageDown, NoMods)
+        "pageDown:"                      -> (Key.PageDown, NoMods)
+        "deleteBackward:"                -> (Key.Backspace, NoMods)
+        "deleteBackwardByDecomposingPreviousCharacter:" -> (Key.Backspace, NoMods)
+        "deleteForward:"                 -> (Key.Delete, NoMods)
+        "deleteWordBackward:"            -> (Key.Backspace, KeyMods(alt = true))
+        "deleteWordForward:"             -> (Key.Delete, KeyMods(alt = true))
+        "insertNewline:"                 -> (Key.Enter, NoMods)
+        "insertLineBreak:"               -> (Key.Enter, NoMods)
+        "insertNewlineIgnoringFieldEditor:" -> (Key.Enter, NoMods)
+        "insertTab:"                     -> (Key.Tab, NoMods)
+        "insertBacktab:"                 -> (Key.Tab, KeyMods(shift = true))
+        "cancelOperation:"               -> (Key.Escape, NoMods)
+        else                             -> return null
+    }
+    let (key, m) = k
+    return if extends then (key, KeyMods(primary = m.primary, shift = true, alt = m.alt)) else (key, m)
+}
+
+extend AppWindow {
+    // The focused field, when it takes text.
+    internal fun field(): Handle? {
+        let f = ui.focusedElement ?? return null
+        return if f.editable then f else null
+    }
+
+    // The focused field as the input method sees it. A secure field's text
+    // is not given.
+    internal fun model(): TextModel {
+        let f = self.field() ?? return TextModel()
+        let s = f.selection
+        return TextModel(f.text ?? "", s?.start ?? 0, s?.end ?? 0, marked, markedFrom, markedTo)
+    }
+
+    internal fun key(ev: Id) {
+        let code = rt.getU(ev, "keyCode") & 0xffff
+        let mods = modsOf(rt.getU(ev, "modifierFlags"))
+        let f = self.field()
+        if f != null and f.text != null {
+            // Option and a letter types a character (`@` on many
+            // keyboards), unless a command has it.
+            if marked == "" and mods.alt and not mods.primary {
+                let letter = letterKey(rt.text(rt.send(ev, "charactersIgnoringModifiers")))
+                if letter != null and self.commandOn(Shortcut(letter, mods)) {
+                    let _ = ui.pressKey(letter, mods)
+                    return
+                }
+            }
+            keyCode = code
+            keyMods = mods
+            let _ = rt.send1(view, "interpretKeyEvents:", k.arrayOf([ev]))
+            keyCode = NO_KEY
+            return
+        }
+        // With Command, the window was asked already (`keyEquivalent`).
+        if mods.primary {
+            return
+        }
+        let plain = rt.text(rt.send(ev, "charactersIgnoringModifiers"))
+        let named = keyOf(code) ?? (if mods.alt and f == null then letterKey(plain) else null)
+        if named != null {
+            ui.send(InputEvent.KeyDown(named, mods))
+            return
+        }
+        // A secure field: what the key types, past every input method.
+        let text = typed(rt.text(rt.send(ev, "characters")))
+        if text != "" {
+            ui.send(InputEvent.TextInput(text))
+        }
+    }
+
+    internal fun commandOn(s: Shortcut): Bool {
+        for c in ui.availableCommands() {
+            if c.keys.contains(s) {
+                return true
+            }
+        }
+        return false
+    }
+
+    internal fun command(name: String) {
+        let known = commandKey(name)
+        if known != null {
+            let (key, m) = known
+            // Shift and Enter reach a command bound to them.
+            let mods = if key == Key.Enter then keyMods else m
+            ui.send(InputEvent.KeyDown(key, mods))
+            return
+        }
+        if name == "deleteToBeginningOfLine:" or name == "deleteToBeginningOfParagraph:" {
+            ui.send(InputEvent.KeyDown(Key.Home, KeyMods(shift = true)))
+            self.deleteSelection()
+            return
+        }
+        if name == "deleteToEndOfLine:" or name == "deleteToEndOfParagraph:" {
+            ui.send(InputEvent.KeyDown(Key.End, KeyMods(shift = true)))
+            self.deleteSelection()
+            return
+        }
+        if name == "selectAll:" {
+            ui.send(InputEvent.KeyDown(Key.A, KeyMods(primary = true)))
+            return
+        }
+        // A key no binding names, such as F5: as it is.
+        let named = if keyCode == NO_KEY then null else keyOf(keyCode)
+        if named != null and not keyMods.primary {
+            ui.send(InputEvent.KeyDown(named, keyMods))
+        }
+    }
+
+    internal fun deleteSelection() {
+        let s = self.field()?.selection
+        if s != null and s.start != s.end {
+            ui.send(InputEvent.KeyDown(Key.Backspace, NoMods))
+        }
+    }
+
+    // Text from the input method: it takes the place of the composition,
+    // or of the selection.
+    internal fun commitText(text: String) {
+        let composed = marked != ""
+        marked = ""
+        markedFrom = 0
+        markedTo = 0
+        if text == "" {
+            if composed {
+                ui.send(InputEvent.Compose(""))
+            }
+            return
+        }
+        ui.send(InputEvent.TextInput(text))
+        self.textMoved()
+    }
+
+    // Replaces UTF-16 units `a` to `b` of the document, as the accent menu
+    // of a held key and dictation do.
+    internal fun replaceText(a: Int, b: Int, text: String) {
+        let f = self.field() ?? return
+        let m = self.model()
+        let range = m.markedRange
+        if range != null and a == range.0 and b == range.1 {
+            self.commitText(text)
+            return
+        }
+        self.selectUnits(a, b)
+        self.commitText(text)
+        if text == "" and a != b {
+            self.deleteSelection()
+        }
+    }
+
+    internal fun selectUnits(a: Int, b: Int) {
+        let f = self.field() ?? return
+        let m = self.model()
+        f.selectText(m.fieldIndex(a), m.fieldIndex(b))
+    }
+
+    // The composition, its own selection from `from` to `to` UTF-16 units;
+    // empty ends it without text.
+    internal fun mark(text: String, from: Int, to: Int) {
+        let f = self.field() ?? return
+        if marked == "" and text != "" {
+            // It replaces the selection.
+            self.deleteSelection()
+        }
+        marked = text
+        let n = utf16Count(text)
+        markedFrom = clamp(from, 0, n)
+        markedTo = clamp(to, 0, n)
+        markedField = f.key
+        ui.send(InputEvent.Compose(text))
+        self.textMoved()
+    }
+
+    // The caret moved: the input method asks again where it is.
+    internal fun textMoved() {
+        let _ = rt.send(rt.send(view, "inputContext"), "invalidateCharacterCoordinates")
+    }
+
+    // Each pump: a composition ends with its field's focus.
+    internal fun syncText() {
+        if marked == "" or self.field()?.key == markedField {
+            return
+        }
+        marked = ""
+        markedFrom = 0
+        markedTo = 0
+        let _ = rt.send(rt.send(view, "inputContext"), "discardMarkedText")
+        let left = ui.elementByKey(markedField)
+        if left != null and left.editable {
+            // The composing text is the field's own: taken away there.
+            let now = ui.focusedElement
+            left.focus()
+            ui.send(InputEvent.Compose(""))
+            now?.focus()
+        }
+    }
+
+    // The document's offset nearest to (x, y) dp.
+    internal fun offsetNear(x: f32, y: f32): Int {
+        let f = self.field() ?? return 0
+        let m = self.model()
+        var best = 0
+        var bestD: f32 = 1e30
+        for u in 0..m.length {
+            let c = f.caretRect(m.fieldIndex(u)) ?? continue
+            let dx = c.x - x
+            let dy = (c.y + c.h / 2) - y
+            let d = dx * dx + dy * dy * 4
+            if d < bestD {
+                bestD = d
+                best = u
+            }
+        }
+        return best
+    }
+}

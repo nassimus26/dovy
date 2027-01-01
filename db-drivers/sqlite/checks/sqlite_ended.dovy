@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Transactions that SQLite ends or keeps open against the program (24.6):
+// `insert or rollback` ends one, and the method writes nothing more; a
+// commit refused by a deferred foreign key is rolled back, so the next
+// transaction begins and its writes are kept; a nested method that fails
+// or is cancelled is rolled back alone. What is there is read by a second
+// connection, which sees only what was committed.
+
+import fs
+import os
+import sql
+import sqlite
+
+class Service(db: sql.Database) {
+    fun add(n: Int): Result<Unit> {
+        db.execute("insert into t values (?)", [sql.toValue(n)])?
+        return Ok(())
+    }
+
+    @Transactional
+    pub fun plain(n: Int): Result<Unit> = add(n)
+
+    @Transactional
+    pub fun dropsTheError(): Result<Unit> {
+        add(1)?
+        print("  the error: ${db.execute("insert or rollback into t values (1)")}")
+        print("  then: ${add(2)}")
+        return Ok(())
+    }
+
+    @Transactional
+    pub fun orphan(): Result<Unit> {
+        add(3)?
+        db.execute("insert into child values (99)")?
+        return Ok(())
+    }
+
+    @Transactional(propagation = Propagation.Nested)
+    pub fun part(n: Int, how: String): Result<Unit> {
+        add(n)?
+        if how == "failure" {
+            fail("a bug")
+        }
+        if how == "wait" {
+            sleep(1min)
+        }
+        db.execute("insert or rollback into t values ($n)")?
+        return Ok(())
+    }
+
+    @Transactional
+    pub fun around(how: String): Result<Unit> {
+        add(1)?
+        let r = timeout(50ms) { catchFailure { part(2, how) } }
+        if how == "error" {
+            print("  part: $r")
+        }
+        return add(3)
+    }
+}
+
+fun shows(what: String, r: Result<Unit>, db: sql.Database, other: sql.Database): Result<Unit> {
+    let rows = (other.query("select x from t order by x")?).rows.map { it[0].show() }
+    print("$what: $r, rows $rows, open: ${db.inTransaction}")
+    db.execute("delete from t")?
+    return Ok(())
+}
+
+// Both connections close when it ends: Windows removes no open file.
+fun checks(dir: String): Result<Unit> {
+    let db = sqlite.open("$dir/a.db")?
+    let other = sqlite.open("$dir/a.db")?
+    db.execute("pragma foreign_keys = on")?
+    db.execute("create table t (x integer primary key)")?
+    db.execute("create table child (x integer references t (x) deferrable initially deferred)")?
+    let s = Service(db)
+    shows("dropsTheError", s.dropsTheError(), db, other)?
+    shows("orphan", s.orphan(), db, other)?
+    shows("the next one", s.plain(4), db, other)?
+    db.execute("insert into t values (5)")?
+    shows("a write alone", Ok(()), db, other)?
+    for how in ["failure", "wait", "error"] {
+        shows("around $how", s.around(how), db, other)?
+    }
+    shows("the next one", s.plain(6), db, other)?
+    return Ok(())
+}
+
+fun main(): Result<Unit> {
+    let dir = fs.join(os.tempDir(), "dovy-sqlite-ended-${__wallNanos()}")
+    _ = fs.removeAll(dir)
+    fs.createDir(dir)?
+    checks(dir)?
+    fs.removeAll(dir)?
+    return Ok(())
+}

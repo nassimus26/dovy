@@ -1,0 +1,263 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Time series in a SQL database (chapter 24): what is measured again and
+// again, a temperature or a count of orders, kept beside the program's rows
+// and read by ranges and buckets of time.
+//
+//     let metrics = timeseries.TimeSeries(db, "metrics")
+//     metrics.append("cpu", Instant.now(), 0.42)?
+//     let day = metrics.aggregate("cpu", from, until, 1h, timeseries.Aggregate.Avg)?
+//     metrics.dropBefore(Instant.now() - 90.days)?
+//
+// A series has one value for an instant: another one replaces it. Times go
+// `from` an instant, included, `until` another, left out.
+
+import sql
+import sql.{Database, SqlValue}
+import time.{Instant}
+
+// How the points of a bucket become one.
+pub enum Aggregate {
+    Avg
+    Min
+    Max
+    Sum
+    Count
+    First
+    Last
+}
+
+pub value Sample(pub at: Instant, pub value: f64)
+
+// A length a column is made for, in characters.
+type Width = Int where it in 1..1024
+
+const MAX_NAME: Width = 255
+
+// How many points one statement writes.
+const PAGE: Int = 500
+
+// A name, a time or a value that cannot be kept.
+pub value SeriesError(pub detail: String) : Error {
+    pub get message: String = detail
+}
+
+// Make the table if it is missing. Call it once, outside a transaction.
+pub fun prepare(db: Database): Result<Unit> {
+    // Names are compared byte by byte in every database (as in `kv`).
+    let longest = MAX_NAME
+    let (name, real) = match db.dialect() {
+        "postgres" -> ("varchar($MAX_NAME) collate \"C\"", "double precision")
+        "mysql"    -> ("varbinary(${longest * 4})", "double")
+        else       -> ("varchar($MAX_NAME)", "real")
+    }
+    db.execute("create table if not exists dovy_points (space $name not null, series $name not null, at bigint not null, amount $real not null, primary key (space, series, at))")?
+    return Ok(Unit)
+}
+
+// The series of one `space` of `db`.
+pub class TimeSeries(let db: Database, let space: String) {
+    pub fun append(series: String, at: Instant, value: f64): Result<Unit> = appendAll(series, [Sample(at, value)])
+
+    // Many points, in any order, in one transaction. Of two for the same
+    // instant the later in the list stays.
+    pub fun appendAll(series: String, samples: List<Sample>): Result<Unit> {
+        for name in [space, series] {
+            if name == "" or name.charCount() > MAX_NAME {
+                return Err(SeriesError("a name has 1 to $MAX_NAME characters, and `$name` has ${name.charCount()}"))
+            }
+        }
+        // One statement may not write a row twice.
+        var byTime = Map<Int, f64>()
+        for s in samples {
+            if s.at.nanos < 0 {
+                return Err(SeriesError("a point is in 1970 or later, not at ${s.at}"))
+            }
+            if not (s.value - s.value == 0.0) {
+                return Err(SeriesError("a point's value is a finite number, not ${s.value}"))
+            }
+            byTime[s.at.nanos] = s.value
+        }
+        let times = byTime.keys.sorted()
+        return db.transaction {
+            for some in times.chunked(PAGE) {
+                write(series, some.map { t -> (t, byTime[t] ?? 0.0) })?
+            }
+            Ok(Unit)
+        }
+    }
+
+    fun write(series: String, points: List<(Int, f64)>): Result<Unit> {
+        let insert = "insert into dovy_points (amount, space, series, at) values "
+        if db.dialect() == "memory" {
+            for (at, v) in points {
+                let row = [SqlValue.Real(v), SqlValue.Text(space), SqlValue.Text(series), SqlValue.Integer(at)]
+                let done = db.execute("update dovy_points set amount = ? where space = ? and series = ? and at = ?", row)?
+                if done.rows == 0 {
+                    _ = db.execute("$insert(?, ?, ?, ?)", row)?
+                }
+            }
+            return Ok(Unit)
+        }
+        var params = List<SqlValue>()
+        for (at, v) in points {
+            params.add(SqlValue.Real(v))
+            params.add(SqlValue.Text(space))
+            params.add(SqlValue.Text(series))
+            params.add(SqlValue.Integer(at))
+        }
+        let rows = points.map({ "(?, ?, ?, ?)" }).join(", ")
+        let again = if db.dialect() == "mysql" { "on duplicate key update amount = values(amount)" } else { "on conflict (space, series, at) do update set amount = excluded.amount" }
+        db.execute("$insert$rows $again", params)?
+        return Ok(Unit)
+    }
+
+    // The points of a series, oldest first: at most `limit`.
+    pub fun range(series: String, from: Instant, until: Instant, limit: Int? = null): Result<List<Sample>> {
+        var params = bounds(series, from, until)
+        var most = ""
+        if limit != null {
+            most = " limit ?"
+            params.add(SqlValue.Integer(limit))
+        }
+        return samples("select at, amount from dovy_points where space = ? and series = ? and at >= ? and at < ? order by at$most", params)
+    }
+
+    // The newest point, or null.
+    pub fun latest(series: String): Result<Sample?> {
+        let one = samples("select at, amount from dovy_points where space = ? and series = ? order by at desc limit 1", [SqlValue.Text(space), SqlValue.Text(series)])?
+        return Ok(if one.isEmpty { null } else { one[0] })
+    }
+
+    // The names of the series, in order. A row has the one column asked for,
+    // which is checked as it is read.
+    @Suppress("unproved-condition")
+    pub fun series(): Result<List<String>> {
+        let shown = if db.dialect() == "mysql" { "convert(series using utf8mb4)" } else { "series" }
+        let rows = db.query("select $shown from dovy_points where space = ? group by series order by series", [SqlValue.Text(space)])?
+        return Ok(rows.rows.map { textIn(it[0]) })
+    }
+
+    // One value for each bucket of `every` that has points, at the bucket's
+    // start. Buckets are counted from 1970 in UTC, so a day's starts at
+    // midnight UTC.
+    pub fun aggregate(series: String, from: Instant, until: Instant, every: Duration, by: Aggregate): Result<List<Sample>> {
+        let span = every.nanos
+        if span < 1 {
+            return Err(SeriesError("a bucket is longer than nothing"))
+        }
+        // These two take no query inside `from`.
+        if db.dialect() == "memory" or db.dialect() == "dovydb" {
+            return Ok(folded(range(series, from, until)?, span, by))
+        }
+        let source = "from dovy_points where space = ? and series = ? and at >= ? and at < ?"
+        let params = bounds(series, from, until)
+        let fold = match by {
+            Aggregate.Avg   -> "avg(amount)"
+            Aggregate.Min   -> "min(amount)"
+            Aggregate.Max   -> "max(amount)"
+            Aggregate.Sum   -> "sum(amount)"
+            Aggregate.Count -> "count(*)"
+            Aggregate.First -> "min(at)"
+            Aggregate.Last  -> "max(at)"
+        }
+        let buckets = "select bucket, $fold as result from (select at - at % $span as bucket, at, amount $source) as points group by bucket"
+        if by == Aggregate.First or by == Aggregate.Last {
+            let all = [SqlValue.Text(space), SqlValue.Text(series)]
+            return samples("select b.bucket, p.amount from ($buckets) as b join dovy_points p on p.at = b.result where p.space = ? and p.series = ? order by b.bucket", both(params, all))
+        }
+        return samples("$buckets order by bucket", params)
+    }
+
+    // Write the buckets of `source` as points of `target`: how many. Doing
+    // it again for the same times writes the same points.
+    pub fun downsample(source: String, target: String, from: Instant, until: Instant, every: Duration, by: Aggregate): Result<Int> {
+        let points = aggregate(source, from, until, every, by)?
+        appendAll(target, points)?
+        return Ok(points.count)
+    }
+
+    // Remove the points before `at`, of one series or of all: how many.
+    pub fun dropBefore(at: Instant, series: String = ""): Result<Int> {
+        var chosen = "space = ? and at < ?"
+        var params = [SqlValue.Text(space), SqlValue.Integer(at.nanos)]
+        if series != "" {
+            chosen = "$chosen and series = ?"
+            params.add(SqlValue.Text(series))
+        }
+        return Ok((db.execute("delete from dovy_points where $chosen", params)?).rows)
+    }
+
+    fun bounds(series: String, from: Instant, until: Instant): List<SqlValue> =
+        [SqlValue.Text(space), SqlValue.Text(series), SqlValue.Integer(from.nanos), SqlValue.Integer(until.nanos)]
+
+    // A row has the two columns of `text`, which is checked as it is read.
+    @Suppress("unproved-condition")
+    fun samples(text: String, params: List<SqlValue>): Result<List<Sample>> =
+        Ok((db.query(text, params)?).rows.map { Sample(Instant(wholeIn(it[0])), realIn(it[1])) })
+}
+
+// The buckets of `points`, which are in order. A time near the ends of `Int`
+// is checked, and fails.
+@Suppress("unproved-condition")
+fun folded(points: List<Sample>, span: Int, by: Aggregate): List<Sample> {
+    var out = List<Sample>()
+    var i = 0
+    while i < points.count {
+        let start = points[i].at.nanos - points[i].at.nanos % span
+        var some = List<f64>()
+        while i < points.count and points[i].at.nanos < start + span {
+            some.add(points[i].value)
+            i += 1
+        }
+        var sum = 0.0
+        var low = some[0]
+        var high = some[0]
+        for v in some {
+            sum += v
+            low = if v < low { v } else { low }
+            high = if v > high { v } else { high }
+        }
+        let result = match by {
+            Aggregate.Avg   -> sum / f64(some.count)
+            Aggregate.Min   -> low
+            Aggregate.Max   -> high
+            Aggregate.Sum   -> sum
+            Aggregate.Count -> f64(some.count)
+            Aggregate.First -> some[0]
+            Aggregate.Last  -> some[some.count - 1]
+        }
+        out.add(Sample(Instant(start), result))
+    }
+    return out
+}
+
+fun both(a: List<SqlValue>, b: List<SqlValue>): List<SqlValue> {
+    var out = List<SqlValue>()
+    for x in a {
+        out.add(x)
+    }
+    for x in b {
+        out.add(x)
+    }
+    return out
+}
+
+fun textIn(v: SqlValue): String = match v {
+    SqlValue.Text(s) -> s
+    else             -> v.show()
+}
+
+fun wholeIn(v: SqlValue): Int = match v {
+    SqlValue.Integer(n) -> n
+    SqlValue.Text(s)    -> s.toInt() ?? 0
+    else                -> 0
+}
+
+fun realIn(v: SqlValue): f64 = match v {
+    SqlValue.Real(x)    -> x
+    SqlValue.Integer(n) -> f64(n)
+    SqlValue.Text(s)    -> s.toFloat() ?? 0.0
+    else                -> 0.0
+}

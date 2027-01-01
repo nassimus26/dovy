@@ -5,13 +5,13 @@
 # its embedding, over the full-text and vector modules, in one transaction.
 [package]
 name = "dovydb_hybrid"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "Search by words and by meaning together, in Dovy-DB"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-dovydb = { path = "../core" }
-dovydb_search = { path = "../search" }
-dovydb_vectors = { path = "../vectors" }
+dovydb = { version = "0.5.7" }
+dovydb_search = { version = "0.5.7" }
+dovydb_vectors = { version = "0.5.7" }
 
-[dev-dependencies]
-dovydb_sql = { path = "../sql" }

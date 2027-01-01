@@ -1,0 +1,209 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// VAT numbers and the numbers countries give to people.
+
+// The forms of a VAT number after its prefix (`fits`), from the European
+// Commission's list for the member states.
+internal fun vatForms(country: String): String = match country {
+    "AT" -> "U99999999"
+    "BE" -> "9999999999"
+    "BG" -> "999999999|9999999999"
+    "CH" -> "E999999999|E-999.999.999|E999999999TV*A|E999999999MWST|E999999999IV*A|E-999.999.999 TV*A|E-999.999.999 MWST|E-999.999.999 IV*A"
+    "CY" -> "99999999A"
+    "CZ" -> "99999999|999999999|9999999999"
+    "DE" -> "999999999"
+    "DK" -> "99999999"
+    "EE" -> "999999999"
+    "EL" -> "999999999"
+    "ES" -> "N9999999N"
+    "FI" -> "99999999"
+    "FR" -> "NN999999999"
+    "GB" -> "999999999|999999999999|GD999|H*A999"
+    "HR" -> "99999999999"
+    "HU" -> "99999999"
+    "IE" -> "9999999A|9999999AA|9A99999A"
+    "IT" -> "99999999999"
+    "LT" -> "999999999|999999999999"
+    "LU" -> "99999999"
+    "LV" -> "99999999999"
+    "MT" -> "99999999"
+    "NL" -> "999999999B99"
+    "NO" -> "999999999|999999999MV*A"
+    "PL" -> "9999999999"
+    "PT" -> "999999999"
+    "RO" -> "99|999|9999|99999|999999|9999999|99999999|999999999|9999999999"
+    "SE" -> "999999999901"
+    "SI" -> "99999999"
+    "SK" -> "9999999999"
+    "XI" -> "999999999|999999999999|GD999|H*A999"
+    else -> ""
+}
+
+internal fun hasVat(country: String): Bool = vatForms(country) != ""
+
+// The sum of the digits of `s` from `from`, each times its weight in
+// `weights`, whose digits are the weights (`:` is 10).
+internal fun weighed(s: String, from: Int, weights: String): Int {
+    var sum = 0
+    for i in 0..<weights.byteCount {
+        sum += digitAt(s, from + i) * (weights.__byte(i) - 0x30)
+    }
+    return sum
+}
+
+// Whether `s` is a VAT number with its prefix, of `country` when it is not
+// "". The check digits are verified for Belgium, Germany, Denmark, Finland,
+// France, Italy, Luxembourg, Poland and Portugal.
+pub fun isVatId(s: String, country: String = ""): Bool {
+    if s.byteCount < 4 {
+        return false
+    }
+    let prefix = s.take(2)
+    if country != "" and prefix != country {
+        return false
+    }
+    if not fits(s, vatForms(prefix), 2) {
+        return false
+    }
+    return match prefix {
+        "BE" -> digitAt(s, 2) <= 1 and 97 - modulo(s, 2, 10, 97) == modulo(s, 10, 12, 100)
+        "DE" -> mod11and10(s, 2, 9)
+        "DK" -> weighed(s, 2, "27654321") % 11 == 0
+        "FI" -> weighed(s, 2, "79:58421") % 11 == 0
+        "FR" -> frenchKey(s)
+        "IT" -> luhn(s, 2, 13)
+        "LU" -> modulo(s, 2, 8, 89) == modulo(s, 8, 10, 100)
+        "PL" -> weighed(s, 2, "657234567") % 11 == digitAt(s, 11)
+        "PT" -> isPortuguese(s, 2)
+        else -> true
+    }
+}
+
+// ISO 7064, MOD 11,10, over the `n` digits from `from` on.
+internal fun mod11and10(s: String, from: Int, n: Int): Bool {
+    var p = 10
+    for i in 0..<n - 1 {
+        let m = (digitAt(s, from + i) + p) % 10
+        p = (if m == 0 { 10 } else { m }) * 2 % 11
+    }
+    return (11 - p) % 10 == digitAt(s, from + n - 1)
+}
+
+// The key of a French number is computed from its SIREN; one with letters
+// follows other rules, and only its form is checked.
+internal fun frenchKey(s: String): Bool {
+    let key = digitAt(s, 2) >= 0 and digitAt(s, 3) >= 0
+    if not luhn(s, 4, 13) {
+        // Monaco's numbers have no SIREN: 000 is in its place.
+        return key and modulo(s, 4, 7, 1000) == 0
+    }
+    return not key or (12 + 3 * modulo(s, 4, 13, 97)) % 97 == modulo(s, 2, 4, 100)
+}
+
+internal fun isPortuguese(s: String, from: Int): Bool {
+    let r = weighed(s, from, "98765432") % 11
+    return digitAt(s, from) > 0 and (if r < 2 { 0 } else { 11 - r }) == digitAt(s, from + 8)
+}
+
+// The countries whose identifiers of people are known: Belgium's national
+// register number, Brazil's CPF, Spain's DNI and NIE, Finland's personal
+// identity code, France's NIR, Italy's codice fiscale, the Netherlands' BSN,
+// Poland's PESEL, Portugal's NIF and Sweden's personnummer. In a Finnish
+// one, the letter in the middle tells the century.
+internal fun nationalForms(country: String): String = match country {
+    "BE" -> "99999999999|99.99.99-999.99"
+    "BR" -> "99999999999|999.999.999-99"
+    "ES" -> "99999999A|X9999999A|Y9999999A|Z9999999A"
+    "FI" -> "999999-999N|999999+999N|999999A999N"
+    "FR" -> "999999999999999|999992*A99999999|999992B99999999"
+    "IT" -> "AAAAAANNANNANNNA"
+    "NL" -> "999999999"
+    "PL" -> "99999999999"
+    "PT" -> "999999999"
+    "SE" -> "9999999999|999999-9999|999999999999|99999999-9999"
+    else -> ""
+}
+
+internal fun hasNationalIds(country: String): Bool = nationalForms(country) != ""
+
+pub fun isNationalId(s: String, country: String): Bool {
+    if not fits(s, nationalForms(country)) {
+        return false
+    }
+    return match country {
+        "BE" -> isBelgian(digitsOf(s, 0, s.byteCount, loose = true))
+        "BR" -> isBrazilian(digitsOf(s, 0, s.byteCount, loose = true))
+        "ES" -> isSpanish(s)
+        "FI" -> "0123456789ABCDEFHJKLMNPRSTUVWXY".__byte((modulo(s, 0, 6, 1000000) * 1000 + modulo(s, 7, 10, 1000)) % 31) == s.__byte(10)
+        "FR" -> isFrench(s)
+        "IT" -> isItalian(s)
+        "NL" -> isDutch(s)
+        "PL" -> (10 - weighed(s, 0, "1379137913") % 10) % 10 == digitAt(s, 10)
+        "PT" -> isPortuguese(s, 0)
+        // The century, when it is written, does not count.
+        "SE" -> luhn(s, if s.byteCount >= 12 { 2 } else { 0 }, s.byteCount)
+        else -> true
+    }
+}
+
+// Born from 2000 on, the number is computed with a 2 before it.
+internal fun isBelgian(d: Digits): Bool {
+    let n = d.head(9)
+    let key = d.number % 100
+    return 97 - n % 97 == key or 97 - (2000000000 + n) % 97 == key
+}
+
+internal fun isBrazilian(d: Digits): Bool {
+    var first = 0
+    var second = 0
+    for i in 0..<9 {
+        first += d.at(i) * (10 - i)
+        second += d.at(i) * (11 - i)
+    }
+    let a = first * 10 % 11 % 10
+    let b = (second + a * 2) * 10 % 11 % 10
+    // Eleven times the same digit passes the sums, and is never given.
+    return d.number % 11111111111 != 0 and d.at(9) == a and d.at(10) == b
+}
+
+internal fun isSpanish(s: String): Bool {
+    // X, Y and Z, before a foreigner's number, stand for 0, 1 and 2.
+    let first = s.__byte(0)
+    let high = if first >= 0x58 { first - 0x58 } else { first - 0x30 }
+    let n = high * 10000000 + modulo(s, 1, 8, 10000000)
+    return "TRWAGMYFPDXBNJZSQVHLCKE".__byte(n % 23) == s.__byte(8)
+}
+
+internal fun isFrench(s: String): Bool {
+    // Corsica's 2A and 2B count as 19 and 18.
+    var n = 0
+    for i in 0..<13 {
+        let d = digitAt(s, i)
+        n = n * 10 + if d >= 0 { d } else { 0 }
+    }
+    if s.__byte(6) == 0x41 {
+        n -= 1000000
+    } else if s.__byte(6) == 0x42 {
+        n -= 2000000
+    }
+    return 97 - n % 97 == modulo(s, 13, 15, 100)
+}
+
+internal fun isItalian(s: String): Bool {
+    // What a character in an odd place counts for, as a letter from A, 0:
+    // those of the letters, and digits as the letters A to J.
+    let odd = "BAFHJNPRTVCESULDGIMOQKWZYX"
+    var sum = 0
+    for i in 0..<15 {
+        let b = s.__byte(i)
+        let k = if isUpper(b) { b - 0x41 } else { b - 0x30 }
+        sum += if i % 2 == 0 { odd.__byte(k) - 0x41 } else { k }
+    }
+    return sum % 26 == s.__byte(15) - 0x41
+}
+
+internal fun isDutch(s: String): Bool {
+    let sum = weighed(s, 0, "98765432") - digitAt(s, 8)
+    return sum % 11 == 0 and modulo(s, 0, 9, 1000000000) > 0
+}

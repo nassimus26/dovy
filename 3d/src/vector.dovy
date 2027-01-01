@@ -1,0 +1,338 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Vectors, quaternions, 4×4 matrices and transforms. Everything is `f64`
+// and a value: copied on assignment, compared by its fields. Matrices are
+// column-major, as glTF and OpenGL store them, and act on column vectors:
+// `m * p` applies `m` to `p`, and `a * b` applies `b` first.
+
+import math.{π}
+
+/// A point or direction in the plane: texture coordinates, screen points.
+pub value Vec2(pub x: f64, pub y: f64) : Add, Sub, Mul<f64, Vec2> {
+    pub static const ZERO: Vec2 = Vec2(0, 0)
+
+    pub fun add(other: Vec2): Vec2 = Vec2(x + other.x, y + other.y)
+
+    pub fun sub(other: Vec2): Vec2 = Vec2(x - other.x, y - other.y)
+
+    pub fun mul(k: f64): Vec2 = Vec2(x * k, y * k)
+}
+
+/// A point or direction in space.
+pub value Vec3(pub x: f64, pub y: f64, pub z: f64) : Add, Sub, Neg, Mul<f64, Vec3>, Div<f64, Vec3> {
+    pub static const ZERO: Vec3 = Vec3(0, 0, 0)
+    pub static const ONE: Vec3 = Vec3(1, 1, 1)
+    pub static const X: Vec3 = Vec3(1, 0, 0)
+    pub static const Y: Vec3 = Vec3(0, 1, 0)
+    pub static const Z: Vec3 = Vec3(0, 0, 1)
+
+    pub fun add(other: Vec3): Vec3 = Vec3(x + other.x, y + other.y, z + other.z)
+
+    pub fun sub(other: Vec3): Vec3 = Vec3(x - other.x, y - other.y, z - other.z)
+
+    pub fun neg(): Vec3 = Vec3(-x, -y, -z)
+
+    pub fun mul(k: f64): Vec3 = Vec3(x * k, y * k, z * k)
+
+    pub fun div(k: f64): Vec3 = Vec3(x / k, y / k, z / k)
+
+    /// Each component times the other's.
+    pub fun scaled(other: Vec3): Vec3 = Vec3(x * other.x, y * other.y, z * other.z)
+
+    pub fun dot(other: Vec3): f64 = x * other.x + y * other.y + z * other.z
+
+    pub fun cross(other: Vec3): Vec3 = Vec3(y * other.z - z * other.y, z * other.x - x * other.z, x * other.y - y * other.x)
+
+    pub get length: f64 = (x * x + y * y + z * z).sqrt()
+
+    pub get lengthSquared: f64 = x * x + y * y + z * z
+
+    /// The vector of length 1 in the same direction; the zero vector stays
+    /// zero.
+    pub fun normalized(): Vec3 {
+        let l = length
+        return if l > 0 then Vec3(x / l, y / l, z / l) else self
+    }
+
+    pub fun distance(other: Vec3): f64 = (self - other).length
+
+    /// The point `t` of the way from this one to `other`.
+    pub fun lerp(other: Vec3, t: f64): Vec3 = Vec3(x + (other.x - x) * t, y + (other.y - y) * t, z + (other.z - z) * t)
+
+    /// The smaller of each component.
+    pub fun least(other: Vec3): Vec3 = Vec3(min(x, other.x), min(y, other.y), min(z, other.z))
+
+    /// The larger of each component.
+    pub fun most(other: Vec3): Vec3 = Vec3(max(x, other.x), max(y, other.y), max(z, other.z))
+
+    /// Whether every component is within `eps` of the other's.
+    pub fun near(other: Vec3, eps: f64 = 1e-9): Bool =
+        (x - other.x).abs() <= eps and (y - other.y).abs() <= eps and (z - other.z).abs() <= eps
+
+    pub fun show(): String = "($x, $y, $z)"
+}
+
+/// A point in homogeneous coordinates, or a colour's four components.
+pub value Vec4(pub x: f64, pub y: f64, pub z: f64, pub w: f64) {}
+
+/// A rotation, as a unit quaternion `w + xi + yj + zk`.
+pub value Quat(pub x: f64, pub y: f64, pub z: f64, pub w: f64) : Mul {
+    pub static const IDENTITY: Quat = Quat(0, 0, 0, 1)
+
+    /// The rotation by `angle` radians about `axis` (right-handed).
+    pub static fun axisAngle(axis: Vec3, angle: f64): Quat {
+        let a = axis.normalized()
+        let s = (angle / 2).sin()
+        return Quat(a.x * s, a.y * s, a.z * s, (angle / 2).cos())
+    }
+
+    /// Rotations about x, then y, then z, in radians.
+    pub static fun euler(x: f64, y: f64, z: f64): Quat =
+        axisAngle(Vec3.Z, z) * axisAngle(Vec3.Y, y) * axisAngle(Vec3.X, x)
+
+    /// The shortest rotation taking direction `from` to direction `to`.
+    pub static fun between(from: Vec3, to: Vec3): Quat {
+        let a = from.normalized()
+        let b = to.normalized()
+        let d = a.dot(b)
+        if d < -0.999999 {
+            var axis = Vec3.X.cross(a)
+            if axis.length < 1e-6 {
+                axis = Vec3.Y.cross(a)
+            }
+            return axisAngle(axis, π)
+        }
+        let c = a.cross(b)
+        return Quat(c.x, c.y, c.z, 1 + d).normalized()
+    }
+
+    /// This rotation after `other`.
+    pub fun mul(other: Quat): Quat = Quat(
+        w * other.x + x * other.w + y * other.z - z * other.y,
+        w * other.y - x * other.z + y * other.w + z * other.x,
+        w * other.z + x * other.y - y * other.x + z * other.w,
+        w * other.w - x * other.x - y * other.y - z * other.z,
+    )
+
+    pub fun normalized(): Quat {
+        let l = (x * x + y * y + z * z + w * w).sqrt()
+        return if l > 0 then Quat(x / l, y / l, z / l, w / l) else IDENTITY
+    }
+
+    /// The inverse rotation.
+    pub fun conjugate(): Quat = Quat(-x, -y, -z, w)
+
+    /// `v` rotated.
+    pub fun rotate(v: Vec3): Vec3 {
+        let u = Vec3(x, y, z)
+        let t = u.cross(v) * 2.0
+        return v + t * w + u.cross(t)
+    }
+
+    /// The rotation `t` of the way from this one to `other`, along the
+    /// shorter arc.
+    pub fun slerp(other: Quat, t: f64): Quat {
+        var o = other
+        var d = x * o.x + y * o.y + z * o.z + w * o.w
+        if d < 0 {
+            o = Quat(-o.x, -o.y, -o.z, -o.w)
+            d = -d
+        }
+        if d > 0.9995 {
+            return Quat(x + (o.x - x) * t, y + (o.y - y) * t, z + (o.z - z) * t, w + (o.w - w) * t).normalized()
+        }
+        let th = d.acos()
+        let s = th.sin()
+        let a = ((1 - t) * th).sin() / s
+        let b = (t * th).sin() / s
+        return Quat(x * a + o.x * b, y * a + o.y * b, z * a + o.z * b, w * a + o.w * b)
+    }
+}
+
+/// A 4×4 matrix, its 16 numbers column by column.
+pub value Mat4(pub m: List<f64>) : Mul {
+    pub static fun identity(): Mat4 = Mat4([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
+
+    pub static fun translation(t: Vec3): Mat4 = Mat4([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, t.x, t.y, t.z, 1])
+
+    pub static fun scaling(s: Vec3): Mat4 = Mat4([s.x, 0, 0, 0, 0, s.y, 0, 0, 0, 0, s.z, 0, 0, 0, 0, 1])
+
+    pub static fun rotation(q: Quat): Mat4 {
+        let x = q.x
+        let y = q.y
+        let z = q.z
+        let w = q.w
+        return Mat4([
+            1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w), 0,
+            2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w), 0,
+            2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y), 0,
+            0, 0, 0, 1,
+        ])
+    }
+
+    /// A camera at `eye` looking at `target`, `up` pointing up: the view
+    /// matrix, with the camera looking down its own -z.
+    pub static fun lookAt(eye: Vec3, target: Vec3, up: Vec3): Mat4 {
+        let f = (target - eye).normalized()
+        var s = f.cross(up)
+        if s.length < 1e-12 {
+            s = f.cross(if f.y.abs() < 0.9 then Vec3.Y else Vec3.X)
+        }
+        s = s.normalized()
+        let u = s.cross(f)
+        return Mat4([
+            s.x, u.x, -f.x, 0,
+            s.y, u.y, -f.y, 0,
+            s.z, u.z, -f.z, 0,
+            -s.dot(eye), -u.dot(eye), f.dot(eye), 1,
+        ])
+    }
+
+    /// A perspective projection to OpenGL's clip space: `fovY` radians
+    /// high, `aspect` wide over high.
+    pub static fun perspective(fovY: f64, aspect: f64, near: f64, far: f64): Mat4 {
+        let f = 1 / (fovY / 2).tan()
+        return Mat4([
+            f / aspect, 0, 0, 0,
+            0, f, 0, 0,
+            0, 0, (far + near) / (near - far), -1,
+            0, 0, 2 * far * near / (near - far), 0,
+        ])
+    }
+
+    /// An orthographic projection of the box from (`left`, `bottom`,
+    /// `-near`) to (`right`, `top`, `-far`).
+    pub static fun orthographic(left: f64, right: f64, bottom: f64, top: f64, near: f64, far: f64): Mat4 = Mat4([
+        2 / (right - left), 0, 0, 0,
+        0, 2 / (top - bottom), 0, 0,
+        0, 0, -2 / (far - near), 0,
+        -(right + left) / (right - left), -(top + bottom) / (top - bottom), -(far + near) / (far - near), 1,
+    ])
+
+    /// The number at `row`, `column`.
+    pub fun at(row: Int, column: Int): f64 = m[column * 4 + row]
+
+    /// This matrix after `other`.
+    pub fun mul(other: Mat4): Mat4 {
+        var out = List<f64>()
+        out.reserve(16)
+        for c in 0..<4 {
+            for r in 0..<4 {
+                var s = 0.0
+                for k in 0..<4 {
+                    s += m[k * 4 + r] * other.m[c * 4 + k]
+                }
+                out.add(s)
+            }
+        }
+        return Mat4(out)
+    }
+
+    /// The point `p` moved by the matrix, divided by its w.
+    pub fun point(p: Vec3): Vec3 {
+        let x = m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12]
+        let y = m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13]
+        let z = m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14]
+        let w = m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15]
+        return if w != 0 and w != 1 then Vec3(x / w, y / w, z / w) else Vec3(x, y, z)
+    }
+
+    /// The direction `d` turned by the matrix (no translation).
+    pub fun direction(d: Vec3): Vec3 = Vec3(
+        m[0] * d.x + m[4] * d.y + m[8] * d.z,
+        m[1] * d.x + m[5] * d.y + m[9] * d.z,
+        m[2] * d.x + m[6] * d.y + m[10] * d.z,
+    )
+
+    /// `p` in homogeneous clip coordinates.
+    pub fun clip(p: Vec3): Vec4 = Vec4(
+        m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12],
+        m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13],
+        m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14],
+        m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15],
+    )
+
+    pub fun transposed(): Mat4 {
+        var out = List<f64>()
+        out.reserve(16)
+        for c in 0..<4 {
+            for r in 0..<4 {
+                out.add(m[r * 4 + c])
+            }
+        }
+        return Mat4(out)
+    }
+
+    pub fun determinant(): f64 = inverseParts().1
+
+    /// The inverse; `null` when the matrix has none.
+    pub fun inverse(): Mat4? {
+        let (adj, det) = inverseParts()
+        if det.abs() < 1e-300 {
+            return null
+        }
+        return Mat4(adj.map { it / det })
+    }
+
+    // The adjugate and the determinant (the cofactor expansion of MESA's
+    // gluInvertMatrix).
+    fun inverseParts(): (List<f64>, f64) {
+        let a = m
+        var inv = List<f64>.generate(16) { _ -> 0.0 }
+        inv[0] = a[5] * a[10] * a[15] - a[5] * a[11] * a[14] - a[9] * a[6] * a[15] + a[9] * a[7] * a[14] + a[13] * a[6] * a[11] - a[13] * a[7] * a[10]
+        inv[4] = -a[4] * a[10] * a[15] + a[4] * a[11] * a[14] + a[8] * a[6] * a[15] - a[8] * a[7] * a[14] - a[12] * a[6] * a[11] + a[12] * a[7] * a[10]
+        inv[8] = a[4] * a[9] * a[15] - a[4] * a[11] * a[13] - a[8] * a[5] * a[15] + a[8] * a[7] * a[13] + a[12] * a[5] * a[11] - a[12] * a[7] * a[9]
+        inv[12] = -a[4] * a[9] * a[14] + a[4] * a[10] * a[13] + a[8] * a[5] * a[14] - a[8] * a[6] * a[13] - a[12] * a[5] * a[10] + a[12] * a[6] * a[9]
+        inv[1] = -a[1] * a[10] * a[15] + a[1] * a[11] * a[14] + a[9] * a[2] * a[15] - a[9] * a[3] * a[14] - a[13] * a[2] * a[11] + a[13] * a[3] * a[10]
+        inv[5] = a[0] * a[10] * a[15] - a[0] * a[11] * a[14] - a[8] * a[2] * a[15] + a[8] * a[3] * a[14] + a[12] * a[2] * a[11] - a[12] * a[3] * a[10]
+        inv[9] = -a[0] * a[9] * a[15] + a[0] * a[11] * a[13] + a[8] * a[1] * a[15] - a[8] * a[3] * a[13] - a[12] * a[1] * a[11] + a[12] * a[3] * a[9]
+        inv[13] = a[0] * a[9] * a[14] - a[0] * a[10] * a[13] - a[8] * a[1] * a[14] + a[8] * a[2] * a[13] + a[12] * a[1] * a[10] - a[12] * a[2] * a[9]
+        inv[2] = a[1] * a[6] * a[15] - a[1] * a[7] * a[14] - a[5] * a[2] * a[15] + a[5] * a[3] * a[14] + a[13] * a[2] * a[7] - a[13] * a[3] * a[6]
+        inv[6] = -a[0] * a[6] * a[15] + a[0] * a[7] * a[14] + a[4] * a[2] * a[15] - a[4] * a[3] * a[14] - a[12] * a[2] * a[7] + a[12] * a[3] * a[6]
+        inv[10] = a[0] * a[5] * a[15] - a[0] * a[7] * a[13] - a[4] * a[1] * a[15] + a[4] * a[3] * a[13] + a[12] * a[1] * a[7] - a[12] * a[3] * a[5]
+        inv[14] = -a[0] * a[5] * a[14] + a[0] * a[6] * a[13] + a[4] * a[1] * a[14] - a[4] * a[2] * a[13] - a[12] * a[1] * a[6] + a[12] * a[2] * a[5]
+        inv[3] = -a[1] * a[6] * a[11] + a[1] * a[7] * a[10] + a[5] * a[2] * a[11] - a[5] * a[3] * a[10] - a[9] * a[2] * a[7] + a[9] * a[3] * a[6]
+        inv[7] = a[0] * a[6] * a[11] - a[0] * a[7] * a[10] - a[4] * a[2] * a[11] + a[4] * a[3] * a[10] + a[8] * a[2] * a[7] - a[8] * a[3] * a[6]
+        inv[11] = -a[0] * a[5] * a[11] + a[0] * a[7] * a[9] + a[4] * a[1] * a[11] - a[4] * a[3] * a[9] - a[8] * a[1] * a[7] + a[8] * a[3] * a[5]
+        inv[15] = a[0] * a[5] * a[10] - a[0] * a[6] * a[9] - a[4] * a[1] * a[10] + a[4] * a[2] * a[9] + a[8] * a[1] * a[6] - a[8] * a[2] * a[5]
+        let det = a[0] * inv[0] + a[1] * inv[4] + a[2] * inv[8] + a[3] * inv[12]
+        return (inv, det)
+    }
+
+    /// Whether every number is within `eps` of the other's.
+    pub fun near(other: Mat4, eps: f64 = 1e-9): Bool {
+        for i in 0..<16 {
+            if (m[i] - other.m[i]).abs() > eps {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+/// Where a mesh stands: scaled, then rotated, then moved, as a glTF node's
+/// translation, rotation and scale.
+pub value Transform(
+    pub translation: Vec3 = Vec3.ZERO,
+    pub rotation: Quat = Quat.IDENTITY,
+    pub scale: Vec3 = Vec3.ONE,
+) {
+    pub static const IDENTITY: Transform = Transform()
+
+    pub fun matrix(): Mat4 = Mat4.translation(translation) * Mat4.rotation(rotation) * Mat4.scaling(scale)
+
+    pub fun point(p: Vec3): Vec3 = translation + rotation.rotate(p.scaled(scale))
+
+    /// This transform after `inner`, for uniform scales (a non-uniform
+    /// scale under a rotation is not a translation, rotation and scale;
+    /// use `matrix()` for those).
+    pub fun compose(inner: Transform): Transform = Transform(
+        translation + rotation.rotate(inner.translation.scaled(scale)),
+        rotation * inner.rotation,
+        scale.scaled(inner.scale),
+    )
+}
+
+/// The angle `degrees` in radians.
+pub fun radians(degrees: f64): f64 = degrees * π / 180

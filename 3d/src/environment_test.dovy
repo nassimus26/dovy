@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Light from the surroundings and point lights.
+
+import image.{Image}
+
+// A sky: blue above, a warm brown ground below, a bright sun high in
+// front and to the right (+x, -z).
+fun sky(): Image {
+    let w = 128
+    let h = 64
+    var data: List<u8> = []
+    for y in 0..<h {
+        for x in 0..<w {
+            let sun = (x - 80) * (x - 80) + (y - 16) * (y - 16) < 20
+            if sun {
+                data.add(255)
+                data.add(250)
+                data.add(230)
+            } else if y < h / 2 {
+                data.add(u8(90 + y))
+                data.add(u8(140 + y))
+                data.add(230)
+            } else {
+                data.add(120)
+                data.add(90)
+                data.add(60)
+            }
+        }
+    }
+    return Image(w, h, 3, data)
+}
+
+fun nearly(a: Vec3, b: Vec3, eps: f64): Bool = (a - b).length < eps
+
+test "a uniform surrounding lights a diffuse surface as much as it shines" {
+    let env = Environment.uniform()
+    for d in [Vec3.Y, -Vec3.Y, Vec3.X, Vec3(0.3, -0.5, 0.8).normalized()] {
+        assert nearly(env.diffuse(d), Vec3.ONE, 0.03), "${env.diffuse(d)}"
+        assert nearly(env.specular(d, 0.5), Vec3.ONE, 0.01)
+    }
+    assert env.levelCount == 6 and env.levels.height == 32 * 6
+    // A white Lambert sphere under it is white all over.
+    let s = sphere(1, 24, 12).withMaterial(Material(baseColor = Rgba.WHITE))
+    let img = render(s, Camera.of(s), RenderOptions(width = 32, height = 32, shading = Shading.Lambert, lights = [], environment = env))
+    assert img.at(16, 16, 0) >= 250 and img.at(10, 22, 2) >= 250
+}
+
+test "the sky lights surfaces facing up bluer than those facing down" {
+    let env = Environment.of(sky())
+    let up = env.diffuse(Vec3.Y)
+    let down = env.diffuse(-Vec3.Y)
+    assert up.z > up.x and down.x > down.z
+    // The sun shows in a mirror, not in a rough surface.
+    let sunward = Vec3(0.5, 0.7, -0.5).normalized()
+    let sharp = env.specular(sunward, 0)
+    let blurred = env.specular(sunward, 1)
+    assert sharp.x > blurred.x
+}
+
+test "a point light falls off with distance, to nothing at its range" {
+    let plane = plane(8).withMaterial(Material(baseColor = Rgba.WHITE))
+    var cam = Camera.orbit(Vec3.ZERO, 6, 0, 1.5, 0.9)
+    let opts = RenderOptions(width = 64, height = 64, shading = Shading.Lambert, ambient = 0, lights = [Light.point(Vec3(0, 1, 0), intensity = 2, range = 3)])
+    let img = render(plane, cam, opts)
+    let centre = img.at(32, 32, 0)
+    let off = img.at(32, 44, 0)
+    assert centre > off and off > 0, "$centre, $off"
+    // Past the range, dark.
+    assert img.at(2, 2, 0) == 0
+}
+
+test "golden: a metal sphere in the sky" {
+    let env = Environment.of(sky())
+    let s = sphere(1, 48, 24).withMaterial(Material(baseColor = Rgba(230, 200, 150), metallic = 1, roughness = 0.25))
+    let opts = RenderOptions(width = 128, height = 128, samples = 2, lights = [], environment = env)
+    expectGolden(render(s, Camera.of(s), opts), "sphere-environment.png")
+}
+
+test "the environment drawn behind the mesh: sky above the horizon, ground below" {
+    let env = Environment.of(sky())
+    let s = sphere(0.3, 24, 12)
+    // Looking level along -z: the top of the image is sky, the bottom ground.
+    let cam = Camera(eye = Vec3(0, 0, 3), target = Vec3.ZERO)
+    let img = render(s, cam, RenderOptions(width = 64, height = 64, lights = [], environment = env, showEnvironment = true))
+    let px = { x: Int, y: Int -> (Int(img.data[(y * 64 + x) * 4]), Int(img.data[(y * 64 + x) * 4 + 2]), Int(img.data[(y * 64 + x) * 4 + 3])) }
+    let (r0, b0, a0) = px(2, 2)
+    let (r1, b1, a1) = px(2, 61)
+    assert a0 == 255 and a1 == 255
+    assert b0 > r0 + 40, "sky ($r0, $b0)"
+    assert r1 > b1 + 20, "ground ($r1, $b1)"
+    // Without the flag, the background colour as before.
+    let plain = render(s, cam, RenderOptions(width = 64, height = 64, lights = [], environment = env))
+    assert plain.data[0] == u8(250) and plain.data[2] == u8(250)
+}
+
+test "golden: a metal sphere in front of its sky" {
+    let env = Environment.of(sky())
+    let s = sphere(1, 48, 24).withMaterial(Material(baseColor = Rgba(230, 200, 150), metallic = 1, roughness = 0.25))
+    let opts = RenderOptions(width = 128, height = 128, samples = 2, lights = [], environment = env, showEnvironment = true)
+    // A camera near the horizon, so that both sky and ground show.
+    expectGolden(render(s, Camera.of(s, pitch = 0.05).copy(fovY = 1.2), opts), "sphere-environment-background.png")
+}

@@ -5,9 +5,11 @@
 # with a time to live and secondary indexes, in the core's transactions.
 [package]
 name = "dovydb_keyspaces"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "Keys and values in Dovy-DB, with expiry"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-dovydb = { path = "../core" }
-dovydb_documents = { path = "../documents" }
+dovydb = { version = "0.5.7" }
+dovydb_documents = { version = "0.5.7" }

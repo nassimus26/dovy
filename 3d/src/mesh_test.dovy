@@ -1,0 +1,162 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Vectors, quaternions, matrices and the mesh operations.
+
+import math.{π}
+
+test "vector arithmetic" {
+    let a = Vec3(1, 2, 3)
+    let b = Vec3(4, 5, 6)
+    assert a + b == Vec3(5, 7, 9)
+    assert b - a == Vec3(3, 3, 3)
+    assert a * 2.0 == Vec3(2, 4, 6)
+    assert -a == Vec3(-1, -2, -3)
+    assert a.dot(b) == 32
+    assert Vec3.X.cross(Vec3.Y) == Vec3.Z
+    assert (Vec3(3, 4, 0).normalized() - Vec3(0.6, 0.8, 0)).length < 1e-12
+    assert Vec3.ZERO.normalized() == Vec3.ZERO
+}
+
+test "quaternions rotate as their matrices do" {
+    let q = Quat.axisAngle(Vec3.Y, π / 2)
+    assert q.rotate(Vec3.X).near(Vec3(0, 0, -1), 1e-12)
+    let m = Mat4.rotation(q)
+    assert m.point(Vec3.X).near(Vec3(0, 0, -1), 1e-12)
+    let e = Quat.euler(0.3, -0.7, 1.1)
+    let p = Vec3(0.2, -1.5, 3)
+    assert e.rotate(p).near(Mat4.rotation(e).point(p), 1e-12)
+    assert (e * e.conjugate()).rotate(p).near(p, 1e-12)
+    let between = Quat.between(Vec3.X, Vec3(0, 1, 1))
+    assert between.rotate(Vec3.X).near(Vec3(0, 1, 1).normalized(), 1e-12)
+    let half = Quat.IDENTITY.slerp(q, 0.5)
+    assert half.rotate(Vec3.X).near(Vec3(0.5.sqrt(), 0, -(0.5.sqrt())), 1e-12)
+}
+
+test "matrices compose, invert and transform" {
+    let t = Transform(Vec3(1, 2, 3), Quat.axisAngle(Vec3.Z, 0.4), Vec3(2, 2, 2))
+    let m = t.matrix()
+    let p = Vec3(0.5, -1, 2)
+    assert m.point(p).near(t.point(p), 1e-12)
+    let inv = m.inverse() ?? fail("invertible")
+    assert (inv * m).near(Mat4.identity(), 1e-12)
+    assert inv.point(m.point(p)).near(p, 1e-12)
+    assert (m.determinant() - 8).abs() < 1e-9
+    assert Mat4.scaling(Vec3(1, 0, 1)).inverse() == null
+    assert m.transposed().transposed() == m
+    let both = t.compose(Transform(translation = Vec3.X))
+    assert both.point(p).near(m.point(Vec3.X + p), 1e-12)
+}
+
+test "look-at and perspective put the target in the middle of the view" {
+    let cam = Camera(eye = Vec3(3, 2, 5), target = Vec3(1, 0, 0))
+    let vp = cam.projection(1.5) * cam.view()
+    let c = vp.clip(cam.target)
+    assert (c.x / c.w).abs() < 1e-12 and (c.y / c.w).abs() < 1e-12
+    // The target is in front: between the near and far planes.
+    assert c.z / c.w > -1 and c.z / c.w < 1
+    let viewSpace = cam.view().point(cam.target)
+    assert viewSpace.near(Vec3(0, 0, -cam.eye.distance(cam.target)), 1e-12)
+}
+
+test "bounds, bounding sphere, centring and normalising" {
+    let m = cube(2).transformed(Mat4.translation(Vec3(10, 0, 0)))
+    let b = m.bounds()
+    assert b.min.near(Vec3(9, -1, -1)) and b.max.near(Vec3(11, 1, 1))
+    assert b.center.near(Vec3(10, 0, 0))
+    let s = m.boundingSphere()
+    for p in m.positions {
+        assert s.contains(p)
+    }
+    // At most a few percent above the smallest sphere (radius √3).
+    assert s.radius < 3.0.sqrt() * 1.05
+    let c = m.centered()
+    assert c.bounds().center.near(Vec3.ZERO)
+    let n = m.normalized()
+    var far = 0.0
+    for p in n.positions {
+        far = max(far, p.length)
+    }
+    assert (far - 1).abs() < 1e-12
+    assert n.bounds().center.near(Vec3.ZERO)
+}
+
+test "normals computed from faces point outward" {
+    let s = sphere(2, 24, 12).copy(normals = [])
+    let n = s.withNormals()
+    assert n.hasNormals
+    for (i, p) in n.positions.indexed() {
+        assert n.normals[i].dot(p.normalized()) > 0.95, "vertex $i"
+    }
+    let c = cube()
+    for i in 0..<c.faceCount {
+        let f = c.faces[i]
+        let centre = (c.positions[f.a] + c.positions[f.b] + c.positions[f.c]) / 3.0
+        assert c.faceNormal(i).dot(centre) > 0, "face $i faces inward"
+    }
+    assert (c.area() - 6).abs() < 1e-12
+}
+
+test "a mirror keeps faces turning outward" {
+    let c = cube()
+    let m = c.transformed(Mat4.scaling(Vec3(-1, 1, 1)))
+    for i in 0..<m.faceCount {
+        let f = m.faces[i]
+        let centre = (m.positions[f.a] + m.positions[f.b] + m.positions[f.c]) / 3.0
+        assert m.faceNormal(i).dot(centre) > 0
+    }
+}
+
+test "welding shares vertices and drops degenerate faces" {
+    let w = cube().welded()
+    assert w.vertexCount == 8
+    assert w.faceCount == 12
+    assert w.edges().count == 18
+    let flat = w.flatShaded()
+    assert flat.vertexCount == 36 and flat.hasNormals
+}
+
+test "merging keeps both meshes and their materials" {
+    let red = cube().withMaterial(Material(name = "red", baseColor = Rgba(255, 0, 0)))
+    let blue = sphere(1, 8, 4).withMaterial(Material(name = "blue", baseColor = Rgba(0, 0, 255)))
+    let m = red.merged(blue)
+    m.validate()?
+    assert m.vertexCount == red.vertexCount + blue.vertexCount
+    assert m.materials.count == 2
+    assert m.materialOf(0).name == "red"
+    assert m.materialOf(m.faceCount - 1).name == "blue"
+    let same = red.merged(red)
+    assert same.materials.count == 1 and same.faceMaterials.isEmpty
+}
+
+test "validation finds what does not agree" {
+    let bad = Mesh(positions = [Vec3.ZERO], faces = [Face(0, 1, 2)])
+    assert "${bad.validate()}".contains("outside")
+    let colours = Mesh(positions = [Vec3.ZERO, Vec3.X], colors = [Rgba.WHITE])
+    assert "${colours.validate()}".contains("colours")
+}
+
+test "simplification leaves at most the faces asked for, and the shape" {
+    let s = sphere(1, 64, 32)
+    assert s.faceCount > 3000
+    for target in [2000, 500, 100] {
+        let m = s.simplify(target)
+        m.validate()?
+        assert m.faceCount <= target, "${m.faceCount} faces for $target"
+        assert m.faceCount > target / 4, "${m.faceCount} faces for $target: too coarse"
+        // Every vertex still near the sphere.
+        for p in m.positions {
+            assert p.length > 0.75 and p.length < 1.01, "${p.length}"
+        }
+        assert m.hasNormals and m.hasUvs
+    }
+    // Colours are averaged; a mesh already small enough is kept.
+    let c = s.withColor(Rgba(10, 200, 30)).simplify(300)
+    assert c.colors.all { it == Rgba(10, 200, 30) }
+    assert cube().simplify(100).faceCount == 12
+}
+
+test "rgba helpers" {
+    assert Rgba.of(1, 0.5, 0).hex() == "#ff8000"
+    assert Rgba(1, 2, 3, 4).hex() == "#01020304"
+}

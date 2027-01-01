@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A title bar the window draws itself (30.6), for a desktop whose
+// compositor draws none (GNOME on Wayland): the window's title, then
+// buttons to minimize, maximize and close, over the theme's surface. A
+// press on the bar asks to move the window, a double press to maximize it
+// or bring it back; the shell turns each `WindowAction` into its system's
+// request.
+
+import time.{Instant}
+
+/// What a title bar the window draws itself asks of its shell.
+pub enum WindowAction {
+    /// Move the window with the pointer, from the press just made.
+    Move
+    Minimize
+    /// Maximize the window, or bring it back to its size.
+    Maximize
+    Close
+}
+
+/// The height of a title bar the window draws itself.
+pub const TITLE_BAR_HEIGHT: Dp = Dp(36)
+
+extend Window {
+    // The root's body: the content, under a title bar when the window
+    // draws one.
+    internal fun rootBody() {
+        let on = titleBarAction
+        if on == null {
+            content()
+            return
+        }
+        Column(modifier = Modifier.fill()) {
+            TitleBar(title, on, self)
+            Box(modifier = Modifier.weight(1) + Modifier.fillWidth()) {
+                content()
+            }
+        }
+    }
+}
+
+@Component
+internal fun TitleBar(title: String, on: (WindowAction) -> Unit, w: Window) {
+    let t = theme()
+    let pressed = Modifier.onPointer { p ->
+        if p.phase == PointerPhase.Down {
+            let now = Instant.now()
+            if now - w.titleBarPressedAt < 400ms {
+                on(WindowAction.Maximize)
+                w.titleBarPressedAt = Instant.now() - 1s
+            } else {
+                w.titleBarPressedAt = now
+                on(WindowAction.Move)
+            }
+        }
+    }
+    Row(
+        gap = 4.dp,
+        align = Align.Center,
+        modifier = Modifier.fillWidth() + Modifier.height(TITLE_BAR_HEIGHT) + Modifier.background(t.palette.surface)
+            + Modifier.paddingEdges(start = 12.dp, end = 4.dp) + Modifier.id("dovy.titlebar") + pressed,
+    ) {
+        Text(title, modifier = Modifier.weight(1))
+        IconButton(Icons.Minus, "Minimize", size = 28.dp) { on(WindowAction.Minimize) }
+        IconButton(Icons.Maximize, "Maximize", size = 28.dp) { on(WindowAction.Maximize) }
+        IconButton(Icons.Close, "Close", size = 28.dp) { on(WindowAction.Close) }
+    }
+}

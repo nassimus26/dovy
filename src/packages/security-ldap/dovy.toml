@@ -5,7 +5,8 @@
 # roadmap 7.5).
 [package]
 name = "security_ldap"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
 description = "Sign-in against LDAP directories and Active Directory, with groups as roles"
 keywords = ["security", "ldap", "active-directory", "authentication"]
 license = "MIT OR Apache-2.0"

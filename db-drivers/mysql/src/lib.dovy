@@ -1,0 +1,1510 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The MySQL and MariaDB driver (chapter 24.6), a package of the `db-drivers` group, written in Dovy
+// over their client/server protocol: TLS when the server offers it or the
+// configuration requires it; `caching_sha2_password` (MySQL 8's default,
+// with the full exchange over TLS) and `mysql_native_password` (MariaDB's),
+// switching when the server asks; statements prepared once per connection
+// and run with the binary protocol; a pool of connections shared by
+// fibers.
+//
+// `connect` gives a `sql.Database`, so repositories, migrations and
+// `@Transactional` work on MySQL as on the database in memory: a list
+// parameter stands for its items, and an `insert` gives its key through
+// the server's last insert id. Values come typed by their column:
+// integers, reals (`float`, `double` and `decimal`), and text for the
+// rest, dates and times as MySQL writes them.
+
+import crypto
+import crypto.legacy
+import crypto.x509
+import migrate.{Migrator}
+import net.{TcpStream}
+import net.tls.{TlsConfig}
+import sql
+import sql.{Database, Driver, DbError, DbErrorKind, Exec, Rows, SqlValue}
+import time.{Date}
+
+// When to use TLS.
+pub enum TlsMode {
+    Disable
+    Prefer
+    Require
+}
+
+pub value Config(
+    pub host: String = "127.0.0.1",
+    pub port: Int = 3306,
+    pub user: String = "root",
+    @Hidden pub password: String = "",
+    pub database: String = "",
+    pub tls: TlsMode = TlsMode.Prefer,
+    pub tlsConfig: TlsConfig = TlsConfig(),
+    // For `caching_sha2_password` without TLS: the server's RSA public key
+    // in PEM (its `caching_sha2_password_public_key_path`), with which the
+    // password is encrypted before it is sent.
+    pub serverPublicKey: String? = null,
+    // Without `serverPublicKey`, ask the server for its key. The key comes
+    // over the unencrypted connection, so whoever sits between could give
+    // their own; allow it only on a network you trust.
+    pub fetchPublicKey: Bool = false,
+    // More servers, asked in turn when one does not answer: a replica that
+    // takes over.
+    pub others: List<Address> = [],
+    // Pass over a server that only reads, as a replica does.
+    pub writable: Bool = false,
+) {
+    // A configuration from a URL: `mysql://user:password@host:port/database`,
+    // with `?ssl-mode=disabled` or `?ssl-mode=required`. With several
+    // servers, `host1:port1,host2:port2`, a connection goes to one that
+    // answers; `target_session_attrs=read-write` passes over those that only
+    // read.
+    pub static fun url(text: String): Result<Config, DbError> {
+        var rest = text
+        for scheme in ["mysql://", "mariadb://"] {
+            if rest.startsWith(scheme) {
+                rest = rest.slice(StrIndex(scheme.bytes().count))
+            }
+        }
+        var mode = TlsMode.Prefer
+        var writable = false
+        var fetch = false
+        let q = rest.indexOf("?")
+        if q != null {
+            for pair in rest.slice(StrIndex(q.byte + 1)).split("&") {
+                let p = pair.lower()
+                if p == "allowpublickeyretrieval=true" or p == "get-server-public-key=true" {
+                    fetch = true
+                } else if p == "ssl-mode=disabled" {
+                    mode = TlsMode.Disable
+                } else if ["ssl-mode=required", "ssl-mode=verify_ca", "ssl-mode=verify_identity"].contains(p) {
+                    mode = TlsMode.Require
+                }
+                if p == "target_session_attrs=read-write" or p == "target_session_attrs=primary" {
+                    writable = true
+                } else if p.startsWith("target_session_attrs=") and p != "target_session_attrs=any" {
+                    return Err(driverError("`$pair`: this driver has `read-write` and `any`"))
+                }
+            }
+            rest = rest.slice(StrIndex(0), q)
+        }
+        var user = "root"
+        var password = ""
+        let at = rest.lastIndexOf("@")
+        if at != null {
+            let credentials = rest.slice(StrIndex(0), at)
+            rest = rest.slice(StrIndex(at.byte + 1))
+            let colon = credentials.indexOf(":")
+            if colon != null {
+                user = credentials.slice(StrIndex(0), colon)
+                password = credentials.slice(StrIndex(colon.byte + 1))
+            } else {
+                user = credentials
+            }
+        }
+        var database = ""
+        let slash = rest.indexOf("/")
+        if slash != null {
+            database = rest.slice(StrIndex(slash.byte + 1))
+            rest = rest.slice(StrIndex(0), slash)
+        }
+        var servers: List<Address> = []
+        for one in rest.split(",") {
+            servers.add(Address.parse(one, 3306)?)
+        }
+        return Ok(
+            Config(
+                servers[0].host,
+                servers[0].port,
+                user,
+                password,
+                database,
+                mode,
+                fetchPublicKey = fetch,
+                others = servers.drop(1),
+                writable = writable,
+            ),
+        )
+    }
+}
+
+// One of the servers of a `Config`.
+pub value Address(pub host: String, pub port: Int) {
+    // `host:port`, or `host` for the port `usual`.
+    internal static fun parse(text: String, usual: Int): Result<Address, DbError> {
+        let colon = text.lastIndexOf(":")
+        let host = if colon == null { text } else { text.slice(StrIndex(0), colon) }
+        var port = usual
+        if colon != null {
+            port = text.slice(StrIndex(colon.byte + 1)).toInt() ?? return Err(
+                driverError("the address has no valid port"),
+            )
+        }
+        return Ok(Address(if host == "" { "127.0.0.1" } else { host }, port))
+    }
+}
+
+// The server that answered last, by the list of addresses it is of: the
+// next connection asks it first.
+shared class Chosen {
+    var last: Map<String, Int> = Map()
+
+    internal fun first(among: String): Int = last[among] ?? 0
+
+    internal fun set(among: String, n: Int) {
+        last[among] = n
+    }
+}
+
+lazy let CHOSEN = Chosen()
+
+// How long one of several servers has to take a connection before the next
+// is asked: a machine that is cut off or stands still says nothing.
+const REACH = 3s
+
+// `open` on the first of the servers of `config` that takes it.
+fun reach(config: Config, open: shared (Config) -> Result<Connection, DbError>): Result<Connection, DbError> {
+    if config.others.isEmpty {
+        return open(config)
+    }
+    var servers = [Address(config.host, config.port)]
+    servers.addAll(config.others)
+    let among = servers.map({ "${it.host}:${it.port}" }).join(",")
+    let first = CHOSEN.first(among)
+    var last: DbError? = null
+    for i in 0..<servers.count {
+        let n = (first + i) % servers.count
+        let s = servers[n]
+        let one = config.copy(host = s.host, port = s.port, others = [])
+        let silent: Result<Connection, DbError> = Err(DbError(DbErrorKind.TimedOut, "${s.host}:${s.port} does not answer"))
+        let got = timeout(REACH) { open(one) } ?? silent
+        match got {
+            Ok(c)  -> {
+                CHOSEN.set(among, n)
+                return Ok(c)
+            }
+            Err(e) -> {
+                last = e
+            }
+        }
+    }
+    return Err(last ?? driverError("no server"))
+}
+
+// The capability flags this driver uses.
+const LONG_PASSWORD = 1
+const FOUND_ROWS = 2
+const CONNECT_WITH_DB = 8
+const PROTOCOL_41 = 0x200
+const SSL = 0x800
+const TRANSACTIONS = 0x2000
+const SECURE_CONNECTION = 0x8000
+const MULTI_RESULTS = 0x20000
+const PLUGIN_AUTH = 0x80000
+const PLUGIN_AUTH_LENENC = 0x200000
+
+// The password of `caching_sha2_password`'s full exchange without TLS:
+// the password and a zero byte, xored with the nonce repeated, encrypted
+// with RSA-OAEP (SHA-1) under the server's key in PEM.
+internal fun encryptedPassword(password: String, nonce: Bytes, pem: String): Result<Bytes, DbError> {
+    let blocks = x509.pemBlocks(pem, "PUBLIC KEY")
+    if blocks.isEmpty or nonce.count == 0 {
+        return Err(driverError("the server's public key is not a PEM `PUBLIC KEY`"))
+    }
+    let plain = password.bytes().add(Bytes.of([u8(0)]))
+    return match crypto.rsaEncrypt(blocks[0], xor(plain, nonce), crypto.RsaOaep.Sha1) {
+        Ok(b) -> Ok(b)
+        Err(e) -> Err(driverError("the server's public key: ${e.message}"))
+    }
+}
+
+// `mysql_native_password`: SHA1(password) xor SHA1(nonce, SHA1(SHA1(password))).
+internal fun nativeScramble(password: String, nonce: Bytes): Bytes {
+    if password == "" {
+        return Bytes.empty()
+    }
+    let one = legacy.sha1(password.bytes())
+    let two = legacy.sha1(one)
+    return xor(one, legacy.sha1(nonce.add(two)))
+}
+
+// `caching_sha2_password`: SHA256(password) xor SHA256(SHA256(SHA256(password)), nonce).
+internal fun sha2Scramble(password: String, nonce: Bytes): Bytes {
+    if password == "" {
+        return Bytes.empty()
+    }
+    let one = crypto.sha256(password.bytes())
+    let two = crypto.sha256(one)
+    return xor(one, crypto.sha256(two.add(nonce)))
+}
+
+fun scramble(plugin: String, password: String, nonce: Bytes): Result<Bytes, DbError> {
+    if plugin == "mysql_native_password" {
+        return Ok(nativeScramble(password, nonce))
+    }
+    if plugin == "caching_sha2_password" {
+        return Ok(sha2Scramble(password, nonce))
+    }
+    if plugin == "mysql_clear_password" {
+        return Ok(password.bytes().add(Bytes.of([u8(0)])))
+    }
+    return Err(
+        driverError(
+            "the server asks for the authentication plugin `$plugin`, which this driver does not have",
+        ),
+    )
+}
+
+// A column of a result: its name, type and flags.
+value Column(name: String, kind: Int, unsigned: Bool)
+
+// A connection to the server at `config.host`.
+fun opened(config: Config): Result<Connection, DbError> {
+    let tcp = match TcpStream.connect(config.host, config.port) {
+        Ok(t)  -> t
+        Err(e) -> return Err(netError(e))
+    }
+    let c = Connection(Transport(tcp), config)
+    c.handshake()?
+    if config.writable {
+        let only = c.run("select @@global.read_only", [])?
+        if only.rows.count == 1 and only.rows.rows[0][0] == SqlValue.Integer(1) {
+            c.close()
+            return Err(driverError("the server at ${config.host}:${config.port} only reads"))
+        }
+    }
+    return Ok(c)
+}
+
+// A statement prepared on the connection.
+// `kinds`: the types of its parameters, where the server says them (MySQL
+// 8.0.22 and later do; MariaDB gives every parameter the same one).
+value Prepared(id: Int, params: Int, columns: List<Column>, kinds: List<Int>)
+
+// What a statement gave: the rows it changed, the key it made, its rows.
+pub value Outcome(pub changed: Int, pub lastId: Int?, pub rows: Rows)
+
+// How long a statement whose caller was cancelled has to end once the
+// server was asked to stop it.
+const SETTLE = 5s
+
+// Run `text`, a `kill`, on a connection of its own.
+fun ordered(config: Config, text: String) {
+    let c = Connection.open(config).ok() ?? return
+    _ = c.simple(text)
+    c.close()
+}
+
+// A statement on a connection that its own fiber reads, held with `let` as
+// `Waiting` is: when it is
+// cancelled half way, the connection is closed.
+class Exchange(connection: Connection) : Closeable {
+    internal var over = false
+
+    pub fun close() {
+        if not over {
+            connection.giveUp()
+        }
+    }
+}
+
+// A connection to a server. It belongs to the fiber that opened it. A
+// statement cancelled half way closes it, which rolls its transaction
+// back; a `Pool` keeps its connections.
+pub class Connection(internal transport: Transport, internal config: Config) : Closeable {
+    var prepared: Map<String, Prepared> = Map()
+    var alive = true
+    pub var serverVersion = ""
+    pub var connectionId = 0
+    // In a transaction, as the server's last status said.
+    pub var inTransaction = false
+
+    pub get isSecure: Bool = transport.isSecure
+
+    // Open a connection, negotiate TLS and authenticate.
+    pub static fun open(config: Config): Result<Connection, DbError> = reach(config, opened)
+
+    internal fun handshake(): Result<Unit, DbError> {
+        let hello = transport.packet()?
+        if hello.count > 0 and hello.readU8(0) == 0xFF {
+            return Err(serverError(hello))
+        }
+        let r = Reader(hello)
+        let protocol = r.byte()
+        if protocol != 10 {
+            return Err(driverError("the server speaks protocol $protocol, and this driver 10"))
+        }
+        serverVersion = r.cstring()
+        connectionId = r.int(4)
+        var nonce = r.bytes(8)
+        r.byte()
+        var capabilities = r.int(2)
+        r.byte()
+        r.int(2)
+        capabilities = capabilities | (r.int(2) << 16)
+        let nonceLength = r.byte()
+        r.bytes(10)
+        if capabilities & SECURE_CONNECTION != 0 {
+            let more = if nonceLength > 8 { nonceLength - 8 } else { 13 }
+            let part = r.bytes(more)
+            // The second part ends with a zero byte that is not the nonce's.
+            nonce = nonce.add(if part.count > 0 and part.readU8(part.count - 1) == 0 { part.take(part.count - 1) } else { part })
+        }
+        var plugin = if capabilities & PLUGIN_AUTH != 0 and not r.done { r.cstring() } else { "mysql_native_password" }
+        if plugin == "" {
+            plugin = "mysql_native_password"
+        }
+        if capabilities & PROTOCOL_41 == 0 {
+            return Err(driverError("the server does not speak protocol 4.1"))
+        }
+        var mine = LONG_PASSWORD | FOUND_ROWS | PROTOCOL_41 | TRANSACTIONS | SECURE_CONNECTION | MULTI_RESULTS | PLUGIN_AUTH | PLUGIN_AUTH_LENENC
+        if config.database != "" {
+            mine = mine | CONNECT_WITH_DB
+        }
+        mine = mine & (capabilities | CONNECT_WITH_DB)
+        if config.tls != TlsMode.Disable {
+            if capabilities & SSL != 0 {
+                mine = mine | SSL
+                let request = ByteBuffer()
+                request.addU32(mine)
+                request.addU32(MAX_PAYLOAD)
+                request.add(u8(45))
+                request.addBytes(Bytes.zeros(23))
+                transport.send(request.toBytes())?
+                transport.startTls(config.host, config.tlsConfig)?
+            } else if config.tls == TlsMode.Require {
+                return Err(driverError("the server at ${config.host}:${config.port} does not offer TLS, which the configuration requires"))
+            }
+        }
+        let response = ByteBuffer()
+        response.addU32(mine)
+        response.addU32(MAX_PAYLOAD)
+        // utf8mb4.
+        response.add(u8(45))
+        response.addBytes(Bytes.zeros(23))
+        cstr(response, config.user)
+        addLenencBytes(response, scramble(plugin, config.password, nonce)?)
+        if mine & CONNECT_WITH_DB != 0 {
+            cstr(response, config.database)
+        }
+        cstr(response, plugin)
+        transport.send(response.toBytes())?
+        while true {
+            let p = transport.packet()?
+            let first = if p.count > 0 { p.readU8(0) } else { 0 }
+            if first == 0x00 {
+                return Ok(())
+            }
+            if first == 0xFF {
+                return Err(serverError(p))
+            }
+            if first == 0xFE {
+                // AuthSwitchRequest: another plugin, with a nonce of its own.
+                let s = Reader(p)
+                s.byte()
+                plugin = s.cstring()
+                let data = s.rest()
+                nonce = if data.count > 0 and data.readU8(data.count - 1) == 0 { data.take(data.count - 1) } else { data }
+                transport.send(scramble(plugin, config.password, nonce)?)?
+            } else if first == 0x01 {
+                // AuthMoreData of caching_sha2_password: 3 is a fast success,
+                // 4 asks for the password, which is sent only over TLS.
+                let status = if p.count > 1 { p.readU8(1) } else { 0 }
+                if status == 4 {
+                    if transport.isSecure {
+                        transport.send(config.password.bytes().add(Bytes.of([u8(0)])))?
+                    } else {
+                        // Without TLS, the password goes encrypted with the
+                        // server's RSA key, xored with the nonce first.
+                        var pem = config.serverPublicKey
+                        if pem == null {
+                            if not config.fetchPublicKey {
+                                return Err(driverError("the server asks for the whole password, which this driver sends only over TLS or encrypted with the server's RSA key: connect with TLS, give `serverPublicKey`, or set `fetchPublicKey` on a network you trust"))
+                            }
+                            transport.send(Bytes.of([u8(2)]))?
+                            let k = transport.packet()?
+                            if k.count == 0 or k.readU8(0) != 0x01 {
+                                return Err(driverError("the server did not send its public key"))
+                            }
+                            pem = k.drop(1).decodeUtf8()
+                        }
+                        transport.send(encryptedPassword(config.password, nonce, pem ?? "")?)?
+                    }
+                }
+            } else {
+                return Err(driverError("unexpected packet $first while authenticating"))
+            }
+        }
+        return Ok(())
+    }
+
+    // Run `text` with `params`: prepared once, then executed.
+    pub fun run(text: String, params: List<SqlValue>): Result<Outcome, DbError> {
+        if not alive {
+            return Err(driverError("the connection is closed"))
+        }
+        checkCancelled()
+        let exchange = Exchange(self)
+        let guarded = inTransaction and mayHideControl(text) and simple("savepoint dovy_guard").ok() != null
+        let done = exchanged(text, params)
+        let e = done.err()
+        if e != null and not transport.broken and inTransaction {
+            // An error does not say whether the transaction is still open.
+            // A deadlock rolls it back whole. After any other the server is
+            // asked: it commits before it tries a `create table`, also one
+            // that then fails, and after a lock waited for too long it
+            // rolls back when it is set to.
+            if e.detail.contains("[1213 ") {
+                inTransaction = false
+            } else {
+                _ = simple("do 0")
+            }
+        }
+        // The transaction open is another one when the savepoint is gone:
+        // the statement committed, or rolled back, and began again. Nothing
+        // of the new one is kept.
+        if guarded and not transport.broken and inTransaction and simple("release savepoint dovy_guard").ok() == null {
+            if not transport.broken {
+                _ = simple("rollback")
+            }
+            inTransaction = false
+        }
+        exchange.over = true
+        if transport.broken {
+            alive = false
+            transport.close()
+        }
+        return done
+    }
+
+    // Whether the connection can run another statement.
+    pub get isOpen: Bool = alive
+
+    // The caller was cancelled before the server's answer was read, and the
+    // rest of it would be taken for the next one's: the server is asked to
+    // end the connection, with the statement it runs.
+    internal fun giveUp() {
+        alive = false
+        _ = timeout(SETTLE) { ordered(config, "kill $connectionId") }
+        transport.close()
+    }
+
+    fun exchanged(text: String, params: List<SqlValue>): Result<Outcome, DbError> {
+        let (sqlText, values) = expanded(text, params)
+        if values.count == 0 and not sqlText.trim().lower().startsWith("select") {
+            return simple(sqlText)
+        }
+        let statement = prepare(sqlText)?
+        if statement.params != values.count {
+            return Err(DbError(DbErrorKind.Syntax, "the statement has ${statement.params} parameters, given ${values.count}"))
+        }
+        let out = ByteBuffer()
+        out.add(u8(0x17))
+        out.addU32(statement.id)
+        out.add(u8(0))
+        out.addU32(1)
+        if values.count > 0 {
+            var nulls = Bytes.zeros((values.count + 7) / 8).toList()
+            var i = 0
+            while i < values.count {
+                match values[i] {
+                    SqlValue.Null -> {
+                        nulls[i / 8] = u8(Int(nulls[i / 8]) | (1 << (i % 8)))
+                    }
+                    else          -> {
+                    }
+                }
+                i += 1
+            }
+            out.addList(nulls)
+            out.add(u8(1))
+            // A whole number for a parameter that is a time is an `Instant`
+            // (24.6): it is sent as that time.
+            let kinds = statement.kinds
+            var at = 0
+            for v in values {
+                match v {
+                    SqlValue.Null       -> out.addU16(6)
+                    SqlValue.Integer(_) -> out.addU16(if isTime(kinds, at) { 12 } else { 8 })
+                    SqlValue.Boolean(_) -> out.addU16(1)
+                    else                -> out.addU16(253)
+                }
+                at += 1
+            }
+            at = 0
+            for v in values {
+                at += 1
+                match v {
+                    SqlValue.Null       -> {
+                    }
+                    SqlValue.Integer(n) -> {
+                        if isTime(kinds, at - 1) {
+                            addTime(out, n)
+                        } else {
+                            out.addI64(n)
+                        }
+                    }
+                    SqlValue.Boolean(b) -> out.add(u8(if b { 1 } else { 0 }))
+                    SqlValue.Real(x)    -> addLenencBytes(out, "$x".bytes())
+                    SqlValue.Text(s)    -> addLenencBytes(out, s.bytes())
+                    else                -> addLenencBytes(out, Bytes.empty())
+                }
+            }
+        }
+        transport.command(out.toBytes())?
+        return result(true)
+    }
+
+    // A statement without parameters, as text.
+    internal fun simple(text: String): Result<Outcome, DbError> {
+        let out = ByteBuffer()
+        out.add(u8(0x03))
+        out.addBytes(text.bytes())
+        transport.command(out.toBytes())?
+        return result(false)
+    }
+
+    fun prepare(text: String): Result<Prepared, DbError> {
+        let known = prepared.get(text)
+        if known != null {
+            return Ok(known)
+        }
+        let out = ByteBuffer()
+        out.add(u8(0x16))
+        out.addBytes(text.bytes())
+        transport.command(out.toBytes())?
+        let p = transport.packet()?
+        if p.readU8(0) == 0xFF {
+            return Err(serverError(p))
+        }
+        let r = Reader(p)
+        r.byte()
+        let id = r.int(4)
+        let columnCount = r.int(2)
+        let paramCount = r.int(2)
+        var kinds: List<Int> = []
+        if paramCount > 0 {
+            var i = 0
+            while i < paramCount {
+                kinds.add(column(transport.packet()?).kind)
+                i += 1
+            }
+            skipEof()?
+        }
+        var columns: List<Column> = []
+        if columnCount > 0 {
+            var i = 0
+            while i < columnCount {
+                columns.add(column(transport.packet()?))
+                i += 1
+            }
+            skipEof()?
+        }
+        let s = Prepared(id, paramCount, columns, kinds)
+        prepared[text] = s
+        return Ok(s)
+    }
+
+    fun skipEof(): Result<Unit, DbError> {
+        let p = transport.packet()?
+        if p.count > 0 and p.readU8(0) == 0xFF {
+            return Err(serverError(p))
+        }
+        return Ok(())
+    }
+
+    // The answer to a command: an OK packet, an error, or a result set,
+    // with rows in the binary format after `COM_STMT_EXECUTE`.
+    fun result(binary: Bool): Result<Outcome, DbError> {
+        let p = transport.packet()?
+        let first = p.readU8(0)
+        if first == 0x00 {
+            let r = Reader(p)
+            r.byte()
+            let changed = r.lenenc() ?? 0
+            let last = r.lenenc() ?? 0
+            let status = r.int(2)
+            inTransaction = status & 1 != 0
+            if status & 8 != 0 {
+                // More results follow; this driver keeps the first.
+                drain()?
+            }
+            return Ok(Outcome(changed, if last > 0 { last } else { null }, Rows([], [])))
+        }
+        if first == 0xFF {
+            return Err(serverError(p))
+        }
+        let count = Reader(p).lenenc() ?? 0
+        var columns: List<Column> = []
+        var i = 0
+        while i < count {
+            columns.add(column(transport.packet()?))
+            i += 1
+        }
+        skipEof()?
+        var rows: List<List<SqlValue>> = []
+        while true {
+            let row = transport.packet()?
+            let head = row.readU8(0)
+            if head == 0xFE and row.count < 9 {
+                let r = Reader(row)
+                r.byte()
+                r.int(2)
+                let status = r.int(2)
+                inTransaction = status & 1 != 0
+                if status & 8 != 0 {
+                    drain()?
+                }
+                break
+            }
+            if head == 0xFF {
+                return Err(serverError(row))
+            }
+            rows.add(if binary { binaryRow(row, columns) } else { textRow(row, columns) })
+        }
+        return Ok(Outcome(rows.count, null, Rows(columns.map { it.name }, rows)))
+    }
+
+    // Read and drop the further results of a call.
+    fun drain(): Result<Unit, DbError> {
+        while true {
+            let p = transport.packet()?
+            let first = p.readU8(0)
+            if first == 0x00 or (first == 0xFE and p.count < 9) {
+                let r = Reader(p)
+                r.byte()
+                if first == 0x00 {
+                    r.lenenc()
+                    r.lenenc()
+                } else {
+                    r.int(2)
+                }
+                let status = r.int(2)
+                inTransaction = status & 1 != 0
+                if status & 8 == 0 {
+                    return Ok(())
+                }
+            } else if first == 0xFF {
+                return Err(serverError(p))
+            }
+        }
+        return Ok(())
+    }
+
+    pub fun close() {
+        if alive {
+            alive = false
+            let _ = transport.command(Bytes.of([u8(0x01)]))
+            transport.close()
+        }
+    }
+}
+
+fun column(p: Bytes): Column {
+    let r = Reader(p)
+    r.lenencBytes()
+    r.lenencBytes()
+    r.lenencBytes()
+    r.lenencBytes()
+    let name = r.lenencText()
+    r.lenencBytes()
+    r.lenenc()
+    r.int(2)
+    r.int(4)
+    let kind = r.byte()
+    let flags = r.int(2)
+    return Column(name, kind, flags & 32 != 0)
+}
+
+// Whether the parameter `i` is a `datetime` or a `timestamp`.
+fun isTime(kinds: List<Int>, i: Int): Bool = i < kinds.count and (kinds[i] == 12 or kinds[i] == 7)
+
+// The time `nanos` after 1970 as a `datetime` in the binary format: its
+// date and its clock in UTC, to the microsecond, what is under one dropped.
+// A `timestamp` column takes them in the session's time zone.
+internal fun addTime(out: ByteBuffer, nanos: Int) {
+    var micros = nanos / 1000
+    if micros * 1000 > nanos {
+        micros -= 1
+    }
+    var days = micros / 86400000000
+    if days * 86400000000 > micros {
+        days -= 1
+    }
+    let inDay = micros - days * 86400000000
+    let date = Date.ofEpochDay(days)
+    let seconds = inDay / 1000000
+    out.add(u8(11))
+    out.addU16(date.year)
+    out.add(u8(date.month))
+    out.add(u8(date.day))
+    out.add(u8(seconds / 3600))
+    out.add(u8(seconds / 60 % 60))
+    out.add(u8(seconds % 60))
+    out.addU32(inDay % 1000000)
+}
+
+fun isInteger(kind: Int): Bool = kind == 1 or kind == 2 or kind == 3 or kind == 8 or kind == 9 or kind == 13
+
+fun isReal(kind: Int): Bool = kind == 4 or kind == 5 or kind == 0 or kind == 246
+
+fun typedText(raw: String, kind: Int): SqlValue {
+    if isInteger(kind) {
+        return SqlValue.Integer(raw.toInt() ?? 0)
+    }
+    if isReal(kind) {
+        return SqlValue.Real(raw.toFloat() ?? 0.0)
+    }
+    return SqlValue.Text(raw)
+}
+
+fun textRow(p: Bytes, columns: List<Column>): List<SqlValue> {
+    let r = Reader(p)
+    var row: List<SqlValue> = []
+    for c in columns {
+        let b = r.lenencBytes()
+        if b == null {
+            row.add(SqlValue.Null)
+        } else {
+            row.add(typedText(b.decodeUtf8() ?? "", c.kind))
+        }
+    }
+    return row
+}
+
+fun two(n: Int): String = if n < 10 { "0$n" } else { "$n" }
+
+fun binaryRow(p: Bytes, columns: List<Column>): List<SqlValue> {
+    let r = Reader(p)
+    r.byte()
+    let nulls = r.bytes((columns.count + 9) / 8)
+    var row: List<SqlValue> = []
+    var i = 0
+    while i < columns.count {
+        let c = columns[i]
+        let bit = i + 2
+        if (Int(nulls[bit / 8]) >> (bit % 8)) & 1 == 1 {
+            row.add(SqlValue.Null)
+        } else if c.kind == 1 {
+            let v = r.int(1)
+            row.add(SqlValue.Integer(if c.unsigned or v < 128 { v } else { v - 256 }))
+        } else if c.kind == 2 or c.kind == 13 {
+            let v = r.int(2)
+            row.add(SqlValue.Integer(if c.unsigned or v < 32768 { v } else { v - 65536 }))
+        } else if c.kind == 3 or c.kind == 9 {
+            let v = r.int(4)
+            row.add(SqlValue.Integer(if c.unsigned or v < 2147483648 { v } else { v - 4294967296 }))
+        } else if c.kind == 8 {
+            row.add(SqlValue.Integer(r.int(8)))
+        } else if c.kind == 4 {
+            row.add(SqlValue.Real(fromBits(r.int(4), 4)))
+        } else if c.kind == 5 {
+            row.add(SqlValue.Real(fromBits(r.int(8), 8)))
+        } else if c.kind == 7 or c.kind == 10 or c.kind == 12 {
+            let n = r.byte()
+            var text = "0000-00-00"
+            if n >= 4 {
+                text = "${r.int(2)}-${two(r.byte())}-${two(r.byte())}"
+            }
+            if c.kind != 10 {
+                if n >= 7 {
+                    text = "$text ${two(r.byte())}:${two(r.byte())}:${two(r.byte())}"
+                } else {
+                    text = "$text 00:00:00"
+                }
+                if n >= 11 {
+                    let micro = r.int(4)
+                    if micro > 0 {
+                        let digits = "${1000000 + micro}"
+                        text = "$text.${digits.slice(StrIndex(1))}"
+                    }
+                }
+            }
+            row.add(SqlValue.Text(text))
+        } else if c.kind == 11 {
+            let n = r.byte()
+            var text = "00:00:00"
+            if n >= 8 {
+                let negative = r.byte() == 1
+                let days = r.int(4)
+                let hours = days * 24 + r.byte()
+                text = "${if negative { "-" } else { "" }}${two(hours)}:${two(r.byte())}:${two(r.byte())}"
+                if n >= 12 {
+                    r.int(4)
+                }
+            }
+            row.add(SqlValue.Text(text))
+        } else {
+            let raw = r.lenencText()
+            row.add(if c.kind == 246 { SqlValue.Real(raw.toFloat() ?? 0.0) } else { SqlValue.Text(raw) })
+        }
+        i += 1
+    }
+    return row
+}
+
+// `text` with each list parameter's `?` written once per item, and the
+// parameters flattened; an empty list is `null`, which nothing is in.
+internal fun expanded(text: String, params: List<SqlValue>): (String, List<SqlValue>) {
+    let out = StringBuilder()
+    var values: List<SqlValue> = []
+    var next = 0
+    var quote: Char? = null
+    for c in text.chars() {
+        let q = quote
+        if q != null {
+            out.appendChar(c)
+            if c == q {
+                quote = null
+            }
+        } else if c == '\'' or c == '"' or c == '`' {
+            quote = c
+            out.appendChar(c)
+        } else if c == '?' and next < params.count {
+            let p = params[next]
+            next += 1
+            match p {
+                SqlValue.Many(items) -> {
+                    if items.count == 0 {
+                        out.append("null")
+                    }
+                    var i = 0
+                    while i < items.count {
+                        if i > 0 {
+                            out.append(", ")
+                        }
+                        values.add(items[i])
+                        out.append("?")
+                        i += 1
+                    }
+                }
+                else                 -> {
+                    values.add(p)
+                    out.append("?")
+                }
+            }
+        } else {
+            out.appendChar(c)
+        }
+    }
+    return (out.build(), values)
+}
+
+// The first words of statements that cannot begin a transaction unseen.
+const PLAIN: List<String> = [
+    "select", "insert", "update", "delete", "replace", "with", "values", "table", "(", "set", "show", "do",
+    "savepoint", "release", "rollback", "commit", "start", "create", "alter", "drop", "truncate", "rename",
+    "describe", "desc", "explain", "use", "kill", "lock", "unlock",
+]
+
+// Whether `text` may commit the transaction open and begin another, which
+// the server's answer does not tell apart from the first: a procedure
+// (`call`), a prepared statement (`execute`), a block (`begin not atomic`)
+// may, and so may what is not known here.
+fun mayHideControl(text: String): Bool {
+    let words = sql.leadingWords(text, 2) { "mysql" }
+    let first = words.first ?? return false
+    return not PLAIN.contains(first) or first == "set" and words.count > 1 and words[1] == "statement"
+}
+
+// An ERR packet as a `DbError`, by its error number and SQLSTATE.
+fun serverError(p: Bytes): DbError {
+    let r = Reader(p)
+    r.byte()
+    let code = r.int(2)
+    var state = ""
+    if not r.done and r.body.readU8(r.at) == 35 {
+        r.byte()
+        state = r.bytes(5).decodeUtf8() ?? ""
+    }
+    let message = r.rest().decodeUtf8() ?? ""
+    let kind = if code == 1062 or code == 1586 {
+        DbErrorKind.NotUnique
+    } else if state.startsWith("23") {
+        DbErrorKind.Constraint
+    } else if code == 1064 {
+        DbErrorKind.Syntax
+    } else if state.startsWith("42") {
+        DbErrorKind.Schema
+    } else if code == 1213 or code == 1205 or state == "40001" {
+        DbErrorKind.Conflict
+    } else {
+        DbErrorKind.Driver
+    }
+    return DbError(kind, "$message [$code $state]")
+}
+
+// ------------------------------------------------------------- driver
+
+// How long a method that runs outside the transaction of its caller waits
+// for a second connection, and for a row that transaction holds.
+pub const PATIENCE: Duration = 5s
+
+// The statements that limit every wait for a lock on a connection, to whole
+// seconds, and those that take the limits away: a row's, and a table's
+// while its definition changes.
+fun lockLimits(d: Duration): List<String> {
+    let s = max((d.millis + 999) / 1000, 1)
+    return ["set innodb_lock_wait_timeout = $s", "set lock_wait_timeout = $s"]
+}
+
+const NO_LOCK_LIMITS: List<String> = ["set innodb_lock_wait_timeout = default", "set lock_wait_timeout = default"]
+
+// A `sql.Driver` over one connection.
+pub class MySqlDriver(pub connection: Connection) : Driver {
+    // A connection of its own, opened for the method and closed after it.
+    override fun another(): Result<any Driver, DbError> {
+        let c = Connection.open(connection.config)?
+        for text in lockLimits(PATIENCE) {
+            _ = c.run(text, [])
+        }
+        return Ok(MySqlDriver(c))
+    }
+
+    override fun letGo() {
+        connection.close()
+    }
+
+    pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
+        let o = connection.run(text, params)?
+        return Ok(Exec(o.changed, o.lastId))
+    }
+
+    pub fun query(text: String, params: List<SqlValue>): Result<Rows, DbError> {
+        let o = connection.run(text, params)?
+        return Ok(o.rows)
+    }
+
+    pub fun returnsKeys(): Bool = false
+
+    override fun dialect(): String = "mysql"
+
+    override fun begin(isolation: Isolation): Result<Isolation, DbError> {
+        if isolation != Isolation.Default {
+            execute(levelStatement(isolation), [])?
+        }
+        execute("begin", [])?
+        return Ok(given(isolation))
+    }
+
+    override fun transactionOpen(): Bool = connection.isOpen and connection.inTransaction
+}
+
+// The level a transaction begun at `isolation` is known to have: the
+// server's default may be any.
+fun given(isolation: Isolation): Isolation =
+    if isolation == Isolation.Default { Isolation.ReadUncommitted } else { isolation }
+
+// The statement that sets the level of the next transaction only.
+fun levelStatement(isolation: Isolation): String = "set transaction isolation level ${sql.levelText(isolation)}"
+
+// A database over one connection, which belongs to the fiber that opens it.
+pub fun connect(config: Config): Result<Database, DbError> {
+    let c = Connection.open(config)?
+    return Ok(Database(MySqlDriver(c)))
+}
+
+// ------------------------------------------------------------- pool
+
+value Job(text: String, params: List<SqlValue>, reply: Channel<Answer>)
+
+// What a statement on a pooled connection gave, whether the connection can
+// be used again, and whether a transaction is open on it.
+internal value Answer(internal out: Result<Outcome, DbError>, internal alive: Bool, internal open: Bool)
+
+// An answer that did not come.
+fun lostAnswer(why: String): Answer = Answer(Err(driverError(why)), false, false)
+
+// A connection idle for longer than this is asked whether it still
+// answers before a statement runs on it: servers close idle connections.
+const RESTED = 500ms
+
+shared class Slots(size: Int) {
+    var idle: List<Int> = []
+    var started = 0
+    // When each connection was given back, and when one was last found
+    // broken, on the clock that never goes back.
+    var rested: Map<Int, Int> = Map()
+    var broke = -1
+
+    // A connection's number, waiting until one is idle or can be started:
+    // -1 to start one.
+    internal fun take(): Int {
+        waitUntil { idle.count > 0 or started < size }
+        if idle.count == 0 {
+            started += 1
+            return -1
+        }
+        let n = idle[idle.count - 1]
+        idle = idle.take(idle.count - 1)
+        return n
+    }
+
+    internal fun give(n: Int) {
+        rested[n] = __monotonicNanos()
+        idle.add(n)
+    }
+
+    // Whether connection `n` may have been closed since it was last used:
+    // it was idle for long, or another was found broken after that.
+    internal fun doubtful(n: Int): Bool {
+        let at = rested[n] ?? return false
+        return at <= broke or __monotonicNanos() - at > RESTED.nanos
+    }
+
+    // A connection is gone, and leaves its place to a new one.
+    internal fun lost() {
+        started -= 1
+    }
+
+    internal fun broken() {
+        broke = __monotonicNanos()
+    }
+
+    internal fun count(): Int = started
+
+    internal fun free(): Int = idle.count
+}
+
+shared class Lines() {
+    var lines: List<Channel<Job>> = []
+
+    var ids: List<Int> = []
+    var servers: List<Address> = []
+    var lost: Set<Int> = Set()
+
+    internal fun id(n: Int): Int = ids[n]
+
+    internal fun server(n: Int): Address = servers[n]
+
+    internal fun isLost(n: Int): Bool = lost.contains(n)
+
+    internal fun lose(n: Int) {
+        lost.add(n)
+        lines[n].close()
+    }
+
+    internal fun add(line: Channel<Job>, id: Int, server: Address): Int {
+        lines.add(line)
+        ids.add(id)
+        servers.add(server)
+        return lines.count - 1
+    }
+
+    internal fun get(n: Int): Channel<Job> = lines[n]
+
+    internal fun all(): List<Channel<Job>> = lines
+}
+
+// The pool the `[datasource]` table of the configuration describes
+// (24.3): what `wire` gives a component that takes a `Pool`, when the
+// program provides none. The table's `user` and `password` replace those
+// of the URL.
+@Provides
+pub fun pool(source: sql.DataSourceConfig): Result<Pool, DbError> {
+    let c = Config.url(source.url)?
+    let user = if source.user == "" { c.user } else { source.user }
+    let password = if source.password == "" { c.password } else { source.password }
+    let at = Config(c.host, c.port, user, password, c.database, c.tls, fetchPublicKey = c.fetchPublicKey)
+    if source.migrate {
+        applied(at, source.migrations)?
+    }
+    return Ok(Pool(at, source.pool))
+}
+
+// The pending migrations of `dir` applied to the database at `at`, over a
+// connection of their own: the lock that keeps two instances from applying
+// them together belongs to one connection.
+fun applied(at: Config, dir: String): Result<Unit, DbError> {
+    let c = Connection.open(at)?
+    let done = Migrator(Database(MySqlDriver(c)), dir = dir).migrate()
+    c.close()
+    _ = done?
+    return Ok(())
+}
+
+// A pool of up to `size` connections, shared by every fiber, each on a
+// fiber of its own; a transaction keeps one from `begin` to its end.
+//
+// A method that runs outside the transaction of its caller (`RequiresNew`,
+// `NotSupported`) needs a second connection while that transaction keeps
+// its own: it waits for one no longer than `patience`, nor for a row that
+// transaction holds, and is then an error.
+pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Duration = PATIENCE) : Closeable {
+    let slots = Slots(size)
+    let lines = Lines()
+    let scope = TaskScope()
+
+    pub fun database(): Database = Database(PooledDriver(self))
+
+    pub get open: Int = slots.count()
+
+    pub get idle: Int = slots.free()
+
+    // A connection to run on: an idle one that answers, or a new one; with
+    // `limit`, an error when none is free by then.
+    internal fun acquire(limit: Duration? = null): Result<Int, DbError> {
+        while true {
+            let n = place(limit) ?? return Err(DbError(DbErrorKind.TimedOut, "the pool's $size connections were all in use for ${limit ?? 0s}"))
+            use taking = Taking(self, n)
+            if n < 0 {
+                let opened = start(taking)
+                taking.over = opened.ok() != null
+                return opened
+            }
+            if not slots.doubtful(n) or answers(n) {
+                taking.over = true
+                return Ok(n)
+            }
+        }
+        return Err(driverError("unreachable"))
+    }
+
+    // What `slots.take()` gives, or null once `limit` has passed. What it
+    // gave is kept outside the wait, so that none is lost when both come
+    // together.
+    fun place(limit: Duration?): Int? {
+        let d = limit ?? return slots.take()
+        var got: Int? = null
+        _ = timeout(d) { got = slots.take() }
+        return got
+    }
+
+    // Another connection for a method that runs outside the transaction
+    // open on one, or why there is none.
+    internal fun second(): Result<Int, DbError> {
+        if size < 2 {
+            return Err(driverError("the pool has one connection, which that transaction keeps: give it a `size` of 2 or more"))
+        }
+        let n = acquire(patience)?
+        use kept = Keeping(self, n)
+        for text in lockLimits(patience) {
+            _ = run(n, text, [], true)
+        }
+        if isLost(n) {
+            return Err(driverError("the second connection was lost before it was used"))
+        }
+        kept.over = true
+        return Ok(n)
+    }
+
+    // Whether the server still answers on connection `n`.
+    fun answers(n: Int): Bool = timeout(SETTLE) { run(n, "do 0", [], false).out.ok() != null } ?? false
+
+    // Give up the connection `n`, or the place of the one that did not
+    // start.
+    internal fun drop(n: Int) {
+        if n >= 0 {
+            lines.lose(n)
+        }
+        slots.lost()
+    }
+
+    fun start(taking: Taking): Result<Int, DbError> {
+        let line = Channel<Job>(capacity = 1)
+        taking.line = line
+        let ready = Channel<Result<(Int, Address), DbError>>(capacity = 1)
+        let settings = config
+        scope.spawn {
+            match Connection.open(settings) {
+                Ok(c)  -> {
+                    ready.send(Ok((c.connectionId, Address(c.config.host, c.config.port))))
+                    while true {
+                        let job = line.receive() ?? break
+                        let out = c.run(job.text, job.params)
+                        // A primary that became a replica.
+                        let stale = settings.writable and (out.err()?.detail ?? "").contains("read-only")
+                        job.reply.send(Answer(out, c.isOpen and not stale, c.inTransaction))
+                        if not c.isOpen or stale {
+                            break
+                        }
+                    }
+                    c.close()
+                }
+                Err(e) -> ready.send(Err(e))
+            }
+        }
+        match ready.receive() {
+            Ok(of) -> return Ok(lines.add(line, of.0, of.1))
+            Err(e) -> return Err(e)
+            null   -> return Err(driverError("the pool's connection did not start"))
+        }
+    }
+
+    // Run `text` on connection `n`; `stops`: whether the server is asked to
+    // stop it when the caller is cancelled.
+    internal fun run(n: Int, text: String, params: List<SqlValue>, stops: Bool): Answer {
+        if lines.isLost(n) {
+            return lostAnswer("the connection was lost at a statement before this one")
+        }
+        let reply = Channel<Answer>(capacity = 1)
+        use waiting = Waiting(self, n, reply, stops)
+        lines.get(n).send(Job(text, params, reply))
+        waiting.sent = true
+        let answer = reply.receive() ?? lostAnswer("the pool's connection stopped")
+        waiting.answered = true
+        if not answer.alive {
+            lines.lose(n)
+            slots.broken()
+        }
+        return answer
+    }
+
+    internal fun stop(n: Int) {
+        let server = lines.server(n)
+        ordered(config.copy(host = server.host, port = server.port, others = []), "kill query ${lines.id(n)}")
+    }
+
+    // Whether connection `n` gives the answer nobody waits for any more, in
+    // time to be used again; `stops`: the server is asked to hurry.
+    internal fun settles(n: Int, reply: Channel<Answer>, stops: Bool): Bool {
+        if stops {
+            _ = timeout(SETTLE) { stop(n) }
+        }
+        return timeout(SETTLE) { reply.receive()?.alive ?? false } ?? false
+    }
+
+    internal fun lose(n: Int) {
+        lines.lose(n)
+    }
+
+    internal fun isLost(n: Int): Bool = lines.isLost(n)
+
+    // A connection given up leaves its place to a new one.
+    internal fun release(n: Int) {
+        if lines.isLost(n) {
+            slots.lost()
+        } else {
+            slots.give(n)
+        }
+    }
+
+    pub fun close() {
+        for line in lines.all() {
+            line.close()
+        }
+        scope.close()
+    }
+}
+
+// The wait for a pooled connection's answer. When the caller is cancelled,
+// the server is asked to stop the statement and its answer is awaited, so
+// that the connection is ready for the next one; a connection that does not
+// answer is given up, which rolls its transaction back.
+class Waiting(pool: Pool, n: Int, reply: Channel<Answer>, stops: Bool) : Closeable {
+    internal var sent = false
+    internal var answered = false
+
+    pub fun close() {
+        if not sent or answered {
+            return
+        }
+        let settled = pool.settles(n, reply, stops)
+        if not settled {
+            pool.lose(n)
+        }
+    }
+}
+
+// A connection being taken from the pool. When the caller is cancelled, or
+// the connection does not answer, its place is free for a new one.
+class Taking(pool: Pool, n: Int) : Closeable {
+    internal var over = false
+    internal var line: Channel<Job>? = null
+
+    pub fun close() {
+        if not over {
+            line?.close()
+            pool.drop(n)
+        }
+    }
+}
+
+// A second connection being made ready: given back when it is not used.
+class Keeping(pool: Pool, n: Int) : Closeable {
+    internal var over = false
+
+    pub fun close() {
+        if not over {
+            pool.lose(n)
+            pool.release(n)
+        }
+    }
+}
+
+// A pooled connection for one statement: given back once the statement is
+// over or its caller cancelled, unless the driver's transaction holds it.
+class Lease(driver: PooledDriver, n: Int) : Closeable {
+    var over = false
+
+    internal fun end() {
+        over = true
+        if driver.held != n {
+            driver.pool.release(n)
+        }
+    }
+
+    pub fun close() {
+        if not over {
+            end()
+        }
+    }
+}
+
+class PooledDriver(internal pool: Pool) : Driver {
+    internal var held: Int? = null
+    // Of the last statement: whether it left a transaction open, and the
+    // connection usable.
+    var open = false
+    var alive = true
+
+    override fun transactionOpen(): Bool {
+        let n = held ?? return false
+        return open and not pool.isLost(n)
+    }
+
+    override fun another(): Result<any Driver, DbError> = Ok(Beside(pool, pool.second()?))
+
+    // Set while the connection held has the level of the transaction that
+    // begins next, and none has begun: it is not given back so.
+    var leveled = false
+
+    override fun begin(isolation: Isolation): Result<Isolation, DbError> {
+        let begun = begunAt(isolation)
+        // The connection was closed since it was last used: nothing has
+        // begun, so another one is taken.
+        if begun.ok() == null and not alive {
+            alive = true
+            return begunAt(isolation)
+        }
+        return begun
+    }
+
+    // The level is set on the connection that begins next: when it cannot
+    // begin, the connection is given up with the level left on it.
+    fun begunAt(isolation: Isolation): Result<Isolation, DbError> {
+        if isolation == Isolation.Default {
+            send("begin", [])?
+            return Ok(given(isolation))
+        }
+        let n = pool.acquire()?
+        held = n
+        leveled = true
+        let set = send(levelStatement(isolation), [])
+        let begun = if set.ok() == null { set } else { send("begin", []) }
+        leveled = false
+        if begun.ok() == null {
+            held = null
+            pool.lose(n)
+            pool.release(n)
+        }
+        begun?
+        return Ok(given(isolation))
+    }
+
+    // Run `text` on the connection of the transaction open, or on one taken
+    // for it alone. A statement that begins a transaction keeps its
+    // connection until the one that ends it.
+    fun send(text: String, params: List<SqlValue>): Result<Outcome, DbError> {
+        let word = text.trim().lower()
+        let ends = word == "commit" or word == "rollback"
+        let begins = word == "begin" or word.startsWith("start transaction")
+        let h = held
+        if h == null and ends {
+            return if word == "rollback" { Ok(Outcome(0, null, Rows([], []))) } else { Err(driverError("`commit` with no transaction")) }
+        }
+        let n = h ?? pool.acquire()?
+        use lease = Lease(self, n)
+        if h == null and begins {
+            held = n
+        }
+        // The end of a transaction is not stopped half way.
+        let a = pool.run(n, text, params, not ends)
+        open = a.open
+        alive = a.alive
+        if ends {
+            // A connection still in the transaction is not given to another.
+            if a.open or leveled {
+                pool.lose(n)
+            }
+            held = null
+            leveled = false
+        } else if h == null and begins and a.out.ok() == null {
+            held = null
+        }
+        lease.end()
+        return a.out
+    }
+
+    pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
+        let o = send(text, params)?
+        return Ok(Exec(o.changed, o.lastId))
+    }
+
+    pub fun query(text: String, params: List<SqlValue>): Result<Rows, DbError> {
+        let o = send(text, params)?
+        return Ok(o.rows)
+    }
+
+    pub fun returnsKeys(): Bool = false
+
+    override fun dialect(): String = "mysql"
+}
+
+// The second connection of a method that runs outside the transaction of
+// its caller: every statement of the method runs on it, and it goes back to
+// the pool when the method is over.
+class Beside(pool: Pool, n: Int) : Driver {
+    var open = false
+    // Set while the connection has the level of a transaction that has not
+    // begun.
+    var leveled = false
+
+    override fun transactionOpen(): Bool = open and not pool.isLost(n)
+
+    override fun dialect(): String = "mysql"
+
+    override fun another(): Result<any Driver, DbError> = Ok(Beside(pool, pool.second()?))
+
+    // A connection left in a transaction, or whose limits stay, is given up.
+    override fun letGo() {
+        var clean = not open and not leveled
+        if clean {
+            for text in NO_LOCK_LIMITS {
+                clean = clean and pool.run(n, text, [], false).out.ok() != null
+            }
+        }
+        if not clean {
+            pool.lose(n)
+        }
+        pool.release(n)
+    }
+
+    override fun begin(isolation: Isolation): Result<Isolation, DbError> {
+        if isolation != Isolation.Default {
+            leveled = true
+            send(levelStatement(isolation), [])?
+        }
+        send("begin", [])?
+        leveled = false
+        return Ok(given(isolation))
+    }
+
+    fun send(text: String, params: List<SqlValue>): Result<Outcome, DbError> {
+        let word = text.trim().lower()
+        let ends = word == "commit" or word == "rollback"
+        let a = pool.run(n, text, params, not ends)
+        open = a.open
+        return a.out
+    }
+
+    pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
+        let o = send(text, params)?
+        return Ok(Exec(o.changed, o.lastId))
+    }
+
+    pub fun query(text: String, params: List<SqlValue>): Result<Rows, DbError> = Ok((send(text, params)?).rows)
+
+    pub fun returnsKeys(): Bool = false
+}

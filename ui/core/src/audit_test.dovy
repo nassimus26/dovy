@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The accessibility audit (30.9, 30.12).
+
+test "the welcome screen passes the audit in every theme" {
+    let screen = render(width = 400, height = 300) { Welcome() }
+    expect(screen).toPassAudit()
+    screen.window.setTheme(Theme.dark)
+    expect(screen).toPassAudit()
+    screen.window.setTheme(Theme.highContrast)
+    expect(screen).toPassAudit()
+}
+
+test "the audit names a control with no label and a target too small" {
+    let screen = render {
+        Row {
+            Button("") {}
+            Box(
+                modifier = Modifier.focusable() + Modifier.label("dot") + Modifier.size(
+                    10.dp,
+                    10.dp,
+                ),
+            ) {}
+        }
+    }
+    let found = screen.window.audit([Guideline.Labels, Guideline.TapTargets])
+    assert(found.count == 2)
+    assert(found[0].contains("no label"))
+    assert(found[1].contains("10 by 10"))
+}
+
+test "the audit measures text contrast against what is behind it" {
+    let screen = render {
+        Text("faint", modifier = Modifier.background(Color(60, 60, 64, 255)))
+    }
+    let found = screen.window.audit([Guideline.Contrast])
+    assert(found.count == 1 and found[0].contains("contrast"))
+    assert(contrast(Color(0, 0, 0, 255), Color(255, 255, 255, 255)) > 20.9)
+}
+
+test "Tab order against the layout: a grid placed backwards is reported, focusOrder is the program's choice" {
+    let backwards = render {
+        Grid(columns = [Track.Fixed(100), Track.Fixed(100)], modifier = Modifier.role(Role.Group)) {
+            Button("Right", modifier = Modifier.cellAt(0, 1)) {}
+            Button("Left", modifier = Modifier.cellAt(0, 0)) {}
+        }
+    }
+    let found = backwards.window.audit([Guideline.FocusOrder])
+    assert(found.count == 1 and found[0].contains("read before it"))
+    let login = render { Login() }
+    expect(login).toHaveFocusOrderMatchingLayout()
+}

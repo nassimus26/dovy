@@ -1,0 +1,99 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Reading and writing by file name: the extension picks the format.
+
+import fs
+
+/// The formats Dovy-3D reads and writes.
+pub enum MeshFormat {
+    Ply
+    Obj
+    Gltf
+    Glb
+    Stl
+
+    /// The format of a file name's extension, or null.
+    pub static fun of(path: String): MeshFormat? {
+        let p = path.lower()
+        return match {
+            p.endsWith(".ply")  -> MeshFormat.Ply
+            p.endsWith(".obj")  -> MeshFormat.Obj
+            p.endsWith(".gltf") -> MeshFormat.Gltf
+            p.endsWith(".glb")  -> MeshFormat.Glb
+            p.endsWith(".stl")  -> MeshFormat.Stl
+            else                -> null
+        }
+    }
+}
+
+/// The mesh in the file at `path`, in the format its extension names.
+pub fun load(path: String): Result<Mesh, any Error> {
+    let f = MeshFormat.of(path) ?? return Err(MeshError("`$path`: unknown extension (.ply, .obj, .gltf, .glb, .stl)"))
+    var mesh = match f {
+        MeshFormat.Ply  -> readPly(path)?
+        MeshFormat.Obj  -> readObj(path)?
+        MeshFormat.Gltf -> readGltf(path)?
+        MeshFormat.Glb  -> readGlb(path)?
+        MeshFormat.Stl  -> readStl(path)?
+    }
+    if mesh.name == "" {
+        let base = baseName(path)
+        let dot = base.split(".")
+        mesh.name = if dot.count > 1 then dot.take(dot.count - 1).join(".") else base
+    }
+    return Ok(mesh)
+}
+
+/// The mesh in `bytes`, in `format`.
+pub fun decode(bytes: Bytes, format: MeshFormat): Result<Mesh, MeshError> = match format {
+    MeshFormat.Ply  -> decodePly(bytes)
+    MeshFormat.Obj  -> decodeObj(bytes.decodeUtf8() ?? return Err(MeshError("OBJ: not UTF-8 text")))
+    MeshFormat.Gltf -> decodeGltf(bytes.decodeUtf8() ?? return Err(MeshError("glTF: not UTF-8 text")))
+    MeshFormat.Glb  -> decodeGlb(bytes)
+    MeshFormat.Stl  -> decodeStl(bytes)
+}
+
+/// Writes `mesh` to `path` in the format its extension names (PLY in
+/// binary; OBJ with its MTL beside it).
+pub fun save(path: String, mesh: Mesh): Result<Unit, any Error> {
+    let f = MeshFormat.of(path) ?? return Err(MeshError("`$path`: unknown extension (.ply, .obj, .gltf, .glb, .stl)"))
+    match f {
+        MeshFormat.Ply  -> writePly(path, mesh)?
+        MeshFormat.Obj  -> writeObj(path, mesh)?
+        MeshFormat.Gltf -> writeGltf(path, mesh)?
+        MeshFormat.Glb  -> writeGlb(path, mesh)?
+        MeshFormat.Stl  -> writeStl(path, mesh)?
+    }
+    return Ok(())
+}
+
+/// The scene in the file at `path`: a glTF or GLB file's node tree,
+/// instances and animations; any other format's mesh as a scene of one.
+pub fun loadScene(path: String): Result<Scene, any Error> {
+    let f = MeshFormat.of(path) ?? return Err(MeshError("`$path`: unknown extension (.ply, .obj, .gltf, .glb, .stl)"))
+    let resolve = { uri: String -> fs.readBytes(siblingPath(path, uri)).ok() }
+    var scene = match f {
+        MeshFormat.Gltf -> decodeGltfScene(fs.readText(path)?, resolve)?
+        MeshFormat.Glb  -> decodeGlbScene(fs.readBytes(path)?, resolve)?
+        else            -> Scene.of(load(path)?)
+    }
+    if scene.name == "" {
+        let base = baseName(path)
+        let dot = base.split(".")
+        scene.name = if dot.count > 1 then dot.take(dot.count - 1).join(".") else base
+    }
+    return Ok(scene)
+}
+
+/// Writes `scene` to `path`: as it is to glTF and GLB, flattened into one
+/// mesh for the other formats.
+pub fun saveScene(path: String, scene: Scene): Result<Unit, any Error> {
+    let f = MeshFormat.of(path) ?? return Err(MeshError("`$path`: unknown extension (.ply, .obj, .gltf, .glb, .stl)"))
+    match f {
+        MeshFormat.Gltf -> fs.writeText(path, encodeGltfScene(scene))?
+        MeshFormat.Glb  -> fs.writeBytes(path, encodeGlbScene(scene))?
+        else            -> save(path, scene.flattened())?
+    }
+    return Ok(())
+}

@@ -5,7 +5,8 @@
 # the transaction that changes the data, then sent by a relay.
 [package]
 name = "outbox"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
 description = "The transactional outbox: messages saved with a database change, then sent at least once, in order for each key"
 keywords = ["outbox", "events", "messages", "transactions", "kafka"]
 license = "MIT OR Apache-2.0"

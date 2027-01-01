@@ -1,0 +1,129 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Constraints tied to countries and registries (chapter 24.1). They are
+// written like the constraints of the language, on a `String` or on the
+// strings a list, a set or a map holds:
+//
+//     import validators.{Iban, Phone, PostalCode}
+//
+//     value Supplier(
+//         @Iban pub account: String,
+//         @Phone(region = "FR") pub phone: String,
+//         @PostalCode("FR") pub postalCode: String,
+//     )
+//
+// They check the form, the length and the check digits, with no network:
+// that an account or a number exists is for a `Check<T>` to ask.
+
+import validation.Constraint
+
+// An International Bank Account Number (ISO 13616): its country, the length
+// that country uses, and its check digits. Spaces are allowed.
+pub annotation Iban(
+    message: String = "must be an IBAN",
+    groups: List<Group> = [],
+) on Field, TypeArgument : Constraint<String> {
+    fun isValid(value: String): Bool = isIban(value)
+    fun message(): String = message
+}
+
+// A Business Identifier Code (ISO 9362), of 8 or 11 characters.
+pub annotation Bic(
+    message: String = "must be a BIC",
+    groups: List<Group> = [],
+) on Field, TypeArgument : Constraint<String> {
+    fun isValid(value: String): Bool = isBic(value)
+    fun message(): String = message
+}
+
+// A payment card number: 12 to 19 digits, the last one a check digit.
+// Spaces and hyphens are allowed.
+pub annotation CardNumber(
+    message: String = "must be a card number",
+    groups: List<Group> = [],
+) on Field, TypeArgument : Constraint<String> {
+    fun isValid(value: String): Bool = isCardNumber(value)
+    fun message(): String = message
+}
+
+// An ISBN of 10 or 13 digits with its check digit. Hyphens and spaces are
+// allowed.
+pub annotation Isbn(
+    message: String = "must be an ISBN",
+    groups: List<Group> = [],
+) on Field, TypeArgument : Constraint<String> {
+    fun isValid(value: String): Bool = isIsbn(value)
+    fun message(): String = message
+}
+
+// An EAN of 8 or 13 digits with its check digit, as a bar code holds.
+pub annotation Ean(
+    message: String = "must be an EAN",
+    groups: List<Group> = [],
+) on Field, TypeArgument : Constraint<String> {
+    fun isValid(value: String): Bool = isEan(value)
+    fun message(): String = message
+}
+
+// A phone number: `+` and the number with its country code, or, with a
+// `region`, as it is dialled in that country too.
+pub annotation Phone(
+    region: String = "",
+    message: String = "must be a phone number",
+    groups: List<Group> = [],
+) on Field, TypeArgument : Constraint<String> {
+    comptime fun apply(target: Decl) {
+        if region != "" and not hasPhones(region) {
+            target.error("@Phone does not know the region \"$region\"")
+        }
+    }
+    fun isValid(value: String): Bool = isPhone(value, region)
+    fun message(): String = message
+}
+
+// A postal code as the country writes it.
+pub annotation PostalCode(
+    country: String,
+    message: String = "must be a postal code of {country}",
+    groups: List<Group> = [],
+) on Field, TypeArgument : Constraint<String> {
+    comptime fun apply(target: Decl) {
+        if not hasPostalCodes(country) {
+            target.error("@PostalCode does not know the country \"$country\"")
+        }
+    }
+    fun isValid(value: String): Bool = isPostalCode(value, country)
+    fun message(): String = message.replace("{country}", country)
+}
+
+// A VAT number with its country's prefix, `FR40303265045`; of `country`
+// alone when it is given.
+pub annotation VatId(
+    country: String = "",
+    message: String = "must be a VAT number",
+    groups: List<Group> = [],
+) on Field, TypeArgument : Constraint<String> {
+    comptime fun apply(target: Decl) {
+        if country != "" and not hasVat(country) {
+            target.error("@VatId does not know the country \"$country\"")
+        }
+    }
+    fun isValid(value: String): Bool = isVatId(value, country)
+    fun message(): String = message
+}
+
+// The number a country gives a person, with its check digits.
+pub annotation NationalId(
+    country: String,
+    message: String = "must be a national identifier of {country}",
+    groups: List<Group> = [],
+) on Field, TypeArgument : Constraint<String> {
+    comptime fun apply(target: Decl) {
+        if not hasNationalIds(country) {
+            target.error("@NationalId does not know the country \"$country\"")
+        }
+    }
+    fun isValid(value: String): Bool = isNationalId(value, country)
+    fun message(): String = message.replace("{country}", country)
+}

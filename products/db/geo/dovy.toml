@@ -5,11 +5,11 @@
 # curve, searched by distance, box and polygon, in the core's transactions.
 [package]
 name = "dovydb_geo"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "Places in Dovy-DB: what is near a point or inside an area"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-dovydb = { path = "../core" }
+dovydb = { version = "0.5.7" }
 
-[dev-dependencies]
-dovydb_sql = { path = "../sql" }

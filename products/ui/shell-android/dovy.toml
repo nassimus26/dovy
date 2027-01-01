@@ -13,9 +13,11 @@
 # packages it.
 [package]
 name = "uishellandroid"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "Dovy-UI's screen for Android"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-ui = { path = "../core" }
-uivulkan = { path = "../vulkan" }
+ui = { version = "0.5.7" }
+uivulkan = { version = "0.5.7" }

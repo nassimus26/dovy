@@ -10,9 +10,11 @@
 # `ios-arm64`), then `bundle.sh` makes the .app.
 [package]
 name = "uishellios"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "Dovy-UI's screen for iPhone and iPad"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-ui = { path = "../core" }
-uimetal = { path = "../metal" }
+ui = { version = "0.5.7" }
+uimetal = { version = "0.5.7" }

@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The clipboard: the general pasteboard's text (30.1). Tests, which must
+// not touch what the person copied, name one of their own with
+// `DOVY_UI_PASTEBOARD`.
+
+import ui.{Clipboard}
+import uimetal.{Id}
+import os
+
+internal class MacClipboard(internal let k: Native, internal let name: String) : Clipboard {
+    internal fun board(): Id =
+        if name == "" { k.rt.send(k.rt.cls("NSPasteboard"), "generalPasteboard") } else { k.rt.send1(k.rt.cls("NSPasteboard"), "pasteboardWithName:", k.rt.string(name)) }
+
+    fun write(text: String) {
+        k.rt.pool {
+            let b = self.board()
+            let _ = k.rt.send(b, "clearContents")
+            let _ = unsafe { k.rt.ooo(b, k.rt.sel("setString:forType:"), k.rt.string(text), k.constant("NSPasteboardTypeString")) }
+        }
+    }
+
+    fun read(): String? = k.rt.pool { textOn(k, self.board()) }
+}
+
+// The text on pasteboard `b`, null when it holds none.
+internal fun textOn(k: Native, b: Id): String? {
+    let s = k.rt.send1(b, "stringForType:", k.constant("NSPasteboardTypeString"))
+    return if s == null then null else k.rt.text(s)
+}
+
+internal fun clipboardOf(k: Native): MacClipboard = MacClipboard(k, os.env("DOVY_UI_PASTEBOARD") ?? "")

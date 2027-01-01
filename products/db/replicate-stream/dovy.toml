@@ -8,14 +8,14 @@
 # its own, so that only the programs that use it link librdkafka.
 [package]
 name = "dovydb_replicate_stream"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "Send Dovy-DB's changes to Kafka or Dovy-Broker, and read them back"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-dovydb = { path = "../core" }
-dovydb_sql = { path = "../sql" }
-dovydb_replicate = { path = "../replicate" }
-kafka = { path = "../../../src/packages/kafka" }
+dovydb = { version = "0.5.7" }
+dovydb_sql = { version = "0.5.7" }
+dovydb_replicate = { version = "0.5.7" }
+kafka = { version = "0.5.7" }
 
-[dev-dependencies]
-dovystream = { path = "../../broker/broker" }

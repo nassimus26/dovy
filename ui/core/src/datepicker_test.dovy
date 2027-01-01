@@ -1,0 +1,118 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The date picker (30.5).
+
+import time.{Date, DayOfWeek}
+
+@View
+fun Booking(day: State<Date?>) {
+    Column(gap = 12.dp, modifier = Modifier.padding(16.dp)) {
+        DatePicker(day, label = "Arrival", from = Date(2024, 3, 4), until = Date(2024, 4, 20))
+    }
+}
+
+fun booking(start: Date?): (Screen, State<Date?>) {
+    var a: State<Date?>? = null
+    let screen = render(width = 360, height = 420) {
+        let day = state<Date?>(start)
+        a = day
+        Booking(day)
+    }
+    return (screen, a ?? fail("no state"))
+}
+
+test "a date picker shows its date, or its label while empty" {
+    let (screen, day) = booking(Date(2024, 3, 14))
+    expect(screen.find(byRole(Role.ComboBox))).toHaveText("Mar 14, 2024")
+    day.value = null
+    screen.window.settle()
+    expect(screen.find(byLabel("Arrival"))).toFindOne()
+    expect(screen.find(byText("Mar 14, 2024"))).toFindNone()
+    expect(screen.find(byType<DatePicker>())).toFindOne()
+}
+
+test "a click opens the month of the date, where a click on a day chooses it" {
+    let (screen, day) = booking(Date(2024, 3, 14))
+    screen.find(byLabel("Arrival")).click()
+    expect(screen.find(byText("March 2024"))).toFindOne()
+    expect(screen.find(byRole(Role.ColumnHeader))).toFind(7)
+    expect(screen.find(byRole(Role.Cell))).toFind(42)
+    // The chosen day has the focus.
+    expect(screen.find(byLabel("Thursday, March 14, 2024"))).toBeFocused()
+    screen.find(byLabel("Friday, March 22, 2024")).click()
+    assert(day.value == Date(2024, 3, 22))
+    expect(screen.find(byRole(Role.Cell))).toFindNone()
+    expect(screen.find(byRole(Role.ComboBox))).toHaveText("Mar 22, 2024")
+}
+
+test "the keys of a date picker: arrows by day and week, Page Down by month, Enter chooses" {
+    let (screen, day) = booking(Date(2024, 3, 14))
+    screen.find(byLabel("Arrival")).focus()
+    screen.press(Key.Enter)
+    screen.press(Key.Right)
+    expect(screen.find(byLabel("Friday, March 15, 2024"))).toBeFocused()
+    screen.press(Key.Down)
+    expect(screen.find(byLabel("Friday, March 22, 2024"))).toBeFocused()
+    screen.press(Key.Home)
+    expect(screen.find(byLabel("Monday, March 18, 2024"))).toBeFocused()
+    screen.press(Key.PageDown)
+    expect(screen.find(byText("April 2024"))).toFindOne()
+    expect(screen.find(byLabel("Thursday, April 18, 2024"))).toBeFocused()
+    screen.press(Key.Enter)
+    assert(day.value == Date(2024, 4, 18))
+    expect(screen.find(byLabel("Arrival"))).toBeFocused()
+    screen.press(Key.Space)
+    screen.press(Key.Escape)
+    expect(screen.find(byRole(Role.Cell))).toFindNone()
+    assert(day.value == Date(2024, 4, 18))
+}
+
+test "days outside the range cannot be chosen, and the keys stop at its ends" {
+    let (screen, day) = booking(Date(2024, 3, 5))
+    screen.find(byLabel("Arrival")).click()
+    expect(screen.find(byLabel("Sunday, March 3, 2024"))).toBeDisabled()
+    screen.find(byLabel("Sunday, March 3, 2024")).click()
+    assert(day.value == Date(2024, 3, 5))
+    screen.press(Key.Up)
+    expect(screen.find(byLabel("Monday, March 4, 2024"))).toBeFocused()
+    screen.press(Key.PageDown)
+    screen.press(Key.PageDown)
+    expect(screen.find(byLabel("Saturday, April 20, 2024"))).toBeFocused()
+}
+
+test "the month buttons page the calendar" {
+    let (screen, _) = booking(Date(2024, 3, 14))
+    screen.find(byLabel("Arrival")).click()
+    screen.find(byLabel("Next month")).click()
+    expect(screen.find(byText("April 2024"))).toFindOne()
+    screen.find(byLabel("Previous month")).click()
+    screen.find(byLabel("Previous month")).click()
+    expect(screen.find(byText("February 2024"))).toFindOne()
+}
+
+test "weeks start on the day asked for" {
+    let screen = render(width = 360, height = 420) {
+        let day = state<Date?>(Date(2024, 3, 14))
+        DatePicker(day, label = "When", firstDay = DayOfWeek.Sunday)
+    }
+    screen.find(byLabel("When")).click()
+    let first = screen.find(byRole(Role.ColumnHeader)).first() ?? fail("no header")
+    assert(first.label == "Sunday")
+    let cell = screen.find(byRole(Role.Cell)).first() ?? fail("no day")
+    assert(cell.label == "Sunday, February 25, 2024")
+}
+
+test "an open date picker, as drawn" {
+    let (screen, _) = booking(Date(2024, 3, 14))
+    screen.find(byLabel("Arrival")).click()
+    screen.press(Key.Right)
+    expect(screen).toMatchGolden("datepicker-open.png")
+}
+
+test "monthMoved keeps the day, or the last of a shorter month" {
+    assert(monthMoved(Date(2024, 1, 31), 1) == Date(2024, 2, 29))
+    assert(monthMoved(Date(2024, 1, 15), -1) == Date(2023, 12, 15))
+    assert(monthMoved(Date(2024, 12, 1), 13) == Date(2026, 1, 1))
+    assert(weekStart(Date(2024, 3, 1), DayOfWeek.Monday) == Date(2024, 2, 26))
+}

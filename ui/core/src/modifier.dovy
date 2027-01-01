@@ -1,0 +1,402 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Modifiers (30.2, 30.11): padding, size, alignment, background, identity,
+// focus and semantics are parameters of the element they style, never
+// wrapper components. `Modifier.padding(8.dp) + Modifier.id("save")`
+// combines them.
+
+/// The role of an element for assistive technology and for `byRole`.
+pub enum Role {
+    None
+    Text
+    Heading
+    Button
+    Input
+    Checkbox
+    Image
+    Group
+    List
+    ListItem
+    Grid
+    Cell
+    Tree
+    Toolbar
+    Tabs
+    RadioGroup
+    Menu
+    ScrollView
+    Dialog
+    Window
+    Alert
+    Switch
+    Slider
+    Radio
+    ProgressBar
+    Tab
+    TabPanel
+    Link
+    ComboBox
+    MenuItem
+    Separator
+    Table
+    Row
+    ColumnHeader
+}
+
+/// Whether a role is a composite control: one Tab stop with arrows inside
+/// (30.9).
+pub fun Role.isComposite(): Bool = match self {
+    Role.Grid       -> true
+    Role.List       -> true
+    Role.Tree       -> true
+    Role.Toolbar    -> true
+    Role.Tabs       -> true
+    Role.RadioGroup -> true
+    Role.Menu       -> true
+    else            -> false
+}
+
+internal enum ModItem {
+    Padding(l: f32, t: f32, r: f32, b: f32)
+    Width(v: f32)
+    Height(v: f32)
+    FillWidth
+    FillHeight
+    Weight(v: f32)
+    Background(c: Color)
+    Id(name: String)
+    Part(name: String)
+    Label(text: String)
+    RoleIs(role: Role)
+    Focusable
+    FocusOrder(n: Int)
+    Autofocus
+    OnLayout(f: (Rect) -> Unit)
+    OnDrop(f: (Dropped) -> Unit)
+    OnDrag(f: () -> Dropped?)
+    Span(columns: Int, rows: Int)
+    GridAt(row: Int, column: Int)
+    Corner(r: f32)
+    Bar(width: f32, thumb: Color?, track: Color?)
+    Border(width: f32, c: Color?)
+    Elevation(v: f32)
+    Ink(c: Color)
+    Tooltip(text: String)
+    Pointer(shape: PointerShape)
+    Component(name: String)
+    OnGesture(g: GestureHandler)
+}
+
+/// Styling, identity, focus and semantics of an element.
+pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier>, ViewModifier {
+    pub static const NONE: Modifier = Modifier([])
+
+    pub fun add(other: Modifier): Modifier {
+        var xs = items
+        for i in other.items {
+            xs.add(i)
+        }
+        return Modifier(xs)
+    }
+
+    pub static fun padding(all: Dp): Modifier =
+        Modifier([ModItem.Padding(all.v, all.v, all.v, all.v)])
+    pub static fun paddingXY(horizontal: Dp, vertical: Dp): Modifier =
+        Modifier([ModItem.Padding(horizontal.v, vertical.v, horizontal.v, vertical.v)])
+    /// Padding on each edge on its own; `start` and `end` follow the
+    /// reading direction.
+    pub static fun paddingEdges(start: Dp = Dp(0), top: Dp = Dp(0), end: Dp = Dp(0), bottom: Dp = Dp(0)): Modifier =
+        Modifier([ModItem.Padding(start.v, top.v, end.v, bottom.v)])
+    @Bounds("width")
+    pub static fun width(v: Dp): Modifier = Modifier([ModItem.Width(v.v)])
+    @Bounds("height")
+    pub static fun height(v: Dp): Modifier = Modifier([ModItem.Height(v.v)])
+    @Bounds("width height")
+    pub static fun size(w: Dp, h: Dp): Modifier =
+        Modifier([ModItem.Width(w.v), ModItem.Height(h.v)])
+    @Fills("width")
+    pub static fun fillWidth(): Modifier = Modifier([ModItem.FillWidth])
+    @Fills("height")
+    pub static fun fillHeight(): Modifier = Modifier([ModItem.FillHeight])
+    @Fills("width height")
+    pub static fun fill(): Modifier = Modifier([ModItem.FillWidth, ModItem.FillHeight])
+    /// A share of the space left in a `Row` or `Column`; in any other
+    /// container it does not compile (30.11).
+    @ChildOf("Row Column")
+    pub static fun weight(v: f32): Modifier = Modifier([ModItem.Weight(v)])
+    pub static fun background(c: Color): Modifier = Modifier([ModItem.Background(c)])
+    /// A name that `byId` finds, unique in its window.
+    pub static fun id(name: String): Modifier = Modifier([ModItem.Id(name)])
+    /// Attaches `r` to this element: `r.handle` reaches it (30.10). It
+    /// takes the element's id, so give an element either an id or a ref.
+    pub static fun ref<T>(r: Ref<T>): Modifier = Modifier([ModItem.Id(r.key)])
+    /// A part a package stands behind, found with `byPart` (30.10).
+    pub static fun part(name: String): Modifier = Modifier([ModItem.Part(name)])
+    /// The label read by assistive technology and `byLabel`.
+    pub static fun label(text: String): Modifier = Modifier([ModItem.Label(text)])
+    pub static fun role(r: Role): Modifier = Modifier([ModItem.RoleIs(r)])
+    pub static fun focusable(): Modifier = Modifier([ModItem.Focusable])
+    /// The place of this component in its focus group, local to the group.
+    pub static fun focusOrder(n: Int): Modifier = Modifier([ModItem.FocusOrder(n)])
+    pub static fun autofocus(): Modifier = Modifier([ModItem.Autofocus])
+    /// Called after layout with the element's box; state changed here lays
+    /// the window out again before anything is drawn (30.10).
+    pub static fun onLayout(f: (Rect) -> Unit): Modifier = Modifier([ModItem.OnLayout(f)])
+    /// Takes what a person drags here from another application (30.1):
+    /// files or text, given to `f` when dropped. While a drag is over the
+    /// element it is outlined.
+    pub static fun onDrop(f: (Dropped) -> Unit): Modifier = Modifier([ModItem.OnDrop(f)])
+    /// Lets a person drag the element to another application, or to an
+    /// element of this window that takes drops (30.1): `f` gives the files
+    /// or the text it carries as the drag starts, null for no drag.
+    pub static fun onDrag(f: () -> Dropped?): Modifier = Modifier([ModItem.OnDrag(f)])
+    /// Follows two fingers pinching on the element (30.6): `f` is told
+    /// the scale since the pinch began, about the point between them.
+    pub static fun onPinch(f: (Pinch) -> Unit): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnPinch(f))])
+    /// Follows a finger (or two) panning on the element: `f` is told the
+    /// distance moved since the pan began, in dp.
+    pub static fun onPan(f: (Pan) -> Unit): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnPan(f))])
+    /// Runs `f` with the point, in dp, when a finger rests on the element;
+    /// the touch then clicks nothing. Without one, a long press opens the
+    /// context menu.
+    pub static fun onLongPress(f: (f32, f32) -> Unit): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnLongPress(f))])
+
+    /// Runs `f` when the pointer is pressed on the element, moves while
+    /// pressed (wherever it goes) and is released, with the point in the
+    /// element's own coordinates: what dragging inside a canvas takes.
+    pub static fun onPointer(f: (PointerInput) -> Unit): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnPointer(f))])
+
+    /// Runs `f` for the wheel over the element, before any scrolling
+    /// container around it.
+    pub static fun onWheel(f: (WheelInput) -> Unit): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnWheel(f))])
+
+    /// Runs `f` for each key pressed while the element, or one inside it,
+    /// has the focus; `f` gives whether it used the key, and a key it did
+    /// not use goes on to the window's shortcuts and focus keys.
+    pub static fun onKey(f: (Key, KeyMods) -> Bool): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnKey(f))])
+    /// The tracks a child of a `Grid` covers.
+    @ChildOf("Grid")
+    pub static fun span(columns: Int = 1, rows: Int = 1): Modifier =
+        Modifier([ModItem.Span(columns, rows)])
+    /// The cell a child of a `Grid` starts in (indices from 0).
+    @ChildOf("Grid")
+    pub static fun cellAt(row: Int, column: Int): Modifier = Modifier([ModItem.GridAt(row, column)])
+
+    /// Rounds the corners of the background, border and shadow.
+    pub static fun corner(r: Dp): Modifier = Modifier([ModItem.Corner(r.v)])
+    /// A bar beside what a `Scroll`, a lazy list, a `DataTable` or a
+    /// `TextArea` shows, in a strip of
+    /// `width` the content leaves free: the thumb says how much of it is
+    /// seen and where, and is dragged; a press on the track brings it there.
+    /// The theme's colours unless some are given.
+    pub static fun scrollBar(width: Dp = Dp(10), thumb: Color? = null, track: Color? = null): Modifier =
+        Modifier([ModItem.Bar(width.v, thumb, track)])
+    /// A border inside the element's edge, in the theme's line colour
+    /// unless one is given.
+    pub static fun border(width: Dp = Dp(1), color: Color? = null): Modifier =
+        Modifier([ModItem.Border(width.v, color)])
+    /// Lifts the element above what is behind it with a soft shadow.
+    pub static fun elevation(v: Dp): Modifier = Modifier([ModItem.Elevation(v.v)])
+    /// A tooltip: `text` shown under the element when the pointer rests
+    /// on it half a second, or when the keyboard focuses it; read by
+    /// assistive technology as the element's description, and found with
+    /// `byTooltip`.
+    pub static fun tooltip(text: String): Modifier = Modifier([ModItem.Tooltip(text)])
+    /// The mouse pointer's shape over the element, kept while a press that
+    /// began on it lasts.
+    pub static fun pointer(shape: PointerShape): Modifier = Modifier([ModItem.Pointer(shape)])
+    internal static fun component(name: String): Modifier = Modifier([ModItem.Component(name)])
+    /// The colour of text inside the element.
+    pub static fun ink(c: Color): Modifier = Modifier([ModItem.Ink(c)])
+
+    internal get isEmpty: Bool = items.isEmpty
+}
+
+// `m` without its scroll bar, the bar alone, and the bar's width: a table
+// gives its bar to the list of its rows.
+internal fun splitBar(m: Modifier): (Modifier, Modifier, f32) {
+    var rest: List<ModItem> = []
+    var bar: List<ModItem> = []
+    var width: f32 = 0
+    for it in m.items {
+        match it {
+            Bar(w, _, _) -> {
+                bar.add(it)
+                width = w
+            }
+            else         -> rest.add(it)
+        }
+    }
+    return (Modifier(rest), Modifier(bar), width)
+}
+
+// What layout and focus read from a modifier, worked out once.
+internal value Mods(
+    padL: f32 = 0,
+    padT: f32 = 0,
+    padR: f32 = 0,
+    padB: f32 = 0,
+    width: f32 = -1,
+    height: f32 = -1,
+    fillW: Bool = false,
+    fillH: Bool = false,
+    weight: f32 = 0,
+    background: Color? = null,
+    id: String? = null,
+    part: String? = null,
+    label: String? = null,
+    role: Role? = null,
+    focusable: Bool = false,
+    focusOrder: Int? = null,
+    autofocus: Bool = false,
+    spanC: Int = 1,
+    spanR: Int = 1,
+    atRow: Int = -1,
+    atColumn: Int = -1,
+    corner: f32 = 0,
+    bar: f32 = 0,
+    barThumb: Color? = null,
+    barTrack: Color? = null,
+    borderWidth: f32 = 0,
+    border: Color? = null,
+    elevation: f32 = 0,
+    ink: Color? = null,
+    tooltip: String? = null,
+    pointer: PointerShape? = null,
+    // The built-in component whose root this is, where its kind alone does
+    // not say (`Card` is a column), for `byType<Card>()`.
+    component: String = "",
+)
+
+internal fun layoutCallback(m: Modifier): ((Rect) -> Unit)? {
+    var f: ((Rect) -> Unit)? = null
+    for it in m.items {
+        match it {
+            OnLayout(g) -> {
+                f = g
+            }
+            else        -> {}
+        }
+    }
+    return f
+}
+
+internal fun dropCallback(m: Modifier): ((Dropped) -> Unit)? {
+    var f: ((Dropped) -> Unit)? = null
+    for it in m.items {
+        match it {
+            OnDrop(g) -> {
+                f = g
+            }
+            else      -> {}
+        }
+    }
+    return f
+}
+
+internal fun dragCallback(m: Modifier): (() -> Dropped?)? {
+    var f: (() -> Dropped?)? = null
+    for it in m.items {
+        match it {
+            OnDrag(g) -> {
+                f = g
+            }
+            else      -> {}
+        }
+    }
+    return f
+}
+
+internal fun resolveMods(m: Modifier): Mods {
+    var r = Mods()
+    for it in m.items {
+        match it {
+            Padding(l, t, rr, b) -> {
+                r.padL += l
+                r.padT += t
+                r.padR += rr
+                r.padB += b
+            }
+            Width(v)             -> {
+                r.width = v
+            }
+            Height(v)            -> {
+                r.height = v
+            }
+            FillWidth            -> {
+                r.fillW = true
+            }
+            FillHeight           -> {
+                r.fillH = true
+            }
+            Weight(v)            -> {
+                r.weight = v
+            }
+            Background(c)        -> {
+                r.background = c
+            }
+            Id(n)                -> {
+                r.id = n
+            }
+            Part(n)              -> {
+                r.part = n
+            }
+            Label(t)             -> {
+                r.label = t
+            }
+            RoleIs(x)            -> {
+                r.role = x
+            }
+            Focusable            -> {
+                r.focusable = true
+            }
+            FocusOrder(n)        -> {
+                r.focusOrder = n
+            }
+            Autofocus            -> {
+                r.autofocus = true
+            }
+            OnLayout(_)          -> {}
+            OnDrop(_)            -> {}
+            OnDrag(_)            -> {}
+            Span(c, rows)        -> {
+                r.spanC = c
+                r.spanR = rows
+            }
+            GridAt(row, col)     -> {
+                r.atRow = row
+                r.atColumn = col
+            }
+            Bar(w, thumb, track) -> {
+                r.bar = w
+                r.barThumb = thumb
+                r.barTrack = track
+            }
+            Corner(v)            -> {
+                r.corner = v
+            }
+            Border(wd, c)        -> {
+                r.borderWidth = wd
+                r.border = c
+            }
+            Elevation(v)         -> {
+                r.elevation = v
+            }
+            Ink(c)               -> {
+                r.ink = c
+            }
+            Pointer(shape)       -> {
+                r.pointer = shape
+            }
+            Tooltip(t)           -> {
+                r.tooltip = t
+            }
+            Component(n)         -> {
+                r.component = n
+            }
+            OnGesture(_)         -> {}
+        }
+    }
+    return r
+}

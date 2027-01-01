@@ -1,0 +1,203 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Focus and the keyboard (30.9).
+
+@View
+fun Login() {
+    let user = state("")
+    let password = state("")
+    let signedIn = state(false)
+    Column(gap = 12.dp) {
+        TextField(user, label = "User", modifier = Modifier.autofocus())
+        SecureField(password, label = "Password")
+        Row(gap = 8.dp) {
+            FocusGroup {
+                Button(
+                    "Cancel",
+                    role = ButtonRole.Cancel,
+                    modifier = Modifier.focusOrder(2),
+                ) { user.value = "" }
+                Button(
+                    "Sign in",
+                    role = ButtonRole.Default,
+                    modifier = Modifier.focusOrder(1),
+                ) { signedIn.value = true }
+            }
+        }
+        if signedIn.value {
+            Text("Welcome ${user.value}", style = Type.Headline)
+        }
+    }
+}
+
+test "login tab order follows the source, with local numbers in the group" {
+    let screen = render { Login() }
+    assert(screen.tabOrder().labels() == ["User", "Password", "Sign in", "Cancel"])
+}
+
+test "autofocus lands once, and Tab walks the order both ways" {
+    let screen = render { Login() }
+    expect(screen.find(byLabel("User"))).toBeFocused()
+    screen.pressTab()
+    expect(screen.find(byLabel("Password"))).toBeFocused()
+    screen.pressTab()
+    expect(screen.find(byLabel("Sign in"))).toBeFocused()
+    screen.pressTab()
+    expect(screen.find(byLabel("Cancel"))).toBeFocused()
+    screen.pressShiftTab()
+    screen.pressShiftTab()
+    expect(screen.find(byLabel("Password"))).toBeFocused()
+}
+
+test "Enter in a field presses the default button" {
+    let screen = render { Login() }
+    screen.find(byLabel("User")).type("ada")
+    screen.press(Key.Enter)
+    expect(screen.find(byRole(Role.Heading))).toHaveText("Welcome ada")
+}
+
+test "a secure field's text is not readable through a found handle (30.10)" {
+    let screen = render { Login() }
+    screen.find(byLabel("Password")).type("secret")
+    let h = screen.find(byLabel("Password")).first() ?? fail("no field")
+    assert(h.text == null)
+}
+
+@View
+fun Toolbar() {
+    Row(gap = 4.dp) {
+        Button("Bold") {}
+        Button("Italic") {}
+        Button("Underline") {}
+    }
+}
+
+test "arrow keys follow the row, and mirror under right-to-left" {
+    let ltr = render { Toolbar() }
+    ltr.find(byLabel("Bold")).focus()
+    ltr.pressArrow(Direction.Right)
+    expect(ltr.find(byLabel("Italic"))).toBeFocused()
+    ltr.pressArrow(Direction.Down)
+    expect(ltr.find(byLabel("Italic"))).toBeFocused()
+    let rtl = render(rtl = true) { Toolbar() }
+    rtl.find(byLabel("Bold")).focus()
+    rtl.pressArrow(Direction.Left)
+    expect(rtl.find(byLabel("Italic"))).toBeFocused()
+}
+
+// A grid as a package would write it: the application has no access to
+// its code, only to what it shows and the role it declares.
+@View
+fun VendorGrid(rows: Int, columns: Int) {
+    Grid(columns = (0..<columns).toList().map { _ -> Track.Fr(1) }) {
+        for r in 0..<rows {
+            for c in 0..<columns {
+                key(r * 1000 + c) {
+                    Button("r${r}c$c") {}
+                }
+            }
+        }
+    }
+}
+
+@View
+fun Sheet() {
+    Column {
+        Button("Before") {}
+        VendorGrid(rows = 50, columns = 4)
+        Button("After") {}
+        Button("Jump") {
+            find(byRole(Role.Grid)).first()?.cell(row = 2, column = 1)?.focus()
+        }
+    }
+}
+
+test "a grid is one Tab stop, however many cells it has (C6)" {
+    let screen = render(width = 800, height = 2000) { Sheet() }
+    assert(screen.tabOrder().labels() == ["Before", "r0c0", "After", "Jump"])
+}
+
+test "a cell of a package's grid is focused in one line, then arrows move by row and column" {
+    let screen = render(width = 800, height = 2000) { Sheet() }
+    screen.find(byLabel("Jump")).click()
+    expect(screen.find(byLabel("r2c1"))).toBeFocused()
+    screen.pressArrow(Direction.Down)
+    expect(screen.find(byLabel("r3c1"))).toBeFocused()
+    screen.pressArrow(Direction.Right)
+    expect(screen.find(byLabel("r3c2"))).toBeFocused()
+    // Tab leaves the grid in one press, and coming back returns to the
+    // cell last focused.
+    screen.pressTab()
+    expect(screen.find(byLabel("After"))).toBeFocused()
+    screen.pressShiftTab()
+    expect(screen.find(byLabel("r3c2"))).toBeFocused()
+}
+
+@View
+fun Removable(show: State<Bool>) {
+    Column {
+        Button("One") {}
+        if show.value {
+            Button("Two") {}
+        }
+        Button("Three") {}
+    }
+}
+
+test "focus moves to the next stop when the focused element leaves" {
+    var cell: State<Bool>? = null
+    let screen = render {
+        let s = state(true)
+        cell = s
+        Removable(s)
+    }
+    screen.find(byLabel("Two")).focus()
+    let s = cell ?? fail("no state")
+    s.value = false
+    screen.idle()
+    expect(screen.find(byLabel("Three"))).toBeFocused()
+}
+
+test "focus moves on when the focused element is disabled from outside" {
+    let screen = render { Toolbar() }
+    screen.find(byLabel("Italic")).focus()
+    screen.find(byLabel("Italic")).disable()
+    expect(screen.find(byLabel("Underline"))).toBeFocused()
+    assert(screen.tabOrder().labels() == ["Bold", "Underline"])
+}
+
+@View
+fun LateField(loaded: State<Bool>) {
+    Column {
+        Button("Search") {}
+        if loaded.value {
+            TextField(state(""), label = "Late", modifier = Modifier.autofocus())
+        }
+    }
+}
+
+test "autofocus never takes focus the user placed (H7)" {
+    var cell: State<Bool>? = null
+    let screen = render {
+        let l = state(false)
+        cell = l
+        LateField(l)
+    }
+    screen.find(byLabel("Search")).focus()
+    let l = cell ?? fail("no state")
+    l.value = true
+    screen.idle()
+    expect(screen.find(byLabel("Search"))).toBeFocused()
+}
+
+test "equal focus numbers in one group are reported" {
+    let screen = render {
+        FocusGroup {
+            Button("a", modifier = Modifier.focusOrder(1)) {}
+            Button("b", modifier = Modifier.focusOrder(1)) {}
+        }
+    }
+    screen.tabOrder()
+    assert(screen.problems().contains("two members of a focus group have the focus order 1"))
+}

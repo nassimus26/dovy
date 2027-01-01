@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Navigation rails, chips and icon buttons (30.5).
+
+const PLACES: List<NavItem> = [
+    NavItem("Inbox", Icons.Mail, badge = "3"),
+    NavItem("Calendar", Icons.Calendar),
+    NavItem("Files", Icons.Folder),
+    NavItem("Settings", Icons.Settings),
+]
+
+@View
+fun Mailbox(place: State<Int>, expanded: Bool, unread: State<Bool>, tags: State<List<String>>, log: State<String>) {
+    Row(gap = 16.dp) {
+        NavigationRail(place, PLACES, expanded = expanded)
+        Column(gap = 12.dp, modifier = Modifier.padding(16.dp)) {
+            Row(gap = 8.dp) {
+                IconButton(Icons.Refresh, "Refresh") { log.value = log.peek() + "refresh;" }
+                IconButton(Icons.Trash, "Delete", enabled = false) { log.value = log.peek() + "delete;" }
+            }
+            Row(gap = 8.dp) {
+                Chip("Unread", unread)
+                Chip("Starred", state(false), icon = Icons.Star)
+            }
+            Row(gap = 8.dp) {
+                for t in tags.value {
+                    key(t) {
+                        InputChip(t) { tags.value = tags.peek().filter { it != t } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+value NavBench(screen: Screen, place: State<Int>, unread: State<Bool>, tags: State<List<String>>, log: State<String>) {}
+
+fun mailbox(expanded: Bool = false): NavBench {
+    var a: State<Int>? = null
+    var b: State<Bool>? = null
+    var c: State<List<String>>? = null
+    var d: State<String>? = null
+    let screen = render(width = 640, height = 360) {
+        let place = state(0)
+        let unread = state(true)
+        let tags = state(["design", "urgent"])
+        let log = state("")
+        a = place
+        b = unread
+        c = tags
+        d = log
+        Mailbox(place, expanded, unread, tags, log)
+    }
+    return NavBench(screen, a ?? fail("no state"), b ?? fail("no state"), c ?? fail("no state"), d ?? fail("no state"))
+}
+
+test "a navigation rail chooses a place by click and by the arrows" {
+    let NavBench(screen, place, _, _, _) = mailbox()
+    expect(screen.find(byRole(Role.Tab))).toFind(4)
+    expect(screen.find(byLabel("Inbox"))).toBeChecked()
+    screen.find(byLabel("Files")).click()
+    assert(place.value == 2)
+    expect(screen.find(byLabel("Files"))).toBeChecked()
+    screen.press(Key.Down)
+    assert(place.value == 3)
+    screen.press(Key.Down)
+    assert(place.value == 0)
+    screen.press(Key.End)
+    assert(place.value == 3)
+    expect(screen.find(byLabel("Settings"))).toBeFocused()
+    expect(screen.find(byType<NavigationRail>())).toFindOne()
+}
+
+test "a navigation rail is one Tab stop" {
+    let NavBench(screen, _, _, _, _) = mailbox()
+    screen.pressTab()
+    expect(screen.find(byLabel("Inbox"))).toBeFocused()
+    screen.pressTab()
+    expect(screen.find(byLabel("Refresh"))).toBeFocused()
+}
+
+test "an icon button runs its action, named by its label, and not while disabled" {
+    let NavBench(screen, _, _, _, log) = mailbox()
+    screen.find(byLabel("Refresh")).click()
+    expect(screen.find(byLabel("Delete"))).toBeDisabled()
+    screen.find(byLabel("Delete")).click()
+    assert(log.value == "refresh;")
+    expect(screen.find(byTooltip("Refresh"))).toFindOne()
+    expect(screen.find(byType<IconButton>())).toFind(2)
+}
+
+test "a chip turns on and off by click and Space" {
+    let NavBench(screen, _, unread, _, _) = mailbox()
+    expect(screen.find(byLabel("Unread"))).toBeChecked()
+    screen.find(byLabel("Unread")).click()
+    assert(not unread.value)
+    screen.press(Key.Space)
+    assert(unread.value)
+    expect(screen.find(byType<Chip>())).toFind(2)
+}
+
+test "an input chip is removed by its button, or Backspace on it" {
+    let NavBench(screen, _, _, tags, _) = mailbox()
+    expect(screen.find(byType<InputChip>())).toFind(2)
+    screen.find(byLabel("Remove design")).click()
+    assert(tags.value == ["urgent"])
+    screen.find(byLabel("Remove urgent")).focus()
+    screen.press(Key.Backspace)
+    assert(tags.value.isEmpty)
+    expect(screen.find(byType<InputChip>())).toFindNone()
+}
+
+test "a rail and a sidebar, as drawn" {
+    let rail = mailbox()
+    rail.screen.find(byLabel("Calendar")).click()
+    expect(rail.screen).toMatchGolden("navigation-rail.png")
+    let side = mailbox(expanded = true)
+    expect(side.screen).toMatchGolden("navigation-sidebar.png")
+}

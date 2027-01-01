@@ -1,0 +1,17 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# The MySQL and MariaDB driver (chapter 24.6): the client/server protocol
+# over TCP and TLS, caching_sha2 and native passwords, a pool shared by
+# fibers. A `sql.Driver`.
+[package]
+name = "mysql"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "MySQL and MariaDB driver for src/std/sql"
+keywords = ["database", "mysql", "mariadb", "sql", "driver"]
+license = "MIT OR Apache-2.0"
+
+# `datasource.migrate` applies the pending migrations.
+[dependencies]
+migrate = { version = "0.5.7" }

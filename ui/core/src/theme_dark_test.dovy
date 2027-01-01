@@ -1,0 +1,111 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A window's theme reaches every built-in component (30.5): with
+// `window.setTheme(Theme.dark)` nothing is painted in the light theme's
+// white, the text fields, buttons, tabs, checkboxes and scroll areas
+// included.
+
+fun EveryControl() {
+    let name = state("Ada")
+    let notes = state("Two\nlines")
+    let secret = state("hunter2")
+    let agreed = state(true)
+    let off = state(false)
+    let wifi = state(true)
+    let volume = state(0.5)
+    let size = state(1)
+    let tab = state(0)
+    let pick = state(0)
+    let chip = state(true)
+    let nav = state(0)
+    Scroll {
+        Column(gap = 8.dp, modifier = Modifier.padding(8.dp)) {
+            Text("Settings", style = Type.Title)
+            TextField(name, label = "Name")
+            TextArea(notes, label = "Notes", rows = 2)
+            SecureField(secret, label = "Password")
+            Row(gap = 8.dp) {
+                Button("Save") {}
+                Button("Delete", role = ButtonRole.Default) {}
+                Button("Off", enabled = false) {}
+                IconButton(Icons.Search, label = "Search") {}
+            }
+            Checkbox(agreed, label = "I agree")
+            Checkbox(off, label = "Not checked")
+            Switch(wifi, label = "Wi-Fi")
+            Slider(volume, label = "Volume")
+            RadioGroup(size, ["Small", "Medium", "Large"], label = "Text size")
+            ProgressBar(0.4, label = "Upload")
+            Tabs(tab, ["General", "Privacy"]) { i -> Text("panel $i") }
+            Select(pick, ["One", "Two"], label = "Choice")
+            Row(gap = 8.dp) {
+                Chip("Chosen", chip)
+                InputChip("Tag") {}
+                Badge("3")
+                Avatar("Ada Lovelace")
+                Spinner()
+            }
+            Link("Help") {}
+            Card { Text("In a card") }
+            Divider()
+            NavigationBar(nav, [NavItem("Home", Icons.Home), NavItem("Search", Icons.Search)])
+            for i in 0..<20 {
+                Text("Row $i")
+            }
+        }
+    }
+}
+
+// The pixels at least as light as the light theme's paper.
+fun whitePixels(img: Image): Int {
+    var n = 0
+    for y in 0..<img.height {
+        for x in 0..<img.width {
+            let c = img.at(x, y)
+            if c.r >= 245 and c.g >= 245 and c.b >= 245 {
+                n += 1
+            }
+        }
+    }
+    return n
+}
+
+test "on a dark theme no built-in component keeps the light theme's white, and the whole window is drawn from the dark palette" {
+    let screen = render(width = 420, height = 1100) { EveryControl() }
+    screen.window.setTheme(Theme.dark)
+    screen.window.settle()
+    let img = screen.window.rasterize()
+    let white = whitePixels(img)
+    if white != 0 {
+        var at: List<String> = []
+        for y in 0..<img.height {
+            for x in 0..<img.width {
+                let c = img.at(x, y)
+                if c.r >= 245 and c.g >= 245 and c.b >= 245 and at.count < 60 {
+                    at.add("$x,$y")
+                }
+            }
+        }
+        fail("$white white pixels on the dark theme: ${at.join(" ")}")
+    }
+    expect(screen).toMatchGolden("theme-dark.png")
+}
+
+test "the light theme still paints its white paper" {
+    let screen = render(width = 420, height = 1100) { EveryControl() }
+    assert(whitePixels(screen.window.rasterize()) > 1000)
+}
+
+test "a theme set on a window already shown repaints every component, in the frames a shell draws" {
+    let screen = render(width = 420, height = 1100) { EveryControl() }
+    let light = screen.window.drawn()
+    assert(whitePixels(light) > 1000)
+    screen.window.setTheme(Theme.dark)
+    screen.window.settle()
+    let dark = screen.window.drawn()
+    let white = whitePixels(dark)
+    if white != 0 {
+        fail("$white white pixels after the theme changed")
+    }
+}

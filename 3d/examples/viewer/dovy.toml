@@ -1,0 +1,17 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# A model viewer: `dovy run -p viewer -- model.ply` opens a window showing
+# a PLY, OBJ, glTF, GLB or STL file, turned with the mouse, touch and keys;
+# without a file it shows a sphere. Linux (X11, Wayland) for now, as the
+# shell it runs in.
+[package]
+name = "viewer"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dovy3d = { path = "../.." }
+dovy3dui = { path = "../../ui" }
+ui = { path = "../../../ui/core" }
+uishell = { path = "../../../ui/shell-linux" }

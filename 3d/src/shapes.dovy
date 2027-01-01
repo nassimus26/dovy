@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Meshes made from nothing: a cube, a sphere, a plane. Tests, examples and
+// golden images draw them, and a viewer shows them when it has no model.
+
+import math.{π}
+
+/// A cube of side `size` centred on the origin: 24 vertices (four per side,
+/// so each side has its own flat normal and texture square) and 12 faces.
+pub fun cube(size: f64 = 1): Mesh {
+    let h = size / 2
+    // Each side: its normal, then two directions along it, (u, v), with
+    // u × v = normal so that the faces turn counter-clockwise outward.
+    let sides: List<(Vec3, Vec3, Vec3)> = [
+        (Vec3.X, Vec3(0, 0, -1), Vec3.Y),
+        (-Vec3.X, Vec3.Z, Vec3.Y),
+        (Vec3.Y, Vec3.X, Vec3(0, 0, -1)),
+        (-Vec3.Y, Vec3.X, Vec3.Z),
+        (Vec3.Z, Vec3.X, Vec3.Y),
+        (-Vec3.Z, -Vec3.X, Vec3.Y),
+    ]
+    var ps: List<Vec3> = []
+    var ns: List<Vec3> = []
+    var ts: List<Vec2> = []
+    var fs: List<Face> = []
+    for (n, u, v) in sides {
+        let base = ps.count
+        let c = n * h
+        for (su, sv) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            ps.add(c + u * (su * h) + v * (sv * h))
+            ns.add(n)
+            ts.add(Vec2((su + 1) / 2, (sv + 1) / 2))
+        }
+        fs.add(Face(base, base + 1, base + 2))
+        fs.add(Face(base, base + 2, base + 3))
+    }
+    return Mesh(positions = ps, faces = fs, normals = ns, uvs = ts, name = "cube")
+}
+
+/// A sphere of `radius` centred on the origin, `segments` around and
+/// `rings` from pole to pole, with smooth normals and texture coordinates
+/// wrapped around it: the seam's vertices are doubled, and each pole has
+/// one vertex per segment (its texture coordinate in the middle of the
+/// segment), so every vertex is used by a face.
+pub fun sphere(radius: f64 = 1, segments: Int = 32, rings: Int = 16): Mesh {
+    let segs = max(3, segments)
+    let rs = max(2, rings)
+    var ps: List<Vec3> = []
+    var ns: List<Vec3> = []
+    var ts: List<Vec2> = []
+    var fs: List<Face> = []
+    let at = { th: f64, u: f64 ->
+        let ph = u * 2 * π
+        Vec3(th.sin() * ph.cos(), th.cos(), -th.sin() * ph.sin())
+    }
+    // The north pole: one vertex per segment.
+    for s in 0..<segs {
+        ps.add(Vec3.Y * radius)
+        ns.add(Vec3.Y)
+        ts.add(Vec2((f64(s) + 0.5) / f64(segs), 1))
+    }
+    // The rings between the poles, `segs + 1` vertices each.
+    let first = ps.count
+    for r in 1..<rs {
+        let v = f64(r) / f64(rs)
+        for s in 0..segs {
+            let u = f64(s) / f64(segs)
+            let n = at(v * π, u)
+            ps.add(n * radius)
+            ns.add(n)
+            ts.add(Vec2(u, 1 - v))
+        }
+    }
+    let south = ps.count
+    for s in 0..<segs {
+        ps.add(-Vec3.Y * radius)
+        ns.add(-Vec3.Y)
+        ts.add(Vec2((f64(s) + 0.5) / f64(segs), 0))
+    }
+    let row = segs + 1
+    for s in 0..<segs {
+        fs.add(Face(s, first + s, first + s + 1))
+    }
+    for r in 0..<rs - 2 {
+        for s in 0..<segs {
+            let a = first + r * row + s
+            let b = a + row
+            fs.add(Face(a, b, a + 1))
+            fs.add(Face(a + 1, b, b + 1))
+        }
+    }
+    let last = first + (rs - 2) * row
+    for s in 0..<segs {
+        fs.add(Face(last + s, south + s, last + s + 1))
+    }
+    return Mesh(positions = ps, faces = fs, normals = ns, uvs = ts, name = "sphere")
+}
+
+/// A square of side `size` in the xz plane, facing up (+y).
+pub fun plane(size: f64 = 1): Mesh {
+    let h = size / 2
+    return Mesh(
+        positions = [Vec3(-h, 0, h), Vec3(h, 0, h), Vec3(h, 0, -h), Vec3(-h, 0, -h)],
+        faces = [Face(0, 1, 2), Face(0, 2, 3)],
+        normals = [Vec3.Y, Vec3.Y, Vec3.Y, Vec3.Y],
+        uvs = [Vec2(0, 0), Vec2(1, 0), Vec2(1, 1), Vec2(0, 1)],
+        name = "plane",
+    )
+}

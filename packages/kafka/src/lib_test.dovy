@@ -1,0 +1,303 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import os
+
+fun Result<T, KafkaError>.mustOk<T>(): T = match self {
+    Ok(v) -> v
+    Err(e) -> fail("${e.name}: ${e.detail}")
+}
+
+// Against librdkafka's mock cluster, in this process: no broker needed.
+
+fun settings(cluster: MockCluster): Map<String, String> {
+    var s: Map<String, String> = Map()
+    s["bootstrap.servers"] = cluster.bootstrap
+    return s
+}
+
+fun consumer(cluster: MockCluster, group: String, autoCommit: Bool = true): Consumer {
+    var s = settings(cluster)
+    s["group.id"] = group
+    s["auto.offset.reset"] = "earliest"
+    s["enable.auto.commit"] = if autoCommit { "true" } else { "false" }
+    s["session.timeout.ms"] = "6000"
+    s["heartbeat.interval.ms"] = "500"
+    return Consumer.open(s).mustOk()
+}
+
+// The records of `c` until none comes for a while.
+fun drain(c: Consumer, want: Int): List<Record> {
+    var out: List<Record> = []
+    while out.count < want {
+        let r = c.poll(30s).mustOk() ?? break
+        out.add(r)
+    }
+    return out
+}
+
+test "the version is librdkafka's" {
+    assert version().startsWith("2.")
+}
+
+test "a producer's records reach a consumer group, keyed and in order" {
+    let cluster = MockCluster.start().mustOk()
+    cluster.createTopic("orders", 1).mustOk()
+    let p = Producer.open(settings(cluster)).mustOk()
+    let first = p.send("orders", "tea", key = "ada").mustOk()
+    assert first.topic == "orders"
+    assert first.offset == 0
+    let rest = p.sendAll([Outgoing("orders", "cake".bytes(), "bob"), Outgoing("orders", "jam".bytes())]).mustOk()
+    assert rest.map { it.offset } == [1, 2]
+    let c = consumer(cluster, "shop")
+    c.subscribe(["orders"]).mustOk()
+    let got = drain(c, 3)
+    assert got.map { it.text ?? "?" } == ["tea", "cake", "jam"]
+    assert got.map { it.key ?? "-" } == ["ada", "bob", "-"]
+    assert got.map { it.offset } == [0, 1, 2]
+    assert got[0].timestamp != null
+    c.close()
+    p.close()
+    cluster.close()
+}
+
+test "committed offsets let the next member of the group resume" {
+    let cluster = MockCluster.start().mustOk()
+    cluster.createTopic("events", 1).mustOk()
+    let p = Producer.open(settings(cluster)).mustOk()
+    for i in 0..<4 {
+        p.send("events", "e$i").mustOk()
+    }
+    let a = consumer(cluster, "audit", autoCommit = false)
+    a.subscribe(["events"]).mustOk()
+    let firstTwo = drain(a, 2)
+    assert firstTwo.map { it.text ?? "?" } == ["e0", "e1"]
+    a.commit().mustOk()
+    a.close()
+    let b = consumer(cluster, "audit", autoCommit = false)
+    b.subscribe(["events"]).mustOk()
+    let next = drain(b, 2)
+    assert next.map { it.text ?? "?" } == ["e2", "e3"]
+    b.close()
+    p.close()
+    cluster.close()
+}
+
+test "a transaction stores its records only when it commits" {
+    let cluster = MockCluster.start(3).mustOk()
+    cluster.createTopic("ledger", 1, 3).mustOk()
+    var s = settings(cluster)
+    s["transactional.id"] = "ledger-writer"
+    let p = Producer.open(s).mustOk()
+    let kept: Result<Int, KafkaError> = p.transaction {
+        p.send("ledger", "credit 10")?
+        p.send("ledger", "debit 4")?
+        Ok(2)
+    }
+    assert kept.mustOk() == 2
+    let dropped: Result<Int, KafkaError> = p.transaction {
+        p.send("ledger", "credit 1000")?
+        Err(KafkaError(-143, "_APPLICATION", "refused"))
+    }
+    assert dropped.ok() == null
+    var cs = settings(cluster)
+    cs["group.id"] = "reader"
+    cs["auto.offset.reset"] = "earliest"
+    cs["isolation.level"] = "read_committed"
+    let c = Consumer.open(cs).mustOk()
+    c.subscribe(["ledger"]).mustOk()
+    let got = drain(c, 2)
+    assert got.map { it.text ?? "?" } == ["credit 10", "debit 4"]
+    c.close()
+    p.close()
+    cluster.close()
+}
+
+// A commit made in short steps and resumed could be taken for an abort by
+// librdkafka when the answer came, which stops the program: the later the
+// brokers answer, the more steps there were.
+test "transactions commit on brokers that answer late" {
+    let cluster = MockCluster.start(3).mustOk()
+    cluster.createTopic("far", 1, 3).mustOk()
+    var s = settings(cluster)
+    s["transactional.id"] = "far-writer"
+    s["linger.ms"] = "1"
+    let p = Producer.open(s).mustOk()
+    cluster.delay(200ms).mustOk()
+    for i in 0..<5 {
+        let sent: Result<Int, KafkaError> = p.transaction {
+            p.send("far", "r$i")?
+            Ok(i)
+        }
+        assert sent.mustOk() == i
+    }
+    cluster.delay(0ms).mustOk()
+    var cs = settings(cluster)
+    cs["group.id"] = "far-reader"
+    cs["auto.offset.reset"] = "earliest"
+    cs["isolation.level"] = "read_committed"
+    let c = Consumer.open(cs).mustOk()
+    c.subscribe(["far"]).mustOk()
+    assert drain(c, 5).map { it.text ?? "?" } == ["r0", "r1", "r2", "r3", "r4"]
+    c.close()
+    p.close()
+    cluster.close()
+}
+
+test "a commit that runs out of time is an error, and its late answer stops nothing" {
+    let cluster = MockCluster.start().mustOk()
+    cluster.createTopic("slow", 1).mustOk()
+    var s = settings(cluster)
+    s["transactional.id"] = "slow-writer"
+    let p = Producer.open(s).mustOk()
+    let first: Result<Int, KafkaError> = p.transaction {
+        p.send("slow", "in time")?
+        Ok(1)
+    }
+    assert first.mustOk() == 1
+    let late: Result<Int, KafkaError> = p.transaction(timeout = 1s) {
+        p.send("slow", "late")?
+        cluster.delay(3s)?
+        Ok(2)
+    }
+    assert nameOf(late) == "_TIMED_OUT"
+    // The answer comes now, while no call waits for it.
+    sleep(4s)
+    let next: Result<Int, KafkaError> = p.transaction { Ok(3) }
+    assert nameOf(next) == "_CONFLICT"
+    p.close()
+    cluster.close()
+}
+
+fun nameOf(r: Result<Int, KafkaError>): String = match r {
+    Ok(_) -> "ok"
+    Err(e) -> e.name
+}
+
+test "a producer without a transactional id refuses transactions" {
+    let cluster = MockCluster.start().mustOk()
+    let p = Producer.open(settings(cluster)).mustOk()
+    let r: Result<Int, KafkaError> = p.transaction { Ok(1) }
+    let refused = match r {
+        Ok(_) -> ""
+        Err(e) -> e.name
+    }
+    assert refused == "_NOT_CONFIGURED"
+    p.close()
+    cluster.close()
+}
+
+// The mock cluster answers no CreateTopics or DeleteTopics requests, so
+// admin lists here what the cluster made.
+test "admin lists the topics of the cluster with their partitions" {
+    let cluster = MockCluster.start().mustOk()
+    cluster.createTopic("alpha", 3).mustOk()
+    cluster.createTopic("beta").mustOk()
+    let admin = Admin.open(settings(cluster)).mustOk()
+    let names = admin.topics().mustOk().map { "${it.name}/${it.partitions}" }
+    assert names.contains("alpha/3")
+    assert names.contains("beta/1")
+    admin.close()
+    cluster.close()
+}
+
+test "settings librdkafka does not know are refused by name" {
+    var s: Map<String, String> = Map()
+    s["no.such.setting"] = "1"
+    let refused = match Producer.open(s) {
+        Ok(_) -> ""
+        Err(e) -> e.detail
+    }
+    assert refused.contains("no.such.setting")
+}
+
+fun Result<T, KafkaError>.why<T>(): String = match self {
+    Ok(_) -> "ok"
+    Err(e) -> e.name
+}
+
+test "a name with a zero byte is refused, not cut there" {
+    let cluster = MockCluster.start().mustOk()
+    cluster.createTopic("orders", 1).mustOk()
+    let p = Producer.open(settings(cluster)).mustOk()
+    assert p.send("orders\0x", "tea").why() == "_INVALID_ARG"
+    // One refused record of several leaves nothing behind for the next.
+    assert p.sendAll([Outgoing("orders", "a".bytes()), Outgoing("orders\0x", "b".bytes())]).why() == "_INVALID_ARG"
+    assert p.send("orders", "c").mustOk().offset == 1
+    var s = settings(cluster)
+    s["client.id"] = "a\0b"
+    assert Producer.open(s).why() == "_INVALID_ARG"
+    p.close()
+    assert p.send("orders", "d").why() == "_INVALID_ARG"
+    assert p.flush().why() == "_INVALID_ARG"
+    cluster.close()
+}
+
+test "a record nobody stores is waited for no longer than asked" {
+    var s: Map<String, String> = Map()
+    // Nothing listens there: the client reports it again and again.
+    s["bootstrap.servers"] = "127.0.0.1:1"
+    s["message.timeout.ms"] = "20000"
+    s["log_level"] = "0"
+    let p = Producer.open(s).mustOk()
+    let started = __monotonicNanos()
+    assert p.send("orders", "tea", timeout = 1s).why() == "_TIMED_OUT"
+    assert __monotonicNanos() - started < 5_000_000_000
+    let admin = Admin.open(s).mustOk()
+    assert admin.createTopic("a", timeout = 200ms).why() == "_TIMED_OUT"
+    assert admin.deleteTopic("a", timeout = 200ms).why() == "_TIMED_OUT"
+    admin.close()
+    assert admin.topics().why() == "_INVALID_ARG"
+}
+
+// Against a real broker, when `KAFKA_BOOTSTRAP` names one (for example a
+// single-node Apache Kafka in KRaft mode on localhost:9092): the mock
+// cluster answers no CreateTopics or DeleteTopics requests, so admin
+// creation and deletion are checked here. Without it the test does nothing.
+test "admin creates and deletes topics on a broker" {
+    let bootstrap = os.env("KAFKA_BOOTSTRAP") ?? ""
+    if bootstrap.isEmpty {
+        return Ok(())
+    }
+    var s: Map<String, String> = Map()
+    s["bootstrap.servers"] = bootstrap
+    let admin = Admin.open(s).mustOk()
+    let name = "dovy-admin-test"
+    // A topic left by an earlier run that stopped half way.
+    let _ = admin.deleteTopic(name)
+    sleep(500ms)
+    admin.createTopic(name, 3).mustOk()
+    // Topics appear in metadata once the controller has placed them.
+    var listed = false
+    for _ in 0..<50 {
+        let found = admin.topics().mustOk().any { it.name == name and it.partitions == 3 }
+        if found {
+            listed = true
+            break
+        }
+        sleep(100ms)
+    }
+    assert listed
+    let again = match admin.createTopic(name, 3) {
+        Ok(_) -> ""
+        Err(e) -> e.name
+    }
+    assert again == "TOPIC_ALREADY_EXISTS"
+    admin.deleteTopic(name).mustOk()
+    var gone = false
+    for _ in 0..<50 {
+        let present = admin.topics().mustOk().any { it.name == name }
+        if not present {
+            gone = true
+            break
+        }
+        sleep(100ms)
+    }
+    assert gone
+    let missing = match admin.deleteTopic(name) {
+        Ok(_) -> ""
+        Err(e) -> e.name
+    }
+    assert missing == "UNKNOWN_TOPIC_OR_PART"
+    admin.close()
+}

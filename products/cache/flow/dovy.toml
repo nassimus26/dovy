@@ -6,10 +6,12 @@
 # each step a script that runs alone.
 [package]
 name = "dovycache_flow"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "Dovy-Flow's jobs kept in Dovy-Cache, or in Redis"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-dovycache = { path = "../core" }
-dovylua = { path = "../lua" }
-dovyflow = { path = "../../flow/flow" }
+dovycache = { version = "0.5.7" }
+dovylua = { version = "0.5.7" }
+dovyflow = { version = "0.5.7" }

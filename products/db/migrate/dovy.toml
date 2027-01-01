@@ -8,16 +8,18 @@
 # the same history as its SQL tables.
 [package]
 name = "dovydb_migrate"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "Move data into Dovy-DB from other databases"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-dovydb = { path = "../core" }
-dovydb_documents = { path = "../documents" }
-dovydb_geo = { path = "../geo" }
-dovydb_graph = { path = "../graph" }
-dovydb_keyspaces = { path = "../keyspaces" }
-dovydb_sql = { path = "../sql" }
-dovydb_timeseries = { path = "../timeseries" }
-dovydb_vectors = { path = "../vectors" }
-migrate = { path = "../../../src/packages/drivers/migrate" }
+dovydb = { version = "0.5.7" }
+dovydb_documents = { version = "0.5.7" }
+dovydb_geo = { version = "0.5.7" }
+dovydb_graph = { version = "0.5.7" }
+dovydb_keyspaces = { version = "0.5.7" }
+dovydb_sql = { version = "0.5.7" }
+dovydb_timeseries = { version = "0.5.7" }
+dovydb_vectors = { version = "0.5.7" }
+migrate = { version = "0.5.7" }

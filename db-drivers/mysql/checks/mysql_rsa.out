@@ -1,0 +1,6 @@
+the server asks for the whole password, which this driver sends only over TLS or encrypted with the server's RSA key: connect with TLS, give `serverPublicKey`, or set `fetchPublicKey` on a network you trust
+server: 256 encrypted bytes, password right
+pinned key: connected, secure false
+server: sends its public key
+server: 256 encrypted bytes, password right
+fetched key: connected

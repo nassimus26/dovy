@@ -1,0 +1,238 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Forms (30.11, Forms): a form is a value of the program's own type, built
+// from state, and checked by the constraints written on its fields
+// (`@Range`, `@Length`, `@NotBlank`, `@Pattern`, `@Email`, `@Url` of 24.1)
+// and by the conditions of their types (`port: Port`, 32.2). What was
+// typed stays in the state; the value exists only when it is right.
+// Each `FormField` shows the error of its field under it, once the field
+// was changed or a submission was tried; `submit` runs its action only on
+// a valid value, and otherwise moves focus to the first field in error.
+// No `GlobalKey`, no `FormState` to wire: the value is the form.
+
+import validation
+import validation.{Violation}
+
+/// A form over values of type `T`, made by `build` from the program's
+/// state each time it is read.
+pub class FormModel<T>(
+    internal var window: Window,
+    // What the state gives now, and the text of a field by its path, made
+    // where `T` is known.
+    internal var read: () -> FormReading<T>,
+    internal var initial: FormReading<T>,
+    internal var textOf: (T, String) -> String,
+) {
+    internal let attempted: State<Bool> = State<Bool>(false, window.tracker, { a, b -> a == b })
+    // The field paths shown by a `FormField`, with the identity of its element.
+    internal var places: Map<String, u64> = [:]
+
+    /// The value, once it meets every constraint and the condition of the
+    /// type of each field; null until then.
+    pub get value: T? {
+        let now = reading()
+        return if now.found.isEmpty then now.value else null
+    }
+
+    /// Everything broken now, shown or not: the constraints, and the
+    /// conditions of the types of the fields.
+    pub get errors: List<Violation> = reading().found
+
+    /// Whether nothing is broken.
+    pub get valid: Bool = errors.isEmpty
+
+    /// Whether a submission was tried.
+    pub get submitted: Bool = attempted.value
+
+    /// The error shown under the field `path` (`"email"`, `"tags[2]"`):
+    /// the first thing it breaks, once the field was changed or a
+    /// submission was tried; null otherwise.
+    pub fun error(path: String): String? {
+        let now = reading()
+        for v in now.found {
+            if v.path == path or v.path.startsWith("$path.") or v.path.startsWith("$path[") {
+                return if attempted.value or isChanged(now, v) then v.message else null
+            }
+        }
+        return null
+    }
+
+    /// Runs `action` with the value when nothing is broken, and returns
+    /// true. Otherwise shows every error, moves focus to the first field in
+    /// error and returns false.
+    pub fun submit(action: (T) -> Unit): Bool {
+        attempted.value = true
+        let now = reading()
+        let made = now.value
+        if now.found.isEmpty and made != null {
+            action(made)
+            return true
+        }
+        for v in now.found {
+            let id = places[v.path] ?? places[topOf(v.path)]
+            if id != null {
+                window.focusFirstInside(id)
+                return false
+            }
+        }
+        return false
+    }
+
+    /// Forgets the submission tried and takes what the form holds now as
+    /// its start, so no error shows until a field changes again.
+    pub fun reset() {
+        attempted.value = false
+        let r = read
+        initial = r()
+    }
+
+    fun reading(): FormReading<T> {
+        let r = read
+        return r()
+    }
+
+    // Whether the field that breaks `v` is no longer as the form started.
+    fun isChanged(now: FormReading<T>, v: Violation): Bool {
+        let path = plainPath(v.path)
+        let was = initial.value
+        let made = now.value
+        if was != null and made != null {
+            let text = textOf
+            return text(made, path) != text(was, path)
+        }
+        // While a value cannot be made, what its fields were given.
+        let before = markAt(initial, path)
+        let after = markAt(now, path)
+        if before != null and after != null {
+            return before != after
+        }
+        // Made by a function of the program: what the field breaks.
+        let broken = brokenAt(initial, v.path)
+        return broken == null or broken.rejected != v.rejected or broken.message != v.message
+    }
+}
+
+// What a form holds: the value, null while a field breaks the condition of
+// its type, everything broken, and what each field was given, hashed.
+internal value FormReading<T>(
+    internal value: T?,
+    internal found: List<Violation>,
+    internal marks: List<(String, Int)>,
+)
+
+// `tags` of `tags[2]`: a list changes as a whole.
+fun plainPath(path: String): String = path.split("[").first ?? path
+
+// What the field `path`, or the one it is inside, was given.
+fun markAt<T>(r: FormReading<T>, path: String): Int? {
+    for (name, mark) in r.marks {
+        if path == name or path.startsWith("$name.") {
+            return mark
+        }
+    }
+    return null
+}
+
+fun brokenAt<T>(r: FormReading<T>, path: String): Violation? {
+    for v in r.found {
+        if v.path == path {
+            return v
+        }
+    }
+    return null
+}
+
+// The first segment of a path: `addresses` of `addresses[0].city`.
+internal fun topOf(path: String): String {
+    var out = ""
+    for c in path.chars() {
+        if c == '.' or c == '[' {
+            return out
+        }
+        out = "$out$c"
+    }
+    return out
+}
+
+// `path` without `start`, which it begins with.
+fun after(path: String, start: String): String = path.split(start).drop(1).join(start)
+
+// The text of the field `path` of `x`; of `x` for "".
+internal fun fieldText<T>(x: T, path: String): String {
+    comptime if T.kind == Value or T.kind == Class {
+        let _top = topOf(path)
+        comptime for f in T.fields {
+            if f.name == _top {
+                return if path == _top then "${x.get(f)}" else fieldText<f.type>(
+                    x.get(f),
+                    after(path, "$_top."),
+                )
+            }
+        }
+    } else {
+    }
+    return "$x"
+}
+
+/// A form kept at this place in the tree, its value made by `build`.
+pub fun form<T>(build: () -> T): FormModel<T> {
+    comptime if T.name == "" {
+        fail("a type without a name")
+    }
+    let w = currentWindow.get() ?? fail("`form` is called outside a component")
+    // While it is edited the value may break its constraints, or not exist
+    // since a field breaks the condition of its type.
+    let read: () -> FormReading<T> = {
+        let (made, found, marks) = validation.__held(build)
+        FormReading(made, found, marks)
+    }
+    let held = state<FormModel<T>?>(null)
+    let f = held.peek()
+    if f != null {
+        f.read = read
+        return f
+    }
+    let textOf: (T, String) -> String = { x, path -> fieldText(x, path) }
+    let made = FormModel<T>(w, read, read(), textOf)
+    held.provideValue(made)
+    return made
+}
+
+/// One field of `form`: its input, built by `content`, and under it the
+/// error of the field `path` when there is one to show, announced to
+/// assistive technology as an alert.
+pub fun FormField<T>(
+    form: FormModel<T>,
+    path: String,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    content: () -> Unit,
+) {
+    let w = win()
+    let e = w.emit(K_COLUMN, modifier, site)
+    let p = w.lines.find(w.arena.props(e))
+    if p == null {
+        w.arena.setProps(e, w.lines.put(LineProps(4, Align.Start, 4)))
+    }
+    form.places[path] = w.arena.identity(e)
+    w.open(e)
+    content()
+    let message = form.error(path)
+    if message != null {
+        Text(message, Type.Caption, Modifier.role(Role.Alert), site)
+    }
+    w.close(e)
+}
+
+extend Window {
+    // Focus on the first Tab stop inside the element of identity `id`.
+    internal fun focusFirstInside(id: u64) {
+        for s in tabStops() {
+            if insideIdentity(s, id) {
+                focusElement(s, true)
+                return
+            }
+        }
+    }
+}

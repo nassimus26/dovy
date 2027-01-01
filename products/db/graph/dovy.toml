@@ -6,8 +6,10 @@
 # the core's transactions.
 [package]
 name = "dovydb_graph"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "Graphs in Dovy-DB: links between things, and the paths along them"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-dovydb = { path = "../core" }
+dovydb = { version = "0.5.7" }

@@ -5,8 +5,10 @@
 # agreed by Raft over the cluster runtime (products/db/docs/replication.md).
 [package]
 name = "dovydb_replica"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "Read-only copies of a Dovy-DB database"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-dovydb = { path = "../core" }
+dovydb = { version = "0.5.7" }

@@ -1,0 +1,108 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Data tables (30.5): lazy rows under sortable columns, one row chosen.
+
+value Planet(name: String, moons: Int, km: Int)
+
+fun planets(): List<Planet> = [
+    Planet("Mercury", 0, 2440),
+    Planet("Venus", 0, 6052),
+    Planet("Earth", 1, 6371),
+    Planet("Mars", 2, 3390),
+    Planet("Jupiter", 95, 69911),
+    Planet("Saturn", 146, 58232),
+]
+
+@View
+fun Planets(chosen: State<String?>, opened: State<String>) {
+    DataTable(
+        planets(),
+        columns = [
+            TableColumn<Planet>("Name", { p -> p.name }, order = { a, b -> a.name.compare(b.name) }),
+            TableColumn<Planet>("Moons", { p -> "${p.moons}" }, width = Track.Fixed(90), order = { a, b -> a.moons - b.moons }, align = Align.End),
+            TableColumn<Planet>("Radius (km)", { p -> "${p.km}" }, width = Track.Fixed(120)),
+        ],
+        key = { p -> p.name },
+        label = "Planets",
+        selected = chosen,
+        onOpen = { p -> opened.value = p.name },
+        modifier = Modifier.fill(),
+    )
+}
+
+fun planetsScreen(): (Screen, State<String?>, State<String>) {
+    var a: State<String?>? = null
+    var b: State<String>? = null
+    let screen = render(width = 640, height = 320) {
+        let chosen: State<String?> = state(null)
+        let opened = state("")
+        a = chosen
+        b = opened
+        Planets(chosen, opened)
+    }
+    return (screen, a ?? fail("no state"), b ?? fail("no state"))
+}
+
+// The names of the rows, top to bottom.
+fun names(screen: Screen): List<String> {
+    var out: List<String> = []
+    for h in screen.find(byRole(Role.Row).containing(byRole(Role.Cell))).all() {
+        let cells = h.find(byRole(Role.Cell)).all()
+        if not cells.isEmpty {
+            out.add(cells[0].text ?? "")
+        }
+    }
+    return out
+}
+
+test "a table shows its rows under its header" {
+    let (screen, _, _) = planetsScreen()
+    expect(screen.find(byType<DataTable>())).toFindOne()
+    expect(screen.find(byRole(Role.Table) + byLabel("Planets"))).toFindOne()
+    expect(screen.find(byRole(Role.ColumnHeader))).toFind(3)
+    assert(names(screen) == ["Mercury", "Venus", "Earth", "Mars", "Jupiter", "Saturn"])
+}
+
+test "a click on a sortable header sorts by its column, a second click reverses" {
+    let (screen, _, _) = planetsScreen()
+    screen.find(byText("Moons") + byRole(Role.ColumnHeader)).click()
+    assert(names(screen) == ["Mercury", "Venus", "Earth", "Mars", "Jupiter", "Saturn"])
+    screen.find(byText("Moons") + byRole(Role.ColumnHeader)).click()
+    assert(names(screen) == ["Saturn", "Jupiter", "Mars", "Earth", "Mercury", "Venus"])
+    screen.find(byText("Name") + byRole(Role.ColumnHeader)).click()
+    assert(names(screen) == ["Earth", "Jupiter", "Mars", "Mercury", "Saturn", "Venus"])
+    // A column without an order is not a Tab stop and does not sort.
+    expect(screen.find(byText("Radius (km)") + byRole(Role.ColumnHeader))).toBeDisabled()
+}
+
+test "a click chooses a row, Enter opens it" {
+    let (screen, chosen, opened) = planetsScreen()
+    screen.find(byRole(Role.Row).containing(byText("Mars"))).click()
+    assert(chosen.value == "Mars")
+    screen.press(Key.Enter)
+    assert(opened.value == "Mars")
+}
+
+test "a table, sorted and with a row chosen, as drawn" {
+    let (screen, _, _) = planetsScreen()
+    screen.find(byText("Moons") + byRole(Role.ColumnHeader)).click()
+    screen.find(byText("Moons") + byRole(Role.ColumnHeader)).click()
+    screen.find(byRole(Role.Row).containing(byText("Earth"))).click()
+    expect(screen).toMatchGolden("table.png")
+}
+
+test "on a compact width a table shows its rows as cards (30.2)" {
+    let (screen, chosen, _) = planetsScreen()
+    expect(screen.find(byRole(Role.ColumnHeader))).toFind(3)
+    screen.resize(400, 640)
+    expect(screen.find(byRole(Role.ColumnHeader))).toFindNone()
+    let shown = names(screen)
+    assert(shown.count >= 3 and shown[0] == "Mercury" and shown[1] == "Venus" and shown[2] == "Earth")
+    expect(screen.find(byText("Moons"))).toFindAtLeast(3)
+    let venus = (screen.find(byRole(Role.Row).containing(byText("Venus"))).first() ?? fail("no card")).bounds
+    assert(venus.h >= 60 and venus.w == 400)
+    screen.find(byRole(Role.Row).containing(byText("Venus"))).click()
+    assert(chosen.peek() == "Venus")
+    expect(screen).toMatchGolden("table-cards.png")
+}

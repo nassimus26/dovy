@@ -1,0 +1,92 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The constraints on fields and on what a list holds.
+value Supplier(
+    @Iban pub account: String,
+    @Bic(message = "must be the bank's code") pub bank: String?,
+    @Phone(region = "FR") pub phone: String,
+    @PostalCode("FR") pub postalCode: String,
+    @VatId pub vat: String,
+    @NationalId("ES") pub owner: String,
+    @CardNumber pub card: String,
+    pub books: List<@Isbn String>,
+    pub items: Set<@Ean String>,
+)
+
+test "a broken constraint gives its path, its code and its message" {
+    let good = Supplier.checked(
+        "FR14 2004 1010 0505 0001 3M02 606",
+        "BNPAFRPP",
+        "06 12 34 56 78",
+        "75001",
+        "FR40303265045",
+        "12345678Z",
+        "4111 1111 1111 1111",
+        ["978-0-306-40615-7"],
+        ["4006381333931"],
+    )
+    assert good.ok() != null
+    let bad = Supplier.checked(
+        "FR14 2004",
+        "BNP",
+        "6 12",
+        "7500",
+        "FR41303265045",
+        "12345678A",
+        "4111 1111 1111 1112",
+        ["0"],
+        ["1"],
+    )
+    let broken = (bad.err() ?? fail("it was made")).violations
+    assert broken.map { "${it.path} ${it.code} ${it.message}" }.join("\n") == "account iban must be an IBAN\nbank bic must be the bank's code\nphone phone must be a phone number\npostalCode postalCode must be a postal code of FR\nvat vatId must be a VAT number\nowner nationalId must be a national identifier of ES\ncard cardNumber must be a card number\nbooks[0] isbn must be an ISBN\nitems[0] ean must be an EAN"
+}
+
+fun wrong(good: List<String>, bad: List<String>, of: (String) -> Bool): List<String> {
+    var out = good.filter { not of(it) }
+    out.addAll(bad.filter { of(it) })
+    return out
+}
+
+test "bank accounts and banks" {
+    assert wrong(["DE89370400440532013000", "GB29NWBK60161331926819", "GB29 NWBK 6016 1331 9268 19", "NO9386011117947", "BE68539007547034", "MT84MALT011000012345MTLCAST001S", "CH9300762011623852957"], ["", "DE", "DE88370400440532013000", "DE8937040044053201300", "de89370400440532013000", "XX89370400440532013000", "GB29NWBK6016133192681O"], { isIban(it) }) == []
+    assert wrong(["DEUTDEFF", "DEUTDEFF500", "NEDSZAJJXXX"], ["", "DEUTDEF", "DEUT1EFF", "DEUTDEFF50", "deutdeff"], { isBic(it) }) == []
+}
+
+test "cards, books and articles" {
+    assert wrong(["4111111111111111", "378282246310005", "5555-5555-5555-4444", "6011 1111 1111 1117"], ["", "4111111111111112", "0000", "4111x111", "-4111111111111111"], { isCardNumber(it) }) == []
+    assert wrong(["9780306406157", "978-0-306-40615-7", "0306406152", "0-306-40615-2", "080442957X", "0-8044-2957-X"], ["", "X", "9780306406158", "0306406153", "0804429570", "4006381333931"], { isIsbn(it) }) == []
+    assert wrong(["4006381333931", "73513537"], ["", "4006381333930", "73513538", "400638133393"], { isEan(it) }) == []
+}
+
+test "phone numbers, international and as dialled" {
+    assert wrong(["+33 6 12 34 56 78", "+1 (415) 555-2671", "+44 20 7946 0958", "+390612345678", "+263 4 123 456"], ["", "+", "0612345678", "+33 6 12 34 56", "+1 115 555 2671", "+999 123 4567", "+33 6 12 34 56 7a", "+1234567890123456"], { isPhone(it) }) == []
+    assert wrong(["06 12 34 56 78", "+33612345678", "+442079460958"], ["6 12 34 56 78", "07"], { isPhone(it, "FR") }) == []
+    assert wrong(["415-555-2671", "1 415 555 2671"], ["115-555-2671"], { isPhone(it, "US") }) == []
+    assert wrong(["06 20 123 4567", "+36 20 123 4567"], ["20 123 4567"], { isPhone(it, "HU") }) == []
+}
+
+test "postal codes" {
+    assert isPostalCode("SW1A 1AA", "GB") and isPostalCode("M11AE", "GB") and isPostalCode("EC1A 1BB", "GB")
+    assert isPostalCode("K1A 0B1", "CA") and isPostalCode("1234 AB", "NL") and isPostalCode("90210-1234", "US")
+    assert isPostalCode("LV-1010", "LV") and isPostalCode("D02 AF30", "IE") and isPostalCode("100-0001", "JP")
+    assert not isPostalCode("1234", "DE") and not isPostalCode("K1A-0B1", "CA") and not isPostalCode("", "FR")
+    assert not isPostalCode("75001 ", "FR") and not isPostalCode("902101234", "US") and not isPostalCode("1", "??")
+}
+
+test "VAT numbers" {
+    assert wrong(["BE0403170701", "DE136695976", "DK13585628", "FI20774740", "FR40303265045", "IT00743110157", "LU15027442", "PL8567346215", "PT501964843", "NL004495445B01", "ATU13585627", "ESX2482300W", "CHE123456789MWST", "GBGD001"], ["", "FR", "BE0403170702", "DE136695978", "DK13585627", "FI20774741", "FR41303265045", "IT00743110158", "LU15027443", "PL8567346216", "PT501964842", "CHE123456789MVB", "XX123"], { isVatId(it) }) == []
+    assert isVatId("IT00743110157", "IT") and not isVatId("IT00743110157", "FR")
+}
+
+test "national identifiers" {
+    assert isNationalId("85.07.30-033.28", "BE") and not isNationalId("85073003329", "BE")
+    assert isNationalId("529.982.247-25", "BR") and not isNationalId("11111111111", "BR")
+    assert isNationalId("X1234567L", "ES") and not isNationalId("X1234567M", "ES")
+    assert isNationalId("131052-308T", "FI") and not isNationalId("131052-308U", "FI")
+    assert isNationalId("255081416802538", "FR") and not isNationalId("255081416802539", "FR")
+    assert isNationalId("RSSMRA85T10A562S", "IT") and not isNationalId("RSSMRA85T10A562T", "IT")
+    assert isNationalId("111222333", "NL") and not isNationalId("111222334", "NL") and not isNationalId("000000000", "NL")
+    assert isNationalId("44051401359", "PL") and not isNationalId("44051401358", "PL")
+    assert isNationalId("811218-9876", "SE") and isNationalId("198112189876", "SE") and not isNationalId("8112189875", "SE")
+}

@@ -1,0 +1,347 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Places on the Earth in a SQL database (chapter 24): points kept beside
+// the rows they belong to, in the same transactions, and found by distance,
+// box or polygon, with no extension to install.
+//
+//     let shops = geo.Places<Shop>(db, "shops")
+//     shops.put("s1", geo.Point(48.8566, 2.3522), Shop("Seine"))?
+//     let near = shops.within(geo.Point(48.86, 2.35), 2000.0)?
+//     let first = shops.nearest(geo.Point(48.86, 2.35), 5)?
+//
+// A point is kept with the number of its cell: latitude and longitude cut
+// into 2^26 steps each, their bits taken in turn, so that places close to
+// each other mostly have numbers close to each other. A search reads the
+// few ranges of cells that cover its region, through an index, and measures
+// what it finds there.
+
+import json
+import sql
+import sql.{Database, SqlValue}
+
+const EARTH_RADIUS: f64 = 6371008.8
+const PI: f64 = 3.141592653589793
+
+const BITS: Int = 26
+
+// The longest space and key, in characters.
+const MAX_SPACE: Int = 64
+const MAX_KEY: Int = 512
+
+// Degrees of latitude (-90 to 90) and longitude (-180 to 180).
+pub value Point(pub lat: f64, pub lng: f64) {
+    // The distance to `other` in meters, along the surface of a sphere.
+    pub fun distanceTo(other: Point): f64 {
+        let s1 = (radians(other.lat - lat) / 2.0).sin()
+        let s2 = (radians(other.lng - lng) / 2.0).sin()
+        let h = s1 * s1 + radians(lat).cos() * radians(other.lat).cos() * s2 * s2
+        return 2.0 * EARTH_RADIUS * (if h > 1.0 { 1.0 } else { h }).sqrt().asin()
+    }
+
+    internal get isOnEarth: Bool = lat >= -90.0 and lat <= 90.0 and lng >= -180.0 and lng <= 180.0
+}
+
+// A box between two latitudes and two longitudes, its edges included. When
+// `minLng` is more than `maxLng` it crosses the 180th meridian.
+pub value Box(pub minLat: f64, pub minLng: f64, pub maxLat: f64, pub maxLng: f64) {
+    pub fun contains(p: Point): Bool {
+        if p.lat < minLat or p.lat > maxLat {
+            return false
+        }
+        return if minLng <= maxLng { p.lng >= minLng and p.lng <= maxLng } else { p.lng >= minLng or p.lng <= maxLng }
+    }
+}
+
+// A place found, with its distance in meters from the point asked about; 0
+// for a box or a polygon.
+pub value Hit<T>(pub key: String, pub point: Point, pub item: T, pub distance: f64)
+
+// A key, a point or a region that cannot be used.
+pub value GeoError(pub detail: String) : Error {
+    pub get message: String = detail
+}
+
+// Make the table if it is missing. Call it once, outside a transaction.
+pub fun prepare(db: Database): Result<Unit> {
+    // Keys are compared byte by byte in every database (as in `kv`).
+    let (name, item, real) = match db.dialect() {
+        "postgres" -> ("varchar(%) collate \"C\"", "text", "double precision")
+        "mysql"    -> ("varbinary(%)", "longtext character set utf8mb4", "double")
+        else       -> ("varchar(%)", "text", "real")
+    }
+    let wide = if db.dialect() == "mysql" { 4 } else { 1 }
+    let space = name.replace("%", "${MAX_SPACE * wide}")
+    let key = name.replace("%", "${MAX_KEY * wide}")
+    // MySQL has no `create index if not exists`.
+    let inside = if db.dialect() == "mysql" { ", index dovy_places_cell (space, cell)" } else { "" }
+    db.execute("create table if not exists dovy_places (space $space not null, item_key $key not null, cell bigint not null, lat $real not null, lng $real not null, item $item not null, primary key (space, item_key)$inside)")?
+    if inside == "" {
+        // A plain index of Dovy-DB has one column.
+        let columns = if db.dialect() == "dovydb" { "cell" } else { "space, cell" }
+        db.execute("create index if not exists dovy_places_cell on dovy_places ($columns)")?
+    }
+    return Ok(Unit)
+}
+
+// The places of one `space` of `db`, each with an item of type `T`.
+pub class Places<T>(let db: Database, let space: String) {
+    // Keep `point` and `item` under `key`, in place of what it had.
+    pub fun put(key: String, point: Point, item: T): Result<Unit> {
+        if key == "" or key.charCount() > MAX_KEY {
+            return Err(GeoError("a key has 1 to $MAX_KEY characters, and this one has ${key.charCount()}"))
+        }
+        if space == "" or space.charCount() > MAX_SPACE {
+            return Err(GeoError("a space has 1 to $MAX_SPACE characters, and `$space` has ${space.charCount()}"))
+        }
+        onEarth(point)?
+        let place = [SqlValue.Integer(cellOf(point)), SqlValue.Real(point.lat), SqlValue.Real(point.lng), SqlValue.Text(json.encode(item))]
+        let id = [SqlValue.Text(space), SqlValue.Text(key)]
+        let insert = "insert into dovy_places (cell, lat, lng, item, space, item_key) values (?, ?, ?, ?, ?, ?)"
+        let row = both(place, id)
+        match db.dialect() {
+            "mysql"  -> db.execute("$insert on duplicate key update cell = values(cell), lat = values(lat), lng = values(lng), item = values(item)", row)?
+            "memory" -> {
+                let done = db.execute("update dovy_places set cell = ?, lat = ?, lng = ?, item = ? where space = ? and item_key = ?", row)?
+                if done.rows == 0 {
+                    _ = db.execute(insert, row)?
+                }
+            }
+            else -> db.execute("$insert on conflict (space, item_key) do update set cell = excluded.cell, lat = excluded.lat, lng = excluded.lng, item = excluded.item", row)?
+        }
+        return Ok(Unit)
+    }
+
+    // Where `key` is and what is kept with it, or null.
+    pub fun get(key: String): Result<(Point, T)?> {
+        let rows = db.query("select lat, lng, item from dovy_places where space = ? and item_key = ?", [SqlValue.Text(space), SqlValue.Text(key)])?
+        if rows.rows.isEmpty {
+            return Ok(null)
+        }
+        let r = rows.rows[0]
+        return Ok((Point(realIn(r[0]), realIn(r[1])), json.decode<T>(textIn(r[2]))?))
+    }
+
+    // Remove `key`: whether it was there.
+    pub fun delete(key: String): Result<Bool> =
+        Ok((db.execute("delete from dovy_places where space = ? and item_key = ?", [SqlValue.Text(space), SqlValue.Text(key)])?).rows == 1)
+
+    // The places at most `meters` from `center`, nearest first, and by key
+    // where two are as near.
+    pub fun within(center: Point, meters: f64, limit: Int? = null): Result<List<Hit<T>>> {
+        onEarth(center)?
+        if not (meters >= 0.0) {
+            return Err(GeoError("a distance is 0 or more, not $meters"))
+        }
+        let found = found(boxAround(center, meters)) { p ->
+            let d = center.distanceTo(p)
+            if d <= meters { d } else { null }
+        }?
+        return items(found, limit)
+    }
+
+    // The `k` places nearest to `center`, nearest first.
+    pub fun nearest(center: Point, k: Int): Result<List<Hit<T>>> {
+        if k < 1 {
+            return Ok([])
+        }
+        // Wider and wider, up to half the way round the Earth.
+        var meters = 100.0
+        while true {
+            let hits = within(center, meters, limit = k)?
+            if hits.count >= k or meters > PI * EARTH_RADIUS {
+                return Ok(hits)
+            }
+            meters = meters * 4.0
+        }
+    }
+
+    // The places in `box`, by key.
+    pub fun inBox(box: Box): Result<List<Hit<T>>> {
+        onEarth(Point(box.minLat, box.minLng))?
+        onEarth(Point(box.maxLat, box.maxLng))?
+        let found = found(box) { p -> if box.contains(p) { 0.0 } else { null } }?
+        return items(found, null)
+    }
+
+    // The places inside the polygon with these corners, in order, by key.
+    // Its sides are straight on a flat map of degrees, and it may not cross
+    // the 180th meridian.
+    pub fun inPolygon(corners: List<Point>): Result<List<Hit<T>>> {
+        if corners.count < 3 {
+            return Err(GeoError("a polygon has 3 corners or more, and this one has ${corners.count}"))
+        }
+        var box = Box(90.0, 180.0, -90.0, -180.0)
+        for c in corners {
+            onEarth(c)?
+            box = Box(least(box.minLat, c.lat), least(box.minLng, c.lng), most(box.maxLat, c.lat), most(box.maxLng, c.lng))
+        }
+        let found = found(box) { p -> if inside(p, corners) { 0.0 } else { null } }?
+        return items(found, null)
+    }
+
+    // The rows of the cells that cover `box` which `measure` gives a
+    // distance, nearest first.
+    fun found(box: Box, measure: (Point) -> f64?): Result<List<(f64, String, Point, String)>> {
+        var params = [SqlValue.Text(space)]
+        var ranges = List<String>()
+        for (from, to) in cover(box) {
+            ranges.add("cell between ? and ?")
+            params.add(SqlValue.Integer(from))
+            params.add(SqlValue.Integer(to))
+        }
+        let shown = if db.dialect() == "mysql" { "convert(item_key using utf8mb4)" } else { "item_key" }
+        let rows = db.query("select $shown, lat, lng, item from dovy_places where space = ? and (${ranges.join(" or ")}) order by item_key", params)?
+        var out = List<(f64, String, Point, String)>()
+        for r in rows.rows {
+            let p = Point(realIn(r[1]), realIn(r[2]))
+            let d = measure(p)
+            if d != null {
+                out.add((d, textIn(r[0]), p, textIn(r[3])))
+            }
+        }
+        // Places as near stay in the order of their keys.
+        return Ok(out.sortedBy { it.0 })
+    }
+
+    fun items(found: List<(f64, String, Point, String)>, limit: Int?): Result<List<Hit<T>>> {
+        var out = List<Hit<T>>()
+        for (d, key, point, item) in found {
+            if limit != null and out.count >= limit {
+                break
+            }
+            out.add(Hit(key, point, json.decode<T>(item)?, d))
+        }
+        return Ok(out)
+    }
+}
+
+// The box that holds every point within `meters` of `center`.
+pub fun boxAround(center: Point, meters: f64): Box {
+    // A little wider, for what the arithmetic rounds away.
+    let dLat = meters / EARTH_RADIUS * 180.0 / PI * 1.000001 + 1.0e-9
+    let minLat = center.lat - dLat
+    let maxLat = center.lat + dLat
+    if minLat <= -90.0 or maxLat >= 90.0 {
+        // A pole is inside: every longitude.
+        return Box(most(minLat, -90.0), -180.0, least(maxLat, 90.0), 180.0)
+    }
+    // The widest the circle gets.
+    let ratio = radians(dLat).sin() / radians(center.lat).cos()
+    if ratio >= 1.0 {
+        return Box(minLat, -180.0, maxLat, 180.0)
+    }
+    let dLng = ratio.asin() * 180.0 / PI * 1.000001 + 1.0e-9
+    if dLng >= 180.0 {
+        return Box(minLat, -180.0, maxLat, 180.0)
+    }
+    let minLng = center.lng - dLng
+    let maxLng = center.lng + dLng
+    return Box(minLat, if minLng < -180.0 { minLng + 360.0 } else { minLng }, maxLat, if maxLng > 180.0 { maxLng - 360.0 } else { maxLng })
+}
+
+fun onEarth(p: Point): Result<Unit> =
+    if p.isOnEarth { Ok(Unit) } else { Err(GeoError("a latitude is from -90 to 90 and a longitude from -180 to 180, not ${p.lat} and ${p.lng}")) }
+
+fun radians(degrees: f64): f64 = degrees * PI / 180.0
+
+fun least(a: f64, b: f64): f64 = if a < b { a } else { b }
+
+fun most(a: f64, b: f64): f64 = if a > b { a } else { b }
+
+// Whether `p` is inside, by counting the sides a ray from it crosses.
+fun inside(p: Point, corners: List<Point>): Bool {
+    var odd = false
+    var j = corners.count - 1
+    for i in 0..<corners.count {
+        let a = corners[i]
+        let b = corners[j]
+        if (a.lat > p.lat) != (b.lat > p.lat) and p.lng < (b.lng - a.lng) * (p.lat - a.lat) / (b.lat - a.lat) + a.lng {
+            odd = not odd
+        }
+        j = i
+    }
+    return odd
+}
+
+// ----------------------------------------------------------- cells
+
+// The step of `x`, from `low` over `span` degrees, among 2^26.
+fun stepOf(x: f64, low: f64, span: f64): Int {
+    let steps = 67108864
+    let n = Int(((x - low) / span * f64(steps)).floor())
+    return if n < 0 { 0 } else if n >= steps { steps - 1 } else { n }
+}
+
+// The bits of `lat` and `lng` taken in turn.
+fun interleaved(lat: Int, lng: Int): Int {
+    var out = 0
+    var unit = 1
+    var a = lat
+    var b = lng
+    for _ in 0..<BITS {
+        out += unit * (b % 2) + 2 * unit * (a % 2)
+        a = a / 2
+        b = b / 2
+        unit = unit * 4
+    }
+    return out
+}
+
+fun cellOf(p: Point): Int = interleaved(stepOf(p.lat, -90.0, 180.0), stepOf(p.lng, -180.0, 360.0))
+
+// The ranges of cells that together hold `box`: at most 16, or 32 across
+// the 180th meridian.
+fun cover(box: Box): List<(Int, Int)> {
+    if box.minLng <= box.maxLng {
+        return coverFlat(box.minLat, box.minLng, box.maxLat, box.maxLng)
+    }
+    return both(coverFlat(box.minLat, box.minLng, box.maxLat, 180.0), coverFlat(box.minLat, -180.0, box.maxLat, box.maxLng))
+}
+
+fun coverFlat(minLat: f64, minLng: f64, maxLat: f64, maxLng: f64): List<(Int, Int)> {
+    var south = stepOf(minLat, -90.0, 180.0)
+    var north = stepOf(maxLat, -90.0, 180.0)
+    var west = stepOf(minLng, -180.0, 360.0)
+    var east = stepOf(maxLng, -180.0, 360.0)
+    // Larger squares until 4 cover each side.
+    var size = 1
+    while north - south > 3 or east - west > 3 {
+        south = south / 2
+        north = north / 2
+        west = west / 2
+        east = east / 2
+        size = size * 4
+    }
+    var out = List<(Int, Int)>()
+    for a in south..north {
+        for b in west..east {
+            let first = interleaved(a, b) * size
+            out.add((first, first + size - 1))
+        }
+    }
+    return out
+}
+
+fun both<T>(a: List<T>, b: List<T>): List<T> {
+    var out = List<T>()
+    for x in a {
+        out.add(x)
+    }
+    for x in b {
+        out.add(x)
+    }
+    return out
+}
+
+fun textIn(v: SqlValue): String = match v {
+    SqlValue.Text(s) -> s
+    else             -> v.show()
+}
+
+fun realIn(v: SqlValue): f64 = match v {
+    SqlValue.Real(x)    -> x
+    SqlValue.Integer(n) -> f64(n)
+    SqlValue.Text(s)    -> s.toFloat() ?? 0.0
+    else                -> 0.0
+}

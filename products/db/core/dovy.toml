@@ -4,6 +4,8 @@
 # The core of Dovy-DB (Phase 5, step 5.1, D1): the storage engine, the write-ahead
 # log, MVCC transactions and the catalog that every data model plugs into.
 [package]
-name = "dovydb_core"
-version = "0.1.0"
+name = "dovydb"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "Dovy-DB, the database: storage, transactions, backups and change feeds, inside your program"
 license = "MIT OR Apache-2.0"

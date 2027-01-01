@@ -1,0 +1,11 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Graphs in a SQL database (chapter 24).
+[package]
+name = "graph"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "Nodes and edges kept in PostgreSQL or another SQL database: neighbours, what can be reached, and the shortest path"
+keywords = ["graph", "network", "postgres", "database"]
+license = "MIT OR Apache-2.0"

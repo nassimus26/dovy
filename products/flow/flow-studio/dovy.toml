@@ -6,14 +6,13 @@
 # (products/flow/flow/docs/studio.md).
 [package]
 name = "dovyflow_studio"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
 description = "Draw flows in the browser or write them as Dovy scripts: versions, trial runs, rights and limits"
 keywords = ["flow", "workflow", "editor", "low-code", "scripts"]
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-dovyflow = { path = "../flow" }
-dovyflow_web = { path = "../flow-web" }
+dovyflow = { version = "0.5.7" }
+dovyflow_web = { version = "0.5.7" }
 
-[dev-dependencies]
-sqlite = { path = "../../../src/packages/drivers/sqlite" }

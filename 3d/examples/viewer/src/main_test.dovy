@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import ui.{render, state, byLabel, expect, Role, byRole}
+import dovy3d.{cube, Scene, Animation, Channel, AnimatedProperty}
+import dovy3dui.{OrbitCamera}
+
+test "the viewer shows the model, its size and the drawing modes" {
+    let m = Scene.of(cube())
+    let screen = render(width = 640, height = 480) {
+        ModelViewer(m, "cube", state(OrbitCamera.framingScene(m)))
+    }
+    expect(screen.find(byLabel("cube"))).toFindAtLeast(1)
+    expect(screen.find(byLabel("Draw") + byRole(Role.ComboBox))).toFindOne()
+    expect(screen.find(byLabel("24 vertices, 12 faces"))).toFindOne()
+}
+
+test "an animated scene plays, and stops when Play is turned off" {
+    var s = Scene.of(cube())
+    s.animations = [Animation("slide", [Channel(0, AnimatedProperty.Translation, [0, 1], [0, 0, 0, 2, 0, 0])])]
+    let screen = render(width = 640, height = 480) {
+        ModelViewer(s, "slide", state(OrbitCamera.framingScene(s)))
+    }
+    expect(screen.find(byLabel("Play") + byRole(Role.Switch))).toFindOne()
+    let before = screen.image().rgba()
+    screen.advance(496ms)
+    let after = screen.image().rgba()
+    assert before != after, "the cube did not move"
+    assert screen.window.moving
+    screen.tap(screen.find(byLabel("Play") + byRole(Role.Switch)))
+    screen.advance(100ms)
+    let paused = screen.image().rgba()
+    screen.advance(200ms)
+    assert screen.image().rgba() == paused
+}

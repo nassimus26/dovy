@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Cards, dividers, badges, avatars, spinners, icons and pictures (30.5).
+
+// A 4 by 4 checkerboard of two colours, drawn for the test.
+fun checker(): Image {
+    let img = Image(4, 4)
+    for y in 0..<4 {
+        for x in 0..<4 {
+            let c = if (x + y) % 2 == 0 then Color(37, 99, 235, 255) else Color(250, 204, 21, 255)
+            img.fill(Rect(f32(x), f32(y), 1, 1), c)
+        }
+    }
+    return img
+}
+
+@View
+fun Gallery(pic: Image) {
+    Column(gap = 12.dp, modifier = Modifier.padding(16.dp)) {
+        Card(modifier = Modifier.id("card")) {
+            Row(gap = 12.dp, align = Align.Center) {
+                Avatar("Ada Lovelace")
+                Column(gap = 2.dp) {
+                    Text("Ada Lovelace", style = Type.Title)
+                    Text("Analyst", style = Type.Caption)
+                }
+                Badge("3")
+            }
+            Divider()
+            Row(gap = 10.dp) {
+                for icon in [Icons.Search, Icons.Home, Icons.Mail, Icons.Settings, Icons.Star, Icons.Trash, Icons.Info, Icons.Warning, Icons.Check, Icons.Close] {
+                    key(icon.name) {
+                        Icon(icon)
+                    }
+                }
+            }
+        }
+        Row(gap = 12.dp, align = Align.Center) {
+            Picture(pic, label = "Checkerboard", modifier = Modifier.size(48.dp, 48.dp))
+            Spinner()
+            Card(elevated = true) {
+                Text("Elevated")
+            }
+        }
+    }
+}
+
+test "widgets carry their roles, labels and text" {
+    let screen = render(width = 480, height = 320) { Gallery(checker()) }
+    expect(screen.find(byRole(Role.Group))).toFindAtLeast(2)
+    expect(screen.find(byRole(Role.Separator))).toFindOne()
+    expect(screen.find(byText("3"))).toFindOne()
+    expect(screen.find(byRole(Role.Image) + byLabel("Ada Lovelace"))).toFindOne()
+    expect(screen.find(byRole(Role.Image) + byLabel("Checkerboard"))).toFindOne()
+    expect(screen.find(byRole(Role.ProgressBar) + byLabel("Loading"))).toFindOne()
+    // Each built-in component is a type to find by.
+    expect(screen.find(byType<Card>())).toFind(2)
+    expect(screen.find(byType<Avatar>())).toFindOne()
+    expect(screen.find(byType<Icon>())).toFind(10)
+    expect(screen.find(byType<Spinner>())).toFindOne()
+    // Decoration is not a Tab stop.
+    assert(screen.tabOrder().labels().isEmpty)
+}
+
+test "a spinner turns with the window's clock" {
+    let screen = render(width = 480, height = 320) { Gallery(checker()) }
+    let before = screen.image()
+    screen.advance(100ms)
+    assert(screen.image().differences(before) > 0)
+}
+
+test "initials and avatar colours come from the name" {
+    assert(initialsOf("Ada Lovelace") == "AL")
+    assert(initialsOf(" grace ") == "G")
+    assert(avatarColor("Ada") == avatarColor("Ada"))
+}
+
+test "the widgets as drawn" {
+    let screen = render(width = 480, height = 260) { Gallery(checker()) }
+    expect(screen).toMatchGolden("widgets.png")
+}
+
+test "a card and an input chip take the colours of a new theme" {
+    let screen = render(width = 200, height = 120) {
+        Card { Text("Inside") }
+        InputChip("tag") {}
+    }
+    let before = screen.image()
+    screen.window.setTheme(Theme.dark)
+    let card = screen.find(byType<Card>()).first()?.bounds ?? fail("no card")
+    let px = screen.image().at(Int(card.x) + 4, Int(card.y) + 20)
+    assert(px.r < 60)
+    assert(screen.image().differences(before) > 0)
+}

@@ -1,0 +1,566 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// ONNX Runtime through its C API (roadmap 5.4), as the Kafka client binds
+// librdkafka: any ONNX model, from PyTorch, scikit-learn, Hugging Face or
+// Dovy's own `ml` layers (`export`, in export.dovy), run in a Dovy binary
+// with no Python.
+//
+// - `Session.open(path)` or `Session.fromBytes(bytes)` loads a model and
+//   lists its inputs and outputs with their element types and shapes.
+// - `session.run(feeds)` runs it on named tensors, `f32` or `i64` (token
+//   ids), and gives every output; `run1(x)` is the one-input,
+//   one-output case on a `Tensor<f32>`.
+//
+// ONNX Runtime's C API is a table of function pointers, `OrtApi`, which
+// only grows: a function keeps its place in every release. The places
+// used here are those of API version 17 (ONNX Runtime 1.17), the oldest
+// this package asks for.
+
+import tensor.{Tensor, tensor}
+
+@Foreign
+unsafe fun malloc(size: c.Size): Ptr<u8>?
+
+@Foreign
+unsafe fun free(p: Ptr<u8>?)
+
+@Foreign
+unsafe fun OrtGetApiBase(): Ptr<Unit>?
+
+// The shapes of the C API's functions used here. Every function but the
+// releases and `GetErrorMessage` returns an `OrtStatus*`, null on success.
+type GetApiFn = @Convention(C) (u32) -> Ptr<Unit>?
+type VersionFn = @Convention(C) () -> c.Str
+type MessageFn = @Convention(C) (Ptr<Unit>?) -> c.Str
+type ReleaseFn = @Convention(C) (Ptr<Unit>?) -> Unit
+type OutFn = @Convention(C) (Ptr<u8>?) -> Ptr<Unit>?
+type ObjOutFn = @Convention(C) (Ptr<Unit>?, Ptr<u8>?) -> Ptr<Unit>?
+type ObjIntFn = @Convention(C) (Ptr<Unit>?, c.Int) -> Ptr<Unit>?
+type CreateEnvFn = @Convention(C) (c.Int, c.Str, Ptr<u8>?) -> Ptr<Unit>?
+type CreateSessionFn = @Convention(C) (Ptr<Unit>?, c.Str, Ptr<Unit>?, Ptr<u8>?) -> Ptr<Unit>?
+type CreateSessionFromArrayFn = @Convention(C) (Ptr<Unit>?, Ptr<u8>?, c.Size, Ptr<Unit>?, Ptr<u8>?) -> Ptr<Unit>?
+type RunFn = @Convention(C) (Ptr<Unit>?, Ptr<Unit>?, Ptr<u8>?, Ptr<u8>?, c.Size, Ptr<u8>?, c.Size, Ptr<u8>?) -> Ptr<Unit>?
+type NameFn = @Convention(C) (Ptr<Unit>?, c.Size, Ptr<Unit>?, Ptr<u8>?) -> Ptr<Unit>?
+type IndexOutFn = @Convention(C) (Ptr<Unit>?, c.Size, Ptr<u8>?) -> Ptr<Unit>?
+type DimsFn = @Convention(C) (Ptr<Unit>?, Ptr<u8>?, c.Size) -> Ptr<Unit>?
+type MemoryInfoFn = @Convention(C) (c.Int, c.Int, Ptr<u8>?) -> Ptr<Unit>?
+type CreateTensorFn = @Convention(C) (Ptr<Unit>?, Ptr<u8>?, c.Size, Ptr<u8>?, c.Size, c.Int, Ptr<u8>?) -> Ptr<Unit>?
+type FreeFn = @Convention(C) (Ptr<Unit>?, Ptr<u8>?) -> Ptr<Unit>?
+
+// `true` for an `Err`.
+fun failed<T>(r: Result<T, OrtError>): Bool = match r {
+    Ok(_) -> false
+    Err(_) -> true
+}
+
+// The places in `OrtApi`.
+const getErrorMessage = 2
+const createEnv = 3
+const createSession = 7
+const createSessionFromArray = 8
+const runSlot = 9
+const createSessionOptions = 10
+const setSessionLogSeverityLevel = 22
+const setIntraOpNumThreads = 24
+const sessionGetInputCount = 30
+const sessionGetOutputCount = 31
+const sessionGetInputTypeInfo = 33
+const sessionGetOutputTypeInfo = 34
+const sessionGetInputName = 36
+const sessionGetOutputName = 37
+const createTensorWithDataAsOrtValue = 49
+const getTensorMutableData = 51
+const castTypeInfoToTensorInfo = 55
+const getTensorElementType = 60
+const getDimensionsCount = 61
+const getDimensions = 62
+const getTensorShapeElementCount = 64
+const getTensorTypeAndShape = 65
+const createCpuMemoryInfo = 69
+const allocatorFree = 76
+const getAllocatorWithDefaultOptions = 78
+const releaseEnv = 92
+const releaseStatus = 93
+const releaseMemoryInfo = 94
+const releaseSession = 95
+const releaseValue = 96
+const releaseTypeInfo = 98
+const releaseTensorTypeAndShapeInfo = 99
+const releaseSessionOptions = 100
+
+// ONNX element types.
+const elementFloat = 1
+const elementInt64 = 7
+const elementDouble = 11
+
+// A failure ONNX Runtime reported, with its message.
+pub value OrtError(pub message: String) : Error {
+    pub fun describe(): String = message
+}
+
+// The API table and the one environment of the process.
+value Runtime(pub api: Ptr<Unit>?, pub env: Ptr<Unit>?, pub memory: Ptr<Unit>?, pub allocator: Ptr<Unit>?)
+
+lazy let runtime: Runtime = start()
+
+fun start(): Runtime {
+    unsafe {
+        let api = apiTable() ?? fail("ONNX Runtime ${version()} does not offer API version 17")
+        let env = out({ p ->
+            let f = api.cast<CreateEnvFn>().offset(createEnv).read()
+            f(i32(3), "dovy".toC(), p)
+        }).orFail("ONNX Runtime's environment")
+        let memory = out({ p ->
+            let f = api.cast<MemoryInfoFn>().offset(createCpuMemoryInfo).read()
+            f(i32(0), i32(0), p)
+        }).orFail("ONNX Runtime's memory information")
+        let allocator = out({ p ->
+            let f = api.cast<OutFn>().offset(getAllocatorWithDefaultOptions).read()
+            f(p)
+        }).orFail("ONNX Runtime's allocator")
+        return Runtime(api, env, memory, allocator)
+    }
+}
+
+// The API table of version 17, straight from the library.
+fun apiTable(): Ptr<Unit>? {
+    unsafe {
+        let base = OrtGetApiBase() ?? fail("ONNX Runtime gave no API")
+        let get = base.cast<GetApiFn>().read()
+        return get(u32(17))
+    }
+}
+
+// The API table, once the environment is made.
+fun table(): Ptr<Unit> = runtime.api ?? fail("no ONNX Runtime API")
+
+// Calls through the API table, one per function shape.
+unsafe fun callOut(place: Int, p: Ptr<u8>?): Ptr<Unit>? {
+    unsafe {
+        let f = table().cast<OutFn>().offset(place).read()
+        return f(p)
+    }
+}
+
+unsafe fun callObjOut(place: Int, o: Ptr<Unit>?, p: Ptr<u8>?): Ptr<Unit>? {
+    unsafe {
+        let f = table().cast<ObjOutFn>().offset(place).read()
+        return f(o, p)
+    }
+}
+
+unsafe fun callObjInt(place: Int, o: Ptr<Unit>?, v: c.Int): Ptr<Unit>? {
+    unsafe {
+        let f = table().cast<ObjIntFn>().offset(place).read()
+        return f(o, v)
+    }
+}
+
+unsafe fun callCreateSession(place: Int, env: Ptr<Unit>?, path: c.Str, options: Ptr<Unit>?, p: Ptr<u8>?): Ptr<Unit>? {
+    unsafe {
+        let f = table().cast<CreateSessionFn>().offset(place).read()
+        return f(env, path, options, p)
+    }
+}
+
+unsafe fun callCreateSessionFromArray(place: Int, env: Ptr<Unit>?, data: Ptr<u8>?, size: c.Size, options: Ptr<Unit>?, p: Ptr<u8>?): Ptr<Unit>? {
+    unsafe {
+        let f = table().cast<CreateSessionFromArrayFn>().offset(place).read()
+        return f(env, data, size, options, p)
+    }
+}
+
+unsafe fun callRun(place: Int, session: Ptr<Unit>?, options: Ptr<Unit>?, inNames: Ptr<u8>?, inputs: Ptr<u8>?, n: c.Size, outNames: Ptr<u8>?, m: c.Size, outputs: Ptr<u8>?): Ptr<Unit>? {
+    unsafe {
+        let f = table().cast<RunFn>().offset(place).read()
+        return f(session, options, inNames, inputs, n, outNames, m, outputs)
+    }
+}
+
+unsafe fun callName(place: Int, session: Ptr<Unit>?, index: c.Size, allocator: Ptr<Unit>?, p: Ptr<u8>?): Ptr<Unit>? {
+    unsafe {
+        let f = table().cast<NameFn>().offset(place).read()
+        return f(session, index, allocator, p)
+    }
+}
+
+unsafe fun callIndexOut(place: Int, session: Ptr<Unit>?, index: c.Size, p: Ptr<u8>?): Ptr<Unit>? {
+    unsafe {
+        let f = table().cast<IndexOutFn>().offset(place).read()
+        return f(session, index, p)
+    }
+}
+
+unsafe fun callDims(place: Int, info: Ptr<Unit>?, dims: Ptr<u8>?, count: c.Size): Ptr<Unit>? {
+    unsafe {
+        let f = table().cast<DimsFn>().offset(place).read()
+        return f(info, dims, count)
+    }
+}
+
+unsafe fun callCreateTensor(place: Int, memory: Ptr<Unit>?, data: Ptr<u8>?, bytes: c.Size, dims: Ptr<u8>?, rank: c.Size, type: c.Int, p: Ptr<u8>?): Ptr<Unit>? {
+    unsafe {
+        let f = table().cast<CreateTensorFn>().offset(place).read()
+        return f(memory, data, bytes, dims, rank, type, p)
+    }
+}
+
+unsafe fun callFree(place: Int, allocator: Ptr<Unit>?, p: Ptr<u8>?): Ptr<Unit>? {
+    unsafe {
+        let f = table().cast<FreeFn>().offset(place).read()
+        return f(allocator, p)
+    }
+}
+
+// The version of the ONNX Runtime library linked in, as `1.29.0`.
+pub fun version(): String {
+    unsafe {
+        let base = OrtGetApiBase() ?? fail("ONNX Runtime gave no API")
+        let f = base.cast<VersionFn>().offset(1).read()
+        return String.fromC(f())
+    }
+}
+
+// `Ok` for a null status; otherwise its message, the status released.
+fun status(s: Ptr<Unit>?): Result<Unit, OrtError> {
+    if s == null {
+        return Ok(())
+    }
+    unsafe {
+        let t = apiTable() ?? fail("no ONNX Runtime API")
+        let message = t.cast<MessageFn>().offset(getErrorMessage).read()
+        let text = String.fromC(message(s))
+        let free = t.cast<ReleaseFn>().offset(releaseStatus).read()
+        free(s)
+        return Err(OrtError(text))
+    }
+}
+
+// The object a C function wrote through its last parameter.
+fun out(call: (Ptr<u8>) -> Ptr<Unit>?): Result<Ptr<Unit>?, OrtError> {
+    unsafe {
+        let p = malloc(u64(8)) ?? fail("out of memory")
+        p.cast<Ptr<Unit>?>().write(null)
+        let s = call(p)
+        let v = p.cast<Ptr<Unit>?>().read()
+        free(p)
+        status(s)?
+        return Ok(v)
+    }
+}
+
+// The number a C function wrote through its last parameter, 8 bytes wide.
+fun outInt(call: (Ptr<u8>) -> Ptr<Unit>?): Result<Int, OrtError> {
+    unsafe {
+        let p = malloc(u64(8)) ?? fail("out of memory")
+        p.cast<i64>().write(i64(0))
+        let s = call(p)
+        let v = Int(p.cast<i64>().read())
+        free(p)
+        status(s)?
+        return Ok(v)
+    }
+}
+
+fun release(place: Int, p: Ptr<Unit>?) {
+    if p != null {
+        unsafe {
+            let f = table().cast<ReleaseFn>().offset(place).read()
+            f(p)
+        }
+    }
+}
+
+// An input or output of a model: its name, element type (`float`,
+// `int64`, ...) and shape, -1 where any size goes.
+pub value Port(pub name: String, pub type: String, pub shape: List<Int>)
+
+fun typeName(code: Int): String = match code {
+    1 -> "float"
+    2 -> "uint8"
+    3 -> "int8"
+    4 -> "uint16"
+    5 -> "int16"
+    6 -> "int32"
+    7 -> "int64"
+    8 -> "string"
+    9 -> "bool"
+    10 -> "float16"
+    11 -> "double"
+    12 -> "uint32"
+    13 -> "uint64"
+    16 -> "bfloat16"
+    else -> "type $code"
+}
+
+// The element type and dimensions of an `OrtTensorTypeAndShapeInfo`.
+fun typeAndShape(info: Ptr<Unit>?): Result<(Int, List<Int>), OrtError> {
+        unsafe {
+        let code = outInt({ p -> callObjOut(getTensorElementType, info, p) })?
+        let rank = outInt({ p -> callObjOut(getDimensionsCount, info, p) })?
+        let dims = malloc(u64(8 * (if rank == 0 { 1 } else { rank }))) ?? fail("out of memory")
+        let s = callDims(getDimensions, info, dims, u64(rank))
+        var shape: List<Int> = []
+        for i in 0..<rank {
+            shape.add(Int(dims.cast<i64>().offset(i).read()))
+        }
+        free(dims)
+        status(s)?
+        return Ok((code & 0xFFFFFFFF, shape))
+    }
+}
+
+// The input or output ports of a session.
+fun ports(session: Ptr<Unit>?, inputs: Bool): Result<List<Port>, OrtError> {
+        let rt = runtime
+    var found: List<Port> = []
+    unsafe {
+        let count = outInt({ p -> callObjOut(if inputs { sessionGetInputCount } else { sessionGetOutputCount }, session, p) })?
+        for i in 0..<count {
+            let namePtr = out({ p -> callName(if inputs { sessionGetInputName } else { sessionGetOutputName }, session, u64(i), rt.allocator, p) })?
+            let raw = (namePtr ?? fail("a port with no name")).cast<u8>()
+            let name = String.fromC(raw)
+            callFree(allocatorFree, rt.allocator, raw)
+            let typeInfo = out({ p -> callIndexOut(if inputs { sessionGetInputTypeInfo } else { sessionGetOutputTypeInfo }, session, u64(i), p) })?
+            let tensorInfo = out({ p -> callObjOut(castTypeInfoToTensorInfo, typeInfo, p) })
+            let none: List<Int> = []
+            let described: Result<(Int, List<Int>), OrtError> = match tensorInfo {
+                Ok(t) -> if t == null { Ok((0, none)) } else { typeAndShape(t) }
+                Err(e) -> Err(e)
+            }
+            release(releaseTypeInfo, typeInfo)
+            let (code, shape) = described?
+            found.add(Port(name, if code == 0 { "not a tensor" } else { typeName(code) }, shape))
+        }
+    }
+    return Ok(found)
+}
+
+// What a model is fed: a tensor of `f32`, or `i64` values (token ids,
+// indices) with their shape.
+pub enum Feed {
+    Float(Tensor<f32>)
+    Int64(List<Int>, List<Int>)
+}
+
+// An output of a run: its element type, shape and values. `floats` holds
+// them for `float` and `double` outputs, `ints` for integer ones.
+pub value Output(pub name: String, pub type: String, pub shape: List<Int>, pub floats: List<f32>, pub ints: List<Int>) {
+    // The values as a tensor of their shape (`float` and `double` outputs).
+    pub fun asTensor(): Tensor<f32> = tensor(floats, if shape.isEmpty { [1] } else { shape })
+}
+
+// A loaded model (ONNX Runtime's `OrtSession`), run on one thread per
+// call unless `threads` says otherwise.
+pub class Session(internal handle: Ptr<Unit>?, pub inputs: List<Port>, pub outputs: List<Port>) : Closeable {
+    var closed = false
+
+    // A session over the model file at `path`.
+    pub static fun open(path: String, threads: Int = 1): Result<Session, OrtError> {
+                let rt = runtime
+        return create(threads, { options, p -> unsafe { callCreateSession(createSession, rt.env, path.toC(), options, p) } })
+    }
+
+    // A session over a model held in memory, as `export` gives one.
+    pub static fun fromBytes(model: Bytes, threads: Int = 1): Result<Session, OrtError> {
+                let rt = runtime
+        let list = model.toList()
+        unsafe {
+            let data = malloc(u64(if list.isEmpty { 1 } else { list.count })) ?? fail("out of memory")
+            for i in 0..<list.count {
+                data.offset(i).write(list[i])
+            }
+            let made = create(threads, { options, p -> unsafe { callCreateSessionFromArray(createSessionFromArray, rt.env, data, u64(list.count), options, p) } })
+            free(data)
+            return made
+        }
+    }
+
+    internal static fun create(threads: Int, make: (Ptr<Unit>?, Ptr<u8>) -> Ptr<Unit>?): Result<Session, OrtError> {
+                unsafe {
+            let options = out({ p -> callOut(createSessionOptions, p) })?
+            var set = status(callObjInt(setIntraOpNumThreads, options, i32(threads)))
+            if not failed(set) {
+                set = status(callObjInt(setSessionLogSeverityLevel, options, i32(3)))
+            }
+            if failed(set) {
+                release(releaseSessionOptions, options)
+                set?
+            }
+            let made = out({ p -> make(options, p) })
+            release(releaseSessionOptions, options)
+            let handle = made?
+            let ins = ports(handle, true)
+            let outs = ports(handle, false)
+            if failed(ins) or failed(outs) {
+                release(releaseSession, handle)
+            }
+            return Ok(Session(handle, ins?, outs?))
+        }
+    }
+
+    // Every output of the model, run on `feeds` by input name.
+    pub fun run(feeds: List<(String, Feed)>): Result<List<Output>, OrtError> {
+                let rt = runtime
+        unsafe {
+            let n = feeds.count
+            let m = outputs.count
+            let inNames = malloc(u64(8 * (n + 1))) ?? fail("out of memory")
+            let values = malloc(u64(8 * (n + 1))) ?? fail("out of memory")
+            let outNames = malloc(u64(8 * (m + 1))) ?? fail("out of memory")
+            let results = malloc(u64(8 * (m + 1))) ?? fail("out of memory")
+            var buffers: List<Ptr<u8>> = []
+            var made: List<Ptr<Unit>?> = []
+            var failure: OrtError? = null
+            for i in 0..<n {
+                let (name, feed) = feeds[i]
+                let cname = cString(name)
+                buffers.add(cname)
+                inNames.cast<Ptr<u8>?>().offset(i).write(cname)
+                let (data, bytes, shape, code) = feedData(feed)
+                buffers.add(data)
+                let dims = malloc(u64(8 * (if shape.isEmpty { 1 } else { shape.count }))) ?? fail("out of memory")
+                buffers.add(dims)
+                for j in 0..<shape.count {
+                    dims.cast<i64>().offset(j).write(i64(shape[j]))
+                }
+                let value = out({ p -> callCreateTensor(createTensorWithDataAsOrtValue, rt.memory, data, u64(bytes), dims, u64(shape.count), i32(code), p) })
+                match value {
+                    Ok(v) -> {
+                        made.add(v)
+                        values.cast<Ptr<Unit>?>().offset(i).write(v)
+                    }
+                    Err(e) -> {
+                        failure = e
+                        values.cast<Ptr<Unit>?>().offset(i).write(null)
+                    }
+                }
+            }
+            for j in 0..<m {
+                let cname = cString(outputs[j].name)
+                buffers.add(cname)
+                outNames.cast<Ptr<u8>?>().offset(j).write(cname)
+                results.cast<Ptr<Unit>?>().offset(j).write(null)
+            }
+            var got: List<Output> = []
+            if failure == null {
+                let s = callRun(runSlot, handle, null, inNames, values, u64(n), outNames, u64(m), results)
+                match status(s) {
+                    Ok(_) -> {
+                        for j in 0..<m {
+                            let v = results.cast<Ptr<Unit>?>().offset(j).read()
+                            match read(outputs[j].name, v) {
+                                Ok(o) -> got.add(o)
+                                Err(e) -> {
+                                    failure = e
+                                }
+                            }
+                            release(releaseValue, v)
+                        }
+                    }
+                    Err(e) -> {
+                        failure = e
+                    }
+                }
+            }
+            for v in made {
+                release(releaseValue, v)
+            }
+            for b in buffers {
+                free(b)
+            }
+            free(inNames)
+            free(values)
+            free(outNames)
+            free(results)
+            let failedWith = failure
+            if failedWith != null {
+                return Err(failedWith)
+            }
+            return Ok(got)
+        }
+    }
+
+    // The first output of a model of one `float` input, run on `x`.
+    pub fun run1(x: Tensor<f32>): Result<Tensor<f32>, OrtError> {
+        if inputs.count != 1 {
+            return Err(OrtError("the model has ${inputs.count} inputs; `run` feeds them by name"))
+        }
+        let outs = run([(inputs[0].name, Feed.Float(x))])?
+        return Ok(outs[0].asTensor())
+    }
+
+    pub fun close() {
+        if not closed {
+            closed = true
+            release(releaseSession, handle)
+        }
+    }
+}
+
+// A zero-terminated copy of `text` in C memory, kept in `buffers` to be freed.
+fun cString(text: String): Ptr<u8> {
+    let bytes = text.bytes().toList()
+    unsafe {
+        let p = malloc(u64(bytes.count + 1)) ?? fail("out of memory")
+        for i in 0..<bytes.count {
+            p.offset(i).write(bytes[i])
+        }
+        p.offset(bytes.count).write(u8(0))
+        return p
+    }
+}
+
+// A feed's values in C memory, their size in bytes, its shape and ONNX type.
+fun feedData(feed: Feed): (Ptr<u8>, Int, List<Int>, Int) {
+    unsafe {
+        match feed {
+            Feed.Float(t) -> {
+                let values = t.toList()
+                let p = malloc(u64(4 * (if values.isEmpty { 1 } else { values.count }))) ?? fail("out of memory")
+                for i in 0..<values.count {
+                    p.cast<f32>().offset(i).write(values[i])
+                }
+                return (p, 4 * values.count, t.shape, elementFloat)
+            }
+            Feed.Int64(values, shape) -> {
+                let p = malloc(u64(8 * (if values.isEmpty { 1 } else { values.count }))) ?? fail("out of memory")
+                for i in 0..<values.count {
+                    p.cast<i64>().offset(i).write(i64(values[i]))
+                }
+                return (p, 8 * values.count, shape, elementInt64)
+            }
+        }
+    }
+}
+
+// An output value copied out of ONNX Runtime.
+fun read(name: String, value: Ptr<Unit>?): Result<Output, OrtError> {
+        unsafe {
+        let info = out({ p -> callObjOut(getTensorTypeAndShape, value, p) })?
+        let described = typeAndShape(info)
+        let counted = outInt({ p -> callObjOut(getTensorShapeElementCount, info, p) })
+        release(releaseTensorTypeAndShapeInfo, info)
+        let (code, shape) = described?
+        let count = counted?
+        let data = out({ p -> callObjOut(getTensorMutableData, value, p) })?
+        let none: List<f32> = []
+        let noInts: List<Int> = []
+        let raw = (data ?? return Ok(Output(name, typeName(code), shape, none, noInts))).cast<u8>()
+        var floats: List<f32> = []
+        var ints: List<Int> = []
+        for i in 0..<count {
+            match code {
+                1 -> floats.add(raw.cast<f32>().offset(i).read())
+                11 -> floats.add(f32(raw.cast<f64>().offset(i).read()))
+                7 -> ints.add(Int(raw.cast<i64>().offset(i).read()))
+                6 -> ints.add(Int(raw.cast<i32>().offset(i).read()))
+                9 -> ints.add(Int(raw.offset(i).read()))
+                2 -> ints.add(Int(raw.offset(i).read()))
+                else -> return Err(OrtError("the output `$name` is of type ${typeName(code)}, which is not read yet"))
+            }
+        }
+        return Ok(Output(name, typeName(code), shape, floats, ints))
+    }
+}

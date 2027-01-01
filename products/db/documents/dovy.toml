@@ -5,8 +5,10 @@
 # paths and indexes on paths, in the core's transactions.
 [package]
 name = "dovydb_documents"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "Documents in Dovy-DB, with indexes and queries"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-dovydb = { path = "../core" }
+dovydb = { version = "0.5.7" }

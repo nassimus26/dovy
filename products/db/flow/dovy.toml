@@ -6,14 +6,12 @@
 # writer could wait for.
 [package]
 name = "dovydb_flow"
-version = "0.1.0"
+version = "0.5.7"
+dovy = ">=0.5.7"
+description = "Dovy-Flow's jobs and flows kept in Dovy-DB"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-dovydb = { path = "../core" }
-dovyflow = { path = "../../flow/flow" }
+dovydb = { version = "0.5.7" }
+dovyflow = { version = "0.5.7" }
 
-[dev-dependencies]
-dovydb_cluster = { path = "../cluster" }
-dovydb_jobs = { path = "../jobs" }
-jobs = { path = "../../../src/packages/jobs" }

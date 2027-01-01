@@ -1,0 +1,129 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The system's dialogs: files to open and where to save (NSOpenPanel,
+// NSSavePanel), as `ui.FileDialogs` asks for them, and alerts (NSAlert).
+// Each runs AppKit's own loop until the person answers.
+
+import ui.{FileDialogs, FileChoice, FileFilter}
+import uimetal.{Id}
+
+/// How serious an alert is: its icon.
+pub enum AlertStyle { Warning, Informational, Critical }
+
+internal class MacDialogs(internal var app: AppWindow) : FileDialogs {
+    fun open(title: String, filters: List<FileFilter>, multiple: Bool, folder: Bool): FileChoice {
+        let rt = app.rt
+        return app.inside {
+            rt.pool {
+                let panel = rt.send(rt.cls("NSOpenPanel"), "openPanel")
+                let _ = rt.sendB(panel, "setAllowsMultipleSelection:", multiple)
+                let _ = rt.sendB(panel, "setCanChooseDirectories:", folder)
+                let _ = rt.sendB(panel, "setCanChooseFiles:", not folder)
+                self.dress(panel, title, filters)
+                self.answer(panel) { app.k.items(rt.send(panel, "URLs")) }
+            }
+        }
+    }
+
+    fun save(title: String, name: String, filters: List<FileFilter>): FileChoice {
+        let rt = app.rt
+        return app.inside {
+            rt.pool {
+                let panel = rt.send(rt.cls("NSSavePanel"), "savePanel")
+                if name != "" {
+                    let _ = rt.send1(panel, "setNameFieldStringValue:", rt.string(name))
+                }
+                let _ = rt.sendB(panel, "setCanCreateDirectories:", true)
+                self.dress(panel, title, filters)
+                self.answer(panel) { [rt.send(panel, "URL")] }
+            }
+        }
+    }
+
+    // Shows the panel until the person answers (NSModalResponseOK is 1).
+    internal fun answer(panel: Id, urls: () -> List<Id>): FileChoice {
+        if panel == null {
+            return FileChoice.Unavailable("the file dialog could not be shown")
+        }
+        if app.rt.getU(panel, "runModal") != 1 {
+            return FileChoice.Cancelled
+        }
+        return FileChoice.Chosen(urls().map { app.rt.text(app.rt.send(it, "path")) })
+    }
+
+    // The title, shown as the panel's message since open panels have no
+    // title bar, and the kinds of file it takes.
+    internal fun dress(panel: Id, title: String, filters: List<FileFilter>) {
+        let rt = app.rt
+        let _ = rt.send1(panel, "setTitle:", rt.string(title))
+        let _ = rt.send1(panel, "setMessage:", rt.string(title))
+        let start = app.dialogFolder
+        if start != null {
+            let _ = rt.send1(panel, "setDirectoryURL:", rt.send1(rt.cls("NSURL"), "fileURLWithPath:", rt.string(start)))
+        }
+        let types = contentTypes(app.k, extensionsOf(filters))
+        if not types.isEmpty {
+            let _ = rt.send1(panel, "setAllowedContentTypes:", app.k.arrayOf(types))
+        }
+    }
+}
+
+// The extensions of patterns such as `*.png`; none when one pattern is of
+// another form (`*`, `*.*`, `README`), which only "every file" can hold.
+internal fun extensionsOf(filters: List<FileFilter>): List<String> {
+    var out: List<String> = []
+    for f in filters {
+        for p in f.patterns {
+            let ext = if p.startsWith("*.") then p.drop(2) else ""
+            if ext == "" or ext.contains("*") or ext.contains("?") {
+                return []
+            }
+            if not out.contains(ext) {
+                out.add(ext)
+            }
+        }
+    }
+    return out
+}
+
+// The system's types of these extensions.
+internal fun contentTypes(k: Native, extensions: List<String>): List<Id> {
+    if extensions.isEmpty {
+        return []
+    }
+    let _ = unsafe { dlopen("/System/Library/Frameworks/UniformTypeIdentifiers.framework/UniformTypeIdentifiers".toC(), 1) }
+    var out: List<Id> = []
+    for e in extensions {
+        // `tar.gz` is known by its last part.
+        let last = e.split(".").last ?? e
+        let t = k.rt.send1(k.rt.cls("UTType"), "typeWithFilenameExtension:", k.rt.string(last))
+        if t != null {
+            out.add(t)
+        }
+    }
+    return out
+}
+
+extend AppWindow {
+    internal fun showAlert(message: String, detail: String, buttons: List<String>, style: AlertStyle): Int =
+        self.inside {
+            rt.pool {
+                let a = rt.make("NSAlert")
+                let _ = rt.send1(a, "setMessageText:", rt.string(message))
+                let _ = rt.send1(a, "setInformativeText:", rt.string(detail))
+                let _ = rt.sendU(a, "setAlertStyle:", match style {
+                    AlertStyle.Warning       -> 0
+                    AlertStyle.Informational -> 1
+                    AlertStyle.Critical      -> 2
+                })
+                for b in buttons {
+                    let _ = rt.send1(a, "addButtonWithTitle:", rt.string(b))
+                }
+                let answer = rt.getU(a, "runModal")
+                rt.release(a)
+                // NSAlertFirstButtonReturn is 1000.
+                max(Int(answer) - 1000, 0)
+            }
+        }
+}

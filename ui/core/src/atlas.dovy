@@ -1,0 +1,248 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The glyph atlas (30.3): the coverage masks of the glyphs drawn, packed
+// side by side into one image of a single channel, so that a GPU or a web
+// canvas draws a run of text as quads that each copy a box of the atlas.
+// Glyphs are packed on shelves, each as tall as its tallest glyph; when
+// the atlas is full it starts again empty and says so by its generation,
+// so whoever uploaded it uploads it again.
+
+/// Where one glyph is in the atlas: the box of its coverage there, and
+/// where that box goes relative to the pen on the baseline.
+pub value AtlasSlot(
+    pub x: ImageSide,
+    pub y: ImageSide,
+    pub w: ImageSide,
+    pub h: ImageSide,
+    pub left: PixelEdge,
+    pub top: PixelEdge,
+) {}
+
+/// One glyph of a run: the box of the atlas to copy, and where on the
+/// screen, in pixels.
+pub value GlyphQuad(pub atlas: AtlasSlot, pub x: GlyphPlace, pub y: GlyphPlace) {}
+
+/// One glyph that is not in the atlas, which has no room for it: its
+/// coverage, and where that goes on the screen, in pixels.
+pub value LooseGlyph(pub mask: Mask, pub x: GlyphPlace, pub y: GlyphPlace) {
+    /// The glyph as a picture in `c`, for a back end to draw at its size.
+    pub fun picture(c: Color): Image {
+        var px: List<u8> = []
+        px.reserve(mask.alpha.count * 4)
+        for a in mask.alpha {
+            px.add(c.r)
+            px.add(c.g)
+            px.add(c.b)
+            px.add(u8((Int(a) * Int(c.a) + 127) / 255))
+        }
+        return Image.fromRgba(mask.w, mask.h, px)
+    }
+}
+
+/// A run of text for a GPU: its glyphs in the atlas, and those it had no
+/// room for.
+pub class PlacedText {
+    pub var quads: List<GlyphQuad> = []
+    pub var loose: List<LooseGlyph> = []
+}
+
+/// Glyph masks packed into one image of `width` by `height` coverage
+/// values.
+pub class GlyphAtlas(pub width: ImageSide = 1024, pub height: ImageSide = 1024) {
+    /// The coverage values, row by row, one byte each: empty until the
+    /// first glyph is placed, so a window without text pays nothing for
+    /// the atlas (30.13); whole from then on, before any back end copies
+    /// it (they copy once `count` or `generation` changed).
+    pub var pixels: List<u8> = []
+    /// Grows each time the atlas was emptied to make room.
+    pub var generation: Int = 0
+    var slots: Map<Int, AtlasSlot> = [:]
+    // The shelf being filled: its top, its height so far, and the next x.
+    var shelfY: ImageSide = 0
+    var shelfH: ImageSide = 0
+    var penX: ImageSide = 0
+
+    /// The glyphs placed since the atlas was last emptied.
+    pub get count: Int = slots.count
+
+    /// The top row of the shelf being filled: until the atlas is emptied,
+    /// glyphs placed from now on change no row above it.
+    pub get shelfTop: Int = shelfY
+
+    /// The rows below this one hold no glyph yet.
+    pub get filledTo: Int = shelfY + shelfH
+
+    /// The slot of the glyph keyed `key`, placing `m` when it is not there
+    /// yet; null when the mask is larger than the whole atlas, or, with
+    /// `keep`, when it takes the place of glyphs that are there.
+    pub fun place(key: Int, m: Mask, keep: Bool = false): AtlasSlot? = slots[key] ?? placeNew(key, m, keep)
+
+    fun placeNew(key: Int, m: Mask, keep: Bool): AtlasSlot? {
+        // One empty pixel between glyphs, so sampling never bleeds.
+        let w = m.w + 1
+        let h = m.h + 1
+        if w > width or h > height {
+            return null
+        }
+        var x: ImageSide = penX
+        var y: ImageSide = shelfY
+        let wraps = x + w > width
+        if wraps {
+            y = y + shelfH
+            x = 0
+        }
+        if y + h > height {
+            if keep {
+                // Nothing of the atlas changed: its glyphs stay where they are.
+                return null
+            }
+            empty()
+            x = 0
+            y = 0
+        } else if wraps {
+            shelfH = 0
+        }
+        // Taken out of its field while it changes, so that it is not copied.
+        var all = Pixels(if pixels.isEmpty then filledBytes(0, width * height) else pixels)
+        pixels = []
+        for k in 0..<m.h {
+            all.copyRun((y + k) * width + x, m.alpha, k * m.w, m.w)
+        }
+        pixels = all.bytes
+        let slot = AtlasSlot(x, y, m.w, m.h, m.left, m.top)
+        shelfY = y
+        penX = x + w
+        shelfH = max(shelfH, h)
+        slots[key] = slot
+        return slot
+    }
+
+    /// Starts again empty, for glyphs that no longer fit.
+    pub fun empty() {
+        pixels = filledBytes(u8(0), width * height)
+        slots = [:]
+        shelfY = 0
+        shelfH = 0
+        penX = 0
+        generation += 1
+    }
+
+    /// The coverage at (`x`, `y`).
+    @NoAlloc @NoSuspend
+    pub fun at(x: ImageSide, y: ImageSide): u8 = if pixels.isEmpty then 0 else pixels[y * width + x]
+}
+
+/// The quads that draw `text` at (`x`, `y`) dp, `size` dp tall in
+/// `weight`, `scale` pixels per dp, with their glyphs placed in `atlas`:
+/// the same glyphs, at the same pixels, as the reference rasterizer
+/// draws (a GPU renderer's text).
+pub fun textQuads(
+    atlas: GlyphAtlas,
+    x: f32,
+    y: f32,
+    text: String,
+    size: f32,
+    weight: Weight = Weight.Regular,
+    scale: f32 = 1,
+): List<GlyphQuad> = placedText(atlas, x, y, text, size, weight, scale).quads
+
+/// The text of `textQuads`, with the glyphs the atlas has no room for
+/// apart. With `keep` the atlas keeps the glyphs it holds, for a frame
+/// that already draws from it; otherwise it starts again when it is full,
+/// and the run is placed again, so that every quad is in the atlas as it
+/// is now.
+pub fun placedText(
+    atlas: GlyphAtlas,
+    x: f32,
+    y: f32,
+    text: String,
+    size: f32,
+    weight: Weight = Weight.Regular,
+    scale: f32 = 1,
+    keep: Bool = false,
+): PlacedText {
+    let before = atlas.generation
+    let first = placedOnce(atlas, x, y, text, size, weight, scale, keep)
+    // A run that alone fills more than the atlas keeps what fits of it.
+    return if atlas.generation == before then first else placedOnce(atlas, x, y, text, size, weight, scale, true)
+}
+
+extend Window {
+    /// The quads that draw `text` at (`x`, `y`) dp, `size` dp tall in
+    /// `weight`, `scale` pixels per dp, with their glyphs placed in
+    /// `atlas`: the same glyphs, at the same pixels, as the reference
+    /// rasterizer draws. When the atlas had to start again during the
+    /// run, the run is placed again, so every quad is in the atlas as it
+    /// is now.
+    internal fun glyphQuadsOf(
+        atlas: GlyphAtlas,
+        x: f32,
+        y: f32,
+        text: String,
+        size: f32,
+        weight: Weight = Weight.Regular,
+        scale: f32 = 1,
+    ): List<GlyphQuad> = textQuads(atlas, x, y, text, size, weight, scale)
+}
+
+internal fun placedOnce(
+    atlas: GlyphAtlas,
+    x: f32,
+    y: f32,
+    text: String,
+    size: f32,
+    weight: Weight,
+    scale: f32,
+    keep: Bool,
+): PlacedText {
+    let out = PlacedText()
+    let s = f64(scale)
+    let px = f64(size) * s
+    let lineH = f64(size * LINE_HEIGHT)
+    let base = (f64(y) + (lineH - extentOf(size, weight)) / 2 + ascentOf(size, weight)) * s
+    let baseY = wholePixel(base)
+    var pen = f64(x) * s
+    for sh in shape(text, weight) {
+        let fi = sh.face
+        let g = sh.glyph
+        let em = px / f64(fontSet.face(fi).unitsPerEm)
+        pen += f64(sh.kern) * em
+        let at0 = pen + f64(sh.dx) * em
+        let whole = at0.floor()
+        let sub = quarterOf(at0 - whole)
+        if not sh.blank {
+            let m = fontSet.mask(fi, g, px, sub)
+            if m.w > 0 {
+                let key = glyphKey(fi, g, px, sub)
+                let left: GlyphPlace = floorPixel(at0) + m.left
+                let top: GlyphPlace = baseY - wholePixel(f64(sh.dy) * em) + m.top
+                let at = atlas.place(key, m, keep)
+                if at != null {
+                    out.quads.add(GlyphQuad(at, left, top))
+                } else {
+                    out.loose.add(LooseGlyph(m, left, top))
+                }
+            }
+        }
+        pen += f64(sh.advance) * em
+    }
+    return out
+}
+
+extend Image {
+    // Draws glyph quads from `atlas` in `c`, as a GPU would sample it.
+    internal fun drawQuads(atlas: GlyphAtlas, quads: List<GlyphQuad>, c: Color) {
+        for q in quads {
+            let s = q.atlas
+            var alpha: List<u8> = []
+            alpha.reserve(s.w * s.h)
+            for y in 0..<s.h {
+                for x in 0..<s.w {
+                    alpha.add(atlas.at(s.x + x, s.y + y))
+                }
+            }
+            paintMask(Mask(q.x, q.y, s.w, s.h, alpha), 0, 0, c)
+        }
+    }
+}

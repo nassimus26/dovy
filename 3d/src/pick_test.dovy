@@ -1,0 +1,111 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Picking: rays, boxes, spheres, triangles, the hierarchy, scenes.
+
+import math.{Random}
+
+fun range(r: Random, lo: f64, hi: f64): f64 = lo + (hi - lo) * r.double()
+
+test "a ray meets boxes, spheres and triangles where it should" {
+    let r = Ray(Vec3(0, 0, 5), Vec3(0, 0, -1))
+    let (t0, t1) = r.hits(Box3(Vec3(-1, -1, -1), Vec3(1, 1, 1))) ?? fail("misses the box")
+    assert t0 == 4 and t1 == 6
+    assert r.hits(Box3(Vec3(2, 2, -1), Vec3(3, 3, 1))) == null
+    assert r.hits(Box3.EMPTY) == null
+    // From inside a box the ray enters at 0.
+    assert Ray(Vec3.ZERO, Vec3.X).hits(Box3(Vec3(-1, -1, -1), Vec3(1, 1, 1)))?.0 == 0
+    assert r.hitsSphere(Sphere(Vec3.ZERO, 1)) == 4
+    assert Ray(Vec3.ZERO, Vec3.Z).hitsSphere(Sphere(Vec3.ZERO, 1)) == 1
+    assert r.hitsSphere(Sphere(Vec3(5, 0, 0), 1)) == null
+    // A triangle is met from either side; its weights name the point.
+    let (t, u, v) = r.hitsTriangle(Vec3(-1, -1, 0), Vec3(1, -1, 0), Vec3(-1, 1, 0)) ?? fail("misses the triangle")
+    assert t == 5 and (u - 0.5).abs() < 1e-12 and (v - 0.5).abs() < 1e-12
+    assert Ray(Vec3(0, 0, -5), Vec3.Z).hitsTriangle(Vec3(-1, -1, 0), Vec3(1, -1, 0), Vec3(-1, 1, 0)) != null
+    assert r.hitsTriangle(Vec3(1, 1, 0), Vec3(2, 1, 0), Vec3(1, 2, 0)) == null
+    // Behind the origin is not met.
+    assert Ray(Vec3(0, 0, -5), Vec3(0, 0, -1)).hitsTriangle(Vec3(-1, -1, 0), Vec3(1, -1, 0), Vec3(-1, 1, 0)) == null
+}
+
+test "rays through the image's pixels meet the mesh exactly where the rasterizer draws it" {
+    let m = sphere(1, 24, 12)
+    for camera in [Camera.of(m), Camera.of(m).copy(orthographic = true)] {
+        let size = 64
+        let img = render(m, camera, RenderOptions(width = size, height = size, samples = 1, background = Rgba(0, 0, 0, 0)))
+        let bvh = m.bvh()
+        var disagree = 0
+        var drawn = 0
+        for y in 0..<size {
+            for x in 0..<size {
+                let covered = img.data[(y * size + x) * 4 + 3] > u8(0)
+                let hit = bvh.cast(Ray.through(camera, f64(x) + 0.5, f64(y) + 0.5, f64(size), f64(size))) != null
+                if covered {
+                    drawn += 1
+                }
+                if covered != hit {
+                    disagree += 1
+                }
+            }
+        }
+        assert drawn > 500, "$drawn"
+        // Only pixels whose centre lies on the silhouette may differ.
+        assert disagree <= 4, "$disagree of $drawn pixels disagree"
+    }
+}
+
+test "the hierarchy finds the same nearest face as testing every face, testing far fewer" {
+    let m = sphere(1, 64, 32).merged(cube(0.8).transformed(Mat4.translation(Vec3(1.5, 0, 0))))
+    let bvh = m.bvh()
+    assert bvh.nodeCount > 100 and (bvh.bounds.min - m.bounds().min).length < 1e-12
+    let rnd = Random(seed = 7)
+    var tested = 0
+    for _ in 0..<300 {
+        let o = Vec3(range(rnd, -4.0, 4.0), range(rnd, -4.0, 4.0), 5)
+        let r = Ray(o, (Vec3(range(rnd, -1.0, 2.0), range(rnd, -1.0, 1.0), 0) - o).normalized())
+        // Every face, by hand.
+        var best = 1e300
+        var face = -1
+        for (i, f) in m.faces.indexed() {
+            let h = r.hitsTriangle(m.positions[f.a], m.positions[f.b], m.positions[f.c]) ?? continue
+            if h.0 < best {
+                best = h.0
+                face = i
+            }
+        }
+        let hit = bvh.cast(r)
+        if face < 0 {
+            assert hit == null
+        } else {
+            let h = hit ?? fail("missed face $face")
+            assert (h.t - best).abs() < 1e-9
+            assert h.normal.dot(r.direction) <= 0
+            assert (h.point - r.at(best)).length < 1e-9
+        }
+        tested += bvh.candidates(r)
+    }
+    assert tested < 300 * m.faceCount / 20, "$tested faces tested"
+    // An empty mesh has no box and meets nothing.
+    assert Mesh().bvh().cast(Ray(Vec3.ZERO, Vec3.Z)) == null
+}
+
+test "a scene is picked by instance: the node in front, the hit in world space" {
+    var s = Scene().addingMesh(cube(1))
+    s = s.adding(Node(name = "row"))
+    for x in [-2.0, 0.0, 2.0] {
+        s = s.adding(Node(name = "cube$x", transform = Transform(translation = Vec3(x, 0, 0), scale = Vec3(0.5, 0.5, 0.5)), mesh = 0), parent = 0)
+    }
+    let picker = ScenePicker.of(s)
+    let h = picker.cast(Ray(Vec3(2, 0, 10), Vec3(0, 0, -1))) ?? fail("missed")
+    assert h.node == 3 and h.mesh == 0
+    assert (h.hit.point - Vec3(2, 0, 0.25)).length < 1e-9 and (h.hit.normal - Vec3.Z).length < 1e-9
+    assert (h.hit.t - 9.75).abs() < 1e-9
+    assert picker.cast(Ray(Vec3(1, 0, 10), Vec3(0, 0, -1))) == null
+    // Along the row, the nearest cube wins.
+    let side = s.cast(Ray(Vec3(10, 0, 0), Vec3(-1, 0, 0))) ?? fail("missed")
+    assert side.node == 3 and (side.hit.point.x - 2.25).abs() < 1e-9
+    // Posed by an animation, the same hierarchies serve.
+    var moved = s
+    moved.nodes[3].transform.translation = Vec3(2, 5, 0)
+    assert picker.posed(moved).cast(Ray(Vec3(2, 0, 10), Vec3(0, 0, -1))) == null
+    assert picker.posed(moved).cast(Ray(Vec3(2, 5, 10), Vec3(0, 0, -1)))?.node == 3
+}
