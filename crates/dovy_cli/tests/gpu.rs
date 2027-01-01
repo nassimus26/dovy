@@ -1220,7 +1220,9 @@ fn kernels_of_a_vendor_file_are_launched_by_name() {
     for (device, file) in [("cuda", "axpy.ptx"), ("rocm", "axpy.gfx90a.hsaco")] {
         let file = emit.join(file);
         if !std::fs::metadata(&file).is_ok_and(|m| m.len() > 0) {
-            skip("clang", "no LLVM target for the stand-in");
+            // The backend whose LLVM target is missing, as the other checks name it: `clang`
+            // is the compiler of the stand-ins, which a machine has without these targets.
+            skip(if device == "cuda" { "ptx" } else { "amdgpu" }, "no LLVM target for the stand-in");
             continue;
         }
         let set = [("DOVY_TEST_MODULES", file.to_str().unwrap())];
@@ -1252,7 +1254,7 @@ fn replicas_on_several_devices_train_as_one() {
     {
         for set in [&[("DOVY_STANDIN_GPUS", "2")][..], &[("DOVY_STANDIN_GPUS", "3"), ("DOVY_STANDIN_NO_PEER", "1")]] {
             if !there {
-                skip("clang", "no LLVM target for the stand-in");
+                skip(if device == "cuda" { "ptx" } else { "amdgpu" }, "no LLVM target for the stand-in");
                 continue;
             }
             let Some((got, log)) = on_cuda_with(dir.path(), &exe, &emit, &kernels, device, false, set) else { return };
