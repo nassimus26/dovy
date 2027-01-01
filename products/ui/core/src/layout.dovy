@@ -45,7 +45,7 @@ extend Window {
         let d = deviceState.peek()
         let inset = d.safeArea
         let usableW = max(f32(0), width - inset.horizontal)
-        let usableH = max(f32(0), height - inset.vertical - d.keyboard)
+        let usableH = max(f32(0), height - inset.top - d.takenBelow)
         let c = tight(usableW, usableH)
         arena.setX(root, 0)
         arena.setY(root, 0)

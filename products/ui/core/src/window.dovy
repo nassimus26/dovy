@@ -243,6 +243,10 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var focusedEl: Element = 0
     internal var keyboardModality: Bool = false
     internal var removedFocus: Bool = false
+    // Whether the focused component is to be scrolled to, and the height the
+    // on-screen keyboard left at the last frame (`keepFocusInView`).
+    internal var focusToShow: Bool = false
+    internal var heightLeft: f32 = 0
     internal var autofocusPending: List<Element> = []
     // Diagnostics for `ui.test` and the inspector.
     internal var problems: List<String> = []
@@ -1048,6 +1052,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         }
         layoutPasses = pass
         self.updateFocus()
+        self.keepFocusInView()
         let a = after
         after = []
         for x in a {
