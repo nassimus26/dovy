@@ -2599,7 +2599,15 @@ impl<'m, 'p> FnGen<'m, 'p> {
 
     fn copy(&mut self, dst: &str, src: &str, t: MTy) {
         let size = self.m.program.size_of(t);
-        if let Some(parts) = self.parts(t) {
+        if self.by_words(t) {
+            // Both read before either is written, as `memmove` would.
+            let first = self.ins(format!("load ptr, ptr {src}, align 8"));
+            let next = self.ins(format!("getelementptr inbounds i8, ptr {src}, i64 8"));
+            let second = self.ins(format!("load i64, ptr {next}, align 8"));
+            self.emit(format!("store ptr {first}, ptr {dst}, align 8"));
+            let after = self.ins(format!("getelementptr inbounds i8, ptr {dst}, i64 8"));
+            self.emit(format!("store i64 {second}, ptr {after}, align 8"));
+        } else if let Some(parts) = self.parts(t) {
             let mut read = Vec::new();
             for &(at, _, ty) in &parts {
                 let from = self.ins(format!("getelementptr inbounds i8, ptr {src}, i64 {at}"));
@@ -2672,6 +2680,14 @@ impl<'m, 'p> FnGen<'m, 'p> {
             }
         }
         true
+    }
+
+    /// Whether a value is copied word by word. The two words of a `String`
+    /// are mostly stored one by one just before: a load of both at once
+    /// would wait until the two stores have left the store buffer, which was
+    /// two thirds of the time of a map's lookup by a text.
+    fn by_words(&self, t: MTy) -> bool {
+        t == MTy::Agg(dovy_mir::STRING) && self.m.program.ptr_bytes == 8
     }
 
     /// `copy` of a result to where the caller asked for it. One of a few
