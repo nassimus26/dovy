@@ -1273,9 +1273,21 @@ fun link(objects: List<String>, runtime: String, output: String, triple: String,
         }
     }
     args.addAll(tail)
-    let out = match os.run(program, args) {
+    var out = match os.run(program, args) {
         Ok(o)  -> o
         Err(e) -> return Err("cannot run $program: ${e.message}")
+    }
+    // Windows refuses to write an executable that is open, and a virus
+    // scanner opens the one that the last build wrote: it is soon done. A
+    // program that still runs is refused after the wait.
+    var left = 10
+    while left > 0 and not out.success and triple.contains("windows") and out.stdout.contains("LNK1104") and fs.exists(output) {
+        left -= 1
+        sleep(200ms)
+        out = match os.run(program, args) {
+            Ok(o)  -> o
+            Err(e) -> return Err("cannot run $program: ${e.message}")
+        }
     }
     if not out.success {
         return Err("linking failed\n  command: $program ${args.join(" ")}\n${out.stdout}${out.stderr}")
