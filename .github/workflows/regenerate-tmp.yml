@@ -1,0 +1,33 @@
+name: Regenerate (temporary)
+on:
+  push:
+    branches: [claude/std-groups]
+jobs:
+  regenerate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Regenerate what is made from the sources
+        env:
+          DOVY_BLESS: 1
+        run: |
+          cargo test -p dovy_cli --test tutorials the_site_pages_are_generated_from_the_markdown || true
+          cargo test -p dovy_cli --test conformance programs_name_existing_sections || true
+          cargo test -p dovy_cli --bin dovy the_stable_apis_of_the_standard_library_do_not_break || true
+      - name: The grouped names run
+        run: |
+          cargo test -p dovy_cli --test conformance programs_run_as_specified -- --nocapture 2>&1 | tail -5 || true
+        env:
+          DOVY_CONFORMANCE_ONLY: std_groups
+      - name: Patch
+        run: |
+          git add -A
+          git diff --cached --stat | tail -30
+          git diff --cached --binary > regenerated.patch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: regenerated
+          path: regenerated.patch
