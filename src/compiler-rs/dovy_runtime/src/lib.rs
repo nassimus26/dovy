@@ -39,6 +39,7 @@ mod process;
 mod profile;
 mod record;
 mod records;
+mod ring;
 mod sampler;
 mod seal;
 mod search;

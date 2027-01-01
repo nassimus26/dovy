@@ -242,6 +242,9 @@ fun main(args: List<String>) {
             let flip = Flip()
             let app = openWindow("Screens", 800, 600, scale = 1) { Screens(flip) } .ok() ?? fail("no window")
             pumpFor(app, 200)
+            // The first look at the memory loads the code that looks, 64 KB
+            // that are not the screen's.
+            let _ = rssKb()
             var start = 0
             for i in 0..<1000 {
                 if i == 20 {
