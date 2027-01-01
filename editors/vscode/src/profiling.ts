@@ -9,6 +9,7 @@
 
 import * as cp from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import {
@@ -17,6 +18,7 @@ import {
   ProfileKind,
   buildArguments,
   built,
+  declarationOf,
   exportArguments,
   exportError,
   findPlace,
@@ -28,6 +30,7 @@ import {
   recordingFile,
   runDirectory,
   runTarget,
+  sourceArguments,
 } from "./recording";
 
 /** A message for the user, and where its button leads. */
@@ -52,8 +55,21 @@ interface Ended {
 export interface ShownRecording {
   file: string;
   html: string;
-  /** What the page asks for when a row is opened. */
-  open(place: string): Promise<boolean>;
+  /** What the page asks for when a row is clicked. */
+  open(row: Row): Promise<boolean>;
+  /** What the page was last told to say. */
+  said(): string | undefined;
+}
+
+/** A row of the page whose source is asked for. */
+interface Row {
+  name: string;
+  place: string;
+  origin: string;
+  /** The row is a line, not a function: no declaration is looked for. */
+  line?: boolean;
+  /** Go into the source, not only show it. */
+  enter?: boolean;
 }
 
 const VIEW = "dovy.recording";
@@ -79,6 +95,14 @@ export class DovyProfiling implements vscode.Disposable, vscode.CustomReadonlyEd
   /** The processes that record now, by the name of what they run. */
   private readonly running = new Map<number, string>();
   private shown: ShownRecording | undefined;
+  /** The files that show the library's sources, by toolchain and name. */
+  private readonly sources = new Map<string, string | undefined>();
+  /** The line that a row shows. */
+  private readonly mark = vscode.window.createTextEditorDecorationType({
+    isWholeLine: true,
+    backgroundColor: new vscode.ThemeColor("editor.rangeHighlightBackground"),
+    overviewRulerColor: new vscode.ThemeColor("editorOverviewRuler.rangeHighlightForeground"),
+  });
 
   constructor(
     private readonly dovy: () => string,
@@ -90,6 +114,7 @@ export class DovyProfiling implements vscode.Disposable, vscode.CustomReadonlyEd
     this.status.tooltip = "Stop the program and show what was recorded";
     this.disposables.push(
       this.status,
+      this.mark,
       vscode.commands.registerCommand("dovy.stopProfiling", () => this.stop()),
       vscode.window.registerCustomEditorProvider(VIEW, this, {
         supportsMultipleEditorsPerDocument: true,
@@ -341,6 +366,23 @@ export class DovyProfiling implements vscode.Disposable, vscode.CustomReadonlyEd
     });
   }
 
+  /** Has the source that `place` is in, such as `<prelude>:12`, written out by `dovy`, which has it inside. */
+  private async librarySource(place: string): Promise<void> {
+    const name = place.replace(/:\d+$/, "");
+    const key = `${this.dovy()}\n${name}`;
+    // The system may have cleared its temporary files since.
+    if (fs.existsSync(this.sources.get(key) ?? "")) return;
+    const done = await this.run(sourceArguments(name), os.tmpdir());
+    const source = done.status === 0 ? done.stdout.trim() : "";
+    this.sources.set(key, fs.existsSync(source) ? source : undefined);
+  }
+
+  /** The column where a source is shown: another than the recording's, which stays in sight. */
+  private beside(panel: vscode.WebviewPanel): vscode.ViewColumn {
+    const other = vscode.window.tabGroups.all.find((g) => g.viewColumn !== panel.viewColumn);
+    return other?.viewColumn ?? vscode.ViewColumn.Beside;
+  }
+
   openCustomDocument(uri: vscode.Uri): vscode.CustomDocument {
     return { uri, dispose: () => {} };
   }
@@ -348,33 +390,57 @@ export class DovyProfiling implements vscode.Disposable, vscode.CustomReadonlyEd
   async resolveCustomEditor(document: vscode.CustomDocument, panel: vscode.WebviewPanel): Promise<void> {
     const file = document.uri.fsPath;
     panel.webview.options = { enableScripts: true, localResourceRoots: [] };
-    const say = (text: string) => void panel.webview.postMessage({ type: "say", text });
-    const open = async (name: string, place: string, project: boolean): Promise<boolean> => {
+    let said: string | undefined;
+    const say = (text: string) => {
+      said = text;
+      void panel.webview.postMessage({ type: "say", text });
+    };
+    // Of the rows one goes through, only the last is answered.
+    let asked = 0;
+    const open = async (row: Row): Promise<boolean> => {
+      const turn = ++asked;
+      if (row.place.startsWith("<")) await this.librarySource(row.place);
+      if (turn !== asked) return false;
       const bases = [projectOf(file), ...(vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath)];
       const found = findPlace(
-        place,
+        row.place,
         bases.filter((b) => b !== undefined),
+        (name) => this.sources.get(`${this.dovy()}\n${name}`),
       );
       if (found === undefined) {
         say(
-          project
-            ? `${place} is not on this machine.`
-            : `${name} is not in your code: its callers, above it in the tree, are.`,
+          row.origin === "project"
+            ? `${row.place} is not on this machine.`
+            : row.origin === "library"
+              ? `This version of Dovy does not show the source of ${row.name}.`
+              : `${row.name} has no Dovy source: it is the runtime's, C's or the system's.`,
         );
         return false;
       }
-      const at = new vscode.Range(found.line, 0, found.line, 0);
-      await vscode.window.showTextDocument(vscode.Uri.file(found.file), { selection: at, viewColumn: panel.viewColumn });
+      const document = await vscode.workspace.openTextDocument(found.file);
+      if (turn !== asked) return false;
+      const line = row.line ? found.line : declarationOf(document.getText().split(/\r?\n/), row.name, found.line);
+      say(row.line ? row.place : `${row.name}: ${row.place}`);
+      const at = document.lineAt(Math.min(line, document.lineCount - 1)).range;
+      const editor = await vscode.window.showTextDocument(document, {
+        viewColumn: this.beside(panel),
+        preserveFocus: !row.enter,
+        preview: true,
+        selection: new vscode.Range(at.start, at.start),
+      });
+      editor.revealRange(at, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+      for (const e of vscode.window.visibleTextEditors) e.setDecorations(this.mark, e === editor ? [at] : []);
       return true;
     };
     const fill = async (against?: string) => {
       const html = await this.export(file, "html", against);
       panel.webview.html = html;
-      this.shown = { file, html, open: (place) => open(place, place, true) };
+      this.shown = { file, html, open, said: () => said };
     };
-    panel.webview.onDidReceiveMessage((m: { type: string; name?: string; place?: string; origin?: string }) => {
+    panel.webview.onDidReceiveMessage((m: { type: string } & Partial<Row>) => {
       if (m.type === "open") {
-        void this.telling(() => open(m.name ?? "", m.place ?? "", m.origin === "project"));
+        const row = { name: m.name ?? "", place: m.place ?? "", origin: m.origin ?? "", line: m.line, enter: m.enter };
+        void this.telling(() => open(row));
       } else if (m.type === "compare") {
         void this.telling(async () => {
           const chosen = await vscode.window.showOpenDialog({

@@ -284,8 +284,10 @@ function show(v){
  return v<1e3?v+' ns':v<1e6?(v/1e3).toFixed(1)+' µs':v<1e9?(v/1e6).toFixed(1)+' ms':(v/1e9).toFixed(2)+' s'}
 const part=v=>graph.total>0?100*v/graph.total:0,pc=v=>v.toFixed(1)+'%';
 const say=t=>{$('say').textContent=t};
-function hint(){say(top_.up?`${top_.name}: ${show(top_.total)}, ${pc(part(top_.total))}. Esc or the top frame shows the whole graph.`:'Click a frame to enlarge it'+(host?', double-click it for its source.':'.'))}
-function open(n){if(host)host.postMessage({type:'open',name:n.name,place:n.place,origin:n.origin})}
+function hint(){say(top_.up?`${top_.name}: ${show(top_.total)}, ${pc(part(top_.total))}. Esc or the top frame shows the whole graph.`:'Click a frame to enlarge it'+(host?', double-click it for its source. A click on a row shows its source.':'.'))}
+let asked=0;
+// The source of a row: shown while one goes through the rows, or entered with the keyboard too.
+function open(n,enter,wait){clearTimeout(asked);if(host&&n)asked=setTimeout(()=>host.postMessage({type:'open',name:n.name,place:n.place,origin:n.origin,line:list[picked]===n&&tab==='lines',enter:!!enter}),wait||0)}
 function fill(){
  graph=view.graphs[+$('which').value];side=$('own').checked?graph.own:graph.all;
  nodes=side.calls.map(n=>({...n,down:[],shut:true}));
@@ -298,7 +300,8 @@ function draw(){
   d.title=`${n.name}\n${show(n.total)} (${pc(part(n.total))}), itself ${show(n.own)}\n${n.place}`;
   d.style.cssText=`left:${x}px;width:${Math.max(width,1)}px;top:${y*18}px`;if(width<6)d.style.padding=d.style.borderRightWidth=0;
   if(find&&!n.name.toLowerCase().includes(find))d.classList.add('off');
-  d.onclick=()=>{top_=n;hint();draw()};d.ondblclick=()=>open(n);out.append(d)};
+  // A frame that is clicked moves, so the second click of two is asked of the first.
+  d.onclick=e=>{if(e.detail===2)return open(n.up?n:null,true);top_=n;hint();draw();choose(n)};out.append(d)};
  const above=[];for(let p=top_.up;p;p=p.up)above.unshift(p);
  above.forEach((n,i)=>box(n,0,w,i));
  const left=[[top_,0,w,above.length]];
@@ -328,19 +331,25 @@ function rows(){
   name.append(el('i','key '+n.origin),n.name);r.append(name);
   for(const c of cols)r.append(el('td','n',c.text(n)));
   if(tab!=='lines'){const w=el('td','at',n.place);w.title=n.place;r.append(w)}
-  r.onclick=()=>pick(i);r.ondblclick=()=>open(n);table.append(r)});
+  r.onclick=()=>{pick(i);open(n)};r.ondblclick=()=>open(n,true);table.append(r)});
  const box=$('rows'),at=box.scrollTop;box.replaceChildren(table);box.scrollTop=at;
  if(list.length>MOST)box.append(el('p','',`${list.length-MOST} more rows: find a function to see fewer.`));
  if(!list.length)box.append(el('p','','Nothing here'));
  for(const b of $('tabs').children)b.setAttribute('aria-selected',String(b.dataset.tab===tab))}
+// The row of a frame, in the tree opened down to it or among the functions.
+function choose(n){
+ if(tab==='calls'){for(let p=n.up;p;p=p.up)p.shut=false;picked=-1;rows()}
+ pick(tab==='calls'?list.indexOf(n):tab==='functions'?list.findIndex(f=>f.name===n.name):-1)}
 function pick(i){const r=$('rows').querySelectorAll('tr');r[picked+1]?.classList.remove('on');picked=i;const on=r[i+1];if(on){on.classList.add('on');on.scrollIntoView({block:'nearest'})}}
 for(const [id,title] of TABS){const b=el('button','',title);b.setAttribute('role','tab');b.dataset.tab=id;b.onclick=()=>{tab=id;picked=-1;sort=null;$('rows').scrollTop=0;rows()};$('tabs').append(b)}
 $('rows').onkeydown=e=>{const n=list[picked],last=Math.min(list.length,MOST)-1;
- if(e.key==='ArrowDown')pick(Math.min(picked+1,last));else if(e.key==='ArrowUp')pick(Math.max(picked-1,0));
- else if(e.key==='Enter'&&n)open(n);
+ const was=n;
+ if(e.key==='ArrowDown'&&(e.metaKey||e.ctrlKey)||e.key==='F4')open(n,true);
+ else if(e.key==='ArrowDown')pick(Math.min(picked+1,last));else if(e.key==='ArrowUp')pick(Math.max(picked-1,0));
+ else if(e.key==='Enter')open(n);
  else if(tab==='calls'&&n&&e.key==='ArrowRight'&&n.down.length){if(n.shut){n.shut=false;rows()}else pick(picked+1)}
  else if(tab==='calls'&&n&&e.key==='ArrowLeft'){if(!n.shut&&n.down.length){n.shut=true;rows()}else if(n.up&&n.up.up)pick(list.indexOf(n.up))}
- else return;e.preventDefault()};
+ else return;e.preventDefault();if(list[picked]!==was)open(list[picked],false,120)};
 document.onkeydown=e=>{if(e.key==='Escape'&&top_&&top_.up){top_=nodes[0];hint();draw()}};
 $('find').oninput=()=>{picked=-1;draw();rows()};$('own').onchange=$('which').onchange=()=>{picked=-1;fill()};
 $('compare').onclick=()=>host.postMessage({type:'compare'});
@@ -398,6 +407,12 @@ test "two recordings compare by share, the largest change first" {
     let rows = compared(now, before, { it.name })
     assert rows.take(2).map { it.name }.sorted() == ["List.sort<Int>", "work"]
     assert rows.find { it.name == "work" }?.before == 30.0
+}
+
+test "the test runner's place holds a space" {
+    let frames = framesOf(["1", "__run <test runner>:23", "Map.get<Int, String> <prelude>:3047", "main src/main.dovy:3"])
+    assert frames.map { it.name } == ["__run", "Map.get<Int, String>", "main"]
+    assert frames.map { originOf(it.place) } == ["library", "library", "project"]
 }
 
 test "the summary says what was measured" {

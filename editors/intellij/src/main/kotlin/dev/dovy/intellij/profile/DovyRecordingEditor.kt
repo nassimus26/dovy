@@ -5,17 +5,27 @@ package dev.dovy.intellij.profile
 
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.IdeActions
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.editor.colors.EditorColors
+import com.intellij.openapi.editor.markup.HighlighterLayer
+import com.intellij.openapi.editor.markup.RangeHighlighter
 import com.intellij.openapi.fileChooser.FileChooser
 import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
+import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.FileEditorPolicy
 import com.intellij.openapi.fileEditor.FileEditorProvider
 import com.intellij.openapi.fileEditor.FileEditorState
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
+import com.intellij.openapi.fileEditor.TextEditor
+import com.intellij.openapi.fileEditor.ex.FileEditorManagerEx
+import com.intellij.openapi.fileEditor.ex.FileEditorOpenRequest
 import com.intellij.openapi.fileTypes.FileType
 import com.intellij.openapi.project.DumbAware
+import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.ui.ComboBox
@@ -23,10 +33,11 @@ import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.UserDataHolderBase
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.vfs.toNioPathOrNull
 import com.intellij.ui.DocumentAdapter
-import com.intellij.ui.DoubleClickListener
 import com.intellij.ui.OnePixelSplitter
 import com.intellij.ui.SearchTextField
+import com.intellij.ui.TableUtil
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBScrollPane
@@ -35,19 +46,25 @@ import com.intellij.ui.table.TableView
 import com.intellij.ui.treeStructure.treetable.ListTreeTableModelOnColumns
 import com.intellij.ui.treeStructure.treetable.TreeColumnInfo
 import com.intellij.ui.treeStructure.treetable.TreeTable
+import com.intellij.util.Alarm
 import com.intellij.util.ui.ColorIcon
 import com.intellij.util.ui.ColumnInfo
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.ListTableModel
 import com.intellij.util.ui.UIUtil
+import com.intellij.util.ui.WrapLayout
+import com.intellij.util.ui.tree.TreeUtil
 import dev.dovy.intellij.preview.Previews
 import java.awt.BorderLayout
+import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
+import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.beans.PropertyChangeListener
 import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicInteger
 import javax.swing.Icon
 import javax.swing.JButton
 import javax.swing.JComponent
@@ -55,6 +72,7 @@ import javax.swing.JPanel
 import javax.swing.JTable
 import javax.swing.SortOrder
 import javax.swing.SwingConstants
+import javax.swing.SwingUtilities
 import javax.swing.event.DocumentEvent
 import javax.swing.table.DefaultTableCellRenderer
 import javax.swing.table.TableCellRenderer
@@ -95,13 +113,27 @@ class DovyRecordingEditor(project: Project, private val file: VirtualFile) : Use
 }
 
 /** Where the lines of a recording are on this machine. */
-class Places(private val bases: List<Path>) {
-    /** The file and line (from 0) of `src/main.dovy:12`; null for the library's and for what is not here. */
+class Places(private val bases: List<Path>, private val library: (String) -> Path? = { null }) {
+    private val sources = mutableMapOf<String, Path>()
+
+    /**
+     * The file and line (from 0) of `src/main.dovy:12`; null for what is not
+     * here. The library's sources are asked of `dovy`: not on the
+     * interface's thread.
+     */
     fun find(place: String): Pair<Path, Int>? {
-        if (place.isEmpty() || place.startsWith("<")) return null
+        if (place.isEmpty()) return null
         val cut = place.lastIndexOf(':')
         val line = if (cut > 0) place.substring(cut + 1).toIntOrNull() else null
-        val path = Path.of(if (line != null) place.substring(0, cut) else place)
+        val name = if (line != null) place.substring(0, cut) else place
+        if (name.startsWith("<")) {
+            // The system may have cleared its temporary files since.
+            val source = synchronized(sources) {
+                sources[name]?.takeIf { it.toFile().isFile } ?: library(name)?.also { sources[name] = it }
+            } ?: return null
+            return source to ((line ?: 1) - 1).coerceAtLeast(0)
+        }
+        val path = Path.of(name)
         val all = if (path.isAbsolute) listOf(path) else bases.map { it.resolve(path).normalize() }
         val file = all.firstOrNull { it.toFile().isFile } ?: return null
         return file to ((line ?: 1) - 1).coerceAtLeast(0)
@@ -111,7 +143,9 @@ class Places(private val bases: List<Path>) {
         /** Paths are from the project's directory, which a recording in its `target` is below. */
         fun of(project: Project, recording: Path): Places {
             val roots = ProjectRootManager.getInstance(project).contentRoots.mapNotNull { runCatching { it.toNioPath() }.getOrNull() }
-            return Places((listOfNotNull(Previews.projectRoot(recording.parent), project.basePath?.let { Path.of(it) }) + roots).distinct())
+            return Places((listOfNotNull(Previews.projectRoot(recording.parent), project.basePath?.let { Path.of(it) }) + roots).distinct()) {
+                Profiling.librarySource(project, it)
+            }
         }
     }
 }
@@ -125,20 +159,29 @@ class RecordingView(private val project: Project, private val file: Path) : JPan
     private val search = SearchTextField(false)
     private val compare = JButton("Compare With…")
     private val detail = JBLabel()
-    private val flame = FlameGraph(::open)
+    private val flame = FlameGraph { open(it, true) }
     private val treePane = JBScrollPane()
-    private val functions = table()
-    private val lines = table()
+    private val functions: TableView<Share> = table(ofLines = false)
+    private val lines: TableView<Share> = table(ofLines = true)
     private val body = JPanel(BorderLayout())
     private var recording: Recording? = null
     private var disposed = false
+    private var calls: TreeTable? = null
+
+    /** The requests for a source: only the last one is answered. */
+    private val asked = AtomicInteger()
+    private val soon = Alarm(Alarm.ThreadToUse.SWING_THREAD, this)
+    private var mark: RangeHighlighter? = null
 
     val preferredFocus: JComponent get() = flame
+
+    /** Little, for a source beside it to have half of the width. */
+    override fun getMinimumSize(): Dimension = JBUI.size(200, 120)
 
     init {
         summary.border = JBUI.Borders.empty(8, 10, 2, 10)
         summary.setCopyable(true)
-        val controls = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(8), JBUI.scale(2)))
+        val controls = JPanel(WrapLayout(FlowLayout.LEFT, JBUI.scale(8), JBUI.scale(2)))
         search.textEditor.emptyText.text = "Find a function"
         search.textEditor.columns = 18
         ownCode.toolTipText = "Leave out the frames of Dovy's library, the runtime and C: their time goes to the function that called them"
@@ -147,8 +190,8 @@ class RecordingView(private val project: Project, private val file: Path) : JPan
         controls.add(search)
         controls.add(ownCode)
         controls.add(compare)
-        // Beside the hint, where a narrow editor does not cut it.
-        val legend = JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(8), 0))
+        // Under the hint: an editor beside a source is narrow.
+        val legend = JPanel(WrapLayout(FlowLayout.LEFT, JBUI.scale(8), 0))
         for (o in Origin.entries) legend.add(JBLabel(o.title, ColorIcon(JBUI.scale(10), FlameColors.of(o)), SwingConstants.LEFT))
         add(JPanel(BorderLayout()).apply {
             add(summary, BorderLayout.NORTH)
@@ -161,10 +204,11 @@ class RecordingView(private val project: Project, private val file: Path) : JPan
         detail.foreground = UIUtil.getContextHelpForeground()
         flame.onOpen = { n ->
             graph()?.let { g ->
-                detail.text = if (n.parent == null) "Click a frame to enlarge it, double-click it for its source." else
+                detail.text = if (n.parent == null) "Click a frame to enlarge it, double-click it for its source. A click on a row shows its source." else
                     "${n.name}: ${g.show(n.total)}, ${FlameGraph.percent(g.share(n.total))}. Esc or the top frame shows the whole graph."
             }
         }
+        flame.onPick = ::choose
         val tabs = JBTabbedPane()
         tabs.addTab("Call Tree", treePane)
         tabs.addTab("Functions", JBScrollPane(functions))
@@ -174,7 +218,7 @@ class RecordingView(private val project: Project, private val file: Path) : JPan
             add(JBScrollPane(flame).apply { border = JBUI.Borders.empty(0, 10) }, BorderLayout.CENTER)
             add(JPanel(BorderLayout()).apply {
                 add(detail, BorderLayout.CENTER)
-                add(legend, BorderLayout.EAST)
+                add(legend, BorderLayout.SOUTH)
             }, BorderLayout.SOUTH)
         }
         split.secondComponent = tabs
@@ -268,10 +312,10 @@ class RecordingView(private val project: Project, private val file: Path) : JPan
         }
     }
 
-    private fun table() = TableView<Share>().apply {
+    private fun table(ofLines: Boolean) = TableView<Share>().apply {
         setShowGrid(false)
         emptyText.text = "Nothing here"
-        opens(this) { selectedObject }
+        opens(this, { selectedObject }, ofLines)
     }
 
     private fun text(name: String, width: Int, value: (Share) -> String) = object : ColumnInfo<Share, String>(name) {
@@ -316,6 +360,7 @@ class RecordingView(private val project: Project, private val file: Path) : JPan
         for (i in 1..3) table.columnModel.getColumn(i).apply {
             cellRenderer = RIGHT
             preferredWidth = JBUI.scale(84)
+            minWidth = JBUI.scale(if (i == 2) 56 else 68)
             maxWidth = JBUI.scale(120)
         }
         table.columnModel.getColumn(0).preferredWidth = JBUI.scale(520)
@@ -325,37 +370,120 @@ class RecordingView(private val project: Project, private val file: Path) : JPan
             table.tree.expandPath(TreePath(at.path))
             at = if (at.childCount > 0) at.getChildAt(0) as DefaultMutableTreeNode else null
         }
-        opens(table) { (table.tree.getPathForRow(table.selectedRow)?.lastPathComponent as? DefaultMutableTreeNode)?.userObject as? CallNode }
+        opens(table, { (table.tree.getPathForRow(table.selectedRow)?.lastPathComponent as? DefaultMutableTreeNode)?.userObject as? CallNode }) { e ->
+            // The arrow of a row only opens and closes it. The tree draws the
+            // first column, so it has the table's coordinates there.
+            table.columnAtPoint(e.point) != 0 || !TreeUtil.isLocationInExpandControl(table.tree, e.x, e.y)
+        }
+        calls = table
         return table
     }
 
-    /** A double click or F4 on a row of [table] opens its source; Enter too, where it does not open a branch. */
-    private fun opens(table: JTable, selected: () -> Placed?) {
-        object : DoubleClickListener() {
-            override fun onDoubleClick(event: MouseEvent): Boolean {
-                val row = selected() ?: return false
-                open(row)
-                return true
+    /** Selects the row of [n], a frame of the graph, in the tree and among the functions. */
+    private fun choose(n: CallNode) {
+        functions.clearSelection()
+        functions.items.firstOrNull { it.name == n.name }?.let {
+            functions.selection = listOf(it)
+            TableUtil.scrollSelectionToVisible(functions)
+        }
+        val table = calls ?: return
+        var at = table.tree.model.root as DefaultMutableTreeNode
+        for (call in generateSequence(n) { it.parent }.toList().asReversed().drop(1)) {
+            at = at.children().asSequence().map { it as DefaultMutableTreeNode }.firstOrNull { it.userObject === call } ?: return
+        }
+        val path = TreePath(at.path)
+        table.tree.expandPath(path.parentPath)
+        val row = table.tree.getRowForPath(path)
+        if (n.parent == null || row < 0) return table.clearSelection()
+        table.setRowSelectionInterval(row, row)
+        TableUtil.scrollSelectionToVisible(table)
+    }
+
+    /**
+     * A click on a row of [table], the arrow keys and Enter show its source
+     * and leave the keyboard in the table; a double click, and the keys of
+     * Jump to Source, go into it. [lines]: the rows are lines, not functions.
+     */
+    private fun opens(table: JTable, selected: () -> Placed?, lines: Boolean = false, onRow: (MouseEvent) -> Boolean = { true }) {
+        table.addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(e: MouseEvent) {
+                if (!SwingUtilities.isLeftMouseButton(e) || table.rowAtPoint(e.point) < 0 || !onRow(e)) return
+                selected()?.let { open(it, e.clickCount == 2, lines) }
             }
-        }.installOn(table)
+        })
         table.addKeyListener(object : KeyAdapter() {
             override fun keyPressed(e: KeyEvent) {
-                if (e.keyCode == KeyEvent.VK_F4 || e.keyCode == KeyEvent.VK_ENTER) {
-                    selected()?.let(::open)
+                if (e.keyCode == KeyEvent.VK_ENTER && e.modifiersEx == 0) {
+                    selected()?.let { open(it, false, lines) }
                     e.consume()
+                    return
+                }
+                val was = selected()
+                // Once the key has moved the selection, and not for each row that a held key passes.
+                SwingUtilities.invokeLater {
+                    if (disposed || selected() === was) return@invokeLater
+                    soon.cancelAllRequests()
+                    soon.addRequest({ selected()?.let { open(it, false, lines) } }, 120)
                 }
             }
         })
+        val keys = ActionManager.getInstance().getAction(IdeActions.ACTION_EDIT_SOURCE)?.shortcutSet ?: return
+        DumbAwareAction.create { selected()?.let { open(it, true, lines) } }.registerCustomShortcutSet(keys, table)
     }
 
-    private fun open(row: Placed) {
-        val (path, line) = places.find(row.place) ?: run {
-            detail.text = if (row.origin == Origin.PROJECT) "${row.place} is not on this machine." else
-                "${row.name} is not in your code: its callers, above it in the tree, are."
-            return
+    /** Shows where [row] is declared, or the line itself when it is a [line]; [enter] goes into the source. */
+    private fun open(row: Placed, enter: Boolean, line: Boolean = false) {
+        val turn = asked.incrementAndGet()
+        soon.cancelAllRequests()
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val place = places.find(row.place)
+            val source = place?.first?.let { LocalFileSystem.getInstance().refreshAndFindFileByNioFile(it) }
+            ApplicationManager.getApplication().invokeLater({
+                if (disposed || project.isDisposed || turn != asked.get()) return@invokeLater
+                if (place == null || source == null) {
+                    detail.text = when {
+                        row.parentless() -> "This is the whole program."
+                        row.origin == Origin.PROJECT -> "${row.place} is not on this machine."
+                        row.origin == Origin.LIBRARY -> "This version of Dovy does not show the source of ${row.name}."
+                        else -> "${row.name} has no Dovy source: it is the runtime's, C's or the system's."
+                    }
+                    return@invokeLater
+                }
+                detail.text = if (line) row.place else "${row.name}: ${row.place}"
+                val lines = FileDocumentManager.getInstance().getDocument(source)?.immutableCharSequence?.lines() ?: return@invokeLater
+                show(source, if (line) place.second else Declaration.find(lines, row.name, place.second), enter)
+            }, ModalityState.any())
         }
-        val found = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path) ?: return
-        OpenFileDescriptor(project, found, line, 0).navigate(true)
+    }
+
+    private fun Placed.parentless() = this is CallNode && parent == null
+
+    /** Shows [line] of [source] beside the recording, which stays in sight. */
+    private fun show(source: VirtualFile, line: Int, enter: Boolean) {
+        val at = OpenFileDescriptor(project, source, line, 0)
+        val manager = FileEditorManagerEx.getInstanceEx(project)
+        val windows = manager.windows
+        val mine = windows.firstOrNull { w -> w.selectedFile?.let { it.toNioPathOrNull() == file } == true }
+        if (mine == null) {
+            at.navigate(enter)
+        } else {
+            val others = windows.filter { it !== mine }
+            val beside = others.firstOrNull { it.isFileOpen(source) } ?: others.firstOrNull()
+                ?: mine.split(SwingConstants.VERTICAL, true, source, false) ?: return at.navigate(enter)
+            manager.openFile(source, FileEditorOpenRequest(targetWindow = beside, reuseOpen = true, usePreviewTab = true, requestFocus = enter))
+        }
+        val editors = manager.getAllEditors(source).filterIsInstance<TextEditor>()
+        val editor = editors.firstOrNull { it.component.isShowing } ?: editors.firstOrNull() ?: return
+        at.navigateIn(editor.editor)
+        unmark()
+        mark = editor.editor.markupModel.addLineHighlighter(
+            EditorColors.SEARCH_RESULT_ATTRIBUTES, line.coerceIn(0, maxOf(0, editor.editor.document.lineCount - 1)), HighlighterLayer.SELECTION - 1,
+        )
+    }
+
+    private fun unmark() {
+        mark?.takeIf { it.isValid }?.dispose()
+        mark = null
     }
 
     private fun chooseOther() {
@@ -370,6 +498,7 @@ class RecordingView(private val project: Project, private val file: Path) : JPan
 
     override fun dispose() {
         disposed = true
+        unmark()
     }
 
     private companion object {

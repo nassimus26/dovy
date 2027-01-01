@@ -146,9 +146,32 @@ async function run() {
   assert.match(shown.html, /"name":"hot"/);
   const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
   assert.equal(tab.input.viewType, "dovy.recording");
-  assert.ok(await shown.open("src/main.dovy:4"), "the source opened");
-  assert.equal(vscode.window.activeTextEditor.document.uri.fsPath, hot.fsPath);
-  assert.equal(vscode.window.activeTextEditor.selection.start.line, 3);
+  // A click on a row shows its method beside the recording, which keeps the keyboard.
+  const row = { name: "hot", place: "src/main.dovy:4", origin: "project" };
+  const visible = (file) => vscode.window.visibleTextEditors.find((e) => e.document.uri.fsPath === file);
+  const recordingInFront = () => vscode.window.tabGroups.activeTabGroup.activeTab.input.viewType === "dovy.recording";
+  assert.ok(await shown.open(row), "the source opened");
+  const declared = fs.readFileSync(hot.fsPath, "utf8").split("\n").findIndex((l) => l.includes("fun hot("));
+  const source = await until("the source beside", () => visible(hot.fsPath));
+  assert.equal(source.selection.start.line, declared);
+  assert.ok(recordingInFront(), "the recording keeps the keyboard");
+  // A row of Lines shows its line, in the same place.
+  assert.ok(await shown.open({ ...row, line: true }));
+  assert.equal(visible(hot.fsPath).selection.start.line, 3);
+  assert.equal(vscode.window.tabGroups.all.length, 2);
+  // The library's sources too, and what has none is said, not shown.
+  const sort = { name: "List.sort<Int>", place: "<prelude>:744", origin: "library" };
+  assert.ok(await shown.open(sort), "the library's source opened");
+  const library = await until("the library's source", () =>
+    vscode.window.visibleTextEditors.find((e) => e.document.uri.fsPath.endsWith("prelude.dovy")),
+  );
+  assert.match(library.document.lineAt(library.selection.start.line).text, /fun sort\(/);
+  assert.equal(await shown.open({ name: "memcpy", place: "", origin: "native" }), false);
+  assert.match(shown.said(), /memcpy has no Dovy source/);
+  assert.ok(recordingInFront(), "the recording is still in front");
+  // A double click goes into the source.
+  assert.ok(await shown.open({ ...row, enter: true }));
+  await until("the keyboard in the source", () => vscode.window.activeTextEditor?.document.uri.fsPath === hot.fsPath);
   step("profiling");
   const endless = vscode.Uri.file(path.join(root, "endless", "src", "main.dovy"));
   const recorded = ext.exports.profileFile(endless, "wall");

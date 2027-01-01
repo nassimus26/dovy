@@ -119,6 +119,17 @@ object Profiling {
         }
     }
 
+    /** The file where the library's source [name], `<prelude>` or `<std>/json/json.dovy`, is shown; null when it has none. */
+    fun librarySource(project: Project?, name: String): Path? {
+        val line = GeneralCommandLine(DovySettings.dovyExecutable(project), "lsp", "--source", name).withCharset(Charsets.UTF_8)
+        val out = try {
+            CapturingProcessHandler(line).runProcess(10_000)
+        } catch (_: ExecutionException) {
+            return null
+        }
+        return if (out.exitCode == 0) Path.of(out.stdout.trim()).takeIf { Files.isRegularFile(it) } else null
+    }
+
     /** The recording in [file], read by `dovy`, which alone knows the format, with the change since [against]. */
     fun load(project: Project?, file: Path, against: Path? = null): Recording {
         val line = GeneralCommandLine(DovySettings.dovyExecutable(project), "profile", "export", file.toString(), "--format", "json", "-o", "-")

@@ -65,6 +65,23 @@ assert.equal(r.nothingRecorded('{"kind":"cpu","empty":false,"nanos":1}'), undefi
 assert.match(r.nothingRecorded('{"kind":"cpu","empty":true,"nanos":2500000}'), /2\.5 ms/);
 assert.match(r.nothingRecorded('{"kind":"locks","empty":true,"nanos":1}'), /no fiber waited/);
 
+// A row's method is declared above the line that ran.
+const lines = [
+  "// fun get() is not here", "class A {", "    fun get(): Int {", "        let get = 1", "    }", "}", "class B {",
+  "    pub fun get(): Int {", "        let get = 1", "    }", "}", "lazy let EARLY: Int = 3", "fun List<Int>.total(): Int = 3",
+  'test "adds two" {', "    assert true", "}", "fun getAll() {}",
+];
+for (const [name, ran, declared] of [
+  ["A.get", 3, 2], ["B.get", 8, 7], ["B.get<Int, List<(Int) -> Int>>", 8, 7], ["B", 8, 6],
+  ["EARLY.init", 11, 11], ["EARLY", 11, 11], ["List.total<Int>", 12, 12], ['test "adds two"', 14, 13],
+  ["main.<lambda:5>", 8, 4], ["main.<lambda:500>", 8, 8],
+  // The source changed since it was recorded.
+  ["getAll", 1, 16], ["gone", 4, 4], ["A.get", 900, 7],
+]) {
+  assert.equal(r.declarationOf(lines, name, ran), declared, name);
+}
+assert.equal(r.declarationOf([], "main", 0), 0);
+
 const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dovy-profiling-")));
 try {
   fs.mkdirSync(path.join(dir, "src"));
@@ -78,6 +95,7 @@ try {
   assert.deepEqual(r.findPlace("src/main.dovy:12", ["/elsewhere", dir]), { file: source, line: 11 });
   assert.deepEqual(r.findPlace(`${source}:1`, []), { file: source, line: 0 });
   assert.equal(r.findPlace("<prelude>:3", [dir]), undefined);
+  assert.deepEqual(r.findPlace("<prelude>:3", [dir], () => source), { file: source, line: 2 });
   assert.equal(r.findPlace("", [dir]), undefined);
   assert.equal(r.findPlace("src/gone.dovy:1", [dir]), undefined);
 
@@ -85,8 +103,8 @@ try {
   const monitor = process.env.DOVY_MONITOR ?? (dovy && path.join(path.dirname(dovy), "dovy-monitor"));
   const real = process.platform !== "win32" && dovy !== undefined && fs.existsSync(monitor);
   if (real) {
-    const run = (args) => {
-      const done = spawnSync(dovy, args, { cwd: dir, encoding: "utf8", env: { ...process.env, NO_COLOR: "1" } });
+    const run = (args, cwd = dir) => {
+      const done = spawnSync(dovy, args, { cwd, encoding: "utf8", env: { ...process.env, NO_COLOR: "1" } });
       assert.equal(done.status, 0, `dovy ${args.join(" ")}: ${done.stdout}${done.stderr}`);
       return done.stdout + done.stderr;
     };
@@ -103,6 +121,42 @@ try {
     assert.ok(hot.before > 0);
     const page = run(r.exportArguments(file, "html"));
     assert.ok(page.startsWith("<!DOCTYPE html>") && page.includes("acquireVsCodeApi"), page.slice(0, 200));
+
+    // Each kind of function, of the project, of a package and of the
+    // library: its row shows its declaration.
+    const kinds = path.join(dir, "kinds");
+    fs.cpSync(path.join(here, "..", "..", "testdata", "kinds"), kinds, {
+      recursive: true,
+      filter: (f) => path.basename(f) !== "target",
+    });
+    const rows = (args) => {
+      const [made] = r.built(run(args, kinds));
+      run(r.recordArguments(cpu, file, made), kinds);
+      return JSON.parse(run(r.exportArguments(file, "json"))).graphs[0].all.functions;
+    };
+    const all = [
+      ...rows(r.buildArguments(kinds, false)),
+      ...rows(r.testBuildArguments(false)).filter((f) => f.name.startsWith("test ")),
+    ];
+    const shown = (row) => {
+      const found = r.findPlace(row.place, [kinds], (name) => spawnSync(dovy, r.sourceArguments(name), { encoding: "utf8" }).stdout.trim());
+      assert.ok(found, `${row.name}: ${row.place} is not found`);
+      const text = fs.readFileSync(found.file, "utf8").split("\n");
+      return text[r.declarationOf(text, row.name, found.line)];
+    };
+    const kindOf = (row) => row.name.replace(/<lambda:\d+>/, "<lambda>");
+    const marks = (line) => (line.split("// row: ")[1] ?? "").split("; ");
+    const mine = all.filter((f) => f.origin === "project" && !f.name.startsWith("__"));
+    for (const row of mine) assert.ok(marks(shown(row)).includes(kindOf(row)), `${row.name} shows ${shown(row)}`);
+    // A kind that no row named would pass unseen.
+    const marked = ["src/main.dovy", "src/shapes/shapes.dovy", "spare/src/spare.dovy"]
+      .flatMap((f) => fs.readFileSync(path.join(kinds, f), "utf8").split("\n"))
+      .filter((l) => l.includes("// row: "))
+      .flatMap(marks);
+    for (const kind of marked) assert.ok(kind === "apply" || mine.some((f) => kindOf(f) === kind), `no row for ${kind}`);
+    const sort = all.find((f) => f.name.startsWith("List.sort<"));
+    assert.equal(sort.origin, "library");
+    assert.match(shown(sort), /fun sort\(/);
   }
   console.log(`profiling: ok${real ? " (against dovy)" : " (without a recording: no dovy-monitor beside DOVY)"}`);
 } finally {

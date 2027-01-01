@@ -3,8 +3,10 @@
 
 package dev.dovy.intellij
 
+import dev.dovy.intellij.profile.Declaration
 import dev.dovy.intellij.profile.FlameGraph
 import dev.dovy.intellij.profile.Origin
+import dev.dovy.intellij.profile.Placed
 import dev.dovy.intellij.profile.Places
 import dev.dovy.intellij.profile.ProfileKind
 import dev.dovy.intellij.profile.Profiling
@@ -79,8 +81,74 @@ class RecordingTest {
             assertEquals(source to 0, places.find("$source:1"))
             assertEquals(source to 0, places.find("src/main.dovy"))
             assertNull(places.find("<prelude>:3"))
+            assertEquals(source to 2, Places(emptyList()) { source }.find("<prelude>:3"))
             assertNull(places.find(""))
             assertNull(places.find("src/gone.dovy:1"))
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun declarationsAreFoundFromTheLineThatRan() {
+        val lines = listOf(
+            "// fun get() is not here", "class A {", "    fun get(): Int {", "        let get = 1", "    }", "}", "class B {",
+            "    pub fun get(): Int {", "        let get = 1", "    }", "}", "lazy let EARLY: Int = 3", "fun List<Int>.total(): Int = 3",
+            "test \"adds two\" {", "    assert true", "}", "fun getAll() {}",
+        )
+        for ((name, ran, declared) in listOf(
+            Triple("A.get", 3, 2), Triple("B.get", 8, 7), Triple("B.get<Int, List<(Int) -> Int>>", 8, 7), Triple("B", 8, 6),
+            Triple("EARLY.init", 11, 11), Triple("EARLY", 11, 11), Triple("List.total<Int>", 12, 12), Triple("test \"adds two\"", 14, 13),
+            Triple("main.<lambda:5>", 8, 4), Triple("main.<lambda:500>", 8, 8),
+            // The source changed since it was recorded.
+            Triple("getAll", 1, 16), Triple("gone", 4, 4), Triple("A.get", 900, 7),
+        )) assertEquals(name, declared, Declaration.find(lines, name, ran))
+        assertEquals(0, Declaration.find(emptyList(), "main", 0))
+    }
+
+    /** Each kind of function, of the project, of a package and of the library: its row shows its declaration. */
+    @Test
+    fun everyKindOfRowFindsItsMethod() {
+        val dovy = System.getProperty("dovy.binary")
+        val monitor = Path.of(dovy).resolveSibling("dovy-monitor")
+        assumeTrue("dovy and dovy-monitor are not built", Files.isExecutable(Path.of(dovy)) && Files.isExecutable(monitor))
+        val kinds = Path.of("../testdata/kinds").toRealPath()
+        val dir = Files.createTempDirectory("dovy-kinds")
+        try {
+            kinds.toFile().copyRecursively(dir.toFile(), overwrite = true)
+            dir.resolve("target").toFile().deleteRecursively()
+            fun run(vararg args: String): String {
+                val p = ProcessBuilder(dovy, *args).directory(dir.toFile()).redirectErrorStream(true).start()
+                return p.inputStream.bufferedReader().readText().also { assertEquals(it, 0, p.waitFor()) }
+            }
+            val places = Places(listOf(dir)) { Path.of(run("lsp", "--source", it).trim()) }
+            fun record(program: String): Recording {
+                val file = dir.resolve("kinds.dovyrec")
+                run(*Profiling.recordArguments(ProfileKind.CPU, file, program, emptyList()).toTypedArray())
+                return Recording.parse(run("profile", "export", file.toString(), "--format", "json", "-o", "-"))
+            }
+            /** The text of the line that a click on [row] shows. */
+            fun shown(row: Placed): String {
+                val (path, ran) = places.find(row.place) ?: throw AssertionError("${row.name}: ${row.place} is not found")
+                val lines = Files.readAllLines(path)
+                return lines[Declaration.find(lines, row.name, ran)]
+            }
+            val marked = Files.walk(dir).use { all -> all.filter { it.toString().endsWith(".dovy") }.toList() }
+                .flatMap { Files.readAllLines(it) }.filter { "// row: " in it }
+            val rows = record(Profiling.built(run("build")).single()).graphs[0].all.functions +
+                record(Profiling.built(run("test", "--no-run")).single()).graphs[0].all.functions.filter { it.name.startsWith("test ") }
+            val mine = rows.filter { it.origin == Origin.PROJECT && !it.name.startsWith("__") }
+            for (row in mine) {
+                val name = row.name.replace(Regex("<lambda:\\d+>"), "<lambda>")
+                assertTrue("${row.name} shows `${shown(row)}`", shown(row).substringAfter("// row: ").split("; ").contains(name))
+            }
+            // A kind that no row named would pass unseen.
+            for (kind in marked.flatMap { it.substringAfter("// row: ").split("; ") }.toSet() - "apply") {
+                assertTrue("no row for $kind", mine.any { it.name.replace(Regex("<lambda:\\d+>"), "<lambda>") == kind })
+            }
+            val sort = rows.first { it.name.startsWith("List.sort<") }
+            assertEquals(Origin.LIBRARY, sort.origin)
+            assertTrue(shown(sort), "fun sort(" in shown(sort))
         } finally {
             dir.toFile().deleteRecursively()
         }

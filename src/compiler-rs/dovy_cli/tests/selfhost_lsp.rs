@@ -1599,3 +1599,35 @@ fn a_rename_that_breaks_the_program_is_refused() {
     assert_eq!(c.request("hover on a type parameter", "textDocument/hover", place), Value::Null);
     c.finish();
 }
+
+/// `lsp --source`, with which the editors open the library's rows of a
+/// recording: the file where go to definition shows a source of the library.
+#[test]
+fn the_sources_of_the_library_are_shown() {
+    let lines = |path: &Path| std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+    let mut shown_by = Vec::new();
+    for (who, program) in [("dovy", PathBuf::from(env!("CARGO_BIN_EXE_dovy"))), ("dovyc", dovyc())] {
+        let ask = |name: &str| {
+            let out = Command::new(&program).current_dir(root()).args(["lsp", "--source", name]).output().unwrap();
+            (out.status.code(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+        };
+        // The prelude is several files, one after the other, `prelude.dovy`
+        // first, and a place in it counts the lines of them all.
+        for (name, source) in [
+            ("<prelude>", "src/compiler-rs/dovy_hir/src/prelude.dovy"),
+            ("<std>/json/json.dovy", "src/std/json/json.dovy"),
+        ] {
+            let (status, shown, said) = ask(name);
+            assert_eq!(status, Some(0), "{who}: {said}");
+            let text = lines(Path::new(shown.trim_end()));
+            assert!(text.starts_with(&lines(&root().join(source))), "{who}: {name} in {shown}");
+            shown_by.push(text);
+        }
+        for name in ["<std>/../../README.md", "<test runner>", "src/main.dovy"] {
+            let (status, shown, said) = ask(name);
+            assert!(status == Some(1) && shown.is_empty(), "{who}: {shown}");
+            assert!(said.contains(&format!("the library has no source `{name}`")), "{who}: {said}");
+        }
+    }
+    assert!(shown_by[0] == shown_by[2] && shown_by[1] == shown_by[3], "the two compilers show other sources");
+}

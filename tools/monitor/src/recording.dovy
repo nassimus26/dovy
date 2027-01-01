@@ -53,8 +53,11 @@ pub fun parseRecording(text: String, hz: Int): Result<Recording, any Error> {
 fun framesOf(parts: List<String>): List<Frame> {
     var frames: List<Frame> = []
     for k in 1..<parts.count {
-        // The place follows the last space: names hold spaces.
-        let cut = parts[k].lastIndexOf(" ")?.byte ?? -1
+        // The place follows the last space: names hold spaces. One place
+        // does too, `<test runner>:12`.
+        let space = parts[k].lastIndexOf(" ")?.byte ?? -1
+        let cut =
+            if parts[k].drop(space + 1).startsWith("runner>:") { parts[k].lastIndexOf(" <")?.byte ?? space } else { space }
         let place = if cut < 0 { "" } else { parts[k].__slice(cut + 1, parts[k].byteCount) }
         let isPlace = place.contains(":")
         // Without a line, the place is the file and a colon.

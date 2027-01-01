@@ -62,6 +62,9 @@ class FlameGraph(private val open: (Placed) -> Unit) : JComponent(), Scrollable 
     /** Told which frame is open. */
     var onOpen: (CallNode) -> Unit = {}
 
+    /** Told which frame was clicked. */
+    var onPick: (CallNode) -> Unit = {}
+
     init {
         font = JBUI.Fonts.smallFont()
         isFocusable = true
@@ -71,7 +74,12 @@ class FlameGraph(private val open: (Placed) -> Unit) : JComponent(), Scrollable 
                 if (!SwingUtilities.isLeftMouseButton(e)) return
                 requestFocusInWindow()
                 val node = at(e.point) ?: return
-                if (e.clickCount == 2) open(node) else zoom(node)
+                if (e.clickCount == 2) {
+                    open(node)
+                } else {
+                    zoom(node)
+                    onPick(node)
+                }
             }
 
             override fun mouseMoved(e: MouseEvent) {

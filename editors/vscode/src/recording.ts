@@ -165,17 +165,77 @@ export function testLine(line: string): string | undefined {
 
 /**
  * The file and line (from 0) of a place such as `src/main.dovy:12`, which
- * is from one of `bases`; undefined for the library's and for what is not
- * on this machine.
+ * is from one of `bases`; undefined for what is not on this machine. The
+ * file of one of the library's sources is asked of `library`.
  */
-export function findPlace(place: string, bases: string[]): { file: string; line: number } | undefined {
-  if (place === "" || place.startsWith("<")) return undefined;
+export function findPlace(
+  place: string,
+  bases: string[],
+  library: (name: string) => string | undefined = () => undefined,
+): { file: string; line: number } | undefined {
+  if (place === "") return undefined;
   const at = /^(.*):(\d+)$/.exec(place);
   const name = at ? at[1] : place;
   const line = at ? Math.max(0, Number(at[2]) - 1) : 0;
+  if (name.startsWith("<")) {
+    const source = library(name);
+    return source === undefined ? undefined : { file: source, line };
+  }
   const all = path.isAbsolute(name) ? [name] : bases.map((b) => path.join(b, name));
   const file = all.find((f) => fs.statSync(f, { throwIfNoEntry: false })?.isFile());
   return file === undefined ? undefined : { file, line };
+}
+
+/**
+ * The line (from 0) where the function `name` of a recording is declared,
+ * whose line `ran` of `lines` ran; `ran` when there is none. A name is as
+ * the compiler writes it: `Totals.add`, `List.sort<Int>`, `test "adds"`,
+ * `main.<lambda:12>`. `Declaration.kt` of the plugin for IntelliJ has the
+ * same rules.
+ */
+export function declarationOf(lines: string[], name: string, ran: number): number {
+  const lambda = /<lambda:(\d+)>$/.exec(name);
+  if (lambda) return lines[Number(lambda[1]) - 1] === undefined ? ran : Number(lambda[1]) - 1;
+  const or = (found: number | undefined) => (found === undefined || found < 0 ? undefined : found);
+  if (/^test ".*"$/.test(name)) return or(lines.findIndex((l) => l.trimStart().startsWith(name))) ?? ran;
+  const parts = withoutTypes(name).split(".");
+  const last = parts[parts.length - 1];
+  const near = (kind: string, what: string): number | undefined => {
+    // An extension names its type first: `fun List<Int>.total()`.
+    const declares = new RegExp(
+      `(?:^|\\s)(?:${kind})\\s+(?:[\\w.]+(?:<.*>)?\\??\\.)?${what.replace(/[^\w]/g, "\\$&")}(?!\\w)`,
+    );
+    const is = (l: string) => !l.trimStart().startsWith("//") && declares.test(l);
+    for (let i = Math.min(ran, lines.length - 1); i >= 0; i--) if (is(lines[i])) return i;
+    // The source changed since it was recorded.
+    return or(lines.findIndex(is));
+  };
+  return (
+    // What computes a `lazy let` is named as its own `init`.
+    (last === "init" && parts.length > 1 ? near("let|const", parts[parts.length - 2]) : undefined) ??
+    near("fun|get|set", last) ??
+    near("class|value|enum|trait", last) ??
+    near("let|const", last) ??
+    ran
+  );
+}
+
+/** `Map.get<Int, List<Int>>` as `Map.get`. */
+function withoutTypes(name: string): string {
+  let out = "";
+  let depth = 0;
+  for (let i = 0; i < name.length; i++) {
+    if (name[i] === "<") depth++;
+    // Not the arrow of a function's type.
+    else if (name[i] === ">" && name[i - 1] !== "-") depth--;
+    else if (depth === 0) out += name[i];
+  }
+  return out;
+}
+
+/** `dovy lsp --source`: prints the file where a source of the library is shown. */
+export function sourceArguments(name: string): string[] {
+  return ["lsp", "--source", name];
 }
 
 /**

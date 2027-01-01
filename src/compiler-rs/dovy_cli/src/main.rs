@@ -261,6 +261,10 @@ enum Command {
         /// adds it); standard input and output are the only one.
         #[arg(long)]
         stdio: bool,
+        /// Serve nothing: print the file where a source of the library is
+        /// shown, `<prelude>` or `<std>/json/json.dovy`, as in a stack trace.
+        #[arg(long, value_name = "NAME", conflicts_with = "stdio")]
+        source: Option<String>,
     },
     /// Add a dependency: `dovy add github.com/acme/orm@0.9`, or a package
     /// of the registry: `dovy add json@1.2`.
@@ -853,7 +857,14 @@ fn command(cli: Cli) -> ExitCode {
         Command::Bench(args) => test::bench(&args, cli.offline),
         Command::Doc(args) => doc::run(&args, cli.offline),
         Command::Dap => dap::run().map(|()| ExitCode::SUCCESS).map_err(Failure::from),
-        Command::Lsp { stdio: _ } => {
+        Command::Lsp { source: Some(name), .. } => match lsp::source(&name) {
+            Ok(path) => {
+                println!("{}", path.display());
+                Ok(ExitCode::SUCCESS)
+            }
+            Err(e) => Err(Failure::from(e)),
+        },
+        Command::Lsp { .. } => {
             lsp::run().map(|clean| if clean { ExitCode::SUCCESS } else { ExitCode::from(1) }).map_err(Failure::from)
         }
         Command::Add(args) => done(deps::add(&args, cli.offline)),

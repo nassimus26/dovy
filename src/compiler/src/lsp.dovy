@@ -1257,14 +1257,7 @@ internal class Server(internal std: String, internal prelude: String) {
             let at = path
             return uris[at] ?? pathToUri(at)
         }
-        let dir = "${tempDirectory()}/dovy-lsp-sources/$VERSION"
-        let rel = if f.display.startsWith("<std>/") then "src/std/${f.display.drop(6)}" else "prelude.dovy"
-        let out = "$dir/$rel"
-        if (fs.readText(out).ok() ?? "\u{0}") != f.text {
-            fs.createDir(dirOf(out), true).ok() ?? return null
-            fs.writeText(out, f.text).ok() ?? return null
-        }
-        return pathToUri(out)
+        return pathToUri(libraryFile(f.display, f.text) ?? return null)
     }
 
     internal fun hover(params: JsonValue): Reply {
@@ -2186,9 +2179,48 @@ internal class Reader(internal input: File) {
     }
 }
 
-// `dovyc lsp [--stdio] [--std DIR] [--prelude DIR]`: the exit status.
+// The file where the library's source `display` is shown, `<prelude>` or
+// `<std>/time/date.dovy`, whose text is `text`: written when it is not there
+// yet.
+fun libraryFile(display: String, text: String): String? {
+    let rel = if display.startsWith("<std>/") then "src/std/${display.drop(6)}" else "prelude.dovy"
+    let out = "${tempDirectory()}/dovy-lsp-sources/$VERSION/$rel"
+    if (fs.readText(out).ok() ?? "\u{0}") != text {
+        fs.createDir(dirOf(out), true).ok() ?? return null
+        fs.writeText(out, text).ok() ?? return null
+    }
+    return out
+}
+
+// `dovyc lsp --source NAME`: prints the file where a source of the library is
+// shown, named as in a stack trace. The editors open the rows of a recording
+// with it.
+fun showSource(name: String, std: String, prelude: String): Int {
+    // The prelude as it is compiled, its files one after the other: a place
+    // in it counts the lines of them all.
+    let text = match {
+        name == "<prelude>" and fs.exists(fs.join(prelude, "prelude.dovy")) -> preludeText(prelude)
+        name.startsWith("<std>/") and not name.contains("..")               -> fs.readText(fs.join(std, name.drop(6))).ok()
+        else                                                                -> null
+    }
+    if text == null {
+        printError("error: the library has no source `$name`")
+        return 1
+    }
+    let out = libraryFile(name, text)
+    if out == null {
+        printError("error: cannot write the source `$name`")
+        return 1
+    }
+    print(out)
+    return 0
+}
+
+// `dovyc lsp [--stdio] [--source NAME] [--std DIR] [--prelude DIR]`: the exit
+// status.
 internal fun lspCommand(args: List<String>): Int {
     var buildArgs = ["build", ".", "-o", "-"]
+    var source: String? = null
     var i = 1
     while i < args.count {
         if args[i] == "--std" or args[i] == "--prelude" {
@@ -2196,6 +2228,9 @@ internal fun lspCommand(args: List<String>): Int {
             if i + 1 < args.count {
                 buildArgs.add(args[i + 1])
             }
+            i += 1
+        } else if args[i] == "--source" and i + 1 < args.count {
+            source = args[i + 1]
             i += 1
         } else if args[i] != "--stdio" {
             printError("error: unknown option `${args[i]}`")
@@ -2209,6 +2244,10 @@ internal fun lspCommand(args: List<String>): Int {
             printError("error: $e")
             return 2
         }
+    }
+    let shown = source
+    if shown != null {
+        return showSource(shown, request.std, request.prelude)
     }
     let input = fs.stdin()
     let server = Server(request.std, request.prelude)
