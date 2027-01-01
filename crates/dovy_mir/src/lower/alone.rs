@@ -342,6 +342,17 @@ impl<'h> Alone<'h> {
         Some(adt) == self.hir.list && args.len() == 1 && self.plain(args[0], true)
     }
 
+    /// Whether `ty` is a list of such lists, all its types known: what
+    /// holds the rows is looked at as any list is, the rows are not.
+    fn rows(&self, ty: Ty) -> bool {
+        let Some((adt, args)) = self.hir.tys.adt_of(ty) else { return false };
+        Some(adt) == self.hir.list
+            && args.len() == 1
+            && self.hir.tys.adt_of(args[0]).is_some_and(|(a, of)| {
+                Some(a) == self.hir.list && of.len() == 1 && self.plain(of[0], false)
+            })
+    }
+
     /// Whether `ty` holds no references: with `open`, as far as it is known
     /// without its type parameters.
     fn plain(&self, ty: Ty, open: bool) -> bool {
@@ -366,7 +377,7 @@ impl<'h> Alone<'h> {
                 continue;
             }
             for (k, f) in def.fields.iter().enumerate() {
-                if !f.weak && self.plain_list(f.ty) {
+                if !f.weak && (self.plain_list(f.ty) || self.rows(f.ty)) {
                     self.fields.insert((adt, k));
                     if def.kind == AdtKind::Value {
                         self.values.insert(adt);
