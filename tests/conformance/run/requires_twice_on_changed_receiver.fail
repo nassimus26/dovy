@@ -1,0 +1,3 @@
+failure: `drop` requires `0 <= n and n <= items.count`: n is 3, items.count is 2
+  at Stack.twice  requires_twice_on_changed_receiver.dovy:14
+  at main         requires_twice_on_changed_receiver.dovy:21

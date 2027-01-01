@@ -1,0 +1,15 @@
+// A step chosen by an if can pass the end: the read after it is checked.
+fun main() {
+    let xs = [1, 2, 3, 4, 5, 7, 8]
+    var i = 0
+    var s = 0
+    while i < xs.count {
+        i += if xs[i] % 2 == 1 then 2 else 1
+        if s % 2 == 0 {
+            s += xs[i]
+        } else {
+            s += 1
+        }
+    }
+    print(s)
+}

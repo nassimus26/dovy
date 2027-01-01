@@ -1,0 +1,19 @@
+// A counted entry in a map two names reach, replaced while counting.
+class Tally(pub var m: Map<Int, Int> = [:]) {
+    pub fun count(k: Int): Int {
+        m[k] = (m[k] ?? 0) + 1
+        if m.count > 8 {
+            m = [:]
+        }
+        return m[k] ?? -1
+    }
+}
+fun main() {
+    let t = Tally()
+    let u = t
+    var s = 0
+    for k in 0..<200 {
+        s += t.count(k % 13) * 3 + u.count(k % 5)
+    }
+    print("$s ${t.m.count}")
+}

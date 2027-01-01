@@ -1,0 +1,20 @@
+// The function given to update empties and refills the map it is called on, through another name.
+class Reg(pub var m: Map<Int, Int>)
+fun main() {
+    let r = Reg([:])
+    for k in 0..<10 {
+        r.m[k] = k
+    }
+    r.m.update(3) { it ->
+        for k in 0..<10 {
+            r.m.remove(k)
+        }
+        for k in 100..<400 {
+            r.m[k] = k
+        }
+        (it ?? 0) + 1000
+    }
+    print(r.m.count)
+    print(r.m[3] ?? -1)
+    print(r.m[150] ?? -1)
+}

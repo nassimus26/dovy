@@ -1,0 +1,22 @@
+// The second call of a method with requires sees what the first one left.
+value Stack(items: List<Int>) {
+    pub mut fun drop(n: Int): Int
+        requires 0 <= n and n <= items.count
+    {
+        var last = 0
+        for _ in 0..<n {
+            last = items.removeLast() ?? -1
+        }
+        return last
+    }
+    pub mut fun twice(n: Int): Int {
+        let a = drop(n)
+        let b = drop(n)
+        return a + b
+    }
+}
+fun main() {
+    var s = Stack([1, 2, 3, 4, 5])
+    let n = 3
+    print(s.twice(n))
+}
