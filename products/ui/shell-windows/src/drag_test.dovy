@@ -35,21 +35,48 @@ fun put(app: AppWindow, x: Int, y: Int) {
     }
 }
 
-// The input of a whole drag of the element labelled `label`, queued: the
-// press, the way to (`x`, `y`) of `to`'s client area, the release, and the
-// hand moving on: `DoDragDrop` looks at the button when a message comes.
+// Where the pointer is on the screen.
+@When(os = "windows")
+fun pointerAt(): (Int, Int) = unsafe {
+    let pt = calloc(1, 8) ?? fail("out of memory")
+    GetCursorPos(pt)
+    let at = (i32At(pt, 0), i32At(pt, 4))
+    free(pt)
+    at
+}
+
+// A hand that drags the element labelled `label` to (`x`, `y`) of `to`'s
+// client area: the press, the way there, the release, and the hand moving
+// on, with a moment between them. It is a task of its own, since
+// `DoDragDrop` keeps the window's thread until the drop. Sent all at once,
+// the button is up again before the drag begins, and Windows joins the moves
+// that wait into one: no hand is that fast.
 @When(os = "windows")
 fun dragTo(app: AppWindow, label: String, to: Driver, x: Int, y: Int) {
-    let d = driver(app)
     let (fx, fy) = middleOf(app, label)
-    d.pressAt(fx, fy)
-    d.moveTo(fx + 4, fy + 1)
-    d.moveTo(fx + 9, fy + 3)
-    to.moveTo(x - 3, y)
     to.moveTo(x, y)
-    to.release()
-    to.moveTo(x + 1, y)
-    to.moveTo(x + 2, y)
+    let (ex, ey) = pointerAt()
+    driver(app).moveTo(fx, fy)
+    let (sx, sy) = pointerAt()
+    let hand = TaskScope()
+    hand.spawn {
+        let go = { px: Int, py: Int ->
+            unsafe { SetCursorPos(i32(px), i32(py)) }
+            sleep(30ms)
+        }
+        mouse(MOUSEEVENTF_LEFTDOWN)
+        sleep(30ms)
+        go(sx + 4, sy + 1)
+        go(sx + 9, sy + 3)
+        go(ex - 3, ey)
+        go(ex, ey)
+        mouse(MOUSEEVENTF_LEFTUP)
+        sleep(30ms)
+        go(ex + 1, ey)
+        go(ex + 2, ey)
+    }
+    app.runFor(400ms)
+    hand.close()
 }
 
 // Another program's window, with a drop target of its own.
