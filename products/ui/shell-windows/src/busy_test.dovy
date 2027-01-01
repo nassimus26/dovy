@@ -118,8 +118,7 @@ fun onScreen(app: AppWindow): List<u8> {
 @When(os = "windows")
 fun goesOn(app: AppWindow, work: Work, begin: () -> Unit) {
     let far = work.far ?? fail("no state")
-    // The first late frame opens the second renderer, which a software
-    // device takes long to do.
+    // What moves first opens the second renderer.
     far.value = true
     app.runFor(100ms)
     work.ms = 250
@@ -179,6 +178,8 @@ test "motion goes on while the program is busy building, and never steps back" {
         app.close()
         return Ok(())
     }
+    // Above the others: what covers the window is what the screen shows.
+    put(app, 20, 20)
     work.look = { blue(onScreen(app), Int(app.window.width)) }
     goesOn(app, work) { work.ask() }
     app.close()
