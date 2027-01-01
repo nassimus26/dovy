@@ -7,6 +7,7 @@ import ui.*
 import uishellandroid.*
 import uishellandroid.{run}
 import os
+import time.{Instant}
 
 @View
 fun Hello() {
@@ -16,26 +17,42 @@ fun Hello() {
     let zoom = state(f32(1))
     let moved = state(f32(0))
     let held = state("no")
-    // The window lays its content out inside the safe area itself.
-    Column(gap = 16.dp, modifier = Modifier.padding(20.dp) + Modifier.fill()) {
-        Text("Dovy-UI on Android", style = Type.Title)
-        Card(elevated = true, modifier = Modifier.fillWidth()) {
-            Text("Clicked ${clicks.value} times")
-            TextField(name, label = "Name", modifier = Modifier.fillWidth())
-            Row(gap = 12.dp, align = Align.Center) {
-                Switch(dark, label = "Dark")
-                Button("Click") { clicks.value = clicks.peek() + 1 }
+    let working = state(false)
+    // The window lays its content out inside the safe area itself, and the
+    // field being typed in stays above the keyboard.
+    Scroll {
+        Column(gap = 16.dp, modifier = Modifier.padding(20.dp) + Modifier.fillWidth()) {
+            Text("Dovy-UI on Android", style = Type.Title)
+            Card(elevated = true, modifier = Modifier.fillWidth()) {
+                Text("Clicked ${clicks.value} times")
+                TextField(name, label = "Name", modifier = Modifier.fillWidth())
+                Row(gap = 12.dp, align = Align.Center) {
+                    Switch(dark, label = "Dark")
+                    Button("Click") { clicks.value = clicks.peek() + 1 }
+                    // The spinner turns on while the second press keeps the
+                    // program busy.
+                    Button("Work") {
+                        if working.peek() {
+                            let end = Instant.now() + 400ms
+                            while Instant.now() < end {}
+                        }
+                        working.value = not working.peek()
+                    }
+                    if working.value {
+                        Spinner()
+                    }
+                }
             }
-        }
-        Text("Hello, ${if name.value == "" then "world" else name.value}!")
-        // Pinch, pan or hold here.
-        Card(
-            modifier = Modifier.fillWidth() + Modifier.height(120.dp) + Modifier.label("gestures")
-                + Modifier.onPinch { p -> zoom.value = p.scale }
-                + Modifier.onPan { p -> moved.value = p.dx }
-                + Modifier.onLongPress { _, _ -> held.value = "yes" },
-        ) {
-            Text("Zoom ${zoom.value}, moved ${moved.value}, held ${held.value}")
+            Text("Hello, ${if name.value == "" then "world" else name.value}!")
+            // Pinch, pan or hold here.
+            Card(
+                modifier = Modifier.fillWidth() + Modifier.height(120.dp) + Modifier.label("gestures")
+                    + Modifier.onPinch { p -> zoom.value = p.scale }
+                    + Modifier.onPan { p -> moved.value = p.dx }
+                    + Modifier.onLongPress { _, _ -> held.value = "yes" },
+            ) {
+                Text("Zoom ${zoom.value}, moved ${moved.value}, held ${held.value}")
+            }
         }
     }
 }
@@ -45,7 +62,11 @@ fun Hello() {
 // method's edits, the accessibility nodes and the gestures; then, once
 // emulator-check.sh has sent the app to the background and back, the
 // lifecycle counts.
-class Check(pub var step: Int = 0, pub var ok: Bool = true, pub var resumed: Int = 0, pub var lost: Int = 0) {}
+class Check(pub var step: Int = 0, pub var ok: Bool = true, pub var resumed: Int = 0, pub var lost: Int = 0) {
+    // When the spinner began to turn, and the beats then.
+    pub var since: Instant = Instant.now()
+    pub var from: Int = 0
+}
 
 // Gives how far the frame is from the reference rasterizer's, or 255 when
 // too many pixels are past two levels. The card's shadow is up to eight
@@ -169,10 +190,34 @@ fun step(app: AppWindow, c: Check) {
             let reached = screen.find(byText("Zoom 2.5, moved 30, held yes")).all().count == 1
             print("dovy-ui-test: pinch, pan and long press ${if reached then "reached the element" else "lost"} (${app.gestures} gesture events)")
             c.ok = c.ok and reached
+            let (wx, wy) = center(app, byText("Work")) ?? (f32(-1), f32(-1))
+            app.tap(wx, wy)
+            c.since = Instant.now()
+            c.from = app.beats
+            c.step = 2
+        }
+        2 -> {
+            // Some frames of the spinner first.
+            if app.beats % 16 != 0 {
+                return
+            }
+            // Half the frames this device shows by itself in that time, 8
+            // at most: an emulator that draws in software takes as long as
+            // 400 ms for one.
+            let each = (Instant.now() - c.since).nanos / max(1, app.beats - c.from)
+            let wanted = clamp(400000000 / max(1, each) / 2, 1, 8)
+            let before = app.carriedFrames
+            let (wx, wy) = center(app, byText("Work")) ?? (f32(-1), f32(-1))
+            app.tap(wx, wy)
+            let carried = app.carriedFrames - before
+            // Only the GPU's frames go on: the CPU's stay as they are.
+            let turned = carried >= wanted or app.renderer == "cpu"
+            print("dovy-ui-test: the spinner ${if carried >= wanted then "turned" else "stopped"} while the program was busy, $carried frames in 400 ms ($wanted wanted, a frame here takes ${each / 1000000} ms)")
+            c.ok = c.ok and turned
             c.resumed = app.resumes
             c.lost = app.surfacesLost
             print("dovy-ui-test: waiting for the background")
-            c.step = 2
+            c.step = 3
         }
         else -> {
             if app.suspends < 1 or app.resumes <= c.resumed or app.presented < 2 {

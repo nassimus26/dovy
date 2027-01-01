@@ -221,7 +221,7 @@ extend Window {
         let d = deviceState.peek()
         let sheet = popupsAsSheets()
         let usableW = max(f32(0), width - d.safeArea.horizontal)
-        let bottom = height - d.safeArea.bottom - d.keyboard
+        let bottom = height - d.takenBelow
         for e in openPopups() {
             let anchor = arena.parent(e)
             let a = boundsOf(anchor)

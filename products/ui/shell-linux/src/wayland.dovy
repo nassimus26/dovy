@@ -28,6 +28,21 @@ internal unsafe fun wl_display_get_fd(d: Ptr<u8>?): c.Int
 internal unsafe fun wl_display_dispatch_pending(d: Ptr<u8>?): c.Int
 
 @Foreign
+internal unsafe fun wl_display_create_queue(d: Ptr<u8>?): Ptr<u8>?
+
+@Foreign
+internal unsafe fun wl_event_queue_destroy(q: Ptr<u8>?)
+
+@Foreign
+internal unsafe fun wl_proxy_set_queue(proxy: Ptr<u8>?, q: Ptr<u8>?)
+
+@Foreign
+internal unsafe fun wl_display_dispatch_queue_pending(d: Ptr<u8>?, q: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun wl_display_prepare_read_queue(d: Ptr<u8>?, q: Ptr<u8>?): c.Int
+
+@Foreign
 internal unsafe fun wl_display_roundtrip(d: Ptr<u8>?): c.Int
 
 @Foreign
@@ -156,7 +171,7 @@ internal const WL_MARSHAL_FLAG_DESTROY: u32 = 1
 const XKB_STATE_MODS_EFFECTIVE: c.Int = 8
 
 // The kinds of object whose events the dispatcher reads.
-enum WlKind { Registry, WmBase, XdgSurface, Toplevel, Seat, Pointer, Keyboard, Buffer, DataDevice, DataOffer, DataSource, TextInput, FractionalScale, Other }
+internal enum WlKind { Registry, WmBase, XdgSurface, Toplevel, Seat, Pointer, Keyboard, Buffer, DataDevice, DataOffer, DataSource, TextInput, FractionalScale, Other }
 
 // The xdg-shell protocol's interfaces, built once per process: the tables
 // libwayland reads, in C's layout (`struct wl_interface` is 40 bytes,
@@ -303,6 +318,8 @@ internal class Wayland(internal var app: AppWindow) {
     internal var wmBase: Ptr<u8>? = null
     internal var seat: Ptr<u8>? = null
     internal var pointer: Ptr<u8>? = null
+    // What the person does waits apart from the other events (`takeInput`).
+    internal var inputQueue: Ptr<u8>? = null
     internal var keyboard: Ptr<u8>? = null
     internal var surface: Ptr<u8>? = null
     internal var xdgSurface: Ptr<u8>? = null
@@ -520,7 +537,7 @@ internal class Wayland(internal var app: AppWindow) {
                             0,
                             NULL,
                         ) }
-                        self.note(pointer, WlKind.Pointer)
+                        self.noteInput(pointer, WlKind.Pointer)
                     }
                     if (caps & 2) != 0 and keyboard == null {
                         keyboard = unsafe { wl_proxy_marshal_flags(
@@ -531,12 +548,10 @@ internal class Wayland(internal var app: AppWindow) {
                             0,
                             NULL,
                         ) }
-                        self.note(keyboard, WlKind.Keyboard)
+                        self.noteInput(keyboard, WlKind.Keyboard)
                     }
                 }
             }
-            WlKind.Pointer    -> self.pointerEvent(opcode, args)
-            WlKind.Keyboard   -> self.keyboardEvent(opcode, args)
             WlKind.Buffer     -> {
                 for b in buffers {
                     if b.buffer.address == proxy.address {
@@ -547,7 +562,6 @@ internal class Wayland(internal var app: AppWindow) {
             WlKind.DataDevice -> self.dataDeviceEvent(opcode, args)
             WlKind.DataOffer  -> self.dataOfferEvent(proxy, opcode, args)
             WlKind.DataSource -> self.dataSourceEvent(proxy, opcode, args)
-            WlKind.TextInput  -> self.textInputEvent(opcode, args)
             WlKind.FractionalScale -> {
                 // The scale in 120ths (wp-fractional-scale-v1).
                 preferredScales += 1
@@ -558,43 +572,93 @@ internal class Wayland(internal var app: AppWindow) {
                     self.present(true)
                 }
             }
-            WlKind.Other      -> {}
+            else              -> {}
         }
     }
 
     internal fun pointerEvent(opcode: u32, args: Ptr<u8>) {
-        let ui = app.ui
-        match Int(opcode) {
-            0    -> {
-                pointerX = argFixed(args, 2)
-                pointerY = argFixed(args, 3)
-                ui.send(InputEvent.PointerMove(pointerX, pointerY))
+        self.follow(pointed(opcode, args))
+    }
+
+    // Has the events of `p` noted in the window's queue of what the person
+    // does (`takeInput`).
+    internal fun noteInput(p: Ptr<u8>?, kind: WlKind) {
+        let d = display ?? return
+        let proxy = p ?? return
+        unsafe {
+            if inputQueue == null {
+                inputQueue = wl_display_create_queue(d)
             }
+            NOTES.comesFrom(proxy.address, kind)
+            wl_proxy_set_queue(proxy, inputQueue)
+            wl_proxy_add_dispatcher(proxy, inputDispatch, inputQueue, null)
+        }
+    }
+
+    // Handles what the person did since the last call, in order, outside
+    // libwayland's own calls: a handler that runs long there can be
+    // interrupted to read a scroll.
+    internal fun takeInput() {
+        let q = inputQueue ?? return
+        unsafe {
+            wl_display_dispatch_queue_pending(display, q)
+        }
+        while display != null {
+            let n = NOTES.take(q.address) ?? break
+            if n.from == WlKind.Pointer {
+                self.follow(n.e)
+                continue
+            }
+            let args = addressed(n.args) ?? continue
+            if n.from == WlKind.Keyboard {
+                self.keyboardEvent(n.opcode, args)
+            } else {
+                self.textInputEvent(n.opcode, args)
+            }
+            self.dropNoted(n)
+        }
+    }
+
+    // Frees the copy of the arguments of `n`.
+    internal fun dropNoted(n: Noted) {
+        if n.args == 0 {
+            return
+        }
+        let args = addressed(n.args) ?? return
+        unsafe {
+            if n.from == WlKind.TextInput and (n.opcode == 2 or n.opcode == 3) {
+                free(args.cast<Ptr<u8>?>().read())
+            }
+            free(args)
+        }
+    }
+
+    internal fun follow(e: Pointed) {
+        let ui = app.ui
+        match e.opcode {
             2    -> {
-                pointerX = argFixed(args, 1)
-                pointerY = argFixed(args, 2)
+                pointerX = e.x
+                pointerY = e.y
                 ui.send(InputEvent.PointerMove(pointerX, pointerY))
             }
             3    -> {
-                lastSerial = argU32(args, 0)
+                lastSerial = e.serial
                 // BTN_LEFT is 0x110, BTN_RIGHT 0x111.
-                if argU32(args, 2) == 0x110 {
-                    if argU32(args, 3) == 1 {
-                        pressSerial = lastSerial
+                if e.button == 0x110 {
+                    if e.down {
+                        pressSerial = e.serial
                         ui.send(InputEvent.PointerDown(pointerX, pointerY))
                     } else {
                         ui.send(InputEvent.PointerUp(pointerX, pointerY))
                     }
-                } else if argU32(args, 2) == 0x111 and argU32(args, 3) == 0 {
+                } else if e.button == 0x111 and not e.down {
                     // BTN_RIGHT let go: the context menu there (30.9).
                     ui.send(InputEvent.ContextMenu(pointerX, pointerY))
                 }
             }
             4    -> {
-                // A vertical scroll, in surface pixels: 10 per wheel step.
-                if argU32(args, 1) == 0 {
-                    ui.send(InputEvent.Wheel(pointerX, pointerY, argFixed(args, 2) * f32(4.8)))
-                }
+                app.gpu?.busy?.expect()
+                ui.send(InputEvent.Wheel(pointerX, pointerY, e.y))
             }
             else -> {}
         }
@@ -752,6 +816,7 @@ internal class Wayland(internal var app: AppWindow) {
                 }
                 wl_display_dispatch_pending(d)
             }
+            self.takeInput()
         }
         self.pumpDrop()
         self.pumpWrites()
@@ -1002,6 +1067,20 @@ internal class Wayland(internal var app: AppWindow) {
                 xkb_keymap_unref(keymap)
             }
             wl_display_flush(d)
+            for p in [pointer, keyboard] {
+                if p != null {
+                    wl_proxy_destroy(p)
+                }
+            }
+            pointer = null
+            keyboard = null
+            if inputQueue != null {
+                for n in NOTES.forget(inputQueue?.address ?? 0) {
+                    self.dropNoted(n)
+                }
+                wl_event_queue_destroy(inputQueue)
+                inputQueue = null
+            }
             wl_display_disconnect(d)
             free(text)
             free(pollFd)
@@ -1024,6 +1103,136 @@ fun wlDispatch(
     let w = currentWayland.get() ?? return 0
     let p = proxy ?? return 0
     w.event(p, opcode, args ?? return 0)
+    return 0
+}
+
+// An event of the pointer: where it is, or how far a wheel moves the content
+// down (`y`), in dp.
+internal value Pointed(opcode: Int, serial: u32 = 0, x: f32 = 0, y: f32 = 0, button: Int = 0, down: Bool = false)
+
+internal fun pointed(opcode: u32, args: Ptr<u8>): Pointed = match Int(opcode) {
+    // Where it enters is a move too.
+    0    -> Pointed(2, x = argFixed(args, 2), y = argFixed(args, 3))
+    2    -> Pointed(2, x = argFixed(args, 1), y = argFixed(args, 2))
+    3    -> Pointed(3, serial = argU32(args, 0), button = Int(argU32(args, 2)), down = argU32(args, 3) == 1)
+    // A vertical scroll, in surface pixels: 10 per wheel step.
+    4    -> if argU32(args, 1) == 0 then Pointed(4, y = argFixed(args, 2) * f32(4.8)) else Pointed(-1)
+    else -> Pointed(-1)
+}
+
+// What a person did, as libwayland told it: an event of the pointer, or of
+// the keyboard or the text input with a copy of its arguments at `args`.
+internal value Noted(from: WlKind, opcode: u32, e: Pointed = Pointed(-1), args: Int = 0) {
+    // Whether it may change where a scroll that follows it goes.
+    internal get acts: Bool = match from {
+        WlKind.Pointer  -> e.opcode == 3
+        WlKind.Keyboard -> opcode == 3
+        else            -> true
+    }
+}
+
+// The person's events between libwayland and the windows, by the address of
+// the window's queue, in the order they came, and where each pointer was
+// after the last its window took.
+internal shared class InputNotes {
+    var kinds: Map<Int, WlKind> = [:]
+    var all: Map<Int, List<Noted>> = [:]
+    var places: Map<Int, (f32, f32)> = [:]
+
+    internal fun comesFrom(proxy: Int, kind: WlKind) {
+        kinds[proxy] = kind
+    }
+
+    internal fun kindOf(proxy: Int): WlKind = kinds[proxy] ?? WlKind.Other
+
+    internal fun add(queue: Int, n: Noted) {
+        var list = all[queue] ?? []
+        list.add(n)
+        all[queue] = list
+    }
+
+    // The next event for the window.
+    internal fun take(queue: Int): Noted? {
+        var list = all[queue] ?? []
+        if list.isEmpty {
+            return null
+        }
+        let n = list.removeAt(0)
+        all[queue] = list
+        if n.e.opcode == 2 {
+            places[queue] = (n.e.x, n.e.y)
+        }
+        return n
+    }
+
+    // The scrolls before the first button or key, each where the pointer
+    // was; the other events stay for the window, in their order.
+    internal fun scrolls(queue: Int): List<(f32, f32, f32)> {
+        let list = all[queue] ?? []
+        var at = places[queue] ?? (f32(-1), f32(-1))
+        var out: List<(f32, f32, f32)> = []
+        var left: List<Noted> = []
+        var acted = false
+        for n in list {
+            acted = acted or n.acts
+            if n.e.opcode == 2 {
+                at = (n.e.x, n.e.y)
+            }
+            if n.e.opcode == 4 and not acted {
+                out.add((at.0, at.1, n.e.y))
+            } else {
+                left.add(n)
+            }
+        }
+        all[queue] = left
+        return out
+    }
+
+    // What is left when a window closes: another may get a queue at the same
+    // address.
+    internal fun forget(queue: Int): List<Noted> {
+        places.remove(queue)
+        return all.remove(queue) ?? []
+    }
+}
+
+internal lazy let NOTES: InputNotes = InputNotes()
+
+// How much of an event's arguments is kept: no event of a keyboard or a text
+// input has more than five.
+const ARGS_KEPT: Int = 40
+
+// The dispatcher of what a person does: it only notes what came, for the
+// queue `impl`.
+fun inputDispatch(
+    impl: Ptr<u8>?,
+    proxy: Ptr<u8>?,
+    opcode: u32,
+    message: Ptr<u8>?,
+    args: Ptr<u8>?,
+): c.Int {
+    let p = proxy ?? return 0
+    let a = args ?? return 0
+    let queue = impl?.address ?? 0
+    let kind = NOTES.kindOf(p.address)
+    if kind == WlKind.Pointer {
+        let e = pointed(opcode, a)
+        if e.opcode >= 0 {
+            NOTES.add(queue, Noted(kind, opcode, e))
+        }
+        return 0
+    }
+    let kept = unsafe { calloc(1, u64(ARGS_KEPT)) } ?? fail("out of memory")
+    unsafe {
+        for i in 0..<(ARGS_KEPT / 8) {
+            kept.offset(i * 8).cast<Int>().write(a.offset(i * 8).cast<Int>().read())
+        }
+        // A text goes with its event.
+        if kind == WlKind.TextInput and (opcode == 2 or opcode == 3) {
+            kept.cast<Ptr<u8>?>().write(strdup(argString(a, 0).toC()))
+        }
+    }
+    NOTES.add(queue, Noted(kind, opcode, args = kept.address))
     return 0
 }
 

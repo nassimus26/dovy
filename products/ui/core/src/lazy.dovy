@@ -408,6 +408,8 @@ extend Window {
 
     /// Scrolls a lazy container or a `Scroll` by `delta` dp.
     internal fun scrollElementBy(e: Element, delta: f32) {
+        // A scroll after the focus moved is where the person wants to be.
+        focusToShow = false
         let k = arena.kind(e)
         if k == K_LAZY {
             let p = lazies.get(arena.props(e))

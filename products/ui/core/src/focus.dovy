@@ -295,6 +295,11 @@ extend Window {
             if arena.kind(c) == K_GROUP or isSingleStop(c) {
                 remembered[c] = arena.identity(e)
             }
+            if keyboard and (arena.kind(c) == K_SCROLL or arena.kind(c) == K_LAZY) {
+                // Shown once it is laid out (`keepFocusInView`).
+                focusToShow = true
+                needsLayout = true
+            }
             c = arena.parent(c)
         }
         self.noteLazyFocus(e, keyboard)
@@ -312,6 +317,83 @@ extend Window {
         }
         let i = min(lastStopIndex, stops.count - 1)
         focusElement(stops[max(0, i)], keyboardModality)
+    }
+
+    // Scrolls to the focused component when a key moved the focus to it, when
+    // it was typed in, or when the on-screen keyboard came up over it (30.9): each container
+    // around it by the least that shows it. What the person scrolled away
+    // from stays where they put it until then.
+    internal fun keepFocusInView() {
+        let d = deviceState.peek()
+        let left = height - d.takenBelow
+        let covered = d.keyboard > 0 and left < heightLeft
+        heightLeft = left
+        let moved = focusToShow
+        focusToShow = false
+        if focusedEl == 0 or not (covered or moved) {
+            return
+        }
+        let margin = themeState.peek().spacing.v
+        var at = boundsOf(focusedEl)
+        var c: Element = arena.parent(focusedEl)
+        while c != 0 {
+            let k = arena.kind(c)
+            if k == K_SCROLL or k == K_LAZY {
+                let by = self.revealStep(c, at, left, margin)
+                if by != 0 {
+                    scrollElementBy(c, by)
+                    at = if self.scrollsDown(c) {
+                        Rect(at.x, at.y - by, at.w, at.h)
+                    } else {
+                        Rect(at.x - by, at.y, at.w, at.h)
+                    }
+                }
+            }
+            c = arena.parent(c)
+        }
+    }
+
+    // The focused field was typed in: one scrolled out of sight comes back.
+    // A field longer than what is seen stays where it is while any of it
+    // shows, or each key would bring back its first line.
+    internal fun showEdited() {
+        let d = deviceState.peek()
+        var c: Element = if focusedEl == 0 then 0 else arena.parent(focusedEl)
+        while c != 0 and arena.kind(c) != K_SCROLL and arena.kind(c) != K_LAZY {
+            c = arena.parent(c)
+        }
+        if c == 0 {
+            return
+        }
+        let (at, box) = (boundsOf(focusedEl), boundsOf(c))
+        let bottom = min(box.y + box.h, height - d.takenBelow)
+        let seen = min(at.y + at.h, bottom) - max(at.y, box.y)
+        if at.h > bottom - box.y and seen > 0 {
+            return
+        }
+        focusToShow = true
+        needsLayout = true
+    }
+
+    // How far the container `c` scrolls to show `at` with `margin` around
+    // it, no further than its ends; one longer than what is seen shows its
+    // start. `bottom` is where the keyboard begins.
+    internal fun revealStep(c: Element, at: Rect, bottom: f32, margin: f32): f32 {
+        let box = boundsOf(c)
+        let down = self.scrollsDown(c)
+        let (from, to) = if down then (box.y, min(box.y + box.h, bottom)) else (box.x, box.x + box.w)
+        let (a, b) = if down then (at.y, at.y + at.h) else (at.x, at.x + at.w)
+        let (past, all, seen) = self.scrollSpan(c)
+        let by = if a - margin < from or b - a + margin * 2 > to - from {
+            if a <= from and b >= to then f32(0) else a - margin - from
+        } else if b + margin > to {
+            b + margin - to
+        } else {
+            f32(0)
+        }
+        // A lazy container's length is an estimate: it keeps to its ends
+        // itself.
+        return if arena.kind(c) == K_LAZY then by else clamp(by, -past, max(f32(0), all - seen - past))
     }
 
     // The focus phase of a frame: keep focus on its identity, repair it,

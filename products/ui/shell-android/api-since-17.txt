@@ -28,3 +28,5 @@ android/view/Window#setDecorFitsSystemWindows:(Z)V                              
 android/view/WindowManager$LayoutParams#layoutInDisplayCutoutMode:I                  28
 android/view/DisplayCutout                                                           28
 android/graphics/Insets                                                              29
+android/view/accessibility/AccessibilityNodeInfo$AccessibilityAction                 21
+android/view/accessibility/AccessibilityNodeInfo#removeAction:(Landroid/view/accessibility/AccessibilityNodeInfo$AccessibilityAction;)Z 21

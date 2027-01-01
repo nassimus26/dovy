@@ -201,3 +201,111 @@ test "equal focus numbers in one group are reported" {
     screen.tabOrder()
     assert(screen.problems().contains("two members of a focus group have the focus order 1"))
 }
+
+@View
+fun LongFormField(label: String) {
+    let text = state("")
+    TextField(text, label = label)
+}
+
+@View
+fun LongForm() {
+    Scroll(modifier = Modifier.id("form")) {
+        Column(gap = 20.dp) {
+            for i in 0..<20 {
+                key(i) {
+                    LongFormField("Field $i")
+                }
+            }
+        }
+    }
+}
+
+// Whether the element is whole between `from` and `to`.
+fun wholeIn(f: Query, from: f32, to: f32): Bool {
+    let b = boxOf(f)
+    return b.y >= from and b.y + b.h <= to
+}
+
+test "the keyboard never covers the focused field of a form that scrolls (30.9)" {
+    let screen = render(width = 400, height = 800) { LongForm() }
+    for n in [0, 3, 9, 12] {
+        screen.setDevice(Device(width = 400, height = 800))
+        let f = screen.find(byLabel("Field $n"))
+        f.focus()
+        screen.idle()
+        let before = boxOf(f).y
+        screen.setDevice(Device(width = 400, height = 800, safeArea = Insets(bottom = 34), keyboard = 500))
+        assert(wholeIn(f, 0, 300))
+        // One the keyboard does not reach stays where it is.
+        assert(before + boxOf(f).h + 8 > 300 or boxOf(f).y == before)
+    }
+}
+
+test "a form scrolled by hand stays where it is while the keyboard is up" {
+    let screen = render(width = 400, height = 800) { LongForm() }
+    let f = screen.find(byLabel("Field 9"))
+    f.focus()
+    screen.setDevice(Device(width = 400, height = 800, keyboard = 500))
+    assert(wholeIn(f, 0, 300))
+    screen.find(byId("form")).first()?.scrollBy(400)
+    screen.idle()
+    assert(not wholeIn(f, 0, 300))
+    // A taller keyboard covers more: the field comes back.
+    screen.setDevice(Device(width = 400, height = 800, keyboard = 520))
+    assert(wholeIn(f, 0, 280))
+}
+
+test "Tab scrolls to the field it reaches, and back (30.9)" {
+    let screen = render(width = 400, height = 300) { LongForm() }
+    for n in 0..<20 {
+        screen.press(Key.Tab)
+        assert(wholeIn(screen.find(byLabel("Field $n")), 0, 300))
+    }
+    for n in 1..<20 {
+        screen.pressShiftTab()
+        assert(wholeIn(screen.find(byLabel("Field ${19 - n}")), 0, 300))
+    }
+}
+
+test "typing in a field scrolled out of sight brings it back" {
+    let screen = render(width = 400, height = 800) { LongForm() }
+    let f = screen.find(byLabel("Field 9"))
+    f.focus()
+    screen.setDevice(Device(width = 400, height = 800, keyboard = 500))
+    for how in 0..<3 {
+        screen.find(byId("form")).first()?.scrollBy(400)
+        screen.idle()
+        assert(not wholeIn(f, 0, 300))
+        screen.dispatch(
+            if how == 0 then InputEvent.TextInput("a") else if how == 1 then InputEvent.Compose("b") else InputEvent.TextInput("b"),
+        )
+        screen.idle()
+        assert(wholeIn(f, 0, 300))
+    }
+}
+
+@View
+fun LongNote(text: State<String>) {
+    Scroll(modifier = Modifier.id("form")) {
+        Column {
+            TextArea(text, label = "Note", modifier = Modifier.height(900.dp))
+            Text("after", modifier = Modifier.height(900.dp))
+        }
+    }
+}
+
+test "a field longer than the window stays where it is while it is typed in" {
+    let text = kept("")
+    let screen = render(width = 400, height = 400) { LongNote(text) }
+    let f = screen.find(byLabel("Note"))
+    f.focus()
+    screen.idle()
+    screen.find(byId("form")).first()?.scrollBy(300)
+    screen.idle()
+    let before = boxOf(f).y
+    assert(before < 0)
+    screen.dispatch(InputEvent.TextInput("a"))
+    screen.idle()
+    assert(text.peek() == "a" and boxOf(f).y == before)
+}

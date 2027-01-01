@@ -62,8 +62,13 @@ test "the content keeps clear of the safe area and the keyboard" {
     }
     screen.setDevice(Device(400, 800, safeArea = Insets(top = 44, bottom = 34), keyboard = 300))
     assert(boxOf(screen.get("top")).y == f32(44))
+    // The keyboard's height is from the window's edge, as iOS and Android
+    // give it: the home indicator's 34 dp are under it, not above it.
     let bottom = boxOf(screen.get("bottom"))
-    assert(bottom.y + bottom.h == f32(800 - 34 - 300))
+    assert(bottom.y + bottom.h == f32(800 - 300))
+    screen.setDevice(Device(400, 800, safeArea = Insets(top = 44, bottom = 34)))
+    let down = boxOf(screen.get("bottom"))
+    assert(down.y + down.h == f32(800 - 34))
 }
 
 @View

@@ -1,0 +1,205 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Scrolling with a finger (30.6) on the phones' shells: the content
+// follows the finger, glides on when it is lifted in motion and slows down
+// as the systems' own lists do, and stops under the next touch, which then
+// clicks nothing. The container is the nearest one that scrolls the way the
+// finger went; at its end, the one around it goes on.
+
+// A finger that scrolls: the innermost container, and how far the finger
+// has gone along its axis, now and at each of the last frames.
+internal class FingerScroll(
+    internal let element: Element,
+    internal let gen: u32,
+    internal let down: Bool,
+    internal var at: f32,
+) {
+    // What moved last: a fling goes on with it.
+    internal var moved: Element = 0
+    internal var seen: List<(ClockTime, f32)> = []
+}
+
+// A fling after the finger left: its speed then, in dp a second, and how
+// far it has gone.
+internal class Fling(internal let glide: Glide, internal let speed: f32, internal let since: ClockTime) {
+    internal var gone: f32 = 0
+}
+
+// The speeds between which a lifted finger leaves a fling, in dp a second.
+const FLING_FROM: f32 = 50
+const FLING_MOST: f32 = 8000
+
+// The part of the finger's way that tells its speed, and how long it may
+// have rested before it was lifted.
+const FLING_LOOKS: Int = 100000000
+const FLING_RESTS: Int = 50000000
+
+extend Window {
+    internal fun canScroll(e: Element, down: Bool): Bool {
+        let k = arena.kind(e)
+        if k == K_FIELD {
+            return down and fields.get(arena.props(e)).multiline and self.longerThanSeen(e)
+        }
+        return (k == K_LAZY or k == K_SCROLL) and self.scrollsDown(e) == down and self.longerThanSeen(e)
+    }
+
+    internal fun longerThanSeen(e: Element): Bool {
+        let (_, all, seen) = self.scrollSpan(e)
+        return all - seen > 0.5
+    }
+
+    // Whether `e` can still go `by` further.
+    internal fun hasRoom(e: Element, by: f32): Bool {
+        let (past, all, seen) = self.scrollSpan(e)
+        return if by < 0 then past > 0.5 else all - seen - past > 0.5
+    }
+
+    // Scrolls `e`, or the first around it that has room left: the one that
+    // moved, or 0.
+    internal fun scrollFrom(e: Element, down: Bool, by: f32): Element {
+        var c = e
+        while c != 0 {
+            if self.canScroll(c, down) and self.hasRoom(c, by) {
+                if arena.kind(c) == K_FIELD {
+                    let _ = self.wheelField(c, by)
+                } else {
+                    scrollElementBy(c, by)
+                    buildNow()
+                    needsPaint()
+                }
+                return c
+            }
+            c = arena.parent(c)
+        }
+        return 0
+    }
+
+    // A pan that begins: taken to scroll, unless what is under the finger
+    // follows it itself.
+    internal fun fingerScrolls(p: Pan, taker: Element): Bool {
+        if barHeld != 0 or dragging != null or pointerCapture != 0 {
+            return false
+        }
+        let down = p.dy.abs() >= p.dx.abs()
+        if pressed != 0 and self.isSlider(pressed) and not down {
+            return false
+        }
+        var c = self.hitAt(root, p.x, p.y)
+        while c != 0 and c != taker and not self.canScroll(c, down) {
+            c = arena.parent(c)
+        }
+        if c == 0 or c == taker {
+            return false
+        }
+        let f = FingerScroll(c, arena.gen(c), down, if down then p.dy else p.dx)
+        f.seen.add((clock, f.at))
+        finger = f
+        // The press was the scroll's: its release clicks nothing, and a
+        // field it landed on does not open the keyboard.
+        if pressed != 0 and arena.kind(pressed) == K_FIELD and focusedEl == pressed and focusedIdentity != focusBefore {
+            let back: Element = if focusBefore == 0 then 0 else byIdentity(focusBefore)
+            focusedEl = 0
+            focusedIdentity = 0
+            if back != 0 {
+                focusElement(back, false)
+            }
+        }
+        pressed = 0
+        hovered = 0
+        dragPress = 0
+        needsPaint()
+        return true
+    }
+
+    // The finger moved on, or was lifted.
+    internal fun fingerMoved(f: FingerScroll, p: Pan) {
+        if arena.gen(f.element) != f.gen {
+            finger = null
+            return
+        }
+        let at = if f.down then p.dy else p.dx
+        if at != f.at {
+            let by = f.at - at
+            f.at = at
+            let c = self.scrollFrom(f.element, f.down, by)
+            if c != 0 {
+                f.moved = c
+            }
+            // Several moves between two frames count as one.
+            if not f.seen.isEmpty and f.seen[f.seen.count - 1].0 == clock {
+                f.seen[f.seen.count - 1] = (clock, at)
+            } else {
+                f.seen.add((clock, at))
+            }
+            f.seen = f.seen.filter { clock - it.0 <= FLING_LOOKS }
+        }
+        if p.phase == GesturePhase.Ended {
+            self.letGo(f)
+        }
+        if p.phase == GesturePhase.Ended or p.phase == GesturePhase.Cancelled {
+            finger = null
+        }
+    }
+
+    // The finger left: the content goes on at its speed.
+    internal fun letGo(f: FingerScroll) {
+        let n = f.seen.count
+        if n < 2 or f.moved == 0 or arena.kind(f.moved) == K_FIELD {
+            return
+        }
+        let (t0, a) = f.seen[0]
+        let (t1, b) = f.seen[n - 1]
+        if clock - t1 > FLING_RESTS or t1 <= t0 {
+            return
+        }
+        let speed = clamp((a - b) / (f32(t1 - t0) / 1000000000), -FLING_MOST, FLING_MOST)
+        if speed.abs() < FLING_FROM {
+            return
+        }
+        let g = Glide(f.moved, arena.gen(f.moved))
+        g.speed = speed
+        gliding = g
+        fling = Fling(g, speed, clock)
+    }
+
+    // A frame of the fling under way.
+    internal fun flingOn() {
+        let f = fling ?? return
+        let g = f.glide
+        let held = gliding
+        if held == null or held !== g or not self.rolls(g) {
+            fling = null
+            return
+        }
+        let left = f32((0.0 - f64(clock - f.since) / 1000000000.0 / GLIDE_SLOWS).exp())
+        let to = f.speed * f32(GLIDE_SLOWS) * (1 - left)
+        var by = to - f.gone
+        f.gone = to
+        g.speed = f.speed * left
+        // What the drawing fiber moved already while the program was busy.
+        if g.owed * by > 0 {
+            let paid = if by > 0 then min(by, g.owed) else max(by, g.owed)
+            g.owed -= paid
+            by -= paid
+        }
+        if by != 0 {
+            g.went += by
+            if not self.hasRoom(g.element, by) {
+                self.stopFling()
+                return
+            }
+            scrollElementBy(g.element, by)
+            buildNow()
+            needsPaint()
+        }
+        if g.speed.abs() < GLIDE_STOPS {
+            self.stopFling()
+        }
+    }
+
+    internal fun stopFling() {
+        fling = null
+        gliding = null
+    }
+}

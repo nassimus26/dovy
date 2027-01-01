@@ -45,6 +45,15 @@ pub class Driver(internal var display: Ptr<Unit>?) {
         }
     }
 
+    /// Turns the wheel by one step down, where the pointer is.
+    pub fun wheelDown() {
+        unsafe {
+            XTestFakeButtonEvent(display, 5, 1, 0)
+            XTestFakeButtonEvent(display, 5, 0, 0)
+            XSync(display, 0)
+        }
+    }
+
     /// Presses and releases the third button, the secondary click, at
     /// (x, y) of the screen.
     pub fun rightClick(x: Int, y: Int) {

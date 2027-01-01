@@ -232,3 +232,68 @@ test "a frame that fails while the program is busy is tried again, three times a
     tries.drew("no memory")
     assert(tries.over)
 }
+
+test "a scroll that comes while the program is busy moves the list, and the window finds it there" {
+    let screen = render { Posts(1000) }
+    let w = screen.window
+    let f = w.hold(w.displayList(), scrolls = true) ?? fail("nothing to scroll")
+    assert(not f.goesOn and f.rolls.count == 1)
+    let stage = Stage()
+    stage.hold(f, 0, 0, 1)
+    // Nothing to draw until one comes.
+    assert(stage.takeTurn(50000000, 10) == null)
+    stage.push(100, 200, 30, false, 1)
+    stage.push(100, 200, 25, true, 2)
+    let turn = stage.takeTurn(60000000, 10) ?? fail("no turn")
+    var pictures: Map<Int, Image> = [:]
+    let there = Image(Int(w.width), Int(w.height))
+    there.draw(turn.frame.after(turn.elapsed, 1, &pictures))
+    stage.drew(turn, true)
+    // The same frame is not drawn twice.
+    assert(stage.takeTurn(70000000, 10) == null)
+    assert(stage.rejoin() == 0 and stage.lastFar == 55)
+    assert(stage.events().map({ it.event }) == [1, 2] and stage.events().isEmpty)
+    w.send(InputEvent.Wheel(100, 200, 55))
+    assert(there.rgba() == w.rasterize(1).rgba())
+    stage.close()
+}
+
+test "a fling taken in hand while the program is busy goes on from where it was, and not before the start" {
+    let screen = render { Posts(1000) }
+    fling(screen.window)
+    let w = screen.window
+    let f = w.hold(w.displayList(), scrolls = true) ?? fail("nothing is held")
+    let stage = Stage()
+    stage.hold(f, 0, 0, 1)
+    let turn = stage.takeTurn(100000000, 10) ?? fail("no turn")
+    stage.drew(turn, true)
+    let far = f.shift(100000000, 1)
+    // The momentum's own events change nothing: it goes on already.
+    stage.push(100, 200, 20, true, 1)
+    stage.push(100, 200, 10, false, 2)
+    let next = stage.takeTurn(200000000, 10) ?? fail("no turn")
+    assert(next.frame.shift(next.elapsed, 1) == far + 10)
+    stage.drew(next, true)
+    stage.push(100, 200, -100000, false, 3)
+    let start = stage.takeTurn(300000000, 10) ?? fail("no turn")
+    assert(start.frame.shift(start.elapsed, 1) == 0 - (f.glide?.before ?? 0))
+    stage.drew(start, true)
+    assert(stage.rejoin() == far)
+}
+
+test "the scrolls are asked for only when the program is late, and where a wheel scrolls" {
+    let w = render { Posts(1000) }.window
+    let f = w.hold(w.displayList(), scrolls = true) ?? fail("nothing is held")
+    let stage = Stage()
+    stage.reader(true)
+    stage.hold(f, 0, 0, 1)
+    assert(stage.takeTurn(5, 10) == null and not stage.asks)
+    assert(stage.takeTurn(20000000, 10) == null and stage.asks)
+    stage.answered()
+    // Outside the list, a wheel moves nothing.
+    stage.push(-5, -5, 30, false, 1)
+    assert(stage.takeTurn(21000000, 10) == null)
+    assert(stage.rejoin() == 0 and stage.events().map({ it.event }) == [1])
+    let form = render { TextArea(state("a\nb"), label = "Notes") }.window
+    assert(form.hold(form.displayList(), scrolls = true) == null)
+}

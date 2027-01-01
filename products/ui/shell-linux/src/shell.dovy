@@ -7,7 +7,7 @@
 // is drawn by the reference rasterizer, or by the Vulkan renderer when the
 // build and the run ask for it (gpu.dovy), and put on the screen.
 
-import ui.{Window, ImageSide, PointerShape, InputEvent, Key, KeyMods, AmbientRoot, FrameWork, Device, PointerKind, FramePacer, pixelSide}
+import ui.{Window, ImageSide, PointerShape, InputEvent, Key, KeyMods, AmbientRoot, FrameWork, Device, PointerKind, FramePacer, pixelSide, takeThread, giveThread}
 import os
 import time.{Instant}
 
@@ -184,6 +184,14 @@ pub class AppWindow(internal var ui: Window) {
         unsafe {
             if way != null {
                 wl_display_flush(way.display)
+                // Events of the pointer read with others are not on the
+                // socket.
+                if way.inputQueue != null {
+                    if Int(wl_display_prepare_read_queue(way.display, way.inputQueue)) != 0 {
+                        return
+                    }
+                    wl_display_cancel_read(way.display)
+                }
                 fds.add(Int(wl_display_get_fd(way.display)))
                 // A drop or a paste in a pipe: look again soon.
                 if way.reading != null or not way.writing.isEmpty {
@@ -296,24 +304,25 @@ pub class AppWindow(internal var ui: Window) {
     /// Runs until the window is closed: input looked at every few
     /// milliseconds, frames on the display's grid (`pacer`).
     pub fun run() {
+        let own = takeThread()
         while self.pump() {
             self.waitForInput(pacer.idleWait(ui, Instant.now()))
         }
+        giveThread(own)
         self.close()
     }
 
     /// Runs as `run` does for `d`, then returns whether the window is
     /// still open; for tests and programs with their own loop.
     pub fun runFor(d: Duration): Bool {
+        let own = takeThread()
         let end = Instant.now() + d
-        while Instant.now() < end {
-            if not self.pump() {
-                return false
-            }
+        while Instant.now() < end and self.pump() {
             let left = end - Instant.now()
             let wait = pacer.idleWait(ui, Instant.now())
             self.waitForInput(if left < wait then left else wait)
         }
+        giveThread(own)
         return open
     }
 
@@ -365,6 +374,7 @@ pub class AppWindow(internal var ui: Window) {
                     // A secondary click asks for the context menu there (30.9).
                     ui.send(InputEvent.ContextMenu(x, y))
                 } else if button == 4 or button == 5 {
+                    gpu?.busy?.expect()
                     ui.send(InputEvent.Wheel(x, y, if button == 4 then -48 else 48))
                 }
             }

@@ -12,6 +12,7 @@ import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.ExtractedText;
 import android.view.inputmethod.ExtractedTextRequest;
+import android.view.inputmethod.TextAttribute;
 
 /**
  * The input method's connection to the focused Dovy-UI field. Each edit goes
@@ -137,6 +138,19 @@ final class DovyInputConnection extends BaseInputConnection {
     @Override
     public boolean setComposingRegion(int start, int end) {
         return edit(DovyNative.REGION, start, end, "");
+    }
+
+    /**
+     * Since Android 14: a suggestion chosen in the keyboard's strip, or a
+     * word corrected after it was written, takes the place of a range. The
+     * framework's own version would edit a text of its own, not the field's.
+     */
+    @Override
+    public boolean replaceText(int start, int end, CharSequence text, int newCursorPosition, TextAttribute attribute) {
+        int length = state(new int[4]).length();
+        int a = Math.max(0, Math.min(Math.min(start, end), length));
+        int b = Math.max(0, Math.min(Math.max(start, end), length));
+        return finishComposingText() && setSelection(a, b) && commitText(text, newCursorPosition);
     }
 
     @Override

@@ -1,0 +1,348 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Scrolling while the program is busy, in the two ways it can be: its tasks
+// keep every processor at work while the window's own fiber is free, and the
+// window's fiber itself is held by a handler or a build. The scroll events
+// come through the application's own queue, as the system's do.
+
+import ui.*
+import uimetal.{Id}
+import uishellmac
+import uishellmac.{AppWindow}
+import os
+import time.{Instant}
+
+internal type ScrollEvent = @Convention(C) (Id, u32, u32, i32, i32, i32) -> Id
+internal type EventPlace = @Convention(C) (Id, f64, f64) -> Unit
+internal type EventField = @Convention(C) (Id, u32, i64) -> Unit
+
+extend Mac {
+    // A trackpad's scroll by `dy` dp down the content, over the window
+    // `win`, the fingers on it (`phase`) or gone (`momentum`), in the queue.
+    internal fun postScroll(win: Id, dy: Int, phase: Int, momentum: Int = 0) {
+        rt.pool {
+            let frame = unsafe { rt.quad(win, rt.sel("frame")) }
+            unsafe {
+                let make = loaded("CGEventCreateScrollWheelEvent2").cast<ScrollEvent>().read()
+                let put = loaded("CGEventSetWindowLocation").cast<EventPlace>().read()
+                let ev = make(null, 0, 1, i32(0 - dy), 0, 0)
+                let set = loaded("CGEventSetIntegerValueField").cast<EventField>().read()
+                let n = i64(rt.getU(win, "windowNumber"))
+                // The window, then the scroll's own fields: continuous, and
+                // the phases of the fingers and of the momentum.
+                for (field, v) in [(51, n), (91, n), (92, n), (88, 1), (99, i64(phase)), (123, i64(momentum))] {
+                    set(ev, u32(field), v)
+                }
+                // In the window's own coordinates, y going down: an event the
+                // system sends has it from the window server.
+                put(ev, frame.w / 2, frame.h / 2)
+                let made = rt.send1(rt.cls("NSEvent"), "eventWithCGEvent:", ev)
+                let _ = rt.ouu(self.app(), rt.sel("postEvent:atStart:"), u64(addressOf(made)), 0)
+            }
+        }
+    }
+}
+
+// Whether the tasks go on.
+internal shared class Going() {
+    var on: Bool = true
+    var turns: Int = 0
+
+    internal fun stop() {
+        on = false
+    }
+
+    internal fun goes(): Bool = on
+
+    internal fun turned() {
+        turns += 1
+    }
+}
+
+// Numbers, for as long as `g` goes on: a task that never waits.
+internal fun grind(g: Going) {
+    var x = 1
+    while g.goes() {
+        for i in 0..<400000 {
+            x = (x * 31 + i) % 1000003
+        }
+        g.turned()
+    }
+}
+
+// What a window did while it was scrolled: its frames, and the milliseconds
+// between two of them.
+internal class Seen {
+    internal var gaps: List<f64> = []
+    internal var frames: Int = 0
+
+    internal fun line(name: String): String {
+        let xs = gaps.sorted()
+        let at = { k: f64 -> if xs.isEmpty then 0.0 else xs[min(Int((f64(xs.count) * k).floor()), xs.count - 1)] }
+        return "  $name: $frames frames, between two of them ${at(0.5).round()} ms in the middle, ${at(0.95).round()} ms at 95 %, ${at(1).round()} ms at most"
+    }
+}
+
+// Scrolls `app` by one event every 8 ms for `long`, the window's fiber free.
+internal fun scrollFor(b: Bench, app: AppWindow, long: Duration): Seen {
+    let win = idFrom(app.nativeWindow)
+    let seen = Seen()
+    let began = Instant.now()
+    var sent = 0
+    var last = began
+    var shown = app.presented
+    b.m.postScroll(win, 1, 1)
+    while Instant.now() - began < long {
+        let due = Int((Instant.now() - began).nanos / 8000000)
+        while sent < due {
+            b.m.postScroll(win, 4, 2)
+            sent += 1
+        }
+        app.runFor(2ms)
+        if app.presented != shown {
+            shown = app.presented
+            let now = Instant.now()
+            seen.gaps.add(f64((now - last).nanos) / 1000000)
+            seen.frames += 1
+            last = now
+        }
+    }
+    b.m.postScroll(win, 0, 4)
+    app.runFor(50ms)
+    return seen
+}
+
+@View
+internal fun Posts(work: () -> Unit) {
+    Column(modifier = Modifier.fill()) {
+        Button("Work") { work() }
+        LazyColumn((0..<5000).toList(), key = { it }, modifier = Modifier.fill()) { i -> Text("post $i") }
+    }
+}
+
+// Where the first row built from number `from` on is, and its number.
+internal fun firstOf(app: AppWindow, from: Int): (f32, Int) {
+    for n in from..<5000 {
+        let row = app.window.find(byText("post $n")).first()
+        if row != null {
+            return (row.bounds.y, n)
+        }
+    }
+    fail("no row")
+}
+
+// How far the list of `app` is scrolled, in dp, from the rows built.
+internal fun farOf(app: AppWindow): f32 {
+    let list = app.window.find(byRole(Role.List)).first() ?? fail("no list")
+    // The rows at two numbers near each other give the height of one.
+    let (at, n) = firstOf(app, 0)
+    let (next, m) = firstOf(app, n + 1)
+    return list.bounds.y + f32(n) * (next - at) / f32(m - n) - at
+}
+
+// The program's work in a handler, while the person scrolls: `long` on the
+// window's fiber, and one event every 8 ms in the queue.
+internal class Held(internal let m: Mac) {
+    internal var win: Id = null
+    internal var long: Duration = Duration(0)
+    internal var sent: Int = 0
+    // How many of the events come; the fingers then rest.
+    internal var most: Int = 1000000
+    internal fun work() {
+        let began = Instant.now()
+        var n = 0
+        while Instant.now() - began < long {
+            if (Instant.now() - began).nanos / 8000000 > n {
+                n += 1
+                if n <= most {
+                    m.postScroll(win, 4, 2)
+                    sent += 4
+                }
+            }
+        }
+    }
+}
+
+// Presses the button, which holds the window's fiber for `long`; `under` says
+// whether the scroll was under way before. What was shown meanwhile and after.
+internal fun holdFor(b: Bench, app: AppWindow, h: Held, long: Duration, under: Bool, most: Int = 1000000): Went {
+    let rt = b.m.rt
+    h.win = idFrom(app.nativeWindow)
+    h.long = long
+    h.most = most
+    h.sent = 0
+    app.runFor(400ms)
+    let start = farOf(app)
+    b.m.postScroll(h.win, 1, 1)
+    h.sent += 1
+    if under {
+        let began = Instant.now()
+        var n = 0
+        while n < 40 {
+            if (Instant.now() - began).nanos / 8000000 > n {
+                n += 1
+                b.m.postScroll(h.win, 4, 2)
+                h.sent += 4
+            }
+            app.runFor(1ms)
+        }
+    }
+    let button = (app.window.find(byLabel("Work")).first() ?? fail("no button")).bounds
+    let at = (f64(button.x + button.w / 2), f64(app.window.height - button.y - button.h / 2))
+    for kind in [u64(1), u64(2)] {
+        let ev = b.m.mouse(h.win, kind, at.0, at.1)
+        let _ = unsafe { rt.ouu(b.m.app(), rt.sel("postEvent:atStart:"), u64(addressOf(ev)), 0) }
+    }
+    let before = farOf(app)
+    let carried = app.carriedFrames
+    var shown: List<f32> = [before]
+    let began = Instant.now()
+    // How far from what was on the screen the window's first frame is.
+    var jump: f32 = 0
+    while Instant.now() - began < long + 900ms {
+        let frames = app.presented
+        let drawn = app.carriedFrames
+        let here = shown[shown.count - 1]
+        app.runFor(1ms)
+        if app.presented != frames {
+            shown.add(farOf(app))
+            let from = if app.carriedFrames > drawn then here + app.carriedFar else here
+            let off = shown[shown.count - 1] - from
+            if off.abs() > jump.abs() {
+                jump = off
+            }
+        }
+    }
+    b.m.postScroll(h.win, 0, 4)
+    app.runFor(50ms)
+    return Went(f32(h.sent), farOf(app) - start, app.carriedFrames - carried, jump)
+}
+
+// What came of a scroll over a held window: how far it was to go and went,
+// the frames shown meanwhile, and the largest step between what the screen
+// showed and the next frame.
+internal value Went(internal sent: f32, internal far: f32, internal frames: Int, internal jump: f32) {
+    internal fun line(): String = "sent $sent dp, went $far; $frames frames while held; the largest step on the screen $jump dp"
+}
+
+// What a window's handlers did, in order, and how deep they were in each
+// other.
+internal class Order {
+    internal var told: List<String> = []
+    internal var deep: Int = 0
+    internal var work: () -> Unit = {}
+
+    internal fun handle(name: String, body: () -> Unit) {
+        deep += 1
+        told.add("$name begins at depth $deep")
+        body()
+        told.add("$name ends")
+        deep -= 1
+    }
+}
+
+@View
+internal fun Ordered(o: Order) {
+    Column(modifier = Modifier.fill()) {
+        Button("Work") { o.handle("work") { o.work() } }
+        Button("Next") { o.handle("next") { o.work() } }
+        LazyColumn((0..<5000).toList(), key = { it }, modifier = Modifier.fill()) { i -> Text("post $i") }
+    }
+}
+
+// Two scrolls with a click between them, while a handler runs: nothing of
+// the program runs inside the handler, the click comes after the first
+// scroll and before the second, and each scroll moves the list once.
+internal fun checkOrder(b: Bench) {
+    let o = Order()
+    let app = uishellmac.openWindow("Dovy order check", width = 300, height = 400) { Ordered(o) }.ok() ?? fail("no window")
+    let win = idFrom(app.nativeWindow)
+    app.runFor(300ms)
+    let click = { label: String ->
+        let r = (app.window.find(byLabel(label)).first() ?? fail("no $label")).bounds
+        for kind in [u64(1), u64(2)] {
+            let ev = b.m.mouse(win, kind, f64(r.x + r.w / 2), f64(app.window.height - r.y - r.h / 2))
+            let _ = unsafe { b.m.rt.ouu(b.m.app(), b.m.rt.sel("postEvent:atStart:"), u64(addressOf(ev)), 0) }
+        }
+    }
+    b.r.check("scrolls and a click while a handler runs: no handler inside another, each in its turn, each scroll once") {
+        var nextAt: f32 = -1
+        o.work = {
+            b.m.postScroll(win, 30, 1)
+            b.m.postScroll(win, 10, 2)
+            click("Next")
+            b.m.postScroll(win, 7, 2)
+            let began = Instant.now()
+            o.work = { nextAt = farOf(app) }
+            while Instant.now() - began < 300ms {}
+        }
+        click("Work")
+        app.runFor(900ms)
+        let far = farOf(app)
+        b.r.that(o.told == ["work begins at depth 1", "work ends", "next begins at depth 1", "next ends"], "${o.told}")
+        b.r.that((nextAt - 40).abs() < 0.6, "the list was at $nextAt dp when the click came")
+        b.r.that((far - 47).abs() < 0.6, "the list went $far dp")
+        b.r.that(app.carriedFrames > 0 and (app.carriedFar - 40).abs() < 0.6, "shown at ${app.carriedFar} dp meanwhile, in ${app.carriedFrames} frames")
+    }
+    app.close()
+}
+
+internal fun checkScrolling(b: Bench) {
+    var held: State<Int>? = null
+    let app = uishellmac.openWindow("Dovy scrolling check", width = 300, height = 400) {
+        let busy = state(0)
+        held = held ?? busy
+        Feed(busy)
+    }.ok() ?? fail("no window")
+    let list = app.window.find(byRole(Role.List)).first() ?? fail("no list")
+    app.runFor(300ms)
+    b.r.check("a scroll event moves the list through the application's queue") {
+        let before = (app.window.find(byText("post 5")).first() ?? fail("no post 5")).bounds.y
+        b.m.postScroll(idFrom(app.nativeWindow), 20, 1)
+        app.runFor(100ms)
+        let after = (app.window.find(byText("post 5")).first() ?? fail("no post 5")).bounds.y
+        b.r.that((before - after - 20).abs() < 0.6, "it moved ${before - after} dp")
+    }
+    if os.env("DOVY_CHECK_FIGURES") != null {
+        let quiet = scrollFor(b, app, 3s)
+        print(quiet.line("nothing else runs (${app.renderer})"))
+        let n = os.cpuCount()
+        for many in [n, n * 4] {
+            let g = Going()
+            let tasks = TaskScope()
+            for _ in 0..<many {
+                tasks.spawn { grind(g) }
+            }
+            app.runFor(100ms)
+            let seen = scrollFor(b, app, 3s)
+            g.stop()
+            tasks.close()
+            print(seen.line("$many tasks on $n processors (${app.renderer})"))
+        }
+    }
+    app.close()
+    let h = Held(b.m)
+    let busy = uishellmac.openWindow("Dovy held check", width = 300, height = 400) {
+        Posts { h.work() }
+    }.ok() ?? fail("no window")
+    for under in [false, true] {
+        let name = if under then "goes on" else "begins"
+        b.r.check("a scroll $name while a handler runs: the list follows it, and is there when the handler ends") {
+            let w = holdFor(b, busy, h, 600ms, under)
+            b.r.that(w.frames >= 4, w.line())
+            b.r.that((w.far - w.sent).abs() < 1, w.line())
+            // An event or two may come after the last frame.
+            b.r.that(w.jump.abs() <= 60, w.line())
+        }
+    }
+    checkOrder(b)
+    if os.env("DOVY_CHECK_FIGURES") != null {
+        for long in [400ms, 2s] {
+            print("  held $long, the scroll begun then: ${holdFor(b, busy, h, long, false).line()}")
+            print("  held $long, the scroll under way: ${holdFor(b, busy, h, long, true).line()}")
+            print("  held $long, the fingers at rest since: ${holdFor(b, busy, h, long, true, most = 0).line()}")
+        }
+    }
+    busy.close()
+}

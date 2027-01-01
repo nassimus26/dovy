@@ -40,6 +40,11 @@ pub value Device(
     /// The smallest a tap target may be, in dp: 48 under touch, else 24.
     pub get minTarget: f32 = if touch then 48 else 24
 
+    /// How much of the window's bottom is not for content, in dp: the
+    /// on-screen keyboard, measured from the window's edge, or the safe area
+    /// it lies over, whichever is taller.
+    pub get takenBelow: f32 = max(safeArea.bottom, keyboard)
+
     /// The same facts with another size.
     pub fun sized(w: f32, h: f32): Device = Device(w, h, pointer, hover, safeArea, keyboard, textScale)
 }

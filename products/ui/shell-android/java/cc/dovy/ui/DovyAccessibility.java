@@ -24,7 +24,7 @@ import java.util.Map;
  */
 final class DovyAccessibility extends AccessibilityNodeProvider {
     static final int CLICKABLE = 1, CHECKABLE = 2, CHECKED = 4, ENABLED = 8, FOCUSABLE = 16, FOCUSED = 32,
-            EDITABLE = 64, HEADING = 128, ADJUSTABLE = 256, MULTILINE = 512;
+            EDITABLE = 64, HEADING = 128, ADJUSTABLE = 256, MULTILINE = 512, LONG_CLICKABLE = 1024;
 
     private final DovyView view;
     private final Map<Integer, String[]> nodes = new HashMap<>();
@@ -67,6 +67,13 @@ final class DovyAccessibility extends AccessibilityNodeProvider {
         if (id == View.NO_ID) {
             AccessibilityNodeInfo host = AccessibilityNodeInfo.obtain(view);
             view.onInitializeAccessibilityNodeInfo(host);
+            // The view takes the keys, its elements are what a person stops
+            // at: were it a stop itself, TalkBack would read every text in
+            // it as one and go past them afterwards.
+            host.setFocusable(false);
+            host.setFocused(false);
+            host.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_FOCUS);
+            host.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLEAR_FOCUS);
             for (int child : order) {
                 host.addChild(view, child);
             }
@@ -100,11 +107,14 @@ final class DovyAccessibility extends AccessibilityNodeProvider {
             n.setHeading((flags & HEADING) != 0);
         }
         if ((flags & EDITABLE) != 0) {
+            // The label as the hint: a description would be read in place
+            // of what is typed.
             n.setText(f[7]);
             if (android.os.Build.VERSION.SDK_INT >= 26) {
                 n.setHintText(f[8]);
+            } else {
+                n.setContentDescription(f[8]);
             }
-            n.setContentDescription(f[8]);
             n.addAction(AccessibilityNodeInfo.ACTION_SET_TEXT);
         } else {
             n.setContentDescription(f[8]);
@@ -117,6 +127,10 @@ final class DovyAccessibility extends AccessibilityNodeProvider {
         }
         if ((flags & CLICKABLE) != 0 || (flags & EDITABLE) != 0) {
             n.addAction(AccessibilityNodeInfo.ACTION_CLICK);
+        }
+        if ((flags & LONG_CLICKABLE) != 0) {
+            // TalkBack offers it aloud: only where it does something.
+            n.setLongClickable(true);
             n.addAction(AccessibilityNodeInfo.ACTION_LONG_CLICK);
         }
         if ((flags & FOCUSABLE) != 0) {

@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Scrolls read while the program is busy (30.3), on the window's own thread,
+// since its connection is one thread's at a time: a second fiber there takes
+// the wheel's events out of the queue when a handler yields after its time
+// slice.
+
+import ui.{Stage, readWhileBusy}
+
+// Whether the event `ev` of the queue is the wheel's, for the window whose
+// id `seen` starts with; the word after it is set at the first button or key,
+// and what follows one stays. Xlib calls it for each event, from the oldest,
+// and takes out the one it says yes to: the others keep their places.
+fun isWheel(d: Ptr<Unit>?, ev: Ptr<u8>?, seen: Ptr<u8>?): c.Int {
+    let e = ev ?? return 0
+    let s = seen ?? return 0
+    let kind = intAt(e, 0)
+    let pressed = kind == BUTTON_PRESS or kind == BUTTON_RELEASE
+    if pressed and (u32At(e, 84) == 4 or u32At(e, 84) == 5) {
+        return if intAt(s, 8) == 0 and u64At(e, 32) == u64At(s, 0) then 1 else 0
+    }
+    if pressed or kind == KEY_PRESS or kind == KEY_PRESS + 1 {
+        putInt(s, 8, 1)
+    }
+    return 0
+}
+
+internal fun readOn(st: Stage, thread: Int, display: Int, xid: u64) {
+    let d = unsafe { addressed(display)?.cast<Unit>() }
+    let ev = unsafe { calloc(1, 192) } ?? fail("out of memory")
+    let seen = unsafe { calloc(1, 16) } ?? fail("out of memory")
+    putU64(seen, 0, xid)
+    readWhileBusy(st, thread) {
+        for _ in 0..<256 {
+            putInt(seen, 8, 0)
+            if Int(unsafe { XCheckIfEvent(d, ev, isWheel, seen) }) == 0 {
+                break
+            }
+            if intAt(ev, 0) == BUTTON_PRESS {
+                let scale = st.density
+                st.push(f32(intAt(ev, 64)) / scale, f32(intAt(ev, 68)) / scale, if u32At(ev, 84) == 4 then -48 else 48)
+            }
+        }
+    }
+    unsafe {
+        free(seen)
+        free(ev)
+    }
+}
+
+// What is at `address`.
+internal fun addressed(address: Int): Ptr<u8>? = unsafe {
+    let slot = calloc(1, 8) ?? fail("out of memory")
+    slot.cast<Int>().write(address)
+    let p = slot.cast<Ptr<u8>?>().read()
+    free(slot)
+    p
+}
+
+// On Wayland: what the person does waits in `queue`, apart from the other events,
+// and is only noted as it is dispatched (`NOTES`).
+internal fun readWayland(st: Stage, thread: Int, display: Int, queue: Int) {
+    let d = addressed(display)
+    let q = addressed(queue)
+    let fds = unsafe { calloc(1, 8) } ?? fail("out of memory")
+    readWhileBusy(st, thread) {
+        unsafe {
+            if Int(wl_display_prepare_read_queue(d, q)) == 0 {
+                fds.cast<i32>().write(wl_display_get_fd(d))
+                fds.offset(4).cast<i16>().write(1)
+                fds.offset(6).cast<i16>().write(0)
+                if Int(poll(fds, 1, 0)) > 0 {
+                    wl_display_read_events(d)
+                } else {
+                    wl_display_cancel_read(d)
+                }
+            }
+            wl_display_dispatch_queue_pending(d, q)
+        }
+        for (x, y, dy) in NOTES.scrolls(queue) {
+            st.push(x, y, dy)
+        }
+    }
+    unsafe { free(fds) }
+}

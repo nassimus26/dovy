@@ -7,7 +7,7 @@
 // window's delegate.
 
 import ui.{InputEvent, KeyMods, GesturePhase, glide, stopGlide}
-import uimetal.{Id}
+import uimetal.{Id, Objc}
 
 internal fun addViewMethods(k: Native, view: Id) {
     k.add(view, "acceptsFirstResponder", impB(yes), "B@:")
@@ -40,51 +40,64 @@ internal fun mouseDown(me: Id, cmd: Id, ev: Id) {
     let (x, y) = w.at(ev)
     // Control and a click is the secondary click.
     if (w.rt.getU(ev, "modifierFlags") & FLAG_CONTROL) != 0 {
-        w.ui.send(InputEvent.ContextMenu(x, y))
+        w.soon { w.ui.send(InputEvent.ContextMenu(x, y)) }
         return
     }
     let _ = w.rt.send1(w.rt.send(me, "window"), "makeFirstResponder:", me)
-    w.ui.stopGlide()
-    w.pressing = ev
-    w.ui.send(InputEvent.PointerDown(x, y))
-    w.pressing = null
-    w.showPointer()
+    w.soon {
+        w.ui.stopGlide()
+        w.pressing = ev
+        w.ui.send(InputEvent.PointerDown(x, y))
+        w.pressing = null
+        w.showPointer()
+    }
 }
 
 internal fun mouseUp(me: Id, cmd: Id, ev: Id) {
     let w = windowOf(me) ?? return
     let (x, y) = w.at(ev)
-    w.ui.send(InputEvent.PointerUp(x, y))
-    w.showPointer()
+    w.soon {
+        w.ui.send(InputEvent.PointerUp(x, y))
+        w.showPointer()
+    }
 }
 
 internal fun mouseMoved(me: Id, cmd: Id, ev: Id) {
     let w = windowOf(me) ?? return
     let (x, y) = w.at(ev)
-    w.pressing = ev
-    w.ui.send(InputEvent.PointerMove(x, y))
-    w.pressing = null
-    w.showPointer()
+    w.soon {
+        w.pressing = ev
+        w.ui.send(InputEvent.PointerMove(x, y))
+        w.pressing = null
+        w.showPointer()
+    }
 }
 
 internal fun mouseExited(me: Id, cmd: Id, ev: Id) {
     let w = windowOf(me) ?? return
-    w.ui.send(InputEvent.PointerMove(-1, -1))
-    w.showPointer()
+    w.soon {
+        w.ui.send(InputEvent.PointerMove(-1, -1))
+        w.showPointer()
+    }
 }
 
 internal fun rightDown(me: Id, cmd: Id, ev: Id) {
     let w = windowOf(me) ?? return
     let (x, y) = w.at(ev)
-    w.ui.send(InputEvent.ContextMenu(x, y))
+    w.soon { w.ui.send(InputEvent.ContextMenu(x, y)) }
+}
+
+// How far a scroll's event moves the content down, in dp.
+internal fun scrollOf(rt: Objc, ev: Id): f64 {
+    let dy = unsafe { rt.getF(ev, rt.sel("scrollingDeltaY")) }
+    let precise = rt.getU(ev, "hasPreciseScrollingDeltas") & 0xff != 0
+    return if precise then -dy else -dy * 16
 }
 
 internal fun scrolled(me: Id, cmd: Id, ev: Id) {
     let w = windowOf(me) ?? return
     let (x, y) = w.at(ev)
-    let dy = unsafe { w.rt.getF(ev, w.rt.sel("scrollingDeltaY")) }
-    let precise = w.rt.getU(ev, "hasPreciseScrollingDeltas") & 0xff != 0
-    let step = if precise then -dy else -dy * 16
+    let step = scrollOf(w.rt, ev)
     // What follows a fling, after the fingers left the trackpad: ended (8)
     // or cancelled (16) on the last event.
     let momentum = w.rt.getU(ev, "momentumPhase")

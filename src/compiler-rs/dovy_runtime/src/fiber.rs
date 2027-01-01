@@ -652,6 +652,9 @@ struct Rest {
     /// The worker it moves to once it is off its carrier: set by
     /// `dovy_rt_dedicated_enter` and `_leave` (chapter 15.3).
     moving: *mut Worker,
+    /// The worker it goes on on once it has waited
+    /// ([`dovy_rt_own_thread_join`]).
+    joins: *mut Worker,
     /// The catch region it runs in: 0 outside every `runCaught`, else
     /// the number its innermost one got from `regions`.
     region: u64,
@@ -1158,6 +1161,9 @@ pub struct Worker {
     /// [`c_stack_top`]), and how many C calls run on it now (chapter 15.8).
     ffi_stack: *mut u8,
     ffi_depth: usize,
+    /// How many times its fiber took the thread for itself
+    /// ([`dovy_rt_own_thread_enter`]).
+    own: usize,
     /// When the outermost of them started, in [`sys::ticks`].
     ffi_since: u64,
     /// Where the running fiber's stack was when it called C.
@@ -1323,6 +1329,7 @@ const fn no_rest() -> Rest {
         depths: [0; 2],
         later: crate::cycles::Blocks::new(),
         moving: null_mut(),
+        joins: null_mut(),
         pins: 0,
         foreign: 0,
         region: 0,
@@ -1790,6 +1797,7 @@ unsafe fn new_worker(w: *mut Worker) {
             preempt: false,
             ffi_stack: null_mut(),
             ffi_depth: 0,
+            own: 0,
             ffi_since: 0,
             ffi_sp: 0,
             idle_sp: AtomicUsize::new(0),
@@ -1834,7 +1842,7 @@ unsafe fn new_worker(w: *mut Worker) {
 // would never go on. Another carrier stands in for each one lost (chapter
 // 11.11), so that as many as the pool has run fibers.
 //
-// A carrier is lost, or away, in two cases:
+// A carrier is lost, or away, in three cases:
 //
 // - Its thread is inside a foreign call for [`FOREIGN_LONG`]. Only the
 //   ticker looks for that, and it looks only while a fiber waits for a
@@ -1844,6 +1852,7 @@ unsafe fn new_worker(w: *mut Worker) {
 //   lock the runtime cannot see, and a fiber that then wanted it here would
 //   block the only thread that can let it go: until the foreign call
 //   returns, the carrier runs only fibers that cannot run elsewhere.
+// - Its fiber took the thread for itself ([`dovy_rt_own_thread_enter`]).
 //
 // Fibers under foreign frames never move; only those that could be stolen
 // go to the replacement.
@@ -1876,7 +1885,10 @@ fn carriers() -> impl Iterator<Item = *mut Worker> {
 #[inline]
 unsafe fn under_foreign(w: *mut Worker) -> bool {
     // SAFETY: a worker lives as long as the program.
-    unsafe { core::ptr::read_volatile(&raw const (*w).ffi_depth) > 0 && !(*w).pinned }
+    unsafe {
+        (core::ptr::read_volatile(&raw const (*w).ffi_depth) > 0 || core::ptr::read_volatile(&raw const (*w).own) > 0)
+            && !(*w).pinned
+    }
 }
 
 /// Whether `w` is lost to the fibers that wait for a carrier. A hint
@@ -1886,7 +1898,8 @@ unsafe fn away(w: *mut Worker) -> bool {
     // SAFETY: a worker lives as long as the program.
     unsafe {
         under_foreign(w)
-            && (core::ptr::read_volatile(&raw const (*w).idle)
+            && (core::ptr::read_volatile(&raw const (*w).own) > 0
+                || core::ptr::read_volatile(&raw const (*w).idle)
                 || (core::ptr::read_volatile(&raw const (*w).call_long)
                     && core::ptr::read_volatile(&raw const (*w).ffi_since)
                         == core::ptr::read_volatile(&raw const (*w).call_seen)))
@@ -2075,6 +2088,118 @@ unsafe fn balance_spares(now: u64) -> bool {
 
 // ------------------------------------------------------- dedicated thread
 //
+/// The running fiber takes its thread for itself until
+/// [`dovy_rt_own_thread_leave`]: it stays on it, and the fibers that could
+/// run elsewhere do, on a carrier that stands in for this one. For a fiber
+/// that owes someone an answer in time, such as the one of a window, whose
+/// thread the system shares out by its own rules: behind the tasks of a
+/// program it would wait a time slice for each. 1 when it did; 0 where the
+/// carrier is none of the pool's.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_own_thread_enter() -> u8 {
+    if INIT.load(Ordering::Acquire) != 2 {
+        return 0;
+    }
+    let w = worker();
+    if w.is_null() {
+        return 0;
+    }
+    lock();
+    // SAFETY: `LOCK` is held; this thread's worker and its running fiber.
+    unsafe {
+        if (*w).pinned || !(*w).sim.is_null() || (*w).current.is_null() {
+            unlock();
+            return 0;
+        }
+        (*(*(*w).current).rest).pins += 1;
+        (*w).own += 1;
+        // What waits behind this fiber already.
+        relieve(w, false);
+    }
+    unlock();
+    1
+}
+
+/// The running fiber's thread, for [`dovy_rt_own_thread_join`]; 0 when it
+/// is not the fiber's own.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_own_thread() -> i64 {
+    let w = worker();
+    // SAFETY: this thread's worker.
+    if w.is_null() || unsafe { (*w).own == 0 } { 0 } else { w as i64 }
+}
+
+/// The running fiber goes on on `thread`, which another fiber took for
+/// itself, from its next wait on, and stays there until it ends: it runs
+/// while that one waits, or yields after its time slice. 1 when it will.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_own_thread_join(thread: i64) -> u8 {
+    let w = worker();
+    if w.is_null() {
+        return 0;
+    }
+    lock();
+    // SAFETY: `LOCK` is held; this thread's worker and its running fiber,
+    // and a carrier of the pool, which lives as long as it.
+    let joins = unsafe {
+        let me = (*w).current;
+        let to = carriers().find(|c| *c as i64 == thread && (**c).own > 0);
+        let stays = me.is_null() || (*me).stack.is_null() || (*(*me).rest).pins > 0 || !(*w).sim.is_null() || (*w).pinned;
+        match to.filter(|_| !stays) {
+            Some(to) => {
+                (*(*me).rest).pins += 1;
+                (*(*me).rest).joins = to;
+                JOINING.fetch_add(1, Ordering::SeqCst);
+                1
+            }
+            None => 0,
+        }
+    };
+    unlock();
+    joins
+}
+
+/// How many fibers wait to go on on another's thread ([`Rest::joins`]).
+static JOINING: AtomicUsize = AtomicUsize::new(0);
+
+/// Send the fiber `f`, which has just been woken, to the thread it joins.
+/// It stays where it is while it has not left its stack there: its next
+/// wait takes it along.
+///
+/// # Safety
+/// `f` is a live fiber in no queue, which only the caller reaches.
+#[cold]
+unsafe fn join_thread(f: *mut Fiber) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let to = (*(*f).rest).joins;
+        if !to.is_null() && off_cpu(f).load(Ordering::SeqCst) {
+            (*(*f).rest).joins = null_mut();
+            (*f).worker = to;
+            JOINING.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// The end of [`dovy_rt_own_thread_enter`], by the same fiber.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_own_thread_leave() {
+    let w = worker();
+    if w.is_null() {
+        return;
+    }
+    lock();
+    // SAFETY: `LOCK` is held; this thread's worker and its running fiber,
+    // which stayed here since it entered.
+    unsafe {
+        if (*w).own > 0 {
+            (*w).own -= 1;
+            (*(*(*w).current).rest).pins -= 1;
+        }
+    }
+    unlock();
+}
+
 // One thread outside the pool that fibers move to for work that must stay
 // on one thread and may hold it long, such as calls into Python (chapter
 // 15.3): its carrier is never stolen from, never steals and is never
@@ -3178,6 +3303,9 @@ fn enqueue(f: *mut Fiber, locked: bool) {
     // SAFETY: `f` is a live fiber in no queue, which only the caller
     // reaches; the queue changes under its lock.
     unsafe {
+        if JOINING.load(Ordering::Relaxed) > 0 {
+            join_thread(f);
+        }
         let mut w = (*f).worker;
         let held = locked;
         let mut locked = locked;
@@ -3876,15 +4004,16 @@ fn park_counted() {
             // the benchmark `channels` took twice as long whenever two
             // carriers had come to share them). One that waits for the
             // network or for a time is woken by no fiber: it stays, and the
-            // carrier saves two switches and the fiber a cold cache.
-            if STARTED > 1
+            // carrier saves two switches and the fiber a cold cache. One
+            // that joins another's thread has to leave its stack to go.
+            let joins = !(*(*me).rest).joins.is_null();
+            if (STARTED > 1 || joins)
                 && !kept
                 && (*w).sim.is_null()
                 && !(*w).pinned
                 && me != (*w).idler
                 && !(*me).stack.is_null()
-                && (*(*me).rest).pins == 0
-                && !matches!((*me).parked, Park::Io(..) | Park::Sleep)
+                && (joins || (*(*me).rest).pins == 0 && !matches!((*me).parked, Park::Io(..) | Park::Sleep))
             {
                 (*w).looked = spun;
                 next = idler(w);

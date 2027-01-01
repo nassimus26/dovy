@@ -8,7 +8,7 @@
 // wants one user of a queue and of a swapchain at a time: the stage gives
 // turns, and every call here that touches either is made in one.
 
-import ui.{BusyTries, Stage, StageTurn, Image, ImageSide, after}
+import ui.{BusyTries, Stage, StageTurn, Image, ImageSide, after, takeThread, giveThread}
 
 /// A window's device and swapchain, as another fiber may know them.
 internal value ScreenHandles(
@@ -106,6 +106,8 @@ internal class StandIn(internal gpu: Gpu, internal renderer: Renderer) {
 /// Runs in a task of its own, which has to end before the window's own
 /// device is closed.
 pub fun drawWhileBusy(stage: Stage, screen: BusyScreen) {
+    // A busy program keeps the pool's carriers too.
+    let own = takeThread()
     var hand: StandIn? = null
     let tries = BusyTries()
     while stage.awaitMotion() {
@@ -156,4 +158,5 @@ pub fun drawWhileBusy(stage: Stage, screen: BusyScreen) {
         sleep(Duration(max(left, step / 4)))
     }
     hand?.close()
+    giveThread(own)
 }

@@ -613,6 +613,14 @@ pub value Handle(window: Window, index: Element, gen: u32, identity: u64) {
         return e != 0 and window.arena.kind(e) == K_FIELD and window.fields.get(window.arena.props(e)).multiline
     }
 
+    /// Whether a long press on it does something: it, or an element around
+    /// it, has `Modifier.onLongPress` or a `ContextMenu`. What a screen
+    /// reader may offer.
+    pub get takesLongPress: Bool {
+        let e = live()
+        return e != 0 and window.isEnabled(e) and window.longPressTaken(e)
+    }
+
     /// The element's box in the window, in dp.
     pub get bounds: Rect {
         let e = live()

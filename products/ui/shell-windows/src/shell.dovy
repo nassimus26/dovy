@@ -8,7 +8,7 @@
 // through a DXGI swapchain (gpu.dovy).
 
 @When(os = "windows")
-import ui.{Window, ImageSide, PointerShape, InputEvent, Key, KeyMods, Dropped, AmbientRoot, Device, PointerKind, Rect, FramePacer, refreshInterval, refreshRate, pixelSide}
+import ui.{Window, ImageSide, PointerShape, InputEvent, Key, KeyMods, Dropped, AmbientRoot, Device, PointerKind, Rect, FramePacer, refreshInterval, refreshRate, pixelSide, takeThread, giveThread}
 @When(os = "windows")
 import os
 @When(os = "windows")
@@ -367,7 +367,7 @@ pub class AppWindow(internal var ui: Window) {
     internal fun unpin() {
         if pinned {
             pinned = false
-            unsafe { __pinLeave() }
+            giveThread(true)
         }
     }
 
@@ -409,16 +409,9 @@ pub class AppWindow(internal var ui: Window) {
                 self.showPointer()
             }
             k == WM_MOUSEWHEEL -> {
-                // Screen coordinates, in the window's from here; 120 a notch.
-                let pt = unsafe { calloc(1, 8) } ?? fail("out of memory")
-                putI32(pt, 0, i32(lowWord(m.lp)))
-                putI32(pt, 4, i32(highWord(m.lp)))
-                unsafe { ScreenToClient(hwnd, pt) }
-                let x = f32(i32At(pt, 0)) / scale
-                let y = f32(i32At(pt, 4)) / scale
-                unsafe { free(pt) }
-                let delta = signed16(Int((m.wp >> 16) & 0xFFFF))
-                ui.send(InputEvent.Wheel(x, y, f32(-delta) * 48 / 120))
+                let (x, y, dy) = wheelOf(hwnd, m.wp, m.lp, scale)
+                gpu?.busy?.expect()
+                ui.send(InputEvent.Wheel(x, y, dy))
             }
             k == WM_KEYDOWN or k == WM_SYSKEYDOWN -> self.key(m.wp, m.mods)
             k == WM_CHAR -> self.char(Int(m.wp), m.mods)
@@ -776,9 +769,9 @@ pub fun openWindow(
     let app = AppWindow(ui)
     unsafe {
         // Windows gives a window's messages, and OLE its drags, only to the
-        // thread that made it: the fiber stays on it until the window
-        // closes.
-        app.pinned = __pinEnter() == 1
+        // thread that made it: the fiber stays on it, and no task of the
+        // program beside it, until the window closes.
+        app.pinned = takeThread()
         SetProcessDPIAware()
         app.scale = if scale > 0 then scale else scaleOfScreen()
         let cls = windowClass

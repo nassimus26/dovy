@@ -11,7 +11,7 @@
 
 import os
 import time.{Instant}
-import ui.{Window, PointerShape, Dropped, InputEvent, Key, KeyMods, AmbientRoot, Command, Device, Insets, PointerKind, FramePacer, refreshInterval, refreshRate, Image, Op, Rect, displayList, pixelSide, Stage, HeldFrame, hold, glides, rejoined, catchUp}
+import ui.{Window, PointerShape, Dropped, InputEvent, Key, KeyMods, AmbientRoot, Command, Device, Insets, PointerKind, FramePacer, refreshInterval, refreshRate, Image, Op, Rect, displayList, pixelSide, Stage, HeldFrame, hold, glides, rejoined, catchUp, takeThread, giveThread, takenThread}
 import uimetal.{addressOf, Objc, Id, Quad, Gpu, Renderer, Surface, Target, loadObjc, drawWhileBusy}
 
 pub value ShellError(pub message: String) : Error {}
@@ -122,6 +122,10 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
     internal var standIn: TaskScope? = null
     internal var held: HeldFrame? = null
     internal var heldAt: Int = 0
+    // Whether AppKit has an event of the window's own loop, and what the
+    // program is to do once it returns.
+    internal var giving: Bool = false
+    var later: List<() -> Unit> = []
     /// Pixels per dp: the window's backing scale (2 on Retina screens).
     pub var scale: f32 = 1
     internal var lastBlink: Instant = Instant.now()
@@ -223,7 +227,7 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
                 if ev == null {
                     break
                 }
-                self.lent { rt.send1(app, "sendEvent:", ev) }
+                self.give(ev)
             }
         }
         self.follow()
@@ -310,8 +314,40 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
             rt.pool {
                 let ev = self.nextEvent(f64(most.nanos) / 1e9)
                 if ev != null {
-                    self.lent { rt.send1(app, "sendEvent:", ev) }
+                    self.give(ev)
                 }
+            }
+        }
+    }
+
+    // Gives AppKit an event. What the program does for a pointer's runs
+    // once AppKit has returned (`soon`): under its frames nothing else could
+    // run on this thread, and no scroll be read while the program is busy.
+    internal fun give(ev: Id) {
+        self.lent {
+            giving = true
+            rt.send1(app, "sendEvent:", ev)
+            giving = false
+            self.doLater()
+        }
+    }
+
+    // Runs `body` once AppKit has returned, or now when it was called by
+    // another loop than the window's own.
+    internal fun soon(body: () -> Unit) {
+        if giving {
+            later.add(body)
+        } else {
+            body()
+        }
+    }
+
+    fun doLater() {
+        while not later.isEmpty {
+            let all = later
+            later = []
+            for f in all {
+                f()
             }
         }
     }
@@ -320,14 +356,15 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
     // fiber keeps what moves by itself moving, and the content goes on
     // from there.
     internal fun lent<T>(body: () -> T): T {
-        let f = held
+        let last = held
         // A fling that ended is not carried on.
-        if f == null or metal == null or f.glide != null and not ui.glides {
+        let f = if last?.glide != null and not ui.glides then last?.copy(glide = null) else last
+        if f == null or metal == null or not f.goesOn and f.rolls.isEmpty {
             return body()
         }
         let st = stage ?? self.startStandIn()
         let drawnBefore = st.frames
-        st.hold(f, heldAt, __monotonicNanos(), scale, pacer.interval.nanos)
+        st.hold(f, heldAt, __monotonicNanos(), scale, pacer.interval.nanos, takenThread())
         let r = body()
         let far = st.rejoin()
         if st.frames > drawnBefore {
@@ -335,6 +372,12 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
         }
         if far != 0 {
             ui.rejoined(far)
+        }
+        // The scrolls that came meanwhile, each as if it came now.
+        for s in st.events() {
+            let ev = idFrom(s.event)
+            rt.send1(app, "sendEvent:", ev)
+            rt.release(ev)
         }
         return r
     }
@@ -344,6 +387,18 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
         let scope = TaskScope()
         let layer = addressOf(surface?.layer)
         scope.spawn { drawWhileBusy(st, layer) }
+        // Inside another program's loop nothing runs between its events.
+        let thread = takenThread()
+        if nswindow != null and thread != 0 {
+            let seen = addressOf(view)
+            // Without the window in its context: what AppKit calls while the
+            // events are read finds none (`windowOf`), and changes nothing of
+            // a window whose program is in the middle of something.
+            clearingContext {
+                scope.spawn { readOn(st, thread, seen) }
+            }
+            st.awaitReader()
+        }
         stage = st
         standIn = scope
         return st
@@ -359,6 +414,10 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
 
     /// Frames shown while the program's own code was busy.
     pub get carriedFrames: Int = stage?.frames ?? 0
+
+    /// How far the last of them that moved content had moved it, in dp,
+    /// when the window drew again.
+    pub get carriedFar: f32 = stage?.lastFar ?? 0
 
     // Follows the window's size, backing scale and visibility.
     internal fun follow() {
@@ -579,7 +638,7 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
             match r.present(s, ops, scale, ui) {
                 Ok(true)  -> {
                     presented += 1
-                    held = ui.hold(ops)
+                    held = ui.hold(ops, scrolls = true)
                     heldAt = __monotonicNanos()
                 }
                 // No drawable (hidden or minimised): try again next time.
@@ -766,9 +825,7 @@ internal fun activates(): Bool = os.env("DOVY_UI_ACTIVATE") != "0"
 
 // The fiber may move between threads again.
 fun unpin(pinned: Bool) {
-    if pinned {
-        unsafe { __pinLeave() }
-    }
+    giveThread(pinned)
 }
 
 /// Opens a window titled `title` showing `content`, `width` by `height`
@@ -790,8 +847,9 @@ pub fun openWindow(
         return Err(ShellError("the macOS shell runs only on macOS"))
     }
     // A fiber that is not the main thread's own may run on it for a while:
-    // it stays there until the window closes.
-    let pinned = unsafe { __pinEnter() == 1 }
+    // it stays there, and no task of the program beside it, until the window
+    // closes.
+    let pinned = takeThread()
     if not onMainThread() {
         unpin(pinned)
         return Err(ShellError("the macOS shell opens windows on the main thread only (call it from main)"))
