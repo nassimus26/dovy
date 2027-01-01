@@ -34,11 +34,11 @@ Tested: the new test `frames_larger_than_the_guard_pages_run_in_tasks_on_other_t
 
 Tested commit: `2ce8342ea` (the head when the run was asked for; `d4acf1b4c` came later and fails the same program). `DOVY_CONFORMANCE=required DOVY_CONFORMANCE_SHARD=i/60`, `release_builds_run_as_specified`.
 
-**Failures first: one, in part 17.**
+**Failures first: one program, in part 17. 29 of 30 parts pass.**
 
 - `library_random.dovy` prints `archives 373625033` and `bytes 613821121 50d5…f1c3` where `library_random.out` has `archives 657408664` and `bytes 473570867 50d5…f1c3`. It fails in development builds too, and still at `d4acf1b4c`. **Cause: the expected output is old, not the compiler.** The compression library was reworked on this branch (`6d3c0e4a` "Join the zlib work of speed-next", `c4ee9349` "a new block starts where its codes save more bits than they take"): `gzip` and `zlib` now give a few bytes less (16,118 for 16,123 on the first input), so the SHA-256 of the packed bytes, which the program sums, is another one. All 36 packed inputs unpack to the same data, and every error message is as before. The compiler of `lane10-objects` (`04ed2b0`, without the zlib work) gives the old sums. To do, by whoever owns the zlib work or lane 13: make `library_random.out` anew with the two lines above. The file says its sums "are those of the first, plain form of these functions", so its owner should confirm that packed bytes may change.
 
-**Passed:** parts 0 to 16 and 18. **Parts 19 to 29 were still running when this was written**; this section is renewed when they end.
+**Passed: the 29 other parts**, 0 to 16 and 18 to 29. The run is complete.
 
 A mistake of mine on the way, so that the logs are not misread: after parts 0 to 9 had passed I removed the work tree the run was using. Parts 10 to 29 then failed at once for lack of files, not for any fault of the code; I put the tree back at the same commit and ran them again. The results above are from that second run.
 
