@@ -1,0 +1,114 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Preemption (chapter 11.1) where only calls run on: a fiber that goes
+// round no loop, but calls itself again and again, lets the others run, on
+// a single carrier too. Each search below would take years if the flag were
+// never raised: it goes down both ways at each of its 60 levels, and gives
+// up as soon as the flag is raised. Small functions called on the way need
+// no preemption point of their own.
+
+shared class Flag {
+    var raised: Bool = false
+
+    pub get isRaised: Bool = raised
+
+    pub fun raise() {
+        raised = true
+    }
+}
+
+fun twice(n: Int): Int = n % 1000 * 2
+
+fun near(n: Int): Int = twice(n) + 1
+
+// Directly.
+fun direct(flag: Flag, depth: Int): Int {
+    if depth == 0 or flag.isRaised {
+        return near(depth) % 2
+    }
+    return (direct(flag, depth - 1) + direct(flag, depth - 1)) % 1000
+}
+
+// Each through the other.
+fun even(flag: Flag, depth: Int): Int {
+    if depth == 0 or flag.isRaised {
+        return 1
+    }
+    return (odd(flag, depth - 1) + odd(flag, depth - 1)) % 1000
+}
+
+fun odd(flag: Flag, depth: Int): Int = (even(flag, depth - 1) + even(flag, depth - 1)) % 1000
+
+// Through a function value.
+fun through(flag: Flag, depth: Int, step: (Int) -> Int): Int {
+    if depth == 0 or flag.isRaised {
+        return step(depth)
+    }
+    return step(depth - 1)
+}
+
+fun byValue(flag: Flag, depth: Int): Int =
+    (
+        through(
+            flag,
+            depth,
+            { d -> if d <= 0 or flag.isRaised then 1 else byValue(flag, d) },
+        ) + through(
+            flag,
+            depth,
+            { d -> if d <= 0 or flag.isRaised then 1 else byValue(flag, d) },
+        )
+    ) % 1000
+
+// Through a method that only the running program can resolve.
+trait Step {
+    fun go(flag: Flag, depth: Int): Int
+}
+
+class Left(let other: (any Step)?) : Step {
+    fun go(flag: Flag, depth: Int): Int {
+        let next: any Step = other ?? self
+        if depth == 0 or flag.isRaised {
+            return 1
+        }
+        return (next.go(flag, depth - 1) + next.go(flag, depth - 1)) % 1000
+    }
+}
+
+class Right : Step {
+    fun go(flag: Flag, depth: Int): Int {
+        if depth == 0 or flag.isRaised {
+            return 1
+        }
+        return (Left(self).go(flag, depth - 1) + Left(null).go(flag, depth - 1)) % 1000
+    }
+}
+
+// Small calls in a loop that counts nothing down.
+fun looping(flag: Flag): Int {
+    var n = 1
+    while not flag.isRaised {
+        n = near(n)
+    }
+    return n % 2
+}
+
+fun check(name: String, flag: Flag, searching: Task<Int>) {
+    let raiser = async { flag.raise() }
+    await raiser
+    print("$name ${await searching > 0}")
+}
+
+fun main() {
+    let a = Flag()
+    check("direct", a, async { direct(a, 60) + 1 })
+    let b = Flag()
+    check("each other", b, async { even(b, 60) + 1 })
+    let c = Flag()
+    check("value", c, async { byValue(c, 60) + 1 })
+    let d = Flag()
+    check("method", d, async { Right().go(d, 60) + 1 })
+    let e = Flag()
+    check("loop", e, async { looping(e) })
+}
