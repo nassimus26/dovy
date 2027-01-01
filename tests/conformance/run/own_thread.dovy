@@ -4,6 +4,7 @@
 // A fiber that took its thread for itself shares it with no task (chapter
 // 11.11), as the fiber of a window does: tasks that never wait, more than
 // there are processors, run on other threads, also with a single carrier.
+// Neither keeps the other waiting.
 
 import c "own_thread.h" as h
 import os
@@ -111,6 +112,24 @@ fun main() {
         }
     }
     print(beside.both())
+    // Nor does a window that always has work keep the tasks waiting: each of
+    // these, started meanwhile, runs to its end though it never waits.
+    let others = Marks()
+    for _ in 0..<n {
+        tasks.spawn {
+            var x = 1
+            for i in 0..<100000 {
+                x = (x * 31 + i) % 1000003
+            }
+            others.began(x < 0 or mark() == window)
+        }
+    }
+    while others.both().0 < n {
+        for i in 0..<1000 {
+            assert(i < 1000)
+        }
+    }
+    print(others.both().0 == n and others.both().1 == 0)
     m.stop()
     tasks.close()
     print(m.both().1)
