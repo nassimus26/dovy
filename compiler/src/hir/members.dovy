@@ -197,6 +197,12 @@ extend Collector {
             program.written.add(Written(id, text))
         }
         let written = parse(text)
+        // A member written from the user's own signature repeats its
+        // mistake, a parameter without a type for one: the file's error
+        // is already said, and no member is made.
+        if written.errors.count > 0 {
+            return -1
+        }
         var node = -1
         for n in written.nodes(0) {
             if written.kinds[n] == Kind.FUN_DECL {
