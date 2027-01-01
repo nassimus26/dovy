@@ -8,7 +8,7 @@ def load(fs):
         for b in d["benchmarks"]:
             b["runs"] = d["runs"]; p[b["name"]] = b
     return p
-A = load(["/opt/m/r/rel-a9.json", "/opt/m/r/rel-a31.json"] + sys.argv[2:]); B = load(["/opt/m/r/rel-b9.json", "/opt/m/r/rel-b31.json"])
+A = load(["/opt/m/r/rel-a9.json", "/opt/m/r/rel-a31.json"] + sys.argv[2:]); B = load(["/opt/m/r/rel-b9.json", "/opt/m/r/rel-b31.json", "/opt/m/r/rel-b41.json"])
 sec = lambda b, l: next((r["seconds"] for r in b["results"] if r["language"] == l), None)
 note = lambda b, l: next((r["note"] for r in b["results"] if r["language"] == l), "")
 gm = lambda v: math.exp(sum(map(math.log, v)) / len(v)) if v else float("nan")
