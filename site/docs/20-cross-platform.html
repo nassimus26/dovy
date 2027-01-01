@@ -145,18 +145,13 @@
 <tr><td><code>linux-x64</code>, <code>linux-arm64</code></td><td>Linux, linked against glibc</td><td>✅ Built and tested on every change</td></tr>
 <tr><td><code>linux-x64-musl</code>, <code>linux-arm64-musl</code></td><td>Linux, fully static</td><td>✅</td></tr>
 <tr><td><code>windows-x64</code>, <code>windows-arm64</code></td><td>Windows, with MSVC</td><td>✅ Built and tested on every change</td></tr>
-<tr><td><code>wasm32-web</code></td><td>WebAssembly for the browser</td><td>🔄 Runs, from a release after 0.5.0 or a <code>dovy</code> built with its runtime</td></tr>
-<tr><td><code>wasm32-wasi</code></td><td>WebAssembly for WASI runtimes</td><td>🔄 Runs, from a release after 0.5.1 or a <code>dovy</code> built with its runtime</td></tr>
-</table></div>
-<details class="deep"><summary>Read more</summary>
-<div class="table"><table>
-<tr><th>Target</th><th>Platform</th><th>Status</th></tr>
+<tr><td><code>wasm32-web</code></td><td>WebAssembly for the browser</td><td>🔄 Runs, from 0.5.1 or with a <code>dovy</code> built with its runtime</td></tr>
+<tr><td><code>wasm32-wasi</code></td><td>WebAssembly for WASI runtimes</td><td>🔄 Runs, from 0.5.2 or with a <code>dovy</code> built with its runtime</td></tr>
 <tr><td>iOS, Android</td><td>Mobile, with Dovy-UI</td><td>🎯 Planned</td></tr>
 <tr><td><code>thumbv6m-none</code>, <code>thumbv7m-none</code>, <code>thumbv7em-none</code>, <code>thumbv8m-none</code></td><td>Cortex-M0, M3, M4 and M33 microcontrollers, with no operating system</td><td>🔄 Runs in QEMU, from a <code>dovy</code> built with its runtime</td></tr>
 <tr><td><code>riscv32imac-none</code></td><td>RISC-V microcontrollers such as SiFive's FE310</td><td>🔄 Runs in QEMU, from a <code>dovy</code> built with its runtime</td></tr>
 <tr><td><code>riscv32imc-none</code></td><td>The ESP32-C3, with no operating system</td><td>🔄 Runs in its maker's version of QEMU, from a <code>dovy</code> built with its runtime</td></tr>
 </table></div>
-</details>
 <h2 id="building-for-another-platform">Building for another platform</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy build --release                          # for this machine
 dovy build --release --target linux-arm64     # for an arm64 Linux server
