@@ -2567,8 +2567,8 @@ fn llms_full_txt() -> String {
     out
 }
 
-/// The agent skill: the essentials, for Claude Code and other agents
-/// working in this repository (`.claude/skills/dovy`) or elsewhere (the
+/// The skill for coding assistants: the essentials
+/// (`docs/ai/skill`), for a project of any kind (the
 /// site serves the same file).
 fn skill() -> String {
     let body = standalone_markdown(ESSENTIALS);
@@ -2593,7 +2593,7 @@ fn for_language_models() -> Vec<(String, String)> {
     vec![
         ("site/llms.txt".to_string(), llms_txt()),
         ("site/llms-full.txt".to_string(), llms_full_txt()),
-        (".claude/skills/dovy/SKILL.md".to_string(), skill()),
+        ("docs/ai/skill/SKILL.md".to_string(), skill()),
     ]
 }
 

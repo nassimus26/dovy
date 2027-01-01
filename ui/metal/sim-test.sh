@@ -6,7 +6,7 @@
 # validation layer: the renderer offscreen against the reference
 # rasterizer, on the Simulator's Metal. Uses the booted simulator, or boots
 # one iPhone and shuts it down after. Needs a dovy carrying the
-# ios-arm64-sim runtime (HANDOFF.md, "iOS targets").
+# ios-arm64-sim runtime.
 set -e
 cd "$(dirname "$0")"
 DOVY=${DOVY:-dovy}
