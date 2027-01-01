@@ -17,38 +17,41 @@ fun Hello() {
     let moved = state(f32(0))
     let held = state("no")
     let working = state(false)
-    // The window lays its content out inside the safe area itself.
-    Column(gap = 16.dp, modifier = Modifier.padding(20.dp) + Modifier.fill()) {
-        Text("Dovy-UI on iPhone", style = Type.Title)
-        Card(elevated = true, modifier = Modifier.fillWidth()) {
-            Text("Clicked ${clicks.value} times")
-            TextField(name, label = "Name", modifier = Modifier.fillWidth())
-            Row(gap = 12.dp, align = Align.Center) {
-                Switch(dark, label = "Dark")
-                Button("Click") { clicks.value = clicks.peek() + 1 }
-                // The spinner turns on while the second press keeps the
-                // program busy.
-                Button("Work") {
-                    if working.peek() {
-                        let end = Instant.now() + 400ms
-                        while Instant.now() < end {}
+    // The window lays its content out inside the safe area itself, and the
+    // field being typed in stays above the keyboard.
+    Scroll {
+        Column(gap = 16.dp, modifier = Modifier.padding(20.dp) + Modifier.fillWidth()) {
+            Text("Dovy-UI on iPhone", style = Type.Title)
+            Card(elevated = true, modifier = Modifier.fillWidth()) {
+                Text("Clicked ${clicks.value} times")
+                TextField(name, label = "Name", modifier = Modifier.fillWidth())
+                Row(gap = 12.dp, align = Align.Center) {
+                    Switch(dark, label = "Dark")
+                    Button("Click") { clicks.value = clicks.peek() + 1 }
+                    // The spinner turns on while the second press keeps the
+                    // program busy.
+                    Button("Work") {
+                        if working.peek() {
+                            let end = Instant.now() + 400ms
+                            while Instant.now() < end {}
+                        }
+                        working.value = not working.peek()
                     }
-                    working.value = not working.peek()
-                }
-                if working.value {
-                    Spinner()
+                    if working.value {
+                        Spinner()
+                    }
                 }
             }
-        }
-        Text("Hello, ${if name.value == "" then "world" else name.value}!")
-        // Pinch, pan or hold here.
-        Card(
-            modifier = Modifier.fillWidth() + Modifier.height(120.dp) + Modifier.label("gestures")
-                + Modifier.onPinch { p -> zoom.value = p.scale }
-                + Modifier.onPan { p -> moved.value = p.dx }
-                + Modifier.onLongPress { _, _ -> held.value = "yes" },
-        ) {
-            Text("Zoom ${zoom.value}, moved ${moved.value}, held ${held.value}")
+            Text("Hello, ${if name.value == "" then "world" else name.value}!")
+            // Pinch, pan or hold here.
+            Card(
+                modifier = Modifier.fillWidth() + Modifier.height(120.dp) + Modifier.label("gestures")
+                    + Modifier.onPinch { p -> zoom.value = p.scale }
+                    + Modifier.onPan { p -> moved.value = p.dx }
+                    + Modifier.onLongPress { _, _ -> held.value = "yes" },
+            ) {
+                Text("Zoom ${zoom.value}, moved ${moved.value}, held ${held.value}")
+            }
         }
     }
 }
