@@ -22,6 +22,7 @@ pub const A11Y_EDITABLE: Int = 64
 pub const A11Y_HEADING: Int = 128
 pub const A11Y_ADJUSTABLE: Int = 256
 pub const A11Y_MULTILINE: Int = 512
+pub const A11Y_LONG_CLICKABLE: Int = 1024
 
 // AccessibilityNodeInfo's actions the shell performs.
 pub const ACTION_FOCUS: Int = 1
@@ -200,6 +201,9 @@ pub fun nodeOf(h: Handle, id: Int, scale: f32): Node {
     }
     if h.focused {
         flags = flags | A11Y_FOCUSED
+    }
+    if h.takesLongPress {
+        flags = flags | A11Y_LONG_CLICKABLE
     }
     if h.editable {
         flags = flags | A11Y_EDITABLE

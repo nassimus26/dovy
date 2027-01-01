@@ -7,7 +7,7 @@
 // handled by a window. The application on a device or the emulator is
 // checked by `emulator-check.sh` (products/ui/examples/hello-android).
 
-import ui.{device, Window, InputEvent, GesturePhase, Insets, Key, Text, Button, TextField, Checkbox, Slider, Column, Type, state}
+import ui.{device, Window, InputEvent, GesturePhase, Insets, Key, Text, Button, TextField, Checkbox, Slider, Column, Type, state, Modifier}
 
 test "the shell refuses to run anywhere but Android, with a reason" {
     if onAndroid() {
@@ -257,6 +257,26 @@ test "the nodes TalkBack reads, and its actions" {
     assert app.a11yAction(nodes[1].id, ACTION_SET_TEXT, "Grace")
     assert app.a11yNodes()[1].text == "Grace"
     assert not app.a11yAction(999, ACTION_CLICK)
+}
+
+test "TalkBack offers a long press only where one does something" {
+    var held = 0
+    let w = Window("t") {
+        Column {
+            Button("Save") {}
+            Column(modifier = Modifier.onLongPress { _, _ -> held += 1 }) {
+                Text("Hold me")
+            }
+        }
+    }
+    let app = AppWindow(w)
+    app.deliver(Note.Size(800, 1200, 2, 1))
+    let nodes = app.a11yNodes()
+    assertThat(nodes.map { it.label }).containsExactly("Save", "Hold me")
+    assert (nodes[0].flags & A11Y_LONG_CLICKABLE) == 0
+    assert (nodes[1].flags & A11Y_LONG_CLICKABLE) != 0
+    assert app.a11yAction(nodes[1].id, ACTION_LONG_CLICK)
+    assert held == 1
 }
 
 test "the notes the Java side sends size the window and lay it inside the insets" {

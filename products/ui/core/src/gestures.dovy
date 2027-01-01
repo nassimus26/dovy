@@ -109,6 +109,18 @@ extend Window {
         return 0
     }
 
+    // Whether a long press on `e` reaches someone.
+    internal fun longPressTaken(e: Element): Bool {
+        var c: Element = e
+        while c != 0 {
+            if gestureCallbacks[c]?.longPress != null {
+                return true
+            }
+            c = arena.parent(c)
+        }
+        return self.contextMenuOf(e) != 0
+    }
+
     internal fun pinch(p: Pinch) {
         if p.phase == GesturePhase.Began {
             pinchTarget = self.gestureTargetAt(p.x, p.y) { it.pinch != null }

@@ -29,3 +29,5 @@ android/view/WindowManager$LayoutParams#layoutInDisplayCutoutMode:I             
 android/view/DisplayCutout                                                           28
 android/graphics/Insets                                                              29
 android/view/inputmethod/TextAttribute                                               33
+android/view/accessibility/AccessibilityNodeInfo$AccessibilityAction                 21
+android/view/accessibility/AccessibilityNodeInfo#removeAction:(Landroid/view/accessibility/AccessibilityNodeInfo$AccessibilityAction;)Z 21
