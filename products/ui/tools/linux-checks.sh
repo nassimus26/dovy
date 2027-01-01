@@ -37,9 +37,23 @@ for _ in $(seq 50); do [ -S "$work/wayland/wayland-1" ] && break; sleep 0.2; don
 suite() {
     local name=$1 display=$2 dir=$3
     shift 3
-    (cd "$root/$dir" && DISPLAY=$display timeout 1200 "$@" > "$work/$name.log" 2>&1; echo $? > "$work/$name.end") &
+    (cd "$root/$dir" && DISPLAY=$display DOVY_UI_CACHE_DIR="$work/cache-$name" timeout 1200 "$@" > "$work/$name.log" 2>&1; echo $? > "$work/$name.end") &
 }
-wine="env -u TMPDIR WINEDEBUG=-all /usr/lib/wine/wine64"
+# Where the distribution puts Wine: Ubuntu 24.04 in the first place, later
+# ones in another.
+wine64=/usr/lib/wine/wine64
+if [ ! -x "$wine64" ]; then
+    wine64=$(dpkg -L wine64 wine 2>/dev/null | grep -E '/wine(64)?(-stable)?$' | while read -r f; do
+        [ -f "$f" ] && [ -x "$f" ] && echo "$f"
+    done | head -1)
+fi
+if [ -z "$wine64" ]; then
+    echo "linux-checks.sh: no Wine in what its packages installed:"
+    dpkg -L wine64 wine | grep bin
+    exit 1
+fi
+echo "Wine: $wine64"
+wine="env -u TMPDIR WINEDEBUG=-all $wine64"
 suite core :91 products/ui/core dovy test
 suite vulkan :91 products/ui/vulkan dovy test
 suite web :91 products/ui/shell-web dovy test

@@ -11,12 +11,12 @@
 #
 # Names as arguments run only those: d3d12, shell, reload.
 set -u
-root=$(cd "$(dirname "$0")/../../.." && pwd)
+root=$(cd "$(dirname "$0")/../../../.." && pwd)
 cd "$root"
 want=${*:-d3d12 shell reload}
 powershell -NoProfile -Command '(Get-CimInstance Win32_OperatingSystem).Caption; (Get-CimInstance Win32_VideoController).Name' || true
 # The clicks of the shell's tests need a desktop that takes them.
-powershell -NoProfile -ExecutionPolicy Bypass -File ui/tools/windows-desktop.ps1 || true
+powershell -NoProfile -ExecutionPolicy Bypass -File products/ui/tools/windows-desktop.ps1 || true
 cargo build --release -p dovy_cli || exit 1
 PATH="$root/target/release:$PATH"
 export PATH
