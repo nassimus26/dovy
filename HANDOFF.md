@@ -5667,6 +5667,21 @@ what reads them elsewhere (an event tap) needs a permission. It is a change of
 the whole macOS shell, whose text input and accessibility answer AppKit at
 once from the window's tree.
 
+A way to do it, not started (1 January): the program's handler runs on a
+second fiber while the main one waits for it, and meanwhile takes only the
+scroll events (`nextEventMatchingMask:` with the scroll wheel's mask) and
+gives them to the `Stage`; the window's tree is never used by both at once.
+The shell's own calls that need AppKit (alerts, dialogs, a new window) are
+sent back to the waiting main fiber. Its cost: handlers then run off the main
+thread, so a program whose handlers call AppKit itself, or that embeds native
+views, would break. The owner decides whether that is wanted.
+
+The checks that need a Mac run on one of GitHub's, free for a public
+repository, with no workflow to add (at most 5 Macs at once, releases first):
+`gh workflow run ci.yml --ref BRANCH -f target=macos-arm64 -f
+probe='ui/tools/mac-checks.sh'` (`metal`, `shell`, `window`, `ios`, all by
+default). First run on `claude/ui-mac-busy`: 53117143565.
+
 Checks `claude/ui-complex-scripts` still needs, off the owner's Mac:
 
 - iOS: `ui/shell-ios/sim-check.sh`. The iOS shell now carries spinners and
