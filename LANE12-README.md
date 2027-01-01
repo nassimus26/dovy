@@ -6,6 +6,66 @@ for every figure here: a 4-core cloud container, clang 18.1.3, x86-64-v3.
 Instructions are counted with `valgrind --tool=callgrind` at one eighth of
 each program's compare size, `DOVY_HASH_SEED=7`.
 
+## Paused on the owner's request
+
+Nothing is running. State when paused:
+
+**The 0.5.7 candidate, `std-groups` at b68cd8c61** (it holds this lane's
+checker and map work as commit ae72986be). Failures first: **none**.
+
+| Suite on b68cd8c61 | Result |
+|---|---|
+| `errors_are_reported_as_specified` | passed |
+| Conformance programs near the change, dev (`programs_run_as_specified`, prefixes map, set, hash, requires, contract, ensures, loop, proved, priority, collections, mask, update, counts, heap, facts, index, if_) | passed |
+| The same programs, release builds | passed |
+| `selfhost_lower` (4 tests) | passed |
+| `the_dovy_compiler_checks_bodies_as_the_rust_compiler_does` | passed (632 s) |
+| 27 programs written to break the change (below), with the candidate's compiler | all behave as with the compiler before the change, dev and release |
+
+Not run by me on b68cd8c61: the whole dev, release and mixed conformance
+(other lanes run them), `selfhost_llvm`, the warnings check.
+
+The code of ae72986be is the same as d1753851 of this branch in all 21
+files, but for the wrapping of one expression in `flow.rs`.
+
+**This branch at d1753851.** Failures first: **none**.
+
+| Suite on d1753851 | Result |
+|---|---|
+| `the_dovy_compiler_checks_bodies_as_the_rust_compiler_does` | passed (1435 s) |
+| `selfhost_lower` (4 tests) | passed |
+| `selfhost_llvm` (3 tests) | passed |
+| `errors_are_reported_as_specified` | passed |
+| Programs near the change, dev and release | passed |
+
+Not run on d1753851: the whole dev and release conformance, the warnings
+check (56 minutes), times in ms.
+
+**Attempts to break the change.** 27 small programs: a list shortened inside
+a loop through another name, a called function, an `inout`, a closure, an
+object that points to itself; a loop variable stepped backwards, doubled, or
+by an `if`; a mask wider than the list and a mask minus one; methods with
+`requires` that shorten their own receiver between calls; a map emptied and
+refilled by its own update function, replaced through another name while
+counting, read by the new value of its own entry; overflow in a counted
+entry; a priority queue under 2,000 random pushes and pops. Each stops with
+the same error at the same line, or prints the same, with the compiler
+before and after, in dev and release. `Map.__updateAlone` cannot be called
+from a program (private). Nine of them are now in `tests/conformance/run`
+(39370699): `proved_index_*`, `requires_after_receiver_shrinks`,
+`requires_twice_on_changed_receiver`, `map_update_changes_the_map`,
+`map_counted_reads_same_map`, `map_counted_in_shared_object`.
+
+One thing seen on the way that is right, not wrong: in
+`while i < xs.count { i = 2 * i + 1; s += xs[i] }` the compiler warns that
+the loop's test is always true. It is: the read `xs[i]` stops the program
+unless `i < xs.count`, so the test can never be false.
+
+**Started and set aside, not committed:** 405869b (entry polls of short
+functions) applies with one conflict in `spec/decisions.md`; its own tests
+pass; instructions: channels -9.6%, switch -3.8%, others unchanged. Not
+tested further.
+
 ## Tests run for release-0.5.7 (2ce8342ea)
 
 Failures first:
@@ -18,13 +78,14 @@ Failures first:
   machine is in them. The expected file was behind the compression work at
   that commit; the release branch brought it up to date afterwards (6d83da9e,
   "what gzip, zlib and Zstandard write now"). Nothing to fix on my side.
-  Every other program of that part passed.
+  Every other program of that part passed. On main (5932d832) the program
+  passes alone in dev, mixed and release builds.
 
 | Suite | Parts | Result |
 |---|---|---|
 | `release_builds_run_as_specified` | 30 to 59 of 60 | all 30 passed |
 | `programs_name_existing_sections` | whole | passed |
-| `mixed_builds_run_as_specified` | 16 parts | parts 0 and 2 to 8 passed; part 1 has the one failure above; parts 9 to 15 **still running** when this was written |
+| `mixed_builds_run_as_specified` | 16 parts | parts 0 and 2 to 8 passed; part 1 has the one failure above; parts 9 to 15 **not finished** (stopped: the candidate moved to `std-groups`) |
 
 The first run in 4 parts was cut by a restart of the container after 75
 minutes, so it was started again in 16 parts that can be taken up where they
@@ -39,7 +100,7 @@ here.
 | 494dd0e0 | f768a3397, the priority queue's inner functions with `requires` | **Costs 18% of graph's instructions alone** (finding 1); good only with the receiver change of fdf3eca0 |
 | fdf3eca0 | Loop bounds found unstated, receivers read in place, masks, counted map entries | `selfhost_lower` failed on it (24 functions) |
 | 2e619cb4 | The two compilers made to agree | `selfhost_lower` 4 of 4; `the_dovy_compiler_checks_bodies_as_the_rust_compiler_does` passed |
-| d1753851 | Join of speed-joined 61e91bf0 | `selfhost_lower` 4 of 4; the five new programs pass in dev and release with the memory proof. **Still running**: bodies, `selfhost_llvm`, `errors_are_reported_as_specified`, the programs near the change in dev and release. **Not run**: the whole dev and release conformance, `the_dovy_compiler_warns_as_the_rust_compiler_does` (56 minutes), times in ms |
+| d1753851 | Join of speed-joined 61e91bf0 | `selfhost_lower`, bodies, `selfhost_llvm`, `errors_are_reported_as_specified` and the programs near the change in dev and release all passed. **Not run**: the whole dev and release conformance, `the_dovy_compiler_warns_as_the_rust_compiler_does` (56 minutes), times in ms |
 
 Nothing after b90dbb8e is for 0.5.7.
 
