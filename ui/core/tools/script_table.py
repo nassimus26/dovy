@@ -5,7 +5,7 @@
 and Myanmar is to the shaper (complex.dovy), from Unicode's Indic_Syllabic_
 Category and Indic_Positional_Category, which macOS's Perl knows, with the
 exceptions OpenType's script specifications ask for."""
-import os, subprocess, sys
+import os, sys, textwrap
 CATS = dict(X=0,C=1,V=2,N=3,H=4,ZWNJ=5,ZWJ=6,M=7,SM=8,A=9,PLACEHOLDER=10,DOTTEDCIRCLE=11,RS=12,MPst=13,Repha=14,Ra=15,CM=16,Symbol=17,CS=18,
   VAbv=20,VBlw=21,VPre=22,VPst=23,Robatic=25,Xgroup=26,Ygroup=27,As=32,MH=35,MR=36,MW=37,MY=38,PT=39,VS=40,ML=41,SMPst=57)
 POS = dict(START=0,RA_TO_BECOME_REPH=1,PRE_M=2,PRE_C=3,BASE_C=4,AFTER_MAIN=5,ABOVE_C=6,BEFORE_SUB=7,BELOW_C=8,AFTER_SUB=9,BEFORE_POST=10,POST_C=11,AFTER_POST=12,SMVD=13,END=14)
@@ -59,17 +59,21 @@ for line in sorted(open(sys.argv[1]), key=lambda l: int(l.split()[0], 16)):
     v = CATS[cat]*16 + POS[pos]
     if rows and rows[-1][1] == c-1 and rows[-1][2] == v: rows[-1][1] = c
     else: rows.append([c,c,v])
-out = ['''// Copyright (c) 2026 Nassim MOUALEK
+words, last = [], 0
+for a, b, v in rows:
+    words += [f'{a-last:x}', f'{b-a:x}', f'{v:x}']
+    last = b
+HEAD = '''// Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // What each character of the Indic scripts, Khmer and Myanmar is to the
 // shaper (complex.dovy). Written by `tools/script_table.py`; do not edit.
 
-// Ranges of characters: the first, the last, and their category (times 16)
-// with the place it has around the base letter.
-internal lazy let SCRIPT_CLASSES: List<Int> = [''']
-for i in range(0, len(rows), 5):
-    out.append('    ' + ' '.join(f'{a:#06x}, {b:#06x}, {v},' for a,b,v in rows[i:i+5]))
-out.append(']\n')
-open(os.path.join(os.path.dirname(os.path.abspath(__file__)),'../src/scripts.dovy'),'w').write('\n'.join(out))
+// Ranges of characters, three hexadecimal numbers each: how far the first is
+// from the last of the range before, how many more there are, and their
+// category (times 16) with the place they have around the base letter. A text,
+// as a list of these numbers would be 14 KB of code in every program.
+internal const SCRIPT_RANGES: String = """
+'''
+open(os.path.join(os.path.dirname(os.path.abspath(__file__)),'../src/scripts.dovy'),'w').write(HEAD + textwrap.fill(' '.join(words), 100) + '\n"""\n')
 print(len(rows))

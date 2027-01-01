@@ -96,7 +96,7 @@ value Script(
     shaper: Shaper,
     first: Int,
     last: Int,
-    tags: List<String>,
+    tags: String,
     halant: Int,
     rephAt: Int = P_BEFORE_POST,
     reph: RephMode = RephMode.Implicit,
@@ -109,17 +109,17 @@ const KANNADA: Int = 0xc80
 const MALAYALAM: Int = 0xd00
 
 lazy let SCRIPTS: List<Script> = [
-    Script(Shaper.Indic, 0x900, 0x97f, ["dev2", "deva"], 0x94d),
-    Script(Shaper.Indic, 0x980, 0x9ff, ["bng2", "beng"], 0x9cd, P_AFTER_SUB),
-    Script(Shaper.Indic, 0xa00, 0xa7f, ["gur2", "guru"], 0xa4d, P_BEFORE_SUB),
-    Script(Shaper.Indic, 0xa80, 0xaff, ["gjr2", "gujr"], 0xacd),
-    Script(Shaper.Indic, 0xb00, 0xb7f, ["ory2", "orya"], 0xb4d, P_AFTER_MAIN),
-    Script(Shaper.Indic, 0xb80, 0xbff, ["tml2", "taml"], 0xbcd, P_AFTER_POST),
-    Script(Shaper.Indic, 0xc00, 0xc7f, ["tel2", "telu"], 0xc4d, P_AFTER_POST, RephMode.Explicit, false),
-    Script(Shaper.Indic, 0xc80, 0xcff, ["knd2", "knda"], 0xccd, P_AFTER_POST, RephMode.Implicit, false),
-    Script(Shaper.Indic, 0xd00, 0xd7f, ["mlm2", "mlym"], 0xd4d, P_AFTER_MAIN, RephMode.Written),
-    Script(Shaper.Khmer, 0x1780, 0x17ff, ["khmr"], 0x17d2),
-    Script(Shaper.Myanmar, 0x1000, 0x109f, ["mym2"], 0x1039),
+    Script(Shaper.Indic, 0x900, 0x97f, "dev2 deva", 0x94d),
+    Script(Shaper.Indic, 0x980, 0x9ff, "bng2 beng", 0x9cd, P_AFTER_SUB),
+    Script(Shaper.Indic, 0xa00, 0xa7f, "gur2 guru", 0xa4d, P_BEFORE_SUB),
+    Script(Shaper.Indic, 0xa80, 0xaff, "gjr2 gujr", 0xacd),
+    Script(Shaper.Indic, 0xb00, 0xb7f, "ory2 orya", 0xb4d, P_AFTER_MAIN),
+    Script(Shaper.Indic, 0xb80, 0xbff, "tml2 taml", 0xbcd, P_AFTER_POST),
+    Script(Shaper.Indic, 0xc00, 0xc7f, "tel2 telu", 0xc4d, P_AFTER_POST, RephMode.Explicit, false),
+    Script(Shaper.Indic, 0xc80, 0xcff, "knd2 knda", 0xccd, P_AFTER_POST, RephMode.Implicit, false),
+    Script(Shaper.Indic, 0xd00, 0xd7f, "mlm2 mlym", 0xd4d, P_AFTER_MAIN, RephMode.Written),
+    Script(Shaper.Khmer, 0x1780, 0x17ff, "khmr", 0x17d2),
+    Script(Shaper.Myanmar, 0x1000, 0x109f, "mym2", 0x1039),
 ]
 
 // The script of `c`, by its place in SCRIPTS, or -1.
@@ -151,6 +151,39 @@ internal fun hasComplex(cs: List<Char>): Bool {
     return false
 }
 
+// The hexadecimal numbers of a text.
+fun hexNumbers(text: String): List<Int> {
+    var out: List<Int> = []
+    var n = -1
+    for b in text.bytes() {
+        let c = Int(b)
+        if c > 0x20 {
+            n = max(n, 0) * 16 + (if c < 0x3a then c - 0x30 else c - 0x57)
+        } else if n >= 0 {
+            out.add(n)
+            n = -1
+        }
+    }
+    if n >= 0 {
+        out.add(n)
+    }
+    return out
+}
+
+// SCRIPT_RANGES with the first and last character of each range.
+lazy let SCRIPT_CLASSES: List<Int> = scriptClasses()
+
+fun scriptClasses(): List<Int> {
+    var out = hexNumbers(SCRIPT_RANGES)
+    var last = 0
+    for i in 0..<(out.count / 3) {
+        out[i * 3] = out[i * 3] + last
+        last = out[i * 3] + out[i * 3 + 1]
+        out[i * 3 + 1] = last
+    }
+    return out
+}
+
 // The category (times 16) and place of a character.
 fun classIn(c: Int): Int {
     var lo = 0
@@ -168,52 +201,29 @@ fun classIn(c: Int): Int {
     return P_END
 }
 
-// Characters written with several others: a vowel around its letter is each
-// of its parts, and a letter with a dot under it the letter and the dot.
-fun partsOf(c: Int): List<Int> = match c {
-    0x929  -> [0x928, 0x93c]
-    0x934  -> [0x933, 0x93c]
-    0x958  -> [0x915, 0x93c]
-    0x959  -> [0x916, 0x93c]
-    0x95a  -> [0x917, 0x93c]
-    0x95b  -> [0x91c, 0x93c]
-    0x95c  -> [0x921, 0x93c]
-    0x95d  -> [0x922, 0x93c]
-    0x95e  -> [0x92b, 0x93c]
-    0x95f  -> [0x92f, 0x93c]
-    0x9cb  -> [0x9c7, 0x9be]
-    0x9cc  -> [0x9c7, 0x9d7]
-    0x9df  -> [0x9af, 0x9bc]
-    0xa33  -> [0xa32, 0xa3c]
-    0xa36  -> [0xa38, 0xa3c]
-    0xa59  -> [0xa16, 0xa3c]
-    0xa5a  -> [0xa17, 0xa3c]
-    0xa5b  -> [0xa1c, 0xa3c]
-    0xa5e  -> [0xa2b, 0xa3c]
-    0xb48  -> [0xb47, 0xb56]
-    0xb4b  -> [0xb47, 0xb3e]
-    0xb4c  -> [0xb47, 0xb57]
-    0xb5c  -> [0xb21, 0xb3c]
-    0xb5d  -> [0xb22, 0xb3c]
-    0xbca  -> [0xbc6, 0xbbe]
-    0xbcb  -> [0xbc7, 0xbbe]
-    0xbcc  -> [0xbc6, 0xbd7]
-    0xc48  -> [0xc46, 0xc56]
-    0xcc0  -> [0xcbf, 0xcd5]
-    0xcc7  -> [0xcc6, 0xcd5]
-    0xcc8  -> [0xcc6, 0xcd6]
-    0xcca  -> [0xcc6, 0xcc2]
-    0xccb  -> [0xcc6, 0xcc2, 0xcd5]
-    0xd4a  -> [0xd46, 0xd3e]
-    0xd4b  -> [0xd47, 0xd3e]
-    0xd4c  -> [0xd46, 0xd57]
-    0x1026 -> [0x1025, 0x102e]
-    0x17be -> [0x17c1, 0x17be]
-    0x17bf -> [0x17c1, 0x17bf]
-    0x17c0 -> [0x17c1, 0x17c0]
-    0x17c4 -> [0x17c1, 0x17c4]
-    0x17c5 -> [0x17c1, 0x17c5]
-    else   -> [c]
+// Characters written with several others, each with its two or three parts
+// (0 for no third): a vowel around its letter is each of its parts, and a
+// letter with a dot under it the letter and the dot.
+const WRITTEN_WITH: String = """
+929 928 93c 0    934 933 93c 0    958 915 93c 0    959 916 93c 0    95a 917 93c 0    95b 91c 93c 0
+95c 921 93c 0    95d 922 93c 0    95e 92b 93c 0    95f 92f 93c 0    9cb 9c7 9be 0    9cc 9c7 9d7 0
+9df 9af 9bc 0    a33 a32 a3c 0    a36 a38 a3c 0    a59 a16 a3c 0    a5a a17 a3c 0    a5b a1c a3c 0
+a5e a2b a3c 0    b48 b47 b56 0    b4b b47 b3e 0    b4c b47 b57 0    b5c b21 b3c 0    b5d b22 b3c 0
+bca bc6 bbe 0    bcb bc7 bbe 0    bcc bc6 bd7 0    c48 c46 c56 0    cc0 cbf cd5 0    cc7 cc6 cd5 0
+cc8 cc6 cd6 0    cca cc6 cc2 0    ccb cc6 cc2 cd5    d4a d46 d3e 0    d4b d47 d3e 0    d4c d46 d57 0
+1026 1025 102e 0    17be 17c1 17be 0    17bf 17c1 17bf 0    17c0 17c1 17c0 0    17c4 17c1 17c4 0    17c5 17c1 17c5 0
+"""
+
+lazy let PARTS: List<Int> = hexNumbers(WRITTEN_WITH)
+
+// The place of `c` in PARTS, or -1.
+fun partsOf(c: Int): Int {
+    for i in 0..<(PARTS.count / 4) {
+        if PARTS[i * 4] == c {
+            return i * 4
+        }
+    }
+    return -1
 }
 
 // The one character two are written with, where Unicode joins them; 0 when
@@ -296,6 +306,7 @@ class Reader(cats: List<Int>) {
     }
 
     // One character of `kinds`.
+    @NoInline
     fun one(s: Int, kinds: Int): Int {
         var out = 0
         for i in 0..<count {
@@ -442,6 +453,7 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
 
     get items: List<Item> = layout.run
 
+    @NoInline
     fun has(it: Item, kinds: Int): Bool = not it.ligated and kinds & (1 << it.cat) != 0
 
     fun isLetter(it: Item): Bool = self.has(it, INDIC_LETTERS)
@@ -453,6 +465,7 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
     fun isMatra(it: Item): Bool = self.has(it, bit(C_MATRA) | bit(C_MATRA_POST))
 
     // Takes the glyph at `from` out and puts it at `to`.
+    @NoInline
     fun carry(from: Int, to: Int) {
         let it = layout.run.removeAt(from)
         layout.run.insert(to, it)
@@ -492,6 +505,7 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
         }
     }
 
+    @NoInline
     fun reverse(a: Int, b: Int) {
         for k in a..<(b - 1) {
             self.carry(b - 1, k)
@@ -508,10 +522,15 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
             if i > from and refuses(Int(cs[i - 1]), c) or i > from + 1 and Int(cs[i - 2]) == 0x930 and Int(cs[i - 1]) == 0x94d and c == 0x907 {
                 codes.add((DOTTED_CIRCLE, i))
             }
-            let parts = partsOf(c)
-            let known = parts.count > 1 and parts.all { font.has(Char(it)) }
-            for p in if known then parts else [c] {
-                codes.add((p, i))
+            let at = partsOf(c)
+            if at < 0 or not (self.fontHas(PARTS[at + 1]) and self.fontHas(PARTS[at + 2]) and (PARTS[at + 3] == 0 or self.fontHas(PARTS[at + 3]))) {
+                codes.add((c, i))
+                continue
+            }
+            for k in 1..3 {
+                if PARTS[at + k] != 0 {
+                    codes.add((PARTS[at + k], i))
+                }
             }
         }
         // Marks in Unicode's order.
@@ -536,6 +555,10 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
         }
     }
 
+    @NoInline
+    fun fontHas(c: Int): Bool = font.has(Char(c))
+
+    @NoInline
     fun item(c: Int, at: Int): Item {
         let it = Item(font.glyphOf(Char(c)), c, at)
         let k = classIn(c)
@@ -603,12 +626,15 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
         }
     }
 
-    fun one(tag: String, mask: Int, inSyllable: Bool = true) {
-        layout.apply(layout.stage(self.tag, [Asked(tag, mask, true, true, inSyllable)]))
+    @NoInline
+    fun one(feature: String, mask: Int) {
+        layout.ask(tag, feature, mask, true, true, true)
+        layout.apply()
     }
 
     fun begin() {
-        layout.apply(layout.stage(tag, [Asked("locl", EVERYWHERE, false, false, true), Asked("ccmp", EVERYWHERE, false, false, true)]))
+        layout.ask(tag, "locl ccmp", EVERYWHERE, false, false, true)
+        layout.apply()
     }
 
     internal fun shapeIndic() {
@@ -631,14 +657,10 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
         self.one("vatu", EVERYWHERE)
         self.one("cjct", EVERYWHERE)
         self.each(moving) { a, b -> self.finish(a, b) }
-        var last: List<Asked> = [Asked("init", M_INIT, true, true, true)]
-        for t in ["pres", "abvs", "blws", "psts", "haln"] {
-            last.add(Asked(t, EVERYWHERE, true, true, true))
-        }
-        for t in ["rlig", "calt", "clig", "rclt", "abvm", "blwm"] {
-            last.add(Asked(t, EVERYWHERE, false, false, false))
-        }
-        layout.apply(layout.stage(tag, last))
+        layout.ask(tag, "init", M_INIT, true, true, true)
+        layout.ask(tag, "pres abvs blws psts haln", EVERYWHERE, true, true, true)
+        layout.ask(tag, "rlig calt clig rclt abvm blwm", EVERYWHERE, false, false, false)
+        layout.apply()
     }
 
     // Whether letters go below or after the base, as the font has it.
@@ -744,6 +766,7 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
         self.maskLetters(start, base, end)
     }
 
+    @NoInline
     fun at(i: Int): Item = layout.run[i]
 
     // Fonts of the scripts' first specification expect the first halant
@@ -961,7 +984,9 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
             }
         }
         if start < to and self.at(to).pos != P_PRE_MATRA {
-            for i in (start + 1..to).toList().reversed() {
+            var i = to + 1
+            while i > start + 1 {
+                i -= 1
                 if self.at(i - 1).pos == P_PRE_MATRA {
                     if i - 1 < base and base <= to {
                         base -= 1
@@ -1047,19 +1072,16 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
     internal fun shapeKhmer() {
         let moving = self.syllables()
         self.each(moving) { a, b -> self.orderKhmer(a, b) }
-        var first: List<Asked> = [Asked("locl", EVERYWHERE, false, false, true), Asked("ccmp", EVERYWHERE, false, false, true)]
-        for (t, m) in [("pref", M_PREF), ("blwf", M_BLWF), ("abvf", M_ABVF), ("pstf", M_PSTF), ("cfar", M_CFAR)] {
-            first.add(Asked(t, m, true, true, true))
-        }
-        layout.apply(layout.stage(tag, first))
-        var last: List<Asked> = []
-        for t in ["pres", "abvs", "blws", "psts"] {
-            last.add(Asked(t, EVERYWHERE, true, true, false))
-        }
-        for t in ["rlig", "calt", "clig", "rclt", "abvm", "blwm"] {
-            last.add(Asked(t, EVERYWHERE, false, false, false))
-        }
-        layout.apply(layout.stage(tag, last))
+        layout.ask(tag, "locl ccmp", EVERYWHERE, false, false, true)
+        layout.ask(tag, "pref", M_PREF, true, true, true)
+        layout.ask(tag, "blwf", M_BLWF, true, true, true)
+        layout.ask(tag, "abvf", M_ABVF, true, true, true)
+        layout.ask(tag, "pstf", M_PSTF, true, true, true)
+        layout.ask(tag, "cfar", M_CFAR, true, true, true)
+        layout.apply()
+        layout.ask(tag, "pres abvs blws psts", EVERYWHERE, true, true, false)
+        layout.ask(tag, "rlig calt clig rclt abvm blwm", EVERYWHERE, false, false, false)
+        layout.apply()
     }
 
     // A ra below, one of the first three letters there, and vowels before
@@ -1093,16 +1115,12 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
         self.begin()
         self.each(moving) { a, b -> self.orderMyanmar(a, b) }
         for t in ["rphf", "pref", "blwf", "pstf"] {
-            layout.apply(layout.stage(tag, [Asked(t, EVERYWHERE, false, true, true)]))
+            layout.ask(tag, t, EVERYWHERE, false, true, true)
+            layout.apply()
         }
-        var last: List<Asked> = []
-        for t in ["pres", "abvs", "blws", "psts"] {
-            last.add(Asked(t, EVERYWHERE, false, true, false))
-        }
-        for t in ["rlig", "calt", "clig", "liga", "rclt", "abvm", "blwm"] {
-            last.add(Asked(t, EVERYWHERE, false, false, false))
-        }
-        layout.apply(layout.stage(tag, last))
+        layout.ask(tag, "pres abvs blws psts", EVERYWHERE, false, true, false)
+        layout.ask(tag, "rlig calt clig liga rclt abvm blwm", EVERYWHERE, false, false, false)
+        layout.apply()
     }
 
     fun orderMyanmar(start: Int, end: Int) {
@@ -1154,11 +1172,8 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
         }
         let t = layout.scriptOf(script.tags, true)
         if t != "" {
-            var asked: List<Asked> = []
-            for f in ["abvm", "blwm", "mark", "mkmk", "curs", "dist", "kern"] {
-                asked.add(Asked(f, EVERYWHERE, false, false, false))
-            }
-            layout.apply(layout.stage(t, asked, true), true)
+            layout.ask(t, "abvm blwm mark mkmk curs dist kern", EVERYWHERE, false, false, false, true)
+            layout.apply(true)
         }
         layout.settle()
     }
