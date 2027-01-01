@@ -540,7 +540,7 @@ fun callTail(p: Parser) {
     }
 }
 
-const ARG_FIRST: TokenSet = EXPR_FIRST.with(setOf([Kind.DOT3, Kind.AMP]))
+const ARG_FIRST: TokenSet = EXPR_FIRST.with(setOf([Kind.DOT3, Kind.AMP, Kind.WHERE_KW]))
 
 internal fun argList(p: Parser) {
     let m = p.start()
@@ -555,6 +555,13 @@ fun arg(p: Parser) {
     let m = p.start()
     if p.at(Kind.IDENT) and p.nthAt(1, Kind.EQ) {
         name(p)
+        p.bump(Kind.EQ)
+    } else if p.at(Kind.WHERE_KW) and p.nthAt(1, Kind.EQ) {
+        // `where = { ... }` limits a stub to some calls (19.7): the one
+        // keyword that names an argument.
+        let n = p.start()
+        p.bumpAs(Kind.IDENT)
+        p.complete(n, Kind.NAME)
         p.bump(Kind.EQ)
     }
     if not p.eat(Kind.DOT3) {

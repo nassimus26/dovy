@@ -93,6 +93,15 @@ pub fn link(
         }
         result = cmd.output().map_err(|e| missing_linker(triple, &e.to_string()))?;
     }
+    // Windows refuses to write an executable that is open, and a virus
+    // scanner opens the one that the last build wrote: it is soon done. A
+    // program that still runs is refused after the wait.
+    let mut left = HELD_TRIES;
+    while left > 0 && triple.contains("windows") && held(&result, output) {
+        left -= 1;
+        std::thread::sleep(HELD_WAIT);
+        result = cmd.output().map_err(|e| missing_linker(triple, &e.to_string()))?;
+    }
     if !result.status.success() {
         return Err(format!(
             "linking failed\n  command: {shown}\n{}{}",
@@ -101,6 +110,20 @@ pub fn link(
         ));
     }
     Ok(())
+}
+
+/// How often a link is tried again while another program holds the
+/// executable, and the wait before each.
+const HELD_TRIES: u32 = 10;
+const HELD_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Whether Microsoft's linker failed to open `output`, which is there.
+fn held(out: &std::process::Output, output: &Path) -> bool {
+    !out.status.success()
+        && output.exists()
+        && String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .any(|l| l.contains("LNK1104") && l.contains(&*output.to_string_lossy()))
 }
 
 /// The signal that ended the linker, when one did: the program run, or

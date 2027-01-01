@@ -5237,6 +5237,9 @@ pub struct ClockGroup {
     /// Those that wait for something outside the program: a socket, a
     /// pipe, the standard input.
     outside: AtomicI64,
+    /// Those that wait for a lock. Who holds it may be no fiber of the
+    /// clock, and lets it go in a moment: such a wait is not rest.
+    locks: AtomicI64,
     /// How many times one was made ready.
     arrivals: AtomicU64,
     /// Who waits for `active` to reach zero; changes with `LOCK` held.
@@ -5257,6 +5260,10 @@ const SETTLE_NANOS: u64 = 10_000_000_000;
 /// While fibers wait for something outside, the clock's are looked at
 /// this often, and must stay still for some looks.
 const SETTLE_LOOK: u64 = 250_000;
+/// The looks while one waits for a lock: a carrier of a busy machine may be
+/// stopped for some milliseconds with the lock held. No more than that, as
+/// the one that holds it may itself wait for the clock.
+const SETTLE_LOCK_LOOKS: usize = 80;
 
 /// `f` is about to be made ready.
 #[inline]
@@ -5419,6 +5426,7 @@ pub extern "C" fn dovy_rt_clock_group(op: i64, group: i64) -> i64 {
                 made.write(ClockGroup {
                     active: AtomicI64::new(0),
                     outside: AtomicI64::new(0),
+                    locks: AtomicI64::new(0),
                     arrivals: AtomicU64::new(0),
                     waiters: AtomicPtr::new(null_mut()),
                     parent: (*me).group,
@@ -5463,10 +5471,19 @@ unsafe fn settle(g: *mut ClockGroup, looks: usize) {
         // even when nothing else runs. It ends early for a cancellation,
         // which the caller finds.
         while sleep_among((*g).waiters.as_ptr(), SETTLE_NANOS, || false) {
-            if (*g).outside.load(Ordering::SeqCst) == 0 && core::ptr::read_volatile(&raw const EXTERNAL) == 0 {
+            let seen = (*g).arrivals.load(Ordering::SeqCst);
+            // Read before `active`: one that got its lock counts as running
+            // before it stops counting here.
+            let locks = (*g).locks.load(Ordering::SeqCst) != 0;
+            let outside = (*g).outside.load(Ordering::SeqCst) != 0;
+            // Another runs again already: what it waited for came.
+            if (*g).active.load(Ordering::SeqCst) > 1 {
+                continue;
+            }
+            if !locks && !outside && core::ptr::read_volatile(&raw const EXTERNAL) == 0 {
                 return;
             }
-            let seen = (*g).arrivals.load(Ordering::SeqCst);
+            let looks = if locks { looks.max(SETTLE_LOCK_LOOKS) } else { looks };
             let mut nobody = null_mut();
             let mut still = 0;
             while still < looks && (*g).arrivals.load(Ordering::SeqCst) == seen {
@@ -5476,7 +5493,7 @@ unsafe fn settle(g: *mut ClockGroup, looks: usize) {
                 }
                 still += 1;
             }
-            if (*g).arrivals.load(Ordering::SeqCst) == seen {
+            if (*g).arrivals.load(Ordering::SeqCst) == seen && (*g).active.load(Ordering::SeqCst) <= 1 {
                 return;
             }
         }
@@ -6711,7 +6728,19 @@ unsafe fn enter_waiting(m: *mut Monitor, me: *mut Fiber) {
     unsafe {
         (*me).lock_since.store(since, Ordering::Relaxed);
         (*(*me).rest).lost = 0;
+        // For its test clock, such a wait is not rest ([`ClockGroup`]).
+        let groups = if GROUPS.load(Ordering::Relaxed) { [(*me).group, (*me).lent] } else { [null_mut(); 2] };
+        for g in groups {
+            if !g.is_null() {
+                (*g).locks.fetch_add(1, Ordering::SeqCst);
+            }
+        }
         acquire(m, me, 1, locked);
+        for g in groups {
+            if !g.is_null() {
+                (*g).locks.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
         (*me).lock_since.store(0, Ordering::Relaxed);
     }
     crate::counters::count(C::LockWaits);
