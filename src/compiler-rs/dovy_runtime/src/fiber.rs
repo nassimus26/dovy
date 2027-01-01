@@ -652,6 +652,9 @@ struct Rest {
     /// The worker it moves to once it is off its carrier: set by
     /// `dovy_rt_dedicated_enter` and `_leave` (chapter 15.3).
     moving: *mut Worker,
+    /// The worker it goes on on once it has waited
+    /// ([`dovy_rt_own_thread_join`]).
+    joins: *mut Worker,
     /// The catch region it runs in: 0 outside every `runCaught`, else
     /// the number its innermost one got from `regions`.
     region: u64,
@@ -1326,6 +1329,7 @@ const fn no_rest() -> Rest {
         depths: [0; 2],
         later: crate::cycles::Blocks::new(),
         moving: null_mut(),
+        joins: null_mut(),
         pins: 0,
         foreign: 0,
         region: 0,
@@ -2114,6 +2118,67 @@ pub extern "C" fn dovy_rt_own_thread_enter() -> u8 {
     }
     unlock();
     1
+}
+
+/// The running fiber's thread, for [`dovy_rt_own_thread_join`]; 0 when it
+/// is not the fiber's own.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_own_thread() -> i64 {
+    let w = worker();
+    // SAFETY: this thread's worker.
+    if w.is_null() || unsafe { (*w).own == 0 } { 0 } else { w as i64 }
+}
+
+/// The running fiber goes on on `thread`, which another fiber took for
+/// itself, from its next wait on, and stays there until it ends: it runs
+/// while that one waits, or yields after its time slice. 1 when it will.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_own_thread_join(thread: i64) -> u8 {
+    let w = worker();
+    if w.is_null() {
+        return 0;
+    }
+    lock();
+    // SAFETY: `LOCK` is held; this thread's worker and its running fiber,
+    // and a carrier of the pool, which lives as long as it.
+    let joins = unsafe {
+        let me = (*w).current;
+        let to = carriers().find(|c| *c as i64 == thread && (**c).own > 0);
+        let stays = me.is_null() || (*me).stack.is_null() || (*(*me).rest).pins > 0 || !(*w).sim.is_null() || (*w).pinned;
+        match to.filter(|_| !stays) {
+            Some(to) => {
+                (*(*me).rest).pins += 1;
+                (*(*me).rest).joins = to;
+                JOINING.fetch_add(1, Ordering::SeqCst);
+                1
+            }
+            None => 0,
+        }
+    };
+    unlock();
+    joins
+}
+
+/// How many fibers wait to go on on another's thread ([`Rest::joins`]).
+static JOINING: AtomicUsize = AtomicUsize::new(0);
+
+/// Send the fiber `f`, which has just been woken, to the thread it joins.
+/// It stays where it is while it has not left its stack there: its next
+/// wait takes it along.
+///
+/// # Safety
+/// `f` is a live fiber in no queue, which only the caller reaches.
+#[cold]
+unsafe fn join_thread(f: *mut Fiber) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let to = (*(*f).rest).joins;
+        if !to.is_null() && off_cpu(f).load(Ordering::SeqCst) {
+            (*(*f).rest).joins = null_mut();
+            (*f).worker = to;
+            JOINING.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
 }
 
 /// The end of [`dovy_rt_own_thread_enter`], by the same fiber.
@@ -3238,6 +3303,9 @@ fn enqueue(f: *mut Fiber, locked: bool) {
     // SAFETY: `f` is a live fiber in no queue, which only the caller
     // reaches; the queue changes under its lock.
     unsafe {
+        if JOINING.load(Ordering::Relaxed) > 0 {
+            join_thread(f);
+        }
         let mut w = (*f).worker;
         let held = locked;
         let mut locked = locked;
@@ -3936,15 +4004,16 @@ fn park_counted() {
             // the benchmark `channels` took twice as long whenever two
             // carriers had come to share them). One that waits for the
             // network or for a time is woken by no fiber: it stays, and the
-            // carrier saves two switches and the fiber a cold cache.
-            if STARTED > 1
+            // carrier saves two switches and the fiber a cold cache. One
+            // that joins another's thread has to leave its stack to go.
+            let joins = !(*(*me).rest).joins.is_null();
+            if (STARTED > 1 || joins)
                 && !kept
                 && (*w).sim.is_null()
                 && !(*w).pinned
                 && me != (*w).idler
                 && !(*me).stack.is_null()
-                && (*(*me).rest).pins == 0
-                && !matches!((*me).parked, Park::Io(..) | Park::Sleep)
+                && (joins || (*(*me).rest).pins == 0 && !matches!((*me).parked, Park::Io(..) | Park::Sleep))
             {
                 (*w).looked = spun;
                 next = idler(w);

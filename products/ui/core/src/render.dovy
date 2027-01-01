@@ -43,6 +43,7 @@ extend Window {
         var ops: List<Op> = []
         spinning = false
         scrollRuns = []
+        wheelHoles = []
         spinRuns = []
         let pal = palette()
         ops.add(Op.Fill(Rect(0, 0, width, height), pal.paper))

@@ -79,7 +79,7 @@ internal class Seen {
 
     internal fun line(name: String): String {
         let xs = gaps.sorted()
-        let at = { k: f64 -> if xs.isEmpty then 0.0 else xs[min(Int(f64(xs.count) * k), xs.count - 1)] }
+        let at = { k: f64 -> if xs.isEmpty then 0.0 else xs[min(Int((f64(xs.count) * k).floor()), xs.count - 1)] }
         return "  $name: $frames frames, between two of them ${at(0.5).round()} ms in the middle, ${at(0.95).round()} ms at 95 %, ${at(1).round()} ms at most"
     }
 }
@@ -121,13 +121,24 @@ internal fun Posts(work: () -> Unit) {
     }
 }
 
+// Where the first row built from number `from` on is, and its number.
+internal fun firstOf(app: AppWindow, from: Int): (f32, Int) {
+    for n in from..<5000 {
+        let row = app.window.find(byText("post $n")).first()
+        if row != null {
+            return (row.bounds.y, n)
+        }
+    }
+    fail("no row")
+}
+
 // How far the list of `app` is scrolled, in dp, from the rows built.
 internal fun farOf(app: AppWindow): f32 {
     let list = app.window.find(byRole(Role.List)).first() ?? fail("no list")
-    let rows = list.children
-    let (a, c) = (rows[0], rows[1])
-    let n = a.text?.replace("post ", "")?.toInt() ?? fail("no number")
-    return list.bounds.y + f32(n) * (c.bounds.y - a.bounds.y) - a.bounds.y
+    // The rows at two numbers near each other give the height of one.
+    let (at, n) = firstOf(app, 0)
+    let (next, m) = firstOf(app, n + 1)
+    return list.bounds.y + f32(n) * (next - at) / f32(m - n) - at
 }
 
 // The program's work in a handler, while the person scrolls: `long` on the
@@ -138,7 +149,6 @@ internal class Held(internal let m: Mac) {
     internal var sent: Int = 0
     // How many of the events come; the fingers then rest.
     internal var most: Int = 1000000
-
     internal fun work() {
         let began = Instant.now()
         var n = 0
@@ -156,7 +166,7 @@ internal class Held(internal let m: Mac) {
 
 // Presses the button, which holds the window's fiber for `long`; `under` says
 // whether the scroll was under way before. What was shown meanwhile and after.
-internal fun holdFor(b: Bench, app: AppWindow, h: Held, long: Duration, under: Bool, most: Int = 1000000): String {
+internal fun holdFor(b: Bench, app: AppWindow, h: Held, long: Duration, under: Bool, most: Int = 1000000): Went {
     let rt = b.m.rt
     h.win = idFrom(app.nativeWindow)
     h.long = long
@@ -188,23 +198,32 @@ internal fun holdFor(b: Bench, app: AppWindow, h: Held, long: Duration, under: B
     let carried = app.carriedFrames
     var shown: List<f32> = [before]
     let began = Instant.now()
+    // How far from what was on the screen the window's first frame is.
+    var jump: f32 = 0
     while Instant.now() - began < long + 900ms {
         let frames = app.presented
+        let drawn = app.carriedFrames
+        let here = shown[shown.count - 1]
         app.runFor(1ms)
         if app.presented != frames {
             shown.add(farOf(app))
+            let from = if app.carriedFrames > drawn then here + app.carriedFar else here
+            let off = shown[shown.count - 1] - from
+            if off.abs() > jump.abs() {
+                jump = off
+            }
         }
     }
     b.m.postScroll(h.win, 0, 4)
     app.runFor(50ms)
-    var back: f32 = 0
-    var leap: f32 = 0
-    for i in 1..<shown.count {
-        let step = shown[i] - shown[i - 1]
-        back = max(back, 0 - step)
-        leap = max(leap, step)
-    }
-    return "sent ${h.sent} dp, went ${farOf(app) - start}; ${app.carriedFrames - carried} frames while held; the largest step of a frame of the window's own $leap dp, back $back dp"
+    return Went(f32(h.sent), farOf(app) - start, app.carriedFrames - carried, jump)
+}
+
+// What came of a scroll over a held window: how far it was to go and went,
+// the frames shown meanwhile, and the largest step between what the screen
+// showed and the next frame.
+internal value Went(internal sent: f32, internal far: f32, internal frames: Int, internal jump: f32) {
+    internal fun line(): String = "sent $sent dp, went $far; $frames frames while held; the largest step on the screen $jump dp"
 }
 
 internal fun checkScrolling(b: Bench) {
@@ -241,16 +260,26 @@ internal fun checkScrolling(b: Bench) {
         }
     }
     app.close()
-    if os.env("DOVY_CHECK_FIGURES") != null {
-        let h = Held(b.m)
-        let busy = uishellmac.openWindow("Dovy held check", width = 300, height = 400) {
-            Posts { h.work() }
-        }.ok() ?? fail("no window")
-        for long in [400ms, 2s] {
-            print("  held $long, the scroll begun then: ${holdFor(b, busy, h, long, false)}")
-            print("  held $long, the scroll under way: ${holdFor(b, busy, h, long, true)}")
-            print("  held $long, the fingers at rest since: ${holdFor(b, busy, h, long, true, most = 0)}")
+    let h = Held(b.m)
+    let busy = uishellmac.openWindow("Dovy held check", width = 300, height = 400) {
+        Posts { h.work() }
+    }.ok() ?? fail("no window")
+    for under in [false, true] {
+        let name = if under then "goes on" else "begins"
+        b.r.check("a scroll $name while a handler runs: the list follows it, and is there when the handler ends") {
+            let w = holdFor(b, busy, h, 600ms, under)
+            b.r.that(w.frames >= 4, w.line())
+            b.r.that((w.far - w.sent).abs() < 1, w.line())
+            // An event or two may come after the last frame.
+            b.r.that(w.jump.abs() <= 60, w.line())
         }
-        busy.close()
     }
+    if os.env("DOVY_CHECK_FIGURES") != null {
+        for long in [400ms, 2s] {
+            print("  held $long, the scroll begun then: ${holdFor(b, busy, h, long, false).line()}")
+            print("  held $long, the scroll under way: ${holdFor(b, busy, h, long, true).line()}")
+            print("  held $long, the fingers at rest since: ${holdFor(b, busy, h, long, true, most = 0).line()}")
+        }
+    }
+    busy.close()
 }

@@ -13,6 +13,12 @@ unsafe fun ownThreadEnter(): u8
 @Foreign("dovy_rt_own_thread_leave")
 unsafe fun ownThreadLeave()
 
+@Foreign("dovy_rt_own_thread")
+unsafe fun ownThreadNow(): Int
+
+@Foreign("dovy_rt_own_thread_join")
+unsafe fun ownThreadJoin(thread: Int): u8
+
 /// For a shell: the running fiber stays on its thread, and no task of the
 /// program runs there, until `giveThread` gets what this returned.
 pub fun takeThread(): Bool = unsafe { ownThreadEnter() } == 1
@@ -22,4 +28,21 @@ pub fun giveThread(taken: Bool) {
     if taken {
         unsafe { ownThreadLeave() }
     }
+}
+
+/// The thread the running fiber took, for `joinThread`; 0 when it has none.
+pub fun takenThread(): Int = unsafe { ownThreadNow() }
+
+/// The running fiber goes on on `thread`, beside the fiber that took it, and
+/// stays there until it ends: it runs while that one waits, and when a
+/// handler of the program has run for a time slice.
+pub fun joinThread(thread: Int): Bool {
+    if thread == 0 or unsafe { ownThreadJoin(thread) } == 0 {
+        return false
+    }
+    // It goes there from a wait.
+    while takenThread() != thread {
+        sleep(1ms)
+    }
+    return true
 }

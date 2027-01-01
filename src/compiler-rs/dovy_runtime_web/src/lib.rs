@@ -170,6 +170,16 @@ pub extern "C" fn dovy_rt_own_thread_enter() -> u8 {
 pub extern "C" fn dovy_rt_own_thread_leave() {}
 
 #[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_own_thread() -> i64 {
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_own_thread_join(_: i64) -> u8 {
+    0
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_dedicated_enter() -> u8 {
     0
 }

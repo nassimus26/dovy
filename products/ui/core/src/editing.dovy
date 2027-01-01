@@ -497,6 +497,7 @@ extend Window {
         let hi = max(p.anchor, p.caret)
         let selection = Color(pal.accent.r, pal.accent.g, pal.accent.b, 64)
         if p.multiline {
+            wheelHoles.add(b)
             let lines = fieldLines(p, shown, b.w - 24 - barWidth(e))
             if cs.isEmpty {
                 ops.add(Op.Glyphs(b.x + 12, b.y + 10, p.label, 14, pal.muted))

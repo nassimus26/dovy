@@ -103,6 +103,8 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     // range of its operations (`displayList`), which the GPU renderer
     // moves as a layer when they scroll (30.3).
     internal var scrollRuns: List<ScrollRun> = []
+    // Where the frame has fields of several lines, which take the wheel.
+    internal var wheelHoles: List<Rect> = []
     internal var damageTextSizes: Map<String, Size> = [:]
     internal var lastWork: FrameWork = FrameWork.Whole
     internal var framesKept: Int = 0

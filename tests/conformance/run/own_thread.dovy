@@ -14,6 +14,12 @@ unsafe fun enter(): u8
 @Foreign("dovy_rt_own_thread_leave")
 unsafe fun leave()
 
+@Foreign("dovy_rt_own_thread")
+unsafe fun taken(): Int
+
+@Foreign("dovy_rt_own_thread_join")
+unsafe fun join(thread: Int): u8
+
 shared class Marks() {
     var on: Bool = true
     var here: Int = 0
@@ -50,9 +56,33 @@ fun grind(m: Marks, window: Int) {
     }
 }
 
+// Goes on on `thread`; counts in `m` how often it ran there.
+fun goBeside(m: Marks, thread: Int, window: Int) {
+    if unsafe { join(thread) } == 1 {
+        while mark() != window {
+            sleep(1ms)
+        }
+        for _ in 0..<5 {
+            m.began(mark() == window)
+            sleep(1ms)
+        }
+    }
+}
+
 fun main() {
     print(unsafe { enter() })
     let window = mark()
+    let thread = unsafe { taken() }
+    // One that joins it runs there while the window waits, also when no
+    // other fiber runs.
+    let first = Marks()
+    let calm = TaskScope()
+    calm.spawn { goBeside(first, thread, window) }
+    while first.both().0 < 5 {
+        sleep(1ms)
+    }
+    calm.close()
+    print(first.both())
     let n = os.cpuCount() * 4
     let m = Marks()
     let tasks = TaskScope()
@@ -71,6 +101,16 @@ fun main() {
     while m.both().0 < n {
         sleep(1ms)
     }
+    // Its turn comes, too, while the window computes and never waits.
+    let beside = Marks()
+    tasks.spawn { goBeside(beside, thread, window) }
+    sleep(1ms)
+    while beside.both().0 < 5 {
+        for i in 0..<1000 {
+            assert(i < 1000)
+        }
+    }
+    print(beside.both())
     m.stop()
     tasks.close()
     print(m.both().1)
