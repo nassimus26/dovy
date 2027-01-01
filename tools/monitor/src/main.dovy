@@ -559,7 +559,7 @@ fun profile(args: List<String>): Result<Unit, any Error> {
         // Only the page and the JSON are worth the call tree.
         let view = if format == "html" or format == "json" { viewOf(all, before, other ?? "") } else { "" }
         let bytes = match format {
-            "html"   -> webPage(view, a.words[1]).bytes()
+            "html"   -> webPage(view, a.words[1].split("/").last ?? "").bytes()
             "folded" -> folded(r).bytes()
             "json"   -> view.bytes()
             "pprof"  -> if all.graphs[0].unit == "samples" { pprof(r) } else {
