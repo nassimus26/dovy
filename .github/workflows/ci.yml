@@ -54,7 +54,7 @@ env:
 
 jobs:
   test:
-    name: ${{ matrix.target }}${{ matrix.part == 'selfhost' && ' selfhost' || '' }}
+    name: ${{ matrix.target }}${{ startsWith(matrix.part, 'selfhost') && format(' {0}', matrix.part) || '' }}
     runs-on: ${{ matrix.os }}
     # A hang fails the job before GitHub's six hours do: the tests alone take
     # three on Linux and on the Arm Mac, and more on the others. The Intel
@@ -68,9 +68,11 @@ jobs:
         # A probe runs on the one runner it names.
         # On main and by hand each system has two jobs, since its tests take
         # longer than one job may: `selfhost` runs those of the compiler
-        # written in Dovy (`selfhost*.rs`), `main` all the others. A push to
-        # another branch runs everything in one.
-        include: ${{ fromJSON(inputs.probe != '' && format('[{{"target":"{0}","os":"{1}"}}]', inputs.target, fromJSON('{"macos-arm64":"macos-latest","macos-x64":"macos-15-intel","linux-x64":"ubuntu-latest","linux-arm64":"ubuntu-24.04-arm","windows-x64":"windows-latest","windows-arm64":"windows-11-arm"}')[inputs.target]) || (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && '[{"target":"macos-arm64","os":"macos-latest","part":"main"},{"target":"macos-arm64","os":"macos-latest","part":"selfhost"},{"target":"macos-x64","os":"macos-15-intel","part":"main"},{"target":"macos-x64","os":"macos-15-intel","part":"selfhost"},{"target":"linux-x64","os":"ubuntu-latest","part":"main"},{"target":"linux-x64","os":"ubuntu-latest","part":"selfhost"},{"target":"linux-arm64","os":"ubuntu-24.04-arm","part":"main"},{"target":"linux-arm64","os":"ubuntu-24.04-arm","part":"selfhost"},{"target":"windows-x64","os":"windows-latest","part":"main"},{"target":"windows-x64","os":"windows-latest","part":"selfhost"},{"target":"windows-arm64","os":"windows-11-arm","part":"main"},{"target":"windows-arm64","os":"windows-11-arm","part":"selfhost"}]' || '[{"target":"linux-x64","os":"ubuntu-latest"}]') }}
+        # written in Dovy (`selfhost*.rs`), `main` all the others. On the
+        # Intel Mac `selfhost-check` takes the longest of them, `selfhost.rs`,
+        # since all of them no longer fit in one job there. A push to another
+        # branch runs everything in one.
+        include: ${{ fromJSON(inputs.probe != '' && format('[{{"target":"{0}","os":"{1}"}}]', inputs.target, fromJSON('{"macos-arm64":"macos-latest","macos-x64":"macos-15-intel","linux-x64":"ubuntu-latest","linux-arm64":"ubuntu-24.04-arm","windows-x64":"windows-latest","windows-arm64":"windows-11-arm"}')[inputs.target]) || (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && '[{"target":"macos-arm64","os":"macos-latest","part":"main"},{"target":"macos-arm64","os":"macos-latest","part":"selfhost"},{"target":"macos-x64","os":"macos-15-intel","part":"main"},{"target":"macos-x64","os":"macos-15-intel","part":"selfhost"},{"target":"macos-x64","os":"macos-15-intel","part":"selfhost-check"},{"target":"linux-x64","os":"ubuntu-latest","part":"main"},{"target":"linux-x64","os":"ubuntu-latest","part":"selfhost"},{"target":"linux-arm64","os":"ubuntu-24.04-arm","part":"main"},{"target":"linux-arm64","os":"ubuntu-24.04-arm","part":"selfhost"},{"target":"windows-x64","os":"windows-latest","part":"main"},{"target":"windows-x64","os":"windows-latest","part":"selfhost"},{"target":"windows-arm64","os":"windows-11-arm","part":"main"},{"target":"windows-arm64","os":"windows-11-arm","part":"selfhost"}]' || '[{"target":"linux-x64","os":"ubuntu-latest"}]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -98,10 +100,10 @@ jobs:
           playwright install --with-deps chromium
           cargo install naga-cli --version 31.0.1 --locked
       - name: Format
-        if: matrix.target == 'linux-x64' && matrix.part != 'selfhost' && !inputs.probe
+        if: matrix.target == 'linux-x64' && !startsWith(matrix.part, 'selfhost') && !inputs.probe
         run: cargo fmt --all --check
       - name: Lint
-        if: ${{ !inputs.probe && matrix.part != 'selfhost' }}
+        if: ${{ !inputs.probe && !startsWith(matrix.part, 'selfhost') }}
         run: cargo clippy --workspace --all-targets
       - name: Test
         if: ${{ !inputs.probe }}
@@ -119,7 +121,11 @@ jobs:
           failed=0
           case "${{ matrix.part }}" in
             selfhost)
-              cargo test --workspace --no-fail-fast --test 'selfhost*' -- $skip || failed=1 ;;
+              tests='selfhost*'
+              if [ "${{ matrix.target }}" = macos-x64 ]; then tests='selfhost_*'; fi
+              cargo test --workspace --no-fail-fast --test "$tests" -- $skip || failed=1 ;;
+            selfhost-check)
+              cargo test --workspace --no-fail-fast --test selfhost -- $skip || failed=1 ;;
             main)
               others=()
               for f in crates/*/tests/*.rs; do
@@ -148,7 +154,7 @@ jobs:
           DOVY_VERIFY_MIR: "0"
           DOVY_CONFORMANCE_SHARD: 0/6
       - name: Verify MIR
-        if: matrix.target == 'linux-x64' && matrix.part != 'selfhost' && !inputs.probe && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        if: matrix.target == 'linux-x64' && !startsWith(matrix.part, 'selfhost') && !inputs.probe && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
         timeout-minutes: 90
         run: cargo test -p dovy_cli --test conformance programs_run_as_specified
         env:
@@ -167,7 +173,7 @@ jobs:
           export PATH="$PWD/target/debug:$PATH"
           bash -c "$PROBE"
       - name: Hello world
-        if: ${{ !inputs.probe && matrix.part != 'selfhost' }}
+        if: ${{ !inputs.probe && !startsWith(matrix.part, 'selfhost') }}
         shell: bash
         run: |
           cargo build -p dovy_cli

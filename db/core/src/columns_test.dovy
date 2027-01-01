@@ -440,8 +440,9 @@ test "a scan in a transaction with many writes reads only its own part of them" 
     for i in 0..<2000 {
         assert t.scan(k("k/${100000 + i}"), k("k/${100001 + i}")).must().count == 1
     }
-    // A tenth of a second; a minute when each scan goes through them all.
-    assert __monotonicNanos() - from < 5000000000
+    // A tenth of a second, 8 s on a busy Intel Mac; a minute and more when
+    // each scan goes through them all.
+    assert __monotonicNanos() - from < 30000000000
     t.rollback()
     db.close()
 }
