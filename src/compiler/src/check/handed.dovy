@@ -1,0 +1,192 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Function values handed to a function that calls them, for the lock
+// proof (chapter 11.6), as src/compiler-rs/dovy_hir/src/handed.rs finds them: under
+// a lock, `each(self.handler)` runs `handler` as `self.handler()` does. A
+// lambda counts where it is written, and a parameter is accounted for by
+// the caller, so only the other values matter: a field, a variable, the
+// result of a call.
+
+import hir.Program
+import types.{Type, TypeKind, TypeTable, NO_SUSPEND}
+
+// A function value a call gives: the function's own parameter at `param`,
+// or, with `param` -1, any function of the type `ty`.
+internal value Handed(internal param: Int, internal ty: Type)
+
+// `value` given to one of `to`, at the place `at`.
+internal value HandFact(internal to: List<Int>, internal at: Int, internal given: Handed)
+
+// What the locals of a body hold, as far as handing them on goes.
+internal class Places(internal program: Program, internal f: Int, internal body: Body) {
+    // The function's own parameters, by place.
+    var params: Map<Int, Int> = [:]
+    // Those of its lambdas, which whoever runs the lambda accounts for.
+    var inner: Set<Int> = Set()
+    // A `let`, with what it is given.
+    var lets: Map<Int, Int> = [:]
+    let types: TypeTable = program.types
+
+    internal fun read() {
+        if f < 0 {
+            return
+        }
+        let before = body.params.count - program.funcs[f].params.count
+        var i = 0
+        for p in body.params {
+            params[p] = if i < before then RECEIVER else i - before
+            i += 1
+        }
+        for e in body.exprs {
+            if e.kind == E_LAMBDA {
+                for p in e.items {
+                    inner.add(p)
+                }
+            } else if e.kind == E_BLOCK {
+                for s in e.stmts {
+                    if s.kind == S_LET and s.b >= 0 and not body.locals[s.a].mutable {
+                        lets[s.a] = s.b
+                    }
+                }
+            } else if e.kind == E_SAFE_ACCESS {
+                lets[e.b] = e.a
+            }
+        }
+    }
+
+    // The places of the function's own parameters that are functions.
+    internal fun functions(): List<Int> {
+        var out: List<Int> = []
+        for (l, k) in params {
+            let t = body.locals[l].ty
+            if types.isFunction(types.inner(t) ?? t) {
+                out.add(k)
+            }
+        }
+        return out.sorted()
+    }
+
+    // The place of the parameter `e` is, or -1.
+    internal fun param(e: Int): Int {
+        let x = body.exprs[e]
+        return if x.kind == E_LOCAL then params[x.a] ?? -1 else -1
+    }
+
+    // The function values `e` may be, but for lambdas and for those whose
+    // type is marked `@NoSuspend`.
+    internal fun values(e: Int, depth: Int, list: inout List<Handed>) {
+        let x = body.exprs[e]
+        let t = types.inner(x.ty) ?? x.ty
+        if t.kind != TypeKind.Fn or (types.marksOf(t) & NO_SUSPEND) != 0 {
+            return
+        }
+        let k = x.kind
+        if depth > 32 {
+            list.add(Handed(-1, t))
+        } else if k == E_LAMBDA {
+            return
+        } else if k == E_LOCAL {
+            let place = params[x.a]
+            let init = lets[x.a]
+            if place != null {
+                list.add(Handed(place, t))
+            } else if inner.contains(x.a) {
+                return
+            } else if init != null {
+                values(init, depth + 1, &list)
+            } else {
+                list.add(Handed(-1, t))
+            }
+        } else if k == E_LIFT or k == E_NON_NULL or k == E_DOWNCAST or (k == E_BLOCK and x.a >= 0) {
+            values(x.a, depth + 1, &list)
+        } else if k == E_IF and x.c >= 0 {
+            values(x.b, depth + 1, &list)
+            values(x.c, depth + 1, &list)
+        } else if k == E_ELVIS {
+            values(x.a, depth + 1, &list)
+            values(x.b, depth + 1, &list)
+        } else if k == E_MATCH {
+            for arm in x.arms {
+                values(arm.body, depth + 1, &list)
+            }
+        } else {
+            list.add(Handed(-1, t))
+        }
+    }
+
+    internal fun valuesOf(e: Int): List<Handed> {
+        var out: List<Handed> = []
+        values(e, 0, &out)
+        return out
+    }
+
+    // What the call `x` gives to one of `to`, the receiver first.
+    internal fun given(x: Expr, to: List<Int>): List<HandFact> {
+        var out: List<HandFact> = []
+        if x.b >= 0 {
+            for v in valuesOf(x.b) {
+                out.add(HandFact(to, RECEIVER, v))
+            }
+        }
+        var i = 0
+        for a in x.items {
+            for v in valuesOf(a) {
+                out.add(HandFact(to, if i < x.places.count then x.places[i] else i, v))
+            }
+            i += 1
+        }
+        return out
+    }
+}
+
+// The place `at` of the function `f`, as one number.
+fun calledKey(f: Int, at: Int): Int = f * 2097152 + at
+
+extend LockPass {
+    // The parameters each function may call, itself or by handing them on,
+    // then the function values each node gives to what calls them.
+    internal fun findCalled() {
+        called = Set()
+        var on: List<(Int, HandFact)> = []
+        for n in facts.keys.sorted() {
+            let x = facts[n] ?? continue
+            for k in x.paramCalls {
+                called.add(calledKey(nodeFunc(n), k))
+            }
+            for h in x.hands {
+                if h.given.param >= 0 {
+                    on.add((calledKey(nodeFunc(n), h.given.param), h))
+                }
+            }
+        }
+        var changed = true
+        while changed {
+            changed = false
+            for (mine, h) in on {
+                if not called.contains(mine) and mayCall(h) {
+                    called.add(mine)
+                    changed = true
+                }
+            }
+        }
+        for n in facts.keys {
+            let x = facts[n] ?? continue
+            // A new list: the facts are kept from one check to the next.
+            var given: List<Type> = []
+            for h in x.hands {
+                if h.given.param < 0 and mayCall(h) {
+                    given.add(h.given.ty)
+                }
+            }
+            x.givenCalls = given
+        }
+    }
+
+    // Whether one of the functions given `h` may call it.
+    internal fun mayCall(h: HandFact): Bool = mayCallAt(h.to, h.at)
+
+    // Whether one of the functions `to` may call what it is given at `at`.
+    internal fun mayCallAt(to: List<Int>, at: Int): Bool =
+        to.any { g -> called.contains(calledKey(g, at)) }
+}

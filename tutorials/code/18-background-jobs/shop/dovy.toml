@@ -9,6 +9,6 @@ version = "0.1.0"
 edition = "2027"
 
 [dependencies]
-dovydb = { path = "../dovy/db/core" }
-dovydb_flow = { path = "../dovy/db/flow" }
-dovyflow = { path = "../dovy/packages/flow" }
+dovydb = { path = "../dovy/products/db/core" }
+dovydb_flow = { path = "../dovy/products/db/flow" }
+dovyflow = { path = "../dovy/products/flow/flow" }

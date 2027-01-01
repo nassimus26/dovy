@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -129,8 +129,8 @@
 </header>
 <details class="deep"><summary>Read more</summary>
 <p>A database is trusted for what it never does. This page lists the five things Dovy-DB must never do, and for each one the scenarios that try to make it happen, the checker that would catch it and what counts as a pass.</p>
-<p>Every scenario is a workload of <code>db/stress</code> (the package <code>dovydb_stress</code>), run by its tests on every change and run long and at scale before a release.</p>
-<p>The unit tests of each package (<code>db/core</code>, <code>db/sql</code>, <code>db/server</code>, <code>db/replica</code>, <code>db/cluster</code>) come first; this page is about the load, fault and isolation runs above them.</p>
+<p>Every scenario is a workload of <code>products/db/stress</code> (the package <code>dovydb_stress</code>), run by its tests on every change and run long and at scale before a release.</p>
+<p>The unit tests of each package (<code>products/db/core</code>, <code>products/db/sql</code>, <code>products/db/server</code>, <code>products/db/replica</code>, <code>products/db/cluster</code>) come first; this page is about the load, fault and isolation runs above them.</p>
 </details>
 <h2 id="the-five-properties">The five properties</h2>
 <div class="table"><table>
@@ -171,7 +171,7 @@
 <li><strong>PostgreSQL as a subscriber</strong> (<code>pgsub --pg-port 5432</code>, not in <code>all</code>, since it needs a running PostgreSQL 16 or later)…<details class="more"><summary>Read more</summary>
 <p>…a publication with a filter and a computed column takes thousands of random inserts, updates and deletes, some moving rows in and out of the filter, while PostgreSQL's own <code>CREATE SUBSCRIPTION</code> copies and follows it; PostgreSQL's copy must end equal to the publication.</p>
 </details></li>
-<li><strong>Debezium</strong> (<code>debezium</code>, not in <code>all</code>, since it needs java and the runner in <code>db/stress/debezium</code> built with Maven)…<details class="more"><summary>Read more</summary>
+<li><strong>Debezium</strong> (<code>debezium</code>, not in <code>all</code>, since it needs java and the runner in <code>products/db/stress/debezium</code> built with Maven)…<details class="more"><summary>Read more</summary>
 <p>…Debezium's PostgreSQL connector, embedded, captures a publication with a filter and a computed column while thousands of random changes run, and is killed and started again between rounds, going on from its stored offsets.</p>
 <p>The copy rebuilt from its events, by key, must end equal to the publication.</p>
 </details></li>
@@ -188,12 +188,17 @@
 <li><strong>Schema changes under load</strong> (<code>ddl</code>): indexes created and dropped, constraints added and dropped, tables created and dropped, and both tables converted between row and column storage, while the bank runs over the wire. Every acknowledged transfer is still there.</li>
 <li><strong>Lost nodes</strong>: when a node is lost for good, its ranges must be copied back to three replicas on the others within the grace period plus a minute.</li>
 </ul>
-<p>The unit tests add a crash at every byte offset of the write-ahead log, a power loss while commits wait for a sync (nothing a commit or a read told may be missing after it) and damaged files on one node, and the simulations of <code>db/replica</code> and <code>db/cluster</code> add lost, delayed and duplicated messages and slow disks, replayable from a seed.</p>
+<p>The unit tests add a crash at every byte offset of the write-ahead log, a power loss while commits wait for a sync (nothing a commit or a read told may be missing after it) and damaged files on one node, and the simulations of <code>products/db/replica</code> and <code>products/db/cluster</code> add lost, delayed and duplicated messages and slow disks, replayable from a seed.</p>
 </details>
 <h3 id="never-corrupt-data">Never corrupt data</h3>
 <ul>
-<li><strong>Integrity pass</strong> (<code>Session.checkIntegrity</code> in <code>db/sql</code>): for every table, rows have unique ids; every index has exactly one entry per row and each row's entry is where it should be…<details class="more"><summary>Read more</summary>
-<p>…every unique key maps to its row and has no stray entries; every full-text and spatial index holds what its rows say, and nothing else; not-null columns and check constraints hold.</p>
+<li><strong>Integrity pass</strong> (<code>Session.checkIntegrity</code> in <code>products/db/sql</code>): for every table, rows have unique ids…<details class="more"><summary>Read more</summary>
+<ul>
+<li>…every index has exactly one entry per row and each row's entry is where it should be;</li>
+<li>every unique key maps to its row and has no stray entries;</li>
+<li>every full-text and spatial index holds what its rows say, and nothing else;</li>
+<li>not-null columns and check constraints hold.</li>
+</ul>
 <p>It runs at the end of every SQL workload and after every <code>kill -9</code> of the crash loop, before the server is restarted.</p>
 </details></li>
 <li><strong>The same state everywhere</strong>: at the end of a chaos run every live node must read the same accounts, the same transfer history and the same lists.</li>
@@ -240,21 +245,21 @@
 <tr><td>Cluster: crashes during range splits and replica moves</td><td></td><td>✓</td><td>✓</td><td>✓</td><td></td><td><code>chaos --mid-op-crashes</code></td></tr>
 <tr><td>Cluster: power cut of every node at once</td><td></td><td>✓</td><td>✓</td><td></td><td></td><td><code>chaos --power-cut</code></td></tr>
 <tr><td>Cluster: node clocks up to seconds apart, with the isolation checker</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td></td><td><code>chaos --clock-skew-ms 4000</code></td></tr>
-<tr><td>Cluster: a hot pair of rows on two ranges written in opposite orders from every node</td><td>✓</td><td>✓</td><td></td><td>✓</td><td>✓</td><td><code>db/cluster</code> tests</td></tr>
+<tr><td>Cluster: a hot pair of rows on two ranges written in opposite orders from every node</td><td>✓</td><td>✓</td><td></td><td>✓</td><td>✓</td><td><code>products/db/cluster</code> tests</td></tr>
 <tr><td>A failing disk: random <code>EIO</code> on reads and writes, a full disk (<code>ENOSPC</code>), torn unsynced writes at each power loss</td><td></td><td>✓</td><td>✓</td><td>✓</td><td></td><td><code>disk</code></td></tr>
 <tr><td>A slow disk (every call delayed) under the same faults</td><td></td><td>✓</td><td>✓</td><td>✓</td><td></td><td><code>disk --latency-us 2000</code></td></tr>
-<tr><td>A database written by an earlier build opened, read whole and written by this one</td><td></td><td>✓</td><td>✓</td><td></td><td></td><td><code>db/stress</code> upgrade test</td></tr>
+<tr><td>A database written by an earlier build opened, read whole and written by this one</td><td></td><td>✓</td><td>✓</td><td></td><td></td><td><code>products/db/stress</code> upgrade test</td></tr>
 <tr><td>ORM service layer: <code>@Transactional</code> transfers, rollbacks half way, <code>Nested</code> savepoints, <code>@Version</code> conflicts, vanishing clients</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td><code>orm</code></td></tr>
 <tr><td>ORM service layer through kill -9 of the server</td><td></td><td>✓</td><td>✓</td><td></td><td></td><td><code>orm-crash</code></td></tr>
 <tr><td>ORM service clients on a churning cluster</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td></td><td><code>chaos --orm-clients N</code></td></tr>
 <tr><td>ORM features: <code>@Version</code> save, bulk update, stale remove, soft delete, tenants, audit stamps</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td><code>orm-features</code></td></tr>
 <tr><td>ORM <code>@History</code> chains and <code>asOf</code>, <code>@CachedRows</code> read-your-writes, <code>@Encrypted</code> fields never stored as text</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td></td><td><code>orm-history</code></td></tr>
-<tr><td>Crash at every byte of the log, torn and damaged files, flipped bits</td><td></td><td>✓</td><td>✓</td><td></td><td></td><td><code>db/core</code> tests</td></tr>
-<tr><td>Lost, delayed, duplicated and reordered messages, torn disk writes, replayed from a seed</td><td>✓</td><td>✓</td><td>✓</td><td></td><td></td><td><code>db/replica</code>, <code>db/cluster</code> simulations</td></tr>
+<tr><td>Crash at every byte of the log, torn and damaged files, flipped bits</td><td></td><td>✓</td><td>✓</td><td></td><td></td><td><code>products/db/core</code> tests</td></tr>
+<tr><td>Lost, delayed, duplicated and reordered messages, torn disk writes, replayed from a seed</td><td>✓</td><td>✓</td><td>✓</td><td></td><td></td><td><code>products/db/replica</code>, <code>products/db/cluster</code> simulations</td></tr>
 </table></div>
 <p>Long runs:</p>
 <ul>
-<li><strong>Rolling upgrade across releases</strong> (<code>db/stress/rolling_upgrade.py</code>, nodes built from <code>db/stress/upgrade-node</code>)…<details class="more"><summary>Read more</summary>
+<li><strong>Rolling upgrade across releases</strong> (<code>products/db/stress/rolling_upgrade.py</code>, nodes built from <code>products/db/stress/upgrade-node</code>)…<details class="more"><summary>Read more</summary>
 <p>…a three-node cluster of 0.2.0 serves a bank workload over the PostgreSQL protocol while its nodes are replaced one at a time by the current build, then back to 0.2.0, with nodes of both releases serving together at each step.</p>
 <p>On 2026-12-17: 30,187 acknowledged transactions (4,501 refused attempts retried), every node's total right, no acknowledged transaction missing from the ledger. On 2026-12-30, from 0.5.6 to 0.5.7 and back: 11,841 acknowledged transactions, none missing.</p>
 <p>One server on one database, opened by 0.5.6 and 0.5.7 in turns: 14 kills under load (49,247 acknowledged statements, none missing), and 24 kills after each of which the end of the log was cut off, zeroed or changed; every statement before the damage came back, whole, and none after it.</p>
@@ -292,7 +297,7 @@
 <h2 id="running-the-tests">Running the tests</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy test -p dovydb_stress              # every workload, short, about 3 minutes
 dovy build --release -p dovydb_stress
-B=db/stress/target/release/dovydb_stress
+B=products/db/stress/target/release/dovydb_stress
 $B bank --level ser --clients 256 --seconds 60
 $B append --level rr --clients 128 --seconds 30
 $B locks --clients 256 --seconds 60

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Nassim MOUALEK
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Writes std/time/tzdata.dovy: the IANA time-zone database the `time`
+"""Writes src/std/time/tzdata.dovy: the IANA time-zone database the `time`
 package embeds (chapter 17.6), from the compiled TZif files of a zoneinfo
 directory (RFC 8536).
 
@@ -10,7 +10,7 @@ directory (RFC 8536).
 Each zone becomes one string: its POSIX TZ rule for the times after its
 last transition, its local time types and its transitions, as numbers in a
 variable-length encoding of printable characters (see `__tzNumber` in
-std/time/zone.dovy). Transitions that the POSIX rule gives anyway are
+src/std/time/zone.dovy). Transitions that the POSIX rule gives anyway are
 left out, and the result is checked against the full files at every
 transition from 1800 to 2100. Zones with the same data share it; names
 that are links resolve to the same entry.
@@ -361,7 +361,7 @@ def main():
     out.append('    else -> ""')
     out.append("}")
     out.append("")
-    path = os.path.join(root, "std/time/tzdata.dovy")
+    path = os.path.join(root, "src/std/time/tzdata.dovy")
     with open(path, "w") as f:
         f.write("\n".join(out))
     print(f"wrote {path}: {os.path.getsize(path)} bytes, {len(names)} names, {len(entries)} zones", file=sys.stderr)

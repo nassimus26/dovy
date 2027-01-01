@@ -1,0 +1,13 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# The window products/ui/shell-macos/hand-check.sh uses as a person does: it prints a
+# line for each thing that reached it.
+[package]
+name = "hand"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+ui = { path = "../../core" }
+uishellmac = { path = ".." }

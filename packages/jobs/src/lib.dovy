@@ -1,9 +1,0 @@
-// Copyright (c) 2026 Nassim MOUALEK
-// SPDX-License-Identifier: MIT OR Apache-2.0
-
-// The package `jobs` is `dovyflow` now (packages/flow). This name
-// goes on, with the same types: a program may use both.
-
-pub import dovyflow.{NewJob, Claimed, DeadJob, QueueCounts, JobSink, Backend, Handler}
-pub import dovyflow.{Job, Abandon, NotAJob, TookTooLong, LeaseLost, WorkerReport, Workers}
-pub import dovyflow.{all, handler, handlerOf, enqueue, current, fence}

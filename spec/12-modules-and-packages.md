@@ -250,7 +250,7 @@ checksum = "sha256:6f1e0c2a9d4b7e3f..."
 The registry adds discovery, search and a shorter form, and changes nothing above. It needs no server: its index is a public Git repository, read with the built-in Git client, added to by pull request, and searched on a static site built from it.
 
 - **A bare version**, `json = "1.2"`, means "the package `json` of the default registry". The long form names another registry or another package name: `serde = { registry = "acme", package = "json", version = "2" }`.
-- **The index.** The default registry's index is `github.com/nassimus26/dovy-index` (`DOVY_REGISTRY` replaces it). It holds one file per published version, `packages/<ab>/<name>/<version>.toml`, where `<ab>` is the name's first two characters, recording the repository, `dir`, tag, full commit hash and checksum, with the description, keywords and license. Resolution reads the package's files from the index's newest commit, fetched without history and cached like any repository, then resolves against the repository as above. Only published versions are chosen; a version whose tag has moved away from the recorded commit is skipped with a warning, and a checksum that differs from the recorded one stops the build.
+- **The index.** The default registry's index is `github.com/nassimus26/dovy-index` (`DOVY_REGISTRY` replaces it). It holds one file per published version, `src/packages/<ab>/<name>/<version>.toml`, where `<ab>` is the name's first two characters, recording the repository, `dir`, tag, full commit hash and checksum, with the description, keywords and license. Resolution reads the package's files from the index's newest commit, fetched without history and cached like any repository, then resolves against the repository as above. Only published versions are chosen; a version whose tag has moved away from the recorded commit is skipped with a warning, and a checksum that differs from the recorded one stops the build.
 - **Identity.** A package from the registry is the repository the index names, so its lock file entry is the same as the Git form's, existing manifests and lock files stay valid, and a project can switch between the two forms without a rebuild. A name belongs to the repository that first published it.
 - **Offline.** The index is cached; `--offline` uses the cached index, and without one, the lock file's repository.
 - **Publishing.** `dovy release 1.5.0 --push` sets the version, commits, tags and pushes. `dovy publish` then fetches that tag as anyone would, checks its `dovy.toml`, computes the checksum, makes sure the name is free or already the package's and the version new, and prints the entry with a link to GitHub's page that proposes it as a new file of the index: GitHub makes the fork and the pull request. `--index <clone>` writes it into a local clone of the index instead.
@@ -298,7 +298,7 @@ A workspace builds several projects together with one lock file and one build ca
 - **The members agree.** A package that several members depend on is locked at one version, the newest that every member's requirements accept, so a library is the same code in every program of the workspace. When no version satisfies them all (one member wants `=1.0.0`, another `=1.1.0`), each keeps a version of its own and the file holds both.
 - **It moves only when asked.** Adding a member, or a dependency to a member, keeps every version already locked and adds what is new. `dovy update` in a member moves what that member depends on, as far as the other members' requirements allow.
 - **It holds nothing unused.** A package that no member depends on any more leaves the file the next time a member is built.
-- **Local packages** are written by their path from the workspace's root (`path+db/core`), whichever member names them.
+- **Local packages** are written by their path from the workspace's root (`path+products/db/core`), whichever member names them.
 - **Foreign libraries** (12.11) are locked for the member that declares them: their `[[foreign]]` entries carry `member = "apps/api"`, the member's path from the root, since two members may pin different interpreters or different versions of a C library.
 - **Moving to it.** The first build of a workspace whose members have lock files of their own starts from the versions those files pin, writes the workspace's file, and names the members' files, which can then be removed.
 - A member built on a machine where the root is absent (its directory alone was copied) is a project of its own again, with a lock file of its own.
@@ -309,12 +309,12 @@ Groups name sets of members, so one repository can hold a core and packages buil
 
 ```toml
 [workspace]
-members = ["packages/*", "db/*"]
+members = ["src/packages/*", "products/db/*"]
 
 [workspace.groups]
 drivers = ["packages/sql-postgres", "packages/sql-mysql", "packages/sql-sqlite"]
-kafka = ["packages/kafka"]
-db = ["db/*"]
+kafka = ["src/packages/kafka"]
+db = ["products/db/*"]
 default = ["drivers"]
 ```
 

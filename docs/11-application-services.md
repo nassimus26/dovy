@@ -1078,7 +1078,7 @@ What depends on a country changes when the country changes it, so it is in a pac
 
 ```toml
 [dependencies]
-validators = { path = "../dovy/packages/validators" }
+validators = { path = "../dovy/src/packages/validators" }
 ```
 
 ```kotlin
@@ -1244,7 +1244,7 @@ help: did you mean `max-size`?
 
 ### Feature flags
 
-The `flags` package (`packages/flags`) turns features on from the configuration. Declare the features as an enum, and the flags as a map of your settings:
+The `flags` package (`src/packages/flags`) turns features on from the configuration. Declare the features as an enum, and the flags as a map of your settings:
 
 ```kotlin dovy preview
 import config
@@ -1782,7 +1782,7 @@ s.every(5min, name = "refresh") { refreshRates() }
 s.after(10s, name = "warm-up") { warmCaches() }
 ```
 
-A `Scheduler` runs in each process and forgets what it was doing when the process stops. For work that must happen once whatever crashes (an email, an invoice), use [background jobs](../packages/flow/docs/jobs.md): Dovy-Flow, the `dovyflow` package, keeps them in Dovy-DB, added in your transaction, retried, and scheduled once however many processes run.
+A `Scheduler` runs in each process and forgets what it was doing when the process stops. For work that must happen once whatever crashes (an email, an invoice), use [background jobs](../products/flow/flow/docs/jobs.md): Dovy-Flow, the `dovyflow` package, keeps them in Dovy-DB, added in your transaction, retried, and scheduled once however many processes run.
 
 Cron expressions with ranges, steps, lists and names, their next times across a daylight-saving change, and jobs run at a fixed rate, once after a delay and on a cron line, with failures counted, an overlapping run skipped and a job stopping the scheduler from inside:
 
@@ -1915,7 +1915,7 @@ slow: 2 runs, 0 failures, last error: , overlapping runs skipped: true
 
 ### Batch jobs
 
-The `batch` package (`packages/batch`) is for long work over many items: an import, a nightly calculation, a migration of data. It reads, processes and writes in chunks. Each chunk is one transaction, which also records how far the job got.
+The `batch` package (`src/packages/batch`) is for long work over many items: an import, a nightly calculation, a migration of data. It reads, processes and writes in chunks. Each chunk is one transaction, which also records how far the job got.
 
 ```kotlin dovy preview
 import batch
@@ -1942,7 +1942,7 @@ If the program stops half-way, run it again: it goes on after the last chunk, an
 
 ### The outbox: messages sent with a change
 
-Saving an order and telling another system about it are two steps, and a crash between them loses one. The `outbox` package (`packages/outbox`) saves the message in the same transaction, and a relay sends it after:
+Saving an order and telling another system about it are two steps, and a crash between them loses one. The `outbox` package (`src/packages/outbox`) saves the message in the same transaction, and a relay sends it after:
 
 ```kotlin dovy preview
 import outbox
@@ -1958,11 +1958,11 @@ db.transaction {
 outbox.Relay(relayDb, send = { m -> broker.send(m.topic, m.key, m.payload) }).run()
 ```
 
-A message can arrive twice, after a crash, with the same `m.id`: have the receiver ignore an id it has seen. Messages of one topic and key arrive in the order they were added. For work your own program does later, use [background jobs](../packages/flow/docs/jobs.md) instead.
+A message can arrive twice, after a crash, with the same `m.id`: have the receiver ignore an id it has seen. Messages of one topic and key arrive in the order they were added. For work your own program does later, use [background jobs](../products/flow/flow/docs/jobs.md) instead.
 
 ### Keys and values in your database
 
-Sessions, carts and saved answers are often kept in a key-value store beside the database. The `kv` package (`packages/kv`) keeps them in the database you have, PostgreSQL, MySQL, SQLite or Dovy-DB, so they change in the same transaction as your rows:
+Sessions, carts and saved answers are often kept in a key-value store beside the database. The `kv` package (`src/packages/kv`) keeps them in the database you have, PostgreSQL, MySQL, SQLite or Dovy-DB, so they change in the same transaction as your rows:
 
 ```kotlin dovy preview
 import kv

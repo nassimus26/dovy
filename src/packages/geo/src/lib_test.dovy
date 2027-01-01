@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Places on the in-memory database; src/compiler-rs/dovy_cli/tests/models_sql.rs
+// runs them on real servers.
+
+import sql
+
+fun need<T, E: Error>(r: Result<T, E>): T = match r {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}
+
+fun fresh(): Places<String> {
+    let db = sql.memory()
+    need(prepare(db))
+    return Places<String>(db, "s")
+}
+
+fun keys(hits: List<Hit<String>>): List<String> = hits.map { it.key }
+
+test "places are kept, moved and removed" {
+    let s = fresh()
+    need(s.put("paris", Point(48.8566, 2.3522), "Paris"))
+    need(s.put("london", Point(51.5074, -0.1278), "London"))
+    let d = Point(48.8566, 2.3522).distanceTo(Point(51.5074, -0.1278))
+    assert d > 343000.0 and d < 344500.0, "$d"
+    assert keys(need(s.within(Point(48.8566, 2.3522), 343000.0))) == ["paris"]
+    let two = need(s.within(Point(48.8566, 2.3522), 345000.0))
+    assert keys(two) == ["paris", "london"] and two[0].distance == 0.0 and two[1].item == "London"
+    need(s.put("paris", Point(-33.0, 151.0), "moved"))
+    assert keys(need(s.within(Point(48.8566, 2.3522), 1000.0))).isEmpty
+    assert need(s.get("paris"))?.1 == "moved" and need(s.get("rome")) == null
+    assert need(s.delete("paris")) and not need(s.delete("paris"))
+    assert s.put("x", Point(91.0, 0.0), "").isErr() and s.put("x", Point(0.0, 0.0 / 0.0), "").isErr() and s.put("", Point(0.0, 0.0), "").isErr()
+}
+
+// Every search against the measure of all the places, from the poles to
+// the 180th meridian.
+test "a search finds what measuring every place finds" {
+    let s = fresh()
+    var all: List<(String, Point)> = []
+    var seed = 7
+    fun next(low: f64, high: f64): f64 {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        return low + (high - low) * f64(seed) / 2147483648.0
+    }
+    for i in 0..<400 {
+        let p = if i % 4 == 0 { Point(next(-90.0, 90.0), next(-180.0, 180.0)) } else if i % 4 == 1 { Point(next(-1.0, 1.0), if i % 8 == 1 { next(179.0, 180.0) } else { next(-180.0, -179.0) }) } else if i % 4 == 2 { Point(next(89.0, 90.0), next(-180.0, 180.0)) } else { Point(next(48.0, 49.0), next(2.0, 3.0)) }
+        all.add(("k$i", p))
+        need(s.put("k$i", p, ""))
+    }
+    for i in 0..<40 {
+        let center = all[i * 7].1
+        for meters in [0.0, 500.0, 30000.0, 400000.0, 9000000.0, 20100000.0] {
+            let want = all.filter { center.distanceTo(it.1) <= meters }.map { it.0 }
+            let got = need(s.within(center, meters))
+            assert got.count == want.count and got.all { want.contains(it.key) }, "$center $meters: ${got.count} and ${want.count}"
+        }
+        let near = need(s.nearest(center, 5))
+        let last = near[4].distance
+        assert near.count == 5 and near[0].distance == 0.0 and all.filter({ center.distanceTo(it.1) < last }).count <= 4
+    }
+    assert need(s.nearest(Point(0.0, 0.0), 1000)).count == 400
+    for box in [Box(-1.0, 179.5, 1.0, -179.5), Box(48.2, 2.2, 48.7, 2.9), Box(-90.0, -180.0, 90.0, 180.0), Box(89.5, -10.0, 90.0, 10.0)] {
+        assert need(s.inBox(box)).count == all.filter({ box.contains(it.1) }).count
+    }
+    let triangle = [Point(48.0, 2.0), Point(49.0, 2.0), Point(48.0, 3.0)]
+    let within = need(s.inPolygon(triangle))
+    assert within.count > 20 and within.count < 80 and within.all({ it.point.lat - 48.0 + it.point.lng - 2.0 <= 1.0 })
+    assert s.inPolygon([Point(0.0, 0.0)]).isErr()
+}

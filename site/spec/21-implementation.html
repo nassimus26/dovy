@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -137,7 +137,7 @@
 <p class="hero-lead">How the compiler works inside. You do not need this chapter to write Dovy: it is for the curious, and for those who want to contribute.</p>
 </header>
 <details class="deep"><summary>Read more</summary>
-<p>Dovy has two compilers. The Rust compiler bootstraps the compiler written in Dovy in <code>compiler/</code> (<a href="#2111-self-hosting">21.11</a>). Each stage must agree with the corresponding Rust stage. For example, the <code>selfhost</code> test compares their syntax trees.</p>
+<p>Dovy has two compilers. The Rust compiler bootstraps the compiler written in Dovy in <code>src/compiler/</code> (<a href="#2111-self-hosting">21.11</a>). Each stage must agree with the corresponding Rust stage. For example, the <code>selfhost</code> test compares their syntax trees.</p>
 <p>The architecture has three code generators fed by one MIR: Cranelift for dev builds, the REPL and the JIT of hot reload; LLVM for release builds, WebAssembly and every other target Cranelift lacks; and MLIR for tensor graphs and GPU kernels.</p>
 <p>The rest is <strong>Locked</strong> as well. Why three, and what each must do, is in <a href="#218-three-backends-one-behaviour">21.8</a>.</p>
 </details>
@@ -373,7 +373,7 @@
 <li>Heavy operations still call the vendor libraries (27.6): the MLIR path decides around them, fusing the element-wise work before and after a matrix product into its epilogue where the library allows it.</li>
 <li>The same lowering serves graphs built at run time: their fused kernels are compiled ahead of time from the operation patterns the program can produce, so the shipped program generates no CPU code (<a href="23-targets-and-execution.html#where-compilation-at-run-time-does-appear">23.1</a>).</li>
 <li>Sharded tensors (29.10) are lowered with MLIR's sharding and mesh dialects, which insert the collectives.</li>
-<li><strong>Status.</strong> The first part of this path works for <code>@Fused</code> functions (27.6), in both compilers (<code>crates/dovy_hir/src/fused.rs</code>, <code>compiler/src/hir/fused.dovy</code>).<details class="more"><summary>Read more</summary>
+<li><strong>Status.</strong> The first part of this path works for <code>@Fused</code> functions (27.6), in both compilers (<code>src/compiler-rs/dovy_hir/src/fused.rs</code>, <code>src/compiler/src/hir/fused.dovy</code>).<details class="more"><summary>Read more</summary>
 <p>Each function is read as a graph of <code>dovy.tensor</code> operations and written out in MLIR's generic form (<code>target/&lt;profile&gt;/mlir/&lt;symbol&gt;.tensor.mlir</code>).</p>
 <p>It is lowered to a <code>linalg.generic</code> over 1-D strided buffers, then compiled by <code>mlir-opt</code> (linalg to loops, then to the LLVM dialect), <code>mlir-translate</code> and <code>clang -O3 -ffp-contract=off</code> into an object the linker adds.</p>
 <p>The kernel computes <code>exp</code> and <code>tanh</code> of <code>f32</code> by the polynomials the <code>tensor</code> package uses on vector lanes (Cephes' single-precision forms, within 2 ulp), and <code>log</code> (Cephes' <code>logf</code>, within 1 ulp, subnormals included) and <code>log1p</code> (within 3 ulp) by polynomials of its own, written as <code>arith</code> operations with the constants by their bits, so the loop vectorizes.</p>

@@ -142,7 +142,7 @@ A file belongs to the package of its directory, whose name is a lowercase identi
 
 ## 8. NumPy and PyTorch
 
-`std/tensor` has `Tensor<T>` with NumPy's broadcasting and `@` for matrix products, and reads and writes `.npy` files. `std/ml` has layers, losses and optimizers named after PyTorch's (`Linear`, `Conv2d`, `MultiHeadAttention`, `crossEntropy`, `AdamW`), and saves checkpoints as safetensors with PyTorch's parameter names; the mapping is the table of spec 16.6.
+`src/std/tensor` has `Tensor<T>` with NumPy's broadcasting and `@` for matrix products, and reads and writes `.npy` files. `src/std/ml` has layers, losses and optimizers named after PyTorch's (`Linear`, `Conv2d`, `MultiHeadAttention`, `crossEntropy`, `AdamW`), and saves checkpoints as safetensors with PyTorch's parameter names; the mapping is the table of spec 16.6.
 
 ## 9. Where Python and Dovy differ
 

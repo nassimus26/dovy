@@ -88,7 +88,7 @@ jobs:
       # spirv-val, Chromium for WebGPU on SwiftShader, and naga's tool of the
       # version the compiler links, with which dovyc writes SPIR-V
       # (selfhost_gpu.rs). librdkafka is for the Kafka client and what uses
-      # it (db/replicate-stream). The Test step names the drivers in
+      # it (products/db/replicate-stream). The Test step names the drivers in
       # DOVY_GPU_REQUIRED, so a GPU test that would skip for want of them fails.
       - name: GPU test drivers
         if: matrix.target == 'linux-x64' && !inputs.probe
@@ -128,7 +128,7 @@ jobs:
               cargo test --workspace --no-fail-fast --test selfhost -- $skip || failed=1 ;;
             main)
               others=()
-              for f in crates/*/tests/*.rs; do
+              for f in src/compiler-rs/*/tests/*.rs; do
                 name="$(basename "$f" .rs)"
                 case "$name" in selfhost*) ;; *) others+=(--test "$name") ;; esac
               done
@@ -257,21 +257,21 @@ jobs:
           echo "$PWD/target/release" >> "$GITHUB_PATH"
       - name: The toolkit and the Vulkan renderer
         run: |
-          (cd ui/core && dovy test)
-          (cd ui/vulkan && dovy test)
+          (cd products/ui/core && dovy test)
+          (cd products/ui/vulkan && dovy test)
       - name: The Linux shell
-        run: cd ui/shell-linux && XDG_RUNTIME_DIR="$RUNNER_TEMP/wayland" WAYLAND_DISPLAY=wayland-1 dovy test
+        run: cd products/ui/shell-linux && XDG_RUNTIME_DIR="$RUNNER_TEMP/wayland" WAYLAND_DISPLAY=wayland-1 dovy test
       - name: The page
         if: ${{ !cancelled() }}
-        run: cd ui/shell-web && dovy test
+        run: cd products/ui/shell-web && dovy test
       # Wine 9 aborts at start when TMPDIR is set.
       - name: The Windows shell and Direct3D 12 under Wine
         if: ${{ !cancelled() }}
         env:
           DOVY_TEST_RUNNER: env -u TMPDIR WINEDEBUG=-all /usr/lib/wine/wine64
         run: |
-          (cd ui/d3d12 && dovy test --target windows-x64-gnu)
-          (cd ui/shell-windows && dovy test --target windows-x64-gnu)
+          (cd products/ui/d3d12 && dovy test --target windows-x64-gnu)
+          (cd products/ui/shell-windows && dovy test --target windows-x64-gnu)
       - name: Signing and packing for phones
         if: ${{ !cancelled() }}
         run: cargo test --release -p dovy_cli --test ui_store

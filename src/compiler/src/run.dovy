@@ -1,0 +1,633 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc run` and `dovyc new`, as `dovy run` and `dovy new` (chapter
+// 18.1): build a project or a single file and run it, the arguments
+// after `--` going to the program; and a new project that prints a
+// greeting.
+
+import codegen.{cacheKey}
+import driver.{dependencyPaths, dependencyTree, dovyHome, nativeTree, packageName, removeAll, targetName, targetsReport, workspaceMembers}
+import fs
+import os
+
+// The options of a build that take a value.
+internal const VALUED: List<String> = ["-o", "--std", "--prelude", "--runtime", "--target", "--pgo", "--cpu", "--group", "-p", "--package"]
+
+// `dovyc run [PATH] [OPTIONS] [-- ARGS]`: the program's exit status, or
+// 1 when it does not build or does not start.
+internal fun runCommand(args: List<String>): Int {
+    var build = ["build"]
+    var program: List<String> = []
+    var named = false
+    var watching = false
+    // `--record [FILE]`, `--record-limit SIZE` and `--record-key FILE`
+    // (chapter 33.4).
+    var recording: String? = null
+    var limit: String? = null
+    var key: String? = null
+    var i = 1
+    while i < args.count {
+        let a = args[i]
+        if a == "--" {
+            program = args.drop(i + 1)
+            break
+        }
+        if a == "--watch" {
+            watching = true
+            i += 1
+            continue
+        }
+        if a == "--record" {
+            i += 1
+            recording = ""
+            if i < args.count and not args[i].startsWith("-") {
+                recording = args[i]
+                i += 1
+            }
+            continue
+        }
+        if a.startsWith("--record=") {
+            recording = a.drop(9)
+            i += 1
+            continue
+        }
+        if a == "--record-limit" or a.startsWith("--record-limit=") {
+            if a == "--record-limit" {
+                i += 1
+                if i >= args.count {
+                    printError("error: `--record-limit` needs a value")
+                    return 2
+                }
+                limit = args[i]
+            } else {
+                limit = a.drop(15)
+            }
+            i += 1
+            continue
+        }
+        if a == "--record-key" or a.startsWith("--record-key=") {
+            if a == "--record-key" {
+                i += 1
+                if i >= args.count {
+                    printError("error: `--record-key` needs a value")
+                    return 2
+                }
+                key = args[i]
+            } else {
+                key = a.drop(13)
+            }
+            i += 1
+            continue
+        }
+        build.add(a)
+        if VALUED.contains(a) and i + 1 < args.count {
+            i += 1
+            build.add(args[i])
+        } else if not a.startsWith("-") {
+            named = true
+        }
+        i += 1
+    }
+    if limit != null and recording == null {
+        printError("error: `--record-limit` is for a recorded run: add `--record`")
+        return 2
+    }
+    if key != null and recording == null {
+        printError("error: `--record-key` is for a recorded run: add `--record`")
+        return 2
+    }
+    if recording != null and watching {
+        printError("error: `--record` records one run: it does not go with `--watch`")
+        return 1
+    }
+    var file = recording ?? ""
+    if not named and (file.endsWith(".dovy") or file != "" and fs.isDirectory(file)) {
+        // `dovyc run --record main.dovy`: the word after `--record` is the
+        // program, not a recording to write over it.
+        build.insert(1, file)
+        file = ""
+        named = true
+    }
+    if not named {
+        // The project around the current directory.
+        build.insert(1, ".")
+    }
+    let request = match buildRequest(build) {
+        Ok(r)  -> r
+        Err(e) -> {
+            printError(
+                "error: ${e.replace("usage: dovyc build PATH -o OUT", "usage: dovyc run [PATH] [-o OUT]")}",
+            )
+            return 2
+        }
+    }
+    let wrong = oneProgram(request)
+    if wrong != null {
+        return wrong
+    }
+    // A single file builds in a directory of this run, so that runs side
+    // by side never write each other's objects; it is removed at the end.
+    let scratch = runScratch()
+    let status = if recording != null then recordedRun(request, scratch, file, limit, key, program) else if watching then watchedRun(request, scratch, program) else built(request, scratch, program)
+    removeAll(scratch)
+    return status
+}
+
+internal fun runScratch(): String = fs.join(fs.join(os.tempDir(), "dovy-run"), "${__monotonicNanos()}")
+
+// Whether `request` names one program for this machine, a member of a
+// workspace chosen with `-p` included; else the exit status, once the
+// reason is printed.
+internal fun oneProgram(request: BuildRequest): Int? {
+    if request.group != null {
+        printError("error: `dovy run` runs one program; choose it with `-p`")
+        return 1
+    }
+    // `-p`: the one member of the workspace to run (12.6).
+    if request.package != null {
+        match workspaceMembers(request.path, null, request.package) {
+            Ok(members) -> {
+                if members != null and members.count > 0 {
+                    request.path = members[0]
+                }
+                request.package = null
+            }
+            Err(e)      -> {
+                printError("error: $e")
+                return 1
+            }
+        }
+    }
+    if request.target != "" and request.target != os.target() {
+        let name = targetName(request.target)
+        printError("error: `dovy run` runs programs for this machine (${targetName(os.target())}); build for $name with `dovy build --target $name`, then run the program there")
+        return 1
+    }
+    return null
+}
+
+// How long a kept build may go unused before it is removed, and how old
+// the record of its last use may get before a run writes it again, in
+// nanoseconds.
+const KEPT_UNUSED = 30 * 24 * 3600 * 1000000000
+const KEPT_USED = 24 * 3600 * 1000000000
+
+// Where the build of a script is kept between runs (chapter 18.7,
+// src/compiler-rs/dovy_cli/src/scripts.rs): the executable, the record of what it
+// was built from, and the key of the build asked for now.
+class KeptScript(all: String, dir: String, internal exe: String, key: String) {
+    let record = fs.join(dir, "fingerprint")
+
+    // The record of the executable as it is: the key, its size and time.
+    fun recorded(): String = "$key\n${fs.size(exe).ok() ?? -1} ${fs.modified(exe).ok() ?? -1}\n"
+
+    // Whether the build kept is the build asked for.
+    internal fun fresh(): Bool {
+        if not fs.exists(exe) or (fs.readText(record).ok() ?? "") != recorded() {
+            return false
+        }
+        // Say now and then that it is still used.
+        let used = fs.modified(record).ok() ?? 0
+        if __wallNanos() - used > KEPT_USED {
+            let _ = fs.writeText(record, recorded())
+        }
+        return true
+    }
+
+    // Keep the executable just built at `built`, put in place by a
+    // rename so that a run that starts meanwhile finds a whole one.
+    // Nothing is kept when the cache cannot be written.
+    internal fun keep(built: String) {
+        if fs.createDir(dir, parents = true).ok() == null {
+            return
+        }
+        let fresh = "$exe.${__wallNanos()}"
+        let bytes = fs.readBytes(built).ok() ?? return
+        if fs.writeBytes(fresh, bytes).ok() != null and fs.setMode(fresh, 0o755).ok() != null and fs.rename(fresh, exe).ok() != null {
+            let _ = fs.writeText(record, recorded())
+            keptSweep(all, dir)
+        } else {
+            let _ = fs.remove(fresh)
+        }
+    }
+}
+
+// Remove the builds under `all` not used for `KEPT_UNUSED`, except `keep`.
+fun keptSweep(all: String, keep: String) {
+    for name in fs.list(all).ok() ?? [] {
+        let dir = fs.join(all, name)
+        if dir != keep and __wallNanos() - (fs.modified(fs.join(dir, "fingerprint")).ok() ?? 0) > KEPT_UNUSED {
+            removeAll(dir)
+        }
+    }
+}
+
+// Where `dovyc run` keeps the build of the single file `request` names,
+// or null for a project and where builds are not told by a fingerprint
+// (`DOVY_FINGERPRINT=0`). The key covers this compiler, the options, the
+// `DOVY_*` settings that change a build, the runtime library, and the
+// text of every file of the unit: the script, its dependencies, the
+// standard packages and the prelude.
+fun keptScript(request: BuildRequest): KeptScript? {
+    if not request.path.endsWith(".dovy") or os.env("DOVY_FINGERPRINT") == "0" {
+        return null
+    }
+    let unit = watchedUnit(request, false).ok() ?? return null
+    let me = os.executablePath() ?? return null
+    var parts = ["dovyc script 1", me, "${fs.size(me).ok() ?? -1}", "${fs.modified(me).ok() ?? -1}", os.target(), "${request.release}", "cpu ${request.cpu}", request.prelude, request.runtime]
+    for name in ["DOVY_MIXED", "DOVY_NATIVE", "DOVY_MIR_TEXT", "DOVY_DIRECT_IR", "DOVY_UNITS", "DOVY_UNIT_MIN", "DOVY_LINKER", "DOVY_CLANG", "DOVY_LLVM"] {
+        parts.add("$name=${os.env(name) ?? "-"}")
+    }
+    for name in fs.list(request.runtime).ok() ?? [] {
+        let path = fs.join(request.runtime, name)
+        if not fs.isDirectory(path) {
+            parts.add("$name ${fs.size(path).ok() ?? -1} ${fs.modified(path).ok() ?? -1}")
+        }
+    }
+    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy", "doubles.dovy", "reflection.dovy"] {
+        parts.add(fs.readText(fs.join(request.prelude, name)).ok() ?? "")
+    }
+    var script = ""
+    for f in unit.files {
+        if f.script {
+            script = f.path
+        }
+        parts.add(f.path)
+        parts.add(f.text)
+    }
+    if script == "" {
+        return null
+    }
+    let all = fs.join(fs.join(dovyHome(), "cache"), "scripts")
+    let dir = fs.join(all, cacheKey([script]).__slice(0, 32))
+    let name = if os.target().contains("windows") then "${unit.name}.exe" else unit.name
+    return KeptScript(all, dir, fs.join(dir, name), cacheKey(parts))
+}
+
+fun built(request: BuildRequest, scratch: String, program: List<String>): Int {
+    // A single file is built where this run builds, and its build is
+    // kept for the next run (18.7).
+    let kept = keptScript(request)
+    var exe = ""
+    if kept != null and kept.fresh() {
+        exe = kept.exe
+    } else {
+        exe = match buildProgram(request, scratch) {
+            Ok(path) -> path
+            Err(e)   -> {
+                // "" for errors already reported.
+                if e != "" {
+                    printError("error: $e")
+                }
+                return 1
+            }
+        }
+        // A build that gave warnings is not kept, so that they show again.
+        if kept != null and not request.warned {
+            kept.keep(exe)
+        }
+    }
+    return started(exe, program, [:]) ?? 1
+}
+
+// Run the program at `exe` with `more` added to its environment: its exit
+// status, or null when it did not start, which is printed. When a signal
+// ended it, that is said, and the status is 128 and the signal's number,
+// as a shell gives it.
+internal fun started(exe: String, program: List<String>, more: Map<String, String?>): Int? {
+    // `dovy run` runs in the `dev` profile unless one is chosen (24.3).
+    var env = more
+    if os.env("DOVY_PROFILE") == null {
+        env["DOVY_PROFILE"] = "dev"
+    }
+    let child = match os.start(exe, program, env = env, stdin = os.Stdio.Inherit, stdout = os.Stdio.Inherit, stderr = os.Stdio.Inherit) {
+        Ok(p)  -> p
+        Err(e) -> {
+            printError("error: cannot run $exe: ${e.message}")
+            return null
+        }
+    }
+    let status = child.wait().ok() ?? return 1
+    if status < 0 {
+        printError("error: the program was stopped by ${signalName(-status)}")
+        return 128 - status
+    }
+    return status
+}
+
+// The signal `n` as a message names it: `SIGSEGV (segmentation fault)`.
+fun signalName(n: Int): String = match n {
+    1    -> "SIGHUP (its terminal closed)"
+    2    -> "SIGINT (interrupted)"
+    3    -> "SIGQUIT (asked to quit)"
+    4    -> "SIGILL (illegal instruction)"
+    5    -> "SIGTRAP (breakpoint)"
+    6    -> "SIGABRT (aborted)"
+    8    -> "SIGFPE (arithmetic error)"
+    9    -> "SIGKILL (killed)"
+    11   -> "SIGSEGV (segmentation fault)"
+    13   -> "SIGPIPE (its output was closed)"
+    15   -> "SIGTERM (asked to end)"
+    24   -> "SIGXCPU (out of processor time)"
+    else -> if n == (if os.target().contains("apple") then 10 else 7) then "SIGBUS (bus error)" else "signal $n"
+}
+
+// How long a program asked to end has before it is ended by force.
+const WATCH_GRACE: Duration = 5s
+
+// `dovyc run --watch` (chapter 18.7), as src/compiler-rs/dovy_cli/src/watchrun.rs:
+// the program is built and started, and built and started again whenever
+// a file of it changes.
+//
+// - Watched: every source file of the unit, `dovy.toml`, and the files
+//   under `config/` and `migrations/`, read again four times a second.
+// - A change is built first. Only when the build succeeds is the running
+//   program asked to end (`SIGTERM`, which `os.awaitShutdown` hears),
+//   ended by force after `WATCH_GRACE`, and the new one started. When the
+//   build fails the last build keeps running.
+// - The program runs from a copy of its own beside the build's output, so
+//   that a build never writes the file a running program is.
+// - Asked to end itself, the compiler ends the program first.
+fun watchedRun(request: BuildRequest, scratch: String, program: List<String>): Int {
+    var last: List<String>? = null
+    var name = "dovyc"
+    var running: os.Process? = null
+    var live = ""
+    var ended = true
+    var round = 0
+    while true {
+        let by = os.shutdownAsked()
+        if by != null {
+            let child = running
+            if child != null {
+                watchStop(child)
+                let _ = fs.remove(live)
+            }
+            return if by == os.Shutdown.Interrupt then 130 else 143
+        }
+        let now = watchSeen(request, false)
+        if last == null or last != now.files {
+            if now.name != "" {
+                name = now.name
+            }
+            if last != null {
+                printError("[$name] change seen, building")
+            }
+            var exe = ""
+            if now.failure != "" {
+                printError("error: ${now.failure}")
+            } else {
+                match buildProgram(request, scratch) {
+                    Ok(path) -> {
+                        exe = path
+                    }
+                    Err(e)   -> {
+                        // "" for errors already reported.
+                        if e != "" {
+                            printError("error: $e")
+                        }
+                    }
+                }
+            }
+            if exe != "" {
+                let child = running
+                if child != null {
+                    watchStop(child)
+                    let _ = fs.remove(live)
+                }
+                round += 1
+                live = "$exe.run$round"
+                match watchStart(exe, live, program, round) {
+                    Ok(p)  -> {
+                        printError("[$name] ${if last != null then "restarted" else "started"}")
+                        running = p
+                        ended = false
+                    }
+                    Err(e) -> {
+                        printError("error: $e")
+                        running = null
+                        ended = true
+                    }
+                }
+            } else if ended {
+                printError("[$name] not started: the build failed; waiting for a change")
+            } else {
+                printError("[$name] not restarted: the build failed; the last build keeps running")
+            }
+            last = now.files
+        }
+        let child = running
+        if not ended and child != null {
+            let status = child.status().ok() ?? null
+            if status != null {
+                let how = if status < 0 then signalName(-status) else "status $status"
+                printError("[$name] ended with $how; waiting for a change")
+                ended = true
+            }
+        }
+        __sleepFor(250ms)
+    }
+    return 0
+}
+
+// What a change is told by: the unit's name and each watched file's path
+// and contents, or why the unit cannot be read.
+internal class WatchSeen {
+    internal var name = ""
+    internal var files: List<String> = []
+    internal var failure = ""
+}
+
+internal fun watchSeen(request: BuildRequest, tests: Bool): WatchSeen {
+    let seen = WatchSeen()
+    let unit = match watchedUnit(request, tests) {
+        Ok(u)  -> u
+        Err(e) -> {
+            seen.failure = e
+            seen.files = ["", e]
+            return seen
+        }
+    }
+    seen.name = unit.name
+    for f in unit.files {
+        seen.files.add(f.path)
+        seen.files.add(f.text)
+    }
+    if unit.root != "" {
+        let manifest = fs.join(unit.root, "dovy.toml")
+        seen.files.add(manifest)
+        seen.files.add(fs.readText(manifest).ok() ?? "")
+        var beside: List<String> = []
+        for dir in ["config", "migrations"] {
+            watchUnder(fs.join(unit.root, dir), &beside)
+        }
+        for b in beside {
+            seen.files.add(b)
+        }
+    }
+    return seen
+}
+
+// Every file under `dir`, in order, with its contents.
+fun watchUnder(dir: String, out: inout List<String>) {
+    let names = fs.list(dir).ok() ?? return
+    for n in names.sorted() {
+        let path = fs.join(dir, n)
+        if fs.isDirectory(path) {
+            watchUnder(path, &out)
+        } else {
+            out.add(path)
+            out.add(match fs.readBytes(path) {
+                Ok(bytes) -> bytes.base64()
+                Err(_)    -> ""
+            })
+        }
+    }
+}
+
+// Start the program built at `exe` from `live`, a copy of its own.
+fun watchStart(exe: String, live: String, program: List<String>, round: Int): Result<os.Process, String> {
+    if fs.rename(exe, live).ok() == null {
+        return Err("cannot write $live")
+    }
+    // `dovy run` runs in the `dev` profile unless one is chosen (24.3).
+    var env: Map<String, String?> = [:]
+    if os.env("DOVY_PROFILE") == null {
+        env["DOVY_PROFILE"] = "dev"
+    }
+    // Live reload (30.8): a Dovy-UI window saves its state to this file
+    // after each change and the next build reads it back, so state lives
+    // across restarts of one watch, never from one watch to the next.
+    if os.env("DOVY_UI_STATE") == null {
+        let state = uiStateOf(exe)
+        if round == 1 {
+            let _ = fs.remove(state)
+        }
+        env["DOVY_UI_STATE"] = state
+    }
+    return match os.start(live, program, env = env, stdin = os.Stdio.Inherit, stdout = os.Stdio.Inherit, stderr = os.Stdio.Inherit) {
+        Ok(p)  -> Ok(p)
+        Err(e) -> Err("cannot run $live: ${e.message}")
+    }
+}
+
+// The file a Dovy-UI program built at `exe` keeps its state in between two
+// builds of one watch: beside it, its extension replaced.
+fun uiStateOf(exe: String): String {
+    let base = if exe.endsWith(".exe") then exe.dropLast(4) else exe
+    return "$base.ui-state"
+}
+
+// Ask the program to end, end it by force when it has not left after
+// `WATCH_GRACE`, and give it up. Windows has no such request.
+fun watchStop(child: os.Process) {
+    if (child.status().ok() ?? null) == null {
+        if child.signal(15).ok() != null {
+            let _ = child.waitFor(WATCH_GRACE)
+        }
+        let _ = child.kill()
+    }
+    child.close()
+}
+
+// `dovyc new NAME`: the exit status.
+internal fun newCommand(args: List<String>): Int {
+    if args.count != 2 or args[1].startsWith("-") {
+        printError("error: usage: dovyc new NAME")
+        return 2
+    }
+    let dir = args[1]
+    match createProject(dir) {
+        Ok(_)  -> {
+            printError("Created $dir. Run it with: cd $dir && dovy run")
+            return 0
+        }
+        Err(e) -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+}
+
+// A project in `dir` that prints a greeting. An existing directory is
+// fine while it holds no project and no sources: an IDE's new-project
+// wizard makes the directory first.
+internal fun createProject(dir: String): Result<Unit, String> {
+    if fs.exists(dir) and (not fs.isDirectory(dir) or fs.exists(fs.join(dir, "dovy.toml")) or fs.exists(fs.join(dir, "src"))) {
+        return Err("$dir already exists")
+    }
+    var raw = dir
+    while raw.endsWith("/") or raw.endsWith("\\") {
+        raw = raw.__slice(0, raw.byteCount - 1)
+    }
+    var cut = raw.byteCount
+    while cut > 0 and raw.__byte(cut - 1) != 47 and raw.__byte(cut - 1) != 92 {
+        cut -= 1
+    }
+    raw = raw.__slice(cut, raw.byteCount)
+    if raw == "" or raw == "." or raw == ".." {
+        return Err("give the project a name")
+    }
+    let name = packageName(raw)
+    let written = { path: String, text: String -> fs.writeText(fs.join(dir, path), text) }
+    match fs.createDir(fs.join(dir, "src"), parents = true) {
+        Ok(_)  -> {}
+        Err(e) -> return Err(e.message)
+    }
+    let files = [
+        ("dovy.toml", "[package]\nname = \"$name\"\nversion = \"0.1.0\"\nedition = \"2027\"\n"),
+        ("src/main.dovy", "fun main() {\n    print(\"Hello, Dovy\")\n}\n"),
+        (".gitignore", "/target/\n"),
+    ]
+    for f in files {
+        match written(f.0, f.1) {
+            Ok(_)  -> {}
+            Err(e) -> return Err(e.message)
+        }
+    }
+    return Ok(Unit)
+}
+
+// `dovyc tree [--json | --native] [--offline]`, `dovyc why NAME [--offline]` and
+// `dovyc targets`: the exit status.
+internal fun graphCommand(args: List<String>): Int {
+    let what = args[0]
+    var json = false
+    var native = false
+    var offline = false
+    var names: List<String> = []
+    for a in args.drop(1) {
+        if a == "--offline" {
+            offline = true
+        } else if a == "--json" and what == "tree" {
+            json = true
+        } else if a == "--native" and what == "tree" {
+            native = true
+        } else if a.startsWith("-") {
+            printError("error: unknown option `$a`")
+            return 2
+        } else {
+            names.add(a)
+        }
+    }
+    if names.count != (if what == "why" then 1 else 0) or (json and native) {
+        printError("error: usage: dovyc ${if what == "why" then "why NAME" else if what == "tree" then "tree [--json | --native]" else "targets"}")
+        return 2
+    }
+    let text =
+        if native then nativeTree(".", os.env("DOVY_STD") ?? "", offline)
+    else if what == "tree" then dependencyTree(".", json, offline)
+    else if what == "why" then dependencyPaths(".", names[0], offline)
+    else Ok(targetsReport())
+    match text {
+        Ok(t)  -> {
+            let _ = fs.stdout().write(t)
+            return 0
+        }
+        Err(e) -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+}

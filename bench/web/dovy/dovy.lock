@@ -2,8 +2,8 @@
 
 [[package]]
 name     = "migrate"
-source   = "path+../../../db-drivers/migrate"
+source   = "path+../../../src/packages/drivers/migrate"
 
 [[package]]
 name     = "postgres"
-source   = "path+../../../db-drivers/postgres"
+source   = "path+../../../src/packages/drivers/postgres"

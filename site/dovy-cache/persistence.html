@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -136,7 +136,7 @@
 <p>The node then replays the metadata, and only once it has caught up with what the metadata's leader has committed does it act on it, opening the groups the layout now gives it and dropping the ones it no longer keeps.</p>
 <p>Groups that missed writes while the node was down get them from their leaders.</p>
 </details>
-<p>Three <code>dovy-cache</code> processes holding 400,000 keys, whose groups had each taken a snapshot, were killed with <code>kill -9</code> and started again: every key was there, five seconds later. <code>cache/core/src/cluster_test.dovy</code> does the same in one process, with a slot moved before a restart, with snapshots taken every 25 entries, and with a node joining after the logs were compacted.</p>
+<p>Three <code>dovy-cache</code> processes holding 400,000 keys, whose groups had each taken a snapshot, were killed with <code>kill -9</code> and started again: every key was there, five seconds later. <code>products/cache/core/src/cluster_test.dovy</code> does the same in one process, with a slot moved before a restart, with snapshots taken every 25 entries, and with a node joining after the logs were compacted.</p>
 <h2 id="one-node">One node</h2>
 <p>A single server keeps its data on disk the same way, as a cluster of one:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-cache --port 6379 --node-id 1 --cluster 127.0.0.1:7379 --nodes 1 --replicas 1 --dir /var/lib/dovy-cache</code></pre></div>

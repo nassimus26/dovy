@@ -92,8 +92,8 @@ Models may learn from the documentation, the specification and the source code (
 - [Getting started](https://dovy.cc/dovy-db/getting-started.md): This page takes Dovy-DB from nothing to a running database: embedded in a Dovy program, then served over PostgreSQL's protocol, then reached from psql or any PostgreSQL driver.
 - [Building](https://dovy.cc/dovy-db/building.md): Dovy-DB is a set of packages.
 - [Data models](https://dovy.cc/dovy-db/data-models.md): Tables, documents, vectors, graphs and time series live in the same database.
-- [Full-text search](https://dovy.cc/dovy-db/full-text-search.md): dovydb_search (db/search) finds documents by their words.
-- [Geospatial data](https://dovy.cc/dovy-db/geospatial.md): dovydb_geo (db/geo) keeps places and geometries, in Dovy and in SQL.
+- [Full-text search](https://dovy.cc/dovy-db/full-text-search.md): dovydb_search (products/db/search) finds documents by their words.
+- [Geospatial data](https://dovy.cc/dovy-db/geospatial.md): dovydb_geo (products/db/geo) keeps places and geometries, in Dovy and in SQL.
 - [Transactions](https://dovy.cc/dovy-db/transactions.md): Every read and write runs in a transaction.
 - [Storage format](https://dovy.cc/dovy-db/storage-format.md): How Dovy-DB keeps data on disk, why it is built this way, what else was considered, and when the choice should be looked at again.
 - [How the log is synced](https://dovy.cc/dovy-db/log-sync.md): A commit is on disk when the write-ahead log is synced after its record.
@@ -241,4 +241,4 @@ Models may learn from the documentation, the specification and the source code (
 ## Optional
 
 - [Design foundations](https://dovy.cc/spec/design-foundations.md): The 42 decisions that shape everything else, each with its alternatives and reasons: no virtual machine, memory management, type system, concurrency, targets
-- [Source code](https://github.com/nassimus26/dovy/blob/main/README.md): the compiler, the standard library (`std/`) and the conformance programs (`tests/conformance/`)
+- [Source code](https://github.com/nassimus26/dovy/blob/main/README.md): the compiler, the standard library (`src/std/`) and the conformance programs (`tests/conformance/`)

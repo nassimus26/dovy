@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -143,7 +143,7 @@
 <li>Records of aborted transactions go; transaction markers stay.</li>
 <li>Each replica cleans its own copy, as each Kafka broker does: what it keeps depends only on the log and the clock, and offsets are the same everywhere.</li>
 </ul>
-<p>Tested by <code>stream/broker/src/compact_test.dovy</code>: 250 records written in five rounds, one per codec (none, gzip, Snappy, LZ4, zstd), over ten keys, cleaned down to the ten of the last round at their original offsets, with new records read after them.</p>
+<p>Tested by <code>products/broker/broker/src/compact_test.dovy</code>: 250 records written in five rounds, one per codec (none, gzip, Snappy, LZ4, zstd), over ten keys, cleaned down to the ten of the last round at their original offsets, with new records read after them.</p>
 <p><em>Planned:</em> compressing rewritten batches again with their codec, and a key required on every record of a compacted topic, as Kafka requires.</p>
 </details>
 <h2 id="tiered-storage">Tiered storage</h2>
@@ -165,7 +165,7 @@
 </table></div>
 <p>The store is a directory (on a shared disk, <code>--tier-dir DIR</code>) or an S3 bucket and the stores that speak its protocol (<code>--tier-s3 s3://BUCKET/PREFIX</code>, through the standard library's <code>objectstore</code>, with the credentials and endpoint of the usual <code>AWS_*</code> variables).</p>
 <p>In a program, <code>StreamOptions(tier = TierStore.directory(...))</code> or <code>TierStore.s3(StoreAt(...), prefix)</code>.</p>
-<p>How it works (<code>stream/broker/src/tier.dovy</code>, <code>snapshot.dovy</code>), as often as retention is checked:</p>
+<p>How it works (<code>products/broker/broker/src/tier.dovy</code>, <code>snapshot.dovy</code>), as often as retention is checked:</p>
 <ul>
 <li>The partition's leader reads the next closed run of batches, writes it as one object, <code>TOPIC/PARTITION/BASE-LAST.seg</code> (the batches as stored, between a header and a CRC-32C), and records the segment through the partition's Raft group, so every replica knows it.<details class="more"><summary>Read more</summary>
 <p>An object is written once and never changed; a leader lost during an upload leaves an object that the next leader writes again, identical.</p>
@@ -174,7 +174,7 @@
 <li>Right after a segment is recorded, each replica replaces the partition's Raft log by a snapshot, which holds only the batches not tiered yet: the Raft logs stop growing with the data (in the test above, from 53 MB to 1 MB per node).</li>
 <li>Retention moves the partition's start as before; the segments that fall below it are deleted from the store, and a deleted topic's segments go with it.</li>
 </ul>
-<p>Tested by <code>stream/broker/src/tier_test.dovy</code> (a directory store: records read back from the store, also after a restart; retention emptying the store; a topic refused without a store; an S3 bucket served in-process, with signed requests) and <code>cluster_test.dovy</code> (segments recorded through Raft serving a new leader's readers; a new replica installing a snapshot and leaving the tiered batches in the store), and by three <code>dovy-broker</code> processes with Kafka 4.4's tools: 500,000 records tiered and read back, a node killed and a new one joining.</p>
+<p>Tested by <code>products/broker/broker/src/tier_test.dovy</code> (a directory store: records read back from the store, also after a restart; retention emptying the store; a topic refused without a store; an S3 bucket served in-process, with signed requests) and <code>cluster_test.dovy</code> (segments recorded through Raft serving a new leader's readers; a new replica installing a snapshot and leaving the tiered batches in the store), and by three <code>dovy-broker</code> processes with Kafka 4.4's tools: 500,000 records tiered and read back, a node killed and a new one joining.</p>
 <p><em>Planned:</em> fetching segments in ranges rather than whole, and reads of tiered data from followers.</p>
 </details>
 <aside class="licence" aria-label="Licence">

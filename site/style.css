@@ -303,7 +303,7 @@ table.data thead th { color: var(--ink-2); font-weight: 600; }
 @media (max-width: 960px) { .hero-grid > .code-card { margin-top: 0; } }
 
 /* Documentation and tutorial pages (generated from docs/ by
-   crates/dovy_cli/tests/tutorials.rs). */
+   src/compiler-rs/dovy_cli/tests/tutorials.rs). */
 .doc { max-width: 860px; padding-top: 40px; padding-bottom: 64px; }
 .doc h1 { font-size: 2.3rem; margin: 0 0 12px; }
 .doc h2 { font-size: 1.45rem; margin: 40px 0 10px; }

@@ -5,7 +5,7 @@
 // on the CPU, as harness.c does for gpu_kernels.dovy, but with each
 // block's threads running at once, one POSIX thread each, so that the
 // kernels' barriers (`thread.sync()`, here `dovy_barrier`) are real ones
-// and their shared arrays are shared. crates/dovy_cli/tests/gpu.rs
+// and their shared arrays are shared. src/compiler-rs/dovy_cli/tests/gpu.rs
 // compares what it prints with the CPU fallback.
 #include "block_threads.h"
 

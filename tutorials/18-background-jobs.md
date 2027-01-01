@@ -30,9 +30,9 @@ version = "0.1.0"
 edition = "2027"
 
 [dependencies]
-dovydb = { path = "../dovy/db/core" }
-dovydb_flow = { path = "../dovy/db/flow" }
-dovyflow = { path = "../dovy/packages/flow" }
+dovydb = { path = "../dovy/products/db/core" }
+dovydb_flow = { path = "../dovy/products/db/flow" }
+dovyflow = { path = "../dovy/products/flow/flow" }
 ```
 
 ## A job is a function
@@ -369,11 +369,11 @@ let report = await running
 - `grace` is how long the jobs that are running may take to end. The others go back to the queue.
 - A worker holds a job by a *lease*, which it renews while the job runs. If its process dies, the lease ends after 30 seconds and another worker takes the job.
 
-One program at a time can open a database directory, as in this tutorial; a second one gets an error. For workers in several processes, use a [cluster](../db/docs/clusters.md), or Dovy-Cache.
+One program at a time can open a database directory, as in this tutorial; a second one gets an error. For workers in several processes, use a [cluster](../products/db/docs/clusters.md), or Dovy-Cache.
 
 ## The same jobs on Dovy-Cache
 
-Only the backend changes. With `dovycache` (`../dovy/cache/core`) and `dovycache_flow` (`../dovy/cache/flow`) among the dependencies, and a [cache server](../cache/docs/getting-started.md) running:
+Only the backend changes. With `dovycache` (`../dovy/products/cache/core`) and `dovycache_flow` (`../dovy/products/cache/flow`) among the dependencies, and a [cache server](../products/cache/docs/getting-started.md) running:
 
 ```kotlin dovy
 import dovycache.{CacheClient}
@@ -389,9 +389,9 @@ The functions, retries, delays, keys and schedules stay as they are. What you gi
 
 ## Where next
 
-- The guide, with every option, use from SQL, and what happens when a worker dies: [Background jobs](../packages/flow/docs/jobs.md).
-- Jobs beside expiring sessions and fast counters, in one program: [db/examples/jobs](../db/examples/jobs/src/main.dovy).
-- Dovy-Cache's side, and how to choose: [Background jobs on the cache](../packages/flow/docs/on-dovy-cache.md).
+- The guide, with every option, use from SQL, and what happens when a worker dies: [Background jobs](../products/flow/flow/docs/jobs.md).
+- Jobs beside expiring sessions and fast counters, in one program: [products/db/examples/jobs](../products/db/examples/jobs/src/main.dovy).
+- Dovy-Cache's side, and how to choose: [Background jobs on the cache](../products/flow/flow/docs/on-dovy-cache.md).
 
 Previous: [Notebooks](17-notebooks.md).
 

@@ -1,0 +1,259 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc unit STD_DIR PROJECT OUT`: the files of a project's unit laid
+// out as `dovy unit` writes them (src/compiler-rs/dovy_cli/src/main.rs,
+// `write_unit`), for selfhost to compare: `OUT/files/N.dovy`, and
+// `OUT/layout.txt` with a `library` line, a `scope` line per project
+// (prefix, name, migrated, Python module, and its dependencies as
+// `key=prefix`, separated by tabs) and a `file` line per file (its
+// project and package).
+
+import fs
+import os
+
+fun flag(b: Bool): String = if b then "1" else "0"
+
+// The features a manifest declares, as `=a,b`; empty without one.
+fun knownText(known: List<String>?): String = if known == null then "" else "=${known.join(",")}"
+
+// The modules of a manifest and what each may import, as `a=b,c;d=`.
+fun modulesText(modules: List<(String, List<String>)>): String =
+    modules.map({ "${it.0}=${it.1.join(",")}" }).join(";")
+
+// The text of `layout.txt` for `unit`.
+pub fun unitLayout(unit: BuildUnit): String {
+    var out = StringBuilder()
+    out.append("library ${flag(unit.library or unit.packageOnly)}\n")
+    for s in unit.scopes {
+        var deps: List<String> = []
+        for d in s.deps {
+            deps.add("${d.0}=${d.1}")
+        }
+        out.append(
+            "scope ${s.prefix}\t${s.name}\t${flag(s.migrated)}\t${if s.javaModule then "2" else flag(s.pythonModule)}\t${deps.join(",")}\t${s.features.join(",")}\t${s.off.join(",")}\t${knownText(s.knownFeatures)}\t${modulesText(s.modules)}\t${s.native.join(",")}\n",
+        )
+    }
+    var i = 0
+    while i < unit.files.count {
+        let scope = if i < unit.fileScope.count then unit.fileScope[i] else 0
+        let f = unit.files[i]
+        out.append("file $scope\t${f.package}\t${flag(isTestFile(unit, f))}\t${shownOf(f)}\t${flag(f.script)}\n")
+        i += 1
+    }
+    if unit.features.count > 0 {
+        out.append("features ${unit.features.join(",")}\n")
+    }
+    for s in unit.switches {
+        out.append("switch ${s.0}\t${flag(s.1)}\t${s.2}\n")
+    }
+    // Another machine's system and processor, for `Target.os()`.
+    if unit.target != os.target() {
+        out.append("target ${targetOs(unit.target)} ${targetArch(unit.target)}\n")
+    }
+    if unit.runtime != "" {
+        out.append("runtime ${unit.runtime}\n")
+    }
+    if unit.unproved != "allow" {
+        out.append("unproved ${unit.unproved}\n")
+    }
+    for line in embedLines(unit) {
+        out.append("embed $line\n")
+    }
+    for name in unit.migrationNames {
+        out.append("migration $name\n")
+    }
+    return out.build()
+}
+
+// How messages name the file at `path`: relative to the working
+// directory when it is inside it, as `display` of project.rs.
+// Inside it, or relative, its parts are joined by `/` on every system;
+// otherwise it is shown whole. Both ways without the `\\?\` of verbatim
+// paths, which the directory of a path dependency has.
+internal fun shownPath(file: String): String {
+    if not isAbsolute(file) {
+        return partsOf(file).join("/")
+    }
+    let path = withoutVerbatim(file)
+    let cwd = withoutVerbatim(workingDir())
+    if isAbsolute(cwd) and prefixOf(path) == prefixOf(cwd) {
+        let inside = partsOf(cwd)
+        let parts = partsOf(path)
+        var same = parts.count >= inside.count
+        var i = 0
+        while same and i < inside.count {
+            same = parts[i] == inside[i]
+            i += 1
+        }
+        if same {
+            var rest: List<String> = []
+            while i < parts.count {
+                rest.add(parts[i])
+                i += 1
+            }
+            return rest.join("/")
+        }
+    }
+    return path
+}
+
+// `path` without the `\\?\` of Windows' verbatim paths.
+fun withoutVerbatim(path: String): String =
+    if path.startsWith("\\\\?\\") then path.__slice(4, path.byteCount) else path
+
+// The prefix of `path` (`C:`, `\\?\C:`, `\\server\share`) as Rust's
+// `Path::strip_prefix` compares it: the drive letter in either case, and
+// a verbatim prefix unlike a plain one.
+fun prefixOf(path: String): String {
+    let p = prefixLength(path)
+    let prefix = path.__slice(0, p)
+    return if p == 2 or p == 6 then prefix.upper() else prefix
+}
+
+// Whether `f` is test code of `unit`: a `*_test.dovy` file, or one under
+// the project's `tests/` (chapter 19.2), as `is_test_file` of test.rs.
+internal fun isTestFile(unit: BuildUnit, f: SourceFile): Bool {
+    if f.testCode {
+        return true
+    }
+    if fileStem(f.path).endsWith("_test") {
+        return true
+    }
+    if unit.root == "" {
+        return false
+    }
+    for dir in ["tests", "benches"] {
+        let tests = joinPath(unit.root, dir)
+        if f.path == tests or f.path.startsWith(tests + "/") or f.path.startsWith(tests + "\\") {
+            return true
+        }
+    }
+    return false
+}
+
+// Load the unit of `path`, with its dev-dependencies and tests as `dovy
+// test` resolves them (so the lock file stays as it is), and write it
+// under `out`.
+pub fun writeUnit(std: String, path: String, out: String): Result<Unit, String> {
+    let unit = loadUnit(path, std, true)?
+    let files = joinPath(out, "files")
+    match fs.createDir(files, parents = true) {
+        Err(e) -> return Err("cannot create $files: ${e.message}")
+        else   -> {}
+    }
+    var i = 0
+    while i < unit.files.count {
+        let at = joinPath(files, "$i.dovy")
+        match fs.writeText(at, unit.files[i].text) {
+            Err(e) -> return Err("cannot write $at: ${e.message}")
+            else   -> {}
+        }
+        i += 1
+    }
+    if unit.migrationNames.count > 0 {
+        let dir = joinPath(out, "migrations")
+        match fs.createDir(dir, parents = true) {
+            Err(e) -> return Err("cannot create $dir: ${e.message}")
+            else   -> {}
+        }
+        var m = 0
+        while m < unit.migrationTexts.count {
+            let at = joinPath(dir, "$m.sql")
+            match fs.writeText(at, unit.migrationTexts[m]) {
+                Err(e) -> return Err("cannot write $at: ${e.message}")
+                else   -> {}
+            }
+            m += 1
+        }
+    }
+    let layout = joinPath(out, "layout.txt")
+    match fs.writeText(layout, unitLayout(unit)) {
+        Err(e) -> return Err("cannot write $layout: ${e.message}")
+        else   -> {}
+    }
+    return Ok(Unit)
+}
+
+// What each file's `embed("path")` and `embedBytes("path")` read
+// (chapter 13.4), sorted by file and path, as `embeds` of project.rs:
+// `file<TAB>path<TAB>` then `+` and the bytes in hex, or `-` and why the
+// file could not be read. A file must be inside the package that holds
+// the source (the nearest directory above it with a `dovy.toml`), or
+// inside the project, or beside the single file built.
+internal fun embedLines(unit: BuildUnit): List<String> {
+    var out: List<String> = []
+    let inside = if unit.root != "" then absolute(unit.root) else ""
+    var i = 0
+    while i < unit.files.count {
+        let f = unit.files[i]
+        if f.generated {
+            i += 1
+            continue
+        }
+        let base = parentOf(f.path) ?? "."
+        for path in embedPaths(f.text).sorted() {
+            let full = absolute(joinPath(base, path))
+            var read = ""
+            if not fs.exists(full) {
+                read = "-${notFound(full)}"
+            } else {
+                let own = if inside != "" then packageDirOf(absolute(base)) else ""
+                let limit = if own != "" then own else if inside != "" then inside else absolute(base)
+                if full != limit and not full.startsWith(limit + SEP) {
+                    read = "-it is outside the project"
+                } else {
+                    read = match fs.readBytes(full) {
+                        Ok(b)  -> "+${b.hex()}"
+                        Err(e) -> "-${e.message}"
+                    }
+                }
+            }
+            out.add("$i\t$path\t$read")
+        }
+        i += 1
+    }
+    return out
+}
+
+// The nearest directory at or above `dir` that holds a `dovy.toml`, or "".
+fun packageDirOf(dir: String): String {
+    var d = dir
+    while d != "" {
+        if fs.exists(joinPath(d, "dovy.toml")) {
+            return d
+        }
+        let up = parentOf(d) ?? return ""
+        if up == d {
+            return ""
+        }
+        d = up
+    }
+    return ""
+}
+
+// The paths a source text embeds: the string literals given to `embed(`
+// and `embedBytes(`, and the `schema` of a `@GraphQLClient` (24.5), as
+// written between the quotes (`embed_paths`).
+internal fun embedPaths(text: String): List<String> {
+    var out: List<String> = []
+    for word in ["embed(\"", "embedBytes(\"", "GraphQLClient(schema = \""] {
+        var at = text.__find(word, 0)
+        while at >= 0 {
+            let after = at + word.byteCount
+            let before = if at > 0 then text.__byte(at - 1) else 0x20
+            let name = (before >= 0x30 and before <= 0x39) or (before >= 0x41 and before <= 0x5A) or (before >= 0x61 and before <= 0x7A) or before == 0x5F or before == 0x2E or before >= 0x80
+            if not name {
+                let end = text.__find("\"", after)
+                if end >= 0 {
+                    let path = text.__slice(after, end)
+                    if not path.contains("\\") and not path.contains("\$") and not out.contains(path) {
+                        out.add(path)
+                    }
+                }
+            }
+            at = text.__find(word, after)
+        }
+    }
+    return out
+}

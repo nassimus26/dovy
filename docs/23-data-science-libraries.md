@@ -20,7 +20,7 @@ Dovy binds the libraries data work is done with, typed, so a notebook cell or a 
 | scikit-learn | `learn` | A native port in Dovy of scikit-learn's estimators: linear, ridge and logistic regression, decision trees, random forests, k-means, scalers and encoders, metrics, splits, cross-validation and `Pipeline` ([Classical machine learning](../ai/docs/classical-machine-learning.md)) | ✅ Native, checked against scikit-learn 1.10; 🔄 sparse inputs planned |
 | scikit-learn itself | `python.sklearn` | Estimators made by typed functions with scikit-learn's defaults (`logisticRegression(alpha, maxIter)`, `randomForestClassifier(trees, maxDepth, seed)`, ...): `Regressor`, `Classifier`, `Clusterer` and `Transformer`, pipelines, `trainTestSplit`, `crossValScore`, metrics | ✅ Bound and tested |
 
-XGBoost, LightGBM and ONNX Runtime are also bound through their C APIs, as the Kafka client binds librdkafka: the `xgboost`, `lightgbm` and `onnxruntime` packages of this repository (`packages/`), so a model trained in a notebook runs in a Dovy binary with no Python ([Serving models with no Python](#serving-models-with-no-python)). Next: a Jupyter kernel that keeps one running process instead of running earlier cells again (see [Notebooks](#notebooks)), and Hugging Face pipelines tested against a model with PyTorch.
+XGBoost, LightGBM and ONNX Runtime are also bound through their C APIs, as the Kafka client binds librdkafka: the `xgboost`, `lightgbm` and `onnxruntime` packages of this repository (`src/packages/`), so a model trained in a notebook runs in a Dovy binary with no Python ([Serving models with no Python](#serving-models-with-no-python)). Next: a Jupyter kernel that keeps one running process instead of running earlier cells again (see [Notebooks](#notebooks)), and Hugging Face pipelines tested against a model with PyTorch.
 
 ## Installing the libraries
 
@@ -219,7 +219,7 @@ fun main() {
 
 ## Serving models with no Python
 
-The `xgboost`, `lightgbm` and `onnxruntime` packages bind the libraries' C APIs directly, as the `kafka` package binds librdkafka, so the program is a Dovy binary linked to the library and nothing else. They read the files the Python packages write: a model trained in a notebook with `python.xgboost`, `python.lightgbm` or PyTorch is served this way. Add the package with a `path` dependency on this repository's `packages/` (or from its registry once published) and install the library: `brew install xgboost lightgbm onnxruntime`, the distribution's packages, or the shared library of the official release in `/usr/local/lib`.
+The `xgboost`, `lightgbm` and `onnxruntime` packages bind the libraries' C APIs directly, as the `kafka` package binds librdkafka, so the program is a Dovy binary linked to the library and nothing else. They read the files the Python packages write: a model trained in a notebook with `python.xgboost`, `python.lightgbm` or PyTorch is served this way. Add the package with a `path` dependency on this repository's `src/packages/` (or from its registry once published) and install the library: `brew install xgboost lightgbm onnxruntime`, the distribution's packages, or the shared library of the official release in `/usr/local/lib`.
 
 ```kotlin dovy preview
 import xgboost

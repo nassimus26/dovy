@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -130,8 +130,8 @@
 <h2 id="embedding-the-database">Embedding the database</h2>
 <p>Add the packages to <code>dovy.toml</code>. These paths are for a program inside this repository; a project outside it names the repository instead (see <a href="../docs/03-building-by-module.html">Building by module</a>).</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[dependencies]
-dovydb = { path = "db/core" }
-dovydb_sql = { path = "db/sql" }</code></pre></div>
+dovydb = { path = "products/db/core" }
+dovydb_sql = { path = "products/db/sql" }</code></pre></div>
 <p>Open a directory, then run SQL in a session:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovydb.*
 import dovydb_sql.*
@@ -170,9 +170,9 @@ let server = PgServer.start(db, host = "0.0.0.0", port = 5432,
 <p>With no users, any user name is let in without a password. That suits tests on the loopback interface. With users, each must authenticate with SCRAM-SHA-256. The server keeps only each password's salted keys, and an unknown user goes through the same exchange as a known one, so nobody can learn which user names exist. With <code>requireTls</code>, a connection that does not ask for TLS is refused.</p>
 <p>These users have every right. For one that may only read some tables, or change some, create it in SQL: <a href="user-rights.html">Users and their rights</a>.</p>
 <h2 id="the-dovy-db-command">The <code>dovy-db</code> command</h2>
-<p><code>db/node</code> is that server as a command, and from 0.3.0 an image (on ghcr.io, quay.io and docker.io, for amd64 and arm64):</p>
+<p><code>products/db/node</code> is that server as a command, and from 0.3.0 an image (on ghcr.io, quay.io and docker.io, for amd64 and arm64):</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">docker run -d -p 5432:5432 -e DOVY_DB_PASSWORD=secret -v dovydb:/data ghcr.io/nassimus26/dovy-db
-dovy build --release db/node -o dovy-db &amp;&amp; ./dovy-db --data data      # the same, from the repository</code></pre></div>
+dovy build --release products/db/node -o dovy-db &amp;&amp; ./dovy-db --data data      # the same, from the repository</code></pre></div>
 <p>It listens on <code>--listen HOST:PORT</code> (127.0.0.1:5432 by default; the image listens on 0.0.0.0) and keeps the database in <code>--data DIR</code>.</p>
 <details class="more"><summary>Read more</summary>
 <p>Users come from <code>--user NAME:PASSWORD_FILE</code> or from <code>DOVY_DB_USER</code> (default <code>dovy</code>) with <code>DOVY_DB_PASSWORD</code> or <code>DOVY_DB_PASSWORD_FILE</code>; without one it serves only the loopback interface, unless given <code>--trust</code>. <code>--tls-cert</code>, <code>--tls-key</code> and <code>--require-tls</code> turn on TLS.</p>

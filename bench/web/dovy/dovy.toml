@@ -6,4 +6,4 @@ name = "web"
 version = "0.1.0"
 
 [dependencies]
-postgres = { path = "../../../db-drivers/postgres" }
+postgres = { path = "../../../src/packages/drivers/postgres" }

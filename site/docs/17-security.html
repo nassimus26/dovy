@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -550,7 +550,7 @@ Routes()
 <li><strong>Several instances</strong> share the sign-ins under way through a shared store, as for sessions.</li>
 </ul>
 <h3 id="signing-in-with-an-ldap-directory-or-active-directory">Signing in with an LDAP directory or Active Directory</h3>
-<p>The <code>security_ldap</code> package (<code>packages/security-ldap</code>) checks a name and a password against the company's directory:</p>
+<p>The <code>security_ldap</code> package (<code>src/packages/security-ldap</code>) checks a name and a password against the company's directory:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import security.{memorySessions}
 import security_ldap.{LdapAnswer, LdapGroups, LdapReader, LdapServer, LdapSignIn}
 
@@ -578,7 +578,7 @@ match directory.check(form.login, form.password) {
 <li>For tools, <code>directory.basic(overHttps = true)</code> is HTTP Basic as a way in.</li>
 </ul>
 <h3 id="signing-in-with-saml">Signing in with SAML</h3>
-<p>The <code>security_saml</code> package (<code>packages/security-saml</code>) signs people in at a SAML 2.0 identity provider. Give the provider the text of <code>company.metadata()</code>, and the program the provider's:</p>
+<p>The <code>security_saml</code> package (<code>src/packages/security-saml</code>) signs people in at a SAML 2.0 identity provider. Give the provider the text of <code>company.metadata()</code>, and the program the provider's:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import security.{CrossSite, Defences, Principal, Routes, Rule, Security, memorySessions}
 import security_saml.{SamlLogin, SamlProvider}
 
@@ -605,7 +605,7 @@ Security([sessions.authenticator()], defences = Defences(CrossSite(trusted = [co
 <li><strong>Encrypted assertions</strong> need <code>key</code>, an RSA key. They are read when they use AES-GCM; AES-CBC, which can be broken by asking many times, is refused.</li>
 </ul>
 <h3 id="signing-in-with-kerberos">Signing in with Kerberos</h3>
-<p>The <code>security_kerberos</code> package (<code>packages/security-kerberos</code>) lets in the people whose computer already holds a ticket of the company's realm or Active Directory domain, with no page to fill in:</p>
+<p>The <code>security_kerberos</code> package (<code>src/packages/security-kerberos</code>) lets in the people whose computer already holds a ticket of the company's realm or Active Directory domain, with no page to fill in:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import security.{Security, memorySessions}
 import security_kerberos.{KerberosSignIn}
 
