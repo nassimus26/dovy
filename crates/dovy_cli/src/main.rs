@@ -2861,7 +2861,7 @@ pub(crate) fn run_dir() -> PathBuf {
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    std::fs::write(path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    link::replacing(path, || std::fs::write(path, bytes)).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 /// Write `bytes` unless the file already holds them. The new file is
@@ -2875,7 +2875,7 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<(), String> {
     name.push(format!(".{}.tmp", std::process::id()));
     let tmp = path.with_file_name(name);
     write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path).map_err(|e| {
+    link::replacing(path, || std::fs::rename(&tmp, path)).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("cannot write {}: {e}", path.display())
     })
