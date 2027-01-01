@@ -210,6 +210,20 @@ impl Analysis<'_> {
         }
     }
 
+    /// Whether `l op= e` can neither leave `Int` nor divide by zero.
+    pub(super) fn stays_with(&self, l: LocalId, op: BinOp, e: ExprId) -> bool {
+        let (Some(a), Some(b)) = (self.int(l), self.eval(e)) else { return false };
+        self.stays(e)
+            && match op {
+                BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                    let (lo, hi) = binary(op, a, b);
+                    lo > i64::MIN && hi < i64::MAX
+                }
+                BinOp::Div | BinOp::Rem => b.0 > 0,
+                _ => false,
+            }
+    }
+
     /// One round: every local's and list's interval from the values the
     /// statements give it, read with the intervals of the round before.
     fn round(&self) -> (HashMap<LocalId, Range>, HashMap<LocalId, Range>) {

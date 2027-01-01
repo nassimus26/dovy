@@ -338,6 +338,20 @@ internal class Analysis(pub hir: Hir, pub list: Int, pub body: Body, pub bodyOf:
         return all
     }
 
+    // Whether `l op= e` can neither leave `Int` nor divide by zero.
+    internal fun staysWith(l: Int, op: Int, e: Int): Bool {
+        let a = if ints[l] then intRange[l] else null
+        let b = eval(e)
+        if a == null or b == null or not stays(e) {
+            return false
+        }
+        if op == B_ADD or op == B_SUB or op == B_MUL {
+            let r = binaryRg(op, a, b)
+            return r.lo > BOTTOM and r.hi < TOP
+        }
+        return (op == B_DIV or op == B_REM) and b.lo > 0
+    }
+
     // One round: every local's and list's interval from the values the
     // statements give it, read with the intervals of the round before.
     internal fun round(newInts: Found, newElems: Found) {

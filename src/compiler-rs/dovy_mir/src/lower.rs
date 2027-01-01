@@ -1949,6 +1949,9 @@ struct FnLower<'l, 'a> {
     /// Set while the copy of a loop whose integers were shown to stay
     /// small is written: its `Int` operations are not checked.
     wrap: bool,
+    /// Set while a loop that only fills lists is written: its `Int`
+    /// operations were shown to stay in range ([`filled`]).
+    in_range: bool,
     /// Locals whose `+= 1` cannot overflow ([`counter`]).
     counters: HashSet<hir::LocalId>,
     /// This function is the version of a method returning `self` that
@@ -2155,6 +2158,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             through: Vec::new(),
             skip_last: None,
             wrap: false,
+            in_range: false,
             counters: HashSet::new(),
             quiet: false,
             lent_result: false,
@@ -5256,6 +5260,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             cmp => cmp_op(cmp),
         };
         let result = if mop.is_comparison() { MTy::I8 } else { num.mty() };
+        let computes = matches!(mop, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem);
+        let whole = num == Num::Int { bits: 64, signed: true };
+        let site = if self.in_range && computes && whole { crate::PROVED } else { site };
         Val::Op(self.compute(result, Rvalue::Bin(mop, num, oa, ob, site)))
     }
 
@@ -5448,7 +5455,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         if !inclusive && self.int_sum_range(var, start, end, body) {
             return;
         }
-        if !inclusive && self.fill_loop(var, filled::Turns::Range(start, end), body) {
+        if self.fill_loop(var, filled::Turns::Range(start, end, inclusive), body) {
             return;
         }
         let ty = self.ty(start);

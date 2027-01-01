@@ -1,20 +1,25 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Loops that only add numbers to lists (chapter 27.4;
+// Loops that only fill lists with numbers (chapter 27.4;
 // src/compiler-rs/dovy_mir/src/lower/filled.rs).
 //
 // `for i in 0..<n { parents.add(i) }`, and the same loop over a list, make
 // room once for all they add. The loop then writes the elements side by
 // side and the length when it is done, so it has no check, and it runs on
 // vectors. What is added cannot fail: numbers written in the program,
-// variables, fields, computations with floating-point numbers, and those
+// variables, fields, computations with floating-point numbers, those
 // with `Int` that the values of the function's variables keep in range
-// (range.dovy).
+// (range.dovy), and values made of these (`records.add(Record(i, x))`).
+//
+// Between the additions the loop may give number variables such values
+// (`x = x * 48271 % 2147483647`): nothing else sees them before it ends.
 
-import check.{E_LIT, E_LOCAL, E_FIELD, E_UNARY, E_BINARY, E_BLOCK, E_BUILTIN, E_CALL, BI_CONVERT}
-import check.{S_EXPR, U_NEG, B_ADD, B_DIV}
-import types.{Type, TypeKind, INT}
+import check.{E_LIT, E_LOCAL, E_FIELD, E_UNARY, E_BINARY, E_BLOCK, E_BUILTIN, E_CALL, E_NEW, BI_CONVERT}
+import check.{S_LET, S_EXPR, S_ASSIGN, S_COMPOUND, U_NEG, B_ADD, B_DIV}
+import check.Stmt as HStmt
+import hir.{AdtKind, FuncKind}
+import types.{Type, TypeKind, INT, UNIT}
 import mir.{BinOp, MTy, Num, Operand, Place, Rvalue, Terminator}
 import mir.{localPlace, LIST_LEN}
 
@@ -25,19 +30,29 @@ const MOST_ADDED: Int = 1 << 48
 // A list that a loop adds to, and what it adds.
 value Added(list: Int, value_: Int)
 
+// What a turn of a loop that fills lists does, in order: the statement of
+// its body with each number, or the next addition for -1. None when the
+// loop does anything else.
+class Fills {
+    pub var steps: List<Int> = []
+    pub var adds: List<Added> = []
+}
+
 // A list that grows: its block, and the index the next element gets.
 value Growing(block: Int, next: Place, elem: Type, value_: Int)
 
 extend FnLower {
-    // The loop over `start..<end`, or with `list` over its elements, when
-    // all that `loopE` does is to add numbers to lists, one to each. False
-    // otherwise, having emitted nothing.
-    internal fun fillLoop(v: Int, start: Int, end: Int, list: Int, loopE: Int): Bool {
+    // The loop over `start..<end`, or `start..end` when `closed`, or with
+    // `list` over its elements, when all that `loopE` does is to add numbers
+    // to lists, one to each, and to compute them. False otherwise, having
+    // emitted nothing.
+    internal fun fillLoop(v: Int, start: Int, end: Int, closed: Bool, list: Int, loopE: Int): Bool {
         // With small addresses a list can end where they do.
         if l.program.ptrBytes != 8 {
             return false
         }
-        let adds = onlyAdds(loopE)
+        let fills = onlyAdds(v, loopE)
+        let adds = fills.adds
         if adds.isEmpty or locals[v] < 0 or cells[v] or body.locals[v].boxed {
             return false
         }
@@ -72,7 +87,7 @@ extend FnLower {
         let head = newBlock()
         let exit = newBlock()
         let done = newBlock()
-        let go = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, num, Operand.Copy(i), last, s))
+        let go = compute(MTy.I8, Rvalue.Bin(if closed then BinOp.Le else BinOp.Lt, num, Operand.Copy(i), last, s))
         termTo(Terminator.Branch(go, some, done), some)
         let count = temp(MTy.I64)
         assign(count, Rvalue.Bin(BinOp.SubWrap, num, last, Operand.Copy(i), s))
@@ -85,6 +100,11 @@ extend FnLower {
         termTo(Terminator.Branch(over, many, fits), many)
         assign(count, Rvalue.Use(most))
         termTo(Terminator.Goto(fits), fits)
+        let one = intOp(1, MTy.I64)
+        // With the end, the last turn is the one where `i` is the end.
+        if closed {
+            assign(count, Rvalue.Bin(BinOp.AddWrap, num, Operand.Copy(count), one, s))
+        }
         var growing: List<Growing> = []
         for a in adds {
             let lt = ty(a.list)
@@ -114,14 +134,20 @@ extend FnLower {
                 ),
             )
         }
-        let one = intOp(1, MTy.I64)
-        for g in growing {
+        // What is computed with `Int` was found to stay in range.
+        let outer = inRange
+        inRange = true
+        openScope()
+        var k = 0
+        for step in fills.steps {
+            if step >= 0 {
+                self.stmt(body.exprs[loopE].stmts[step])
+                continue
+            }
+            let g = growing[k]
+            k += 1
             openTemps()
-            // What is computed with `Int` was found to stay in range.
-            let outer = wrap
-            wrap = true
             let x = expr(g.value_)
-            wrap = outer
             let to = self.elemPlace(
                 Operand.Copy(localPlace(g.block, MTy.Ptr)),
                 Operand.Copy(g.next),
@@ -131,8 +157,16 @@ extend FnLower {
             assign(g.next, Rvalue.Bin(BinOp.AddWrap, num, Operand.Copy(g.next), one, s))
             closeTemps()
         }
-        assign(i, Rvalue.Bin(BinOp.AddWrap, num, Operand.Copy(i), one, s))
-        let more = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, num, Operand.Copy(i), last, s))
+        closeScope(Val.None, UNIT)
+        inRange = outer
+        var more = one
+        if closed {
+            more = compute(MTy.I8, Rvalue.Bin(BinOp.Ne, num, Operand.Copy(i), last, s))
+            assign(i, Rvalue.Bin(BinOp.AddWrap, num, Operand.Copy(i), one, s))
+        } else {
+            assign(i, Rvalue.Bin(BinOp.AddWrap, num, Operand.Copy(i), one, s))
+            more = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, num, Operand.Copy(i), last, s))
+        }
         termTo(Terminator.Branch(more, head, exit), exit)
         for g in growing {
             assign(Place(true, g.block, LIST_LEN, MTy.I64), Rvalue.Use(Operand.Copy(g.next)))
@@ -141,38 +175,107 @@ extend FnLower {
         return true
     }
 
-    // The lists that `loopE` adds to, with what it adds to each, when it
-    // does nothing else; none otherwise.
-    fun onlyAdds(loopE: Int): List<Added> {
+    // What a turn does, and the lists that `loopE` adds to with what it
+    // adds to each, when all else it does is to give number variables
+    // values that cannot fail to be computed.
+    fun onlyAdds(v: Int, loopE: Int): Fills {
+        let none = Fills()
         let x = body.exprs[loopE]
         if x.kind != E_BLOCK {
-            return []
+            return none
         }
-        var calls: List<Int> = []
-        for s in x.stmts {
-            if s.kind != S_EXPR {
-                return []
+        let out = Fills()
+        var i = 0
+        let all = x.stmts.count + (if x.a >= 0 then 1 else 0)
+        while i < all {
+            var e = x.a
+            if i < x.stmts.count {
+                let s = x.stmts[i]
+                if s.kind != S_EXPR {
+                    if not setsNumber(v, s) {
+                        return none
+                    }
+                    out.steps.add(i)
+                    i += 1
+                    continue
+                }
+                e = s.a
             }
-            calls.add(s.a)
-        }
-        if x.a >= 0 {
-            calls.add(x.a)
-        }
-        var adds: List<Added> = []
-        for e in calls {
+            i += 1
             let list = self.mapCall(e, "List.add")
             if list < 0 or not l.isIntrinsicFn(body.exprs[e].a) or body.exprs[e].items.count != 1 {
-                return []
+                return none
             }
             let added = body.exprs[e].items[0]
-            let elem = l.listElem(ty(list)) ?? return []
-            if not isNumber(elem) or not (ty(added) == elem) or self.valueRoot(list) < 0
-                or adds.any({ self.onePath(it.list, list) }) or not unfailing(added) {
-                    return []
+            let elem = l.listElem(ty(list)) ?? return none
+            if not (ty(added) == elem) or self.valueRoot(list) < 0
+                or out.adds.any({ self.onePath(it.list, list) }) {
+                    return none
                 }
-            adds.add(Added(list, added))
+            if not unfailing(added) and not madeOfNumbers(added) {
+                return none
+            }
+            out.steps.add(-1)
+            out.adds.add(Added(list, added))
         }
-        return adds
+        return if out.adds.isEmpty then none else out
+    }
+
+    // Whether `s` gives a number to a variable of this function other than
+    // `v`, and cannot fail.
+    fun setsNumber(v: Int, s: HStmt): Bool {
+        var local = -1
+        if s.kind == S_LET and s.b >= 0 {
+            local = s.a
+        } else if s.kind == S_ASSIGN or s.kind == S_COMPOUND {
+            let target = body.exprs[s.a]
+            if target.kind != E_LOCAL {
+                return false
+            }
+            local = target.a
+        } else {
+            return false
+        }
+        let t = localTys[local]
+        if local == v or not isNumber(t) or not (t == ty(s.b)) or not self.plainLocal(local)
+            or not unfailing(s.b) {
+                return false
+            }
+        if s.kind != S_COMPOUND {
+            return true
+        }
+        if t == INT {
+            let found = self.numbersOf() ?? return false
+            return found.staysWith(local, s.c, s.b)
+        }
+        return t.kind == TypeKind.Float and s.c >= B_ADD and s.c <= B_DIV
+    }
+
+    // Whether `e` makes a value of numbers that cannot fail to be computed,
+    // and its constructor only puts them in the fields.
+    fun madeOfNumbers(e: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b >= 0 or not x.more.isEmpty or body.direct.contains(e) {
+            return false
+        }
+        let def = l.hir.funcs[x.a]
+        if def.kind != FuncKind.Ctor or l.hir.adts[def.owner].kind != AdtKind.Value {
+            return false
+        }
+        let made = l.bodyOf(x.a) ?? return false
+        var root = made.root
+        while root >= 0 and made.exprs[root].kind == E_BLOCK and made.exprs[root].stmts.isEmpty {
+            root = made.exprs[root].a
+        }
+        if root < 0 or made.exprs[root].kind != E_NEW or made.exprs[root].items.isEmpty {
+            return false
+        }
+        for f in made.exprs[root].items {
+            if made.exprs[f].kind != E_LOCAL or made.locals[made.exprs[f].a].boxed {
+                return false
+            }
+        }
+        return x.items.all { unfailing(it) or madeOfNumbers(it) }
     }
 
     // Whether evaluating `e`, a number, runs no code and cannot fail.
