@@ -1266,6 +1266,25 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // kernel writes a sum (27.6).
     pub fun zeroAlone(): Tensor<T> = Tensor(repeated(kind.zero, 1), [], [], 0, kind)
 
+    // Zeros of the shape `sum(along, keep)` gives: where a compiled kernel
+    // writes the sums along an axis (27.6).
+    pub fun zerosAlong(along: Int, keep: Bool = false): Tensor<T> {
+        var shape = dims
+        let a = axis(along)
+        shape[a] = 1
+        if not keep {
+            shape.removeAt(a)
+        }
+        return Tensor(repeated(kind.zero, product(shape)), shape, rowMajor(shape), 0, kind)
+    }
+
+    // How a sum along `along` reads a contiguous tensor: its runs, the
+    // items of each, and the elements of an item.
+    pub fun axisRuns(along: Int): (Int, Int, Int) {
+        let a = axis(along)
+        return (product(dims.take(a)), dims[a], product(dims.drop(a + 1)))
+    }
+
     // Zeros of the same shape as a view of one element, so nothing is
     // stored: what the adjoint of each tensor of a list starts from
     // (27.8).
@@ -2192,7 +2211,7 @@ internal fun product(shape: List<Int>): Int {
     return n
 }
 
-fun repeated<T>(value: T, n: Int): List<T> {
+internal fun repeated<T>(value: T, n: Int): List<T> {
     var out: List<T> = []
     out.__addCopies(value, n)
     return out

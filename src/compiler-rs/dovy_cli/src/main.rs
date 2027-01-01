@@ -2327,7 +2327,7 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
             eprintln!("explain: {}", path.display());
         }
         let out = args.output.clone().unwrap_or(unit.out_dir.clone());
-        let libs = link_libs(&unit)?;
+        let libs = link_libs(&unit, extra.cpu.as_deref().filter(|_| args.release))?;
         if let Some(ext) = &unit.python_module {
             return Ok(python::build_extension(
                 unit.python_home.as_ref(),
@@ -2514,10 +2514,10 @@ fn release_paths(unit: &mut project::Unit) {
 
 /// The libraries to link: the unit's C libraries and the Python
 /// interpreter when the program uses it (chapter 15.3).
-fn link_libs(unit: &project::Unit) -> Result<Vec<String>, Failure> {
+fn link_libs(unit: &project::Unit, cpu: Option<&str>) -> Result<Vec<String>, Failure> {
     let mut libs = unit.c_libs.link.clone();
     // The kernels of `@Fused` functions (27.6).
-    libs.splice(0..0, fused::objects(unit)?);
+    libs.splice(0..0, fused::objects(unit, cpu)?);
     // An extension module is loaded by Python, which has the interpreter.
     if python::used(unit) && unit.python_module.is_none() {
         match &unit.python_home {
@@ -2614,7 +2614,7 @@ fn emit(
         return Ok(timings::time("link", || web::link(&obj_path, &runtime, exe, &unit.name, program, release))?);
     }
     let recording = matches!(extra.profile, dovy_codegen::Profile::Record(_));
-    let mut libs = link_libs(unit)?;
+    let mut libs = link_libs(unit, extra.cpu.as_deref().filter(|_| release))?;
     // A hot program (30.8) gives the patches it loads its symbols.
     if !release && hot::applies(unit) {
         libs.push(hot::exporting(&obj_path, &runtime)?);

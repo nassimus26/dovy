@@ -33,7 +33,7 @@
 // Windows, MSVC's linker is found without a Visual Studio prompt
 // (driver/msvc.dovy).
 
-import codegen.{isWasm, buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
+import codegen.{isWasm, buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, cpuFlag, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
 import driver.{linkWasm, objectsLocked, prerenderPage, fusedObjects, fusedTools, pythonTypes, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, projectOf, allSwitches, shownOf, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, rsBridgeAgain, settleWorkspace, BuildUnit, Fetching}
 import fs
 import check.{clusterManifest, CostPart, costLine, costsText, factsText, Session}
@@ -621,7 +621,8 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     var libs: List<String> = []
     // The kernels of `@Fused` functions (27.6).
     let wide = { -> request.release and cpuFeatures(if request.cpu == "" then null else request.cpu, unit.target).contains("avx512f") }
-    for o in fusedObjects(unit, wide)? {
+    let processor = if request.release and request.cpu != "" then request.cpu else null
+    for o in fusedObjects(unit, wide, cpuFlag(processor, targetTriple(unit.target)?))? {
         libs.add(o)
     }
     for l in unit.cLibs.link {

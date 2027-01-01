@@ -62,8 +62,9 @@ fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
 }
 
 /// Compiles the kernels of the unit's `@Fused` functions: the objects to
-/// link.
-pub fn objects(unit: &Unit) -> Result<Vec<String>, String> {
+/// link. `cpu` is the processor of a release build's `--cpu`, which they
+/// are compiled for like the rest of the program.
+pub fn objects(unit: &Unit, cpu: Option<&str>) -> Result<Vec<String>, String> {
     let parses: Vec<dovy_syntax::Parse> = (0..unit.files.len())
         .filter(|&i| !unit.files[i].generated && unit.files[i].text.contains("@Fused"))
         .map(|i| unit.scan_parse(i))
@@ -81,6 +82,7 @@ pub fn objects(unit: &Unit) -> Result<Vec<String>, String> {
     // it for MSVC targets.
     let pic: &[&str] = if crate::targets::current().contains("windows") { &[] } else { &["-fPIC"] };
     let tools = if native && std::env::var_os("DOVY_NO_MLIR").is_none() { tools() } else { None };
+    let cpu = dovy_codegen_llvm::cpu_flag(cpu, &crate::targets::current_parsed());
     for k in kernels {
         let base = dir.join(&k.symbol);
         let write = |ext: &str, text: &str| {
@@ -101,6 +103,7 @@ pub fn objects(unit: &Unit) -> Result<Vec<String>, String> {
                 run(
                     Command::new(&clang)
                         .args(["-O3", "-ffp-contract=off", "-Wno-override-module", "-c"])
+                        .args(&cpu)
                         .args(pic)
                         .arg(&ir)
                         .arg("-o")

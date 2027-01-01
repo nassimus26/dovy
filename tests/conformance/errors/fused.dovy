@@ -3,9 +3,10 @@
 
 // What a `@Fused` function refuses (chapter 27.6): a result that is not a
 // float tensor, other parameter types, operations that are not element by
-// element, a `sum` or a `mean` that is not a result, and statements other
-// than `let`s.
-import tensor.{Tensor}
+// element, a `sum` or a `mean` that is not a result or whose axis is not
+// a number, sums along two axes, ragged tensors beside dense ones, and
+// statements other than `let`s.
+import tensor.{RaggedTensor, Tensor}
 
 @Fused
 fun counts(x: Tensor<f32>): Int = x.count
@@ -23,7 +24,22 @@ fun named(x: Tensor<f32>): Tensor<f32> {
 }
 
 @Fused
-fun rows(x: Tensor<f32>): Tensor<f32> = x.sum(0)
+fun rows(x: Tensor<f32>, n: f32): Tensor<f32> = x.sum(n)
+
+@Fused
+fun axes(x: Tensor<f32>): (Tensor<f32>, Tensor<f32>) = (x.sum(0), x.mean(1))
+
+@Fused
+fun dense(x: Tensor<f32>): Tensor<f32> = x.rowSums()
+
+@Fused
+fun uneven(x: RaggedTensor<f32>): Tensor<f32> = x.mean()
+
+@Fused
+fun unlike(x: RaggedTensor<f32>, y: Tensor<f32>): RaggedTensor<f32> = x
+
+@Fused
+fun flat(x: RaggedTensor<f32>): Tensor<f32> = x * 2.0
 
 @Fused
 fun scalar(x: Tensor<f64>, k: f64): (Tensor<f64>, Tensor<f64>) = (x, k.sum())

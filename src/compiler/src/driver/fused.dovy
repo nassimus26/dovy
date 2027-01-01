@@ -88,8 +88,10 @@ fun fusedWrite(path: String, text: String): Result<Unit, String> = match fs.writ
 }
 
 // Compiles the kernels of the unit's `@Fused` functions: the objects to
-// link. `wide` answers whether the program is for a processor with AVX-512.
-pub fun fusedObjects(unit: BuildUnit, wide: () -> Bool): Result<List<String>, String> {
+// link. `wide` answers whether the program is for a processor with AVX-512,
+// and `cpu` has clang's flag for a release build's `--cpu`, which they are
+// compiled for like the rest of the program.
+pub fun fusedObjects(unit: BuildUnit, wide: () -> Bool, cpu: List<String>): Result<List<String>, String> {
     var trees: List<Tree> = []
     for i in 0..<unit.files.count {
         let f = unit.files[i]
@@ -130,6 +132,7 @@ pub fun fusedObjects(unit: BuildUnit, wide: () -> Bool): Result<List<String>, St
             // Contraction to fused multiply-adds is off, as in Dovy's own
             // code (25), so the kernel rounds as the loop does.
             var ccArgs = ["-O3", "-ffp-contract=off", "-Wno-override-module", "-c", "$base.ll", "-o", object]
+            ccArgs.addAll(cpu)
             ccArgs.addAll(pic)
             fusedRun(cc, ccArgs, "clang")?
         } else {

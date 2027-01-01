@@ -253,6 +253,37 @@ fun main() {
     print(squaredError(vector([1.0, 2.0]), vector([0.0, 4.0])).item())
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 2.5</div></div>
+<p><code>sum</code> and <code>mean</code> also take an axis, written as a number, and <code>keep</code>: each row, or each column, is added up in the loop that computes its elements. All the sums of one function are along the same axis:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.tensor.{Tensor, matrix}
+
+@Fused
+fun distances(x: Tensor&lt;f64&gt;, y: Tensor&lt;f64&gt;): Tensor&lt;f64&gt; {
+    let d = x - y
+    return (d * d).sum(-1)
+}
+
+fun main() {
+    let a = matrix([[1.0, 2.0], [3.0, 4.0]])
+    let b = matrix([[0.0, 0.0], [3.0, 1.0]])
+    print(distances(a, b).toList())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[5, 9]</div></div>
+<p>The tensors may be ragged, all with the same rows. What is computed for each element is a ragged tensor, and <code>rowSums()</code> and <code>rowMeans()</code> give one value (or one item) for each row:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.tensor.{RaggedTensor, Tensor, ragged, vector}
+
+@Fused
+fun weighted(x: RaggedTensor&lt;f64&gt;, w: RaggedTensor&lt;f64&gt;): (RaggedTensor&lt;f64&gt;, Tensor&lt;f64&gt;) {
+    let p = x * w
+    return (p, p.rowSums())
+}
+
+fun main() {
+    let x = ragged([vector([1.0, 2.0, 3.0]), vector([4.0])])
+    let w = ragged([vector([0.5, 0.25, 0.0]), vector([2.0])])
+    let (products, sums) = weighted(x, w)
+    print("${products.lengths} ${products.values.toList()} ${sums.toList()}")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[3, 1] [0.5, 0.5, 0, 8] [1, 8]</div></div>
 </details>
 <h2 id="neural-networks-the-ml-package">Neural networks: the ml package</h2>
 <p><code>ml</code> has layers (<code>Linear</code>, <code>Conv1d</code>, <code>Conv2d</code>, <code>Conv3d</code> and the transposed convolutions, with dilation, groups, <code>padding = SAME</code> and the padding modes, <code>Unfold</code>, <code>Fold</code>, <code>PixelShuffle</code>, <code>PixelUnshuffle</code>, max, average, adaptive and power-average pooling in one to three dimensions, <code>MaxUnpool</code>, <code>Upsample</code> and <code>interpolate</code>, the padding layers, <code>BatchNorm1d/2d/3d</code>, <code>InstanceNorm1d/2d/3d</code>, <code>LayerNorm</code>, <code>GroupNorm</code>, <code>RMSNorm</code>, <code>LocalResponseNorm</code>, <code>Embedding</code> with <code>maxNorm</code> and sparse gradients for <code>SparseAdam</code>, <code>EmbeddingBag</code>, <code>MultiHeadAttention</code> with masks and cross-attention, <code>scaledDotProductAttention</code> with grouped-query heads, <code>GroupedQueryAttention</code> with rotary positions, sliding windows and a <code>KVCache</code> for generation, <code>TransformerEncoderLayer</code> and <code>TransformerDecoderLayer</code>, <code>RNN</code>, <code>GRU</code> and <code>LSTM</code> with their cells, bidirectional and over packed sequences of different lengths, positional embeddings, <code>Residual</code>, <code>Dropout</code>, the model tools <code>ModuleList</code>, <code>ModuleDict</code>, <code>Bilinear</code>, freezing, hooks, weight averaging and pruning, int8, int4 and FP8 quantization, the functions <code>normalize</code>, <code>cosineSimilarity</code>, <code>gridSample</code> and their kin, and the activations of <code>torch.nn</code> under their PyTorch names and arguments: <code>LeakyReLU(negativeSlope)</code>, <code>PReLU</code>, <code>ELU</code>, <code>SELU</code>, <code>Mish</code>, <code>Softplus</code>, <code>Hardswish</code>, <code>Softmax(dim)</code>, <code>LogSoftmax(dim)</code>, <code>GLU(dim)</code>, <code>SwiGLU</code>, <code>GeGLU</code> and the rest, each also a function, <code>leakyRelu(x)</code>, <code>logSoftmax(x, dim)</code>), initializers (<code>xavierUniform</code>, <code>kaimingNormal</code>, <code>orthogonal</code> and others), losses (<code>mse</code>, <code>crossEntropy</code> with class weights and label smoothing, <code>l1</code>, <code>smoothL1</code>, <code>nll</code>, <code>kl</code>, <code>binaryCrossEntropyWithLogits</code>, <code>ctc</code>, the margin losses, <code>focal</code>, <code>dice</code> and the rest of <code>torch.nn</code>'s, each giving the gradients of its inputs), optimizers (<code>SGD</code> with momentum, <code>Adam</code>, <code>AdamW</code>, <code>RMSprop</code>, <code>NAdam</code>, <code>RAdam</code>, <code>Lion</code>, <code>LAMB</code>, <code>LBFGS</code> and the rest of <code>torch.optim</code>, with its rate schedules: <code>StepLR</code>, <code>CosineAnnealingLR</code>, <code>OneCycleLR</code>, <code>ReduceLROnPlateau</code> and others), mixed precision with a loss scaler, and data loaders over files.</p>

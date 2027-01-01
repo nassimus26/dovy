@@ -150,6 +150,51 @@ fun main() {
 2.5
 ```
 
+`sum` and `mean` also take an axis, written as a number, and `keep`: each row, or each column, is added up in the loop that computes its elements. All the sums of one function are along the same axis:
+
+```kotlin dovy
+import dovy.ai.tensor.{Tensor, matrix}
+
+@Fused
+fun distances(x: Tensor<f64>, y: Tensor<f64>): Tensor<f64> {
+    let d = x - y
+    return (d * d).sum(-1)
+}
+
+fun main() {
+    let a = matrix([[1.0, 2.0], [3.0, 4.0]])
+    let b = matrix([[0.0, 0.0], [3.0, 1.0]])
+    print(distances(a, b).toList())
+}
+```
+
+```text
+[5, 9]
+```
+
+The tensors may be ragged, all with the same rows. What is computed for each element is a ragged tensor, and `rowSums()` and `rowMeans()` give one value (or one item) for each row:
+
+```kotlin dovy
+import dovy.ai.tensor.{RaggedTensor, Tensor, ragged, vector}
+
+@Fused
+fun weighted(x: RaggedTensor<f64>, w: RaggedTensor<f64>): (RaggedTensor<f64>, Tensor<f64>) {
+    let p = x * w
+    return (p, p.rowSums())
+}
+
+fun main() {
+    let x = ragged([vector([1.0, 2.0, 3.0]), vector([4.0])])
+    let w = ragged([vector([0.5, 0.25, 0.0]), vector([2.0])])
+    let (products, sums) = weighted(x, w)
+    print("${products.lengths} ${products.values.toList()} ${sums.toList()}")
+}
+```
+
+```text
+[3, 1] [0.5, 0.5, 0, 8] [1, 8]
+```
+
 ## Neural networks: the ml package
 
 `ml` has layers (`Linear`, `Conv1d`, `Conv2d`, `Conv3d` and the transposed convolutions, with dilation, groups, `padding = SAME` and the padding modes, `Unfold`, `Fold`, `PixelShuffle`, `PixelUnshuffle`, max, average, adaptive and power-average pooling in one to three dimensions, `MaxUnpool`, `Upsample` and `interpolate`, the padding layers, `BatchNorm1d/2d/3d`, `InstanceNorm1d/2d/3d`, `LayerNorm`, `GroupNorm`, `RMSNorm`, `LocalResponseNorm`, `Embedding` with `maxNorm` and sparse gradients for `SparseAdam`, `EmbeddingBag`, `MultiHeadAttention` with masks and cross-attention, `scaledDotProductAttention` with grouped-query heads, `GroupedQueryAttention` with rotary positions, sliding windows and a `KVCache` for generation, `TransformerEncoderLayer` and `TransformerDecoderLayer`, `RNN`, `GRU` and `LSTM` with their cells, bidirectional and over packed sequences of different lengths, positional embeddings, `Residual`, `Dropout`, the model tools `ModuleList`, `ModuleDict`, `Bilinear`, freezing, hooks, weight averaging and pruning, int8, int4 and FP8 quantization, the functions `normalize`, `cosineSimilarity`, `gridSample` and their kin, and the activations of `torch.nn` under their PyTorch names and arguments: `LeakyReLU(negativeSlope)`, `PReLU`, `ELU`, `SELU`, `Mish`, `Softplus`, `Hardswish`, `Softmax(dim)`, `LogSoftmax(dim)`, `GLU(dim)`, `SwiGLU`, `GeGLU` and the rest, each also a function, `leakyRelu(x)`, `logSoftmax(x, dim)`), initializers (`xavierUniform`, `kaimingNormal`, `orthogonal` and others), losses (`mse`, `crossEntropy` with class weights and label smoothing, `l1`, `smoothL1`, `nll`, `kl`, `binaryCrossEntropyWithLogits`, `ctc`, the margin losses, `focal`, `dice` and the rest of `torch.nn`'s, each giving the gradients of its inputs), optimizers (`SGD` with momentum, `Adam`, `AdamW`, `RMSprop`, `NAdam`, `RAdam`, `Lion`, `LAMB`, `LBFGS` and the rest of `torch.optim`, with its rate schedules: `StepLR`, `CosineAnnealingLR`, `OneCycleLR`, `ReduceLROnPlateau` and others), mixed precision with a loss scaler, and data loaders over files.
