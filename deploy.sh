@@ -284,7 +284,7 @@ done
 mkdir -p "$stage/docs/ai" "$stage/skills/dovy"
 cp docs/ai/*.md "$stage/docs/ai/"
 cp SPEC.md LICENSE-DOCS COMMERCIAL-LICENSE.md "$stage/"
-cp .claude/skills/dovy/SKILL.md "$stage/skills/dovy/"
+cp docs/ai/skill/SKILL.md "$stage/skills/dovy/"
 # The releases for the editor plugins and `dovy toolchain`, for networks
 # that block GitHub: releases/index.json, which points at GitHub's downloads
 # (DOVY_MIRROR_RELEASES=1 also copies the newest release's archives, more than

@@ -405,7 +405,7 @@ fun stop(server: StreamServer, db: Database, drainSecs: Seconds, served: Listeni
     server.close()
     served?.close()
     // `serve` returns once closed. (Closing the scope instead, which
-    // cancels it while it waits for its workers, hangs: see HANDOFF.)
+    // cancels it while it waits for its workers, hangs.)
     tasks.join()
     db.close()
     print("stopped")
