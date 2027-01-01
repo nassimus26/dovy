@@ -173,6 +173,8 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
     pub var fieldTags: Map<String, Int> = Map()
     // The range of a list's count: `!{i64 0, i64 2^56}`.
     pub var countRange: Int = 0
+    // The range of a text's length: `!{i64 0, i64 2^63}`.
+    pub var lengthRange: Int = 0
     // The access tags of lists: the variable that holds one, the reference
     // count, the length and the room of its block, and its elements that
     // are numbers are never the same memory.
@@ -211,6 +213,7 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         fixedType = fixed
         varType = v
         countRange = md("!{i64 0, i64 72057594037927936}")
+        lengthRange = md("!{i64 0, i64 -9223372036854775808}")
         let lists = md("!{!\"dovy lists\"}")
         slotTag = listTag("slot", lists)
         countTag = listTag("count", lists)

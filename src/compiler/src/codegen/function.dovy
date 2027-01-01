@@ -802,6 +802,13 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
                 let id = m.md("!{i64 ${r.0}, i64 $end}")
                 range = ", !range !$id"
             }
+        } else if not p.deref and p.offset == 8 and m.program.ptrBytes == 8 and (isI64(p.ty) or isPtr(p.ty)) and func.locals[p.local] == MTy.Agg(STRING_LAYOUT) {
+            // A text's length, which is never negative.
+            let n = ins("load i64, ptr $at$align$tag, !range !${m.lengthRange}")
+            if isI64(p.ty) {
+                return V(n, t)
+            }
+            return V(ins("inttoptr i64 $n to ptr"), t)
         }
         return V(ins("load $t, ptr $at$align$tag$range"), t)
     }
