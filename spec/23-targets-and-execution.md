@@ -133,7 +133,7 @@ WebAssembly is a first-class target, not a port. *(Locked)* No language feature 
 ### In the browser
 
 ```kotlin dovy
-import browser.{document, fetch}
+import dovy.browser.{document, fetch}
 
 @Export
 fun showUser(id: Int) {

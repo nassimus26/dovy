@@ -174,7 +174,7 @@
 </details>
 <h2 id="concurrent-maps-and-sets">Concurrent maps and sets</h2>
 <p><code>ConcurrentMap&lt;K, V&gt;</code> is a hash table of bins. Reads take no lock and write nothing to shared memory. An empty bin is filled with one compare-and-swap; a non-empty bin is changed under that bin's own lock, so writers of different keys rarely meet. <code>ConcurrentSet&lt;T&gt;</code> is the same table without values.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sync.{ConcurrentMap, ConcurrentSet, Counter}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.sync.{ConcurrentMap, ConcurrentSet, Counter}
 
 fun main() {
     let lines = [
@@ -245,7 +245,7 @@ false 2</div></div>
 <p>All three use the element type's <code>Ord</code> unless given another order: <code>ConcurrentSortedMap&lt;Int, V&gt;(order = { a, b -&gt; b - a })</code>, <code>ConcurrentPriorityQueue&lt;T&gt;(priority = ...)</code>, or <code>by(key)</code>, as in <code>ConcurrentSortedSet&lt;String&gt;.by { it.lower() }</code>.</p>
 <p>The order is a shared function, called from many threads at once, and must not change.</p>
 </details>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sync.{ConcurrentSortedMap, ConcurrentPriorityQueue, CopyOnWriteList, ConcurrentDeque}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.sync.{ConcurrentSortedMap, ConcurrentPriorityQueue, CopyOnWriteList, ConcurrentDeque}
 
 value Job(priority: Int, name: String) : Ord {
     override fun compare(other: Job): Int = priority.compare(other.priority)
@@ -318,10 +318,10 @@ notify metrics
 <tr><td><code>SeqLock&lt;T&gt;</code></td><td>A small value read on every request and written rarely: a routing table, an index header</td><td><code>read</code> (a copy, never torn, never waits), <code>write</code>, <code>update { }</code>, <code>version</code></td></tr>
 </table></div>
 <details class="deep"><summary>Read more</summary>
-<p>The <code>Int</code> helpers of <code>Atomic</code> and <code>compareAndSet</code> are extension functions: import them with <code>import sync.*</code>.</p>
+<p>The <code>Int</code> helpers of <code>Atomic</code> and <code>compareAndSet</code> are extension functions: import them with <code>import dovy.sync.*</code>.</p>
 <p><code>WorkStealingDeque&lt;T&gt;</code> belongs here too: it is the structure the scheduler itself uses for fork-join work.</p>
 <p>Its owner pushes and pops at the bottom (last in, first out, which keeps the owner's data hot in cache), and other fibers <code>steal</code> from the top (first in, first out, which takes the oldest, usually largest, piece of work).</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sync.*
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.sync.*
 
 value Route(version: Int, target: String)
 

@@ -32,8 +32,8 @@ A component is a function marked `@View`. It describes what to show, and Dovy-UI
 
 ```kotlin dovy
 // file: hotel/src/main.dovy
-import ui.*
-import fs
+import dovy.ui.*
+import dovy.fs
 
 @View
 fun Counter(start: Int = 0) {
@@ -86,8 +86,8 @@ The standard components cover what applications need: text fields, selects, date
 
 ```kotlin dovy
 // file: hotel/src/booking.dovy
-import ui.*
-import time.{Date}
+import dovy.ui.*
+import dovy.time.{Date}
 
 internal value Booking(name: String, room: Int, arrival: Date?, breakfast: Bool) {}
 
@@ -120,8 +120,8 @@ The test drives the form with the pointer and the keys. Its clock and time zone 
 
 ```kotlin dovy
 // file: hotel/src/booking_test.dovy
-import ui.*
-import time.{Date}
+import dovy.ui.*
+import dovy.time.{Date}
 
 test "a booking needs a name and a day" {
     // Today is 1 January 2026 at noon, in UTC.
@@ -159,8 +159,8 @@ A shell opens the interface in a window of the system and gives it the pointer, 
 
 ```kotlin
 // hotel/src/main.dovy
-import ui.*
-import uishell
+import dovy.ui.*
+import dovy.ui.shell
 
 fun main(): Result<Unit> {
     uishell.run("Hotel", width = 440, height = 330) {

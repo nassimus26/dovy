@@ -3,8 +3,8 @@
 
 // A task tracker: the standard components of Dovy-UI working together.
 
-import ui.*
-import uishell
+import dovy.ui.*
+import dovy.ui.shell
 
 // The place of a priority in `PRIORITIES`: what a task holds is always one of
 // them, so its name is found without a check.

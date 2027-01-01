@@ -164,8 +164,8 @@
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import orders.Order                       // one name
 import orders.{Order, Invoice, price}     // several
 import storage.postgres as pg             // the package, under another name
-import http.Server as HttpServer          // one name, renamed
-import math.*                             // everything public
+import dovy.http.Server as HttpServer          // one name, renamed
+import dovy.math.*                             // everything public
 pub import orders.Order                   // import and re-export</code></pre></div>
 <ul>
 <li>Imports are at the top of a file, and apply to that file.</li>
@@ -175,10 +175,11 @@ pub import orders.Order                   // import and re-export</code></pre></
 <details class="deep"><summary>Read more</summary>
 <ul>
 <li>Imports go at the top of a file and apply to that file only.</li>
-<li>A project's own packages are named by their path under <code>src/</code>; its root package, by the project's name (<code>[package] name</code>), so a sub-package can import it: <code>import mongo</code> in <code>mongo/src/docs/</code>.<details class="more"><summary>Read more</summary>
+<li>A project's own packages are named by their path under <code>src/</code>; its root package, by the project's name (<code>[package] name</code>), so a sub-package can import it: <code>import dovy.mongo</code> in <code>mongo/src/docs/</code>.<details class="more"><summary>Read more</summary>
 <p>A dependency is named as in <code>dovy.toml</code>. A dependency may not have the same name as a top-level directory of the project.</p>
 </details></li>
 <li>An imported package name can qualify its members: <code>pg.connect(...)</code>.</li>
+<li>What Dovy publishes is imported under the root <code>dovy</code>: <code>import dovy.fs</code>, <code>import dovy.format.json</code>, <code>import dovy.postgres</code>, <code>import dovy.db.sql</code>. The root is read by the compiler and is no package: <a href="17-standard-library.html">chapter 17.2</a> lists the names. A project's own package named <code>dovy</code> comes first.</li>
 <li>An unused import is a warning. The formatter sorts imports.</li>
 <li>The standard prelude is imported everywhere: primitives, <code>String</code>, <code>List</code>, <code>Map</code>, <code>Set</code>, <code>Result</code>, <code>Error</code>, <code>print</code>, <code>require</code>, <code>fail</code> and the core traits.<details class="more"><summary>Read more</summary>
 <p>A name imported explicitly hides the prelude's name in that file, annotations included: after <code>import myorm.Repository</code>, <code>@Repository</code> is <code>myorm</code>'s.</p>
@@ -294,7 +295,7 @@ utils    = { path = "../utils" }</code></pre></div>
 <p>Choose a <code>version</code>, a <code>tag</code>, a <code>branch</code> or a <code>rev</code>. With none, you get the newest version.</p>
 <details class="deep"><summary>Read more</summary>
 <ul>
-<li><strong>The key is the import name.</strong> <code>import http</code> in the code; <code>dovy add</code> uses the repository name unless told otherwise.</li>
+<li><strong>The key is the import name.</strong> <code>import dovy.http</code> in the code; <code>dovy add</code> uses the repository name unless told otherwise.</li>
 <li><strong>Exactly one of</strong> <code>version</code>, <code>tag</code>, <code>branch</code> or <code>rev</code> selects what to build. With none, the newest version tag is used and written into the manifest.</li>
 <li><strong>Repository URLs.</strong> <code>github.com/owner/repo</code> is short for <code>https://github.com/owner/repo</code>. Any Git host works with a full <code>https://</code> or SSH URL: GitLab, Bitbucket, GitHub Enterprise and self-hosted servers. Plain <code>http://</code> and <code>git://</code> are refused.</li>
 <li><strong>A repository may hold several packages.</strong> <code>dir</code> names the directory of the package's <code>dovy.toml</code>. The default is the repository root.</li>
@@ -529,7 +530,7 @@ default = ["drivers"]</code></pre></div>
 <h2 id="127-features-and-conditional-compilation">12.7 Features and conditional compilation</h2>
 <p><code>@When</code> keeps a declaration only on some systems, or when an option is on:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@When(feature = "tracing")
-import metrics.trace
+import dovy.observe.metrics.trace
 
 @When(os = "linux")
 fun pollEvents(): List&lt;Event&gt; = epollWait()

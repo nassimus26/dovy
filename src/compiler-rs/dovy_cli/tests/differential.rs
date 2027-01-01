@@ -226,7 +226,7 @@ fn dovy(dir: &Path, args: &[&str]) -> Output {
 }
 
 fn kept() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/differential")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/differential")
 }
 
 #[test]

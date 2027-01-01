@@ -18,7 +18,7 @@ Dovy-UI is the `ui` package: one declarative toolkit that draws the same interfa
 A component is a function marked `@View`. It describes what to show; Dovy-UI calls it again when the state it read changes.
 
 ```kotlin dovy
-import ui.*
+import dovy.ui.*
 
 @View
 fun Counter(start: Int = 0) {
@@ -305,7 +305,7 @@ Dovy-UI has two kinds of interface tests, with one API between them. **Component
 **Run to idle.** After every action and inside every `expect`, a component test runs the UI fiber until nothing is runnable and no state is dirty, then moves the virtual clock to the next due timer, and repeats until the expectation holds or the virtual time limit passes (10 virtual seconds by default). It never waits for the screen to be still, so an endless animation cannot block it: it only ever advances to the next timer. A `click()` followed by `toHaveText` sees the end of a 300 ms `animate` or a debounced `task` with no code from the test. `screen.advance(d)` and `screen.frame()` stay for exact control, and `render(clock = Clock.Manual) { }` turns the automatic advance off.
 
 ```kotlin dovy
-import ui.test.*
+import dovy.ui.test.*
 
 test "the counter cannot go below zero" {
     let screen = render { Counter(start = 1) }
@@ -320,7 +320,7 @@ test "the counter cannot go below zero" {
 A test that calls `launch()` is an application test. `dovy test --app` builds the application, starts it as its own process on the chosen platform, and drives it from the test through a connection to the running program:
 
 ```kotlin dovy
-import ui.test.*
+import dovy.ui.test.*
 
 test "a new user signs up and sees the welcome screen" {
     test.http.on(Post, "https://api.example.com/users").returns(201, json)   // before the application can call

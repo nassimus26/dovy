@@ -34,7 +34,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 fn every_source_file_has_the_header() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let mut files = Vec::new();
-    for dir in ["crates", "tests", ".github"] {
+    for dir in ["src/compiler-rs", "tests", ".github"] {
         walk(&root.join(dir), &mut files);
     }
     for f in ["Cargo.toml", "rustfmt.toml"] {

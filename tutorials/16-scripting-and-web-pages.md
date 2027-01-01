@@ -34,7 +34,7 @@ The program describes what scripts may see with a `ScriptApi`: a record type `Or
 
 ```kotlin dovy
 // file: rules/src/main.dovy
-import script.{ScriptHost, ScriptApi, ScriptValue, Allow, Limits, HostCall}
+import dovy.script.{ScriptHost, ScriptApi, ScriptValue, Allow, Limits, HostCall}
 
 // What the shop lets its scripts see and call.
 fun ordersOf(call: HostCall): Result<ScriptValue, String> {
@@ -90,7 +90,7 @@ stopped: the script ran past its time limit (100ms)
 Four things to notice:
 
 - **Checked before it runs.** `host.load` and `host.compile` parse the script and check every name, every call's number of arguments, every import and every call into the API. A mistake is an `Err(ScriptError)` with each problem by file and line, and nothing of the script runs.
-- **Nothing by default.** A script reaches only the API and the packages listed in `Allow` (`math`, `text`, `json`, `time`, and `fs` for the folders granted with `Allow(files = [...])`). `import os` or `import net` is refused when the script is loaded.
+- **Nothing by default.** A script reaches only the API and the packages listed in `Allow` (`math`, `text`, `json`, `time`, and `fs` for the folders granted with `Allow(files = [...])`). `import dovy.os` or `import dovy.net` is refused when the script is loaded.
 - **Bounded.** Each call has a time, memory, call depth and output limit. Reaching one returns `Err(ScriptFailure)` with its kind (`Limit(Time)` here) and the script's stack trace; the program is never stopped by a script.
 - **Values cross the boundary.** Arguments and results are `ScriptValue`s: numbers, strings, lists, maps, records and enum cases. Their types are checked against the API's and the script's declarations at each crossing.
 
@@ -109,7 +109,7 @@ shared class ShopForScripts(db: Orders) : Shop {
 let host = ScriptHost(api = shopScriptApi(ShopForScripts(db)))
 ```
 
-A rule that needs the network gets it from the host, never directly: list the hosts in `Allow(connect = ["rates.example.com"])` and give `ScriptHost(fetcher = ...)` the function that makes the requests, and the rule may `import http` and call `http.get(url)`. A URL on any other host stops the rule.
+A rule that needs the network gets it from the host, never directly: list the hosts in `Allow(connect = ["rates.example.com"])` and give `ScriptHost(fetcher = ...)` the function that makes the requests, and the rule may `import dovy.http` and call `http.get(url)`. A URL on any other host stops the rule.
 
 ## Rules that change while the program runs
 

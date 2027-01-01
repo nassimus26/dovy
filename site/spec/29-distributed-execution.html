@@ -162,7 +162,7 @@
 <li><strong>Structured across machines.</strong> A remote task belongs to the scope that started it, exactly as a local one does. When the scope ends, or its node dies, the remote work is cancelled: a cluster never keeps orphaned work running (<a href="#294-remote-tasks">29.4</a>).</li>
 <li><strong>Nothing to install.</strong> The cluster runtime is part of the runtime library of <a href="23-targets-and-execution.html#231-execution-model-no-virtual-machine">23.1</a>. There is no broker, coordinator service or agent to run beside the program, and a program that never joins a cluster pays nothing for the feature.</li>
 </ul>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.cluster
 
 fun main() {
     use node = cluster.join()?                         // reads [cluster] from dovy.toml

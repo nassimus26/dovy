@@ -38,8 +38,8 @@ A component is a function marked `@View`. It describes what to show; Dovy-UI cal
 
 ```kotlin dovy
 // file: mail/src/main.dovy
-import ui.*
-import fs
+import dovy.ui.*
+import dovy.fs
 
 @View
 fun Counter(start: Int = 0) {
@@ -82,8 +82,8 @@ A form with validation, derived state and an error shown as an alert:
 
 ```kotlin dovy
 // file: mail/src/signup.dovy
-import ui.*
-import validation
+import dovy.ui.*
+import dovy.validation
 
 internal value Taken(email: String) : Error {
     get message = "$email already has an account"
@@ -130,7 +130,7 @@ internal fun SignUpForm(accounts: Accounts, onDone: () -> Unit) {
 
 ```kotlin dovy
 // file: mail/src/mail.dovy
-import ui.*
+import dovy.ui.*
 
 internal value Message(id: Int, from: String, subject: String) {}
 
@@ -197,7 +197,7 @@ Components run on the window's fiber. Work that loads or saves data runs in a `t
 
 ```kotlin dovy
 // file: mail/src/loading.dovy
-import ui.*
+import dovy.ui.*
 
 @View
 internal fun LoadingMail(load: () -> List<Message>) {
@@ -225,7 +225,7 @@ A `Theme` holds the palette, the type scale, the spacing unit and the corner rad
 
 ```kotlin dovy
 // file: mail/src/mail_test.dovy
-import ui.*
+import dovy.ui.*
 
 test "the counter cannot go below zero" {
     let screen = render { Counter(start = 1) }

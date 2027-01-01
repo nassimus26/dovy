@@ -93,7 +93,7 @@ impl Project {
         let dir = root.join("app");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("dovy.toml"), format!("[package]\nname = \"app\"\n\n[dependencies]\n{deps}")).unwrap();
-        Project { dir, cache: root.join("products/cache") }
+        Project { dir, cache: root.join("cache") }
     }
 
     fn resolve(&self, opts: impl FnOnce(&mut resolve::Options)) -> Result<resolve::Graph, String> {

@@ -169,7 +169,7 @@
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import py "math"
 import py "json"
 import py "statistics" as stats
-import python
+import dovy.interop.python
 
 // A Python exception becomes an error that `?` passes on.
 fun root(x: f64): Result&lt;f64&gt; {
@@ -250,8 +250,8 @@ ValueError: 7 is odd</code></pre></div>
 <li>Any other NumPy error, such as shapes that do not broadcast, fails the program with NumPy's own message (<code>numpy.add: ValueError: operands could not be broadcast together...</code>), as a <code>Tensor</code> does. <code>numpy.ready()</code> checks that NumPy can be imported, and <code>a.py</code> gives the array as a <code>dyn</code> for the rest of NumPy.</li>
 </ul>
 <details class="deep"><summary>Read more</summary>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import python.numpy
-import tensor.{Tensor, matrix}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.interop.python.numpy
+import dovy.ai.tensor.{Tensor, matrix}
 
 fun main() {
     // Dovy's buffer, lent to NumPy: no copy, read-only.
@@ -309,7 +309,7 @@ numpy = "&gt;=2.0"</code></pre></div>
 <p>A stub in the project's <code>stubs/</code> directory comes first, then the package's own stubs, typeshed's <code>types-*</code> package, which <code>dovy add</code> takes by itself, and last the package's source, which <code>dovy</code> reads without running it: annotations, <code>bool</code> and <code>str</code> defaults, docstrings, and the signatures that compiled functions hold as text.</p>
 <p>What none of them types is <code>dyn</code>, as is a function whose source gives no type at all.</p>
 <p>A type read from the source of a package that does not declare itself typed may be narrower than what it accepts: <code>generate-stubs = false</code> on the dependency leaves that package untyped.</p>
-<p>The bindings under <code>python.</code> (<code>import python.numpy</code>) are typed by hand and go further.</p>
+<p>The bindings under <code>python.</code> (<code>import dovy.interop.python.numpy</code>) are typed by hand and go further.</p>
 </details>
 <h2 id="writing-python-modules-in-dovy">Writing Python modules in Dovy</h2>
 <p>A library with <code>[lib] type = "python"</code> builds a Python extension module. <code>@Export</code> makes a function, with its default and keyword arguments, or a value type, visible to Python; errors and failures are raised as exceptions, and the interpreter lock is released while the Dovy code runs.</p>
@@ -746,7 +746,7 @@ func main() {
 </table></div>
 <p>scikit-learn is served this way. Import it as you would from Python:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import py "sklearn" as sk
-import tensor.{tensor}
+import dovy.ai.tensor.{tensor}
 
 fun main() {
     let size = tensor([50.0, 60.0, 80.0, 110.0], [4, 1])
@@ -786,7 +786,7 @@ scikit-learn: `learn`, as learn.compat.sklearn
     python   SVC</code></pre></div>
 <p><code>requests</code> works the same way, over Dovy's own <code>http</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import py "requests"
-import http.{Response, Router, Server}
+import dovy.http.{Response, Router, Server}
 
 fun main(): Result&lt;Unit&gt; {
     let router = Router().get("/api") { req -&gt; Response.jsonText("{\"page\":${req.queryParam("page") ?? "1"}}") }

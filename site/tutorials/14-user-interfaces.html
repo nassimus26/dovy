@@ -128,8 +128,8 @@ edition = "2027"
 ui = { path = "../dovy/products/ui/core" }</code></pre></div>
 <h2 id="a-component">A component</h2>
 <p>A component is a function marked <code>@View</code>. It describes what to show, and Dovy-UI calls it again when the state it read changes.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>hotel/src/main.dovy</em></div><pre><code class="dovy">import ui.*
-import fs
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>hotel/src/main.dovy</em></div><pre><code class="dovy">import dovy.ui.*
+import dovy.fs
 
 @View
 fun Counter(start: Int = 0) {
@@ -170,8 +170,8 @@ wrote counter.png</div></div>
 <p><code>main</code> draws the counter into an image, the same pixels on every system. A test compares such images with <code>expect(screen).toMatchGolden("counter.png")</code>; <code>dovy test --update-goldens</code> writes them.</p>
 <h2 id="a-form">A form</h2>
 <p>The standard components cover what applications need: text fields, selects, date pickers, switches, chips, menus, tables, navigation rails, dialogs, tooltips and toasts. Each carries its role and label for screen readers and answers the keys of its platform.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>hotel/src/booking.dovy</em></div><pre><code class="dovy">import ui.*
-import time.{Date}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>hotel/src/booking.dovy</em></div><pre><code class="dovy">import dovy.ui.*
+import dovy.time.{Date}
 
 internal value Booking(name: String, room: Int, arrival: Date?, breakfast: Bool) {}
 
@@ -198,8 +198,8 @@ internal fun BookingForm(onBook: (Booking) -&gt; Unit) {
 }</code></pre></div>
 <p><code>TextField</code>, <code>Select</code>, <code>DatePicker</code> and <code>Switch</code> are bound two ways to their state: what the user does writes it, and what the program writes shows. <code>peek()</code> reads a state without making the component depend on it, as an action does.</p>
 <p>The test drives the form with the pointer and the keys. Its clock and time zone are the test's own, so the calendar opens on the same day on every machine:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>hotel/src/booking_test.dovy</em></div><pre><code class="dovy">import ui.*
-import time.{Date}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>hotel/src/booking_test.dovy</em></div><pre><code class="dovy">import dovy.ui.*
+import dovy.time.{Date}
 
 test "a booking needs a name and a day" {
     // Today is 1 January 2026 at noon, in UTC.
@@ -228,8 +228,8 @@ test result: ok. 2 passed, 0 failed; 0.01 s</div></div>
 <h2 id="in-a-window">In a window</h2>
 <p>A shell opens the interface in a window of the system and gives it the pointer, the keys, the input method, the clipboard and the screen's scale. Add the shell of your system to <code>dovy.toml</code>, <code>uishell = { path = "../dovy/products/ui/shell-linux" }</code> on Linux or <code>uishell = { path = "../dovy/products/ui/shell-windows" }</code> on Windows; both are the package <code>uishell</code>, with the same API. Then <code>main</code> opens the form:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">// hotel/src/main.dovy
-import ui.*
-import uishell
+import dovy.ui.*
+import dovy.ui.shell
 
 fun main(): Result&lt;Unit&gt; {
     uishell.run("Hotel", width = 440, height = 330) {

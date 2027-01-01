@@ -472,7 +472,7 @@ shared class UsernameFree(users: UserRepository) : Check&lt;SignUp&gt; {
 </details>
 <h2 id="242-serialization">24.2 Serialization</h2>
 <p>Name the formats in <code>@Derive</code>, and the type can be written and read in each of them:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.format.json
 
 @Derive(Json)
 @Naming(Snake)
@@ -601,13 +601,13 @@ let again = encoding.decode&lt;Order&gt;(data, Format.Avro)?</code></pre></div>
 <p>Status: <code>binary.encode</code>, <code>binary.decode&lt;T&gt;</code>, <code>binary.encodeWire</code> and <code>binary.decodeWire</code> (with <code>@Id</code> and <code>UnknownFields</code>), and <code>avro.encode</code>, <code>avro.decode&lt;T&gt;</code>, <code>avro.decodeAs&lt;T&gt;</code>, <code>avro.schemaOf&lt;T&gt;()</code> with the registry framing, are implemented for values, enums, nullable types and collections, with <code>@Derive(Binary)</code> and <code>@Derive(Avro)</code> checked at the type.</p>
 <p>Integers are held to their type, values nest at most 512 deep, and an <code>Array</code> is written with its items.</p>
 <p><code>encoding.encode</code> and <code>encoding.decode</code> with a <code>Format</code>, and controllers by <code>Accept</code>, <code>Content-Type</code> and <code>@Produces</code>, are implemented for all of these formats.</p>
-<p>Protocol Buffers is implemented both ways: from a schema file (<code>import proto</code>), and from a Dovy type, with <code>proto.encode</code>, <code>proto.decode&lt;T&gt;</code>, <code>proto.schemaOf&lt;T&gt;()</code> and <code>@Derive(Proto)</code> checked at the type.</p>
+<p>Protocol Buffers is implemented both ways: from a schema file (<code>import dovy.format.proto</code>), and from a Dovy type, with <code>proto.encode</code>, <code>proto.decode&lt;T&gt;</code>, <code>proto.schemaOf&lt;T&gt;()</code> and <code>@Derive(Proto)</code> checked at the type.</p>
 <p>Protocol Buffers is held against Google's own library: 400 random messages exchanged both ways have the same bytes, cut ones are refused by both, and Dovy binary takes less room for the same values (<code>serialization_reference.rs</code>, where the Python package <code>protobuf</code> is installed).</p>
 <p>Avro is held against the examples and fingerprints of its specification. Lists of fixed-size values are read and written in one pass.</p>
 </details>
 <h3 id="your-own-encoding">Your own encoding</h3>
 <p>When a type should not be written field by field, for example <code>"12.50 EUR"</code>, give it a codec:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import encoding.codec.{Codec, CodecError, Reader, Writer}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.encoding.codec.{Codec, CodecError, Reader, Writer}
 
 value MoneyCodec() : Codec&lt;Money&gt; {
     fun encode(x: Money, out: Writer) = out.text("${x.amount} ${x.currency}")
@@ -926,7 +926,7 @@ idle-timeout = "90s"</code></pre></div>
 </table></div>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status.</strong> The <code>config</code> package implements this: <code>config.load&lt;T&gt;()</code>, <code>config.explain&lt;T&gt;()</code>, <code>config.profiles()</code> and <code>config.watch&lt;T&gt;()</code> are its functions, used after <code>import config</code>.</p>
+<p><strong>Status.</strong> The <code>config</code> package implements this: <code>config.load&lt;T&gt;()</code>, <code>config.explain&lt;T&gt;()</code>, <code>config.profiles()</code> and <code>config.watch&lt;T&gt;()</code> are its functions, used after <code>import dovy.config</code>.</p>
 <p><code>dovy run</code> and <code>dovy test</code> build and run in the profile of <code>--profile</code>, else <code>DOVY_PROFILE</code>, else the manifest's <code>[inject] profile</code>, else <code>dev</code>, and pass it to the program as <code>DOVY_PROFILE</code>; the profile is part of the build's fingerprint, so changing it builds again (<code>tests/cache.rs</code>).</p>
 <p><code>dovy build</code> with no profile chosen builds with none (every <code>!prod</code> component), and the built program then defaults to <code>prod</code> at run time.</p>
 <ul>
@@ -950,9 +950,9 @@ idle-timeout = "90s"</code></pre></div>
 </details>
 <h3 id="feature-flags">Feature flags</h3>
 <p>Turn a feature on for some users, or for a share of them, from the configuration:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import config
-import flags
-import flags.{Flag}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.config
+import dovy.flags
+import dovy.flags.{Flag}
 
 enum Feature { NewCheckout, DarkMode }
 
@@ -1167,8 +1167,8 @@ let ada = github.user("ada")?</code></pre></div>
 </details>
 <h3 id="an-api-gateway">An API gateway</h3>
 <p>The <code>gateway</code> package puts one address in front of several services, with sign-in and limits for each caller:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gateway.{Gateway, Path}
-import security.{Rule, Security, bearer}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.gateway.{Gateway, Path}
+import dovy.security.{Rule, Security, bearer}
 
 let gate = Gateway([
     Path("/admin/{rest...}", ["http://admin:8080"], rule = Rule.withRole("admin")),
@@ -1195,8 +1195,8 @@ Server(port = 8080).serve(Security([bearer(tokens)]).protect(gate))</code></pre>
 </details>
 <h3 id="links-in-responses">Links in responses</h3>
 <p>The <code>hypermedia</code> package adds links to a response, so that the client knows what it can do next:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import hypermedia
-import hypermedia.{Link}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.hypermedia
+import dovy.hypermedia.{Link}
 
 hypermedia.resource(order, [
     Link("self", "/orders/${order.id}"),
@@ -1212,7 +1212,7 @@ hypermedia.resource(order, [
 </details>
 <h3 id="tools-for-ai-agents">Tools for AI agents</h3>
 <p>The <code>mcp</code> package lets an AI agent call the methods of a service marked <code>@Tool</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import mcp.{About, McpServer, Tool, ToolError}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.mcp.{About, McpServer, Tool, ToolError}
 
 @Controller("/items")
 shared class Stock(items: Items) {
@@ -1258,7 +1258,7 @@ Server(host = "127.0.0.1", port = 8080).serve(stock.router().include(agents.rout
 <tr><td>REST</td><td><code>@Controller</code> classes and <code>@HttpClient</code> traits (above)</td><td>JSON by default; any format with a derive (24.2): CBOR, MessagePack, XML, form data, chosen by <code>Content-Type</code> and <code>Accept</code></td></tr>
 <tr><td>OpenAPI</td><td>Generated from controllers; <code>import openapi</code> turns a document into client traits or controller traits to implement (18.8)</td><td>OpenAPI 3.1</td></tr>
 <tr><td>GraphQL</td><td><code>@GraphQL</code> classes and <code>@GraphQLClient</code> traits (below)</td><td>GraphQL over HTTP, subscriptions over WebSocket</td></tr>
-<tr><td>gRPC</td><td><code>import proto</code>: messages become values, services become traits (below)</td><td>Protocol Buffers over HTTP/2, gRPC-Web for browsers</td></tr>
+<tr><td>gRPC</td><td><code>import dovy.format.proto</code>: messages become values, services become traits (below)</td><td>Protocol Buffers over HTTP/2, gRPC-Web for browsers</td></tr>
 <tr><td>Streams</td><td><code>WebSocket</code> and server-sent events in <code>http</code> (17.5)</td><td>As written</td></tr>
 </table></div>
 <p>One service may serve all of them from the same components: <code>Server(...).serve(todos, todoGraph, orderService)</code>.</p>
@@ -1336,7 +1336,7 @@ class Orders(repo: any OrderRepo) : orders.OrderService {
 }</code></pre></div>
 <details class="deep"><summary>Read more</summary>
 <ul>
-<li><code>import proto</code> compiles the <code>.proto</code> file at build time: each message is a value type with its binary encoding and its JSON mapping, each enum an enum, each <code>oneof</code> a sum type, and each service a trait with one method per call.<details class="more"><summary>Read more</summary>
+<li><code>import dovy.format.proto</code> compiles the <code>.proto</code> file at build time: each message is a value type with its binary encoding and its JSON mapping, each enum an enum, each <code>oneof</code> a sum type, and each service a trait with one method per call.<details class="more"><summary>Read more</summary>
 <p>Unary, server-streaming, client-streaming (<code>Seq&lt;T&gt;</code> as a parameter) and bidirectional calls are supported.</p>
 </details></li>
 <li><code>Server(...).serve(orders)</code> serves the service over HTTP/2 with deadlines, cancellation, metadata, compression and status codes; gRPC-Web is served on the same port for browsers, and reflection and health checking are on by default.</li>
@@ -1344,7 +1344,7 @@ class Orders(repo: any OrderRepo) : orders.OrderService {
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status.</strong> <code>import proto</code> reads proto3 files (and proto2's <code>optional</code> and <code>required</code>):</p>
+<p><strong>Status.</strong> <code>import dovy.format.proto</code> reads proto3 files (and proto2's <code>optional</code> and <code>required</code>):</p>
 <ul>
 <li>each message is a value with <code>encode()</code> and <code>decode()</code>; each enum an <code>enum</code>; each oneof an enum held as <code>T?</code>;</li>
 <li>each service is a trait, with a generated <code>&lt;Service&gt;Client</code> over HTTP/2 and a <code>&lt;service&gt;Router</code> that serves an implementation, streams in both directions included;</li>
@@ -2188,10 +2188,10 @@ fun charge(payment: Payment): Result&lt;Receipt&gt; = gateway.charge(payment, id
 </details>
 <h3 id="background-jobs">Background jobs</h3>
 <p>A job is work to do later, which survives a crash:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovydb.{Database, DbError}
-import dovydb_flow
-import dovyflow
-import dovyflow.{Job}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.db.{Database, DbError}
+import dovy.db.flow
+import dovy.flow
+import dovy.flow.{Job}
 
 @Derive(Json)
 value Mail(to: String, subject: String)
@@ -2232,7 +2232,7 @@ fun main() {
 </details>
 <h3 id="flows">Flows</h3>
 <p>A flow is work in several steps that wait for each other, with a history of what was done. It is the other half of the <code>dovyflow</code> package:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovyflow.{Flow, Flows}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.flow.{Flow, Flows}
 
 fun sales(): Flow {
     let flow = Flow("sales", cron = "0 3 * * *", zone = "Europe/Paris")
@@ -2263,7 +2263,7 @@ Flows(db, [sales()]).run()</code></pre></div>
 </details>
 <h3 id="batch-jobs">Batch jobs</h3>
 <p>The <code>batch</code> package goes through many items in groups. After a crash, it continues where it stopped:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import batch
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.batch
 
 let report = batch.Job("import-customers", db, params = "2026-12.csv")
     .chunks("load",
@@ -2292,7 +2292,7 @@ let report = batch.Job("import-customers", db, params = "2026-12.csv")
 </details>
 <h3 id="the-transactional-outbox">The transactional outbox</h3>
 <p>Send a message to another system only if your change was really saved:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import outbox
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.outbox
 
 db.transaction {
     orders.insert(order)?
@@ -2314,7 +2314,7 @@ outbox.Relay(relayDb, send = { m -&gt; broker.send(m.topic, m.key, m.payload) })
 </details>
 <h3 id="keys-and-values-in-a-sql-database">Keys and values in a SQL database</h3>
 <p>The <code>kv</code> package keeps values by key, with an expiry, in the database you already have:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import kv
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.kv
 
 let carts = kv.KeyValues&lt;Cart&gt;(db, "carts")
 carts.put("ada", cart, ttl = 30min)?
@@ -2478,7 +2478,7 @@ let dto = mapper.toDto(order)</code></pre></div>
 </details>
 <h2 id="2412-security">24.12 Security</h2>
 <p>Say who can call what, on the code itself:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import security.{Principal, Auth, Public, Allow}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.security.{Principal, Auth, Public, Allow}
 
 @Controller("/orders")
 @Auth                                   // every route needs a signed-in caller

@@ -299,7 +299,7 @@ pear
 ## Annotations and compile-time code ([chapter 13](13-annotations-and-comptime.md))
 
 ```kotlin dovy
-import json
+import dovy.format.json
 
 @Derive(Json)
 value Todo(id: Int, title: String, done: Bool = false)
@@ -340,7 +340,7 @@ test "area of a square" {
 ## A web service ([chapter 17](17-standard-library.md))
 
 ```kotlin dovy
-import http.{Server, Router, Response}
+import dovy.http.{Server, Router, Response}
 
 fun main(): Result<Unit> {
     let db = Pool.connect(os.env("DATABASE_URL") ?? "postgres://localhost/app")?

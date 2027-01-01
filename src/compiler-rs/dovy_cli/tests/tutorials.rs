@@ -2741,7 +2741,12 @@ fn conformance_output(body: &str) -> Option<String> {
         }
         let text = std::fs::read_to_string(&path).unwrap();
         let code: Vec<&str> = text.lines().skip_while(|l| l.starts_with("//") || l.trim().is_empty()).collect();
-        if code.join("\n").trim() == body.trim() {
+        // The guide imports under the root `dovy` (17.2) what the program
+        // may import by its short name: the rest is compared.
+        let rest = |t: &str| -> String {
+            t.lines().filter(|l| !l.starts_with("import ") || l.contains('"')).collect::<Vec<_>>().join("\n")
+        };
+        if rest(&code.join("\n")).trim() == rest(body).trim() {
             return std::fs::read_to_string(path.with_extension("out")).ok();
         }
     }

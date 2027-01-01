@@ -10,7 +10,7 @@
 // the `src/std/` directory given to `dovyc`.
 
 import fs
-import hir.{constraintOn, settledText}
+import hir.{constraintOn, settledText, rootName}
 import hir.{Native, typedModule, nativeModule, nativeKept, nativeOnly, nativeGaps, nativeDeclared, pyModulesOf}
 
 // A file of the standard library: its package under `std`, and its path
@@ -393,6 +393,19 @@ fun isPathByte(b: Int): Bool = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or
 // The path of each import in `text`: `time` for `import time.{Date}`,
 // `net.tls` for `import net.tls.{TlsConfig}`; `python` for
 // `import py "module"` (chapter 15.3).
+// An import path without Dovy's root (12.2): `format.json` for
+// `dovy.format.json`, and the package's own name where the name under the
+// root is another (`cache` for `dovy.caching`, `dovycache` for `dovy.cache`).
+internal fun withoutRoot(path: String): String {
+    if not path.startsWith("dovy.") {
+        return path
+    }
+    let rest = path.__slice(5, path.byteCount)
+    let first = rest.split(".")[0]
+    let named = rootName(first)
+    return if named == first then rest else named
+}
+
 internal fun importedPaths(text: String): List<String> {
     var out: List<String> = []
     for raw in text.split("\n") {
@@ -416,7 +429,7 @@ internal fun importedPaths(text: String): List<String> {
         while path.endsWith(".") {
             path = path.__slice(0, path.byteCount - 1)
         }
-        out.add(path)
+        out.add(withoutRoot(path))
     }
     return out
 }
@@ -574,7 +587,7 @@ internal fun facadeNames(n: Native, std: String, files: List<SourceFile>, deps: 
         if file.package == n.facade {
             let at = joinPath(std, file.path)
             match fs.readText(at) {
-                Ok(t) -> out.addAll(nativeDeclared(t))
+                Ok(t)  -> out.addAll(nativeDeclared(t))
                 Err(e) -> return Err("cannot read the standard library's $at: ${e.message}")
             }
         }
@@ -647,7 +660,7 @@ internal fun addStd(unit: BuildUnit, std: String): Result<Unit, String> {
             }
             let at = joinPath(std, file.path)
             let text = match fs.readText(at) {
-                Ok(t) -> t
+                Ok(t)  -> t
                 Err(e) -> return Err("cannot read the standard library's $at: ${e.message}")
             }
             texts[file.path] = text

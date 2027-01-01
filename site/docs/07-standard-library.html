@@ -130,9 +130,9 @@
 <h1>The standard library</h1>
 <p class="hero-lead">Dovy ships with a large standard library, so a service, a command-line tool or a model needs few dependencies. Everything below compiles today and comes with the <code>dovy</code> command: an import is all it takes. The prelude (<code>List</code>, <code>Map</code>, <code>Set</code>, <code>String</code>, <code>Result</code>, <code>Duration</code>, <code>Task</code>, <code>Channel</code>, <code>print</code>...) needs no import at all.</p>
 </header>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
-import http.{Request, Response}
-import collections.{Deque, SortedMap}</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.format.json
+import dovy.http.{Request, Response}
+import dovy.collections.{Deque, SortedMap}</code></pre></div>
 <h2 id="data-and-text">Data and text</h2>
 <div class="table"><table>
 <tr><th>Package</th><th>What it gives</th></tr>

@@ -987,7 +987,7 @@ fn repository(
 ) -> Result<String, String> {
     let text = parse.syntax().text().to_string();
     if !text.lines().any(|l| {
-        let l = l.trim();
+        let l = crate::packages::plain_import(l.trim());
         l == "import sql" || l.starts_with("import sql.") || l.starts_with("import sql ")
     }) {
         return Err("import `sql`, whose functions its generated code calls".into());
@@ -1357,7 +1357,9 @@ fn repository(
         "\n// Generated for `@Repository` on `{name}` (chapter 24.6).\npub class {name}Impl(pub db: sql.Database) : {name} {{\n{kept}{}}}\n",
         methods.join("\n")
     );
-    if class.contains("security.__") && !text.lines().any(|l| l.trim() == "import security") {
+    if class.contains("security.__")
+        && !text.lines().any(|l| crate::packages::plain_import(l.trim()) == "import security")
+    {
         return Err("it reads `@Owned` rows, so write `import security` too, which says who the caller is".into());
     }
     Ok(class.replace(OWNED_FROM, "${security.__owned(\"").replace(OWNED_TO, "\")}"))

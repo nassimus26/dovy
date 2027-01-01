@@ -1,7 +1,7 @@
-import config
-import config.{Sources}
-import sql
-import sql.{Crud, Database, Migration}
+import dovy.config
+import dovy.config.{Sources}
+import dovy.sql
+import dovy.sql.{Crud, Database, Migration}
 
 // Configuration: what Spring's @ConfigurationProperties does.
 @Prefix("SHOP")

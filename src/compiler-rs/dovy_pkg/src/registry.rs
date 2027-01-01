@@ -8,7 +8,7 @@
 //! is a static site built from it.
 //!
 //! The index holds one file per published version, at
-//! `src/packages/<ab>/<name>/<version>.toml`, where `<ab>` is the first two
+//! `packages/<ab>/<name>/<version>.toml`, where `<ab>` is the first two
 //! characters of the name. A file is never changed once merged, except
 //! to set `yanked = true`, so pull requests that publish never conflict
 //! and the index's history is an audit log.

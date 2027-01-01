@@ -186,7 +186,7 @@
 <h2 id="313-the-host-api">31.3 The host API</h2>
 <p>Say what a script may call, with a trait:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// In the host application
-import script
+import dovy.script
 
 pub value Deal(id: String, name: String, owner: String, amount: Int, stage: Stage)   // amount in euros
 
@@ -245,7 +245,7 @@ pub fun onDealChanged(deal: Deal) {
 </details>
 <h2 id="314-loading-and-calling">31.4 Loading and calling</h2>
 <p>Load the script, then call its functions:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import script.{Allow, Limits, ScriptHost, ScriptFailure, ScriptValue}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.script.{Allow, Limits, ScriptHost, ScriptFailure, ScriptValue}
 
 let host = ScriptHost(
     api = crmScriptApi(CrmForScripts(repo, mail)),
@@ -307,7 +307,7 @@ let price = host.eval("base * (1.0 + margin) - discount", [
 <tr><td><code>import c</code>, <code>import py</code>, <code>import java</code>, <code>import rust</code>, <code>unsafe</code>, <code>@Kernel</code></td><td>No</td><td>Never: these are compiled code and the sandbox cannot bound them</td></tr>
 <tr><td>Other Dovy packages</td><td>No</td><td>Bundled by the host (<code>Allow(packages = [...])</code> naming a dependency of the host that is pure Dovy and uses only granted capabilities)</td></tr>
 </table></div>
-<p>Network grants are built: with <code>Allow(connect = ["api.example.com", "data.example.com:8443"])</code> (a name alone allows ports 80 and 443) and <code>ScriptHost(fetcher = Fetcher(f))</code>, a script may <code>import http</code> and call <code>http.get(url)</code>, <code>http.post(url, body, contentType)</code> and <code>http.send(method, url, headers, body)</code>, each <code>Result&lt;Response, String&gt;</code> (<code>Response(status, headers, body)</code>).</p>
+<p>Network grants are built: with <code>Allow(connect = ["api.example.com", "data.example.com:8443"])</code> (a name alone allows ports 80 and 443) and <code>ScriptHost(fetcher = Fetcher(f))</code>, a script may <code>import dovy.http</code> and call <code>http.get(url)</code>, <code>http.post(url, body, contentType)</code> and <code>http.send(method, url, headers, body)</code>, each <code>Result&lt;Response, String&gt;</code> (<code>Response(status, headers, body)</code>).</p>
 <p>The host's <code>f: shared (FetchRequest) -&gt; Result&lt;FetchResponse, String&gt;</code> makes every request, so the host chooses the client, a proxy or recorded answers; an <code>Err</code> of <code>f</code> reaches the script as an <code>Err</code>.</p>
 <p>A URL that is not <code>http</code> or <code>https</code>, carries a user name or an address, or names a host and port no grant allows stops the script, and a response larger than the memory limit too. Both engines take the same <code>http</code>. Test: <code>tests/conformance/run/script_net.dovy</code>.</p>
 <p>Limits, each per call:</p>
@@ -484,8 +484,8 @@ for script in rules.all() {
   site.toml           the site's settings; never served</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// guestbook.dovy
 import page
-import fs
-import json
+import dovy.fs
+import dovy.format.json
 
 const BOOK: String = "data/guestbook.json"
 

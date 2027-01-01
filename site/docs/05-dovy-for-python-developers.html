@@ -200,7 +200,7 @@ fun greet(name: String, greeting: String = "Hello"): String = "${greeting}, ${na
 <li><strong>Bugs</strong> (an index out of range, an assertion) are failures: they unwind and end the task, and <code>runCaught { ... }</code> catches them where a program must keep going.</li>
 </ul>
 <p>A <code>with</code> block is a <code>use</code> binding, closed when the block ends:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import fs.{File}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.fs.{File}
 
 fun check(path: String): Result&lt;String&gt; {
     use file = File.open(path)?
@@ -241,7 +241,7 @@ show(await user, await orders)</code></pre></div>
 <h2 id="8-numpy-and-pytorch">8. NumPy and PyTorch</h2>
 <p><code>src/std/tensor</code> has <code>Tensor&lt;T&gt;</code> with NumPy's broadcasting and <code>@</code> for matrix products, and reads and writes <code>.npy</code> files. <code>src/std/ml</code> has layers, losses and optimizers named after PyTorch's (<code>Linear</code>, <code>Conv2d</code>, <code>MultiHeadAttention</code>, <code>crossEntropy</code>, <code>AdamW</code>), and saves checkpoints as safetensors with PyTorch's parameter names; the mapping is the table of spec 16.6.</p>
 <h2 id="9-where-python-and-dovy-differ">9. Where Python and Dovy differ</h2>
-<p>These forms compile in both languages but give different results. A translation keeps Python's behaviour with <code>compat.py</code> (<code>import compat.py</code>) unless it can show that the operands make the two agree:</p>
+<p>These forms compile in both languages but give different results. A translation keeps Python's behaviour with <code>compat.py</code> (<code>import dovy.compat.py</code>) unless it can show that the operands make the two agree:</p>
 <div class="table"><table>
 <tr><th>Python</th><th>Dovy's own form differs because</th><th>Keep Python's behaviour with</th></tr>
 <tr><td><code>a or b</code>, <code>a and b</code>, <code>if x:</code> on any value</td><td><code>or</code>, <code>and</code>, <code>if</code> take a <code>Bool</code></td><td><code>py.orValue(a, b)</code>, <code>py.andValue(a, b)</code>, <code>py.truthy(x)</code></td></tr>

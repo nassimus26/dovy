@@ -48,7 +48,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `inject` | `@Component`, `@Provides`, `wire`; [chapter 24](24-conveniences.md#244-dependency-injection) |
 | `cache`, `schedule`, `resilience` | `@Cached`, `@Every`, `@Cron`, `@Retry`, `@Timeout`, `@CircuitBreaker`, `@RateLimit`; [chapter 24](24-conveniences.md#247-caching-scheduling-and-resilience) |
 | `events` | In-process events with `@On`; [chapter 24](24-conveniences.md#249-events) |
-| `grpc` | gRPC clients and servers, generated from `import proto`; [chapter 24](24-conveniences.md#grpc) |
+| `grpc` | gRPC clients and servers, generated from `import dovy.format.proto`; [chapter 24](24-conveniences.md#grpc) |
 | `graphql` | GraphQL servers with the schema derived from Dovy types, subscriptions over WebSocket, typed clients checked against a schema; [chapter 24](24-conveniences.md#graphql) |
 | `mail` | SMTP sending, MIME messages. An address with a line break, `<` or `>` is an error; a line break in a header becomes a space; each answer of the server has a time limit (`Smtp.timeout`, 5 minutes) |
 | `objectstore` | Objects in S3 and the services that speak its protocol: put, get, list and delete, requests signed with AWS Signature Version 4 |
@@ -65,6 +65,30 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `ffi`, `python` | `Ptr`, C types; `python`, CPython embedded (15.3) |
 | `compat.java`, `compat.py`, `compat.php` | Types for migrated code |
 
+**The root `dovy`.** Every package Dovy publishes has one official name, under the root `dovy`: the standard library, the packages of the repository and the products. This is the name the documentation and the books write.
+
+| What | Official name | Examples |
+|---|---|---|
+| A package of the standard library | `dovy.` and its name | `dovy.fs`, `dovy.http`, `dovy.time`, `dovy.net.tls`, `dovy.collections` |
+| A package that belongs to a group (below) | `dovy.`, the group, its name there | `dovy.format.json`, `dovy.observe.log`, `dovy.interop.go`, `dovy.ai.tensor`, `dovy.media.image` |
+| The caching library, `cache` | `dovy.caching` | `dovy.cache` is Dovy-Cache |
+| A package or a database driver | `dovy.` and its name | `dovy.postgres`, `dovy.sqlite`, `dovy.validators`, `dovy.kafka`, `dovy.security.ldap` (`security_ldap`) |
+| Dovy-DB | `dovy.db` and its parts | `dovy.db` (`dovydb`), `dovy.db.sql` (`dovydb_sql`), `dovy.db.flow`, `dovy.db.vectors` |
+| Dovy-Cache | `dovy.cache` and its parts | `dovy.cache` (`dovycache`), `dovy.cache.flow`, `dovy.cache.jobs` |
+| Dovy-Broker | `dovy.broker` | the package `dovystream` |
+| Dovy-Flow | `dovy.flow` and its parts | `dovy.flow` (`dovyflow`), `dovy.flow.web`, `dovy.flow.studio` |
+| Dovy-UI | `dovy.ui` and its parts | `dovy.ui`, `dovy.ui.shell` (`uishell`), `dovy.ui.metal`, `dovy.ui.web` |
+| Dovy-3D | `dovy.three` and its parts | `dovy.three` (`dovy3d`), `dovy.three.ui` (`dovy3dui`) |
+
+- `import dovy.format.json` then `json.encode<T>(x)`: the package's own name qualifies its members, the name the table gives in parentheses where it differs. `import dovy.db.sql` gives `dovydb_sql.`, `import dovy.flow` gives `dovyflow.`, `import dovy.caching` gives `cache.`, and `import dovy.db.sql as s` gives `s.`. A short word such as `db`, `flow` or `cache` thus stays free for the program's own variables. `import dovy.time.{Instant}` and `import dovy.math.*` work as they do without the root.
+- The root adds no package and no dependency: `dovy.postgres` is the dependency `postgres` of `dovy.toml`, which is still written there under its own name, and a part of a product is the package whose name joins the two (`dovy.db.sql` is `dovydb_sql`, `dovy.ui.shell` is `uishell`) when the project depends on it.
+- Only the standard library and the packages Dovy publishes have a name under the root: `dovy.orders` for a project's own package, or for another publisher's, is an error that names the import to write. A part is joined to its product's name only for the products, `security` and `keystore`, so a dependency named `format_json` never stands for `dovy.format.json`.
+- `dovy.cache` is Dovy-Cache, while the short name `cache` is the caching library: a program that moves to the root writes `dovy.caching`. Where the project does not depend on Dovy-Cache, `import dovy.cache` is an error that says so.
+- The names without the root (`json`, `format.json`, `dovydb_sql` after `import`) go on working and give the same declarations: nothing written for them changes.
+- A project's own package named `dovy` comes first, as for every module of the standard library (12.2): its imports are then read as written.
+
+**Status:** implemented in both compilers (`run/std_root.dovy`, `errors/std_root.dovy`). The language servers complete the names without the root, and `dovy migrate` writes those.
+
 **Groups.** Packages that belong together also have a name under their group, so that a program can say where a package sits among the others. Both names give the same declarations, a program may use either or both, and the short names stay: nothing written for them changes.
 
 | Group | Packages | Under the group |
@@ -75,9 +99,9 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `ai` | `ml` (and `ml.cluster`, `ml.device`), `learn`, `tensor`, `gpu` (and `gpu.tensor`) | `ai.ml`, `ai.learn`, `ai.tensor`, `ai.gpu`, ... |
 | `media` | `image`, `audio`, `video` | `media.image`, `media.audio`, `media.video` |
 
-- `import format.json` then `json.encode<T>(x)`: as with any package, the last part of the name qualifies its members. `import format.json.{encode}` and `import format.yaml as y` work as they do for `json` and `yaml`.
-- A group is not a package: `import format` is an error, and `import format.*` brings nothing in.
-- A package under its group is the package itself under a second name, a file that holds `pub import json.*`: a type is the same type by both names, and only the packages a program imports are compiled.
+- `import dovy.format.json` then `json.encode<T>(x)`: as with any package, the last part of the name qualifies its members. `import dovy.format.json.{encode}` and `import dovy.format.yaml as y` work as they do for `json` and `yaml`.
+- A group is not a package: `import dovy.format` is an error, and `import dovy.format.*` brings nothing in.
+- A package under its group is the package itself under a second name, a file that holds `pub import dovy.format.json.*`: a type is the same type by both names, and only the packages a program imports are compiled.
 - A project's own package or dependency named like a group comes first, as for every module of the standard library (12.2).
 - The other packages are each a domain of their own and have one name: `collections`, `text`, `math`, `time`, `fs`, `os`, `net`, `http`, `sql`, `crypto`, `security`, `sync` and the rest of the table above.
 
@@ -176,9 +200,9 @@ Searching reads sixteen bytes at a time (SSE2 on x86-64, NEON on Arm). This hold
 ## 17.5 A web service
 
 ```kotlin dovy
-import http.{Server, Request, Response, Router}
-import sql.{Pool, Row}
-import log
+import dovy.http.{Server, Request, Response, Router}
+import dovy.sql.{Pool, Row}
+import dovy.observe.log
 
 @Derive(Json, Row)
 value Todo(id: Int, title: String, done: Bool = false)
@@ -401,7 +425,7 @@ Not yet: arenas charged to a budget, budgets as metrics, huge pages on macOS and
 **Deleting.** `fs.remove(path)` deletes a file or a symbolic link, `fs.removeDir(path)` an empty directory, and `fs.removeAll(path)` whatever is at `path`: a file, or a directory with everything in it, however deep. `removeAll` never follows a symbolic link: a link, given or found inside, is deleted itself and what it leads to stays. Nothing at `path` is not an error, so a cleanup may run twice; when something cannot be deleted the error says so, and what was deleted before it stays deleted.
 
 ```kotlin dovy
-import fs
+import dovy.fs
 
 fun rebuilt(out: String): Result<Unit, fs.IoError> {
     fs.removeAll(out)?
@@ -425,7 +449,7 @@ fun rebuilt(out: String): Result<Unit, fs.IoError> {
 **File locks.** Programs that share files agree on who may change them with the lock of a file they all open:
 
 ```kotlin dovy
-import fs
+import dovy.fs
 
 fun rewrite(state: String): Result<Unit, fs.IoError> {
     use lock = fs.File.update("state.lock")?
@@ -444,7 +468,7 @@ Asking again in the other way, shared after alone or alone after shared, gives u
 **The standard streams.** `fs.stdin()`, `fs.stdout()` and `fs.stderr()` are the program's standard input, output and error as files, the same on every system (a program does not open `/dev/stdin`, which only Unix has). They carry bytes as they are, with no translation of line endings, so a program can speak a framed protocol over them, as a language server does:
 
 ```kotlin dovy
-import fs
+import dovy.fs
 
 fun main() {
     let input = fs.stdin()
@@ -484,8 +508,8 @@ On the standard input `read(max)` and `readBytes(max)` give what has arrived, at
 Scanners, monitoring agents, proxies and certificate managers read certificates, keys, sessions and records that they must not trust. Reading and trusting are separate operations, with separate types, so one cannot be mistaken for the other.
 
 ```kotlin dovy
-import crypto.x509.{Certificate}
-import crypto.algorithms.{AlgorithmId, Status}
+import dovy.crypto.x509.{Certificate}
+import dovy.crypto.algorithms.{AlgorithmId, Status}
 
 fun isWeak(der: Bytes): Result<Bool> {
     let cert = Certificate.parse(der)?               // parses; proves nothing
@@ -555,7 +579,7 @@ fun isWeak(der: Bytes): Result<Bool> {
 **DNS records.** `net.resolve` gives addresses. `net.dns` gives records:
 
 ```kotlin dovy
-import net.dns.{Resolver, RecordType}
+import dovy.net.dns.{Resolver, RecordType}
 
 fun caa(domain: String): Result<List<String>> {
     let answer = Resolver.system().query(domain, RecordType.Caa)?
@@ -582,8 +606,8 @@ Not yet: certificate requests, revocation lists and OCSP, writing key stores, TL
 `os.run` starts another program, writes its standard input, collects its standard output and error, and waits for it to end:
 
 ```kotlin dovy
-import os
-import fs.{IoError}
+import dovy.os
+import dovy.fs.{IoError}
 
 fun compiles(source: String): Result<Bool, IoError> {
     let r = os.run("clang", ["-fsyntax-only", source], timeout = 60s)?
@@ -610,9 +634,9 @@ fun compiles(source: String): Result<Bool, IoError> {
 - A stream sent to a file is written by the program itself, as it runs: another fiber can read the file while the caller waits, which is how a program follows the output of one it started. The file is opened for writing only, with the permissions of a new file, and on Windows others may read and replace it meanwhile. A file that cannot be made is an `IoError` and nothing starts; an empty path is `InvalidData`.
 
 ```kotlin dovy
-import os
-import fs
-import fs.{IoError}
+import dovy.os
+import dovy.fs
+import dovy.fs.{IoError}
 
 // Builds, with the errors on the terminal as they come and the rest in a log.
 fun build(log: String): Result<Bool, IoError> {
@@ -630,9 +654,9 @@ fun build(log: String): Result<Bool, IoError> {
 `os.start` starts a program and gives back at once, with a `Process` to drive it: write to its input, read its outputs as they come, wait for it, end it.
 
 ```kotlin dovy
-import os
-import os.{Stdio}
-import fs.{IoError}
+import dovy.os
+import dovy.os.{Stdio}
+import dovy.fs.{IoError}
 
 // Sorts lines with the system's `sort`, reading its errors meanwhile.
 fun sorted(lines: List<String>): Result<List<String>, IoError> {
@@ -697,8 +721,8 @@ A `Process` is a value holding the program's `id` (its process number) and a han
 A program that serves others should not be cut off in the middle of a request: when the system wants it to end, it stops taking work, finishes what it has, and leaves. The system asks before it forces: a terminal sends `SIGINT` on Ctrl-C, and `kill`, containers and service managers send `SIGTERM` and wait some seconds before `SIGKILL`. `os` lets a program hear the request.
 
 ```dovy no-run
-import http.{HttpError, Router, Server}
-import os
+import dovy.http.{HttpError, Router, Server}
+import dovy.os
 
 fun main(): Result<Unit, HttpError> {
     let listening = Server(port = 8080).bind()?
@@ -734,8 +758,8 @@ fun main(): Result<Unit, HttpError> {
 A service that keeps running is told things without being stopped: by convention `SIGHUP` means "read the configuration again", and `SIGUSR1` and `SIGUSR2` are left to each program (reopen the log files after a rotation, print the state). `os.signals` gives the arrivals of one of them.
 
 ```dovy no-run
-import os
-import os.{Signal}
+import dovy.os
+import dovy.os.{Signal}
 
 fun main(): Result<Unit, ConfigError> {
     var settings = readSettings()?
@@ -786,7 +810,7 @@ Not yet: `os.run` giving bytes instead of text, resource limits, pipes on the po
 `compress.gzipAt`, `deflateAt` and `zlibAt` take a `level`, from 0 to 9. Every other program reads what they write:
 
 ```kotlin dovy
-import compress
+import dovy.compress
 
 fun main(): Result<Unit> {
     let page = "<li>tea</li>\n".repeat(1000).bytes()
@@ -808,10 +832,10 @@ fun main(): Result<Unit> {
 A few bytes may unpack to thousands of times as many. `compress.gunzip`, `inflate`, `unzlib`, `unzstd`, `brotli.decode`, `zip.unzip` and `zip.unpackZip` take a `limit`, the most bytes they may give: `compress.gunzip(body, limit = 10_000_000)?` is an error past it, before the memory is taken. Give it for data that comes from outside. `zip`, `parquet` and the PNG reader pass the size the file states.
 
 ```kotlin dovy
-import archive
-import archive.{TarEntry, TarKind}
-import compress
-import fs
+import dovy.archive
+import dovy.archive.{TarEntry, TarKind}
+import dovy.compress
+import dovy.fs
 
 fun unpack(file: String, dest: String): Result<Int, Error> {
     let bytes = compress.gunzip(fs.readBytes(file)?)?
@@ -861,8 +885,8 @@ The whole archive is in memory, twice with its unpacked files while they are wri
 `compress.zip` reads zip archives from memory or from a file and writes them in memory. A reader over a file reads the central directory when it opens and each entry when it is asked for, so an archive larger than memory is read one entry at a time.
 
 ```kotlin dovy preview
-import compress.zip.{ZipReader, unzip, unpackZip, writeZip}
-import fs
+import dovy.compress.zip.{ZipReader, unzip, unpackZip, writeZip}
+import dovy.fs
 
 fun load(): Result<Unit> {
     let zip = ZipReader.open("dataset.zip")?
@@ -898,11 +922,11 @@ A `ZipEntry` has its `name`, `size`, `compressedSize`, `method`, `crc32`, `modif
 Three packages read what models are trained on, written in Dovy with no system library: `image` and `audio` decode and encode the files themselves, and `video` drives the `ffmpeg` and `ffprobe` programs.
 
 ```kotlin dovy preview
-import image
-import image.{resize, Filter}
-import audio
-import audio.{resample, melSpectrogram}
-import video.{Ffmpeg}
+import dovy.media.image
+import dovy.media.image.{resize, Filter}
+import dovy.media.audio
+import dovy.media.audio.{resample, melSpectrogram}
+import dovy.media.video.{Ffmpeg}
 
 fun prepare(): Result<Unit> {
     let photo = image.read("cat.jpg")?.converted(3)

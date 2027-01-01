@@ -410,7 +410,7 @@ import sql "migrations/"                     // the schema used to check queries
 </details>
 <details class="deep status"><summary>Implementation status</summary>
 <p>Status: <code>import openapi</code> is implemented. Not read yet: <code>allOf</code> of several schemas, <code>oneOf</code> of several, constraints (<code>minLength</code>, <code>pattern</code>, ...) as 24.1 annotations, cookie parameters, bodies other than JSON, and YAML anchors.</p>
-<p><code>import proto</code> is described in <a href="24-conveniences.html#grpc">24.5</a>; <code>import sql</code> is not implemented.</p>
+<p><code>import dovy.format.proto</code> is described in <a href="24-conveniences.html#grpc">24.5</a>; <code>import dovy.sql</code> is not implemented.</p>
 </details>
 <h2 id="189-profiling">18.9 Profiling</h2>
 <p><code>dovy profile cpu</code>, <code>memory</code>, <code>locks</code> and <code>tasks</code> run a program under a profiler, or attach to a running one by process id. Every program carries an always-on flight recorder, recordings export to pprof and OTLP, and production recordings feed profile-guided optimization. The full requirements are in <a href="20-debugging.html#209-profiling">20.9</a>.</p>

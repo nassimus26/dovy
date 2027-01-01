@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A method with a `requires` called on a variable that may change: the
 // variable is read where it is when nothing runs between it and the call,
 // and held first when an argument may change it.

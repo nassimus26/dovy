@@ -199,8 +199,8 @@ fun main() {                             // the entry point needs no modifier
 <h2 id="63-packages-and-re-exports">6.3 Packages and re-exports</h2>
 <p><code>pub import</code> re-exports a name, so a package can present one flat API over several internal sub-packages:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// http/api.dovy
-pub import http.server.{Server, Route}
-pub import http.client.Client</code></pre></div>
+pub import dovy.http.server.{Server, Route}
+pub import dovy.http.client.Client</code></pre></div>
 <p>A sub-package is a separate package: it sees only the <code>pub</code> declarations of its parent and siblings.</p>
 <h2 id="64-migration-mapping">6.4 Migration mapping</h2>
 <div class="table"><table>

@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: CC-BY-NC-ND-4.0
 // From the tutorial "Artificial intelligence" (tutorials/13-artificial-intelligence.md), licensed like the documentation (LICENSE-DOCS).
 
-import tensor.{Tensor, tensor, matrix}
-import ml.{Sequential, Linear, Tanh, Adam, mse}
-import math.diff.{grad, valueAndGrad}
+import dovy.ai.tensor.{Tensor, tensor, matrix}
+import dovy.ai.ml.{Sequential, Linear, Tanh, Adam, mse}
+import dovy.math.diff.{grad, valueAndGrad}
 
 // A line through noisy points: the loss of a slope and an intercept.
 @Differentiable

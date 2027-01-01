@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // What a mask that is not negative leaves is from 0 to the mask: an index
 // made so needs no test where the list is known to be long enough, and
 // keeps its test where it is not.

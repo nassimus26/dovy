@@ -169,9 +169,9 @@ Details of the bridge are in [chapter 15](15-interop.md).
 The host type `Tensor<T>` has value semantics, copy-on-write storage, strided views and broadcasting. Device operations use `gpu.tensor.DeviceTensor`, currently for `f32` elements. The type tells you when data crosses the device boundary. Even the CPU backend of a `Device` uses this separate type.
 
 ```kotlin dovy
-import tensor.{Tensor, randn}
-import gpu.{Device}
-import gpu.tensor.{to}
+import dovy.ai.tensor.{Tensor, randn}
+import dovy.ai.gpu.{Device}
+import dovy.ai.gpu.tensor.{to}
 
 fun main(): Result<Unit> {
     let dev = Device.best()?

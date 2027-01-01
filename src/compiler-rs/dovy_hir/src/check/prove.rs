@@ -1269,7 +1269,7 @@ mod tests {
     #[test]
     fn the_shared_queries_have_their_answers() {
         let path = std::env::var("DOVY_PROVE_QUERIES")
-            .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/facts/prove.txt").to_string());
+            .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tests/facts/prove.txt").to_string());
         let text = std::fs::read_to_string(path).unwrap();
         let read = |t: &str| {
             let words: Vec<String> =

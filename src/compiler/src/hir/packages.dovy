@@ -23,6 +23,69 @@ internal const IMPORT_STAR: Int = 2
 
 // An import of `file`: from package `pkg`, the declaration `name` (for
 // `IMPORT_NAME`), bound in the file as `bind`.
+// The packages Dovy publishes beside the standard library, by their own
+// names: only these, and the standard library, have a name under `dovy`.
+const PUBLISHED: List<String> = [
+    "postgres",
+    "sqlite",
+    "mysql",
+    "mongo",
+    "migrate",
+    "validators",
+    "kafka",
+    "outbox",
+    "flags",
+    "timeseries",
+    "kv",
+    "onnxruntime",
+    "xgboost",
+    "graph",
+    "geo",
+    "mcp",
+    "batch",
+    "lightgbm",
+    "jobs",
+    "vector",
+    "gateway",
+    "hypermedia",
+    "keystore",
+    "ui",
+    "dovydb",
+    "dovycache",
+    "dovyflow",
+    "dovystream",
+    "dovy3d",
+]
+
+// The names whose parts are packages of their own: `dovy.db.sql` is
+// `dovydb_sql`, `dovy.ui.shell` is `uishell`, `dovy.security.ldap` is
+// `security_ldap`.
+const WITH_PARTS: List<String> =
+    ["dovydb", "dovycache", "dovyflow", "dovy3d", "ui", "security", "keystore"]
+
+// An import line without Dovy's root, for the checks that read a file's
+// text: `import sql.{Crud}` for `import dovy.sql.{Crud}`.
+pub fun plainImport(line: String): String {
+    if line.startsWith("import dovy.") {
+        return "import " + line.__slice(12, line.byteCount)
+    }
+    return line
+}
+
+// The first part of a path written after `dovy.`, as the package is named
+// (12.2): the names of Dovy's products under the root, and the one package of
+// the standard library whose name there is not its own (`dovy.cache` is
+// Dovy-Cache, so the caching library is `dovy.caching`).
+pub fun rootName(first: String): String = match first {
+    "caching" -> "cache"
+    "db"      -> "dovydb"
+    "cache"   -> "dovycache"
+    "flow"    -> "dovyflow"
+    "broker"  -> "dovystream"
+    "three"   -> "dovy3d"
+    else      -> first
+}
+
 internal value Import(
     file: Int,
     kind: Int,
@@ -335,6 +398,24 @@ internal class Packages {
 
     // The package an import path names from `file`: a package of the
     // file's own project, or of one of its dependencies by its key.
+    // Whether `first` names a module of the standard library from `file`:
+    // not a package or a dependency of the project that hides it.
+    internal fun standard(file: Int, first: String): Bool {
+        let s = scopeOfFile(file)
+        if s < 0 {
+            return find("std.$first") >= 0
+        }
+        let scope = scopes[s]
+        var k = 0
+        while k < scope.depKeys.count {
+            if scope.depKeys[k] == first {
+                return scope.depPrefixes[k] == "std.$first"
+            }
+            k += 1
+        }
+        return false
+    }
+
     internal fun findFrom(file: Int, path: String): Int {
         let s = scopeOfFile(file)
         if s < 0 {
@@ -767,6 +848,59 @@ extend Collector {
         pkgs.imports.add(Import(file, kind, pkg, name, bind, public, tree.starts[node], tree.ends[node]))
     }
 
+    // `path` without Dovy's root: `dovy.format.json` is `format.json`,
+    // `dovy.postgres` is `postgres`, `dovy.db.sql` is the package
+    // `dovydb_sql` and `dovy.ui.shell` is `uishell`. Only the standard
+    // library and the packages Dovy publishes have a name there: another is
+    // reported, and an empty list returned. A project's own package named
+    // `dovy` comes first, and the path is then left as written.
+    fun underRoot(file: Int, tree: Tree, at: Int, path: List<String>): List<String> {
+        if path.count < 2 or path[0] != "dovy" or pkgs.findFrom(file, "dovy") >= 0 {
+            return path
+        }
+        let base = rootName(path[1])
+        if path[1] == "cache" and pkgs.findFrom(file, base) < 0 {
+            problem(file, tree, at, "`dovy.cache` is Dovy-Cache, which this project does not depend on", "the caching library, `cache`, is `import dovy.caching`; Dovy-Cache is added with `dovy add dovycache`")
+            return []
+        }
+        if not PUBLISHED.contains(base) and not pkgs.standard(file, base) {
+            var rest: List<String> = []
+            var k = 1
+            while k < path.count {
+                rest.add(path[k])
+                k += 1
+            }
+            problem(file, tree, at, "`dovy.${path[1]}` is not a package that Dovy publishes", "only the standard library and Dovy's own packages are under `dovy` (chapter 17.2); import another package by its name: `import ${rest.join(".")}`")
+            return []
+        }
+        var from = 2
+        var out: List<String> = []
+        if path.count > 2 and WITH_PARTS.contains(base) {
+            let second = path[2]
+            var tries: List<String> = []
+            if base == "dovycache" and second == "lua" {
+                tries.add("dovylua")
+            }
+            tries.add("${base}_$second")
+            tries.add("$base$second")
+            for joined in tries {
+                if out.isEmpty and pkgs.findFrom(file, joined) >= 0 {
+                    out.add(joined)
+                    from = 3
+                }
+            }
+        }
+        if out.isEmpty {
+            out.add(base)
+        }
+        var i = from
+        while i < path.count {
+            out.add(path[i])
+            i += 1
+        }
+        return out
+    }
+
     fun readImport(file: Int, tree: Tree, decl: Int) {
         let public = visOf(tree, decl) == Vis.Pub
         let lit = tree.child(decl, Kind.STRING_LIT)
@@ -779,11 +913,17 @@ extend Collector {
         if path < 0 {
             return
         }
-        var text: List<String> = []
+        var written: List<String> = []
         for n in tree.nodes(path) {
             if tree.kinds[n] == Kind.NAME_REF {
-                text.add(tree.textOf(n))
+                written.add(tree.textOf(n))
             }
+        }
+        // `import dovy.format.json`: the name under Dovy's root (12.2). A
+        // package is qualified by its own name: `dovyflow` for `dovy.flow`.
+        let text = underRoot(file, tree, path, written)
+        if text.isEmpty {
+            return
         }
         let aliasAt = tree.child(decl, Kind.IMPORT_ALIAS)
         let aliasName = if aliasAt >= 0 then tree.child(aliasAt, Kind.NAME) else -1

@@ -49,8 +49,8 @@ Every package has `ready()`, which says whether its library can be imported, and
 `pandas.columns()` and `polars.columns()` build a frame one typed column at a time. Numbers reach the library through NumPy's view of Dovy's own buffer. A Polars series and the array it came from share memory both ways; pandas copies once into its own blocks.
 
 ```kotlin dovy preview
-import python.polars
-import python.polars.{col, lit}
+import dovy.interop.python.polars
+import dovy.interop.python.polars.{col, lit}
 
 fun main() {
     let df = polars.columns()
@@ -82,7 +82,7 @@ pandas reads the same way: `df.filter(df.col("temp").gt(10.0) & df.col("city").n
 ## Plotting
 
 ```kotlin dovy preview
-import python.matplotlib
+import dovy.interop.python.matplotlib
 
 fun main() {
     let fig = matplotlib.grid(1, 2, width = 8.0, height = 3.0)
@@ -122,7 +122,7 @@ The [notebook tutorial](../tutorials/17-notebooks.md) goes through a session, ce
 Objectives, models and integrands are Dovy closures. SciPy calls them through one C callback that finds the closure in the calling fiber's context, so a closure may capture what it needs and runs as compiled Dovy:
 
 ```kotlin dovy preview
-import python.scipy
+import dovy.interop.python.scipy
 
 fun main() {
     let target = [3.0, -1.0]
@@ -143,8 +143,8 @@ fun main() {
 The native [`learn`](../ai/docs/classical-machine-learning.md) package needs no Python. For code that keeps scikit-learn, `python.sklearn` makes each estimator with a typed function, so a misspelt parameter or a wrong type is a compile error:
 
 ```kotlin dovy preview
-import python.numpy
-import python.sklearn
+import dovy.interop.python.numpy
+import dovy.interop.python.sklearn
 
 fun main() {
     let x = numpy.randn([200, 2], seed = 1)
@@ -161,9 +161,9 @@ Fitting bad input, such as labels of one class only, returns scikit-learn's erro
 ## Gradient boosting
 
 ```kotlin dovy preview
-import python.numpy
-import python.xgboost
-import python.lightgbm
+import dovy.interop.python.numpy
+import dovy.interop.python.xgboost
+import dovy.interop.python.lightgbm
 
 fun main() {
     let x = numpy.randn([200, 2], seed = 1)
@@ -182,9 +182,9 @@ Training on bad input, such as an unknown objective, returns XGBoost's or LightG
 `onnx.session(path)` runs any ONNX model with ONNX Runtime, on the first execution provider this machine has. Dovy's own `ml` layers go to ONNX and come back:
 
 ```kotlin dovy preview
-import python.numpy
-import python.onnx
-import ml.{Layer, Linear, ReLU, Tanh, Sequential}
+import dovy.interop.python.numpy
+import dovy.interop.python.onnx
+import dovy.ai.ml.{Layer, Linear, ReLU, Tanh, Sequential}
 
 fun main() {
     let layers: List<any Layer> = [Linear(3, 4, seed = 1), ReLU(), Linear(4, 2, seed = 2), Tanh()]
@@ -203,7 +203,7 @@ Export covers `Linear`, `ReLU`, `Tanh`, `Sigmoid` and `GELU` (opset 20). Import 
 ## Hugging Face
 
 ```kotlin dovy preview
-import python.huggingface
+import dovy.interop.python.huggingface
 
 fun main() {
     let tok = huggingface.tokenizer("bert-base-uncased").ok() ?? fail("tokenizer")
@@ -222,12 +222,12 @@ fun main() {
 The `xgboost`, `lightgbm` and `onnxruntime` packages bind the libraries' C APIs directly, as the `kafka` package binds librdkafka, so the program is a Dovy binary linked to the library and nothing else. They read the files the Python packages write: a model trained in a notebook with `python.xgboost`, `python.lightgbm` or PyTorch is served this way. Add the package with a `path` dependency on this repository's `src/packages/` (or from its registry once published) and install the library: `brew install xgboost lightgbm onnxruntime`, the distribution's packages, or the shared library of the official release in `/usr/local/lib`.
 
 ```kotlin dovy preview
-import xgboost
-import lightgbm
-import onnxruntime
-import onnxruntime.{Feed}
-import ml.{Layer, Conv2d, BatchNorm2d, ReLU, MaxPool2d, Flatten, Linear}
-import tensor.{tensor}
+import dovy.xgboost
+import dovy.lightgbm
+import dovy.onnxruntime
+import dovy.onnxruntime.{Feed}
+import dovy.ai.ml.{Layer, Conv2d, BatchNorm2d, ReLU, MaxPool2d, Flatten, Linear}
+import dovy.ai.tensor.{tensor}
 
 fun main() {
     let x = tensor([f32(0.1), f32(0.7), f32(0.4), f32(0.2)], [2, 2])
@@ -253,8 +253,8 @@ fun main() {
 ## Images and video
 
 ```kotlin dovy preview
-import python.opencv
-import python.opencv.{Rect, rgb}
+import dovy.interop.python.opencv
+import dovy.interop.python.opencv.{Rect, rgb}
 
 fun main() {
     let img = opencv.read("photo.jpg").ok() ?? fail("read")

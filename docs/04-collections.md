@@ -22,12 +22,12 @@ Every collection is in one of three places. The names are the same in all of the
 | Place | What is there | How to use it |
 |---|---|---|
 | The prelude | `List`, `Map`, `Set`, `Array`, and the collection traits of section 3 | Nothing to import |
-| The `collections` package (`src/std/collections/`) | Every other plain collection: `Deque`, `LinkedList`, `Pool`, `PriorityQueue`, `SortedMap`, `SortedSet`, `BitSet`, `EnumMap`, `EnumSet`, `IdentityMap`, `IdentitySet`, `WeakMap`, `BiMap`, `MultiMap`, `MultiSet`, `Table`, `RangeMap`, `RangeSet`, `RecencyMap`, `Cache`, `Trie`, `SmallList`, the persistent collections and the sketches | `import collections.{Deque, SortedMap}` |
-| The `sync` package (`src/std/sync/`) | The thread-safe collections: `ConcurrentMap`, `ConcurrentSet`, `ConcurrentSortedMap`, `ConcurrentSortedSet`, `CopyOnWriteList`, `CopyOnWriteSet`, `ConcurrentQueue`, `SpscQueue`, `ConcurrentDeque`, `WorkStealingDeque`, `ConcurrentPriorityQueue`, and the atomics | `import sync.{ConcurrentMap}` |
+| The `collections` package (`src/std/collections/`) | Every other plain collection: `Deque`, `LinkedList`, `Pool`, `PriorityQueue`, `SortedMap`, `SortedSet`, `BitSet`, `EnumMap`, `EnumSet`, `IdentityMap`, `IdentitySet`, `WeakMap`, `BiMap`, `MultiMap`, `MultiSet`, `Table`, `RangeMap`, `RangeSet`, `RecencyMap`, `Cache`, `Trie`, `SmallList`, the persistent collections and the sketches | `import dovy.collections.{Deque, SortedMap}` |
+| The `sync` package (`src/std/sync/`) | The thread-safe collections: `ConcurrentMap`, `ConcurrentSet`, `ConcurrentSortedMap`, `ConcurrentSortedSet`, `CopyOnWriteList`, `CopyOnWriteSet`, `ConcurrentQueue`, `SpscQueue`, `ConcurrentDeque`, `WorkStealingDeque`, `ConcurrentPriorityQueue`, and the atomics | `import dovy.sync.{ConcurrentMap}` |
 
 ```kotlin dovy
-import collections.{Deque, SortedMap}
-import sync.{ConcurrentMap}
+import dovy.collections.{Deque, SortedMap}
+import dovy.sync.{ConcurrentMap}
 
 var jobs = Deque<String>()            // plain: a value, changed through `var`
 var prices = SortedMap<String, Int>()
@@ -112,7 +112,7 @@ Every member of a trait works on every type that implements it. Nothing throws "
 `Buildable<T>` has one member, `include(x)`, which adds the way the collection adds: at the end of a list, once to a set, as an entry of a map (a later value for a key wins), by priority to a queue. `collect(into = ...)` fills any `Buildable` from a list, a set, a map or a sequence:
 
 ```kotlin dovy
-import collections.{MultiSet, SortedMap, SortedSet}
+import dovy.collections.{MultiSet, SortedMap, SortedSet}
 
 let words = ["pear", "fig", "apple", "fig"]
 let sorted = words.collect(into = SortedSet<String>())     // [apple, fig, pear]
@@ -203,7 +203,7 @@ Two costs come from value semantics:
 A `Pool<T>` hands out a `Handle<T>` for each element, a slot and that slot's generation:
 
 ```dovy
-import collections.{Pool, Handle}
+import dovy.collections.{Pool, Handle}
 
 var nodes = Pool<String>()
 let a = nodes.insert("a")

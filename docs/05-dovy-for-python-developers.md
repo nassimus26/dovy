@@ -84,7 +84,7 @@ Exceptions split in two:
 A `with` block is a `use` binding, closed when the block ends:
 
 ```kotlin dovy
-import fs.{File}
+import dovy.fs.{File}
 
 fun check(path: String): Result<String> {
     use file = File.open(path)?
@@ -146,7 +146,7 @@ A file belongs to the package of its directory, whose name is a lowercase identi
 
 ## 9. Where Python and Dovy differ
 
-These forms compile in both languages but give different results. A translation keeps Python's behaviour with `compat.py` (`import compat.py`) unless it can show that the operands make the two agree:
+These forms compile in both languages but give different results. A translation keeps Python's behaviour with `compat.py` (`import dovy.compat.py`) unless it can show that the operands make the two agree:
 
 | Python | Dovy's own form differs because | Keep Python's behaviour with |
 |---|---|---|

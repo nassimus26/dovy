@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // An `if` that gives a whole number is followed where a loop tries its
 // bounds and in a body with nothing else to prove: the index stays proved
 // when the step is chosen by one, and a conversion of one is proved.

@@ -338,14 +338,14 @@ let again = encoding.decode<Order>(data, Format.Avro)?
 - **Two ways into Protocol Buffers.** `@Derive(Proto)` starts from a Dovy type, when Dovy owns the schema. `import proto "file.proto"` (24.5) starts from the schema, when another team owns it. Both give the same bytes for the same message.
 - **What a Dovy type is in Protocol Buffers.** A value or a class is a message, and an enum an enum; an enum with fields is a message of one `oneof`, where a variant of one field is that field. `Int` is `int64`, the smaller integers `int32` or `uint32`, `f64` a `double`, a `List`, `Set` or `Array` a `repeated` field, a `Map` a `map`. A value of one field is that field, unless it is `@AsObject`. An entry of a map always has its key and its value, zero or not, as every official implementation writes it. `Instant` and `Duration` are `google.protobuf.Timestamp` and `google.protobuf.Duration`; other types that are `@EncodedAs(String)` are strings. A nullable field is `optional`, and so is one with a default, which is always written: a missing field is null, its default, or the zero of its type, and a missing list is empty. A list of lists or of nullable values is a list of messages that hold each. Anything but a message, given to `proto.encode` itself, is the field 1 of one.
 
-Status: `binary.encode`, `binary.decode<T>`, `binary.encodeWire` and `binary.decodeWire` (with `@Id` and `UnknownFields`), and `avro.encode`, `avro.decode<T>`, `avro.decodeAs<T>`, `avro.schemaOf<T>()` with the registry framing, are implemented for values, enums, nullable types and collections, with `@Derive(Binary)` and `@Derive(Avro)` checked at the type (`run/compact_formats.dovy`). Integers are held to their type, values nest at most 512 deep, and an `Array` is written with its items. `encoding.encode` and `encoding.decode` with a `Format`, and controllers by `Accept`, `Content-Type` and `@Produces`, are implemented for all of these formats (`run/format_chosen.dovy`). Protocol Buffers is implemented both ways: from a schema file (`import proto`), and from a Dovy type, with `proto.encode`, `proto.decode<T>`, `proto.schemaOf<T>()` and `@Derive(Proto)` checked at the type (`run/proto_types.dovy`). Protocol Buffers is held against Google's own library: 400 random messages exchanged both ways have the same bytes, cut ones are refused by both, and Dovy binary takes less room for the same values (`serialization_reference.rs`, where the Python package `protobuf` is installed). Avro is held against the examples and fingerprints of its specification (`run/avro.dovy`). Lists of fixed-size values are read and written in one pass (`run/binary_fixed.dovy`).
+Status: `binary.encode`, `binary.decode<T>`, `binary.encodeWire` and `binary.decodeWire` (with `@Id` and `UnknownFields`), and `avro.encode`, `avro.decode<T>`, `avro.decodeAs<T>`, `avro.schemaOf<T>()` with the registry framing, are implemented for values, enums, nullable types and collections, with `@Derive(Binary)` and `@Derive(Avro)` checked at the type (`run/compact_formats.dovy`). Integers are held to their type, values nest at most 512 deep, and an `Array` is written with its items. `encoding.encode` and `encoding.decode` with a `Format`, and controllers by `Accept`, `Content-Type` and `@Produces`, are implemented for all of these formats (`run/format_chosen.dovy`). Protocol Buffers is implemented both ways: from a schema file (`import dovy.format.proto`), and from a Dovy type, with `proto.encode`, `proto.decode<T>`, `proto.schemaOf<T>()` and `@Derive(Proto)` checked at the type (`run/proto_types.dovy`). Protocol Buffers is held against Google's own library: 400 random messages exchanged both ways have the same bytes, cut ones are refused by both, and Dovy binary takes less room for the same values (`serialization_reference.rs`, where the Python package `protobuf` is installed). Avro is held against the examples and fingerprints of its specification (`run/avro.dovy`). Lists of fixed-size values are read and written in one pass (`run/binary_fixed.dovy`).
 
 ### Your own encoding
 
 The generated encoding is the default. A type replaces it when its natural form is not its fields: an amount written as `"12.50 EUR"`, a date in a partner's layout, a colour as `#ff8800`.
 
 ```kotlin dovy
-import encoding.codec.{Codec, CodecError, Reader, Writer}
+import dovy.encoding.codec.{Codec, CodecError, Reader, Writer}
 
 value MoneyCodec() : Codec<Money> {
     fun encode(x: Money, out: Writer) = out.text("${x.amount} ${x.currency}")
@@ -586,7 +586,7 @@ Every value remembers where it came from, so every message, `config.explain` and
 | `@RefreshScope` (Spring Cloud) | `config.watch<T>()` and `Live<T>`, validated before it replaces the last good value, `@Fixed` for settings that need a restart |
 | `@ConditionalOnProperty` | `@Component(whenConfig = ...)`, both graphs checked |
 
-**Status.** The `config` package implements this: `config.load<T>()`, `config.explain<T>()`, `config.profiles()` and `config.watch<T>()` are its functions, used after `import config`. `dovy run` and `dovy test` build and run in the profile of `--profile`, else `DOVY_PROFILE`, else the manifest's `[inject] profile`, else `dev`, and pass it to the program as `DOVY_PROFILE`; the profile is part of the build's fingerprint, so changing it builds again (`tests/cache.rs`). `dovy build` with no profile chosen builds with none (every `!prod` component), and the built program then defaults to `prod` at run time.
+**Status.** The `config` package implements this: `config.load<T>()`, `config.explain<T>()`, `config.profiles()` and `config.watch<T>()` are its functions, used after `import dovy.config`. `dovy run` and `dovy test` build and run in the profile of `--profile`, else `DOVY_PROFILE`, else the manifest's `[inject] profile`, else `dev`, and pass it to the program as `DOVY_PROFILE`; the profile is part of the build's fingerprint, so changing it builds again (`tests/cache.rs`). `dovy build` with no profile chosen builds with none (every `!prod` component), and the built program then defaults to `prod` at run time.
 
 - **Sources:** TOML, YAML, JSON and properties files, `dovy.import`, profiles (`--profile`, `DOVY_PROFILE`, groups and includes), extra files (`DOVY_CONFIG`, `--config`), a secrets directory masked in `explain`, and environment variables with relaxed keys.
 - **Values:** placeholders (`${key:default}`, `${env:...}`, `${file:...}`, `${random.uuid}`...), enums, durations and lists; `memory.ByteSize`, `Date`, `Instant`, `Url` and every type that is `@EncodedAs(String)`, from files, variables and options (`run/config_values.dovy`); `@Renamed`, `@ConfigRoot`, `@Prefix` and `@Fixed`.
@@ -604,9 +604,9 @@ Every value remembers where it came from, so every message, `config.explain` and
 The `flags` package switches features with the configuration. The features are the variants of an enum, so one that does not exist does not compile:
 
 ```kotlin dovy
-import config
-import flags
-import flags.{Flag}
+import dovy.config
+import dovy.flags
+import dovy.flags.{Flag}
 
 enum Feature { NewCheckout, DarkMode }
 
@@ -791,8 +791,8 @@ The implementation is generated at compile time. Clients honour `@Timeout`, `@Re
 The `gateway` package puts one address in front of several services:
 
 ```kotlin dovy
-import gateway.{Gateway, Path}
-import security.{Rule, Security, bearer}
+import dovy.gateway.{Gateway, Path}
+import dovy.security.{Rule, Security, bearer}
 
 let gate = Gateway([
     Path("/admin/{rest...}", ["http://admin:8080"], rule = Rule.withRole("admin")),
@@ -817,8 +817,8 @@ Status: written in Dovy, in `src/packages/gateway`.
 The `hypermedia` package writes what a client can do next into the response, as HAL (`application/hal+json`):
 
 ```kotlin dovy
-import hypermedia
-import hypermedia.{Link}
+import dovy.hypermedia
+import dovy.hypermedia.{Link}
 
 hypermedia.resource(order, [
     Link("self", "/orders/${order.id}"),
@@ -836,7 +836,7 @@ Status: written in Dovy, in `src/packages/hypermedia`.
 An agent that works for someone calls tools: functions it is told the name, the purpose and the parameters of. The `mcp` package offers the methods of a service as tools, over the Model Context Protocol, beside the routes the same service may have:
 
 ```kotlin dovy
-import mcp.{About, McpServer, Tool, ToolError}
+import dovy.mcp.{About, McpServer, Tool, ToolError}
 
 @Controller("/items")
 shared class Stock(items: Items) {
@@ -868,7 +868,7 @@ Status: written in Dovy, in `src/packages/mcp`. With Dovy 0.5.4, a method that a
 | REST | `@Controller` classes and `@HttpClient` traits (above) | JSON by default; any format with a derive (24.2): CBOR, MessagePack, XML, form data, chosen by `Content-Type` and `Accept` |
 | OpenAPI | Generated from controllers; `import openapi` turns a document into client traits or controller traits to implement (18.8) | OpenAPI 3.1 |
 | GraphQL | `@GraphQL` classes and `@GraphQLClient` traits (below) | GraphQL over HTTP, subscriptions over WebSocket |
-| gRPC | `import proto`: messages become values, services become traits (below) | Protocol Buffers over HTTP/2, gRPC-Web for browsers |
+| gRPC | `import dovy.format.proto`: messages become values, services become traits (below) | Protocol Buffers over HTTP/2, gRPC-Web for browsers |
 | Streams | `WebSocket` and server-sent events in `http` (17.5) | As written |
 
 One service may serve all of them from the same components: `Server(...).serve(todos, todoGraph, orderService)`.
@@ -942,11 +942,11 @@ class Orders(repo: any OrderRepo) : orders.OrderService {
 }
 ```
 
-- `import proto` compiles the `.proto` file at build time: each message is a value type with its binary encoding and its JSON mapping, each enum an enum, each `oneof` a sum type, and each service a trait with one method per call. Unary, server-streaming, client-streaming (`Seq<T>` as a parameter) and bidirectional calls are supported.
+- `import dovy.format.proto` compiles the `.proto` file at build time: each message is a value type with its binary encoding and its JSON mapping, each enum an enum, each `oneof` a sum type, and each service a trait with one method per call. Unary, server-streaming, client-streaming (`Seq<T>` as a parameter) and bidirectional calls are supported.
 - `Server(...).serve(orders)` serves the service over HTTP/2 with deadlines, cancellation, metadata, compression and status codes; gRPC-Web is served on the same port for browsers, and reflection and health checking are on by default.
 - `grpc.client<orders.OrderService>(target)` gives a typed client with deadlines, retries (24.7), load balancing over the addresses DNS returns, and trace context.
 
-**Status.** `import proto` reads proto3 files (and proto2's `optional` and `required`):
+**Status.** `import dovy.format.proto` reads proto3 files (and proto2's `optional` and `required`):
 
 - each message is a value with `encode()` and `decode()`; each enum an `enum`; each oneof an enum held as `T?`;
 - each service is a trait, with a generated `<Service>Client` over HTTP/2 and a `<service>Router` that serves an implementation, streams in both directions included;
@@ -1579,10 +1579,10 @@ Each annotation is also a function in the `resilience`, `cache` and `schedule` m
 A job is work a service wants done later, once, whatever crashes. Dovy-Flow, the `dovyflow` package, runs such work from a queue kept where the data is, so a service needs no second system for it:
 
 ```kotlin dovy
-import dovydb.{Database, DbError}
-import dovydb_flow
-import dovyflow
-import dovyflow.{Job}
+import dovy.db.{Database, DbError}
+import dovy.db.flow
+import dovy.flow
+import dovy.flow.{Job}
 
 @Derive(Json)
 value Mail(to: String, subject: String)
@@ -1617,7 +1617,7 @@ The engine features under it are Dovy-DB's own: rows that expire, waits woken by
 A flow is work in several steps that wait for each other, with a history of what was done. It is the other half of the `dovyflow` package:
 
 ```kotlin dovy
-import dovyflow.{Flow, Flows}
+import dovy.flow.{Flow, Flows}
 
 fun sales(): Flow {
     let flow = Flow("sales", cron = "0 3 * * *", zone = "Europe/Paris")
@@ -1645,7 +1645,7 @@ Flows(db, [sales()]).run()
 The `batch` package does long work over many items in chunks, each a transaction that also records how far the step got:
 
 ```kotlin dovy
-import batch
+import dovy.batch
 
 let report = batch.Job("import-customers", db, params = "2026-12.csv")
     .chunks("load",
@@ -1669,7 +1669,7 @@ Status: written in Dovy, in `src/packages/batch`, over any `sql.Database`: run o
 A message to another system must be sent if, and only if, the change it speaks of is committed. The `outbox` package saves it in the same transaction, and a relay sends it after:
 
 ```kotlin dovy
-import outbox
+import dovy.outbox
 
 db.transaction {
     orders.insert(order)?
@@ -1692,7 +1692,7 @@ Status: written in Dovy, in `src/packages/outbox`, over any `sql.Database`: run 
 The `kv` package gives the operations of a key-value store over any `sql.Database`, for a program that has a database and does not want a second store:
 
 ```kotlin dovy
-import kv
+import dovy.kv
 
 let carts = kv.KeyValues<Cart>(db, "carts")
 carts.put("ada", cart, ttl = 30min)?
@@ -1805,7 +1805,7 @@ Status (2026-12-16): implemented in both compilers: `@Mapper` traits with `@Map`
 Spring Security is the part of Spring that every service ends up using and few people enjoy configuring: a chain of filters assembled at run time, rules written as strings, and a missing rule that fails open. Dovy keeps what it does (who is calling, what they may do, and the web's defences) and moves the decisions to compile time. It is in the standard library, in the `security` package, next to `http` and `sql`, because a controller, a repository and a scheduled job all ask the same question: who is this, and may they?
 
 ```kotlin dovy
-import security.{Principal, Auth, Public, Allow}
+import dovy.security.{Principal, Auth, Public, Allow}
 
 @Controller("/orders")
 @Auth                                   // every route needs a signed-in caller

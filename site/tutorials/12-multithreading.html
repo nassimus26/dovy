@@ -180,7 +180,7 @@ counted again with a shared class: 17984</div></div>
 <p>A program in which every task waits for another stops with a deadlock message instead of hanging.</p>
 <h2 id="thread-safe-collections">Thread-safe collections</h2>
 <p>A <code>shared class</code> locks the whole object for each call. When many fibers update <strong>different</strong> entries of one collection, the <code>sync</code> package does better: its collections let them work at the same time, without a lock around the collection. Here every page is counted on its own fiber, and all of them write one map:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sync.{ConcurrentMap, Counter}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.sync.{ConcurrentMap, Counter}
 
 fun main() {
     let pages = [

@@ -18,11 +18,11 @@ All of them take parameters apart from the SQL text, so input never becomes SQL 
 ## Connecting
 
 ```kotlin dovy preview
-import sql
-import postgres
+import dovy.sql
+import dovy.postgres
 
 let db = postgres.connect(postgres.Config(host = "localhost", database = "shop", user = "app", password = secret))?
-let local = sqlite.open("shop.db")?          // with `import sqlite`
+let local = sqlite.open("shop.db")?          // with `import dovy.sqlite`
 let test = sql.memory()                 // in memory, for tests
 ```
 
@@ -33,8 +33,8 @@ The drivers live in `src/packages/drivers/` (`postgres`, `mysql`, `sqlite`, `mon
 A `@Repository` trait that extends `Crud<T, K>` gets a generated class with `insert`, `find`, `get`, `all`, `update`, `save`, `delete` and `count`. `@Query` methods run the SQL they carry, with `?` or `:name` parameters checked against the method's parameters. Other methods are derived from their names, as in `findTop2ByPriorityOrderByIdDesc`, `countByDone` or `existsByTitleStartingWith`, and the compiler rejects a name that does not match the type's fields.
 
 ```kotlin dovy
-import sql
-import sql.{Crud, Migration}
+import dovy.sql
+import dovy.sql.{Crud, Migration}
 
 enum Priority {
     Low
@@ -159,8 +159,8 @@ print((q.list()?).map { it.name })
 A complete program, with relations turned into `exists` clauses:
 
 ```kotlin dovy
-import sql
-import sql.{Crud, Migration, Rel}
+import dovy.sql
+import dovy.sql.{Crud, Migration, Rel}
 
 value Address(street: String, city: String)
 
@@ -270,8 +270,8 @@ A key of several columns is an `@Embedded` value marked `@Id`: `@Id @Embedded ke
 `Paging(page, size)` reads one page; a derived query can return a `Slice` (a page and whether there is a next one) or a `PageOf` (with the total count, which costs a `count` query). A `Sort` is checked against the row type when it runs, so a client-supplied sort field that does not exist is an error, not SQL. For large results, a `RowStream` reads rows in batches instead of holding them all:
 
 ```kotlin dovy
-import sql
-import sql.{Migration, Page, Paging, Slice, PageOf, Sort, RowStream}
+import dovy.sql
+import dovy.sql.{Migration, Page, Paging, Slice, PageOf, Sort, RowStream}
 
 @Table("products")
 value Product(@Id id: Int, name: String, price: Int, active: Bool)
@@ -360,8 +360,8 @@ stream 5 5
 `Rel<T>` fields are loaded in batches (one query per relation, never one per row) by `@Load` paths on a repository method or by `load(x, path)`, and `@Loaded` on a parameter says which relations a function needs, checked at compile time. A `@Version` field makes `update` refuse a row that someone else changed since it was read:
 
 ```kotlin dovy
-import sql
-import sql.{Crud, Migration, Rel}
+import dovy.sql
+import dovy.sql.{Crud, Migration, Rel}
 
 @Table("customers")
 value Customer(
@@ -471,9 +471,9 @@ The features other ORMs grew one by one are annotations on the row type, and eac
 - `@TenantId` keeps every generated query to the tenant of `db.forTenant(t) { ... }`; with no tenant in context, the repository refuses to run. Relations and `history(id)` keep to the tenant too.
 
 ```kotlin dovy
-import sql
-import sql.{Crud, Migration}
-import time.{Instant}
+import dovy.sql
+import dovy.sql.{Crud, Migration}
+import dovy.time.{Instant}
 
 @Table("accounts")
 @SoftDelete
@@ -528,8 +528,8 @@ true
 A typed query can change or delete every row it selects in one statement, with `set { field }.to { value }` read into SQL like `filter`, bumping `@Version` and setting `@UpdatedAt`; `sum`, `sumInt`, `avg`, `min` and `max` aggregate a column; and `after { key }` reads the rows after a key in the query's order, a page that costs the same however deep it is:
 
 ```kotlin dovy
-import sql
-import sql.{Crud, Migration}
+import dovy.sql
+import dovy.sql.{Crud, Migration}
 
 @Table("items")
 value Item(@Id id: Int, name: String, price: Int, stock: Int, @Version version: Int = 0)
@@ -565,8 +565,8 @@ fun main(): Result<Unit> {
 A field of a type the driver does not know is stored through a converter: a type that implements `sql.ColumnType` says which column value it is (`toColumn`) and how to read it back (`fromColumn`); `@AsJson` stores a value as JSON text and `@Separated(";")` a list of strings as one text. `@Encrypted` stores a `String` sealed with AES-256-GCM under the key given to `sql.encryptWith`: at random by default, or `deterministic = true` so equal values are stored equal and a derived query can still find one by equality, its parameter sealed for it. Comparing a random one, or a deterministic one with `Containing` or `IgnoreCase`, is a compile error. Typed queries follow the same rule: `filter { it.email == address }` compares the sealed value, and `it.email.startsWith(...)` does not compile.
 
 ```kotlin dovy
-import sql
-import sql.{Crud, Migration, SqlValue, DbError, DbErrorKind}
+import dovy.sql
+import dovy.sql.{Crud, Migration, SqlValue, DbError, DbErrorKind}
 
 value Money(cents: Int, currency: String) : sql.ColumnType {
     fun toColumn(): SqlValue = SqlValue.Text("$cents $currency")
@@ -621,9 +621,9 @@ Customer(id=1, price=Money(cents=1250, currency=EUR), prefs=Prefs(theme=dark, di
 `@History` keeps every version of a row in `<table>_history`, which a migration creates with the row's columns and `validFrom`, `validTo` and `changedBy`. Every write through the database records the versions, bulk ones included, in the transaction that made them; `history(id)` lists them and `asOf(time)` is a typed query over the rows as they were:
 
 ```kotlin dovy
-import sql
-import sql.{Crud, Migration}
-import time.{Instant}
+import dovy.sql
+import dovy.sql.{Crud, Migration}
+import dovy.time.{Instant}
 
 @Table("prices")
 @History
@@ -667,8 +667,8 @@ On Dovy-DB there is no `<table>_history` to create: the database keeps the row v
 `@CachedRows(ttl = 10min)` keeps the rows read by key in the database's cache (`queries = true` caches every read of the table); a write through the database drops them, and a read inside a transaction never fills the cache. With `store = "rates"` the rows go to the `cache.CacheStore` registered under that name with `cache.useStore`, such as a Dovy-Cache cluster, shared by every process of the service. `sql.routed(primary, replicas)` sends writes to the primary and reads to a replica, except just after a write (`stickiness`, one second by default), and runs `readOnly` transactions on a replica:
 
 ```kotlin dovy
-import sql
-import sql.{Crud, Migration, MemoryDriver}
+import dovy.sql
+import dovy.sql.{Crud, Migration, MemoryDriver}
 
 @Table("rates")
 @CachedRows(ttl = 10min)
@@ -773,8 +773,8 @@ When a method that joined fails, the whole transaction is rolled back, even if i
 `timeout` limits the time of the method: with `@Transactional(timeout = 5s)`, once five seconds have passed the running statement is stopped, everything is rolled back, and the call gives an error of the kind `TimedOut`.
 
 ```kotlin dovy
-import sql
-import sql.{Migration, DbError, DbErrorKind}
+import dovy.sql
+import dovy.sql.{Migration, DbError, DbErrorKind}
 
 class Bank(db: sql.Database) {
     @Transactional
@@ -910,8 +910,8 @@ Comment lines at the top of a file control how it runs. `-- context: test` appli
 ### At startup
 
 ```kotlin dovy no-run
-import postgres
-import migrate.{Mode, Tables, schema, schemaFromConfig}
+import dovy.postgres
+import dovy.migrate.{Mode, Tables, schema, schemaFromConfig}
 
 fun main(): Result<Unit> {
     let db = postgres.connect(postgres.Config.url(url)?)?
@@ -953,9 +953,9 @@ drop collection posts
 Indexes are declared on the type, and checked, built or diffed from it:
 
 ```kotlin dovy no-run
-import dovydb
-import migrate.{Mode}
-import dovydb_migrate.{Embedded, Models, Indexed}
+import dovy.db
+import dovy.migrate.{Mode}
+import dovy.db.migrate.{Embedded, Models, Indexed}
 
 @Document("posts")
 value Post(@Id id: String, @Indexed(unique = true) slug: String, @Indexed author: String, text: String)
@@ -976,9 +976,9 @@ fun main(): Result<Unit> {
 Key spaces, vector and geo indexes, graphs and time series are declared, checked and diffed the same way:
 
 ```kotlin dovy no-run
-import dovydb_geo.{GeoPoint}
-import dovydb_migrate.{Models, KeySpace, Indexed, Vector, GeoIndexed, Node, Edge, Series}
-import dovydb_timeseries.{Rollup, Aggregate}
+import dovy.db.geo.{GeoPoint}
+import dovy.db.migrate.{Models, KeySpace, Indexed, Vector, GeoIndexed, Node, Edge, Series}
+import dovy.db.timeseries.{Rollup, Aggregate}
 
 // Values that live for half an hour, found by user too.
 @KeySpace("sessions", ttl = 30min)
@@ -1027,9 +1027,9 @@ dovydb_sql = { path = "products/db/sql" }
 The program below opens a database, runs SQL with parameters, keeps a query **live** while another session changes the table, and uses the key-value layer directly:
 
 ```kotlin dovy preview
-import dovydb.*
-import dovydb_sql.*
-import fs
+import dovy.db.*
+import dovy.db.sql.*
+import dovy.fs
 
 fun show(d: Datum): String = match d {
     Datum.I(x) -> "$x"

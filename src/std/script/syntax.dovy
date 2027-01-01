@@ -126,7 +126,8 @@ internal const OP_GE: Int = 12
 // A problem found while reading or checking a script.
 pub value Diagnostic(pub script: String, pub line: Int, pub message: String) {
     // Without a line, for what the script lacks.
-    pub fun show(): String = if line > 0 then "$script:$line: error: $message" else "$script: error: $message"
+    pub fun show(): String =
+        if line > 0 then "$script:$line: error: $message" else "$script: error: $message"
 }
 
 // A record or enum a script or its host declares.
@@ -141,7 +142,11 @@ internal value TypeDecl(
 )
 
 // A case of an enum: its fields' names and, for the host's, their types.
-internal value CaseDecl(internal name: String, internal fields: List<String>, internal types: List<String> = []) {
+internal value CaseDecl(
+    internal name: String,
+    internal fields: List<String>,
+    internal types: List<String> = [],
+) {
     // As declared: `Circle(r: f64)`.
     internal fun show(): String {
         if fields.isEmpty {
@@ -885,10 +890,27 @@ internal class Parser(internal let script: String, internal var toks: List<Token
             }
             name = "$name.${ident()}"
         }
+        name = withoutRoot(name)
         imports.add(ImportDecl(name, t.line))
         let parts = name.split(".")
         packages.add(parts[parts.count - 1])
         endStatement()
+    }
+
+    // A package's own name for its name under the root `dovy` (17.2):
+    // `text` for `dovy.text`, `json` for `dovy.format.json`, `cache` for
+    // `dovy.caching`. `Allow(packages = [...])` lists the own names.
+    fun withoutRoot(name: String): String {
+        if not name.startsWith("dovy.") {
+            return name
+        }
+        var rest = name.__slice(5, name.byteCount)
+        for group in ["format.", "observe.", "ai.", "media."] {
+            if rest.startsWith(group) {
+                rest = rest.__slice(group.byteCount, rest.byteCount)
+            }
+        }
+        return if rest == "caching" then "cache" else rest
     }
 
     internal fun peekAt(k: Int): Token {
