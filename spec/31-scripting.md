@@ -35,7 +35,7 @@ The host declares what scripts may call as a trait marked `@ScriptApi`, with a n
 
 ```kotlin dovy
 // In the host application
-import script
+import dovy.script
 
 pub value Deal(id: String, name: String, owner: String, amount: Int, stage: Stage)   // amount in euros
 
@@ -73,7 +73,7 @@ pub fun onDealChanged(deal: Deal) {
 ## 31.4 Loading and calling
 
 ```kotlin dovy
-import script.{Allow, Limits, ScriptHost, ScriptFailure, ScriptValue}
+import dovy.script.{Allow, Limits, ScriptHost, ScriptFailure, ScriptValue}
 
 let host = ScriptHost(
     api = crmScriptApi(CrmForScripts(repo, mail)),
@@ -118,7 +118,7 @@ A script is checked against a set of capabilities when it is loaded. What it lac
 | `import c`, `import py`, `import java`, `import rust`, `unsafe`, `@Kernel` | No | Never: these are compiled code and the sandbox cannot bound them |
 | Other Dovy packages | No | Bundled by the host (`Allow(packages = [...])` naming a dependency of the host that is pure Dovy and uses only granted capabilities) |
 
-Network grants are built: with `Allow(connect = ["api.example.com", "data.example.com:8443"])` (a name alone allows ports 80 and 443) and `ScriptHost(fetcher = Fetcher(f))`, a script may `import http` and call `http.get(url)`, `http.post(url, body, contentType)` and `http.send(method, url, headers, body)`, each `Result<Response, String>` (`Response(status, headers, body)`). The host's `f: shared (FetchRequest) -> Result<FetchResponse, String>` makes every request, so the host chooses the client, a proxy or recorded answers; an `Err` of `f` reaches the script as an `Err`. A URL that is not `http` or `https`, carries a user name or an address, or names a host and port no grant allows stops the script, and a response larger than the memory limit too. Both engines take the same `http`. Test: `tests/conformance/run/script_net.dovy`.
+Network grants are built: with `Allow(connect = ["api.example.com", "data.example.com:8443"])` (a name alone allows ports 80 and 443) and `ScriptHost(fetcher = Fetcher(f))`, a script may `import dovy.http` and call `http.get(url)`, `http.post(url, body, contentType)` and `http.send(method, url, headers, body)`, each `Result<Response, String>` (`Response(status, headers, body)`). The host's `f: shared (FetchRequest) -> Result<FetchResponse, String>` makes every request, so the host chooses the client, a proxy or recorded answers; an `Err` of `f` reaches the script as an `Err`. A URL that is not `http` or `https`, carries a user name or an address, or names a host and port no grant allows stops the script, and a response larger than the memory limit too. Both engines take the same `http`. Test: `tests/conformance/run/script_net.dovy`.
 
 Limits, each per call:
 
@@ -238,8 +238,8 @@ site/
 ```kotlin dovy
 // guestbook.dovy
 import page
-import fs
-import json
+import dovy.fs
+import dovy.format.json
 
 const BOOK: String = "data/guestbook.json"
 

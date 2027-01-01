@@ -7,7 +7,7 @@ Any Dovy program can run Dovy scripts while it runs: rules, formulas, automation
 The `script` package of the standard library holds the engine: parser, checker, interpreter and sandbox, written in Dovy. A program that does not import it links none of it. It has two interpreters: the compact one, in your program, runs the part of the language rules and formulas need, and the full one runs the whole language with the compiler's own front end ([below](#the-whole-language-enginefull)).
 
 ```kotlin dovy
-import script.{ScriptHost, ScriptValue, Allow, Limits}
+import dovy.script.{ScriptHost, ScriptValue, Allow, Limits}
 
 fun main() {
     let host = ScriptHost(allow = Allow(packages = ["math", "text"]), limits = Limits(time = 50ms, depth = 100))
@@ -18,7 +18,7 @@ fun main() {
 
     // A script with functions, called by name.
     let s = host.compile("greet.dovy", """
-        import text
+        import dovy.text
 
         fun greet(name: String, times: Int = 1): String {
             var parts: List<String> = []
@@ -31,7 +31,7 @@ fun main() {
     print(s.call("greet", [ScriptValue.text("<Ada>"), ScriptValue.int(2)]))
 
     // What the sandbox refuses, before anything runs.
-    for src in ["import os\nprint(os.env(\"HOME\"))", "fun total(): Int = 1\nprint(totl())"] {
+    for src in ["import dovy.os\nprint(os.env(\"HOME\"))", "fun total(): Int = 1\nprint(totl())"] {
         match host.compile("bad.dovy", src) {
             Ok(_) -> print("loaded")
             Err(e) -> print(e.message)
@@ -155,8 +155,8 @@ A trait marked `@PluginInterface` can be implemented by a script: `host.loadAs<a
 A script reaches the network only through the host. `Allow(connect)` names the hosts (`"api.example.com"` for ports 80 and 443, `"data.example.com:8443"` for another), and the host hands `ScriptHost` a `Fetcher`, the function that makes each request with whatever client it likes: its HTTP client, a proxy, a cache, recorded answers in a test. A script then calls `http.get(url)`, `http.post(url, body, contentType)` or `http.send(method, url, headers, body)` and gets `Result<Response, String>`; a host no grant names stops the script:
 
 ```kotlin dovy
-import script.{ScriptHost, Allow, Fetcher, FetchRequest, FetchResponse}
-import http as web
+import dovy.script.{ScriptHost, Allow, Fetcher, FetchRequest, FetchResponse}
+import dovy.http as web
 
 fun fetch(r: FetchRequest): Result<FetchResponse, String> {
     let answer = web.get(r.url).ok() ?? return Err("cannot reach ${r.url}")
@@ -179,7 +179,7 @@ The full interpreter checks a script with the compiler's own front end, so a scr
 `Engine.Auto`, the default, keeps the compact interpreter for every script it accepts and gives the full one the scripts that use more, when every field and parameter of the host's API has a type (`"amount: Int"`, not `"amount"`), since the compiler checks the script against them. `Engine.Full` sends every script there; `Engine.Compact` none.
 
 ```kotlin dovy
-import script.{ScriptHost, ScriptApi, ScriptValue, Engine}
+import dovy.script.{ScriptHost, ScriptApi, ScriptValue, Engine}
 
 fun main() {
     let api = ScriptApi("shop", version = 1)
@@ -220,7 +220,7 @@ Full: Ok(15)
 typo.dovy:1: error: expected `Int`, found `String`
 ```
 
-The full interpreter's sandbox refuses `import os`, `fs`, `net`, `http` and other packages that reach the machine, code of other languages and `unsafe`, whatever `Allow` lists; the other packages of the standard library are refused unless `Allow(packages = [...])` names them. It has every limit of the compact interpreter: `time`, `memory`, `tasks`, `depth` and `output`. Values cross as JSON: numbers, strings, `Bool`, lists, maps with `String` keys, `T?`, records, enum cases with or without fields, tuples and `Result` (a script's `Err` as its text). A function whose parameters or result cannot cross is not callable by the host (`script.has(name)` is false). The worker also confines itself through the operating system once it starts: on Linux a seccomp filter and a Landlock ruleset stop it starting programs, opening sockets and writing outside its own folder, and on macOS a sandbox profile does the same.
+The full interpreter's sandbox refuses `import dovy.os`, `fs`, `net`, `http` and other packages that reach the machine, code of other languages and `unsafe`, whatever `Allow` lists; the other packages of the standard library are refused unless `Allow(packages = [...])` names them. It has every limit of the compact interpreter: `time`, `memory`, `tasks`, `depth` and `output`. Values cross as JSON: numbers, strings, `Bool`, lists, maps with `String` keys, `T?`, records, enum cases with or without fields, tuples and `Result` (a script's `Err` as its text). A function whose parameters or result cannot cross is not callable by the host (`script.has(name)` is false). The worker also confines itself through the operating system once it starts: on Linux a seccomp filter and a Landlock ruleset stop it starting programs, opening sockets and writing outside its own folder, and on macOS a sandbox profile does the same.
 
 Loading takes about 140 ms (the compiler checks the prelude with the script), a call about 1 ms, and a script runs 4 to 25 times slower than CPython 3.13 on loops and calls (the compact interpreter: 2 to 12 times); the worker alone. Functions whose code is `Int` and `Bool` arithmetic, comparisons, branches and calls of such functions run faster: the worker hands their code to the host, which runs them in its own process, as fast as CPython 3.13 on loops and 1.5 times slower on recursive calls; the other functions, and the ones that use strings, lists or the host's API, still run in the worker. `script.runsInProcess("fib")` tells which way a call goes, and `ScriptHost(inProcess = false)` sends every call to the worker. `ScriptHost(diskCache = dir)` keeps each checked program in `dir`, keyed by the script, the host's API, its grants and the build of `dovy`, so a later run loads the same script in about 5 ms, worker start included; a script with errors is never kept, and a changed script or API is a new entry. The worker may write in that folder and its own, nowhere else.
 
@@ -262,7 +262,7 @@ A page can share code with others: `import "lib/menu.dovy"` (relative to the pag
 A page that is mostly HTML can be written as HTML, with marks where Dovy fills in values: `guestbook.dhtml` answers `/guestbook` (and `/guestbook.php`) as `guestbook.dovy` would.
 
 ```html
-{% import fs %}
+{% import dovy.fs %}
 {%
 let title = "Guestbook"
 let book = (fs.readText("data/book.txt").ok() ?? "").lines()

@@ -43,7 +43,7 @@ The progress terms used below:
 `ConcurrentMap<K, V>` is a hash table of bins. Reads take no lock and write nothing to shared memory. An empty bin is filled with one compare-and-swap; a non-empty bin is changed under that bin's own lock, so writers of different keys rarely meet. `ConcurrentSet<T>` is the same table without values.
 
 ```kotlin dovy
-import sync.{ConcurrentMap, ConcurrentSet, Counter}
+import dovy.sync.{ConcurrentMap, ConcurrentSet, Counter}
 
 fun main() {
     let lines = [
@@ -114,7 +114,7 @@ false 2
 `ConcurrentSortedMap<K, V>` and `ConcurrentSortedSet<T>` are lock-free skip lists, in key order, with the navigation of `SortedMap`: `first`, `last`, `floor`, `ceiling`, `lower`, `higher`, `pollFirst`, `pollLast` and `range(start, end)` (start included, end excluded), which costs O(log n + k) for the k entries it returns. `ConcurrentPriorityQueue<T>` is built on the same skip list, smallest first, and equal elements leave in the order they came. All three use the element type's `Ord` unless given another order: `ConcurrentSortedMap<Int, V>(order = { a, b -> b - a })`, `ConcurrentPriorityQueue<T>(priority = ...)`, or `by(key)`, as in `ConcurrentSortedSet<String>.by { it.lower() }`. The order is a shared function, called from many threads at once, and must not change.
 
 ```kotlin dovy
-import sync.{ConcurrentSortedMap, ConcurrentPriorityQueue, CopyOnWriteList, ConcurrentDeque}
+import dovy.sync.{ConcurrentSortedMap, ConcurrentPriorityQueue, CopyOnWriteList, ConcurrentDeque}
 
 value Job(priority: Int, name: String) : Ord {
     override fun compare(other: Job): Int = priority.compare(other.priority)
@@ -191,12 +191,12 @@ notify metrics
 | `AtomicArray<T>` | A fixed number of slots updated independently: histogram buckets, per-shard state | `load(i)`, `store(i, v)`, `swap(i, v)`, `update(i) { }`, `snapshot()`, `count` |
 | `SeqLock<T>` | A small value read on every request and written rarely: a routing table, an index header | `read` (a copy, never torn, never waits), `write`, `update { }`, `version` |
 
-The `Int` helpers of `Atomic` and `compareAndSet` are extension functions: import them with `import sync.*`.
+The `Int` helpers of `Atomic` and `compareAndSet` are extension functions: import them with `import dovy.sync.*`.
 
 `WorkStealingDeque<T>` belongs here too: it is the structure the scheduler itself uses for fork-join work. Its owner pushes and pops at the bottom (last in, first out, which keeps the owner's data hot in cache), and other fibers `steal` from the top (first in, first out, which takes the oldest, usually largest, piece of work).
 
 ```kotlin dovy
-import sync.*
+import dovy.sync.*
 
 value Route(version: Int, target: String)
 

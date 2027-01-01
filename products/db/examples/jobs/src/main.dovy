@@ -6,12 +6,12 @@
 //
 //     cd products/db/examples/jobs && dovy run
 
-import dovydb.{Database}
-import dovydb_flow
-import dovydb_sql.{Session}
-import fs
-import dovyflow
-import dovyflow.{Job}
+import dovy.db.{Database}
+import dovy.db.flow
+import dovy.db.sql.{Session}
+import dovy.fs
+import dovy.flow
+import dovy.flow.{Job}
 
 @Derive(Json)
 value Mail(to: String, subject: String)

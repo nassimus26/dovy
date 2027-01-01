@@ -293,7 +293,7 @@ pub(crate) fn repository(
     // and its `docs` package, from the `db-drivers` group.
     for pkg in ["mongo.docs", "mongo"] {
         if !text.lines().any(|l| {
-            let l = l.trim();
+            let l = crate::packages::plain_import(l.trim());
             l == format!("import {pkg}") || l.starts_with(&format!("import {pkg} //"))
         }) {
             return Err(

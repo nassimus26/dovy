@@ -132,7 +132,7 @@ dovydb_flow = { path = "../dovy/products/db/flow" }
 dovyflow = { path = "../dovy/products/flow/flow" }</code></pre></div>
 <h2 id="a-job-is-a-function">A job is a function</h2>
 <p>Mark a function with <code>@Job</code> and name its queue. It takes one argument, which must encode as JSON, and returns <code>Result&lt;Unit&gt;</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/handlers.dovy</em></div><pre><code class="dovy">import dovyflow.{Job}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/handlers.dovy</em></div><pre><code class="dovy">import dovy.flow.{Job}
 
 @Derive(Json)
 internal value Mail(to: String, subject: String)
@@ -145,8 +145,8 @@ internal fun sendMail(mail: Mail): Result&lt;Unit&gt; {
 <p>It only prints, so you can follow along without a mail server. <code>internal</code> lets the project's other files use it.</p>
 <h2 id="save-the-job-with-the-order">Save the job with the order</h2>
 <p><code>enqueue</code> adds a job. Given a transaction, it adds the job to that transaction, beside the order:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/orders.dovy</em></div><pre><code class="dovy">import dovydb.{DbError, DbErrorKind}
-import dovydb_flow
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/orders.dovy</em></div><pre><code class="dovy">import dovy.db.{DbError, DbErrorKind}
+import dovy.db.flow
 
 internal fun order(item: String, email: String): Result&lt;Unit&gt; {
     db.transact&lt;Unit&gt; { tx -&gt;
@@ -163,9 +163,9 @@ internal fun order(item: String, email: String): Result&lt;Unit&gt; {
 <p>The order and its mail are saved together, or not at all. The lamp is there to show the second case.</p>
 <h2 id="run-the-jobs">Run the jobs</h2>
 <p>The main file opens the database and has three commands: <code>order</code>, <code>work</code> and <code>status</code>.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/main.dovy</em></div><pre><code class="dovy">import dovydb.{Database}
-import dovydb_flow
-import dovyflow
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/main.dovy</em></div><pre><code class="dovy">import dovy.db.{Database}
+import dovy.db.flow
+import dovy.flow
 
 internal lazy let db: Database = match Database.open(".data") {
     Ok(opened) -&gt; opened
@@ -239,8 +239,8 @@ done: 1, failed attempts: 0</div></div>
 <h2 id="when-a-job-fails">When a job fails</h2>
 <p>A handler that returns an <code>Err</code> runs again after a delay: <code>backoff</code> (1 second by default), then twice that, and so on. After <code>attempts</code> tries (5 by default) the job is <em>dead</em>: it is kept, with its last error, until someone looks at it.</p>
 <p>Make the mail server busy at the first try, and refuse an address that can never work:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/handlers.dovy</em></div><pre><code class="dovy">import dovyflow
-import dovyflow.{Job}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/handlers.dovy</em></div><pre><code class="dovy">import dovy.flow
+import dovy.flow.{Job}
 
 @Derive(Json)
 internal value Mail(to: String, subject: String)
@@ -276,10 +276,10 @@ mail: 0 ready, 0 delayed, 1 dead
 <h2 id="exactly-once">Exactly once</h2>
 <p>A job runs <em>at least</em> once. If the machine loses power after the mail has left and before the job is marked as done, the job runs again, and Ada gets two mails. For a mail, that is a small harm. For loyalty points, it is a mistake in the accounts.</p>
 <p>When the work is in the same database, end the job in the transaction that does the work, with <code>finishIn</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/handlers.dovy</em></div><pre><code class="dovy">import dovydb.{DbError, DbErrorKind}
-import dovydb_flow
-import dovyflow
-import dovyflow.{Job}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/handlers.dovy</em></div><pre><code class="dovy">import dovy.db.{DbError, DbErrorKind}
+import dovy.db.flow
+import dovy.flow
+import dovy.flow.{Job}
 
 @Derive(Json)
 internal value Mail(to: String, subject: String)
@@ -308,7 +308,7 @@ internal fun giveCredit(credit: Credit): Result&lt;Unit&gt; {
     return Ok(Unit)
 }</code></pre></div>
 <p>The first attempt adds the points, ends the job, and then fails, on purpose. An order now queues both jobs:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/orders.dovy</em></div><pre><code class="dovy">import dovydb_flow
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/orders.dovy</em></div><pre><code class="dovy">import dovy.db.flow
 
 internal fun order(item: String, email: String): Result&lt;Unit&gt; {
     db.transact&lt;Unit&gt; { tx -&gt;
@@ -330,7 +330,7 @@ done: 2, failed attempts: 1</div></div>
 <p>When the work is in another system, such as a payment service, a transaction cannot cover it. Send <code>dovyflow.current()?.id</code> as the idempotency key: it is the same for every attempt, so the service can recognize a repeated request.</p>
 <h2 id="later-and-only-one">Later, and only one</h2>
 <p><code>after</code> delays a job. <code>key</code> names it: while a job with that key is queued, another is not added. Together they ask each customer once for a review, however much they order. The delay is 3 seconds here so that you can watch it; a shop would write <code>after = 72h</code>.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/orders.dovy</em></div><pre><code class="dovy">import dovydb_flow
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/orders.dovy</em></div><pre><code class="dovy">import dovy.db.flow
 
 internal fun order(item: String, email: String): Result&lt;Unit&gt; {
     db.transact&lt;Unit&gt; { tx -&gt;
@@ -371,9 +371,9 @@ let report = await running</code></pre></div>
 <p>One program at a time can open a database directory, as in this tutorial; a second one gets an error. For workers in several processes, use a <a href="../dovy-db/clusters.html">cluster</a>, or Dovy-Cache.</p>
 <h2 id="the-same-jobs-on-dovy-cache">The same jobs on Dovy-Cache</h2>
 <p>Only the backend changes. With <code>dovycache</code> (<code>../dovy/products/cache/core</code>) and <code>dovycache_flow</code> (<code>../dovy/products/cache/flow</code>) among the dependencies, and a <a href="../dovy-cache/getting-started.html">cache server</a> running:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovycache.{CacheClient}
-import dovycache_flow
-import dovyflow
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.cache.{CacheClient}
+import dovy.cache.flow
+import dovy.flow
 
 let queue = dovycache_flow.backend(CacheClient.connect("127.0.0.1", 7301))
 _ = dovyflow.enqueue(queue, Mail("ada@example.com", "Your book"), sendMail)?

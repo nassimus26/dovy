@@ -124,7 +124,7 @@ Costs are worst case unless marked amortized (am.) or average (avg.). *n* is the
 The standard library has two families of collections. The plain collections of 28.3 are values: one fiber changes a collection at a time, and other fibers receive snapshots. The thread-safe collections, in `sync`, are shared objects that any number of fibers and platform threads change at the same time with no lock around them. Both families implement the same traits ([28.2](#282-traits)), so code that only reads takes either. Code that changes its argument through a mutable trait takes it `inout`, so a thread-safe collection held in a `let` is given to it through a `var` naming the same object; such code makes each change as one operation, and a read followed by a write in it is not atomic on a thread-safe collection, which is what the compound operations below are for.
 
 ```kotlin dovy
-import sync.{ConcurrentMap, CopyOnWriteList}
+import dovy.sync.{ConcurrentMap, CopyOnWriteList}
 
 shared class Sessions {
     let byToken = ConcurrentMap<Token, Session>()

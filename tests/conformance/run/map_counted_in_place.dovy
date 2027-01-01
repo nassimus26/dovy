@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Counting in a map, `m[k] = (m[k] ?? 0) + n`: the entry is looked for once
 // and stored where it was found, for keys that are numbers and keys that
 // are not, with and without an index, and in a map that an object holds.

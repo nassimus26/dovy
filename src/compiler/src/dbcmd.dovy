@@ -809,7 +809,7 @@ fun runnerFiles(driver: String, migrateDep: String, driverDep: String, code: Lis
         var hasImport = false
         for l in text.split("\n") {
             let t = l.trim()
-            if t.startsWith("import sql.{") and t.contains("Database") {
+            if (t.startsWith("import sql.{") or t.startsWith("import dovy.sql.{")) and t.contains("Database") {
                 hasImport = true
             }
         }

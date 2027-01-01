@@ -854,7 +854,7 @@ python = { package = "python-slugify", versions = "&gt;=8", module = "slugify", 
 <p>A dependency of the project that says it replaces the package, in <code>[provides]</code>, is named and not chosen.</p>
 </details></li>
 <li><strong>Importing.</strong> <code>import py "sklearn"</code> then binds the native package's facade, <code>learn.compat.sklearn</code>, which has the Python names in Dovy's shape (<code>LogisticRegression(maxIter = 200)</code>, <code>fit</code>, <code>predict</code>, <code>score</code>) and returns Dovy tensors.<details class="more"><summary>Read more</summary>
-<p>New code may as well write <code>import learn</code> directly; the facade exists so that code written against the Python API, migrated code first of all (<a href="16-migration.html">chapter 16</a>), uses the native library unchanged.</p>
+<p>New code may as well write <code>import dovy.ai.learn</code> directly; the facade exists so that code written against the Python API, migrated code first of all (<a href="16-migration.html">chapter 16</a>), uses the native library unchanged.</p>
 </details></li>
 <li><strong>Gaps.</strong> When the program uses a name the native library does not cover, the compiler says which, with the warning <code>native-gap</code>, and that name alone goes to the foreign library: <code>dovy</code> installs it, and values cross without a copy (tensors and arrays through DLPack and the buffer protocol, 15.9).<details class="more"><summary>Read more</summary>
 <p>A program with no gap ships no interpreter for it. <code>native = "only"</code> on the dependency turns gaps into errors; <code>native = false</code> uses the foreign library everywhere, and <code>[package] prefer-native = false</code> does so for every dependency.</p>

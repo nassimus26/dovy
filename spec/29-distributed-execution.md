@@ -16,7 +16,7 @@ Fibers already spread a program over every core of one machine. A cluster spread
 - **Nothing to install.** The cluster runtime is part of the runtime library of [23.1](23-targets-and-execution.md#231-execution-model-no-virtual-machine). There is no broker, coordinator service or agent to run beside the program, and a program that never joins a cluster pays nothing for the feature.
 
 ```kotlin dovy
-import cluster
+import dovy.cluster
 
 fun main() {
     use node = cluster.join()?                         // reads [cluster] from dovy.toml

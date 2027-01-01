@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A package of the standard library under the name of its group (17.2):
 // `format.json` is `json`, `interop.go` is `golang`, and a program may use
 // either name, or both, for the same declarations.

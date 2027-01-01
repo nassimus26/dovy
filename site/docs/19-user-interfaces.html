@@ -156,8 +156,8 @@ edition = "2027"
 ui = { path = "../dovy/products/ui/core" }</code></pre></div>
 <h2 id="components-and-state">Components and state</h2>
 <p>A component is a function marked <code>@View</code>. It describes what to show; Dovy-UI calls it again when the state it read changes.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>mail/src/main.dovy</em></div><pre><code class="dovy">import ui.*
-import fs
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>mail/src/main.dovy</em></div><pre><code class="dovy">import dovy.ui.*
+import dovy.fs
 
 @View
 fun Counter(start: Int = 0) {
@@ -198,8 +198,8 @@ fun main(): Result&lt;Unit&gt; {
 <tr><td><code>provide(value) { }</code>, <code>ambient&lt;T&gt;()</code></td><td>A value for everything inside, such as the theme, read where it is needed</td></tr>
 </table></div>
 <p>A form with validation, derived state and an error shown as an alert:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>mail/src/signup.dovy</em></div><pre><code class="dovy">import ui.*
-import validation
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>mail/src/signup.dovy</em></div><pre><code class="dovy">import dovy.ui.*
+import dovy.validation
 
 internal value Taken(email: String) : Error {
     get message = "$email already has an account"
@@ -240,7 +240,7 @@ internal fun SignUpForm(accounts: Accounts, onDone: () -&gt; Unit) {
 <h2 id="layout-on-every-device">Layout on every device</h2>
 <p><code>Row</code>, <code>Column</code>, <code>Stack</code>, <code>Grid</code> (named areas, fractions, <code>auto</code> tracks), <code>Flow</code> (wrapping), <code>Scroll</code> and <code>Split</code> lay components out, much as flexbox and CSS grid do. Lengths are in <code>dp</code>, independent of the screen's density.</p>
 <p><code>Adaptive</code> chooses a layout by the width class of the space a component is given: <code>Compact</code> (under 600 dp), <code>Medium</code> (600 to 840) or <code>Expanded</code> (840 and over). Because it reads its own space, not the screen, the same component works on a phone, in a side panel or in a split view:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>mail/src/mail.dovy</em></div><pre><code class="dovy">import ui.*
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>mail/src/mail.dovy</em></div><pre><code class="dovy">import dovy.ui.*
 
 internal value Message(id: Int, from: String, subject: String) {}
 
@@ -303,7 +303,7 @@ internal fun Mail(messages: State&lt;List&lt;Message&gt;&gt;) {
 </details>
 <h2 id="loading-data">Loading data</h2>
 <p>Components run on the window's fiber. Work that loads or saves data runs in a <code>task</code>, and writes state when it is done; until then the component shows that it is waiting:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>mail/src/loading.dovy</em></div><pre><code class="dovy">import ui.*
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>mail/src/loading.dovy</em></div><pre><code class="dovy">import dovy.ui.*
 
 @View
 internal fun LoadingMail(load: () -&gt; List&lt;Message&gt;) {
@@ -326,7 +326,7 @@ internal fun LoadingMail(load: () -&gt; List&lt;Message&gt;) {
 <p><code>animate(target, motion)</code> moves a value towards its target with a tween or a spring on the window's clock, and jumps to the end when the system asks for reduced motion.</p>
 </details>
 <h2 id="testing">Testing</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>mail/src/mail_test.dovy</em></div><pre><code class="dovy">import ui.*
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>mail/src/mail_test.dovy</em></div><pre><code class="dovy">import dovy.ui.*
 
 test "the counter cannot go below zero" {
     let screen = render { Counter(start = 1) }

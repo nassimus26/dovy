@@ -137,7 +137,7 @@ pub fn runner_files(
         let id = ident(name);
         let mut body = String::new();
         let has_import = text.lines().any(|l| {
-            let l = l.trim();
+            let l = dovy_hir::plain_import(l.trim());
             l.starts_with("import sql.{") && l.contains("Database")
         });
         if !has_import {

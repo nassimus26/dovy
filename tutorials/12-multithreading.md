@@ -87,7 +87,7 @@ A program in which every task waits for another stops with a deadlock message in
 A `shared class` locks the whole object for each call. When many fibers update **different** entries of one collection, the `sync` package does better: its collections let them work at the same time, without a lock around the collection. Here every page is counted on its own fiber, and all of them write one map:
 
 ```kotlin dovy
-import sync.{ConcurrentMap, Counter}
+import dovy.sync.{ConcurrentMap, Counter}
 
 fun main() {
     let pages = [

@@ -22,8 +22,9 @@ internal fun followsFlags(program: Program): Bool = namesAny(program, { n -> isK
 // What every body is read with, those that name none of it too: a body
 // kept from a check where this was the same was read as it would be now.
 internal fun followsOf(program: Program): List<String> {
-    // The conditions are read by number.
-    var out = program.conds.map { c -> "${c.name} ${c.text}" }
+    // The conditions are read by number. What one says can change with its
+    // text the same: a field it names may be gone.
+    var out = program.conds.map { c -> "${c.name} ${c.text} ${c.subject} ${c.sums.count} ${c.opaque.count}" }
     out.addAll(program.predicates.toList().map({ f -> program.funcs[f].name }).sorted())
     out.add("${followsFloats(program)} ${followsFlags(program)} ${program.paramConds.isEmpty} ${testedFor(program)}")
     return out

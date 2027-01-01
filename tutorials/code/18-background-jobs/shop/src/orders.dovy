@@ -3,7 +3,7 @@
 // From the tutorial "Background jobs" (tutorials/18-background-jobs.md), licensed like the documentation (LICENSE-DOCS).
 
 // file: shop/src/orders.dovy
-import dovydb_flow
+import dovy.db.flow
 
 internal fun order(item: String, email: String): Result<Unit> {
     db.transact<Unit> { tx ->

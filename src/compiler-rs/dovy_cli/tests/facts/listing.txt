@@ -8,7 +8,7 @@ listing.dovy
     17  proved   port: Port                         1 <= port (line 15), port <= 65535 (line 15)
     17  proved   other: Port                        the call (line 35)
   sort
-    24  proved   lo + (hi - lo) / 2                 0 <= lo (line 21), hi <= 10 (line 22), lo < hi (line 23), 0 <= (hi - lo) % 2 (line 24), (hi - lo) % 2 <= 1 (line 24), hi == lo + 2 * ((hi - lo) / 2) + (hi - lo) % 2 (line 24)
+    24  proved   lo + (hi - lo) / 2                 0 <= lo (line 21), hi <= 10 (line 22), 0 <= hi (line 23), lo < hi (line 23), 0 <= (hi - lo) % 2 (line 24), (hi - lo) % 2 <= 1 (line 24), hi == lo + 2 * ((hi - lo) / 2) + (hi - lo) % 2 (line 24)
     24  proved   hi - lo                            0 <= lo (line 21), hi <= 10 (line 22), lo < hi (line 23)
     25  proved   mid: Index                         0 <= lo (line 21), hi <= 10 (line 22), lo < hi (line 23), 0 <= (hi - lo) % 2 (line 24), (hi - lo) % 2 <= 1 (line 24), hi == lo + 2 * ((hi - lo) / 2) + (hi - lo) % 2 (line 24), mid == lo + (hi - lo) / 2 (line 24)
     26  proved   mid + 1                            hi <= 10 (line 22), lo < hi (line 23), 0 <= (hi - lo) % 2 (line 24), lo + 2 * ((hi - lo) / 2) + (hi - lo) % 2 <= hi (line 24), mid <= lo + (hi - lo) / 2 (line 24), at(mid) <= mid (line 25), target != at(mid) (line 25), mid < target (line 26)
@@ -41,7 +41,7 @@ listing.dovy
 $ dovy check listing.dovy --facts sort
 listing.dovy
   sort
-    24  proved   lo + (hi - lo) / 2  0 <= lo (line 21), hi <= 10 (line 22), lo < hi (line 23), 0 <= (hi - lo) % 2 (line 24), (hi - lo) % 2 <= 1 (line 24), hi == lo + 2 * ((hi - lo) / 2) + (hi - lo) % 2 (line 24)
+    24  proved   lo + (hi - lo) / 2  0 <= lo (line 21), hi <= 10 (line 22), 0 <= hi (line 23), lo < hi (line 23), 0 <= (hi - lo) % 2 (line 24), (hi - lo) % 2 <= 1 (line 24), hi == lo + 2 * ((hi - lo) / 2) + (hi - lo) % 2 (line 24)
     24  proved   hi - lo             0 <= lo (line 21), hi <= 10 (line 22), lo < hi (line 23)
     25  proved   mid: Index          0 <= lo (line 21), hi <= 10 (line 22), lo < hi (line 23), 0 <= (hi - lo) % 2 (line 24), (hi - lo) % 2 <= 1 (line 24), hi == lo + 2 * ((hi - lo) / 2) + (hi - lo) % 2 (line 24), mid == lo + (hi - lo) / 2 (line 24)
     26  proved   mid + 1             hi <= 10 (line 22), lo < hi (line 23), 0 <= (hi - lo) % 2 (line 24), lo + 2 * ((hi - lo) / 2) + (hi - lo) % 2 <= hi (line 24), mid <= lo + (hi - lo) / 2 (line 24), at(mid) <= mid (line 25), target != at(mid) (line 25), mid < target (line 26)

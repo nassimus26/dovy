@@ -18,7 +18,7 @@ Dovy-UI is the `ui` package: one declarative toolkit that draws the same interfa
 A component is a function marked `@View`. It describes what to show; Dovy-UI calls it again when the state it read changes.
 
 ```kotlin dovy
-import ui.*
+import dovy.ui.*
 
 @View
 fun Counter(start: Int = 0) {
@@ -155,7 +155,7 @@ The third gives the one property the others cannot: the same interface on every 
 
 ## 30.8 Tooling
 
-- **Live reload.** `dovy run --watch` loads changed functions into the running application, keeping state, instead of restarting it. Each build is compared with the program that runs: when the types, method tables, type descriptors, globals and the signatures of the functions both have are the same, the functions whose bodies changed, and the new ones, are compiled alone, by the per-function code generation of 21.3, into a patch, a shared library the window loads between two frames; each old function is called through a slot of its own, which it reads first, and the patch's code is put in it, so a call site, a closure and a method table all reach the new code, and no code is written, which signed or read-only code pages (macOS, Windows) allow, and every component runs again with its state as it is. A function is matched across builds by its name, generated functions without the numbers that tell them apart, and its body by what it does, so a change elsewhere in its file does not patch it. Any other change restarts the program with its state saved and taken back by identity (30.2). Patches are loaded on Linux, on macOS and on Windows, where the program exports its symbols and each patch, a DLL, imports them from it by the name the program runs under: its code reaches the program's data by MinGW's relocations (`windows-*-gnu`), or through the import pointers MSVC's linker makes (`windows-x64`, `windows-arm64`). `dovy run --watch --target T` runs a program of another system under the program that runs its tests there (19.12), Wine for Windows.
+- **Live reload.** `dovy run --watch` loads changed functions into the running application, keeping state, instead of restarting it. Each build is compared with the program that runs: when the types, method tables, type descriptors, globals and the signatures of the functions both have are the same, the functions whose bodies changed, and the new ones, are compiled alone, by the per-function code generation of 21.3, into a patch, a shared library the window loads between two frames; each old function is called through a slot of its own, which it reads first, and the patch's code is put in it, so a call site, a closure and a method table all reach the new code, and no code is written, which signed or read-only code pages (macOS, Windows) allow, and every component runs again with its state as it is. A function is matched across builds by its name, generated functions without the numbers that tell them apart, and its body by what it does, so a change elsewhere in its file does not patch it. Any other change restarts the program with its state saved and taken back by identity (30.2). Patches are loaded on Linux, on macOS and on Windows, where the program exports its symbols and each patch, a DLL, imports them from it by the name the program runs under: its code reaches the program's data by MinGW's relocations (`windows-*-gnu`), or through the import pointers MSVC's linker makes (`windows-x64`, `windows-arm64`). A program that Microsoft's own linker links, on Windows, is started again after each change instead: that linker does not yet read all the names a patch needs. `dovy run --watch --target T` runs a program of another system under the program that runs its tests there (19.12), Wine for Windows.
 - **Previews.** A function marked `@Preview` renders in the IDE plugins (18.5) at chosen size classes, themes, text sizes and locales, side by side.
 - **Tests.** Component tests, run headlessly on the CPU rasterizer without the application, and application tests, which launch the real application on each platform and use it as a person would ([30.12](#3012-testing-component-tests-and-application-tests)).
 - **Inspector.** `dovy dap` shows the component tree, each component's state, layout bounds and redraw counts, and the frame timeline.
@@ -305,7 +305,7 @@ Dovy-UI has two kinds of interface tests, with one API between them. **Component
 **Run to idle.** After every action and inside every `expect`, a component test runs the UI fiber until nothing is runnable and no state is dirty, then moves the virtual clock to the next due timer, and repeats until the expectation holds or the virtual time limit passes (10 virtual seconds by default). It never waits for the screen to be still, so an endless animation cannot block it: it only ever advances to the next timer. A `click()` followed by `toHaveText` sees the end of a 300 ms `animate` or a debounced `task` with no code from the test. `screen.advance(d)` and `screen.frame()` stay for exact control, and `render(clock = Clock.Manual) { }` turns the automatic advance off.
 
 ```kotlin dovy
-import ui.test.*
+import dovy.ui.test.*
 
 test "the counter cannot go below zero" {
     let screen = render { Counter(start = 1) }
@@ -320,7 +320,7 @@ test "the counter cannot go below zero" {
 A test that calls `launch()` is an application test. `dovy test --app` builds the application, starts it as its own process on the chosen platform, and drives it from the test through a connection to the running program:
 
 ```kotlin dovy
-import ui.test.*
+import dovy.ui.test.*
 
 test "a new user signs up and sees the welcome screen" {
     test.http.on(Post, "https://api.example.com/users").returns(201, json)   // before the application can call

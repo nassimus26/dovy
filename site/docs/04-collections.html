@@ -142,12 +142,12 @@ print(saved)              // [write, test]</code></pre></div>
 <div class="table"><table>
 <tr><th>Place</th><th>What is there</th><th>How to use it</th></tr>
 <tr><td>The prelude</td><td><code>List</code>, <code>Map</code>, <code>Set</code>, <code>Array</code>, and the collection traits of section 3</td><td>Nothing to import</td></tr>
-<tr><td>The <code>collections</code> package (<code>src/std/collections/</code>)</td><td>Every other plain collection: <code>Deque</code>, <code>LinkedList</code>, <code>Pool</code>, <code>PriorityQueue</code>, <code>SortedMap</code>, <code>SortedSet</code>, <code>BitSet</code>, <code>EnumMap</code>, <code>EnumSet</code>, <code>IdentityMap</code>, <code>IdentitySet</code><details class="more"><summary>Read more</summary><ul><li><code>WeakMap</code>, <code>BiMap</code>, <code>MultiMap</code>, <code>MultiSet</code>, <code>Table</code>, <code>RangeMap</code>, <code>RangeSet</code>, <code>RecencyMap</code>, <code>Cache</code>, <code>Trie</code>, <code>SmallList</code>, the persistent collections and the sketches</li></ul></details></td><td><code>import collections.{Deque, SortedMap}</code></td></tr>
-<tr><td>The <code>sync</code> package (<code>src/std/sync/</code>)</td><td>The thread-safe collections: <code>ConcurrentMap</code>, <code>ConcurrentSet</code>, <code>ConcurrentSortedMap</code>, <code>ConcurrentSortedSet</code>, <code>CopyOnWriteList</code>, <code>CopyOnWriteSet</code>, <code>ConcurrentQueue</code>, <code>SpscQueue</code>, <code>ConcurrentDeque</code>, <code>WorkStealingDeque</code>, <code>ConcurrentPriorityQueue</code>, and the atomics</td><td><code>import sync.{ConcurrentMap}</code></td></tr>
+<tr><td>The <code>collections</code> package (<code>src/std/collections/</code>)</td><td>Every other plain collection: <code>Deque</code>, <code>LinkedList</code>, <code>Pool</code>, <code>PriorityQueue</code>, <code>SortedMap</code>, <code>SortedSet</code>, <code>BitSet</code>, <code>EnumMap</code>, <code>EnumSet</code>, <code>IdentityMap</code>, <code>IdentitySet</code><details class="more"><summary>Read more</summary><ul><li><code>WeakMap</code>, <code>BiMap</code>, <code>MultiMap</code>, <code>MultiSet</code>, <code>Table</code>, <code>RangeMap</code>, <code>RangeSet</code>, <code>RecencyMap</code>, <code>Cache</code>, <code>Trie</code>, <code>SmallList</code>, the persistent collections and the sketches</li></ul></details></td><td><code>import dovy.collections.{Deque, SortedMap}</code></td></tr>
+<tr><td>The <code>sync</code> package (<code>src/std/sync/</code>)</td><td>The thread-safe collections: <code>ConcurrentMap</code>, <code>ConcurrentSet</code>, <code>ConcurrentSortedMap</code>, <code>ConcurrentSortedSet</code>, <code>CopyOnWriteList</code>, <code>CopyOnWriteSet</code>, <code>ConcurrentQueue</code>, <code>SpscQueue</code>, <code>ConcurrentDeque</code>, <code>WorkStealingDeque</code>, <code>ConcurrentPriorityQueue</code>, and the atomics</td><td><code>import dovy.sync.{ConcurrentMap}</code></td></tr>
 </table></div>
 <details class="deep"><summary>Read more</summary>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import collections.{Deque, SortedMap}
-import sync.{ConcurrentMap}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.collections.{Deque, SortedMap}
+import dovy.sync.{ConcurrentMap}
 
 var jobs = Deque&lt;String&gt;()            // plain: a value, changed through `var`
 var prices = SortedMap&lt;String, Int&gt;()
@@ -232,7 +232,7 @@ Buildable&lt;T&gt;                         include(x)        beside the tree: wh
 </details>
 <h3 id="building-a-collection-buildable-and-collect">Building a collection: <code>Buildable</code> and <code>collect</code></h3>
 <p><code>Buildable&lt;T&gt;</code> has one member, <code>include(x)</code>, which adds the way the collection adds: at the end of a list, once to a set, as an entry of a map (a later value for a key wins), by priority to a queue. <code>collect(into = ...)</code> fills any <code>Buildable</code> from a list, a set, a map or a sequence:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import collections.{MultiSet, SortedMap, SortedSet}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.collections.{MultiSet, SortedMap, SortedSet}
 
 let words = ["pear", "fig", "apple", "fig"]
 let sorted = words.collect(into = SortedSet&lt;String&gt;())     // [apple, fig, pear]
@@ -308,7 +308,7 @@ normalize(&amp;scores)        // the `&amp;` shows the call changes `scores`</co
 <li><strong>Views are snapshots.</strong> <code>keys</code>, <code>values</code>, <code>entries</code>, <code>range</code>, <code>headMap</code> and the like share storage and cost O(1) to make; they never write through to the collection.</li>
 </ul>
 <p>A <code>Pool&lt;T&gt;</code> hands out a <code>Handle&lt;T&gt;</code> for each element, a slot and that slot's generation:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import collections.{Pool, Handle}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.collections.{Pool, Handle}
 
 var nodes = Pool&lt;String&gt;()
 let a = nodes.insert("a")

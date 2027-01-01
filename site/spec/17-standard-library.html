@@ -201,7 +201,7 @@
 <tr><td><code>inject</code></td><td><code>@Component</code>, <code>@Provides</code>, <code>wire</code>; <a href="24-conveniences.html#244-dependency-injection">chapter 24</a></td></tr>
 <tr><td><code>cache</code>, <code>schedule</code>, <code>resilience</code></td><td><code>@Cached</code>, <code>@Every</code>, <code>@Cron</code>, <code>@Retry</code>, <code>@Timeout</code>, <code>@CircuitBreaker</code>, <code>@RateLimit</code>; <a href="24-conveniences.html#247-caching-scheduling-and-resilience">chapter 24</a></td></tr>
 <tr><td><code>events</code></td><td>In-process events with <code>@On</code>; <a href="24-conveniences.html#249-events">chapter 24</a></td></tr>
-<tr><td><code>grpc</code></td><td>gRPC clients and servers, generated from <code>import proto</code>; <a href="24-conveniences.html#grpc">chapter 24</a></td></tr>
+<tr><td><code>grpc</code></td><td>gRPC clients and servers, generated from <code>import dovy.format.proto</code>; <a href="24-conveniences.html#grpc">chapter 24</a></td></tr>
 <tr><td><code>graphql</code></td><td>GraphQL servers with the schema derived from Dovy types, subscriptions over WebSocket, typed clients checked against a schema; <a href="24-conveniences.html#graphql">chapter 24</a></td></tr>
 <tr><td><code>mail</code></td><td>SMTP sending, MIME messages. An address with a line break, <code>&lt;</code> or <code>&gt;</code> is an error; a line break in a header becomes a space; each answer of the server has a time limit (<code>Smtp.timeout</code>, 5 minutes)</td></tr>
 <tr><td><code>objectstore</code></td><td>Objects in S3 and the services that speak its protocol: put, get, list and delete, requests signed with AWS Signature Version 4</td></tr>
@@ -218,6 +218,36 @@
 <tr><td><code>ffi</code>, <code>python</code></td><td><code>Ptr</code>, C types; <code>python</code>, CPython embedded (15.3)</td></tr>
 <tr><td><code>compat.java</code>, <code>compat.py</code>, <code>compat.php</code></td><td>Types for migrated code</td></tr>
 </table></div>
+<p><strong>The root <code>dovy</code>.</strong> Every package Dovy publishes has one official name, under the root <code>dovy</code>: the standard library, the packages of the repository and the products. This is the name the documentation and the books write.</p>
+<div class="table"><table>
+<tr><th>What</th><th>Official name</th><th>Examples</th></tr>
+<tr><td>A package of the standard library</td><td><code>dovy.</code> and its name</td><td><code>dovy.fs</code>, <code>dovy.http</code>, <code>dovy.time</code>, <code>dovy.net.tls</code>, <code>dovy.collections</code></td></tr>
+<tr><td>A package that belongs to a group (below)</td><td><code>dovy.</code>, the group, its name there</td><td><code>dovy.format.json</code>, <code>dovy.observe.log</code>, <code>dovy.interop.go</code>, <code>dovy.ai.tensor</code>, <code>dovy.media.image</code></td></tr>
+<tr><td>The caching library, <code>cache</code></td><td><code>dovy.caching</code></td><td><code>dovy.cache</code> is Dovy-Cache</td></tr>
+<tr><td>A package or a database driver</td><td><code>dovy.</code> and its name</td><td><code>dovy.postgres</code>, <code>dovy.sqlite</code>, <code>dovy.validators</code>, <code>dovy.kafka</code>, <code>dovy.security.ldap</code> (<code>security_ldap</code>)</td></tr>
+<tr><td>Dovy-DB</td><td><code>dovy.db</code> and its parts</td><td><code>dovy.db</code> (<code>dovydb</code>), <code>dovy.db.sql</code> (<code>dovydb_sql</code>), <code>dovy.db.flow</code>, <code>dovy.db.vectors</code></td></tr>
+<tr><td>Dovy-Cache</td><td><code>dovy.cache</code> and its parts</td><td><code>dovy.cache</code> (<code>dovycache</code>), <code>dovy.cache.flow</code>, <code>dovy.cache.jobs</code></td></tr>
+<tr><td>Dovy-Broker</td><td><code>dovy.broker</code></td><td>the package <code>dovystream</code></td></tr>
+<tr><td>Dovy-Flow</td><td><code>dovy.flow</code> and its parts</td><td><code>dovy.flow</code> (<code>dovyflow</code>), <code>dovy.flow.web</code>, <code>dovy.flow.studio</code></td></tr>
+<tr><td>Dovy-UI</td><td><code>dovy.ui</code> and its parts</td><td><code>dovy.ui</code>, <code>dovy.ui.shell</code> (<code>uishell</code>), <code>dovy.ui.metal</code>, <code>dovy.ui.web</code></td></tr>
+<tr><td>Dovy-3D</td><td><code>dovy.three</code> and its parts</td><td><code>dovy.three</code> (<code>dovy3d</code>), <code>dovy.three.ui</code> (<code>dovy3dui</code>)</td></tr>
+</table></div>
+<ul>
+<li><code>import dovy.format.json</code> then <code>json.encode&lt;T&gt;(x)</code>: the package's own name qualifies its members, the name the table gives in parentheses where it differs.<details class="more"><summary>Read more</summary>
+<p><code>import dovy.db.sql</code> gives <code>dovydb_sql.</code>, <code>import dovy.flow</code> gives <code>dovyflow.</code>, <code>import dovy.caching</code> gives <code>cache.</code>, and <code>import dovy.db.sql as s</code> gives <code>s.</code>. A short word such as <code>db</code>, <code>flow</code> or <code>cache</code> thus stays free for the program's own variables.</p>
+<p><code>import dovy.time.{Instant}</code> and <code>import dovy.math.*</code> work as they do without the root.</p>
+</details></li>
+<li>The root adds no package and no dependency: <code>dovy.postgres</code> is the dependency <code>postgres</code> of <code>dovy.toml</code>, which is still written there under its own name, and a part of a product is the package whose name joins the two (<code>dovy.db.sql</code> is <code>dovydb_sql</code>, <code>dovy.ui.shell</code> is <code>uishell</code>) when the project depends on it.</li>
+<li>Only the standard library and the packages Dovy publishes have a name under the root: <code>dovy.orders</code> for a project's own package, or for another publisher's, is an error that names the import to write.<details class="more"><summary>Read more</summary>
+<p>A part is joined to its product's name only for the products, <code>security</code> and <code>keystore</code>, so a dependency named <code>format_json</code> never stands for <code>dovy.format.json</code>.</p>
+</details></li>
+<li><code>dovy.cache</code> is Dovy-Cache, while the short name <code>cache</code> is the caching library: a program that moves to the root writes <code>dovy.caching</code>. Where the project does not depend on Dovy-Cache, <code>import dovy.cache</code> is an error that says so.</li>
+<li>The names without the root (<code>json</code>, <code>format.json</code>, <code>dovydb_sql</code> after <code>import</code>) go on working and give the same declarations: nothing written for them changes.</li>
+<li>A project's own package named <code>dovy</code> comes first, as for every module of the standard library (12.2): its imports are then read as written.</li>
+</ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status:</strong> implemented in both compilers. The language servers complete the names without the root, and <code>dovy migrate</code> writes those.</p>
 <p><strong>Groups.</strong> Packages that belong together also have a name under their group, so that a program can say where a package sits among the others.</p>
 <p>Both names give the same declarations, a program may use either or both, and the short names stay: nothing written for them changes.</p>
 <div class="table"><table>
@@ -229,9 +259,9 @@
 <tr><td><code>media</code></td><td><code>image</code>, <code>audio</code>, <code>video</code></td><td><code>media.image</code>, <code>media.audio</code>, <code>media.video</code></td></tr>
 </table></div>
 <ul>
-<li><code>import format.json</code> then <code>json.encode&lt;T&gt;(x)</code>: as with any package, the last part of the name qualifies its members. <code>import format.json.{encode}</code> and <code>import format.yaml as y</code> work as they do for <code>json</code> and <code>yaml</code>.</li>
-<li>A group is not a package: <code>import format</code> is an error, and <code>import format.*</code> brings nothing in.</li>
-<li>A package under its group is the package itself under a second name, a file that holds <code>pub import json.*</code>: a type is the same type by both names, and only the packages a program imports are compiled.</li>
+<li><code>import dovy.format.json</code> then <code>json.encode&lt;T&gt;(x)</code>: as with any package, the last part of the name qualifies its members. <code>import dovy.format.json.{encode}</code> and <code>import dovy.format.yaml as y</code> work as they do for <code>json</code> and <code>yaml</code>.</li>
+<li>A group is not a package: <code>import dovy.format</code> is an error, and <code>import dovy.format.*</code> brings nothing in.</li>
+<li>A package under its group is the package itself under a second name, a file that holds <code>pub import dovy.format.json.*</code>: a type is the same type by both names, and only the packages a program imports are compiled.</li>
 <li>A project's own package or dependency named like a group comes first, as for every module of the standard library (12.2).</li>
 <li>The other packages are each a domain of their own and have one name: <code>collections</code>, <code>text</code>, <code>math</code>, <code>time</code>, <code>fs</code>, <code>os</code>, <code>net</code>, <code>http</code>, <code>sql</code>, <code>crypto</code>, <code>security</code>, <code>sync</code> and the rest of the table above.</li>
 </ul>
@@ -245,8 +275,6 @@
 <tr><td><code>mongo</code>, <code>mongo.docs</code></td><td><code>src/packages/drivers/mongo</code></td><td>MongoDB over its wire protocol; <code>mongo.docs</code> holds the document repositories of 24.6</td></tr>
 </table></div>
 <p>Dovy's own database, Dovy-DB, is a module of its own (<code>products/db/</code>) for the same reason.</p>
-</details>
-<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (<code>net</code>).</strong> TCP, UDP, Unix sockets and name resolution are written in Dovy under <code>src/std/net/</code>.</p>
 <ul>
 <li><code>TcpStream.connect</code>, <code>connectUnix</code>, <code>TcpListener.bind</code>, <code>bindUnix</code>, <code>UdpSocket</code>, <code>net.resolve</code>, no-delay, keep-alive and <code>shutdownWrite</code>.</li>
@@ -357,9 +385,9 @@
 <p>Unicode classes are read from the General_Category table. Not yet: a literal prefix scan and a DFA for speed.</p>
 </details>
 <h2 id="175-a-web-service">17.5 A web service</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server, Request, Response, Router}
-import sql.{Pool, Row}
-import log
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.http.{Server, Request, Response, Router}
+import dovy.sql.{Pool, Row}
+import dovy.observe.log
 
 @Derive(Json, Row)
 value Todo(id: Int, title: String, done: Bool = false)
@@ -616,7 +644,7 @@ fun main(): Result&lt;Unit&gt; {
 <p><strong>Views of bytes.</strong> A <code>value</code> whose fields are all fixed-size numbers, arrays of them, or other such values has a canonical little-endian layout (<a href="29-distributed-execution.html#293-what-may-cross-machines">29.3</a>).</p>
 <p>For exactly those types, <code>bytes.view&lt;T&gt;(at = offset)</code> reads a <code>T</code> in place and <code>bytes.viewList&lt;T&gt;(at = offset, count = n)</code> gives a read-only list over the bytes, without copying; length and alignment are checked once, when the view is made, and <code>bytes.write(at = offset, value)</code> writes one back into a mutable buffer.</p>
 <p>No pointer and no unsafe code is involved, and a type with any other field is rejected at compile time with the field named.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import fs
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.fs
 
 fun rebuilt(out: String): Result&lt;Unit, fs.IoError&gt; {
     fs.removeAll(out)?
@@ -635,7 +663,7 @@ fun rebuilt(out: String): Result&lt;Unit, fs.IoError&gt; {
 <p><code>fs.walk</code> reports links as <code>EntryKind.Link</code> and follows them only when asked.</p>
 <p><strong>Status (links and permissions):</strong> compiled on Unix and Windows and in the reference interpreter; tested by <code>run/fs_links_modes.dovy</code>.</p>
 <p><strong>File locks.</strong> Programs that share files agree on who may change them with the lock of a file they all open:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import fs
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.fs
 
 fun rewrite(state: String): Result&lt;Unit, fs.IoError&gt; {
     use lock = fs.File.update("state.lock")?
@@ -653,7 +681,7 @@ fun rewrite(state: String): Result&lt;Unit, fs.IoError&gt; {
 <p><strong>Status (file locks):</strong> compiled on Unix and in the reference interpreter, and kept by the simulated disk; tested by <code>run/fs_lock.dovy</code>, and between programs by the build tool's own lock (<a href="18-tooling.html#1810-build-cache">18.10</a>). The Windows side compiles and has not been run.</p>
 <p><strong>The standard streams.</strong> <code>fs.stdin()</code>, <code>fs.stdout()</code> and <code>fs.stderr()</code> are the program's standard input, output and error as files, the same on every system (a program does not open <code>/dev/stdin</code>, which only Unix has).</p>
 <p>They carry bytes as they are, with no translation of line endings, so a program can speak a framed protocol over them, as a language server does:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import fs
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.fs
 
 fun main() {
     let input = fs.stdin()
@@ -712,8 +740,8 @@ fun main() {
 </details>
 <h2 id="1711-reading-what-is-not-trusted">17.11 Reading what is not trusted</h2>
 <p>Reading a certificate or a key does not mean trusting it: the two are separate steps, with separate types.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import crypto.x509.{Certificate}
-import crypto.algorithms.{AlgorithmId, Status}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.crypto.x509.{Certificate}
+import dovy.crypto.algorithms.{AlgorithmId, Status}
 
 fun isWeak(der: Bytes): Result&lt;Bool&gt; {
     let cert = Certificate.parse(der)?               // parses; proves nothing
@@ -788,7 +816,7 @@ fun isWeak(der: Bytes): Result&lt;Bool&gt; {
 <li><code>tls.observe(..., offer = TlsOffer(versions, suites, groups))</code> restricts what the client offers, among what the library implements. A handshake with versions or suites it does not implement is the tool's own code, over <code>TcpStream</code>.</li>
 </ul>
 <p><strong>DNS records.</strong> <code>net.resolve</code> gives addresses. <code>net.dns</code> gives records:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import net.dns.{Resolver, RecordType}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.net.dns.{Resolver, RecordType}
 
 fun caa(domain: String): Result&lt;List&lt;String&gt;&gt; {
     let answer = Resolver.system().query(domain, RecordType.Caa)?
@@ -813,8 +841,8 @@ fun caa(domain: String): Result&lt;List&lt;String&gt;&gt; {
 </details>
 <h2 id="1712-running-programs">17.12 Running programs</h2>
 <p><code>os.run</code> starts a program, waits for its end, and gives you what it printed:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import os
-import fs.{IoError}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.os
+import dovy.fs.{IoError}
 
 fun compiles(source: String): Result&lt;Bool, IoError&gt; {
     let r = os.run("clang", ["-fsyntax-only", source], timeout = 60s)?
@@ -844,9 +872,9 @@ fun compiles(source: String): Result&lt;Bool, IoError&gt; {
 <p>The file is opened for writing only, with the permissions of a new file, and on Windows others may read and replace it meanwhile. A file that cannot be made is an <code>IoError</code> and nothing starts; an empty path is <code>InvalidData</code>.</p>
 </details></li>
 </ul>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import os
-import fs
-import fs.{IoError}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.os
+import dovy.fs
+import dovy.fs.{IoError}
 
 // Builds, with the errors on the terminal as they come and the rest in a log.
 fun build(log: String): Result&lt;Bool, IoError&gt; {
@@ -864,9 +892,9 @@ fun build(log: String): Result&lt;Bool, IoError&gt; {
 </details>
 <h3 id="programs-that-keep-running">Programs that keep running</h3>
 <p><code>os.start</code> gives you a <code>Process</code> at once. You can write to it, read its output as it comes, wait for it, or stop it.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import os
-import os.{Stdio}
-import fs.{IoError}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.os
+import dovy.os.{Stdio}
+import dovy.fs.{IoError}
 
 // Sorts lines with the system's `sort`, reading its errors meanwhile.
 fun sorted(lines: List&lt;String&gt;): Result&lt;List&lt;String&gt;, IoError&gt; {
@@ -939,8 +967,8 @@ fun sorted(lines: List&lt;String&gt;): Result&lt;List&lt;String&gt;, IoError&gt;
 </details>
 <h3 id="ending-in-order">Ending in order</h3>
 <p>When the system asks your program to stop, finish the current work before leaving:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import http.{HttpError, Router, Server}
-import os
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import dovy.http.{HttpError, Router, Server}
+import dovy.os
 
 fun main(): Result&lt;Unit, HttpError&gt; {
     let listening = Server(port = 8080).bind()?
@@ -980,8 +1008,8 @@ fun main(): Result&lt;Unit, HttpError&gt; {
 </details>
 <h3 id="signals-as-events">Signals as events</h3>
 <p>Listen to a signal without stopping, for instance to read the configuration again:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import os
-import os.{Signal}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import dovy.os
+import dovy.os.{Signal}
 
 fun main(): Result&lt;Unit, ConfigError&gt; {
     var settings = readSettings()?
@@ -1034,7 +1062,7 @@ fun main(): Result&lt;Unit, ConfigError&gt; {
 <details class="deep"><summary>Read more</summary>
 <p><code>archive</code> reads and writes tar archives itself: no <code>tar</code> program is needed, so the same code works on every target. With <code>compress.gunzip</code> it covers <code>.tar.gz</code>.</p>
 <p><code>compress.gzipAt</code>, <code>deflateAt</code> and <code>zlibAt</code> take a <code>level</code>, from 0 to 9. Every other program reads what they write:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import compress
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.compress
 
 fun main(): Result&lt;Unit&gt; {
     let page = "&lt;li&gt;tea&lt;/li&gt;\n".repeat(1000).bytes()
@@ -1054,10 +1082,10 @@ fun main(): Result&lt;Unit&gt; {
 <p>A few bytes may unpack to thousands of times as many.</p>
 <p><code>compress.gunzip</code>, <code>inflate</code>, <code>unzlib</code>, <code>unzstd</code>, <code>brotli.decode</code>, <code>zip.unzip</code> and <code>zip.unpackZip</code> take a <code>limit</code>, the most bytes they may give: <code>compress.gunzip(body, limit = 10_000_000)?</code> is an error past it, before the memory is taken.</p>
 <p>Give it for data that comes from outside. <code>zip</code>, <code>parquet</code> and the PNG reader pass the size the file states.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import archive
-import archive.{TarEntry, TarKind}
-import compress
-import fs
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.archive
+import dovy.archive.{TarEntry, TarKind}
+import dovy.compress
+import dovy.fs
 
 fun unpack(file: String, dest: String): Result&lt;Int, Error&gt; {
     let bytes = compress.gunzip(fs.readBytes(file)?)?
@@ -1100,8 +1128,8 @@ fun pack(): Bytes = archive.writeTar([
 <p>Not yet: entries read one at a time from a file without holding the archive in memory, sparse files, extended attributes and owners restored, zip archives.*</p>
 </details>
 <h3 id="zip-archives">Zip archives</h3>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import compress.zip.{ZipReader, unzip, unpackZip, writeZip}
-import fs
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.compress.zip.{ZipReader, unzip, unpackZip, writeZip}
+import dovy.fs
 
 fun load(): Result&lt;Unit&gt; {
     let zip = ZipReader.open("dataset.zip")?
@@ -1138,11 +1166,11 @@ fun load(): Result&lt;Unit&gt; {
 </details>
 <h2 id="1714-images-sound-and-video">17.14 Images, sound and video</h2>
 <p><code>image</code> reads and writes PNG and JPEG files, <code>audio</code> reads and writes sound, and <code>video</code> uses the <code>ffmpeg</code> program.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import image
-import image.{resize, Filter}
-import audio
-import audio.{resample, melSpectrogram}
-import video.{Ffmpeg}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.media.image
+import dovy.media.image.{resize, Filter}
+import dovy.media.audio
+import dovy.media.audio.{resample, melSpectrogram}
+import dovy.media.video.{Ffmpeg}
 
 fun prepare(): Result&lt;Unit&gt; {
     let photo = image.read("cat.jpg")?.converted(3)

@@ -349,7 +349,7 @@
 </details>
 <h2 id="284-thread-safe-collections">28.4 Thread-safe collections</h2>
 <p>An ordinary collection belongs to one fiber at a time. When several fibers must change the same one, use a thread-safe collection:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sync.{ConcurrentMap, CopyOnWriteList}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.sync.{ConcurrentMap, CopyOnWriteList}
 
 shared class Sessions {
     let byToken = ConcurrentMap&lt;Token, Session&gt;()

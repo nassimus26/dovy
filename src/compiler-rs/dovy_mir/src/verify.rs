@@ -3076,6 +3076,7 @@ mod tests {
             // verifier included.
             let standard = |line: &str| {
                 let Some(rest) = line.strip_prefix("import ") else { return false };
+                let rest = rest.strip_prefix("dovy.").unwrap_or(rest);
                 let first: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
                 ["c", "cpp", "py"].contains(&first.as_str()) || packages.contains(&first)
             };

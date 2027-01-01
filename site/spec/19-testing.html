@@ -257,7 +257,7 @@ softly {
 <p>It is in the prelude of test code, so it needs no import and no dependency, and a normal build never compiles it (19.1).</p>
 <ul>
 <li><strong>One subject per kind of value</strong>, chosen by the compiler from the value's type, so only the checks that make sense for it complete in the editor…<details class="more"><summary>Read more</summary>
-<p>…numbers (<code>isBetween</code>, <code>isCloseTo(x, within = 0.01)</code>, <code>isPositive</code>), strings (<code>startsWith</code>, <code>contains</code>, <code>matchesPattern(regex)</code> for the whole text, <code>containsMatch(regex)</code> for a part of it, <code>isEqualToIgnoringCase</code>, <code>isBlank</code>), collections and streams (<code>hasSize</code>, <code>contains</code>, <code>containsExactly</code>, <code>containsExactlyInAnyOrder</code>, <code>containsOnly</code>, <code>doesNotContain</code>, <code>isSorted</code>, <code>hasNoDuplicates</code>, <code>allSatisfy</code>, <code>anySatisfy</code>, <code>noneSatisfy</code>, <code>extracting</code>, <code>filteredOn</code>, <code>first</code>, <code>element(i)</code>), maps (<code>containsKey</code>, <code>containsEntry</code>, <code>extractingValue</code>), nullable values (<code>isNull</code>, <code>isNotNull</code> narrowing to the value), <code>Result</code> (<code>isOk</code>, <code>isErr&lt;E&gt;()</code> narrowing to the value or the error), blocks (<code>fails()</code>, <code>failsAs&lt;E&gt;()</code> for an <code>Err</code> holding an <code>E</code>, <code>failsWith(text)</code>, <code>completesWithin(d)</code>), time (<code>isBefore</code>, <code>isAfter</code>, <code>isCloseTo(t, within = 1s)</code>, which durations have too), files and paths (<code>exists</code>, <code>isFile</code>, <code>hasContent</code>, on the path's text, imported by name, as in <code>import fs.{exists, hasContent}</code>), tensors (<code>hasShape</code>, <code>isCloseTo</code>), and JSON (<code>isEqualToJson(text, ignoring = ["lines[*].id"], anyOrder = true)</code>, with <code>import json.{isEqualToJson}</code>).</p>
+<p>…numbers (<code>isBetween</code>, <code>isCloseTo(x, within = 0.01)</code>, <code>isPositive</code>), strings (<code>startsWith</code>, <code>contains</code>, <code>matchesPattern(regex)</code> for the whole text, <code>containsMatch(regex)</code> for a part of it, <code>isEqualToIgnoringCase</code>, <code>isBlank</code>), collections and streams (<code>hasSize</code>, <code>contains</code>, <code>containsExactly</code>, <code>containsExactlyInAnyOrder</code>, <code>containsOnly</code>, <code>doesNotContain</code>, <code>isSorted</code>, <code>hasNoDuplicates</code>, <code>allSatisfy</code>, <code>anySatisfy</code>, <code>noneSatisfy</code>, <code>extracting</code>, <code>filteredOn</code>, <code>first</code>, <code>element(i)</code>), maps (<code>containsKey</code>, <code>containsEntry</code>, <code>extractingValue</code>), nullable values (<code>isNull</code>, <code>isNotNull</code> narrowing to the value), <code>Result</code> (<code>isOk</code>, <code>isErr&lt;E&gt;()</code> narrowing to the value or the error), blocks (<code>fails()</code>, <code>failsAs&lt;E&gt;()</code> for an <code>Err</code> holding an <code>E</code>, <code>failsWith(text)</code>, <code>completesWithin(d)</code>), time (<code>isBefore</code>, <code>isAfter</code>, <code>isCloseTo(t, within = 1s)</code>, which durations have too), files and paths (<code>exists</code>, <code>isFile</code>, <code>hasContent</code>, on the path's text, imported by name, as in <code>import dovy.fs.{exists, hasContent}</code>), tensors (<code>hasShape</code>, <code>isCloseTo</code>), and JSON (<code>isEqualToJson(text, ignoring = ["lines[*].id"], anyOrder = true)</code>, with <code>import dovy.format.json.{isEqualToJson}</code>).</p>
 <p>The checks of files, tensors and JSON are extensions of their packages, imported by name like any other.</p>
 </details></li>
 <li><strong>Recursive comparison:</strong> <code>usingRecursiveComparison()</code> compares two objects field by field, walking into every nested object, value, list, set, map and optional field, as AssertJ's does:</li>
@@ -298,8 +298,8 @@ softly {
 </details>
 <h2 id="194-fallible-tests">19.4 Fallible tests</h2>
 <p>A test body may use <code>?</code>. An <code>Err</code> that reaches the end fails the test and prints the error with its cause chain.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import config
-import config.{Sources}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.config
+import dovy.config.{Sources}
 
 value ServerConfig(pub port: Int = 0)
 
@@ -629,7 +629,7 @@ bench "map lookups" {
 </ul>
 </details>
 <h3 id="performance-assertions-in-tests">Performance assertions in tests</h3>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import perf.{measure, measureFibers, assertNoAllocation, memoryDelta}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.observe.perf.{measure, measureFibers, assertNoAllocation, memoryDelta}
 
 test "parsing stays fast and lean" {
     let text = embed("testdata/order.json")
@@ -684,7 +684,7 @@ test "parsing time goes to the lexer, not to allocation" {
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> in progress, roadmap step 7.3, item 11.</p>
 <p>Done, in both compilers: <code>bench</code> blocks, compiled like tests and left out by <code>dovy test</code>; <code>dovy bench [filter] [--dev] [--no-run]</code>, which finds them in source files, <code>*_test.dovy</code> files and every file under <code>tests/</code> and <code>benches/</code>, builds them in release mode, runs them one after the other and prints a table per benchmark with a row per <code>measure</code> (runs, median, mean and spread, p99, allocations and bytes per run).</p>
-<p><code>measure</code>, <code>consume</code>, <code>assertNoAllocation</code>, <code>assertMaxAllocations</code>, <code>memoryDelta</code> and <code>costOf</code> are the <code>perf</code> package's (<code>import perf.{measure, ...}</code>), read from the runtime's counters with the cost of reading them taken off, so counts are exact in every build.</p>
+<p><code>measure</code>, <code>consume</code>, <code>assertNoAllocation</code>, <code>assertMaxAllocations</code>, <code>memoryDelta</code> and <code>costOf</code> are the <code>perf</code> package's (<code>import dovy.observe.perf.{measure, ...}</code>), read from the runtime's counters with the cost of reading them taken off, so counts are exact in every build.</p>
 <p><code>measure(label, runs, warmup)</code> gives a <code>Measurement</code> with <code>median</code>, <code>mean</code>, <code>spread</code>, <code>min</code>, <code>max</code>, <code>p90</code>, <code>p99</code>, <code>percentile(p)</code>, <code>allocationsPerRun</code>, <code>allocatedBytesPerRun</code>, <code>lockWaits</code>, <code>lockWaitTime</code>, <code>cycleTime</code> and <code>summary()</code>.</p>
 <ul>
 <li><code>measureFor(time)</code> runs for a time, in batches, with <code>perSecond</code> for the throughput;</li>

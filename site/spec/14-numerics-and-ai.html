@@ -317,9 +317,9 @@ loss.backward()</code></pre></div>
 </details>
 <h2 id="147-native-tensors">14.7 Native tensors</h2>
 <p>A <code>Tensor&lt;T&gt;</code> is an array with any number of dimensions. It behaves like a value, and shares its memory until one copy changes.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, randn}
-import gpu.{Device}
-import gpu.tensor.{to}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.tensor.{Tensor, randn}
+import dovy.ai.gpu.{Device}
+import dovy.ai.gpu.tensor.{to}
 
 fun main(): Result&lt;Unit&gt; {
     let dev = Device.best()?

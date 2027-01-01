@@ -45,8 +45,8 @@ Every remote call returns `Result<T, RemoteError>`, and the error says what happ
 `cluster.join(ClusterConfig(...))` starts a node and joins the others through seed addresses. Membership is kept by gossip: each node probes a few others every `probeInterval`, a node that does not answer is suspected, then declared lost after `suspectTimeout` on every side, and a node that comes back is a new node. Labels let a node say what it is for (`"worker"`, `"gpu"`), and `nodes(label = ...)` finds them.
 
 ```kotlin dovy
-import cluster
-import cluster.{Cluster, ClusterConfig, Endpoint, RemoteErrorKind, MemberState, Node}
+import dovy.cluster
+import dovy.cluster.{Cluster, ClusterConfig, Endpoint, RemoteErrorKind, MemberState, Node}
 
 // Waits up to ten seconds for `ready`, polling.
 fun waitFor(ready: () -> Bool): Bool {
@@ -147,9 +147,9 @@ Typed endpoints (`Endpoint<Order, Quote>`, served with `cluster.serve` and calle
 `on.run(node) { }` runs a block on another node and gives its value back as a `Result`. What the block captures is copied there, and the block reads that node's own state, such as its disk. A failure in the block comes back as `Failed`; a lost node as `NodeLost`. The task stops when its caller stops waiting, and once the node that started it is lost.
 
 ```kotlin dovy
-import cluster
-import cluster.{MemberState, RemoteErrorKind, Simulation}
-import fs
+import dovy.cluster
+import dovy.cluster.{MemberState, RemoteErrorKind, Simulation}
+import dovy.fs
 
 value Shard(pub name: String, pub values: List<Int>)
 
@@ -262,8 +262,8 @@ true
 `on.spawn(node) { }` starts long-lived remote work owned by the current `TaskScope`: closing the scope cancels it where it runs. `on.parMap(items, placement) { }` runs a block per item on the nodes a placement picks and gives the values in order, and `on.race(nodes) { }` runs the block on every node and keeps the first answer, cancelling the others:
 
 ```kotlin dovy
-import cluster
-import cluster.{Cluster, Node, RemoteErrorKind, Simulation}
+import dovy.cluster
+import dovy.cluster.{Cluster, Node, RemoteErrorKind, Simulation}
 
 fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
 
@@ -364,8 +364,8 @@ A `ContextKey` made with `cluster.travelling`, or any key whose type is transfer
 A `shared class` in a file that imports `cluster` can be published on one node and found from the others by name. Its methods are called through a `Remote<T>` as if it were local, each call returning a `Result` of what the method returns. The object stays where it was published, and its lock works as on one machine: every node sees the same orders.
 
 ```kotlin dovy
-import cluster
-import cluster.{Remote, RemoteErrorKind}
+import dovy.cluster
+import dovy.cluster.{Remote, RemoteErrorKind}
 
 value Order(pub item: String, pub quantity: Int)
 
@@ -471,8 +471,8 @@ Remote calls follow the same lock rules as local ones: a `shared class` method h
 When there are many objects, one per account, per user or per order book, put each on the node that owns its key. `cluster.sharded<K, T>(on, name) { key -> make }` gives a `Sharded<K, T>` whose `at(key)` returns the `Remote<T>` for that key, creating the object on its owner node on first use. Every node agrees on the owner, and many fibers asking at once still make one object.
 
 ```kotlin dovy
-import cluster
-import cluster.{Cluster, Sharded, Simulation}
+import dovy.cluster
+import dovy.cluster.{Cluster, Sharded, Simulation}
 
 shared class Account(pub id: String) {
     var balance = 0
@@ -540,8 +540,8 @@ When membership changes, `consensus.sharded` moves objects whose owner changed: 
 `cluster.channel<T>(owner, name, capacity)` makes a channel owned by one node; `cluster.openChannel<T>(other, name)` opens an end on another. Sending works like a local channel with credit-based backpressure: a producer on another node waits while the owner's buffer is full, items from one producer arrive in order, closing works the same, and `select` mixes remote ends and local channels.
 
 ```kotlin dovy
-import cluster
-import cluster.{ChannelClose, RemoteErrorKind, Simulation}
+import dovy.cluster
+import dovy.cluster.{ChannelClose, RemoteErrorKind, Simulation}
 
 value Order(pub id: Int, pub item: String)
 
@@ -679,10 +679,10 @@ This is the producer-consumer pattern of [Producers and consumers](21-producer-c
 State that must survive the loss of a node is kept by a replicated object. `consensus.replicated<S, C>(on, name, initial, replicas = 3) { state, command -> newState }` keeps a value of type `S` on several nodes and changes it only through commands of type `C`, which Raft puts in the same order on every replica. `apply(command)` returns once a majority has it; `read { }` sees every command applied before it, from any node. Logs are compacted every `compactEvery` commands. When the leader's node leaves, the others elect a new leader and go on with the same state.
 
 ```kotlin dovy
-import cluster
-import cluster.{ClusterConfig, Cluster}
-import cluster.consensus
-import cluster.consensus.{Replicated}
+import dovy.cluster
+import dovy.cluster.{ClusterConfig, Cluster}
+import dovy.cluster.consensus
+import dovy.cluster.consensus.{Replicated}
 
 enum Command { Credit(account: String, amount: Int), Close(account: String) }
 
@@ -813,7 +813,7 @@ A stage function that may park must be `@Idempotent`, since a partition whose no
 A `Mesh` is a set of devices on several nodes. A tensor is split over it along an axis with `t.shard(mesh, axis)`, or copied to every device with `mesh.replicate(t)`; operations then run where the shards are, and `gather()` brings the whole tensor back. `f32` and `f64` tensors both work.
 
 ```kotlin dovy preview
-import cluster.{shard}
+import dovy.cluster.{shard}
 
 let mesh = a.mesh(nodes, perNode = 2)                 // two devices on each node
 let x = mesh.replicate(input)?                        // the same input on every device
@@ -856,10 +856,10 @@ When two operands are split differently, the operation moves data between the no
 `cluster.simulate(nodes = 5, faults = Faults(...))` runs a whole cluster inside one process over a simulated network. It loses (`drop`), delays (`delay`, `jitter`) and reorders messages, cuts the network (`isolate(i)`, `heal()`), crashes and restarts nodes (each with a disk of its own that keeps only what was synced), and skews their clocks (`drift`). `sim.run(i) { }` runs a block on node `i`, with its disk.
 
 ```kotlin dovy
-import cluster
-import cluster.{Cluster, ClusterConfig, Faults, MemberState, Node, RemoteErrorKind, Simulation}
-import fs
-import fs.{File}
+import dovy.cluster
+import dovy.cluster.{Cluster, ClusterConfig, Faults, MemberState, Node, RemoteErrorKind, Simulation}
+import dovy.fs
+import dovy.fs.{File}
 
 // Waits up to twenty seconds for `ready`, polling.
 fun waitFor(ready: () -> Bool): Bool {
@@ -974,8 +974,8 @@ true
 Inside `deterministic(seed) { }`, the whole simulated cluster runs on one carrier with a virtual clock: seconds of cluster time pass in milliseconds, and the same seed replays the same run to the nanosecond. A failure found once with a seed can be replayed and debugged; `dovy test --race` runs each test under many seeds.
 
 ```kotlin dovy
-import cluster
-import cluster.{Cluster, ClusterConfig, Faults, MemberState, Node}
+import dovy.cluster
+import dovy.cluster.{Cluster, ClusterConfig, Faults, MemberState, Node}
 
 fun waitFor(ready: () -> Bool): Bool {
     var tries = 0

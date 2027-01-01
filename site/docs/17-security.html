@@ -184,8 +184,8 @@ refused: index out of range</div></div>
 <p>A failure is not a crash of the whole server: a request handler that fails answers 500 and the server goes on serving. What it never does is continue with a corrupted value.</p>
 <h2 id="storing-passwords">Storing passwords</h2>
 <p>Never store a password, and never store a plain hash of one: a fast hash is brute-forced in hours. Store a slow, salted derivation, and compare in constant time.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import crypto
-import crypto.{CryptoError}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.crypto
+import dovy.crypto.{CryptoError}
 
 // What is stored for a user: never the password itself.
 value Credential(pub user: String, @Hidden pub salt: Bytes, @Hidden pub hash: Bytes)
@@ -226,9 +226,9 @@ same password, same hash: false</div></div>
 </ul>
 <h2 id="who-may-call-what">Who may call what</h2>
 <p>The <code>security</code> package says who is calling, and the rules written on your routes say what they may do. <code>Security([...]).protect(api)</code> puts it in front of the routes; each <code>Authenticator</code> reads the caller from a request.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Request, Headers}
-import web
-import security.{Security, Principal, Authenticator, Authentication, Auth, Public, Allow}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.http.{Request, Headers}
+import dovy.web
+import dovy.security.{Security, Principal, Authenticator, Authentication, Auth, Public, Allow}
 
 value Order(pub id: Int, pub customerId: String, pub total: Int)
 
@@ -298,10 +298,10 @@ POST /orders/7/refund by sam: 200</div></div>
 </details>
 <h3 id="rows-that-belong-to-someone">Rows that belong to someone</h3>
 <p><code>@Owned</code> on a table's type makes its repository work on the rows of the caller only. Other people's rows are not found, not counted, not changed and not deleted, whichever method you call.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import security
-import security.{Owned, Principal, actingAs, asSystem}
-import sql
-import sql.{Migration}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.security
+import dovy.security.{Owned, Principal, actingAs, asSystem}
+import dovy.sql
+import dovy.sql.{Migration}
 
 @Table("orders")
 @Owned(by = "customer")
@@ -342,11 +342,11 @@ you may not do this
 </details>
 <h3 id="bearer-tokens">Bearer tokens</h3>
 <p>An API whose callers sign in elsewhere takes their JSON Web Tokens. A <code>JwtVerifier</code> says whose tokens it accepts, for which API and signed how; <code>bearer</code> makes it a way in.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import crypto
-import http.{Request, Response, Headers}
-import json.{JsonValue, JsonMember}
-import security.{Security, Principal, Routes, Rule, JwtVerifier, JwtAlgorithm, JwtSigner, JwtRefused, KeySource, bearer}
-import time.{Instant}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.crypto
+import dovy.http.{Request, Response, Headers}
+import dovy.format.json.{JsonValue, JsonMember}
+import dovy.security.{Security, Principal, Routes, Rule, JwtVerifier, JwtAlgorithm, JwtSigner, JwtRefused, KeySource, bearer}
+import dovy.time.{Instant}
 
 fun main(): Result&lt;Unit, JwtRefused&gt; {
     // In production: `KeySource.discover("https://login.example.com")` and
@@ -396,8 +396,8 @@ fun main(): Result&lt;Unit, JwtRefused&gt; {
 <p><strong>Tokens that are not JWTs</strong> are asked about at the issuer: <code>introspected(Introspection("https://login.example.com/introspect", clientId, secret, audience = "orders-api"))</code> in place of <code>bearer(...)</code>. An answer serves for 30 seconds, so a token revoked there stops working within that time.</p>
 <h3 id="sessions">Sessions</h3>
 <p>A site whose visitors use a browser signs them in once and remembers them with a cookie. <code>signIn</code> begins a session when you have checked who it is, and <code>signOut</code> ends it.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Request, Response, Headers}
-import security.{Security, Principal, Routes, Rule, Sessions, memorySessions}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.http.{Request, Response, Headers}
+import dovy.security.{Security, Principal, Routes, Rule, Sessions, memorySessions}
 
 fun main() {
     let sessions = Sessions(memorySessions(), idle = 20min, absolute = 8h)
@@ -452,9 +452,9 @@ Ok(hello ana)
 <p>Behind a proxy, have it pass on the <code>Host</code> that the browser sent, or name your address in <code>CrossSite(trusted = ["https://shop.example.com"])</code>.</p>
 <h3 id="api-keys-and-one-time-codes">API keys and one-time codes</h3>
 <p>A program that calls yours has an API key, and a person can confirm a password with the code of an authenticator app.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Request, Response, Headers}
-import security.{Security, Principal, Routes, Rule, ApiKeys}
-import security.{Totp, SecondFactor, RecoveryCodes, memorySessions}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.http.{Request, Response, Headers}
+import dovy.security.{Security, Principal, Routes, Rule, ApiKeys}
+import dovy.security.{Totp, SecondFactor, RecoveryCodes, memorySessions}
 
 fun main() {
     // A key for another program. Store `made.record`; `made.key` is shown once.
@@ -502,7 +502,7 @@ Wrong
 </details>
 <h3 id="signing-in-with-a-password">Signing in with a password</h3>
 <p><code>Passwords</code> hashes a password for your table of accounts. <code>PasswordSignIn</code> checks one: it takes as long for an account that does not exist, and stops looking after ten wrong passwords for a name.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import security.{Principal, Account, Passwords, PasswordSignIn, SignIn, memorySessions}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.security.{Principal, Account, Passwords, PasswordSignIn, SignIn, memorySessions}
 
 fun main() {
     let passwords = Passwords()
@@ -551,8 +551,8 @@ Routes()
 </ul>
 <h3 id="signing-in-with-an-ldap-directory-or-active-directory">Signing in with an LDAP directory or Active Directory</h3>
 <p>The <code>security_ldap</code> package (<code>src/packages/security-ldap</code>) checks a name and a password against the company's directory:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import security.{memorySessions}
-import security_ldap.{LdapAnswer, LdapGroups, LdapReader, LdapServer, LdapSignIn}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.security.{memorySessions}
+import dovy.security.ldap.{LdapAnswer, LdapGroups, LdapReader, LdapServer, LdapSignIn}
 
 let directory = LdapSignIn(
     LdapServer("ldap.example.org"),
@@ -579,8 +579,8 @@ match directory.check(form.login, form.password) {
 </ul>
 <h3 id="signing-in-with-saml">Signing in with SAML</h3>
 <p>The <code>security_saml</code> package (<code>src/packages/security-saml</code>) signs people in at a SAML 2.0 identity provider. Give the provider the text of <code>company.metadata()</code>, and the program the provider's:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import security.{CrossSite, Defences, Principal, Routes, Rule, Security, memorySessions}
-import security_saml.{SamlLogin, SamlProvider}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.security.{CrossSite, Defences, Principal, Routes, Rule, Security, memorySessions}
+import dovy.security.saml.{SamlLogin, SamlProvider}
 
 let company = SamlLogin(
     SamlProvider.fromMetadata(fs.readText("config/idp.xml")?)?,
@@ -606,8 +606,8 @@ Security([sessions.authenticator()], defences = Defences(CrossSite(trusted = [co
 </ul>
 <h3 id="signing-in-with-kerberos">Signing in with Kerberos</h3>
 <p>The <code>security_kerberos</code> package (<code>src/packages/security-kerberos</code>) lets in the people whose computer already holds a ticket of the company's realm or Active Directory domain, with no page to fill in:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import security.{Security, memorySessions}
-import security_kerberos.{KerberosSignIn}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.security.{Security, memorySessions}
+import dovy.security.kerberos.{KerberosSignIn}
 
 let company = KerberosSignIn(
     "HTTP/intranet.example.org@EXAMPLE.ORG",
@@ -683,7 +683,7 @@ issuer = "https://accounts.google.com"
 client-id = "shop"
 secret = "${env:GOOGLE_SECRET}"
 redirect = "https://shop.example.com/callback"</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import security.settings
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import dovy.security.settings
 
 let secured = settings.load()?
 Server(port = 8080).serve(secured.security.protect(OrderApi()))
@@ -700,8 +700,8 @@ GET /orders/health/live: OrderApi.live: @Public</code></pre></div>
 <p>In a cluster, a remote task runs as the caller who sent it once every node has the same key: <code>security.carryPrincipal(key)</code>, or <code>nodes.key</code> in the settings. The key is 32 random bytes or more, such as <code>openssl rand -hex 32</code> prints for the settings. The caller goes signed, and holds for an hour. Without the key, a remote task is nobody's.</p>
 <h3 id="testing-the-rules">Testing the rules</h3>
 <p><code>asUser</code> runs code as someone, without signing in. <code>everyRoute</code> asks for every route as nobody, and as someone with no role, and fails when one lets them in. With <code>open</code>, it also fails when a route became public that you did not list.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Response}
-import security.{Security, Routes, Rule, Auth, asUser, everyRoute, memorySessions, Sessions}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.http.{Response}
+import dovy.security.{Security, Routes, Rule, Auth, asUser, everyRoute, memorySessions, Sessions}
 
 @Auth(role = "support")
 fun refund(order: Int): Result&lt;String, any Error&gt; = Ok("refunded $order")
@@ -724,7 +724,7 @@ GET /orders: signed in
 POST /refunds: signed in, role support</div></div>
 <h2 id="encrypting-data">Encrypting data</h2>
 <p><code>AeadKey</code> is authenticated encryption: <code>seal</code> encrypts and adds a tag, <code>openSealed</code> checks the tag before giving anything back, so a changed ciphertext fails instead of decrypting to garbage. Each <code>seal</code> picks a fresh random nonce, which is stored with the ciphertext. <strong>Associated data</strong> is authenticated but not encrypted: bind each ciphertext to where it belongs (a row id, a user id), so it cannot be copied elsewhere.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import crypto.{Aead, AeadKey, CryptoError}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.crypto.{Aead, AeadKey, CryptoError}
 
 value Patient(id: Int, name: String, diagnosis: String)
 
@@ -760,8 +760,8 @@ AeadKey(algorithm=Aes256Gcm)</div></div>
 </details>
 <h2 id="tokens-and-signatures">Tokens and signatures</h2>
 <p>An HMAC proves a message came from someone who holds the key: it is how a server signs session tokens and cookies that only it reads. A signature proves it to anyone with the public key, without letting them sign: it is for tokens read by other services, releases and documents.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import crypto
-import crypto.{CryptoError, SigningKey}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.crypto
+import dovy.crypto.{CryptoError, SigningKey}
 
 // A session token: the payload, then an HMAC of it. Only the server knows
 // the key, so a client cannot forge or change a token.
@@ -821,8 +821,8 @@ false
 <p>Put an expiry inside what is signed, check the MAC before using anything in the token, and reject a token with the wrong number of parts before parsing it.</p>
 <h2 id="key-agreement-classical-and-post-quantum">Key agreement, classical and post-quantum</h2>
 <p>Two parties that share no secret agree on one with a key exchange. <code>X25519Key</code> and <code>P256Key</code> do it with elliptic curves; <code>MlKemKey</code> (ML-KEM-768 and ML-KEM-1024, FIPS 203) resists quantum computers. Combining both, as TLS now does, is safe as long as either holds:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import crypto
-import crypto.{Aead, AeadKey, CryptoError, MlKem, MlKemKey, X25519Key}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.crypto
+import dovy.crypto.{Aead, AeadKey, CryptoError, MlKem, MlKemKey, X25519Key}
 
 // Hybrid key agreement, as TLS does it today: a classical X25519 secret and
 // a post-quantum ML-KEM secret, mixed with HKDF into one AEAD key. An
@@ -874,10 +874,10 @@ sent 1120 bytes of key material</div></div>
 <p>Errors are values: a malformed key, a ciphertext that does not authenticate or an invalid public key give a <code>CryptoError</code> with a <code>kind</code> and a message, never a crash or a silent wrong answer.</p>
 <h2 id="validating-input">Validating input</h2>
 <p>Every value that comes from outside (a request body, a CSV upload, a configuration file) is checked against annotations on its type when it is decoded, so a handler never sees an invalid value. A constructor and an assignment check them too and fail like <code>require</code>; <code>SignUp.checked(...)</code> gives a <code>Result</code> instead. Violations name the field, nested fields and list elements included.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import csv
-import json
-import validation
-import xml
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.format.csv
+import dovy.format.json
+import dovy.validation
+import dovy.format.xml
 
 value Address(@NotBlank pub city: String, @Pattern("[0-9]{5}") pub zip: String)
 
@@ -946,9 +946,9 @@ a.balance = -5        // accepted: `init` already ran</code></pre></div>
 </details>
 <h2 id="secrets-and-configuration">Secrets and configuration</h2>
 <p>Secrets come from the environment, a <code>.env</code> file or a secret store, never from the source. <code>config.load&lt;T&gt;</code> reads a typed configuration from files, profiles, environment variables and command-line arguments, validates it, and <code>config.explain</code> says where each setting came from, with <code>@Hidden</code> values shown as <code>****</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import config
-import config.{Sources}
-import fs
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.config
+import dovy.config.{Sources}
+import dovy.fs
 
 value PoolConfig(@Range(1..500) pub maxSize: Int = 20, pub idle: String = "5min")
 
@@ -1001,7 +1001,7 @@ Err(database_url: missing, and no source sets it)</div></div>
 </ul>
 <h2 id="tls">TLS</h2>
 <p><code>net.tls</code> gives TLS 1.3 and 1.2 for clients and servers, used by HTTPS, HTTP/2, QUIC, HTTP/3, WebSockets and the database drivers. A client checks the server's certificate chain against the system's roots or a <code>TrustStore</code> you give, and its host name; with OCSP stapling and certificate transparency. The key exchange prefers the post-quantum hybrid. DNS can be resolved over DNSSEC or encrypted transports.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import net.tls.{TlsStream, TlsConfig, TlsServerConfig, TrustStore}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.net.tls.{TlsStream, TlsConfig, TlsServerConfig, TrustStore}
 
 // A client: verification is on by default.
 let conn = TlsStream.over(tcp, "api.example.com", TlsConfig(alpn = ["h2", "http/1.1"]))?
@@ -1032,7 +1032,7 @@ let server = TlsServerConfig(chain, key, alpn = ["h2", "http/1.1"])</code></pre>
 <li>Signed release builds with their bill of materials; the lock file committed.</li>
 <li>A server listens on <code>127.0.0.1</code> unless it is meant to be reached from other machines: <code>Server</code> with no <code>host</code> listens on every interface (<a href="10-web-services.html">web services</a>).</li>
 <li>No <code>pub var</code> on a field that a check in <code>init</code> protects.</li>
-<li><code>import security</code> and a <code>Security([...]).protect(...)</code> in front of every controller, so that a route with no rule does not compile.</li>
+<li><code>import dovy.security</code> and a <code>Security([...]).protect(...)</code> in front of every controller, so that a route with no rule does not compile.</li>
 </ol>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>

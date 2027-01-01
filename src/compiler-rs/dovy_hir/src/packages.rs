@@ -236,6 +236,16 @@ impl Packages {
         self.find(&name).filter(|p| *p != self.prelude)
     }
 
+    /// Whether `first` names a module of the standard library from `file`:
+    /// not a package or a dependency of the project that hides it.
+    pub fn standard(&self, file: usize, first: &str) -> bool {
+        let std = format!("std.{first}");
+        match self.file_scope.get(file).and_then(|s| self.scopes.get(*s)) {
+            Some(scope) => scope.deps.iter().find(|(k, _)| k == first).is_some_and(|(_, v)| *v == std),
+            None => self.names.iter().any(|n| *n == std || n.starts_with(&format!("{std}."))),
+        }
+    }
+
     /// The project a package belongs to.
     fn scope_of(&self, pkg: usize) -> Option<usize> {
         self.files_of[pkg].first().and_then(|f| self.file_scope.get(*f).copied())
@@ -491,7 +501,10 @@ fn read_import(cx: &mut Cx, file: usize, decl: &SyntaxNode, files: &[Parse]) {
     }
     let Some(path) = child(decl, PATH) else { return };
     let segs: Vec<SyntaxNode> = path.children().filter(|n| n.kind() == NAME_REF).collect();
-    let text: Vec<String> = segs.iter().map(|s| s.text().to_string()).collect();
+    let written: Vec<String> = segs.iter().map(|s| s.text().to_string()).collect();
+    // `import dovy.format.json`: the name under Dovy's root (12.2). A
+    // package is qualified by its own name: `dovyflow` for `dovy.flow`.
+    let Some(text) = under_root(cx, file, &written, path.text_range()) else { return };
     let alias = child(decl, IMPORT_ALIAS).and_then(|a| child(&a, NAME)).map(|n| n.text().to_string());
     let names = child(decl, IMPORT_NAMES);
     let star = decl.children_with_tokens().any(|t| t.kind() == STAR);
@@ -724,6 +737,121 @@ fn is_identifier(s: &str) -> bool {
     c.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && c.all(|c| c.is_ascii_alphanumeric() || c == '_')
         && dovy_syntax::SyntaxKind::from_keyword(s).is_none()
+}
+
+/// The names of Dovy's products under the root `dovy` (12.2), and the one
+/// package of the standard library whose name there is not its own:
+/// `dovy.cache` is Dovy-Cache, so the caching library is `dovy.caching`.
+const ROOT_NAMES: &[(&str, &str)] = &[
+    ("caching", "cache"),
+    ("db", "dovydb"),
+    ("cache", "dovycache"),
+    ("flow", "dovyflow"),
+    ("broker", "dovystream"),
+    ("three", "dovy3d"),
+];
+
+/// An import line without Dovy's root, for the checks that read a file's
+/// text: `import sql.{Crud}` for `import dovy.sql.{Crud}`.
+pub fn plain_import(line: &str) -> std::borrow::Cow<'_, str> {
+    match line.strip_prefix("import dovy.") {
+        Some(rest) => format!("import {rest}").into(),
+        None => line.into(),
+    }
+}
+
+/// The first part of a path written after `dovy.`, as the package is named.
+pub fn root_name(first: &str) -> &str {
+    ROOT_NAMES.iter().find(|(k, _)| *k == first).map_or(first, |(_, v)| *v)
+}
+
+/// The packages Dovy publishes beside the standard library, by their own
+/// names: only these, and the standard library, have a name under `dovy`.
+const PUBLISHED: &[&str] = &[
+    "postgres",
+    "sqlite",
+    "mysql",
+    "mongo",
+    "migrate",
+    "validators",
+    "kafka",
+    "outbox",
+    "flags",
+    "timeseries",
+    "kv",
+    "onnxruntime",
+    "xgboost",
+    "graph",
+    "geo",
+    "mcp",
+    "batch",
+    "lightgbm",
+    "jobs",
+    "vector",
+    "gateway",
+    "hypermedia",
+    "keystore",
+    "ui",
+    "dovydb",
+    "dovycache",
+    "dovyflow",
+    "dovystream",
+    "dovy3d",
+];
+
+/// The names whose parts are packages of their own: `dovy.db.sql` is
+/// `dovydb_sql`, `dovy.ui.shell` is `uishell`, `dovy.security.ldap` is
+/// `security_ldap`.
+const WITH_PARTS: &[&str] = &["dovydb", "dovycache", "dovyflow", "dovy3d", "ui", "security", "keystore"];
+
+/// `path` without Dovy's root: `dovy.format.json` is `format.json`,
+/// `dovy.postgres` is `postgres`, `dovy.db.sql` is the package `dovydb_sql`
+/// and `dovy.ui.shell` is `uishell`. Only the standard library and the
+/// packages Dovy publishes have a name there: another is reported, and
+/// `None` returned. A project's own package named `dovy` comes first, and
+/// the path is then left as written.
+fn under_root(cx: &mut Cx, file: usize, path: &[String], range: TextRange) -> Option<Vec<String>> {
+    if path.len() < 2 || path[0] != "dovy" || cx.pkgs.find_from(file, "dovy").is_some() {
+        return Some(path.to_vec());
+    }
+    let base = root_name(&path[1]);
+    if path[1] == "cache" && cx.pkgs.find_from(file, base).is_none() {
+        cx.error(
+            file,
+            range,
+            "`dovy.cache` is Dovy-Cache, which this project does not depend on".to_string(),
+            Some(
+                "the caching library, `cache`, is `import dovy.caching`; Dovy-Cache is added with `dovy add dovycache`"
+                    .into(),
+            ),
+        );
+        return None;
+    }
+    if !PUBLISHED.contains(&base) && !cx.pkgs.standard(file, base) {
+        cx.error(
+            file,
+            range,
+            format!("`dovy.{}` is not a package that Dovy publishes", path[1]),
+            Some(format!(
+                "only the standard library and Dovy's own packages are under `dovy` (chapter 17.2); import another package by its name: `import {}`",
+                path[1..].join(".")
+            )),
+        );
+        return None;
+    }
+    if let Some(second) = path.get(2).filter(|_| WITH_PARTS.contains(&base)) {
+        let lua = (base == "dovycache" && second == "lua").then(|| "dovylua".to_string());
+        for joined in lua.into_iter().chain([format!("{base}_{second}"), format!("{base}{second}")]) {
+            if cx.pkgs.find_from(file, &joined).is_some() {
+                let mut out = vec![joined];
+                out.extend(path[3..].iter().cloned());
+                return Some(out);
+            }
+        }
+    }
+    let mut out = vec![base.to_string()];
+    out.extend(path[2..].iter().cloned());
+    Some(out)
 }
 
 /// The package a path names, reporting it when there is none.

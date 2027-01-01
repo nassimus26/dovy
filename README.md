@@ -122,8 +122,8 @@ The bet is that **automatic, verified migration** is what lets a new language re
 A complete web service: configuration, storage, an HTTP API, events, a scheduled job, logging and metrics, in one file. Words starting with `@` are annotations: the compiler reads them and generates the code they describe at build time, so nothing is looked up by reflection at run time.
 
 ```kotlin dovy
-import log
-import time.{Duration, Instant}
+import dovy.observe.log
+import dovy.time.{Duration, Instant}
 
 @Derive(Config)                                  // filled from config file, env vars and flags
 value AppConfig(port: Int = 8080, @Name("database_url") db: String, keepDone: Duration = 30d)
@@ -188,7 +188,7 @@ fun main(): Result<Unit> {
 - **The dependency graph**, the routes, the event handlers and the schedule are resolved by the compiler. Nothing is discovered at run time.
 - **Logs** are structured, with their fields kept as data; `@Timed` adds a latency histogram, served with the other metrics at `/metrics`.
 - **The OpenAPI document** is generated from the same declarations.
-- **REST with JSON is the default**; the same components can also be served as gRPC (from `import proto`) and GraphQL (schema derived from the types), see [24.5](spec/24-conveniences.md#what-a-service-speaks).
+- **REST with JSON is the default**; the same components can also be served as gRPC (from `import dovy.format.proto`) and GraphQL (schema derived from the types), see [24.5](spec/24-conveniences.md#what-a-service-speaks).
 
 The result is one executable that starts in milliseconds, or, with one line in `dovy.toml`, an executable plus libraries loaded only when first used.
 

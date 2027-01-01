@@ -423,9 +423,20 @@ pub(crate) fn imported(text: &str) -> Vec<&str> {
             if &rest[..end] == "py" && rest[end..].trim_start().starts_with('"') {
                 return Some("python");
             }
-            Some(rest[..end].trim_end_matches('.'))
+            Some(without_root(rest[..end].trim_end_matches('.')))
         })
         .collect()
+}
+
+/// An import path without Dovy's root (12.2): `format.json` for
+/// `dovy.format.json`, and the package's own name where the name under the
+/// root is another (`cache` for `dovy.caching`, `dovycache` for
+/// `dovy.cache`).
+pub(crate) fn without_root(path: &str) -> &str {
+    let Some(rest) = path.strip_prefix("dovy.") else { return path };
+    let first = rest.split('.').next().unwrap_or(rest);
+    let named = dovy_hir::root_name(first);
+    if named == first { rest } else { named }
 }
 
 /// Whether `text` writes a constraint of the prelude, or a rule of `init`,

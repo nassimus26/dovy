@@ -35,14 +35,15 @@ Declarations may appear in any order within a file and within a package. There a
 import orders.Order                       // one name
 import orders.{Order, Invoice, price}     // several
 import storage.postgres as pg             // the package, under another name
-import http.Server as HttpServer          // one name, renamed
-import math.*                             // everything public
+import dovy.http.Server as HttpServer          // one name, renamed
+import dovy.math.*                             // everything public
 pub import orders.Order                   // import and re-export
 ```
 
 - Imports go at the top of a file and apply to that file only.
-- A project's own packages are named by their path under `src/`; its root package, by the project's name (`[package] name`), so a sub-package can import it: `import mongo` in `mongo/src/docs/`. A dependency is named as in `dovy.toml`. A dependency may not have the same name as a top-level directory of the project.
+- A project's own packages are named by their path under `src/`; its root package, by the project's name (`[package] name`), so a sub-package can import it: `import dovy.mongo` in `mongo/src/docs/`. A dependency is named as in `dovy.toml`. A dependency may not have the same name as a top-level directory of the project.
 - An imported package name can qualify its members: `pg.connect(...)`.
+- What Dovy publishes is imported under the root `dovy`: `import dovy.fs`, `import dovy.format.json`, `import dovy.postgres`, `import dovy.db.sql`. The root is read by the compiler and is no package: [chapter 17.2](17-standard-library.md) lists the names. A project's own package named `dovy` comes first.
 - An unused import is a warning. The formatter sorts imports.
 - The standard prelude is imported everywhere: primitives, `String`, `List`, `Map`, `Set`, `Result`, `Error`, `print`, `require`, `fail` and the core traits. A name imported explicitly hides the prelude's name in that file, annotations included: after `import myorm.Repository`, `@Repository` is `myorm`'s. A package's own declaration hides the prelude's name in that package the same way, so a name the prelude gains later never breaks a program that already declares it (only the built-in names, the primitives, `print`, `require` and `fail`, cannot be declared).
 
@@ -150,7 +151,7 @@ internal = { git = "git@github.com:acme/internal.git", version = "1.2" }       #
 utils    = { path = "../utils" }
 ```
 
-- **The key is the import name.** `import http` in the code; `dovy add` uses the repository name unless told otherwise.
+- **The key is the import name.** `import dovy.http` in the code; `dovy add` uses the repository name unless told otherwise.
 - **Exactly one of** `version`, `tag`, `branch` or `rev` selects what to build. With none, the newest version tag is used and written into the manifest.
 - **Repository URLs.** `github.com/owner/repo` is short for `https://github.com/owner/repo`. Any Git host works with a full `https://` or SSH URL: GitLab, Bitbucket, GitHub Enterprise and self-hosted servers. Plain `http://` and `git://` are refused.
 - **A repository may hold several packages.** `dir` names the directory of the package's `dovy.toml`. The default is the repository root.
@@ -339,7 +340,7 @@ Members are built and checked several at once, one for each processor unless `--
 
 ```kotlin dovy
 @When(feature = "tracing")
-import metrics.trace
+import dovy.observe.metrics.trace
 
 @When(os = "linux")
 fun pollEvents(): List<Event> = epollWait()

@@ -7,9 +7,9 @@
 Dovy's AI stack is written in Dovy and compiled ahead of time: no Python runtime, no framework to install. Tensors, gradients and training loops are ordinary Dovy code.
 
 ```kotlin dovy
-import tensor.{Tensor, tensor, matrix}
-import ml.{Sequential, Linear, Tanh, Adam, mse}
-import math.diff.{grad, valueAndGrad}
+import dovy.ai.tensor.{Tensor, tensor, matrix}
+import dovy.ai.ml.{Sequential, Linear, Tanh, Adam, mse}
+import dovy.math.diff.{grad, valueAndGrad}
 
 // A line through noisy points: the loss of a slope and an intercept.
 @Differentiable

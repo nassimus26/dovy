@@ -1252,7 +1252,7 @@ internal fun hasColumn(t: Table, name: String): Bool {
 // Whether the file imports `sql`.
 fun importsSql(text: String): Bool {
     for raw in text.split("\n") {
-        let l = raw.trim()
+        let l = plainImport(raw.trim())
         if l == "import sql" or l.startsWith("import sql.") or l.startsWith("import sql ") {
             return true
         }
@@ -1646,7 +1646,7 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
     if class_.contains("security.__") {
         var imported = false
         for l in tree.text.split("\n") {
-            imported = imported or l.trim() == "import security"
+            imported = imported or plainImport(l.trim()) == "import security"
         }
         if not imported {
             return repoError("it reads `@Owned` rows, so write `import security` too, which says who the caller is")
@@ -2812,7 +2812,7 @@ fun deriveDocQuery(name: String, row: String, fields: List<DocField>, params: Li
 // Whether the file has the line `import pkg`, alone or with a comment.
 fun importsLine(text: String, pkg: String): Bool {
     for raw in text.split("\n") {
-        let l = raw.trim()
+        let l = plainImport(raw.trim())
         if l == "import $pkg" or l.startsWith("import $pkg //") {
             return true
         }

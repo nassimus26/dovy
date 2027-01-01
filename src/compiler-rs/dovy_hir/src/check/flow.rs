@@ -30,7 +30,7 @@ use super::contract::Pledge;
 use super::known::{Ask, Linear, compared, span, span_text};
 use super::opaque::{Arg, CALLED, Opaque, is_opaque};
 use super::prove::{BY_TYPE, Fact, Facts, Form, Ineq};
-use crate::conds::{MOST, Set, Subject};
+use crate::conds::{Cond, MOST, Set, Subject};
 use crate::contracts::sums::first_sum;
 use crate::contracts::{Asks, Clause, Named};
 use crate::facts_report::{self, Held, Listed};
@@ -815,8 +815,10 @@ fn keeps_flags(hir: &crate::Hir) -> bool {
 /// every body follow, those that name none of them too: a body kept from a
 /// check where this was the same was read as it would be now.
 pub(crate) fn follows(hir: &crate::Hir) -> Vec<String> {
-    // They are read by number.
-    let mut out: Vec<String> = hir.conds.iter().map(|c| format!("{} {}", c.name, c.text)).collect();
+    // They are read by number. What one says can change with its text the
+    // same: a field it names may be gone.
+    let of = |c: &Cond| format!("{} {} {:?} {} {}", c.name, c.text, c.subject, c.sums.len(), c.opaque.len());
+    let mut out: Vec<String> = hir.conds.iter().map(of).collect();
     let mut predicates: Vec<&str> = hir.predicates.iter().map(|f| hir.func(*f).name.as_str()).collect();
     predicates.sort_unstable();
     out.extend(predicates.into_iter().map(str::to_string));

@@ -351,7 +351,7 @@ internal fun scriptGenerated(tree: Tree): String {
     var out = scriptApiFunctions(tree) + scriptAdapters(tree)
     var imported = false
     for line in tree.text.split("\n") {
-        imported = imported or line.trim() == "import script"
+        imported = imported or plainImport(line.trim()) == "import script"
     }
     if out != "" and not imported {
         out = out + "import script\n"
