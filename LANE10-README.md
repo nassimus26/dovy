@@ -185,7 +185,7 @@ On the branch at `0c2cdb9f` (step 7 added):
 - Step 6: the 84 conformance programs with lists of lists; step 7: the 275 with values that hold lists. Each in development and release builds with `DOVY_CHECK_LEAKS=1`: same output as expected and no leak (three `script_*` programs need `dovy` on the path and differ the same way with the compiler before the change).
 - Full runs at `031a498a` (step 7 and its inventory line): development conformance 24 of 24 shards, the memory proof passes, release conformance 24 of 24 shards.
 - `mixed_builds_run_as_specified` at the same commit: 24 of 24 shards.
-- The join of `speed-joined` at `61e3eac7` (`f2f6e229`) came after those runs. It changes nothing in the lowering; with it only the build and this lane's own nine test programs were run (same output, no leak). `selfhost_lower` passes on it, 4 of 4. **No full conformance run on the joined head.**
+- On the joined head (`f2f6e229`, `speed-joined` at `61e3eac7`; the run was at `863a3fd9`): development conformance 24 of 24 shards, the memory proof passes, `selfhost_lower` 4 of 4, and this lane's nine test programs give the same output with no leak. **Release conformance and the mixed builds were running on it when this was written; their last full pass is the one above, before the join.** The join changes nothing in the lowering.
 
 A fault found and fixed on the way: with step 2 the compiler in Dovy refused `openapi_import` and `raft_large_entries` ("holds the lock ... may park"), because the in-place release named the drop function of a value that a `with` holds, which the marks leave out on purpose. Step 2 takes the in-place way only where a mark exists.
 
