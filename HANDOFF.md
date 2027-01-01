@@ -5684,11 +5684,9 @@ default). First run on `claude/ui-mac-busy`: 53117143565.
 
 Checks `claude/ui-complex-scripts` still needs, off the owner's Mac:
 
-- iOS: `ui/shell-ios/sim-check.sh`. The iOS shell now carries spinners and
-  animated values on while the program is busy, as the macOS one does; it has
-  only been through `dovy check`. The script fails unless the example's
-  spinner turned while a press kept the program busy. Remove this line, and
-  name iOS in 30.3 and in the renderer's row, once it passes.
+- iOS: nothing, `ui/shell-ios/sim-check.sh` passed on a Mac of GitHub's
+  (1 January, run 53117143565), with the tests of `ui/metal` (10) and
+  `ui/shell-macos` (7).
 - macOS: `ui/shell-macos/check.sh` whole, and the tests of `ui/metal` and
   `ui/shell-macos`: `addressOf` moved from the shell to `ui/metal` after the
   last run (the `gliding` part passed on Metal and on the CPU before it).
