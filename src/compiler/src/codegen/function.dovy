@@ -872,10 +872,24 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
 
     fun copy(dst: String, src: String, t: MTy) {
         let size = m.program.sizeOf(t)
-        if size > 0 {
+        if byWords(t) {
+            // Both read before either is written, as `memmove` would.
+            let first = ins("load ptr, ptr $src, align 8")
+            let next = ins("getelementptr inbounds i8, ptr $src, i64 8")
+            let second = ins("load i64, ptr $next, align 8")
+            emit("store ptr $first, ptr $dst, align 8")
+            let after = ins("getelementptr inbounds i8, ptr $dst, i64 8")
+            emit("store i64 $second, ptr $after, align 8")
+        } else if size > 0 {
             emit("call void @llvm.memmove.p0.p0.i64(ptr $dst, ptr $src, i64 $size, i1 false)")
         }
     }
+
+    // Whether a value is copied word by word. The two words of a `String`
+    // are mostly stored one by one just before: a load of both at once
+    // would wait until the two stores have left the store buffer, which was
+    // two thirds of the time of a map's lookup by a text.
+    fun byWords(t: MTy): Bool = t == MTy.Agg(STRING_LAYOUT) and m.program.ptrBytes == 8
 
     // `copy` of a result to where the caller asked for it. One of a few
     // words, such as a `String` or an enum that may hold one, is stored two
