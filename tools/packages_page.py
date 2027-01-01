@@ -27,6 +27,9 @@ GROUPS = [
         ("mysql", "MySQL and MariaDB", "Connects to MySQL and MariaDB.", DATA + "#connecting"),
         ("sqlite", "SQLite", "Keeps a whole SQL database in one file.", DATA + "#connecting"),
         ("mongo", "MongoDB", "Reads and writes MongoDB documents as Dovy values, with transactions.", None),
+        ("dovydb", "Dovy-DB", "Keeps a whole database inside your program, or serves it to PostgreSQL's clients.", "dovy-db/getting-started.html"),
+        ("dovydb_sql", "Dovy-DB: SQL", "Tables and SQL in Dovy-DB.", "dovy-db/getting-started.html"),
+        ("dovycache", "Dovy-Cache", "Keeps a cache inside your program, or serves it to Redis clients.", "dovy-cache/getting-started.html"),
     ]),
     ("More kinds of data in your SQL database", [
         ("kv", "Keys and values", "Keeps sessions, carts and saved answers, with an expiry date.", SERVICES + "#keys-and-values-in-your-database"),
@@ -44,6 +47,8 @@ GROUPS = [
         ("dovyflow", "Dovy-Flow", "Runs work later, with retries and schedules, even after a crash.", "dovy-flow/getting-started.html"),
         ("dovyflow_web", "Dovy-Flow web pages", "Watch, start and restart flows from a browser.", "dovy-flow/web.html"),
         ("jobs", "Background jobs", "Runs work later, with retries and schedules, even after a crash.", "dovy-flow/jobs.html"),
+        ("dovydb_flow", "Dovy-Flow on Dovy-DB", "Keeps jobs and flows in Dovy-DB.", "dovy-flow/getting-started.html"),
+        ("dovystream", "Dovy-Broker", "Runs a message broker for Kafka's clients, inside your program.", "dovy-broker/getting-started.html"),
         ("kafka", "Kafka", "Sends and receives Kafka messages.", None),
     ]),
     ("Machine learning", [

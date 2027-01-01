@@ -8,7 +8,7 @@ From the package registry (`dovy3dui` follows when its own dependencies are publ
 
 ```toml
 [dependencies]
-dovy3d = "0.1"
+dovy3d = "0.5"
 ```
 
 `dovy add dovy3d` writes that line and locks the version.
