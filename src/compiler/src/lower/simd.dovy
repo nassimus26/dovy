@@ -595,6 +595,21 @@ extend FnLower {
         return compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok, ok2, s))
     }
 
+    // The same for a list whose count was read before the loop (14.5), in
+    // two comparisons: a count is never negative, so `len - n` cannot
+    // overflow, and where the list has fewer than `n` elements it is below
+    // every `start` that passed the first. The count does not change in
+    // the loop, so nothing about it is asked again each turn.
+    fun lanesWithin(len: Operand, start: Operand, n: Int): Operand {
+        let s = l.noSite()
+        let signed = Num.Int(64, true)
+        let byte = Num.Int(8, false)
+        let ok0 = compute(MTy.I8, Rvalue.Bin(BinOp.Ge, signed, start, intOp(0, MTy.I64), s))
+        let room = compute(MTy.I64, Rvalue.Bin(BinOp.SubWrap, signed, len, intOp(n, MTy.I64), s))
+        let ok1 = compute(MTy.I8, Rvalue.Bin(BinOp.Le, signed, start, room, s))
+        return compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok0, ok1, s))
+    }
+
     // `list.store(start, v)` and `list.storePartial(start, v)`, as
     // `load`: one check of the whole range, the list made unique once,
     // and one vector store when every lane is inside; lane by lane,
@@ -718,24 +733,10 @@ extend FnLower {
             return
         }
         if not isProved(e) {
-            trapUnless(lanesInside(count, start, lanes.n))
+            trapUnless(lanesWithin(count, start, lanes.n))
         }
         let first = self.elemPlace(block, start, lanes.elem) ?? return
         wholeVector(first, t, v)
-    }
-
-    // Whether elements `start..start + n` are all inside a list of `len`
-    // elements, as `lanesInside`, in two comparisons: a count is never
-    // negative, so `len - n` cannot overflow, and below zero it is below
-    // every `start` that passed the first.
-    fun lanesWithin(len: Operand, start: Operand, n: Int): Operand {
-        let s = l.noSite()
-        let signed = Num.Int(64, true)
-        let byte = Num.Int(8, false)
-        let ok0 = compute(MTy.I8, Rvalue.Bin(BinOp.Ge, signed, start, intOp(0, MTy.I64), s))
-        let room = compute(MTy.I64, Rvalue.Bin(BinOp.SubWrap, signed, len, intOp(n, MTy.I64), s))
-        let ok1 = compute(MTy.I8, Rvalue.Bin(BinOp.Le, signed, start, room, s))
-        return compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok0, ok1, s))
     }
 
     // `y.storePartial(start, v)` for such a list: one vector store when
@@ -830,7 +831,7 @@ extend FnLower {
         let t = self.ty(e)
         let lanes = lanesOf(t) ?? return null
         if not isProved(e) {
-            trapUnless(lanesInside(count, start, lanes.n))
+            trapUnless(lanesWithin(count, start, lanes.n))
         }
         let first = self.elemPlace(block, start, lanes.elem) ?? return null
         return wholeVector(first, t, null)
