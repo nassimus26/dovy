@@ -1062,14 +1062,15 @@ class Run(script: Script, face: Int, font: Font, layout: Layout) {
         layout.apply(layout.stage(tag, last))
     }
 
-    // A ra below, and vowels before the letter, go first.
+    // A ra below, one of the first three letters there, and vowels before
+    // the letter, go first.
     fun orderKhmer(start: Int, end: Int) {
         for i in (start + 1)..<end {
             self.at(i).mask = self.at(i).mask | M_BLWF | M_ABVF | M_PSTF
         }
         var below = 0
         for i in (start + 1)..<end {
-            if self.at(i).cat == C_HALANT and below < 2 and i + 1 < end {
+            if self.at(i).cat == C_HALANT and below <= 2 and i + 1 < end {
                 below += 1
                 if self.at(i + 1).cat == C_RA {
                     self.at(i).mask = self.at(i).mask | M_PREF

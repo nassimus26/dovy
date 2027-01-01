@@ -70,6 +70,39 @@ test "words of four scripts have HarfBuzz's glyphs, places and widths" {
     }
 }
 
+// The same in fonts of their own. In the last Khmer word the third letter
+// below is a ra, which goes first; in the Myanmar one the font splits the
+// letter, and has the mark's place on its second part.
+lazy let MORE_WORDS: List<(String, String, String)> = [
+    ("NotoSansMalayalam", "മലയാളം", "8+723|12+859|9+1035|17+504|13+724|2+453"),
+    ("NotoSansMalayalam", "സ്വാതന്ത്ര്യം", "16+1223|43+228|17+504|4+1014|44+244|58+1335|42+243|2+453"),
+    ("NotoSansMalayalam", "ക്ഷത്രിയ", "48+1696|44+232|4+1014|18+228|9+1035"),
+    ("NotoSansMalayalam", "കൊ", "19+715|3+1038|17+504"),
+    ("NotoSansMalayalam", "കോ", "3+1038|23+1292"),
+    ("NotoSansMalayalam", "കൈ", "21+1430|3+1038"),
+    ("NotoSansMalayalam", "ന്റെ", "19+715|57+1061"),
+    ("NotoSansMalayalam", "പ്രാർത്ഥന", "44+205|7+896|17+504|25+736|53+1684|6+911"),
+    ("NotoSansKhmer", "ខ្មែរ", "15+288|3+635|26@22,-26+0|9+288"),
+    ("NotoSansKhmer", "ស្ត្រី", "28+287|10+928|24@14,-26+0|13@-32,-29+0"),
+    ("NotoSansKhmer", "កោ", "33+924"),
+    ("NotoSansKhmer", "អ្ឈ្ញ្រី", "29+287|11+635|20+234|22@-19,-278+0|13@8,30+0"),
+    ("SplitLetter", "ဩ့", "6+172|1+990|4@-214,0+0"),
+]
+
+test "words in fonts of their own have HarfBuzz's glyphs, places and widths" {
+    let fonts = [
+        "NotoSansMalayalam": embedBytes("../fonts/test/NotoSansMalayalam-words.ttf"),
+        "NotoSansKhmer": embedBytes("../fonts/test/NotoSansKhmer-words.ttf"),
+        "SplitLetter": embedBytes("../fonts/test/SplitLetter-words.ttf"),
+    ]
+    for (name, word, glyphs) in MORE_WORDS {
+        let font = Font.parse(name, fonts[name] ?? fail("no font $name")) ?? fail("$name does not parse")
+        let cs = word.chars().toList()
+        let ours = printed(shapeWith(font, 0, cs, 0, cs.count, scriptAt(Int(cs[0]))) ?? fail("$name lacks the script"))
+        assert ours == glyphs, "$word is $ours"
+    }
+}
+
 test "a line keeps the letters around a shaped word, in either direction" {
     withWords()
     let word = shape("ಕರ್ಮ", Weight.Regular)

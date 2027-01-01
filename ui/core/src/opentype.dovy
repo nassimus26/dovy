@@ -857,7 +857,8 @@ internal class Layout(data: Bytes) {
                 return -1
             }
         } else {
-            while j >= 0 and (run[j].kind == MARK_GLYPH or run[j].joiner or not self.firstOfSplit(j)) {
+            let letters = sub + self.u16(sub + 4)
+            while j >= 0 and (run[j].kind == MARK_GLYPH or run[j].joiner or kind == 4 and not self.firstOfSplit(j) and self.coverage(letters, run[j].glyph) < 0) {
                 j -= 1
             }
             if j < 0 {
@@ -893,7 +894,8 @@ internal class Layout(data: Bytes) {
         return i + 1
     }
 
-    // Of the glyphs one was split into, a mark goes on the first.
+    // Of the glyphs one was split into, a mark goes on the first, unless the
+    // font has a place for it on a later one.
     fun firstOfSplit(j: Int): Bool {
         let it = run[j]
         if not it.multiplied or it.component == 0 or j == 0 {
