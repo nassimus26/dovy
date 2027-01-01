@@ -320,9 +320,14 @@ pub fun dropStore(name: String) {
 
 pub fun storeNamed(name: String): CacheStore? = stores.get(name)
 
+// What `StoreLoads.claim` answers.
+const LOAD_IT: Int = 0
+const WAITED: Int = 1
+const LOOK_AGAIN: Int = 2
+
 // The keys of shared stores that a fiber of this process is loading, so
 // that a key missing in a store is loaded once at a time here, as a key of
-// a `Cache` is.
+// a `Cache` is, while the store gives back what was put in it.
 shared class StoreLoads() {
     var loading: Set<Bytes> = Set()
     var ended = 0
@@ -331,22 +336,21 @@ shared class StoreLoads() {
     // store, and gives to `claim`.
     internal fun count(): Int = ended
 
-    // Whether the caller is the one to load `key`. False after waiting for
-    // the fiber that was loading it, and when a load ended since the
-    // caller read `seen`: the store may hold the value now, so the caller
-    // looks again. With `seen` below zero it does not ask that: for a
-    // caller that looked several times already, while loads of other keys
-    // kept ending.
-    internal fun claim(key: Bytes, seen: Int): Bool {
+    // `LOAD_IT`: the caller is the one to load `key`. `WAITED`: another
+    // fiber was loading it, and is done. `LOOK_AGAIN`: a load ended since
+    // the caller read `seen`, so the store may hold the value now; with
+    // `seen` below zero this is not asked, for a caller that looked
+    // several times already while loads of other keys kept ending.
+    internal fun claim(key: Bytes, seen: Int): Int {
         if loading.contains(key) {
             waitUntil { not loading.contains(key) }
-            return false
+            return WAITED
         }
         if seen >= 0 and ended != seen {
-            return false
+            return LOOK_AGAIN
         }
         loading.add(key)
-        return true
+        return LOAD_IT
     }
 
     internal fun release(key: Bytes) {
@@ -367,9 +371,13 @@ class StoreLoading(key: Bytes) : Closeable {
 // `load()`'s value, kept in `store` under `key`: what another process kept
 // there is taken as it is. `load` runs once per key at a time in this
 // process: a fiber missing a key another fiber is loading waits for that
-// load and reads the store again.
+// load and reads the store again. It waits once: if the value is still not
+// there (the store is down or lost it, or it does not decode), the fiber
+// loads its own at once, beside the others that waited, so a store that
+// fails never makes its callers wait in a line.
 pub fun throughStore<V>(store: CacheStore, key: Bytes, ttl: Duration?, load: () -> V): V {
     var looks = 0
+    var waited = false
     while true {
         looks += 1
         let seen = if looks > 3 { -1 } else { storeLoads.count() }
@@ -380,19 +388,27 @@ pub fun throughStore<V>(store: CacheStore, key: Bytes, ttl: Duration?, load: () 
                 Err(_) -> {}
             }
         }
-        if storeLoads.claim(key, seen) {
+        if waited {
+            let v = load()
+            store.put(key, binary.encode(v), ttl)
+            return v
+        }
+        let turn = storeLoads.claim(key, seen)
+        if turn == LOAD_IT {
             use _loading = StoreLoading(key)
             let v = load()
             store.put(key, binary.encode(v), ttl)
             return v
         }
+        waited = turn == WAITED
     }
 }
 
-// The same for a `Result`: only an `Ok` value is kept, and a fiber that
-// waited for a load that failed tries its own.
+// The same for a `Result`: only an `Ok` value is kept, so the fibers that
+// waited for a load that failed each try their own, at the same time.
 pub fun throughStoreOk<T, E>(store: CacheStore, key: Bytes, ttl: Duration?, load: () -> Result<T, E>): Result<T, E> {
     var looks = 0
+    var waited = false
     while true {
         looks += 1
         let seen = if looks > 3 { -1 } else { storeLoads.count() }
@@ -403,7 +419,16 @@ pub fun throughStoreOk<T, E>(store: CacheStore, key: Bytes, ttl: Duration?, load
                 Err(_) -> {}
             }
         }
-        if storeLoads.claim(key, seen) {
+        if waited {
+            let r = load()
+            match r {
+                Ok(v) -> store.put(key, binary.encode(v), ttl)
+                Err(_) -> {}
+            }
+            return r
+        }
+        let turn = storeLoads.claim(key, seen)
+        if turn == LOAD_IT {
             use _loading = StoreLoading(key)
             let r = load()
             match r {
@@ -412,6 +437,7 @@ pub fun throughStoreOk<T, E>(store: CacheStore, key: Bytes, ttl: Duration?, load
             }
             return r
         }
+        waited = turn == WAITED
     }
 }
 
