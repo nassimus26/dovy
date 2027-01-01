@@ -208,11 +208,12 @@ Measured on `0c2cdb9f` by building with no counting and no freeing (an upper bou
 | richards, plain | 11% | 1.0% |
 | json | 9% | 3.1% |
 | deltablue | 7% | 0.7% |
-| cd | 2.6% | under 5.3% (before step 7) |
+| cd | 2.6% | 0.4% (5.3% before step 7) |
 
 - **Plain richards, 3.06 times C.** The walk `last = last.link` in `append` no longer counts (the other account's work). What is left in `append` is 160 of its 245 million instructions, a fixed cost each call: the old link of the packet let go, the packet counted for the link that takes it, and the result counted for the caller, which puts it into the field the argument came from. Removing it needs "the result is one of the parameters" to reach the caller. Not started: it is next to the other account's work on lent results, and should be agreed with it first.
 - **havlak, 1.33 times C. Here Dovy does more than C.** The MIR of `findLoops` has one counted row left: `for other in others[pool[at]]` holds its row while it runs, because the loop changes `others[w]`, which the compiler cannot show to be another row (the program knows it is; C just reads on). `for v in back[w]` is already lent, with no counting. The rest of the 16% is freeing, which C does too: `pool::dealloc` and `dovy_rt_free_dead` are 5% of the program.
-- **Rows themselves** (`rows[w].add(v)`): the row is still tested for a second holder, rightly, because a row can be read out. Leaving it out needs "no row of this field is ever held elsewhere".
+- **Shared-list tests are at their end.** After step 7 all that are left cost 3% in havlak and json, and under 1% elsewhere. In havlak they are the rows themselves (`rows[w].add(v)`): the row is tested for a second holder, rightly, because a row can be read out. Leaving that out needs "no row of this field is ever held elsewhere", a rule as delicate as step 6 for 3% at most. **Not built.**
+- **parcels, 1.43 times C in time, is not an object program.** 31% of its instructions are in `plan`, arithmetic over a list of values with index and overflow tests; most of the rest reads and writes text. Lane 12.
 - **Plain binary-trees, 2.38 times C:** making a node is 12 instructions from the pool plus 5 to fill it, taking it apart 39 (`drop$$Node`), against about 40 for C's `malloc` and `free` together. The rest is in `check` and `make` (stack test, overflow tests, the test of a failed call): lane 12.
 - **A list freed** costs 63 instructions (`dovy_rt_free_dead` 14, `pool::dealloc` 49, which looks the size class up by address). Giving the size from the compiler would save the look-up, about 15 of the 63: under 1% of havlak, the program that frees most lists. **Not built: does not pay.**
 
