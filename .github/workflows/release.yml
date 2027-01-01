@@ -311,22 +311,30 @@ jobs:
           DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE || 'nassimus26' }}
         run: |
           version="${TAG#v}"
-          registries=(ghcr.io/nassimus26)
+          home=ghcr.io/nassimus26
+          registries=()
+          failed=0
           [ -n "$QUAY_USERNAME" ] && registries+=("quay.io/$QUAY_NAMESPACE") || echo "No QUAY_USERNAME secret: Quay.io is skipped."
           [ -n "$DOCKERHUB_USERNAME" ] && registries+=("docker.io/$DOCKERHUB_NAMESPACE") || echo "No DOCKERHUB_USERNAME secret: Docker Hub is skipped."
           # IMAGE SUFFIX DOCKERFILE [TARGET DESCRIPTION]: push IMAGE:VERSION<SUFFIX>
-          # and IMAGE:latest (IMAGE:<SUFFIX without dash> for a variant).
+          # and IMAGE:latest (IMAGE:<SUFFIX without dash> for a variant). It goes to
+          # GitHub's registry, and is copied from there to the others: one that
+          # refuses it is reported at the end and stops nothing else.
           image() {
             local name=$1 suffix=$2 file=$3 target=${4:-} description=${5:-}
-            local tags=()
-            for r in "${registries[@]}"; do
-              tags+=(--tag "$r/$name:$version$suffix")
-              if [ -z "$suffix" ]; then tags+=(--tag "$r/$name:latest"); else tags+=(--tag "$r/$name:${suffix#-}"); fi
-            done
+            local moving=${suffix#-}
             local args=(ctx --file "ctx/$file" --platform linux/amd64,linux/arm64
               --build-arg "VERSION=$version" --build-arg "NAME=$name" --build-arg "DESCRIPTION=$description")
             [ -n "$target" ] && args+=(--target "$target")
-            docker buildx build "${args[@]}" "${tags[@]}" --push
+            docker buildx build "${args[@]}" --tag "$home/$name:$version$suffix" --tag "$home/$name:${moving:-latest}" --push
+            copy "$name:$version$suffix" "$name" "$version$suffix" "${moving:-latest}"
+          }
+          # FROM NAME TAG MOVING_TAG: GitHub's image FROM as NAME on the other registries
+          copy() {
+            for r in "${registries[@]}"; do
+              docker buildx imagetools create --tag "$r/$2:$3" --tag "$r/$2:$4" "$home/$1" \
+                || { echo "::error::$r/$2:$3 was not pushed"; failed=1; }
+            done
           }
           image dovy "" Dockerfile
           image dovy -alpine Dockerfile.alpine
@@ -337,15 +345,15 @@ jobs:
           about="Dovy-Broker: a distributed log that Kafka clients connect to"
           if grep -q ' AS dovy-broker$' ctx/server.Dockerfile; then
             image dovy-broker "" server.Dockerfile dovy-broker "$about"
-            for r in "${registries[@]}"; do
-              docker buildx imagetools create --tag "$r/dovy-stream:$version" --tag "$r/dovy-stream:latest" "$r/dovy-broker:$version"
-            done
+            docker buildx imagetools create --tag "$home/dovy-stream:$version" --tag "$home/dovy-stream:latest" "$home/dovy-broker:$version"
+            copy "dovy-broker:$version" dovy-stream "$version" latest
           else
             image dovy-stream "" server.Dockerfile dovy-stream "$about"
           fi
           docker run --rm "ghcr.io/nassimus26/dovy:$version" --version
           docker run --rm "ghcr.io/nassimus26/dovy:$version-alpine" --version
           docker run --rm "ghcr.io/nassimus26/dovy-db:$version" --version
+          exit $failed
 
   checksums:
     name: SHA256SUMS
