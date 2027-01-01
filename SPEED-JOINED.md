@@ -176,6 +176,10 @@ Level with C or ahead of it (now / C): channels 0.18, regex 0.27, matmul 0.82, r
 
 ### lane9-ui-finish
 
+### lane12-checks-maps
+
+Not joined, rather than joined and taken out: `494dd0e01`, "The priority queue's inner functions state what they need, so their moving loops check no index". Tried on `e1fbd3410` plus that commit alone (the lane's tip `fdf3eca08` says of itself that it is not to be joined yet). Right: thirteen programs that use the queue in development and release builds, `lints`, `costs`, `facts`. But `graph`, the one benchmark with the queue, at its comparison size of 300000, same output: 1,089.2 to 1,271.7 million instructions, **16.8% more**; over 41 alternating rounds 369.2 to 378.4 ms at best (1.025) and 393.5 to 406.9 ms in the middle (1.034), on a machine that ran a suite beside it. The lane counted a gain on its own branch (159.7 to 157.9 million at another size); on the sum `addAt` is a function of its own that `push` calls, where `push` held it before, and the part under `priority.dovy` goes from 270 to 330 million. For lane 12: count it again on `speed-joined`; the unfinished commit after it may be what makes its proofs hold.
+
 ## Suites
 
 Written by lane 13. Linux x86-64, 4 cores, clang 18 for the suites, rustc 1.101. "Near" means the tests that cover what a join changed; the full suites take about six hours here and ran on the first commit below only.
