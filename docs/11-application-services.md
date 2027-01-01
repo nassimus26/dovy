@@ -1078,7 +1078,7 @@ What depends on a country changes when the country changes it, so it is in a pac
 
 ```toml
 [dependencies]
-validators = { path = "../dovy/src/packages/validators" }
+validators = "0.5"
 ```
 
 ```kotlin
