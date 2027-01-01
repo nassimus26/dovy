@@ -1,0 +1,6 @@
+http /whole: answered true, it got all false
+https /whole: answered true, it got all false
+http /streamed: answered true, it got all false
+https /streamed: answered true, it got all false
+http /pieces: answered true, it got all false
+https /pieces: answered true, it got all false
