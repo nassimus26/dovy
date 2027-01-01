@@ -353,7 +353,7 @@ of the keys inside a map's, a list's or a variant's values.
 - The language evolution (step 6) is part of 0.6 (owner, 2026-12-27: "0.6
   will include the new specs"). It keeps its own figure, and the site and README
   say that the headline does not count it yet.
-- The headline figure is **to 0.6, ready to use** (owner, 2026-12-26: 1.0 is too
+- The headline figure is **to 0.6** (owner, 2026-12-26: 1.0 is too
   much to promise while nobody outside uses the stack): the units done in
   Phases 0 to 5 and 7 over 115.2, that is every phase but version 0.7 (8),
   without the migration demo. When a row's Done changes, update it with
