@@ -21,7 +21,8 @@ that has a TLS writer while it holds its lock. The repair is one line in
 `std/crypto/crypto.dovy`: `__fsNow`, the call for operations that never
 wait (the runtime only frees the key). Test:
 `tests/conformance/run/lock_lets_go_of_tls_key`, which does not compile
-on `release-0.5.7` and passes with the repair. With the repair (tried on
+on `release-0.5.7` and passes with the repair, with the compiler
+written in Dovy too (`selfhost_llvm`). With the repair (tried on
 this branch's compiler): `cache/core` 46 passed, `cache/flow` 9,
 `cache/jobs` and `cache/server` compile (no tests of their own); `tls`,
 `tls_between`, `tls_observe`, `https*`, `http_shared_pool_tls` and
@@ -32,7 +33,7 @@ these packages, which is how this went unseen.
 |---|---|
 | `programs_run_as_specified`, all 1141 programs, usual carriers | pass (two halves, 1877 s and 2065 s) |
 | `errors_are_reported_as_specified` | pass |
-| `programs_run_as_specified` with `DOVY_THREADS=1` | running when this was written; see the next commit |
+| `programs_run_as_specified` with `DOVY_THREADS=1`, all 1141 programs | pass (two halves, 1854 s and 2026 s) |
 | `postgres` against PostgreSQL 16 | 4 pass; the MD5 part had no server to talk to |
 | `db_url` (SQLite, PostgreSQL 16, MariaDB 10.11) | 3 pass |
 | `db_drivers` (`DOVY_POSTGRES_URL` and `DOVY_MYSQL_URL` set) | pass |
