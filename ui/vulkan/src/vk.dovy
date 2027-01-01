@@ -734,6 +734,7 @@ internal const LAYOUT_PRESENT_SRC: u32 = 1000001002
 internal const FORMAT_B8G8R8A8_UNORM: u32 = 44
 internal const SUBOPTIMAL: Int = 1000001003
 internal const NOT_READY: Int = 1
+internal const TIMEOUT: Int = 2
 internal const OUT_OF_DATE: Int = -1000001004
 internal const PRESENT_IMMEDIATE: u32 = 0
 internal const PRESENT_MAILBOX: u32 = 1

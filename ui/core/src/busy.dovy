@@ -1,0 +1,103 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A shell's side of `Stage` (30.3): the frame it keeps after each present,
+// lent to the drawing fiber around the calls that may run the program's
+// code, and taken back before the window draws again.
+
+/// What a shell keeps of one window to let its motion go on while the
+/// program is busy. The drawing fiber starts at the first frame with
+/// something moving in it: a window that never moves has none.
+pub class BusyFrames {
+    var stage: Stage? = null
+    var scope: TaskScope? = null
+    var held: HeldFrame? = null
+    var heldAt: Int = 0
+    // Lent at this moment, and the frames drawn when it was.
+    var out: Bool = false
+    var before: Int = 0
+    /// Whether the last call lent for drew frames: the window's clock has
+    /// that time to make up (`advance`).
+    pub var carriedOn: Bool = false
+
+    /// The frame of `ops` is on the screen: kept when something in it moves.
+    pub fun keep(ui: Window, ops: List<Op>) {
+        held = ui.hold(ops)
+        heldAt = __monotonicNanos()
+    }
+
+    /// The frame on the screen is none a drawing fiber can go on from.
+    pub fun drop() {
+        held = null
+    }
+
+    /// Whether there is a frame to lend.
+    pub get keeps: Bool = held != null
+
+    /// The program's code is about to run. `start` runs the platform's
+    /// drawing fiber for the stage, in the scope, the first time.
+    pub fun lend(scale: f32, every: Duration, start: (TaskScope, Stage) -> Unit) {
+        let f = held ?? return
+        if out {
+            return
+        }
+        var st = stage
+        if st == null {
+            let made = Stage()
+            let tasks = TaskScope()
+            start(tasks, made)
+            stage = made
+            scope = tasks
+            st = made
+        }
+        let now = st ?? return
+        before = now.frames
+        out = true
+        now.hold(f, heldAt, __monotonicNanos(), scale, every.nanos)
+    }
+
+    /// The window draws again: waits for the frame being drawn, if one is.
+    /// True when frames were drawn meanwhile: the screen shows another one
+    /// than the window's last, which has to be drawn whole.
+    pub fun takeBack(ui: Window): Bool {
+        if not out {
+            return false
+        }
+        out = false
+        let st = stage ?? return false
+        let far = st.rejoin()
+        if far != 0 {
+            ui.rejoined(far)
+        }
+        if st.frames == before {
+            return false
+        }
+        carriedOn = true
+        return true
+    }
+
+    /// Moves the window's clock on by `step`. A pause of the program holds
+    /// animations, unless they went on.
+    pub fun advance(ui: Window, step: Duration) {
+        if carriedOn and step > 100ms {
+            ui.catchUp(step - 16ms)
+            ui.tick(16ms)
+        } else {
+            ui.tick(if step > 100ms then 100ms else step)
+        }
+        carriedOn = false
+    }
+
+    /// Frames shown while the program's own code was busy.
+    pub get frames: Int = stage?.frames ?? 0
+
+    /// The window closes: the drawing fiber has ended on return.
+    pub fun close() {
+        held = null
+        out = false
+        stage?.close()
+        scope?.close()
+        stage = null
+        scope = null
+    }
+}

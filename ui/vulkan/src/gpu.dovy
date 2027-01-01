@@ -33,6 +33,8 @@ pub class Gpu {
     internal var queue: u64 = 0
     internal var family: u32 = 0
     internal var pool: u64 = 0
+    // Whether the device is another `Gpu`'s (`beside`).
+    internal var borrowed: Bool = false
     // The command buffer being recorded: `oneOff`, for work the CPU waits
     // for (`begin`, `submit`), or a frame's (`beginOn`, `submitFrame`).
     internal var cmd: u64 = 0
@@ -148,6 +150,11 @@ pub class Gpu {
             vkGetDeviceQueue(device, family, 0, out.at)
         }
         queue = out.readU64(0)
+        return self.startPool()
+    }
+
+    internal fun startPool(): Result<Unit, VulkanError> {
+        let out = Raw(8)
         // A pool whose one buffer is recorded again for each submission.
         let poolInfo = Raw(24).u32At(0, ST_COMMAND_POOL_CREATE_INFO).u32At(16, 2).u32At(20, family)
         check("vkCreateCommandPool", unsafe { vkCreateCommandPool(device, poolInfo.at, null, out.at) })?
@@ -364,6 +371,23 @@ pub class Gpu {
     internal fun wholeImage(img: GpuImage): Raw =
         Raw(56).u32At(16, ASPECT_COLOR).u32At(28, 1).u32At(44, u32(img.width)).u32At(48, u32(img.height)).u32At(52, 1)
 
+    // The device of a window's `Gpu` for another fiber, with a command pool
+    // of its own; the two use the queue in turns.
+    internal static fun beside(h: ScreenHandles): Result<Gpu, VulkanError> {
+        let g = Gpu()
+        g.instance = h.instance
+        g.physical = h.physical
+        g.device = h.device
+        g.queue = h.queue
+        g.family = h.family
+        g.borrowed = true
+        unsafe {
+            vkGetPhysicalDeviceMemoryProperties(h.physical, g.memory.at)
+        }
+        g.startPool()?
+        return Ok(g)
+    }
+
     /// Closes the device.
     pub fun close() {
         if device == 0 {
@@ -372,6 +396,12 @@ pub class Gpu {
         unsafe {
             vkDeviceWaitIdle(device)
             vkDestroyCommandPool(device, pool, null)
+        }
+        if borrowed {
+            device = 0
+            return
+        }
+        unsafe {
             vkDestroyDevice(device, null)
             vkDestroyInstance(instance, null)
         }

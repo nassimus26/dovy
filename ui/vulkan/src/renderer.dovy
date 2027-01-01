@@ -59,8 +59,9 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     /// The glyphs drawn so far, as the GPU holds them.
     pub get atlas: GlyphAtlas = frame.atlas
 
-    /// The renderer of `gpu`: its render pass, shaders and pipeline.
-    pub static fun open(gpu: Gpu): Result<Renderer, VulkanError> {
+    /// The renderer of `gpu`: its render pass, shaders and pipeline, and
+    /// with `scenes` the pipeline of 3D scenes.
+    pub static fun open(gpu: Gpu, scenes: Bool = true): Result<Renderer, VulkanError> {
         let r = Renderer(gpu)
         r.build()?
         // Scrolling moves the pixels of the frame the target keeps
@@ -68,7 +69,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         r.frame.canShift = (os.env("DOVY_UI_GPU_LAYERS") ?? "1") != "0"
         // 3D scenes drawn by the GPU with a depth buffer
         // (DOVY_UI_GPU_SCENES=0: by the reference rasterizer, as pictures).
-        if (os.env("DOVY_UI_GPU_SCENES") ?? "1") != "0" {
+        if scenes and (os.env("DOVY_UI_GPU_SCENES") ?? "1") != "0" {
             r.buildScenes()?
         }
         return Ok(r)
