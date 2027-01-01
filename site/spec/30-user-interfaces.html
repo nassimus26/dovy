@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -346,7 +346,7 @@ fun Mail(model: Inbox) = Adaptive { size -&gt;
 <p>The layer must not bring back the cost that rules out DOM rendering: each scroll container is one DOM element moved by a single transform per frame, semantic nodes are created and updated in one batched call per frame off the scroll path, and both budgets are gated: one call into JavaScript per frame while scrolling, and no more DOM nodes than the semantic nodes on screen plus a margin.</p>
 <p>For pages that must be indexed by search engines or shown before the WebAssembly loads, <code>dovy build --target wasm32-web --prerender</code> runs the components at build time (or on the server, from the same code) and emits static HTML of the first frame, which the application takes over when it starts.</p>
 <p>The frame is drawn in a window of 1280 by 800, or of the size given (<code>--prerender=390x844</code>); the program is built for the building machine too, and run once for it.</p>
-<p>The page side is the package <code>uiweb</code> (<code>ui/shell-web</code>): its script draws the frames into the canvas, one changed box at a time, keeps the semantic DOM layer from the changes the program sends (elements put and removed, tree order, focus, title), and sends pointer, wheel, keys, text, composition, the page's size, density and pointer kind back as the toolkit's events.</p>
+<p>The page side is the package <code>uiweb</code> (<code>products/ui/shell-web</code>): its script draws the frames into the canvas, one changed box at a time, keeps the semantic DOM layer from the changes the program sends (elements put and removed, tree order, focus, title), and sends pointer, wheel, keys, text, composition, the page's size, density and pointer kind back as the toolkit's events.</p>
 <p><code>uiweb.run(title) { … }</code> shows the program: built for <code>wasm32-web</code>, in the page itself, the program calling the script and the script the program; built natively, on a server (<code>uiweb.serve</code>), one window per tab, over a WebSocket, with the same messages.</p>
 <p><code>uiweb.prerender</code> writes the static page of the first frame, its image and its DOM layer.</p>
 <p><strong>Why WebAssembly with Dovy's own renderer, and not JavaScript and the DOM.</strong> Three ways were weighed:</p>

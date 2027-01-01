@@ -470,7 +470,7 @@ Routes()
 
 ### Signing in with an LDAP directory or Active Directory
 
-The `security_ldap` package (`packages/security-ldap`) checks a name and a password against the company's directory:
+The `security_ldap` package (`src/packages/security-ldap`) checks a name and a password against the company's directory:
 
 ```kotlin dovy preview
 import security.{memorySessions}
@@ -502,7 +502,7 @@ match directory.check(form.login, form.password) {
 
 ### Signing in with SAML
 
-The `security_saml` package (`packages/security-saml`) signs people in at a SAML 2.0 identity provider. Give the provider the text of `company.metadata()`, and the program the provider's:
+The `security_saml` package (`src/packages/security-saml`) signs people in at a SAML 2.0 identity provider. Give the provider the text of `company.metadata()`, and the program the provider's:
 
 ```kotlin dovy preview
 import security.{CrossSite, Defences, Principal, Routes, Rule, Security, memorySessions}
@@ -533,7 +533,7 @@ Security([sessions.authenticator()], defences = Defences(CrossSite(trusted = [co
 
 ### Signing in with Kerberos
 
-The `security_kerberos` package (`packages/security-kerberos`) lets in the people whose computer already holds a ticket of the company's realm or Active Directory domain, with no page to fill in:
+The `security_kerberos` package (`src/packages/security-kerberos`) lets in the people whose computer already holds a ticket of the company's realm or Active Directory domain, with no page to fill in:
 
 ```kotlin dovy preview
 import security.{Security, memorySessions}

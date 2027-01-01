@@ -2,8 +2,8 @@
 # Copyright (c) 2026 Nassim MOUALEK
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-# Stands in for the tools of a Mac that ui/shell-ios/device.sh calls, for
-# crates/dovy_cli/tests/ui_store.rs: it is linked under each one's name,
+# Stands in for the tools of a Mac that products/ui/shell-ios/device.sh calls, for
+# src/compiler-rs/dovy_cli/tests/ui_store.rs: it is linked under each one's name,
 # notes how it was called in $CALLS, and does the part of the work that the
 # script or the test reads.
 import os

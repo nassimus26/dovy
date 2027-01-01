@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Full-text search · Dovy-DB documentation</title>
-<meta name="description" content="dovydb_search (db/search) finds documents by their words. Its inverted index is made of keys of the database's own key space, written in the transaction that writes the rows: a rolled-back transaction leaves nothing in the index, a snapshot searches the index as it was, and a backup holds both.">
+<meta name="description" content="dovydb_search (products/db/search) finds documents by their words. Its inverted index is made of keys of the database's own key space, written in the transaction that writes the rows: a rolled-back transaction leaves nothing in the index, a snapshot searches the index as it was, and a backup hold…">
 <link rel="canonical" href="https://dovy.cc/dovy-db/full-text-search.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/full-text-search.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Full-text search · Dovy-DB documentation">
-<meta property="og:description" content="dovydb_search (db/search) finds documents by their words. Its inverted index is made of keys of the database's own key space, written in the transaction that writes the rows: a rolled-back transaction leaves nothing in the index, a snapshot searches the index as it was, and a backup holds both.">
+<meta property="og:description" content="dovydb_search (products/db/search) finds documents by their words. Its inverted index is made of keys of the database's own key space, written in the transaction that writes the rows: a rolled-back transaction leaves nothing in the index, a snapshot searches the index as it was, and a backup hold…">
 <meta property="og:url" content="https://dovy.cc/dovy-db/full-text-search.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Full-text search",
-  "description": "dovydb_search (db/search) finds documents by their words. Its inverted index is made of keys of the database's own key space, written in the transaction that writes the rows: a rolled-back transaction leaves nothing in the index, a snapshot searches the index as it was, and a backup holds both.",
+  "description": "dovydb_search (products/db/search) finds documents by their words. Its inverted index is made of keys of the database's own key space, written in the transaction that writes the rows: a rolled-back transaction leaves nothing in the index, a snapshot searches the index as it was, and a backup hold…",
   "url": "https://dovy.cc/dovy-db/full-text-search.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -125,7 +125,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
 <h1>Full-text search</h1>
-<p class="hero-lead"><code>dovydb_search</code> (<code>db/search</code>) finds documents by their words. Its inverted index is made of keys of the database's own key space, written in the transaction that writes the rows: a rolled-back transaction leaves nothing in the index, a snapshot searches the index as it was, and a backup holds both.</p>
+<p class="hero-lead"><code>dovydb_search</code> (<code>products/db/search</code>) finds documents by their words. Its inverted index is made of keys of the database's own key space, written in the transaction that writes the rows: a rolled-back transaction leaves nothing in the index, a snapshot searches the index as it was, and a backup holds both.</p>
 </header>
 <p>It is used three ways, over the same indexes: from Dovy, from SQL with PostgreSQL's own text-search types and functions, and from SQL with a BM25 index.</p>
 <h2 id="in-dovy">In Dovy</h2>
@@ -198,7 +198,7 @@ order by rank desc limit 10;</code></pre></div>
 </table></div>
 <details class="deep"><summary>Read more</summary>
 <p>PostgreSQL 17.11 was asked the same 1,692 questions (parsing, stemming, operators, matching, ranks): 1,686 answers are the same, ranks to six decimals.</p>
-<p>The six others are characters its parser drops and this one keeps (<code>x²</code>, <code>½</code>) and leading <code>./</code>, <code>../</code> and <code>~/</code> of file paths. The questions and how to ask them again are in <a href="https://github.com/nassimus26/dovy/blob/main/db/compare/README.md">db/compare</a>.</p>
+<p>The six others are characters its parser drops and this one keeps (<code>x²</code>, <code>½</code>) and leading <code>./</code>, <code>../</code> and <code>~/</code> of file paths. The questions and how to ask them again are in <a href="https://github.com/nassimus26/dovy/blob/main/products/db/compare/README.md">products/db/compare</a>.</p>
 <p>What differs from PostgreSQL:</p>
 <ul>
 <li><code>ts_headline</code> chooses its fragment by rules of its own, so the piece of text shown may differ; the words marked do not.</li>
@@ -230,7 +230,7 @@ select value, count from search_facets('posts_search', 'backup', 'lang', 5);</co
 </table></div>
 <p>Other conditions of the <code>where</code> are applied to the rows the index finds. <code>search_match</code> is answered only by its index: once for a table in a query, and not under <code>or</code>; elsewhere it fails with <code>0A000</code>. <code>search</code> also reads the indexes made in Dovy with <code>createSearchIndex</code>.</p>
 <h2 id="with-vectors">With vectors</h2>
-<p><code>dovydb_hybrid</code> (<code>db/hybrid</code>) makes one ranking of a text query and a vector by reciprocal rank fusion: a document at place <code>r</code> of a list gets <code>weight / (60 + r)</code>, so scores of different kinds are never compared.</p>
+<p><code>dovydb_hybrid</code> (<code>products/db/hybrid</code>) makes one ranking of a text query and a vector by reciprocal rank fusion: a document at place <code>r</code> of a list gets <code>weight / (60 + r)</code>, so scores of different kinds are never compared.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">select p.title, h.score, h.text_rank, h.vector_rank
 from hybrid_search('posts_search', 'hot backup', 'posts_vectors', '[0.1, 0.7, 0.2]', 10) h
 join posts p on p.id = h.id::int

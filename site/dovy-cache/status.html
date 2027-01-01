@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -123,7 +123,7 @@
 <h2 id="works-today">Works today</h2>
 <div class="table"><table>
 <tr><th>Feature</th><th>Where</th><th>Tested by</th></tr>
-<tr><td>The <code>dovy-cache</code> server: RESP2 and RESP3 (<code>HELLO</code>), pipelining, <code>AUTH</code>, <code>SELECT</code> over 16 databases, <code>CLIENT</code></td><td><code>cache/server</code>, <code>cache/core</code> (<code>server.dovy</code>)</td><td><code>cache/core/src/server_test.dovy</code>, Redis's suite</td></tr>
+<tr><td>The <code>dovy-cache</code> server: RESP2 and RESP3 (<code>HELLO</code>), pipelining, <code>AUTH</code>, <code>SELECT</code> over 16 databases, <code>CLIENT</code></td><td><code>products/cache/server</code>, <code>products/cache/core</code> (<code>server.dovy</code>)</td><td><code>products/cache/core/src/server_test.dovy</code>, Redis's suite</td></tr>
 <tr><td>230 commands with Redis's arity, flags and key positions (<code>COMMAND</code>)</td><td><code>commands.dovy</code></td><td>Redis's suite</td></tr>
 <tr><td>Strings (bits, <code>BITFIELD</code>, ranges, <code>LCS</code>, counters), hashes with fields that expire (<code>HEXPIRE</code>, <code>HTTL</code>, <code>HPERSIST</code>...), lists, sets, sorted sets, geo points (<code>GEOADD</code>, <code>GEOSEARCH</code>, <code>GEORADIUS</code>...), streams with consumer groups, HyperLogLog, <code>SORT</code></td><td><code>cmd_*.dovy</code>, <code>extras.dovy</code>, <code>cmd_sort.dovy</code></td><td>Redis's suite</td></tr>
 <tr><td>Expiry (on access, and sampled every 100 ms), eviction under <code>maxmemory</code> by every Redis policy</td><td><code>db.dovy</code>, <code>store.dovy</code></td><td><code>server_test.dovy</code></td></tr>
@@ -134,10 +134,10 @@
 <div class="table"><table>
 <tr><th>Feature</th><th>Where</th><th>Tested by</th></tr>
 <tr><td>Scripts as Dovy functions called with <code>FCALL</code>, undone when they fail</td><td><code>store.dovy</code></td><td><code>server_test.dovy</code></td></tr>
-<tr><td>Lua scripts: <code>EVAL</code>, <code>EVALSHA</code>, <code>EVAL_RO</code>, <code>SCRIPT</code>, libraries with <code>FUNCTION LOAD</code> and <code>FCALL</code>, <code>cjson</code>, <code>cmsgpack</code>, <code>bit</code>; replicated through the group's log in a cluster</td><td><code>cache/lua</code> (a Lua 5.1 interpreter in Dovy), <code>scripting.dovy</code></td><td><code>cache/lua/src/lua_test.dovy</code>, <code>server_test.dovy</code>, redis-py</td></tr>
+<tr><td>Lua scripts: <code>EVAL</code>, <code>EVALSHA</code>, <code>EVAL_RO</code>, <code>SCRIPT</code>, libraries with <code>FUNCTION LOAD</code> and <code>FCALL</code>, <code>cjson</code>, <code>cmsgpack</code>, <code>bit</code>; replicated through the group's log in a cluster</td><td><code>products/cache/lua</code> (a Lua 5.1 interpreter in Dovy), <code>scripting.dovy</code></td><td><code>products/cache/lua/src/lua_test.dovy</code>, <code>server_test.dovy</code>, redis-py</td></tr>
 <tr><td>Users and their rules: <code>ACL SETUSER</code> (selectors, key and channel patterns), <code>GETUSER</code>, <code>LIST</code>, <code>LOG</code>, <code>DRYRUN</code>, <code>AUTH</code> with a user name</td><td><code>acl.dovy</code></td><td><code>server_test.dovy</code>, redis-py</td></tr>
 <tr><td>Client-side caching: <code>CLIENT TRACKING</code> (default, <code>BCAST</code> with prefixes, <code>OPTIN</code>/<code>OPTOUT</code>, <code>NOLOOP</code>, <code>REDIRECT</code>), invalidations in RESP3 and on <code>__redis__:invalidate</code></td><td><code>store.dovy</code>, <code>server.dovy</code></td><td><code>server_test.dovy</code>, redis-py</td></tr>
-<tr><td>TLS 1.3: <code>--tls-port</code>, <code>--tls-cert-file</code>, <code>--tls-key-file</code></td><td><code>server.dovy</code>, <code>std/net/tls</code> (<code>TlsStream.writeHalf</code>)</td><td><code>server_test.dovy</code>, redis-py's TLS tests</td></tr>
+<tr><td>TLS 1.3: <code>--tls-port</code>, <code>--tls-cert-file</code>, <code>--tls-key-file</code></td><td><code>server.dovy</code>, <code>src/std/net/tls</code> (<code>TlsStream.writeHalf</code>)</td><td><code>server_test.dovy</code>, redis-py's TLS tests</td></tr>
 <tr><td><code>DUMP</code>/<code>RESTORE</code>, the encodings Redis reports, <code>INFO</code> with command and error statistics</td><td><code>extras.dovy</code>, <code>store.dovy</code></td><td>Redis's suite</td></tr>
 <tr><td>The cluster: hash slots over Raft groups, <code>MOVED</code> and the <code>CLUSTER</code> commands, failover</td><td><code>cluster.dovy</code>, <code>server.dovy</code></td><td><code>cluster_test.dovy</code>, redis-cli, redis-py</td></tr>
 <tr><td>Slots moved online (<code>CLUSTER MOVESLOTS</code>, <code>REBALANCE</code>) while clients write</td><td><code>cluster.dovy</code></td><td><code>cluster_test.dovy</code></td></tr>
@@ -145,16 +145,16 @@
 <tr><td>Restart from the Raft logs kept on disk (<code>--dir</code>)</td><td><code>cluster.dovy</code></td><td><code>cluster_test.dovy</code>, three processes killed and restarted</td></tr>
 <tr><td>Reads from replicas after <code>READONLY</code></td><td><code>server.dovy</code></td><td><code>cluster_test.dovy</code></td></tr>
 <tr><td>Seeded fault simulations: a cut, a crash and a new node, a restart from a torn disk; every acknowledged write kept, replayable from its seed</td><td><code>cluster.dovy</code></td><td><code>sim_test.dovy</code> (8 seeds; 230 ran clean)</td></tr>
-<tr><td><code>CacheClient</code> and <code>@Cached(store = ...)</code> on a cluster; <code>cache.invalidate(f)</code> for every process sharing it</td><td><code>client.dovy</code>, <code>std/cache</code></td><td><code>cluster_test.dovy</code>, <code>tests/conformance/run/cache_store.dovy</code>, <code>cache_invalidate.dovy</code></td></tr>
+<tr><td><code>CacheClient</code> and <code>@Cached(store = ...)</code> on a cluster; <code>cache.invalidate(f)</code> for every process sharing it</td><td><code>client.dovy</code>, <code>src/std/cache</code></td><td><code>cluster_test.dovy</code>, <code>tests/conformance/run/cache_store.dovy</code>, <code>cache_invalidate.dovy</code></td></tr>
 <tr><td><code>PUBLISH</code> across the nodes of a cluster; shard channels by slot; <code>CLUSTER SETSLOT</code></td><td><code>server.dovy</code>, <code>cluster.dovy</code></td><td><code>cluster_test.dovy</code>, ioredis's cluster suite</td></tr>
 <tr><td>Replica-only nodes (<code>--replica-only</code>): Raft learners listed as replicas, spread one per group</td><td><code>cluster.dovy</code> (<code>placeReaders</code>), <code>server.dovy</code></td><td><code>cluster_test.dovy</code>, ioredis's and redis-py's cluster suites</td></tr>
 <tr><td>Sentinel (<code>--sentinel-master NAME</code>): one group, <code>SENTINEL</code> commands on every node, <code>+switch-master</code></td><td><code>server.dovy</code>, <code>cluster.dovy</code></td><td><code>cluster_test.dovy</code>, redis-py's Sentinel suite</td></tr>
 <tr><td><code>MIGRATE</code> (<code>COPY</code>, <code>REPLACE</code>, <code>AUTH</code>, <code>AUTH2</code>, <code>KEYS</code>)</td><td><code>server.dovy</code></td><td>redis-py's suite</td></tr>
-<tr><td>Upgrades between releases, nodes of both serving at once</td><td><code>cache/tests/rolling_restart.py --old-bin</code></td><td>0.2.0 to now and back, no write lost</td></tr>
+<tr><td>Upgrades between releases, nodes of both serving at once</td><td><code>products/cache/tests/rolling_restart.py --old-bin</code></td><td>0.2.0 to now and back, no write lost</td></tr>
 <tr><td>Prometheus metrics (<code>--metrics-port</code>)</td><td><code>prometheus.dovy</code></td><td><code>server_test.dovy</code>, <code>cluster_test.dovy</code></td></tr>
-<tr><td><code>--appendfsync always</code>, <code>everysec</code>, <code>no</code></td><td><code>cluster.dovy</code>, <code>std/cluster/consensus</code></td><td><code>cluster_test.dovy</code>, <code>cache/tests/rolling_restart.py</code></td></tr>
-<tr><td>Stopping in order (<code>SIGTERM</code>): the groups a node leads handed to others first; rolling upgrades</td><td><code>cluster.dovy</code> (<code>handOff</code>), <code>cache/server</code></td><td><code>cluster_test.dovy</code>, <code>cache/tests/rolling_restart.py</code> (32,290 writes kept, no client error)</td></tr>
-<tr><td><code>Cache&lt;K, V&gt;</code> and <code>@Cached</code> inside one process</td><td><code>std/cache</code></td><td><code>tests/conformance/run/cache.dovy</code></td></tr>
+<tr><td><code>--appendfsync always</code>, <code>everysec</code>, <code>no</code></td><td><code>cluster.dovy</code>, <code>src/std/cluster/consensus</code></td><td><code>cluster_test.dovy</code>, <code>products/cache/tests/rolling_restart.py</code></td></tr>
+<tr><td>Stopping in order (<code>SIGTERM</code>): the groups a node leads handed to others first; rolling upgrades</td><td><code>cluster.dovy</code> (<code>handOff</code>), <code>products/cache/server</code></td><td><code>cluster_test.dovy</code>, <code>products/cache/tests/rolling_restart.py</code> (32,290 writes kept, no client error)</td></tr>
+<tr><td><code>Cache&lt;K, V&gt;</code> and <code>@Cached</code> inside one process</td><td><code>src/std/cache</code></td><td><code>tests/conformance/run/cache.dovy</code></td></tr>
 </table></div>
 <p>Redis 7.4.0's suite, run against one node (<code>./runtest --host 127.0.0.1 --port 7379 --single unit/type/X</code>, without the tests that need <code>DEBUG</code>, replicas or a local server process):</p>
 <ul>

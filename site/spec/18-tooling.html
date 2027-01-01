@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -248,7 +248,7 @@ help: handle the missing case
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p>Status: implemented for the fixes the editor offers, in both compilers (<code>crates/dovy_cli/src/fix.rs</code>, <code>compiler/src/fix.dovy</code>; tests <code>fix.rs</code> and <code>selfhost_lsp.rs</code>, which checks that both give the same JSON, fixes and files).</p>
+<p>Status: implemented for the fixes the editor offers, in both compilers (<code>src/compiler-rs/dovy_cli/src/fix.rs</code>, <code>src/compiler/src/fix.dovy</code>; tests <code>fix.rs</code> and <code>selfhost_lsp.rs</code>, which checks that both give the same JSON, fixes and files).</p>
 </details>
 <h2 id="183-formatter">18.3 Formatter</h2>
 <p><code>dovy fmt</code> has one style and no options, so nobody argues about it. It keeps your line breaks, sorts the imports, and never changes what the code does.</p>
@@ -351,7 +351,7 @@ pub fun price(order: Order, taxRate: f64): Money</code></pre></div>
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p>Status: implemented in <code>dovy test</code> (<code>crates/dovy_cli/src/docexamples.rs</code>) and in the test command of the compiler written in Dovy, with the same reports (<code>selfhost_test</code>).</p>
+<p>Status: implemented in <code>dovy test</code> (<code>src/compiler-rs/dovy_cli/src/docexamples.rs</code>) and in the test command of the compiler written in Dovy, with the same reports (<code>selfhost_test</code>).</p>
 <p>Not yet: examples in the comments of dependencies and <code>dovy doc</code> showing an example's result. A public declaration without documentation is a lint in library packages.</p>
 </details>
 <h2 id="187-repl-and-scripts">18.7 REPL and scripts</h2>
@@ -363,7 +363,7 @@ pub fun price(order: Order, taxRate: f64): Money</code></pre></div>
 <ul>
 <li><code>dovy repl</code> evaluates expressions and declarations interactively, with completion and type display, using the Cranelift JIT. It can load the current project.</li>
 <li>A single file runs with <code>dovy run file.dovy</code>.<details class="more"><summary>Read more</summary>
-<p>A first line <code>#!/usr/bin/env dovy</code> makes it executable: <code>dovy</code> given a <code>.dovy</code> file first runs it, and the words after a file that starts with <code>#!</code> are its arguments, so <code>./hi.dovy Dana</code> passes <code>Dana</code> (unless the first starts with <code>-</code>, which stays <code>dovy</code>'s: <code>./hi.dovy -- --verbose</code>) (<code>#!/usr/bin/env -S dovy run</code> works too; <code>#!/usr/bin/env dovy run</code> does not on Linux, where <code>env</code> takes <code>dovy run</code> as one name) (<code>crates/dovy_cli/tests/shebang.rs</code>).</p>
+<p>A first line <code>#!/usr/bin/env dovy</code> makes it executable: <code>dovy</code> given a <code>.dovy</code> file first runs it, and the words after a file that starts with <code>#!</code> are its arguments, so <code>./hi.dovy Dana</code> passes <code>Dana</code> (unless the first starts with <code>-</code>, which stays <code>dovy</code>'s: <code>./hi.dovy -- --verbose</code>) (<code>#!/usr/bin/env -S dovy run</code> works too; <code>#!/usr/bin/env dovy run</code> does not on Linux, where <code>env</code> takes <code>dovy run</code> as one name) (<code>src/compiler-rs/dovy_cli/tests/shebang.rs</code>).</p>
 <p>A running program can load such files too, without a rebuild, sandboxed: see <a href="31-scripting.html">chapter 31</a>.</p>
 </details></li>
 <li><strong>Scripts.</strong> A file run this way that is outside any project and has no <code>main</code> is a script, and only a script may hold statements at the top level (<a href="22-grammar.html">grammar</a>). The rules:<details class="more"><summary>Read more</summary>

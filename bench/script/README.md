@@ -12,7 +12,7 @@ The speed of the `script` package's two interpreters (chapter 31.9 of the specif
 
 ```text
 cd bench/script
-cargo build --release -p dovy_cli --bin dovy     # std is embedded in dovy: rebuild after a change to std/script
+cargo build --release -p dovy_cli --bin dovy     # std is embedded in dovy: rebuild after a change to src/std/script
 PATH=$PWD/../../target/release:$PATH python3.13 run.py --full
 ```
 

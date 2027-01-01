@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -359,7 +359,7 @@ for script in rules.all() {
 <li><strong>Built so far.</strong> <code>ScriptApi.declarations()</code> gives the API file's text (the records and enums, and the API as a trait of the name scripts import, <code>pub trait crm { fun deal(id: String): Deal? }</code>), and <code>api.writeDovyi(dir, allow)</code> writes it as <code>&lt;name&gt;-v&lt;version&gt;.dovyi</code> with a <code>script.toml</code> when the folder has none…<details class="more"><summary>Read more</summary>
 <p>…the host calls it (with <code>crmScriptApi(impl)</code> for an <code>@ScriptApi</code> trait) rather than <code>dovy build</code>.</p>
 <p><code>dovy check DIR</code>, for a folder with a <code>script.toml</code>, checks every script but <code>stubs.dovy</code> against the API file and the allowed packages through the full engine's worker, with the messages of <code>dovy check</code> by each script's lines (Rust <code>dovy</code> only, as the worker is).</p>
-<p>Not yet: <code>dovy lsp</code>, <code>dovy run --api</code>, <code>dovy test</code> for script folders, <code>///</code> documentation in the file. Test: <code>crates/dovy_cli/tests/script_check.rs</code>.</p>
+<p>Not yet: <code>dovy lsp</code>, <code>dovy run --api</code>, <code>dovy test</code> for script folders, <code>///</code> documentation in the file. Test: <code>src/compiler-rs/dovy_cli/tests/script_check.rs</code>.</p>
 </details></li>
 <li><strong>The editor.</strong> <code>dovy lsp</code> reads <code>script.toml</code>, so the VS Code extension and the IntelliJ plugin give completion, hover, go to definition into the API file, and the sandbox's refusals as you type.</li>
 <li><strong>Command line.</strong> <code>dovy check</code> checks a folder of scripts against its API file. <code>dovy run script.dovy --api crm-v2.dovyi</code> runs one with the host's API answered by a stub the script folder supplies (<code>stubs.dovy</code>, implementing the trait), and <code>dovy test</code> runs a script folder's tests the same way (<a href="19-testing.html">chapter 19</a>).</li>
@@ -394,7 +394,7 @@ for script in rules.all() {
 <p>Two engines run scripts. The first is light and is inside your program. The second runs the whole language, in a separate process.</p>
 <details class="deep"><summary>Read more</summary>
 <p>Scripting is built in two stages. The first is usable today; the second reaches every promise of this chapter.</p>
-<p><strong>Stage 1: <code>std/script</code>, an interpreter written in Dovy (built).</strong></p>
+<p><strong>Stage 1: <code>src/std/script</code>, an interpreter written in Dovy (built).</strong></p>
 <p>The package <code>script</code> of the standard library holds a lexer, parser, checker and tree-walking interpreter for scripts, written in Dovy like <code>cache</code> and the other packages, so any Dovy program that imports <code>script</code> can run scripts, and one that does not links none of it.</p>
 <ul>
 <li><strong>The language of stage 1</strong> is the part of Dovy that rules, formulas and pages use…<details class="more"><summary>Read more</summary>
@@ -453,7 +453,7 @@ for script in rules.all() {
 <p>The front end's diagnostics are read back from a file of that folder, so checking a script starts no program. <code>DOVY_SCRIPT_UNCONFINED</code> turns the confinement off for debugging.</p>
 <p><code>ScriptHost(diskCache = dir)</code> is the on-disk cache: the worker keeps each checked program in <code>dir</code> as its MIR (serialized with postcard), keyed by an FNV-1a hash of the script's name and source, the API's declarations, the APIs and packages it may import, and the build of <code>dovy</code> (version, size and time of the executable), and reads it back instead of checking the script again (about 5 ms against about 150 ms, worker start included); a script with errors is not kept, and the worker's confinement lets it write in that folder too.</p>
 <p>Test: <code>tests/conformance/run/script_cache.dovy</code>. The worker alone does not reach the targets of 31.9 (loading about 140 ms, scripts 4 to 23 times slower than CPython 3.13 on loops and calls; <code>bench/script</code>).</p>
-<p><strong>The in-process interpreter</strong>, the first piece of the real stage 2: the worker turns each function the host may call whose MIR holds only <code>Int</code>, <code>Bool</code> and <code>f64</code> scalars (arithmetic, comparisons, conversions between <code>Int</code> and <code>f64</code>, branches, calls of other such functions; no strings, lists, printing or host calls; an <code>f64</code> result that is an infinity or a NaN is null, as it is from the worker, whose answer is JSON) into a flat register code sent with the compiled script (<code>crates/dovy_cli/src/script_fast.rs</code>), and <code>std/script/fast.dovy</code> runs it in the host's process on one list of registers shared by all frames, with the worker's messages, frames, time and depth limits; a call then has no round trip, and runs as fast as CPython 3.13 on loops (<code>loop</code> 1.0x, <code>while</code> 0.7x) and 1.5 times slower on calls (<code>fib</code>).</p>
+<p><strong>The in-process interpreter</strong>, the first piece of the real stage 2: the worker turns each function the host may call whose MIR holds only <code>Int</code>, <code>Bool</code> and <code>f64</code> scalars (arithmetic, comparisons, conversions between <code>Int</code> and <code>f64</code>, branches, calls of other such functions; no strings, lists, printing or host calls; an <code>f64</code> result that is an infinity or a NaN is null, as it is from the worker, whose answer is JSON) into a flat register code sent with the compiled script (<code>src/compiler-rs/dovy_cli/src/script_fast.rs</code>), and <code>src/std/script/fast.dovy</code> runs it in the host's process on one list of registers shared by all frames, with the worker's messages, frames, time and depth limits; a call then has no round trip, and runs as fast as CPython 3.13 on loops (<code>loop</code> 1.0x, <code>while</code> 0.7x) and 1.5 times slower on calls (<code>fib</code>).</p>
 <p><code>ScriptHost(inProcess = false)</code> keeps every call in the worker, <code>script.runsInProcess(name)</code> tells which way a call goes. Test: <code>tests/conformance/run/script_fast.dovy</code>, which runs each call both ways. Left of stage 2:</p>
 <ul>
 <li>the <code>Isolation</code> type and <code>ScriptHost(isolation = ...)</code>, so a host picks in-process or confined-process runs itself;</li>

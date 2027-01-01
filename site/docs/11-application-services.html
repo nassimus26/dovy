@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -1073,7 +1073,7 @@ codes[]: must match `[A-Z]{3}` (pattern)
 <h3 id="phone-numbers-bank-accounts-and-national-identifiers">Phone numbers, bank accounts and national identifiers</h3>
 <p>What depends on a country changes when the country changes it, so it is in a package of its own, <code>validators</code>, and not in the language:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[dependencies]
-validators = { path = "../dovy/packages/validators" }</code></pre></div>
+validators = { path = "../dovy/src/packages/validators" }</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import validators.{Iban, Phone, PostalCode, VatId}
 
 value Supplier(
@@ -1234,7 +1234,7 @@ error: no setting `pool.max-sise` in the program's configuration types
 help: did you mean `max-size`?</code></pre></div>
 <p><code>dovy config metadata</code> prints every setting with its type, default, documentation, environment variable and option, and <code>dovy config schema</code> writes a JSON Schema for editors without the Dovy plugin.</p>
 <h3 id="feature-flags">Feature flags</h3>
-<p>The <code>flags</code> package (<code>packages/flags</code>) turns features on from the configuration. Declare the features as an enum, and the flags as a map of your settings:</p>
+<p>The <code>flags</code> package (<code>src/packages/flags</code>) turns features on from the configuration. Declare the features as an enum, and the flags as a map of your settings:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import config
 import flags
 import flags.{Flag}
@@ -1856,7 +1856,7 @@ slow: 2 runs, 0 failures, last error: , overlapping runs skipped: true
 5 0 true</div></div>
 </details>
 <h3 id="batch-jobs">Batch jobs</h3>
-<p>The <code>batch</code> package (<code>packages/batch</code>) is for long work over many items: an import, a nightly calculation, a migration of data. It reads, processes and writes in chunks. Each chunk is one transaction, which also records how far the job got.</p>
+<p>The <code>batch</code> package (<code>src/packages/batch</code>) is for long work over many items: an import, a nightly calculation, a migration of data. It reads, processes and writes in chunks. Each chunk is one transaction, which also records how far the job got.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import batch
 
 let job = batch.Job("import-customers", db, params = "2026-12.csv")
@@ -1878,7 +1878,7 @@ for s in job.skipped()? {
 <p><code>read</code> can be <code>batch.lines</code> (a file), <code>batch.rows</code> (a query, by a key that grows), <code>batch.items</code> (a list), or your own function. What <code>write</code> does outside the database, such as calling a service, may happen again after a crash, so make it safe to repeat.</p>
 </details>
 <h3 id="the-outbox-messages-sent-with-a-change">The outbox: messages sent with a change</h3>
-<p>Saving an order and telling another system about it are two steps, and a crash between them loses one. The <code>outbox</code> package (<code>packages/outbox</code>) saves the message in the same transaction, and a relay sends it after:</p>
+<p>Saving an order and telling another system about it are two steps, and a crash between them loses one. The <code>outbox</code> package (<code>src/packages/outbox</code>) saves the message in the same transaction, and a relay sends it after:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import outbox
 
 outbox.prepare(db)?                       // once, at start-up
@@ -1892,7 +1892,7 @@ db.transaction {
 outbox.Relay(relayDb, send = { m -&gt; broker.send(m.topic, m.key, m.payload) }).run()</code></pre></div>
 <p>A message can arrive twice, after a crash, with the same <code>m.id</code>: have the receiver ignore an id it has seen. Messages of one topic and key arrive in the order they were added. For work your own program does later, use <a href="../dovy-flow/jobs.html">background jobs</a> instead.</p>
 <h3 id="keys-and-values-in-your-database">Keys and values in your database</h3>
-<p>Sessions, carts and saved answers are often kept in a key-value store beside the database. The <code>kv</code> package (<code>packages/kv</code>) keeps them in the database you have, PostgreSQL, MySQL, SQLite or Dovy-DB, so they change in the same transaction as your rows:</p>
+<p>Sessions, carts and saved answers are often kept in a key-value store beside the database. The <code>kv</code> package (<code>src/packages/kv</code>) keeps them in the database you have, PostgreSQL, MySQL, SQLite or Dovy-DB, so they change in the same transaction as your rows:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import kv
 
 @Derive(Json)

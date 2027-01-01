@@ -97,6 +97,6 @@ docker run --rm --network search -v $PWD/bench/search:/b -v $PWD/fiqa:/fiqa pyth
 python3 bench/search/report.py bench/search/results/DATE
 ```
 
-`dovy-db` is `dovy build --release -o dovy-db db/node`, built for Linux. `memory_mib`, `load_average` and Dovy-DB's `store_bytes` were added to the result files from `docker stats`, `sysctl` and `du`.
+`dovy-db` is `dovy build --release -o dovy-db products/db/node`, built for Linux. `memory_mib`, `load_average` and Dovy-DB's `store_bytes` were added to the result files from `docker stats`, `sysctl` and `du`.
 
 The results of this page are in `results/2026-12-24-packed`: the table's four files, all twelve runs in `rounds/`, and the old and new servers in `before-after/`. `results/2026-12-24` is the measurement before `tsvector` was packed, one run of each engine.

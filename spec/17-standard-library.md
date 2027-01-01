@@ -85,14 +85,14 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 
 | Package | Directory | Contents |
 |---|---|---|
-| `postgres` | `db-drivers/postgres` | PostgreSQL over its wire protocol, a `sql.Driver` |
-| `mysql` | `db-drivers/mysql` | MySQL and MariaDB over their protocol, a `sql.Driver` |
-| `sqlite` | `db-drivers/sqlite` | SQLite through the system's library (a `[c-dependencies]` entry), a `sql.Driver` |
-| `mongo`, `mongo.docs` | `db-drivers/mongo` | MongoDB over its wire protocol; `mongo.docs` holds the document repositories of 24.6 |
+| `postgres` | `src/packages/drivers/postgres` | PostgreSQL over its wire protocol, a `sql.Driver` |
+| `mysql` | `src/packages/drivers/mysql` | MySQL and MariaDB over their protocol, a `sql.Driver` |
+| `sqlite` | `src/packages/drivers/sqlite` | SQLite through the system's library (a `[c-dependencies]` entry), a `sql.Driver` |
+| `mongo`, `mongo.docs` | `src/packages/drivers/mongo` | MongoDB over its wire protocol; `mongo.docs` holds the document repositories of 24.6 |
 
-Dovy's own database, Dovy-DB, is a module of its own (`db/`) for the same reason.
+Dovy's own database, Dovy-DB, is a module of its own (`products/db/`) for the same reason.
 
-**Status (`net`).** TCP, UDP, Unix sockets and name resolution are written in Dovy under `std/net/`.
+**Status (`net`).** TCP, UDP, Unix sockets and name resolution are written in Dovy under `src/std/net/`.
 
 - `TcpStream.connect`, `connectUnix`, `TcpListener.bind`, `bindUnix`, `UdpSocket`, `net.resolve`, no-delay, keep-alive and `shutdownWrite`.
 - `NetError` has portable kinds and `isTransient`.
@@ -117,7 +117,7 @@ Not yet: I/O completion ports on Windows, `io_uring`, reading into a caller's bu
 
 How each type is built, the cost of every operation, fusion of pipelines and the streaming API are specified in [chapter 28](28-collections-and-streams.md).
 
-**Status:** `List`, `Map` and `Set` are in the prelude; the other collections of 28.3 are in the `collections` package and the thread-safe ones and atomics in the `sync` package, both written in Dovy under `std/`. What each has, and what is still to come, is in the status of [28.3](28-collections-and-streams.md#283-the-collections) and [28.4](28-collections-and-streams.md#284-thread-safe-collections).
+**Status:** `List`, `Map` and `Set` are in the prelude; the other collections of 28.3 are in the `collections` package and the thread-safe ones and atomics in the `sync` package, both written in Dovy under `src/std/`. What each has, and what is still to come, is in the status of [28.3](28-collections-and-streams.md#283-the-collections) and [28.4](28-collections-and-streams.md#284-thread-safe-collections).
 
 Common operations, available on every `Iterable`:
 
@@ -265,7 +265,7 @@ The same service written with declarative routes, dependency injection, configur
 
 **The implementation is Dovy's own**, written in Dovy, not a binding to a platform library. Only the current time and the monotonic clock come from the operating system. This gives the same results on every target, WebAssembly included, with no dependency on what the machine has installed. The IANA time-zone database is embedded in the binary by default, compressed and including only the zones a program can reach when they are known at compile time. `[time] tzdata = "system"` in `dovy.toml` uses the operating system's copy instead. The embedded copy is updated with each release of the `dovy` tool.
 
-**Status (`time`).** `Duration` is in the prelude, and the `time` package is written in Dovy under `std/time/`.
+**Status (`time`).** `Duration` is in the prelude, and the `time` package is written in Dovy under `src/std/time/`.
 
 - `Duration` has its operators, its parts and ISO 8601 text both ways.
 - `Instant`, `Date`, `Time`, `DateTime` and `Period`, with ISO 8601 text.
@@ -363,7 +363,7 @@ Every public API carries a stability level: stable, `@Experimental`, or `@Deprec
 
 **May still change:** `tensor`, `gpu`, `ml`, `learn`, `jupyter`, `cluster`, `fencing`, `data`, `video`, `audio`, `python`, `golang`, `javalib`, `rustbridge`, `cppbridge`, `board`, `browser`.
 
-The API of every other package, the prelude included, is recorded declaration by declaration in `crates/dovy_cli/tests/stable-api.txt`, and a test compares the library with it: removing a declaration or changing its signature fails until the change is recorded on purpose. New APIs may be added at any time; one that is not settled is marked `@Experimental("feature")`, and using it is an error until the package that does lists the feature ([26.5](26-evolution.md#265-changing-the-language)).
+The API of every other package, the prelude included, is recorded declaration by declaration in `src/compiler-rs/dovy_cli/tests/stable-api.txt`, and a test compares the library with it: removing a declaration or changing its signature fails until the change is recorded on purpose. New APIs may be added at any time; one that is not settled is marked `@Experimental("feature")`, and using it is an error until the package that does lists the feature ([26.5](26-evolution.md#265-changing-the-language)).
 
 The standard library follows the same visibility and documentation rules as user code and is written almost entirely in Dovy.
 
@@ -853,7 +853,7 @@ The entries before the refused one stay on disk: unpack into a directory of its 
 
 The whole archive is in memory, twice with its unpacked files while they are written: `archive` is for packages, toolchains and bundles, not for backups of many gigabytes.
 
-*Status (17.13): implemented in Dovy (`std/archive/tar.dovy`) over `fs`. Tested by `run/archive_tar.dovy` in every build and the interpreter (round trip with long names, unpacking with `strip`, hard links, each refusal, archives that are cut or are not tar), and against archives made by GNU tar and bsdtar in the three formats by the tests of the Dovy-written compiler, which unpacks its downloads with it. Not yet: entries read one at a time from a file without holding the archive in memory, sparse files, extended attributes and owners restored, zip archives.*
+*Status (17.13): implemented in Dovy (`src/std/archive/tar.dovy`) over `fs`. Tested by `run/archive_tar.dovy` in every build and the interpreter (round trip with long names, unpacking with `strip`, hard links, each refusal, archives that are cut or are not tar), and against archives made by GNU tar and bsdtar in the three formats by the tests of the Dovy-written compiler, which unpacks its downloads with it. Not yet: entries read one at a time from a file without holding the archive in memory, sparse files, extended attributes and owners restored, zip archives.*
 
 
 ### Zip archives
@@ -891,7 +891,7 @@ A `ZipEntry` has its `name`, `size`, `compressedSize`, `method`, `crc32`, `modif
 
 **What is read.** Stored, DEFLATE and Zstandard (method 93) entries; Zip64 archives (sizes and offsets past 4 GiB, more than 65,535 entries); data descriptors; UTF-8 names, and CP437 names read as Latin-1; Unix permission bits and symbolic links. Encrypted entries and other methods (bzip2, LZMA, XZ) are refused with a `CompressError` naming them.
 
-*Status: implemented in Dovy (`std/compress/zip/zip.dovy`). Tested by `run/zip_archives.dovy` (archives from Python's zipfile, Info-ZIP and a hand-made Zip64 one; a refused bzip2 entry; a damaged entry; written archives read back from a file and unpacked, links included) in every build and the interpreter. Not yet: Zip64 and Zstandard when writing, writing to a file entry by entry.*
+*Status: implemented in Dovy (`src/std/compress/zip/zip.dovy`). Tested by `run/zip_archives.dovy` (archives from Python's zipfile, Info-ZIP and a hand-made Zip64 one; a refused bzip2 entry; a damaged entry; written archives read back from a file and unpacked, links included) in every build and the interpreter. Not yet: Zip64 and Zstandard when writing, writing to a file entry by entry.*
 
 ## 17.14 Images, sound and video
 
@@ -943,7 +943,7 @@ fun prepare(): Result<Unit> {
 - `audio(path, rate, channels)`: the sound track as an `Audio`.
 - `write(path, frames, fps)`: `Image`s of one size encoded in the format the extension names (H.264 in YUV 4:2:0 for `.mp4`).
 
-*Status (17.14): implemented in Dovy under `std/image/`, `std/audio/` and `std/video/`. Tested by `run/image_codecs.dovy` (PNG of every kind and baseline JPEG against PIL's pixels, round trips, resizing, tensors), `run/audio_codecs.dovy` (WAV of every sample format and FLAC written by ffmpeg, read to the same samples; WAV and FLAC round trips; STFT against NumPy, its inverse, mel filters, resampling) and `run/video_ffmpeg.dovy` (errors without ffmpeg) in every build and the interpreter. Reading and writing real videos was checked against ffmpeg 6 by hand, since the suite does not assume ffmpeg is installed. Not yet: progressive JPEG, JPEG and other formats written, `ffmpeg` as a library rather than a program.*
+*Status (17.14): implemented in Dovy under `src/std/image/`, `src/std/audio/` and `src/std/video/`. Tested by `run/image_codecs.dovy` (PNG of every kind and baseline JPEG against PIL's pixels, round trips, resizing, tensors), `run/audio_codecs.dovy` (WAV of every sample format and FLAC written by ffmpeg, read to the same samples; WAV and FLAC round trips; STFT against NumPy, its inverse, mel filters, resampling) and `run/video_ffmpeg.dovy` (errors without ffmpeg) in every build and the interpreter. Reading and writing real videos was checked against ffmpeg 6 by hand, since the suite does not assume ffmpeg is installed. Not yet: progressive JPEG, JPEG and other formats written, `ffmpeg` as a library rather than a program.*
 
 ---
 

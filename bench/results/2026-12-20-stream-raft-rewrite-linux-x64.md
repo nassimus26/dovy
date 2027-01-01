@@ -1,6 +1,6 @@
 # Dovy-Stream: the Raft log rewrite off the Raft loop, 2026-12-20
 
-Machine: x86_64 Linux, 4 cores, shared cloud machine (Intel Xeon @ 2.30GHz); the brokers and Kafka's Java perf tools share the 4 cores. Two release builds of `stream/server` with the same runtime (that of 2026-12-19), before and after the change to `std/cluster/consensus/sharedlog.dovy`. `bench/stream/run.sh` (Kafka 4.4.0's `kafka-producer-perf-test.sh` and `kafka-consumer-perf-test.sh`, topics of 8 partitions, replication factor 1 on one node and 3 on three), three runs each; raw output in `bench/stream/raw/dovy-{1,3}-rewrite-{before,after}-*.txt`, summary in `2026-12-20-stream-raft-rewrite-linux-x64.json`.
+Machine: x86_64 Linux, 4 cores, shared cloud machine (Intel Xeon @ 2.30GHz); the brokers and Kafka's Java perf tools share the 4 cores. Two release builds of `products/broker/server` with the same runtime (that of 2026-12-19), before and after the change to `src/std/cluster/consensus/sharedlog.dovy`. `bench/stream/run.sh` (Kafka 4.4.0's `kafka-producer-perf-test.sh` and `kafka-consumer-perf-test.sh`, topics of 8 partitions, replication factor 1 on one node and 3 on three), three runs each; raw output in `bench/stream/raw/dovy-{1,3}-rewrite-{before,after}-*.txt`, summary in `2026-12-20-stream-raft-rewrite-linux-x64.json`.
 
 ## The stalls
 

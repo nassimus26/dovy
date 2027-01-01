@@ -23,7 +23,7 @@ version = "0.1.0"
 edition = "2027"
 
 [dependencies]
-ui = { path = "../dovy/ui/core" }
+ui = { path = "../dovy/products/ui/core" }
 ```
 
 ## A component
@@ -155,7 +155,7 @@ In the calendar the arrows move by a day and a week, Page Up and Page Down by a 
 
 ## In a window
 
-A shell opens the interface in a window of the system and gives it the pointer, the keys, the input method, the clipboard and the screen's scale. Add the shell of your system to `dovy.toml`, `uishell = { path = "../dovy/ui/shell-linux" }` on Linux or `uishell = { path = "../dovy/ui/shell-windows" }` on Windows; both are the package `uishell`, with the same API. Then `main` opens the form:
+A shell opens the interface in a window of the system and gives it the pointer, the keys, the input method, the clipboard and the screen's scale. Add the shell of your system to `dovy.toml`, `uishell = { path = "../dovy/products/ui/shell-linux" }` on Linux or `uishell = { path = "../dovy/products/ui/shell-windows" }` on Windows; both are the package `uishell`, with the same API. Then `main` opens the form:
 
 ```kotlin
 // hotel/src/main.dovy
@@ -170,13 +170,13 @@ fun main(): Result<Unit> {
 }
 ```
 
-`dovy run` opens the window. The same tests run against it through a driver that sends real input events to the window, as the shell's own tests do (`ui/shell-linux/src/shell_test.dovy`).
+`dovy run` opens the window. The same tests run against it through a driver that sends real input events to the window, as the shell's own tests do (`products/ui/shell-linux/src/shell_test.dovy`).
 
 ## Where next
 
-- The Dovy-UI guides, from components and state to focus, layout, styling and testing: [ui/docs](../ui/docs/README.md).
-- A complete application, a task board with a menu, a table, avatars and tooltips: [ui/examples/tasks](../ui/examples/tasks/README.md).
-- What is done and what is next: [ui/docs/status.md](../ui/docs/status.md).
+- The Dovy-UI guides, from components and state to focus, layout, styling and testing: [products/ui/docs](../products/ui/docs/README.md).
+- A complete application, a task board with a menu, a table, avatars and tooltips: [products/ui/examples/tasks](../products/ui/examples/tasks/README.md).
+- What is done and what is next: [products/ui/docs/status.md](../products/ui/docs/status.md).
 
 Previous: [Artificial intelligence](13-artificial-intelligence.md).
 

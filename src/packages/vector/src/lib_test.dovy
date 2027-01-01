@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Vectors on the in-memory database; src/compiler-rs/dovy_cli/tests/models_sql.rs
+// runs them on real servers.
+
+import sql
+import sql.{Database}
+
+fun need<T, E: Error>(r: Result<T, E>): T = match r {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}
+
+fun fresh(): Database {
+    let db = sql.memory()
+    need(prepare(db))
+    return db
+}
+
+fun keys(hits: List<Hit<String>>): List<String> = hits.map { it.key }
+
+test "the nearest come first, by each metric" {
+    let db = fresh()
+    let points = [("a", [1.0, 0.0]), ("b", [10.0, 1.0]), ("c", [0.0, 2.0]), ("d", [-1.0, 0.0])]
+    let angle = Vectors<String>(db, "angle", 2)
+    let far = Vectors<String>(db, "far", 2, metric = Metric.L2)
+    let dot = Vectors<String>(db, "dot", 2, metric = Metric.Dot)
+    for (k, v) in points {
+        need(angle.put(k, v, "item $k"))
+        need(far.put(k, v, k))
+        need(dot.put(k, v, k))
+    }
+    let hits = need(angle.nearest([2.0, 0.0], 4))
+    assert keys(hits) == ["a", "b", "c", "d"] and hits[0].item == "item a"
+    assert hits[0].distance == 0.0 and hits[2].distance == 1.0 and hits[3].distance == 2.0
+    let l2 = need(far.nearest([2.0, 0.0], 3))
+    assert keys(l2) == ["a", "c", "d"] and l2.map({ it.distance }) == [1.0, 8.0, 9.0]
+    assert keys(need(dot.nearest([2.0, 0.0], 2))) == ["b", "a"]
+}
+
+test "a vector is replaced, removed, and chosen among keys" {
+    let db = fresh()
+    let v = Vectors<String>(db, "s", 2, metric = Metric.L2)
+    for i in 0..<1203 {
+        need(v.put("k$i", [f64(i), 0.0], "$i"))
+    }
+    assert need(v.count()) == 1203
+    assert keys(need(v.nearest([700.2, 0.0], 3))) == ["k700", "k701", "k699"]
+    assert keys(need(v.nearest([700.2, 0.0], 3, among = ["k5", "k1000", "none"]))) == ["k1000", "k5"]
+    assert need(v.nearest([0.0, 0.0], 3, among = [])).isEmpty and need(v.nearest([0.0, 0.0], 0)).isEmpty
+    need(v.put("k700", [0.0, 0.5], "moved"))
+    assert keys(need(v.nearest([0.0, 0.4], 1))) == ["k700"] and need(v.get("k700")) == "moved"
+    assert need(v.delete("k700")) and not need(v.delete("k700"))
+    assert need(v.get("k700")) == null
+    // As near: by key.
+    assert keys(need(v.nearest([10.5, 0.0], 2))) == ["k10", "k11"]
+}
+
+test "what cannot be kept is refused, and other lengths are left out" {
+    let db = fresh()
+    let v = Vectors<String>(db, "s", 2)
+    assert v.put("a", [1.0], "x").isErr() and v.put("a", [0.0, 0.0], "x").isErr() and v.put("", [1.0, 1.0], "x").isErr()
+    assert v.put("a", [1.0, 0.0 / 0.0], "x").isErr() and v.nearest([1.0, 1.0, 1.0], 1).isErr()
+    need(v.put("a", [1.0, 1.0], "x"))
+    need(Vectors<String>(db, "s", 3).put("b", [1.0, 1.0, 1.0], "y"))
+    assert keys(need(v.nearest([1.0, 0.0], 5))) == ["a"]
+}

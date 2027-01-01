@@ -4,21 +4,21 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/dovy_syntax",
-    "crates/dovy_hir",
-    "crates/dovy_mir",
-    "crates/dovy_codegen",
-    "crates/dovy_codegen_cranelift",
-    "crates/dovy_codegen_llvm",
-    "crates/dovy_codegen_gpu",
-    "crates/dovy_interp",
-    "crates/dovy_worker",
-    "crates/dovy_pkg",
-    "crates/dovy_cli",
+    "src/compiler-rs/dovy_syntax",
+    "src/compiler-rs/dovy_hir",
+    "src/compiler-rs/dovy_mir",
+    "src/compiler-rs/dovy_codegen",
+    "src/compiler-rs/dovy_codegen_cranelift",
+    "src/compiler-rs/dovy_codegen_llvm",
+    "src/compiler-rs/dovy_codegen_gpu",
+    "src/compiler-rs/dovy_interp",
+    "src/compiler-rs/dovy_worker",
+    "src/compiler-rs/dovy_pkg",
+    "src/compiler-rs/dovy_cli",
 ]
 # The runtime is a freestanding static library with its own profile
 # (panic = "abort", no std). The `dovy` tool builds it and embeds it.
-exclude = ["crates/dovy_runtime"]
+exclude = ["src/compiler-rs/dovy_runtime"]
 
 [workspace.package]
 version = "0.5.7"
@@ -28,15 +28,15 @@ authors = ["Nassim Moualek"]
 rust-version = "1.97"
 
 [workspace.dependencies]
-dovy_syntax = { path = "crates/dovy_syntax" }
-dovy_hir = { path = "crates/dovy_hir" }
-dovy_mir = { path = "crates/dovy_mir" }
-dovy_codegen = { path = "crates/dovy_codegen" }
-dovy_codegen_cranelift = { path = "crates/dovy_codegen_cranelift" }
-dovy_codegen_llvm = { path = "crates/dovy_codegen_llvm" }
-dovy_codegen_gpu = { path = "crates/dovy_codegen_gpu" }
-dovy_pkg = { path = "crates/dovy_pkg" }
-dovy_interp = { path = "crates/dovy_interp" }
+dovy_syntax = { path = "src/compiler-rs/dovy_syntax" }
+dovy_hir = { path = "src/compiler-rs/dovy_hir" }
+dovy_mir = { path = "src/compiler-rs/dovy_mir" }
+dovy_codegen = { path = "src/compiler-rs/dovy_codegen" }
+dovy_codegen_cranelift = { path = "src/compiler-rs/dovy_codegen_cranelift" }
+dovy_codegen_llvm = { path = "src/compiler-rs/dovy_codegen_llvm" }
+dovy_codegen_gpu = { path = "src/compiler-rs/dovy_codegen_gpu" }
+dovy_pkg = { path = "src/compiler-rs/dovy_pkg" }
+dovy_interp = { path = "src/compiler-rs/dovy_interp" }
 
 [profile.dev]
 debug = "line-tables-only"

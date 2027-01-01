@@ -1,0 +1,157 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Ranges of the ordered key space and the nodes that hold them.
+//
+// `Layout.spread` is the automatic distribution of the replication design
+// (products/db/docs/replication.md): given only the nodes and a replication factor,
+// it gives each range `factor` replicas, rotating over the nodes so every
+// node holds as many ranges as any other. No shard key is declared.
+
+import encoding.binary
+
+// The keys from `start` (included) to `end` (excluded; null is the end of
+// the key space), held by the nodes `replicas`. `id` is its Raft group;
+// `gen` counts the splits that made it, so of two overlapping definitions
+// the higher is the newer.
+// `leaving`: a replica a move is taking out (0: none). A move adds the new
+// replica and marks the old one leaving in the same entry, so a move cut
+// short by a crash is finished by the repair loop, not left with one
+// replica too many. `factor`: the replicas the range should have (0: not
+// recorded), which the repair loop restores when a fault left it fewer.
+pub value RangeDef(pub id: Int, pub start: Bytes, pub end: Bytes?, pub replicas: List<Int>, pub gen: Int = 0, pub leaving: Int = 0, pub factor: Int = 0, pub group: String = "") {
+    pub fun holds(key: Bytes): Bool {
+        if compareKeys(key, start) < 0 {
+            return false
+        }
+        let e = end ?? return true
+        return compareKeys(key, e) < 0
+    }
+
+    // Whether the keys from `from` to `to` (null: no end) are all in it.
+    pub fun covers(from: Bytes, to: Bytes?): Bool {
+        if compareKeys(from, start) < 0 {
+            return false
+        }
+        let e = end ?? return true
+        let t = to ?? return false
+        return compareKeys(t, e) <= 0
+    }
+
+    pub fun overlaps(other: RangeDef): Bool {
+        let e = end
+        if e != null and compareKeys(other.start, e) >= 0 {
+            return false
+        }
+        let oe = other.end ?? return true
+        return compareKeys(start, oe) < 0
+    }
+}
+
+// As Dovy 0.5.0 wrote them, before ranges had a group: a node's own
+// bounds and layout on disk are read in either shape.
+internal value RangeDef050(id: Int, start: Bytes, end: Bytes?, replicas: List<Int>, gen: Int = 0, leaving: Int = 0, factor: Int = 0) {
+    internal fun now(): RangeDef = RangeDef(id, start, end, replicas, gen, leaving, factor)
+}
+
+internal value Layout050(ranges: List<RangeDef050>)
+
+internal fun readRange(data: Bytes): RangeDef? {
+    let now = binary.decode<RangeDef>(data).ok()
+    if now != null {
+        return now
+    }
+    return binary.decode<RangeDef050>(data).ok()?.now()
+}
+
+internal fun readLayout(data: Bytes): Layout? {
+    let now = binary.decode<Layout>(data).ok()
+    if now != null {
+        return now
+    }
+    let old = binary.decode<Layout050>(data).ok() ?? return null
+    return Layout(old.ranges.map { it.now() })
+}
+
+pub value Layout(pub ranges: List<RangeDef>) {
+    // The range that holds `key`. A view merged from what different nodes
+    // said can lack a range for a moment (it heard of a split's new range
+    // before the old one's new bounds, or the other way round): the key
+    // then goes to the range that starts closest before it, whose leader
+    // answers that the range moved, and the view is refreshed.
+    pub fun rangeOf(key: Bytes): RangeDef {
+        var before: RangeDef? = null
+        for r in ranges {
+            if r.holds(key) {
+                return r
+            }
+            if compareKeys(r.start, key) <= 0 {
+                let b = before
+                if b == null or compareKeys(b.start, r.start) < 0 {
+                    before = r
+                }
+            }
+        }
+        return before ?? ranges.first ?? fail("a layout with no range")
+    }
+
+    pub fun range(id: Int): RangeDef? = ranges.find { it.id == id }
+
+    // This layout with what `other` knows: of overlapping ranges the
+    // newer (higher `gen`) stays. Splits only refine ranges, so the result
+    // still covers the key space once.
+    pub fun merged(other: Layout): Layout {
+        var all = List<RangeDef>()
+        all.addAll(ranges)
+        all.addAll(other.ranges)
+        var out = List<RangeDef>()
+        for r in all {
+            if all.any({ it.gen > r.gen and it.overlaps(r) }) {
+                continue
+            }
+            if out.any({ it.id == r.id }) {
+                continue
+            }
+            out.add(r)
+        }
+        out.sortWith({ a, b -> compareKeys(a.start, b.start) })
+        return Layout(out)
+    }
+
+    // The ranges node `node` holds.
+    pub fun rangesOf(node: Int): List<RangeDef> = ranges.filter { it.replicas.contains(node) }
+
+    // Ranges split at `splits` (in order), spread over `nodes` with
+    // `factor` replicas each.
+    pub static fun spread(splits: List<Bytes>, nodes: List<Int>, factor: Int): Layout {
+        let copies = if factor > nodes.count { nodes.count } else { factor }
+        var out = List<RangeDef>()
+        var start = Bytes.empty()
+        for i in 0..splits.count {
+            let end: Bytes? = if i < splits.count { splits[i] } else { null }
+            var replicas = List<Int>()
+            for k in 0..<copies {
+                replicas.add(nodes[(i + k) % nodes.count])
+            }
+            out.add(RangeDef(i + 1, start, end, replicas, factor = copies))
+            if i < splits.count {
+                start = splits[i]
+            }
+        }
+        return Layout(out)
+    }
+}
+
+internal fun compareKeys(a: Bytes, b: Bytes): Int {
+    let n = if a.count < b.count { a.count } else { b.count }
+    var i = 0
+    while i < n {
+        let x = Int(a[i])
+        let y = Int(b[i])
+        if x != y {
+            return x - y
+        }
+        i += 1
+    }
+    return a.count - b.count
+}

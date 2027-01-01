@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -148,7 +148,7 @@ import postgres
 let db = postgres.connect(postgres.Config(host = "localhost", database = "shop", user = "app", password = secret))?
 let local = sqlite.open("shop.db")?          // with `import sqlite`
 let test = sql.memory()                 // in memory, for tests</code></pre></div>
-<p>The drivers live in <code>db-drivers/</code> (<code>postgres</code>, <code>mysql</code>, <code>sqlite</code>, <code>mongo</code>) and are added as dependencies, so a program carries only the ones it uses. A <code>Database</code> holds a pool of connections and is safe to use from many fibers.</p>
+<p>The drivers live in <code>src/packages/drivers/</code> (<code>postgres</code>, <code>mysql</code>, <code>sqlite</code>, <code>mongo</code>) and are added as dependencies, so a program carries only the ones it uses. A <code>Database</code> holds a pool of connections and is safe to use from many fibers.</p>
 <h2 id="repositories">Repositories</h2>
 <p>A <code>@Repository</code> trait that extends <code>Crud&lt;T, K&gt;</code> gets a generated class with <code>insert</code>, <code>find</code>, <code>get</code>, <code>all</code>, <code>update</code>, <code>save</code>, <code>delete</code> and <code>count</code>. <code>@Query</code> methods run the SQL they carry, with <code>?</code> or <code>:name</code> parameters checked against the method's parameters. Other methods are derived from their names, as in <code>findTop2ByPriorityOrderByIdDesc</code>, <code>countByDone</code> or <code>existsByTitleStartingWith</code>, and the compiler rejects a name that does not match the type's fields.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sql
@@ -979,7 +979,7 @@ fun main(): Result&lt;Unit&gt; {
 <p>The lock is a PostgreSQL advisory lock, MySQL's <code>GET_LOCK</code>, or for other databases a row in <code>dovy_migrations_lock</code>, which another process takes over once it is stale.</p>
 </details>
 <h3 id="dovy-dbs-documents-and-other-models">Dovy-DB's documents and other models</h3>
-<p>Collections live in Dovy-DB's storage layer, which SQL does not reach, so an embedded Dovy-DB is versioned by the <code>dovydb_migrate</code> package (<code>db/migrate</code>). It runs the same migrator on the database, so its tables and its other models share one history, one order and one lock. A document step is a <code>.dovydb</code> file with one command a line:</p>
+<p>Collections live in Dovy-DB's storage layer, which SQL does not reach, so an embedded Dovy-DB is versioned by the <code>dovydb_migrate</code> package (<code>products/db/migrate</code>). It runs the same migrator on the database, so its tables and its other models share one history, one order and one lock. A document step is a <code>.dovydb</code> file with one command a line:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">-- migrations/0003_posts.dovydb
 create collection posts
 create unique index on posts (slug)
@@ -1039,7 +1039,7 @@ fun types(): Models = Models().add&lt;Login&gt;().add&lt;Shop&gt;().add&lt;Perso
 <p>In a <code>.dovy</code> migration, <code>let m = models(db)?</code> gives the models of the step: <code>m.reshape("posts") { doc -&gt; ... }</code> rewrites documents or a key space's values, and <code>m.reembed("shops_embedding", VectorConfig(768)) { id, payload -&gt; ... }</code> fills a vector index again when its dimension or your embedding model changes.</p>
 <p><code>writeDiff</code> tells you when that is needed. A rule the data breaks (a person without a name, two people who know each other twice) fails the migration, naming the culprit, and leaves everything as it was.</p>
 <p><code>embedded.versions()</code> gives each object's version, that of the last step that changed it. A <code>.dovydb</code> step is refused on any other database, a <code>dovydb://</code> server included.</p>
-<p>In <code>std/sql</code>, <code>db.apply(migrations)</code> and <code>db.migrate(dir)</code> still apply a list of migrations, for one more release. Use the <code>migrate</code> package for new code.</p>
+<p>In <code>src/std/sql</code>, <code>db.apply(migrations)</code> and <code>db.migrate(dir)</code> still apply a list of migrations, for one more release. Use the <code>migrate</code> package for new code.</p>
 </details>
 <h2 id="dovy-db">Dovy-DB</h2>
 <p>Dovy-DB is a database written in Dovy.</p>
@@ -1051,8 +1051,8 @@ fun types(): Models = Models().add&lt;Login&gt;().add&lt;Shop&gt;().add&lt;Perso
 <h3 id="embedded-with-sql-live-queries-and-keys">Embedded, with SQL, live queries and keys</h3>
 <p>A program embeds Dovy-DB by adding its packages as dependencies (here from a checkout of the repository; a project elsewhere names the repository):</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[dependencies]
-dovydb = { path = "db/core" }
-dovydb_sql = { path = "db/sql" }</code></pre></div>
+dovydb = { path = "products/db/core" }
+dovydb_sql = { path = "products/db/sql" }</code></pre></div>
 <p>The program below opens a database, runs SQL with parameters, keeps a query <strong>live</strong> while another session changes the table, and uses the key-value layer directly:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovydb.*
 import dovydb_sql.*
@@ -1143,7 +1143,7 @@ user/43 = Bob</code></pre></div>
 <p>Uses: caches that invalidate themselves, dashboards and user interfaces that update as data changes, notifications, search indexes, and event pipelines that must not lose a change.</p>
 </details>
 <h3 id="its-own-documentation">Its own documentation</h3>
-<p><a href="../dovy-db/index.html">db/docs</a> covers getting started, data models, transactions and isolation, the <a href="../dovy-db/reactive.html">reactive API</a>, the storage format and why it was chosen, replication, clusters, backups, security and operations.</p>
+<p><a href="../dovy-db/index.html">products/db/docs</a> covers getting started, data models, transactions and isolation, the <a href="../dovy-db/reactive.html">reactive API</a>, the storage format and why it was chosen, replication, clusters, backups, security and operations.</p>
 <h2 id="pitfalls">Pitfalls</h2>
 <ul>
 <li><strong>One query per row (N+1).</strong> Reading orders and then each order's customer in a loop is one query per order. Load relations with <code>@Load</code> or <code>load(x, path)</code>, which batch them.</li>

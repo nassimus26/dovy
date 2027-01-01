@@ -4,8 +4,8 @@
 // Runs the WGSL form of the kernels of tests/conformance/run/gpu_kernels.dovy
 // and gpu_shared.dovy on WebGPU, in headless Chromium (SwiftShader where
 // there is no GPU), with the arguments laid out as the WGSL writer
-// (crates/dovy_codegen_gpu/src/wgsl.rs) reads them, and prints what the
-// programs print for the same launches. crates/dovy_cli/tests/gpu.rs
+// (src/compiler-rs/dovy_codegen_gpu/src/wgsl.rs) reads them, and prints what the
+// programs print for the same launches. src/compiler-rs/dovy_cli/tests/gpu.rs
 // compares it with the CPU fallback of the launchers.
 //
 //   node run.js <directory of the kernels' .wgsl files>

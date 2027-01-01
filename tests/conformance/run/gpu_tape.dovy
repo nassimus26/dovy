@@ -5,7 +5,7 @@
 // by index, masks of rows, sums and their way back, losses of elements,
 // single steps of recurrent cells and the depthwise convolution, each with
 // its gradients, against `Tensor` and the layers and losses of `ml`.
-// crates/dovy_cli/tests/gpu.rs runs the same program on every device,
+// src/compiler-rs/dovy_cli/tests/gpu.rs runs the same program on every device,
 // named by `DOVY_TEST_DEVICE`.
 
 import gpu.tensor as dt

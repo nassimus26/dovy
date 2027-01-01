@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -157,7 +157,7 @@
 <tr><td>scikit-learn</td><td><code>learn</code></td><td>A native port in Dovy of scikit-learn's estimators: linear, ridge and logistic regression, decision trees, random forests, k-means, scalers and encoders, metrics, splits, cross-validation and <code>Pipeline</code> (<a href="../dovy-ai/classical-machine-learning.html">Classical machine learning</a>)</td><td>✅ Native, checked against scikit-learn 1.10; 🔄 sparse inputs planned</td></tr>
 <tr><td>scikit-learn itself</td><td><code>python.sklearn</code></td><td>Estimators made by typed functions with scikit-learn's defaults (<code>logisticRegression(alpha, maxIter)</code>, <code>randomForestClassifier(trees, maxDepth, seed)</code>, ...): <code>Regressor</code>, <code>Classifier</code>, <code>Clusterer</code> and <code>Transformer</code>, pipelines, <code>trainTestSplit</code>, <code>crossValScore</code>, metrics</td><td>✅ Bound and tested</td></tr>
 </table></div>
-<p>XGBoost, LightGBM and ONNX Runtime are also bound through their C APIs, as the Kafka client binds librdkafka: the <code>xgboost</code>, <code>lightgbm</code> and <code>onnxruntime</code> packages of this repository (<code>packages/</code>), so a model trained in a notebook runs in a Dovy binary with no Python (<a href="#serving-models-with-no-python">Serving models with no Python</a>).</p>
+<p>XGBoost, LightGBM and ONNX Runtime are also bound through their C APIs, as the Kafka client binds librdkafka: the <code>xgboost</code>, <code>lightgbm</code> and <code>onnxruntime</code> packages of this repository (<code>src/packages/</code>), so a model trained in a notebook runs in a Dovy binary with no Python (<a href="#serving-models-with-no-python">Serving models with no Python</a>).</p>
 <p>Next: a Jupyter kernel that keeps one running process instead of running earlier cells again (see <a href="#notebooks">Notebooks</a>), and Hugging Face pipelines tested against a model with PyTorch.</p>
 </details>
 <h2 id="installing-the-libraries">Installing the libraries</h2>
@@ -310,7 +310,7 @@ fun main() {
 <p>The <code>xgboost</code>, <code>lightgbm</code> and <code>onnxruntime</code> packages bind the libraries' C APIs directly, as the <code>kafka</code> package binds librdkafka, so the program is a Dovy binary linked to the library and nothing else.</p>
 <details class="more"><summary>Read more</summary>
 <p>They read the files the Python packages write: a model trained in a notebook with <code>python.xgboost</code>, <code>python.lightgbm</code> or PyTorch is served this way.</p>
-<p>Add the package with a <code>path</code> dependency on this repository's <code>packages/</code> (or from its registry once published) and install the library: <code>brew install xgboost lightgbm onnxruntime</code>, the distribution's packages, or the shared library of the official release in <code>/usr/local/lib</code>.</p>
+<p>Add the package with a <code>path</code> dependency on this repository's <code>src/packages/</code> (or from its registry once published) and install the library: <code>brew install xgboost lightgbm onnxruntime</code>, the distribution's packages, or the shared library of the official release in <code>/usr/local/lib</code>.</p>
 </details>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import xgboost
 import lightgbm

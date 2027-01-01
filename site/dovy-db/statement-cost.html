@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -167,10 +167,10 @@
 <li><strong>When the last commits are in doubt</strong>, nothing is held.</li>
 </ul>
 <h2 id="how-a-read-by-key-is-done-is-worked-out-once">How a read by key is done is worked out once</h2>
-<p>A prepared <code>select</code> with <code>=</code> on all the columns of a primary key or unique constraint, and nothing else in its condition, keeps its plan: the table, the key, the columns it gives. The next runs make the key from the parameters and read.</p>
+<p>A prepared <code>select</code> with <code>=</code> on all the columns of a primary key or unique constraint, and nothing else in its condition, keeps its plan: the table, the key, the columns it gives.</p>
 <details class="more"><summary>Read more</summary>
-<p>Outside a transaction such a read asks for no table lock: it reads the row, then looks whether the catalog changed meanwhile, and goes the ordinary way when it did. It asks for the lock as soon as any table is locked against readers.</p>
-<p>The plan is dropped when the catalog changes. A value of another type than its column's goes the ordinary way.</p>
+<p>The next runs make the key from the parameters and read. Outside a transaction such a read asks for no table lock: it reads the row, then looks whether the catalog changed meanwhile, and goes the ordinary way when it did.</p>
+<p>It asks for the lock as soon as any table is locked against readers. The plan is dropped when the catalog changes. A value of another type than its column's goes the ordinary way.</p>
 </details>
 <h2 id="an-insert-by-key-is-one-step-of-the-engine">An insert by key is one step of the engine</h2>
 <p>A prepared <code>insert</code> of one row that is a transaction of its own, alone or with <code>on conflict (key)</code>, keeps its plan too. The session makes the values, takes the locks any insert takes, and hands the engine a step: look the key up, write the row or change the one that is there, commit. The next commit cannot come between the look and the write.</p>

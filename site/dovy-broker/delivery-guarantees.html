@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -154,7 +154,7 @@ let dropped: Result&lt;Int, KafkaError&gt; = p.transaction {
 <p>Fetches list the aborted transactions that overlap what they return, so consumers skip their records; <code>read_uncommitted</code> fetches return everything. <code>ListOffsets</code> gives the last stable offset as the end for <code>read_committed</code> consumers.</p>
 </details></li>
 </ul>
-<p>Checked by <code>stream/broker/src/txn_test.dovy</code> (commit and abort, an open transaction holding <code>read_committed</code> readers, fencing, a restart) and <code>cluster_test.dovy</code> (a transaction's coordinator lost between two transactions), and by <code>stream/tests/transactions.py</code>: a confluent-kafka consume-transform-produce copier that aborts every seventh transaction and is replaced each time; every one of 10,000 input records reaches the output exactly once on one node and on three nodes, and exactly once for 40,000 with the coordinator killed (<code>kill -9</code>) while the copier runs.</p>
+<p>Checked by <code>products/broker/broker/src/txn_test.dovy</code> (commit and abort, an open transaction holding <code>read_committed</code> readers, fencing, a restart) and <code>cluster_test.dovy</code> (a transaction's coordinator lost between two transactions), and by <code>products/broker/tests/transactions.py</code>: a confluent-kafka consume-transform-produce copier that aborts every seventh transaction and is replaced each time; every one of 10,000 input records reaches the output exactly once on one node and on three nodes, and exactly once for 40,000 with the coordinator killed (<code>kill -9</code>) while the copier runs.</p>
 <p>Kafka 4.4's <code>kafka-producer-perf-test.sh --transactional-id</code> writes 50,000 records in transactions of 200 ms and a <code>read_committed</code> console consumer reads them all. franz-go's transactional ETL chain (three topics, consumers joining and leaving, each record checked to pass exactly once) passes against three nodes; it found a marker applied twice by a retried proposal, now refused by the serial each marker carries (see <a href="clusters.html">Clusters</a>).</p>
 <p><em>Planned:</em> the partition checks of KIP-890 (transactions v2), and transactions inside the deterministic simulations, which today check idempotent producers through crashes and partitions (<a href="clusters.html">Clusters</a>).</p>
 </details>

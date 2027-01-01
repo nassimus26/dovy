@@ -1,0 +1,273 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Values larger than a register, given to a function by address, as
+// src/compiler-rs/dovy_codegen_llvm/src/lent.rs passes them. A value is its own:
+// what the function reads must not change when the caller's variable does,
+// or the element of a list it came from. One copy is enough for that, and
+// none where nothing can change it: a function that only reads such a
+// parameter reads it where the caller has it, and each caller gives it a
+// value that nothing changes until the call returns, a copy only where it
+// can't tell.
+
+import mir.{Abi, Callee, Const, Function, Operand, Place, Program, Stmt, TableEntry, operandsOf}
+
+// The local whose address `o` is, or -1.
+fun addressed(o: Operand): Int = match o {
+    Operand.Addr(p) -> if p.deref then -1 else p.local
+    else            -> -1
+}
+
+// Whether the argument `i` of a call of `g` is a value given by address,
+// and not the address of what `g` changes.
+fun byValue(program: Program, g: Int, i: Int): Bool {
+    let f = program.functions[g]
+    return i < f.params.count and isAgg(f.locals[f.params[i]])
+}
+
+// The functions whose address the program takes: a caller through the
+// address does not know how it is given its parameters.
+fun namedFunctions(program: Program): List<Bool> {
+    var named: List<Bool> = program.functions.map { false }
+    let entry = program.entry
+    if entry != null {
+        named[entry] = true
+    }
+    for e in program.exports {
+        named[e.func] = true
+    }
+    for v in program.vtables {
+        for g in v.funcs {
+            named[g] = true
+        }
+    }
+    for t in program.typeInfos {
+        for g in [t.drop, t.trace, t.close] {
+            if g != null {
+                named[g] = true
+            }
+        }
+        for m in t.methods {
+            match m {
+                TableEntry.Func(g) -> { named[g] = true }
+                else               -> {}
+            }
+        }
+    }
+    for f in program.functions {
+        for block in f.blocks {
+            for s in block.stmts {
+                let used: List<Operand> = match s.kind {
+                    Stmt.Assign(_, rv)    -> operandsOf(rv)
+                    Stmt.Copy(_, _)       -> []
+                    Stmt.Call(_, _, args) -> args
+                }
+                for o in used {
+                    match o {
+                        Operand.Const(c) -> match c {
+                            Const.FuncAddr(g) -> { named[g] = true }
+                            else              -> {}
+                        }
+                        else             -> {}
+                    }
+                }
+            }
+        }
+    }
+    return named
+}
+
+// The parameters of each function of `program`, by number, that it reads
+// where the caller has them.
+internal fun lentParams(program: Program): List<List<Bool>> {
+    let named = namedFunctions(program)
+    var out: List<List<Bool>> = []
+    for (i, f) in program.functions.indexed() {
+        let large = f.params.any { isAgg(f.locals[it]) }
+        if named[i] or f.abi != Abi.Dovy or f.dotAccumulate or not large {
+            out.add([])
+            continue
+        }
+        let read = onlyRead(program, f)
+        out.add(f.params.map { isAgg(f.locals[it]) and read[it] })
+    }
+    return out
+}
+
+// The locals of `func` that it never writes, nor gives to what could.
+fun onlyRead(program: Program, func: Function): List<Bool> {
+    var kept: List<Bool> = func.locals.map { true }
+    for block in func.blocks {
+        for s in block.stmts {
+            let dst: Place? = match s.kind {
+                Stmt.Assign(d, _)  -> d
+                Stmt.Copy(d, _)    -> d
+                Stmt.Call(d, _, _) -> d
+            }
+            if dst != null and not dst.deref {
+                kept[dst.local] = false
+            }
+            match s.kind {
+                Stmt.Assign(_, rv)         -> {
+                    for o in operandsOf(rv) {
+                        let l = addressed(o)
+                        if l >= 0 {
+                            kept[l] = false
+                        }
+                    }
+                }
+                Stmt.Copy(_, _)            -> {}
+                Stmt.Call(_, callee, args) -> {
+                    let g = match callee {
+                        Callee.Func(g) -> g
+                        else           -> -1
+                    }
+                    let symbol = match callee {
+                        Callee.Runtime(symbol) -> symbol
+                        else                   -> ""
+                    }
+                    for (i, o) in args.indexed() {
+                        let l = addressed(o)
+                        if l >= 0 and not (
+                            g >= 0 and byValue(program, g, i)
+                        ) and not readsText(symbol, i) {
+                            kept[l] = false
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return kept
+}
+
+// The bytes of a parameter without references, such as a point, that is
+// copied when its function starts, if a loop reads it: its parts then stay in registers, where the loop would
+// load them at each turn, two at once from where the caller has just
+// stored them one by one, which the processor waits for.
+internal const SHORT_VALUE: Int = 32
+
+// The locals that a loop of `func` reads, or gives to a function by
+// address.
+internal fun looped(func: Function): List<Bool> {
+    var out: List<Bool> = func.locals.map { false }
+    let all = loops(func)
+    for (b, block) in func.blocks.indexed() {
+        if not all.any({ it.own[b] }) {
+            continue
+        }
+        for s in block.stmts {
+            let used: List<Operand> = match s.kind {
+                Stmt.Assign(_, rv)    -> operandsOf(rv)
+                Stmt.Copy(_, src)     -> [Operand.Copy(src)]
+                Stmt.Call(_, _, args) -> args
+            }
+            for o in used {
+                match o {
+                    Operand.Copy(p) -> {
+                        if not p.deref {
+                            out[p.local] = true
+                        }
+                    }
+                    Operand.Addr(p) -> {
+                        if not p.deref {
+                            out[p.local] = true
+                        }
+                    }
+                    else            -> {}
+                }
+            }
+        }
+    }
+    return out
+}
+
+// Whether argument `i` of the runtime function `symbol` is a text it only
+// reads: a function that gives its own parameter there needs no copy of it.
+// One made for the call was often stored a word at a time just before, and a
+// copy that reads both words at once waits until they have left the store
+// buffer.
+fun readsText(symbol: String, i: Int): Bool = match symbol {
+    "dovy_rt_print" | "dovy_rt_print_error" | "dovy_rt_str_count" | "dovy_rt_str_ascii_state" | "dovy_rt_str_to_f64" | "dovy_rt_hash_str" -> i == 0
+    "dovy_rt_str_eq" | "dovy_rt_str_cmp" | "dovy_rt_str_find" | "dovy_rt_str_cuts" | "dovy_rt_str_has_at"                                 -> i < 2
+    "dovy_rt_append_text" | "dovy_rt_str_slice" | "dovy_rt_str_ascii_case"                                                                -> i == 1
+    "dovy_rt_concat" | "dovy_rt_concat3" | "dovy_rt_concat4" | "dovy_rt_concat_grow" | "dovy_rt_concat_grow4"                             -> i > 0
+    else                                                                                                                                  -> false
+}
+
+// The runtime functions that make, join, compare or write texts, or give a
+// list room, and keep no address they are given.
+const FORGETS: List<String> = [
+    "dovy_rt_list_reserve",
+    "dovy_rt_print",
+    "dovy_rt_print_error",
+    "dovy_rt_concat",
+    "dovy_rt_concat3",
+    "dovy_rt_concat4",
+    "dovy_rt_concat_grow",
+    "dovy_rt_concat_grow4",
+    "dovy_rt_fmt_i64",
+    "dovy_rt_fmt_u64",
+    "dovy_rt_fmt_i64_in",
+    "dovy_rt_fmt_u64_in",
+    "dovy_rt_fmt_hex",
+    "dovy_rt_fmt_f64",
+    "dovy_rt_fmt_f32",
+    "dovy_rt_fmt_bool",
+    "dovy_rt_fmt_char",
+    "dovy_rt_str_eq",
+    "dovy_rt_str_cmp",
+    "dovy_rt_str_count",
+    "dovy_rt_str_slice",
+    "dovy_rt_str_find",
+    "dovy_rt_str_from_bytes",
+    "dovy_rt_str_to_f64",
+    "dovy_rt_hash_str",
+    "dovy_rt_append_text",
+    "dovy_rt_str_cuts",
+    "dovy_rt_str_has_at",
+    "dovy_rt_str_ascii_state",
+    "dovy_rt_str_ascii_case",
+]
+
+// The locals of `func` that only it changes, and the functions it gives
+// their addresses to, until they return: nothing keeps the address.
+internal fun ownLocals(func: Function): List<Bool> {
+    var own: List<Bool> = func.locals.map { true }
+    for block in func.blocks {
+        for s in block.stmts {
+            let used: List<Operand> = match s.kind {
+                Stmt.Assign(_, rv)         -> operandsOf(rv)
+                Stmt.Copy(_, _)            -> []
+                Stmt.Call(_, callee, args) -> match callee {
+                    Callee.Func(_)         -> []
+                    Callee.Runtime(symbol) -> if FORGETS.contains(symbol) then [] else args
+                    else                   -> args
+                }
+            }
+            for o in used {
+                let l = addressed(o)
+                if l >= 0 {
+                    own[l] = false
+                }
+            }
+        }
+    }
+    return own
+}
+
+// Whether nothing can change the value that the call gives as argument `i`
+// before it returns: it is in a local of the caller's own, which the call
+// neither changes nor writes its result to.
+internal fun still(program: Program, own: List<Bool>, callee: Int, dest: Place?, args: List<Operand>, i: Int): Bool {
+    let l = addressed(args[i])
+    if l < 0 or not own[l] or (dest != null and not dest.deref and dest.local == l) {
+        return false
+    }
+    for (j, o) in args.indexed() {
+        if addressed(o) == l and not byValue(program, callee, j) {
+            return false
+        }
+    }
+    return true
+}

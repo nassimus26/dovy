@@ -1,0 +1,851 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A value made for a decoder or for `T.checked` with a field that breaks
+// the condition of its type (chapter 32.2). The value is not built: what it
+// breaks is noted, the constructor's call ends as a failure does, and
+// `src/std/validation` gives what was noted. It follows
+// src/compiler-rs/dovy_hir/src/check/unmet.rs of the compiler written in Rust.
+
+import types.{Type, TypeKind, UNIT, BOOL, STR, NEVER}
+import hir.{AdtKind, FieldDef, FuncKind, TypeCond, LEAST, MOST, OF_BYTES, OF_COUNT, OF_FIELDS, Within, paramWhole, partsOf}
+
+// An argument of a constructor held in a temporary: its position, the
+// local, and its type.
+internal value HeldArg(internal place: Int, internal local: Int, internal ty: Type)
+
+// The field a value is for: its name, and whether it is `@Hidden`, whose
+// value is told to nobody; `owner` is the type it is a field of.
+internal value FieldPart(internal owner: String, internal name: String, internal hidden: Bool)
+
+// What a decoder says of a value that does not meet `cond`, in the words
+// of the constraints of 24.1.
+fun must(cond: TypeCond): String {
+    let other = "must meet `${cond.text}`"
+    if cond.bounds != null or cond.subject == OF_FIELDS or not cond.opaque.isEmpty or not cond.sums.isEmpty or cond.set.spans.count != 1 {
+        return other
+    }
+    let what = match cond.subject {
+        OF_COUNT -> "count "
+        OF_BYTES -> "byteCount "
+        else     -> ""
+    }
+    let lo = cond.set.spans[0].lo
+    let hi = cond.set.spans[0].hi
+    if lo == 1 and what != "" and hi >= MOST {
+        return "must not be empty"
+    }
+    if lo == hi {
+        return "${what}must be $lo"
+    }
+    if lo > LEAST and hi < MOST and (what == "" or lo > 0) {
+        return "${what}must be between $lo and $hi"
+    }
+    if hi >= MOST and lo > LEAST {
+        return "${what}must be at least $lo"
+    }
+    return if hi < MOST then "${what}must be at most $hi" else other
+}
+
+// Whether someone is told and an argument breaks the condition of its
+// field, and what tells all the arguments break.
+value Settling(cond: Int, notes: List<Stmt>)
+
+// An argument that may not be made: its place, the local for it, the local
+// that is null then, and its expression.
+value TriedArg(place: Int, local: Int, tried: Int, arg: Int)
+
+// A value held in a local, for the field `part`, with the condition of its
+// type and those of its parts.
+internal value HeldPart(
+    internal part: FieldPart,
+    internal whole: Within,
+    internal local: Int,
+    internal ty: Type,
+)
+
+extend BodyCk {
+    // Whether the parameters of `f` are fields of what it makes: a
+    // constructor, or what computes the fields a trait gives.
+    internal fun makesFields(f: Int): Bool =
+        program.funcs[f].kind == FuncKind.Ctor or ck.cx.traitOfInit(f) >= 0
+
+    // Whether this is the default value of a field written again in what a
+    // `@Builder` declared: the field itself says what is wrong with it.
+    internal fun repeatsDefault(): Bool {
+        let name = def.name
+        if def.kind != FuncKind.Free or not name.endsWith("\$default") {
+            return false
+        }
+        let dot = name.indexOf(".") ?? return false
+        return ck.cx.buildsNamed(name.slice(StrIndex(0), dot))
+    }
+
+    // The field `name` of the type `adt`.
+    internal fun fieldPart(adt: Int, name: String): FieldPart {
+        let i = self.fieldAt(adt, name)
+        return FieldPart(program.adts[adt].name, name, i >= 0 and ck.cx.isHidden(adt, i))
+    }
+
+    // The field `name` of a variant of `adt`.
+    internal fun variantPart(adt: Int, name: String): FieldPart =
+        FieldPart(program.adts[adt].name, name, false)
+
+    // The argument `i` of a call of `f`, when it makes fields, is for one of
+    // them.
+    internal fun partOfCall(f: Int, i: Int, arg: Int) {
+        if self.makesFields(f) {
+            self.partOf(arg, types.adtOf(program.funcs[f].ret), program.funcs[f].params[i].name)
+        }
+    }
+
+    // The field that `target`, an argument of a constructor or a part of a
+    // new instance, is for: its check tells a decoder.
+    internal fun partOf(target: Int, adt: Int, field: String) {
+        self.namePart(target, self.fieldPart(adt, field))
+    }
+
+    fun namePart(target: Int, part: FieldPart) {
+        if ck.validationFunc("__unmet") >= 0 {
+            parts[target] = part
+        }
+    }
+
+    // The names of the parts of `e`, a constructor's call or a new
+    // instance.
+    internal fun nameParts(e: Int) {
+        let x = body.exprs[e]
+        if x.kind == E_CALL {
+            for k in 0..<x.items.count {
+                self.partOfCall(x.a, x.places[k], x.items[k])
+            }
+        } else if x.kind == E_NEW {
+            let of = program.adts[x.a].fields
+            for k in 0..<x.items.count {
+                if k < of.count {
+                    self.partOf(x.items[k], x.a, of[k].name)
+                }
+            }
+        } else if x.kind == E_VARIANT {
+            let of = program.adts[x.a].variants[x.b].fields
+            for k in 0..<x.items.count {
+                self.namePart(x.items[k], self.variantPart(x.a, of[x.places[k]].name))
+            }
+        }
+    }
+
+    // `if test {} else { __unmet(field, "must be ...", "Port", "$v", true, "Server") }`,
+    // `v` being the local `v`, the value refused, which is told when it is a
+    // number or a string of a field that is not `@Hidden`.
+    internal fun noteUnmet(
+        field: FieldPart,
+        v: Int,
+        t: Type,
+        test: Int,
+        c: Int,
+        start: Int,
+        end: Int,
+    ): Stmt? =
+        self.noteUnmetAt(self.strExpr(field.name, start, end), field, v, t, test, c, start, end)
+
+    // The same for the place `name`, computed: `ports[$i]`.
+    internal fun noteUnmetAt(
+        name: Int,
+        field: FieldPart,
+        v: Int,
+        t: Type,
+        test: Int,
+        c: Int,
+        start: Int,
+        end: Int,
+    ): Stmt? {
+        let f = ck.validationFunc("__unmet")
+        if f < 0 {
+            return null
+        }
+        let cond = program.conds[c]
+        var args = [
+            name,
+            self.strExpr(must(cond), start, end),
+            self.strExpr(cond.name, start, end),
+        ]
+        let secret = field.hidden or ck.hiddenOnes().inside.contains(c)
+        let tells = not secret and (t.kind == TypeKind.Int or t.kind == TypeKind.Float or t == STR)
+        if tells {
+            let read = self.localExpr(v, start, end)
+            let shown = alloc(E_INTERP, STR, start, end)
+            shown.items = [read]
+            shown.texts = [""]
+            args.add(body.exprs.count - 1)
+        } else {
+            args.add(self.strExpr("", start, end))
+        }
+        args.add(self.formatBool(tells, start, end))
+        args.add(self.strExpr(field.owner, start, end))
+        let told = self.plainCall(f, args, UNIT, start, end)
+        let nothing = alloc(E_BLOCK, UNIT, start, end)
+        nothing.a = -1
+        let thenId = body.exprs.count - 1
+        let note = alloc(E_BLOCK, UNIT, start, end)
+        note.stmts = [exprStmt(told)]
+        note.a = -1
+        let elseId = body.exprs.count - 1
+        let choice = alloc(E_IF, UNIT, start, end)
+        choice.a = test
+        choice.b = thenId
+        choice.c = elseId
+        return exprStmt(body.exprs.count - 1)
+    }
+
+    // Before the constructor of `owner` is called with `held`, for a
+    // decoder: when one of them breaks the condition of its field, all they
+    // break is noted, and the value is not made.
+    internal fun settleParts(
+        ctor: Int,
+        owner: Type,
+        held: List<HeldArg>,
+        start: Int,
+        end: Int,
+    ): Stmt? {
+        let found = self.settling(ctor, owner, held, start, end) ?? return null
+        var notes = found.notes
+        notes.add(self.unmade(owner, start, end) ?? return null)
+        return exprStmt(self.choice(found.cond, notes, -1, -1, UNIT, start, end))
+    }
+
+    // `if cond { stmts; tail } else { other }`, `tail` and `other` being -1
+    // when there is none.
+    fun choice(
+        cond: Int,
+        stmts: List<Stmt>,
+        tail: Int,
+        other: Int,
+        t: Type,
+        start: Int,
+        end: Int,
+    ): Int {
+        let first = alloc(E_BLOCK, t, start, end)
+        first.stmts = stmts
+        first.a = tail
+        let firstId = body.exprs.count - 1
+        let e = alloc(E_IF, t, start, end)
+        e.a = cond
+        e.b = firstId
+        e.c = other
+        return body.exprs.count - 1
+    }
+
+    // `__unmade("Port")`, which ends the call.
+    fun unmade(owner: Type, start: Int, end: Int): Stmt? {
+        let f = ck.validationFunc("__unmade")
+        if f < 0 {
+            return null
+        }
+        let name = self.strExpr(show(owner), start, end)
+        return exprStmt(self.plainCall(f, [name], NEVER, start, end))
+    }
+
+    // Whether someone is told and one of `held` breaks the condition of its
+    // field, and what tells all they break.
+    fun settling(ctor: Int, owner: Type, held: List<HeldArg>, start: Int, end: Int): Settling? {
+        var asking: List<HeldPart> = []
+        for h in held {
+            let whole = program.paramWhole(ctor, h.place)
+            if whole.isNone {
+                continue
+            }
+            let part = self.fieldPart(types.adtOf(owner), program.funcs[ctor].params[h.place].name)
+            asking.add(HeldPart(part, whole, h.local, h.ty))
+        }
+        return if asking.isEmpty then null else self.askedAll(asking, owner, held, start, end)
+    }
+
+    // The same before a variant is made of `asking`, the values of those of
+    // its fields that ask a condition; `held` are the arguments of a
+    // constructor, whose constraints are noted too.
+    internal fun settle(
+        asking: List<HeldPart>,
+        owner: Type,
+        held: List<HeldArg>,
+        start: Int,
+        end: Int,
+    ): Stmt? {
+        let found = self.askedAll(asking, owner, held, start, end) ?? return null
+        var notes = found.notes
+        notes.add(self.unmade(owner, start, end) ?? return null)
+        return exprStmt(self.choice(found.cond, notes, -1, -1, UNIT, start, end))
+    }
+
+    // Whether someone is told and one of `asking` is broken, and what tells
+    // all they break.
+    fun askedAll(
+        asking: List<HeldPart>,
+        owner: Type,
+        held: List<HeldArg>,
+        start: Int,
+        end: Int,
+    ): Settling? {
+        let collects = ck.validationFunc("__collects")
+        if collects < 0 {
+            return null
+        }
+        var whole = -1
+        var runs = false
+        var inside = false
+        var notes: List<Stmt> = []
+        for h in asking {
+            if h.ty.kind == TypeKind.Error {
+                return null
+            }
+            var tests: List<Int> = []
+            if h.whole.own >= 0 {
+                let cond = program.conds[h.whole.own]
+                runs = runs or not cond.opaque.isEmpty
+                tests.add(self.testOf(h.local, h.ty, cond, start, end))
+                let again = self.testOf(h.local, h.ty, cond, start, end)
+                notes.add(self.noteUnmet(h.part, h.local, h.ty, again, h.whole.own, start, end) ?? return null)
+            }
+            if h.whole.parts.count > 0 {
+                inside = true
+                let asked = h.whole.withoutOwn()
+                let each = self.eachMeets(h.local, h.ty, asked, start, end)
+                if each < 0 {
+                    return null
+                }
+                tests.add(each)
+                for note in self.eachNoted(h.part, h.local, h.ty, asked, start, end) {
+                    notes.add(note)
+                }
+            }
+            for test in tests {
+                if whole < 0 {
+                    whole = test
+                    continue
+                }
+                let both = alloc(E_LOGIC, BOOL, start, end)
+                both.c = 0
+                both.a = whole
+                both.b = test
+                whole = body.exprs.count - 1
+            }
+        }
+        if whole < 0 {
+            return null
+        }
+        let ruled = self.partsCheck(owner, held, start, end)
+        if ruled != null {
+            notes.add(ruled)
+        }
+        let no = alloc(E_UNARY, BOOL, start, end)
+        no.a = whole
+        no.b = U_NOT
+        let broken = body.exprs.count - 1
+        let told = self.plainCall(collects, [], BOOL, start, end)
+        let both = alloc(E_LOGIC, BOOL, start, end)
+        both.c = 0
+        // A predicate runs only where a decoder is told; what is inside a
+        // value is tested here alone, told or not.
+        let first = runs and not inside
+        both.a = if first then told else broken
+        both.b = if first then broken else told
+        return Settling(body.exprs.count - 1, notes)
+    }
+
+    // What the arguments `held` of the constructor of `owner` break of the
+    // constraints of their fields, noted for a decoder.
+    fun partsCheck(owner: Type, held: List<HeldArg>, start: Int, end: Int): Stmt? {
+        let none = ck.validationFunc("__none")
+        let refuse = ck.validationFunc("__refuse")
+        let adt = types.adtOf(owner)
+        if held.isEmpty or none < 0 or refuse < 0 or adt < 0 {
+            return null
+        }
+        let params = program.funcs[program.adts[adt].ctor].params
+        var found = -1
+        for h in held {
+            let index = self.fieldAt(adt, params[h.place].name)
+            if index < 0 {
+                continue
+            }
+            let at = self.constrainedField(owner, index) ?? continue
+            if at.ty != h.ty {
+                continue
+            }
+            let soFar = if found >= 0 then found else self.plainCall(
+                none,
+                [],
+                program.funcs[none].ret,
+                start,
+                end,
+            )
+            let value = self.localExpr(h.local, start, end)
+            found = self.fieldCheck("__ruled", at, index, [value, soFar], start, end)
+            if found < 0 {
+                return null
+            }
+        }
+        if found < 0 {
+            return null
+        }
+        let name = self.strExpr(program.adts[adt].name, start, end)
+        return exprStmt(self.plainCall(refuse, [name, found], UNIT, start, end))
+    }
+
+    internal fun fieldAt(adt: Int, name: String): Int {
+        for k in 0..<program.adts[adt].fields.count {
+            if program.adts[adt].fields[k].name == name {
+                return k
+            }
+        }
+        return -1
+    }
+
+    // `test`, run only where a decoder is told when it calls a predicate,
+    // whose work is not a fixed number of comparisons (32.8).
+    internal fun toldOnly(test: Int, cond: TypeCond, start: Int, end: Int): Int {
+        let collects = ck.validationFunc("__collects")
+        if cond.opaque.isEmpty or collects < 0 {
+            return test
+        }
+        let told = self.plainCall(collects, [], BOOL, start, end)
+        let alone = alloc(E_UNARY, BOOL, start, end)
+        alone.a = told
+        alone.b = U_NOT
+        let aloneId = body.exprs.count - 1
+        let either = alloc(E_LOGIC, BOOL, start, end)
+        either.c = 1
+        either.a = aloneId
+        either.b = test
+        return body.exprs.count - 1
+    }
+
+    // `e` is what a lambda without parameters gives, as in `form {
+    // Server(host, port) }`. When that is a constructor's call, whoever runs
+    // the lambda and is told is told everything it breaks, as by
+    // `T.checked`: the arguments are computed first, in temporaries.
+    internal fun tellAll(e: Int) {
+        let x = body.exprs[e]
+        if x.kind == E_BLOCK and x.a >= 0 {
+            // `{ temporaries; let result = T(...); result }`.
+            let t = body.exprs[x.a]
+            let last = if x.stmts.isEmpty then null else x.stmts[x.stmts.count - 1]
+            let isHeld =
+                last != null and t.kind == E_LOCAL and last.kind == S_LET and last.a == t.a and last.b >= 0
+            let made = if isHeld and last != null then last.b else x.a
+            self.placeLets(e, made)
+            tellAll(made)
+            return
+        }
+        if self.asksOrMakes(e) and ck.validationFunc("__unmet") >= 0 {
+            body.exprs[e] = self.toldCall(e, false)
+        }
+    }
+
+    // What the variables of the block `e`, before the constructor's call
+    // `made`, are given breaks is told under the field each is for, or under
+    // the name of its type.
+    fun placeLets(e: Int, made: Int) {
+        let call = body.exprs[made]
+        if call.kind != E_CALL or program.funcs[call.a].kind != FuncKind.Ctor {
+            return
+        }
+        if not program.fieldConds or ck.validationFunc("__enter") < 0 {
+            return
+        }
+        let owner = types.adtOf(call.ty)
+        var placed: List<Stmt> = []
+        for s in body.exprs[e].stmts {
+            if s.kind != S_LET or s.b < 0 or s.b == made or not self.holdsMade(s.b) {
+                placed.add(s)
+                continue
+            }
+            let x = body.exprs[s.b]
+            // One that goes to no field: what it breaks has no path from the
+            // `owner`.
+            var name = show(x.ty)
+            var of = ""
+            for k in 0..<call.items.count {
+                let given = body.exprs[self.unlifted(call.items[k])]
+                if given.kind == E_LOCAL and given.a == s.a {
+                    name = program.funcs[call.a].params[call.places[k]].name
+                    of = self.ownType(s.b)
+                    break
+                }
+            }
+            tellAll(s.b)
+            self.enter(&placed, name, of, owner, x.start, x.end)
+            placed.add(s)
+            self.leave(&placed, x.start, x.end)
+        }
+        body.exprs[e].stmts = placed
+    }
+
+    // `x`, given where an `X?` is expected, without the change of type.
+    fun unlifted(e: Int): Int = if body.exprs[e].kind == E_LIFT { body.exprs[e].a } else { e }
+
+    // Whether a value with fields may be made while `e` is computed, to be a
+    // part of what it gives.
+    fun holdsMade(e: Int): Bool {
+        let isScalar = match body.exprs[e].ty.kind {
+            TypeKind.Int | TypeKind.Float | TypeKind.Bool | TypeKind.Char | TypeKind.Str | TypeKind.Unit -> true
+            else                                                                                         -> false
+        }
+        let kind = body.exprs[self.unlifted(e)].kind
+        return not isScalar and kind != E_LIT and kind != E_LOCAL and kind != E_FIELD
+    }
+
+    // Whether `e` is a constructor's call that asks the condition of a
+    // field, or of what is in a list, a map or a tuple of one, of its own or
+    // of a value made in its arguments.
+    fun asksOrMakes(e: Int): Bool {
+        let x = body.exprs[self.unlifted(e)]
+        if x.kind != E_CALL or x.b >= 0 or program.funcs[x.a].kind != FuncKind.Ctor {
+            return false
+        }
+        return self.asksElements(x.a) or x.items.any { a ->
+            asks.any { k -> k.target == a } or self.asksOrMakes(a) or (
+                program.fieldConds and self.holdsMade(a) and self.asksInside(body.exprs[a].ty)
+            )
+        }
+    }
+
+    // Whether a parameter of `f` asks something of what its value holds, and
+    // each that does can be tested value by value.
+    fun asksElements(f: Int): Bool {
+        var found = false
+        for (i, p) in program.funcs[f].params.indexed() {
+            let w = program.paramParts[f * 4096 + i] ?? continue
+            if w.parts.isEmpty {
+                continue
+            }
+            if not self.testedInside(p.ty, w) {
+                return false
+            }
+            found = true
+        }
+        return found
+    }
+
+    fun testedInside(t: Type, w: Within): Bool {
+        if w.parts.isEmpty {
+            return true
+        }
+        let adt = types.adtOf(t)
+        let holds = types.inner(t) != null or (adt >= 0 and (adt == program.collections[0] or adt == program.collections[1] or program.tuples.contains(adt)))
+        return holds and program.partsOf(t).indexed().all { (i, x) -> self.testedInside(x, w.part(i)) }
+    }
+
+    // Whether `e` calls a function that gives a value of a type with a
+    // condition on a field: what it breaks is told from the field `e` is
+    // for.
+    fun returnsParts(e: Int): Bool {
+        let x = body.exprs[self.unlifted(e)]
+        let adt = if x.kind == E_CALL then types.adtOf(x.ty) else -1
+        if adt < 0 {
+            return false
+        }
+        let kind = program.adts[adt].kind
+        return (kind == AdtKind.Value or kind == AdtKind.Class) and self.asksParts(program.adts[adt].ctor)
+    }
+
+    // The constructor's call `e`, its arguments computed first. With
+    // `maybe`, it is null when a condition is broken and someone is told,
+    // for the call around it to tell what its other arguments break.
+    fun toldCall(e: Int, maybe: Bool): Expr {
+        let x = body.exprs[e]
+        let (start, end) = (x.start, x.end)
+        let owner = types.adtOf(x.ty)
+        var stmts: List<Stmt> = []
+        var held: List<HeldArg> = []
+        var given: List<Int> = []
+        // Those that may not be made.
+        var inner: List<TriedArg> = []
+        for k in 0..<x.items.count {
+            let a = x.items[k]
+            let arg = body.exprs[a]
+            let name = program.funcs[x.a].params[x.places[k]].name
+            let local = temp(arg.ty)
+            held.add(HeldArg(x.places[k], local, arg.ty))
+            if arg.kind == E_LIT {
+                // The call keeps the constant, which is checked while compiling.
+                let copy = alloc(E_LIT, arg.ty, arg.start, arg.end)
+                copy.lit = arg.lit
+                stmts.add(Stmt(S_LET, local, body.exprs.count - 1, -1))
+                trusted.add(a)
+                given.add(a)
+                continue
+            }
+            if self.asksOrMakes(a) {
+                let of = self.ownType(a)
+                let inside = self.unlifted(a)
+                let asked = body.exprs[inside].ty
+                let some = types.nullable(asked)
+                body.exprs.add(self.toldCall(inside, true))
+                let made = body.exprs.count - 1
+                let tried = temp(some)
+                self.enter(&stmts, name, of, owner, arg.start, arg.end)
+                stmts.add(Stmt(S_LET, tried, made, -1))
+                self.leave(&stmts, arg.start, arg.end)
+                let there = Expr(E_NON_NULL, asked, arg.start, arg.end)
+                there.a = self.localExpr(tried, arg.start, arg.end)
+                body.exprs[inside] = there
+                inner.add(TriedArg(x.places[k], local, tried, a))
+            } else {
+                let call = body.exprs[self.unlifted(a)]
+                let isMade =
+                    (call.kind == E_CALL and program.funcs[call.a].kind == FuncKind.Ctor) or self.returnsParts(a)
+                let holds = isMade or self.holdsMade(a)
+                if holds {
+                    self.enter(&stmts, name, self.ownType(a), owner, arg.start, arg.end)
+                }
+                stmts.add(Stmt(S_LET, local, a, -1))
+                if holds {
+                    self.leave(&stmts, arg.start, arg.end)
+                }
+                if not isMade {
+                    self.mark(&stmts, name, local, arg.ty, arg.start, arg.end)
+                }
+            }
+            let read = self.localExpr(local, arg.start, arg.end)
+            asks = asks.map { k -> if k.target == a then Ask(read, k.cond, k.tmp, k.isWritten) else k }
+            trusted.add(read)
+            given.add(read)
+        }
+        for a in x.items {
+            parts.remove(a)
+        }
+        x.items = given
+        body.exprs.add(x)
+        let moved = body.exprs.count - 1
+        self.moved(e, moved)
+
+        let result = if maybe then types.nullable(x.ty) else x.ty
+        var last = moved
+        var late = inner.map { t -> Stmt(S_LET, t.local, t.arg, -1) }
+        let settled = self.settling(x.a, x.ty, held, start, end)
+        if maybe {
+            let some = alloc(E_LIFT, result, start, end)
+            some.a = moved
+            last = body.exprs.count - 1
+        }
+        if settled != null {
+            last = self.givenUp(settled.cond, settled.notes, x.ty, maybe, &late, last, start, end)
+        }
+        // Without the values that are not made, what the others break.
+        var missing = -1
+        for t in inner {
+            let read = self.localExpr(t.tried, start, end)
+            let none = alloc(E_IS_NULL, BOOL, start, end)
+            none.a = read
+            none.flag = false
+            let noneId = body.exprs.count - 1
+            if missing < 0 {
+                missing = noneId
+            } else {
+                let either = alloc(E_LOGIC, BOOL, start, end)
+                either.c = 1
+                either.a = missing
+                either.b = noneId
+                missing = body.exprs.count - 1
+            }
+        }
+        if missing >= 0 {
+            let others = held.filter { h -> not inner.any { t -> t.place == h.place } }
+            var notes: List<Stmt> = []
+            let found = self.settling(x.a, x.ty, others, start, end)
+            if found != null {
+                notes = found.notes
+            } else {
+                let ruled = self.partsCheck(x.ty, others, start, end)
+                if ruled != null {
+                    notes.add(ruled)
+                }
+            }
+            let whole = alloc(E_BLOCK, result, start, end)
+            whole.stmts = late
+            whole.a = last
+            last = body.exprs.count - 1
+            late = []
+            last = self.givenUp(missing, notes, x.ty, maybe, &late, last, start, end)
+        }
+        for s in late {
+            stmts.add(s)
+        }
+        let whole = Expr(E_BLOCK, result, start, end)
+        whole.stmts = stmts
+        whole.a = last
+        return whole
+    }
+
+    // `last`, unless `cond`: then `notes` run and the value is given up, by
+    // null with `maybe`, or by a failure.
+    fun givenUp(
+        cond: Int,
+        notes: List<Stmt>,
+        owner: Type,
+        maybe: Bool,
+        stmts: inout List<Stmt>,
+        last: Int,
+        start: Int,
+        end: Int,
+    ): Int {
+        if maybe {
+            let result = types.nullable(owner)
+            let none = alloc(E_LIT, result, start, end)
+            none.lit = NULL_LIT
+            return self.choice(cond, notes, body.exprs.count - 1, last, result, start, end)
+        }
+        var all = notes
+        let ends = self.unmade(owner, start, end)
+        if ends != null {
+            all.add(ends)
+        }
+        stmts.add(exprStmt(self.choice(cond, all, -1, -1, UNIT, start, end)))
+        return last
+    }
+
+    // The type whose values, made while `e` is computed, are `e` itself or an
+    // element of it: what one breaks is then told under the field `e` is
+    // for. Empty when one of them may as well be a part of `e`.
+    fun ownType(of: Int): String {
+        let e = self.unlifted(of)
+        let x = body.exprs[e]
+        var t = x.ty
+        while true {
+            t = types.inner(t) ?? break
+        }
+        let adt = types.adtOf(t)
+        if adt < 0 {
+            return ""
+        }
+        // The compiler sees what a constructor is given.
+        let name = program.adts[adt].name
+        if x.kind == E_CALL and x.b < 0 and self.makesFields(x.a) and types.adtOf(program.funcs[x.a].ret) == adt {
+            return name
+        }
+        var own = adt
+        if ck.cx.adtPkg(adt) == ck.cx.preludePkg() and ["List", "Set", "Map"].contains(name) {
+            let args = types.argsOf(t)
+            own = if args.isEmpty then -1 else types.adtOf(args[args.count - 1])
+        }
+        return if own < 0 or self.mayHoldItself(own) then "" else program.adts[own].name
+    }
+
+    // Whether a value of `adt` may be a part of another one.
+    fun mayHoldItself(adt: Int): Bool {
+        let own = self.fieldsOf(adt).map { f -> f.ty }
+        return self.anyPart(own, { a -> a < 0 or a == adt or program.adts[a].open })
+    }
+
+    // Whether a type with a condition on a field is part of `t`.
+    fun asksInside(t: Type): Bool =
+        self.anyPart([t], { a -> a >= 0 and self.fieldsOf(a).any { f -> not f.whole().isNone } })
+
+    fun fieldsOf(adt: Int): List<FieldDef> {
+        var out = program.adts[adt].fields
+        for v in program.adts[adt].variants {
+            out.addAll(v.fields)
+        }
+        return out
+    }
+
+    // Whether `test` holds for one of the types that values of the types
+    // `from` are made of; it is asked of -1 for a trait's.
+    fun anyPart(from: List<Type>, test: (Int) -> Bool): Bool {
+        var seen: List<Int> = []
+        var todo = from
+        while todo.count > 0 {
+            let t = todo.removeLast() ?? break
+            let inner = types.inner(t)
+            let a = types.adtOf(t)
+            if inner != null {
+                todo.add(inner)
+            } else if t.kind == TypeKind.Dyn {
+                if test(-1) {
+                    return true
+                }
+            } else if a >= 0 {
+                todo.addAll(types.argsOf(t))
+                if not seen.contains(a) {
+                    if test(a) {
+                        return true
+                    }
+                    seen.add(a)
+                    todo.addAll(self.fieldsOf(a).map { f -> f.ty })
+                }
+            }
+        }
+        return false
+    }
+
+    // `__enter("name", "Address", "Link")`: the field `name` of an `owner` is
+    // made of an `of`.
+    fun enter(stmts: inout List<Stmt>, name: String, of: String, owner: Int, start: Int, end: Int) {
+        let f = ck.validationFunc("__enter")
+        if f >= 0 {
+            let args = [name, of, program.adts[owner].name].map { n -> self.strExpr(n, start, end) }
+            stmts.add(exprStmt(self.plainCall(f, args, UNIT, start, end)))
+        }
+    }
+
+    // `__leave()`.
+    fun leave(stmts: inout List<Stmt>, start: Int, end: Int) {
+        let f = ck.validationFunc("__leave")
+        if f >= 0 {
+            stmts.add(exprStmt(self.plainCall(f, [], UNIT, start, end)))
+        }
+    }
+
+    // `__mark("name", v)`, for a form to know when the argument changes.
+    fun mark(stmts: inout List<Stmt>, name: String, v: Int, t: Type, start: Int, end: Int) {
+        let f = ck.validationFunc("__mark")
+        let x = if f < 0 then -1 else self.expandFor(f, [t], start, end)
+        if x >= 0 {
+            let args = [self.strExpr(name, start, end), self.localExpr(v, start, end)]
+            stmts.add(exprStmt(self.plainCall(x, args, UNIT, start, end)))
+        }
+    }
+
+    // Whether a constructor asks a condition of one of its arguments.
+    internal fun asksParts(ctor: Int): Bool {
+        if program.paramConds.isEmpty and program.paramParts.isEmpty {
+            return false
+        }
+        for k in 0..<program.funcs[ctor].params.count {
+            if not program.paramWhole(ctor, k).isNone {
+                return true
+            }
+        }
+        return false
+    }
+
+    // `f.__told(v)`: tells the decoder whether `v` breaks the condition of
+    // the type of the field `f`, or a value inside it that of its own (32.2).
+    internal fun reflectTold(part: FieldPart, asks: Within, args: List<Int>, start: Int, end: Int): Int {
+        let written = if args.count > 0 then argExpr(args[0]) else -1
+        if written < 0 {
+            return errorExpr(start, end)
+        }
+        let target = self.expr(written, INFER)
+        let t = ty(target)
+        let local = temp(t)
+        var stmts = [Stmt(S_LET, local, target, -1)]
+        if asks.own >= 0 and t.kind != TypeKind.Error {
+            let asked = program.conds[asks.own]
+            let test = self.testOf(local, t, asked, start, end)
+            let note = self.noteUnmet(part, local, t, test, asks.own, start, end)
+            if note != null {
+                stmts.add(note)
+            }
+        }
+        if asks.parts.count > 0 and t.kind != TypeKind.Error {
+            for s in self.eachNoted(part, local, t, asks.withoutOwn(), start, end) {
+                stmts.add(s)
+            }
+        }
+        let whole = alloc(E_BLOCK, UNIT, start, end)
+        whole.stmts = stmts
+        whole.a = -1
+        return body.exprs.count - 1
+    }
+}

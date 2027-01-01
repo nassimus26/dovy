@@ -1,0 +1,216 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Loops that only add numbers to lists (chapter 27.4;
+// src/compiler-rs/dovy_mir/src/lower/filled.rs).
+//
+// `for i in 0..<n { parents.add(i) }`, and the same loop over a list, make
+// room once for all they add. The loop then writes the elements side by
+// side and the length when it is done, so it has no check, and it runs on
+// vectors. What is added cannot fail: numbers written in the program,
+// variables, fields, computations with floating-point numbers, and those
+// with `Int` that the values of the function's variables keep in range
+// (range.dovy).
+
+import check.{E_LIT, E_LOCAL, E_FIELD, E_UNARY, E_BINARY, E_BLOCK, E_BUILTIN, E_CALL, BI_CONVERT}
+import check.{S_EXPR, U_NEG, B_ADD, B_DIV}
+import types.{Type, TypeKind, INT}
+import mir.{BinOp, MTy, Num, Operand, Place, Rvalue, Terminator}
+import mir.{localPlace, LIST_LEN}
+
+// Above this many elements there is no memory for them: room for as many
+// is asked for, which fails, and nothing overflows on the way.
+const MOST_ADDED: Int = 1 << 48
+
+// A list that a loop adds to, and what it adds.
+value Added(list: Int, value_: Int)
+
+// A list that grows: its block, and the index the next element gets.
+value Growing(block: Int, next: Place, elem: Type, value_: Int)
+
+extend FnLower {
+    // The loop over `start..<end`, or with `list` over its elements, when
+    // all that `loopE` does is to add numbers to lists, one to each. False
+    // otherwise, having emitted nothing.
+    internal fun fillLoop(v: Int, start: Int, end: Int, list: Int, loopE: Int): Bool {
+        // With small addresses a list can end where they do.
+        if l.program.ptrBytes != 8 {
+            return false
+        }
+        let adds = onlyAdds(loopE)
+        if adds.isEmpty or locals[v] < 0 or cells[v] or body.locals[v].boxed {
+            return false
+        }
+        if list < 0 {
+            if not (localTys[v] == INT) or not (ty(start) == INT) or not (ty(end) == INT) {
+                return false
+            }
+        } else {
+            let elem = l.listElem(ty(list)) ?? return false
+            if not isNumber(elem) or not (self.stableList(list) or self.staysDuring(list, loopE)) {
+                return false
+            }
+        }
+        openTemps()
+        let i = temp(MTy.I64)
+        var source = intOp(0, MTy.Ptr)
+        var last = source
+        if list < 0 {
+            let vals = evalArgs([start, end], 0, false)
+            assign(i, Rvalue.Use(op(vals[0], MTy.I64)))
+            last = compute(MTy.I64, Rvalue.Use(op(vals[1], MTy.I64)))
+        } else {
+            let whole = expr(list)
+            source = compute(MTy.Ptr, Rvalue.Use(op(whole, MTy.Ptr)))
+            assign(i, Rvalue.Use(intOp(0, MTy.I64)))
+            last = self.listLen(source)
+        }
+        closeTemps()
+        let num = Num.Int(64, true)
+        let s = l.noSite()
+        let some = newBlock()
+        let head = newBlock()
+        let exit = newBlock()
+        let done = newBlock()
+        let go = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, num, Operand.Copy(i), last, s))
+        termTo(Terminator.Branch(go, some, done), some)
+        let count = temp(MTy.I64)
+        assign(count, Rvalue.Bin(BinOp.SubWrap, num, last, Operand.Copy(i), s))
+        // Between the ends of `Int` there are more than `Int` can count.
+        let many = newBlock()
+        let fits = newBlock()
+        let most = intOp(MOST_ADDED, MTy.I64)
+        let over =
+            compute(MTy.I8, Rvalue.Bin(BinOp.Gt, Num.Int(64, false), Operand.Copy(count), most, s))
+        termTo(Terminator.Branch(over, many, fits), many)
+        assign(count, Rvalue.Use(most))
+        termTo(Terminator.Goto(fits), fits)
+        var growing: List<Growing> = []
+        for a in adds {
+            let lt = ty(a.list)
+            let elem = l.listElem(lt) ?? fail("lowering: a list has elements")
+            let slot = place(a.list) ?? fail("lowering: a list takes space")
+            self.reserveOp(Operand.Addr(slot), lt, Operand.Copy(count))
+            let first = temp(MTy.Ptr)
+            assign(first, Rvalue.Use(Operand.Copy(slot)))
+            let block = self.ptrLocal(Operand.Copy(first))
+            self.isListBlock(block)
+            let next = temp(MTy.I64)
+            assign(next, Rvalue.Use(Operand.Copy(Place(true, block, LIST_LEN, MTy.I64))))
+            growing.add(Growing(block, next, elem, a.value_))
+        }
+        termTo(Terminator.Goto(head), head)
+        let turn = localPlace(locals[v], func.locals[locals[v]])
+        if list < 0 {
+            assign(turn, Rvalue.Use(Operand.Copy(i)))
+        } else {
+            let from = l.listElem(ty(list)) ?? fail("lowering: a list has elements")
+            store(
+                turn,
+                at(
+                    self.elemPlace(source, Operand.Copy(i), from) ?? fail(
+                        "lowering: a number takes space",
+                    ),
+                ),
+            )
+        }
+        let one = intOp(1, MTy.I64)
+        for g in growing {
+            openTemps()
+            // What is computed with `Int` was found to stay in range.
+            let outer = wrap
+            wrap = true
+            let x = expr(g.value_)
+            wrap = outer
+            let to = self.elemPlace(
+                Operand.Copy(localPlace(g.block, MTy.Ptr)),
+                Operand.Copy(g.next),
+                g.elem,
+            )
+            store(to ?? fail("lowering: a number takes space"), x)
+            assign(g.next, Rvalue.Bin(BinOp.AddWrap, num, Operand.Copy(g.next), one, s))
+            closeTemps()
+        }
+        assign(i, Rvalue.Bin(BinOp.AddWrap, num, Operand.Copy(i), one, s))
+        let more = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, num, Operand.Copy(i), last, s))
+        termTo(Terminator.Branch(more, head, exit), exit)
+        for g in growing {
+            assign(Place(true, g.block, LIST_LEN, MTy.I64), Rvalue.Use(Operand.Copy(g.next)))
+        }
+        termTo(Terminator.Goto(done), done)
+        return true
+    }
+
+    // The lists that `loopE` adds to, with what it adds to each, when it
+    // does nothing else; none otherwise.
+    fun onlyAdds(loopE: Int): List<Added> {
+        let x = body.exprs[loopE]
+        if x.kind != E_BLOCK {
+            return []
+        }
+        var calls: List<Int> = []
+        for s in x.stmts {
+            if s.kind != S_EXPR {
+                return []
+            }
+            calls.add(s.a)
+        }
+        if x.a >= 0 {
+            calls.add(x.a)
+        }
+        var adds: List<Added> = []
+        for e in calls {
+            let list = self.mapCall(e, "List.add")
+            if list < 0 or not l.isIntrinsicFn(body.exprs[e].a) or body.exprs[e].items.count != 1 {
+                return []
+            }
+            let added = body.exprs[e].items[0]
+            let elem = l.listElem(ty(list)) ?? return []
+            if not isNumber(elem) or not (ty(added) == elem) or self.valueRoot(list) < 0
+                or adds.any({ self.onePath(it.list, list) }) or not unfailing(added) {
+                    return []
+                }
+            adds.add(Added(list, added))
+        }
+        return adds
+    }
+
+    // Whether evaluating `e`, a number, runs no code and cannot fail.
+    fun unfailing(e: Int): Bool {
+        let t = ty(e)
+        if not isNumber(t) {
+            return false
+        }
+        let x = body.exprs[e]
+        if x.kind == E_LIT {
+            return true
+        }
+        if x.kind == E_LOCAL {
+            return not body.locals[x.a].boxed and not cells[x.a]
+        }
+        if x.kind == E_FIELD {
+            return self.valueRoot(x.a) >= 0
+        }
+        if t == INT and (
+            x.kind == E_UNARY and x.b == U_NEG or x.kind == E_BINARY or x.kind == E_CALL
+        ) {
+            return self.staysInt(e)
+        }
+        if t.kind != TypeKind.Float {
+            return false
+        }
+        // From `Int` to a float: the nearest one, always.
+        if x.kind == E_BUILTIN {
+            return x.a == BI_CONVERT and x.items.count == 1 and ty(
+                x.items[0],
+            ) == INT and unfailing(x.items[0])
+        }
+        if x.kind == E_UNARY {
+            return x.b == U_NEG and unfailing(x.a)
+        }
+        return x.kind == E_BINARY and x.c >= B_ADD and x.c <= B_DIV and ty(x.a) == ty(x.b) and unfailing(x.a) and unfailing(x.b)
+    }
+
+    fun isNumber(t: Type): Bool =
+        t.kind == TypeKind.Int or t.kind == TypeKind.Float or t.kind == TypeKind.Bool or t.kind == TypeKind.Char
+}

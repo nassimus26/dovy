@@ -1,0 +1,1543 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `match` and patterns (chapter 8.2), as src/compiler-rs/dovy_hir/src/check/pattern.rs
+// checks them.
+
+import syntax.{Kind}
+import types.{Type, TypeKind, adtType, primitive, intBits, intSigned, ERROR, UNIT, NEVER, BOOL, INT}
+import hir.{AdtKind, isTypeNode, closestName}
+import hir.{FieldDef, ITEM_TRAIT, ITEM_ADT, ITEM_CONST, ITEM_ALIAS, ItemRef, MEMBER_VARIANT, LEAST, MOST, leastOf, mostOf}
+
+// The names a pattern binds. Inside the second and later alternatives of
+// `a | b`, `first` holds what the first alternative bound, and each name
+// must reuse its local.
+internal class Binds {
+    internal var names: List<String> = []
+    internal var locals: List<Int> = []
+    internal var tys: List<Type> = []
+    internal var first: Binds? = null
+    // Each `...rest` binding: its local, the local of the whole list, and
+    // the numbers of elements before and after it, four by four.
+    internal var rests: List<Int> = []
+}
+
+fun isPattern(k: Kind): Bool =
+    k == Kind.WILDCARD_PAT or k == Kind.LITERAL_PAT or k == Kind.RANGE_PAT or k == Kind.BIND_PAT or k == Kind.TYPE_PAT or k == Kind.PATH_PAT or k == Kind.CTOR_PAT or k == Kind.TUPLE_PAT or k == Kind.LIST_PAT or k == Kind.OR_PAT
+
+fun startsUpper(name: String): Bool = name.byteCount > 0 and name.__byte(0) >= 0x41 and name.__byte(0) <= 0x5A
+
+// Whether a name is read with a vowel first: `Int`, `Option`, `i32`, `f64`
+// ("eff"), `Unsafe` and `Update`, but not `Unit`, `User`, `Url` or `u8`,
+// read with "you".
+internal fun vowelSound(name: String): Bool {
+    if name.byteCount == 0 {
+        return false
+    }
+    let first = name.take(1)
+    if "AEIOif".contains(first) {
+        return true
+    }
+    return first == "U" and not name.startsWith("Uni") and name.byteCount > 1 and "npmgldbc".contains(name.drop(1).take(1))
+}
+
+// A type name with its article: "an `Int`", "a `String`".
+internal fun articled(name: String): String {
+    let an = vowelSound(name)
+    return "${if an then "an" else "a"} `$name`"
+}
+
+extend BodyCk {
+    internal fun notYet(start: Int, what: String) {
+        error(start, "$what is not compiled yet")
+    }
+
+    internal fun patterns(node: Int): List<Int> {
+        var out: List<Int> = []
+        for n in tree.nodes(node) {
+            if isPattern(tree.kinds[n]) {
+                out.add(n)
+            }
+        }
+        return out
+    }
+
+    internal fun allocPat(kind: Int, ty: Type, start: Int, end: Int): Pat {
+        let p = Pat(kind, ty, start, end)
+        body.pats.add(p)
+        return p
+    }
+
+    internal fun patId(): Int = body.pats.count - 1
+
+    internal fun simplePat(kind: Int, ty: Type, node: Int): Int {
+        allocPat(kind, ty, tree.starts[node], tree.ends[node])
+        return patId()
+    }
+
+    internal fun matchExpr(node: Int, expect: Expect): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        var subject = -1
+        for n in tree.nodes(node) {
+            if tree.kinds[n] != Kind.MATCH_ARM_LIST {
+                subject = n
+                break
+            }
+        }
+        let scrutinee = if subject >= 0 then expr(subject, INFER) else -1
+        let sty: Type? = if scrutinee >= 0 then ty(scrutinee) else null
+        var arms: List<Arm> = []
+        var result: Type? = null
+        var bodies: List<Int> = []
+        var hasElse = false
+        var bad: List<Int> = []
+        var nullSeen = false
+        // Arms whose body is an empty literal, typed after the others.
+        var deferredArms: List<Int> = []
+        var deferredNodes: List<Int> = []
+        var armNodes: List<Int> = []
+        let list = tree.child(node, Kind.MATCH_ARM_LIST)
+        if list >= 0 {
+            for n in tree.nodes(list) {
+                if tree.kinds[n] == Kind.MATCH_ARM {
+                    armNodes.add(n)
+                }
+            }
+        }
+        var subjectLocal = -1
+        if scrutinee >= 0 and kindOf(scrutinee) == E_LOCAL and not body.locals[body.exprs[scrutinee].a].mutable {
+            subjectLocal = body.exprs[scrutinee].a
+        }
+        // The variable matched, while no guard could have changed it.
+        var subjectVar = if scrutinee >= 0 and kindOf(scrutinee) == E_LOCAL then body.exprs[scrutinee].a else -1
+        for arm in armNodes {
+            scopes.push()
+            let narrowed = narrow.count
+            let kids = tree.nodes(arm)
+            var next = 0
+            var pat = -1
+            var guard = -1
+            var tests: List<ArmTest> = []
+            if tree.token(arm, Kind.ELSE_KW) >= 0 {
+                hasElse = true
+                if sty != null {
+                    pat = simplePat(P_WILD, sty, arm)
+                }
+            } else if sty != null {
+                if kids.count > 0 and isPattern(tree.kinds[kids[0]]) {
+                    // A pattern naming an unknown type is reported
+                    // while its type is resolved.
+                    let errors = ck.errors.count + ck.cx.problemCount()
+                    armTests = []
+                    readsArm = true
+                    pat = topPattern(kids[0], sty, nullSeen)
+                    readsArm = false
+                    tests = armTests
+                    armTests = []
+                    if scrutinee >= 0 {
+                        self.tagPattern(pat, self.tagsOf(scrutinee))
+                    }
+                    if ck.errors.count + ck.cx.problemCount() > errors {
+                        bad.add(arms.count)
+                    }
+                    next = 1
+                }
+                if subjectLocal >= 0 and pat >= 0 and body.pats[pat].kind == P_TYPE {
+                    narrow.add(Fact(subjectLocal, body.pats[pat].target))
+                }
+                if next < kids.count and tree.kinds[kids[next]] == Kind.MATCH_GUARD {
+                    let gstart = body.exprs.count
+                    let g = tree.firstNode(kids[next])
+                    if g >= 0 {
+                        guard = expr(g, want(BOOL))
+                    }
+                    next += 1
+                    // The rest of a list is made for the arm's body, and for
+                    // its guard too when the guard reads it.
+                    var readsRest = false
+                    var j = gstart
+                    while j < body.exprs.count {
+                        let x = body.exprs[j]
+                        if x.kind == E_LOCAL and restLocal(x.a) {
+                            readsRest = true
+                            break
+                        }
+                        j += 1
+                    }
+                    if readsRest and guard >= 0 {
+                        let gs = body.exprs[guard].start
+                        let ge = body.exprs[guard].end
+                        let stmts = restLets(armRests, gs, ge)
+                        let blk = alloc(E_BLOCK, BOOL, gs, ge)
+                        blk.stmts = stmts
+                        blk.a = guard
+                        guard = body.exprs.count - 1
+                    }
+                }
+                if pat >= 0 {
+                    let written = guard
+                    guard = self.armGuard(tests, pat, subjectVar, written)
+                    if written >= 0 and subjectLocal < 0 {
+                        subjectVar = -1
+                    }
+                }
+                if guard < 0 and pat >= 0 and matchesNull(pat) {
+                    nullSeen = true
+                }
+            } else if kids.count > 0 and tree.kinds[kids[0]] == Kind.EXPR_PAT {
+                let g = tree.firstNode(kids[0])
+                if g >= 0 {
+                    guard = expr(g, want(BOOL))
+                }
+                next = 1
+            }
+            let rests = armRests
+            armRests = []
+            var b = -1
+            if next < kids.count and expect.kind == X_INFER and result == null and rests.count == 0 and self.emptyLiteral(kids[next]) {
+                // `[]` or `[:]` before any arm gave the type: typed from the
+                // arms after it, once they are checked (it reads no binding).
+                deferredArms.add(arms.count)
+                deferredNodes.add(kids[next])
+                let placeholder = alloc(E_LIT, UNIT, tree.starts[kids[next]], tree.ends[kids[next]])
+                placeholder.lit = UNIT_LIT
+                b = body.exprs.count - 1
+            } else if next < kids.count {
+                let bn = kids[next]
+                if expect.kind == X_DISCARD or expect.kind == X_TY {
+                    b = expr(bn, expect)
+                } else {
+                    let r = result
+                    b = if r != null and r.kind != TypeKind.Error then expr(bn, hintOf(r)) else expr(bn, expect)
+                    let t = ty(b)
+                    if t != NEVER {
+                        if r == null {
+                            result = t
+                        } else if r == t or r.kind == TypeKind.Error or t.kind == TypeKind.Error {
+                        } else {
+                            let u = lub(r, t)
+                            if u != null {
+                                result = u
+                            } else {
+                                error(body.exprs[b].start, "the arms of this `match` have different types: `${show(r)}` and `${show(t)}`", body.exprs[b].end, "every arm must give a value of the same type")
+                                result = ERROR
+                            }
+                        }
+                    }
+                }
+            } else {
+                b = errorAtNode(arm)
+            }
+            if rests.count > 0 {
+                let bs = body.exprs[b].start
+                let be = body.exprs[b].end
+                let stmts = restLets(rests, bs, be)
+                let blk = alloc(E_BLOCK, ty(b), bs, be)
+                blk.stmts = stmts
+                blk.a = b
+                b = body.exprs.count - 1
+            }
+            while narrow.count > narrowed {
+                narrow.removeLast()
+            }
+            scopes.pop()
+            bodies.add(b)
+            arms.add(Arm(pat, guard, b))
+        }
+        var d = 0
+        while d < deferredArms.count {
+            let i = deferredArms[d]
+            let known = result
+            let e = if known != null and known.kind != TypeKind.Error then expr(deferredNodes[d], hintOf(known)) else expr(deferredNodes[d], expect)
+            if result == null {
+                result = ty(e)
+            }
+            bodies[i] = e
+            arms[i] = Arm(arms[i].pat, arms[i].guard, e)
+            d += 1
+        }
+        let r = result
+        if r != null and (expect.kind == X_INFER or expect.kind == X_HINT) {
+            for b in bodies {
+                coerce(b, r)
+            }
+        }
+        var allNever = arms.count > 0
+        for a in arms {
+            if ty(a.body) != NEVER {
+                allNever = false
+            }
+        }
+        let t = if allNever then NEVER else if expect.kind == X_DISCARD then UNIT else if expect.kind == X_TY then expect.ty else result ?? NEVER
+        if scrutinee < 0 {
+            if not hasElse {
+                error(start, "a `match` without a subject needs an `else` arm", end, "add `else -> ...` as the last arm")
+            }
+        } else if sty != null and sty.kind != TypeKind.Error and sty != NEVER {
+            var before: List<Int> = []
+            var i = 0
+            while i < arms.count {
+                let a = arms[i]
+                if a.pat >= 0 and not bad.contains(i) {
+                    if not reachable(sty, before, a.pat) {
+                        error(body.pats[a.pat].start, "this arm never matches: the arms above it cover every value it would", body.pats[a.pat].end, "remove it, or move it above the arm that covers it")
+                    }
+                    if a.guard < 0 {
+                        before.add(a.pat)
+                    }
+                }
+                i += 1
+            }
+            var rows: List<Int> = []
+            for a in arms {
+                if a.guard < 0 and a.pat >= 0 {
+                    rows.add(a.pat)
+                }
+            }
+            let missing = missingCase(sty, rows)
+            if missing != null {
+                let at = body.exprs[scrutinee].start
+                if missing != "" {
+                    error(at, "`match` does not handle every case: `$missing` is missing", body.exprs[scrutinee].end, "add an arm for it, or end with `else -> ...`")
+                } else {
+                    error(at, "`match` on `${show(sty)}` does not handle every value", body.exprs[scrutinee].end, "end it with `else -> ...`")
+                }
+            }
+        }
+        let e = alloc(E_MATCH, t, start, end)
+        e.a = scrutinee
+        e.arms = arms
+        return body.exprs.count - 1
+    }
+
+    internal fun matchesNull(p: Int): Bool {
+        let pat = body.pats[p]
+        if pat.kind == P_NULL {
+            return true
+        }
+        if pat.kind == P_OR {
+            for a in pat.items {
+                if matchesNull(a) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    // A whole pattern; the names it binds come into scope. After a `null`
+    // arm, a plain name matching a `T?` binds the `T`.
+    internal fun topPattern(node: Int, t: Type, nullSeen: Bool): Int {
+        let binds = Binds()
+        var p = -1
+        let inner = types.inner(t)
+        if inner != null and nullSeen and tree.kinds[node] == Kind.BIND_PAT and not namesVariant(node, inner) {
+            let sub = pattern(node, inner, binds)
+            let some = allocPat(P_SOME, t, tree.starts[node], tree.ends[node])
+            some.a = sub
+            p = patId()
+        } else {
+            p = pattern(node, t, binds)
+        }
+        var i = 0
+        while i < binds.names.count {
+            scopes.add(binds.names[i], binds.locals[i])
+            i += 1
+        }
+        armRests = binds.rests
+        return p
+    }
+
+    // The statements that give each `...rest` of an arm its list.
+    internal fun restLets(rests: List<Int>, start: Int, end: Int): List<Stmt> {
+        let f = self.preludeFunc("__sublist")
+        var out: List<Stmt> = []
+        if f < 0 {
+            return out
+        }
+        var i = 0
+        while i + 3 < rests.count {
+            let r = rests[i]
+            let t = body.locals[r].ty
+            let list = localExpr(rests[i + 1], start, end)
+            let front = intLit(rests[i + 2], INT, start, end)
+            let back = intLit(rests[i + 3], INT, start, end)
+            let args = types.argsOf(t)
+            let elem = if types.adtOf(t) >= 0 and args.count > 0 then args[0] else ERROR
+            let c = alloc(E_CALL, t, start, end)
+            c.a = f
+            c.b = -1
+            c.items = [list, front, back]
+            c.places = [0, 1, 2]
+            c.tys = [elem]
+            out.add(Stmt(S_LET, r, body.exprs.count - 1, -1))
+            i += 4
+        }
+        return out
+    }
+
+    // Whether `l` is a `...rest` binding of the arm being checked.
+    internal fun restLocal(l: Int): Bool {
+        var i = 0
+        while i < armRests.count {
+            if armRests[i] == l {
+                return true
+            }
+            i += 4
+        }
+        return false
+    }
+
+    // `node` is a name pattern that names a variant (or looks like one).
+    internal fun namesVariant(node: Int, t: Type): Bool {
+        let name = nameOf(node) ?? return false
+        if startsUpper(name) {
+            return true
+        }
+        let adt = enumOf(strip(t))
+        if adt < 0 {
+            return false
+        }
+        let m = ck.cx.member(adt, name) ?? return false
+        return m.kind == MEMBER_VARIANT
+    }
+
+    // Whether a pattern is an uppercase name that names a type rather than
+    // a variant of `t`.
+    internal fun namesType(node: Int, t: Type): Bool {
+        let name = nameOf(node) ?? return false
+        if not startsUpper(name) {
+            return false
+        }
+        let adt = enumOf(strip(t))
+        if adt >= 0 and ck.cx.member(adt, name) != null {
+            return false
+        }
+        let found = ck.cx.lookup(file, name)
+        if found != null {
+            return found.kind == ITEM_ADT
+        }
+        return primitive(name) != null
+    }
+
+    internal fun enumOf(t: Type): Int {
+        let a = types.adtOf(t)
+        if a >= 0 and program.adts[a].kind == AdtKind.Enum {
+            return a
+        }
+        return -1
+    }
+
+    internal fun typeChild(node: Int): Int {
+        for n in tree.nodes(node) {
+            if isTypeNode(tree.kinds[n]) {
+                return n
+            }
+        }
+        return -1
+    }
+
+    internal fun pattern(node: Int, t: Type, binds: Binds): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let k = tree.kinds[node]
+        let inner = types.inner(t)
+        if inner != null {
+            var isNull = false
+            if k == Kind.LITERAL_PAT {
+                let c = tree.firstNode(node)
+                if c >= 0 {
+                    let tok = leadToken(c)
+                    isNull = tok >= 0 and tree.kinds[tok] == Kind.NULL_KW
+                }
+            }
+            var plain = false
+            if k == Kind.WILDCARD_PAT or k == Kind.OR_PAT or k == Kind.TYPE_PAT {
+                plain = true
+            } else if k == Kind.PATH_PAT {
+                let named = self.pathItem(self.pathNames(node))
+                plain = named != null and named.kind == ITEM_ADT
+            } else if k == Kind.BIND_PAT {
+                plain = tree.token(node, Kind.IS_KW) >= 0 or namesType(node, inner) or not namesVariant(node, inner)
+            } else if k == Kind.TUPLE_PAT {
+                plain = patterns(node).count == 1 and tree.token(node, Kind.COMMA) < 0
+            }
+            if isNull {
+                return simplePat(P_NULL, t, node)
+            }
+            if not plain {
+                let sub = pattern(node, inner, binds)
+                let some = allocPat(P_SOME, t, start, end)
+                some.a = sub
+                return patId()
+            }
+        }
+        if k == Kind.WILDCARD_PAT {
+            return simplePat(P_WILD, t, node)
+        }
+        if k == Kind.OR_PAT {
+            let alts = patterns(node)
+            let from = binds.names.count
+            var out: List<Int> = []
+            // A name meets a condition when each alternative says so.
+            let before = met.count
+            var common: List<Met> = []
+            // No guard tests one alternative alone.
+            let reads = readsArm
+            readsArm = false
+            var i = 0
+            while i < alts.count {
+                let alt = alts[i]
+                if i == 0 {
+                    out.add(pattern(alt, t, binds))
+                    common = self.metSince(before)
+                } else {
+                    let first = Binds()
+                    var j = from
+                    while j < binds.names.count {
+                        first.names.add(binds.names[j])
+                        first.locals.add(binds.locals[j])
+                        first.tys.add(binds.tys[j])
+                        j += 1
+                    }
+                    let b = Binds()
+                    b.first = first
+                    b.rests = binds.rests
+                    out.add(pattern(alt, t, b))
+                    let also = self.metSince(before)
+                    common = common.filter { m -> also.any { o -> o.local == m.local and o.cond == m.cond } }
+                    for name in first.names {
+                        if not b.names.contains(name) {
+                            errorAt(alt, "`$name` is bound in the first alternative but not in this one", "every alternative of `|` binds the same names")
+                        }
+                    }
+                }
+                i += 1
+            }
+            readsArm = reads
+            met.addAll(common)
+            let p = allocPat(P_OR, t, start, end)
+            p.items = out
+            return patId()
+        }
+        if k == Kind.BIND_PAT {
+            return bindPattern(node, t, binds)
+        }
+        if k == Kind.LITERAL_PAT {
+            let c = tree.firstNode(node)
+            let lit = if c >= 0 then patternLit(c, t) else null
+            if lit == null {
+                return simplePat(P_WILD, t, node)
+            }
+            let p = allocPat(P_LIT, t, start, end)
+            p.lit = lit
+            return patId()
+        }
+        if k == Kind.RANGE_PAT {
+            return rangePattern(node, t)
+        }
+        if k == Kind.PATH_PAT {
+            let segs = self.pathNames(node)
+            let named = self.pathItem(segs)
+            if named != null {
+                self.pathSeen(segs)
+                return self.itemPattern(node, named, self.namesOf(segs), t, start, end)
+            }
+        }
+        if k == Kind.PATH_PAT or k == Kind.CTOR_PAT {
+            return ctorPattern(node, t, binds)
+        }
+        if k == Kind.TUPLE_PAT {
+            let inside = patterns(node)
+            if inside.count == 1 and tree.token(node, Kind.COMMA) < 0 {
+                return pattern(inside[0], t, binds)
+            }
+            return tuplePattern(node, t, binds)
+        }
+        if k == Kind.LIST_PAT {
+            return listPattern(node, t, binds)
+        }
+        if k == Kind.TYPE_PAT {
+            let target = typeChild(node)
+            let to = if target >= 0 then resolve(target, readsArm) else ERROR
+            let cond = if target >= 0 and readsArm then ck.cx.condFound() else -1
+            if cond >= 0 {
+                return self.conditionArm(node, t, to, cond, binds)
+            }
+            if to.kind != TypeKind.Error and testable(t, to, start, end) {
+                let p = allocPat(P_TYPE, t, start, end)
+                p.target = to
+                return patId()
+            }
+            return simplePat(P_WILD, t, node)
+        }
+        return simplePat(P_WILD, t, node)
+    }
+
+    internal fun bindPattern(node: Int, t: Type, binds: Binds): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        if tree.token(node, Kind.IS_KW) >= 0 {
+            let target = typeChild(node)
+            if target < 0 {
+                return simplePat(P_WILD, ERROR, node)
+            }
+            let to = resolve(target, readsArm)
+            let cond = if readsArm then ck.cx.condFound() else -1
+            if cond >= 0 {
+                return self.conditionArm(node, t, to, cond, binds)
+            }
+            if not testable(t, to, start, end) {
+                return simplePat(P_WILD, ERROR, node)
+            }
+            var local = -1
+            let n = nameNode(node)
+            if n >= 0 {
+                local = bind(tree.textOf(n), to, tree.starts[n], binds)
+            }
+            let p = allocPat(P_TYPE, t, start, end)
+            p.target = to
+            p.a = local
+            return patId()
+        }
+        let n = nameNode(node)
+        if n < 0 {
+            return simplePat(P_WILD, ERROR, node)
+        }
+        let name = tree.textOf(n)
+        let nameAt = tree.starts[n]
+        let nameEnd = tree.ends[n]
+        // Case decides, never scope: a lowercase name binds; an uppercase
+        // one names a variant, constant or type (8.2).
+        if not startsUpper(name) {
+            let l = bind(name, t, nameAt, binds)
+            if l < 0 {
+                return simplePat(P_WILD, t, node)
+            }
+            let p = allocPat(P_BIND, t, start, end)
+            p.a = l
+            return patId()
+        }
+        let adt = enumOf(t)
+        if adt >= 0 and (not readsArm or ck.cx.member(adt, name) != null or self.conditionOf(name) < 0) {
+            let m = ck.cx.member(adt, name)
+            if m != null and m.kind == MEMBER_VARIANT {
+                let p = allocPat(P_VARIANT, t, start, end)
+                p.a = adt
+                p.b = m.id
+                return patId()
+            }
+            unknownVariant(adt, name, nameAt, nameEnd)
+            return simplePat(P_WILD, t, node)
+        }
+        return self.itemPattern(node, ck.cx.lookup(file, name), name, t, nameAt, nameEnd)
+    }
+
+    // `Port ->` in a `match` of an integer: the ranges of the condition `c`
+    // of the type `to`; -1 for another condition.
+    internal fun conditionPattern(c: Int, to: Type, t: Type, node: Int, at: Int, atEnd: Int): Int {
+        if to.kind != TypeKind.Int or not program.conds[c].opaque.isEmpty or not program.conds[c].sums.isEmpty {
+            return -1
+        }
+        if not self.conditionFits(t, to, c, at, atEnd) {
+            return simplePat(P_WILD, t, node)
+        }
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        var parts: List<Int> = []
+        for s in program.conds[c].set.spans {
+            // An open end is the type's own.
+            let wide = intBits(to.id) == 64
+            let signed = intSigned(to.id)
+            let lo = if wide and signed and s.lo <= LEAST then -9223372036854775807 - 1 else max(s.lo, leastOf(to))
+            let hi = min(s.hi, mostOf(to))
+            let last = if wide and s.hi >= MOST then (if signed then Lit(L_INT, 9223372036854775807, "") else Lit(L_INT, -1, "18446744073709551615")) else Lit(L_INT, hi, "")
+            if lo > hi {
+                continue
+            }
+            let p = allocPat(if lo == hi then P_LIT else P_RANGE, t, at, atEnd)
+            p.lit = Lit(L_INT, lo, "")
+            if lo < hi {
+                p.hi = last
+                p.flag = true
+            }
+            parts.add(patId())
+        }
+        if parts.count == 1 {
+            let one = body.pats[parts[0]]
+            let p = allocPat(one.kind, t, start, end)
+            p.lit = one.lit
+            p.hi = one.hi
+            p.flag = one.flag
+            return patId()
+        }
+        let p = allocPat(P_OR, t, start, end)
+        p.items = parts
+        return patId()
+    }
+
+    // The type a pattern names and its condition, when it has one: `x is
+    // Port`, `x is NonEmpty<Int>`. The condition is -1 without one.
+    fun conditionNamed(node: Int): (Type, Int) {
+        if tree.kinds[node] == Kind.TYPE_PAT {
+            for n in tree.nodes(node) {
+                if self.isTypeKind(tree.kinds[n]) {
+                    let to = self.resolve(n, true)
+                    return (to, ck.cx.condFound())
+                }
+            }
+            return (ERROR, -1)
+        }
+        var named: ItemRef? = null
+        if tree.kinds[node] == Kind.PATH_PAT {
+            named = self.pathItem(self.pathNames(node))
+        } else if tree.kinds[node] == Kind.BIND_PAT and tree.token(node, Kind.IS_KW) < 0 {
+            named = ck.cx.lookup(file, nameOf(node) ?? return (ERROR, -1))
+        }
+        let found = named ?? return (ERROR, -1)
+        if found.kind != ITEM_ALIAS {
+            return (ERROR, -1)
+        }
+        let to = ck.cx.aliasType(found.id)
+        return (to, if ck.cx.aliasIsGeneric(found.id) then -1 else ck.cx.aliasCond(found.id))
+    }
+
+    // The type a pattern names without type arguments, `is Admin`.
+    internal fun namedType(adt: Int, at: Int, atEnd: Int): Type {
+        let def = program.adts[adt]
+        if def.generics.count > 0 {
+            error(at, "`${def.name}` takes type arguments, so the test names them", atEnd, "in a `match` arm: `is ${def.name}<...>`")
+            return ERROR
+        }
+        return types.app(adt, [])
+    }
+
+    // Whether a value of type `from` can be tested for `to`. Reports why not.
+    internal fun testable(from: Type, to: Type, at: Int, atEnd: Int): Bool {
+        if from.kind == TypeKind.Error or to.kind == TypeKind.Error {
+            return false
+        }
+        let fs = show(from)
+        let ts = show(to)
+        if types.inner(to) != null {
+            error(at, "a value is tested for `$ts` without the `?`", atEnd, "test for null with `== null`")
+            return false
+        }
+        if types.hasParams(to) and not ck.cx.isPrelude(file) {
+            error(at, "`$ts` names a type parameter, which is not known at run time", atEnd, "test for a type the program names, or add a bound and call the trait's members")
+            return false
+        }
+        let inner = types.inner(from) ?? from
+        if isDyn(inner) and inner != to {
+            return true
+        }
+        if inner == to {
+            if inner == from {
+                let article = if ts.startsWith("A") or ts.startsWith("E") or ts.startsWith("I") or ts.startsWith("O") or ts.startsWith("a") or ts.startsWith("e") or ts.startsWith("i") or ts.startsWith("o") then "an" else "a"
+                ck.cx.warn(file, at, atEnd, "this is always $article `$ts`, so the test is always true", "remove the test")
+            }
+            return true
+        }
+        let a = types.adtOf(inner)
+        let b = types.adtOf(to)
+        if a >= 0 and b >= 0 and program.adts[a].kind == AdtKind.Class and program.adts[b].kind == AdtKind.Class {
+            let up = self.ancestor(to, a)
+            if up != null and up == inner {
+                return true
+            }
+            let help = if program.adts[a].open then "only a subclass of `$fs` can be tested for" else "`$fs` is not `open`, so nothing else is ${pronoun(fs)} `$fs`"
+            error(at, "${pronoun(fs)} `$fs` is never ${pronoun(ts)} `$ts`", atEnd, help)
+            return false
+        }
+        let d = types.dynOf(inner)
+        if d != null {
+            if self.implements(to, d) {
+                return true
+            }
+            error(at, "`$ts` does not implement `${self.showTrait(d)}`, so ${pronoun(fs)} `$fs` is never one", atEnd, "only a type that implements the trait can be in an `any` value")
+            return false
+        }
+        error(at, "${pronoun(fs)} `$fs` is always ${pronoun(fs)} `$fs`, never ${pronoun(ts)} `$ts`", atEnd, "types are tested on classes that have subclasses, on `any` values and on nullable values")
+        return false
+    }
+
+    // `x as T` and `x as? T` (typetest.rs).
+    // `x is Pattern` and `x is not Pattern`: a test, which binds nothing.
+    internal fun isExpr(node: Int): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let negated = tree.token(node, Kind.NOT_KW) >= 0
+        let parts = tree.nodes(node)
+        if parts.count == 0 {
+            return errorExpr(start, end)
+        }
+        let value = expr(parts[0], INFER)
+        let t = ty(value)
+        if parts.count < 2 {
+            return errorExpr(start, end)
+        }
+        let pnode = parts[1]
+        let (to, condition) = conditionNamed(pnode)
+        if condition >= 0 {
+            if not self.conditionFits(t, to, condition, tree.starts[pnode], tree.ends[pnode]) {
+                return errorExpr(start, end)
+            }
+            let met = self.meetsTest(value, condition, start, end)
+            if not negated {
+                return met
+            }
+            let turned = alloc(E_UNARY, BOOL, start, end)
+            turned.a = met
+            turned.b = U_NOT
+            return body.exprs.count - 1
+        }
+        let binds = Binds()
+        let pat = self.pattern(pnode, t, binds)
+        if binds.names.count > 0 {
+            errorAt(pnode, "`is` cannot bind `${binds.names[0]}`: it would exist only where the test is true", "use `match`, or test the type and use the variable itself, which is narrowed")
+            return errorExpr(start, end)
+        }
+        let p = body.pats[pat]
+        if p.kind == P_TYPE and p.a < 0 {
+            let e = alloc(E_TYPE_TEST, BOOL, start, end)
+            e.a = value
+            e.target = p.target
+            e.flag = negated
+            return body.exprs.count - 1
+        }
+        if p.kind == P_WILD and t.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        let test = alloc(E_MATCHES, BOOL, start, end)
+        test.a = value
+        test.b = pat
+        let testId = body.exprs.count - 1
+        if not negated {
+            return testId
+        }
+        let n = alloc(E_UNARY, BOOL, start, end)
+        n.a = testId
+        n.b = U_NOT
+        return body.exprs.count - 1
+    }
+
+    internal fun castExpr(node: Int): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let optional = tree.token(node, Kind.QUESTION) >= 0
+        let subject = tree.firstNode(node)
+        if subject < 0 {
+            return errorExpr(start, end)
+        }
+        var tnode = -1
+        for c in tree.nodes(node) {
+            if c != subject and tnode < 0 and self.isTypeKind(tree.kinds[c]) {
+                tnode = c
+            }
+        }
+        if tnode < 0 {
+            return errorExpr(start, end)
+        }
+        let checked = expr(subject, INFER)
+        let from = ty(checked)
+        let to = self.resolve(tnode, true)
+        // `x as Port` fails where the condition does; `x as? Port` is null.
+        let conditionOf = ck.cx.condFound()
+        if conditionOf >= 0 {
+            if not self.conditionFits(from, to, conditionOf, tree.starts[tnode], tree.ends[tnode]) {
+                return errorExpr(start, end)
+            }
+            if optional {
+                return self.metOrNull(checked, conditionOf, start, end)
+            }
+            self.hold(checked, conditionOf, true)
+            return checked
+        }
+        if from.kind == TypeKind.Error or to.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        let value = self.dynConvert(checked, to, start, end)
+        let inner = types.inner(from) ?? from
+        let held = types.dynOf(inner) != null or isDyn(inner)
+        if ((to.kind == TypeKind.Int or to.kind == TypeKind.Float) and not held) or from.kind == TypeKind.Int or from.kind == TypeKind.Float {
+            let ts = show(to)
+            error(start, "numbers convert with the type's name, not `as`", end, "write `${ts}(x)`, which fails when the value does not fit, or `${ts}.wrapping(x)`")
+            return errorExpr(start, end)
+        }
+        let result = if optional then types.nullable(to) else to
+        // Up the hierarchy, or into a trait value: always succeeds.
+        if self.converts(from, to) {
+            coerce(value, to)
+            if optional {
+                let l = alloc(E_LIFT, result, start, end)
+                l.a = value
+                return body.exprs.count - 1
+            }
+            return value
+        }
+        if not testable(from, to, start, end) {
+            return errorExpr(start, end)
+        }
+        let c = alloc(E_CAST, result, start, end)
+        c.a = value
+        c.target = to
+        c.flag = optional
+        return body.exprs.count - 1
+    }
+
+    // Whether a value of `from` is a `to` without a test.
+    internal fun converts(from: Type, to: Type): Bool {
+        if from == to {
+            return true
+        }
+        let base = types.adtOf(to)
+        if base >= 0 {
+            let up = self.ancestor(from, base)
+            if up != null and up == to {
+                return true
+            }
+        }
+        let d = types.dynOf(to) ?? return false
+        return types.inner(from) == null and self.implements(from, d)
+    }
+
+    // The article before a type's name, as typetest.rs gives it.
+    internal fun pronoun(name: String): String {
+        let first = name.take(1)
+        return if "AEIOaeio".contains(first) and name.byteCount > 0 then "an" else "a"
+    }
+
+    internal fun unknownVariant(adt: Int, name: String, at: Int, atEnd: Int = -1) {
+        var vnames: List<String> = []
+        for v in program.adts[adt].variants {
+            vnames.add(v.name)
+        }
+        let close = closestName(name, vnames)
+        error(at, "`$name` is not a variant of `${program.adts[adt].name}`", atEnd, if close != null then "did you mean `$close`?" else "")
+    }
+
+    // Bind `name` to a new local (or, in a later alternative of `|`, the
+    // local of the first); -1 when it cannot be bound.
+    internal fun bind(name: String, t: Type, at: Int, binds: Binds): Int {
+        if binds.names.contains(name) {
+            error(at, "`$name` is bound twice in this pattern")
+            return -1
+        }
+        var local = -1
+        let first = binds.first
+        if first != null {
+            var i = 0
+            while i < first.names.count and first.names[i] != name {
+                i += 1
+            }
+            if i == first.names.count {
+                error(at, "`$name` is not bound in the first alternative", help = "every alternative of `|` binds the same names")
+                return -1
+            }
+            let other = first.tys[i]
+            if not fits(t, other) and not fits(other, t) {
+                error(at, "`$name` is a `${show(t)}` here and a `${show(other)}` in the first alternative")
+            }
+            local = first.locals[i]
+        } else {
+            local = body.locals.count
+            body.locals.add(LocalDef(name, t, false, false))
+            body.locals[local].defStart = at
+            body.locals[local].defEnd = at + name.byteCount
+        }
+        binds.names.add(name)
+        binds.locals.add(local)
+        binds.tys.add(t)
+        return local
+    }
+
+    internal fun rangePattern(node: Int, t: Type): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        var op = tree.token(node, Kind.DOT2)
+        if op < 0 {
+            op = tree.token(node, Kind.DOT2_LT)
+        }
+        if op < 0 {
+            return simplePat(P_WILD, ERROR, node)
+        }
+        var inclusive = tree.kinds[op] == Kind.DOT2
+        let at = tree.starts[op]
+        var loNode = -1
+        var hiNode = -1
+        for c in tree.nodes(node) {
+            if loNode < 0 and tree.ends[c] <= at {
+                loNode = c
+            }
+            if hiNode < 0 and tree.starts[c] >= at {
+                hiNode = c
+            }
+        }
+        var min = Lit(L_INT, 0, "")
+        var max = Lit(L_INT, 0, "")
+        if t.kind == TypeKind.Int {
+            let bits = intBits(t.id)
+            if intSigned(t.id) {
+                if bits == 64 {
+                    min = Lit(L_INT, -9223372036854775807 - 1, "")
+                    max = Lit(L_INT, 9223372036854775807, "")
+                } else {
+                    min = Lit(L_INT, 0 - (1 << (bits - 1)), "")
+                    max = Lit(L_INT, (1 << (bits - 1)) - 1, "")
+                }
+            } else if bits == 64 {
+                // `u64`'s largest value, kept as its 64 bits.
+                max = Lit(L_INT, -1, "18446744073709551615")
+            } else {
+                max = Lit(L_INT, (1 << bits) - 1, "")
+            }
+        } else if t.kind == TypeKind.Char {
+            min = Lit(L_CHAR, 0, "")
+            max = Lit(L_CHAR, 0x10FFFF, "")
+        } else {
+            if t.kind != TypeKind.Error {
+                error(start, "a range pattern needs integers or characters", end)
+            }
+            return simplePat(P_WILD, ERROR, node)
+        }
+        if loNode < 0 and hiNode < 0 {
+            return simplePat(P_WILD, ERROR, node)
+        }
+        let lo: Lit? = if loNode >= 0 then patternLit(loNode, t) else min
+        var hi: Lit? = null
+        if hiNode >= 0 {
+            hi = patternLit(hiNode, t)
+        } else if inclusive {
+            hi = max
+        } else {
+            error(start, "`..<` needs an upper bound", end, "write `..` for a range with no upper bound")
+            inclusive = true
+        }
+        if lo == null {
+            return simplePat(P_WILD, t, node)
+        }
+        let hiv = hi ?? return simplePat(P_WILD, t, node)
+        let numeric = (lo.kind == L_INT and hiv.kind == L_INT) or (lo.kind == L_CHAR and hiv.kind == L_CHAR)
+        if not numeric {
+            if t.kind != TypeKind.Error {
+                error(start, "a range pattern needs integers or characters", end)
+            }
+            return simplePat(P_WILD, ERROR, node)
+        }
+        // `u64` values are kept as their 64 bits: compared without sign.
+        let unsigned = t.kind == TypeKind.Int and not intSigned(t.id) and intBits(t.id) == 64
+        let a = if unsigned then flipU64(lo.int) else lo.int
+        let b = if unsigned then flipU64(hiv.int) else hiv.int
+        if a > b or (not inclusive and a == b) {
+            error(start, "this range is empty, so the arm never matches", end)
+        }
+        let p = allocPat(P_RANGE, t, start, end)
+        p.lit = lo
+        p.hi = hiv
+        p.flag = inclusive
+        return patId()
+    }
+
+    internal fun notPortedPat(what: String): Int {
+        notPorted(what)
+        allocPat(P_WILD, ERROR, 0, 0)
+        return patId()
+    }
+
+    // The value of a literal in a pattern, checked against the type matched.
+    internal fun patternLit(node: Int, t: Type): Lit? {
+        // A constant, as the bound of a range: its value (8.2).
+        if tree.kinds[node] == Kind.PATH {
+            var segs: List<Int> = []
+            for n in tree.nodes(node) {
+                if tree.kinds[n] == Kind.NAME_REF {
+                    segs.add(n)
+                }
+            }
+            if segs.count == 1 {
+                let name = tree.textOf(segs[0])
+                let found = ck.cx.lookup(file, name)
+                if found != null and found.kind == ITEM_CONST {
+                    return self.constPattern(found.id, name, t, tree.starts[segs[0]], tree.ends[segs[0]])
+                }
+            }
+        }
+        let e = expr(node, hintOf(t))
+        let got = ty(e)
+        let k = kindOf(e)
+        if k == E_INTERP {
+            errorAt(node, "a pattern cannot interpolate")
+            return null
+        }
+        if k != E_LIT {
+            return null
+        }
+        let lit = body.exprs[e].lit
+        if not fits(got, t) {
+            errorAt(node, "this pattern is ${articled(show(got))}, but the value matched is ${articled(show(t))}")
+            return null
+        }
+        return lit
+    }
+
+    // `[]`, `[only]`, `[first, ...rest]`, `[...init, last]`.
+    internal fun listPattern(node: Int, t: Type, binds: Binds): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let s = strip(t)
+        let a = types.adtOf(s)
+        if a < 0 or a != preludeAdt("List") {
+            if t.kind != TypeKind.Error {
+                error(start, "a list pattern matches a `List`, and this value is ${articled(show(t))}", end)
+            }
+            for c in patterns(node) {
+                pattern(c, ERROR, binds)
+            }
+            return simplePat(P_WILD, ERROR, node)
+        }
+        let elem = types.argsOf(s)[0]
+        var before: List<Int> = []
+        var after: List<Int> = []
+        var rest = false
+        var restName = -1
+        for c in tree.nodes(node) {
+            if tree.kinds[c] == Kind.REST_PAT {
+                if rest {
+                    errorAt(c, "a list pattern has at most one `...`")
+                    continue
+                }
+                rest = true
+                restName = nameNode(c)
+            } else if isPattern(tree.kinds[c]) {
+                let p = pattern(c, elem, binds)
+                if rest {
+                    after.add(p)
+                } else {
+                    before.add(p)
+                }
+            }
+        }
+        var whole = -1
+        if restName >= 0 {
+            let at = tree.starts[restName]
+            if binds.first != null {
+                // A later alternative of `|`: the rest is the first
+                // alternative's, cut from the same places of the list.
+                let name = tree.textOf(restName)
+                let r = bind(name, t, at, binds)
+                if r >= 0 {
+                    var k = 0
+                    var found = false
+                    while k + 3 < binds.rests.count {
+                        if binds.rests[k] == r {
+                            found = true
+                            if binds.rests[k + 2] == before.count and binds.rests[k + 3] == after.count {
+                                whole = binds.rests[k + 1]
+                            } else {
+                                error(at, "`...$name` leaves out other elements here than in the first alternative", help = "give each alternative as many elements before and after the `...`")
+                            }
+                            break
+                        }
+                        k += 4
+                    }
+                    if not found {
+                        error(at, "`$name` is not a `...` in the first alternative")
+                    }
+                }
+            } else {
+                let r = bind(tree.textOf(restName), t, at, binds)
+                if r >= 0 {
+                    whole = body.locals.count
+                    body.locals.add(LocalDef("", t, false, false))
+                    binds.rests.addAll([r, whole, before.count, after.count])
+                }
+            }
+        }
+        let p = allocPat(P_LIST, t, start, end)
+        p.items = before
+        p.more = after
+        p.flag = rest
+        p.a = whole
+        return patId()
+    }
+
+    // `Circle(r)`, `Shape.Empty`, `Point(0, y)`.
+    internal fun ctorPattern(node: Int, t: Type, binds: Binds): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let segs = self.pathNames(node)
+        var fieldNodes: List<Int> = []
+        for n in tree.nodes(node) {
+            if tree.kinds[n] == Kind.FIELD_PAT {
+                fieldNodes.add(n)
+            }
+        }
+        let target = resolveCtor(segs, t)
+        if target == null {
+            for f in fieldNodes {
+                let ps = patterns(f)
+                if ps.count > 0 {
+                    pattern(ps[0], ERROR, binds)
+                }
+            }
+            return simplePat(P_WILD, ERROR, node)
+        }
+        if unported != "" {
+            return notPortedPat(unported)
+        }
+        let adt = target[0]
+        let variant = target[1]
+        let def = program.adts[adt]
+        var cname = def.name
+        var names: List<String> = []
+        var raw: List<Type> = []
+        var named = true
+        ck.noteFields(adt)
+        if variant >= 0 {
+            let vd = def.variants[variant]
+            cname = vd.name
+            for f in vd.fields {
+                names.add(f.name)
+                raw.add(f.ty)
+            }
+            named = vd.named
+        } else {
+            for f in def.fields {
+                names.add(f.name)
+                raw.add(f.ty)
+            }
+        }
+        // A class is taken apart by the fields its constructor's header
+        // declares, in their order (8.2).
+        var header: List<Int> = []
+        let isClass = variant < 0 and def.kind == AdtKind.Class
+        if isClass {
+            var hn: List<String> = []
+            var ht: List<Type> = []
+            for p in program.funcs[def.ctor].params {
+                let i = names.indexOf(p.name) ?? -1
+                if i >= 0 {
+                    header.add(i)
+                    hn.add(names[i])
+                    ht.add(raw[i])
+                }
+            }
+            names = hn
+            raw = ht
+        }
+        let subst = adtSubst(t)
+        var fieldTys: List<Type> = []
+        for r in raw {
+            fieldTys.add(types.subst(r, subst))
+        }
+        var outIdx: List<Int> = []
+        var outPats: List<Int> = []
+        var seenNamed = false
+        var positional = 0
+        for f in fieldNodes {
+            let ps = patterns(f)
+            if ps.count == 0 {
+                continue
+            }
+            let p = ps[0]
+            var index = -1
+            let n = nameNode(f)
+            if n >= 0 {
+                let fname = tree.textOf(n)
+                seenNamed = true
+                if not named {
+                    errorAt(n, "the fields of `$cname` have no names; match them in order")
+                    pattern(p, ERROR, binds)
+                    continue
+                }
+                index = names.indexOf(fname) ?? -1
+                if index < 0 {
+                    let close = closestName(fname, names)
+                    errorAt(n, "`$cname` has no field `$fname`", if close != null then "did you mean `$close`?" else "")
+                    pattern(p, ERROR, binds)
+                    continue
+                }
+            } else {
+                if seenNamed {
+                    errorAt(f, "fields by position come before fields by name")
+                    pattern(p, ERROR, binds)
+                    continue
+                }
+                positional += 1
+                if positional > fieldTys.count {
+                    pattern(p, ERROR, binds)
+                    continue
+                }
+                index = positional - 1
+            }
+            let sub = pattern(p, fieldTys[index], binds)
+            let fname = names[index]
+            if isClass {
+                // `_` does not read the field.
+                if tree.kinds[p] != Kind.WILDCARD_PAT {
+                    checkVis(adt, fname, tree.starts[f], tree.ends[f])
+                }
+                index = header[index]
+            }
+            if outIdx.contains(index) {
+                errorAt(f, "`$fname` is matched twice")
+                continue
+            }
+            self.partMeets(sub, if variant >= 0 then program.adts[adt].variants[variant].fields else program.adts[adt].fields, index)
+            outIdx.add(index)
+            outPats.add(sub)
+        }
+        let givenAll = seenNamed or fieldNodes.count == 0 or positional == fieldTys.count
+        if not givenAll {
+            let n = fieldTys.count
+            let help = if named and n > 0 then "match the fields you need by name, as in `$cname(${names[0]} = x)`, or use `_` for the others" else "use `_` for the fields you do not need"
+            error(start, "`$cname` has $n field${if n == 1 then "" else "s"}, and this pattern gives $positional", end, help)
+        }
+        let p = allocPat(if variant >= 0 then P_VARIANT else P_FIELDS, t, start, end)
+        p.a = adt
+        p.b = variant
+        p.items = outPats
+        p.places = outIdx
+        return patId()
+    }
+
+    // What `segs` names in a pattern matching a `t`: [type, variant], the
+    // variant -1 for the value type itself.
+    internal fun resolveCtor(segs: List<Int>, t: Type): List<Int>? {
+        let item = self.pathItem(segs)
+        if item != null {
+            return self.pathTakenApart(item, segs, t)
+        }
+        if segs.count == 1 {
+            let name = tree.textOf(segs[0])
+            let at = tree.starts[segs[0]]
+            let e = enumOf(t)
+            if e >= 0 {
+                let m = ck.cx.member(e, name)
+                if m != null and m.kind == MEMBER_VARIANT {
+                    return [e, m.id]
+                }
+            }
+            let found = ck.cx.lookupScoped(file, name, selfAdt)
+            if found != null and found.kind == ITEM_ADT {
+                let id = found.id
+                let kind = program.adts[id].kind
+                if types.adtOf(t) != id {
+                    patternMismatch(t, id, at)
+                    return null
+                }
+                if kind == AdtKind.Value or kind == AdtKind.Class {
+                    return [id, -1]
+                }
+                error(at, "`$name` is an enum", tree.ends[segs[0]], "match one of its variants")
+                return null
+            }
+            if e >= 0 {
+                unknownVariant(e, name, at, tree.ends[segs[0]])
+            } else if t.kind != TypeKind.Error {
+                error(at, "cannot find `$name`")
+            }
+            return null
+        }
+        if segs.count == 3 {
+            let pkg = ck.cx.alias(file, tree.textOf(segs[0]))
+            if pkg >= 0 {
+                let tname = tree.textOf(segs[1])
+                let found = ck.cx.qualifiedItem(file, pkg, tname)
+                if found == null {
+                    if ck.cx.qualifiedWhy != "" {
+                        errorAt(segs[1], ck.cx.qualifiedWhy, ck.cx.qualifiedHelp)
+                    }
+                    return null
+                }
+                if found.kind != ITEM_ADT {
+                    return null
+                }
+                return variantOf(t, found.id, tname, tree.starts[segs[0]], tree.textOf(segs[2]), tree.starts[segs[2]])
+            }
+        }
+        // `Outer.Inner.Variant` (4.6), and deeper.
+        if segs.count >= 3 {
+            let outer = ck.cx.lookupScoped(file, tree.textOf(segs[0]), selfAdt)
+            if outer != null and (outer.kind == ITEM_ADT or outer.kind == ITEM_TRAIT) and ck.cx.nestedItemOf(outer, tree.textOf(segs[1])) != null {
+                var at = outer
+                var k = 1
+                while k < segs.count - 1 {
+                    at = self.nestedItemPath(at, segs[k]) ?? return null
+                    k += 1
+                }
+                if at.kind != ITEM_ADT {
+                    return null
+                }
+                let last = segs.count - 1
+                return variantOf(t, at.id, tree.textOf(segs[last - 1]), tree.starts[segs[0]], tree.textOf(segs[last]), tree.starts[segs[last]])
+            }
+        }
+        if segs.count == 2 {
+            let tname = tree.textOf(segs[0])
+            let tat = tree.starts[segs[0]]
+            let found = ck.cx.lookupScoped(file, tname, selfAdt)
+            let pkg = if found == null then ck.cx.alias(file, tname) else -1
+            if pkg >= 0 {
+                if ck.cx.qualifiedItem(file, pkg, tree.textOf(segs[1])) == null and ck.cx.qualifiedWhy != "" {
+                    errorAt(segs[1], ck.cx.qualifiedWhy, ck.cx.qualifiedHelp)
+                }
+                return null
+            }
+            if found == null or found.kind != ITEM_ADT {
+                error(tat, "cannot find the type `$tname`", tree.ends[segs[0]])
+                return null
+            }
+            return variantOf(t, found.id, tname, tat, tree.textOf(segs[1]), tree.starts[segs[1]])
+        }
+        if segs.count == 0 {
+            return null
+        }
+        let last = segs.count - 1
+        let around = self.pathItem(segs.take(last))
+        if around != null and around.kind == ITEM_ADT {
+            self.pathSeen(segs.take(last))
+            return variantOf(t, around.id, self.namesOf(segs.take(last)), tree.starts[segs[0]], tree.textOf(segs[last]), tree.starts[segs[last]])
+        }
+        notYet(tree.starts[segs[last]], "a path to a type in another module")
+        return null
+    }
+
+    // The variant `vname` of `id`, the type a pattern names, which must be
+    // the type matched.
+    internal fun variantOf(t: Type, id: Int, tname: String, tat: Int, vname: String, vat: Int): List<Int>? {
+        let m = ck.cx.member(id, vname)
+        if m == null or m.kind != MEMBER_VARIANT {
+            if program.adts[id].kind == AdtKind.Enum {
+                unknownVariant(id, vname, vat)
+            } else {
+                error(vat, "`$tname` is not an enum, so `$vname` is not a variant")
+            }
+            return null
+        }
+        if types.adtOf(t) != id {
+            patternMismatch(t, id, tat)
+            return null
+        }
+        return [id, m.id]
+    }
+
+    internal fun patternMismatch(t: Type, found: Int, at: Int, atEnd: Int = -1) {
+        if t.kind != TypeKind.Error {
+            error(at, "this pattern is ${articled(show(adtType(found)))}, but the value matched is ${articled(show(t))}", atEnd)
+        }
+    }
+
+    // What `met` says since it held `before`, which is taken back.
+    fun metSince(before: Int): List<Met> {
+        var out: List<Met> = []
+        for i in before..<met.count {
+            out.add(met[i])
+        }
+        while met.count > before {
+            _ = met.removeLast()
+        }
+        return out
+    }
+
+    // The name that the pattern `p` binds to the field `index` meets the
+    // condition of the field's type (32.2).
+    fun partMeets(p: Int, fields: List<FieldDef>, index: Int) {
+        if body.pats[p].kind == P_BIND and index < fields.count and fields[index].cond >= 0 {
+            self.meets(body.pats[p].a, fields[index].cond)
+        }
+    }
+
+    // `(a, b)` in a pattern: the elements of a tuple, or the fields of a
+    // value in order.
+    internal fun tuplePattern(node: Int, t: Type, binds: Binds): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let inside = patterns(node)
+        let a = types.adtOf(t)
+        let parts = if a >= 0 then partsOf(t, a) else null
+        if unported != "" {
+            return notPortedPat(unported)
+        }
+        if parts == null {
+            if t.kind != TypeKind.Error {
+                let help = if a >= 0 and program.adts[a].kind == AdtKind.Class then "a class is taken apart by its header fields with `@Data` on `${program.adts[a].name}`" else "a tuple pattern matches a tuple or a value, by position"
+                error(start, "`${show(t)}` cannot be taken apart into ${inside.count} parts", end, help)
+            }
+            for p in inside {
+                pattern(p, ERROR, binds)
+            }
+            return simplePat(P_WILD, t, node)
+        }
+        if parts.count != inside.count {
+            let n = parts.count
+            error(start, "`${show(t)}` has $n part${if n == 1 then "" else "s"}, and this pattern gives ${inside.count}", end, "use `_` for the parts you do not need")
+            for p in inside {
+                pattern(p, ERROR, binds)
+            }
+            return simplePat(P_WILD, t, node)
+        }
+        var pats: List<Int> = []
+        var places: List<Int> = []
+        var i = 0
+        while i < inside.count {
+            let sub = pattern(inside[i], parts[i], binds)
+            self.partMeets(sub, program.adts[a].fields, i)
+            pats.add(sub)
+            places.add(i)
+            i += 1
+        }
+        let p = allocPat(P_FIELDS, t, start, end)
+        p.a = a
+        p.items = pats
+        p.places = places
+        return patId()
+    }
+
+    // The parts a tuple pattern takes apart: a tuple's elements, a value's
+    // fields, or the header fields of a `@Data` class.
+    internal fun partsOf(t: Type, adt: Int): List<Type>? {
+        let args = types.argsOf(t)
+        if adt == preludeAdt("Array") {
+            let n = args[1]
+            if n.kind != TypeKind.Size {
+                return null
+            }
+            var out: List<Type> = []
+            var i = 0
+            while i < n.id {
+                out.add(args[0])
+                i += 1
+            }
+            return out
+        }
+        let def = program.adts[adt]
+        var indexes: List<Int> = []
+        if def.kind == AdtKind.Value {
+            var i = 0
+            while i < def.fields.count {
+                indexes.add(i)
+                i += 1
+            }
+        } else if def.kind == AdtKind.Class and ck.cx.adtHas(adt, "Data") {
+            indexes = ck.cx.eqFields(adt)
+        } else {
+            return null
+        }
+        var i = 0
+        while i < indexes.count {
+            if indexes[i] != i {
+                return null
+            }
+            i += 1
+        }
+        ck.noteFields(adt)
+        let subst = adtSubst(t)
+        var out: List<Type> = []
+        for f in indexes {
+            out.add(types.subst(def.fields[f].ty, subst))
+        }
+        return out
+    }
+}

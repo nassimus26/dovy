@@ -1,0 +1,3644 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Repositories (chapter 24.6): a trait marked `@Repository` that extends
+// `sql.Crud<T, K>` or `sql.Repository<T, K>` gets a class `<Trait>Impl`
+// written at the end of its file, before declarations are collected.
+// `@Query` methods run the SQL written; a method whose name reads as a
+// query (`findByTitleContainingOrderByIdDesc`) gets SQL written from its
+// name and checked against the fields of the row type. It follows
+// src/compiler-rs/dovy_hir/src/repo.rs and names.rs of the compiler written in
+// Rust, and writes the same text. The errors it finds are kept for the
+// stage that reports diagnostics.
+
+import syntax.{Tree, Kind}
+
+// A field of a row type, as written; `path` is how it is read from a
+// row: `address.city` for the column `addressCity` of an `@Embedded`
+// value.
+// `sealed` is how an `@Encrypted` field is sealed: "deterministic",
+// "random", or "" when it is not encrypted.
+internal value Field(
+    name: String,
+    ty: String,
+    id: Bool,
+    generated: Bool,
+    version: Bool,
+    path: String,
+    role: String,
+    sealed: String,
+)
+
+// The annotations that give a field its role: what the repository writes
+// into it (24.6).
+internal const ROLES: List<String> =
+    ["CreatedAt", "UpdatedAt", "CreatedBy", "UpdatedBy", "DeletedAt", "TenantId", "NaturalId"]
+
+// A lifecycle hook of a row type: a method marked `@BeforeInsert`,
+// `@BeforeUpdate` or `@BeforeWrite`, and whether it returns a `Result`.
+internal value Hook(kind: String, name: String, result: Bool)
+
+// A relation of a row type: `@HasMany`, `@HasOne`, `@BelongsTo` or
+// `@ManyToMany`.
+internal value Relation(
+    field: String,
+    kind: String,
+    by: String,
+    through: String,
+    to: String,
+    ty: String,
+    owned: Bool,
+)
+
+// The columns a relation's `by` names on `rt`, with their paths: one for
+// a plain field, one per field of an `@Embedded` value (which holds a
+// composite key of the related row).
+internal fun byColumns(rt: RowType, by: String): List<(String, String)> {
+    for f in rt.fields {
+        if f.path == by {
+            return [(f.name, f.path)]
+        }
+    }
+    var out: List<(String, String)> = []
+    let inside = "$by."
+    for f in rt.fields {
+        if f.path.startsWith(inside) {
+            out.add((f.name, f.path))
+        }
+    }
+    return out
+}
+
+// The key's columns of `rt` with their paths.
+internal fun keyColumns(rt: RowType): List<(String, String)> {
+    var out: List<(String, String)> = []
+    for f in rt.fields {
+        if f.id {
+            out.add((f.name, f.path))
+        }
+    }
+    return out
+}
+
+// The related row type: `Order` for `Rel<List<Order>>`.
+internal fun relTarget(r: Relation): String {
+    var t = r.ty.trim()
+    if t.startsWith("Rel<") and t.endsWith(">") {
+        t = t.__slice(4, t.byteCount - 1).trim()
+    }
+    if t.startsWith("List<") and t.endsWith(">") {
+        t = t.__slice(5, t.byteCount - 1)
+    }
+    while t.endsWith("?") {
+        t = t.__slice(0, t.byteCount - 1)
+    }
+    return t.trim()
+}
+
+// A row type: its table, its columns (every field but the relations), its
+// relations, and every field's name in order, for the constructor.
+// `history` is `@History` on the type, and `cached` the arguments of its
+// `@CachedRows` as written, or null.
+// `composite`: the field holding a composite key, `@Id @Embedded key: LineKey`.
+internal value RowType(
+    table: String?,
+    fields: List<Field>,
+    rels: List<Relation>,
+    order: List<String>,
+    soft: Bool,
+    hooks: List<Hook>,
+    history: Bool,
+    cached: String?,
+    filterArgs: String? = null,
+    filterCondition: String = "",
+    composite: String? = null,
+    owner: String? = null,
+)
+
+// The key of a row type as generated code writes it: plain (one column) or
+// composite (the fields of an `@Embedded` value marked `@Id`). `inner` is
+// each column's path inside a composite key's value ("" for a plain key),
+// `field` the row's field that holds a composite key.
+internal value Key(idx: List<Int>, cols: List<String>, inner: List<String>, field: String?) {
+    internal fun composite(): Bool = field != null
+
+    // The condition that picks one row: `id = ?`, or `keyA = ? and keyB = ?`.
+    internal fun cond(): String = cols.map { c -> "$c = ?" }.join(" and ")
+
+    // The columns in order, for `order by`.
+    internal fun order(): String = cols.join(", ")
+
+    // The parameters of `cond` from a key held in the variable `v`.
+    internal fun params(v: String): String =
+        inner.map { p -> if p == "" then "sql.toValue($v)" else "sql.toValue($v.$p)" }.join(", ")
+
+    // The parameters of `cond` from the row's values `v`.
+    internal fun values(): String = idx.map { i -> "v[$i]" }.join(", ")
+
+    // The key of the row's values `v`, as text inside a string literal.
+    internal fun shown(): String = idx.map { i -> "\${v[$i].show()}" }.join(", ")
+}
+
+internal fun keyOf(rt: RowType): Key {
+    var idx: List<Int> = []
+    var cols: List<String> = []
+    var inner: List<String> = []
+    var i = 0
+    while i < rt.fields.count {
+        let f = rt.fields[i]
+        if f.id {
+            idx.add(i)
+            cols.add(f.name)
+            let c = rt.composite
+            inner.add(if c == null then "" else f.path.__slice(c.byteCount + 1, f.path.byteCount))
+        }
+        i += 1
+    }
+    return Key(idx, cols, inner, rt.composite)
+}
+
+internal fun rowKey(rt: RowType): Int {
+    var i = 0
+    while i < rt.fields.count {
+        if rt.fields[i].id {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+// A parameter of a method: its name, its type and its text from the name
+// on, as written.
+internal value MethodParam(name: String, ty: String, text: String)
+
+// What a method's result asks for.
+internal const SHAPE_LIST: Int = 0
+internal const SHAPE_SLICE: Int = 1
+internal const SHAPE_PAGE: Int = 2
+internal const SHAPE_STREAM: Int = 3
+internal const SHAPE_OPTIONAL: Int = 4
+internal const SHAPE_ONE: Int = 5
+internal const SHAPE_INT: Int = 6
+internal const SHAPE_BOOL: Int = 7
+internal const SHAPE_UNIT: Int = 8
+
+internal value ResultShape(kind: Int, elem: String)
+
+// The operators of a derived query, longest first; "" is equality.
+internal const OPERATORS: List<String> = [
+    "GreaterThanEqual",
+    "LessThanEqual",
+    "NotContaining",
+    "StartingWith",
+    "GreaterThan",
+    "EndingWith",
+    "Containing",
+    "IsNotNull",
+    "LessThan",
+    "NotNull",
+    "Between",
+    "NotLike",
+    "Equals",
+    "IsNull",
+    "Before",
+    "After",
+    "NotIn",
+    "False",
+    "True",
+    "Like",
+    "Not",
+    "Is",
+    "In",
+    "",
+]
+
+// The verbs a query's name starts with, and the operation each stands for.
+const QUERY_PREFIXES: List<String> =
+    ["find", "stream", "get", "read", "query", "count", "exists", "delete", "remove"]
+const QUERY_VERBS: List<String> =
+    ["find", "stream", "get", "find", "find", "count", "exists", "delete", "delete"]
+
+internal const JOIN_NONE: Int = 0
+internal const JOIN_AND: Int = 1
+internal const JOIN_OR: Int = 2
+
+// One condition: a field, by its index among the words given, and an
+// operator.
+internal value QueryCond(field: Int, op: String, ignoreCase: Bool, join: Int)
+
+// A name read as a query, or why it is not one: `error` is a message,
+// or, with `unknown`, the text no field's word starts.
+internal class NameQuery {
+    internal var verb: String = ""
+    internal var distinct: Bool = false
+    internal var limit: Int = -1
+    internal var conds: List<QueryCond> = []
+    internal var orderFields: List<Int> = []
+    internal var orderDesc: List<Bool> = []
+    internal var error: String? = null
+    internal var unknown: String? = null
+    // A field followed by no operator: its index, and what follows it.
+    internal var noOpField: Int = -1
+    internal var noOpAfter: String = ""
+}
+
+// The SQL and parameters derived from a method's name.
+internal value DerivedQuery(
+    sql: String,
+    count: String,
+    params: List<String>,
+    first: Bool,
+    verb: String,
+)
+
+// The functions that load relations, written once each.
+// A problem found in a `@Repository` trait, between two byte offsets of
+// its file.
+internal value GenError(start: Int, end: Int, message: String)
+
+internal class RepoWriter {
+    // Where the method being written is named.
+    internal var atStart: Int = 0
+    internal var atEnd: Int = 0
+    internal var functions: List<String> = []
+    // Whether the repository is of an `@Owned` type.
+    internal var guarded: Bool = false
+    // Whether it is of a type with a `@TenantId`.
+    internal var tenanted: Bool = false
+    internal var names: Map<String, String> = [:]
+    // The functions of owned rows, and the types they were written for.
+    internal var owned: List<String> = []
+    internal var seen: List<String> = []
+    internal var errors: List<GenError> = []
+
+    internal fun fail(message: String) {
+        errors.add(GenError(atStart, atEnd, message))
+    }
+
+    // The method named at `node` of `tree` is the one being written.
+    internal fun at(tree: Tree, node: Int) {
+        let n = tree.child(node, Kind.NAME)
+        let place = if n >= 0 then n else node
+        atStart = tree.starts[place]
+        atEnd = tree.ends[place]
+    }
+}
+
+// What the `@Repository` traits of a file are given: a class each, and,
+// by trait, the members their parent adds, as the text of a trait.
+internal class Generated {
+    internal var classes: String = ""
+    internal var inheritedNames: List<String> = []
+    internal var inheritedTexts: List<String> = []
+    internal var errors: List<GenError> = []
+}
+
+internal fun isTypeKind(kind: Kind): Bool = isTypeNode(kind) or kind == Kind.RET_TYPE
+
+// The first type node directly under `node`, as text, or "".
+internal fun typeText(tree: Tree, node: Int): String {
+    for n in tree.nodes(node) {
+        if isTypeKind(tree.kinds[n]) {
+            return tree.textOf(n)
+        }
+    }
+    return ""
+}
+
+internal fun nameOf(tree: Tree, node: Int): String? {
+    let at = tree.child(node, Kind.NAME)
+    return if at >= 0 then tree.textOf(at) else null
+}
+
+internal fun upperFirst(s: String): String =
+    if s.byteCount == 0 then "" else s.take(1).upper() + s.drop(1)
+
+internal fun lowerFirst(s: String): String =
+    if s.byteCount == 0 then "" else s.take(1).lower() + s.drop(1)
+
+// The string given to an annotation for `name`, or its first string when
+// the argument is not named.
+internal fun argNamed(tree: Tree, a: Int, name: String): String? {
+    let list = tree.child(a, Kind.ARG_LIST)
+    if list < 0 {
+        return null
+    }
+    for arg in tree.nodes(list) {
+        if tree.kinds[arg] != Kind.ARG {
+            continue
+        }
+        let named = nameOf(tree, arg)
+        if named == null or named == name {
+            let lit = descendant(tree, arg, Kind.STRING_LIT)
+            if lit >= 0 {
+                return trimQuotes(tree.textOf(lit))
+            }
+        }
+    }
+    return null
+}
+
+// The string given to an annotation's argument named `name` only.
+fun argGiven(tree: Tree, a: Int, name: String): String? {
+    let list = tree.child(a, Kind.ARG_LIST)
+    if list < 0 {
+        return null
+    }
+    for arg in tree.nodes(list) {
+        if tree.kinds[arg] != Kind.ARG or (nameOf(tree, arg) ?? "") != name {
+            continue
+        }
+        let lit = descendant(tree, arg, Kind.STRING_LIT)
+        if lit >= 0 {
+            return trimQuotes(tree.textOf(lit))
+        }
+    }
+    return null
+}
+
+// Every string given to an annotation, in order.
+internal fun argStrings(tree: Tree, a: Int): List<String> {
+    var out: List<String> = []
+    var at = a + 1
+    while at < tree.afters[a] {
+        if not tree.isToken(at) and tree.kinds[at] == Kind.STRING_LIT {
+            out.add(trimQuotes(tree.textOf(at)))
+        }
+        at += 1
+    }
+    return out
+}
+
+internal fun noSpaces(text: String): String = text.replace(" ", "")
+
+// The value or class named `name` in any of `files`, with its table and
+// fields.
+internal fun rowType(files: List<Tree>, name: String): RowType? = rowTypeIn(files, name, "", "", 0)
+
+// The fields of `name` as columns, each named `prefix` then the field's
+// name and read through `path`, for an `@Embedded` value inside a row.
+fun rowTypeIn(files: List<Tree>, name: String, prefix: String, path: String, depth: Int): RowType? {
+    if depth > 8 {
+        return null
+    }
+    for tree in files {
+        for decl in tree.nodes(0) {
+            let k = tree.kinds[decl]
+            if (
+                k != Kind.VALUE_DECL and k != Kind.CLASS_DECL
+            ) or (nameOf(tree, decl) ?? "") != name {
+                continue
+            }
+            let tableAt = annotationNamed(tree, decl, "Table")
+            let table = if tableAt >= 0 then annotationString(tree, tableAt) else null
+            var fields: List<Field> = []
+            var rels: List<Relation> = []
+            var order: List<String> = []
+            var composite: String? = null
+            let header = tree.child(decl, Kind.HEADER)
+            let members = if header >= 0 then tree.nodes(header) else []
+            for f in members {
+                if tree.kinds[f] != Kind.FIELD and tree.kinds[f] != Kind.PARAM {
+                    continue
+                }
+                let fname = nameOf(tree, f) ?? continue
+                order.add(fname)
+                let ty = unaliased(files, typeText(tree, f))
+                var relKind = ""
+                var relAt = -1
+                for rk in ["HasMany", "HasOne", "BelongsTo", "ManyToMany"] {
+                    let found = annotationNamed(tree, f, rk)
+                    if found >= 0 {
+                        relKind = rk
+                        relAt = found
+                        break
+                    }
+                }
+                if relAt >= 0 {
+                    let owned = noSpaces(tree.textOf(relAt)).contains("owned=true")
+                    var by = ""
+                    var through = ""
+                    var to = ""
+                    if relKind == "ManyToMany" {
+                        through = argNamed(tree, relAt, "through") ?? ""
+                        by = argGiven(tree, relAt, "by") ?? "${lowerFirst(name)}Id"
+                        let r0 = Relation(fname, relKind, "", "", "", ty, owned)
+                        to = argGiven(tree, relAt, "to") ?? "${lowerFirst(relTarget(r0))}Id"
+                    } else {
+                        by = argNamed(tree, relAt, "by") ?? ""
+                    }
+                    if prefix == "" {
+                        rels.add(Relation(fname, relKind, by, through, to, ty, owned))
+                    }
+                    continue
+                }
+                let column = if prefix == "" then fname else "$prefix${upperFirst(fname)}"
+                let at = if path == "" then fname else "$path.$fname"
+                if annotationNamed(tree, f, "Embedded") >= 0 {
+                    var inner = ty.trim()
+                    while inner.endsWith("?") {
+                        inner = inner.__slice(0, inner.byteCount - 1)
+                    }
+                    let e = rowTypeIn(files, inner, column, at, depth + 1) ?? return null
+                    // `@Id` on an embedded value: a composite key (24.6).
+                    let keyed = annotationNamed(tree, f, "Id") >= 0 and prefix == ""
+                    if keyed {
+                        composite = fname
+                    }
+                    for x in e.fields {
+                        fields.add(if keyed then x.copy(id = true) else x)
+                    }
+                    continue
+                }
+                let idAt = annotationNamed(tree, f, "Id")
+                let generated = idAt >= 0 and noSpaces(tree.textOf(idAt)).contains("generated=true")
+                let version = annotationNamed(tree, f, "Version") >= 0
+                var role = ""
+                for r in ROLES {
+                    if annotationNamed(tree, f, r) >= 0 {
+                        role = r
+                        break
+                    }
+                }
+                let encAt = annotationNamed(tree, f, "Encrypted")
+                let sealed =
+                    if encAt < 0 then "" else if noSpaces(tree.textOf(encAt)).contains("deterministic=true") then "deterministic" else "random"
+                fields.add(Field(column, ty, idAt >= 0, generated, version, at, role, sealed))
+            }
+            let soft = annotationNamed(tree, decl, "SoftDelete") >= 0
+            var hooks: List<Hook> = []
+            let body = tree.child(decl, Kind.BODY)
+            for member in (if body >= 0 then tree.nodes(body) else []) {
+                if tree.kinds[member] != Kind.FUN_DECL {
+                    continue
+                }
+                var kind = ""
+                for k in ["BeforeInsert", "BeforeUpdate", "BeforeWrite"] {
+                    if annotationNamed(tree, member, k) >= 0 {
+                        kind = k
+                        break
+                    }
+                }
+                if kind == "" {
+                    continue
+                }
+                let fname = nameOf(tree, member) ?? continue
+                let retAt = tree.child(member, Kind.RET_TYPE)
+                var ret = if retAt >= 0 then tree.textOf(retAt).trim() else ""
+                while ret.startsWith(":") {
+                    ret = ret.drop(1)
+                }
+                hooks.add(Hook(kind, fname, ret.trim().startsWith("Result")))
+            }
+            let history = annotationNamed(tree, decl, "History") >= 0
+            let cacheAt = annotationNamed(tree, decl, "CachedRows")
+            var cached: String? = null
+            if cacheAt >= 0 {
+                let listAt = tree.child(cacheAt, Kind.ARG_LIST)
+                var args = if listAt >= 0 then tree.textOf(listAt).trim() else ""
+                while args.startsWith("(") {
+                    args = args.drop(1)
+                }
+                while args.endsWith(")") {
+                    args = args.__slice(0, args.byteCount - 1)
+                }
+                cached = args.trim()
+            }
+            // `@Owned(by = ...)`: the field whose id a row's owner has
+            // (chapter 24.12).
+            let ownedAt = ownedAnnotation(tree, decl)
+            let owner = if ownedAt >= 0 then argNamed(tree, ownedAt, "by") ?? "" else null
+            // `@Filter(name, condition)`: its arguments as written, and the
+            // condition as the string literal holds it.
+            let filterAt = annotationNamed(tree, decl, "Filter")
+            var filterArgs: String? = null
+            var filterCondition = ""
+            if filterAt >= 0 {
+                let listAt = tree.child(filterAt, Kind.ARG_LIST)
+                var args = if listAt >= 0 then tree.textOf(listAt).trim() else ""
+                while args.startsWith("(") {
+                    args = args.drop(1)
+                }
+                while args.endsWith(")") {
+                    args = args.__slice(0, args.byteCount - 1)
+                }
+                let strings = stringLiterals(args.trim())
+                if strings.count > 1 {
+                    filterArgs = args.trim()
+                    filterCondition = strings[1]
+                }
+            }
+            return RowType(table, fields, rels, order, soft, hooks, history, cached, filterArgs, filterCondition, composite, owner)
+        }
+    }
+    return null
+}
+
+// The text of a string literal as it is read: escapes undone.
+internal fun unescape(raw: String): String {
+    var out = StringBuilder()
+    var escaped = false
+    for c in raw.chars() {
+        if escaped {
+            if c == 'n' {
+                out.append("\n")
+            } else if c == 't' {
+                out.append("\t")
+            } else {
+                out.appendChar(c)
+            }
+            escaped = false
+        } else if c == '\\' {
+            escaped = true
+        } else {
+            out.appendChar(c)
+        }
+    }
+    return out.build()
+}
+
+// Text put inside a Dovy string literal.
+internal fun literal(s: String): String = s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\$", "\\\$").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+
+internal fun stripEnds(text: String, before: String, after: String): String? {
+    if text.startsWith(before) and text.endsWith(after) and text.byteCount >= before.byteCount + after.byteCount {
+        return text.__slice(before.byteCount, text.byteCount - after.byteCount)
+    }
+    return null
+}
+
+fun shapeOf(written: String): ResultShape {
+    let ok = written.trim()
+    let list = stripEnds(ok, "List<", ">")
+    if list != null {
+        return ResultShape(SHAPE_LIST, list.trim())
+    }
+    let bare = if ok.startsWith("sql.") then ok.drop(4) else ok
+    let names = ["Slice<", "PageOf<", "RowStream<"]
+    let kinds = [SHAPE_SLICE, SHAPE_PAGE, SHAPE_STREAM]
+    var i = 0
+    while i < names.count {
+        let e = stripEnds(bare, names[i], ">")
+        if e != null {
+            return ResultShape(kinds[i], e.trim())
+        }
+        i += 1
+    }
+    if ok.endsWith("?") {
+        return ResultShape(SHAPE_OPTIONAL, ok.__slice(0, ok.byteCount - 1).trim())
+    }
+    if ok == "Int" {
+        return ResultShape(SHAPE_INT, "")
+    }
+    if ok == "Bool" {
+        return ResultShape(SHAPE_BOOL, "")
+    }
+    if ok == "Unit" or ok == "()" {
+        return ResultShape(SHAPE_UNIT, "")
+    }
+    return ResultShape(SHAPE_ONE, ok)
+}
+
+// The call that runs `sql` with `params` and gives the method's result.
+fun runCall(sh: ResultShape, sqlText: String, params: List<String>, first: Bool, select: Bool): String {
+    let q = literal(sqlText)
+    let ps = "[${params.join(", ")}]"
+    let e = sh.elem
+    let k = sh.kind
+    if k == SHAPE_LIST {
+        return "return Ok(sql.list<$e>(db, \"$q\", $ps)?)"
+    }
+    if k == SHAPE_STREAM {
+        return "return sql.stream<$e>(db, \"$q\", $ps)"
+    }
+    if k == SHAPE_SLICE or k == SHAPE_PAGE {
+        return "fail(\"not generated\")"
+    }
+    if k == SHAPE_OPTIONAL {
+        return "return Ok(sql.one<$e>(db, \"$q\", $ps, $first)?)"
+    }
+    if k == SHAPE_ONE {
+        return "return Ok(sql.exactlyOne<$e>(db, \"$q\", $ps)?)"
+    }
+    if k == SHAPE_INT {
+        return if select then "return Ok(sql.number(db, \"$q\", $ps)?)" else "return Ok(sql.changed(db, \"$q\", $ps)?)"
+    }
+    if k == SHAPE_BOOL {
+        return "return Ok(sql.exists(db, \"$q\", $ps)?)"
+    }
+    return "sql.changed(db, \"$q\", $ps)?\n        return Ok(())"
+}
+
+internal fun paramsOf(tree: Tree, member: Int): List<MethodParam> {
+    var out: List<MethodParam> = []
+    for list in tree.nodes(member) {
+        if tree.kinds[list] != Kind.PARAM_LIST {
+            continue
+        }
+        for p in tree.nodes(list) {
+            if tree.kinds[p] != Kind.PARAM {
+                continue
+            }
+            let at = tree.child(p, Kind.NAME)
+            if at < 0 {
+                continue
+            }
+            out.add(MethodParam(tree.textOf(at), typeText(tree, p), tree.text.__slice(tree.starts[at], tree.ends[p])))
+        }
+    }
+    return out
+}
+
+fun isUpperByte(b: Int): Bool = b >= 0x41 and b <= 0x5A
+internal fun isDigitByte(b: Int): Bool = b >= 0x30 and b <= 0x39
+
+// Read `name` as a query over fields named by `words` (in camel case,
+// `authorName` for `author.name`).
+internal fun parseQueryName(name: String, words: List<String>, notQuery: String): NameQuery {
+    let q = NameQuery()
+    var prefix = ""
+    var i = 0
+    while i < QUERY_PREFIXES.count {
+        if name.startsWith(QUERY_PREFIXES[i]) {
+            prefix = QUERY_PREFIXES[i]
+            q.verb = QUERY_VERBS[i]
+            break
+        }
+        i += 1
+    }
+    if prefix == "" {
+        q.error = notQuery
+        return q
+    }
+    var rest = name.__slice(prefix.byteCount, name.byteCount)
+    if rest.startsWith("Distinct") {
+        q.distinct = true
+        rest = rest.drop(8)
+    }
+    for word in ["First", "Top"] {
+        if rest.startsWith(word) {
+            let r = rest.__slice(word.byteCount, rest.byteCount)
+            var n = 0
+            while n < r.byteCount and isDigitByte(r.__byte(n)) {
+                n += 1
+            }
+            q.limit = if n == 0 then 1 else (r.__slice(0, n).toInt(10) ?? 1)
+            rest = r.__slice(n, r.byteCount)
+        }
+    }
+    if rest.startsWith("One") {
+        rest = rest.drop(3)
+    }
+    var condText = rest
+    var orderText = ""
+    let cut = rest.__find("OrderBy", 0)
+    if cut >= 0 {
+        condText = rest.__slice(0, cut)
+        orderText = rest.__slice(cut + 7, rest.byteCount)
+    }
+    var conds = ""
+    if condText.startsWith("By") {
+        conds = condText.drop(2)
+    } else if condText == "All" or condText == "" {
+        conds = ""
+    } else {
+        let by = condText.__find("By", 0)
+        if by >= 0 and by > 0 and isUpperByte(condText.__byte(0)) {
+            conds = condText.__slice(by + 2, condText.byteCount)
+        } else {
+            q.error = "`$name`: expected `By` and the fields to look for, after `$prefix`"
+            return q
+        }
+    }
+    var allIgnore = false
+    if conds.endsWith("AllIgnoreCase") {
+        conds = conds.__slice(0, conds.byteCount - 13)
+        allIgnore = true
+    }
+    // The longest word first: `authorName` before `author`; a stable
+    // order among words of one length.
+    var byLen: List<Int> = []
+    var k = 0
+    while k < words.count {
+        var at = byLen.count
+        while at > 0 and words[byLen[at - 1]].byteCount < words[k].byteCount {
+            at -= 1
+        }
+        var placed: List<Int> = []
+        var j = 0
+        while j < byLen.count {
+            if j == at {
+                placed.add(k)
+            }
+            placed.add(byLen[j])
+            j += 1
+        }
+        if at == byLen.count {
+            placed.add(k)
+        }
+        byLen = placed
+        k += 1
+    }
+    var pos = 0
+    var join = JOIN_NONE
+    while pos < conds.byteCount {
+        let here = conds.__slice(pos, conds.byteCount)
+        var field = -1
+        for k in byLen {
+            if here.startsWith(upperFirst(words[k])) {
+                field = k
+                break
+            }
+        }
+        if field < 0 {
+            q.unknown = here
+            return q
+        }
+        pos += words[field].byteCount
+        let rest2 = conds.__slice(pos, conds.byteCount)
+        var op: String? = null
+        for o in OPERATORS {
+            if rest2.startsWith(o) {
+                var r = rest2.__slice(o.byteCount, rest2.byteCount)
+                if r.startsWith("IgnoreCase") {
+                    r = r.drop(10)
+                }
+                if r == "" or r.startsWith("And") or r.startsWith("Or") {
+                    op = o
+                    break
+                }
+            }
+        }
+        let found = op
+        if found == null {
+            q.error = "`$name`: cannot read what follows `${words[field]}`: `$rest2`"
+            q.noOpField = field
+            q.noOpAfter = rest2
+            return q
+        }
+        pos += found.byteCount
+        var ignoreCase = allIgnore
+        if conds.__slice(pos, conds.byteCount).startsWith("IgnoreCase") {
+            pos += 10
+            ignoreCase = true
+        }
+        q.conds.add(QueryCond(field, found, ignoreCase, join))
+        let r = conds.__slice(pos, conds.byteCount)
+        if r.startsWith("And") {
+            join = JOIN_AND
+            pos += 3
+        } else if r.startsWith("Or") {
+            join = JOIN_OR
+            pos += 2
+        } else if r != "" {
+            q.error = "`$name`: expected `And` or `Or` before `$r`"
+            return q
+        }
+    }
+    var o = orderText
+    while o != "" {
+        var field = -1
+        for k in byLen {
+            if o.startsWith(upperFirst(words[k])) {
+                field = k
+                break
+            }
+        }
+        if field < 0 {
+            q.unknown = o
+            return q
+        }
+        o = o.__slice(words[field].byteCount, o.byteCount)
+        if o.startsWith("Desc") {
+            q.orderFields.add(field)
+            q.orderDesc.add(true)
+            o = o.drop(4)
+        } else {
+            q.orderFields.add(field)
+            q.orderDesc.add(false)
+            if o.startsWith("Asc") {
+                o = o.drop(3)
+            }
+        }
+    }
+    return q
+}
+
+// A derived query, or its error.
+internal value DeriveResult(derived: DerivedQuery?, error: String)
+
+fun baseType(ty: String): String {
+    var t = ty
+    while t.endsWith("?") {
+        t = t.__slice(0, t.byteCount - 1)
+    }
+    return t.trim()
+}
+
+fun deriveQuery(name: String, row: String, table: String, fields: List<Field>, params: List<MethodParam>, columns: String, scope: Scope, soft: String): DeriveResult {
+    var words: List<String> = []
+    for f in fields {
+        words.add(f.name)
+    }
+    let q = parseQueryName(name, words, "`$name` is not a query: a method without `@Query` is named for one, as in `findByTitle`; give it `@Query` or rename it")
+    let error = q.error
+    if error != null {
+        return DeriveResult(null, error)
+    }
+    let unknown = q.unknown
+    if unknown != null {
+        return DeriveResult(null, unknownField(name, unknown, row, words))
+    }
+    var wheres = StringBuilder()
+    var bound: List<String> = []
+    var next = 0
+    for c in q.conds {
+        if c.join == JOIN_AND {
+            wheres.append(" and ")
+        } else if c.join == JOIN_OR {
+            wheres.append(" or ")
+        }
+        let field = fields[c.field]
+        let op = c.op
+        let col = if c.ignoreCase then "lower(${field.name})" else field.name
+        let ph = if c.ignoreCase then "lower(?)" else "?"
+        let base = baseType(field.ty)
+        let shownOp = if op == "" then "=" else op
+        let firstBound = bound.count
+        let needs = if op == "Between" then 2 else if op == "IsNull" or op == "IsNotNull" or op == "NotNull" or op == "True" or op == "False" then 0 else 1
+        if next + needs > params.count {
+            return DeriveResult(null, "`$name`: `$op` on `${field.name}` needs a parameter, and there are ${params.count} only")
+        }
+        var cond = ""
+        if op == "" or op == "Is" or op == "Equals" or op == "Not" or op == "LessThan" or op == "LessThanEqual" or op == "GreaterThan" or op == "GreaterThanEqual" or op == "Before" or op == "After" {
+            let p = params[next]
+            next += 1
+            if baseType(p.ty) != base {
+                return DeriveResult(null, "`$name`: the parameter `${p.name}` has the type `${p.ty}`, and `$shownOp` on `${field.name}` takes a `$base`")
+            }
+            bound.add("sql.toValue(${p.name})")
+            var sym = "="
+            if op == "Not" {
+                sym = "<>"
+            } else if op == "LessThan" or op == "Before" {
+                sym = "<"
+            } else if op == "LessThanEqual" {
+                sym = "<="
+            } else if op == "GreaterThan" or op == "After" {
+                sym = ">"
+            } else if op == "GreaterThanEqual" {
+                sym = ">="
+            }
+            cond = "$col $sym $ph"
+        } else if op == "Between" {
+            for p in [params[next], params[next + 1]] {
+                if baseType(p.ty) != base {
+                    return DeriveResult(null, "`$name`: the parameter `${p.name}` has the type `${p.ty}`, and `$shownOp` on `${field.name}` takes a `$base`")
+                }
+                bound.add("sql.toValue(${p.name})")
+            }
+            next += 2
+            cond = "$col between $ph and $ph"
+        } else if op == "In" or op == "NotIn" {
+            let p = params[next]
+            next += 1
+            let t = p.ty.trim()
+            var elem: String? = null
+            if t.startsWith("List<") {
+                elem = t.drop(5)
+            } else if t.startsWith("Set<") {
+                elem = t.drop(4)
+            }
+            let e = elem ?? ""
+            if elem == null or not e.endsWith(">") or e.__slice(0, e.byteCount - 1).trim() != base {
+                return DeriveResult(null, "`$name`: the parameter `${p.name}` of `$op` has the type `List<$base>`, not `${p.ty}`")
+            }
+            bound.add("sql.toValue(${p.name})")
+            cond = if op == "In" then "$col in (?)" else "not ($col in (?))"
+        } else if op == "Like" or op == "NotLike" {
+            let p = params[next]
+            next += 1
+            if baseType(p.ty) != "String" {
+                return DeriveResult(null, "`$name`: the parameter `${p.name}` has the type `${p.ty}`, and `$shownOp` on `${field.name}` takes a `String`")
+            }
+            bound.add("sql.toValue(${p.name})")
+            cond = if op == "Like" then "$col like $ph" else "not ($col like $ph)"
+        } else if op == "StartingWith" or op == "EndingWith" or op == "Containing" or op == "NotContaining" {
+            let p = params[next]
+            next += 1
+            if baseType(p.ty) != "String" {
+                return DeriveResult(null, "`$name`: the parameter `${p.name}` has the type `${p.ty}`, and `$shownOp` on `${field.name}` takes a `String`")
+            }
+            let b = op != "StartingWith"
+            let a = op != "EndingWith"
+            bound.add("sql.pattern(${p.name}, $b, $a)")
+            let like = "$col like $ph escape '\\'"
+            cond = if op == "NotContaining" then "not ($like)" else like
+        } else if op == "IsNull" {
+            cond = "${field.name} is null"
+        } else if op == "IsNotNull" or op == "NotNull" {
+            cond = "${field.name} is not null"
+        } else {
+            if base != "Bool" {
+                return DeriveResult(null, "`$name`: `$op` is for a `Bool` field, and `${field.name}` is a `${field.ty}`")
+            }
+            cond = "${field.name} = ${op.lower()}"
+        }
+        if field.sealed != "" and op != "IsNull" and op != "IsNotNull" and op != "NotNull" {
+            if field.sealed == "random" {
+                return DeriveResult(null, "`$name`: `${field.name}` is `@Encrypted` with a random nonce, so no query can compare it: make it `@Encrypted(deterministic = true)`")
+            }
+            if c.ignoreCase or not (op == "" or op == "Is" or op == "Equals" or op == "Not" or op == "In" or op == "NotIn") {
+                let shown = if c.ignoreCase then "IgnoreCase" else op
+                return DeriveResult(null, "`$name`: `${field.name}` is `@Encrypted`, so a query compares it for equality only (`Is`, `Not`, `In`), not with `$shown`")
+            }
+            var k = firstBound
+            while k < bound.count {
+                bound[k] = "sql.sealed(${bound[k]}, true)"
+                k += 1
+            }
+        }
+        wheres.append(cond)
+    }
+    if next != params.count {
+        return DeriveResult(null, "`$name`: its name takes $next parameter(s), and it has ${params.count}")
+    }
+    var orders: List<String> = []
+    var i = 0
+    while i < q.orderFields.count {
+        let n = fields[q.orderFields[i]].name
+        orders.add(if q.orderDesc[i] then "$n desc" else n)
+        i += 1
+    }
+    let w = wheres.build()
+    // The conditions of the type's scope (24.6) go after the name's.
+    let deleting = q.verb == "delete"
+    let extra = if not deleting or soft != "" then scope.read else scope.write
+    var conds: List<String> = []
+    if w != "" {
+        conds.add(if extra.count > 0 and w.contains(" or ") then "($w)" else w)
+    }
+    for c in extra {
+        conds.add(c)
+    }
+    bound.addAll(scope.args())
+    let filter = if conds.count == 0 then "" else " where ${conds.join(" and ")}"
+    let orderSql = if orders.count == 0 then "" else " order by ${orders.join(", ")}"
+    let limitSql = if q.limit >= 0 then " limit ${q.limit}" else ""
+    var text = ""
+    if q.verb == "count" {
+        text = "select count(*) from $table$filter"
+    } else if q.verb == "exists" {
+        text = "select $columns from $table$filter limit 1"
+    } else if q.verb == "delete" {
+        if soft != "" {
+            var withNow: List<String> = ["sql.toValue(db.now())"]
+            for b in bound {
+                withNow.add(b)
+            }
+            bound = withNow
+            text = "update $table set $soft = ?$filter"
+        } else {
+            text = "delete from $table$filter"
+        }
+    } else {
+        let d = if q.distinct then "distinct " else ""
+        text = "select $d$columns from $table$filter$orderSql$limitSql"
+    }
+    return DeriveResult(DerivedQuery(text, "select count(*) from $table$filter", bound, q.limit >= 0, q.verb), "")
+}
+
+fun isNameStart(b: Int): Bool = (b >= 0x41 and b <= 0x5A) or (b >= 0x61 and b <= 0x7A) or b == 0x5F or b >= 0x80
+fun isNameByte(b: Int): Bool = isNameStart(b) or isDigitByte(b)
+
+// `:name` parameters of an `@Query` turned into `?`, with the names in
+// order and the count of `?` written; the text is left alone inside
+// quotes.
+internal value NamedParams(sql: String, names: List<String>, marks: Int)
+
+fun namedParams(text: String): NamedParams {
+    var out = StringBuilder()
+    var names: List<String> = []
+    var marks = 0
+    var quoted = false
+    var i = 0
+    let n = text.byteCount
+    var start = 0
+    while i < n {
+        let c = text.__byte(i)
+        if c == 0x27 {
+            quoted = not quoted
+        }
+        if not quoted and c == 0x3A and i + 1 < n and isNameStart(text.__byte(i + 1)) {
+            out.append(text.__slice(start, i))
+            var j = i + 1
+            while j < n and isNameByte(text.__byte(j)) {
+                j += 1
+            }
+            names.add(text.__slice(i + 1, j))
+            out.append("?")
+            i = j
+            start = j
+            continue
+        }
+        if not quoted and c == 0x3F {
+            marks += 1
+        }
+        i += 1
+    }
+    out.append(text.__slice(start, n))
+    return NamedParams(out.build(), names, marks)
+}
+
+// The methods a repository trait gets from `Crud<T, K>`, as the text of a
+// trait.
+fun crudSignatures(row: String, key: String, soft: Bool, history: Bool): String =
+    "trait Inherited {\n    fun find(id: $key): Result<$row?>\n    fun get(id: $key): Result<$row>\n    fun all(): Result<List<$row>>\n    fun insert(x: $row): Result<$row>\n    fun update(x: $row): Result<Unit>\n    fun save(x: $row): Result<$row>\n    fun delete(id: $key): Result<Bool>\n    fun remove(x: $row): Result<Bool>\n${if soft then "    fun restore(id: $key): Result<Bool>\n    fun purge(id: $key): Result<Bool>\n    fun allDeleted(): Result<List<$row>>\n" else ""}${if history then "    fun history(id: $key): Result<List<sql.Version<$row>>>\n    fun asOf(time: sql.Instant): sql.Query<$row>\n" else ""}    fun count(): Result<Int>\n    fun exists(id: $key): Result<Bool>\n    fun insertAll(xs: List<$row>): Result<List<$row>>\n    fun deleteAll(ids: List<$key>): Result<Int>\n    fun load(x: $row, path: String): Result<$row>\n    fun query(): sql.Query<$row>\n}\n"
+
+// The members `DocumentRepository<row, key>` gives the trait.
+fun documentSignatures(row: String, key: String): String =
+    "trait Inherited {\n    fun find(id: $key): Result<$row?>\n    fun get(id: $key): Result<$row>\n    fun all(): Result<List<$row>>\n    fun insert(x: $row): Result<$row>\n    fun update(x: $row): Result<Unit>\n    fun save(x: $row): Result<$row>\n    fun delete(id: $key): Result<Bool>\n    fun count(): Result<Int>\n    fun exists(id: $key): Result<Bool>\n    fun insertAll(xs: List<$row>): Result<List<$row>>\n    fun deleteAll(ids: List<$key>): Result<Int>\n    fun patch(id: $key, changes: docs.Changes): Result<Bool>\n    fun findByExample(example: mongo.Document): Result<List<$row>>\n}\n"
+
+// The parent a repository trait names, among `names`: its last name, its
+// row type and its key, as written; null when none has two type
+// arguments.
+internal value ParentOf(last: String, row: String, key: String)
+
+internal fun parentNamed(tree: Tree, decl: Int, names: List<String>): ParentOf? {
+    var found: ParentOf? = null
+    for parents in tree.nodes(decl) {
+        if tree.kinds[parents] != Kind.PARENTS {
+            continue
+        }
+        for parent in tree.nodes(parents) {
+            let path = descendant(tree, parent, Kind.PATH)
+            if path < 0 {
+                continue
+            }
+            var last = ""
+            for n in tree.nodes(path) {
+                if tree.kinds[n] == Kind.NAME_REF {
+                    last = tree.textOf(n)
+                }
+            }
+            if not names.contains(last) {
+                continue
+            }
+            var args: List<String> = []
+            let ta = descendant(tree, parent, Kind.TYPE_ARGS)
+            if ta >= 0 {
+                for t in tree.nodes(ta) {
+                    if isTypeKind(tree.kinds[t]) {
+                        args.add(tree.textOf(t))
+                    }
+                }
+            }
+            if args.count == 2 {
+                found = ParentOf(last, args[0], args[1])
+                if names.contains("DocumentRepository") {
+                    return found
+                }
+            }
+        }
+    }
+    return found
+}
+
+// Whether a repository trait extends `Paging`.
+fun isPaging(tree: Tree, decl: Int): Bool {
+    for parents in tree.nodes(decl) {
+        if tree.kinds[parents] != Kind.PARENTS {
+            continue
+        }
+        var at = parents + 1
+        while at < tree.afters[parents] {
+            if not tree.isToken(at) and tree.kinds[at] == Kind.NAME_REF and tree.textOf(at) == "Paging" {
+                return true
+            }
+            at += 1
+        }
+    }
+    return false
+}
+
+// `text` with `old` replaced by `new` the first time only.
+fun replaceFirst(text: String, old: String, new: String): String {
+    let at = text.__find(old, 0)
+    return if at < 0 then text else text.__slice(0, at) + new + text.__slice(at + old.byteCount, text.byteCount)
+}
+
+// The text of the class for each `@Repository` trait of a file, with
+// the members their parents add.
+internal fun repositoryClasses(tree: Tree, files: List<Tree>, schema: Schema): Generated {
+    let g = Generated()
+    var out = StringBuilder()
+    for decl in tree.nodes(0) {
+        if tree.kinds[decl] != Kind.TRAIT_DECL or annotationNamed(tree, decl, "Repository") < 0 {
+            continue
+        }
+        let name = nameOf(tree, decl) ?? continue
+        let doc = parentNamed(tree, decl, ["DocumentRepository"])
+        if doc != null {
+            g.inheritedNames.add(name)
+            g.inheritedTexts.add(documentSignatures(doc.row, doc.key))
+            if isOwned(files, doc.row) {
+                g.errors.add(traitError(tree, decl, "the repository `$name`: `${doc.row}` is `@Owned`, which only the repositories of `sql` check"))
+            }
+            let dw = RepoWriter()
+            let made = documentRepository(dw, tree, decl, name, doc.row, doc.key, files)
+            for e in dw.errors {
+                g.errors.add(e)
+            }
+            if made.error == "" {
+                out.append(made.text)
+            } else {
+                g.errors.add(traitError(tree, decl, "the repository `$name`: ${made.error}"))
+            }
+            continue
+        }
+        let p = parentNamed(tree, decl, ["Crud", "Paging", "Repository"])
+        if p != null {
+            if p.last != "Repository" and rowType(files, p.row) != null {
+                let soft = (rowType(files, p.row)?.soft) ?? false
+                let history = (rowType(files, p.row)?.history) ?? false
+                var sigs = crudSignatures(p.row, p.key, soft, history)
+                let rtn = rowType(files, p.row)
+                let nat = if rtn != null then roleField(rtn, "NaturalId") else null
+                if nat != null {
+                    let row = p.row
+                    let n = nat.ty.trim()
+                    sigs = replaceFirst(sigs, "}\n", "    fun findByNaturalId(v: $n): Result<$row?>\n    fun getByNaturalId(v: $n): Result<$row>\n}\n")
+                }
+                if isPaging(tree, decl) {
+                    let row = p.row
+                    sigs = replaceFirst(sigs, "}\n", "    fun page(page: sql.Page): Result<sql.PageOf<$row>>\n    fun pageSorted(page: sql.Page, sort: sql.Sort): Result<sql.PageOf<$row>>\n    fun allSorted(sort: sql.Sort): Result<List<$row>>\n}\n")
+                }
+                g.inheritedNames.add(name)
+                g.inheritedTexts.add(sigs)
+            } else {
+                // A row type that no file declares is reported below, once.
+                let title = if rowType(files, p.row) != null then "Inherited" else "Unknown"
+                g.inheritedNames.add(name)
+                g.inheritedTexts.add("trait $title {\n}\n")
+            }
+        }
+        let w = RepoWriter()
+        let made = repository(w, tree, decl, name, files, schema)
+        for e in w.errors {
+            g.errors.add(e)
+        }
+        if made.error == "" {
+            out.append(made.text)
+        } else {
+            g.errors.add(traitError(tree, decl, "the repository `$name`: ${made.error}"))
+        }
+    }
+    g.classes = out.build()
+    return g
+}
+
+// A generated class, or why it could not be written.
+internal value RepoText(text: String, error: String)
+
+internal fun repoError(m: String): RepoText = RepoText("", m)
+
+// Why the row type `row`, mapped to `table`, does not fit the tables the
+// migrations make, or "".
+fun checkTable(row: String, table: String, rt: RowType, schema: Schema): String {
+    let t = schema.table(table)
+    if t == null {
+        let c = closestName(table, schema.names())
+        return if c != null then "`$row` is mapped to the table `$table`, which no migration creates; did you mean `$c`?" else "`$row` is mapped to the table `$table`, which no migration creates"
+    }
+    for r in rt.rels {
+        if r.kind != "ManyToMany" {
+            continue
+        }
+        let link = schema.table(r.through) ?? return "the relation `${r.field}` of `$row` is through the table `${r.through}`, which no migration creates"
+        for c in [r.by, r.to] {
+            if not hasColumn(link, c) {
+                return "the relation `${r.field}` of `$row` reads the column `$c` of `${r.through}`, which has not (its columns, from ${link.from}: ${link.columns.join(", ")})"
+            }
+        }
+    }
+    for f in rt.fields {
+        if not hasColumn(t, f.name) {
+            return "`$row` has a field `${f.name}`, which the table `$table` has not (its columns, from ${t.from}: ${t.columns.join(", ")})"
+        }
+    }
+    // The condition of `@Filter` is SQL on this table: every column it
+    // names must be one of the table's.
+    if rt.filterArgs != null {
+        let c = rt.filterCondition
+        let found = checkQuery("select * from $table where $c", schema)
+        if found.count > 0 {
+            return "the condition of `@Filter` on `$row`, `$c`: ${found[0]}"
+        }
+    }
+    return ""
+}
+
+internal fun hasColumn(t: Table, name: String): Bool {
+    let n = name.lower()
+    for c in t.columns {
+        if c.lower() == n {
+            return true
+        }
+    }
+    return false
+}
+
+// Whether the file imports `sql`.
+fun importsSql(text: String): Bool {
+    for raw in text.split("\n") {
+        let l = raw.trim()
+        if l == "import sql" or l.startsWith("import sql.") or l.startsWith("import sql ") {
+            return true
+        }
+    }
+    return false
+}
+
+// `text` cut at each `\n` as Rust's `lines` cuts it: no last empty line.
+fun linesOf(text: String): List<String> {
+    var out = text.split("\n")
+    if out.count > 0 and out[out.count - 1] == "" {
+        out.removeLast()
+    }
+    return out
+}
+
+fun indented(text: String): String {
+    var out: List<String> = []
+    for l in linesOf(text) {
+        out.add(if l == "" then "" else "    $l")
+    }
+    return out.join("\n")
+}
+
+// Where the SQL of the annotation `q` writes the table or the column a
+// problem of the schema names first (``... has no column `x` ``): the error
+// is shown on that word, in the query. Empty when it is not found as a
+// whole word, and the error stays on the method (`named_in`).
+fun namedIn(tree: Tree, q: Int, problem: String): Place {
+    var after = problem.split("column `")
+    if after.count < 2 {
+        after = problem.split("the table `")
+    }
+    if after.count < 2 {
+        return Place(0, 0)
+    }
+    let word = after[1].split("`")[0]
+    var lit = q + 1
+    while lit < tree.afters[q] and (tree.isToken(lit) or tree.kinds[lit] != Kind.STRING_LIT) {
+        lit += 1
+    }
+    if lit >= tree.afters[q] or word == "" {
+        return Place(0, 0)
+    }
+    let text = tree.textOf(lit)
+    var from = 0
+    while true {
+        let a = text.__find(word, from)
+        if a < 0 {
+            return Place(0, 0)
+        }
+        let b = a + word.byteCount
+        if (a == 0 or not wordByte(text.__byte(a - 1))) and (b == text.byteCount or not wordByte(text.__byte(b))) {
+            return Place(tree.starts[lit] + a, tree.starts[lit] + b)
+        }
+        from = b
+    }
+}
+
+// The bytes `start` to `end` of a file.
+value Place(start: Int, end: Int)
+
+fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: List<Tree>, schema: Schema): RepoText {
+    if not importsSql(tree.text) {
+        return repoError("import `sql`, whose functions its generated code calls")
+    }
+    let p = parentNamed(tree, decl, ["Crud", "Paging", "Repository"]) ?? return repoError("a repository extends `sql.Crud<T, K>` or `sql.Repository<T, K>`, which name its row type and key")
+    let crud = p.last != "Repository"
+    let row = p.row
+    let key = p.key
+    let rt = rowType(files, row) ?? return repoError("its row type `$row` is not a value or class of this program")
+    let table = rt.table ?? return repoError("its row type `$row` has no `@Table(\"name\")`")
+    var columns: List<String> = []
+    for f in rt.fields {
+        columns.add(f.name)
+    }
+    let cols = columns.join(", ")
+    let id = rowKey(rt)
+    var methods: List<String> = []
+    let relError = checkRelations(row, rt, files)
+    if relError != "" {
+        return repoError(relError)
+    }
+    let ownerError = checkOwner(row, rt)
+    if ownerError != "" {
+        return repoError(ownerError)
+    }
+    let composite = rt.composite
+    if composite != null {
+        for f in rt.fields {
+            if f.generated {
+                return repoError("the composite key `$composite` of `$row` cannot be generated: the program gives its fields")
+            }
+        }
+        if rt.cached != null {
+            return repoError("`$row` has the composite key `$composite`, which `@CachedRows` does not cache by yet")
+        }
+    }
+    // With migrations, the row type is checked against its table.
+    if schema.error != "" {
+        return repoError("its schema cannot be read: ${schema.error}")
+    }
+    if schema.given {
+        let schemaError = checkTable(row, table, rt, schema)
+        if schemaError != "" {
+            return repoError(schemaError)
+        }
+    }
+    if crud {
+        if id < 0 {
+            return repoError("`Crud` needs the key of `$row`: mark one field `@Id`")
+        }
+        let rolesError = checkRoles(row, rt)
+        if rolesError != "" {
+            return repoError(rolesError)
+        }
+        methods.add(crudMethods(row, key, table, rt, id, ownedOf(rt).count > 0))
+        loaders.guarded = rt.owner != null
+        loaders.tenanted = hasRole(rt, "TenantId")
+        let ownedError = ownedFunctions(loaders, row, rt, files)
+        if ownedError != "" {
+            return repoError(ownedError)
+        }
+        for f in loaders.owned {
+            methods.add(f)
+        }
+        let scope = scopeOf(rt)
+        let whr = scope.whr(true)
+        let plist = scope.list()
+        if isPaging(tree, decl) {
+            let idc = keyOf(rt).order()
+            methods.add("    pub fun page(page: sql.Page): Result<sql.PageOf<$row>> {\n        return Ok(sql.pageOf<$row>(db, \"select $cols from $table$whr order by $idc\", \"select count(*) from $table$whr\", [$plist], page)?)\n    }\n\n    pub fun pageSorted(page: sql.Page, sort: sql.Sort): Result<sql.PageOf<$row>> {\n        let text = sql.sorted<$row>(\"select $cols from $table$whr order by $idc\", sort)?\n        return Ok(sql.pageOf<$row>(db, text, \"select count(*) from $table$whr\", [$plist], page)?)\n    }\n\n    pub fun allSorted(sort: sql.Sort): Result<List<$row>> {\n        let text = sql.sorted<$row>(\"select $cols from $table$whr order by $idc\", sort)?\n        return Ok(sql.list<$row>(db, text, [$plist])?)\n    }\n")
+        }
+        // `load(x, path)`: each relation, and theirs, however deep.
+        let known = loaderPaths(loaders, row, rt, files)
+        if known.error != "" {
+            return repoError(known.error)
+        }
+        let f = known.text
+        let one = if f == "" then "" else "        if __knows(path) {\n            let all = $f([x], path.split(\".\"), 0)?\n            return Ok(all[0])\n        }\n"
+        let all = if f == "" then "" else "        if __knows(path) {\n            return Ok($f(xs, path.split(\".\"), 0)?)\n        }\n"
+        methods.add("    pub fun load(x: $row, path: String): Result<$row> {\n$one        return Err(sql.DbError(sql.DbErrorKind.Mapping, \"`$row` has no relation `\$path`\"))\n    }\n")
+        methods.add("    fun __loadAll(xs: List<$row>, path: String): Result<List<$row>> {\n$all        return Err(sql.DbError(sql.DbErrorKind.Mapping, \"`$row` has no relation `\$path`\"))\n    }\n\n    pub fun query(): sql.Query<$row> = sql.Query(db, \"$table\", \"$cols\", { rows -> sql.decodeAll<$row>(rows) }, { xs, path -> __loadAll(xs, path) }${queryArgs(rt)})\n")
+    }
+    let body = tree.child(decl, Kind.BODY)
+    let members = if body >= 0 then tree.nodes(body) else []
+    for member in members {
+        if tree.kinds[member] != Kind.FUN_DECL {
+            continue
+        }
+        let fname = nameOf(tree, member) ?? continue
+        loaders.at(tree, member)
+        if tree.child(member, Kind.FUN_BODY) >= 0 {
+            continue
+        }
+        let retAt = tree.child(member, Kind.RET_TYPE)
+        var ret = if retAt >= 0 then tree.textOf(retAt).trim() else ""
+        while ret.startsWith(":") {
+            ret = ret.drop(1)
+        }
+        ret = ret.trim()
+        let ps = paramsOf(tree, member).map { p -> MethodParam(p.name, unaliased(files, p.ty), p.text) }
+        var texts: List<String> = []
+        for x in ps {
+            texts.add(x.text)
+        }
+        let sig = "    pub fun $fname(${texts.join(", ")}): $ret"
+        // A method in error gets a body that is never run, so that the
+        // class compiles and the error stands alone.
+        let stub = "$sig {\n        fail(\"not generated\")\n    }\n"
+        let streamed = shapeOf(ret).kind == SHAPE_STREAM
+        var ok = resultOk(ret) ?? ""
+        if resultOk(ret) == null {
+            if streamed {
+                ok = ret
+            } else {
+                loaders.fail("`$fname` returns a `Result`, since a query can fail")
+                methods.add(stub)
+                continue
+            }
+        }
+        let sh = shapeOf(ok)
+        var made = ""
+        if sh.kind == SHAPE_STREAM and rt.owner != null {
+            loaders.fail("`$fname`: the rows of `$row` are `@Owned`, which a stream does not check: return a `Result` of a list or a page")
+            methods.add(stub)
+            continue
+        }
+        let queryAt = annotationNamed(tree, member, "Query")
+        if queryAt >= 0 {
+            if sh.kind == SHAPE_SLICE or sh.kind == SHAPE_PAGE {
+                loaders.fail("`$fname`: an `@Query` method pages with `limit` and `offset` in its SQL")
+                methods.add(stub)
+                continue
+            }
+            let written = annotationString(tree, queryAt)
+            if written == null {
+                loaders.fail("`$fname`: `@Query` is given its SQL")
+                methods.add(stub)
+                continue
+            }
+            let np = namedParams(written)
+            var boundArgs: List<String> = []
+            if np.names.count == 0 {
+                if np.marks != ps.count {
+                    loaders.fail("`$fname`: its query has ${np.marks} `?` for ${ps.count} parameter(s)")
+                    methods.add(stub)
+                    continue
+                }
+                for x in ps {
+                    boundArgs.add("sql.toValue(${x.name})")
+                }
+            } else {
+                if np.marks > 0 {
+                    loaders.fail("`$fname`: its query mixes `?` and `:name` parameters")
+                    methods.add(stub)
+                    continue
+                }
+                var bad = ""
+                for n in np.names {
+                    var known = false
+                    for x in ps {
+                        known = known or x.name == n
+                    }
+                    if known {
+                        boundArgs.add("sql.toValue($n)")
+                    } else {
+                        bad = n
+                    }
+                }
+                if bad != "" {
+                    loaders.fail("`$fname`: its query names `:$bad`, which is not one of its parameters")
+                    methods.add(stub)
+                    continue
+                }
+            }
+            if schema.given {
+                for m in checkQuery(unescape(np.sql), schema) {
+                    let word = namedIn(tree, queryAt, m)
+                    if word.end > word.start {
+                        loaders.errors.add(GenError(word.start, word.end, "`$fname`: $m"))
+                    } else {
+                        loaders.fail("`$fname`: $m")
+                    }
+                }
+            }
+            let select = np.sql.trimStart().lower().startsWith("select")
+            made = runCall(sh, unescape(np.sql), boundArgs, false, select)
+        } else {
+            var proj = cols
+            let hasElem = sh.kind == SHAPE_LIST or sh.kind == SHAPE_OPTIONAL or sh.kind == SHAPE_ONE or sh.kind == SHAPE_SLICE or sh.kind == SHAPE_PAGE or sh.kind == SHAPE_STREAM
+            if hasElem and sh.elem != row {
+                let e = sh.elem
+                let pt = rowType(files, e)
+                if pt == null {
+                    loaders.fail("`$fname`: `$e` is not a value or class of this program")
+                    methods.add(stub)
+                    continue
+                }
+                var cs: List<String> = []
+                for f in pt.fields {
+                    var inRow = false
+                    for r in rt.fields {
+                        inRow = inRow or r.name == f.name
+                    }
+                    if not inRow {
+                        loaders.fail("`$fname`: the projection `$e` has a field `${f.name}`, which `$row` has not")
+                    }
+                    cs.add(f.name)
+                }
+                proj = cs.join(", ")
+            }
+            // A trailing `sort: Sort`, and before it a `page: Page`, are
+            // not conditions.
+            var qps = ps
+            var sort: MethodParam? = null
+            var page: MethodParam? = null
+            if qps.count > 0 and (qps[qps.count - 1].ty.trim() == "Sort" or qps[qps.count - 1].ty.trim() == "sql.Sort") {
+                sort = qps.removeLast()
+            }
+            if qps.count > 0 and (qps[qps.count - 1].ty.trim() == "Page" or qps[qps.count - 1].ty.trim() == "sql.Page") {
+                page = qps.removeLast()
+            }
+            let softAt = softField(rt)
+            let result = deriveQuery(fname, row, table, rt.fields, qps, proj, scopeOf(rt), if softAt != null then softAt.name else "")
+            let d = result.derived
+            if d == null {
+                loaders.fail(result.error)
+                methods.add(stub)
+                continue
+            }
+            let k = sh.kind
+            let v = d.verb
+            let fits = (v == "count" and k == SHAPE_INT) or (v == "exists" and k == SHAPE_BOOL) or (v == "delete" and (k == SHAPE_INT or k == SHAPE_UNIT)) or (v == "find" and (k == SHAPE_LIST or k == SHAPE_OPTIONAL or k == SHAPE_SLICE or k == SHAPE_PAGE)) or (v == "get" and (k == SHAPE_ONE or k == SHAPE_LIST)) or (v == "stream" and k == SHAPE_STREAM)
+            if not fits {
+                let want = if v == "count" then "`Result<Int>`" else if v == "exists" then "`Result<Bool>`" else if v == "delete" then "`Result<Int>` or `Result<Unit>`" else if v == "get" then "`Result<$row>`" else if v == "stream" then "`sql.RowStream<$row>`" else "`Result<$row?>` or `Result<List<$row>>`"
+                loaders.fail("`$fname`: a `$v` query returns $want, not `$ret`")
+                methods.add(stub)
+                continue
+            }
+            let paged = k == SHAPE_SLICE or k == SHAPE_PAGE
+            if paged != (page != null) {
+                loaders.fail(if paged then "`$fname`: a `Slice` or `PageOf` is read with a trailing `page: Page` parameter" else "`$fname`: a `Page` parameter is for a result of `Slice<$row>` or `PageOf<$row>`")
+                methods.add(stub)
+                continue
+            }
+            if paged and d.first {
+                loaders.fail("`$fname`: a page is not also limited by `First` or `Top`")
+                methods.add(stub)
+                continue
+            }
+            if sort != null and not (k == SHAPE_LIST or paged) {
+                loaders.fail("`$fname`: a `Sort` parameter is for a list or a page of rows")
+                methods.add(stub)
+                continue
+            }
+            let elem = if k == SHAPE_LIST or paged then sh.elem else row
+            let params = "[${d.params.join(", ")}]"
+            let s = sort
+            let text = if s != null then "let text = sql.sorted<$row>(\"${literal(d.sql)}\", ${s.name})?\n        " else "let text = \"${literal(d.sql)}\"\n        "
+            let pp = page
+            let pg = if pp != null then pp.name else ""
+            if k == SHAPE_SLICE {
+                made = "${text}return Ok(sql.slice<$elem>(db, text, $params, $pg)?)"
+            } else if k == SHAPE_PAGE {
+                made = "${text}return Ok(sql.pageOf<$elem>(db, text, \"${literal(d.count)}\", $params, $pg)?)"
+            } else if k == SHAPE_LIST and sort != null {
+                made = "${text}return Ok(sql.list<$elem>(db, text, $params)?)"
+            } else {
+                made = runCall(sh, d.sql, d.params, d.first, v != "delete")
+            }
+        }
+        let loadAt = annotationNamed(tree, member, "Load")
+        if loadAt >= 0 {
+            let paths = argStrings(tree, loadAt)
+            let found = loaderNode(loaders, row, paths, files)
+            if found.error != "" {
+                loaders.fail("`$fname`: ${found.error}")
+                methods.add(stub)
+                continue
+            }
+            let loader = found.text
+            let expr = stripEnds(made, "return Ok(", ")")
+            if expr == null {
+                loaders.fail("`$fname`: `@Load` is for a query that returns `$row` rows")
+                methods.add(stub)
+                continue
+            }
+            if sh.kind == SHAPE_LIST and sh.elem == row {
+                made = "let found = $expr\n        return Ok($loader(found)?)"
+            } else if sh.kind == SHAPE_OPTIONAL and sh.elem == row {
+                made = "let found = $expr\n        if found == null {\n            return Ok(null)\n        }\n        let one: $row = found\n        let all = $loader([one])?\n        return Ok(all[0])"
+            } else if sh.kind == SHAPE_ONE and sh.elem == row {
+                made = "let one = $expr\n        let all = $loader([one])?\n        return Ok(all[0])"
+            } else {
+                loaders.fail("`$fname`: `@Load` is for a query that returns `$row` rows")
+                methods.add(stub)
+                continue
+            }
+        }
+        // The SQL of an `@Query` is the program's: nothing says that it
+        // keeps to the caller's rows, so it runs as the system only.
+        let guard = if rt.owner != null and annotationNamed(tree, member, "Query") >= 0 then "security.__everyRow(\"$name.$fname\")?\n        " else ""
+        methods.add("$sig {\n        $guard$made\n    }\n")
+    }
+    for f in loaders.functions {
+        methods.add(f)
+    }
+    // `@History` and `@CachedRows` are kept by the database, which learns
+    // of them when the repository is made.
+    let kept = StringBuilder()
+    if crud and id >= 0 {
+        let idc = rt.fields[id].name
+        if rt.history {
+            kept.append("    let __history = db.keepHistory(\"$table\", \"$idc\")\n")
+        }
+        let fargs = rt.filterArgs
+        if fargs != null {
+            kept.append("    let __filter = db.keepFilter(\"$table\", $fargs)\n")
+        }
+        let args = rt.cached
+        if args != null {
+            let more = if args == "" then "" else ", $args"
+            kept.append("    let __cached = db.cacheRows(\"$table\", \"$idc\"$more)\n")
+        }
+        if kept.byteCount > 0 {
+            kept.append("\n")
+        }
+    }
+    let class_ = "\n// Generated for `@Repository` on `$name` (chapter 24.6).\npub class ${name}Impl(pub db: sql.Database) : $name {\n${kept.build()}${methods.join("\n")}}\n"
+    if class_.contains("security.__") {
+        var imported = false
+        for l in tree.text.split("\n") {
+            imported = imported or l.trim() == "import security"
+        }
+        if not imported {
+            return repoError("it reads `@Owned` rows, so write `import security` too, which says who the caller is")
+        }
+    }
+    return RepoText(class_.replace(OWNED_FROM, "\${security.__owned(\"").replace(OWNED_TO, "\")}"), "")
+}
+
+// Check what `@Version`, the roles of fields (`@CreatedAt`...), `@SoftDelete`
+// and the hooks of a row type ask of it (24.6): an error, or "".
+fun checkRoles(row: String, rt: RowType): String {
+    var versions: List<Field> = []
+    for f in rt.fields {
+        if f.version {
+            versions.add(f)
+        }
+    }
+    if versions.count > 1 {
+        return "`$row` has two `@Version` fields, `${versions[0].path}` and `${versions[1].path}`: a row has one version"
+    }
+    if versions.count == 1 {
+        let v = versions[0]
+        if v.path.contains(".") {
+            return "the `@Version` field `${v.path}` of `$row` is inside an `@Embedded` value: put it on the row"
+        }
+        if v.id {
+            return "the `@Version` field `${v.path}` of `$row` is its key: a version is a field of its own"
+        }
+        if v.ty.trim() != "Int" {
+            return "the `@Version` field `${v.path}` of `$row` has the type `${v.ty.trim()}`: a version is an `Int`"
+        }
+    }
+    for role in ROLES {
+        var with: List<Field> = []
+        for f in rt.fields {
+            if f.role == role {
+                with.add(f)
+            }
+        }
+        if with.count > 1 {
+            return "`$row` has two `@$role` fields, `${with[0].path}` and `${with[1].path}`"
+        }
+        if with.count == 0 {
+            continue
+        }
+        let f = with[0]
+        if f.path.contains(".") {
+            return "the `@$role` field `${f.path}` of `$row` is inside an `@Embedded` value: put it on the row"
+        }
+        let ty = f.ty.trim()
+        var want = ""
+        if (role == "CreatedAt" or role == "UpdatedAt") and stripNullable(ty) != "Instant" {
+            want = "an `Instant`"
+        } else if (role == "CreatedBy" or role == "UpdatedBy") and stripNullable(ty) != "String" {
+            want = "a `String` or `String?`"
+        } else if role == "DeletedAt" and ty != "Instant?" {
+            want = "an `Instant?`, null until the row is deleted"
+        }
+        if want != "" {
+            return "the `@$role` field `${f.path}` of `$row` has the type `$ty`: it is $want"
+        }
+        if f.id {
+            return "the `@$role` field `${f.path}` of `$row` is its key"
+        }
+    }
+    let deleted = roleField(rt, "DeletedAt")
+    if rt.soft and deleted == null {
+        return "`$row` is `@SoftDelete`, so a field says when a row was deleted: add `@DeletedAt deletedAt: Instant? = null`"
+    }
+    if not rt.soft and deleted != null {
+        return "the `@DeletedAt` field `${deleted.path}` of `$row` is for a type marked `@SoftDelete`"
+    }
+    return ""
+}
+
+// `ty` without the `?` at its end, trimmed.
+fun stripNullable(ty: String): String {
+    var t = ty
+    while t.endsWith("?") {
+        t = t.__slice(0, t.byteCount - 1)
+    }
+    return t.trim()
+}
+
+// The field of `rt` with this role, if any.
+internal fun roleField(rt: RowType, role: String): Field? {
+    for f in rt.fields {
+        if f.role == role {
+            return f
+        }
+    }
+    return null
+}
+
+// The `@DeletedAt` field of a `@SoftDelete` type, if any.
+fun softField(rt: RowType): Field? = if rt.soft then roleField(rt, "DeletedAt") else null
+
+// The row as the hooks of `kind` give it, from `x`.
+fun hooked(rt: RowType, kind: String): String {
+    var out = "x"
+    for h in rt.hooks {
+        if h.kind == kind or h.kind == "BeforeWrite" {
+            out = "$out.${h.name}()${if h.result then "?" else ""}"
+        }
+    }
+    return out
+}
+
+// The conditions a repository adds to the SQL it writes for a row type
+// (24.6): reads skip soft-deleted rows and keep to the tenant in context;
+// writes keep to the tenant.
+internal value Scope(read: List<String>, write: List<String>, tenant: Bool, owner: String = "") {
+    // ` and c1 and c2`, after a condition.
+    internal fun andText(reading: Bool): String {
+        let b = StringBuilder()
+        for c in (if reading then read else write) {
+            b.append(" and $c")
+        }
+        return b.build()
+    }
+
+    // ` where c1 and c2`, or nothing.
+    internal fun whr(reading: Bool): String {
+        let c = if reading then read else write
+        return if c.count == 0 then "" else " where ${c.join(" and ")}"
+    }
+
+    // The parameters of the conditions, in their order.
+    internal fun args(): List<String> {
+        var out: List<String> = []
+        if tenant {
+            out.add("db.currentTenant()?")
+        }
+        if owner != "" {
+            out.add(owner)
+        }
+        return out
+    }
+
+    // The same, each after a comma: they follow another parameter.
+    internal fun params(): String {
+        let b = StringBuilder()
+        for a in args() {
+            b.append(", $a")
+        }
+        return b.build()
+    }
+
+    // The parameters alone.
+    internal fun list(): String = args().join(", ")
+
+    // The parameter of `@Owned` after a comma, or nothing.
+    internal fun mine(): String = if owner == "" then "" else ", $owner"
+}
+
+// Around the column of an `@Owned` condition in the SQL of a generated
+// method, until the method is written: the condition is chosen when it
+// runs, since `security.asSystem` lifts it.
+const OWNED_FROM: String = "\u{1}"
+const OWNED_TO: String = "\u{2}"
+
+// The field that holds a row's owner.
+fun ownedBy(rt: RowType): Field? {
+    let by = rt.owner ?? return null
+    for f in rt.fields {
+        if f.path == by {
+            return f
+        }
+    }
+    return null
+}
+
+fun ownerType(f: Field): String {
+    let t = f.ty.trim()
+    return if t.endsWith("?") then t.__slice(0, t.byteCount - 1) else t
+}
+
+// The condition that a row of `f`'s type is the caller's.
+fun ownedCond(f: Field): String = "$OWNED_FROM${f.name}$OWNED_TO"
+
+// The parameter of that condition.
+fun ownedParam(f: Field): String =
+    "sql.toValue(security.${if ownerType(f) == "Int" then "__ownerNumber" else "__ownerText"}()?)"
+
+// The use of `@Owned` on a type, under whatever name its package has in the
+// file, or -1: one written `@security.Owned` must not go unseen.
+fun ownedAnnotation(tree: Tree, decl: Int): Int {
+    for a in tree.nodes(decl) {
+        if tree.kinds[a] != Kind.ANNOTATION {
+            continue
+        }
+        let path = tree.child(a, Kind.PATH)
+        if path >= 0 and (tree.textOf(path).split(".").last ?? "").trim() == "Owned" {
+            return a
+        }
+    }
+    return -1
+}
+
+// Whether the type `row` is `@Owned`.
+fun isOwned(files: List<Tree>, row: String): Bool = (rowType(files, row)?.owner) != null
+
+// Check what `@Owned` names: an error, or "".
+fun checkOwner(row: String, rt: RowType): String {
+    let by = rt.owner ?? return ""
+    let f = ownedBy(rt) ?? return "`@Owned(by = \"$by\")` of `$row` names no field of it"
+    let t = ownerType(f)
+    if t != "String" and t != "Int" {
+        return "`@Owned(by = \"$by\")` of `$row` names a `${f.ty.trim()}`: an owner is a `String` or an `Int`, compared with the caller's id"
+    }
+    if f.sealed != "" {
+        return "`@Owned(by = \"$by\")` of `$row` names an `@Encrypted` field, which no query compares"
+    }
+    if rt.cached != null {
+        return "`$row` is `@Owned`, and `@CachedRows` would give its rows to anyone: keep one of them"
+    }
+    return ""
+}
+
+fun scopeOf(rt: RowType): Scope {
+    var read: List<String> = []
+    var write: List<String> = []
+    let d = softField(rt)
+    if d != null {
+        read.add("${d.name} is null")
+    }
+    let t = roleField(rt, "TenantId")
+    if t != null {
+        read.add("${t.name} = ?")
+        write.add("${t.name} = ?")
+    }
+    let mine = ownedBy(rt)
+    if mine != null {
+        read.add(ownedCond(mine))
+        write.add(ownedCond(mine))
+    }
+    // A named filter goes in every read as written, in parentheses:
+    // `db.without(name)` finds it there to turn it off.
+    if rt.filterArgs != null {
+        read.add("(${rt.filterCondition.replace("\\", "\\\\").replace("\"", "\\\"").replace("\$", "\\\$")})")
+    }
+    return Scope(read, write, t != null, if mine != null then ownedParam(mine) else "")
+}
+
+// The named arguments `query()` gives `sql.Query` for the columns of a row
+// type's roles, after a comma, or nothing.
+fun queryArgs(rt: RowType): String {
+    let b = StringBuilder()
+    for f in rt.fields {
+        if f.version {
+            b.append(", version = \"${f.name}\"")
+            break
+        }
+    }
+    let u = roleField(rt, "UpdatedAt")
+    if u != null {
+        b.append(", stamped = \"${u.name}\"")
+    }
+    let d = softField(rt)
+    if d != null {
+        b.append(", softDelete = \"${d.name}\"")
+    }
+    let t = roleField(rt, "TenantId")
+    if t != null {
+        b.append(", tenant = \"${t.name}\"")
+    }
+    if rt.history {
+        b.append(", history = \"${rt.table ?? ""}_history\"")
+    }
+    let mine = ownedBy(rt)
+    if mine != null {
+        b.append(", owned = { security.__owned(\"${mine.name}\") }, owner = { Ok(${ownedParam(mine)}) }")
+    }
+    return b.build()
+}
+
+fun hasRole(rt: RowType, role: String): Bool = roleField(rt, role) != null
+
+// What is read once, before a write's statement.
+fun stampLines(rt: RowType, at: List<String>, by: List<String>, scope: Scope): List<String> {
+    var h: List<String> = []
+    var anyAt = false
+    for r in at {
+        anyAt = anyAt or hasRole(rt, r)
+    }
+    if anyAt {
+        h.add("let now = db.now()")
+    }
+    var anyBy = false
+    for r in by {
+        anyBy = anyBy or hasRole(rt, r)
+    }
+    if anyBy {
+        h.add("let who = db.currentAuditor()")
+    }
+    if scope.tenant {
+        h.add("let tenant = db.currentTenant()?")
+    }
+    return h
+}
+
+// The value written into column `i` on insert.
+fun insertedValue(fields: List<Field>, i: Int): String {
+    let role = fields[i].role
+    if role == "CreatedAt" or role == "UpdatedAt" {
+        return "sql.toValue(now)"
+    }
+    if role == "CreatedBy" or role == "UpdatedBy" {
+        return "sql.toValue(who)"
+    }
+    if role == "TenantId" {
+        return "tenant"
+    }
+    return "v[$i]"
+}
+
+// The row as written: `w` with what the repository wrote into it.
+fun writtenRow(fields: List<Field>, roles: List<String>, version: Bool): String {
+    var changes: List<String> = []
+    for f in fields {
+        if version and f.version {
+            changes.add("${f.path} = w.${f.path} + 1")
+        }
+        if roles.contains(f.role) {
+            var v = ""
+            if f.role == "CreatedAt" or f.role == "UpdatedAt" {
+                v = "now"
+            } else if f.role == "CreatedBy" or f.role == "UpdatedBy" {
+                v = "who"
+            } else {
+                v = "sql.fromValue<${f.ty.trim()}>(tenant, \"${f.name}\")?"
+            }
+            changes.add("${f.path} = $v")
+        }
+    }
+    return if changes.count == 0 then "w" else "w.copy(${changes.join(", ")})"
+}
+
+// Gives back the row `given` with the relations of `x`: no column holds
+// them, so a row that is read again, or made by a hook, may not have them.
+fun relatedRow(row: String, rt: RowType, given: String, again: Bool): String {
+    if rt.rels.isEmpty or not again {
+        return "return Ok($given)"
+    }
+    let args = rt.order.map { f -> if rt.rels.any({ r -> r.field == f }) then "$f = x.$f" else "$f = back.$f" }
+    return "let back = $given\n        return Ok($row(${args.join(", ")}))"
+}
+
+// The bodies of inserting and updating one row `x` of `row` in `table`:
+// the update gives the row as written.
+fun writeBodies(row: String, table: String, rt: RowType, k: Int): List<String> {
+    let fields = rt.fields
+    let id = fields[k].name
+    let keyed = keyOf(rt)
+    var cols: List<String> = []
+    for f in fields {
+        cols.add(f.name)
+    }
+    let all = cols.join(", ")
+    let scope = scopeOf(rt)
+    var head: List<String> = ["let w = ${hooked(rt, "BeforeInsert")}"]
+    // A row is written for the caller only, and stays the caller's.
+    let mine = ownedBy(rt)
+    let mustOwn = if mine != null then "security.__mustOwn(w.${mine.path}, \"$table\")?" else ""
+    if mustOwn != "" {
+        head.add(mustOwn)
+    }
+    for l in stampLines(rt, ["CreatedAt", "UpdatedAt"], ["CreatedBy", "UpdatedBy"], scope) {
+        head.add(l)
+    }
+    head.add("let v = sql.values(w)")
+    let insertHead = head.join("\n        ")
+    var insert = ""
+    if fields[k].generated {
+        var oc: List<String> = []
+        var om: List<String> = []
+        var ov: List<String> = []
+        var i = 0
+        while i < fields.count {
+            if i != k {
+                oc.add(cols[i])
+                om.add("?")
+                ov.add(insertedValue(fields, i))
+            }
+            i += 1
+        }
+        insert = "$insertHead\n        let key = sql.inserted(db, \"insert into $table (${oc.join(", ")}) values (${om.join(", ")})\", [${ov.join(", ")}], \"$id\")?\n        ${relatedRow(row, rt, "sql.exactlyOne<$row>(db, \"select $all from $table where $id = ?\", [sql.SqlValue.Integer(key)])?", true)}"
+    } else {
+        var am: List<String> = []
+        var av: List<String> = []
+        var i = 0
+        while i < fields.count {
+            am.add("?")
+            av.add(insertedValue(fields, i))
+            i += 1
+        }
+        insert = "$insertHead\n        sql.changed(db, \"insert into $table ($all) values (${am.join(", ")})\", [${av.join(", ")}])?\n        ${relatedRow(row, rt, writtenRow(fields, ["CreatedAt", "UpdatedAt", "CreatedBy", "UpdatedBy", "TenantId"], false), hooked(rt, "BeforeInsert") != "x")}"
+    }
+    // The update writes every column but the key and what only an insert
+    // writes; the version goes up by one.
+    var uhead: List<String> = ["let w = ${hooked(rt, "BeforeUpdate")}"]
+    if mustOwn != "" {
+        uhead.add(mustOwn)
+    }
+    for l in stampLines(rt, ["UpdatedAt"], ["UpdatedBy"], scope) {
+        uhead.add(l)
+    }
+    uhead.add("let v = sql.values(w)")
+    var sets: List<String> = []
+    var vals: List<String> = []
+    var version = -1
+    var i = 0
+    while i < fields.count {
+        let f = fields[i]
+        if version < 0 and f.version {
+            version = i
+        }
+        if not keyed.idx.contains(i) and f.role != "CreatedAt" and f.role != "CreatedBy" and f.role != "TenantId" {
+            sets.add("${cols[i]} = ?")
+            if f.version {
+                vals.add("sql.SqlValue.Integer(w.${f.path} + 1)")
+            } else if f.role == "UpdatedAt" {
+                vals.add("sql.toValue(now)")
+            } else if f.role == "UpdatedBy" {
+                vals.add("sql.toValue(who)")
+            } else {
+                vals.add("v[$i]")
+            }
+        }
+        i += 1
+    }
+    vals.add(keyed.values())
+    var cond = keyed.cond()
+    if version >= 0 {
+        cond = "$cond and ${fields[version].name} = ?"
+        vals.add("v[$version]")
+    }
+    if scope.tenant {
+        vals.add("tenant")
+    }
+    if scope.owner != "" {
+        vals.add(scope.owner)
+    }
+    cond = cond + scope.andText(false)
+    let missing = "return Err(sql.DbError(sql.DbErrorKind.NotFound, \"no row of `$table` has the key ${keyed.shown()}\"))"
+    var onNone = missing
+    if version >= 0 {
+        let t = if scope.tenant then ", tenant" else ""
+        onNone = "if sql.exists(db, \"select $id from $table where ${keyed.cond()}${scope.andText(false)}\", [${keyed.values()}$t${scope.mine()}])? {\n                return Err(sql.DbError(sql.DbErrorKind.Conflict, \"the row of `$table` with the key ${keyed.shown()} was changed since it was read\"))\n            }\n            $missing"
+    }
+    let update = "${uhead.join("\n        ")}\n        let n = sql.changed(db, \"update $table set ${sets.join(", ")} where $cond\", [${vals.join(", ")}])?\n        if n == 0 {\n            $onNone\n        }\n        ${relatedRow(row, rt, writtenRow(fields, ["UpdatedAt", "UpdatedBy"], version >= 0), hooked(rt, "BeforeUpdate") != "x")}"
+    return [insert, update]
+}
+
+fun crudMethods(row: String, key: String, table: String, rt: RowType, k: Int, owned: Bool): String {
+    let fields = rt.fields
+    let id = fields[k].name
+    let keyed = keyOf(rt)
+    // `remove(x)` deletes by the row's key: its field, or the embedded value.
+    let idp = keyed.field ?? fields[k].path
+    let kc = keyed.cond()
+    let kid = keyed.params("id")
+    let kv = keyed.values()
+    let korder = keyed.order()
+    var cols: List<String> = []
+    for f in fields {
+        cols.add(f.name)
+    }
+    let all = cols.join(", ")
+    let scope = scopeOf(rt)
+    let rand = scope.andText(true)
+    let wand = scope.andText(false)
+    let ps = scope.params()
+    let list = scope.list()
+    let byId = "select $all from $table where $kc$rand"
+    let bodies = writeBodies(row, table, rt, k)
+    let ty = upperFirst(row)
+    let soft = softField(rt)
+    var insert = bodies[0]
+    var update = "__update$ty(x)?\n        return Ok(())"
+    var savedUpdate = "return Ok(__update$ty(x)?)"
+    // With owned relations, the rows of the aggregate are written after
+    // the row itself, and deleted before it (not when the row is only
+    // marked deleted: its owned rows stay with it).
+    if owned {
+        insert = "let saved = __insert$ty(x)?\n        return Ok(__owned$ty(x, saved)?)"
+        update = "let saved = __update$ty(x)?\n        __owned$ty(x, saved)?\n        return Ok(())"
+        savedUpdate = "let saved = __update$ty(x)?\n            return Ok(__owned$ty(x, saved)?)"
+    }
+    // The rows of the aggregate go first, so whose it is is asked before.
+    let mine = owned and (scope.owner != "" or scope.tenant)
+    let ask = if mine then "if not sql.exists(db, \"select $id from $table where $kc$wand\", [$kid$ps])? {\n            return Ok(false)\n        }\n        " else ""
+    let dropOne = if owned then "${ask}__dropOwned$ty([sql.toValue(id)])?\n        " else ""
+    let dropAll = if owned then "var keys: List<sql.SqlValue> = []\n        for i in ids {\n            keys.add(sql.toValue(i))\n        }\n        if keys.count > 0 {\n            __dropOwned$ty(keys)?\n        }\n        " else ""
+    var deleteOne = ""
+    var deleteAll = ""
+    if soft != null {
+        let d = soft.name
+        deleteOne = "return Ok(sql.changed(db, \"update $table set $d = ? where $kc and $d is null$wand\", [sql.toValue(db.now()), $kid$ps])? > 0)"
+        deleteAll = "return Ok(sql.changed(db, \"update $table set $d = ? where $id in (?) and $d is null$wand\", [sql.toValue(db.now()), sql.toValue(ids)$ps])?)"
+    } else {
+        deleteOne = "${dropOne}return Ok(sql.changed(db, \"delete from $table where $kc$wand\", [$kid$ps])? > 0)"
+        deleteAll = "${dropAll}return Ok(sql.changed(db, \"delete from $table where $id in (?)$wand\", [sql.toValue(ids)$ps])?)"
+    }
+    // A composite key cannot be given as a list to `in (?)`: one at a time.
+    if keyed.composite() or (mine and soft == null) {
+        deleteAll = "var n = 0\n        for id in ids {\n            if delete(id)? {\n                n += 1\n            }\n        }\n        return Ok(n)"
+    }
+    // `remove(x)`: the row as read, refused when its version changed.
+    var checked = ""
+    var i = 0
+    while i < fields.count {
+        if fields[i].version {
+            checked = "let v = sql.values(x)\n        if not sql.exists(db, \"select $id from $table where $kc and ${fields[i].name} = ?$wand\", [$kv, v[$i]$ps])? {\n            if sql.exists(db, \"select $id from $table where $kc$wand\", [$kv$ps])? {\n                return Err(sql.DbError(sql.DbErrorKind.Conflict, \"the row of `$table` with the key ${keyed.shown()} was changed since it was read\"))\n            }\n            return Ok(false)\n        }\n        "
+            break
+        }
+        i += 1
+    }
+    var softFns = ""
+    if soft != null {
+        let d = soft.name
+        softFns = "\n    pub fun restore(id: $key): Result<Bool> {\n        return Ok(sql.changed(db, \"update $table set $d = null where $kc$wand\", [$kid$ps])? > 0)\n    }\n\n    pub fun purge(id: $key): Result<Bool> {\n        ${dropOne}return Ok(sql.changed(db, \"delete from $table where $kc$wand\", [$kid$ps])? > 0)\n    }\n\n    pub fun allDeleted(): Result<List<$row>> {\n        return Ok(sql.list<$row>(db, \"select $all from $table where $d is not null$wand order by $korder\", [$list])?)\n    }\n"
+    }
+    var historyFns = ""
+    if rt.history {
+        // Of the versions of a row, only those that were the caller's and
+        // the tenant's: the conditions of a write, which soft deletion is
+        // not in.
+        historyFns = "\n    pub fun history(id: $key): Result<List<sql.Version<$row>>> {\n        return Ok(sql.versions<$row>(db, \"select $all, validFrom, validTo, changedBy from ${table}_history where $kc$wand order by validFrom\", [$kid$ps])?)\n    }\n\n    pub fun asOf(time: sql.Instant): sql.Query<$row> = query().asOf(time)\n"
+    }
+    // `@NaturalId`: the row by its business key.
+    let nat = roleField(rt, "NaturalId")
+    if nat != null {
+        let nty = nat.ty.trim()
+        let ncol = nat.name
+        historyFns = "$historyFns\n    pub fun findByNaturalId(v: $nty): Result<$row?> {\n        return Ok(sql.one<$row>(db, \"select $all from $table where $ncol = ?$rand\", [sql.toValue(v)$ps])?)\n    }\n\n    pub fun getByNaturalId(v: $nty): Result<$row> {\n        return Ok(sql.exactlyOne<$row>(db, \"select $all from $table where $ncol = ?$rand\", [sql.toValue(v)$ps])?)\n    }\n"
+    }
+    var rowFns = "\n    fun __update$ty(x: $row): Result<$row> {\n        ${bodies[1]}\n    }\n"
+    if owned {
+        rowFns = "\n    fun __insert$ty(x: $row): Result<$row> {\n        ${bodies[0]}\n    }\n\n    fun __update$ty(x: $row): Result<$row> {\n        ${bodies[1]}\n    }\n"
+    }
+    let whr = scope.whr(true)
+    return "    pub fun find(id: $key): Result<$row?> {\n        return Ok(sql.one<$row>(db, \"$byId\", [$kid$ps])?)\n    }\n\n    pub fun get(id: $key): Result<$row> {\n        return Ok(sql.exactlyOne<$row>(db, \"$byId\", [$kid$ps])?)\n    }\n\n    pub fun all(): Result<List<$row>> {\n        return Ok(sql.list<$row>(db, \"select $all from $table$whr order by $korder\", [$list])?)\n    }\n\n    pub fun insert(x: $row): Result<$row> {\n        $insert\n    }\n\n    pub fun update(x: $row): Result<Unit> {\n        $update\n    }\n\n    pub fun save(x: $row): Result<$row> {\n        let v = sql.values(x)\n        if sql.exists(db, \"select $id from $table where $kc$wand\", [$kv$ps])? {\n            $savedUpdate\n        }\n        return insert(x)\n    }\n\n    pub fun delete(id: $key): Result<Bool> {\n        $deleteOne\n    }\n\n    pub fun remove(x: $row): Result<Bool> {\n        ${checked}return delete(x.$idp)\n    }\n\n    pub fun count(): Result<Int> {\n        return Ok(sql.number(db, \"select count(*) from $table$whr\", [$list])?)\n    }\n\n    pub fun exists(id: $key): Result<Bool> {\n        return Ok(sql.exists(db, \"select $id from $table where $kc$rand\", [$kid$ps])?)\n    }\n\n    pub fun insertAll(xs: List<$row>): Result<List<$row>> {\n        var out: List<$row> = []\n        for x in xs {\n            out.add(insert(x)?)\n        }\n        return Ok(out)\n    }\n\n    pub fun deleteAll(ids: List<$key>): Result<Int> {\n        $deleteAll\n    }\n$softFns$historyFns$rowFns"
+}
+
+// The owned relations of a row type.
+fun ownedOf(rt: RowType): List<Relation> {
+    var out: List<Relation> = []
+    for r in rt.rels {
+        if r.owned {
+            out.add(r)
+        }
+    }
+    return out
+}
+
+// The functions that write and delete the owned rows of `row`, added to
+// `out`; each owned type gets its own, once. An error, or "".
+fun ownedFunctions(w: RepoWriter, row: String, rt: RowType, files: List<Tree>): String {
+    let owned = ownedOf(rt)
+    if owned.count == 0 or w.seen.contains(row) {
+        return ""
+    }
+    w.seen.add(row)
+    let ty = upperFirst(row)
+    let k = rowKey(rt)
+    if k < 0 {
+        return "`$row` owns rows, so it needs a key: mark one field `@Id`"
+    }
+    let idp = rt.fields[k].path
+    var write = StringBuilder()
+    var drop = StringBuilder()
+    for r in owned {
+        let target = relTarget(r)
+        let ct = rowType(files, target) ?? return "`$target` is not a value or class of this program"
+        let ctable = ct.table ?? ""
+        let ck = rowKey(ct)
+        if ck < 0 {
+            return "the relation `${r.field}` of `$row` is `owned`, so `$target` needs a key: mark one field `@Id`"
+        }
+        let cid = ct.fields[ck].name
+        let cpath = ct.fields[ck].path
+        let cty = upperFirst(target)
+        let deeper = ownedOf(ct).count > 0
+        let f = r.field
+        let by = r.by
+        // Of the rows below one that several share, only those of the
+        // caller and the tenant: the others are not listed, nor deleted.
+        let whose = scopeOf(ct)
+        let cs = whose.andText(false)
+        let cps = whose.params()
+        let dropGone = if deeper then "\n            __dropOwned$cty(goneKeys)?" else ""
+        let sync = "        var goneRows = sql.Rows([], [])\n        if keys.count == 0 {\n            goneRows = db.query(\"select $cid from $ctable where $by = ?$cs\", [key$cps])?\n        } else {\n            goneRows = db.query(\"select $cid from $ctable where $by = ? and $cid not in (?)$cs\", [key, sql.SqlValue.Many(keys)$cps])?\n        }\n        var goneKeys: List<sql.SqlValue> = []\n        for g in goneRows.rows {\n            goneKeys.add(g[0])\n        }\n        if goneKeys.count > 0 {$dropGone\n            sql.changed(db, \"delete from $ctable where $cid in (?)\", [sql.SqlValue.Many(goneKeys)])?\n        }\n"
+        if r.kind == "HasMany" {
+            write.append("    if x.$f.isLoaded {\n        var kept: List<$target> = []\n        var keys: List<sql.SqlValue> = []\n        for c in x.$f.value {\n            let s = __saveOwned$cty(c.copy($by = saved.$idp))?\n            keys.add(sql.toValue(s.$cpath))\n            kept.add(s)\n        }\n$sync        out = out.copy($f = sql.loaded(kept))\n    }\n")
+        } else {
+            write.append("    if x.$f.isLoaded {\n        var kept: $target? = null\n        var keys: List<sql.SqlValue> = []\n        let one = x.$f.value\n        if one != null {\n            let s = __saveOwned$cty(one.copy($by = saved.$idp))?\n            keys.add(sql.toValue(s.$cpath))\n            kept = s\n        }\n$sync        out = out.copy($f = sql.loaded(kept))\n    }\n")
+        }
+        let dropDeeper = if deeper then "    let below$cty = db.query(\"select $cid from $ctable where $by in (?)$cs\", [sql.SqlValue.Many(keys)$cps])?\n    var keys$cty: List<sql.SqlValue> = []\n    for g in below$cty.rows {\n        keys$cty.add(g[0])\n    }\n    if keys$cty.count > 0 {\n        __dropOwned$cty(keys$cty)?\n    }\n" else ""
+        drop.append("$dropDeeper    sql.changed(db, \"delete from $ctable where $by in (?)$cs\", [sql.SqlValue.Many(keys)$cps])?\n")
+        if not w.seen.contains("save $target") {
+            w.seen.add("save $target")
+            let b = writeBodies(target, ctable, ct, ck)
+            // Under an `@Owned` row, a row of another parent is not taken
+            // over: it is inserted, and its key is taken. The same under a
+            // tenant's row, unless the row says whose it is itself.
+            var under = ""
+            var parent = ""
+            if w.guarded or (w.tenanted and not hasRole(ct, "TenantId")) {
+                var path = by
+                for cf in ct.fields {
+                    if cf.name == by {
+                        path = cf.path
+                    }
+                }
+                under = " and $by = ?"
+                parent = ", sql.toValue(x.$path)"
+            }
+            let afterSave = if deeper then "return Ok(__owned$cty(x, saved)?)" else "return Ok(saved)"
+            w.owned.add("    fun __insert$cty(x: $target): Result<$target> {\n        ${b[0]}\n    }\n\n    fun __update$cty(x: $target): Result<$target> {\n        ${b[1]}\n    }\n\n    fun __saveOwned$cty(x: $target): Result<$target> {\n        var saved = x\n        if sql.exists(db, \"select $cid from $ctable where $cid = ?$under\", [sql.toValue(x.$cpath)$parent])? {\n            saved = __update$cty(x)?\n        } else {\n            saved = __insert$cty(x)?\n        }\n        $afterSave\n    }\n")
+        }
+        let deeperError = ownedFunctions(w, target, ct, files)
+        if deeperError != "" {
+            return deeperError
+        }
+    }
+    w.owned.add("    fun __owned$ty(x: $row, saved: $row): Result<$row> {\n        var out = saved\n        let key = sql.toValue(saved.$idp)\n${indented(write.build())}\n        return Ok(out)\n    }\n\n    fun __dropOwned$ty(keys: List<sql.SqlValue>): Result<Unit> {\n${indented(drop.build())}\n        return Ok(())\n    }\n")
+    return ""
+}
+
+// Check the relations of a row type: an error, or "".
+fun checkRelations(row: String, rt: RowType, files: List<Tree>): String {
+    for r in rt.rels {
+        let target = relTarget(r)
+        let t = rowType(files, target) ?? return "the relation `${r.field}` of `$row` holds `$target`, which is not a value or class of this program"
+        if t.table == null {
+            return "the relation `${r.field}` of `$row` holds `$target`, which has no `@Table`"
+        }
+        if (rt.composite != null or t.composite != null) and (r.kind == "ManyToMany" or r.owned) {
+            return "the relation `${r.field}` of `$row` joins a row with a composite key, which `${if r.owned then "owned" else "@ManyToMany"}` relations do not take yet: give the row a plain `@Id` and keep the composite key as `@NaturalId` columns"
+        }
+        let ty = noSpaces(r.ty)
+        if r.owned and r.kind != "HasMany" and r.kind != "HasOne" {
+            return "the relation `${r.field}` of `$row` is `@${r.kind}`, which cannot be `owned`: only the rows that hold this row's key (`@HasMany`, `@HasOne`) belong to its aggregate"
+        }
+        if r.owned and rowKey(t) < 0 {
+            return "the relation `${r.field}` of `$row` is `owned`, so `$target` needs a key to tell its rows apart: mark one field `@Id`"
+        }
+        if r.kind == "ManyToMany" {
+            let want = "Rel<List<$target>>"
+            if ty != want {
+                return "the relation `${r.field}` of `$row` is `@ManyToMany`, so its type is `$want`, not `${r.ty}`"
+            }
+            if r.through == "" {
+                return "the relation `${r.field}` of `$row` names the table linking the rows: `@ManyToMany(through = \"...\")`"
+            }
+            if rowKey(rt) < 0 {
+                return "the relation `${r.field}` of `$row` needs the key of `$row`: mark one field `@Id`"
+            }
+            if rowKey(t) < 0 {
+                return "the relation `${r.field}` of `$row` needs the key of `$target`: mark one field `@Id`"
+            }
+            continue
+        }
+        var want = "Rel<$target>"
+        var side = rt
+        var sideName = row
+        if r.kind == "HasMany" {
+            want = "Rel<List<$target>>"
+            side = t
+            sideName = target
+        } else if r.kind == "HasOne" {
+            want = "Rel<$target?>"
+            side = t
+            sideName = target
+        }
+        if ty != want {
+            return "the relation `${r.field}` of `$row` is `@${r.kind}`, so its type is `$want`, not `${r.ty}`"
+        }
+        if r.by == "" {
+            return "the relation `${r.field}` of `$row` names its key: `@${r.kind}(by = \"...\")`"
+        }
+        let by = byColumns(side, r.by)
+        if by.count == 0 {
+            return "the relation `${r.field}` of `$row` is by `${r.by}`, which is not a field of `$sideName`"
+        }
+        let keyed = if r.kind == "BelongsTo" then t else rt
+        let keyedName = if r.kind == "BelongsTo" then target else row
+        if rowKey(keyed) < 0 {
+            return "the relation `${r.field}` of `$row` needs the key of `$keyedName`: mark one field `@Id`"
+        }
+        let key = keyColumns(keyed)
+        if by.count != key.count {
+            let plural = if by.count == 1 then "" else "s"
+            let hint = if key.count > 1 then "name an `@Embedded` field of `$sideName` that holds a key of `$keyedName`" else "name one field"
+            return "the relation `${r.field}` of `$row` is by `${r.by}`, ${by.count} column$plural of `$sideName`, but the key of `$keyedName` has ${key.count}: $hint"
+        }
+    }
+    return ""
+}
+
+// The function loading `paths` (`orders.lines`, `profile`) on a list of
+// `row`s: its name in `text`, or an error.
+fun loaderNode(l: RepoWriter, row: String, paths: List<String>, files: List<Tree>): RepoText {
+    var heads: List<String> = []
+    var subs: List<List<String>> = []
+    for p in paths {
+        let dot = p.__find(".", 0)
+        let head = if dot >= 0 then p.__slice(0, dot) else p
+        var i = -1
+        var h = 0
+        while h < heads.count {
+            if heads[h] == head {
+                i = h
+            }
+            h += 1
+        }
+        if i < 0 {
+            heads.add(head)
+            subs.add([])
+            i = heads.count - 1
+        }
+        if dot >= 0 {
+            var s = subs[i]
+            s.add(p.__slice(dot + 1, p.byteCount))
+            subs[i] = s
+        }
+    }
+    var parts: List<String> = []
+    var i = 0
+    while i < heads.count {
+        parts.add("${heads[i]}(${subs[i].join(",")})")
+        i += 1
+    }
+    let key = "$row:${parts.join(";")}"
+    let known = l.names[key]
+    if known != null {
+        return RepoText(known, "")
+    }
+    let rt = rowType(files, row) ?? return repoError("`$row` is not a value or class of this program")
+    var calls = StringBuilder()
+    i = 0
+    while i < heads.count {
+        let head = heads[i]
+        var found = -1
+        var j = 0
+        while j < rt.rels.count {
+            if rt.rels[j].field == head {
+                found = j
+                break
+            }
+            j += 1
+        }
+        if found < 0 {
+            var names: List<String> = []
+            for r in rt.rels {
+                names.add("`${r.field}`")
+            }
+            return repoError(if names.count == 0 then "`$row` has no relation `$head`" else "`$row` has no relation `$head`; its relations are ${names.join(", ")}")
+        }
+        var deeper = ""
+        if subs[i].count > 0 {
+            let d = loaderNode(l, relTarget(rt.rels[found]), subs[i], files)
+            if d.error != "" {
+                return d
+            }
+            deeper = "        found = ${d.text}(found)?\n"
+        }
+        let made = loaderRelation(l, row, rt, rt.rels[found], "", deeper, files)
+        if made.error != "" {
+            return made
+        }
+        calls.append("        out = ${made.text}(out)?\n")
+        i += 1
+    }
+    let name = "__load${l.functions.count}"
+    l.names[key] = name
+    l.functions.add("    fun $name(xs: List<$row>): Result<List<$row>> {\n        var out = xs\n${calls.build()}        return Ok(out)\n    }\n")
+    return RepoText(name, "")
+}
+
+// A type that the paths of `load` reach, its relations to types of the
+// program, and how many steps away it is.
+value Reached(name: String, of: RowType, rels: List<Relation>, depth: Int)
+
+// The function loading a path known when the program runs, and those it
+// calls, one for each type and relation the paths of `row` reach; no text
+// when it has no relation. `__knows` says which paths there are.
+fun loaderPaths(l: RepoWriter, row: String, rt: RowType, files: List<Tree>): RepoText {
+    if rt.rels.isEmpty {
+        return RepoText("", "")
+    }
+    // Each type reached, with its relations; those of `row`, and of what
+    // they name, lead to a type of the program.
+    var types = [Reached(row, rt, rt.rels, 0)]
+    let steps = StringBuilder()
+    var i = 0
+    while i < types.count {
+        let from = types[i]
+        var rels: List<Relation> = []
+        for r in from.rels {
+            let target = relTarget(r)
+            let to = rowType(files, target)
+            if to != null {
+                steps.append("                \"${from.name}.${r.field}\" -> \"$target\"\n")
+                if not types.any({ it.name == target }) {
+                    types.add(Reached(target, to, to.rels, from.depth + 1))
+                }
+                rels.add(r)
+            } else if from.depth < 2 {
+                return repoError("`$target` is not a value or class of this program")
+            }
+        }
+        types[i] = from.copy(rels = rels)
+        i += 1
+    }
+    l.functions.add("    fun __knows(path: String): Bool {\n        var at = \"$row\"\n        for step in path.split(\".\") {\n            at = match \"\$at.\$step\" {\n${steps.build()}                _ -> return false\n            }\n        }\n        return true\n    }\n")
+    for (n, t) in types.indexed() {
+        if t.rels.isEmpty {
+            continue
+        }
+        let calls = StringBuilder()
+        for r in t.rels {
+            let target = relTarget(r)
+            var deeper = ""
+            for (to, next) in types.indexed() {
+                if next.name == target and not next.rels.isEmpty {
+                    deeper = "        found = __path$to(found, steps, at)?\n"
+                }
+            }
+            let made = loaderRelation(l, t.name, t.of, r, ", steps: List<String>, at: Int", deeper, files)
+            if made.error != "" {
+                return made
+            }
+            calls.append("        if steps[at] == \"${r.field}\" {\n            return Ok(${made.text}(xs, steps, at + 1)?)\n        }\n")
+        }
+        l.functions.add("    fun __path$n(xs: List<${t.name}>, steps: List<String>, at: Int): Result<List<${t.name}>> {\n        if at == steps.count {\n            return Ok(xs)\n        }\n${calls.build()}        return Ok(xs)\n    }\n")
+    }
+    return RepoText("__path0", "")
+}
+
+// The function loading the relation `r`: `deeper` loads what is below the
+// rows `found`, from what the parameters `more` say.
+fun loaderRelation(
+    l: RepoWriter,
+    row: String,
+    rt: RowType,
+    r: Relation,
+    more: String,
+    deeper: String,
+    files: List<Tree>,
+): RepoText {
+    let target = relTarget(r)
+    let t = rowType(files, target) ?? return repoError("`$target` is not a value or class of this program")
+    let table = t.table ?? ""
+    var colList: List<String> = []
+    for f in t.fields {
+        colList.add(f.name)
+    }
+    let cols = colList.join(", ")
+    let rk = rowKey(rt)
+    let tk = rowKey(t)
+    // A relation to many or to one child skips the soft-deleted ones;
+    // a parent (`@BelongsTo`) is the row it names, deleted or not.
+    let dead = if r.kind != "BelongsTo" then softField(t) else null
+    // Another's rows are not there, a parent either.
+    let whose = scopeOf(t)
+    let mineToo = whose.params()
+    let live = (if dead != null then " and ${dead.name} is null" else "") + whose.andText(false)
+    if r.kind == "ManyToMany" {
+        let id = if rk >= 0 then rt.fields[rk].path else ""
+        let tid = if tk >= 0 then t.fields[tk].name else ""
+        let tpath = if tk >= 0 then t.fields[tk].path else ""
+        var args: List<String> = []
+        for f in rt.order {
+            args.add(if f == r.field then "$f = sql.loaded(mine)" else "$f = x.$f")
+        }
+        let name = "__load${l.functions.count}"
+        l.functions.add("    fun $name(xs: List<$row>$more): Result<List<$row>> {\n        if xs.count == 0 {\n            return Ok(xs)\n        }\n        var keys: List<sql.SqlValue> = []\n        for x in xs {\n            keys.add(sql.toValue(x.$id))\n        }\n        let links = db.query(\"select ${r.by}, ${r.to} from ${r.through} where ${r.by} in (?)\", [sql.SqlValue.Many(keys)])?\n        var others: List<sql.SqlValue> = []\n        for link in links.rows {\n            others.add(link[1])\n        }\n        var found: List<$target> = []\n        if others.count > 0 {\n            found = sql.list<$target>(db, \"select $cols from $table where $tid in (?)$live\", [sql.SqlValue.Many(others)$mineToo])?\n        }\n$deeper        var out: List<$row> = []\n        for x in xs {\n            let mineKey = sql.toValue(x.$id)\n            var mine: List<$target> = []\n            for link in links.rows {\n                if link[0] == mineKey {\n                    for c in found {\n                        if sql.toValue(c.$tpath) == link[1] {\n                            mine.add(c)\n                        }\n                    }\n                }\n            }\n            out.add($row(${args.join(", ")}))\n        }\n        return Ok(out)\n    }\n")
+        return RepoText(name, "")
+    }
+    // A composite key on the side the relation reads by: one condition
+    // per row, on each column of the key.
+    let rowCols = if r.kind == "BelongsTo" then byColumns(rt, r.by) else keyColumns(rt)
+    let foundCols = if r.kind == "BelongsTo" then keyColumns(t) else byColumns(t, r.by)
+    if rowCols.count > 1 {
+        var conds: List<String> = []
+        for (c, _) in foundCols {
+            conds.add("$c = ?")
+        }
+        let cond = conds.join(" and ")
+        let adds = StringBuilder()
+        var sames: List<String> = []
+        var k = 0
+        for (_, rp) in rowCols {
+            adds.append("            keys.add(sql.toValue(x.$rp))\n")
+            if k < foundCols.count {
+                sames.add("c.${foundCols[k].1} == x.$rp")
+            }
+            k += 1
+        }
+        let same = sames.join(" and ")
+        var initMany = "var mine: $target? = null"
+        var addMany = "mine = c"
+        var valueMany = "one"
+        if r.kind == "HasMany" {
+            initMany = "var mine: List<$target> = []"
+            addMany = "mine.add(c)"
+            valueMany = "mine"
+        } else if r.kind == "HasOne" {
+            valueMany = "mine"
+        }
+        let check = if r.kind == "BelongsTo" then "            let one = mine ?? return Err(sql.DbError(sql.DbErrorKind.NotFound, \"no row of `$table` for the `${r.field}` of a `$row`\"))\n" else ""
+        var argsMany: List<String> = []
+        for f in rt.order {
+            argsMany.add(if f == r.field then "$f = sql.loaded($valueMany)" else "$f = x.$f")
+        }
+        var last = ""
+        for a in whose.args() {
+            last = "$last        keys.add($a)\n"
+        }
+        let nameMany = "__load${l.functions.count}"
+        l.functions.add("    fun $nameMany(xs: List<$row>$more): Result<List<$row>> {\n        if xs.count == 0 {\n            return Ok(xs)\n        }\n        var conds: List<String> = []\n        var keys: List<sql.SqlValue> = []\n        for x in xs {\n            conds.add(\"($cond)\")\n${adds.build()}        }\n$last        var found = sql.list<$target>(db, \"select $cols from $table where (\" + conds.join(\" or \") + \")$live\", keys)?\n$deeper        var out: List<$row> = []\n        for x in xs {\n            $initMany\n            for c in found {\n                if $same {\n                    $addMany\n                }\n            }\n$check            out.add($row(${argsMany.join(", ")}))\n        }\n        return Ok(out)\n    }\n")
+        return RepoText(nameMany, "")
+    }
+    var keyOfRow = ""
+    var column = ""
+    var keyOfFound = ""
+    if r.kind == "BelongsTo" {
+        let tid = if tk >= 0 then t.fields[tk].name else ""
+        keyOfRow = r.by
+        column = tid
+        keyOfFound = tid
+    } else {
+        keyOfRow = if rk >= 0 then rt.fields[rk].name else ""
+        column = r.by
+        keyOfFound = r.by
+    }
+    var initText = "var mine: $target? = null"
+    var add = "mine = c"
+    var value = "one"
+    if r.kind == "HasMany" {
+        initText = "var mine: List<$target> = []"
+        add = "mine.add(c)"
+        value = "mine"
+    } else if r.kind == "HasOne" {
+        value = "mine"
+    }
+    let foundCheck = if r.kind == "BelongsTo" then "            let one = mine ?? return Err(sql.DbError(sql.DbErrorKind.NotFound, \"no row of `$table` for the `${r.field}` of a `$row`\"))\n" else ""
+    var args: List<String> = []
+    for f in rt.order {
+        args.add(if f == r.field then "$f = sql.loaded($value)" else "$f = x.$f")
+    }
+    let name = "__load${l.functions.count}"
+    l.functions.add("    fun $name(xs: List<$row>$more): Result<List<$row>> {\n        if xs.count == 0 {\n            return Ok(xs)\n        }\n        var keys: List<sql.SqlValue> = []\n        for x in xs {\n            keys.add(sql.toValue(x.$keyOfRow))\n        }\n        var found = sql.list<$target>(db, \"select $cols from $table where $column in (?)$live\", [sql.SqlValue.Many(keys)$mineToo])?\n$deeper        var out: List<$row> = []\n        for x in xs {\n            $initText\n            for c in found {\n                if c.$keyOfFound == x.$keyOfRow {\n                    $add\n                }\n            }\n$foundCheck            out.add($row(${args.join(", ")}))\n        }\n        return Ok(out)\n    }\n")
+    return RepoText(name, "")
+}
+
+// A field of a document, at any depth: the word that names it in a method
+// name (`authorName`), its path (`author.name`, `_id` for the key) and
+// its type, with the element type of a list ("" for none).
+internal value DocField(word: String, path: String, ty: String, elem: String)
+
+// The value or class named `name` in any of `files`.
+internal value DeclAt(tree: Tree, node: Int)
+
+fun declNamed(files: List<Tree>, name: String): DeclAt? {
+    for tree in files {
+        for d in tree.nodes(0) {
+            let k = tree.kinds[d]
+            if (k == Kind.VALUE_DECL or k == Kind.CLASS_DECL) and (nameOf(tree, d) ?? "") == name {
+                return DeclAt(tree, d)
+            }
+        }
+    }
+    return null
+}
+
+// The fields of the type `name`, and of the values and lists of values it
+// holds, each under `word` and `path`.
+internal class DocFields {
+    internal var all: List<DocField> = []
+}
+
+fun fieldsOf(files: List<Tree>, name: String, word: String, path: String, depth: Int, out: DocFields) {
+    let at = declNamed(files, name) ?? return
+    let tree = at.tree
+    let header = tree.child(at.node, Kind.HEADER)
+    let members = if header >= 0 then tree.nodes(header) else []
+    for f in members {
+        if tree.kinds[f] != Kind.FIELD and tree.kinds[f] != Kind.PARAM {
+            continue
+        }
+        let fname = nameOf(tree, f) ?? continue
+        let base = baseType(unaliased(files, typeText(tree, f)))
+        let elem = (stripEnds(base, "List<", ">") ?? "").trim()
+        let w = if word == "" then fname else "$word${upperFirst(fname)}"
+        var p = fname
+        if depth == 0 and annotationNamed(tree, f, "Id") >= 0 {
+            p = "_id"
+        } else if path != "" {
+            p = "$path.$fname"
+        }
+        out.all.add(DocField(w, p, base, elem))
+        let inner = if elem != "" then elem else base
+        if depth < 4 and declNamed(files, inner) != null {
+            fieldsOf(files, inner, w, p, depth + 1, out)
+        }
+    }
+}
+
+// What a query derived from a name gives: its filter, sort and limit, as
+// Dovy expressions, and its verb; or why it cannot be read.
+internal value DocQuery(filter: String, sort: String, limit: Int, first: Bool, verb: String, error: String)
+
+fun docError(m: String): DocQuery = DocQuery("", "", 0, false, "", m)
+
+fun deriveDocQuery(name: String, row: String, fields: List<DocField>, params: List<MethodParam>): DocQuery {
+    var words: List<String> = []
+    for f in fields {
+        words.add(f.word)
+    }
+    let q = parseQueryName(name, words, "`$name` is not a query: a method of a document repository is named for one, as in `findByTitle`")
+    let error = q.error
+    if error != null {
+        if q.noOpField >= 0 {
+            let f = fields[q.noOpField]
+            // A nested value's word, followed by a field it has not.
+            for x in fields {
+                if x.path.startsWith("${f.path}.") {
+                    return docError(unknownField(name, "${upperFirst(f.word)}${q.noOpAfter}", row, words))
+                }
+            }
+        }
+        return docError(error)
+    }
+    let unknown = q.unknown
+    if unknown != null {
+        return docError(unknownField(name, unknown, row, words))
+    }
+    if q.distinct {
+        return docError("`$name`: a document repository has no `Distinct`")
+    }
+    if q.verb == "stream" {
+        return docError("`$name` is not a query: a method of a document repository is named for one, as in `findByTitle`")
+    }
+    var groups: List<List<String>> = [[]]
+    var next = 0
+    for c in q.conds {
+        if c.join == JOIN_OR {
+            groups.add([])
+        }
+        let field = fields[c.field]
+        let op = c.op
+        let ignore = c.ignoreCase
+        let path = literal(field.path)
+        let shownOp = if op == "" then "=" else op
+        if ignore and field.ty != "String" {
+            return docError("`$name`: `IgnoreCase` is for a `String` field, and `${field.word}` is a `${field.ty}`")
+        }
+        var group = groups[groups.count - 1]
+        // The parameters a condition takes, of the type they must have.
+        var wants: List<String> = []
+        if op == "" or op == "Is" or op == "Equals" or op == "Not" or op == "LessThan" or op == "LessThanEqual" or op == "GreaterThan" or op == "GreaterThanEqual" or op == "Before" or op == "After" {
+            wants = [field.ty]
+        } else if op == "Between" {
+            wants = [field.ty, field.ty]
+        } else if op == "In" or op == "NotIn" {
+            wants = ["List<${field.ty}>"]
+        } else if (op == "Containing" or op == "NotContaining") and field.elem != "" {
+            wants = [field.elem]
+        } else if op == "Containing" or op == "NotContaining" or op == "StartingWith" or op == "EndingWith" {
+            if field.ty != "String" {
+                return docError("`$name`: `$op` is for a `String` or list field, and `${field.word}` is a `${field.ty}`")
+            }
+            wants = ["String"]
+        } else if op == "Like" or op == "NotLike" {
+            return docError("`$name`: a document store has no `$op`; use `Containing`, `StartingWith` or `EndingWith`")
+        }
+        var taken: List<String> = []
+        for want in wants {
+            if next >= params.count {
+                return docError("`$name`: `$shownOp` on `${field.word}` needs a parameter, and there are ${params.count} only")
+            }
+            let p = params[next]
+            next += 1
+            if baseType(p.ty.trim()) != want {
+                return docError("`$name`: the parameter `${p.name}` has the type `${p.ty}`, and `$shownOp` on `${field.word}` takes a `$want`")
+            }
+            taken.add(p.name)
+        }
+        let isKey = field.path == "_id"
+        if op == "" or op == "Is" or op == "Equals" or op == "Not" {
+            let p = taken[0]
+            let v = if isKey then "docs.key($p)" else "docs.value($p)"
+            if ignore {
+                group.add("docs.matching(\"$path\", $p, true, true, true, ${op == "Not"})")
+            } else if op == "Not" {
+                group.add("docs.compare(\"$path\", \"ne\", $v)")
+            } else {
+                group.add("docs.equal(\"$path\", $v)")
+            }
+        } else if op == "LessThan" or op == "LessThanEqual" or op == "GreaterThan" or op == "GreaterThanEqual" or op == "Before" or op == "After" {
+            let p = taken[0]
+            let v = if isKey then "docs.key($p)" else "docs.value($p)"
+            var m = "gte"
+            if op == "LessThan" or op == "Before" {
+                m = "lt"
+            } else if op == "LessThanEqual" {
+                m = "lte"
+            } else if op == "GreaterThan" or op == "After" {
+                m = "gt"
+            }
+            group.add("docs.compare(\"$path\", \"$m\", $v)")
+        } else if op == "Between" {
+            for pair in [["gte", taken[0]], ["lte", taken[1]]] {
+                let v = if isKey then "docs.key(${pair[1]})" else "docs.value(${pair[1]})"
+                group.add("docs.compare(\"$path\", \"${pair[0]}\", $v)")
+            }
+        } else if op == "In" or op == "NotIn" {
+            let p = taken[0]
+            let m = if op == "In" then "in" else "nin"
+            let v = if isKey then "docs.keys($p)" else "docs.value($p)"
+            group.add("docs.compare(\"$path\", \"$m\", $v)")
+        } else if (op == "Containing" or op == "NotContaining") and field.elem != "" {
+            let p = taken[0]
+            group.add(if op == "Containing" then "docs.equal(\"$path\", docs.value($p))" else "docs.compare(\"$path\", \"ne\", docs.value($p))")
+        } else if op == "Containing" or op == "NotContaining" or op == "StartingWith" or op == "EndingWith" {
+            let p = taken[0]
+            let start = op == "StartingWith"
+            let end = op == "EndingWith"
+            group.add("docs.matching(\"$path\", $p, $start, $end, $ignore, ${op == "NotContaining"})")
+        } else if op == "IsNull" {
+            group.add("docs.isNull(\"$path\", false)")
+        } else if op == "IsNotNull" or op == "NotNull" {
+            group.add("docs.isNull(\"$path\", true)")
+        } else {
+            if field.ty != "Bool" {
+                return docError("`$name`: `$op` is for a `Bool` field, and `${field.word}` is a `${field.ty}`")
+            }
+            group.add("docs.equal(\"$path\", docs.value(${op.lower()}))")
+        }
+        groups[groups.count - 1] = group
+    }
+    if next != params.count {
+        return docError("`$name`: its name takes $next parameter(s), and it has ${params.count}")
+    }
+    var keys: List<String> = []
+    var i = 0
+    while i < q.orderFields.count {
+        keys.add("(\"${literal(fields[q.orderFields[i]].path)}\", ${if q.orderDesc[i] then -1 else 1})")
+        i += 1
+    }
+    var ands: List<String> = []
+    for g in groups {
+        ands.add("docs.allOf([${g.join(", ")}])")
+    }
+    let filter = if groups.count == 1 then ands[0] else "docs.anyOf([${ands.join(", ")}])"
+    let sort = if keys.count == 0 then "null" else "docs.sortBy([${keys.join(", ")}])"
+    return DocQuery(filter, sort, if q.limit >= 0 then q.limit else 0, q.limit >= 0, q.verb, "")
+}
+
+// Whether the file has the line `import pkg`, alone or with a comment.
+fun importsLine(text: String, pkg: String): Bool {
+    for raw in text.split("\n") {
+        let l = raw.trim()
+        if l == "import $pkg" or l.startsWith("import $pkg //") {
+            return true
+        }
+    }
+    return false
+}
+
+fun documentRepository(w: RepoWriter, tree: Tree, decl: Int, name: String, row: String, key: String, files: List<Tree>): RepoText {
+    // The generated code names `docs.` and `mongo.`: the MongoDB driver
+    // and its `docs` package, from the `db-drivers` group.
+    for pkg in ["mongo.docs", "mongo"] {
+        if not importsLine(tree.text, pkg) {
+            return repoError("import `mongo` and `mongo.docs` (the MongoDB driver of the `db-drivers` group), whose functions its generated code calls")
+        }
+    }
+    let rd = declNamed(files, row) ?? return repoError("its document type `$row` is not a value or class of this program")
+    if annotationNamed(rd.tree, rd.node, "Table") >= 0 {
+        return repoError("`$row` is a `@Table` type, and a `DocumentRepository` is for a `@Document` type")
+    }
+    let docAt = annotationNamed(rd.tree, rd.node, "Document")
+    let collection = (if docAt >= 0 then annotationString(rd.tree, docAt) else null) ?? return repoError("its document type `$row` has no `@Document(\"name\")`")
+    let df = DocFields()
+    fieldsOf(files, row, "", "", 0, df)
+    let fields = df.all
+    var keyed = false
+    for f in fields {
+        keyed = keyed or f.path == "_id"
+    }
+    if not keyed {
+        return repoError("a `DocumentRepository` needs the key of `$row`: mark one field `@Id`")
+    }
+    let c = "docsCollection()"
+    let t = literal(row)
+    let coll = literal(collection)
+    var methods: List<String> = ["    internal fun docsCollection(): mongo.Collection = db.collection(\"$coll\")\n\n    pub fun find(id: $key): Result<$row?> = docs.findKey<$row, $key>($c, id)\n\n    pub fun get(id: $key): Result<$row> = docs.getKey<$row, $key>($c, id, \"$t\")\n\n    pub fun all(): Result<List<$row>> = docs.list<$row>($c, docs.allOf([]), null, 0)\n\n    pub fun insert(x: $row): Result<$row> = docs.insert<$row>($c, x)\n\n    pub fun update(x: $row): Result<Unit> = docs.update<$row>($c, x, \"$t\")\n\n    pub fun save(x: $row): Result<$row> = docs.save<$row>($c, x)\n\n    pub fun delete(id: $key): Result<Bool> = docs.delete<$key>($c, id)\n\n    pub fun count(): Result<Int> = Ok($c.count()?)\n\n    pub fun exists(id: $key): Result<Bool> = docs.exists($c, docs.byKey<$key>(id))\n\n    pub fun insertAll(xs: List<$row>): Result<List<$row>> = docs.insertAll<$row>($c, xs)\n\n    pub fun deleteAll(ids: List<$key>): Result<Int> = docs.deleteAll<$key>($c, ids)\n\n    pub fun patch(id: $key, changes: docs.Changes): Result<Bool> = docs.patch<$key>($c, id, changes)\n\n    pub fun findByExample(example: mongo.Document): Result<List<$row>> = docs.list<$row>($c, example, null, 0)\n"]
+    let body = tree.child(decl, Kind.BODY)
+    let members = if body >= 0 then tree.nodes(body) else []
+    for member in members {
+        if tree.kinds[member] != Kind.FUN_DECL {
+            continue
+        }
+        let fname = nameOf(tree, member) ?? continue
+        w.at(tree, member)
+        if tree.child(member, Kind.FUN_BODY) >= 0 {
+            continue
+        }
+        let retAt = tree.child(member, Kind.RET_TYPE)
+        var ret = if retAt >= 0 then tree.textOf(retAt).trim() else ""
+        while ret.startsWith(":") {
+            ret = ret.drop(1)
+        }
+        ret = ret.trim()
+        let ps = paramsOf(tree, member).map { p -> MethodParam(p.name, unaliased(files, p.ty), p.text) }
+        var texts: List<String> = []
+        for x in ps {
+            texts.add(x.text)
+        }
+        let sig = "    pub fun $fname(${texts.join(", ")}): $ret"
+        let stub = "$sig {\n        fail(\"not generated\")\n    }\n"
+        let written = resultOk(ret)
+        if written == null {
+            w.fail("`$fname` returns a `Result`, since a query can fail")
+            methods.add(stub)
+            continue
+        }
+        let ok = written.trim()
+        // `@Query("{ ... }")`: the filter written, checked against the
+        // document's fields and the method's parameters.
+        let queryAt = annotationNamed(tree, member, "Query")
+        if queryAt >= 0 {
+            let raw = annotationString(tree, queryAt)
+            if raw == null {
+                w.fail("`$fname`: `@Query` is given its filter, as JSON")
+                methods.add(stub)
+                continue
+            }
+            let built = documentFilter(unescape(raw), fields, ps)
+            if built.error != "" {
+                w.fail("`$fname`: ${built.error}")
+                methods.add(stub)
+                continue
+            }
+            let f = built.text
+            var made = ""
+            if ok == "List<$row>" {
+                made = "return docs.list<$row>($c, $f, null, 0)"
+            } else if ok == "$row?" {
+                made = "return docs.one<$row>($c, $f, null, false, \"$t\")"
+            } else if ok == row {
+                made = "return docs.exactlyOne<$row>($c, $f, null, false, \"$t\")"
+            } else if ok == "Int" {
+                made = "return Ok($c.count($f)?)"
+            } else if ok == "Bool" {
+                made = "return docs.exists($c, $f)"
+            } else {
+                w.fail("`$fname`: an `@Query` filter gives `Result<List<$row>>`, `Result<$row?>`, `Result<$row>`, `Result<Int>` (a count) or `Result<Bool>`, not `$ret`")
+                methods.add(stub)
+                continue
+            }
+            methods.add("$sig {\n        $made\n    }\n")
+            continue
+        }
+        let q = deriveDocQuery(fname, row, fields, ps)
+        if q.error != "" {
+            w.fail(q.error)
+            methods.add(stub)
+            continue
+        }
+        let list = ok == "List<$row>"
+        let optional = ok == "$row?"
+        let one = ok == row
+        let f = q.filter
+        let s = q.sort
+        let l = q.limit
+        var made = ""
+        if q.verb == "find" and list {
+            made = "return docs.list<$row>($c, $f, $s, $l)"
+        } else if q.verb == "find" and optional {
+            made = "return docs.one<$row>($c, $f, $s, ${q.first}, \"$t\")"
+        } else if q.verb == "get" and one {
+            made = "return docs.exactlyOne<$row>($c, $f, $s, ${q.first}, \"$t\")"
+        } else if q.verb == "get" and list {
+            made = "return docs.list<$row>($c, $f, $s, $l)"
+        } else if q.verb == "count" and ok == "Int" {
+            made = "return Ok($c.count($f)?)"
+        } else if q.verb == "exists" and ok == "Bool" {
+            made = "return docs.exists($c, $f)"
+        } else if q.verb == "delete" and ok == "Int" {
+            made = "return Ok($c.deleteMany($f)?)"
+        } else if q.verb == "delete" and (ok == "Unit" or ok == "()") {
+            made = "$c.deleteMany($f)?\n        return Ok(())"
+        } else {
+            let v = q.verb
+            let want = if v == "count" then "`Result<Int>`" else if v == "exists" then "`Result<Bool>`" else if v == "delete" then "`Result<Int>` or `Result<Unit>`" else if v == "get" then "`Result<$row>`" else "`Result<$row?>` or `Result<List<$row>>`"
+            w.fail("`$fname`: a `$v` query returns $want, not `$ret`")
+            methods.add(stub)
+            continue
+        }
+        methods.add("$sig {\n        $made\n    }\n")
+    }
+    return RepoText("\n// Generated for `@Repository` on `$name` (chapter 24.6).\npub class ${name}Impl(pub db: mongo.MongoDatabase) : $name {\n${methods.join("\n")}}\n", "")
+}
+
+// A JSON value with `:name` placeholders.
+internal const J_OBJ: Int = 0
+internal const J_ARR: Int = 1
+internal const J_STR: Int = 2
+internal const J_NUM: Int = 3
+internal const J_BOOL: Int = 4
+internal const J_NULL: Int = 5
+internal const J_PARAM: Int = 6
+
+internal class Json(internal kind: Int, internal text: String) {
+    internal var keys: List<String> = []
+    internal var items: List<Json> = []
+}
+
+// Reads JSON from `s`; `error` holds the first problem.
+internal class JsonReader(internal s: String) {
+    internal var at: Int = 0
+    internal var error: String = ""
+
+    internal fun ws() {
+        while at < s.byteCount {
+            let c = s.__byte(at)
+            if c == 0x20 or c == 0x09 or c == 0x0A or c == 0x0C or c == 0x0D {
+                at += 1
+            } else {
+                break
+            }
+        }
+    }
+
+    fun fail(what: String): Json {
+        if error == "" {
+            error = "its filter is not JSON at byte $at: $what"
+        }
+        return Json(J_NULL, "")
+    }
+
+    internal fun value(): Json {
+        ws()
+        if at >= s.byteCount {
+            return fail("it ends early")
+        }
+        let c = s.__byte(at)
+        if c == 0x7B {
+            at += 1
+            let out = Json(J_OBJ, "")
+            ws()
+            if at < s.byteCount and s.__byte(at) == 0x7D {
+                at += 1
+                return out
+            }
+            while true {
+                ws()
+                let k = value()
+                if error != "" {
+                    return out
+                }
+                if k.kind != J_STR {
+                    return fail("a key is a string")
+                }
+                ws()
+                if at >= s.byteCount or s.__byte(at) != 0x3A {
+                    return fail("`:` follows a key")
+                }
+                at += 1
+                let v = value()
+                if error != "" {
+                    return out
+                }
+                out.keys.add(k.text)
+                out.items.add(v)
+                ws()
+                if at < s.byteCount and s.__byte(at) == 0x2C {
+                    at += 1
+                } else if at < s.byteCount and s.__byte(at) == 0x7D {
+                    at += 1
+                    return out
+                } else {
+                    return fail("`,` or `}` expected")
+                }
+            }
+        }
+        if c == 0x5B {
+            at += 1
+            let out = Json(J_ARR, "")
+            ws()
+            if at < s.byteCount and s.__byte(at) == 0x5D {
+                at += 1
+                return out
+            }
+            while true {
+                let v = value()
+                if error != "" {
+                    return out
+                }
+                out.items.add(v)
+                ws()
+                if at < s.byteCount and s.__byte(at) == 0x2C {
+                    at += 1
+                } else if at < s.byteCount and s.__byte(at) == 0x5D {
+                    at += 1
+                    return out
+                } else {
+                    return fail("`,` or `]` expected")
+                }
+            }
+        }
+        if c == 0x22 {
+            at += 1
+            var out = StringBuilder()
+            while true {
+                if at >= s.byteCount {
+                    return fail("a string is not closed")
+                }
+                let b = s.__byte(at)
+                at += 1
+                if b == 0x22 {
+                    return Json(J_STR, out.build())
+                }
+                if b == 0x5C {
+                    let e = if at < s.byteCount then s.__byte(at) else 0x22
+                    at += 1
+                    if e == 0x6E {
+                        out.append("\n")
+                    } else if e == 0x74 {
+                        out.append("\t")
+                    } else {
+                        out.appendChar(Char(e))
+                    }
+                } else {
+                    let start = at - 1
+                    var end = at
+                    while end < s.byteCount and (s.__byte(end) >= 0x80 and s.__byte(end) < 0xC0) {
+                        end += 1
+                    }
+                    out.append(s.__slice(start, end))
+                    at = end
+                }
+            }
+        }
+        if c == 0x3A {
+            at += 1
+            let start = at
+            while at < s.byteCount and (isDigitByte(s.__byte(at)) or (s.__byte(at) >= 0x41 and s.__byte(at) <= 0x5A) or (s.__byte(at) >= 0x61 and s.__byte(at) <= 0x7A) or s.__byte(at) == 0x5F) {
+                at += 1
+            }
+            if start == at {
+                return fail("`:` names a parameter, as in `:title`")
+            }
+            return Json(J_PARAM, s.__slice(start, at))
+        }
+        let rest = s.__slice(at, s.byteCount)
+        if rest.startsWith("true") {
+            at += 4
+            return Json(J_BOOL, "true")
+        }
+        if rest.startsWith("false") {
+            at += 5
+            return Json(J_BOOL, "false")
+        }
+        if rest.startsWith("null") {
+            at += 4
+            return Json(J_NULL, "null")
+        }
+        if c == 0x2D or isDigitByte(c) {
+            let start = at
+            at += 1
+            while at < s.byteCount {
+                let d = s.__byte(at)
+                if isDigitByte(d) or d == 0x2E or d == 0x65 or d == 0x45 or d == 0x2B or d == 0x2D {
+                    at += 1
+                } else {
+                    break
+                }
+            }
+            return Json(J_NUM, s.__slice(start, at))
+        }
+        return fail("a value expected")
+    }
+}
+
+const COMPARE_OPS: List<String> = ["\$eq", "\$ne", "\$gt", "\$gte", "\$lt", "\$lte"]
+const LIST_OPS: List<String> = ["\$in", "\$nin", "\$all"]
+const OTHER_OPS: List<String> = ["\$exists", "\$type", "\$regex", "\$options", "\$size", "\$not", "\$elemMatch", "\$mod"]
+const LOGIC_OPS: List<String> = ["\$and", "\$or", "\$nor"]
+
+fun plainType(t: String): String {
+    var out = t.replace(" ", "")
+    while out.endsWith("?") {
+        out = out.__slice(0, out.byteCount - 1)
+    }
+    return out
+}
+
+// Writes a filter as the Dovy expression that builds it.
+internal class FilterWriter(internal fields: List<DocField>, internal params: List<MethodParam>) {
+    internal var used: List<String> = []
+    internal var error: String = ""
+
+    fun failed(m: String): String {
+        if error == "" {
+            error = m
+        }
+        return ""
+    }
+
+    fun param(name: String, want: String?, list: Bool, path: String): String {
+        var ty: String? = null
+        for p in params {
+            if p.name == name and ty == null {
+                ty = p.ty
+            }
+        }
+        let found = ty
+        if found == null {
+            var known: List<String> = []
+            for p in params {
+                known.add("`${p.name}`")
+            }
+            return failed("its filter uses `:$name`, which is not a parameter (its parameters: ${if known.count == 0 then "none" else known.join(", ")})")
+        }
+        if want != null {
+            let got = plainType(found)
+            let w = plainType(want)
+            let fits = if list then got == "List<$w>" or got == "Set<$w>" else got == w
+            if not fits {
+                let wanted = if list then "List<$w>" else w
+                return failed("its filter compares `$path` (`$wanted`) with `:$name` (`$found`)")
+            }
+        }
+        used.add(name)
+        return name
+    }
+
+    internal fun filter(j: Json): String {
+        if j.kind != J_OBJ {
+            return failed("its filter is a JSON object")
+        }
+        var out = StringBuilder()
+        out.append("mongo.Document()")
+        var i = 0
+        while i < j.keys.count {
+            let k = j.keys[i]
+            let v = j.items[i]
+            i += 1
+            var value = ""
+            if LOGIC_OPS.contains(k) {
+                if v.kind != J_ARR {
+                    return failed("`$k` takes a list of filters")
+                }
+                var parts: List<String> = []
+                for item in v.items {
+                    let f = filter(item)
+                    if error != "" {
+                        return ""
+                    }
+                    parts.add("mongo.Bson.Doc($f)")
+                }
+                value = "mongo.Bson.Array([${parts.join(", ")}])"
+            } else if k.startsWith("\$") {
+                return failed("its filter uses `$k` where a field or `\$and`, `\$or` or `\$nor` goes")
+            } else {
+                var field: DocField? = null
+                for f in fields {
+                    if f.path == k and field == null {
+                        field = f
+                    }
+                }
+                let ff = field
+                if ff == null {
+                    var names: List<String> = []
+                    for f in fields {
+                        names.add(f.path)
+                    }
+                    let c = closestFieldName(k, names)
+                    if c != null {
+                        return failed("its filter names `$k`, which the document has not; did you mean `$c`?")
+                    }
+                    return failed("its filter names `$k`, which the document has not (its fields: ${names.join(", ")})")
+                }
+                value = condition(k, ff.ty, ff.elem, v)
+            }
+            if error != "" {
+                return ""
+            }
+            out.append(".with(\"${literal(k)}\", $value)")
+        }
+        return out.build()
+    }
+
+    fun condition(path: String, ty: String, elem: String, v: Json): String {
+        let typed = if elem != "" then elem else ty
+        var operators = false
+        if v.kind == J_OBJ {
+            for k in v.keys {
+                operators = operators or k.startsWith("\$")
+            }
+        }
+        if not operators {
+            return value(v, typed, false, path)
+        }
+        var out = StringBuilder()
+        out.append("mongo.Document()")
+        var i = 0
+        while i < v.keys.count {
+            let op = v.keys[i]
+            let x = v.items[i]
+            i += 1
+            var operand = ""
+            if COMPARE_OPS.contains(op) {
+                operand = value(x, typed, false, path)
+            } else if LIST_OPS.contains(op) {
+                if x.kind == J_PARAM {
+                    operand = value(x, typed, true, path)
+                } else if x.kind == J_ARR {
+                    operand = value(x, null, false, path)
+                } else {
+                    return failed("`$op` on `$path` takes a list")
+                }
+            } else if OTHER_OPS.contains(op) {
+                operand = value(x, null, false, path)
+            } else {
+                return failed("its filter uses `$op` on `$path`, which is not a MongoDB query operator")
+            }
+            if error != "" {
+                return ""
+            }
+            out.append(".with(\"${literal(op)}\", $operand)")
+        }
+        return out.build()
+    }
+
+    fun value(v: Json, want: String?, list: Bool, path: String): String {
+        let k = v.kind
+        if k == J_PARAM {
+            let p = param(v.text, want, list, path)
+            return if error != "" then "" else "mongo.toBson($p)"
+        }
+        if k == J_STR {
+            return "mongo.Bson.Str(\"${literal(v.text)}\")"
+        }
+        if k == J_NUM {
+            let real = v.text.contains(".") or v.text.contains("e") or v.text.contains("E")
+            return if real then "mongo.Bson.Double(${v.text})" else "mongo.Bson.Int64(${v.text})"
+        }
+        if k == J_BOOL {
+            return "mongo.Bson.Bool(${v.text})"
+        }
+        if k == J_NULL {
+            return "mongo.Bson.Null"
+        }
+        if k == J_ARR {
+            var parts: List<String> = []
+            for item in v.items {
+                let x = value(item, null, false, path)
+                if error != "" {
+                    return ""
+                }
+                parts.add(x)
+            }
+            return "mongo.Bson.Array([${parts.join(", ")}])"
+        }
+        var out = StringBuilder()
+        out.append("mongo.Document()")
+        var i = 0
+        while i < v.keys.count {
+            let inner = value(v.items[i], null, false, path)
+            if error != "" {
+                return ""
+            }
+            out.append(".with(\"${literal(v.keys[i])}\", $inner)")
+            i += 1
+        }
+        return "mongo.Bson.Doc(${out.build()})"
+    }
+}
+
+// The Dovy expression that builds the filter `text`, checked against the
+// document's fields and the method's parameters, or why it cannot.
+fun documentFilter(text: String, fields: List<DocField>, params: List<MethodParam>): RepoText {
+    let r = JsonReader(text)
+    let j = r.value()
+    if r.error != "" {
+        return repoError(r.error)
+    }
+    r.ws()
+    if r.at < text.byteCount {
+        return repoError("its filter is not JSON at byte ${r.at}: text follows the filter")
+    }
+    let w = FilterWriter(fields, params)
+    let out = w.filter(j)
+    if w.error != "" {
+        return repoError(w.error)
+    }
+    for p in params {
+        if not w.used.contains(p.name) {
+            return repoError("its filter does not use the parameter `${p.name}`; write `:${p.name}` where it goes")
+        }
+    }
+    return RepoText(out, "")
+}
+
+// A problem at the name of a `@Repository` trait.
+internal fun traitError(tree: Tree, decl: Int, message: String): GenError {
+    let n = tree.child(decl, Kind.NAME)
+    let place = if n >= 0 then n else decl
+    return GenError(tree.starts[place], tree.ends[place], message)
+}
+
+// Edit distance between `a` and `b`, by characters.
+internal fun editDistance(a: String, b: String): Int {
+    let x = a
+    let y = b
+    var prev: List<Int> = []
+    var j = 0
+    while j <= y.byteCount {
+        prev.add(j)
+        j += 1
+    }
+    var i = 1
+    while i <= x.byteCount {
+        var cur: List<Int> = [i]
+        j = 1
+        while j <= y.byteCount {
+            let cost = if x.__byte(i - 1) == y.__byte(j - 1) then 0 else 1
+            var best = prev[j] + 1
+            if cur[j - 1] + 1 < best {
+                best = cur[j - 1] + 1
+            }
+            if prev[j - 1] + cost < best {
+                best = prev[j - 1] + cost
+            }
+            cur.add(best)
+            j += 1
+        }
+        prev = cur
+        i += 1
+    }
+    return prev[y.byteCount]
+}
+
+// The name in `names` closest to `word`, ignoring case, if close enough.
+// Ties go to the name that sorts first, as the Rust compiler's `min` does.
+internal fun closestFieldName(word: String, names: List<String>): String? {
+    let w = word.lower()
+    var best: String? = null
+    var bestD = 0
+    for n in names {
+        let d = editDistance(w, n.lower())
+        let limit = (if n.byteCount > 2 then n.byteCount else 2) / 2
+        if d > limit {
+            continue
+        }
+        let b = best
+        if b == null or d < bestD or (d == bestD and n < b) {
+            best = n
+            bestD = d
+        }
+    }
+    return best
+}
+
+// "has no field" for the text `here` of a query's name, which runs to the
+// next `And`, `Or` or operator, with the closest field's name.
+internal fun unknownField(name: String, here: String, row: String, words: List<String>): String {
+    var end = here.byteCount
+    let from = if here.byteCount > 0 then 1 else 0
+    let tail = here.__slice(from, here.byteCount)
+    var cuts: List<String> = ["And", "Or", "OrderBy"]
+    for o in OPERATORS {
+        if o != "" {
+            cuts.add(o)
+        }
+    }
+    for cut in cuts {
+        let i = tail.indexOf(cut)
+        if i != null and i.byte + 1 < end {
+            end = i.byte + 1
+        }
+    }
+    let word = here.__slice(0, end)
+    let lower = lowerFirst(word)
+    let s = closestFieldName(word, words)
+    if s != null {
+        return "`$name`: `$row` has no field `$lower`; did you mean `$s`?"
+    }
+    return "`$name`: `$row` has no field `$lower`"
+}
+
+// Problems found by `loadedChecks`, with the file of each.
+internal value FileErrors(errors: List<GenError>, files: List<Int>)
+
+// `@Loaded`: a function that reads a relation of a parameter,
+// `c.orders.value`, says so on the parameter, so that what it needs
+// loaded shows in its signature.
+internal fun loadedChecks(files: List<Tree>): FileErrors {
+    var rels: Map<String, List<String>> = [:]
+    for tree in files {
+        for decl in tree.nodes(0) {
+            let k = tree.kinds[decl]
+            if k != Kind.VALUE_DECL and k != Kind.CLASS_DECL {
+                continue
+            }
+            let name = nameOf(tree, decl) ?? continue
+            let rt = rowType([tree], name) ?? continue
+            if rt.rels.count > 0 {
+                var fs: List<String> = []
+                for r in rt.rels {
+                    fs.add(r.field)
+                }
+                rels[name] = fs
+            }
+        }
+    }
+    var errors: List<GenError> = []
+    var inFile: List<Int> = []
+    if rels.count == 0 {
+        return FileErrors(errors, inFile)
+    }
+    var file = 0
+    while file < files.count {
+        let tree = files[file]
+        var decl = 0
+        while decl < tree.count {
+            if tree.isToken(decl) or tree.kinds[decl] != Kind.FUN_DECL {
+                decl += 1
+                continue
+            }
+            let body = tree.child(decl, Kind.FUN_BODY)
+            if body < 0 {
+                decl += 1
+                continue
+            }
+            let text = tree.textOf(body)
+            for list in tree.nodes(decl) {
+                if tree.kinds[list] != Kind.PARAM_LIST {
+                    continue
+                }
+                for p in tree.nodes(list) {
+                    if tree.kinds[p] != Kind.PARAM {
+                        continue
+                    }
+                    let pname = tree.child(p, Kind.NAME)
+                    if pname < 0 {
+                        continue
+                    }
+                    var ty = ""
+                    for t in tree.nodes(p) {
+                        if ty == "" and isTypeKind(tree.kinds[t]) {
+                            ty = tree.textOf(t)
+                        }
+                    }
+                    var key = ty
+                    while key.endsWith("?") {
+                        key = key.__slice(0, key.byteCount - 1)
+                    }
+                    let fields = rels[key.trim()] ?? continue
+                    let a = annotationNamed(tree, p, "Loaded")
+                    let asked = if a >= 0 then argStrings(tree, a) else []
+                    let pn = tree.textOf(pname)
+                    for f in fields {
+                        var covered = false
+                        for x in asked {
+                            covered = covered or x == f or x.startsWith("$f.")
+                        }
+                        if text.contains("$pn.$f.value") and not covered {
+                            errors.add(GenError(tree.starts[pname], tree.ends[pname], "`$f` is read from `$pn`, which does not ask for it: mark the parameter `@Loaded(\"$f\")`"))
+                            inFile.add(file)
+                        }
+                    }
+                }
+            }
+            decl += 1
+        }
+        file += 1
+    }
+    return FileErrors(errors, inFile)
+}
+
+// A method of a repository's generated class, with the SQL it runs.
+pub value RepoMethod(pub name: String, pub sql: List<String>)
+
+// A repository and its methods that run SQL.
+pub value RepoQueries(pub name: String, pub methods: List<RepoMethod>)
+
+// Every `@Repository` of `files`, with each method of its generated
+// class and the SQL that method runs (`dovy db queries`; `queries` of
+// src/compiler-rs/dovy_hir/src/repo.rs).
+pub fun repositoryQueries(files: List<Tree>, migrations: List<Migration>): List<RepoQueries> {
+    let schema = schemaOf(migrations)
+    var out: List<RepoQueries> = []
+    for tree in files {
+        let generated = repositoryClasses(tree, files, schema)
+        let classes = generated.classes.split("\npub class ")
+        var c = 1
+        while c < classes.count {
+            let cls = classes[c]
+            c += 1
+            var end = 0
+            while end < cls.byteCount and (isNameByte(cls.__byte(end)) and cls.__byte(end) < 0x80) {
+                end += 1
+            }
+            var name = cls.__slice(0, end)
+            if name.endsWith("Impl") {
+                name = name.__slice(0, name.byteCount - 4)
+            }
+            var methods: List<RepoMethod> = []
+            let parts = cls.split("\n    pub fun ")
+            var m = 1
+            while m < parts.count {
+                let text = parts[m]
+                m += 1
+                let sql = sqlLiterals(text)
+                if not sql.isEmpty {
+                    methods.add(RepoMethod(text.split("(")[0], sql))
+                }
+            }
+            out.add(RepoQueries(name, methods))
+        }
+    }
+    return out
+}
+
+// The string literals of `text` that are SQL statements, each once.
+fun sqlLiterals(text: String): List<String> {
+    var sql: List<String> = []
+    var at = 0
+    while at < text.byteCount {
+        if text.__byte(at) != 0x22 {
+            at += 1
+            continue
+        }
+        let start = at + 1
+        var end = start
+        while end < text.byteCount and text.__byte(end) != 0x22 {
+            end += if text.__byte(end) == 0x5C then 2 else 1
+        }
+        if end > text.byteCount {
+            end = text.byteCount
+        }
+        let lit = text.__slice(start, end)
+        let lower = lit.trimStart().lower()
+        var statement = false
+        for k in ["select ", "insert ", "update ", "delete "] {
+            if lower.startsWith(k) {
+                statement = true
+            }
+        }
+        let read = unescape(lit)
+        if statement and not sql.contains(read) {
+            sql.add(read)
+        }
+        at = end + 1
+    }
+    return sql
+}
+
+// The texts of the string literals in `text`, in order, unescaped.
+internal fun stringLiterals(text: String): List<String> {
+    let b = text.bytes()
+    var out: List<String> = []
+    var i = 0
+    while i < b.count {
+        if b[i] != u8(34) {
+            i += 1
+            continue
+        }
+        i += 1
+        let piece = StringBuilder()
+        var from = i
+        while i < b.count and b[i] != u8(34) {
+            if b[i] == u8(92) and i + 1 < b.count {
+                piece.append(text.__slice(from, i))
+                piece.append(text.__slice(i + 1, i + 2))
+                i += 2
+                from = i
+            } else {
+                i += 1
+            }
+        }
+        piece.append(text.__slice(from, if i < b.count then i else b.count))
+        out.add(piece.build())
+        i += 1
+    }
+    return out
+}

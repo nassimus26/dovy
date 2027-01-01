@@ -1,0 +1,749 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The standard library's packages (chapter 17.2), as
+// src/compiler-rs/dovy_cli/src/stdlib.rs adds them to a unit: a program gets the
+// packages it imports, and those they import, as a project of their own
+// whose packages are named `std.<module>`. Every project reaches them by
+// the module's name, `import time.{Date}`, unless it has a package or a
+// dependency of that name, which comes first. The sources are read from
+// the `src/std/` directory given to `dovyc`.
+
+import fs
+import hir.{constraintOn, settledText}
+import hir.{Native, typedModule, nativeModule, nativeKept, nativeOnly, nativeGaps, nativeDeclared, pyModulesOf}
+
+// A file of the standard library: its package under `std`, and its path
+// under `src/std/`.
+internal value StdFile(package: String, path: String)
+
+// Every file, in the order the compiler written in Rust lists them, which
+// is the order they are added in (selfhost checks the two lists agree).
+internal lazy let STD_FILES: List<StdFile> = [
+    StdFile("collections", "collections/bitset.dovy"),
+    StdFile("collections", "collections/caches.dovy"),
+    StdFile("collections", "collections/deque.dovy"),
+    StdFile("collections", "collections/keys.dovy"),
+    StdFile("collections", "collections/linked.dovy"),
+    StdFile("collections", "collections/pool.dovy"),
+    StdFile("collections", "collections/multi.dovy"),
+    StdFile("collections", "collections/persistent.dovy"),
+    StdFile("collections", "collections/priority.dovy"),
+    StdFile("collections", "collections/ranges.dovy"),
+    StdFile("collections", "collections/recency.dovy"),
+    StdFile("collections", "collections/sketches.dovy"),
+    StdFile("collections", "collections/small.dovy"),
+    StdFile("collections", "collections/sorted.dovy"),
+    StdFile("collections", "collections/trie.dovy"),
+    StdFile("crypto", "crypto/crypto.dovy"),
+    StdFile("crypto.algorithms", "crypto/algorithms.dovy"),
+    StdFile("crypto.x509", "crypto/x509.dovy"),
+    StdFile("crypto.keystore", "crypto/keystore.dovy"),
+    StdFile("crypto.legacy", "crypto/legacy.dovy"),
+    StdFile("crypto.bcrypt", "crypto/bcrypt.dovy"),
+    StdFile("crypto.records", "crypto/records.dovy"),
+    StdFile("crypto.compat.hashlib", "crypto/compat/hashlib.dovy"),
+    StdFile("crypto.compat.hmac", "crypto/compat/hmac.dovy"),
+    StdFile("crypto.compat.secrets", "crypto/compat/secrets.dovy"),
+    StdFile("compat.py", "compat/py.dovy"),
+    StdFile("compat.py", "compat/pyobject.dovy"),
+    StdFile("compat.py", "compat/pyformat.dovy"),
+    StdFile("compat.py", "compat/pylist.dovy"),
+    StdFile("compat.py", "compat/pybig.dovy"),
+    StdFile("compat.py", "compat/pystr.dovy"),
+    StdFile("cluster.consensus", "cluster/consensus/raft.dovy"),
+    StdFile("cluster.consensus", "cluster/consensus/host.dovy"),
+    StdFile("cluster.consensus", "cluster/consensus/filelog.dovy"),
+    StdFile("cluster.consensus", "cluster/consensus/sharedlog.dovy"),
+    StdFile("cluster.consensus", "cluster/consensus/service.dovy"),
+    StdFile("cluster.consensus", "cluster/consensus/wire.dovy"),
+    StdFile("cluster.consensus", "cluster/consensus/clock.dovy"),
+    StdFile("cluster.consensus", "cluster/consensus/replicated.dovy"),
+    StdFile("cluster.consensus", "cluster/consensus/lease.dovy"),
+    StdFile("cluster.consensus", "cluster/consensus/shards.dovy"),
+    StdFile("cluster.consensus", "cluster/consensus/fence.dovy"),
+    StdFile("encoding.der", "encoding/der.dovy"),
+    StdFile("config", "config/config.dovy"),
+    StdFile("csv", "csv/csv.dovy"),
+    StdFile("archive", "archive/tar.dovy"),
+    StdFile("compress", "compress/deflate.dovy"),
+    StdFile("compress", "compress/inflate.dovy"),
+    StdFile("compress", "compress/fast.dovy"),
+    StdFile("compress", "compress/huffman.dovy"),
+    StdFile("compress", "compress/pack.dovy"),
+    StdFile("compress", "compress/plan.dovy"),
+    StdFile("compress", "compress/sums.dovy"),
+    StdFile("compress", "compress/zstd.dovy"),
+    StdFile("compress", "compress/unzstd.dovy"),
+    StdFile("compress", "compress/xxhash.dovy"),
+    StdFile("compress.brotli", "compress/brotli/brotli.dovy"),
+    StdFile("compress.brotli", "compress/brotli/encode.dovy"),
+    StdFile("compress.brotli", "compress/brotli/tables.dovy"),
+    StdFile("compress.zip", "compress/zip/zip.dovy"),
+    StdFile("image", "image/image.dovy"),
+    StdFile("image", "image/png.dovy"),
+    StdFile("image", "image/jpeg.dovy"),
+    StdFile("image", "image/resize.dovy"),
+    StdFile("avro", "avro/avro.dovy"),
+    StdFile("avro", "avro/typed.dovy"),
+    StdFile("avro.registry", "avro/registry.dovy"),
+    StdFile("audio", "audio/audio.dovy"),
+    StdFile("audio", "audio/wav.dovy"),
+    StdFile("audio", "audio/flac.dovy"),
+    StdFile("audio", "audio/resample.dovy"),
+    StdFile("audio", "audio/stft.dovy"),
+    StdFile("video", "video/video.dovy"),
+    StdFile("fs", "fs/fs.dovy"),
+    StdFile("fs", "fs/assertions.dovy"),
+    StdFile("fs", "fs/disk.dovy"),
+    StdFile("fs", "fs/path.dovy"),
+    StdFile("http", "http/client.dovy"),
+    StdFile("http", "http/proxy.dovy"),
+    StdFile("http", "http/events.dovy"),
+    StdFile("http", "http/streams.dovy"),
+    StdFile("http", "http/pool.dovy"),
+    StdFile("http", "http/h2.dovy"),
+    StdFile("http", "http/h3.dovy"),
+    StdFile("http", "http/hpack.dovy"),
+    StdFile("http", "http/message.dovy"),
+    StdFile("http", "http/server.dovy"),
+    StdFile("http", "http/stub.dovy"),
+    StdFile("http", "http/websocket.dovy"),
+    StdFile("http.compat.httpx", "http/compat/httpx.dovy"),
+    StdFile("http.compat.requests", "http/compat/requests.dovy"),
+    StdFile("json", "json/json.dovy"),
+    StdFile("json", "json/broken.dovy"),
+    StdFile("json", "json/patch.dovy"),
+    StdFile("json", "json/assertions.dovy"),
+    StdFile("json", "json/schema.dovy"),
+    StdFile("i18n", "i18n/locale.dovy"),
+    StdFile("i18n", "i18n/messages.dovy"),
+    StdFile("memory", "memory/budget.dovy"),
+    StdFile("memory", "memory/size.dovy"),
+    StdFile("runtime", "runtime/runtime.dovy"),
+    StdFile("perf", "perf/assertions.dovy"),
+    StdFile("perf", "perf/perf.dovy"),
+    StdFile("net.dns", "net/dns.dovy"),
+    StdFile("net", "net/net.dovy"),
+    StdFile("objectstore", "objectstore/objectstore.dovy"),
+    StdFile("uuid", "uuid/uuid.dovy"),
+    StdFile("board", "board/board.dovy"),
+    StdFile("cli", "cli/cli.dovy"),
+    StdFile("mail", "mail/mail.dovy"),
+    StdFile("term", "term/term.dovy"),
+    StdFile("jupyter", "jupyter/jupyter.dovy"),
+    StdFile("jupyter.live", "jupyter/live.dovy"),
+    StdFile("gpu", "gpu/gpu.dovy"),
+    StdFile("gpu", "gpu/ops.dovy"),
+    StdFile("gpu", "gpu/kernels.dovy"),
+    StdFile("gpu", "gpu/vulkan.dovy"),
+    StdFile("gpu", "gpu/modules.dovy"),
+    StdFile("gpu", "gpu/metal.dovy"),
+    StdFile("gpu", "gpu/blas.dovy"),
+    StdFile("gpu.tensor", "gpu/tensor/tensor.dovy"),
+    StdFile("gpu.tensor", "gpu/tensor/kernels.dovy"),
+    StdFile("gpu.tensor", "gpu/tensor/conv.dovy"),
+    StdFile("gpu.tensor", "gpu/tensor/update.dovy"),
+    StdFile("gpu.tensor", "gpu/tensor/metal.dovy"),
+    StdFile("gpu.tensor", "gpu/tensor/recurrent.dovy"),
+    StdFile("gpu.tensor", "gpu/tensor/norms.dovy"),
+    StdFile("gpu.tensor", "gpu/tensor/curves.dovy"),
+    StdFile("gpu.tensor", "gpu/tensor/planes.dovy"),
+    StdFile("gpu.tensor", "gpu/tensor/coreconv.dovy"),
+    StdFile("gpu.tensor", "gpu/tensor/windows.dovy"),
+    StdFile("gpu.tensor", "gpu/tensor/volume.dovy"),
+    StdFile("gpu.tensor", "gpu/tensor/rows.dovy"),
+    StdFile("gpu.tensor", "gpu/tensor/tape.dovy"),
+    StdFile("gpu.tensor", "gpu/tensor/cells.dovy"),
+    StdFile("gpu.tensor", "gpu/tensor/heads.dovy"),
+    StdFile("parquet", "parquet/parquet.dovy"),
+    StdFile("parquet", "parquet/snappy.dovy"),
+    StdFile("parquet", "parquet/nested.dovy"),
+    StdFile("parquet", "parquet/write.dovy"),
+    StdFile("math", "math/bigint.dovy"),
+    StdFile("math", "math/constants.dovy"),
+    StdFile("math", "math/decimal.dovy"),
+    StdFile("math", "math/dtw.dovy"),
+    StdFile("math", "math/random.dovy"),
+    StdFile("math.diff", "math/diff.dovy"),
+    StdFile("cache", "cache/cache.dovy"),
+    StdFile("script", "script/value.dovy"),
+    StdFile("script", "script/syntax.dovy"),
+    StdFile("script", "script/interp.dovy"),
+    StdFile("script", "script/vm.dovy"),
+    StdFile("script", "script/builtins.dovy"),
+    StdFile("script", "script/check.dovy"),
+    StdFile("script", "script/complete.dovy"),
+    StdFile("script", "script/host.dovy"),
+    StdFile("script", "script/full.dovy"),
+    StdFile("script", "script/fast.dovy"),
+    StdFile("script", "script/net.dovy"),
+    StdFile("script", "script/typed.dovy"),
+    StdFile("events", "events/events.dovy"),
+    StdFile("fencing", "fencing/fencing.dovy"),
+    StdFile("log", "log/log.dovy"),
+    StdFile("os", "os/os.dovy"),
+    StdFile("os", "os/process.dovy"),
+    StdFile("os", "os/shutdown.dovy"),
+    StdFile("os", "os/signals.dovy"),
+    StdFile("metrics", "metrics/metrics.dovy"),
+    StdFile("metrics", "metrics/formats.dovy"),
+    StdFile("metrics.push", "metrics/push/push.dovy"),
+    StdFile("otel", "otel/otel.dovy"),
+    StdFile("otel", "otel/profiles.dovy"),
+    StdFile("trace", "trace/trace.dovy"),
+    StdFile("data", "data/data.dovy"),
+    StdFile("ml", "ml/ml.dovy"),
+    StdFile("ml", "ml/conv.dovy"),
+    StdFile("ml", "ml/attention.dovy"),
+    StdFile("ml", "ml/recurrent.dovy"),
+    StdFile("ml", "ml/activations.dovy"),
+    StdFile("ml", "ml/losses.dovy"),
+    StdFile("ml", "ml/optim.dovy"),
+    StdFile("ml", "ml/norms.dovy"),
+    StdFile("ml", "ml/convnd.dovy"),
+    StdFile("ml", "ml/layers.dovy"),
+    StdFile("ml", "ml/parallel.dovy"),
+    StdFile("ml", "ml/distributed.dovy"),
+    StdFile("ml.cluster", "ml/cluster/trainer.dovy"),
+    StdFile("ml.cluster", "ml/cluster/syncbn.dovy"),
+    StdFile("ml.cluster", "ml/cluster/model_parallel.dovy"),
+    StdFile("ml.cluster", "ml/cluster/zero.dovy"),
+    StdFile("ml.device", "ml/device/device.dovy"),
+    StdFile("ml.device", "ml/device/layers.dovy"),
+    StdFile("ml.device", "ml/device/optim.dovy"),
+    StdFile("ml.device", "ml/device/replicas.dovy"),
+    StdFile("ml", "ml/functional.dovy"),
+    StdFile("ml", "ml/pooling.dovy"),
+    StdFile("ml", "ml/sdpa.dovy"),
+    StdFile("ml", "ml/rnn.dovy"),
+    StdFile("ml", "ml/embeddings.dovy"),
+    StdFile("ml", "ml/tools.dovy"),
+    StdFile("ml", "ml/quant.dovy"),
+    StdFile("ml", "ml/plans.dovy"),
+    StdFile("ml", "ml/functions.dovy"),
+    StdFile("learn", "learn/learn.dovy"),
+    StdFile("learn", "learn/linalg.dovy"),
+    StdFile("learn", "learn/metrics.dovy"),
+    StdFile("learn", "learn/preprocess.dovy"),
+    StdFile("learn", "learn/linear.dovy"),
+    StdFile("learn", "learn/tree.dovy"),
+    StdFile("learn", "learn/cluster.dovy"),
+    StdFile("learn", "learn/select.dovy"),
+    StdFile("learn.compat.sklearn", "learn/compat/sklearn.dovy"),
+    StdFile("golang", "golang/golang.dovy"),
+    StdFile("javalib", "javalib/javalib.dovy"),
+    StdFile("cppbridge", "cppbridge/cppbridge.dovy"),
+    StdFile("rustbridge", "rustbridge/rustbridge.dovy"),
+    StdFile("rustbridge", "rustbridge/serde.dovy"),
+    StdFile("python", "python/python.dovy"),
+    StdFile("python.numpy", "python/numpy.dovy"),
+    StdFile("python.pandas", "python/pandas.dovy"),
+    StdFile("python.polars", "python/polars.dovy"),
+    StdFile("python.matplotlib", "python/matplotlib.dovy"),
+    StdFile("python.scipy", "python/scipy.dovy"),
+    StdFile("python.sklearn", "python/sklearn.dovy"),
+    StdFile("python.xgboost", "python/xgboost.dovy"),
+    StdFile("python.lightgbm", "python/lightgbm.dovy"),
+    StdFile("python.onnx", "python/onnx.dovy"),
+    StdFile("python.huggingface", "python/huggingface.dovy"),
+    StdFile("python.opencv", "python/opencv.dovy"),
+    StdFile("resilience", "resilience/resilience.dovy"),
+    StdFile("schedule", "schedule/cron.dovy"),
+    StdFile("schedule", "schedule/scheduler.dovy"),
+    StdFile("encoding", "encoding/encoding.dovy"),
+    StdFile("encoding.codec", "encoding/codec.dovy"),
+    StdFile("encoding.binary", "encoding/binary.dovy"),
+    StdFile("encoding.compat.base64", "encoding/compat/base64.dovy"),
+    StdFile("cluster", "cluster/cluster.dovy"),
+    StdFile("cluster", "cluster/sim.dovy"),
+    StdFile("cluster", "cluster/remote.dovy"),
+    StdFile("cluster", "cluster/placement.dovy"),
+    StdFile("cluster", "cluster/channel.dovy"),
+    StdFile("cluster", "cluster/shard.dovy"),
+    StdFile("cluster", "cluster/fence.dovy"),
+    StdFile("cluster", "cluster/dataset.dovy"),
+    StdFile("cluster", "cluster/sources.dovy"),
+    StdFile("cluster", "cluster/mesh.dovy"),
+    StdFile("cluster", "cluster/plan.dovy"),
+    StdFile("cluster", "cluster/members.dovy"),
+    StdFile("sync", "sync/atomic.dovy"),
+    StdFile("sync", "sync/concurrent_map.dovy"),
+    StdFile("sync", "sync/concurrent_set.dovy"),
+    StdFile("sync", "sync/concurrent_sorted_map.dovy"),
+    StdFile("sync", "sync/concurrent_sorted_set.dovy"),
+    StdFile("sync", "sync/concurrent_queue.dovy"),
+    StdFile("sync", "sync/concurrent_deque.dovy"),
+    StdFile("sync", "sync/concurrent_priority_queue.dovy"),
+    StdFile("sync", "sync/copy_on_write_list.dovy"),
+    StdFile("sync", "sync/copy_on_write_set.dovy"),
+    StdFile("sync", "sync/spsc_queue.dovy"),
+    StdFile("sync", "sync/work_stealing_deque.dovy"),
+    StdFile("sync", "sync/skip_list.dovy"),
+    StdFile("tensor", "tensor/tensor.dovy"),
+    StdFile("tensor", "tensor/assertions.dovy"),
+    StdFile("tensor", "tensor/blas.dovy"),
+    StdFile("tensor", "tensor/npy.dovy"),
+    StdFile("tensor", "tensor/ragged.dovy"),
+    StdFile("text", "text/align.dovy"),
+    StdFile("text.compat.re", "text/compat/re.dovy"),
+    StdFile("net.tls", "net/tls/x509.dovy"),
+    StdFile("net.tls", "net/tls/windows.dovy"),
+    StdFile("net.tls", "net/tls/tls.dovy"),
+    StdFile("net.tls", "net/tls/quic_handshake.dovy"),
+    StdFile("net.quic", "net/quic/quic.dovy"),
+    StdFile("graphql", "graphql/graphql.dovy"),
+    StdFile("grpc", "grpc/grpc.dovy"),
+    StdFile("grpc", "grpc/proto.dovy"),
+    StdFile("proto", "proto/proto.dovy"),
+    StdFile("proto", "proto/schema.dovy"),
+    StdFile("security", "security/apikeys.dovy"),
+    StdFile("security", "security/carried.dovy"),
+    StdFile("security", "security/defences.dovy"),
+    StdFile("security", "security/introspection.dovy"),
+    StdFile("security", "security/jwt.dovy"),
+    StdFile("security", "security/login.dovy"),
+    StdFile("security", "security/mutual.dovy"),
+    StdFile("security", "security/passkeys.dovy"),
+    StdFile("security", "security/passwords.dovy"),
+    StdFile("security", "security/security.dovy"),
+    StdFile("security", "security/sessions.dovy"),
+    StdFile("security", "security/testing.dovy"),
+    StdFile("security", "security/totp.dovy"),
+    StdFile("security.settings", "security/settings/settings.dovy"),
+    StdFile("sql", "sql/sql.dovy"),
+    StdFile("sql", "sql/memory.dovy"),
+    StdFile("sql", "sql/datasource.dovy"),
+    StdFile("toml", "toml/toml.dovy"),
+    StdFile("toml.compat.tomllib", "toml/compat/tomllib.dovy"),
+    StdFile("validation", "validation/rules.dovy"),
+    StdFile("validation", "validation/translations.dovy"),
+    StdFile("validation", "validation/validation.dovy"),
+    StdFile("browser", "browser/browser.dovy"),
+    StdFile("web", "web/web.dovy"),
+    StdFile("web", "web/openapi.dovy"),
+    StdFile("xml", "xml/xml.dovy"),
+    StdFile("yaml", "yaml/yaml.dovy"),
+    StdFile("time", "time/instant.dovy"),
+    StdFile("time", "time/date.dovy"),
+    StdFile("time", "time/zone.dovy"),
+    StdFile("time", "time/format.dovy"),
+    StdFile("time", "time/tzdata.dovy"),
+    // The groups (17.2): a package under the name of its group.
+    StdFile("format.json", "format/json.dovy"),
+    StdFile("format.yaml", "format/yaml.dovy"),
+    StdFile("format.toml", "format/toml.dovy"),
+    StdFile("format.xml", "format/xml.dovy"),
+    StdFile("format.csv", "format/csv.dovy"),
+    StdFile("format.avro", "format/avro.dovy"),
+    StdFile("format.avro.registry", "format/avro/registry.dovy"),
+    StdFile("format.proto", "format/proto.dovy"),
+    StdFile("format.parquet", "format/parquet.dovy"),
+    StdFile("interop.go", "interop/go.dovy"),
+    StdFile("interop.python", "interop/python.dovy"),
+    StdFile("interop.python.numpy", "interop/python/numpy.dovy"),
+    StdFile("interop.python.pandas", "interop/python/pandas.dovy"),
+    StdFile("interop.python.polars", "interop/python/polars.dovy"),
+    StdFile("interop.python.scipy", "interop/python/scipy.dovy"),
+    StdFile("interop.python.sklearn", "interop/python/sklearn.dovy"),
+    StdFile("interop.python.matplotlib", "interop/python/matplotlib.dovy"),
+    StdFile("interop.python.xgboost", "interop/python/xgboost.dovy"),
+    StdFile("interop.python.lightgbm", "interop/python/lightgbm.dovy"),
+    StdFile("interop.python.onnx", "interop/python/onnx.dovy"),
+    StdFile("interop.python.huggingface", "interop/python/huggingface.dovy"),
+    StdFile("interop.python.opencv", "interop/python/opencv.dovy"),
+    StdFile("interop.rust", "interop/rust.dovy"),
+    StdFile("interop.cpp", "interop/cpp.dovy"),
+    StdFile("interop.java", "interop/java.dovy"),
+    StdFile("observe.log", "observe/log.dovy"),
+    StdFile("observe.metrics", "observe/metrics.dovy"),
+    StdFile("observe.metrics.push", "observe/metrics/push.dovy"),
+    StdFile("observe.trace", "observe/trace.dovy"),
+    StdFile("observe.otel", "observe/otel.dovy"),
+    StdFile("observe.perf", "observe/perf.dovy"),
+    StdFile("ai.ml", "ai/ml.dovy"),
+    StdFile("ai.ml.cluster", "ai/ml/cluster.dovy"),
+    StdFile("ai.ml.device", "ai/ml/device.dovy"),
+    StdFile("ai.learn", "ai/learn.dovy"),
+    StdFile("ai.tensor", "ai/tensor.dovy"),
+    StdFile("ai.gpu", "ai/gpu.dovy"),
+    StdFile("ai.gpu.tensor", "ai/gpu/tensor.dovy"),
+    StdFile("media.image", "media/image.dovy"),
+    StdFile("media.audio", "media/audio.dovy"),
+    StdFile("media.video", "media/video.dovy"),
+]
+
+// The first part of a dotted path: `net` for `net.tls`.
+fun firstPart(path: String): String {
+    let at = path.__find(".", 0)
+    return if at < 0 then path else path.__slice(0, at)
+}
+
+// The top-level modules of the standard library.
+internal fun stdModules(): Map<String, Bool> {
+    var out: Map<String, Bool> = [:]
+    for f in STD_FILES {
+        out[firstPart(f.package)] = true
+    }
+    return out
+}
+
+fun isPathByte(b: Int): Bool = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95 or b == 46
+
+// The path of each import in `text`: `time` for `import time.{Date}`,
+// `net.tls` for `import net.tls.{TlsConfig}`; `python` for
+// `import py "module"` (chapter 15.3).
+internal fun importedPaths(text: String): List<String> {
+    var out: List<String> = []
+    for raw in text.split("\n") {
+        var l = raw.trimStart()
+        if l.startsWith("pub ") {
+            l = l.__slice(4, l.byteCount).trimStart()
+        }
+        if not l.startsWith("import ") {
+            continue
+        }
+        let rest = l.__slice(7, l.byteCount).trimStart()
+        var end = 0
+        while end < rest.byteCount and isPathByte(rest.__byte(end)) {
+            end += 1
+        }
+        var path = rest.__slice(0, end)
+        if path == "py" and rest.__slice(end, rest.byteCount).trimStart().startsWith("\"") {
+            out.add("python")
+            continue
+        }
+        while path.endsWith(".") {
+            path = path.__slice(0, path.byteCount - 1)
+        }
+        out.add(path)
+    }
+    return out
+}
+
+// Whether `text` writes a constraint of the prelude, or a rule of `init`,
+// which bring in the `validation` package with no import (24.1).
+internal fun constrains(text: String): Bool {
+    var first = true
+    for part in text.split("@") {
+        if first {
+            first = false
+            continue
+        }
+        var end = 0
+        while end < part.byteCount and isNameByte(part.__byte(end)) {
+            end += 1
+        }
+        if constraintOn(part.__slice(0, end)) >= 0 {
+            return true
+        }
+    }
+    if text.contains("init {") and text.contains("check(") {
+        return true
+    }
+    // A composed constraint names those it lists without an `@`.
+    if text.contains("annotation ") and text.contains("= [") {
+        return true
+    }
+    // A type with a condition gives `T.checked` to what holds it (32.2).
+    return text.contains(" where ") and text.contains(".checked(")
+}
+
+fun isNameByte(b: Int): Bool = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+
+// The standard library package an import path names, or whose
+// declaration it names: the longest package that is the path or starts
+// it (`net.tls` for `net.tls.TlsConfig`).
+internal fun stdPackageOf(path: String): String? {
+    var best = ""
+    for f in STD_FILES {
+        let p = f.package
+        if path == p or path.startsWith("$p.") {
+            if p.byteCount > best.byteCount {
+                best = p
+            }
+        }
+    }
+    return if best == "" then null else best
+}
+
+// The modules of the standard library each project of `unit` hides from
+// itself.
+fun hiddenModules(unit: BuildUnit): List<Map<String, Bool>> {
+    // A package of a project's own, or a dependency of a module's name,
+    // hides that module from that project only.
+    var hidden: List<Map<String, Bool>> = []
+    var s = 0
+    for scope in unit.scopes {
+        var out: Map<String, Bool> = [:]
+        for d in scope.deps {
+            out[d.0] = true
+        }
+        var f = 0
+        while f < unit.files.count {
+            if unit.fileScope[f] == s {
+                let package = unit.files[f].package
+                var own = ""
+                if scope.prefix == "" {
+                    own = package
+                } else if package.startsWith("${scope.prefix}.") {
+                    own = package.__slice(scope.prefix.byteCount + 1, package.byteCount)
+                }
+                if own != "" {
+                    out[firstPart(own)] = true
+                }
+            }
+            f += 1
+        }
+        hidden.add(out)
+        s += 1
+    }
+    return hidden
+}
+
+// What `text`, of a project that chooses `choices` and hides the modules
+// `hides`, imports: as `importedPaths`, with a Python module that a
+// library of Dovy's own replaces as that library's facade, and `python`
+// only when something still needs it (15.10, `imported_native`).
+fun nativePaths(text: String, choices: List<String>, hides: Map<String, Bool>, std: String, unit: BuildUnit, scope: Scope): Result<List<String>, String> {
+    let paths = importedPaths(text)
+    let modules = pyModulesOf(text)
+    if modules.count == 0 {
+        return Ok(paths)
+    }
+    // `import python` itself stays; the modules are looked at one by one.
+    var out: List<String> = if importsPython(text) then paths else paths.filter { it != "python" }
+    for m in modules {
+        let n = nativeModule(m.0, choices)
+        if n == null or nativeKept(choices, n) or (not n.provided and hides.containsKey(n.library)) {
+            out.add("python")
+            let typed = typedModule(m.0, choices)
+            if typed != null and not hides.containsKey("python") {
+                out.add(typed)
+            }
+            continue
+        }
+        out.add(n.facade)
+        if not nativeOnly(choices, n) and nativeGaps(text, m.1, facadeNames(n, std, unit.files, scope.deps)?).count > 0 {
+            out.add("python")
+        }
+    }
+    return Ok(out)
+}
+
+// Whether `text` imports the package `python` by its name.
+fun importsPython(text: String): Bool {
+    for raw in text.split("\n") {
+        var l = raw.trimStart()
+        if l.startsWith("pub ") {
+            l = l.__slice(4, l.byteCount).trimStart()
+        }
+        if l.startsWith("import ") {
+            let rest = l.__slice(7, l.byteCount).trimStart()
+            var end = 0
+            while end < rest.byteCount and (isNameByte(rest.__byte(end)) or rest.__byte(end) == 95) {
+                end += 1
+            }
+            if rest.__slice(0, end) == "python" {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+// The names of `n`'s facade. `files` and `deps` are the project's: a
+// dependency may have the facade.
+internal fun facadeNames(n: Native, std: String, files: List<SourceFile>, deps: List<(String, String)>): Result<List<String>, String> {
+    var out: List<String> = []
+    if n.provided {
+        let key = n.facade.split(".")[0]
+        for d in deps {
+            if d.0 == key {
+                let package = d.1 + n.facade.__slice(key.byteCount, n.facade.byteCount)
+                for f in files {
+                    if f.package == package {
+                        out.addAll(nativeDeclared(f.text))
+                    }
+                }
+            }
+        }
+        return Ok(out)
+    }
+    for file in STD_FILES {
+        if file.package == n.facade {
+            let at = joinPath(std, file.path)
+            match fs.readText(at) {
+                Ok(t) -> out.addAll(nativeDeclared(t))
+                Err(e) -> return Err("cannot read the standard library's $at: ${e.message}")
+            }
+        }
+    }
+    return Ok(out)
+}
+
+// Whether nothing in `unit` needs Python: its files import no module of
+// it, or only names that Dovy's own libraries have (15.10).
+internal fun withoutPython(unit: BuildUnit, std: String): Result<Bool, String> {
+    let hidden = hiddenModules(unit)
+    var f = 0
+    while f < unit.files.count {
+        let s = unit.fileScope[f]
+        let paths = nativePaths(unit.files[f].text, unit.scopes[s].native, hidden[s], std, unit, unit.scopes[s])?
+        if paths.contains("python") {
+            return Ok(false)
+        }
+        f += 1
+    }
+    return Ok(true)
+}
+
+// Add to `unit` the standard library's packages its files import, and
+// those they import (`stdlib::add`).
+internal fun addStd(unit: BuildUnit, std: String): Result<Unit, String> {
+    // A single file has no projects yet: it becomes the first, when it
+    // imports from the standard library.
+    let single = unit.scopes.count == 0
+    if single {
+        unit.scopes.add(Scope("", ""))
+        var scopes: List<Int> = []
+        for _ in unit.files {
+            scopes.add(0)
+        }
+        unit.fileScope = scopes
+    }
+    let hidden = hiddenModules(unit)
+    let all = stdModules()
+    var queue: List<String> = []
+    var f = 0
+    while f < unit.files.count {
+        let hides = hidden[unit.fileScope[f]]
+        let text = scanText(unit, f)
+        if constrains(text) {
+            queue.add("validation")
+        }
+        for p in nativePaths(text, unit.scopes[unit.fileScope[f]].native, hides, std, unit, unit.scopes[unit.fileScope[f]])? {
+            let first = firstPart(p)
+            if all.containsKey(first) and not hides.containsKey(first) {
+                let package = stdPackageOf(p)
+                if package != null {
+                    queue.add(package)
+                }
+            }
+        }
+        f += 1
+    }
+    var texts: Map<String, String> = [:]
+    var wanted: Map<String, Bool> = [:]
+    while queue.count > 0 {
+        let p = queue.removeLast() ?? break
+        if wanted.containsKey(p) {
+            continue
+        }
+        wanted[p] = true
+        for file in STD_FILES {
+            if file.package != p {
+                continue
+            }
+            let at = joinPath(std, file.path)
+            let text = match fs.readText(at) {
+                Ok(t) -> t
+                Err(e) -> return Err("cannot read the standard library's $at: ${e.message}")
+            }
+            texts[file.path] = text
+            let settled = settledText(text, [], targetOs(unit.target), targetArch(unit.target))
+            if p != "validation" and constrains(settled) {
+                queue.add("validation")
+            }
+            for i in importedPaths(settled) {
+                if all.containsKey(firstPart(i)) {
+                    let package = stdPackageOf(i)
+                    if package != null {
+                        queue.add(package)
+                    }
+                }
+            }
+        }
+    }
+    var modules: List<String> = []
+    for p in wanted.keys {
+        let m = firstPart(p)
+        if not modules.contains(m) {
+            modules.add(m)
+        }
+    }
+    if modules.count == 0 {
+        if single {
+            unit.scopes = []
+            unit.fileScope = []
+        }
+        return Ok(Unit)
+    }
+    modules = modules.sortedWith { a, b -> compareBytes(a, b) }
+    var deps: List<(String, String)> = []
+    for m in modules {
+        deps.add((m, "std.$m"))
+    }
+    var s = 0
+    for scope in unit.scopes {
+        for d in deps {
+            if not hidden[s].containsKey(d.0) {
+                scope.deps.add(d)
+            }
+        }
+        s += 1
+    }
+    let stdScope = unit.scopes.count
+    let scope = Scope("std", "")
+    scope.deps = deps
+    unit.scopes.add(scope)
+    for file in STD_FILES {
+        if not wanted.containsKey(file.package) {
+            continue
+        }
+        let source = SourceFile("<std>/${file.path}", texts[file.path] ?? "", "std.${file.package}")
+        source.generated = true
+        unit.files.add(source)
+        unit.fileScope.add(stdScope)
+    }
+    return Ok(Unit)
+}
+
+// Choose the standard library's packages of `unit` again, from the imports
+// its files have now: what `dovy lsp` does when an edit imports another
+// package (`restd` of src/compiler-rs/dovy_cli/src/lsp/mod.rs).
+pub fun restd(unit: BuildUnit, std: String): Result<Unit, String> {
+    var own = 0
+    while own < unit.files.count and not unit.files[own].path.startsWith("<std>/") {
+        own += 1
+    }
+    unit.files = unit.files.take(own)
+    if unit.fileScope.count > own {
+        unit.fileScope = unit.fileScope.take(own)
+    }
+    var scopes: List<Scope> = []
+    for s in unit.scopes {
+        if s.prefix == "std" {
+            continue
+        }
+        var deps: List<(String, String)> = []
+        for d in s.deps {
+            if not d.1.startsWith("std.") {
+                deps.add(d)
+            }
+        }
+        s.deps = deps
+        scopes.add(s)
+    }
+    unit.scopes = scopes
+    return addStd(unit, std)
+}
+
+// The modules of the standard library, sorted.
+pub fun stdModuleNames(): List<String> {
+    var out: List<String> = []
+    for k in stdModules().keys {
+        out.add(k)
+    }
+    return out.sortedWith { a, b -> compareBytes(a, b) }
+}

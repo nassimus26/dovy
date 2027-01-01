@@ -1,0 +1,234 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What an operation on two values that are no constants gives, by the least
+// and the greatest each of them can be (chapter 32.9, 12): `y * width`,
+// `i % n`, `n & 255`. It follows src/compiler-rs/dovy_hir/src/check/flow/ranges.rs
+// of the compiler written in Rust.
+
+import types.{NEVER, Type, TypeKind, intBits}
+import hir.{ASKED, Exact, Form, LEAST, MOST, OF_IT, Linear, exact, placeSum, quotientOf, scaled, small, typeLeast, typeMost}
+
+// The least and the greatest a value can be, where they are an `Int`.
+value NumRange(least: Int?, most: Int?) {
+    internal fun isPositive(): Bool = (least ?? -1) >= 0
+}
+
+// The same, both known.
+value WideRange(least: Exact, most: Exact)
+
+// Whether the type says more of a number than that it is an `Int`.
+internal fun isNarrow(t: Type): Bool = intBits(t.id) < 64
+
+// The range of what each branch gives of an `if`, a `match` or a `??`, the
+// widest of those read so far. `t` is null for a value that is no integer,
+// or once a branch says nothing.
+internal class BranchEnds(var t: Type?) {
+    var isFound: Bool = false
+    var least: Int = 0
+    var most: Int = 0
+
+    internal fun type(): Type? = t
+
+    internal fun add(r: NumRange) {
+        let low = r.least
+        let high = r.most
+        if low == null or high == null {
+            t = null
+            return
+        }
+        least = if isFound then min(least, low) else low
+        most = if isFound then max(most, high) else high
+        isFound = true
+    }
+
+    internal fun ends(): WideRange? = if isFound then WideRange(exact(least), exact(most)) else null
+}
+
+internal fun branchesOf(t: Type): BranchEnds = BranchEnds(if t.kind == TypeKind.Int then t else null)
+
+extend FactFlow {
+    // The branch `at` ends here, and gives `v`: one that does not end gives
+    // nothing.
+    internal fun oneOf(of: BranchEnds, at: Int, v: Linear?) {
+        let t = of.type()
+        if t != null and st.live and body.exprs[at].ty != NEVER {
+            of.add(rangeOf(v, t))
+        }
+    }
+
+    // So does what is in `at`, a value that can be null, by the condition
+    // inside its type.
+    internal fun oneInside(of: BranchEnds, at: Int) {
+        let t = of.type() ?? return
+        let c = ck.knownIn[at] ?? -1
+        var least = typeLeast(t)
+        var most = typeMost(t)
+        let spans = if c >= 0 and ck.program.conds[c].subject == OF_IT then ck.program.conds[c].set.spans else []
+        if not spans.isEmpty {
+            // The ends of a set that has none are no numbers.
+            let low = spans[0].lo
+            let high = spans[spans.count - 1].hi
+            least = if low == LEAST or exact(low).atMost(least) then least else exact(low)
+            most = if high == MOST or most.atMost(exact(high)) then most else exact(high)
+        }
+        of.add(NumRange(small(least), small(most)))
+    }
+
+    // What `e` gives, whose branches were all read: a place of its own
+    // between the ends of `of`, when they say more than its type.
+    internal fun ofBranches(e: Int, of: BranchEnds): Linear? {
+        let t = of.type() ?? return null
+        let all = of.ends() ?? return null
+        if all.least.atMost(typeLeast(t)) and typeMost(t).atMost(all.most) {
+            return null
+        }
+        return placeSum(place(PlaceKey(K_VALUE, e), all.least, all.most))
+    }
+
+    // The range of `v`, a value of the type `t`.
+    fun rangeOf(v: Linear?, t: Type): NumRange {
+        var least: Exact? = null
+        var most: Exact? = null
+        if v != null and v.isConstant() {
+            least = v.k
+            most = v.k
+        } else if v != null {
+            let same = placeSum(ASKED).equals(v)
+            if same != null {
+                (least, most) = st.facts.range(same)
+            }
+        }
+        let low = least ?? typeLeast(t)
+        let high = most ?? typeMost(t)
+        return NumRange(
+            small(if low.atMost(typeLeast(t)) then typeLeast(t) else low),
+            small(if typeMost(t).atMost(high) then typeMost(t) else high),
+        )
+    }
+
+    // What `a op b` at `e` gives, as a place of its own, when the ranges of
+    // both say what it lies between; `x` and `y` are where they stand.
+    internal fun ranged(e: Int, op: Int, a: Linear?, b: Linear?, x: Int, y: Int, t: Type): Linear? {
+        let ta = body.exprs[x].ty
+        let tb = body.exprs[y].ty
+        if op == B_ADD or op == B_SUB or ta.kind != TypeKind.Int or tb.kind != TypeKind.Int {
+            return null
+        }
+        let ra = rangeOf(a, ta)
+        let of = betweenOf(op, ra, rangeOf(b, tb), t) ?? return null
+        if not typeLeast(t).atMost(of.least) or not of.most.atMost(typeMost(t)) {
+            return null
+        }
+        let v = placeSum(place(PlaceKey(K_VALUE, e), of.least, of.most))
+        self.computes(v, a, b)
+        // What is left is less than what divides, and neither is more than
+        // what is divided.
+        if op == B_REM and b != null {
+            learn(v.atMost(b, -1))
+        }
+        if (op == B_DIV or op == B_REM) and ra.isPositive() and a != null {
+            learn(v.atMost(a, 0))
+        }
+        return v
+    }
+}
+
+// Both ends of `r`, or null where one is not an `Int`.
+fun bothEnds(r: NumRange): WideRange? =
+    WideRange(exact(r.least ?? return null), exact(r.most ?? return null))
+
+// The least and the greatest of `a op b`, for a result of the type `t`.
+fun betweenOf(op: Int, a: NumRange, b: NumRange, t: Type): WideRange? {
+    if op == B_MUL {
+        let al = a.least ?? return null
+        let am = a.most ?? return null
+        let bl = b.least ?? return null
+        let bm = b.most ?? return null
+        var least = scaled(exact(al), bl) ?? return null
+        var most = least
+        for (n, by) in [(al, bm), (am, bl), (am, bm)] {
+            let p = scaled(exact(n), by) ?? return null
+            least = if p.atMost(least) then p else least
+            most = if most.atMost(p) then p else most
+        }
+        return WideRange(least, most)
+    }
+    if op == B_DIV {
+        let of = bothEnds(a) ?? return null
+        let by = bothEnds(b) ?? return null
+        if not exact(1).atMost(by.least) {
+            return null
+        }
+        // Rounded toward zero, the least divisor gives the furthest.
+        let low = quotientOf(of.least, if of.least.isNegative() then by.least else by.most).0
+        let high = quotientOf(of.most, if exact(1).atMost(of.most) then by.least else by.most).0
+        return WideRange(low, high)
+    }
+    if op == B_REM {
+        let by = bothEnds(b) ?? return null
+        if not exact(1).atMost(by.least) {
+            return null
+        }
+        let end = by.most.plus(exact(-1))
+        let of = a.most
+        let own = exact(if of == null then 0 else max(of, 0))
+        let most = if of == null or end.atMost(own) then end else own
+        return WideRange(if a.isPositive() then exact(0) else end.negated(), most)
+    }
+    if op == B_BIT_AND {
+        var most: Int? = null
+        for r in [a, b] {
+            let own = r.most
+            if own != null and r.isPositive() {
+                let less = min(own, most ?? own)
+                most = less
+            }
+        }
+        return WideRange(exact(0), exact(most ?? return null))
+    }
+    if op == B_BIT_OR or op == B_BIT_XOR {
+        if not a.isPositive() or not b.isPositive() {
+            return null
+        }
+        let most = max(a.most ?? return null, b.most ?? return null)
+        // All the bits up to the highest of either.
+        var all = 0
+        while all < most {
+            all = all * 2 + 1
+        }
+        return WideRange(exact(0), exact(all))
+    }
+    if op == B_SHL or op == B_SHR {
+        let of = bothEnds(a) ?? return null
+        let by = b.least ?? return null
+        if b.most != by or by < 0 or by >= intBits(t.id) {
+            return null
+        }
+        if op == B_SHR {
+            return WideRange(halved(of.least, by), halved(of.most, by))
+        }
+        if of.least.isNegative() {
+            return null
+        }
+        return WideRange(doubled(of.least, by), doubled(of.most, by))
+    }
+    return null
+}
+
+// `k` divided by two `times` times, each rounded down.
+fun halved(k: Exact, times: Int): Exact {
+    var out = k
+    for _ in 0..<times {
+        out = out.over(2)
+    }
+    return out
+}
+
+fun doubled(k: Exact, times: Int): Exact {
+    var out = k
+    for _ in 0..<times {
+        out = out.times(2)
+    }
+    return out
+}

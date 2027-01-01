@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -239,7 +239,7 @@ show(await user, await orders)</code></pre></div>
 <h2 id="7-modules">7. Modules</h2>
 <p>A file belongs to the package of its directory, whose name is a lowercase identifier (a folder of data files, such as <code>src/EN/</code>, may be named anything); <code>import x.y</code> and <code>from x.y import z</code> are <code>import x.y</code> and <code>import x.y.{z}</code>. A project has a <code>dovy.toml</code> (as <code>pyproject.toml</code>), and <code>dovy add</code> adds a dependency. Python packages stay usable from Dovy (spec chapter 15): <code>import py "numpy" as np</code>.</p>
 <h2 id="8-numpy-and-pytorch">8. NumPy and PyTorch</h2>
-<p><code>std/tensor</code> has <code>Tensor&lt;T&gt;</code> with NumPy's broadcasting and <code>@</code> for matrix products, and reads and writes <code>.npy</code> files. <code>std/ml</code> has layers, losses and optimizers named after PyTorch's (<code>Linear</code>, <code>Conv2d</code>, <code>MultiHeadAttention</code>, <code>crossEntropy</code>, <code>AdamW</code>), and saves checkpoints as safetensors with PyTorch's parameter names; the mapping is the table of spec 16.6.</p>
+<p><code>src/std/tensor</code> has <code>Tensor&lt;T&gt;</code> with NumPy's broadcasting and <code>@</code> for matrix products, and reads and writes <code>.npy</code> files. <code>src/std/ml</code> has layers, losses and optimizers named after PyTorch's (<code>Linear</code>, <code>Conv2d</code>, <code>MultiHeadAttention</code>, <code>crossEntropy</code>, <code>AdamW</code>), and saves checkpoints as safetensors with PyTorch's parameter names; the mapping is the table of spec 16.6.</p>
 <h2 id="9-where-python-and-dovy-differ">9. Where Python and Dovy differ</h2>
 <p>These forms compile in both languages but give different results. A translation keeps Python's behaviour with <code>compat.py</code> (<code>import compat.py</code>) unless it can show that the operands make the two agree:</p>
 <div class="table"><table>

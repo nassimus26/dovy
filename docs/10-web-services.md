@@ -972,7 +972,7 @@ true
 
 ## An API gateway
 
-The `gateway` package (`packages/gateway`) gives several services one address, with sign-in, limits and failures handled in one place:
+The `gateway` package (`src/packages/gateway`) gives several services one address, with sign-in, limits and failures handled in one place:
 
 ```kotlin dovy preview
 import gateway.{Gateway, Path}
@@ -995,7 +995,7 @@ The gateway speaks HTTP/1.1 to the services, so it does not carry gRPC. A client
 
 ## Links in responses
 
-The `hypermedia` package (`packages/hypermedia`) puts links in a response, so that a client follows them instead of building addresses:
+The `hypermedia` package (`src/packages/hypermedia`) puts links in a response, so that a client follows them instead of building addresses:
 
 ```kotlin dovy preview
 import hypermedia

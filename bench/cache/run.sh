@@ -3,7 +3,7 @@
 # being compared). One node: Redis on 6390, dovy-cache on 6391, both
 # started with default settings and no persistence. Cluster: three Redis
 # masters (no replicas) on 7311-7313, three dovy-cache nodes with three
-# replicas per group on 7301-7303 (see cache/docs/clusters.md).
+# replicas per group on 7301-7303 (see products/cache/docs/clusters.md).
 # Results go to res-PORT-PPIPE-RUN.csv and cl-PORT-PPIPE-RUN.csv; chart.py
 # turns them into the summary and the chart.
 set -e

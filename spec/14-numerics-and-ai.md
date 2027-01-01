@@ -98,7 +98,7 @@ An index list in brackets is passed to `Index.get` as a tuple. Each element may 
 | `Random` | `math` | Seeded pseudo-random numbers, the same on every machine |
 | `Tensor<T>` | `tensor` | N-dimensional arrays; 14.7 |
 
-- `BigInt` and `Decimal` are written in Dovy in the `math` package (`std/math/`).
+- `BigInt` and `Decimal` are written in Dovy in the `math` package (`src/std/math/`).
   - `BigInt` has the arithmetic operators (with an `Int` on either side), ordering, `divRem` (rounding toward zero, as on `Int`), `pow`, `gcd`, `abs`, `toInt()` (null when it does not fit) and `BigInt.parse`.
   - `Decimal` is `coefficient × 10^-scale`, kept without trailing zeros so that `1.50 == 1.5`. Sums, differences and products are exact. `/` keeps 34 significant digits, rounded half to even. `Decimal.parse` reads exponents from -6144 to 6144. `divide(other, digits, rounding)`, `round(digits, rounding)` and `format(digits)` choose the precision.
   - Status: done in every build. The number theory of the next point is done too, with Karatsuba multiplication and Knuth division. Not yet: `String.toDecimal` (use `Decimal.parse`), Toom-3, the number-theoretic transform and Newton division.

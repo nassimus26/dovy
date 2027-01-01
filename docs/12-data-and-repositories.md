@@ -26,7 +26,7 @@ let local = sqlite.open("shop.db")?          // with `import sqlite`
 let test = sql.memory()                 // in memory, for tests
 ```
 
-The drivers live in `db-drivers/` (`postgres`, `mysql`, `sqlite`, `mongo`) and are added as dependencies, so a program carries only the ones it uses. A `Database` holds a pool of connections and is safe to use from many fibers.
+The drivers live in `src/packages/drivers/` (`postgres`, `mysql`, `sqlite`, `mongo`) and are added as dependencies, so a program carries only the ones it uses. A `Database` holds a pool of connections and is safe to use from many fibers.
 
 ## Repositories
 
@@ -662,7 +662,7 @@ fun repriced(db: sql.Database, prices: any PriceRepo, clock: TestClock): Result<
 [100]
 ```
 
-On Dovy-DB there is no `<table>_history` to create: the database keeps the row versions itself (`alter table prices set history = on`, which the repository runs on first use), and `history` and `asOf` read them with `for system_time`. The auditor is kept with each commit, so `changedBy` reads the same ([Dovy-DB's history](../db/docs/history.md)).
+On Dovy-DB there is no `<table>_history` to create: the database keeps the row versions itself (`alter table prices set history = on`, which the repository runs on first use), and `history` and `asOf` read them with `for system_time`. The auditor is kept with each commit, so `changedBy` reads the same ([Dovy-DB's history](../products/db/docs/history.md)).
 
 `@CachedRows(ttl = 10min)` keeps the rows read by key in the database's cache (`queries = true` caches every read of the table); a write through the database drops them, and a read inside a transaction never fills the cache. With `store = "rates"` the rows go to the `cache.CacheStore` registered under that name with `cache.useStore`, such as a Dovy-Cache cluster, shared by every process of the service. `sql.routed(primary, replicas)` sends writes to the primary and reads to a replica, except just after a write (`stickiness`, one second by default), and runs `readOnly` transactions on a replica:
 
@@ -935,7 +935,7 @@ The history is the `dovy_migrations` table: name, version, description, kind, ch
 
 ### Dovy-DB's documents and other models
 
-Collections live in Dovy-DB's storage layer, which SQL does not reach, so an embedded Dovy-DB is versioned by the `dovydb_migrate` package (`db/migrate`). It runs the same migrator on the database, so its tables and its other models share one history, one order and one lock. A document step is a `.dovydb` file with one command a line:
+Collections live in Dovy-DB's storage layer, which SQL does not reach, so an embedded Dovy-DB is versioned by the `dovydb_migrate` package (`products/db/migrate`). It runs the same migrator on the database, so its tables and its other models share one history, one order and one lock. A document step is a `.dovydb` file with one command a line:
 
 ```text
 -- migrations/0003_posts.dovydb
@@ -1008,7 +1008,7 @@ Some changes need your code. In a `.dovy` migration, `let m = models(db)?` gives
 
 `embedded.versions()` gives each object's version, that of the last step that changed it. A `.dovydb` step is refused on any other database, a `dovydb://` server included.
 
-In `std/sql`, `db.apply(migrations)` and `db.migrate(dir)` still apply a list of migrations, for one more release. Use the `migrate` package for new code.
+In `src/std/sql`, `db.apply(migrations)` and `db.migrate(dir)` still apply a list of migrations, for one more release. Use the `migrate` package for new code.
 
 ## Dovy-DB
 
@@ -1020,8 +1020,8 @@ A program embeds Dovy-DB by adding its packages as dependencies (here from a che
 
 ```toml
 [dependencies]
-dovydb = { path = "db/core" }
-dovydb_sql = { path = "db/sql" }
+dovydb = { path = "products/db/core" }
+dovydb_sql = { path = "products/db/sql" }
 ```
 
 The program below opens a database, runs SQL with parameters, keeps a query **live** while another session changes the table, and uses the key-value layer directly:
@@ -1120,7 +1120,7 @@ Uses: caches that invalidate themselves, dashboards and user interfaces that upd
 
 ### Its own documentation
 
-[db/docs](../db/docs/README.md) covers getting started, data models, transactions and isolation, the [reactive API](../db/docs/reactive.md), the storage format and why it was chosen, replication, clusters, backups, security and operations.
+[products/db/docs](../products/db/docs/README.md) covers getting started, data models, transactions and isolation, the [reactive API](../products/db/docs/reactive.md), the storage format and why it was chosen, replication, clusters, backups, security and operations.
 
 ## Pitfalls
 

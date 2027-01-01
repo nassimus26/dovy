@@ -2,8 +2,8 @@
 
 [[package]]
 name     = "ui"
-source   = "path+../../../ui/core"
+source   = "path+../../../products/ui/core"
 
 [[package]]
 name     = "uiweb"
-source   = "path+../../../ui/shell-web"
+source   = "path+../../../products/ui/shell-web"

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// `List.__prefetch(i)` (28.3), the cache hint `std/tensor`'s matrix
+// `List.__prefetch(i)` (28.3), the cache hint `src/std/tensor`'s matrix
 // products give for the next tile of their result: it reads nothing and
 // cannot fail, whatever the index, so a list, its elements and the
 // program are the same with it or without it.

@@ -1,12 +1,12 @@
 # Dovy-Stream: fewer byte copies on the produce path, 2026-12-20
 
-Machine: x86_64 Linux, 4 cores, shared cloud machine (Intel Xeon @ 2.30GHz); the brokers and Kafka's Java perf tools share the 4 cores. Two release builds of `stream/server` with the same runtime, before and after the change. `bench/stream/run.sh` (Kafka 4.4.0's perf tools, topics of 8 partitions, replication factor 1 on one node and 3 on three), three runs each; raw output in `bench/stream/raw/dovy-{1,3}-copies-{before,after}-*.txt`, summary in `2026-12-20-stream-copies-linux-x64.json`.
+Machine: x86_64 Linux, 4 cores, shared cloud machine (Intel Xeon @ 2.30GHz); the brokers and Kafka's Java perf tools share the 4 cores. Two release builds of `products/broker/server` with the same runtime, before and after the change. `bench/stream/run.sh` (Kafka 4.4.0's perf tools, topics of 8 partitions, replication factor 1 on one node and 3 on three), three runs each; raw output in `bench/stream/raw/dovy-{1,3}-copies-{before,after}-*.txt`, summary in `2026-12-20-stream-copies-linux-x64.json`.
 
 ## What changed
 
 After the scheduler change of 19 December, `memmove` was the top symbol of a three-node profile (15 to 18% of the brokers' processor time). Its callers are many and small. The ones changed:
 
-- **Records framed in place.** A Raft log record (`std/cluster/consensus`) or a database log record (`db/core/src/wal.dovy`) was encoded into one buffer, then copied behind a group number, then copied again behind its length and checksum: three copies of every entry for the shared Raft log. Now the record is built once, after eight zero bytes. Its CRC-32C is taken over the whole buffer from the seed `0xDFB7EFED`, under which eight zero bytes leave the register as it starts, so the sum is that of the payload alone, and the header is written over the zeros. The file format is unchanged.
+- **Records framed in place.** A Raft log record (`src/std/cluster/consensus`) or a database log record (`products/db/core/src/wal.dovy`) was encoded into one buffer, then copied behind a group number, then copied again behind its length and checksum: three copies of every entry for the shared Raft log. Now the record is built once, after eight zero bytes. Its CRC-32C is taken over the whole buffer from the seed `0xDFB7EFED`, under which eight zero bytes leave the register as it starts, so the sum is that of the payload alone, and the header is written over the zeros. The file format is unchanged.
 - **Reading at an offset.** The cluster's `FrameReader` and the broker's Kafka `Conn` joined each read to what was waiting and cut each frame off the front, copying everything left each time. That is quadratic in a large produce request read 64 KiB at a time. Both now keep one `ByteBuffer`, read from an offset, and compact it only once half of it is consumed.
 - Buffers sized ahead in `encodeEntries`, `encodeCommit` and `encodeFrame`, where they grew by reallocation.
 

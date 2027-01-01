@@ -1,6 +1,6 @@
 # Dovy-DB's cost per statement: before and after, 2026-12-25
 
-A session of Dovy-DB's SQL server asks the engine's fiber for what a statement needs, and each question is a round trip between two fibers. On the cache suite, a statement made about 12 of them: 10 were reads, many of the catalog. The engine's fiber was busy about 88% of the time, in one instrumented run. Now a `select` by key makes one round trip ([the design](../../db/docs/statement-cost.md)).
+A session of Dovy-DB's SQL server asks the engine's fiber for what a statement needs, and each question is a round trip between two fibers. On the cache suite, a statement made about 12 of them: 10 were reads, many of the catalog. The engine's fiber was busy about 88% of the time, in one instrumented run. Now a `select` by key makes one round trip ([the design](../../products/db/docs/statement-cost.md)).
 
 Machine: Apple M5 Pro, Linux arm64 containers in one Docker virtual machine, 4 CPUs for the server and 4 others for the client. Both builds in release mode with the same compiler, run in turn with `bench/jobs/run.sh dovydb`: 5 rounds of 5 s for each suite, and the order swapped at each round. Both use the same client program. Other work ran on the Mac all along (load 6 to 14). So compare the two columns here with each other, not with the pages of other days.
 

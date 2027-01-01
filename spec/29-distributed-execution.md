@@ -56,7 +56,7 @@ identity = "certs/node.pem"                  # mutual TLS is required outside `d
 
 **Transport.** Nodes on one host talk through shared memory, other nodes through QUIC or TCP with TLS 1.3 and mutual authentication by certificate. Messages to one node share one connection, with separate streams so that a large transfer does not delay small messages.
 
-**Status (2026-12-10).** The first part of the cluster runtime is in `std/cluster`.
+**Status (2026-12-10).** The first part of the cluster runtime is in `src/std/cluster`.
 
 Done:
 
@@ -268,7 +268,7 @@ for order in incoming { orders.send(order) }
 - **Delivery and acknowledgement.** An item received was sent once. An item in flight when a node is lost may be lost with it. `cluster.channel(name, delivery = Acknowledged)` keeps each item at the owner until the consumer's `ack(item)`, which redelivers it to another consumer if the first one's node is lost before acknowledging: at least once, so the consumer must be idempotent or deduplicate by an item key. Work that must survive the loss of the owner itself uses the durable queues of the `events` module.
 - `select` works over channels with remote ends, local ends and timers in one statement.
 
-**Status (2026-12-11).** In `std/cluster/channel.dovy`: `cluster.channel<T>(on, name, capacity)` makes a channel whose buffer is on `on`, and `cluster.openChannel<T>(on, name)` gives an end of it on any node; both are a `ClusterChannel<T>` with `send`, `sendResult`, `trySend`, `receive`, `receiveResult`, `for` loops, `close` and `closedBy` (`Open`, `Normal`, `NodeLost`). A sending end asks the owner for credit, a batch of reserved slots, before it sends, and parks while none is free; a receiving end on another node polls the owner, which holds each poll briefly. A lost owner closes the channel for every end as `NodeLost` (`run/cluster_channels.dovy`). Not yet: one `Channel<T>` type for local and remote ends, sending a channel inside a message, the `unchecked-remote-close` check, `closeWhen`, `ends`, credit given back when a sending node is lost, and `Acknowledged` delivery. `select` takes ends of channels across machines with local channels and `after`: an end selected on fetches its next item ahead into a local buffer of one, through which all its receives then go, so items keep their order.
+**Status (2026-12-11).** In `src/std/cluster/channel.dovy`: `cluster.channel<T>(on, name, capacity)` makes a channel whose buffer is on `on`, and `cluster.openChannel<T>(on, name)` gives an end of it on any node; both are a `ClusterChannel<T>` with `send`, `sendResult`, `trySend`, `receive`, `receiveResult`, `for` loops, `close` and `closedBy` (`Open`, `Normal`, `NodeLost`). A sending end asks the owner for credit, a batch of reserved slots, before it sends, and parks while none is free; a receiving end on another node polls the owner, which holds each poll briefly. A lost owner closes the channel for every end as `NodeLost` (`run/cluster_channels.dovy`). Not yet: one `Channel<T>` type for local and remote ends, sending a channel inside a message, the `unchecked-remote-close` check, `closeWhen`, `ends`, credit given back when a sending node is lost, and `Acknowledged` delivery. `select` takes ends of channels across machines with local channels and `after`: an end selected on fetches its next item ahead into a local buffer of one, through which all its receives then go, so items keep their order.
 
 ## 29.8 Code identity and rolling upgrades
 

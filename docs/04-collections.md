@@ -22,8 +22,8 @@ Every collection is in one of three places. The names are the same in all of the
 | Place | What is there | How to use it |
 |---|---|---|
 | The prelude | `List`, `Map`, `Set`, `Array`, and the collection traits of section 3 | Nothing to import |
-| The `collections` package (`std/collections/`) | Every other plain collection: `Deque`, `LinkedList`, `Pool`, `PriorityQueue`, `SortedMap`, `SortedSet`, `BitSet`, `EnumMap`, `EnumSet`, `IdentityMap`, `IdentitySet`, `WeakMap`, `BiMap`, `MultiMap`, `MultiSet`, `Table`, `RangeMap`, `RangeSet`, `RecencyMap`, `Cache`, `Trie`, `SmallList`, the persistent collections and the sketches | `import collections.{Deque, SortedMap}` |
-| The `sync` package (`std/sync/`) | The thread-safe collections: `ConcurrentMap`, `ConcurrentSet`, `ConcurrentSortedMap`, `ConcurrentSortedSet`, `CopyOnWriteList`, `CopyOnWriteSet`, `ConcurrentQueue`, `SpscQueue`, `ConcurrentDeque`, `WorkStealingDeque`, `ConcurrentPriorityQueue`, and the atomics | `import sync.{ConcurrentMap}` |
+| The `collections` package (`src/std/collections/`) | Every other plain collection: `Deque`, `LinkedList`, `Pool`, `PriorityQueue`, `SortedMap`, `SortedSet`, `BitSet`, `EnumMap`, `EnumSet`, `IdentityMap`, `IdentitySet`, `WeakMap`, `BiMap`, `MultiMap`, `MultiSet`, `Table`, `RangeMap`, `RangeSet`, `RecencyMap`, `Cache`, `Trie`, `SmallList`, the persistent collections and the sketches | `import collections.{Deque, SortedMap}` |
+| The `sync` package (`src/std/sync/`) | The thread-safe collections: `ConcurrentMap`, `ConcurrentSet`, `ConcurrentSortedMap`, `ConcurrentSortedSet`, `CopyOnWriteList`, `CopyOnWriteSet`, `ConcurrentQueue`, `SpscQueue`, `ConcurrentDeque`, `WorkStealingDeque`, `ConcurrentPriorityQueue`, and the atomics | `import sync.{ConcurrentMap}` |
 
 ```kotlin dovy
 import collections.{Deque, SortedMap}
@@ -34,7 +34,7 @@ var prices = SortedMap<String, Int>()
 let sessions = ConcurrentMap<String, Int>()   // thread-safe: shared, changed through `let`
 ```
 
-In the source, each thread-safe collection has its own file (`std/sync/concurrent_map.dovy`, `std/sync/spsc_queue.dovy`, ...), and the plain ones are grouped by family (`std/collections/sorted.dovy` holds `SortedMap`, `SortedSet`, `SortedMultiMap` and `SortedMultiSet`). Only the package name appears in an `import`, so the files can move without changing a program.
+In the source, each thread-safe collection has its own file (`src/std/sync/concurrent_map.dovy`, `src/std/sync/spsc_queue.dovy`, ...), and the plain ones are grouped by family (`src/std/collections/sorted.dovy` holds `SortedMap`, `SortedSet`, `SortedMultiMap` and `SortedMultiSet`). Only the package name appears in an `import`, so the files can move without changing a program.
 
 ## 3. The trait tree
 
@@ -254,7 +254,7 @@ The collections were reorganized in December 2026 around the trait tree above. W
 - **`MultiSet` and `SortedMultiSet` count repeats as elements.** `count` is now the total (it was `size`), `for x in bag` gives each element as many times as it is there, and counting one element is `countOf(x)` (it was `count(x)`). Loops over `(element, count)` pairs use `bag.entries`.
 - **No collection type was renamed or moved between packages.** `List`, `Map` and `Set` are still in the prelude, the others still come from `collections` and `sync`, and every `import` keeps working.
 - **The traits are new.** Before, a function that wanted "any list" had to take a `List<T>`. It still can, but it can now take `Indexed<T>` (or `Iterable<T>`) and accept every list-like collection, plain or thread-safe. Change parameters to the weakest trait as you touch the code; nothing forces it.
-- **`std/sync/collections.dovy` was split** into one file per thread-safe collection. Programs import `sync.{...}` and are not affected; only links into the source change.
+- **`src/std/sync/collections.dovy` was split** into one file per thread-safe collection. Programs import `sync.{...}` and are not affected; only links into the source change.
 - **The documents annotation `@Collection` is now `@Document`**, since `Collection` is the trait. Rename it on document types used with Dovy-DB or the MongoDB driver.
 - **Operations a type could not really do are gone, not hidden.** A call that compiled through an `any` and could only fail is now a compile error that names the trait the type lacks.
 

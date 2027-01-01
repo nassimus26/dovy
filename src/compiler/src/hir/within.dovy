@@ -1,0 +1,409 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The conditions inside a type (chapter 32.2): that of `List<Port>` is on
+// its element, that of `Port?` on what it holds, and those of
+// `(Port) -> Low` on what a function takes and gives. A type is the same
+// type with and without them, so they are kept beside it, in the order of
+// its parts. It follows src/compiler-rs/dovy_hir/src/within.rs.
+
+import syntax.{Tree, Kind}
+import types.{Type, TypeKind, TraitRef, ERROR, marksText, paramType}
+
+// The condition of a type, among `Program.conds` or -1, and those of its
+// parts: one for each, or none where no part has one. `open`: nothing is
+// asked or known here yet, as of a type parameter that the arguments of a
+// call decide.
+pub value Within(pub own: Int = -1, pub parts: List<Within> = [], pub open: Bool = false) {
+    pub get isNone: Bool = own < 0 and parts.count == 0 and not open
+
+    pub fun withoutOwn(): Within = Within(-1, parts, open)
+
+    // The same with the condition `c`, or -1.
+    pub fun owning(c: Int): Within = Within(c, parts, open)
+
+    pub fun part(i: Int): Within {
+        if open {
+            return self
+        }
+        return if i < parts.count then parts[i] else Within()
+    }
+
+    // One of its conditions, the first written, or -1.
+    pub fun anyCond(): Int {
+        if own >= 0 {
+            return own
+        }
+        for p in parts {
+            let c = p.anyCond()
+            if c >= 0 {
+                return c
+            }
+        }
+        return -1
+    }
+
+    pub fun hasOpen(): Bool = open or parts.any { p -> p.hasOpen() }
+
+    // The same, where nothing is known of what is open.
+    pub fun closed(): Within {
+        if open {
+            return Within()
+        }
+        return if self.hasOpen() then within(own, parts.map { p -> p.closed() }) else self
+    }
+
+    // What both say.
+    pub fun common(o: Within): Within {
+        if open {
+            return o
+        }
+        if o.open {
+            return self
+        }
+        var all: List<Within> = []
+        for (i, p) in parts.indexed() {
+            if i < o.parts.count {
+                all.add(p.common(o.parts[i]))
+            }
+        }
+        return within(if own == o.own then own else -1, all)
+    }
+}
+
+pub fun within(own: Int, parts: List<Within>): Within =
+    if parts.all({ p -> p.isNone }) then Within(own) else Within(own, parts)
+
+pub const OPEN_WITHIN: Within = Within(-1, [], true)
+
+// What the type parameter `param` stands for.
+pub value WithinBind(pub param: Int, pub what: Within)
+
+// The same, found where the parameter is `whole` a type or inside one.
+pub value WithinFound(pub param: Int, pub what: Within, pub whole: Bool)
+
+pub fun boundOf(bound: List<WithinBind>, param: Int): Within {
+    for b in bound {
+        if b.param == param {
+            return b.what
+        }
+    }
+    return Within()
+}
+
+// How a part of a type is used through a value of it: only read, as an
+// element of a list; only given, as the parameter of a function; or both,
+// through an object that others hold too.
+const USE_READ: Int = 0
+pub const USE_GIVEN: Int = 1
+
+// The place, among the parameters of an extension, of what it is called on.
+pub const RECEIVER_AT: Int = 4095
+const USE_BOTH: Int = 2
+
+// What the parameter `place` of a function asks.
+internal value AskedParam(internal place: Int, internal what: Within)
+
+// An alias met in a written type: where, and which.
+internal value NotedAlias(internal node: Int, internal id: Int)
+
+extend Program {
+    // The parts of a type, in the order `Within.parts` has them.
+    pub fun partsOf(ty: Type): List<Type> {
+        let inner = types.inner(ty)
+        if inner != null {
+            return [inner]
+        }
+        if ty.kind == TypeKind.Fn {
+            var out = types.paramsOf(ty)
+            out.add(types.resultOf(ty) ?? ERROR)
+            return out
+        }
+        let of = types.dynOf(ty)
+        return if of != null then of.args else types.argsOf(ty)
+    }
+
+    pub fun useOf(ty: Type, i: Int): Int {
+        if ty.kind == TypeKind.Fn {
+            return if i < types.paramsOf(ty).count then USE_GIVEN else USE_READ
+        }
+        if ty.kind == TypeKind.Dyn {
+            return USE_BOTH
+        }
+        let a = types.adtOf(ty)
+        if a >= 0 and adts[a].kind == AdtKind.Class {
+            // The result of a task is written once, by its own fiber.
+            return if a == task then USE_READ else USE_BOTH
+        }
+        return USE_READ
+    }
+
+    // `w`, the conditions of `ty` as it is declared, with those of what
+    // each type parameter stands for.
+    pub fun withBound(ty: Type, w: Within, bound: List<WithinBind>): Within {
+        if w.open {
+            return w
+        }
+        if ty.kind == TypeKind.Param {
+            let b = boundOf(bound, ty.id)
+            return if w.own >= 0 then b.owning(w.own) else b
+        }
+        var parts: List<Within> = []
+        for (i, t) in self.partsOf(ty).indexed() {
+            parts.add(self.withBound(t, w.part(i), bound))
+        }
+        return within(w.own, parts)
+    }
+
+    // Each type parameter of `ty`, with the conditions `got` has where it
+    // is.
+    pub fun bindWithin(ty: Type, got: Within, to: inout List<WithinFound>, whole: Bool) {
+        if ty.kind == TypeKind.Param {
+            to.add(WithinFound(ty.id, got, whole))
+            return
+        }
+        for (i, t) in self.partsOf(ty).indexed() {
+            self.bindWithin(t, got.part(i), &to, false)
+        }
+    }
+
+    // Whether what meets `a` meets `b`, by what both say.
+    pub fun impliedCond(a: Int, b: Int): Bool {
+        let x = conds[a]
+        let y = conds[b]
+        let has = { c: Clause -> x.opaque.any { o -> o.text == c.text and o.calls[0].func == c.calls[0].func } }
+        let says = { c: Clause -> x.sums.any { o -> o.text == c.text } }
+        return a == b or (x.subject == y.subject and x.set.within(y.set) and y.sums.all(says) and y.opaque.all(has))
+    }
+
+    // Whether what has the conditions `got` can be used where those of
+    // `want` are asked, both on the type `ty`. The condition of the type
+    // itself is left out: it can be checked.
+    pub fun fitsWithin(ty: Type, got: Within, want: Within): Bool {
+        if got.open or want.open or (got.parts.count == 0 and want.parts.count == 0) {
+            return true
+        }
+        for (i, t) in self.partsOf(ty).indexed() {
+            let g = got.part(i)
+            let w = want.part(i)
+            let use = self.useOf(ty, i)
+            if use != USE_GIVEN and not self.fitsWhole(t, g, w) {
+                return false
+            }
+            if use != USE_READ and not self.fitsWhole(t, w, g) {
+                return false
+            }
+        }
+        return true
+    }
+
+    // The same, with the condition of the type itself.
+    pub fun fitsWhole(ty: Type, got: Within, want: Within): Bool {
+        let own = got.open or want.open or want.own < 0 or (got.own >= 0 and self.impliedCond(got.own, want.own))
+        return own and self.fitsWithin(ty, got, want)
+    }
+
+    // Whether a type parameter has only bounds that read a value: another
+    // one could make a value through it, which nothing would check, so
+    // nothing is known of what it gives.
+    pub fun onlyRead(param: Int): Bool =
+        params[param].bounds.all { b -> traits[b.id].name in ["Eq", "Hash", "Show", "Ord", "Compare"] }
+
+    // Whether `f` only takes what is of the type `p`, `encode<Port>(x)`:
+    // what its body makes of it reaches nobody.
+    pub fun onlyTaken(f: FuncDef, p: Int): Bool =
+        f.params.any({ q -> namesParam(q.ty, p) }) and not namesParam(f.ret, p) and f.params.all { q -> if q.isInout then not namesParam(q.ty, p) else onlyReadIn(q.ty, p) }
+
+    fun onlyReadIn(ty: Type, p: Int): Bool {
+        for (i, t) in self.partsOf(ty).indexed() {
+            if not (if self.useOf(ty, i) == USE_READ then onlyReadIn(t, p) else not namesParam(t, p)) {
+                return false
+            }
+        }
+        return true
+    }
+
+    // Whether the type parameter `p` is in the type `ty`.
+    fun namesParam(ty: Type, p: Int): Bool = ty == paramType(p) or self.partsOf(ty).any { t -> namesParam(t, p) }
+
+    // What the type parameters of the type `ty` stand for, by its
+    // conditions.
+    pub fun bindingsOf(ty: Type, got: Within): List<WithinBind> {
+        var out: List<WithinBind> = []
+        let a = types.adtOf(ty)
+        if a >= 0 {
+            for (i, p) in adts[a].generics.indexed() {
+                out.add(WithinBind(p, if self.onlyRead(p) then got.part(i) else Within()))
+            }
+            return out
+        }
+        let of = types.dynOf(ty) ?? return out
+        for (i, p) in traits[of.id].generics.indexed() {
+            out.add(WithinBind(p, got.part(i)))
+        }
+        return out
+    }
+
+    // What the type arguments of the trait `tr` meet where the type `ty`
+    // implements it: `Port` in `class Ports : Source<Port>`. Nothing where
+    // it has none, or implements the trait more than once.
+    pub fun implementedConds(ty: Type, tr: Int): List<Within> {
+        let a = types.adtOf(ty)
+        if a < 0 {
+            return self.builtinImpl(ty, tr)?.conds ?? []
+        }
+        let of = adts[a].impls.filter { i -> i.traitRef.id == tr }
+        return if of.count == 1 then of[0].conds else []
+    }
+
+    // The conditions of the type arguments of `above`, a trait that `tr`
+    // extends, where those of `tr` are `conds`: `Port` for `Source` in
+    // `trait Ports : Source<Port>`, whatever `conds` are.
+    pub fun condsAbove(tr: Int, conds: List<Within>, above: Int): List<Within> {
+        if tr == above {
+            return conds
+        }
+        var bound: List<WithinBind> = []
+        for (i, p) in traits[tr].generics.indexed() {
+            if i < conds.count {
+                bound.add(WithinBind(p, conds[i]))
+            }
+        }
+        for (k, s) in traits[tr].supers.indexed() {
+            let written = traits[tr].superConds[k]
+            let of = s.args.indexed().map { (i, a) ->
+                self.withBound(a, if i < written.count then written[i] else Within(), bound)
+            }
+            let found = condsAbove(s.id, if of.all({ w -> w.isNone }) then [] else of, above)
+            if not found.isEmpty {
+                return found
+            }
+        }
+        return []
+    }
+
+    // The conditions of what `func` gives, and those of its parts.
+    internal fun retWhole(func: Int): Within = (retParts[func] ?? Within()).owning(retConds[func] ?? -1)
+
+    // The conditions of the parameter `i` of `func`: its own, and those of
+    // its parts.
+    pub fun paramWhole(func: Int, i: Int): Within =
+        (paramParts[func * 4096 + i] ?? Within()).owning(paramConds[func * 4096 + i] ?? -1)
+}
+
+extend Collector {
+    // The type written at `node`: `wholeFound` is its condition and those
+    // of its parts, afterwards (32.2): `List<Port>`, `Port?`,
+    // `(Port) -> Int`.
+    internal fun resolveWhole(file: Int, tree: Tree, node: Int, selfAdt: Int): Type {
+        let outer = notedAliases
+        notedAliases = []
+        let t = self.resolveType(file, tree, node, selfAdt)
+        let found = notedAliases ?? []
+        notedAliases = outer
+        wholeFound = Within()
+        if t.kind == TypeKind.Error or not found.any({ n -> aliases[n.id].asks() }) {
+            return t
+        }
+        let whole = self.writtenWithin(file, tree, node, found)
+        wholeFound = whole
+        program.parts = program.parts or whole.parts.count > 0
+        return t
+    }
+
+    // The trait written at `node`: `wholeFound` has the conditions of its
+    // type arguments as its parts, afterwards: `Source<Port>`.
+    internal fun traitWhole(file: Int, tree: Tree, node: Int, selfAdt: Int): TraitRef? {
+        let outer = notedAliases
+        notedAliases = []
+        let tr = self.traitRef(file, tree, node, selfAdt)
+        let found = notedAliases ?? []
+        notedAliases = outer
+        wholeFound = Within()
+        if tr == null or not found.any({ n -> aliases[n.id].asks() }) {
+            return tr
+        }
+        let whole = self.writtenWithin(file, tree, node, found)
+        wholeFound = whole
+        program.parts = program.parts or whole.parts.count > 0
+        return tr
+    }
+
+    // The conditions of the type written at `node`, whose aliases are
+    // `found`.
+    fun writtenWithin(file: Int, tree: Tree, node: Int, found: List<NotedAlias>): Within {
+        let kind = tree.kinds[node]
+        if kind == Kind.PATH_TYPE {
+            let args = self.withinEach(file, tree, typeArgs(tree, node).nodes, found)
+            for n in found {
+                if n.node != node {
+                    continue
+                }
+                let a = aliases[n.id]
+                var bound: List<WithinBind> = []
+                for (i, p) in a.generics.indexed() {
+                    bound.add(WithinBind(p, args.part(i)))
+                }
+                return program.withBound(a.ty ?? ERROR, Within(a.cond, a.parts), bound)
+            }
+            return args
+        }
+        var inside: List<Int> = []
+        for n in tree.nodes(node) {
+            if isTypeNode(tree.kinds[n]) {
+                inside.add(n)
+            }
+        }
+        // `((Int) -> Int)?`: parentheses around one type group it.
+        if kind == Kind.TUPLE_TYPE and inside.count == 1 and tree.token(node, Kind.COMMA) < 0 {
+            return self.writtenWithin(file, tree, inside[0], found)
+        }
+        if kind == Kind.NULLABLE_TYPE or kind == Kind.TUPLE_TYPE or kind == Kind.FUN_TYPE {
+            return self.withinEach(file, tree, inside, found)
+        }
+        // `any Source<Port>` gives ports, as what implements it does.
+        if kind == Kind.ANY_TYPE and inside.count == 1 {
+            return self.writtenWithin(file, tree, inside[0], found)
+        }
+        for n in found {
+            if tree.starts[n.node] >= tree.starts[node] and tree.ends[n.node] <= tree.ends[node] and aliases[n.id].asks() {
+                self.problem(file, tree, n.node, "`${aliases[n.id].name}` has a condition, which is not checked here yet", UNCHECKED)
+                break
+            }
+        }
+        return Within()
+    }
+
+    fun withinEach(file: Int, tree: Tree, nodes: List<Int>, found: List<NotedAlias>): Within {
+        var parts: List<Within> = []
+        for n in nodes {
+            parts.add(self.writtenWithin(file, tree, n, found))
+        }
+        return within(-1, parts)
+    }
+
+    // `ty` as it is shown, with the names of its conditions.
+    internal fun shownWithin(ty: Type, w: Within): String {
+        if w.own >= 0 {
+            return program.conds[w.own].name
+        }
+        let whole = program.types.show(ty, program.names())
+        if w.parts.count == 0 {
+            return whole
+        }
+        var parts: List<String> = []
+        for (i, t) in program.partsOf(ty).indexed() {
+            parts.add(self.shownWithin(t, w.part(i)))
+        }
+        if ty.kind == TypeKind.Nullable {
+            let of = program.types.inner(ty) ?? ERROR
+            return if of.kind == TypeKind.Fn then "(${parts[0]})?" else "${parts[0]}?"
+        }
+        if ty.kind == TypeKind.Fn {
+            let marks = marksText(program.types.marksOf(ty))
+            return "$marks(${parts.take(parts.count - 1).join(", ")}) -> ${parts[parts.count - 1]}"
+        }
+        // `(Port, Int)` is a tuple.
+        return if whole.contains("<") and not whole.startsWith("(") then "${whole.split("<")[0]}<${parts.join(", ")}>" else "(${parts.join(", ")})"
+    }
+}

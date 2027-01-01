@@ -10,9 +10,9 @@ The images are OCI images: Docker, Podman, containerd, Kubernetes and every othe
 |---|---|---|---|
 | `dovy` | The `dovy` command on Debian, with the C toolchain it links with and clang for release builds; `dovy` is the entry point and `/work` the working directory | | `latest`, each version (`0.5.6`) |
 | `dovy:alpine` | The same on Alpine, with a static `dovy` built on musl; the programs it builds are static | | `alpine`, `0.5.6-alpine` |
-| `dovy-db` | [Dovy-DB](../db/docs/README.md), for PostgreSQL clients, alone or as a cluster | 5432, cluster 7700 | `latest`, each version |
-| `dovy-cache` | [Dovy-Cache](../cache/docs/README.md), for Redis clients | 6379, metrics 9121 | `latest`, each version |
-| `dovy-broker` | [Dovy-Broker](../stream/docs/README.md), for Kafka clients | 9092, metrics 9308 | `latest`, each version |
+| `dovy-db` | [Dovy-DB](../products/db/docs/README.md), for PostgreSQL clients, alone or as a cluster | 5432, cluster 7700 | `latest`, each version |
+| `dovy-cache` | [Dovy-Cache](../products/cache/docs/README.md), for Redis clients | 6379, metrics 9121 | `latest`, each version |
+| `dovy-broker` | [Dovy-Broker](../products/broker/docs/README.md), for Kafka clients | 9092, metrics 9308 | `latest`, each version |
 
 The three servers are static programs on an empty image with only CA certificates (for TLS to other services, such as S3). Each runs as an unprivileged user (65532), keeps its data in the volume `/data`, and takes its usual options after the image name, which replace the defaults.
 
@@ -83,7 +83,7 @@ docker run -d --name db4 --network dovy -v db4:/data -e DOVY_DB_PASSWORD=secret 
   --listen 0.0.0.0:5432 --data /data --node-id 4 --cluster db4:7700 --seeds db1:7700,db2:7700 --join
 ```
 
-Every node answers SQL. [Clusters](../db/docs/clusters.md) explains ranges, rebalancing and failover.
+Every node answers SQL. [Clusters](../products/db/docs/clusters.md) explains ranges, rebalancing and failover.
 
 ## Dovy-Cache
 
@@ -92,7 +92,7 @@ docker run -d -p 6379:6379 ghcr.io/nassimus26/dovy-cache --bind 0.0.0.0 --port 6
 redis-cli -a secret PING
 ```
 
-The default command is `--bind 0.0.0.0 --port 6379 --metrics-port 9121`, with no password: give `--requirepass` (or ACL users) on any network others reach. Options follow Redis's names: `--maxmemory 512mb --maxmemory-policy allkeys-lru`, TLS with `--tls-port`, `--tls-cert-file` and `--tls-key-file`. A cluster gives each node `--node-id`, `--cluster HOST:PORT`, `--seeds` and `--nodes`, with `--dir /data` to keep its logs across restarts ([Operations](../cache/docs/operations.md), [Clusters](../cache/docs/clusters.md)).
+The default command is `--bind 0.0.0.0 --port 6379 --metrics-port 9121`, with no password: give `--requirepass` (or ACL users) on any network others reach. Options follow Redis's names: `--maxmemory 512mb --maxmemory-policy allkeys-lru`, TLS with `--tls-port`, `--tls-cert-file` and `--tls-key-file`. A cluster gives each node `--node-id`, `--cluster HOST:PORT`, `--seeds` and `--nodes`, with `--dir /data` to keep its logs across restarts ([Operations](../products/cache/docs/operations.md), [Clusters](../products/cache/docs/clusters.md)).
 
 ## Dovy-Broker
 
@@ -102,7 +102,7 @@ docker run -d -p 9092:9092 -v stream:/data ghcr.io/nassimus26/dovy-broker
 
 Before 0.6 this image was named `dovy-stream`. That name still gives the same image.
 
-The default command is `--listen 0.0.0.0:9092 --advertise localhost --data /data --metrics 0.0.0.0:9308`. Kafka clients connect to the address the broker advertises, so publish the same port on the host (`-p 9092:9092`), and on any other network set `--advertise` to the host name clients use. SASL (`--sasl`, `--scram-user NAME:FILE`), TLS (`--tls-cert`, `--tls-key`), tiered storage (`--tier-s3 s3://bucket/prefix`) and clusters (`--node-id`, `--cluster`, `--seeds`, `--nodes`) are in [Operations](../stream/docs/operations.md) and [Clusters](../stream/docs/clusters.md).
+The default command is `--listen 0.0.0.0:9092 --advertise localhost --data /data --metrics 0.0.0.0:9308`. Kafka clients connect to the address the broker advertises, so publish the same port on the host (`-p 9092:9092`), and on any other network set `--advertise` to the host name clients use. SASL (`--sasl`, `--scram-user NAME:FILE`), TLS (`--tls-cert`, `--tls-key`), tiered storage (`--tier-s3 s3://bucket/prefix`) and clusters (`--node-id`, `--cluster`, `--seeds`, `--nodes`) are in [Operations](../products/broker/docs/operations.md) and [Clusters](../products/broker/docs/clusters.md).
 
 ## Without containers
 
