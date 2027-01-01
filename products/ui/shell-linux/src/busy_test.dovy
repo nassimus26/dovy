@@ -297,3 +297,40 @@ test "on X11, a list follows the wheel while a handler is busy" {
     d.close()
     app.close()
 }
+
+@Serial
+test "on Wayland, a list follows the wheel while a handler is busy" {
+    let work = Scrolled()
+    let app = openWindow("busy wheel wayland", 300, 300, backend = Backend.Wayland) { Posts(work) }.ok()
+    if app == null {
+        print("no Wayland compositor: test skipped")
+        return Ok(())
+    }
+    onCpu(app)
+    let g = openGpuFrames(true)
+    let v = virtualPointer()
+    if g == null or v == null {
+        print("no GPU renderer, or no virtual pointers here: test skipped")
+        app.close()
+        return Ok(())
+    }
+    app.gpu = g
+    app.present(true)
+    app.runFor(300ms)
+    let (x, y) = placeOf("busy wheel wayland") ?? fail("sway does not show the window")
+    let way = app.wl ?? fail("not on Wayland")
+    work.turn = { v.wheelDown() }
+    v.moveTo(x + 150, y + 200)
+    assert(until(app) { way.pointer != null and way.pointerX == 150 })
+    scrollsOn(app, work) {
+        // The pointer stays over the list: the press is the window's own.
+        let b = Screen(app.window).find(byText("Work")).first()?.bounds ?? fail("no button")
+        let p = way.pointer?.address ?? 0
+        POINTERS.add(p, Pointed(2, x = b.x + b.w / 2, y = b.y + b.h / 2))
+        POINTERS.add(p, Pointed(3, button = 0x110, down = true))
+        POINTERS.add(p, Pointed(3, button = 0x110))
+        POINTERS.add(p, Pointed(2, x = 150, y = 200))
+    }
+    v.close()
+    app.close()
+}

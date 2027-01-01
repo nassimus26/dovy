@@ -272,6 +272,14 @@ class VirtualPointer {
         self.flush()
     }
 
+    // One step of the wheel down.
+    fun wheelDown() {
+        unsafe {
+            wl_proxy_marshal_flags(pointer, 3, null, 1, 0, time, u32(0), i32(2560))
+        }
+        self.flush()
+    }
+
     fun button(down: Bool) {
         unsafe {
             wl_proxy_marshal_flags(pointer, 2, null, 1, 0, time, u32(0x110), u32(if down then 1 else 0))

@@ -1,10 +1,10 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Scrolls read on X11 while the program is busy (30.3), on the window's own
-// thread, since Xlib's connection is one thread's at a time: a second fiber
-// there takes the wheel's events out of its queue when a handler yields
-// after its time slice.
+// Scrolls read while the program is busy (30.3), on the window's own thread,
+// since its connection is one thread's at a time: a second fiber there takes
+// the wheel's events out of the queue when a handler yields after its time
+// slice.
 
 import ui.{Stage, readWhileBusy}
 
@@ -12,14 +12,7 @@ import ui.{Stage, readWhileBusy}
 const PRESSES: Int = 0b1111
 
 internal fun readOn(st: Stage, thread: Int, display: Int, xid: u64) {
-    // The connection, from its address.
-    let d = unsafe {
-        let slot = calloc(1, 8) ?? fail("out of memory")
-        slot.cast<Int>().write(display)
-        let p = slot.cast<Ptr<Unit>?>().read()
-        free(slot)
-        p
-    }
+    let d = unsafe { addressed(display)?.cast<Unit>() }
     let ev = unsafe { calloc(1, 192) } ?? fail("out of memory")
     readWhileBusy(st, thread) {
         for _ in 0..<256 {
@@ -40,4 +33,40 @@ internal fun readOn(st: Stage, thread: Int, display: Int, xid: u64) {
         }
     }
     unsafe { free(ev) }
+}
+
+// What is at `address`.
+fun addressed(address: Int): Ptr<u8>? = unsafe {
+    let slot = calloc(1, 8) ?? fail("out of memory")
+    slot.cast<Int>().write(address)
+    let p = slot.cast<Ptr<u8>?>().read()
+    free(slot)
+    p
+}
+
+// On Wayland: the events of `pointer` wait in `queue`, apart from the others,
+// and are only noted as they are dispatched (`POINTERS`).
+internal fun readWayland(st: Stage, thread: Int, display: Int, queue: Int, pointer: Int) {
+    let d = addressed(display)
+    let q = addressed(queue)
+    let fds = unsafe { calloc(1, 8) } ?? fail("out of memory")
+    readWhileBusy(st, thread) {
+        unsafe {
+            if Int(wl_display_prepare_read_queue(d, q)) == 0 {
+                fds.cast<i32>().write(wl_display_get_fd(d))
+                fds.offset(4).cast<i16>().write(1)
+                fds.offset(6).cast<i16>().write(0)
+                if Int(poll(fds, 1, 0)) > 0 {
+                    wl_display_read_events(d)
+                } else {
+                    wl_display_cancel_read(d)
+                }
+            }
+            wl_display_dispatch_queue_pending(d, q)
+        }
+        for (x, y, dy) in POINTERS.scrolls(pointer) {
+            st.push(x, y, dy)
+        }
+    }
+    unsafe { free(fds) }
 }

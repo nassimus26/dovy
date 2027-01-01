@@ -184,6 +184,14 @@ pub class AppWindow(internal var ui: Window) {
         unsafe {
             if way != null {
                 wl_display_flush(way.display)
+                // Events of the pointer read with others are not on the
+                // socket.
+                if way.pointer != null {
+                    if Int(wl_display_prepare_read_queue(way.display, way.pointerQueue)) != 0 {
+                        return
+                    }
+                    wl_display_cancel_read(way.display)
+                }
                 fds.add(Int(wl_display_get_fd(way.display)))
                 // A drop or a paste in a pipe: look again soon.
                 if way.reading != null or not way.writing.isEmpty {

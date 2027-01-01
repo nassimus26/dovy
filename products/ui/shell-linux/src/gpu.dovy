@@ -23,7 +23,7 @@
 
 @When(feature = "uivulkan")
 import uivulkan.{Gpu, Target, Renderer, Swapchain, BusyScreen, drawWhileBusy, shows}
-import ui.{Window, Image, BusyFrames, pixelSide}
+import ui.{Window, Image, BusyFrames, pixelSide, Stage}
 import fs
 @When(feature = "uivulkan")
 import ui.{Op, displayList}
@@ -129,20 +129,13 @@ internal class GpuFrames(internal gpu: Gpu, internal renderer: Renderer) {
     }
 
     // The program's code is about to run, and may be long.
-    internal fun lend(scale: f32, every: Duration, display: Int, xid: u64) {
+    internal fun lend(scale: f32, every: Duration, read: ((TaskScope, Stage, Int) -> Unit)?) {
         if not busy.keeps {
             return
         }
         screen.shows(chain)
         let on = screen
-        // Wayland's input is handled inside a call of its library, which
-        // nothing interrupts.
-        busy.lend(
-            scale,
-            every,
-            { tasks, stage -> tasks.spawn { drawWhileBusy(stage, on) } },
-            if display == 0 then null else { tasks, stage, thread -> tasks.spawn { readOn(stage, thread, display, xid) } },
-        )
+        busy.lend(scale, every, { tasks, stage -> tasks.spawn { drawWhileBusy(stage, on) } }, read)
     }
 
     // The window draws again; true when its last frame is not the one on
@@ -276,7 +269,7 @@ internal class GpuFrames {
     internal var frames: Int = 0
     internal var presentedDirect: Int = 0
     internal let busy: BusyFrames = BusyFrames()
-    internal fun lend(scale: f32, every: Duration, display: Int, xid: u64) {}
+    internal fun lend(scale: f32, every: Duration, read: ((TaskScope, Stage, Int) -> Unit)?) {}
     internal fun takeBack(window: Window): Bool = false
     internal get submissions: Int = 0
     internal get waits: Int = 0
@@ -301,10 +294,25 @@ extend AppWindow {
     // goes on from there.
     internal fun lent<T>(body: () -> T): T {
         self.takeBack()
-        gpu?.lend(scale, pacer.interval, if wl == null then display?.address ?? 0 else 0, xid)
+        gpu?.lend(scale, pacer.interval, self.reader())
         let r = body()
         self.takeBack()
         return r
+    }
+
+    // What starts the fiber that reads the window's scrolls while the program
+    // is busy; null while it has no pointer.
+    fun reader(): ((TaskScope, Stage, Int) -> Unit)? {
+        let way = wl
+        if way == null {
+            let d = display?.address ?? return null
+            let window = xid
+            return { tasks: TaskScope, stage: Stage, thread: Int -> tasks.spawn { readOn(stage, thread, d, window) } }
+        }
+        let p = way.pointer?.address ?? return null
+        let d = way.display?.address ?? return null
+        let q = way.pointerQueue?.address ?? return null
+        return { tasks: TaskScope, stage: Stage, thread: Int -> tasks.spawn { readWayland(stage, thread, d, q, p) } }
     }
 
     // Ends what `lent` began: before the window draws, reads its frame or
