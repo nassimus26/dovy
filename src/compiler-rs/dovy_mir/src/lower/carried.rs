@@ -203,7 +203,7 @@ impl FnLower<'_, '_> {
         }
         let source: &hir::Body = self.body;
         match source.expr(e).kind {
-            ExprKind::Lit(hir::Lit::Int(x)) => Most::number(i128::from(x).abs()).fits(),
+            ExprKind::Lit(hir::Lit::Int(x)) => Most::number(x.abs()).fits(),
             ExprKind::Local(l) if l == row.var => Some(Most::number(FIXED)),
             ExprKind::Local(l) => {
                 if let Some(x) = row.lets.iter().find(|x| x.0 == l) {
