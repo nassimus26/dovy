@@ -2621,7 +2621,8 @@ impl<'m, 'p> FnGen<'m, 'p> {
             // Both read before either is written, as `memmove` would.
             let first = self.ins(format!("load ptr, ptr {src}, align 8"));
             let next = self.ins(format!("getelementptr inbounds i8, ptr {src}, i64 8"));
-            let second = self.ins(format!("load i64, ptr {next}, align 8"));
+            // The length, which is never negative.
+            let second = self.ins(format!("load i64, ptr {next}, align 8, !range !{}", self.m.length_range));
             self.emit(format!("store ptr {first}, ptr {dst}, align 8"));
             let after = self.ins(format!("getelementptr inbounds i8, ptr {dst}, i64 8"));
             self.emit(format!("store i64 {second}, ptr {after}, align 8"));
