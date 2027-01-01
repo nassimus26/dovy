@@ -53,12 +53,9 @@ internal class Item(internal var glyph: Int, internal var code: Int, internal va
     internal get joiner: Bool = (code == 0x200c or code == 0x200d) and not substituted
 }
 
-// A lookup of a stage: which glyphs take it, whether it sees joiners and
+// A lookup of a stage (features applied together): which glyphs take it, whether it sees joiners and
 // stays inside a syllable.
 internal value LookupStep(lookup: Int, mask: Int, seesZwnj: Bool, seesZwj: Bool, inSyllable: Bool)
-
-// What a feature asks of its lookups.
-internal value Asked(tag: String, mask: Int, seesJoiners: Bool, seesZwj: Bool, inSyllable: Bool)
 
 internal class Layout(data: Bytes) {
     let size: Int = data.count
@@ -66,6 +63,8 @@ internal class Layout(data: Bytes) {
     var gpos: Int = 0
     var gdef: Int = 0
     internal var run: List<Item> = []
+    // The stage asked for, in the font's order.
+    var steps: List<LookupStep> = []
     // The lookup being applied.
     var table: Int = 0
     var step: LookupStep = LookupStep(0, 0, false, false, false)
@@ -73,6 +72,18 @@ internal class Layout(data: Bytes) {
     var filter: Int = 0
     var depth: Int = 0
     var ligatures: Int = 0
+    // The rules of a substitution in context: their format, where their set
+    // is and the classes of the glyphs before, of its own and after. Then the
+    // one being read: what each glyph has to be, with the list it is of above
+    // its 16 bits, and the lookups it starts.
+    var format: Int = 0
+    var rules: Int = 0
+    var classes: List<Int> = [0, 0, 0]
+    var before: List<Int> = []
+    var input: List<Int> = []
+    var after: List<Int> = []
+    var records: Int = 0
+    var calls: Int = 0
 
     internal static fun of(data: Bytes): Layout {
         let l = Layout(data)
@@ -95,19 +106,22 @@ internal class Layout(data: Bytes) {
         return l
     }
 
+    @NoInline
     fun u16(at: Int): Int = if at < 0 or at + 2 > size then 0 else data.readU16(at, bigEndian = true)
 
+    @NoInline
     fun i16(at: Int): Int = if at < 0 or at + 2 > size then 0 else data.readI16(at, bigEndian = true)
 
+    @NoInline
     fun u32(at: Int): Int = if at < 0 or at + 4 > size then 0 else data.readU32(at, bigEndian = true)
 
     internal get substitutes: Bool = gsub > 0
     internal get positions: Bool = gpos > 0
 
-    // The first of `tags` GSUB (or GPOS) has a script for, or "".
-    internal fun scriptOf(tags: List<String>, inGpos: Bool = false): String {
+    // The first of `tags`, with a space between, GSUB (or GPOS) has a script for, or "".
+    internal fun scriptOf(tags: String, inGpos: Bool = false): String {
         let t = if inGpos then gpos else gsub
-        for tag in tags {
+        for tag in tags.split(" ") {
             if t > 0 and self.scriptAt(t, tag) > 0 {
                 return tag
             }
@@ -140,25 +154,30 @@ internal class Layout(data: Bytes) {
             let rec = features + 2 + self.u16(lang + 6 + i * 2) * 6
             if self.u32(rec) == want {
                 let f = features + self.u16(rec + 4)
-                return (0..<self.u16(f + 2)).toList().map { self.u16(f + 4 + it * 2) }
+                return self.numbers(f + 4, self.u16(f + 2), 0)
             }
         }
         return []
     }
 
-    // The lookups of features applied together, in the font's order.
-    internal fun stage(script: String, asked: List<Asked>, inGpos: Bool = false): List<LookupStep> {
-        var steps: Map<Int, LookupStep> = [:]
-        for a in asked {
-            for l in self.lookups(script, a.tag, inGpos) {
-                let had = steps[l]
-                let zwnj = a.seesJoiners
-                let zwj = a.seesJoiners or a.seesZwj
-                steps[l] = if had == null then LookupStep(l, a.mask, zwnj, zwj, a.inSyllable)
-                    else LookupStep(l, had.mask | a.mask, had.seesZwnj or zwnj, had.seesZwj or zwj, had.inSyllable and a.inSyllable)
+    // Adds the lookups of features `tags`, with a space between, to the
+    // stage. A lookup of several features takes the glyphs of each.
+    internal fun ask(script: String, tags: String, mask: Int, seesJoiners: Bool, seesZwj: Bool, inSyllable: Bool, inGpos: Bool = false) {
+        let zwj = seesJoiners or seesZwj
+        for tag in tags.split(" ") {
+            for l in self.lookups(script, tag, inGpos) {
+                var i = 0
+                while i < steps.count and steps[i].lookup < l {
+                    i += 1
+                }
+                if i < steps.count and steps[i].lookup == l {
+                    let had = steps[i]
+                    steps[i] = LookupStep(l, had.mask | mask, had.seesZwnj or seesJoiners, had.seesZwj or zwj, had.inSyllable and inSyllable)
+                } else {
+                    steps.insert(i, LookupStep(l, mask, seesJoiners, zwj, inSyllable))
+                }
             }
         }
-        return steps.keys.sorted().map { steps[it] ?? fail("a lookup is gone") }
     }
 
     // GDEF's class of a glyph; `code` tells a mark where the font does not.
@@ -168,6 +187,7 @@ internal class Layout(data: Bytes) {
     }
 
     // The index of a glyph in a coverage table, or -1.
+    @NoInline
     fun coverage(at: Int, g: Int): Int {
         let ranges = self.u16(at) == 2
         let wide = if ranges then 6 else 2
@@ -189,6 +209,7 @@ internal class Layout(data: Bytes) {
         return -1
     }
 
+    @NoInline
     fun classOf(at: Int, g: Int): Int {
         if self.u16(at) == 1 {
             let i = g - self.u16(at + 2)
@@ -229,6 +250,7 @@ internal class Layout(data: Bytes) {
     // The next glyph the lookup sees after `at`, going `dir`, that `wants`
     // takes; -1 when the one there is another. Joiners are passed over where
     // the feature does not name them. In a context the masks do not count.
+    @NoInline
     fun next(at: Int, dir: Int, context: Bool, syllable: Int, wants: (Int) -> Bool): Int {
         var i = at + dir
         while i >= 0 and i < run.count {
@@ -250,10 +272,12 @@ internal class Layout(data: Bytes) {
         return -1
     }
 
-    // Applies the lookups of one stage to the whole run.
-    internal fun apply(steps: List<LookupStep>, inGpos: Bool = false) {
+    // Applies the lookups of the stage to the whole run.
+    internal fun apply(inGpos: Bool = false) {
         table = if inGpos then gpos else gsub
-        for s in steps {
+        let asked = steps
+        steps = []
+        for s in asked {
             step = s
             self.open(s.lookup)
             var i = 0
@@ -265,11 +289,13 @@ internal class Layout(data: Bytes) {
         }
     }
 
+    @NoInline
     fun lookupAt(l: Int): Int {
         let lookups = table + self.u16(table + 8)
         return if l < self.u16(lookups) then lookups + self.u16(lookups + 2 + l * 2) else -1
     }
 
+    @NoInline
     fun open(l: Int) {
         let at = self.lookupAt(l)
         flag = if at < 0 then 0 else self.u16(at + 2)
@@ -294,12 +320,14 @@ internal class Layout(data: Bytes) {
     }
 
     // The kind and place of a lookup's subtable, an extension opened.
+    @NoInline
     fun subtable(at: Int, s: Int): (Int, Int) {
         let kind = self.u16(at)
         let sub = at + self.u16(at + 6 + s * 2)
         return if kind == (if table == gsub then 7 else 9) then (self.u16(sub + 2), sub + self.u32(sub + 4)) else (kind, sub)
     }
 
+    @NoInline
     fun put(it: Item, g: Int) {
         it.glyph = g
         it.substituted = true
@@ -383,6 +411,7 @@ internal class Layout(data: Bytes) {
 
     // The places of `n` glyphs from `i` on, `fits` saying which glyph may be
     // the one of each number from 1; fewer when they are not there.
+    @NoInline
     fun matched(i: Int, n: Int, context: Bool, fits: (Int, Int) -> Bool): List<Int> {
         var out: List<Int> = [i]
         while out.count < n {
@@ -478,82 +507,9 @@ internal class Layout(data: Bytes) {
     // A substitution or positioning in context: glyphs before, the glyphs
     // themselves, and glyphs after, then other lookups at some of them.
     fun inContext(sub: Int, chained: Bool, i: Int): Int {
-        let format = self.u16(sub)
         let g = run[i].glyph
-        if format == 3 {
-            var p = sub + 2
-            var before: List<Int> = []
-            var after: List<Int> = []
-            var input: List<Int> = []
-            var records = 0
-            var n = 0
-            if chained {
-                before = self.offsets(p, sub)
-                p += 2 + before.count * 2
-                input = self.offsets(p, sub)
-                p += 2 + input.count * 2
-                after = self.offsets(p, sub)
-                p += 2 + after.count * 2
-                n = self.u16(p)
-                records = p + 2
-            } else {
-                n = self.u16(p + 2)
-                input = (0..<self.u16(p)).toList().map { sub + self.u16(p + 4 + it * 2) }
-                records = p + 4 + input.count * 2
-            }
-            if input.isEmpty or self.coverage(input[0], g) < 0 {
-                return -1
-            }
-            return self.tryRule(i, before, input, after, records, n) { at, glyph -> self.coverage(at, glyph) >= 0 }
-        }
-        if format != 1 and format != 2 {
-            return -1
-        }
-        let c = self.coverage(sub + self.u16(sub + 2), g)
-        if c < 0 {
-            return -1
-        }
-        // Format 1 names glyphs, format 2 their classes.
-        var head = 4
-        var classes = (0, 0, 0)
-        if format == 2 {
-            classes = if chained then (sub + self.u16(sub + 4), sub + self.u16(sub + 6), sub + self.u16(sub + 8)) else (0, sub + self.u16(sub + 4), 0)
-            head = if chained then 10 else 6
-        }
-        let index = if format == 1 then c else self.classOf(classes.1, g)
-        let rules = self.u16(sub + head + 2 + index * 2)
-        if index >= self.u16(sub + head) or rules == 0 {
-            return -1
-        }
-        let set = sub + rules
-        for r in 0..<self.u16(set) {
-            var p = set + self.u16(set + 2 + r * 2)
-            var before: List<Int> = []
-            var after: List<Int> = []
-            var input: List<Int> = [0]
-            var records = 0
-            var n = 0
-            if chained {
-                before = self.numbers(p + 2, self.u16(p), 0)
-                p += 2 + before.count * 2
-                input = self.inputNumbers(p + 2, self.u16(p))
-                p += 2 + (input.count - 1) * 2
-                after = self.numbers(p + 2, self.u16(p), 2)
-                p += 2 + after.count * 2
-                n = self.u16(p)
-                records = p + 2
-            } else {
-                n = self.u16(p + 2)
-                input = self.inputNumbers(p + 4, self.u16(p))
-                records = p + 4 + (input.count - 1) * 2
-            }
-            // A number carries which list it is of, above its 16 bits.
-            let to = self.tryRule(i, before, input, after, records, n) { want, glyph ->
-                let v = want & 0xffff
-                let which = want >> 16
-                if format == 1 then v == glyph
-                    else v == self.classOf(if which == 0 then classes.0 else if which == 1 then classes.1 else classes.2, glyph)
-            }
+        for r in 0..<self.rulesOf(sub, chained, g) {
+            let to = if self.readRule(sub, chained, r, g) then self.tryRule(i) else -1
             if to >= 0 {
                 return to
             }
@@ -561,33 +517,97 @@ internal class Layout(data: Bytes) {
         return -1
     }
 
-    fun offsets(at: Int, sub: Int): List<Int> = (0..<self.u16(at)).toList().map { sub + self.u16(at + 2 + it * 2) }
+    // How many rules a subtable has for a first glyph.
+    fun rulesOf(sub: Int, chained: Bool, g: Int): Int {
+        format = self.u16(sub)
+        if format == 3 {
+            return 1
+        }
+        let c = if format == 1 or format == 2 then self.coverage(sub + self.u16(sub + 2), g) else -1
+        if c < 0 {
+            return 0
+        }
+        // Format 1 names glyphs, format 2 their classes.
+        var head = 4
+        var index = c
+        if format == 2 {
+            classes = if chained then [sub + self.u16(sub + 4), sub + self.u16(sub + 6), sub + self.u16(sub + 8)] else [0, sub + self.u16(sub + 4), 0]
+            head = if chained then 10 else 6
+            index = self.classOf(classes[1], g)
+        }
+        let set = self.u16(sub + head + 2 + index * 2)
+        if index >= self.u16(sub + head) or set == 0 {
+            return 0
+        }
+        rules = sub + set
+        return self.u16(rules)
+    }
 
-    fun numbers(at: Int, n: Int, which: Int): List<Int> = (0..<max(n, 0)).toList().map { self.u16(at + it * 2) + which * 65536 }
+    // Reads rule `r`; false when its first glyph is not `g`.
+    fun readRule(sub: Int, chained: Bool, r: Int, g: Int): Bool {
+        // Format 3 has a coverage table for each glyph, the first too, which
+        // the others know already.
+        let covers = format == 3
+        var p = if covers then sub + 2 else rules + self.u16(rules + 2 + r * 2)
+        before = []
+        after = []
+        if chained {
+            before = self.numbers(p + 2, self.u16(p), if covers then sub else 0)
+            p += 2 + before.count * 2
+        }
+        let n = self.u16(p) - (if covers then 0 else 1)
+        let own = if chained then p + 2 else p + 4
+        input = self.numbers(own, n, if covers then sub else 65536)
+        calls = self.u16(p + 2)
+        records = own + input.count * 2
+        if chained {
+            p = records
+            after = self.numbers(p + 2, self.u16(p), if covers then sub else 131072)
+            p += 2 + after.count * 2
+            calls = self.u16(p)
+            records = p + 2
+        }
+        if covers {
+            return not input.isEmpty and self.coverage(input[0], g) >= 0
+        }
+        input.insert(0, 0)
+        return true
+    }
 
-    // The first glyph's is known already.
-    fun inputNumbers(at: Int, n: Int): List<Int> {
-        var out = self.numbers(at, n - 1, 1)
-        out.insert(0, 0)
+    // Whether a glyph is the one a rule wants.
+    fun fits(want: Int, glyph: Int): Bool {
+        if format == 3 {
+            return self.coverage(want, glyph) >= 0
+        }
+        return want & 0xffff == (if format == 1 then glyph else self.classOf(classes[want >> 16], glyph))
+    }
+
+    // `n` numbers of the file, `more` added to each.
+    @NoInline
+    fun numbers(at: Int, n: Int, more: Int): List<Int> {
+        var out: List<Int> = []
+        for i in 0..<max(n, 0) {
+            out.add(self.u16(at + i * 2) + more)
+        }
         return out
     }
 
-    fun tryRule(i: Int, before: List<Int>, input: List<Int>, after: List<Int>, records: Int, n: Int, fits: (Int, Int) -> Bool): Int {
-        var at = self.matched(i, input.count, false) { j, g -> fits(input[j], g) }
+    fun tryRule(i: Int): Int {
+        var at = self.matched(i, input.count, false) { j, g -> self.fits(input[j], g) }
         if at.count != input.count {
             return -1
         }
         let syllable = run[i].syllable
         var b = i
         for want in before {
-            b = self.next(b, -1, true, syllable) { g -> fits(want, g) }
+            b = self.next(b, -1, true, syllable) { g -> self.fits(want, g) }
             if b < 0 {
                 return -1
             }
         }
         var a = at[at.count - 1]
         for want in after {
-            a = self.next(a, 1, true, syllable) { g -> fits(want, g) }
+            a = self.next(a, 1, true, syllable) { g -> self.fits(want, g) }
             if a < 0 {
                 return -1
             }
@@ -596,15 +616,17 @@ internal class Layout(data: Bytes) {
         // glyphs join and split.
         var end = at[at.count - 1] + 1
         if depth < DEEPEST {
+            // The lookups may read other rules.
             let saved = (flag, filter)
+            let list = records
             depth += 1
-            for r in 0..<n {
-                let which = self.u16(records + r * 4)
+            for r in 0..<calls {
+                let which = self.u16(list + r * 4)
                 if which >= at.count or at[which] >= run.count {
                     continue
                 }
                 let had = run.count
-                let l = self.u16(records + 2 + r * 4)
+                let l = self.u16(list + 2 + r * 4)
                 self.open(l)
                 let to = self.applyAt(l, at[which])
                 var delta = run.count - had
@@ -660,68 +682,45 @@ internal class Layout(data: Bytes) {
     }
 
     fun wouldBy(kind: Int, sub: Int, gs: List<Int>, bare: Bool): Bool {
-        let format = self.u16(sub)
-        if kind >= 5 and format == 3 {
-            if kind == 5 {
-                let n = self.u16(sub + 2)
-                return n == gs.count and (0..<n).toList().all { self.coverage(sub + self.u16(sub + 6 + it * 2), gs[it]) >= 0 }
-            }
-            let before = self.offsets(sub + 2, sub)
-            let p = sub + 4 + before.count * 2
-            let input = self.offsets(p, sub)
-            let after = self.u16(p + 2 + input.count * 2)
-            return not (bare and (not before.isEmpty or after > 0)) and input.count == gs.count and (0..<gs.count).toList().all { self.coverage(input[it], gs[it]) >= 0 }
-        }
-        let c = self.coverage(sub + self.u16(sub + 2), gs[0])
-        if c < 0 {
-            return false
-        }
-        if kind <= 3 {
-            return gs.count == 1
-        }
-        if kind == 4 {
-            let set = sub + self.u16(sub + 6 + c * 2)
-            for k in 0..<self.u16(set) {
-                let lig = set + self.u16(set + 2 + k * 2)
-                if self.u16(lig + 2) == gs.count and ((1..<gs.count).toList().all { self.u16(lig + 2 + it * 2) == gs[it] }) {
+        if kind == 5 or kind == 6 {
+            for r in 0..<self.rulesOf(sub, kind == 6, gs[0]) {
+                if self.readRule(sub, kind == 6, r, gs[0]) and input.count == gs.count and not (bare and (not before.isEmpty or not after.isEmpty)) and self.allFit(gs) {
                     return true
                 }
             }
             return false
         }
-        if kind > 6 or format < 1 or format > 2 {
+        let c = self.coverage(sub + self.u16(sub + 2), gs[0])
+        if c < 0 or kind > 6 {
             return false
         }
-        let chained = kind == 6
-        let classes = if format == 1 then 0 else sub + self.u16(sub + (if chained then 6 else 4))
-        let head = if format == 1 then 4 else if chained then 10 else 6
-        let index = if format == 1 then c else self.classOf(classes, gs[0])
-        let rules = self.u16(sub + head + 2 + index * 2)
-        if index >= self.u16(sub + head) or rules == 0 {
-            return false
+        if kind <= 3 {
+            return gs.count == 1
         }
-        let set = sub + rules
-        for r in 0..<self.u16(set) {
-            var p = set + self.u16(set + 2 + r * 2)
-            var around = 0
-            if chained {
-                around = self.u16(p)
-                p += 2 + around * 2
-            }
-            let n = self.u16(p)
-            let from = if chained then p + 2 else p + 4
-            if chained {
-                around += self.u16(from + (n - 1) * 2)
-            }
-            if n != gs.count or bare and around > 0 {
+        let set = sub + self.u16(sub + 6 + c * 2)
+        for k in 0..<self.u16(set) {
+            let lig = set + self.u16(set + 2 + k * 2)
+            var n = self.u16(lig + 2)
+            if n != gs.count {
                 continue
             }
-            let there = (1..<n).toList().all { self.u16(from + (it - 1) * 2) == (if format == 1 then gs[it] else self.classOf(classes, gs[it])) }
-            if there {
+            while n > 1 and self.u16(lig + n * 2) == gs[n - 1] {
+                n -= 1
+            }
+            if n <= 1 {
                 return true
             }
         }
         return false
+    }
+
+    fun allFit(gs: List<Int>): Bool {
+        for k in 1..<gs.count {
+            if not self.fits(input[k], gs[k]) {
+                return false
+            }
+        }
+        return true
     }
 
     // GPOS.
@@ -745,6 +744,7 @@ internal class Layout(data: Bytes) {
         return if kind == 2 then self.pairAt(sub, i) else if kind >= 4 and kind <= 6 then self.markAt(kind, sub, i) else -1
     }
 
+    @NoInline
     fun move(it: Item, format: Int, at: Int) {
         var p = at
         for bit in 0..<4 {
@@ -857,7 +857,8 @@ internal class Layout(data: Bytes) {
                 return -1
             }
         } else {
-            while j >= 0 and (run[j].kind == MARK_GLYPH or run[j].joiner or not self.firstOfSplit(j)) {
+            let letters = sub + self.u16(sub + 4)
+            while j >= 0 and (run[j].kind == MARK_GLYPH or run[j].joiner or kind == 4 and not self.firstOfSplit(j) and self.coverage(letters, run[j].glyph) < 0) {
                 j -= 1
             }
             if j < 0 {
@@ -893,7 +894,8 @@ internal class Layout(data: Bytes) {
         return i + 1
     }
 
-    // Of the glyphs one was split into, a mark goes on the first.
+    // Of the glyphs one was split into, a mark goes on the first, unless the
+    // font has a place for it on a later one.
     fun firstOfSplit(j: Int): Bool {
         let it = run[j]
         if not it.multiplied or it.component == 0 or j == 0 {

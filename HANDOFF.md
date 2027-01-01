@@ -5680,20 +5680,35 @@ Checks `claude/ui-complex-scripts` still needs, off the owner's Mac:
 - macOS: `ui/shell-macos/check.sh` whole, and the tests of `ui/metal` and
   `ui/shell-macos`: `addressOf` moved from the shell to `ui/metal` after the
   last run (the `gliding` part passed on Metal and on the CPU before it).
-- Linux and Windows: the tests of `ui/core`, `ui/shell-linux`,
-  `ui/shell-web`, `ui/vulkan` and `ui/d3d12`, and the size of a small web
-  program: the shaper and its table of categories are in every program that
-  draws text.
-- Malayalam: `ui/core/tools/compare_shaping.sh` with a TrueType font that has
-  `mlm2` in its GSUB.
+- The five tests of `ui/shell-web` in Firefox: the machine that ran the others
+  had none (`DOVY_FIREFOX` names one; `DOVY_WEB_REQUIRED=1` makes them fail
+  rather than skip).
+- On Wayland, keys, files dropped from another program and the clipboard
+  (three tests of `ui/shell-linux`): a headless sway has no keyboard, so the
+  tests say so and pass. They want a compositor with a real keymap;
+  `wtype`'s own lacks the letters.
+- Direct3D 12 on Windows itself: `ui/d3d12` and `ui/shell-windows` passed under
+  Wine on a software Vulkan.
+
+Passed on Linux on 1 January, on lavapipe, Xvfb and a headless sway: `ui/core`
+264, `ui/vulkan` 15 and `ui/shell-linux` 34 (again with `uivulkan` under the
+validation layers, no message; the screen reader's part needs
+`at-spi2-core`, `python3-pyatspi` and `dbus-run-session`), `ui/shell-web` in Chromium 13, `ui/d3d12` 11
+and `ui/shell-windows` 15 under Wine. A web program of a text and a button is
+772,285 bytes compressed, against 725,576 on `release-0.5.7`: 46,709 more,
+59,399 before the shaper was made smaller. What is left is its code. Give
+each of these suites an X display of its own: they move the pointer.
 
 Indic, Khmer and Myanmar shaping is on `claude/ui-complex-scripts` (made on
 `release-0.5.7`, kept out of 0.5.7, for 0.6). `ui/core/tools/compare_shaping.sh
 FONT WORDS` compares it with `hb-shape`; the words come from
 `tools/shaping_words.py`, the table of categories (`scripts.dovy`) from
-`script_classes.pl` and `script_table.py`. Malayalam has not been compared: the
-Mac's Malayalam fonts have no GSUB for it. Fonts with CFF outlines (`.otf`,
-some `.ttc`: Kohinoor, Tamil Sangam MN) are not read.
+`script_classes.pl` and `script_table.py`. Compared on Linux with
+HarfBuzz 15: 130,682 words in 32 fonts, Malayalam in 12 of them with no word
+different. 13 differ: a lone Vedic accent (HarfBuzz cannot tell its script),
+`ဦ` in a text without any mark (HarfBuzz leaves it in two glyphs there, one
+otherwise), and a mark one unit off in a made-up Khmer word. Fonts with CFF
+outlines (`.otf`, some `.ttc`: Kohinoor, Tamil Sangam MN) are not read.
 
 On a busy Mac two tests of `db/core` pass their limit of 60 seconds, with
 `main`'s compiler too: "intents that came and went leave nothing behind them"

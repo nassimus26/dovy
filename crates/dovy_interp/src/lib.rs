@@ -1911,10 +1911,9 @@ impl<'p> Machine<'p> {
                     for k in 0..n {
                         t.push(self.load(block + 32 + k, MTy::I8)? as u8);
                     }
-                    // Its own block, which holds nothing from now on.
-                    self.list_reserve(slot, 1 << 63 | 1, 0, 0, 0)?;
-                    let own = self.load(slot, MTy::Ptr)?;
-                    self.store(own + 16, MTy::I64, 0)?;
+                    // The list has no block from now on, as in the runtime.
+                    self.store(slot, MTy::Ptr, 0)?;
+                    self.release(block)?;
                 }
                 self.new_str(arg(0)?, &t)?;
                 None

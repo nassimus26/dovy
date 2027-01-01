@@ -9,3 +9,5 @@ null
 -- two fibers that advance at once
 13s
 true
+-- a lock held outside the clock
+true

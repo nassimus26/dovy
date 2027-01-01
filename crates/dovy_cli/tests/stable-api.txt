@@ -905,7 +905,7 @@ core/ByteBuffer.add	pub fun add ( byte : u8 ) : ByteBuffer
 core/ByteBuffer.addBytes	pub fun addBytes ( bytes : Bytes ) : ByteBuffer
 core/ByteBuffer.addI64	pub fun addI64 ( v : Int , bigEndian : Bool = false ) : ByteBuffer
 core/ByteBuffer.addList	pub fun addList ( bytes : List < u8 > ) : ByteBuffer
-core/ByteBuffer.addText	pub fun addText ( text : String ) : ByteBuffer
+core/ByteBuffer.addText	@ Inline pub fun addText ( text : String ) : ByteBuffer
 core/ByteBuffer.addU16	pub fun addU16 ( v : Int , bigEndian : Bool = false ) : ByteBuffer
 core/ByteBuffer.addU32	pub fun addU32 ( v : Int , bigEndian : Bool = false ) : ByteBuffer
 core/ByteBuffer.clear	pub fun clear ( )
@@ -2826,6 +2826,21 @@ http/Server.bind	pub fun bind ( ) : Result < Listening , HttpError >
 http/Server.serve	pub fun serve < A > ( app : A ) : Result < Unit , HttpError >
 http/Server.serveUntilShutdown	pub fun serveUntilShutdown < A > ( app : A ) : Result < Shutdown , HttpError >
 http/ServerEvent	pub value ServerEvent ( pub event : String , pub data : String , pub id : String ? = null )
+http/StubAnswer	pub value StubAnswer ( pub status : Int = 200 , pub headers : Headers = Headers ( ) , pub body : Bytes = Bytes . empty ( ) , pub delay : Duration ? = null , pub broken : Bool = false , )
+http/StubRule	pub shared class StubRule ( internal method : String , internal path : String )
+http/StubRule.after	pub fun after ( delay : Duration ) : StubRule
+http/StubRule.calls	pub get calls : Int
+http/StubRule.fails	pub fun fails ( ) : StubRule
+http/StubRule.returns	pub fun returns ( status : Int , body : String = " " , headers : Map < String , String > = [ : ] ) : StubRule
+http/StubRule.returnsBytes	pub fun returnsBytes ( status : Int , body : Bytes , headers : Map < String , String > = [ : ] ) : StubRule
+http/StubServer	pub class StubServer ( listener : TcpListener , scope : TaskScope , state : StubState , pub port : Int , ) : Closeable
+http/StubServer.close	pub fun close ( )
+http/StubServer.on	pub fun on ( method : String , path : String ) : StubRule
+http/StubServer.requests	pub get requests : List < Request >
+http/StubServer.requestsTo	pub fun requestsTo ( method : String , path : String ) : List < Request >
+http/StubServer.start	pub static fun start ( host : String = " 127.0.0.1 " , port : Int = 0 ) : Result < StubServer , HttpError >
+http/StubServer.unmatched	pub get unmatched : List < Request >
+http/StubServer.url	pub get url : String
 http/Tunnel	pub class Tunnel ( pub let answer : Response ? , exchange : Exchange , wire : Wire , toService : Outlet ? , toClient : Outlet , scope : TaskScope , ) : Closeable
 http/Tunnel.close	pub fun close ( )
 http/Tunnel.run	pub fun run ( )
@@ -4819,7 +4834,7 @@ web/param	pub fun param < T > ( text : String ? , name : String , request : Requ
 web/respond	pub fun respond < T > ( x : T , request : Request ? = null ) : Response
 web/respondAs	pub fun respondAs < T , F : Int > ( x : T , request : Request ? , status : Int = 200 ) : Response
 web/segment	pub fun segment ( text : String ) : String
-xml/XmlElement	pub class XmlElement ( pub name : String , pub attributes : List < ( String , String ) > = [ ] , pub children : List < XmlElement > = [ ] , pub text : String = " " )
+xml/XmlElement	pub class XmlElement ( pub name : String , pub attributes : List < ( String , String ) > = [ ] , pub children : List < XmlElement > = [ ] , pub text : String = " " , )
 xml/XmlElement.attribute	pub fun attribute ( name : String ) : String ?
 xml/XmlElement.child	pub fun child ( name : String ) : XmlElement ?
 xml/XmlElement.show	pub fun show ( ) : String

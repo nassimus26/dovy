@@ -153,13 +153,16 @@ pub fun isOpaque(f: Form): Bool = match f {
 }
 
 // `form`, a condition over the places 0, 1 and on, said of `each`, and its
-// calls of predicates of `calls`.
+// calls of predicates of `calls`: null when one of them is not among those.
 pub fun saidWith(form: Form, each: List<Linear>, calls: List<Int> = []): Form? {
     match form {
         Form.One(i)     -> {
             var sum = constantSum(exact(0))
             for k in 0..<i.places.count {
                 let p = i.places[k]
+                if p >= CALLED and p - CALLED >= calls.count {
+                    return null
+                }
                 let of = if p >= CALLED then placeSum(calls[p - CALLED]) else each[p]
                 let part = of.times(i.coeffs[k]) ?? return null
                 sum = sum.plus(part) ?? return null
