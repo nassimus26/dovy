@@ -5,20 +5,24 @@
 // moved through `SendInput`, so the input reaches the window as a
 // person's does, through Windows' own queue.
 
-/// Moves the pointer and presses keys for application tests.
+@When(os = "windows")
+@Foreign
+internal unsafe fun GetAncestor(hwnd: Ptr<Unit>?, flags: u32): Ptr<Unit>?
+
+// The window of its own that holds `hwnd`, itself when it is one.
+@When(os = "windows")
+internal const GA_ROOT: u32 = 2
+@When(os = "windows")
+internal const SWP_NOMOVE: u32 = 0x0002
+
+/// Moves the pointer and presses keys for application tests. The window
+/// stays above all others from the first move on, so that none takes the
+/// clicks.
 @When(os = "windows")
 pub class Driver(internal var app: AppWindow) {
     /// Clicks at `x`, `y` in pixels of the window's client area.
     pub fun click(x: Int, y: Int) {
-        unsafe {
-            SetForegroundWindow(app.hwnd)
-            let pt = calloc(1, 8) ?? fail("out of memory")
-            putI32(pt, 0, i32(x))
-            putI32(pt, 4, i32(y))
-            ClientToScreen(app.hwnd, pt)
-            SetCursorPos(i32(i32At(pt, 0)), i32(i32At(pt, 4)))
-            free(pt)
-        }
+        self.moveTo(x, y)
         mouse(MOUSEEVENTF_LEFTDOWN)
         mouse(MOUSEEVENTF_LEFTUP)
     }
@@ -45,6 +49,18 @@ pub class Driver(internal var app: AppWindow) {
     /// Moves the pointer to `x`, `y` in pixels of the client area.
     pub fun moveTo(x: Int, y: Int) {
         unsafe {
+            // Windows may refuse to bring a program's window to the front
+            // (`SetForegroundWindow`), and the click then goes to the window
+            // that covers it. Above all others it is always allowed to be.
+            SetWindowPos(
+                GetAncestor(app.hwnd, GA_ROOT),
+                handleOf(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
             SetForegroundWindow(app.hwnd)
             let pt = calloc(1, 8) ?? fail("out of memory")
             putI32(pt, 0, i32(x))
