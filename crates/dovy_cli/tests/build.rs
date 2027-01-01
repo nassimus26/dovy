@@ -657,6 +657,37 @@ fn dovy_test_makes_mocks_spies_and_stubs() {
     assert_eq!(stdout(&run), "30\n");
 }
 
+/// A program's own `stub`, `mock` and `spy` are its own, in its code and in
+/// its tests; a `test` block beside the code makes doubles.
+#[test]
+fn a_program_may_call_its_functions_stub_and_mock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(
+        root,
+        &[
+            ("dovy.toml", "[package]\nname = \"own\"\nversion = \"0.1.0\"\n"),
+            (
+                "src/main.dovy",
+                "class Press(let ink: Int) {\n    internal fun stub(name: String): String = \"$name $ink\"\n}\n\n\
+                 extend Press {\n    internal fun twice(): String = stub(\"a\") + stub(\"b\")\n}\n\n\
+                 fun rate(): Int = 3\n\ntest \"beside the code\" {\n    stub(rate) { 4 }\n    assert rate() == 4\n}\n\n\
+                 fun main() {\n    print(Press(1).twice())\n}\n",
+            ),
+            ("src/main_test.dovy", "test \"its own\" {\n    assert Press(2).twice() == \"a 2b 2\"\n}\n"),
+            ("src/mine/mine.dovy", "pub fun mock<T>(x: T): T = x\npub fun spy(x: Int): Int = x + 1\n"),
+            (
+                "src/mine/mine_test.dovy",
+                "test \"its own in its tests\" {\n    assert mock<Int>(2) == 2\n    assert spy(Int(\"2\".byteCount)) == 2\n}\n",
+            ),
+        ],
+    );
+    let t = dovy(root, &["test"]);
+    assert!(t.status.success() && stderr(&t).contains("3 passed, 0 failed"), "{}", stderr(&t));
+    let run = dovy(root, &["run"]);
+    assert_eq!(stdout(&run), "a 1b 1\n", "{}", stderr(&run));
+}
+
 /// A double asked for where there is none to make says why.
 #[test]
 fn doubles_say_what_they_cannot_be() {
