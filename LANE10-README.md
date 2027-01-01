@@ -2,6 +2,46 @@
 
 Branch `lane10-objects`, from `speed-joined` at `b2f15321f`.
 
+## For the 0.5.7 release (1 January 2027)
+
+### The segmentation fault of ui/d3d12 under Wine: found and repaired
+
+**Cause.** Not a wrong lowering and not a drop: a stack probe that takes steps of 64 KB, which Wine does not carry.
+
+- A task's stack on Windows starts with 64 KB of memory and 68 KB of guard pages under it (`stack_reserve` in `crates/dovy_runtime/src/sys.rs`). The system gives more memory when a guard page is touched.
+- Development builds for Windows (the Cranelift backend, and `compiler/src/codegen/native.dovy` in the compiler in Dovy) touched one address every 64 KB of a large frame. That is enough where the system keeps the 68 KB of guard pages under the page last touched, as the runtime asks with `SetThreadStackGuarantee`. Wine 9.0 keeps one page there.
+- Dovy-UI got `RecordPage` in `ui/core/src/arena.dovy` (commit `b9f9a1d5`): an object with an `Array<Record, 1024>`. Its constructor has a frame of 115,024 bytes in a development build. Its second step of 64 KB lands below every guard page, in addresses that have no memory: the fault. gdb shows it at the probe of `Array.filled$$Record_1024`, called from the constructor of `RecordPage`, on a stack of which 64 KB had memory.
+- The test named in the CI run ("text on the GPU") is not the one that dies. Four tests run at once; run one at a time (`--jobs 1`), seven pass and the first that dies is "frames drawn again only where they changed". Three tests die when run alone: that one, "frames are recorded while the GPU draws the one before" and "a list that scrolls by whole pixels". Each opens a `Window`, which makes an `Arena`.
+
+**How often, and where.** Wine 9.0 (Ubuntu 24.04), Xvfb, `dovy test --target windows-x64-gnu` in `ui/d3d12`:
+
+| Compiler and sources | Result |
+|---|---|
+| `release-0.5.7` at `d4acf1b4c` | dies 5 runs of 5 |
+| `origin/main` at `d69003825` | dies 3 of 3 (`--jobs 1`: 7 pass, then the fault) |
+| `9c25cef8c`, before the speed work | 10 of 10 tests pass, 3 runs of 3 |
+| `release-0.5.7` at `d4acf1b4c` with the repair | 11 of 11 tests pass, 5 runs of 5 |
+
+`9c25cef8c` has the same stacks and the same probe; what it lacks is the frame: its largest frame in the test program is under 20 KB. So the fault came with the Dovy-UI change, not with a join of the speed work, and any program whose development build has a frame over about 130 KB in a task would have died under Wine before it too.
+
+**Repair**, commit `cb768afb` on `lane10-objects`, one commit of its own, which applies to `release-0.5.7` as it is (it was written and tested there): both compilers touch every page (4 KB) of a frame larger than one, in development builds for Windows. Release builds already did (LLVM's probe). The cost is one load for each 4 KB of a frame over 4 KB, in development builds for Windows only.
+
+Tested: the new test `frames_larger_than_the_guard_pages_run_in_tasks_on_other_targets` in `crates/dovy_cli/tests/cross.rs` fails without the change and passes with it, under Wine (run it with `env -u TMPDIR`, or the test says "not run": Wine fails to start here when `TMPDIR` is set). The same small program built by the compiler in Dovy for Windows dies without the change and runs with it. `programs_build_for_other_targets` passes under Wine.
+
+**Not tested:** real Windows, which nothing here can run. There the 64 KB steps should have been enough already, so the repair changes only how many addresses are touched. Windows on ARM64: the same change is made for it in both compilers (the Cranelift setting is one for all of Windows; `compiler/src/codegen/nativea64.dovy` in a second commit), and the compiler in Dovy builds with it, but no ARM64 Windows program was run.
+
+### Release-build conformance on `release-0.5.7`, parts 0 to 29 of 60
+
+Tested commit: `2ce8342ea` (the head when the run was asked for; `d4acf1b4c` came later and fails the same program). `DOVY_CONFORMANCE=required DOVY_CONFORMANCE_SHARD=i/60`, `release_builds_run_as_specified`.
+
+**Failures first: one, in part 17.**
+
+- `library_random.dovy` prints `archives 373625033` and `bytes 613821121 50d5…f1c3` where `library_random.out` has `archives 657408664` and `bytes 473570867 50d5…f1c3`. It fails in development builds too, and still at `d4acf1b4c`. **Cause: the expected output is old, not the compiler.** The compression library was reworked on this branch (`6d3c0e4a` "Join the zlib work of speed-next", `c4ee9349` "a new block starts where its codes save more bits than they take"): `gzip` and `zlib` now give a few bytes less (16,118 for 16,123 on the first input), so the SHA-256 of the packed bytes, which the program sums, is another one. All 36 packed inputs unpack to the same data, and every error message is as before. The compiler of `lane10-objects` (`04ed2b0`, without the zlib work) gives the old sums. To do, by whoever owns the zlib work or lane 13: make `library_random.out` anew with the two lines above. The file says its sums "are those of the first, plain form of these functions", so its owner should confirm that packed bytes may change.
+
+**Passed:** parts 0 to 16 and 18. **Parts 19 to 29 were still running when this was written**; this section is renewed when they end.
+
+A mistake of mine on the way, so that the logs are not misread: after parts 0 to 9 had passed I removed the work tree the run was using. Parts 10 to 29 then failed at once for lack of files, not for any fault of the code; I put the tree back at the same commit and ran them again. The results above are from that second run.
+
 Goal: creating, holding and freeing small objects and small lists costs less in compiled Dovy, in both compilers and the runtime, with every guarantee kept.
 
 ## 1. Where the instructions go, before any change
@@ -103,7 +143,7 @@ On this branch at `04ed2b0` (all five steps):
 On `release-0.5.7` at `2ce8342ea`, which holds this branch, asked for by the merge session:
 
 - Leak check, development and release builds, on `field_taken`, `lent_results`, `lists_lent`, `lists_dropped_in_place`: exit 0, expected output, no leak.
-- `release_builds_run_as_specified`, parts 0 to 29 of 60: running when this was written; the result follows in the next commit.
+- `release_builds_run_as_specified`, parts 0 to 29 of 60: see the top of this file.
 
 A fault found and fixed on the way: with step 2 the compiler in Dovy refused `openapi_import` and `raft_large_entries` ("holds the lock ... may park"), because the in-place release named the drop function of a value that a `with` holds, which the marks leave out on purpose. Step 2 now takes the in-place way only where a mark exists, and both compilers ask the marks.
 
