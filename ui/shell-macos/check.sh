@@ -29,7 +29,9 @@ DOVY_CHECK_DIR=$(mktemp -d)
 DOVY_UI_PASTEBOARD="dovy.check.$$"
 export DOVY_CHECK_DIR DOVY_UI_PASTEBOARD
 trap 'rmdir "$DOVY_CHECK_DIR"' EXIT
+bad=
 for renderer in cpu metal; do
-    DOVY_UI_RENDERER=$renderer MTL_DEBUG_LAYER=1 "$DOVY" run
+    DOVY_UI_RENDERER=$renderer MTL_DEBUG_LAYER=1 "$DOVY" run || bad="$bad $renderer"
 done
+[ -z "$bad" ] || { echo "check.sh: failed with$bad"; exit 1; }
 echo "check.sh: ok"
