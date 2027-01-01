@@ -720,12 +720,14 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
         // low bits of an address in it are the bytes left under it.
         // Windows lays its stacks out its own way and finds their overflow
         // itself, when the pages it guards are touched: a frame larger
-        // than those touches each 64 KB on its way down.
+        // than a page touches each page on its way down. The runtime asks
+        // for 68 KB of guard pages, but a system may keep fewer under the
+        // page last touched (Wine keeps one).
         if win {
-            var touched = 65536
+            var touched = 4096
             while touched <= frame {
                 asm.load(R10, RBP, -touched, 8)
-                touched += 65536
+                touched += 4096
             }
         } else if func.abi == Abi.Dovy {
             let ok = asm.newLabel()

@@ -134,6 +134,8 @@ impl FnLower<'_, '_> {
     /// checked; `None` when the elements take no space.
     fn elem_at(&mut self, base: Operand, index: Operand, elem: Ty) -> Option<Place> {
         let emty = self.l.mty(elem)?;
+        // Inside the array: neither overflows, nor is it a failure of the
+        // function (34.6).
         let size = self.l.program.size_of(emty);
         let addr = self.compute(MTy::Ptr, Rvalue::Offset(base, index, size));
         let l = self.ptr_local(addr);

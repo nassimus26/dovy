@@ -21,7 +21,7 @@ use dovy_hir::{ExprId, ExprKind, FuncKind, Ty};
 use super::rc::at;
 use super::{FnLower, Val};
 use crate::{
-    Base, BinOp, Callee, Const, LIST_ELEMS, LIST_LEN, LIST_CAP, LIST_UNIQUE_MASK, LocalId, MTy, Num, Operand, Place,
+    Base, BinOp, Callee, Const, LIST_CAP, LIST_ELEMS, LIST_LEN, LIST_UNIQUE_MASK, LocalId, MTy, Num, Operand, Place,
     RuntimeFn, Rvalue, Stmt, Terminator, TrapKind,
 };
 

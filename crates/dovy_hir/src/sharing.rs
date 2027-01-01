@@ -126,7 +126,9 @@ pub(crate) fn late(hir: &Hir, diags: &mut Vec<Diagnostic>) {
     let mut found = Vec::new();
     pass.late(&mut found);
     // What the bodies said already is not said again.
-    found.retain(|d| !diags.iter().any(|o| (o.file, o.range.start(), &o.message) == (d.file, d.range.start(), &d.message)));
+    found.retain(|d| {
+        !diags.iter().any(|o| (o.file, o.range.start(), &o.message) == (d.file, d.range.start(), &d.message))
+    });
     diags.append(&mut found);
 }
 

@@ -121,6 +121,7 @@ extend FactFlow {
             return null
         }
         let v = placeSum(place(PlaceKey(K_VALUE, e), of.least, of.most))
+        self.computes(v, a, b)
         // What is left is less than what divides, and neither is more than
         // what is divided.
         if op == B_REM and b != null {

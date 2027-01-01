@@ -114,7 +114,7 @@ The flake in [nassimus26/dovy-packages](https://github.com/nassimus26/dovy-packa
 
 ### Container images
 
-**Every build of Dovy and of its products runs on the smallest Linux image**: `dovy`, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you build are static on musl, so they run on Alpine or on an empty image. The images `dovy`, `dovy:alpine`, `dovy-db`, `dovy-cache` and `dovy-stream`, for amd64 and arm64 on ghcr.io, Quay.io and Docker Hub, have their own page: [Container images](25-container-images.md).
+**Every build of Dovy and of its products runs on the smallest Linux image**: `dovy`, Dovy-DB, Dovy-Cache, Dovy-Broker and the programs you build are static on musl, so they run on Alpine or on an empty image. The images `dovy`, `dovy:alpine`, `dovy-db`, `dovy-cache` and `dovy-broker`, for amd64 and arm64 on ghcr.io, Quay.io and Docker Hub, have their own page: [Container images](25-container-images.md).
 
 ```sh
 docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run

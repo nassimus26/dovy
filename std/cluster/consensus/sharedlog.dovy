@@ -26,7 +26,7 @@
 //   file replaces the old. Records keep their order: everything appended
 //   after the logs were taken comes after them in the new file. A rewrite
 //   in the loop itself held it for up to a second at a time on a busy
-//   Dovy-Stream node, long enough for its followers to stand for election
+//   Dovy-Broker node, long enough for its followers to stand for election
 //   and for the cluster to count the node as lost.
 // - A group directory still holding a log of its own (`FileLog`, before
 //   this file existed) is moved into the shared file the first time the

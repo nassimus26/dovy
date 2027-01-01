@@ -24,6 +24,7 @@ import net.{TcpStream}
 import net.tls.{TlsConfig}
 import sql
 import sql.{Database, Driver, DbError, DbErrorKind, Exec, Rows, SqlValue}
+import time.{Date}
 
 // When to use TLS.
 pub enum TlsMode {
@@ -277,7 +278,9 @@ fun opened(config: Config): Result<Connection, DbError> {
 }
 
 // A statement prepared on the connection.
-value Prepared(id: Int, params: Int, columns: List<Column>)
+// `kinds`: the types of its parameters, where the server says them (MySQL
+// 8.0.22 and later do; MariaDB gives every parameter the same one).
+value Prepared(id: Int, params: Int, columns: List<Column>, kinds: List<Int>)
 
 // What a statement gave: the rows it changed, the key it made, its rows.
 pub value Outcome(pub changed: Int, pub lastId: Int?, pub rows: Rows)
@@ -516,19 +519,32 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
             }
             out.addList(nulls)
             out.add(u8(1))
+            // A whole number for a parameter that is a time is an `Instant`
+            // (24.6): it is sent as that time.
+            let kinds = statement.kinds
+            var at = 0
             for v in values {
                 match v {
                     SqlValue.Null       -> out.addU16(6)
-                    SqlValue.Integer(_) -> out.addU16(8)
+                    SqlValue.Integer(_) -> out.addU16(if isTime(kinds, at) { 12 } else { 8 })
                     SqlValue.Boolean(_) -> out.addU16(1)
                     else                -> out.addU16(253)
                 }
+                at += 1
             }
+            at = 0
             for v in values {
+                at += 1
                 match v {
                     SqlValue.Null       -> {
                     }
-                    SqlValue.Integer(n) -> out.addI64(n)
+                    SqlValue.Integer(n) -> {
+                        if isTime(kinds, at - 1) {
+                            addTime(out, n)
+                        } else {
+                            out.addI64(n)
+                        }
+                    }
                     SqlValue.Boolean(b) -> out.add(u8(if b { 1 } else { 0 }))
                     SqlValue.Real(x)    -> addLenencBytes(out, "$x".bytes())
                     SqlValue.Text(s)    -> addLenencBytes(out, s.bytes())
@@ -567,10 +583,11 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
         let id = r.int(4)
         let columnCount = r.int(2)
         let paramCount = r.int(2)
+        var kinds: List<Int> = []
         if paramCount > 0 {
             var i = 0
             while i < paramCount {
-                transport.packet()?
+                kinds.add(column(transport.packet()?).kind)
                 i += 1
             }
             skipEof()?
@@ -584,7 +601,7 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
             }
             skipEof()?
         }
-        let s = Prepared(id, paramCount, columns)
+        let s = Prepared(id, paramCount, columns, kinds)
         prepared[text] = s
         return Ok(s)
     }
@@ -698,6 +715,34 @@ fun column(p: Bytes): Column {
     let kind = r.byte()
     let flags = r.int(2)
     return Column(name, kind, flags & 32 != 0)
+}
+
+// Whether the parameter `i` is a `datetime` or a `timestamp`.
+fun isTime(kinds: List<Int>, i: Int): Bool = i < kinds.count and (kinds[i] == 12 or kinds[i] == 7)
+
+// The time `nanos` after 1970 as a `datetime` in the binary format: its
+// date and its clock in UTC, to the microsecond, what is under one dropped.
+// A `timestamp` column takes them in the session's time zone.
+internal fun addTime(out: ByteBuffer, nanos: Int) {
+    var micros = nanos / 1000
+    if micros * 1000 > nanos {
+        micros -= 1
+    }
+    var days = micros / 86400000000
+    if days * 86400000000 > micros {
+        days -= 1
+    }
+    let inDay = micros - days * 86400000000
+    let date = Date.ofEpochDay(days)
+    let seconds = inDay / 1000000
+    out.add(u8(11))
+    out.addU16(date.year)
+    out.add(u8(date.month))
+    out.add(u8(date.day))
+    out.add(u8(seconds / 3600))
+    out.add(u8(seconds / 60 % 60))
+    out.add(u8(seconds % 60))
+    out.addU32(inDay % 1000000)
 }
 
 fun isInteger(kind: Int): Bool = kind == 1 or kind == 2 or kind == 3 or kind == 8 or kind == 9 or kind == 13

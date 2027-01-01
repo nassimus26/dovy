@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Retention and tiered storage · Dovy-Broker documentation</title>
+<meta name="description" content="A log grows forever unless something removes old records. Dovy-Broker removes them by age or size, or keeps only the latest record per key, and moves old segments to object storage so that keeping data long costs little.">
+<link rel="canonical" href="https://dovy.cc/dovy-broker/retention-and-tiered-storage.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-broker/retention-and-tiered-storage.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Broker documentation, Retention and tiered storage">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Retention and tiered storage · Dovy-Broker documentation">
+<meta property="og:description" content="A log grows forever unless something removes old records. Dovy-Broker removes them by age or size, or keeps only the latest record per key, and moves old segments to object storage so that keeping data long costs little.">
+<meta property="og:url" content="https://dovy.cc/dovy-broker/retention-and-tiered-storage.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Retention and tiered storage",
+  "description": "A log grows forever unless something removes old records. Dovy-Broker removes them by age or size, or keeps only the latest record per key, and moves old segments to object storage so that keeping data long costs little.",
+  "url": "https://dovy.cc/dovy-broker/retention-and-tiered-storage.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-Broker", "url": "https://dovy.cc/dovy-broker/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Broker documentation", "item": "https://dovy.cc/dovy-broker/index.html"}, {"@type": "ListItem", "position": 3, "name": "Retention and tiered storage", "item": "https://dovy.cc/dovy-broker/retention-and-tiered-storage.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-Broker documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-Broker</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="topics-and-partitions.html">Topics and partitions</a></li>
+<li><a href="consumer-groups.html">Consumer groups</a></li>
+<li><a href="delivery-guarantees.html">Delivery guarantees</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="retention-and-tiered-storage.html" aria-current="page">Retention and tiered storage</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="compatibility.html">Compatibility</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-broker.html">Dovy-Broker</a> / <a href="index.html">Documentation</a></p>
+<h1>Retention and tiered storage</h1>
+<p class="hero-lead">A log grows forever unless something removes old records. Dovy-Broker removes them by age or size, or keeps only the latest record per key, and moves old segments to object storage so that keeping data long costs little.</p>
+</header>
+<details class="deep status"><summary>Implementation status</summary>
+<div class="note"><p><strong>Status.</strong> Retention by time and size, log compaction and tiered storage work, on one node and in a cluster, and <code>DeleteRecords</code> moves a partition's start. The settings follow Kafka's topic configuration, so the same names apply.</p>
+</div>
+</details>
+<h2 id="retention-by-time-and-size">Retention by time and size</h2>
+<div class="table"><table>
+<tr><th>Setting</th><th>Effect</th></tr>
+<tr><td><code>retention.ms</code></td><td>Segments whose newest record is older than this are deleted (7 days by default; <code>-1</code> keeps them forever)</td></tr>
+<tr><td><code>retention.bytes</code></td><td>Old segments are deleted while a partition is larger than this</td></tr>
+<tr><td><code>segment.ms</code>, <code>segment.bytes</code></td><td>When a run of batches is closed as a segment for tiered storage (7 days, 1 GiB)</td></tr>
+</table></div>
+<p>The broker keeps each batch as one key of Dovy-DB and deletes whole batches, the oldest first, when it checks retention (every 30 seconds by default). Deletion costs nothing per record. On a topic with tiered storage, retention counts the segments in the store and the local batches together, and removes whole segments from the store.</p>
+<h2 id="log-compaction">Log compaction</h2>
+<p>With <code>cleanup.policy=compact</code>, a partition keeps at least the latest record of each key, and a record with a null value (a tombstone) deletes its key after <code>delete.retention.ms</code>. Compaction suits changelogs and state: a consumer that reads a compacted topic from the start gets the latest value of every key. <code>compact,delete</code> combines both policies; <code>compact</code> alone is never trimmed by time or size.</p>
+<div class="table"><table>
+<tr><th>Setting</th><th>Effect</th></tr>
+<tr><td><code>min.cleanable.dirty.ratio</code></td><td>A partition is cleaned once what was written since its last cleaning is at least this share of what can be cleaned (0.5)</td></tr>
+<tr><td><code>min.compaction.lag.ms</code></td><td>Batches younger than this are not cleaned (0)</td></tr>
+<tr><td><code>delete.retention.ms</code></td><td>How long a tombstone stays once written, so slow consumers still see the delete (one day)</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<p>How the cleaner works, as often as retention is checked:</p>
+<ul>
+<li>It looks at the batches below the last stable offset (so no open transaction is cleaned), finds the newest offset of each key among them, and rewrites each batch with only the records that are still the newest of their key.<details class="more"><summary>Read more</summary>
+<p>A rewritten batch keeps its base offset, its last offset, its timestamps and its producer, so offsets never move: consumers see gaps, as with Kafka. A batch left empty is deleted.</p>
+</details></li>
+<li>Batches of every codec Kafka's clients write are read: gzip and zstd by the standard library's <code>compress</code>, LZ4 frames and Snappy (raw, or in the xerial framing of Java clients) by the broker itself. Rewritten batches are stored uncompressed.</li>
+<li>Records of aborted transactions go; transaction markers stay.</li>
+<li>Each replica cleans its own copy, as each Kafka broker does: what it keeps depends only on the log and the clock, and offsets are the same everywhere.</li>
+</ul>
+<p>Tested by <code>stream/broker/src/compact_test.dovy</code>: 250 records written in five rounds, one per codec (none, gzip, Snappy, LZ4, zstd), over ten keys, cleaned down to the ten of the last round at their original offsets, with new records read after them.</p>
+<p><em>Planned:</em> compressing rewritten batches again with their codec, and a key required on every record of a compacted topic, as Kafka requires.</p>
+</details>
+<h2 id="tiered-storage">Tiered storage</h2>
+<p>A topic made with <code>remote.storage.enable=true</code> keeps its older records in object storage, and only the recent ones on the nodes' disks. The partition's log still reaches back to <code>retention.ms</code>, and nothing changes for clients:</p>
+<ul>
+<li>A consumer reading recent records reads from local disk, as before.</li>
+<li>A consumer reading old records is served from the store: the segment holding the offset is fetched whole, checked, and kept in a cache (64 MiB by default, <code>StreamOptions.tierCacheBytes</code>), so reading on through it costs one request.</li>
+<li><code>ListOffsets</code> answers the earliest local offset (<code>-4</code>, <code>kafka-get-offsets.sh --time -4</code>) and the latest tiered one (<code>-5</code>), and a lookup by time finds the batch inside a segment.</li>
+<li>A new replica, after a node joins or replicas move, installs a snapshot of the partition (its segments, producers and the batches not tiered yet, carried or pulled from another replica, see <a href="clusters.html">Clusters</a>) instead of the partition's whole log, and reads the tiered part from the store.<details class="more"><summary>Read more</summary>
+<p>In a test with 500,000 records over three partitions (52 MB), a fourth node took three replicas with 2 MB of local data.</p>
+</details></li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Setting</th><th>Effect</th></tr>
+<tr><td><code>remote.storage.enable</code></td><td>Tiered storage for the topic; refused (<code>INVALID_CONFIG</code>) when the broker has no store, and for compacted topics, as in Kafka</td></tr>
+<tr><td><code>segment.bytes</code>, <code>segment.ms</code></td><td>A run of batches is closed as a segment, and copied, once it reaches this size or its oldest batch this age; only batches below the last stable offset are copied, so no open transaction is</td></tr>
+<tr><td><code>local.retention.ms</code>, <code>local.retention.bytes</code></td><td>How long, and up to what size, copied batches also stay on local disk (<code>-2</code>, the default, means the same as <code>retention.ms</code> and <code>retention.bytes</code>)</td></tr>
+</table></div>
+<p>The store is a directory (on a shared disk, <code>--tier-dir DIR</code>) or an S3 bucket and the stores that speak its protocol (<code>--tier-s3 s3://BUCKET/PREFIX</code>, through the standard library's <code>objectstore</code>, with the credentials and endpoint of the usual <code>AWS_*</code> variables).</p>
+<p>In a program, <code>StreamOptions(tier = TierStore.directory(...))</code> or <code>TierStore.s3(StoreAt(...), prefix)</code>.</p>
+<p>How it works (<code>stream/broker/src/tier.dovy</code>, <code>snapshot.dovy</code>), as often as retention is checked:</p>
+<ul>
+<li>The partition's leader reads the next closed run of batches, writes it as one object, <code>TOPIC/PARTITION/BASE-LAST.seg</code> (the batches as stored, between a header and a CRC-32C), and records the segment through the partition's Raft group, so every replica knows it.<details class="more"><summary>Read more</summary>
+<p>An object is written once and never changed; a leader lost during an upload leaves an object that the next leader writes again, identical.</p>
+</details></li>
+<li>Each replica then drops its own copies of the tiered batches that are past local retention.</li>
+<li>Right after a segment is recorded, each replica replaces the partition's Raft log by a snapshot, which holds only the batches not tiered yet: the Raft logs stop growing with the data (in the test above, from 53 MB to 1 MB per node).</li>
+<li>Retention moves the partition's start as before; the segments that fall below it are deleted from the store, and a deleted topic's segments go with it.</li>
+</ul>
+<p>Tested by <code>stream/broker/src/tier_test.dovy</code> (a directory store: records read back from the store, also after a restart; retention emptying the store; a topic refused without a store; an S3 bucket served in-process, with signed requests) and <code>cluster_test.dovy</code> (segments recorded through Raft serving a new leader's readers; a new replica installing a snapshot and leaving the tiered batches in the store), and by three <code>dovy-broker</code> processes with Kafka 4.4's tools: 500,000 records tiered and read back, a node killed and a new one joining.</p>
+<p><em>Planned:</em> fetching segments in ranges rather than whole, and reads of tiered data from followers.</p>
+</details>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="clusters.html"><small>Previous</small>Clusters</a><a class="next" href="operations.html"><small>Next</small>Operations</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#retention-by-time-and-size">Retention by time and size</a></li>
+<li><a href="#log-compaction">Log compaction</a></li>
+<li><a href="#tiered-storage">Tiered storage</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

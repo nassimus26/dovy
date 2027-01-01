@@ -143,6 +143,8 @@ extend FnLower {
     // elements take no space.
     fun elemAt(base: Operand, index: Operand, elem: Type): Place? {
         let emty = l.mty(elem) ?? return null
+        // Inside the array: neither overflows, nor is it a failure of the
+        // function (34.6).
         let addr = compute(MTy.Ptr, Rvalue.Offset(base, index, l.program.sizeOf(emty)))
         let p = self.ptrLocal(addr)
         return Place(true, p, 0, emty)

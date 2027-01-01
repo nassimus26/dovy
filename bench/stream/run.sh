@@ -1,5 +1,5 @@
 #!/bin/bash
-# Dovy-Stream against Apache Kafka, measured by Kafka's own perf tools
+# Dovy-Broker against Apache Kafka, measured by Kafka's own perf tools
 # (kafka-producer-perf-test.sh, kafka-consumer-perf-test.sh) from the
 # Kafka release being compared. Run one system at a time on the same
 # machine; nothing else runs meanwhile.

@@ -39,7 +39,8 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
   the domain requires. For distributed systems that means rebalancing when
   a node joins or is lost, failover, replication, upgrades, security,
   observability and failure tests. Build it once in `std/cluster`, so that
-  Dovy-DB, Dovy-Cache and Dovy-Stream share it.
+  Dovy-DB, Dovy-Cache and Dovy-Broker share it. (Dovy-Broker was named
+  Dovy-Stream before 0.6; the history below keeps the old name.)
 - **At most 6 lanes at once** (the token cost). Each lane is one session on
   its own branch, `claude/<topic>`.
 - **Priority:** Phase 4, the compiler written in Dovy, comes before
@@ -53,6 +54,16 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
   spec, `spec/roadmap.md` and `spec/decisions.md` too. The decision log and the
   detailed roadmap are not pages of the site (`work_page` in
   `crates/dovy_cli/tests/tutorials.rs`).
+
+## Release 0.5.7: found while checking it, left for 0.6.0
+
+- Several `dovy test` of one project at once, macOS Arm: a test program is now and then ended with SIGKILL before its first test
+  (12 of 40 runs of `crates/dovy_cli/tests/doubles`, four at a time; none of 40 on a project with one test). Likely another run
+  writes the program again while this one starts it; not looked into. 0.5.6 has it too, and worse (13 of 40 on the small project).
+- `dovy serve` ended with a plain `kill` leaves its `dovy-serve` running, which keeps the port.
+- `dovy monitor` and `dovy profile` say that no process of yours runs where the `kill` program is not installed (small images).
+- When a release is out: `python3 tools/site/release_version.py X.Y.Z`, then bless the tutorials test. winget gets new versions only
+  with a `WINGET_TOKEN` secret in `nassimus26/dovy-packages`; it gives 0.2.0 until then.
 
 ## Release 0.5.6 (30 December 2026)
 
@@ -2987,7 +2998,14 @@ that compares their dumps.
    New `math.Random` (xoshiro256**, `run/math_random.dovy`; runtime op 56 = entropy).
    Then `test.network` (only loopback by default), `test.http` (rules answered in
    `http.send`/`Client`/h3, `fakedResponse`), `test.disk` in `fs` (SimDisk set with the new
-   `ContextKey.setForTest`). Left for 19.7: `select` deadlines under `test.clock`. Relations to and from composite-key rows (`by` names an `@Embedded` field;
+   `ContextKey.setForTest`). Left for 19.7: `select` deadlines under `test.clock`. 31 Dec: test doubles (19.7) in the Rust
+   compiler: `crates/dovy_hir/src/doubles.rs` (a pass of the test view that rewrites `mock<T>()`,
+   `stub(...)` and member-naming calls to same-length names and appends generated source; `redirect`
+   swaps a doubled method for a dispatcher and keeps the body as `__real_<name>`), the prelude's
+   `doubles.dovy`, `spy` in `check.rs`, `where =` as a named argument in the parser, and
+   `std/http/stub.dovy` (`http.StubServer`); tests `build.rs` `dovy_test_makes_mocks_spies_and_stubs`
+   over `tests/doubles/`. Left: the same pass in the Dovy-written compiler (`compiler/src` only lists
+   the new prelude and std files), and the "Not yet" list of the status paragraph of 19.7. Relations to and from composite-key rows (`by` names an `@Embedded` field;
    `run/orm_composite_relations.dovy`; owned/@ManyToMany still refused). `@Filter` conditions checked against the migrations; `@On(phase = Phase.X)`
    (`run/events_phases.dovy`). Mappers are components of `wire` (`run/mappers_wire.dovy`). Left for the ORM: `groupBy` keys typed as `K`
    (tried 17 Dec: blocked on `fromValue<K>` inside a generic type's method, "expanded for each
@@ -5571,6 +5589,20 @@ review, and two of its findings were withdrawn). State:
   its own, which takes the lock twice; and a large value given back by a
   function that is not `@Inline`.
 
+### Counting less (31 Dec), branch `claude/rc-fast-path`
+
+- **Done:** `taken` (`crates/dovy_mir/src/taken.rs`, `compiler/src/mir/taken.dovy`):
+  `let first = task.input` and then `task.input = first.link` count nothing.
+  Plain `richards`: 75.3 to 67.4 billion instructions (10.6% fewer), 11.4 to
+  10.5 billion cycles, on a Mac. `cd`, `deltablue`, `havlak`, `inventory` and
+  `json` run the same number of instructions as before.
+- **Tried and not kept:** a shorter release sequence for the header of today
+  (3.7% of the cycles of plain `richards`); leaving out the test of whether a
+  list is shared (list literals need it: a program crashed).
+- **What counting still costs:** plain `richards` with no counting at all takes
+  6.3 billion cycles. The counts left are in reads that give an object back
+  (`return tasks[i]`), in loops over linked objects and in `append(p, works)`.
+
 ### The joined speed work (31 Dec), `speed-joined`
 
 In `main`, with the task and lock work of `claude/project-thread-zihph5`. Lanes 1
@@ -5587,6 +5619,20 @@ of short loops once, before the loop around them. The branch
 also repaired `carry_plan` in `affine.rs` (`carryPlan` in `affine.dovy`), which
 carried an element from turn to turn although the loop also wrote the list
 elsewhere and gave wrong results.
+
+### Tasks, channels, the scheduler and the web server (31 Dec), branch `lane11-tasks-web`
+
+In 0.5.7 through `speed-joined`. `LANE11-README.md` has
+what was joined (the runtime after 0.5.7, the web server, the scheduler part of
+the Dovy DB branch, builds at once with its test), the figures with C and Rust
+beside, the tests and what is left. One repair that `main` needs in any case:
+a program with other errors is still told what its tasks share through a field
+whose type is not written (`sharing::late`, `sharedLate`; it was why
+`shared_channel` lost two messages). Whoever takes the repair of small shared
+classes of one family (`8c36d7a`) needs the branch's version of `shortenLocks`
+in `compiler/src/mir/lockorder.dovy`: the first one did not compile. The `db/`
+changes of
+`after-057-dovy-db-one-row-writes` are left for lane 5.
 
 ### Finishing 5.4 and 5.5 (31 December)
 
@@ -5656,6 +5702,54 @@ science libraries (another 100%). The several-GPUs row still has no weight.
   conformance programs under an unchanged compiler and the new one, run
   only those that differ, without `--verify-mir` for those that import the
   cluster or HTTP library (2 minutes each with it).
+
+### Dovy-UI checked on a Mac (31 December, branch `claude/ui-finish-mac`)
+
+`lane9-ui-finish` with a macOS window that goes in and out of full screen from
+the program (`AppWindow.setFullScreen`). In 0.5.7.
+
+- `ui/shell-macos/hand-check.sh notch` passes on a MacBook Pro. AppKit puts the
+  full-screen window under the housing (949 of 982 points), so the safe area is
+  0, not the housing's 32: the script now accepts both, and asks for no
+  permission when `notch` is its only part.
+- `ui/shell-ios/sim-check.sh` passes in the iOS Simulator (iOS 27). The CLI
+  needs `DOVY_RUNTIME_TARGETS=aarch64-apple-ios-sim` and rustup's cargo in
+  `DOVY_RUNTIME_CARGO`.
+- `RELEASE=1 ui/shell-ios/sim-check.sh` and, on an Android 15 emulator,
+  `apk.sh -a arm64-v8a -r` then `emulator-check.sh` pass, on Vulkan and on the
+  CPU. Three faults of release builds were repaired for that: a project built
+  with `--release --target T` went to `target/T/dev/release` and goes to
+  `target/T/release`, where the scripts look (both compilers); clang refused
+  the triple `aarch64-apple-ios-sim` (both compilers); the objects of a larger
+  program for iOS were combined with `ld.lld`, which does not read Mach-O (the
+  Rust compiler). `dovy build --release --target ios-arm64` links; nothing was
+  signed or put on an iPhone.
+- `ui/shell-macos/check.sh` passes, 49 of 49 on Metal and on the CPU.
+- `dovyc` has no iOS toolchain: it asks for a sysroot instead of finding
+  Xcode's SDK, and given one its link misses `dovy_rt_main_closed`.
+- For Android on a Mac, `ld.lld` must be on the PATH or in `DOVY_LLD`.
+- Motion while the program is busy (`ui/core/src/stage.dovy`, package `ui`;
+  `ui/metal/src/standin.dovy`): after each frame with a fling or a spinner in
+  it the macOS shell keeps a shareable copy (`Window.hold`), and lends it to a
+  second fiber around everything that may call the program
+  (`AppWindow.lent`). That fiber draws only when the program is 1.5 frames
+  late, on the same CAMetalLayer, with a `Gpu` and `Renderer` of its own opened
+  then; `Stage.rejoin` takes the drawing back and `Window.rejoined` moves the
+  list on, the queued momentum events paying for what was already shown.
+  Check: `DOVY_CHECK_ONLY=gliding` in `ui/shell-macos/check`. AppKit gives
+  events to the main thread only, so a scroll begun while the program is busy
+  cannot start. Next: value animations, then iOS (same layer, same renderer),
+  Windows and Linux.
+- An autorelease pool belongs to its thread. `Objc.pool` now runs on the
+  runtime's dedicated thread, one at a time, when the fiber is not the main
+  thread's own: the Metal tests, which open pools in parallel fibers, crashed
+  in `objc_autoreleasePoolPop` on every run before. `openWindow` pins its
+  fiber to the main thread, as the Windows shell does.
+- With the screen locked the system gives an accessibility client the
+  application in place of its windows: that part of `check.sh` is skipped then.
+- Left on a Mac: `hand-check.sh input voiceover drag`, which needs the
+  Accessibility permission and nobody touching the machine for a minute; and
+  `device.sh`, which needs an iPhone, a team and its profiles.
 
 ## Deploying dovy.cc
 

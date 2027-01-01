@@ -25,6 +25,8 @@ fun one(db: Db, key: String, value: String?) {
 fun seen(t: Txn): List<String> =
     t.scan("Q/".bytes(), "Q0".bytes()).must().map { it.0.decodeUtf8() ?? "" }
 
+// Thousands of commits, each a sync of the disk: 4 ms apiece on macOS.
+@Timeout(6min)
 test "intents that came and went leave nothing behind them" {
     let db = intentStore("gone")
     for i in 0..<5000 {
@@ -56,6 +58,8 @@ test "intents that came and went leave nothing behind them" {
     again.close()
 }
 
+// Thousands of commits, each a sync of the disk: 4 ms apiece on macOS.
+@Timeout(6min)
 test "a transaction that is open, and a slot, still see the intents deleted after them" {
     let db = intentStore("held")
     one(db, "Q/i/a", "1")

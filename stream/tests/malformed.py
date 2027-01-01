@@ -6,7 +6,7 @@ counts and tagged fields, before and after sign-in, and records that are
 not what their batch says. The broker must drop or refuse each one, keep
 no work running for it, log no failed task, and go on serving.
 
-    python3 malformed.py dovy-stream [seed]
+    python3 malformed.py dovy-broker [seed]
 
 starts the broker itself (Linux: the CPU it uses is read from /proc).
 """

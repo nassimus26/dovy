@@ -1,6 +1,6 @@
 # Container images
 
-Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, with every release from 0.3.0. They are on three registries: the GitHub Container Registry, Quay.io and Docker Hub. **Every build of Dovy and of its products runs on the smallest Linux image**: built on musl, `dovy`, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you build with `dovy` are fully static, so they run on Alpine, or on an empty image (`FROM scratch`) that holds nothing but the program: no shell, no package manager, nothing to patch but the program itself.
+Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, with every release from 0.3.0. They are on three registries: the GitHub Container Registry, Quay.io and Docker Hub. **Every build of Dovy and of its products runs on the smallest Linux image**: built on musl, `dovy`, Dovy-DB, Dovy-Cache, Dovy-Broker and the programs you build with `dovy` are fully static, so they run on Alpine, or on an empty image (`FROM scratch`) that holds nothing but the program: no shell, no package manager, nothing to patch but the program itself.
 
 The images are OCI images: Docker, Podman, containerd, Kubernetes and every other OCI runtime run them.
 
@@ -12,7 +12,7 @@ The images are OCI images: Docker, Podman, containerd, Kubernetes and every othe
 | `dovy:alpine` | The same on Alpine, with a static `dovy` built on musl; the programs it builds are static | | `alpine`, `0.5.6-alpine` |
 | `dovy-db` | [Dovy-DB](../db/docs/README.md), for PostgreSQL clients, alone or as a cluster | 5432, cluster 7700 | `latest`, each version |
 | `dovy-cache` | [Dovy-Cache](../cache/docs/README.md), for Redis clients | 6379, metrics 9121 | `latest`, each version |
-| `dovy-stream` | [Dovy-Stream](../stream/docs/README.md), for Kafka clients | 9092, metrics 9308 | `latest`, each version |
+| `dovy-broker` | [Dovy-Broker](../stream/docs/README.md), for Kafka clients | 9092, metrics 9308 | `latest`, each version |
 
 The three servers are static programs on an empty image with only CA certificates (for TLS to other services, such as S3). Each runs as an unprivileged user (65532), keeps its data in the volume `/data`, and takes its usual options after the image name, which replace the defaults.
 
@@ -94,17 +94,19 @@ redis-cli -a secret PING
 
 The default command is `--bind 0.0.0.0 --port 6379 --metrics-port 9121`, with no password: give `--requirepass` (or ACL users) on any network others reach. Options follow Redis's names: `--maxmemory 512mb --maxmemory-policy allkeys-lru`, TLS with `--tls-port`, `--tls-cert-file` and `--tls-key-file`. A cluster gives each node `--node-id`, `--cluster HOST:PORT`, `--seeds` and `--nodes`, with `--dir /data` to keep its logs across restarts ([Operations](../cache/docs/operations.md), [Clusters](../cache/docs/clusters.md)).
 
-## Dovy-Stream
+## Dovy-Broker
 
 ```sh
-docker run -d -p 9092:9092 -v stream:/data ghcr.io/nassimus26/dovy-stream
+docker run -d -p 9092:9092 -v stream:/data ghcr.io/nassimus26/dovy-broker
 ```
+
+Before 0.6 this image was named `dovy-stream`. That name still gives the same image.
 
 The default command is `--listen 0.0.0.0:9092 --advertise localhost --data /data --metrics 0.0.0.0:9308`. Kafka clients connect to the address the broker advertises, so publish the same port on the host (`-p 9092:9092`), and on any other network set `--advertise` to the host name clients use. SASL (`--sasl`, `--scram-user NAME:FILE`), TLS (`--tls-cert`, `--tls-key`), tiered storage (`--tier-s3 s3://bucket/prefix`) and clusters (`--node-id`, `--cluster`, `--seeds`, `--nodes`) are in [Operations](../stream/docs/operations.md) and [Clusters](../stream/docs/clusters.md).
 
 ## Without containers
 
-The same static servers are attached to each [release](https://github.com/nassimus26/dovy/releases/latest) as `dovy-db-linux-x64.tar.gz`, `dovy-cache-linux-x64.tar.gz` and `dovy-stream-linux-x64.tar.gz` (and `-arm64`), each with its software bill of materials; they run on any Linux. The static `dovy` for Alpine and other musl systems is `dovy-linux-x64-musl.tar.gz` (and `-arm64-musl`).
+The same static servers are attached to each [release](https://github.com/nassimus26/dovy/releases/latest) as `dovy-db-linux-x64.tar.gz`, `dovy-cache-linux-x64.tar.gz` and `dovy-broker-linux-x64.tar.gz` (and `-arm64`), each with its software bill of materials; they run on any Linux. The static `dovy` for Alpine and other musl systems is `dovy-linux-x64-musl.tar.gz` (and `-arm64-musl`).
 
 ## How they are made
 

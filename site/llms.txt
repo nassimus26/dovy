@@ -53,7 +53,7 @@ Models may learn from the documentation, the specification and the source code (
 
 - [Dovy-DB](https://dovy.cc/dovy-db.html): Dovy-DB is a transactional database written in Dovy: relational, document, key-value, vector, geospatial, graph and time series in one SQL transaction, on one node, embedded or across a self-balancing Raft cluster. PostgreSQL drivers connect unchanged.
 - [Dovy-Cache](https://dovy.cc/dovy-cache.html): Dovy-Cache is an in-memory data store written in Dovy that Redis clients connect to: sharded and rebalanced by itself, online resharding, failover, persistence and scripts in Dovy, benchmarked against Redis.
-- [Dovy-Stream](https://dovy.cc/dovy-stream.html): Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: Raft-replicated partitions, exactly-once delivery and tiered storage, benchmarked against Apache Kafka.
+- [Dovy-Broker](https://dovy.cc/dovy-broker.html): Dovy-Broker is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: Raft-replicated partitions, exactly-once delivery and tiered storage, benchmarked against Apache Kafka.
 - [Dovy-AI](https://dovy.cc/dovy-ai.html): Dovy-AI is Dovy's own deep-learning stack, not a PyTorch wrapper: native tensors, compiled automatic differentiation, layers, optimizers and GPU kernels, shipped as one native binary and benchmarked against PyTorch.
 - [Dovy-UI](https://dovy.cc/dovy-ui.html): Dovy-UI is a reactive UI toolkit written in Dovy that draws the same responsive interface on macOS, Windows, Linux, the web, iOS and Android, on its own GPU renderer, with each platform's accessibility.
 - [Dovy-Flow](https://dovy.cc/dovy-flow.html): Dovy-Flow runs workflows and background jobs written in Dovy: steps that wait for each other, schedules, retries, past dates, a history and web pages, kept in PostgreSQL, MySQL, SQLite or Dovy-DB, on any number of machines.
@@ -129,19 +129,19 @@ Models may learn from the documentation, the specification and the source code (
 - [Status](https://dovy.cc/dovy-cache/status.md): Dovy-Cache works today, on one machine or as a cluster.
 - [Operations](https://dovy.cc/dovy-cache/operations.md): Running Dovy-Cache in production: what it exposes to monitoring, how a node stops, and how a cluster is upgraded without stopping.
 
-## Dovy-Stream documentation
+## Dovy-Broker documentation
 
-- [Overview](https://dovy.cc/dovy-stream/overview.md): Dovy-Stream is an event-streaming broker written in Dovy.
-- [Getting started](https://dovy.cc/dovy-stream/getting-started.md): This page runs the Dovy-Stream broker, then produces and consumes with Kafka's own tools and from a Dovy program with the kafka package.
-- [Topics and partitions](https://dovy.cc/dovy-stream/topics-and-partitions.md): A topic is a named stream of records.
-- [Consumer groups](https://dovy.cc/dovy-stream/consumer-groups.md): Consumers that share a group.id share the work of reading a topic: each partition is read by one member of the group at a time, and the group remembers how far it has read in committed offsets, so a member that restarts, or another that takes its place, resumes where the group stopped.
-- [Delivery guarantees](https://dovy.cc/dovy-stream/delivery-guarantees.md): What happens to a record when a producer retries, a broker fails or a consumer crashes, and how to get each of Kafka's guarantees.
-- [Clusters](https://dovy.cc/dovy-stream/clusters.md): A Dovy-Stream cluster is a set of identical nodes running one binary.
-- [Retention and tiered storage](https://dovy.cc/dovy-stream/retention-and-tiered-storage.md): A log grows forever unless something removes old records.
-- [Operations](https://dovy.cc/dovy-stream/operations.md): What there is to set, watch and plan for when Dovy-Stream runs.
-- [Compatibility](https://dovy.cc/dovy-stream/compatibility.md): The Kafka protocol APIs the broker answers.
-- [API reference](https://dovy.cc/dovy-stream/api-reference.md): The kafka package, which works today.
-- [Status](https://dovy.cc/dovy-stream/status.md): Dovy-Stream works today, on one machine or as a cluster.
+- [Overview](https://dovy.cc/dovy-broker/overview.md): Dovy-Broker is an event-streaming broker written in Dovy.
+- [Getting started](https://dovy.cc/dovy-broker/getting-started.md): This page runs the Dovy-Broker, then produces and consumes with Kafka's own tools and from a Dovy program with the kafka package.
+- [Topics and partitions](https://dovy.cc/dovy-broker/topics-and-partitions.md): A topic is a named stream of records.
+- [Consumer groups](https://dovy.cc/dovy-broker/consumer-groups.md): Consumers that share a group.id share the work of reading a topic: each partition is read by one member of the group at a time, and the group remembers how far it has read in committed offsets, so a member that restarts, or another that takes its place, resumes where the group stopped.
+- [Delivery guarantees](https://dovy.cc/dovy-broker/delivery-guarantees.md): What happens to a record when a producer retries, a broker fails or a consumer crashes, and how to get each of Kafka's guarantees.
+- [Clusters](https://dovy.cc/dovy-broker/clusters.md): A Dovy-Broker cluster is a set of identical nodes running one binary.
+- [Retention and tiered storage](https://dovy.cc/dovy-broker/retention-and-tiered-storage.md): A log grows forever unless something removes old records.
+- [Operations](https://dovy.cc/dovy-broker/operations.md): What there is to set, watch and plan for when Dovy-Broker runs.
+- [Compatibility](https://dovy.cc/dovy-broker/compatibility.md): The Kafka protocol APIs the broker answers.
+- [API reference](https://dovy.cc/dovy-broker/api-reference.md): The kafka package, which works today.
+- [Status](https://dovy.cc/dovy-broker/status.md): Dovy-Broker works today, on one machine or as a cluster.
 
 ## Dovy-AI documentation
 

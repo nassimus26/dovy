@@ -498,6 +498,30 @@ impl Cx {
         if self.is_runner(file) {
             return self.test_items.get(name).or_else(|| self.pkgs.items[self.pkgs.prelude].get(name)).copied();
         }
+        // What is generated for a test double (19.7) is found where the
+        // type it stands for is: `__MockMailer` beside `Mailer`.
+        if self.tests.is_some()
+            && let Some(of) = name.strip_prefix("__Mock").or_else(|| name.strip_prefix("__spy_"))
+            && !of.starts_with('_')
+        {
+            let pkg = match self.lookup(file, of)? {
+                Item::Trait(t) => self.pkgs.pkg_of(self.trait_spans.get(t.0 as usize)?.file),
+                Item::Adt(a) => *self.adt_pkg.get(a.0 as usize)?,
+                _ => return None,
+            };
+            return self.pkgs.items[pkg].get(name).copied();
+        }
+        // So is what sets a stub, beside the function or the `lazy let`.
+        if self.tests.is_some()
+            && let Some(of) = name.strip_prefix("__stb")
+        {
+            let f = match self.lookup(file, of)? {
+                Item::Func(f) | Item::Const(f) => f,
+                _ => return None,
+            };
+            let pkg = self.pkgs.pkg_of(self.hir.funcs[f.0 as usize].span.file);
+            return self.pkgs.items[pkg].get(name).copied();
+        }
         None
     }
 
@@ -2222,6 +2246,15 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         }
         None => files,
     };
+    // Test doubles (chapter 19.7), in test builds alone.
+    let doubled = layout.tests.and_then(|t| crate::doubles::with_doubles(files, layout.packages, &t.test_files));
+    let files: &[Parse] = match &doubled {
+        Some((out, errors)) => {
+            generated_errors.extend(errors.iter().cloned());
+            out
+        }
+        None => files,
+    };
     let mut cx = Cx {
         hir: Hir { tys, declared, ..Hir::default() },
         incr: Default::default(),
@@ -2903,8 +2936,21 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     crate::graphql::schemas(&mut cx);
     crate::tx::transactional(&mut cx, &adts);
     crate::inject::wire(&mut cx, files);
+    // A `lazy let` that a test stubs is read through the function
+    // generated beside it (19.7).
+    if cx.tests.is_some() {
+        for i in 0..cx.hir.funcs.len() {
+            let (name, file) = (cx.hir.funcs[i].name.clone(), cx.hir.funcs[i].span.file);
+            if let Some(of) = name.strip_prefix("__stubread_")
+                && let Some(Item::Const(getter)) = cx.lookup(file, of)
+            {
+                cx.hir.stub_readers.insert(getter, FuncId(i as u32));
+            }
+        }
+    }
     crate::swaps::read(&mut cx, files);
     crate::wrap::generate(&mut cx);
+    crate::doubles::redirect(&mut cx);
     crate::quote::finish(&mut cx);
     crate::reflect::detect(&mut cx);
     cx

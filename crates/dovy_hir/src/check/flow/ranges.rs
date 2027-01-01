@@ -73,8 +73,7 @@ impl Flow<'_, '_> {
     pub(super) fn of_branches(&mut self, e: ExprId, of: Branches) -> Option<Linear> {
         let (t, (least, most)) = of.t.zip(of.all)?;
         let (least, most) = (i128::from(least), i128::from(most));
-        (t.min() < least || most < t.max())
-            .then(|| Linear::place(self.place(Key::Value(Unnamed::At(e)), least, most)))
+        (t.min() < least || most < t.max()).then(|| Linear::place(self.place(Key::Value(Unnamed::At(e)), least, most)))
     }
 
     /// The range of `v`, a value of the type `t`.
@@ -109,6 +108,7 @@ impl Flow<'_, '_> {
             return None;
         }
         let v = Linear::place(self.place(Key::Value(Unnamed::At(e)), least, most));
+        self.computes(&v, [a, b]);
         // What is left is less than what divides, and neither is more than
         // what is divided.
         let below = (op == BinOp::Rem).then(|| b.and_then(|b| v.at_most(b, -1))).flatten();

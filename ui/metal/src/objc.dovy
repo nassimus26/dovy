@@ -140,7 +140,8 @@ pub class Objc(
     pub fun sendU(to: Id, name: String, a: u64): Id = unsafe { ou(to, self.sel(name), a) }
 
     /// Sends `name` with one boolean argument.
-    pub fun sendB(to: Id, name: String, a: Bool): Id = unsafe { b(to, self.sel(name), if a then 1 else 0) }
+    pub fun sendB(to: Id, name: String, a: Bool): Id =
+        unsafe { b(to, self.sel(name), if a then 1 else 0) }
 
     /// The integer `name` answers.
     pub fun getU(to: Id, name: String): u64 = unsafe { u(to, self.sel(name)) }
@@ -156,7 +157,8 @@ pub class Objc(
     }
 
     /// An `NSString` of `text`, autoreleased.
-    pub fun string(text: String): Id = unsafe { s(self.cls("NSString"), self.sel("stringWithUTF8String:"), text.toC()) }
+    pub fun string(text: String): Id =
+        unsafe { s(self.cls("NSString"), self.sel("stringWithUTF8String:"), text.toC()) }
 
     /// The text of an `NSString`.
     pub fun text(str: Id): String {
@@ -168,17 +170,60 @@ pub class Objc(
     }
 
     /// What an `NSError` says.
-    pub fun describe(err: Id): String = if err == null then "no reason given" else self.text(self.send(err, "localizedDescription"))
+    pub fun describe(err: Id): String =
+        if err == null then "no reason given" else self.text(self.send(err, "localizedDescription"))
 
     /// Runs `body` inside an autorelease pool, so what the frame's calls
     /// autoreleased goes when it ends.
     pub fun pool<T>(body: () -> T): T {
-        let p = unsafe { push() }
-        let r = body()
-        unsafe {
-            pop(p)
+        // A pool belongs to its thread: opened on one and drained on another,
+        // or between two of another fiber's, it frees what is still used.
+        // The main thread's own fiber never moves; any other goes to the
+        // runtime's dedicated thread, one at a time, until it is drained.
+        use there = Dedicated()
+        use held = Pool(self)
+        return body()
+    }
+}
+
+// Whose turn it is on the dedicated thread.
+shared class PoolTurn {
+    var taken: Bool = false
+
+    pub fun take() {
+        waitUntil { not taken }
+        taken = true
+    }
+
+    pub fun give() {
+        taken = false
+    }
+}
+
+lazy let POOL_TURN: PoolTurn = PoolTurn()
+
+class Dedicated : Closeable {
+    let moved: Bool = unsafe { __dedicatedEnter() == 1 }
+
+    init {
+        if moved {
+            POOL_TURN.take()
         }
-        return r
+    }
+
+    pub fun close() {
+        if moved {
+            POOL_TURN.give()
+            unsafe { __dedicatedLeave() }
+        }
+    }
+}
+
+class Pool(rt: Objc) : Closeable {
+    let held: Ptr<Unit>? = unsafe { rt.push() }
+
+    pub fun close() {
+        unsafe { rt.pop(held) }
     }
 }
 
@@ -223,13 +268,18 @@ pub fun loadObjc(): Result<Objc, MetalError> {
     let metal = unsafe { dlopen("/System/Library/Frameworks/Metal.framework/Metal".toC(), 1) }
     let _ = unsafe { dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore".toC(), 1) }
     let _ = unsafe { dlopen("/System/Library/Frameworks/Foundation.framework/Foundation".toC(), 1) }
-    let cg = unsafe { dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics".toC(), 1) }
+    let cg =
+        unsafe { dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics".toC(), 1) }
     let send = unsafe { dlsym(lib, "objc_msgSend".toC()) }
     if send == null {
         return Err(MetalError("no objc_msgSend"))
     }
-    let create = if metal == null then null else unsafe { dlsym(metal, "MTLCreateSystemDefaultDevice".toC()) }
-    let space = if cg == null then null else unsafe { dlsym(cg, "CGColorSpaceCreateWithName".toC()) }
+    let create = if metal == null then null else unsafe { dlsym(
+        metal,
+        "MTLCreateSystemDefaultDevice".toC(),
+    ) }
+    let space =
+        if cg == null then null else unsafe { dlsym(cg, "CGColorSpaceCreateWithName".toC()) }
     let srgbAt = if cg == null then null else unsafe { dlsym(cg, "kCGColorSpaceSRGB".toC()) }
     let srgb: Id = if srgbAt == null then null else unsafe { srgbAt.cast<Ptr<Unit>?>().read() }
     let slot = unsafe { calloc(1, 8) ?? fail("out of memory") }

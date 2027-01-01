@@ -348,7 +348,7 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
             let inner = counting("dovy_rt_release_into") ?? fail("a counting helper")
             let name = "@\"dovy.rc.release_exact\""
             let push = pushDead()
-            declare(name, "define internal void $name(ptr %p, ptr %list, i64 %depth, ptr %drop, i64 %class) #3 {\nentry:\n  %null = icmp eq ptr %p, null\n  br i1 %null, label %done, label %load\ndone:\n  ret void\nload:\n  %c = load i64, ptr %p, align 8\n  %one = icmp eq i64 %c, 1\n  %shallow = icmp ult i64 %depth, 48\n  %ok = and i1 %one, %shallow\n  br i1 %ok, label %direct, label %generic\ndirect:\n  %none = icmp eq ptr %drop, null\n  br i1 %none, label %free, label %fields\nfields:\n  %d = add i64 %depth, 1\n  call void %drop(ptr %p, ptr %list, i64 %d)\n  %gone = icmp slt i64 %class, 0\n  br i1 %gone, label %done, label %free\nfree:\n  %sized = icmp ne i64 %class, 0\n  br i1 %sized, label %pooled, label %any\npooled:\n$push  call void @\"dovy_rt_free_class\"(ptr %p, i64 %class)\n  ret void\nany:\n  call void @\"dovy_rt_free_dead\"(ptr %p)\n  ret void\ngeneric:\n  call void $inner(ptr %p, ptr %list)\n  ret void\n}")
+            declare(name, "define internal void $name(ptr %p, ptr %list, i64 %depth, ptr %drop, i64 %class) #3 {\nentry:\n  %null = icmp eq ptr %p, null\n  br i1 %null, label %done, label %load\ndone:\n  ret void\nload:\n  %c = load i64, ptr %p, align 8\n  %lst = icmp eq i64 %class, 4294967296\n  %m = and i64 %c, -4035225266123964417\n  %own = select i1 %lst, i64 %m, i64 %c\n  %one = icmp eq i64 %own, 1\n  %shallow = icmp ult i64 %depth, 48\n  %ok = and i1 %one, %shallow\n  br i1 %ok, label %direct, label %generic\ndirect:\n  %none = icmp eq ptr %drop, null\n  br i1 %none, label %free, label %fields\nfields:\n  %d = add i64 %depth, 1\n  call void %drop(ptr %p, ptr %list, i64 %d)\n  %gone = icmp slt i64 %class, 0\n  br i1 %gone, label %done, label %free\nfree:\n  %low = and i64 %class, 4294967295\n  %sized = icmp ne i64 %low, 0\n  br i1 %sized, label %pooled, label %any\npooled:\n$push  call void @\"dovy_rt_free_class\"(ptr %p, i64 %class)\n  ret void\nany:\n  call void @\"dovy_rt_free_dead\"(ptr %p)\n  ret void\ngeneric:\n  call void $inner(ptr %p, ptr %list)\n  ret void\n}")
             return name
         }
         var name = ""
@@ -444,6 +444,20 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         return name
     }
 
+    // What `ListReserve` calls when the list is not held by its variable
+    // alone with room enough. A list that has no block, or the empty one a
+    // constant holds, gets its first here, with room for four elements as
+    // the runtime gives it, from the thread's pool where it is at hand.
+    // Anything else is the runtime's. Out of line: the functions that add
+    // to lists stay as short as with the call to the runtime.
+    pub fun growing(): String {
+        let name = "@\"dovy.list.grow\""
+        runtime("dovy_rt_alloc_class", ["i64"], "ptr", false)
+        let alloc = poolAlloc()
+        declare(name, "define internal void $name(ptr %own, ptr %size, ptr %extra, ptr %retain, ptr %info) noinline nounwind {\nentry:\n  %old = load ptr, ptr %own, align 8\n  %null = icmp eq ptr %old, null\n  br i1 %null, label %make, label %head\nhead:\n  %c = load atomic i64, ptr %old monotonic, align 8, !tbaa !$countTag\n  %lp = getelementptr i8, ptr %old, i64 16\n  %len = load i64, ptr %lp, align 8, !tbaa !$lengthTag\n  %imm = icmp slt i64 %c, 0\n  %bare = icmp eq i64 %len, 0\n  %first = and i1 %imm, %bare\n  br i1 %first, label %kind, label %slow\nkind:\n  %kp = getelementptr i8, ptr %old, i64 8\n  %its = load ptr, ptr %kp, align 8\n  %typed = icmp ne ptr %its, null\n  %mine = select i1 %typed, ptr %its, ptr %info\n  br label %make\nmake:\n  %inf = phi ptr [ %info, %entry ], [ %mine, %kind ]\n  %sz = ptrtoint ptr %size to i64\n  %each = and i64 %sz, 9223372036854775807\n  %want = ptrtoint ptr %extra to i64\n  %less = add i64 %want, -1\n  %few = icmp ult i64 %less, 4\n  %small = icmp ule i64 %each, 56\n  %here = and i1 %few, %small\n  br i1 %here, label %fresh, label %slow\nfresh:\n  %four = shl i64 %each, 2\n  %bytes = add i64 %four, 47\n  %class = lshr i64 %bytes, 4\n  %blk = call ptr $alloc(i64 %class)\n  %sh = lshr i64 %sz, 63\n  %at = shl i64 %sh, 59\n  %one = or i64 %at, 1\n  store i64 %one, ptr %blk, align 8, !tbaa !$countTag\n  %bi = getelementptr i8, ptr %blk, i64 8\n  store ptr %inf, ptr %bi, align 8\n  %bl = getelementptr i8, ptr %blk, i64 16\n  store i64 0, ptr %bl, align 8, !tbaa !$lengthTag\n  %br = getelementptr i8, ptr %blk, i64 24\n  store i64 4, ptr %br, align 8, !tbaa !$roomTag\n  store ptr %blk, ptr %own, align 8\n  ret void\nslow:\n  call void @\"dovy_rt_list_reserve\"(ptr %own, ptr %size, ptr %extra, ptr %retain, ptr %info)\n  ret void\n}")
+        return name
+    }
+
     // The inline fast path of `ListReserve`: a list held only by its
     // variable, with room for `extra` more elements, needs nothing. The
     // runtime gets the address of a copy of the variable: a list variable
@@ -458,7 +472,8 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         // STRONG | WEAK | IMMORTAL | BUFFERED of the runtime's count word.
         let mask = "-4035225266123964417"
         declare("@llvm.assume", "declare void @llvm.assume(i1 noundef)")
-        declare(name, "define internal void $name(ptr %slot, ptr %size, ptr %extra, ptr %retain, ptr %info) #3 {\nentry:\n  %own = alloca ptr, align 8\n  %old = load ptr, ptr %slot, align 8, !tbaa !$slotTag\n  %null = icmp eq ptr %old, null\n  br i1 %null, label %slow, label %head\nhead:\n  %c = load atomic i64, ptr %old monotonic, align 8, !tbaa !$countTag\n  %m = and i64 %c, $mask\n  %unique = icmp eq i64 %m, 1\n  %lp = getelementptr i8, ptr %old, i64 16\n  %len = load i64, ptr %lp, align 8, !tbaa !$lengthTag\n  %cp = getelementptr i8, ptr %old, i64 24\n  %cap = load i64, ptr %cp, align 8, !tbaa !$roomTag\n  %x = ptrtoint ptr %extra to i64\n  %need = add nuw i64 %len, %x\n  %room = icmp ule i64 %need, %cap\n  %none = icmp eq i64 %x, 0\n  %fits = or i1 %room, %none\n  %ok = and i1 %unique, %fits\n  br i1 %ok, label %done, label %slow, !prof !$likely\ndone:\n  ret void\nslow:\n  store ptr %old, ptr %own, align 8\n  call void @\"dovy_rt_list_reserve\"(ptr %own, ptr %size, ptr %extra, ptr %retain, ptr %info)\n  %new = load ptr, ptr %own, align 8\n  %there = icmp ne ptr %new, null\n  %asked = ptrtoint ptr %extra to i64\n  %nothing = icmp eq i64 %asked, 0\n  %known = or i1 %there, %nothing\n  call void @llvm.assume(i1 %known)\n  store ptr %new, ptr %slot, align 8, !tbaa !$slotTag\n  ret void\n}")
+        let grow = growing()
+        declare(name, "define internal void $name(ptr %slot, ptr %size, ptr %extra, ptr %retain, ptr %info) #3 {\nentry:\n  %own = alloca ptr, align 8\n  %old = load ptr, ptr %slot, align 8, !tbaa !$slotTag\n  %null = icmp eq ptr %old, null\n  br i1 %null, label %slow, label %head\nhead:\n  %c = load atomic i64, ptr %old monotonic, align 8, !tbaa !$countTag\n  %m = and i64 %c, $mask\n  %unique = icmp eq i64 %m, 1\n  %lp = getelementptr i8, ptr %old, i64 16\n  %len = load i64, ptr %lp, align 8, !tbaa !$lengthTag\n  %cp = getelementptr i8, ptr %old, i64 24\n  %cap = load i64, ptr %cp, align 8, !tbaa !$roomTag\n  %x = ptrtoint ptr %extra to i64\n  %need = add nuw i64 %len, %x\n  %room = icmp ule i64 %need, %cap\n  %none = icmp eq i64 %x, 0\n  %fits = or i1 %room, %none\n  %ok = and i1 %unique, %fits\n  br i1 %ok, label %done, label %slow, !prof !$likely\ndone:\n  ret void\nslow:\n  store ptr %old, ptr %own, align 8\n  call void $grow(ptr %own, ptr %size, ptr %extra, ptr %retain, ptr %info)\n  %new = load ptr, ptr %own, align 8\n  %there = icmp ne ptr %new, null\n  %asked = ptrtoint ptr %extra to i64\n  %nothing = icmp eq i64 %asked, 0\n  %known = or i1 %there, %nothing\n  call void @llvm.assume(i1 %known)\n  store ptr %new, ptr %slot, align 8, !tbaa !$slotTag\n  ret void\n}")
         return name
     }
 
@@ -823,7 +838,7 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         usedConstants()
         var out = StringBuilder()
         out.append("; Generated by dovy from MIR (chapter 21.8)\n")
-        out.append("target triple = \"$triple\"\n\n")
+        out.append("target triple = \"${llvmTriple(triple)}\"\n\n")
         out.append(data.build())
         out.append("\n")
         out.append("@$PREEMPT_SYMBOL = external global i8\n")

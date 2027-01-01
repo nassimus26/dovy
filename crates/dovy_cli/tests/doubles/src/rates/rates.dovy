@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+pub enum Currency { Eur, Usd }
+
+value Timeout() : Error {
+    get message = "timed out"
+}
+
+value Settings(fallbackRate: Int = 1)
+
+lazy let settings: Settings = Settings()
+
+fun fetchRate(from: Currency, to: Currency): Result<Int> {
+    return Ok(3)
+}
+
+pub fun convert(amount: Int, to: Currency): Int {
+    let rate = fetchRate(Currency.Eur, to).ok() ?? settings.fallbackRate
+    return amount * rate
+}
+
+test "a failed rate lookup falls back to the last known rate" {
+    stub(fetchRate) { from, to -> Err(Timeout()) }
+    stub(settings, Settings(fallbackRate = 11))
+    assert convert(10, to = Currency.Usd) == 110
+    let inTask = async { convert(1, Currency.Usd) }
+    assert await inTask == 11
+}
+
+test "another test sees the real ones" {
+    assert convert(10, Currency.Usd) == 30
+    assert settings.fallbackRate == 1
+}

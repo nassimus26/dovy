@@ -3886,11 +3886,7 @@ mod trace {
         fn start_of(self, f: usize) -> usize {
             let at = HEADER + f * FUNCTION;
             let start = self.u64_at(at);
-            if start != 0 && self.u32_at(at + 36) != 0 {
-                (self.0 as usize + at).wrapping_add(start)
-            } else {
-                start
-            }
+            if start != 0 && self.u32_at(at + 36) != 0 { (self.0 as usize + at).wrapping_add(start) } else { start }
         }
 
         fn bytes(self, off: usize, len: usize) -> &'static [u8] {

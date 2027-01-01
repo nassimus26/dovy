@@ -122,7 +122,7 @@
 <ul>
 <li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
-<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
@@ -1807,7 +1807,9 @@ value Account(
 <p><code>@CreatedBy</code> and <code>@UpdatedBy</code> (a <code>String</code>, or nullable) take the auditor of the database (<code>db.asAuditor(user) { ... }</code>, a context value set for a request, for instance from its authenticated user, 24.5, and seen by the tasks it starts).</p>
 <p>The time is the clock in context (a <code>TestClock</code> in tests), so a test can assert the exact stamps.</p>
 <p>An <code>Instant</code> is written as its nanoseconds since 1970, a whole number, and read from a whole number, from those digits where a text column kept them (SQLite's <code>text</code>, a time column of Dovy-DB) and from the text a time column gives back: <code>2026-12-09 10:15:30.25+00</code>, a time without an offset, which is UTC, and ISO 8601.</p>
-<p><strong>Not yet:</strong> PostgreSQL's own <code>timestamptz</code> and MySQL's <code>datetime</code> refuse a whole number, so there the column of an <code>Instant</code> is a <code>bigint</code> until the drivers write a time to a time column.</p>
+<p>The <code>postgres</code> and <code>mysql</code> drivers send that whole number as a time to a parameter the server says is one (PostgreSQL's <code>timestamptz</code> and <code>timestamp</code>, MySQL's <code>datetime</code> and <code>timestamp</code>): in UTC, to the microsecond, what is under one dropped, so the column <code>dovy db diff</code> proposes holds a time that SQL compares with <code>now()</code>.</p>
+<p>PostgreSQL says the types of a statement's parameters when it describes it, so the first time a statement with a whole number among its parameters runs on a connection, the driver asks for them before it binds: one more round trip, once.</p>
+<p>MySQL says them when it prepares (8.0.22 and later); MariaDB does not, and there the column of an <code>Instant</code> is a <code>bigint</code>, which also keeps the nanoseconds everywhere.</p>
 <p><strong>Lifecycle hooks.</strong> An <code>internal</code> (or <code>pub</code>) method of the row type marked <code>@BeforeInsert</code>, <code>@BeforeUpdate</code> or <code>@BeforeWrite</code> (both) takes no parameter and returns the row to write, <code>T</code> or <code>Result&lt;T&gt;</code>: the repository writes what it returns, and an <code>Err</code> stops the write.</p>
 <p>They replace JPA's <code>@PrePersist</code>/<code>@PreUpdate</code>, Rails' <code>before_save</code>, GORM's <code>BeforeSave</code> and Django's <code>pre_save</code> signal, without their mutation: the hook gives a new value, so the caller's value never changes under it.</p>
 <p>Since values check their constraints when they are made (24.1), a row that breaks one never reaches the database, which is what Ecto's changesets and Rails' validations add to those ORMs.</p>
@@ -2123,20 +2125,20 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 <li>a slot exports a snapshot (<code>dovy-&lt;token&gt;</code>) that <code>SET TRANSACTION SNAPSHOT</code> reads at, and serves the table copy of a subscriber at the slot's snapshot;</li>
 <li>a commit token is the LSN, and keepalives never claim a position the stream has not reached.</li>
 </ul>
-<p>For fan-out and replay, a replication can also write a compacted Dovy-Stream topic, one record per changed key, transactionally with its token.</p>
+<p>For fan-out and replay, a replication can also write a compacted Dovy-Broker topic, one record per changed key, transactionally with its token.</p>
 </details></li>
 <li><strong>Declared on types.</strong> The owner writes <code>@Published("customers", version = 1, to = ["billing", "shipping"])</code> on a value: its fields are the columns and <code>@Id</code> the key.<details class="more"><summary>Read more</summary>
 <p>Its rows are those of its <code>@Table</code>, or of <code>query</code>, any <code>select</code> (joins, filters, computed columns, groups); <code>query</code>, like every string argument of these annotations, is a string literal (a <code>"""</code> one is dedented as anywhere else), a constant of the package, or <code>+</code> of those.</p>
 <p>The consumer writes <code>@Replicated(from = "accounts", publication = "customers", version = 1, filter = "...", maxLag = 5s)</code> on a <code>@Table</code> type. The compiler checks the two against each other: every field is a published column with a matching type, and the keys agree.</p>
 <p>A repository of a replicated type is read-only. Each type gets functions writing its SQL, run at start-up, and <code>replicationHealth</code> reports an error while the subscription is not streaming or lags past <code>maxLag</code>.</p>
 </details></li>
-<li><strong>Into a topic.</strong> <code>to 'dovy-stream://host:9092' into topic t</code> (or <code>kafka://</code>) writes the result to a compacted topic, one record per key (the key's columns as JSON, the row as a JSON object, a tombstone for a key that left), each batch one Kafka transaction with the replication's state, kept in the compacted topic <code>dovy_replication_state</code>.<details class="more"><summary>Read more</summary>
+<li><strong>Into a topic.</strong> <code>to 'dovy-broker://host:9092' into topic t</code> (or <code>kafka://</code>; <code>dovy-stream://</code>, the broker's name before 0.5.7, is the same) writes the result to a compacted topic, one record per key (the key's columns as JSON, the row as a JSON object, a tombstone for a key that left), each batch one Kafka transaction with the replication's state, kept in the compacted topic <code>dovy_replication_state</code>.<details class="more"><summary>Read more</summary>
 <p>The target is the package <code>dovydb_replicate_stream</code>, given to <code>Replications.start(db, kinds = streamTargets())</code>.</p>
 </details></li>
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p>Status: replications, restores, quarantine, retention limits, publications to named and authenticated databases with revocation (2026-12-17), <code>dovy doc --data</code>, publications and subscriptions over <code>pgoutput</code> (Dovy-DB subscribers, joins of publications, PostgreSQL 16's own <code>CREATE SUBSCRIPTION</code>, Debezium's PostgreSQL connector), the Dovy-Stream target, <code>@Replicated</code>/<code>@Published</code> with their compile-time checks, replaced subscriptions and health, and <code>dovy db contracts pull</code> run (2026-12-16).</p>
+<p>Status: replications, restores, quarantine, retention limits, publications to named and authenticated databases with revocation (2026-12-17), <code>dovy doc --data</code>, publications and subscriptions over <code>pgoutput</code> (Dovy-DB subscribers, joins of publications, PostgreSQL 16's own <code>CREATE SUBSCRIPTION</code>, Debezium's PostgreSQL connector), the Dovy-Broker target, <code>@Replicated</code>/<code>@Published</code> with their compile-time checks, replaced subscriptions and health, and <code>dovy db contracts pull</code> run (2026-12-16).</p>
 </details>
 <h2 id="247-caching-scheduling-and-resilience">24.7 Caching, scheduling and resilience</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Cached(ttl = 10min, size = 10_000)

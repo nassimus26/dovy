@@ -718,9 +718,7 @@ fn is_bounded(ck: &BodyCk, parts: &[ExprId], of: &mut Vec<LocalId>) -> bool {
                 ExprKind::Builtin(Builtin::Convert, args) if args.len() == 1 => {
                     int && matches!(ck.ty(args[0]), Ty::Int(t) if super::ranges::is_narrow(t))
                 }
-                ExprKind::Binary(op, ..) => {
-                    int && matches!(op, BinOp::Div | BinOp::Rem | BinOp::BitAnd | BinOp::Shr)
-                }
+                ExprKind::Binary(op, ..) => int && matches!(op, BinOp::Div | BinOp::Rem | BinOp::BitAnd | BinOp::Shr),
                 ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Elvis { .. } => int,
                 _ => false,
             };

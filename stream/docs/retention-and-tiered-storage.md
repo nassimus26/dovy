@@ -1,6 +1,6 @@
 # Retention and tiered storage
 
-A log grows forever unless something removes old records. Dovy-Stream removes them by age or size, or keeps only the latest record per key, and moves old segments to object storage so that keeping data long costs little.
+A log grows forever unless something removes old records. Dovy-Broker removes them by age or size, or keeps only the latest record per key, and moves old segments to object storage so that keeping data long costs little.
 
 > **Status.** Retention by time and size, log compaction and tiered storage work, on one node and in a cluster, and `DeleteRecords` moves a partition's start. The settings follow Kafka's topic configuration, so the same names apply.
 
@@ -57,8 +57,8 @@ How it works (`stream/broker/src/tier.dovy`, `snapshot.dovy`), as often as reten
 - Right after a segment is recorded, each replica replaces the partition's Raft log by a snapshot, which holds only the batches not tiered yet: the Raft logs stop growing with the data (in the test above, from 53 MB to 1 MB per node).
 - Retention moves the partition's start as before; the segments that fall below it are deleted from the store, and a deleted topic's segments go with it.
 
-Tested by `stream/broker/src/tier_test.dovy` (a directory store: records read back from the store, also after a restart; retention emptying the store; a topic refused without a store; an S3 bucket served in-process, with signed requests) and `cluster_test.dovy` (segments recorded through Raft serving a new leader's readers; a new replica installing a snapshot and leaving the tiered batches in the store), and by three `dovy-stream` processes with Kafka 4.4's tools: 500,000 records tiered and read back, a node killed and a new one joining. *Planned:* fetching segments in ranges rather than whole, and reads of tiered data from followers.
+Tested by `stream/broker/src/tier_test.dovy` (a directory store: records read back from the store, also after a restart; retention emptying the store; a topic refused without a store; an S3 bucket served in-process, with signed requests) and `cluster_test.dovy` (segments recorded through Raft serving a new leader's readers; a new replica installing a snapshot and leaving the tiered batches in the store), and by three `dovy-broker` processes with Kafka 4.4's tools: 500,000 records tiered and read back, a node killed and a new one joining. *Planned:* fetching segments in ranges rather than whole, and reads of tiered data from followers.
 
 ---
 
-This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-Stream's documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-Broker's documentation.

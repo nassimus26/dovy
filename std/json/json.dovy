@@ -71,14 +71,14 @@ pub enum JsonValue {
     pub fun show(): String {
         var out = List<u8>()
         writeTree(self, &out, false, 0)
-        return __string(out)
+        return textOf(&out)
     }
 
     // The text, indented by two spaces at each level.
     pub fun pretty(): String {
         var out = List<u8>()
         writeTree(self, &out, true, 0)
-        return __string(out)
+        return textOf(&out)
     }
 }
 
@@ -2154,11 +2154,15 @@ fun readAnyOrder<T>(p: Parser, start: Int, depth: Int): Result<T, Unread> {
 // The text of `x`; with `pretty`, indented by two spaces at each level.
 pub fun encode<T>(x: T, pretty: Bool = false): String = written<T, 0>(x, pretty)
 
+// The text of the bytes written, with none left: a large one takes their
+// memory, as `StringBuilder.build` does (17.4).
+fun textOf(out: inout List<u8>): String = if out.count < 65536 { __string(out) } else { out.__takeText() }
+
 fun written<T, F: Int>(x: T, pretty: Bool): String {
     var out = List<u8>()
     out.reserve(FIRST_ROOM)
     write<T, F>(x, &out, pretty, 0)
-    return __string(out)
+    return textOf(&out)
 }
 
 // The room a text is given at first: with what a list needs besides, the

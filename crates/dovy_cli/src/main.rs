@@ -2493,10 +2493,13 @@ fn explain_path(unit: &project::Unit) -> PathBuf {
 }
 
 /// Release builds go beside dev builds: `target/release` in a project,
-/// a `release` folder for a single file.
+/// `target/<target>/release` for another target, a `release` folder for a
+/// single file.
 fn release_paths(unit: &mut project::Unit) {
     let exe = unit.executable.file_name().map(PathBuf::from).unwrap_or_default();
-    if unit.out_dir.ends_with("target/dev") {
+    let crossed =
+        unit.out_dir.ends_with("dev") && unit.out_dir.ancestors().nth(2).is_some_and(|above| above.ends_with("target"));
+    if unit.out_dir.ends_with("target/dev") || crossed {
         unit.out_dir = unit.out_dir.with_file_name("release");
         unit.executable = unit.out_dir.join(exe);
     } else {
@@ -2858,7 +2861,7 @@ pub(crate) fn run_dir() -> PathBuf {
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    std::fs::write(path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    link::replacing(path, || std::fs::write(path, bytes)).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 /// Write `bytes` unless the file already holds them. The new file is
@@ -2872,7 +2875,7 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<(), String> {
     name.push(format!(".{}.tmp", std::process::id()));
     let tmp = path.with_file_name(name);
     write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path).map_err(|e| {
+    link::replacing(path, || std::fs::rename(&tmp, path)).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("cannot write {}: {e}", path.display())
     })

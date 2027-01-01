@@ -116,7 +116,7 @@
 <ul>
 <li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
-<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
@@ -549,7 +549,8 @@ Err(the row of `orders` with the key 1 was changed since it was read)</div></div
 <li><code>@Version</code> (an <code>Int</code>) makes <code>update</code> and <code>save</code> refuse a row that changed since it was read (<code>Err(Conflict)</code>), and <code>save</code> returns the row with its new version. <code>remove(x)</code> deletes the row as it was read, with the same check.</li>
 <li><code>@CreatedAt</code> and <code>@UpdatedAt</code> (<code>Instant</code>) are written by <code>insert</code> and by every update; <code>@CreatedBy</code> and <code>@UpdatedBy</code> take the user given to <code>db.asAuditor(user) { ... }</code>.</li>
 <li>An <code>Instant</code> is written as its nanoseconds since 1970.<details class="more"><summary>Read more</summary>
-<p>It is read from a <code>bigint</code> column, and from the text a time column gives back, so a row read from a <code>timestamptz</code> column of Dovy-DB or PostgreSQL has its time. PostgreSQL itself and MySQL refuse a whole number in a time column: declare the column <code>bigint</code> there.</p>
+<p>It is read from a <code>bigint</code> column, and from the text a time column gives back, so a row read from a <code>timestamptz</code> column of Dovy-DB or PostgreSQL has its time.</p>
+<p>The <code>postgres</code> and <code>mysql</code> drivers write it to a time column (<code>timestamptz</code>, <code>timestamp</code>, <code>datetime</code>) as a time in UTC, to the microsecond; MariaDB does not say which parameters are times, so declare the column <code>bigint</code> there, as wherever the nanoseconds matter.</p>
 </details></li>
 <li>A method marked <code>@BeforeInsert</code>, <code>@BeforeUpdate</code> or <code>@BeforeWrite</code> returns the row to write, so normalizing or refusing a row is ordinary code (<code>internal</code>, so the generated class can call it).</li>
 </ul>

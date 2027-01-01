@@ -235,6 +235,7 @@ impl Lower<'_> {
         };
         let mut b = Builder { func: &mut func, cur: BlockId(0), loc };
         let block = Place { base: Base::Deref(LocalId(0)), offset: OBJECT_HEADER, ty: MTy::I64 };
+        self.dropping = true;
         if self.is_task(ty) {
             self.drop_task(&mut b, ty);
         } else if let Some(elem) = self.list_elem(ty) {
@@ -281,10 +282,27 @@ impl Lower<'_> {
         } else if let Some(mty) = self.mty(ty) {
             self.rc(&mut b, at(Place { ty: mty, ..block }), ty, true);
         }
+        self.dropping = false;
         let end = b.new_block();
         b.term_to(Terminator::Return, end);
         release_into_list(&mut func);
         func
+    }
+
+    /// In a drop function: release `held`, a list whose elements `drop`
+    /// releases (`None` when they hold nothing). With the only reference of
+    /// any kind to its block, the list dies here: its elements are released
+    /// by a direct call and its memory is freed, as for a field's instance
+    /// of a class known exactly ([`Lower::release_exact`]).
+    fn release_list(&mut self, b: &mut Builder, held: Operand, drop: Option<FuncId>) {
+        let drop = match drop {
+            Some(f) => Operand::Const(Const::FuncAddr(f)),
+            None => Operand::Const(Const::Int(0, MTy::Ptr)),
+        };
+        let list = Operand::Copy(Place::local(LocalId(1), MTy::Ptr));
+        let depth = Operand::Copy(Place::local(LocalId(2), MTy::I64));
+        let class = Operand::Const(Const::Int(crate::EXACT_LIST, MTy::I64));
+        b.call(RuntimeFn::ReleaseExact, vec![held, list, depth, drop, class]);
     }
 
     /// In a drop function: release `held`, a field of type `ty`, whose class
@@ -918,8 +936,22 @@ impl Lower<'_> {
             Val::Op(o) => o,
             v => panic!("{v:?} is not a reference"),
         };
+        // What a drop function holds the last reference to, it destroys in
+        // place: a list, and an instance of a class known exactly.
         if release {
             self.know_release(b.func, o, LetGo::Value(ty));
+        }
+        // Only what the marks know of: they tell what letting go of it runs
+        // (`effects`), and a value a `with` set has none.
+        let known = matches!(o, Operand::Copy(p) if b.func.marks.releases.iter().any(|(at, off, _)| *at == p.base && *off == p.offset));
+        if release && self.dropping && known {
+            if self.list_elem(ty).is_some() {
+                let drop = self.drop_fn(ty);
+                return self.release_list(b, o, drop);
+            }
+            if let Some(exact) = self.exact_plain_class(ty) {
+                return self.release_exact(b, o, ty, exact);
+            }
         }
         b.call(if release { RuntimeFn::Release } else { RuntimeFn::Retain }, vec![o]);
     }

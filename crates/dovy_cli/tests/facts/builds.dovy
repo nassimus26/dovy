@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // `@When` says which builds have a function, and nothing of its calls: its
 // parameters and its result have conditions, and it has clauses (32.2).
 

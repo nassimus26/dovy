@@ -43,6 +43,7 @@ extend Window {
         var ops: List<Op> = []
         spinning = false
         scrollRuns = []
+        spinRuns = []
         let pal = palette()
         ops.add(Op.Fill(Rect(0, 0, width, height), pal.paper))
         if root == 0 {
@@ -800,8 +801,10 @@ internal value PixelBox(x0: ImageSide, y0: ImageSide, x1: ImageSide, y1: ImageSi
     internal fun meet(ax: Int, ay: Int, bx: Int, by: Int): PixelBox = PixelBox(
         min(x1, max(x0, ax)),
         min(y1, max(y0, ay)),
-        max(x0, min(x1, bx)),
-        max(y0, min(y1, by)),
+        // No end before its start, also where `b` is before `a`: a clip of a
+        // negative height would let what is drawn in it start above itself.
+        max(x0, min(x1, max(ax, bx))),
+        max(y0, min(y1, max(ay, by))),
     )
 }
 

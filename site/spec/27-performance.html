@@ -122,7 +122,7 @@
 <ul>
 <li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
-<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
@@ -276,6 +276,9 @@
 </details></li>
 <li><strong>Walking a tree or a linked list.</strong> <code>var node = tree.root</code> and then <code>node = node.left</code> in a loop counts none of the nodes it passes, also when the function then links a new node to the last one, <code>node.left = added</code>…<details class="more"><summary>Read more</summary>
 <p>…that assignment comes after the last use of what <code>node</code> was read from. <code>let t = a; a = b; b = t</code> moves the two references without counting them.</p>
+</details></li>
+<li><strong>Taking the first of a queue.</strong> <code>let job = first</code> and then <code>first = job.next</code> count nothing: the reference the field had goes to <code>job</code> when the field is written.<details class="more"><summary>Read more</summary>
+<p>Between the two there may be tests and reads of fields, but no call and nothing that can fail; where a branch leaves before the field is written, the count is made on that way only.</p>
 </details></li>
 <li><strong>Lists that trade places.</strong> A list is made its block's only user before a loop that writes it, and each write needs no test of that.<details class="more"><summary>Read more</summary>
 <p>Where the loop also makes two such lists trade places, <code>let t = prev; prev = curr; curr = t</code>, as a table filled row by row does, both are made so once, before the outer loop, and the loops inside don't ask again.</p>

@@ -107,7 +107,7 @@ internal fun dayName(name: String, short: String, site: Int) {
 }
 
 // The day a date picker's popup shows, as days since 1970, made once.
-@NoFail @NoSuspend
+@NoFail
 internal fun viewedOf(w: Window, p: ControlProps): State<Int> {
     let made = p.viewed
     if made != null {

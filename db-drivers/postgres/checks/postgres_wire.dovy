@@ -5,8 +5,9 @@
 // speaks the protocol as PostgreSQL does: SCRAM-SHA-256 with the proofs
 // checked both ways, the extended protocol with statements parsed once,
 // TLS with the server's chain checked, typed rows, errors with their
-// SQLSTATE, and transactions. The server
-// runs the SQL on the database held in memory. A test against a real
+// SQLSTATE, and transactions; an `Instant` written to a `timestamptz`
+// column as a time, the first time its statement runs as well as after. The
+// server runs the SQL on the database held in memory. A test against a real
 // server, when one runs, is in crates/dovy_cli/tests/postgres.rs.
 
 import crypto
@@ -431,12 +432,16 @@ fun serve(stream: TcpStream, db: MemoryDriver, secure: TlsServerConfig?) {
             // Every parameter described as `int8`, as the server infers
             // for a comparison with a `bigint` column: integers then come
             // in the binary format.
+            // The table `stamps` has a `timestamptz` and a `timestamp`
+            // column, which its statements name second and third.
             let _ = m.bytes(1)
-            let n = parameterCount(statements.get(m.cstr()) ?? "")
+            let described = statements.get(m.cstr()) ?? ""
+            let n = parameterCount(described)
+            let times = described.contains("stamps")
             let t = ByteBuffer()
             t.addU16(n, true)
-            for _ in 0..<n {
-                t.addU32(20, true)
+            for i in 0..<n {
+                t.addU32(if times and i == 1 { 1184 } else if times and i == 2 { 1114 } else { 20 }, true)
             }
             peer.send('t', t.toBytes())
         } else if kind == 66 {
@@ -574,7 +579,7 @@ fun main(): Result<Unit> {
     let ca = Certificate.parse(hex(CA)).ok() ?? return Err(DbError(DbErrorKind.Driver, "no root"))
     let server = async {
         let db = MemoryDriver()
-        for i in 0..<3 {
+        for i in 0..<4 {
             let stream = listener.accept().ok() ?? break
             serve(stream, db, if i == 1 { tlsServer } else { null })
             stream.close()
@@ -632,7 +637,37 @@ fun main(): Result<Unit> {
         Err(e) -> print("pipeline failed: ${e.message}")
     }
     print((db.query("select title from todos where id = ?", [SqlValue.Integer(10)])?).rows)
+
+    // An `Instant` is written as its nanoseconds after 1970 (24.6). To a
+    // parameter that the server describes as a time it is sent as one: the
+    // microseconds after 2000 in the binary format, which this server
+    // keeps as they come. The first time a statement runs too, alone, in a
+    // transaction block and in a pipeline: the types are asked for before
+    // the first `Bind`.
+    db.apply([Migration("0002_stamps.sql", "create table stamps (id integer primary key, at integer, seen integer)")])?
+    let nanos = 1798753615753194999
+    let stamp = "insert into stamps (id, at, seen) values (?, ?, ?)"
+    db.execute(stamp, [SqlValue.Integer(1), SqlValue.Integer(nanos), SqlValue.Integer(-1)])?
+    db.execute(stamp, [SqlValue.Integer(2), SqlValue.Integer(nanos), SqlValue.Null])?
+    let inBlock: Result<Unit> = db.transaction {
+        db.execute("insert into stamps (id, at, seen) values (?, ?, 0 + ?)", [SqlValue.Integer(3), SqlValue.Integer(nanos), SqlValue.Integer(946684800000000000)])?
+        Ok(())
+    }
+    print(inBlock)
+    db.pipeline([
+        sql.Statement("insert into stamps (id, at, seen) values (?, ?, 1 * ?)", [SqlValue.Integer(4), SqlValue.Null, SqlValue.Integer(0)]),
+        sql.Statement("insert into stamps (id, at, seen) values (?, ?, 1 * ?)", [SqlValue.Integer(5), SqlValue.Integer(nanos), SqlValue.Integer(1000)]),
+        sql.Statement("select id, at, seen from stamps where id = ? and at = ?", [SqlValue.Integer(5), SqlValue.Integer(nanos)]),
+    ])?
+    print((db.query("select id, at, seen from stamps order by id", [])?).rows)
     conn.close()
+
+    // And on a connection of a pool that statements share.
+    let pool = postgres.Pool(config, size = 1, pipelining = 4)
+    let shared = pool.database()
+    shared.execute(stamp, [SqlValue.Integer(6), SqlValue.Integer(nanos + 1000), SqlValue.Integer(nanos)])?
+    print((shared.query("select id, at, seen from stamps where id = ?", [SqlValue.Integer(6)])?).rows)
+    pool.close()
     await server
     return Ok(())
 }

@@ -159,7 +159,7 @@ fun noteAddressed(o: Operand, out: inout Set<Int>) {
 
 // Locals whose address is taken: they can change behind the statements'
 // backs.
-fun addressedLocals(f: Function): Set<Int> {
+internal fun addressedLocals(f: Function): Set<Int> {
     var out: Set<Int> = Set()
     for b in f.blocks {
         for s in b.stmts {
@@ -1081,6 +1081,7 @@ internal fun moveIn(program: Program, f: Function) {
         let owners = ownersIn(f)
         moves(f)
         lastUses(program, f, owners)
+        taken(f)
     }
 }
 

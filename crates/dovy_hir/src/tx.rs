@@ -328,6 +328,11 @@ fn wrap(cx: &mut Cx, id: AdtId, name: &str, f: FuncId) -> Result<(), String> {
             cx.hir.contracts.insert(made, all);
         }
         stand_in(cx, id, name, f, made);
+    } else if let Some(m) = cx.members[id.0 as usize].remove(&inner) {
+        // No wrapper was made, its signature has an error that is already
+        // said: the method keeps its name, and its callers still find it.
+        cx.members[id.0 as usize].insert(name.to_string(), m);
+        cx.member_vis[id.0 as usize].remove(&inner);
     }
     Ok(())
 }

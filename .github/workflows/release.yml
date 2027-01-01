@@ -19,10 +19,10 @@ name: Release
 # releases/latest, and so every channel, skips those.
 #
 # The `musl` job builds, on Alpine, a static `dovy` for musl systems and the
-# servers of the products (dovy-db, dovy-cache, dovy-stream) as static
+# servers of the products (dovy-db, dovy-cache, dovy-broker) as static
 # programs, and attaches them too (tools/packaging/build-musl.sh). The
 # `images` job makes container images of all of it, for amd64 and arm64:
-# dovy (Debian) and dovy:alpine, and dovy-db, dovy-cache and dovy-stream on
+# dovy (Debian) and dovy:alpine, and dovy-db, dovy-cache and dovy-broker on
 # an empty base. They go to the GitHub Container Registry (ghcr.io, no
 # secret), and to Quay.io and Docker Hub when their secrets are set:
 # QUAY_USERNAME + QUAY_TOKEN (a robot account with write on the
@@ -239,7 +239,11 @@ jobs:
       - name: The servers start on an empty image
         run: |
           sudo chown -R "$(id -u)" dist
-          for name in dovy-db dovy-cache dovy-stream dovy-serve; do
+          # The broker's name was dovy-stream before 0.6, and its archive keeps
+          # that name beside the new one.
+          broker=dovy-broker
+          [ -f "dist/dovy-broker-linux-${{ matrix.arch }}.tar.gz" ] || broker=
+          for name in dovy-db dovy-cache $broker dovy-stream dovy-serve; do
             mkdir -p "ctx/$name" && tar -xzf "dist/$name-linux-${{ matrix.arch }}.tar.gz" -C "ctx/$name" --strip-components 1
             printf 'FROM scratch\nCOPY %s /s\nENTRYPOINT ["/s"]\n' "$name" > "ctx/$name.Dockerfile"
             docker build -q -t "smoke-$name" -f "ctx/$name.Dockerfile" "ctx/$name"
@@ -277,7 +281,8 @@ jobs:
           mkdir ctx && cp tools/packaging/Dockerfile tools/packaging/Dockerfile.alpine tools/packaging/server.Dockerfile ctx/
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir ctx \
             --pattern 'dovy-linux-*.tar.gz' --pattern 'dovy-db-linux-*.tar.gz' \
-            --pattern 'dovy-cache-linux-*.tar.gz' --pattern 'dovy-stream-linux-*.tar.gz'
+            --pattern 'dovy-cache-linux-*.tar.gz' --pattern 'dovy-broker-linux-*.tar.gz' \
+            --pattern 'dovy-stream-linux-*.tar.gz'
           ls -l ctx
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
@@ -327,7 +332,17 @@ jobs:
           image dovy -alpine Dockerfile.alpine
           image dovy-db "" server.Dockerfile dovy-db "Dovy-DB: a distributed SQL database that PostgreSQL clients connect to"
           image dovy-cache "" server.Dockerfile dovy-cache "Dovy-Cache: a distributed cache that Redis clients connect to"
-          image dovy-stream "" server.Dockerfile dovy-stream "Dovy-Stream: a distributed log that Kafka clients connect to"
+          # The broker's image keeps its name before 0.6, dovy-stream, beside the
+          # new one: the same image under both.
+          about="Dovy-Broker: a distributed log that Kafka clients connect to"
+          if grep -q ' AS dovy-broker$' ctx/server.Dockerfile; then
+            image dovy-broker "" server.Dockerfile dovy-broker "$about"
+            for r in "${registries[@]}"; do
+              docker buildx imagetools create --tag "$r/dovy-stream:$version" --tag "$r/dovy-stream:latest" "$r/dovy-broker:$version"
+            done
+          else
+            image dovy-stream "" server.Dockerfile dovy-stream "$about"
+          fi
           docker run --rm "ghcr.io/nassimus26/dovy:$version" --version
           docker run --rm "ghcr.io/nassimus26/dovy:$version-alpine" --version
           docker run --rm "ghcr.io/nassimus26/dovy-db:$version" --version

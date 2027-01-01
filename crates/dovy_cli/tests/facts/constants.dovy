@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // The value of a `const` is a fact wherever the constant is read, as is the
 // count of one that is a list (32.3).
 

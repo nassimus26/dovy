@@ -56,8 +56,11 @@ fn a_constant_is_its_value() {
     listed("constants", &[&[]]);
 }
 
-/// A function that some builds do not have is called as any other.
+/// A function that some builds do not have is called as any other. The list
+/// is that of the builds for systems other than Windows, which has the other
+/// of its two functions, on other lines.
 #[test]
+#[cfg(not(windows))]
 fn a_function_of_some_builds_has_conditions() {
     listed("builds", &[&[]]);
 }
