@@ -407,6 +407,20 @@ internal class Alone(l: Lower) {
         return args.count == 1 and plain(args[0], true)
     }
 
+    // Whether `ty` is a list of such lists, all its types known: what
+    // holds the rows is looked at as any list is, the rows are not.
+    fun rows(ty: Type): Bool {
+        if l.list < 0 or l.tys.adtOf(ty) != l.list {
+            return false
+        }
+        let args = l.tys.argsOf(ty)
+        if args.count != 1 or l.tys.adtOf(args[0]) != l.list {
+            return false
+        }
+        let of = l.tys.argsOf(args[0])
+        return of.count == 1 and plain(of[0], false)
+    }
+
     // Whether `ty` holds no references: with `open`, as far as it is known
     // without its type parameters.
     fun plain(ty: Type, open: Bool): Bool {
@@ -428,7 +442,7 @@ internal class Alone(l: Lower) {
                 continue
             }
             for (k, f) in def.fields.indexed() {
-                if not f.isWeak and plainList(f.ty) {
+                if not f.isWeak and (plainList(f.ty) or rows(f.ty)) {
                     fields.add((adt, k))
                     if def.kind == AdtKind.Value {
                         values.add(adt)

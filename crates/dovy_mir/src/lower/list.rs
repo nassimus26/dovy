@@ -540,12 +540,16 @@ impl FnLower<'_, '_> {
         indices: &[Operand],
         holding: Option<bool>,
     ) -> Option<Operand> {
+        // The list of the rows needs no test where its field alone has it.
+        let mut own = self.field_alone(path[0].0);
         let mut p = self.held_place(path[0].0, holding)?;
         for (&(list, _), &index) in path.iter().zip(indices) {
             let lt = self.ty(list);
             let elem = self.l.list_elem(lt)?;
             self.check_index(Operand::Copy(p), index);
-            self.reserve(Operand::Addr(p), lt, 0);
+            if !std::mem::take(&mut own) {
+                self.reserve(Operand::Addr(p), lt, 0);
+            }
             p = self.elem_place(Operand::Copy(p), index, elem)?;
         }
         Some(Operand::Addr(p))

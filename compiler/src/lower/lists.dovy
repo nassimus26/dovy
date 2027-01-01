@@ -257,6 +257,16 @@ extend FnLower {
         return if elem != null and not l.managed(elem) then instead else f
     }
 
+    // Whether `e` reads a field whose list nothing else refers to.
+    internal fun fieldAlone(e: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind != E_FIELD or l.sharedLists or l.session != null {
+            return false
+        }
+        let adt = l.tys.adtOf(body.exprs[x.a].ty)
+        return adt >= 0 and l.aloneLists().fields.contains((adt, x.b))
+    }
+
     // Whether nothing but the variable `v` refers to its list.
     fun ownLocal(v: Int): Bool {
         let known = ownLists[v]
@@ -1515,13 +1525,17 @@ extend FnLower {
     // only user, as a write to it does. Nothing else may run between
     // this and the call.
     internal fun pathSlot(path: List<Step>, indices: List<Operand>, how: Holding): Operand? {
+        // The list of the rows needs no test where its field alone has it.
+        let own = fieldAlone(path[0].list)
         var p = heldPlace(path[0].list, how) ?? return null
         var i = 0
         while i < path.count {
             let lt = ty(path[i].list)
             let elem = l.listElem(lt) ?? return null
             checkIndex(Operand.Copy(p), indices[i])
-            reserve(Operand.Addr(p), lt, 0)
+            if i > 0 or not own {
+                reserve(Operand.Addr(p), lt, 0)
+            }
             p = elemPlace(Operand.Copy(p), indices[i], elem) ?? return null
             i += 1
         }
