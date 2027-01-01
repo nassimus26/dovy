@@ -649,6 +649,34 @@ pub fn add(unit: &mut Unit) {
 
 #[cfg(test)]
 mod tests {
+    /// The official name of a package (17.2) is the one of its group, for
+    /// each package that a group holds.
+    #[test]
+    fn official_names_are_those_of_the_groups() {
+        for (package, _, text) in super::FILES {
+            let Some(own) = text.lines().find_map(|l| l.strip_prefix("pub import ")?.strip_suffix(".*")) else {
+                continue;
+            };
+            let code = text.lines().filter(|l| !l.is_empty() && !l.starts_with("//")).count();
+            if code == 1 && ["format.", "interop.", "observe.", "ai.", "media."].iter().any(|g| package.starts_with(g))
+            {
+                assert_eq!(dovy_hir::official_name(own), format!("dovy.{package}"));
+            }
+        }
+        assert_eq!(dovy_hir::official_name("cache"), "dovy.caching");
+        assert_eq!(dovy_hir::official_name("net.tls"), "dovy.net.tls");
+        let package = |p| dovy_hir::official_package(p).unwrap_or_default();
+        assert_eq!(package("postgres"), "dovy.postgres");
+        assert_eq!(package("dovydb_sql"), "dovy.db.sql");
+        assert_eq!(package("dovycache"), "dovy.cache");
+        assert_eq!(package("uishell"), "dovy.ui.shell");
+        assert_eq!(package("security_ldap"), "dovy.security.ldap");
+        // Another publisher's package has its own name only.
+        for other in ["foo", "uikit", "security_foo", "postgres_extras", "dovyfoo"] {
+            assert_eq!(package(other), "");
+        }
+    }
+
     /// Every file under `src/std/` is compiled in.
     #[test]
     fn every_file_is_listed() {

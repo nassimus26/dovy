@@ -291,7 +291,13 @@ fun walkDecls(tree: Tree, node: Int, parent: Int, out: inout List<Decl>) {
 
 // ------------------------------------------------------------ analysis
 
-internal class Analysis(internal files: List<LspFile>, internal ck: Checker, internal packages: List<String>) {
+internal class Analysis(
+    internal files: List<LspFile>,
+    internal ck: Checker,
+    internal packages: List<String>,
+    // The packages the project depends on, by the names it imports.
+    internal deps: List<String> = [],
+) {
     internal var program: Program = ck.program
     internal var cx: Collected = ck.cx
     internal var names: TypeNames = ck.names

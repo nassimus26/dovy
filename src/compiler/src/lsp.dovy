@@ -880,7 +880,16 @@ internal class Server(internal std: String, internal prelude: String) {
         let preludeTree = saved.files[saved.files.count - 1]
         files.add(LspFile(null, "<prelude>", preludeTree.text, preludeTree, false))
         let ck = checked.checker ?? fail("the unit was not checked")
-        let a = Analysis(files, ck, saved.layout.packages).build()
+        var deps: List<String> = []
+        if not saved.layout.scopes.isEmpty {
+            let scope = saved.layout.scopes[0]
+            for (i, key) in scope.depKeys.indexed() {
+                if not scope.depPrefixes[i].startsWith("std.") {
+                    deps.add(key)
+                }
+            }
+        }
+        let a = Analysis(files, ck, saved.layout.packages, deps).build()
         p.dirty = false
         if not p.single {
             let meta = ck.cx.configMeta()
