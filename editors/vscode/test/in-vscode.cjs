@@ -137,6 +137,9 @@ async function run() {
     step("no dovy-monitor beside dovy: profiling is not tried; all passed");
     return;
   }
+  // From one column: the steps before have opened others.
+  await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+  await until("one column", () => vscode.window.tabGroups.all.length === 1);
   const hot = vscode.Uri.file(path.join(root, "hot", "src", "main.dovy"));
   const file = await ext.exports.profileFile(hot, "cpu");
   assert.ok(file, "a recording was made");
