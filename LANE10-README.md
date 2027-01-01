@@ -30,6 +30,15 @@ Tested: the new test `frames_larger_than_the_guard_pages_run_in_tasks_on_other_t
 
 **Not tested:** real Windows, which nothing here can run. There the 64 KB steps should have been enough already, so the repair changes only how many addresses are touched. Windows on ARM64: the same change is made for it in both compilers (the Cranelift setting is one for all of Windows; `compiler/src/codegen/nativea64.dovy` in a second commit), and the compiler in Dovy builds with it, but no ARM64 Windows program was run.
 
+### The two GPU tests that fail on linux-x64: both are faults of the tests, repaired
+
+Repair: commit `8cd91789` on `lane10-objects`, one commit of its own that touches only `tests/gpu/metal/standin.cpp` and `crates/dovy_cli/tests/gpu.rs`. It was written and tested on `release-0.5.7` at `d906f5e8f` (there it is `d5d7f233`, not pushed: I push to `lane10-objects` only) and cherry-picks onto the release as it is. It is not with the list work.
+
+1. **`kernels_of_a_vendor_file_are_launched_by_name`: the stand-in's fault, not the runtime's.** `tests/gpu/metal/standin.cpp` gave a kernel's one `uint3` parameter the position of its block, whatever its attribute. That is right for the library's own kernels, which all ask for `[[threadgroup_position_in_grid]]`. `tests/gpu/modules/axpy.metal` is the first that asks for `[[thread_position_in_grid]]`, so with 2 blocks of 2, positions 0 and 1 ran twice and 2 and 3 never: `[15, 30, 30, 40]` for `[12.5, 25, 37.5, 50]`, as guessed. Reproduced here, same numbers. The stand-in now reads the attribute: the thread in the grid, the thread in its block, or the block.
+2. **`replicas_on_several_devices_train_as_one`: the test's fault; no kernel fails to compile.** The CI log of the same run says, for other tests, `skipped (ptx): no LLVM with the NVPTX target` and `skipped (amdgpu): llc with the AMDGPU target, ld.lld or clang is missing`: the runner's LLVM has neither target, so no kernel has a `.ptx` or `.hsaco` there. The other tests skip that under the names `ptx` and `amdgpu`, which CI does not require. These two new tests skipped it under `clang`, which CI requires (clang is there; it builds the stand-ins), so the skip was a failure. They now use `ptx` and `amdgpu`. The first test has the same line after its Metal part and would have failed there next. On this machine (LLVM 18 with both targets) all 72 kernels of `ml_device_replicas` have code for both.
+
+Tested on `release-0.5.7` at `d906f5e8f` with the repair: the whole of `crates/dovy_cli/tests/gpu.rs`, 29 of 29 pass with `DOVY_GPU_REQUIRED=clang`. With `llc` hidden and CI's own list (`vulkan,webgpu,clang,naga`), the two tests say `skipped (amdgpu)` and pass. **Not tested:** CI's runner itself, and the Vulkan and WebGPU checks of the file, which skip here (no `spirv-val`, no Vulkan headers).
+
 ### Release-build conformance on `release-0.5.7`, parts 0 to 29 of 60
 
 Tested commit: `2ce8342ea` (the head when the run was asked for; `d4acf1b4c` came later and fails the same program). `DOVY_CONFORMANCE=required DOVY_CONFORMANCE_SHARD=i/60`, `release_builds_run_as_specified`.
