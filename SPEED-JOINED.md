@@ -269,7 +269,7 @@ Linux x86-64, 4 cores, clang 18, rustc 1.101. Each row names the commit it ran o
 | `explain` | `72e9c071b` | right |
 | `build`, `facts`, `gpu`, `ui_previews`, `--bin dovy` of `dovy_cli`; `dovy_hir` incremental, all 24 | `72e9c071b` | right, and `interp` (8250 s) and `selfhost` (7437 s) too |
 | `files_lines_read`, `fs_modified`, `ml_activations`, `ml_torch_names`, development and release builds | `13952fc69` (holds `ad41b49a1`) | right. `build` and `selfhost` are running on it |
-| Mixed builds with the memory proof (`DOVY_VERIFY_MIR=1`), shards 0 to 9 and 12 to 21 of 24 | `d981d364d` | right; 10, 11, 22 and 23 are running |
+| Mixed builds with the memory proof (`DOVY_VERIFY_MIR=1`), all 24 shards | `d981d364d` | right, every shard |
 
 Findings that are not repaired here:
 
