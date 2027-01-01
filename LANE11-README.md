@@ -5,6 +5,95 @@ with `speed-joined` merged again at `1f4f095`.
 Nothing here is released. Figures are in section 4 and what is left in
 section 6.
 
+## 0. `release-0.5.7` tested (1 January)
+
+Tested at `d2c0c18f5` of `release-0.5.7`, built here (Linux x86-64) and
+never pushed to: anything that needed repair is a commit on this branch.
+
+**One fault found, and its repair: `aab14aa9a` on this branch.**
+On `release-0.5.7`, `cache/core`, `cache/flow`, `cache/jobs` and
+`cache/server` do not compile: "`Clients.addMonitor` holds the lock of
+`Clients` and `Map.set<Int, Wire>` may park (… → `__RecordKey.close` →
+`__fs`)", six errors. The cause is the key of TLS records (`d8d236d72`):
+its `close` gives the key back with `__fs`, which the check of locks
+counts as a wait, so no shared class may store or remove a connection
+that has a TLS writer while it holds its lock. The repair is one line in
+`std/crypto/crypto.dovy`: `__fsNow`, the call for operations that never
+wait (the runtime only frees the key). Test:
+`tests/conformance/run/lock_lets_go_of_tls_key`, which does not compile
+on `release-0.5.7` and passes with the repair. With the repair (tried on
+this branch's compiler): `cache/core` 46 passed, `cache/flow` 9,
+`cache/jobs` and `cache/server` compile (no tests of their own); `tls`,
+`tls_between`, `tls_observe`, `https*`, `http_shared_pool_tls` and
+`net_dns_encrypted` pass. The Rust test `cache` (3) does not compile
+these packages, which is how this went unseen.
+
+| What | Result on `d2c0c18f5` |
+|---|---|
+| `programs_run_as_specified`, all 1141 programs, usual carriers | pass (two halves, 1877 s and 2065 s) |
+| `errors_are_reported_as_specified` | pass |
+| `programs_run_as_specified` with `DOVY_THREADS=1` | running when this was written; see the next commit |
+| `postgres` against PostgreSQL 16 | 4 pass; the MD5 part had no server to talk to |
+| `db_url` (SQLite, PostgreSQL 16, MariaDB 10.11) | 3 pass |
+| `db_drivers` (`DOVY_POSTGRES_URL` and `DOVY_MYSQL_URL` set) | pass |
+| Rust tests `web`, `cache`, `db` | 4, 3 and 3 pass |
+| `db/core` 170, `db/server` 25, `db/migrate` 18, `db/replicate` 19, `db/cluster` 89, `db/replicate-stream` 2, `db/sql` 170 | pass |
+| `stream/broker` (Dovy-Broker, with librdkafka) | 72 pass |
+| `stream/server` (the `dovy-broker` command) | compiles; no tests of its own |
+| `cache/lua` | 4 pass |
+| `cache/core`, `cache/flow`, `cache/jobs`, `cache/server` | **do not compile**; pass with `aab14aa9a` |
+| `ui/core` 256, `ui/shell-web` 18, `3d/ui` 17 | pass |
+| `ui/shell-linux` | 34 pass under `xvfb-run` (two need an X display) |
+| Book 2, chapter 17: a Rust crate called from Dovy | works: `5`, `Ok(42)`, `error: not a percentage: lots` |
+
+The merged PostgreSQL driver (the `Reply` object with `bound`,
+`described` and `allKnown` of `691aebd`) compiles and passes the above.
+The two names of the broker: the addresses `dovy-stream://` and
+`dovy-broker://` are both tested by `db/replicate-stream` and read by
+`db/sql`, which pass. The command, image and archive under the old name
+are made by the release workflow and were not run here.
+
+**The one-query web figure, before and after the Instant round trip.**
+Before is this branch (`fa320d5`, the driver with `Reply`), after is
+`release-0.5.7`. Instructions per request of `/db` under callgrind, from
+two runs of different length so that the start does not count: 30,129
+before, 30,554 after (+1.4%). `described` and `allKnown` run once for a
+statement on a connection and are not in a request; `bound` is 1,495
+instructions of a request. Requests a second, five rounds in turns while
+the conformance suite ran on the same machine (so the level is low and
+only the comparison counts): median 27,896 before, 30,324 after, ranges
+that overlap. No loss that can be measured.
+
+**The two failures of "Windows sockets" on main `d69003825`.** Neither
+comes from this lane's scheduler changes; no Windows machine here, so
+this is from the logs of earlier runs.
+
+- `http_shared_pool_tls` on one carrier (`later Network` where
+  `later 200 2` is expected): the same failure is in the runs of
+  29 December on `c2519387f` (x64) and `d232323d3` (arm64). Those commits
+  have no short locks, not `5d15bf058` and not the waiter word. It comes
+  and goes on Windows (x64 passed on `d232323d3`): a fault of timing in
+  the test or in the pool, older than any of this.
+- `http_slow_client` (`HTTP/1.1, not read: … it got all true`): the same
+  line is wrong on both x64 and arm64 in the run of 31 December on
+  `830994046` (branch `full-tests-packages`), which has none of the
+  scheduler changes either. On `d232323d3` (29 December) x64 passed with
+  the same two lines expected. Wrong on every Windows run since, on both
+  machines, it does not look like timing: something between those two
+  commits stopped the server from giving up a write to a client that
+  does not read. In that range the runtime changed in `218b783cd`
+  (socket waits without the shared lock, the connection made anew "at
+  home", Windows kept on the locked path) and `4597ed75b` (small
+  blocks). `218b783cd` is the one to try first: run "Windows sockets" on
+  it and on its parent. The HTTP/2 line of the same test stays right, so
+  closing the connection still ends a wait for the window; it is the
+  write that waits for room which is no longer ended by the close.
+
+Not tested: Windows and macOS (nothing was run on the owner's Mac), the
+release build of the whole conformance set on `release-0.5.7`
+(`release_builds`; it passed on this branch for the 269 task programs),
+PostgreSQL with MD5 passwords.
+
 ## 1. What was joined
 
 Work that was finished after 0.5.7 and was not in `speed-joined`, brought
