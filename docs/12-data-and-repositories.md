@@ -1016,12 +1016,12 @@ Dovy-DB is a database written in Dovy. One core holds the data models as modules
 
 ### Embedded, with SQL, live queries and keys
 
-A program embeds Dovy-DB by adding its packages as dependencies (here from a checkout of the repository; a project elsewhere names the repository):
+A program embeds Dovy-DB by adding its packages as dependencies (`dovy add dovydb`, `dovy add dovydb_sql`):
 
 ```toml
 [dependencies]
-dovydb = { path = "products/db/core" }
-dovydb_sql = { path = "products/db/sql" }
+dovydb = "0.5"
+dovydb_sql = "0.5"
 ```
 
 The program below opens a database, runs SQL with parameters, keeps a query **live** while another session changes the table, and uses the key-value layer directly:

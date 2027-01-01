@@ -117,7 +117,10 @@
 </ul>
 <p>For work that may be forgotten when the program stops, a task is enough: see <a href="11-concurrency.html">Concurrency</a>.</p>
 <h2 id="the-project">The project</h2>
-<p>The packages come from the Dovy repository. Clone it next to your project:</p>
+<p>Make a project and add the packages to it:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy new shop
+cd shop &amp;&amp; dovy add dovydb &amp;&amp; dovy add dovydb_flow &amp;&amp; dovy add dovyflow</code></pre></div>
+<p>To build against their sources instead, as this page does, clone the Dovy repository next to your project:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">git clone https://github.com/nassimus26/dovy
 dovy new shop</code></pre></div>
 <p>and name them in the project's <code>dovy.toml</code>:</p>
