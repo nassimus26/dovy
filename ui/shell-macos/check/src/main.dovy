@@ -763,6 +763,17 @@ fun checkEmbedding(b: Bench) {
                     let hit = unsafe { rt.ff(rt.send(host, "contentView"), rt.sel("hitTest:"), f64(e.x + e.w / 2), 200 - f64(e.y + e.h / 2))
  }
                     print("        window ${Int(rt.getU(host, "windowNumber"))}, visible ${b.m.flag(host, "isVisible")}, the view ${w.nativeView}, under the click ${addressOf(hit)}, button at ${e.x} ${e.y} ${e.w} ${e.h}")
+                    // Where it was lost: given to the window, then to the view.
+                    for (who, name) in [(host, "sendEvent:"), (idFrom(w.nativeView), "mouseDown:")] {
+                        for kind in [u64(1), u64(2)] {
+                            let ev = b.m.mouse(host, kind, f64(e.x + e.w / 2), 200 - f64(e.y + e.h / 2))
+                            let to = if name == "mouseDown:" and kind == 2 then "mouseUp:" else name
+                            let _ = w.inside { rt.send1(who, to, ev) }
+                        }
+                        print("        after $name ${seen?.value ?? -1}")
+                    }
+                    b.click("Click")
+                    print("        the checks' own window: ${b.model.clicks.value} clicks, host key ${b.m.flag(host, "isKeyWindow")}, active ${b.m.flag(b.m.app(), "isActive")}")
                 }
                 b.r.that(got == 1, "clicks: $got")
                 let _ = unsafe { rt.ff(idFrom(w.nativeView), rt.sel("setFrameSize:"), 260, 120) }
@@ -942,12 +953,16 @@ fun Wait(busy: State<Int>) {
 
 @View
 fun Slide(busy: State<Int>, far: State<Bool>) {
-    let width = animate(if far.value then f32(280) else f32(20), Motion.Tween(600ms, Easing.EaseInOut))
+    let width = animate(if far.value then f32(280) else f32(20), Motion.Tween(Duration(600000000 * slowness()), Easing.EaseInOut))
     Column {
         Slow(busy)
         Box(modifier = Modifier.width(Dp(width)) + Modifier.height(40.dp) + Modifier.background(Color(20, 90, 200, 255)) + Modifier.id("slide")) {}
     }
 }
+
+// How many times longer the program is kept busy: a virtual Mac, whose
+// Metal takes 100 ms a frame, draws too few in the time a real one is given.
+fun slowness(): Int = os.env("DOVY_CHECK_SLOW")?.toInt() ?? 1
 
 // The list glides on, a spinner turns and an animated width grows while the
 // program is busy.
@@ -982,7 +997,7 @@ fun checkGliding(b: Bench) {
         let before = place()
         let frames = app.carriedFrames
         let began = Instant.now()
-        busy.value = 400
+        busy.value = 400 * slowness()
         app.pump()
         let took = (Instant.now() - began).nanos / 1000000
         app.runFor(20ms)
@@ -1009,11 +1024,11 @@ fun checkGliding(b: Bench) {
         let busy = held ?? fail("no state")
         app.runFor(50ms)
         let frames = app.carriedFrames
-        busy.value = 400
+        busy.value = 400 * slowness()
         // Until a frame is due.
         app.runFor(20ms)
         let carried = app.carriedFrames - frames
-        print("  $carried frames in 400 ms")
+        print("  $carried frames in ${400 * slowness()} ms")
         b.r.that(if app.renderer == "metal" then carried >= 8 else carried == 0, "$carried frames while busy")
         app.close()
     }
@@ -1029,16 +1044,16 @@ fun checkGliding(b: Bench) {
         let wide = { -> (app.window.find(byId("slide")).first() ?? fail("no box")).bounds.w }
         app.runFor(50ms)
         far.value = true
-        app.runFor(150ms)
+        app.runFor(Duration(150000000 * slowness()))
         let before = wide()
         let frames = app.carriedFrames
-        busy.value = 250
+        busy.value = 250 * slowness()
         app.runFor(20ms)
         let carried = app.carriedFrames - frames
         busy.value = 0
         app.runFor(20ms)
         let after = wide()
-        print("  $carried frames in 250 ms, from $before dp wide to $after")
+        print("  $carried frames in ${250 * slowness()} ms, from $before dp wide to $after")
         if app.renderer == "metal" {
             b.r.that(carried >= 6, "$carried frames while busy")
             b.r.that(after > 180, "the window went on from $after dp")
