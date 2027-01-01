@@ -1010,11 +1010,14 @@ fun __run(k: Int, limit: Int, body: () -> String): Bool {
 }
 
 // Runs a test as a deterministic simulation under each schedule in turn
-// (19.9): the first that fails, with its seed.
+// (19.9): the first that fails, with its seed. Each schedule is the test
+// run anew, so each has its own fakes: what `test.http`, `test.env`, the
+// test's disk and its clock kept under one schedule is not there under
+// the next.
 fun __scheduled(seeds: List<Int>, body: () -> String): String {
     for seed in seeds {
         let text = deterministic<String>(seed = seed, explore = true) {
-            let caught = catchFailure { body() }
+            let caught = catchFailure { __withTestFakes { body() } }
             match caught {
                 Ok(r) -> r
                 Err(f) -> "failure: ${f.message}\n${f.trace}"

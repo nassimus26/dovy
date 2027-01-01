@@ -844,6 +844,28 @@ fn dovy_test_race_finds_and_replays_a_schedule() {
 }
 
 #[test]
+fn dovy_test_race_gives_each_schedule_its_own_fakes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(
+        root,
+        &[
+            ("dovy.toml", "[package]\nname = \"fresh\"\n"),
+            ("src/main.dovy", "fun main() {}\n"),
+            // What one schedule sent, set or wrote is not there under the
+            // next: each is the test run anew.
+            (
+                "src/fakes_test.dovy",
+                "import http\nimport os\n\ntest \"one request is listed\" {\n    test.http.on(\"GET\", \"http://rates.test/latest\").returns(200, \"1.1\")\n    assert http.get(\"http://rates.test/latest\").ok() != null\n    assert test.http.requests.count == 1\n}\n\ntest \"a variable is not set yet\" {\n    assert os.env(\"FRESH_SEEN\") == null\n    test.env.set(\"FRESH_SEEN\", \"yes\")\n    assert os.env(\"FRESH_SEEN\") == \"yes\"\n}\n",
+            ),
+        ],
+    );
+    let race = dovy(root, &["test", "--race", "5"]);
+    assert!(race.status.success(), "{}", stderr(&race));
+    assert!(stderr(&race).contains("2 passed, 0 failed"), "{}", stderr(&race));
+}
+
+#[test]
 fn dovy_test_measures_line_coverage() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
