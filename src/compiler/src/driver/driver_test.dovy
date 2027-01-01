@@ -219,17 +219,17 @@ test "groups select members as workspace.rs selects them" {
     let root = absolute(joinPath(workingDir(), "target/test/workspace-${__monotonicNanos()}"))
     wsProject(root, "packages/sql-postgres", "postgres")
     wsProject(root, "packages/sql-sqlite", "sqlite")
-    wsProject(root, "src/packages/kafka", "kafka")
-    wsProject(root, "products/db/server", "server")
-    fs.createDir(joinPath(root, "products/db/docs"), parents = true).orFail("a directory")
+    wsProject(root, "packages/kafka", "kafka")
+    wsProject(root, "db/server", "server")
+    fs.createDir(joinPath(root, "db/docs"), parents = true).orFail("a directory")
     let text = "[workspace]\nmembers = [\"packages/*\", \"db/*\"]\n\n[workspace.groups]\ndrivers = [\"packages/sql-*\"]\nkafka = [\"packages/kafka\"]\ndb = [\"db/*\"]\ndefault = [\"drivers\"]\n"
     let ws = parseWorkspace(text, root).orFail("a workspace") ?? fail("a [workspace]")
     assert workspaceMemberList(ws).orFail("members").count == 4
     assert relTo(root, selectMembers(ws, null, null).orFail("")) == ["packages/sql-postgres", "packages/sql-sqlite"]
-    assert relTo(root, selectMembers(ws, "kafka,db", null).orFail("")) == ["src/packages/kafka", "products/db/server"]
+    assert relTo(root, selectMembers(ws, "kafka,db", null).orFail("")) == ["packages/kafka", "db/server"]
     assert selectMembers(ws, "all", null).orFail("").count == 4
     assert relTo(root, selectMembers(ws, null, "sqlite").orFail("")) == ["packages/sql-sqlite"]
-    assert relTo(root, selectMembers(ws, null, "products/db/server").orFail("")) == ["products/db/server"]
+    assert relTo(root, selectMembers(ws, null, "db/server").orFail("")) == ["db/server"]
     assert errorOf(selectMembers(ws, "nope", null)).contains("no group `nope`")
     assert errorOf(selectMembers(ws, "nope", null)).contains("its groups are db, default, drivers, kafka, all")
     assert errorOf(selectMembers(ws, null, "nope")).contains("no member `nope`")
