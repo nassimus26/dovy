@@ -233,7 +233,7 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
         let _ = ui.takePatches()
         let now = Instant.now()
         if open and pacer.due(now) {
-            self.lent { self.tick() }
+            self.beat()
             self.present(false)
             pacer.ranAt(now)
         }
@@ -412,6 +412,16 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
             PointerShape.ResizeRows    -> "resizeUpDownCursor"
         }
         let _ = rt.send(rt.send(rt.cls("NSCursor"), name), "set")
+    }
+
+    // A frame's turn. When building it took so long that what moves went on
+    // without it, the clock catches up before the frame is shown: else the
+    // motion would step back to where it was when the build began.
+    internal fun beat() {
+        self.lent { self.tick() }
+        if carriedOn {
+            self.lent { self.tick() }
+        }
     }
 
     // Moves the window's clock and the caret's blink on.

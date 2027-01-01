@@ -696,8 +696,8 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
         gpu = null
     }
 
-    // A beat: the clock moves, and the frame is drawn when it changed.
-    internal fun frame() {
+    // Moves the window's clock on, and builds what changed.
+    internal fun tick() {
         let now = Instant.now()
         let step = now - lastTick
         lastTick = now
@@ -711,6 +711,16 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
             }
             carriedOn = false
             ui.settle()
+        }
+    }
+
+    // A beat: the clock moves, and the frame is drawn when it changed.
+    internal fun frame() {
+        self.tick()
+        // The build took so long that what moves went on without it: the
+        // clock catches up before the frame is shown, so nothing steps back.
+        if carriedOn {
+            self.tick()
         }
         if Instant.now() - lastBlink >= 530ms {
             lastBlink = Instant.now()
