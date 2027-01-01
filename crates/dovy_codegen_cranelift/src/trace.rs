@@ -40,11 +40,18 @@
 //! `caller`, or with 0 the function the code is part of. Cranelift
 //! inlines nothing, so its rows name none.
 //!
+//! The first table of a program has an entry for every function, in the
+//! program's order, which the index a failure passes counts in. The LLVM
+//! backend's other tables, one for each part of a release build, leave out
+//! the functions whose code they neither hold nor inline.
+//!
 //! The handler fields are kept in the layout but empty: failures are
-//! returned, not unwound (chapter 21.8). In their place the LLVM backend
-//! writes on ELF, for each section of the object's code, the entries of its
-//! first and its last function by address (two u32), so that the runtime
-//! finds where Dovy code lies without reading every entry.
+//! returned, not unwound (chapter 21.8). The LLVM backend's header has in
+//! the place of their offset how many ends of the code come just before the
+//! table, none but on ELF: for each section of the object's code, its first
+//! and its last piece of code by address, each a u64 address, its u32 size
+//! and a u32 that is 1 when the address is a distance from there. From them
+//! the runtime finds where Dovy code lies without reading the entries.
 
 use cranelift_module::{DataDescription, FuncId as ClFuncId, Linkage, Module};
 use dovy_mir::Program;

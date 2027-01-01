@@ -3821,15 +3821,16 @@ mod trace {
     const FILE: usize = 8;
     const ROW: usize = 16;
     const INLINE: usize = 16;
+    const END: usize = 16;
     /// Frames printed; deeper stacks end with a count of the rest.
     const MAX_FRAMES: usize = 64;
     /// Frames printed for a stack overflow, whose frames repeat.
     const OVERFLOW_FRAMES: usize = 16;
 
-    /// One object's table. Every table has an entry for each function of
-    /// the program, in the same order, with an address only in the table
-    /// of the object holding its code; inlined frames and the entries
-    /// after the program's functions are the table's own.
+    /// One object's table. The first of a program or a library has an entry
+    /// for each of its functions, in order, with an address only when its
+    /// object holds the code; another may have only those whose code it
+    /// holds and those inlined there, so an entry's number is the table's own.
     #[derive(Clone, Copy, PartialEq, Eq)]
     struct Table(*const u8);
 
@@ -3870,6 +3871,21 @@ mod trace {
     }
 
     impl Table {
+        /// The first table of the list this one is in, which has every
+        /// function's entry: the program's, or a live session's library's.
+        fn leader(self) -> Table {
+            let mut at = crate::live::tables();
+            while !at.is_null() {
+                // SAFETY: a list entry, never freed.
+                let t = unsafe { &*at };
+                if of(t.list).any(|o| o == self) {
+                    return of(t.list).next().unwrap_or(self);
+                }
+                at = t.next;
+            }
+            first()
+        }
+
         fn u32_at(self, off: usize) -> usize {
             // SAFETY: the compiler emits tables that hold every offset read here.
             u32::from_le_bytes(unsafe { self.0.add(off).cast::<[u8; 4]>().read_unaligned() }) as usize
@@ -3887,6 +3903,28 @@ mod trace {
             let at = HEADER + f * FUNCTION;
             let start = self.u64_at(at);
             if start != 0 && self.u32_at(at + 36) != 0 { (self.0 as usize + at).wrapping_add(start) } else { start }
+        }
+
+        /// Call `f` with where the first and the last piece of code of each
+        /// section start and end, which an ELF object of the LLVM backend
+        /// has just before its table (`dovy_codegen_cranelift::trace`);
+        /// false when this table has none.
+        fn ends(self, f: &mut dyn FnMut(usize, usize)) -> bool {
+            let count = if self.u32_at(28) & 15 == 2 { self.u32_at(20) } else { 0 };
+            for i in 1..=count {
+                let at = self.0.wrapping_sub(i * END);
+                // SAFETY: the compiler wrote `count` of them before the table.
+                let (start, size, near) = unsafe {
+                    (
+                        at.cast::<usize>().read_unaligned(),
+                        at.add(8).cast::<u32>().read(),
+                        at.add(12).cast::<u32>().read(),
+                    )
+                };
+                let start = if near != 0 { (at as usize).wrapping_add(start) } else { start };
+                f(start, size as usize);
+            }
+            count != 0
         }
 
         fn bytes(self, off: usize, len: usize) -> &'static [u8] {
@@ -3991,20 +4029,19 @@ mod trace {
     pub fn find_code() {
         let (mut low, mut high) = (usize::MAX, 0);
         for t in tables() {
-            let mut reach = |f: usize| {
-                let start = t.start_of(f);
+            let mut reach = |start: usize, size: usize| {
                 if start != 0 {
                     low = low.min(start);
-                    high = high.max(start + t.u32_at(HEADER + f * FUNCTION + 8));
+                    high = high.max(start + size);
                 }
             };
-            // The entries at the ends of each section of the code, when the
-            // table says which (LLVM's, `dovy_codegen::built`); else all.
-            let (from, to) = (t.u32_at(20), t.u32_at(16));
-            if from < to && t.u32_at(28) & 15 == 2 {
-                (from..to).step_by(4).for_each(|at| reach(t.u32_at(at)));
-            } else {
-                (0..t.u32_at(0)).for_each(reach);
+            // The ends of each section of the code, when the table says
+            // them, next to its header, which the start of the program has
+            // read already; else every entry.
+            if !t.ends(&mut reach) {
+                for f in 0..t.u32_at(0) {
+                    reach(t.start_of(f), t.u32_at(HEADER + f * FUNCTION + 8));
+                }
             }
         }
         CODE[0].store(low, core::sync::atomic::Ordering::Relaxed);
@@ -4100,7 +4137,7 @@ mod trace {
         let named = if crate::live::tables().is_null() || fp == 0 {
             None
         } else {
-            caller(pc, fp).and_then(|(_, ret)| lookup(ret)).map(|l| l.0)
+            caller(pc, fp).and_then(|(_, ret)| lookup(ret)).map(|l| l.0.leader())
         };
         let first = named.unwrap_or_else(first);
         let blank = Frame { table: first, function, at: None };
