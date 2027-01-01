@@ -55,6 +55,13 @@ extend Window {
                 if openPopups().isEmpty and self.barPressed(x, y) {
                     return
                 }
+                focusBefore = focusedIdentity
+                if fling != null {
+                    // The touch stops the content, and does nothing else.
+                    self.stopFling()
+                    pressed = 0
+                    return
+                }
                 self.dragPressed(x, y)
                 self.pointerDown(x, y)
                 let t = self.targetAt(x, y)
@@ -79,6 +86,9 @@ extend Window {
                 }
             }
             PointerMove(x, y)  -> {
+                if finger != null {
+                    return
+                }
                 if self.barMoved(x, y) {
                     return
                 }
@@ -111,6 +121,11 @@ extend Window {
                 let t = self.targetAt(x, y)
                 let was = pressed
                 pressed = 0
+                if hovered != 0 and deviceState.peek().touch {
+                    // A finger that left is over nothing.
+                    hovered = 0
+                    needsPaint()
+                }
                 if was != 0 and t == was and not self.isSlider(t) {
                     activate(t)
                 }

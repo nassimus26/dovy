@@ -93,9 +93,9 @@ pub value HeldFrame(
 )
 
 // A glide slows down as the systems' own do: by e every 325 ms.
-const GLIDE_SLOWS: f64 = 0.325
+internal const GLIDE_SLOWS: f64 = 0.325
 // Under this speed, in dp a second, content has stopped.
-const GLIDE_STOPS: f32 = 20
+internal const GLIDE_STOPS: f32 = 20
 const SPINNER_STEP: Int = 83000000
 
 internal fun spinnerAlpha(clock: Int, dot: Int): Int {

@@ -7,7 +7,7 @@
 // handled by a window. The application on a device or the emulator is
 // checked by `emulator-check.sh` (products/ui/examples/hello-android).
 
-import ui.{device, Window, InputEvent, GesturePhase, Insets, Key, Text, Button, TextField, Checkbox, Slider, Column, Type, state, Modifier}
+import ui.{device, Window, InputEvent, GesturePhase, Insets, Key, Text, Button, TextField, Checkbox, Slider, Column, Type, state, Modifier, LazyColumn}
 
 test "the shell refuses to run anywhere but Android, with a reason" {
     if onAndroid() {
@@ -257,6 +257,25 @@ test "the nodes TalkBack reads, and its actions" {
     assert app.a11yAction(nodes[1].id, ACTION_SET_TEXT, "Grace")
     assert app.a11yNodes()[1].text == "Grace"
     assert not app.a11yAction(999, ACTION_CLICK)
+}
+
+test "a finger scrolls a list, through the touches Android reports" {
+    let w = Window("t") {
+        LazyColumn((0..<1000).toList(), key = { it }) { i ->
+            Button("row $i") {}
+        }
+    }
+    let app = AppWindow(w)
+    app.deliver(Note.Size(800, 1200, 2, 1))
+    assert app.a11yNodes()[0].label == "row 0"
+    // Pixels, at 2 per dp: 400 dp up, in moves of 40.
+    app.deliver(Note.Touch(ACTION_DOWN, 0, [Finger(0, 100, 1000)], 0))
+    for i in 1..10 {
+        app.deliver(Note.Touch(ACTION_MOVE, 0, [Finger(0, 100, f32(1000 - i * 80))], i * 16))
+    }
+    app.deliver(Note.Touch(ACTION_UP, 0, [Finger(0, 100, 200)], 500))
+    w.settle()
+    assert app.a11yNodes()[0].label != "row 0"
 }
 
 test "TalkBack offers a long press only where one does something" {

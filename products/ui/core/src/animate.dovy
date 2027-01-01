@@ -110,6 +110,7 @@ extend Window {
             clock += step
             left -= step
             self.tickAnimations()
+            self.flingOn()
             settle()
         }
     }

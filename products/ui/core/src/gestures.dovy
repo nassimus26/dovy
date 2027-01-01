@@ -140,6 +140,16 @@ extend Window {
     internal fun pan(p: Pan) {
         if p.phase == GesturePhase.Began {
             panTarget = self.gestureTargetAt(p.x, p.y) { it.pan != null }
+            finger = null
+            if self.fingerScrolls(p, panTarget) {
+                panTarget = 0
+                return
+            }
+        }
+        let scrolling = finger
+        if scrolling != null {
+            self.fingerMoved(scrolling, p)
+            return
         }
         let at = panTarget
         if p.phase == GesturePhase.Ended or p.phase == GesturePhase.Cancelled {

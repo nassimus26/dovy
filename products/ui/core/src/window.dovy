@@ -113,7 +113,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     /// Whether the window has something that moves with time: an
     /// animation, a spinner, a toast waiting to leave, or work queued; a
     /// shell runs frames on the display's grid while this holds.
-    pub get moving: Bool = not animating.isEmpty or spinning or not toastList.isEmpty or busy
+    pub get moving: Bool = not animating.isEmpty or spinning or fling != null or not toastList.isEmpty or busy
 
     /// Whether the inspector is picking (Ctrl+Shift+I turns it on and off):
     /// the pointer highlights elements and a click picks one, and none of
@@ -195,6 +195,11 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     // the program is busy (stage.dovy).
     internal var spinRuns: List<Int> = []
     internal var gliding: Glide? = null
+    // The finger that scrolls, the fling it left, and what had the focus
+    // when it went down (touchscroll.dovy).
+    internal var finger: FingerScroll? = null
+    internal var fling: Fling? = null
+    internal var focusBefore: u64 = 0
     internal var heldPictures: Map<Int, HeldPicture> = [:]
     // When the pointer came over `hovered`, on the window's clock.
     internal var hoverSince: ClockTime = 0
