@@ -643,11 +643,11 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
                 let data = Raw(n)
                 if unsafe { vkGetPipelineCacheData(gpu.device, pipelineCache, size.at, data.at) } == 0 {
                     var bytes: List<u8> = []
-                    for i in 0..<Int(size.readU64(0)) {
+                    for i in 0..<cacheLength(data, n, Int(size.readU64(0))) {
                         bytes.add(unsafe { data.at.offset(i).read() })
                     }
                     let _ = fs.createDir(pipelineCacheDir(), parents = true)
-                    let _ = fs.writeBytes(pipelineCachePath(), Bytes(bytes))
+                    replaceFile(pipelineCachePath(), Bytes(bytes))
                 }
                 data.release()
             }
@@ -762,6 +762,27 @@ internal fun copyInto<T>(to: Ptr<u8>, offset: Int, values: List<T>, size: Elemen
         let from = __bufferHold(values)
         memcpy(to.offset(offset), from, u64(count * size))
         __bufferRelease(from)
+    }
+}
+
+// How many bytes of `data` the driver filled, of the `asked` it wanted room
+// for: as many as it says, but never fewer than the header, whose length
+// the cache starts with. Mesa 26.2's software device writes its whole
+// header of 32 bytes and says 20.
+internal fun cacheLength(data: Raw, asked: Int, said: Int): Int {
+    let header = if asked >= 4 then Int(data.readU32(0)) else 0
+    return if said < header and header <= asked then header else min(said, asked)
+}
+
+// Puts `bytes` in the file at `path` in one step: a renderer, of this
+// program or another, that reads it at the same time finds the file of
+// before or the new one, never an empty one or a part. What cannot be
+// written is left.
+internal fun replaceFile(path: String, bytes: Bytes) {
+    let staging = "$path.${__monotonicNanos()}"
+    let kept = fs.writeBytes(staging, bytes).ok() != null and fs.rename(staging, path).ok() != null
+    if not kept {
+        let _ = fs.remove(staging)
     }
 }
 

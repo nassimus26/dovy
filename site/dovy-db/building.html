@@ -150,11 +150,11 @@
 <p>The cluster runtime and Raft come from the standard library (<code>cluster</code>, <code>cluster.consensus</code>), so the replicated and clustered packages add no third-party code.</p>
 </details>
 <h2 id="depending-on-it">Depending on it</h2>
-<p>From another project, name the packages by the repository and their directory:</p>
+<p>From another project, add the packages by name, with <code>dovy add dovydb</code> or in <code>dovy.toml</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[dependencies]
-dovydb     = { git = "github.com/nassimus26/dovy", dir = "products/db/core", version = "0.1" }
-dovydb_sql = { git = "github.com/nassimus26/dovy", dir = "products/db/sql", version = "0.1" }</code></pre></div>
-<p>Until the first versions are tagged (<code>products/db/core/v0.1.0</code> and so on), depend on a commit, or on a local checkout with <code>{ path = "../dovy/products/db/core" }</code>.</p>
+dovydb     = "0.5"
+dovydb_sql = "0.5"</code></pre></div>
+<p>To build against the sources, name a local checkout: <code>{ path = "../dovy/products/db/core" }</code>.</p>
 <h2 id="in-this-repository">In this repository</h2>
 <p>The packages are the <code>db</code> group of the workspace:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy build --group db          # every Dovy-DB package

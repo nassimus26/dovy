@@ -86,6 +86,127 @@ pub fun rootName(first: String): String = match first {
     else      -> first
 }
 
+// The name of a package of the standard library under its group (17.2), or
+// its own.
+fun groupedName(own: String): String = match own {
+    "json"       -> "format.json"
+    "yaml"       -> "format.yaml"
+    "toml"       -> "format.toml"
+    "xml"        -> "format.xml"
+    "csv"        -> "format.csv"
+    "avro"       -> "format.avro"
+    "proto"      -> "format.proto"
+    "parquet"    -> "format.parquet"
+    "golang"     -> "interop.go"
+    "python"     -> "interop.python"
+    "rustbridge" -> "interop.rust"
+    "cppbridge"  -> "interop.cpp"
+    "javalib"    -> "interop.java"
+    "log"        -> "observe.log"
+    "metrics"    -> "observe.metrics"
+    "trace"      -> "observe.trace"
+    "otel"       -> "observe.otel"
+    "perf"       -> "observe.perf"
+    "ml"         -> "ai.ml"
+    "learn"      -> "ai.learn"
+    "tensor"     -> "ai.tensor"
+    "gpu"        -> "ai.gpu"
+    "image"      -> "media.image"
+    "audio"      -> "media.audio"
+    "video"      -> "media.video"
+    "cache"      -> "caching"
+    else         -> own
+}
+
+// The packages that are parts of a product or of a family, whose names do
+// not join the two with `_`, or whose family other publishers may extend.
+fun partName(own: String): String? = match own {
+    "dovylua"           -> "cache.lua"
+    "dovy3dui"          -> "three.ui"
+    "uishell"           -> "ui.shell"
+    "uimetal"           -> "ui.metal"
+    "uivulkan"          -> "ui.vulkan"
+    "uid3d12"           -> "ui.d3d12"
+    "uiweb"             -> "ui.web"
+    "security_ldap"     -> "security.ldap"
+    "security_kerberos" -> "security.kerberos"
+    "security_saml"     -> "security.saml"
+    "keystore_java"     -> "keystore.java"
+    else                -> null
+}
+
+fun rootKey(own: String): String = match own {
+    "dovydb"     -> "db"
+    "dovycache"  -> "cache"
+    "dovyflow"   -> "flow"
+    "dovystream" -> "broker"
+    "dovy3d"     -> "three"
+    else         -> own
+}
+
+fun firstPart(path: String): String = path.split(".")[0]
+
+// The official name (17.2) of a package of the standard library, or of
+// something in it, from its own: `dovy.format.json` for `json`,
+// `dovy.caching` for `cache`, `dovy.math.BigInt` for `math.BigInt`.
+pub fun officialName(path: String): String {
+    let first = firstPart(path)
+    return "dovy." + groupedName(first) + path.__slice(first.byteCount, path.byteCount)
+}
+
+// The official name of a package Dovy publishes beside the standard
+// library: `dovy.postgres`, `dovy.db.sql` for `dovydb_sql`. Null for another
+// publisher's.
+pub fun officialPackage(path: String): String? {
+    let first = firstPart(path)
+    let rest = path.__slice(first.byteCount, path.byteCount)
+    let under = partName(first)
+    if under != null {
+        return "dovy.$under$rest"
+    }
+    var base = first
+    var part = ""
+    if first.startsWith("dovy") and first.contains("_") {
+        base = first.split("_")[0]
+        part = "." + first.__slice(base.byteCount + 1, first.byteCount)
+    }
+    if not PUBLISHED.contains(base) {
+        return null
+    }
+    return "dovy." + rootKey(base) + part + rest
+}
+
+// An import line with the official name of what it imports from the standard
+// library: `import dovy.caching.{Cached}` for `import cache.{Cached}`.
+// `standard` holds the names of its packages. Every other line is left as it
+// is, and so is a line that has the root already.
+pub fun officialImport(line: String, standard: List<String>): String {
+    if not line.startsWith("import ") {
+        return line
+    }
+    let rest = line.__slice(7, line.byteCount)
+    var end = 0
+    while end < rest.byteCount and (wordByte(Int(rest.__byte(end))) or rest.__byte(end) == 46) {
+        end += 1
+    }
+    while end > 0 and rest.__byte(end - 1) == 46 {
+        end -= 1
+    }
+    let path = rest.__slice(0, end)
+    let after = rest.__slice(end, rest.byteCount)
+    let first = firstPart(path)
+    // `import py "numpy"` names a module of another language.
+    if not standard.contains(first) or after.trimStart().startsWith("\"") {
+        return line
+    }
+    let named = officialName(path)
+    // `dovy.interop.go` is used as `go`, and the file's code says `golang`.
+    let keeps = path.contains(".") or first == "cache" or named.endsWith(".$path")
+    let code = after.split("//")[0].trim()
+    let bound = if not keeps and code == "" then " as $path" else ""
+    return "import $named$bound$after"
+}
+
 internal value Import(
     file: Int,
     kind: Int,

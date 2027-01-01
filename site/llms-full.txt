@@ -6176,7 +6176,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 - The names without the root (`json`, `format.json`, `dovydb_sql` after `import`) go on working and give the same declarations: nothing written for them changes.
 - A project's own package named `dovy` comes first, as for every module of the standard library (12.2): its imports are then read as written.
 
-**Status:** implemented in both compilers (`run/std_root.dovy`, `errors/std_root.dovy`). The language servers complete the names without the root, and `dovy migrate` writes those.
+**Status:** implemented in both compilers (`run/std_root.dovy`, `errors/std_root.dovy`). The language servers propose the official names, and complete a path written without the root all the same: `import dovy.` gives the packages and the groups, `import dovy.format.` the packages of the group. A package of the project, or of another publisher, is proposed by its own name. `dovy migrate` writes the official names, and keeps the name the code uses where the two differ (`import dovy.interop.go as golang`).
 
 **Groups.** Packages that belong together also have a name under their group, so that a program can say where a package sits among the others. Both names give the same declarations, a program may use either or both, and the short names stay: nothing written for them changes.
 

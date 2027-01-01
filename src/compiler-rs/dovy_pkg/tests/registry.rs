@@ -140,6 +140,48 @@ fn a_bare_version_comes_from_the_registry() {
     assert_eq!(versions(&p.resolve(|o| o.update = Some(vec![])).unwrap()), ["json@1.2.0"]);
 }
 
+/// Two packages of one repository, each in a folder and with versions of its
+/// own: the versions of the first one read are not taken for the other's.
+#[test]
+fn packages_of_one_repository_have_versions_of_their_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("many");
+    let url = file_url(&dir);
+    for (name, v) in [("geo", "0.1.0"), ("ui", "0.4.0")] {
+        std::fs::create_dir_all(dir.join(name).join("src")).unwrap();
+        std::fs::write(dir.join(name).join("dovy.toml"), format!("[package]\nname = \"{name}\"\nversion = \"{v}\"\n"))
+            .unwrap();
+        std::fs::write(dir.join(name).join("src/lib.dovy"), "pub fun one(): Int = 1\n").unwrap();
+    }
+    git(&dir, &["init", "-q", "-b", "main"]);
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-q", "-m", "both"]);
+    let commit = git(&dir, &["rev-parse", "HEAD"]);
+    let entries: Vec<Entry> = [("geo", "0.1.0"), ("ui", "0.4.0")]
+        .map(|(name, v)| {
+            let tag = format!("{name}/v{v}");
+            git(&dir, &["tag", &tag]);
+            Entry {
+                name: name.into(),
+                version: Version::parse(v).unwrap(),
+                repository: url.clone(),
+                dir: name.into(),
+                tag,
+                commit: commit.clone(),
+                checksum: resolve::checksum(&resolve::read_tree(&dir.join(name)).unwrap()),
+                description: String::new(),
+                keywords: vec![],
+                license: None,
+                yanked: false,
+            }
+        })
+        .into();
+    let idx = index(tmp.path(), &entries);
+    let p = Project::new(tmp.path(), &idx, "geo = \"0.1\"\nui = \"0.4\"\n");
+    let g = p.resolve(|_| {}).unwrap();
+    assert_eq!(versions(&g), ["geo@0.1.0", "ui@0.4.0"]);
+}
+
 #[test]
 fn yanked_and_moved_versions_are_skipped() {
     let tmp = tempfile::tempdir().unwrap();

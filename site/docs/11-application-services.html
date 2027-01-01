@@ -1073,7 +1073,7 @@ codes[]: must match `[A-Z]{3}` (pattern)
 <h3 id="phone-numbers-bank-accounts-and-national-identifiers">Phone numbers, bank accounts and national identifiers</h3>
 <p>What depends on a country changes when the country changes it, so it is in a package of its own, <code>validators</code>, and not in the language:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[dependencies]
-validators = { path = "../dovy/src/packages/validators" }</code></pre></div>
+validators = "0.5"</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import dovy.validators.{Iban, Phone, PostalCode, VatId}
 
 value Supplier(

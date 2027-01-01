@@ -656,7 +656,9 @@ impl Server {
             parse: parses.last().cloned().unwrap_or_else(|| dovy_syntax::parse(dovy_hir::PRELUDE)),
             user: false,
         });
-        let analysis = Analysis::new(files, hir, diags);
+        let mut analysis = Analysis::new(files, hir, diags);
+        let deps = p.unit.scopes.first().map_or(&[][..], |s| &s.deps);
+        analysis.deps = deps.iter().filter(|(_, v)| !v.starts_with("std.")).map(|(k, _)| k.clone()).collect();
         p.dirty = false;
         if !p.single {
             let srcs: Vec<crate::config::meta::Source> = analysis

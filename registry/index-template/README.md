@@ -1,6 +1,6 @@
 # Dovy package index
 
-This repository is the index of a Dovy registry ([chapter 12.4](https://github.com/nassimus26/dovy/blob/main/spec/12-modules-and-packages.md#the-registry)). It holds no code: each package lives in its own Git repository, and each file here records one published version of one package, at `src/packages/<ab>/<name>/<version>.toml`.
+This repository is the index of a Dovy registry ([chapter 12.4](https://github.com/nassimus26/dovy/blob/main/spec/12-modules-and-packages.md#the-registry)). It holds no code: each package lives in its own Git repository, and each file here records one published version of one package, at `packages/<ab>/<name>/<version>.toml`.
 
 ```toml
 name = "json"

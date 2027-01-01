@@ -7,7 +7,7 @@
 // call, the arms a `match` is missing, annotations and their arguments.
 
 import driver.stdModuleNames
-import hir.{FuncKind, AdtKind}
+import hir.{FuncKind, AdtKind, officialName, officialPackage, rootName}
 import syntax.{Tree, Kind}
 import types.BOOL
 
@@ -248,7 +248,8 @@ internal fun callAt(a: Analysis, file: Int, offset: Int): (Int, Int, Int)? {
 fun packageNamed(p: String): String = if p.startsWith("std.") then p.drop(4) else p
 
 // In an `import`: the packages, or after `pkg.` the declarations of the
-// package.
+// package. What Dovy publishes is proposed by its official name, under the
+// root `dovy` (17.2); a path written without it is completed all the same.
 fun imports(a: Analysis, rest: String): List<Item> {
     var path = rest.trim()
     while path.endsWith("{") or path.endsWith(" ") {
@@ -265,13 +266,28 @@ fun imports(a: Analysis, rest: String): List<Item> {
         }
     }
     packages = packages.sortedWith { x, y -> if x < y then -1 else if x > y then 1 else 0 }
+    // The project's own packages and its dependencies, which come before the
+    // standard library's; one named `dovy` leaves no root.
+    var others = a.deps
+    for p in packages {
+        if not p.startsWith("std.") {
+            others.add(p.split(".")[0])
+        }
+    }
+    var known: List<String> = []
+    for p in packages {
+        known.add(officialOf(a, others, p))
+    }
+    for m in stdModuleNames() {
+        known.add(officialOf(a, others, "std.$m"))
+    }
     if rest.contains(".") {
         var out: List<Item> = []
         var seen: Map<String, Bool> = [:]
         var f = 0
         while f < a.files.count {
             let p = if f < a.packages.count then a.packages[f] else ""
-            if p != "" and packageNamed(p) == path {
+            if p != "" and (packageNamed(p) == path or officialOf(a, others, p) == path) {
                 for d in a.decls[f] {
                     if d.parent >= 0 {
                         continue
@@ -286,35 +302,49 @@ fun imports(a: Analysis, rest: String): List<Item> {
             }
             f += 1
         }
-        // Subpackages: `orders.` offers `orders.pricing`'s last part.
+        // Subpackages: `orders.` offers the next part of `orders.pricing`.
         for p in packages {
-            let named = packageNamed(p)
-            if named.startsWith("$path.") {
-                let sub = named.__slice(path.byteCount + 1, named.byteCount)
+            known.add(packageNamed(p))
+        }
+        for p in sortedOnce(known) {
+            if p.startsWith("$path.") {
+                let sub = p.__slice(path.byteCount + 1, p.byteCount).split(".")[0]
                 if not seen.containsKey(sub) {
                     seen[sub] = true
-                    out.add(item(sub.split(".")[0], M_MODULE, ""))
+                    out.add(item(sub, M_MODULE, ""))
                 }
             }
         }
         return out
     }
-    var names: List<String> = []
-    for p in packages {
-        let n = packageNamed(p)
-        if not names.contains(n) {
-            names.add(n)
-        }
-    }
-    for m in stdModuleNames() {
-        if not names.contains(m) {
-            names.add(m)
-        }
-    }
-    names = names.sortedWith { x, y -> if x < y then -1 else if x > y then 1 else 0 }
     var out: List<Item> = []
-    for n in names {
+    for n in sortedOnce(known) {
         out.add(item(n, M_MODULE, ""))
+    }
+    return out
+}
+
+// The name a package is proposed by: its official one (17.2) when Dovy
+// publishes it, unless a package of the project, in `others`, takes its place.
+fun officialOf(a: Analysis, others: List<String>, p: String): String {
+    let own = packageNamed(p)
+    if others.contains("dovy") {
+        return own
+    }
+    if not p.startsWith("std.") {
+        return if a.deps.contains(p.split(".")[0]) then officialPackage(p) ?? own else own
+    }
+    let name = officialName(own)
+    return if others.contains(rootName(name.split(".")[1])) then own else name
+}
+
+fun sortedOnce(names: List<String>): List<String> {
+    var out: List<String> = []
+    let sorted = names.sortedWith { x, y -> if x < y then -1 else if x > y then 1 else 0 }
+    for n in sorted {
+        if out.isEmpty or out[out.count - 1] != n {
+            out.add(n)
+        }
     }
     return out
 }

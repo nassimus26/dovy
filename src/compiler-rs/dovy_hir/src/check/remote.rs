@@ -229,7 +229,7 @@ impl BodyCk<'_> {
             self.error_help(
                 name_range,
                 "`spawn(on = ...)` starts a remote task, which needs the `cluster` package",
-                "add `import cluster` to this file",
+                "add `import dovy.cluster` to this file",
             );
             return self.error_expr(range);
         };
@@ -331,7 +331,7 @@ impl BodyCk<'_> {
             self.error_help(
                 range,
                 "a remote task needs the `cluster` package itself",
-                "add `import cluster` to this file",
+                "add `import dovy.cluster` to this file",
             );
             return self.error_expr(range);
         };
@@ -599,7 +599,7 @@ impl BodyCk<'_> {
                 self.error_help(
                     range,
                     "a distributed join needs the `cluster` package itself",
-                    "add `import cluster` to this file",
+                    "add `import dovy.cluster` to this file",
                 );
                 return self.error_expr(range);
             };
@@ -702,7 +702,7 @@ impl BodyCk<'_> {
             self.error_help(
                 range,
                 "a distributed stage needs the `cluster` package itself",
-                "add `import cluster` to this file",
+                "add `import dovy.cluster` to this file",
             );
             return self.error_expr(range);
         };

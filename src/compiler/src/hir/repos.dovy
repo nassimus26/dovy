@@ -1649,7 +1649,7 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
             imported = imported or plainImport(l.trim()) == "import security"
         }
         if not imported {
-            return repoError("it reads `@Owned` rows, so write `import security` too, which says who the caller is")
+            return repoError("it reads `@Owned` rows, so write `import dovy.security` too, which says who the caller is")
         }
     }
     return RepoText(class_.replace(OWNED_FROM, "\${security.__owned(\"").replace(OWNED_TO, "\")}"), "")
