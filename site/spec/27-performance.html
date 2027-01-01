@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -384,7 +384,7 @@
 </details>
 <h2 id="275-simd-portable-vectors-first-class-from-the-first-release">27.5 SIMD: portable vectors, first class from the first release</h2>
 <p><code>Simd&lt;T, N&gt;</code> works on several numbers at once. The same code runs on every processor:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.simd.{Simd, Mask}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.math.simd.{Simd, Mask}
 
 fun dot(a: List&lt;f32&gt;, b: List&lt;f32&gt;): f32 {
     require(a.count == b.count)
@@ -482,7 +482,7 @@ fun clampAll(xs: inout List&lt;f32&gt;, lo: f32, hi: f32) {
 </details>
 <h2 id="277-gpu-programming">27.7 GPU programming</h2>
 <p>A function marked <code>@Kernel</code> runs on the GPU. You write it in Dovy:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device, GpuSlice, Thread}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.gpu.{Device, GpuSlice, Thread}
 
 @Kernel
 fun saxpy(thread: Thread, a: f32, x: GpuSlice&lt;f32&gt;, y: GpuSlice&lt;f32&gt;) {
@@ -548,9 +548,9 @@ fun main(): Result&lt;Unit&gt; {
 </details>
 <h3 id="tensors-on-a-device">Tensors on a device</h3>
 <p><code>x.to(dev)</code> copies a tensor to the GPU, and <code>toCpu()</code> brings it back:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device}
-import gpu.tensor.{to}
-import tensor.{Tensor, randn}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.gpu.{Device}
+import dovy.ai.gpu.tensor.{to}
+import dovy.ai.tensor.{Tensor, randn}
 
 fun main(): Result&lt;Unit&gt; {
     let dev = Device.best()?
@@ -720,7 +720,7 @@ rocm = ["gfx90a", "gfx1100"]           # the AMD GPUs; six of them unless given<
 </details>
 <h2 id="278-automatic-differentiation">27.8 Automatic differentiation</h2>
 <p>Mark a function with <code>@Differentiable</code>, and <code>grad</code> gives you its derivative:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.diff.{valueAndGrad}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.math.diff.{valueAndGrad}
 
 @Differentiable
 fun loss(w: Tensor&lt;f32&gt;, b: Tensor&lt;f32&gt;, x: Tensor&lt;f32&gt;, y: Tensor&lt;f32&gt;): f32 {

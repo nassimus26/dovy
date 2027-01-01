@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -149,7 +149,7 @@
 </details>
 <h2 id="routers-and-the-server">Routers and the server</h2>
 <p>A <code>Router</code> maps methods and paths to handlers. <code>{id}</code> captures a segment and <code>{path...}</code> the rest of the path. <code>Server(...).bind()</code> opens the port and <code>serve</code> handles connections on fibers.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server, Router, Response}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.http.{Server, Router, Response}
 
 let router = Router()
     .get("/hello") { req -&gt; Response.text("hello ${req.queryParam("name") ?? "world"}") }
@@ -162,8 +162,8 @@ server.serve(router)</code></pre></div>
 <p><strong>Which address it listens on.</strong> <code>host = "0.0.0.0"</code> accepts connections from every network the machine is on, which is what a container or a server behind a load balancer needs. It is also what <code>Server(port = 8080)</code> does when no <code>host</code> is given. On your own computer, while you develop or run an exercise, write <code>host = "127.0.0.1"</code>: the server then answers this machine only, and nobody on the same Wi-Fi can reach it.</p>
 <h3 id="stopping-in-order">Stopping in order</h3>
 <p>A deploy, <code>docker stop</code>, Kubernetes and Ctrl-C all ask a program to end before they force it (<code>SIGTERM</code>, <code>SIGINT</code>). A server that ignores the request is cut off in the middle of its answers. <code>serveUntilShutdown</code> hears it: the server stops accepting connections, answers the requests it has, and the call returns what asked.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import http.{HttpError, Router, Server}
-import os.{Shutdown}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import dovy.http.{HttpError, Router, Server}
+import dovy.os.{Shutdown}
 
 fun main(): Result&lt;Unit, HttpError&gt; {
     let by = Server(port = 8080).serveUntilShutdown(router)?
@@ -194,8 +194,8 @@ let reloading = async {
 </details>
 <h2 id="middleware-and-json-bodies">Middleware and JSON bodies</h2>
 <p><code>.use</code> wraps every request; the last one added is the outermost. A handler decodes its body with <code>req.json&lt;T&gt;()</code> and answers with <code>Response.json(value)</code>.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server, Router, Response, Request, HttpError, Headers}
-import http
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.http.{Server, Router, Response, Request, HttpError, Headers}
+import dovy.http
 
 @Derive(Json)
 value NewTodo(title: String, done: Bool = false)
@@ -248,9 +248,9 @@ fun main(): Result&lt;Unit, HttpError&gt; {
 <h2 id="controllers">Controllers</h2>
 <p>A <code>@Controller</code> class turns annotated methods into routes. Parameters come from the path, the query (<code>@Query</code>), headers (<code>@RequestHeader</code>) and the JSON body (<code>@Body</code>), are converted to their types and validated; results become responses: a value is JSON, <code>Created</code> is 201, <code>null</code> is 404, <code>Unit</code> is 204, and an error carries its status. A parameter that cannot be read, or a body that breaks a constraint such as <code>@Length</code>, gives a 400 that says why.</p>
 <details class="deep"><summary>Read more</summary>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Request, Response, Headers}
-import web
-import web.{Created, HttpStatus}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.http.{Request, Response, Headers}
+import dovy.web
+import dovy.web.{Created, HttpStatus}
 
 value Todo(pub id: Int, pub title: String, pub done: Bool = false)
 
@@ -322,9 +322,9 @@ fun main() {
 </details>
 <h2 id="typed-http-clients">Typed HTTP clients</h2>
 <p>A trait marked <code>@HttpClient</code> gets a generated client class that makes the calls its annotations describe.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server, HttpError}
-import web
-import web.{Created, HttpStatus}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.http.{Server, HttpError}
+import dovy.web
+import dovy.web.{Created, HttpStatus}
 
 value Todo(pub id: Int, pub title: String)
 
@@ -387,8 +387,8 @@ Err(busy)</div></div>
 <p>Dovy supports both standard formats: <strong>JSON Merge Patch</strong> (RFC 7396, <code>application/merge-patch+json</code>: the fields given replace the old ones, <code>null</code> removes) and <strong>JSON Patch</strong> (RFC 6902, <code>application/json-patch+json</code>: a list of <code>add</code>, <code>remove</code>, <code>replace</code>, <code>move</code>, <code>copy</code> and <code>test</code> operations).</p>
 <p>A <code>@Patch</code> route takes a <code>Partial&lt;T&gt;</code> body, which accepts either and applies it to a value of type <code>T</code>; the result is validated against <code>T</code>'s constraints before it is saved, and OpenAPI describes both formats.</p>
 </details>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
-import json.{JsonValue, Partial}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.format.json
+import dovy.format.json.{JsonValue, Partial}
 
 value Todo(pub id: Int, @Length(1..80) pub title: String, pub done: Bool = false, pub tags: List&lt;String&gt; = [], pub note: String? = null)
 
@@ -485,13 +485,13 @@ refused: $.title: length must be at least 1
 refused: $.done: expected a boolean, found a string
 {"id":7,"title":"write the docs","done":false,"tags":[],"note":null}</div></div>
 <p>The same patches through a controller and a repository row:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Request, Response, Headers}
-import json
-import json.{Partial}
-import sql
-import sql.{Crud, Migration}
-import web
-import web.{HttpStatus}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.http.{Request, Response, Headers}
+import dovy.format.json
+import dovy.format.json.{Partial}
+import dovy.sql
+import dovy.sql.{Crud, Migration}
+import dovy.web
+import dovy.web.{HttpStatus}
 
 @Table("todos")
 value Todo(@Id pub id: Int, @Length(1..40) pub title: String, pub done: Bool = false, pub note: String? = null)
@@ -583,8 +583,8 @@ refused: $.id: the key of a row cannot be patched
 refused: no row</div></div>
 <h2 id="timeouts-and-failures">Timeouts and failures</h2>
 <p>A client call's <code>timeout</code> covers the whole exchange, so a slow server ends the call with a <code>TimedOut</code> error instead of a hung fiber:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server, Router, Response, HttpError, HttpErrorKind}
-import http
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.http.{Server, Router, Response, HttpError, HttpErrorKind}
+import dovy.http
 
 fun main(): Result&lt;Unit, HttpError&gt; {
     let router = Router()
@@ -626,8 +626,8 @@ slow: true
 <p>The server's <code>maxBody</code> does not apply to a streamed body, so count the bytes yourself when they come from outside.</p>
 </details>
 <p><code>client.stream(method, url)</code> is the other side, on an HTTP/2 connection of the client; <code>http.Pool</code> streams over HTTP/1.1 (below). gRPC's streaming calls run on streamed routes.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http
-import http.{Server, Headers}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.http
+import dovy.http.{Server, Headers}
 
 fun main(): Result&lt;Unit, http.HttpError&gt; {
     let router = http.Router()
@@ -665,8 +665,8 @@ fun main(): Result&lt;Unit, http.HttpError&gt; {
 }</code></pre></div>
 <h2 id="calling-services-from-a-server">Calling services from a server</h2>
 <p>An <code>http.Client</code> belongs to one fiber. In a server, where each request runs on a fiber of its own, share one <code>http.Pool</code>: it keeps connections open between calls, whoever makes them.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http
-import http.{Pool, Response, Router, Server}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.http
+import dovy.http.{Pool, Response, Router, Server}
 
 fun main(): Result&lt;Unit, http.HttpError&gt; {
     let orders = Server(host = "127.0.0.1", port = 0, workers = 4).bind()?
@@ -686,7 +686,7 @@ fun main(): Result&lt;Unit, http.HttpError&gt; {
 <p><code>http.tunnel(exchange, url, headers)</code> passes a WebSocket on to another server, from a streamed <code>GET</code> route.</p>
 <h2 id="server-sent-events-and-websockets">Server-sent events and WebSockets</h2>
 <p><code>.events(path)</code> streams server-sent events, and <code>EventSource</code> reads them.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server, Router, EventSource, HttpError}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.http.{Server, Router, EventSource, HttpError}
 
 fun main(): Result&lt;Unit, HttpError&gt; {
     let router = Router()
@@ -729,7 +729,7 @@ last id 9</div></div>
 </details>
 <h2 id="grpc">gRPC</h2>
 <p><code>import proto "file.proto" as name</code> reads a Protocol Buffers file at compile time: its messages become values, and each service a trait, a router and a client.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import grpc
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.grpc
 import proto "shop.proto" as shop
 
 shared class Shop() : shop.Shop {
@@ -745,9 +745,9 @@ shared class Shop() : shop.Shop {
 server.serve(shop.shopRouter(Shop()))
 let client = shop.ShopClient("http://127.0.0.1:8080", timeout = 5s)</code></pre></div>
 <p>Unary calls, server streams, client streams and both-way streams are supported, with status codes and deadlines. A stream is a <code>Seq</code>: over HTTP/2 each message is sent as soon as it is made and read as soon as it arrives, so a server stream can go on without end, and a request of a both-way call can wait for the answer to the one before. A complete service, served and called over HTTP/2:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import grpc
-import http
-import http.{Server, HttpError}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.grpc
+import dovy.http
+import dovy.http.{Server, HttpError}
 import proto "proto_messages.proto" as shop
 
 shared class Shop() : shop.Shop {
@@ -888,10 +888,10 @@ shared class TodoGraph() {
 }</code></pre></div>
 <p>A <code>@GraphQLClient</code> trait calls a GraphQL service: each <code>@Operation</code> is checked against the schema file while the program is compiled, its variables against the method's parameters and its selection against the result type, so a misspelt field or a nullable result read as non-null is a build error. The generated <code>ShelfClient(url)</code> implements the trait.</p>
 <details class="deep"><summary>Read more</summary>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import graphql
-import http
-import http.{Server, HttpError}
-import json
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.graphql
+import dovy.http
+import dovy.http.{Server, HttpError}
+import dovy.format.json
 
 value Author(pub name: String, pub born: Int)
 
@@ -957,10 +957,10 @@ fun main(): Result&lt;Unit, HttpError&gt; {
 </details>
 <h2 id="openapi">OpenAPI</h2>
 <p><code>dovy doc --openapi</code> writes the OpenAPI document of a program's controllers: paths, parameters, bodies, responses and the validation constraints of each type. <code>import openapi "spec.yaml"</code> goes the other way and generates a typed client from someone else's document.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Request}
-import json
-import web
-import web.{Created, HttpStatus}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.http.{Request}
+import dovy.format.json
+import dovy.web
+import dovy.web.{Created, HttpStatus}
 
 enum Status { Open, Done }
 
@@ -1005,10 +1005,10 @@ fun main() {
 200 application/json true
 true</div></div>
 <h2 id="an-api-gateway">An API gateway</h2>
-<p>The <code>gateway</code> package (<code>packages/gateway</code>) gives several services one address, with sign-in, limits and failures handled in one place:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gateway.{Gateway, Path}
-import http.{Server}
-import security.{Rule, Security, bearer}
+<p>The <code>gateway</code> package (<code>src/packages/gateway</code>) gives several services one address, with sign-in, limits and failures handled in one place:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.gateway.{Gateway, Path}
+import dovy.http.{Server}
+import dovy.security.{Rule, Security, bearer}
 
 let gate = Gateway([
     Path("/admin/{rest...}", ["http://admin:8080"], rule = Rule.withRole("admin")),
@@ -1023,9 +1023,9 @@ Server(port = 8080).serve(Security([bearer(tokens)]).protect(gate))</code></pre>
 <p>The gateway speaks HTTP/1.1 to the services, so it does not carry gRPC. A client's WebSocket must come over HTTP/1.1, as browsers open them, and over TLS 1.3 when it is encrypted.</p>
 </details>
 <h2 id="links-in-responses">Links in responses</h2>
-<p>The <code>hypermedia</code> package (<code>packages/hypermedia</code>) puts links in a response, so that a client follows them instead of building addresses:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import hypermedia
-import hypermedia.{Link}
+<p>The <code>hypermedia</code> package (<code>src/packages/hypermedia</code>) puts links in a response, so that a client follows them instead of building addresses:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.hypermedia
+import dovy.hypermedia.{Link}
 
 fun show(order: Order): Response = hypermedia.resource(order, [
     Link("self", "/orders/${order.id}"),
@@ -1037,9 +1037,9 @@ fun page(orders: List&lt;Order&gt;, n: Int, total: Int): Response =
 <p>The body is HAL: the order's own fields, and its links in <code>_links</code>. To keep the body as it is, put <code>hypermedia.linkHeader(links)</code> in a <code>Link</code> header.</p>
 <h2 id="tools-for-ai-agents">Tools for AI agents</h2>
 <p>The <code>mcp</code> package lets AI agents call the methods of a service. Add it with <code>dovy add mcp</code>, mark a method with <code>@Tool</code> and say what it does; the same method can also be a route:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server}
-import mcp.{About, McpServer, Tool, ToolError}
-import web
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.http.{Server}
+import dovy.mcp.{About, McpServer, Tool, ToolError}
+import dovy.web
 
 @Controller("/items")
 shared class Stock() {

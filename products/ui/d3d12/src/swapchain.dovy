@@ -1,0 +1,144 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A DXGI flip-model swapchain of a window: each frame drawn into a
+// target is copied on the GPU to the swapchain's back buffer and
+// presented, never coming back to the CPU.
+
+import ui.{ImageSide}
+
+internal const SWAP_BUFFERS: Int = 2
+
+/// What shows frames in a window.
+pub class Swapchain(pub gpu: Gpu, internal chain: Com) {
+    internal var buffers: List<GpuImage> = []
+    pub var width: ImageSide = 0
+    pub var height: ImageSide = 0
+    /// Frames presented.
+    pub var presented: Int = 0
+
+    /// A swapchain of the window `hwnd`, `width` by `height` pixels.
+    pub static fun hwnd(gpu: Gpu, hwnd: Ptr<Unit>?, width: ImageSide, height: ImageSide): Result<Swapchain, D3dError> {
+        let factory = gpu.factory()?
+        let out = Raw(8)
+        let desc = Raw(48).u32At(0, u32(width)).u32At(4, u32(height)).u32At(8, FORMAT_R8G8B8A8_UNORM)
+            .u32At(16, 1).u32At(24, 0x20).u32At(28, u32(SWAP_BUFFERS)).u32At(32, 0).u32At(36, 4)
+        let hr = unsafe {
+            unsafe {
+        let m = method(factory, FACTORY_CREATE_SWAP_CHAIN_FOR_HWND).cast<FnHrPPPPPP>().read()
+        m(factory, gpu.queue, hwnd?.cast<u8>(), desc.at, null, null, out.at)
+    }
+        }
+        check("CreateSwapChainForHwnd", hr)?
+        let one = out.readPtr(0) ?? return Err(D3dError("no swapchain", -1))
+        let si = iidSwapChain3()
+        let q = unsafe { unsafe {
+        let m = method(one, 0).cast<FnHrPP>().read()
+        m(one, si.at, out.at)
+    } }
+        release(one)
+        check("QueryInterface IDXGISwapChain3", q)?
+        let c = Swapchain(gpu, out.readPtr(0) ?? fail("no IDXGISwapChain3"))
+        for raw in [out, desc, si] {
+            raw.release()
+        }
+        c.width = width
+        c.height = height
+        c.takeBuffers()?
+        return Ok(c)
+    }
+
+    // The swapchain of a window for another fiber, on its own `Gpu`. It
+    // holds the back buffers only while it draws (`letGo`): the window
+    // cannot make them another size while anything does.
+    internal static fun beside(gpu: Gpu, h: ScreenHandles): Result<Swapchain, D3dError> {
+        let c = Swapchain(gpu, comAt(h.chain) ?? return Err(D3dError("no swapchain", -1)))
+        c.width = h.width
+        c.height = h.height
+        c.takeBuffers()?
+        return Ok(c)
+    }
+
+    // Ends `beside`, once the GPU is done with the back buffers.
+    internal fun letGo() {
+        gpu.idle()
+        for b in buffers {
+            release(b.resource)
+        }
+        buffers = []
+    }
+
+    internal fun takeBuffers(): Result<Unit, D3dError> {
+        let out = Raw(8)
+        let ri = iidResource()
+        buffers = []
+        for i in 0..<SWAP_BUFFERS {
+            check("GetBuffer", unsafe { unsafe {
+        let m = method(chain, SWAP_GET_BUFFER).cast<FnHrUPP>().read()
+        m(chain, u32(i), ri.at, out.at)
+    } })?
+            buffers.add(GpuImage(out.readPtr(0) ?? fail("no back buffer"), width, height, FORMAT_R8G8B8A8_UNORM))
+        }
+        out.release()
+        ri.release()
+        return Ok(())
+    }
+
+    // Makes the back buffers `width` by `height` (with the GPU idle and
+    // nothing recorded on them yet).
+    internal fun resize(w: ImageSide, h: ImageSide): Result<Unit, D3dError> {
+        if w == width and h == height {
+            return Ok(())
+        }
+        gpu.idle()
+        for b in buffers {
+            release(b.resource)
+        }
+        buffers = []
+        check("ResizeBuffers", unsafe { unsafe {
+        let m = method(chain, SWAP_RESIZE_BUFFERS).cast<FnHrUUUUU>().read()
+        m(chain, u32(SWAP_BUFFERS), u32(w), u32(h), FORMAT_R8G8B8A8_UNORM, 0)
+    } })?
+        width = w
+        height = h
+        return self.takeBuffers()
+    }
+
+    // Records the copy of `t`'s frame to the back buffer.
+    internal fun recordCopy(t: Target): Result<Unit, D3dError> {
+        let img = t.color ?? return Err(D3dError("no target", -1))
+        self.resize(t.width, t.height)?
+        let at = Int(unsafe {
+        let m = method(chain, SWAP_GET_CURRENT_BACK_BUFFER_INDEX).cast<FnU32>().read()
+        m(chain)
+    })
+        let back = buffers.getOrNull(at) ?? return Err(D3dError("no back buffer $at", -1))
+        back.state = STATE_COMMON
+        gpu.transition(img, STATE_COPY_SOURCE)
+        gpu.transition(back, STATE_COPY_DEST)
+        gpu.copyBox(img, 0, 0, t.width, t.height, back, 0, 0)
+        gpu.transition(back, STATE_COMMON)
+        return Ok(())
+    }
+
+    // Shows the back buffer, at the next vertical blank.
+    @Suppress("unproved-condition") // Checked: a counter, which nothing bounds.
+    internal fun present(): Result<Unit, D3dError> {
+        check("Present", unsafe { unsafe {
+        let m = method(chain, SWAP_PRESENT).cast<FnHrUU>().read()
+        m(chain, 1, 0)
+    } })?
+        presented += 1
+        return Ok(())
+    }
+
+    /// Lets go of the swapchain.
+    pub fun close() {
+        gpu.idle()
+        for b in buffers {
+            release(b.resource)
+        }
+        buffers = []
+        release(chain)
+    }
+}

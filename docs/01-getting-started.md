@@ -4,7 +4,7 @@ This guide shows how to install the `dovy` tool, or build it from source, create
 
 ## 1. Install the tool
 
-**From a package manager.** The current release is [0.5.6](https://github.com/nassimus26/dovy/releases/latest); releases are 0.x versions, built from a tag of this repository:
+**From a package manager.** The current release is [0.5.7](https://github.com/nassimus26/dovy/releases/latest); releases are 0.x versions, built from a tag of this repository:
 
 | System | Command |
 |---|---|

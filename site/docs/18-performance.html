@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -395,7 +395,7 @@ customer1;customer2;customer3;customer4;customer5</div></div>
 <p>The cycle collector frees cycles of class instances that are no longer reachable.</p>
 <p>A memory <strong>budget</strong> caps what a part of a program may hold (a cache, a query, the uploads in progress) and refuses to grow past it, so a burst of large requests is refused instead of exhausting the machine.</p>
 <p>Budgets nest: a child refuses when either it or its parent would exceed its limit.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import memory.{Budget}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.memory.{Budget}
 
 // Each upload may hold at most 1 MB while it is processed, and all of them
 // together at most 2 MB: a burst of large uploads is refused, not run out of memory.

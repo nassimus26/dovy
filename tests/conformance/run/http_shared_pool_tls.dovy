@@ -24,11 +24,21 @@ fun status(r: Result<Response, HttpError>): String = match r {
     Err(e) -> "${e.kind}"
 }
 
-// Answers one request on each connection, then closes it.
+// Answers one request on each connection, then closes it. It reads the whole
+// request first, whose body may come after its head: a close with bytes
+// unread resets the connection, and on Windows the client then loses the
+// answer it had not read yet.
 fun shortLived(listener: TcpListener, times: Int) {
     for i in 0..<times {
         let c = listener.accept().ok() ?? return
-        _ = c.read(65536)
+        var got = ""
+        while not (got.endsWith("\r\n\r\n") and got.startsWith("GET ")) and not got.endsWith("\r\n\r\na") {
+            let piece = c.read(65536).ok() ?? break
+            if piece.isEmpty {
+                break
+            }
+            got += piece.decodeUtf8() ?? ""
+        }
         _ = c.writeText("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
         c.close()
     }

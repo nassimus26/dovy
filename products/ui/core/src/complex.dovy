@@ -1,0 +1,1464 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Scripts whose letters change places as they are written (30.3):
+// Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada and
+// Malayalam, then Khmer, Myanmar, Sinhala and Tibetan, as OpenType's specification of each
+// script has it and with HarfBuzz's reading of it where fonts depend on one.
+// A word is cut into syllables; in each the base letter is found, vowels
+// written before it and the letters above and below take their places, the
+// font's features join them (opentype.dovy), and what moved goes to its
+// final place. The caret (30.9) goes from syllable to syllable.
+
+// What a character is to its syllable: the numbers `scripts.dovy` holds.
+const C_LETTER: Int = 1
+const C_VOWEL: Int = 2
+const C_NUKTA: Int = 3
+const C_HALANT: Int = 4
+const C_ZWNJ: Int = 5
+const C_ZWJ: Int = 6
+const C_MATRA: Int = 7
+const C_SIGN: Int = 8
+const C_ACCENT: Int = 9
+const C_HOLDER: Int = 10
+const C_DOTTED: Int = 11
+const C_REGISTER: Int = 12
+const C_MATRA_POST: Int = 13
+const C_REPHA: Int = 14
+const C_RA: Int = 15
+const C_MEDIAL: Int = 16
+const C_SYMBOL: Int = 17
+const C_STACKER: Int = 18
+const C_ABOVE: Int = 20
+const C_BELOW: Int = 21
+const C_BEFORE: Int = 22
+const C_AFTER: Int = 23
+const C_ROBATIC: Int = 25
+const C_XGROUP: Int = 26
+const C_YGROUP: Int = 27
+const C_ASAT: Int = 32
+const C_MEDIAL_HA: Int = 35
+const C_MEDIAL_RA: Int = 36
+const C_MEDIAL_WA: Int = 37
+const C_MEDIAL_YA: Int = 38
+const C_TONE: Int = 39
+const C_VARIATION: Int = 40
+const C_MEDIAL_LA: Int = 41
+const C_SIGN_POST: Int = 57
+
+// The places around the base letter, in the order they are written.
+const P_REPH: Int = 1
+const P_PRE_MATRA: Int = 2
+const P_PRE: Int = 3
+const P_BASE: Int = 4
+const P_AFTER_MAIN: Int = 5
+const P_BEFORE_SUB: Int = 7
+const P_BELOW: Int = 8
+const P_AFTER_SUB: Int = 9
+const P_BEFORE_POST: Int = 10
+const P_POST: Int = 11
+const P_AFTER_POST: Int = 12
+const P_SIGN: Int = 13
+const P_END: Int = 14
+
+// The bits of the features only some glyphs take.
+const M_RPHF: Int = 2
+const M_PREF: Int = 4
+const M_BLWF: Int = 8
+const M_ABVF: Int = 16
+const M_HALF: Int = 32
+const M_PSTF: Int = 64
+const M_INIT: Int = 128
+const M_CFAR: Int = 256
+
+const DOTTED_CIRCLE: Int = 0x25cc
+
+// Which shaper a script takes.
+enum Shaper {
+    Indic
+    Khmer
+    Myanmar
+    // OpenType's shaping engine for every script without one of its own.
+    Universal
+}
+
+// How a script makes its reph, the ra written over the syllable.
+enum RephMode {
+    // From ra and a halant.
+    Implicit
+    // From ra, a halant and a ZWJ.
+    Explicit
+    // It has a character.
+    Written
+}
+
+// A script: its characters' block, its tags in fonts, newest first, and what
+// OpenType's specification of it settles.
+value Script(
+    shaper: Shaper,
+    first: Int,
+    last: Int,
+    tags: String,
+    halant: Int,
+    rephAt: Int = P_BEFORE_POST,
+    reph: RephMode = RephMode.Implicit,
+    blwfBefore: Bool = true,
+)
+
+const DEVANAGARI: Int = 0x900
+const TAMIL: Int = 0xb80
+const KANNADA: Int = 0xc80
+const MALAYALAM: Int = 0xd00
+
+lazy let SCRIPTS: List<Script> = [
+    Script(Shaper.Indic, 0x900, 0x97f, "dev2 deva", 0x94d),
+    Script(Shaper.Indic, 0x980, 0x9ff, "bng2 beng", 0x9cd, P_AFTER_SUB),
+    Script(Shaper.Indic, 0xa00, 0xa7f, "gur2 guru", 0xa4d, P_BEFORE_SUB),
+    Script(Shaper.Indic, 0xa80, 0xaff, "gjr2 gujr", 0xacd),
+    Script(Shaper.Indic, 0xb00, 0xb7f, "ory2 orya", 0xb4d, P_AFTER_MAIN),
+    Script(Shaper.Indic, 0xb80, 0xbff, "tml2 taml", 0xbcd, P_AFTER_POST),
+    Script(Shaper.Indic, 0xc00, 0xc7f, "tel2 telu", 0xc4d, P_AFTER_POST, RephMode.Explicit, false),
+    Script(Shaper.Indic, 0xc80, 0xcff, "knd2 knda", 0xccd, P_AFTER_POST, RephMode.Implicit, false),
+    Script(Shaper.Indic, 0xd00, 0xd7f, "mlm2 mlym", 0xd4d, P_AFTER_MAIN, RephMode.Written),
+    Script(Shaper.Khmer, 0x1780, 0x17ff, "khmr", 0x17d2),
+    Script(Shaper.Myanmar, 0x1000, 0x109f, "mym2", 0x1039),
+    Script(Shaper.Universal, 0xd80, 0xdff, "sinh", 0xdca),
+    Script(Shaper.Universal, 0xf00, 0xfff, "tibt", 0),
+]
+
+// The script of `c`, by its place in SCRIPTS, or -1.
+internal fun scriptAt(c: Int): Int {
+    if c < 0x900 or c > 0x17ff and c < 0xa8e0 or c > 0xaa7f {
+        return -1
+    }
+    if c >= 0xa8e0 and c <= 0xa8ff {
+        return 0
+    }
+    if c >= 0xa9e0 and c <= 0xa9ff or c >= 0xaa60 {
+        return 10
+    }
+    for (i, s) in SCRIPTS.indexed() {
+        if c >= s.first and c <= s.last {
+            return i
+        }
+    }
+    return -1
+}
+
+/// Whether a line has a character of a script shaped here.
+internal fun hasComplex(cs: List<Char>): Bool {
+    for ch in cs {
+        if Int(ch) >= 0x900 and scriptAt(Int(ch)) >= 0 {
+            return true
+        }
+    }
+    return false
+}
+
+// The hexadecimal numbers of a text.
+fun hexNumbers(text: String): List<Int> {
+    var out: List<Int> = []
+    var n = -1
+    for b in text.bytes() {
+        let c = Int(b)
+        if c > 0x20 {
+            n = max(n, 0) * 16 + (if c < 0x3a then c - 0x30 else c - 0x57)
+        } else if n >= 0 {
+            out.add(n)
+            n = -1
+        }
+    }
+    if n >= 0 {
+        out.add(n)
+    }
+    return out
+}
+
+// SCRIPT_RANGES with the first and last character of each range.
+lazy let SCRIPT_CLASSES: List<Int> = scriptClasses()
+
+fun scriptClasses(): List<Int> {
+    var out = hexNumbers(SCRIPT_RANGES)
+    var last = 0
+    for i in 0..<(out.count / 3) {
+        out[i * 3] = out[i * 3] + last
+        last = out[i * 3] + out[i * 3 + 1]
+        out[i * 3 + 1] = last
+    }
+    return out
+}
+
+// The category (times 16) and place of a character.
+fun classIn(c: Int): Int {
+    var lo = 0
+    var hi = SCRIPT_CLASSES.count / 3 - 1
+    while lo <= hi {
+        let mid = (lo + hi) / 2
+        if c < SCRIPT_CLASSES[mid * 3] {
+            hi = mid - 1
+        } else if c > SCRIPT_CLASSES[mid * 3 + 1] {
+            lo = mid + 1
+        } else {
+            return SCRIPT_CLASSES[mid * 3 + 2]
+        }
+    }
+    return P_END
+}
+
+// Characters written with several others, each with its two or three parts
+// (0 for no third): a vowel around its letter is each of its parts, and a
+// letter with a dot under it the letter and the dot.
+const WRITTEN_WITH: String = """
+929 928 93c 0    934 933 93c 0    958 915 93c 0    959 916 93c 0    95a 917 93c 0    95b 91c 93c 0
+95c 921 93c 0    95d 922 93c 0    95e 92b 93c 0    95f 92f 93c 0    9cb 9c7 9be 0    9cc 9c7 9d7 0
+9df 9af 9bc 0    a33 a32 a3c 0    a36 a38 a3c 0    a59 a16 a3c 0    a5a a17 a3c 0    a5b a1c a3c 0
+a5e a2b a3c 0    b48 b47 b56 0    b4b b47 b3e 0    b4c b47 b57 0    b5c b21 b3c 0    b5d b22 b3c 0
+bca bc6 bbe 0    bcb bc7 bbe 0    bcc bc6 bd7 0    c48 c46 c56 0    cc0 cbf cd5 0    cc7 cc6 cd5 0
+cc8 cc6 cd6 0    cca cc6 cc2 0    ccb cc6 cc2 cd5    d4a d46 d3e 0    d4b d47 d3e 0    d4c d46 d57 0
+dda dd9 dca 0    ddc dd9 dcf 0    ddd dd9 dcf dca  dde dd9 ddf 0    f43 f42 fb7 0    f4d f4c fb7 0
+f52 f51 fb7 0    f57 f56 fb7 0    f5c f5b fb7 0    f69 f40 fb5 0    f73 f71 f72 0    f75 f71 f74 0
+f76 fb2 f80 0    f78 fb3 f80 0    f81 f71 f80 0    f93 f92 fb7 0    f9d f9c fb7 0    fa2 fa1 fb7 0
+fa7 fa6 fb7 0    fac fab fb7 0    fb9 f90 fb5 0
+1026 1025 102e 0    17be 17c1 17be 0    17bf 17c1 17bf 0    17c0 17c1 17c0 0    17c4 17c1 17c4 0    17c5 17c1 17c5 0
+"""
+
+lazy let PARTS: List<Int> = hexNumbers(WRITTEN_WITH)
+
+// The place of `c` in PARTS, or -1.
+fun partsOf(c: Int): Int {
+    for i in 0..<(PARTS.count / 4) {
+        if PARTS[i * 4] == c {
+            return i * 4
+        }
+    }
+    return -1
+}
+
+// The one character two are written with, where Unicode joins them; 0 when
+// it does not. Vowel signs stay apart.
+fun joinedOf(a: Int, b: Int): Int = match (a, b) {
+    (0x928, 0x93c)   -> 0x929
+    (0x930, 0x93c)   -> 0x931
+    (0x933, 0x93c)   -> 0x934
+    (0x9af, 0x9bc)   -> 0x9df
+    (0xb92, 0xbd7)   -> 0xb94
+    (0x1025, 0x102e) -> 0x1026
+    else             -> 0
+}
+
+// The order marks on one letter are written in (Unicode's combining
+// classes); 0 for a character that is not such a mark.
+fun orderOf(c: Int): Int = match c {
+    0x93c | 0x9bc | 0xa3c | 0xabc | 0xb3c | 0xc3c | 0xcbc | 0x1037 -> 7
+    0x94d | 0x9cd | 0xa4d | 0xacd | 0xb4d | 0xbcd | 0xc4d | 0xccd | 0xd4d | 0xdca | 0xf84 | 0x1039 | 0x103a | 0x17d2 -> 9
+    0xc55 -> 4
+    0xc56 -> 5
+    0x952 | 0x108d | 0xf18 | 0xf19 | 0xf35 | 0xf37 -> 220
+    0x951 | 0x953 | 0x954 | 0x9fe | 0x17dd | 0xf82 | 0xf83 | 0xf86 | 0xf87 -> 230
+    // Tibetan's vowels from the letter down, as fonts stack them.
+    0xf39 -> 127
+    0xf71 -> 129
+    0xf74 -> 131
+    0xf72 | 0xf7a | 0xf7b | 0xf7c | 0xf7d | 0xf80 -> 132
+    0xfc6 -> 254
+    else -> 0
+}
+
+// Whether vowel sign `b` is not written on the vowel `a`, which has a letter
+// of its own for that: a dotted circle then stands between them.
+fun refuses(a: Int, b: Int): Bool = match a {
+    0x905 -> b == 0x93a or b == 0x93b or b == 0x93e or b == 0x945 or b == 0x946 or b >= 0x949 and b <= 0x94c or b == 0x94f or b == 0x956 or b == 0x957
+    0x906 -> b == 0x93a or b >= 0x945 and b <= 0x948
+    0x909 -> b == 0x941
+    0x90f -> b >= 0x945 and b <= 0x947
+    0x985 -> b == 0x9be
+    0x98b -> b == 0x9c3
+    0x98c -> b == 0x9e2
+    0xa05 -> b == 0xa3e or b == 0xa48 or b == 0xa4c
+    0xa72 -> b == 0xa3f or b == 0xa40 or b == 0xa47
+    0xa73 -> b == 0xa41 or b == 0xa42 or b == 0xa4b
+    0xa85 -> b == 0xabe or b == 0xac5 or b >= 0xac7 and b <= 0xac9 or b == 0xacb or b == 0xacc
+    0xac5 -> b == 0xabe
+    0xb05 -> b == 0xb3e
+    0xb0f | 0xb13 -> b == 0xb57
+    0xb85 -> b == 0xbc2
+    0xc12 -> b == 0xc4c or b == 0xc55
+    0xc3f | 0xc46 | 0xc4a -> b == 0xc55
+    0xc89 | 0xc8b -> b == 0xcbe
+    0xc92 -> b == 0xccc
+    0xd07 | 0xd09 -> b == 0xd57
+    0xd0e -> b == 0xd46
+    0xd12 -> b == 0xd3e or b == 0xd57
+    0xd85 -> b >= 0xdcf and b <= 0xdd1
+    0xd8b | 0xd8f | 0xd94 -> b == 0xddf
+    0xd8d -> b == 0xdd8
+    0xd91 -> b == 0xdca or b >= 0xdd9 and b <= 0xdde and b != 0xddb
+    else -> false
+}
+
+fun bit(n: Int): Int = 1 << n
+
+const ANY_LETTER: Int = 0x8002
+const JOINERS: Int = 0x60
+// What an Indic base letter may be.
+const INDIC_LETTERS: Int = 0x58c06
+
+// What a syllable is: one with its letter, a sign that stands alone, or
+// signs whose letter is missing.
+enum Reading {
+    Whole
+    Sign
+    Broken
+}
+
+// The syllables of a word, as sets of places: bit `i` of a set says that the
+// part read so far may end before character `i` from the start.
+class Reader(cats: List<Int>) {
+    var from: Int = 0
+    var count: Int = 0
+
+    // Looks at the characters from `at` on, 60 at most.
+    internal fun startAt(at: Int) {
+        from = at
+        count = min(cats.count - at, 60)
+    }
+
+    // One character of `kinds`.
+    @NoInline
+    fun one(s: Int, kinds: Int): Int {
+        var out = 0
+        for i in 0..<count {
+            if s & (1 << i) != 0 and kinds & (1 << cats[from + i]) != 0 {
+                out = out | (1 << (i + 1))
+            }
+        }
+        return out
+    }
+
+    fun maybe(s: Int, kinds: Int): Int = s | self.one(s, kinds)
+
+    fun many(s: Int, kinds: Int): Int = self.again(s) { self.one(it, kinds) }
+
+    fun again(s: Int, part: (Int) -> Int): Int {
+        var all = s
+        while true {
+            let more = all | part(all)
+            if more == all {
+                return all
+            }
+            all = more
+        }
+    }
+
+    // The characters of the longest reading, 0 for none.
+    fun longest(s: Int): Int {
+        var n = 60
+        while n > 0 and s & (1 << n) == 0 {
+            n -= 1
+        }
+        return n
+    }
+
+    fun dots(s: Int): Int {
+        let r = s | self.one(self.maybe(s, bit(C_ZWNJ)), bit(C_REGISTER))
+        let n = self.one(r, bit(C_NUKTA))
+        return r | n | self.one(n, bit(C_NUKTA))
+    }
+
+    fun letter(s: Int): Int = self.dots(self.maybe(self.one(s, ANY_LETTER), bit(C_ZWJ)))
+
+    fun halants(s: Int): Int {
+        let h = self.one(self.maybe(s, JOINERS), bit(C_HALANT))
+        return h | self.maybe(self.one(h, bit(C_ZWJ)), bit(C_NUKTA))
+    }
+
+    fun matras(s: Int): Int = self.again(s) { t ->
+        let a = self.many(t, JOINERS)
+        let m = self.one(a, bit(C_MATRA)) | self.one(self.maybe(a, bit(C_SIGN)), bit(C_MATRA_POST))
+        self.maybe(self.maybe(m, bit(C_NUKTA)), bit(C_HALANT))
+    }
+
+    fun signs(s: Int): Int {
+        let g = self.maybe(self.one(self.maybe(s, JOINERS), bit(C_SIGN)), bit(C_SIGN))
+        return self.many(s | self.maybe(g, bit(C_ZWNJ)), bit(C_ACCENT) | bit(C_SIGN_POST))
+    }
+
+    fun rest(s: Int): Int {
+        let m = self.maybe(self.again(s) { self.letter(self.halants(it)) }, bit(C_MEDIAL))
+        return self.signs(self.halants(m) | self.one(self.one(m, bit(C_HALANT)), bit(C_ZWNJ)) | self.matras(m))
+    }
+
+    // An Indic syllable: its length, 0 for none, and what it is.
+    internal fun indic(): (Int, Reading) {
+        let reph = self.one(self.one(1, bit(C_RA)), bit(C_HALANT)) | self.one(1, bit(C_REPHA))
+        let head = self.maybe(1, bit(C_REPHA) | bit(C_STACKER))
+        let vowel = self.dots(self.one(1 | reph, bit(C_VOWEL)))
+        let whole = self.rest(self.letter(head)) | self.one(vowel, bit(C_ZWJ)) | self.rest(vowel) | self.rest(self.dots(self.one(head, bit(C_HOLDER)) | self.one(1 | reph, bit(C_DOTTED))))
+        let a = self.longest(whole)
+        let symbol = self.longest(self.signs(self.maybe(self.one(1, bit(C_SYMBOL)), bit(C_NUKTA))))
+        let broken = self.longest(self.rest(self.dots(1 | reph)))
+        return if a > 0 and a >= symbol and a >= broken then (a, Reading.Whole) else if symbol > 0 and symbol >= broken then (symbol, Reading.Sign) else (broken, Reading.Broken)
+    }
+
+    // A cluster of the Universal Shaping Engine, of the kinds Sinhala and
+    // Tibetan have (`tools/script_table.py` says which class is which).
+    internal fun universal(): (Int, Reading) {
+        let marked = { s: Int -> self.many(self.many(s, bit(C_REGISTER)), bit(C_NUKTA)) }
+        let tail = { s: Int ->
+            let c = self.again(marked(s)) { marked(self.one(self.one(it, bit(C_HALANT)), bit(C_LETTER)) | self.one(it, bit(C_MEDIAL))) }
+            let v = self.many(self.many(self.many(self.many(c, bit(C_BEFORE)), bit(C_ABOVE)), bit(C_BELOW)), bit(C_AFTER))
+            let m = self.many(self.many(self.maybe(v, bit(C_HALANT)), bit(C_SIGN)), bit(C_SIGN_POST))
+            self.maybe(self.many(m, bit(C_ACCENT)), bit(C_ZWNJ))
+        }
+        let whole = self.longest(tail(self.one(1, 1 | bit(C_LETTER) | bit(C_HOLDER) | bit(C_DOTTED))))
+        return if whole > 0 then (whole, Reading.Whole) else (self.longest(tail(1)), Reading.Broken)
+    }
+
+    internal fun khmer(): (Int, Reading) {
+        let letters = bit(C_LETTER) | bit(C_RA) | bit(C_VOWEL)
+        let x = { s: Int -> self.again(s) { self.one(self.many(it, JOINERS), bit(C_XGROUP)) } }
+        let letter = { s: Int ->
+            let c = self.one(s, letters)
+            c | self.one(self.maybe(c, JOINERS), bit(C_ROBATIC))
+        }
+        let tail = { s: Int ->
+            let below = x(self.maybe(x(self.maybe(x(s), bit(C_BEFORE))), bit(C_BELOW)))
+            let above = x(below | self.one(self.maybe(below, JOINERS), bit(C_ABOVE)))
+            let m = x(self.maybe(above, bit(C_AFTER)))
+            self.many(m | self.one(self.one(m, bit(C_HALANT)), letters), bit(C_YGROUP))
+        }
+        let after = { s: Int ->
+            let r = self.again(self.maybe(s, bit(C_ROBATIC))) { letter(self.one(it, bit(C_HALANT))) }
+            self.one(r, bit(C_HALANT)) | tail(r)
+        }
+        let whole = self.longest(after(letter(1) | self.one(1, bit(C_HOLDER) | bit(C_DOTTED))))
+        let broken = self.longest(after(1))
+        return if whole > 0 and whole >= broken then (whole, Reading.Whole) else (broken, Reading.Broken)
+    }
+
+    internal fun myanmar(): (Int, Reading) {
+        let letters = bit(C_LETTER) | bit(C_RA)
+        let dot = { s: Int -> s | self.maybe(self.one(s, bit(C_NUKTA)), bit(C_ASAT)) }
+        let accents = { s: Int -> self.many(s, bit(C_ACCENT)) }
+        let medials = { s: Int ->
+            let y = self.maybe(self.maybe(self.maybe(s, bit(C_MEDIAL_YA)), bit(C_ASAT)), bit(C_MEDIAL_RA))
+            let w = self.maybe(self.maybe(self.one(y, bit(C_MEDIAL_WA)), bit(C_MEDIAL_HA)), bit(C_MEDIAL_LA))
+            let h = self.maybe(self.one(y, bit(C_MEDIAL_HA)), bit(C_MEDIAL_LA))
+            y | self.maybe(w | h | self.one(y, bit(C_MEDIAL_LA)), bit(C_ASAT))
+        }
+        let vowels = { s: Int ->
+            let before = self.again(s) { self.maybe(self.one(it, bit(C_BEFORE)), bit(C_VARIATION)) }
+            dot(accents(self.many(self.many(before, bit(C_ABOVE)), bit(C_BELOW))))
+        }
+        let after = { s: Int ->
+            let p = self.maybe(self.maybe(self.one(s, bit(C_AFTER)), bit(C_MEDIAL_HA)), bit(C_MEDIAL_LA))
+            dot(accents(self.many(self.many(p, bit(C_ASAT)), bit(C_ABOVE))))
+        }
+        let tones = { s: Int ->
+            let t = self.maybe(self.maybe(accents(self.one(s, bit(C_TONE))), bit(C_NUKTA)), bit(C_ASAT))
+            t | self.one(s, bit(C_SIGN) | bit(C_SIGN_POST))
+        }
+        let tail = { s: Int ->
+            let stacked = self.again(s) { self.maybe(self.one(self.one(it, bit(C_HALANT)), letters | bit(C_VOWEL)), bit(C_VARIATION)) }
+            let v = self.again(vowels(medials(self.many(stacked, bit(C_ASAT))))) { after(it) }
+            self.one(stacked, bit(C_HALANT)) | self.maybe(self.again(v) { tones(it) }, JOINERS)
+        }
+        let kinzi = self.one(self.one(self.one(1, bit(C_RA)), bit(C_ASAT)), bit(C_HALANT))
+        let head = self.one(1 | kinzi | self.one(1, bit(C_STACKER)), letters | bit(C_VOWEL) | bit(C_HOLDER) | bit(C_DOTTED))
+        let whole = self.longest(tail(self.maybe(head, bit(C_VARIATION))))
+        let broken = self.longest(tail(self.maybe(1 | kinzi, bit(C_VARIATION))))
+        if whole == 0 and broken <= 1 and JOINERS & (1 << cats[from]) != 0 {
+            return (1, Reading.Sign)
+        }
+        return if whole > 0 and whole >= broken then (whole, Reading.Whole) else (broken, Reading.Broken)
+    }
+}
+
+// A run of one script in one font, being shaped.
+class Run(script: Script, face: Int, font: Font, layout: Layout) {
+    let tag: String = layout.scriptOf(script.tags)
+    let old: Bool = script.shaper == Shaper.Indic and not layout.scriptOf(script.tags).endsWith("2")
+    // The lookups that tell where the font puts a letter after a halant.
+    var rphf: List<Int> = []
+    var pref: List<Int> = []
+    var halant: Int = 0
+
+    get items: List<Item> = layout.run
+
+    @NoInline
+    fun has(it: Item, kinds: Int): Bool = not it.ligated and kinds & (1 << it.cat) != 0
+
+    fun isLetter(it: Item): Bool = self.has(it, INDIC_LETTERS)
+
+    fun isHalant(it: Item): Bool = self.has(it, bit(C_HALANT))
+
+    fun isJoiner(it: Item): Bool = self.has(it, JOINERS)
+
+    fun isMatra(it: Item): Bool = self.has(it, bit(C_MATRA) | bit(C_MATRA_POST))
+
+    // Takes the glyph at `from` out and puts it at `to`.
+    @NoInline
+    fun carry(from: Int, to: Int) {
+        let it = layout.run.removeAt(from)
+        layout.run.insert(to, it)
+    }
+
+    // Puts glyphs `start` to `end` in the order of their places, those of
+    // one place as they were, then vowels before the letter from last to
+    // first, each with what is on it.
+    fun arrange(start: Int, end: Int, left: Int) {
+        for i in (start + 1)..<end {
+            var j = i
+            while j > start and layout.run[j - 1].pos > layout.run[i].pos {
+                j -= 1
+            }
+            if j < i {
+                self.carry(i, j)
+            }
+        }
+        var a = start
+        while a < end and layout.run[a].pos != P_PRE_MATRA {
+            a += 1
+        }
+        var b = a
+        while b < end and layout.run[b].pos == P_PRE_MATRA {
+            b += 1
+        }
+        if b - a < 2 {
+            return
+        }
+        self.reverse(a, b)
+        var i = a
+        for j in a..<b {
+            if left & (1 << layout.run[j].cat) != 0 {
+                self.reverse(i, j + 1)
+                i = j + 1
+            }
+        }
+    }
+
+    @NoInline
+    fun reverse(a: Int, b: Int) {
+        for k in a..<(b - 1) {
+            self.carry(b - 1, k)
+        }
+    }
+
+    // The items of the characters `cs` from `from`, as the script writes
+    // them: characters in parts, marks in order, and a dotted circle where a
+    // vowel does not go.
+    internal fun read(cs: List<Char>, from: Int, to: Int) {
+        var codes: List<(Int, Int)> = []
+        for i in from..<to {
+            let c = Int(cs[i])
+            if i > from and refuses(Int(cs[i - 1]), c) or i > from + 1 and Int(cs[i - 2]) == 0x930 and Int(cs[i - 1]) == 0x94d and c == 0x907 {
+                codes.add((DOTTED_CIRCLE, i))
+            }
+            let at = partsOf(c)
+            if at < 0 or not (self.fontHas(PARTS[at + 1]) and self.fontHas(PARTS[at + 2]) and (PARTS[at + 3] == 0 or self.fontHas(PARTS[at + 3]))) {
+                codes.add((c, i))
+                continue
+            }
+            for k in 1..3 {
+                if PARTS[at + k] != 0 {
+                    codes.add((PARTS[at + k], i))
+                }
+            }
+        }
+        // Marks in Unicode's order.
+        for i in 1..<codes.count {
+            let own = orderOf(codes[i].0)
+            var j = i
+            while own > 0 and j > 0 and orderOf(codes[j - 1].0) > own {
+                let t = codes[j]
+                codes[j] = codes[j - 1]
+                codes[j - 1] = t
+                j -= 1
+            }
+        }
+        for (c, at) in codes {
+            let n = layout.run.count
+            let one = if n > 0 then joinedOf(layout.run[n - 1].code, c) else 0
+            if one != 0 and font.has(Char(one)) {
+                layout.run[n - 1] = self.item(one, layout.run[n - 1].first)
+            } else {
+                layout.run.add(self.item(c, at))
+            }
+        }
+    }
+
+    @NoInline
+    fun fontHas(c: Int): Bool = font.has(Char(c))
+
+    @NoInline
+    fun item(c: Int, at: Int): Item {
+        let it = Item(font.glyphOf(Char(c)), c, at)
+        let k = classIn(c)
+        it.cat = k / 16
+        it.pos = k % 16
+        it.kind = layout.kindOf(it.glyph, orderOf(c) != 0)
+        return it
+    }
+
+    // Cuts the run into syllables, `work` done on each that has letters to
+    // move, its glyphs from the first to before the second number.
+    fun syllables(): List<Bool> {
+        var cats: List<Int> = []
+        for it in layout.run {
+            cats.add(it.cat)
+        }
+        let r = Reader(cats)
+        var out: List<Bool> = [false]
+        var made: List<Item> = []
+        var i = 0
+        let circle = font.glyphOf('\u{25cc}')
+        while i < cats.count {
+            r.startAt(i)
+            let (n, reading) = match script.shaper {
+                Shaper.Indic   -> r.indic()
+                Shaper.Khmer   -> r.khmer()
+                else           -> r.myanmar()
+            }
+            let number = out.count
+            out.add(n > 0 and reading != Reading.Sign)
+            let start = made.count
+            for k in i..<(i + max(n, 1)) {
+                let it = layout.run[k]
+                it.syllable = number
+                it.first = layout.run[i].first
+                made.add(it)
+            }
+            // Signs with no letter stand on a dotted circle.
+            if reading == Reading.Broken and n > 0 and circle != 0 {
+                let dotted = self.item(DOTTED_CIRCLE, made[start].first)
+                dotted.cat = C_DOTTED
+                dotted.pos = P_END
+                dotted.syllable = number
+                made.insert(if script.shaper == Shaper.Indic and made[start].cat == C_REPHA then start + 1 else start, dotted)
+            }
+            i += max(n, 1)
+        }
+        layout.run = made
+        return out
+    }
+
+    // `work` on every syllable of `moving`.
+    fun each(moving: List<Bool>, work: (Int, Int) -> Unit) {
+        var i = 0
+        while i < layout.run.count {
+            let s = layout.run[i].syllable
+            var end = i + 1
+            while end < layout.run.count and layout.run[end].syllable == s {
+                end += 1
+            }
+            if moving[s] {
+                work(i, end)
+            }
+            i = end
+        }
+    }
+
+    @NoInline
+    fun one(feature: String, mask: Int) {
+        layout.ask(tag, feature, mask, true, true, true)
+        layout.apply()
+    }
+
+    fun begin() {
+        layout.ask(tag, "locl ccmp", EVERYWHERE, false, false, true)
+        layout.apply()
+    }
+
+    internal fun shapeIndic() {
+        let moving = self.syllables()
+        self.begin()
+        halant = font.glyphOf(Char(script.halant))
+        rphf = layout.lookups(tag, "rphf")
+        pref = layout.lookups(tag, "pref")
+        self.placeLetters()
+        self.each(moving) { a, b -> self.order(a, b) }
+        self.one("nukt", EVERYWHERE)
+        self.one("akhn", EVERYWHERE)
+        self.one("rphf", M_RPHF)
+        self.one("rkrf", EVERYWHERE)
+        self.one("pref", M_PREF)
+        self.one("blwf", M_BLWF)
+        self.one("abvf", M_ABVF)
+        self.one("half", M_HALF)
+        self.one("pstf", M_PSTF)
+        self.one("vatu", EVERYWHERE)
+        self.one("cjct", EVERYWHERE)
+        self.each(moving) { a, b -> self.finish(a, b) }
+        layout.ask(tag, "init", M_INIT, true, true, true)
+        layout.ask(tag, "pres abvs blws psts haln", EVERYWHERE, true, true, true)
+        layout.ask(tag, "rlig calt clig rclt abvm blwm", EVERYWHERE, false, false, false)
+        layout.apply()
+    }
+
+    // Whether letters go below or after the base, as the font has it.
+    fun placeLetters() {
+        if halant == 0 {
+            return
+        }
+        let below = layout.lookups(tag, "blwf")
+        let vattu = layout.lookups(tag, "vatu")
+        let after = layout.lookups(tag, "pstf")
+        let bare = not old and script.first != MALAYALAM
+        var known: Map<Int, Int> = [:]
+        for it in layout.run {
+            if it.pos != P_BASE {
+                continue
+            }
+            let was = known[it.glyph]
+            if was != null {
+                it.pos = was
+                continue
+            }
+            let g = it.glyph
+            let would = { ls: List<Int> -> layout.would(ls, [halant, g], bare) or layout.would(ls, [g, halant], bare) }
+            it.pos = if would(below) or would(vattu) then P_BELOW else if would(after) or would(pref) then P_POST else P_BASE
+            known[g] = it.pos
+        }
+    }
+
+    // The letters of a syllable in the order the features expect.
+    fun order(start: Int, end: Int) {
+        let run = items
+        let bare = not old and script.first != MALAYALAM
+        if script.first == KANNADA and start + 3 <= end and self.has(run[start], bit(C_RA)) and self.has(run[start + 1], bit(C_HALANT)) and self.has(run[start + 2], bit(C_ZWJ)) {
+            self.carry(start + 2, start + 1)
+        }
+        // The base letter: the last that is not written below or after.
+        var base = end
+        var hasReph = false
+        var limit = start
+        if script.reph == RephMode.Written {
+            if self.at(start).cat == C_REPHA {
+                limit += 1
+                hasReph = true
+            }
+        } else if not rphf.isEmpty and start + 3 <= end {
+            let third = self.at(start + 2)
+            let named = script.reph == RephMode.Explicit and third.cat == C_ZWJ
+            if named or script.reph == RephMode.Implicit and not self.isJoiner(third) {
+                let two = [self.at(start).glyph, self.at(start + 1).glyph]
+                if layout.would(rphf, two, bare) or named and layout.would(rphf, [two[0], two[1], third.glyph], bare) {
+                    limit += 2
+                    hasReph = true
+                }
+            }
+        }
+        if hasReph {
+            while limit < end and self.isJoiner(self.at(limit)) {
+                limit += 1
+            }
+            base = start
+        }
+        var i = end
+        var below = false
+        while i > limit {
+            i -= 1
+            let it = self.at(i)
+            if self.isLetter(it) {
+                base = i
+                if it.pos != P_BELOW and (it.pos != P_POST or below) {
+                    break
+                }
+                if it.pos == P_BELOW {
+                    below = true
+                }
+            } else if start < i and it.cat == C_ZWJ and self.at(i - 1).cat == C_HALANT {
+                break
+            }
+        }
+        if hasReph and base == start and limit - base <= 2 {
+            hasReph = false
+        }
+        for k in start..<base {
+            self.at(k).pos = min(P_PRE, self.at(k).pos)
+        }
+        if base < end {
+            self.at(base).pos = P_BASE
+        }
+        if hasReph {
+            self.at(start).pos = P_REPH
+        }
+        if old {
+            self.moveOldHalant(base, end)
+        }
+        self.holdMarks(start, base, end)
+        self.arrange(start, end, bit(C_MATRA) | bit(C_MATRA_POST))
+        base = end
+        for k in start..<end {
+            if self.at(k).pos == P_BASE {
+                base = k
+                break
+            }
+        }
+        self.maskLetters(start, base, end)
+    }
+
+    @NoInline
+    fun at(i: Int): Item = layout.run[i]
+
+    // Fonts of the scripts' first specification expect the first halant
+    // after the base after the last letter.
+    fun moveOldHalant(base: Int, end: Int) {
+        for i in (base + 1)..<end {
+            if self.at(i).cat != C_HALANT {
+                continue
+            }
+            var j = end - 1
+            while j > i and not self.isLetter(self.at(j)) and not (script.first == KANNADA and self.at(j).cat == C_HALANT) {
+                j -= 1
+            }
+            if self.at(j).cat != C_HALANT and j > i {
+                self.carry(i, j)
+            }
+            return
+        }
+    }
+
+    // Marks go with the character before them, and what stands before a
+    // letter after the base goes with that letter.
+    fun holdMarks(start: Int, base: Int, end: Int) {
+        let marks = JOINERS | bit(C_NUKTA) | bit(C_REGISTER) | bit(C_MEDIAL) | bit(C_HALANT)
+        var last = 0
+        for i in start..<end {
+            let it = self.at(i)
+            if self.has(it, marks) {
+                it.pos = last
+                if it.cat == C_HALANT and last == P_PRE_MATRA {
+                    // The halant stays where the vowel was.
+                    var j = i
+                    while j > start {
+                        if self.at(j - 1).pos != P_PRE_MATRA {
+                            it.pos = self.at(j - 1).pos
+                            break
+                        }
+                        j -= 1
+                    }
+                }
+            } else if it.pos != P_SIGN {
+                if it.cat == C_MATRA_POST and i > start and self.at(i - 1).cat == C_SIGN {
+                    self.at(i - 1).pos = it.pos
+                }
+                last = it.pos
+            }
+        }
+        var from = base
+        for i in (base + 1)..<end {
+            if self.isLetter(self.at(i)) {
+                for j in (from + 1)..<i {
+                    if self.at(j).pos < P_SIGN {
+                        self.at(j).pos = self.at(i).pos
+                    }
+                }
+                from = i
+            } else if self.isMatra(self.at(i)) {
+                from = i
+            }
+        }
+    }
+
+    // Which features each glyph of a syllable takes.
+    fun maskLetters(start: Int, base: Int, end: Int) {
+        for i in start..<end {
+            let it = self.at(i)
+            if i < base {
+                if it.pos == P_REPH {
+                    it.mask = it.mask | M_RPHF
+                }
+                it.mask = it.mask | M_HALF | (if not old and script.blwfBefore then M_BLWF else 0)
+            } else if i > base {
+                it.mask = it.mask | M_BLWF | M_ABVF | M_PSTF
+            }
+        }
+        if old and script.first == DEVANAGARI {
+            // The ra below a half letter.
+            for i in start..<(base - 1) {
+                if self.at(i).cat == C_RA and self.at(i + 1).cat == C_HALANT and (i + 2 == base or self.at(i + 2).cat != C_ZWJ) {
+                    self.at(i).mask = self.at(i).mask | M_BLWF
+                    self.at(i + 1).mask = self.at(i + 1).mask | M_BLWF
+                }
+            }
+        }
+        if not pref.isEmpty {
+            for i in (base + 1)..<(end - 1) {
+                if layout.would(pref, [self.at(i).glyph, self.at(i + 1).glyph], not old and script.first != MALAYALAM) {
+                    self.at(i).mask = self.at(i).mask | M_PREF
+                    self.at(i + 1).mask = self.at(i + 1).mask | M_PREF
+                    break
+                }
+            }
+        }
+        // A ZWNJ asks for no half letter before it.
+        for i in (start + 1)..<end {
+            if self.at(i).cat == C_ZWNJ {
+                var j = i - 1
+                while true {
+                    if self.at(j).mask & M_HALF != 0 {
+                        self.at(j).mask = self.at(j).mask - M_HALF
+                    }
+                    if j <= start or self.isLetter(self.at(j)) {
+                        break
+                    }
+                    j -= 1
+                }
+            }
+        }
+    }
+
+    // What goes to its final place once letters have joined.
+    fun finish(start: Int, end: Int) {
+        for i in start..<end {
+            let it = self.at(i)
+            if halant != 0 and it.glyph == halant and it.ligated and it.multiplied {
+                it.cat = C_HALANT
+                it.ligated = false
+                it.multiplied = false
+            }
+        }
+        let halfForms = script.first != MALAYALAM and script.first != TAMIL
+        var tryPref = not pref.isEmpty
+        var base = start
+        while base < end and self.at(base).pos < P_BASE {
+            base += 1
+        }
+        if base < end {
+            if tryPref {
+                for i in (base + 1)..<end {
+                    if self.at(i).mask & M_PREF == 0 {
+                        continue
+                    }
+                    if not (self.at(i).substituted and self.at(i).joined) {
+                        // It made nothing: the base is near.
+                        base = i
+                        while base < end and self.isHalant(self.at(base)) {
+                            base += 1
+                        }
+                        if base < end {
+                            self.at(base).pos = P_BASE
+                        }
+                        tryPref = false
+                    }
+                    break
+                }
+            }
+            if base < end and script.first == MALAYALAM {
+                // Over letters below that did not form.
+                var i = base + 1
+                while i < end {
+                    while i < end and self.isJoiner(self.at(i)) {
+                        i += 1
+                    }
+                    if i == end or not self.isHalant(self.at(i)) {
+                        break
+                    }
+                    i += 1
+                    while i < end and self.isJoiner(self.at(i)) {
+                        i += 1
+                    }
+                    if i < end and self.isLetter(self.at(i)) and self.at(i).pos == P_BELOW {
+                        base = i
+                        self.at(base).pos = P_BASE
+                    }
+                    i += 1
+                }
+            }
+            if base < end and start < base and self.at(base).pos > P_BASE {
+                base -= 1
+            }
+        }
+        if base == end and start < base and self.has(self.at(base - 1), bit(C_ZWJ)) {
+            base -= 1
+        }
+        if base < end {
+            while start < base and self.has(self.at(base), bit(C_NUKTA) | bit(C_HALANT)) {
+                base -= 1
+            }
+        }
+        base = self.finishMatras(start, base, end, halfForms)
+        base = self.finishReph(start, base, end)
+        if tryPref and base + 1 < end {
+            self.finishPref(start, base, end, halfForms)
+        }
+        if self.at(start).pos == P_PRE_MATRA and (start == 0 or not self.inWord(self.at(start - 1))) {
+            self.at(start).mask = self.at(start).mask | M_INIT
+        }
+    }
+
+    // Whether a word goes on after a glyph, a letter or a mark, and not a
+    // Bengali digit or sign (only Bengali has forms for a word's start).
+    fun inWord(it: Item): Bool = it.cat != C_DOTTED and it.cat != 0 and not (it.code >= 0x9e6 and it.code <= 0x9ef or it.code >= 0x9f2 and it.code <= 0x9fb)
+
+    // A vowel before the letter goes next to it, after the last halant.
+    fun finishMatras(start: Int, at: Int, end: Int, halfForms: Bool): Int {
+        var base = at
+        if start + 1 >= end or start >= base {
+            return base
+        }
+        var to = if base == end then base - 2 else base - 1
+        if halfForms {
+            while true {
+                while to > start and not self.isMatra(self.at(to)) and not self.isHalant(self.at(to)) {
+                    to -= 1
+                }
+                if not self.isHalant(self.at(to)) or self.at(to).pos == P_PRE_MATRA {
+                    to = start
+                    break
+                }
+                if to + 1 < end and self.has(self.at(to + 1), bit(C_ZWJ)) and to > start {
+                    to -= 1
+                    continue
+                }
+                break
+            }
+        }
+        if start < to and self.at(to).pos != P_PRE_MATRA {
+            var i = to + 1
+            while i > start + 1 {
+                i -= 1
+                if self.at(i - 1).pos == P_PRE_MATRA {
+                    if i - 1 < base and base <= to {
+                        base -= 1
+                    }
+                    self.carry(i - 1, to)
+                    to -= 1
+                }
+            }
+        }
+        return base
+    }
+
+    fun finishReph(start: Int, base: Int, end: Int): Int {
+        let reph = self.at(start)
+        if start + 1 >= end or reph.pos != P_REPH or (reph.cat == C_REPHA) == reph.joined {
+            return base
+        }
+        let to = self.rephPlace(start, base, end)
+        self.carry(start, to)
+        return if start < base and base <= to then base - 1 else base
+    }
+
+    fun rephPlace(start: Int, base: Int, end: Int): Int {
+        // After the first halant left before the base.
+        var to = start + 1
+        while to < base and not self.isHalant(self.at(to)) {
+            to += 1
+        }
+        if to < base {
+            return if to + 1 < base and self.isJoiner(self.at(to + 1)) then to + 1 else to
+        }
+        if script.rephAt == P_AFTER_MAIN or script.rephAt == P_AFTER_SUB {
+            to = base
+            while to + 1 < end {
+                let p = self.at(to + 1).pos
+                if script.rephAt == P_AFTER_MAIN and p > P_AFTER_MAIN or script.rephAt == P_AFTER_SUB and (p == P_POST or p == P_AFTER_POST or p == P_SIGN) {
+                    break
+                }
+                to += 1
+            }
+            if to < end {
+                return to
+            }
+        }
+        // Else at the end, before the signs.
+        to = end - 1
+        while to > start and self.at(to).pos == P_SIGN {
+            to -= 1
+        }
+        if self.isHalant(self.at(to)) {
+            for i in (base + 1)..<to {
+                if self.isMatra(self.at(i)) {
+                    to -= 1
+                    break
+                }
+            }
+        }
+        return to
+    }
+
+    // A ra written before the base goes there.
+    fun finishPref(start: Int, base: Int, end: Int, halfForms: Bool) {
+        for i in (base + 1)..<end {
+            if self.at(i).mask & M_PREF == 0 {
+                continue
+            }
+            if self.at(i).joined {
+                var to = base
+                if halfForms {
+                    while to > start and not self.isMatra(self.at(to - 1)) and not self.isHalant(self.at(to - 1)) {
+                        to -= 1
+                    }
+                }
+                if to > start and self.isHalant(self.at(to - 1)) and self.isJoiner(self.at(to)) {
+                    to += 1
+                }
+                self.carry(i, to)
+            }
+            return
+        }
+    }
+
+    // The clusters of the Universal Shaping Engine, where joiners between
+    // characters do not count: each `broken` when its letter is missing.
+    fun clusters(): List<Bool> {
+        var cats: List<Int> = []
+        var at: List<Int> = []
+        for (i, it) in layout.run.indexed() {
+            if it.cat != C_ZWJ and not (it.cat == C_ZWNJ and self.markAfter(i + 1)) {
+                cats.add(it.cat)
+                at.add(i)
+            }
+        }
+        at.add(layout.run.count)
+        let r = Reader(cats)
+        var broken: List<Bool> = [false]
+        var i = 0
+        while i < cats.count {
+            r.startAt(i)
+            let (n, reading) = r.universal()
+            let start = at[i]
+            i += max(n, 1)
+            for k in start..<at[i] {
+                layout.run[k].syllable = broken.count
+                layout.run[k].first = layout.run[start].first
+                layout.run[k].mask = layout.run[k].mask | (if k < start + 3 then M_RPHF else 0)
+            }
+            broken.add(n > 0 and reading == Reading.Broken)
+        }
+        return broken
+    }
+
+    // Whether the next character that is not a ZWJ is a mark.
+    fun markAfter(from: Int): Bool {
+        for i in from..<layout.run.count {
+            let it = layout.run[i]
+            if it.cat != C_ZWJ {
+                return it.code == 0xf7f or (1 | bit(C_LETTER) | bit(C_HOLDER) | bit(C_DOTTED) | bit(C_ZWNJ)) & (1 << it.cat) == 0
+            }
+        }
+        return false
+    }
+
+    internal fun shapeUniversal() {
+        let broken = self.clusters()
+        let all = broken.map { true }
+        layout.ask(tag, "locl ccmp nukt", EVERYWHERE, false, false, true)
+        layout.ask(tag, "akhn", EVERYWHERE, false, true, true)
+        layout.apply()
+        self.mark("rphf", M_RPHF, C_REPHA, all)
+        self.mark("pref", EVERYWHERE, C_BEFORE, all)
+        layout.ask(tag, "rkrf abvf blwf half pstf vatu cjct", EVERYWHERE, false, true, true)
+        layout.apply()
+        self.addCircles(broken)
+        self.each(all) { a, b -> self.orderUniversal(a, b) }
+        // The features for a syllable's place in its word (`isol`, `init`,
+        // `medi`, `fina`) are in no font of these scripts we know of.
+        layout.ask(tag, "abvs blws haln pres psts", EVERYWHERE, false, true, false)
+        layout.ask(tag, "rlig calt clig liga rclt abvm blwm", EVERYWHERE, false, false, false)
+        layout.apply()
+    }
+
+    // Applies `feature`: in each syllable the first glyph it made is `cat`.
+    fun mark(feature: String, mask: Int, cat: Int, all: List<Bool>) {
+        for it in layout.run {
+            it.substituted = false
+        }
+        layout.ask(tag, feature, mask, false, true, true)
+        layout.apply()
+        self.each(all) { a, b ->
+            for i in a..<b {
+                if self.at(i).mask & mask == 0 {
+                    break
+                }
+                if self.at(i).substituted {
+                    self.at(i).cat = cat
+                    break
+                }
+            }
+        }
+    }
+
+    // A dotted circle for each letter that is missing.
+    fun addCircles(broken: List<Bool>) {
+        if font.glyphOf('\u{25cc}') == 0 {
+            return
+        }
+        var last = 0
+        var i = 0
+        while i < layout.run.count {
+            let it = layout.run[i]
+            if it.syllable != last {
+                last = it.syllable
+                if broken[last] {
+                    let dotted = self.item(DOTTED_CIRCLE, it.first)
+                    dotted.syllable = last
+                    if it.cat == C_REPHA {
+                        i += 1
+                    }
+                    layout.run.insert(i, dotted)
+                }
+            }
+            i += 1
+        }
+    }
+
+    // A reph goes before the first sign after the letter, and vowels written
+    // before the letter go after the last halant.
+    fun orderUniversal(start: Int, end: Int) {
+        let after = bit(C_ACCENT) | bit(C_ABOVE) | bit(C_BELOW) | bit(C_AFTER) | bit(C_BEFORE) | bit(C_SIGN) | bit(C_SIGN_POST)
+        if self.at(start).cat == C_REPHA {
+            var to = start
+            while to + 1 < end and after & (1 << self.at(to + 1).cat) == 0 and not self.isHalant(self.at(to + 1)) {
+                to += 1
+            }
+            self.carry(start, to)
+        }
+        var to = start
+        for i in start..<end {
+            let it = self.at(i)
+            if self.isHalant(it) {
+                to = i + 1
+            } else if it.cat == C_BEFORE and it.component == 0 and to < i {
+                self.carry(i, to)
+            }
+        }
+    }
+
+    internal fun shapeKhmer() {
+        let moving = self.syllables()
+        self.each(moving) { a, b -> self.orderKhmer(a, b) }
+        layout.ask(tag, "locl ccmp", EVERYWHERE, false, false, true)
+        layout.ask(tag, "pref", M_PREF, true, true, true)
+        layout.ask(tag, "blwf", M_BLWF, true, true, true)
+        layout.ask(tag, "abvf", M_ABVF, true, true, true)
+        layout.ask(tag, "pstf", M_PSTF, true, true, true)
+        layout.ask(tag, "cfar", M_CFAR, true, true, true)
+        layout.apply()
+        layout.ask(tag, "pres abvs blws psts", EVERYWHERE, true, true, false)
+        layout.ask(tag, "rlig calt clig rclt abvm blwm", EVERYWHERE, false, false, false)
+        layout.apply()
+    }
+
+    // A ra below, one of the first three letters there, and vowels before
+    // the letter, go first.
+    fun orderKhmer(start: Int, end: Int) {
+        for i in (start + 1)..<end {
+            self.at(i).mask = self.at(i).mask | M_BLWF | M_ABVF | M_PSTF
+        }
+        var below = 0
+        for i in (start + 1)..<end {
+            if self.at(i).cat == C_HALANT and below <= 2 and i + 1 < end {
+                below += 1
+                if self.at(i + 1).cat == C_RA {
+                    self.at(i).mask = self.at(i).mask | M_PREF
+                    self.at(i + 1).mask = self.at(i + 1).mask | M_PREF
+                    self.carry(i, start)
+                    self.carry(i + 1, start + 1)
+                    for j in (i + 2)..<end {
+                        self.at(j).mask = self.at(j).mask | M_CFAR
+                    }
+                    below = 2
+                }
+            } else if self.at(i).cat == C_BEFORE {
+                self.carry(i, start)
+            }
+        }
+    }
+
+    internal fun shapeMyanmar() {
+        let moving = self.syllables()
+        self.begin()
+        self.each(moving) { a, b -> self.orderMyanmar(a, b) }
+        for t in ["rphf", "pref", "blwf", "pstf"] {
+            layout.ask(tag, t, EVERYWHERE, false, true, true)
+            layout.apply()
+        }
+        layout.ask(tag, "pres abvs blws psts", EVERYWHERE, false, true, false)
+        layout.ask(tag, "rlig calt clig liga rclt abvm blwm", EVERYWHERE, false, false, false)
+        layout.apply()
+    }
+
+    fun orderMyanmar(start: Int, end: Int) {
+        let letters = ANY_LETTER | bit(C_STACKER) | bit(C_VOWEL) | bit(C_HOLDER) | bit(C_DOTTED)
+        let kinzi = start + 3 <= end and self.at(start).cat == C_RA and self.at(start + 1).cat == C_ASAT and self.at(start + 2).cat == C_HALANT
+        let from = if kinzi then start + 3 else start
+        var base = from
+        while base < end and letters & (1 << self.at(base).cat) == 0 {
+            base += 1
+        }
+        if base == end {
+            base = if kinzi then start else from
+        }
+        var place = P_AFTER_MAIN
+        for i in start..<end {
+            let it = self.at(i)
+            if i < from {
+                it.pos = P_AFTER_MAIN
+            } else if i < base {
+                it.pos = P_PRE
+            } else if i == max(base, from) {
+                it.pos = P_BASE
+            } else if it.cat == C_MEDIAL_RA {
+                it.pos = P_PRE
+            } else if it.cat == C_BEFORE {
+                it.pos = P_PRE_MATRA
+            } else if it.cat == C_VARIATION {
+                it.pos = self.at(i - 1).pos
+            } else if place == P_AFTER_MAIN and it.cat == C_BELOW {
+                place = P_BELOW
+                it.pos = place
+            } else if place == P_BELOW and it.cat == C_ACCENT {
+                it.pos = P_BEFORE_SUB
+            } else {
+                if place == P_BELOW and it.cat != C_BELOW {
+                    place = P_AFTER_SUB
+                }
+                it.pos = place
+            }
+        }
+        self.arrange(start, end, bit(C_BEFORE))
+    }
+
+    // Places the glyphs, by the font's GPOS.
+    internal fun place() {
+        for it in layout.run {
+            let wide = script.shaper != Shaper.Myanmar and script.shaper != Shaper.Universal or it.kind != MARK_GLYPH
+            it.advance = if it.joiner or not wide then 0 else font.advance(it.glyph)
+        }
+        let t = layout.scriptOf(script.tags, true)
+        if t != "" {
+            layout.ask(t, "abvm blwm curs dist kern", EVERYWHERE, false, false, false, true)
+            layout.ask(t, "mark mkmk", EVERYWHERE, false, true, false, true)
+            if script.shaper == Shaper.Universal {
+                // Monlam's Tibetan fonts place marks with these.
+                layout.ask(t, "abvs blws", EVERYWHERE, false, true, false, true)
+            }
+            layout.apply(true)
+        }
+        layout.settle()
+    }
+}
+
+fun textOf(cs: List<Char>): String {
+    let out = StringBuilder()
+    for c in cs {
+        let _ = out.appendChar(c)
+    }
+    return out.build()
+}
+
+// Runs shaped already, by their face and text.
+shared class ComplexRuns {
+    var known: Map<String, List<Shaped>> = [:]
+
+    pub fun find(key: String): List<Shaped>? = known[key]
+
+    pub fun keep(key: String, glyphs: List<Shaped>) {
+        if known.count > 4000 {
+            known = [:]
+        }
+        known[key] = glyphs
+    }
+}
+
+lazy let COMPLEX_RUNS: ComplexRuns = ComplexRuns()
+
+/// The glyphs of characters `from` to `to` of `cs`, all of one script in
+/// font `face`, left to right; null when the font does not know the script.
+// Two fibers that shape the same word keep the same glyphs.
+@Suppress("check-then-act")
+internal fun shapeRun(cs: List<Char>, from: Int, to: Int, face: Int, script: Int): List<Shaped>? {
+    let key = "$face ${textOf(cs[from..<to])}"
+    let had = COMPLEX_RUNS.find(key)
+    if had != null {
+        return if from == 0 then had else had.map { it.copy(first = it.first + from) }
+    }
+    let out = shapeWith(fontSet.face(face), face, cs, from, to, script)
+    if out == null {
+        return null
+    }
+    COMPLEX_RUNS.keep(key, out)
+    return if from == 0 then out else out.map { it.copy(first = it.first + from) }
+}
+
+// The same in a font given, each glyph's first character counted from
+// `from`.
+internal fun shapeWith(font: Font, face: FaceNumber, cs: List<Char>, from: Int, to: Int, script: Int): List<Shaped>? {
+    let layout = Layout.of(font.bytes)
+    let r = Run(SCRIPTS[script], face, font, layout)
+    if layout.scriptOf(SCRIPTS[script].tags) == "" {
+        return null
+    }
+    r.read(cs, from, to)
+    match SCRIPTS[script].shaper {
+        Shaper.Indic   -> r.shapeIndic()
+        Shaper.Khmer   -> r.shapeKhmer()
+        Shaper.Myanmar -> r.shapeMyanmar()
+        Shaper.Universal -> r.shapeUniversal()
+    }
+    r.place()
+    var out: List<Shaped> = []
+    for it in layout.run {
+        if not it.joiner {
+            out.add(Shaped(face, it.glyph, 0, it.advance, false, it.dx, it.dy, it.first - from))
+        }
+    }
+    return out
+}
+
+/// The glyphs of a line with letters of these scripts in it: its parts of
+/// one script and direction, each shaped by itself, in visual order.
+internal fun shapeMixed(cs: List<Char>, weight: Weight): List<Shaped> {
+    let levels = if needsShaping(cs) then bidiLevels(cs) else []
+    let levelAt = { i: Int -> if levels.isEmpty then 0 else levels[i] }
+    // Where each part starts, its script or -1, and its font.
+    var parts: List<(Int, Int, Int)> = []
+    var i = 0
+    while i < cs.count {
+        let start = i
+        let script = scriptAt(Int(cs[i]))
+        let face = fontSet.faceFor(cs[i], weight)
+        i += 1
+        while i < cs.count and levelAt(i) == levelAt(start) {
+            let c = Int(cs[i])
+            let shared = script >= 0 and (c == 0x200c or c == 0x200d or c == DOTTED_CIRCLE or c >= 0x1cd0 and c <= 0x1cff or c >= 0xa8e0 and c <= 0xa8ff)
+            if not shared and scriptAt(c) != script or script >= 0 and not shared and fontSet.faceFor(cs[i], weight) != face {
+                break
+            }
+            i += 1
+        }
+        parts.add((start, script, face))
+    }
+    var out: List<Shaped> = []
+    for p in visualOrder(parts.map { levelAt(it.0) }) {
+        let (start, script, face) = parts[p]
+        let end = if p + 1 < parts.count then parts[p + 1].0 else cs.count
+        let own = if script >= 0 then shapeRun(cs, start, end, face, script) else null
+        if own != null {
+            for g in own {
+                out.add(g)
+            }
+            continue
+        }
+        let back = levelAt(start) % 2 == 1
+        if script >= 0 or back and not needsShaping(cs[start..<end]) {
+            // A font without the script's rules, or signs between parts that
+            // read from the right.
+            for k in 0..<(end - start) {
+                let at = if back then end - 1 - k else start + k
+                let ch = if back then mirrored(cs[at]) else cs[at]
+                let fi = fontSet.faceFor(ch, weight)
+                let f = fontSet.face(fi)
+                out.add(Shaped(fi, f.glyphOf(ch), 0, f.advance(f.glyphOf(ch)), ch == ' ', 0, 0, at))
+            }
+            continue
+        }
+        for g in shape(textOf(cs[start..<end]), weight) {
+            out.add(g.copy(first = g.first + start))
+        }
+    }
+    return out
+}

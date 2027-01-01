@@ -1,0 +1,193 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a private function says of its result without an `ensures` (chapter
+// 32.6): the facts that hold at every `return`, about the result and the
+// parameters. Its callers, all in the same file or type, know it. So do
+// all who read a `const`, whose value is known as a private function's
+// result is. It
+// follows src/compiler-rs/dovy_hir/src/check/flow/inferred.rs of the compiler
+// written in Rust.
+
+import syntax.{Kind}
+import types.{Type, TypeKind}
+import hir.{FuncKind, Vis, visOf, SOURCE_FUN, SOURCE_CONST}
+import hir.{Known, Form, exact, placesIn, Linear, constantSum, placeSum, saidWith}
+
+// The facts kept of each `return` at most, in the order they were learned.
+const MOST_SAID = 16
+
+// How deep the bodies that are read for their callers nest at most.
+const MOST_CALLS_DEEP = 128
+
+extend Checker {
+    // Whether what `f` says of its result is inferred: a private function
+    // or method that states no `ensures`, or a `const`, whose value is one
+    // and the same for everybody (32.3).
+    internal fun infersWord(f: Int): Bool {
+        if cx.source(f).kind == SOURCE_CONST {
+            return self.isConst(f)
+        }
+        if not self.isPrivateFun(f) {
+            return false
+        }
+        let clauses = program.contracts[f] ?? return true
+        return not clauses.any { c -> c.ensures }
+    }
+
+    // Whether `f` is a `const` outside the prelude.
+    internal fun isConst(f: Int): Bool {
+        let src = cx.source(f)
+        return src.kind == SOURCE_CONST and src.file != cx.files.count - 1
+    }
+
+    // Whether what `f` says of its result rests on the value of a `const`.
+    internal fun isByConst(f: Int): Bool {
+        let src = cx.source(f)
+        return saidByConst.contains(f) or (src.kind == SOURCE_CONST and src.file != cx.files.count - 1)
+    }
+
+    // Whether the body being checked asked for the value of a `const`, or
+    // for what rests on one.
+    internal fun readsConst(): Bool {
+        let last = wordsRead.last ?? return false
+        return last.any { g -> self.isByConst(g) }
+    }
+
+    // Whether `f` is a private function or method that has no annotation,
+    // and is neither written nor called by the compiler itself.
+    internal fun isPrivateFun(f: Int): Bool {
+        let known = writtenPrivate[f]
+        let isWritten = known ?? self.isWrittenPrivate(f)
+        if known == null {
+            writtenPrivate[f] = isWritten
+        }
+        return isWritten and not (reflective[f] ?? false) and expansions[f] == null
+    }
+
+    fun isWrittenPrivate(f: Int): Bool {
+        let src = cx.source(f)
+        if src.kind != SOURCE_FUN or src.node < 0 or src.file == cx.files.count - 1 {
+            return false
+        }
+        let tree = src.tree
+        if tree.kinds[src.node] != Kind.FUN_DECL or tree.child(src.node, Kind.ANNOTATION) >= 0 {
+            return false
+        }
+        let def = program.funcs[f]
+        let isMethod =
+            def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod or def.kind == FuncKind.Static
+        if isMethod {
+            let parts = def.name.split(".")
+            if cx.memberVis(def.owner, parts[parts.count - 1]) != Vis.Private {
+                return false
+            }
+            let mods = tree.child(src.node, Kind.MODIFIERS)
+            if mods >= 0 and (tree.token(mods, Kind.OPEN_KW) >= 0 or tree.token(mods, Kind.OVERRIDE_KW) >= 0) {
+                return false
+            }
+        } else if (def.kind != FuncKind.Free and def.kind != FuncKind.Extension) or visOf(tree, src.node) != Vis.Private {
+            return false
+        }
+        return not (def.name == "main" or def.name.startsWith("@") or cx.generatedAt(f, false) >= 0)
+    }
+
+    // Whether what `f` says of its result can be read: its body is checked
+    // now if it was not. A function that calls itself, by others or not,
+    // says nothing, whichever of its cycle is checked first.
+    internal fun wordReady(f: Int): Bool {
+        let last = running.count - 1
+        if last < 0 {
+            return false
+        }
+        if not wordsRead[last].contains(f) {
+            wordsRead[last].add(f)
+        }
+        if self.isUnread(f) {
+            if running.count > MOST_CALLS_DEEP {
+                unsettled.add(running[last])
+                return false
+            }
+            self.ensure(f)
+        }
+        // The first of the cycle `f` is in, when that one is still read.
+        var first = f
+        var next = cycles[first] ?? first
+        while next != first {
+            first = next
+            next = cycles[first] ?? first
+        }
+        var from = 0
+        while from < running.count and running[from] != first {
+            from += 1
+        }
+        for i in from..<running.count {
+            cycles[running[i]] = first
+            if running.count - from > 1 {
+                unsettled.add(running[i])
+            }
+        }
+        return from == running.count
+    }
+}
+
+// What is known at an end of the function, in `known`, of the result `v`
+// and of the parameters that never change: the result is place 0, and the
+// parameter `i` is `i + 1`. `each` holds what each place is there, and
+// null for one that is neither.
+internal fun saidAtEnd(known: Known, v: Linear?, places: List<Linear?>): Known {
+    var out = Known()
+    if v == null {
+        return out
+    }
+    var each = places
+    let result = placeSum(0)
+    if v.places.all({ p -> each[p] != null }) {
+        let same = result.equals(sumOver(v, each) ?? return out)
+        if same != null {
+            out.add(same)
+        }
+    } else if v.coeffs == [1] {
+        // What is known of a place is known of the result, more or less.
+        each[v.places[0]] = result.plus(constantSum(v.k.negated()))
+    } else if v.coeffs == [-1] {
+        each[v.places[0]] = (result.times(-1) ?? return out).plus(constantSum(v.k))
+    }
+    let all = each.map { e -> e ?? constantSum(exact(0)) }
+    for k in 0..<known.facts.count {
+        let f = known.facts[k]
+        // A line below 0 is what a type says.
+        if known.lines[k] >= 0 and out.facts.count < MOST_SAID and placesIn(f).all({ p -> each[p] != null }) {
+            let said = saidWith(f, all)
+            if said != null {
+                out.add(said)
+            }
+        }
+    }
+    return out
+}
+
+fun sumOver(v: Linear, each: List<Linear?>): Linear? {
+    var sum = constantSum(v.k)
+    for k in 0..<v.places.count {
+        let part = each[v.places[k]] ?? return null
+        sum = sum.plus(part.times(v.coeffs[k]) ?? return null) ?? return null
+    }
+    return sum
+}
+
+// What `all` says of the result, or null when it says nothing.
+internal fun wordOf(all: Known): Form? {
+    let says = all.facts.filter { f -> placesIn(f).contains(0) }
+    return if says.isEmpty then null else Form.All(says)
+}
+
+extend BodyCk {
+    // Whether what the function being checked says of its result is
+    // inferred, for a result of the type `t`.
+    internal fun infersFor(t: Type): Bool {
+        let adt = types.adtOf(t)
+        let isCounted = adt >= 0 and (adt == preludeAdt("List") or adt == preludeAdt("Map") or adt == preludeAdt("Set"))
+        return (t.kind == TypeKind.Int or isCounted) and ck.infersWord(func)
+    }
+}

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // The kernels of tests/conformance/run/gpu_kernels.dovy launched through
-// ROCm: crates/dovy_cli/tests/gpu.rs runs it with the stand-in HIP of
+// ROCm: src/compiler-rs/dovy_cli/tests/gpu.rs runs it with the stand-in HIP of
 // standin.c, which loads the AMD code objects the build embeds and runs
 // the kernels' host form, and compares what it prints with rocm.out.
 

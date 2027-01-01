@@ -67,8 +67,8 @@ fun main() {                             // the entry point needs no modifier
 
 ```kotlin dovy
 // http/api.dovy
-pub import http.server.{Server, Route}
-pub import http.client.Client
+pub import dovy.http.server.{Server, Route}
+pub import dovy.http.client.Client
 ```
 
 A sub-package is a separate package: it sees only the `pub` declarations of its parent and siblings.

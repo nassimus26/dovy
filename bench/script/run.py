@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 """Scripts against CPython (chapter 31.9). Run from bench/script with the
 `dovy` to measure first on the PATH (std is embedded in it: rebuild it with
-cargo after a change to std/script) and `python3.13` installed:
+cargo after a change to src/std/script) and `python3.13` installed:
 
     python3 run.py [--full]
 

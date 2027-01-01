@@ -21,7 +21,7 @@ Every handler runs on its own fiber, so it is written as straight-line code: a d
 A `Router` maps methods and paths to handlers. `{id}` captures a segment and `{path...}` the rest of the path. `Server(...).bind()` opens the port and `serve` handles connections on fibers.
 
 ```kotlin dovy preview
-import http.{Server, Router, Response}
+import dovy.http.{Server, Router, Response}
 
 let router = Router()
     .get("/hello") { req -> Response.text("hello ${req.queryParam("name") ?? "world"}") }
@@ -40,8 +40,8 @@ server.serve(router)
 A deploy, `docker stop`, Kubernetes and Ctrl-C all ask a program to end before they force it (`SIGTERM`, `SIGINT`). A server that ignores the request is cut off in the middle of its answers. `serveUntilShutdown` hears it: the server stops accepting connections, answers the requests it has, and the call returns what asked.
 
 ```kotlin dovy no-run
-import http.{HttpError, Router, Server}
-import os.{Shutdown}
+import dovy.http.{HttpError, Router, Server}
+import dovy.os.{Shutdown}
 
 fun main(): Result<Unit, HttpError> {
     let by = Server(port = 8080).serveUntilShutdown(router)?
@@ -84,8 +84,8 @@ let reloading = async {
 `.use` wraps every request; the last one added is the outermost. A handler decodes its body with `req.json<T>()` and answers with `Response.json(value)`.
 
 ```kotlin dovy
-import http.{Server, Router, Response, Request, HttpError, Headers}
-import http
+import dovy.http.{Server, Router, Response, Request, HttpError, Headers}
+import dovy.http
 
 @Derive(Json)
 value NewTodo(title: String, done: Bool = false)
@@ -145,9 +145,9 @@ fun main(): Result<Unit, HttpError> {
 A `@Controller` class turns annotated methods into routes. Parameters come from the path, the query (`@Query`), headers (`@RequestHeader`) and the JSON body (`@Body`), are converted to their types and validated; results become responses: a value is JSON, `Created` is 201, `null` is 404, `Unit` is 204, and an error carries its status. A parameter that cannot be read, or a body that breaks a constraint such as `@Length`, gives a 400 that says why.
 
 ```kotlin dovy
-import http.{Request, Response, Headers}
-import web
-import web.{Created, HttpStatus}
+import dovy.http.{Request, Response, Headers}
+import dovy.web
+import dovy.web.{Created, HttpStatus}
 
 value Todo(pub id: Int, pub title: String, pub done: Bool = false)
 
@@ -226,9 +226,9 @@ fun main() {
 A trait marked `@HttpClient` gets a generated client class that makes the calls its annotations describe.
 
 ```kotlin dovy
-import http.{Server, HttpError}
-import web
-import web.{Created, HttpStatus}
+import dovy.http.{Server, HttpError}
+import dovy.web
+import dovy.web.{Created, HttpStatus}
 
 value Todo(pub id: Int, pub title: String)
 
@@ -296,8 +296,8 @@ For one-off calls, `http.get`, `http.postText` and `http.send` return a `Respons
 A PATCH request changes some fields of a resource and leaves the others. Dovy supports both standard formats: **JSON Merge Patch** (RFC 7396, `application/merge-patch+json`: the fields given replace the old ones, `null` removes) and **JSON Patch** (RFC 6902, `application/json-patch+json`: a list of `add`, `remove`, `replace`, `move`, `copy` and `test` operations). A `@Patch` route takes a `Partial<T>` body, which accepts either and applies it to a value of type `T`; the result is validated against `T`'s constraints before it is saved, and OpenAPI describes both formats.
 
 ```kotlin dovy
-import json
-import json.{JsonValue, Partial}
+import dovy.format.json
+import dovy.format.json.{JsonValue, Partial}
 
 value Todo(pub id: Int, @Length(1..80) pub title: String, pub done: Bool = false, pub tags: List<String> = [], pub note: String? = null)
 
@@ -401,13 +401,13 @@ refused: $.done: expected a boolean, found a string
 The same patches through a controller and a repository row:
 
 ```kotlin dovy
-import http.{Request, Response, Headers}
-import json
-import json.{Partial}
-import sql
-import sql.{Crud, Migration}
-import web
-import web.{HttpStatus}
+import dovy.http.{Request, Response, Headers}
+import dovy.format.json
+import dovy.format.json.{Partial}
+import dovy.sql
+import dovy.sql.{Crud, Migration}
+import dovy.web
+import dovy.web.{HttpStatus}
 
 @Table("todos")
 value Todo(@Id pub id: Int, @Length(1..40) pub title: String, pub done: Bool = false, pub note: String? = null)
@@ -507,8 +507,8 @@ refused: no row
 A client call's `timeout` covers the whole exchange, so a slow server ends the call with a `TimedOut` error instead of a hung fiber:
 
 ```kotlin dovy
-import http.{Server, Router, Response, HttpError, HttpErrorKind}
-import http
+import dovy.http.{Server, Router, Response, HttpError, HttpErrorKind}
+import dovy.http
 
 fun main(): Result<Unit, HttpError> {
     let router = Router()
@@ -551,8 +551,8 @@ On the server side, wrap a handler's slow parts in `timeout(d) { }`, and use the
 `client.stream(method, url)` is the other side, on an HTTP/2 connection of the client; `http.Pool` streams over HTTP/1.1 (below). gRPC's streaming calls run on streamed routes.
 
 ```kotlin dovy
-import http
-import http.{Server, Headers}
+import dovy.http
+import dovy.http.{Server, Headers}
 
 fun main(): Result<Unit, http.HttpError> {
     let router = http.Router()
@@ -595,8 +595,8 @@ fun main(): Result<Unit, http.HttpError> {
 An `http.Client` belongs to one fiber. In a server, where each request runs on a fiber of its own, share one `http.Pool`: it keeps connections open between calls, whoever makes them.
 
 ```kotlin dovy
-import http
-import http.{Pool, Response, Router, Server}
+import dovy.http
+import dovy.http.{Pool, Response, Router, Server}
 
 fun main(): Result<Unit, http.HttpError> {
     let orders = Server(host = "127.0.0.1", port = 0, workers = 4).bind()?
@@ -623,7 +623,7 @@ For long bodies, `pool.open(method, url, length = -1)` gives a `Call`: `send` an
 `.events(path)` streams server-sent events, and `EventSource` reads them.
 
 ```kotlin dovy
-import http.{Server, Router, EventSource, HttpError}
+import dovy.http.{Server, Router, EventSource, HttpError}
 
 fun main(): Result<Unit, HttpError> {
     let router = Router()
@@ -673,7 +673,7 @@ last id 9
 `import proto "file.proto" as name` reads a Protocol Buffers file at compile time: its messages become values, and each service a trait, a router and a client.
 
 ```kotlin dovy preview
-import grpc
+import dovy.grpc
 import proto "shop.proto" as shop
 
 shared class Shop() : shop.Shop {
@@ -693,9 +693,9 @@ let client = shop.ShopClient("http://127.0.0.1:8080", timeout = 5s)
 Unary calls, server streams, client streams and both-way streams are supported, with status codes and deadlines. A stream is a `Seq`: over HTTP/2 each message is sent as soon as it is made and read as soon as it arrives, so a server stream can go on without end, and a request of a both-way call can wait for the answer to the one before. A complete service, served and called over HTTP/2:
 
 ```kotlin dovy
-import grpc
-import http
-import http.{Server, HttpError}
+import dovy.grpc
+import dovy.http
+import dovy.http.{Server, HttpError}
 import proto "proto_messages.proto" as shop
 
 shared class Shop() : shop.Shop {
@@ -845,10 +845,10 @@ shared class TodoGraph() {
 A `@GraphQLClient` trait calls a GraphQL service: each `@Operation` is checked against the schema file while the program is compiled, its variables against the method's parameters and its selection against the result type, so a misspelt field or a nullable result read as non-null is a build error. The generated `ShelfClient(url)` implements the trait.
 
 ```kotlin dovy preview
-import graphql
-import http
-import http.{Server, HttpError}
-import json
+import dovy.graphql
+import dovy.http
+import dovy.http.{Server, HttpError}
+import dovy.format.json
 
 value Author(pub name: String, pub born: Int)
 
@@ -918,10 +918,10 @@ fun main(): Result<Unit, HttpError> {
 `dovy doc --openapi` writes the OpenAPI document of a program's controllers: paths, parameters, bodies, responses and the validation constraints of each type. `import openapi "spec.yaml"` goes the other way and generates a typed client from someone else's document.
 
 ```kotlin dovy
-import http.{Request}
-import json
-import web
-import web.{Created, HttpStatus}
+import dovy.http.{Request}
+import dovy.format.json
+import dovy.web
+import dovy.web.{Created, HttpStatus}
 
 enum Status { Open, Done }
 
@@ -972,12 +972,12 @@ true
 
 ## An API gateway
 
-The `gateway` package (`packages/gateway`) gives several services one address, with sign-in, limits and failures handled in one place:
+The `gateway` package (`src/packages/gateway`) gives several services one address, with sign-in, limits and failures handled in one place:
 
 ```kotlin dovy preview
-import gateway.{Gateway, Path}
-import http.{Server}
-import security.{Rule, Security, bearer}
+import dovy.gateway.{Gateway, Path}
+import dovy.http.{Server}
+import dovy.security.{Rule, Security, bearer}
 
 let gate = Gateway([
     Path("/admin/{rest...}", ["http://admin:8080"], rule = Rule.withRole("admin")),
@@ -995,11 +995,11 @@ The gateway speaks HTTP/1.1 to the services, so it does not carry gRPC. A client
 
 ## Links in responses
 
-The `hypermedia` package (`packages/hypermedia`) puts links in a response, so that a client follows them instead of building addresses:
+The `hypermedia` package (`src/packages/hypermedia`) puts links in a response, so that a client follows them instead of building addresses:
 
 ```kotlin dovy preview
-import hypermedia
-import hypermedia.{Link}
+import dovy.hypermedia
+import dovy.hypermedia.{Link}
 
 fun show(order: Order): Response = hypermedia.resource(order, [
     Link("self", "/orders/${order.id}"),
@@ -1017,9 +1017,9 @@ The body is HAL: the order's own fields, and its links in `_links`. To keep the 
 The `mcp` package lets AI agents call the methods of a service. Add it with `dovy add mcp`, mark a method with `@Tool` and say what it does; the same method can also be a route:
 
 ```kotlin dovy preview
-import http.{Server}
-import mcp.{About, McpServer, Tool, ToolError}
-import web
+import dovy.http.{Server}
+import dovy.mcp.{About, McpServer, Tool, ToolError}
+import dovy.web
 
 @Controller("/items")
 shared class Stock() {

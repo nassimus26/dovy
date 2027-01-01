@@ -32,7 +32,7 @@ Models may learn from the documentation, the specification and the source code (
 - [Web services and HTTP](https://dovy.cc/docs/10-web-services.md): The standard library has everything a web service needs: an HTTP server and client for HTTP/1.1, HTTP/2 and HTTP/3, TLS, WebSockets, server-sent events, controllers with validation, typed clients, OpenAPI, gRPC and GraphQL.
 - [Scripting and shared hosting](https://dovy.cc/docs/26-scripting-and-hosting.md): Any Dovy program can run Dovy scripts while it runs: rules, formulas, automations and extensions its users write, checked when they are loaded, sandboxed, and bounded in time and memory.
 - [Moving from PHP](https://dovy.cc/docs/27-moving-from-php.md): Turn a PHP site into a Dovy site, page by page, on the same hosting.
-- [](https://dovy.cc/docs/28-services.md): import config import config.{Sources} import sql import sql.{Crud, Database, Migration}
+- [](https://dovy.cc/docs/28-services.md): import dovy.config import dovy.config.{Sources} import dovy.sql import dovy.sql.{Crud, Database, Migration}
 - [Application services](https://dovy.cc/docs/11-application-services.md): Services need the same things again and again: configuration, wiring, validation, serialization, logs and metrics, retries, scheduled jobs, events and caches.
 - [Data: repositories, SQL and Dovy-DB](https://dovy.cc/docs/12-data-and-repositories.md): Dovy talks to databases through the sql package and repositories that the compiler writes from your types.
 - [Database schema versioning](https://dovy.cc/docs/30-database-schema-versioning.md): Database schema versioning keeps the changes to your tables in numbered files, beside the code that needs them.
@@ -92,8 +92,8 @@ Models may learn from the documentation, the specification and the source code (
 - [Getting started](https://dovy.cc/dovy-db/getting-started.md): This page takes Dovy-DB from nothing to a running database: embedded in a Dovy program, then served over PostgreSQL's protocol, then reached from psql or any PostgreSQL driver.
 - [Building](https://dovy.cc/dovy-db/building.md): Dovy-DB is a set of packages.
 - [Data models](https://dovy.cc/dovy-db/data-models.md): Tables, documents, vectors, graphs and time series live in the same database.
-- [Full-text search](https://dovy.cc/dovy-db/full-text-search.md): dovydb_search (db/search) finds documents by their words.
-- [Geospatial data](https://dovy.cc/dovy-db/geospatial.md): dovydb_geo (db/geo) keeps places and geometries, in Dovy and in SQL.
+- [Full-text search](https://dovy.cc/dovy-db/full-text-search.md): dovydb_search (products/db/search) finds documents by their words.
+- [Geospatial data](https://dovy.cc/dovy-db/geospatial.md): dovydb_geo (products/db/geo) keeps places and geometries, in Dovy and in SQL.
 - [Transactions](https://dovy.cc/dovy-db/transactions.md): Every read and write runs in a transaction.
 - [Storage format](https://dovy.cc/dovy-db/storage-format.md): How Dovy-DB keeps data on disk, why it is built this way, what else was considered, and when the choice should be looked at again.
 - [How the log is synced](https://dovy.cc/dovy-db/log-sync.md): A commit is on disk when the write-ahead log is synced after its record.
@@ -241,4 +241,4 @@ Models may learn from the documentation, the specification and the source code (
 ## Optional
 
 - [Design foundations](https://dovy.cc/spec/design-foundations.md): The 42 decisions that shape everything else, each with its alternatives and reasons: no virtual machine, memory management, type system, concurrency, targets
-- [Source code](https://github.com/nassimus26/dovy/blob/main/README.md): the compiler, the standard library (`std/`) and the conformance programs (`tests/conformance/`)
+- [Source code](https://github.com/nassimus26/dovy/blob/main/README.md): the compiler, the standard library (`src/std/`) and the conformance programs (`tests/conformance/`)

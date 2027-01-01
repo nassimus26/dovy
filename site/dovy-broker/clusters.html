@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -186,7 +186,7 @@ dovy-broker --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0
 <tr><td>A network partition</td><td>Only the side with a majority of a partition's replicas can elect its leader; an old leader cut off stops serving when its lease ends</td></tr>
 </table></div>
 <h2 id="tested-like-the-database">Tested like the database</h2>
-<p>Today the cluster is tested by <code>stream/broker/src/cluster_test.dovy</code> (a fourth node joining and receiving replicas with their whole logs; a node lost for good, its replicas moved to the three left) and by four <code>dovy-broker</code> processes driven by Kafka 4.4's tools: one killed with <code>kill -9</code> under load, its replicas moved within the grace, all 60,000 records still read, then the node restarted and given replicas again.</p>
+<p>Today the cluster is tested by <code>products/broker/broker/src/cluster_test.dovy</code> (a fourth node joining and receiving replicas with their whole logs; a node lost for good, its replicas moved to the three left) and by four <code>dovy-broker</code> processes driven by Kafka 4.4's tools: one killed with <code>kill -9</code> under load, its replicas moved within the grace, all 60,000 records still read, then the node restarted and given replicas again.</p>
 <p>It is also tested by deterministic simulations replayable from a seed.</p>
 <p>Three brokers run in one process on <code>cluster.simulate</code>: a network that loses 2% of messages and delays and reorders the rest, and a simulated disk per node that tears unsynced writes on a crash.</p>
 <p>Under <code>deterministic(seed)</code> they share a virtual clock, so a minute of cluster time passes in about a second. Two producers write 120 numbered values into three partitions. Meanwhile one node is cut off and healed, then crashed, and a new node joins in its place.</p>

@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -334,7 +334,7 @@
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status (collections).</strong> <code>List</code>, <code>Map</code> and <code>Set</code> are in the prelude. The <code>collections</code> package is written in Dovy under <code>std/collections/</code>.</p>
+<p><strong>Status (collections).</strong> <code>List</code>, <code>Map</code> and <code>Set</code> are in the prelude. The <code>collections</code> package is written in Dovy under <code>src/std/collections/</code>.</p>
 <ul>
 <li>Queues: <code>Deque</code>, <code>PriorityQueue</code>, <code>LinkedList</code> (O(1) moves through a <code>Link</code>).</li>
 <li>Keyed: <code>MultiMap</code>, <code>MultiSet</code>, <code>BiMap</code>, <code>Table</code>, <code>EnumMap</code>, <code>EnumSet</code>, <code>IdentityMap</code>, <code>IdentitySet</code>, <code>RangeSet</code>, <code>RangeMap</code>, <code>Trie</code>.</li>
@@ -349,7 +349,7 @@
 </details>
 <h2 id="284-thread-safe-collections">28.4 Thread-safe collections</h2>
 <p>An ordinary collection belongs to one fiber at a time. When several fibers must change the same one, use a thread-safe collection:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sync.{ConcurrentMap, CopyOnWriteList}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.sync.{ConcurrentMap, CopyOnWriteList}
 
 shared class Sessions {
     let byToken = ConcurrentMap&lt;Token, Session&gt;()
@@ -460,7 +460,7 @@ shared class Sessions {
 <p><code>load(order = Acquire)</code>, <code>store(v, order = Release)</code>, <code>Relaxed</code> and <code>AcqRel</code> are available where profiling shows that the default costs too much; the compiler checks that the order is valid for the operation.</p>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status (<code>sync</code>).</strong> The <code>sync</code> package is written in Dovy under <code>std/sync/</code>.</p>
+<p><strong>Status (<code>sync</code>).</strong> The <code>sync</code> package is written in Dovy under <code>src/std/sync/</code>.</p>
 <ul>
 <li><code>ConcurrentMap</code> and <code>ConcurrentSet</code>: reads take no lock, and a write locks one of 16 bins.</li>
 <li><code>ConcurrentQueue</code> (Michael-Scott unbounded, Vyukov bounded) and <code>SpscQueue</code>: lock-free.</li>

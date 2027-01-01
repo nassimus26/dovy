@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The fiber that draws on a window's layer while the program is busy
+// (30.3, `ui.Stage`): with a renderer and a glyph atlas of its own, opened
+// the first time the program is late, so a program that never is pays
+// nothing. Two fibers never draw at once: the stage gives turns.
+
+import ui.{Stage, StageTurn, Image, after}
+
+internal class StandIn(internal gpu: Gpu, internal renderer: Renderer, internal surface: Surface) {
+    internal var pictures: Map<Int, Image> = [:]
+
+    internal static fun open(layer: Int): StandIn? {
+        let gpu = Gpu.open().ok() ?? return null
+        let renderer = match Renderer.open(gpu) {
+            Ok(r)  -> r
+            Err(_) -> {
+                gpu.close()
+                return null
+            }
+        }
+        // The layer stays as the window set it up.
+        return StandIn(gpu, renderer, Surface(gpu, gpu.rt.send(idAt(layer), "retain")))
+    }
+
+    // Draws the turn's frame; false when the screen did not take it.
+    internal fun draw(turn: StageTurn, scale: f32): Bool {
+        surface.width = clamp(Int((turn.frame.width * scale).ceil()), 1, gpu.maxTextureSide)
+        surface.height = clamp(Int((turn.frame.height * scale).ceil()), 1, gpu.maxTextureSide)
+        var known: Map<Int, Image> = if pictures.count > 64 then [:] else pictures
+        let ops = turn.frame.after(turn.elapsed, scale, &known)
+        pictures = known
+        return renderer.present(surface, ops, scale).ok() ?? false
+    }
+
+    internal fun close() {
+        renderer.close()
+        surface.close()
+        gpu.close()
+    }
+}
+
+/// Draws on the CAMetalLayer at address `layer` for `stage` until the
+/// window closes. Runs in a task of its own.
+pub fun drawWhileBusy(stage: Stage, layer: Int) {
+    var hand: StandIn? = null
+    var failed = false
+    while not failed and stage.awaitMotion() {
+        let step = clamp(stage.interval, 1, 1000000000)
+        // Late by half a frame, the program is busy.
+        let turn = stage.takeTurn(__monotonicNanos(), step + step / 2)
+        if turn == null {
+            sleep(Duration(step / 4))
+            continue
+        }
+        let began = __monotonicNanos()
+        var shown = false
+        // The turn is given back whatever happens.
+        let failure = catchFailure {
+            hand = hand ?? StandIn.open(layer)
+            shown = hand?.draw(turn, stage.density) ?? false
+        }
+        failed = failure is Err or hand == null
+        stage.drew(turn, shown)
+        let spent = clamp(__monotonicNanos().wrappingSub(began), 0, 1000000000)
+        let left = step - spent
+        sleep(Duration(max(left, step / 4)))
+    }
+    hand?.close()
+}
+
+/// The address of an object, for a fiber that may not hold it.
+pub fun addressOf(obj: Id): Int = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<Ptr<Unit>?>().write(obj)
+    let n = s.cast<i64>().read()
+    free(s)
+    Int(n)
+}
+
+// The object at an address.
+internal fun idAt(address: Int): Id = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<i64>().write(address)
+    let obj = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    obj
+}

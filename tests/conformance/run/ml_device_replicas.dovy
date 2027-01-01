@@ -5,7 +5,7 @@
 // batch, average their gradients, and hold the same parameters bit for bit;
 // their steps are those one device makes on the whole batch. Also the list of
 // the GPUs here, opening one by its place or its identifier, and copies from
-// a device to another. On the CPU device here; crates/dovy_cli/tests/gpu.rs
+// a device to another. On the CPU device here; src/compiler-rs/dovy_cli/tests/gpu.rs
 // runs the same program on every device, named by `DOVY_TEST_DEVICE`, and on
 // a stand-in for a machine with two CUDA GPUs.
 

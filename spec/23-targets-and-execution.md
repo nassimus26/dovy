@@ -101,7 +101,7 @@ Builds are reproducible: the same sources (including embedded files and declared
 - `dovy test --target` runs tests through qemu or wine ([19.12](19-testing.md#1912-running-tests)).
 - `--cpu` sets the baseline of release code: `native`, a level such as `x86-64-v3`, or a processor's name.
 - Tested from Linux: `linux-arm64` under qemu, static `linux-x64-musl` and `windows-x64-gnu`, with C libraries from CMake, configure, Make, Meson, vcpkg and Conan. Programs of Dovy code for `windows-x64` link from Linux too, where `DOVY_SYSROOT_WINDOWS_X64` and `LIB` name the Windows SDK's and the C runtime's libraries.
-- Android (`android-arm64`, `android-x64`): linked by the NDK's clang against its sysroot at API level 26, with 16 KiB pages; the NDK is found through `DOVY_ANDROID_NDK`, `ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT` or the SDK's `ndk` folder, and `os == "android"` selects code in `@When`. The Dovy-UI shell for Android (`ui/shell-android`) and the Gradle plugin of 18.5 build on them. Releases of `dovy` carry both Android runtimes, so only the NDK is needed. Tested in the cloud up to the NDK (the runtime builds for both, the shell runs in a JVM on the host); a link with a real NDK and a run on a device are not yet tested.
+- Android (`android-arm64`, `android-x64`): linked by the NDK's clang against its sysroot at API level 26, with 16 KiB pages; the NDK is found through `DOVY_ANDROID_NDK`, `ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT` or the SDK's `ndk` folder, and `os == "android"` selects code in `@When`. The Dovy-UI shell for Android (`products/ui/shell-android`) and the Gradle plugin of 18.5 build on them. Releases of `dovy` carry both Android runtimes, so only the NDK is needed. Tested in the cloud up to the NDK (the runtime builds for both, the shell runs in a JVM on the host); a link with a real NDK and a run on a device are not yet tested.
 
 Not yet: fetching pinned LLVM tools and sysroots, C dependencies for `windows-x64` (MSVC) from other hosts, `macos-*` from other hosts (Apple's licence), `@MultiVersion`, `--target all` and `@When`.
 
@@ -133,7 +133,7 @@ WebAssembly is a first-class target, not a port. *(Locked)* No language feature 
 ### In the browser
 
 ```kotlin dovy
-import browser.{document, fetch}
+import dovy.browser.{document, fetch}
 
 @Export
 fun showUser(id: Int) {
@@ -157,7 +157,7 @@ This lets a team write validation, models and business rules once and run them o
 - `@Foreign` functions are given by the page: `start({ imports: { name: (x) => … } })`. One that is missing says so when it is called.
 - Tasks, channels, locks, `sleep`, timeouts and cancellation work where the engine has JavaScript Promise Integration (`WebAssembly.Suspending`: Chrome 137, Safari 27, Node 26, and later). A long computation gives way every 2 ms while something else waits, or every 16 ms where it holds a lock. Without it, see the table above; a Dovy-UI application whose handlers do not wait runs there too.
 - `fs`, `os.env`, sockets, processes and `crypto` answer that they are not supported.
-- It needs LLVM's `clang` and `wasm-ld`, found on `PATH`, in Homebrew's `lld`, or in a Rust toolchain; `DOVY_WASM_LD` names another. Releases of `dovy` after 0.5.0 carry the runtime (`crates/dovy_runtime_web`); one built from source does when `DOVY_RUNTIME_TARGETS` lists `wasm32-unknown-unknown`.
+- It needs LLVM's `clang` and `wasm-ld`, found on `PATH`, in Homebrew's `lld`, or in a Rust toolchain; `DOVY_WASM_LD` names another. Releases of `dovy` after 0.5.0 carry the runtime (`src/compiler-rs/dovy_runtime_web`); one built from source does when `DOVY_RUNTIME_TARGETS` lists `wasm32-unknown-unknown`.
 - `--prerender[=WIDTHxHEIGHT]` puts the first frame of a Dovy-UI program in its page (30.7).
 - `size-budget` and `--size-report` count the module compressed with gzip, which is what a visitor downloads.
 - Not yet: typed bindings to browser APIs, `import js`, stack traces (a failure gives the place it was raised), C function pointers in both directions, C libraries, workers.

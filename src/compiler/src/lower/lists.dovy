@@ -1,0 +1,2167 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `List<T>` (chapter 28.3), as src/compiler-rs/dovy_mir/src/lower/list.rs and
+// lower/inplace.rs.
+//
+// A list is the address of a heap block, or, when it has never held an
+// element, of a constant empty one: the block header, the length, the
+// capacity, then the elements, stored inline. On a target with 32-bit
+// addresses null is the empty list. Elsewhere null is only what a list
+// leaves behind when it is moved out, or what a variable holds before its
+// first value: it is let go of, and never read. Copies of a list share the block, counted like
+// any other; a change first makes the block unique (copy on write). The
+// prelude declares `List`; the members whose body is `intrinsic()` are
+// made here, and the runtime grows and copies blocks.
+
+import check.{E_LIT, E_LOCAL, E_LAMBDA, E_SIZE_PARAM, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_WHILE, E_RETURN, E_BREAK, E_CONTINUE, E_INTERP, E_NEW, E_LIFT, E_NON_NULL, E_IS_NULL, E_UPCAST, E_VARIANT, E_FOR_EACH, E_FOR_RANGE, E_LIST_LIT, E_DOWNCAST, E_TRY, E_CAST, E_ELVIS}
+import check.children
+import check.{Body, Expr, L_STR, L_UNIT, L_NULL}
+import check.{S_LET, S_EXPR, S_USE}
+import hir.{AdtKind, FuncKind, FuncDef, decidedByTypes, heldBy}
+import types.{Type, TypeKind}
+import mir.{BinOp, Callee, Const, Inline, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind}
+import mir.{localPlace, runtimeSymbol, hexOf, littleHex, STRING_LAYOUT, LIST_LEN, LIST_CAP, LIST_ELEMS}
+
+// The bits of a block's count that say how many hold it.
+internal const LIST_UNIQUE_MASK: Int = -4035225266123964417
+
+// A list a loop writes in place: its variable and its block.
+internal value InPlace(pub local: Int, pub block: Operand)
+
+// What `endInPlace` restores: a variable and the count known for it.
+internal value Restore(pub local: Int, pub count: Operand?)
+
+// Whether something was seen.
+internal class Flag(pub var set: Bool) {
+    // Whether it is, or also, by `swap`.
+    pub var swapped: Bool = false
+}
+
+// The lists on the way to an element, each with its index.
+internal value Step(pub list: Int, pub index: Int)
+
+internal fun lastName(name: String): String {
+    var i = name.byteCount - 1
+    while i >= 0 {
+        if name.__byte(i) == 46 {
+            return name.__slice(i + 1, name.byteCount)
+        }
+        i -= 1
+    }
+    return name
+}
+
+extend Lower {
+    // Whether values of `t` can be used from two fibers at once without
+    // a data race (chapter 11.5).
+    internal fun shareable(t: Type): Bool {
+        var seen: List<Type> = []
+        return shareableIn(t, &seen)
+    }
+
+    // A search of every type `t` holds: `seen` are the types looked at,
+    // each once, so a deeply nested type costs its size.
+    fun shareableIn(t: Type, seen: inout List<Type>): Bool {
+        if t.kind == TypeKind.Nullable {
+            let inner = tys.inner(t) ?? return true
+            return shareableIn(inner, &seen)
+        }
+        if t.kind == TypeKind.Dyn {
+            return false
+        }
+        if t.kind == TypeKind.Fn {
+            return tys.isShared(t)
+        }
+        if t.kind != TypeKind.Adt and t.kind != TypeKind.App {
+            return true
+        }
+        if seen.contains(t) {
+            return true
+        }
+        seen.add(t)
+        let id = tys.adtOf(t)
+        if id < 0 {
+            return true
+        }
+        if id == task {
+            return false
+        }
+        if id == cx.preludeAdt("Provider") or id == cx.preludeAdt("CFunction") {
+            return true
+        }
+        let def = hir.adts[id]
+        let args = tys.argsOf(t)
+        if def.kind == AdtKind.Class {
+            // A `shared class` that holds a type parameter in a field is
+            // safe to share only when the type given for it is (11.6).
+            if not def.shared or def.confined {
+                return false
+            }
+            if decidedByTypes(hir, t) {
+                for x in heldBy(hir, t) {
+                    if not shareableIn(x, &seen) {
+                        return false
+                    }
+                }
+            }
+            return true
+        }
+        // A value is copied, so it is safe when what it holds is.
+        let subst = adtSubst(t)
+        for a in args {
+            if not shareableIn(a, &seen) {
+                return false
+            }
+        }
+        for f in def.fields {
+            if not shareableIn(tys.subst(f.ty, subst), &seen) {
+                return false
+            }
+        }
+        for v in def.variants {
+            for f in v.fields {
+                if not shareableIn(tys.subst(f.ty, subst), &seen) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    // What the prelude asks about a type, a constant of each instance:
+    // whether letting go of a value of `ty` may run code of the program,
+    // whether one holds counted references, and whether it takes more than
+    // two words. 1 or 0, and -1 for the name of any other function.
+    internal fun aboutType(name: String, ty: Type): Int {
+        let yes = match name {
+            "__mayClose" -> mayClose(ty)
+            "__counted"  -> managed(ty)
+            "__wide"     -> {
+                let m = mty(ty)
+                m != null and program.sizeOf(m) > 2 * program.ptrBytes
+            }
+            else         -> return -1
+        }
+        return if yes then 1 else 0
+    }
+
+    // Whether letting go of a value of `t` may run code of the program: a
+    // `close()`, of the value or of something it may hold. A function, an
+    // `any Trait` and an object of an `open class` may hold anything.
+    internal fun mayClose(t: Type): Bool {
+        var seen: List<Type> = []
+        return mayCloseIn(t, &seen)
+    }
+
+    fun mayCloseIn(t: Type, seen: inout List<Type>): Bool {
+        if t.kind == TypeKind.Nullable {
+            let inner = tys.inner(t) ?? return false
+            return mayCloseIn(inner, &seen)
+        }
+        if t.kind == TypeKind.Dyn or t.kind == TypeKind.Fn {
+            return true
+        }
+        if (t.kind != TypeKind.Adt and t.kind != TypeKind.App) or seen.contains(t) {
+            return false
+        }
+        seen.add(t)
+        let id = tys.adtOf(t)
+        if id < 0 {
+            return false
+        }
+        let def = hir.adts[id]
+        if def.open or def.trusted or closesOrParent(id) or id == task or id == cx.preludeAdt("Provider") or id == cx.preludeAdt("CFunction") {
+            return true
+        }
+        let subst = adtSubst(t)
+        // The type arguments too: a class may keep what it is given in words
+        // of its own, as a `ConcurrentMap` does.
+        for a in tys.argsOf(t) {
+            if mayCloseIn(a, &seen) {
+                return true
+            }
+        }
+        for f in def.fields {
+            if mayCloseIn(tys.subst(f.ty, subst), &seen) {
+                return true
+            }
+        }
+        for v in def.variants {
+            for f in v.fields {
+                if mayCloseIn(tys.subst(f.ty, subst), &seen) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    // Whether the type or an ancestor of it is `Closeable`.
+    fun closesOrParent(adt: Int): Bool {
+        if closes(adt) {
+            return true
+        }
+        let up = tys.adtOf(hir.adts[adt].parent ?? return false)
+        return up >= 0 and closesOrParent(up)
+    }
+
+    // Whether `def` is the member `name` of `List` that the compiler
+    // writes itself.
+    internal fun listMember(def: FuncDef, name: String): Bool {
+        if def.owner != list or (def.kind != FuncKind.Method and def.kind != FuncKind.MutMethod) {
+            return false
+        }
+        return lastName(def.name) == name
+    }
+}
+
+extend FnLower {
+    // ------------------------------------------------------------ helpers
+
+    // What `m.update(key) { old -> value }` calls in place of `f`:
+    // `Map.__updateAlone` when `value` only computes with numbers, so that
+    // nothing can change the map between the search for the key and the
+    // store.
+    internal fun updateAlone(f: Int, args: List<Int>): Int {
+        if args.count != 2 or l.hir.funcs[f].name != "Map.update" or l.cx.source(f).file != l.preludeFile {
+            return f
+        }
+        let change = args[1]
+        if body.exprs[change].kind != E_LAMBDA or not onlyNumbers(body.exprs[change].a) {
+            return f
+        }
+        return if l.mapUpdateAlone >= 0 then l.mapUpdateAlone else f
+    }
+
+    // What `xs[i]`, `xs[i] = v` and `xs.count` call in place of `f` where
+    // nothing but the variable or the field `xs` refers to its list:
+    // `List.__getAlone` and the like.
+    internal fun listAlone(f: Int, receiver: Int): Int {
+        if receiver < 0 or l.sharedLists or l.session != null or l.hir.funcs[f].owner != l.list {
+            return f
+        }
+        let x = body.exprs[receiver]
+        let adt = if x.kind == E_FIELD then l.tys.adtOf(body.exprs[x.a].ty) else -1
+        if adt < 0 and x.kind != E_LOCAL {
+            return f
+        }
+        let instead = l.aloneOps()[f] ?? return f
+        let own = if adt >= 0 {
+            l.aloneLists().fields.contains((adt, x.b))
+        } else if body.locals[x.a].isInout {
+            l.aloneLists().params.contains((owner, x.a))
+        } else {
+            ownLocal(x.a)
+        }
+        // One element read may hold what changes the list.
+        let elem = if own then l.listElem(ty(receiver)) else null
+        return if elem != null and not l.managed(elem) then instead else f
+    }
+
+    // Whether `e` reads a field whose list nothing else refers to.
+    internal fun fieldAlone(e: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind != E_FIELD or l.sharedLists or l.session != null {
+            return false
+        }
+        let adt = l.tys.adtOf(body.exprs[x.a].ty)
+        return adt >= 0 and l.aloneLists().fields.contains((adt, x.b))
+    }
+
+    // Whether nothing but the variable `v` refers to its list.
+    fun ownLocal(v: Int): Bool {
+        let known = ownLists[v]
+        if known != null {
+            return known
+        }
+        let own = l.ownLocals().ownsLocal(body, v)
+        ownLists[v] = own
+        return own
+    }
+
+    // Room for one more element in the list at `slot`, whose block `p` is
+    // its alone and never null.
+    fun growAlone(slot: Operand, lt: Type, p: Operand) {
+        let n = blockLen(p)
+        let block = ptrLocal(p)
+        let room = compute(MTy.I64, Rvalue.Use(Operand.Copy(Place(true, block, LIST_CAP, MTy.I64))))
+        let full = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, Num.Int(64, false), n, room, l.noSite()))
+        let more = newBlock()
+        let done = newBlock()
+        termTo(Terminator.Branch(full, more, done), more)
+        reserve(slot, lt, 1)
+        termTo(Terminator.Goto(done), done)
+    }
+
+    // Whether `e` is made of literals, variables and operators on numbers.
+    fun onlyNumbers(e: Int): Bool {
+        let t = ty(e)
+        let k = body.exprs[e].kind
+        if k == E_LOCAL {
+            return (l.tys.inner(t) ?? t).isNumeric
+        }
+        if not t.isNumeric {
+            return false
+        }
+        if k == E_UNARY {
+            return onlyNumbers(body.exprs[e].a)
+        }
+        if k == E_BINARY or k == E_ELVIS {
+            return onlyNumbers(body.exprs[e].a) and onlyNumbers(body.exprs[e].b)
+        }
+        return k == E_LIT
+    }
+
+    // A pointer in a local of its own, to address through.
+    internal fun ptrLocal(p: Operand): Int {
+        // Only a temporary that is itself a pointer: offset 0 of an
+        // aggregate temporary, such as a value's first field, is not one.
+        match p {
+            Operand.Copy(pl) -> {
+                if not pl.deref and pl.offset == 0 and pl.ty == MTy.Ptr and func.locals[pl.local] == MTy.Ptr and isTemp(localPlace(pl.local, MTy.Ptr)) {
+                    return pl.local
+                }
+            }
+            else             -> {}
+        }
+        let t = temp(MTy.Ptr)
+        assign(t, Rvalue.Use(p))
+        return t.local
+    }
+
+    // The length of the list `p`. A list is never null where one is read
+    // (`emptyList`), but on a target whose addresses have 32 bits, where
+    // null is the empty list.
+    internal fun listLen(p: Operand): Operand {
+        let out = temp(MTy.I64)
+        let wide = l.program.ptrBytes == 8
+        if not wide {
+            assign(out, Rvalue.Use(intOp(0, MTy.I64)))
+        }
+        let block = ptrLocal(p)
+        isListBlock(block)
+        let len = Rvalue.Use(Operand.Copy(Place(true, block, LIST_LEN, MTy.I64)))
+        if wide {
+            assign(out, len)
+            return Operand.Copy(out)
+        }
+        let s = l.noSite()
+        let isSet = compute(MTy.I8, Rvalue.Bin(BinOp.Ne, l.ptrNum(), Operand.Copy(localPlace(block, MTy.Ptr)), intOp(0, MTy.Ptr), s))
+        let yes = newBlock()
+        let join = newBlock()
+        termTo(Terminator.Branch(isSet, yes, join), yes)
+        assign(out, len)
+        termTo(Terminator.Goto(join), join)
+        return Operand.Copy(out)
+    }
+
+    // The length of a list whose block is never null: one that `alone.dovy`
+    // found, made for its field from a literal or by adding to one.
+    fun blockLen(p: Operand): Operand {
+        if l.program.ptrBytes != 8 {
+            return listLen(p)
+        }
+        let block = ptrLocal(p)
+        isListBlock(block)
+        return compute(MTy.I64, Rvalue.Use(Operand.Copy(Place(true, block, LIST_LEN, MTy.I64))))
+    }
+
+    // Fail unless `0 <= index < count`.
+    internal fun checkIndex(p: Operand, index: Operand) {
+        let n = listLen(p)
+        checkIndexAgainst(n, index)
+    }
+
+    // Fail unless `0 <= index < n`: two signed comparisons rather than
+    // one unsigned, so that a loop's own `i < n` decides the second.
+    internal fun checkIndexAgainst(n: Operand, index: Operand) {
+        let s = l.noSite()
+        // An index that is a parameter of the function does not move: no
+        // loop here says anything of it, and one unsigned comparison
+        // decides both (a negative index is above every count).
+        let fixed = match index {
+            Operand.Copy(at) -> not at.deref and at.offset == 0 and func.params.contains(at.local)
+            else             -> false
+        }
+        if fixed {
+            let good = newBlock()
+            let bad = newBlock()
+            let ok = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, Num.Int(64, false), index, n, s))
+            termTo(Terminator.Branch(ok, good, bad), bad)
+            let here = siteHere()
+            termTo(Terminator.Trap(TrapKind.IndexOutOfRange, here), good)
+            return
+        }
+        let num = Num.Int(64, true)
+        let low = newBlock()
+        let good = newBlock()
+        let bad = newBlock()
+        let positive = compute(MTy.I8, Rvalue.Bin(BinOp.Ge, num, index, intOp(0, MTy.I64), s))
+        termTo(Terminator.Branch(positive, low, bad), low)
+        let ok = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, num, index, n, s))
+        termTo(Terminator.Branch(ok, good, bad), bad)
+        let here = siteHere()
+        termTo(Terminator.Trap(TrapKind.IndexOutOfRange, here), good)
+    }
+
+    // The site of the code being lowered, for a failure.
+    internal fun siteHere(): Int = l.addData(hexOf("${l.displays[loc.file]}:${loc.line}"))
+
+    // Where element `index` of the list block `p` is; null when the
+    // elements take no space.
+    internal fun elemPlace(p: Operand, index: Operand, elem: Type): Place? {
+        let emty = l.mty(elem) ?? return null
+        let size = l.program.sizeOf(emty)
+        let addr = compute(MTy.Ptr, Rvalue.Offset(p, index, size))
+        let local = ptrLocal(addr)
+        return Place(true, local, LIST_ELEMS, emty)
+    }
+
+    // Make the list at the address `slot` its block's only user, with
+    // room for `extra` more elements.
+    internal fun reserve(slot: Operand, lt: Type, extra: Int) {
+        reserveOp(slot, lt, intOp(extra, MTy.Ptr))
+    }
+
+    internal fun reserveOp(slot: Operand, lt: Type, extra: Operand) {
+        let elem = l.listElem(lt) ?? return
+        let emty = l.mty(elem)
+        var size = 0
+        if emty != null {
+            size = l.program.sizeOf(emty)
+        }
+        let retainFn = l.retainElemsFn(lt)
+        let retainOp = if retainFn != null then Operand.Const(Const.FuncAddr(retainFn)) else intOp(0, MTy.Ptr)
+        let info = l.typeInfo(lt)
+        let infoOp = if info != null then Operand.Const(Const.TypeInfo(info)) else intOp(0, MTy.Ptr)
+        // The top bit of the size: the list may go to other threads.
+        let top = 1 << (l.program.ptrBytes * 8 - 1)
+        if l.shareable(lt) {
+            size = size | top
+        }
+        push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.ListReserve)), [slot, intOp(size, MTy.Ptr), extra, retainOp, infoOp]))
+    }
+
+    // Copies each list of the value at `place` that something else holds
+    // too: those that are always there, in it or in fields of values
+    // (chapter 33.1). `CostPass.entry` names the same ones.
+    internal fun holdOnce(place: Place, t: Type) {
+        if l.isList(t) {
+            reserve(Operand.Addr(place), t, 0)
+            return
+        }
+        let adt = l.adtOf(t)
+        if adt < 0 or l.hir.adts[adt].kind != AdtKind.Value {
+            return
+        }
+        var i = 0
+        while i < l.hir.adts[adt].fields.count {
+            let at = l.field(t, i)
+            if at != null {
+                holdOnce(place.field(at.offset, at.ty), l.fieldTy(t, i))
+            }
+            i += 1
+        }
+    }
+
+    internal fun bumpLen(len: Place, n: Operand, by: Int) {
+        let s = l.noSite()
+        assign(len, Rvalue.Bin(BinOp.Add, Num.Int(64, false), n, intOp(by, MTy.I64), s))
+    }
+
+    // ------------------------------------------------------------ literals
+
+    // `[a, b, c]`.
+    internal fun listLit(elems: List<Int>, t: Type): Val {
+        let slot = temp(MTy.Ptr)
+        assign(slot, Rvalue.Use(if elems.count == 0 then emptyList() else intOp(0, MTy.Ptr)))
+        if elems.count > 0 {
+            let elem = l.listElem(t) ?? return unported("a list without an element type")
+            let vals = evalArgs(elems, 0, false)
+            reserve(Operand.Addr(slot), t, elems.count)
+            let block = slot.local
+            let emty = l.mty(elem)
+            if emty != null {
+                let size = l.program.sizeOf(emty)
+                var i = 0
+                while i < vals.count {
+                    var v = take(vals[i], elem)
+                    // A value of several words read from a block goes
+                    // through a temporary holding the references just
+                    // taken, so the store gives exactly those.
+                    match v {
+                        Val.Mem(src) -> {
+                            if src.deref {
+                                let tmp = temp(src.ty)
+                                store(tmp, v)
+                                v = at(tmp)
+                            }
+                        }
+                        else         -> {}
+                    }
+                    store(Place(true, block, LIST_ELEMS + i * size, emty), v)
+                    i += 1
+                }
+            }
+            assign(Place(true, block, LIST_LEN, MTy.I64), Rvalue.Use(intOp(elems.count, MTy.I64)))
+        }
+        return own(Val.Op(Operand.Copy(slot)), t)
+    }
+
+    // `[1, 2, 4]`, a list of numbers, `Bool`s or `Char`s written there: a
+    // constant block that is never counted, which the first change copies.
+    // Nothing is made each time it is read.
+    internal fun fixedList(from: Body, elems: List<Int>, t: Type): Val? {
+        let elem = l.listElem(t) ?? return null
+        let emty = l.mty(elem) ?? return null
+        if l.program.ptrBytes != 8 or elems.count == 0 or isAgg(emty) or emty == MTy.Ptr {
+            return null
+        }
+        let size = l.program.sizeOf(emty)
+        var data = StringBuilder()
+        data.append("x00000000000000800000000000000000")
+        data.append(littleHex(elems.count, 8))
+        data.append(littleHex(elems.count, 8))
+        for e in elems {
+            let x = from.exprs[e]
+            if x.kind != E_LIT or x.lit.kind == L_STR or x.lit.kind == L_UNIT or x.lit.kind == L_NULL {
+                return null
+            }
+            let bits = match self.lit(x, elem) {
+                Val.Op(Operand.Const(Const.Int(v, _))) -> v
+                Val.Op(Operand.Const(Const.F32(b)))    -> lowBits(b)
+                Val.Op(Operand.Const(Const.F64(b)))    -> lowBits(b)
+                else                                   -> return null
+            }
+            data.append(littleHex(bits, size))
+        }
+        let slot = temp(MTy.Ptr)
+        assign(slot, Rvalue.Use(Operand.Const(Const.DataAt(l.addData(data.build()), 0))))
+        literals.add(slot.local)
+        return Val.Op(Operand.Copy(slot))
+    }
+
+    // Whether the list written at `e` is only read where it stands: the
+    // value of a `let`, or what a function that makes no object is called
+    // with. One that a `var`, a field or another list holds is most likely
+    // changed there, and is made as a block of its own.
+    internal fun readOnlyList(e: Int): Bool {
+        let known = readOnly
+        if known != null {
+            return known.contains(e)
+        }
+        var found: Set<Int> = Set()
+        for x in body.exprs {
+            if x.kind == E_BLOCK {
+                for s in x.stmts {
+                    if s.kind == S_LET and s.b >= 0 and not body.locals[s.a].mutable {
+                        found.add(s.b)
+                    }
+                }
+            } else if x.kind == E_CALL and l.hir.funcs[x.a].kind != FuncKind.Ctor {
+                if x.b >= 0 {
+                    found.add(x.b)
+                }
+                for a in x.items {
+                    found.add(a)
+                }
+            }
+        }
+        readOnly = found
+        return found.contains(e)
+    }
+
+    // The list a call of a function, a constant such as `const T: List<Int>
+    // = [3, 1, 4]`, gives: its own block, without the call.
+    internal fun constantList(x: Expr, t: Type): Val? {
+        let def = l.hir.funcs[x.a]
+        if x.b >= 0 or x.items.count > 0 or x.tys.count > 0 or def.params.count > 0 or def.kind != FuncKind.Free {
+            return null
+        }
+        let b = l.bodyOf(x.a) ?? return null
+        if b.root < 0 or b.exprs[b.root].kind != E_LIST_LIT or l.arrayLen(t) >= 0 {
+            return null
+        }
+        return fixedList(b, b.exprs[b.root].items, t)
+    }
+
+    // A new empty list: one constant block that is never counted, with no
+    // element and no room, which the first change copies. No read of a
+    // list then looks for a null first (`listLen`), nor does a loop that
+    // adds to one, and LLVM keeps its length in a register. Whatever makes
+    // an empty list gives this one.
+    internal fun emptyList(): Operand {
+        if l.program.ptrBytes != 8 {
+            return intOp(0, MTy.Ptr)
+        }
+        return Operand.Const(Const.DataAt(l.addData("x0000000000000080000000000000000000000000000000000000000000000000"), 0))
+    }
+
+    // Says that `block` holds the address of a list's block.
+    internal fun isListBlock(block: Int) {
+        if not func.listBlocks.contains(block) {
+            func.listBlocks.add(block)
+        }
+    }
+
+    // ---------------------------------------------------------------- uses
+
+    // Whether `e` uses the variable `x` only as allowed: each call with
+    // `x` as its receiver must be `get`, `set` or `count` of a list
+    // (`members`; none otherwise), or `store`, `x` is never assigned or given
+    // to an `inout` parameter, and never used as a value either, but as the
+    // list of a `Simd.load`. `wrote` is set
+    // when a `set` is met. (`uses::only` of src/compiler-rs/dovy_hir/src/uses.rs.)
+    internal fun usesOnly(e: Int, x: Int, members: Bool, wrote: Flag): Bool = usesIn(body, e, x, members, wrote)
+
+    // `List.swap`, which changes neither the block nor the count.
+    internal fun isSwap(f: Int): Bool = l.hir.funcs[f].name == "List.swap" and l.funcFile(f) == l.preludeFile
+
+    // Whether `f` is `Simd.load` with a body the compiler provides.
+    internal fun isLoad(f: Int): Bool = l.hir.funcs[f].name == "Simd.load" and l.isIntrinsicFn(f)
+
+    // Whether the parameter `p` of `f`, a list, is only read during the
+    // call: the list of `Simd.load(list, start)`, or a parameter that a
+    // function whose body is such a load hands on to it.
+    fun onlyLoads(f: Int, p: Int): Bool {
+        let def = l.hir.funcs[f]
+        if def.name == "Simd.load" {
+            return p == 0 and l.isIntrinsicFn(f)
+        }
+        if def.kind != FuncKind.Free {
+            return false
+        }
+        let b = l.bodyOf(f) ?? return false
+        let e = single(b)
+        if e < 0 or b.exprs[e].kind != E_CALL or def.params.count != b.params.count or p >= b.params.count or not isLoad(b.exprs[e].a) {
+            return false
+        }
+        let call = b.exprs[e]
+        let x = b.params[p]
+        var i = 0
+        while i < call.items.count {
+            let a = b.exprs[call.items[i]]
+            let whole = call.places[i] == 0 and a.kind == E_LOCAL and a.a == x
+            if not whole and not usesIn(b, call.items[i], x, false, Flag(false)) {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+
+    fun usesIn(body: Body, e: Int, x: Int, members: Bool, wrote: Flag): Bool {
+        if e < 0 {
+            return true
+        }
+        let ex = body.exprs[e]
+        let k = ex.kind
+        if k == E_LOCAL {
+            return ex.a != x
+        }
+        if k == E_LIT or k == E_SIZE_PARAM or k == E_BREAK or k == E_CONTINUE {
+            return true
+        }
+        if k == E_FIELD or k == E_UNARY or k == E_LIFT or k == E_NON_NULL or k == E_UPCAST or k == E_DOWNCAST or k == E_TRY or k == E_CAST or k == E_IS_NULL {
+            return usesIn(body, ex.a, x, members, wrote)
+        }
+        if k == E_CALL {
+            let def = l.hir.funcs[ex.a]
+            let own = ex.b >= 0 and body.exprs[ex.b].kind == E_LOCAL and body.exprs[ex.b].a == x
+            if own {
+                if not members {
+                    return false
+                }
+                let name = lastName(def.name)
+                let onList = def.owner == l.list and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod)
+                let ours = l.isIntrinsicFn(ex.a)
+                let swap = isSwap(ex.a)
+                if (onList and (name == "set" or name == "store") and ours) or swap {
+                    wrote.set = true
+                    wrote.swapped = wrote.swapped or swap
+                }
+                if not swap and not (onList and ours and (name == "get" or name == "set" or name == "count" or name == "store"
+                        or name == "__prefetch")) {
+                            return false
+                        }
+            } else if ex.b >= 0 {
+                // A `mut fun` on an element of `x`, `x[i].add(v)`, changes
+                // what `x` holds.
+                if (def.kind == FuncKind.MutMethod or def.kind == FuncKind.Member) and elementOf(body, ex.b, x) {
+                    return false
+                }
+                if not usesIn(body, ex.b, x, members, wrote) {
+                    return false
+                }
+            }
+            // `&x` given to an `inout` parameter changes it.
+            var i = 0
+            while i < ex.items.count {
+                let a = ex.items[i]
+                let p = ex.places[i]
+                let isInout = p < def.params.count and def.params[p].isInout
+                let isX = body.exprs[a].kind == E_LOCAL and body.exprs[a].a == x
+                if isInout and isX {
+                    return false
+                }
+                if not (isX and members and onlyLoads(ex.a, p)) and not usesIn(body, a, x, members, wrote) {
+                    return false
+                }
+                i += 1
+            }
+            return true
+        }
+        if k == E_BUILTIN or k == E_LIST_LIT or k == E_NEW or k == E_VARIANT or k == E_INTERP {
+            for a in ex.items {
+                if not usesIn(body, a, x, members, wrote) {
+                    return false
+                }
+            }
+            return true
+        }
+        if k == E_BINARY or k == E_LOGIC or k == E_ELVIS or k == E_WHILE {
+            return usesIn(body, ex.a, x, members, wrote) and usesIn(body, ex.b, x, members, wrote)
+        }
+        if k == E_IF {
+            return usesIn(body, ex.a, x, members, wrote) and usesIn(body, ex.b, x, members, wrote) and usesIn(body, ex.c, x, members, wrote)
+        }
+        if k == E_FOR_RANGE {
+            return ex.c != x and usesIn(body, ex.a, x, members, wrote) and usesIn(body, ex.b, x, members, wrote) and usesIn(body, ex.d, x, members, wrote)
+        }
+        if k == E_FOR_EACH {
+            return ex.c != x and usesIn(body, ex.a, x, members, wrote) and usesIn(body, ex.b, x, members, wrote)
+        }
+        if k == E_RETURN {
+            return usesIn(body, ex.a, x, members, wrote)
+        }
+        if k == E_BLOCK {
+            var traded = 0
+            for s in ex.stmts {
+                if traded > 0 {
+                    traded -= 1
+                    continue
+                }
+                if s.kind == S_LET and tradeTemps.contains(s.a) {
+                    // `let t = a; a = b; b = t`
+                    traded = 2
+                    continue
+                }
+                if s.kind == S_LET {
+                    // Declared here: not the variable of the code around.
+                    if s.a == x or not usesIn(body, s.b, x, members, wrote) {
+                        return false
+                    }
+                } else if s.kind == S_EXPR {
+                    if not usesIn(body, s.a, x, members, wrote) {
+                        return false
+                    }
+                } else if s.kind == S_USE {
+                    return false
+                } else {
+                    let target = body.exprs[s.a]
+                    if target.kind == E_LOCAL and target.a == x {
+                        return false
+                    }
+                    if not usesIn(body, s.a, x, members, wrote) or not usesIn(body, s.b, x, members, wrote) {
+                        return false
+                    }
+                }
+            }
+            return usesIn(body, ex.a, x, members, wrote)
+        }
+        return false
+    }
+
+    // Whether `e` is reached from the variable `x` through calls on it:
+    // `x[i]`, `x[i][j]`.
+    fun elementOf(body: Body, e: Int, x: Int): Bool {
+        let ex = body.exprs[e]
+        if ex.kind != E_CALL or ex.b < 0 {
+            return false
+        }
+        let r = body.exprs[ex.b]
+        return (r.kind == E_LOCAL and r.a == x) or elementOf(body, ex.b, x)
+    }
+
+    // ------------------------------------------------------------ in place
+
+    // Before a loop whose condition and body are `parts`: make unique each
+    // list the loop writes in place, and read its count. `keep` lists
+    // expressions that must not see the writes (a `for` loop's list).
+    // Returns what `endInPlace` restores.
+    internal fun beginInPlace(parts: List<Int>, keep: List<Int>): List<Restore> {
+        var saved: List<Int> = []
+        var y = 0
+        while y < body.locals.count {
+            let def = body.locals[y]
+            let lt = localTys[y]
+            var skip = not l.isList(lt) or cells[y] or def.boxed or def.isSelf or not (def.mutable or def.isInout) or locals[y] < 0
+            for p in inPlace {
+                if p.local == y {
+                    skip = true
+                }
+            }
+            if not skip {
+                let wrote = Flag(false)
+                var used = true
+                for p in parts {
+                    if not usesOnly(p, y, true, wrote) {
+                        used = false
+                    }
+                }
+                var kept = true
+                for k in keep {
+                    if not usesOnly(k, y, false, wrote) {
+                        kept = false
+                    }
+                }
+                if used and wrote.set and kept {
+                    saved.add(y)
+                }
+            }
+            y += 1
+        }
+        aloneBefore.add(alone.count)
+        for v in trading(parts) {
+            let place = varPlace(v)
+            if place != null {
+                reserveOp(Operand.Addr(place), localTys[v], intOp(0, MTy.Ptr))
+                alone.add(v)
+            }
+        }
+        var restore: List<Restore> = []
+        for v in saved {
+            let lt = localTys[v]
+            let place = varPlace(v)
+            if place != null {
+                // Read before the list is made unique, which keeps its
+                // count, so the optimizer sees the count the code before
+                // read.
+                let n = listLen(Operand.Copy(place))
+                let count = temp(MTy.I64)
+                assign(count, Rvalue.Use(n))
+                if not alone.contains(v) {
+                    reserveOp(Operand.Addr(place), lt, intOp(0, MTy.Ptr))
+                }
+                // Its block does not move until the loop ends: read it
+                // once, so the optimizer knows where the elements are.
+                let block = compute(MTy.Ptr, Rvalue.Use(Operand.Copy(place)))
+                restore.add(Restore(v, listCounts[v]))
+                listCounts[v] = Operand.Copy(count)
+                inPlace.add(InPlace(v, block))
+            }
+        }
+        return restore
+    }
+
+    // The list variables that a loop of `parts` uses as one that it
+    // writes in place, or makes trade places with another of them, when it
+    // writes some and they do trade. Such a loop never shares them.
+    fun trading(parts: List<Int>): List<Int> {
+        var pairs: List<(Int, Int)> = []
+        var temps: List<Int> = []
+        var left = parts
+        while not left.isEmpty {
+            let e = left.removeAt(left.count - 1)
+            for c in children(body, e) {
+                left.add(c)
+            }
+            let x = body.exprs[e]
+            if x.kind != E_BLOCK {
+                continue
+            }
+            var i = 0
+            while i < x.stmts.count {
+                let s = x.stmts[i]
+                // From a map's value on, statements are lowered as one
+                // step of its change (`updateSteps`), not three as a trade.
+                if s.kind == S_LET and s.b >= 0 and body.exprs[s.b].kind == E_ELVIS {
+                    break
+                }
+                if self.swaps(x.stmts, i, x.stmts.count) {
+                    pairs.add((body.exprs[x.stmts[i + 1].a].a, body.exprs[x.stmts[i + 2].a].a))
+                    temps.add(s.a)
+                }
+                i += 1
+            }
+        }
+        if pairs.isEmpty {
+            return []
+        }
+        var named: List<Int> = []
+        for (a, b) in pairs {
+            named.add(a)
+            named.add(b)
+        }
+        tradeTemps = temps
+        var out: List<Int> = []
+        var writes: List<Int> = []
+        var y = 0
+        while y < body.locals.count {
+            if named.contains(y) and tradesOnly(parts, y, &writes) {
+                out.add(y)
+            }
+            y += 1
+        }
+        tradeTemps = []
+        // Each only trades with another of them.
+        var at = 0
+        while at < out.count {
+            let v = out[at]
+            let held = out
+            if pairs.any({ (a, b) -> (a == v and not held.contains(b)) or (b == v and not held.contains(a)) }) {
+                out.removeAt(at)
+                at = 0
+            } else {
+                at += 1
+            }
+        }
+        for v in out {
+            if writes.contains(v) {
+                return out
+            }
+        }
+        return []
+    }
+
+    fun tradesOnly(parts: List<Int>, y: Int, writes: inout List<Int>): Bool {
+        let def = body.locals[y]
+        if not l.isList(localTys[y]) or def.isSelf or not (def.mutable or def.isInout) or alone.contains(y) or inPlace.any({ it.local == y }) {
+            return false
+        }
+        let wrote = Flag(false)
+        for p in parts {
+            if not usesOnly(p, y, true, wrote) {
+                return false
+            }
+        }
+        if wrote.set {
+            writes.add(y)
+        }
+        return true
+    }
+
+    // After the loop: as before `beginInPlace`.
+    internal fun endInPlace(restore: List<Restore>) {
+        let before = aloneBefore.removeAt(aloneBefore.count - 1)
+        while alone.count > before {
+            alone.removeAt(alone.count - 1)
+        }
+        var i = restore.count - 1
+        while i >= 0 {
+            let r = restore[i]
+            var at = -1
+            var j = 0
+            while j < inPlace.count {
+                if inPlace[j].local == r.local {
+                    at = j
+                }
+                j += 1
+            }
+            if at >= 0 {
+                inPlace.removeAt(at)
+            }
+            let old = r.count
+            if old != null {
+                listCounts[r.local] = old
+            } else {
+                listCounts.remove(r.local)
+            }
+            i -= 1
+        }
+    }
+
+    // The block of a list a loop writes in place, read before the loop.
+    internal fun inPlaceBlock(y: Int): Operand? {
+        var i = inPlace.count - 1
+        while i >= 0 {
+            if inPlace[i].local == y {
+                return inPlace[i].block
+            }
+            i -= 1
+        }
+        return null
+    }
+
+    // `y[i] = v` for a list a loop writes in place: the index checked
+    // against the count read before the loop, then the element replaced.
+    // False when `e` is not one.
+    internal fun setInPlace(e: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b < 0 or body.exprs[x.b].kind != E_LOCAL {
+            return false
+        }
+        let y = body.exprs[x.b].a
+        let known = inPlaceBlock(y)
+        let counted = listCounts[y]
+        let found = known != null and counted != null
+        if not found and not alone.contains(y) {
+            return false
+        }
+        let def = l.hir.funcs[x.a]
+        let name = lastName(def.name)
+        if (name != "set" and name != "store") or x.items.count != 2 {
+            return false
+        }
+        let elem = l.listElem(ty(x.b)) ?? return false
+        var indexE = -1
+        var valueE = -1
+        var i = 0
+        while i < 2 {
+            if x.places[i] == 0 {
+                indexE = x.items[i]
+            }
+            if x.places[i] == 1 {
+                valueE = x.items[i]
+            }
+            i += 1
+        }
+        if indexE < 0 or valueE < 0 {
+            return false
+        }
+        if name == "store" {
+            if known == null or counted == null {
+                return false
+            }
+            self.storeInPlace(e, known, counted, indexE, valueE)
+            return true
+        }
+        let slot = varPlace(y)
+        if not found and slot == null {
+            return false
+        }
+        let iv = expr(indexE)
+        let io = op(iv, MTy.I64)
+        let index = compute(MTy.I64, Rvalue.Use(io))
+        // `replace` takes the value: taking it here as well counted a
+        // local's reference twice.
+        let v = expr(valueE)
+        var block = intOp(0, MTy.Ptr)
+        var n = block
+        if known != null and counted != null {
+            block = known
+            n = counted
+        } else if slot != null {
+            block = compute(MTy.Ptr, Rvalue.Use(Operand.Copy(slot)))
+            n = compute(MTy.I64, Rvalue.Use(listLen(block)))
+        }
+        if not isProved(e) {
+            checkIndexAgainst(n, index)
+        }
+        let p = elemPlace(block, index, elem)
+        if p != null {
+            replace(p, v, elem)
+        }
+        return true
+    }
+
+    // `y.swap(i, j)` for a list a loop writes in place: the two indices
+    // checked against the count read before the loop, as `swap` checks
+    // them, then the elements exchanged. False when `e` is not one.
+    internal fun swapInPlace(e: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b < 0 or body.exprs[x.b].kind != E_LOCAL {
+            return false
+        }
+        let y = body.exprs[x.b].a
+        let block = inPlaceBlock(y) ?? return false
+        let n = listCounts[y] ?? return false
+        if x.items.count != 2 or x.places[0] != 0 or x.places[1] != 1 or not isSwap(x.a) or not x.more.isEmpty {
+            return false
+        }
+        let b = l.bodyOf(x.a) ?? return false
+        var refuse = -1
+        for at in b.exprs {
+            if refuse < 0 and at.kind == E_CALL and l.hir.funcs[at.a].name == "__noElement" {
+                refuse = at.a
+            }
+        }
+        if refuse < 0 {
+            return false
+        }
+        let elem = l.listElem(ty(x.b)) ?? return false
+        var index: List<Operand> = []
+        for item in x.items {
+            let v = expr(item)
+            let o = op(v, MTy.I64)
+            index.add(compute(MTy.I64, Rvalue.Use(o)))
+        }
+        for i in index {
+            // Counted without a sign, one below zero is past every count.
+            let ok = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, Num.Int(64, false), i, n, l.noSite()))
+            let fine = newBlock()
+            let refused = newBlock()
+            termTo(Terminator.Branch(ok, fine, refused), refused)
+            let f = l.funcId(refuse, [])
+            push(Stmt.Call(null, Callee.Func(f), [i, n]))
+            termTo(Terminator.Goto(fine), fine)
+        }
+        let a = elemPlace(block, index[0], elem)
+        let c = elemPlace(block, index[1], elem)
+        if a != null and c != null {
+            let t = temp(a.ty)
+            store(t, at(a))
+            store(a, at(c))
+            store(c, at(t))
+        }
+        return true
+    }
+
+    // `Simd.load(y, i)` for a list a loop writes in place: the range checked
+    // against the count read before the loop, then one read. Null when `e`
+    // is not one.
+    internal fun loadInPlace(e: Int): Val? {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b >= 0 or x.items.count != 2 or not isLoad(x.a) {
+            return null
+        }
+        let first = if x.places[0] == 0 then 0 else 1
+        let list = body.exprs[x.items[first]]
+        if list.kind != E_LOCAL {
+            return null
+        }
+        let block = inPlaceBlock(list.a) ?? return null
+        let n = listCounts[list.a] ?? return null
+        let sv = expr(x.items[1 - first])
+        let so = op(sv, MTy.I64)
+        let start = compute(MTy.I64, Rvalue.Use(so))
+        return self.vectorInPlace(e, block, n, start)
+    }
+
+    // --------------------------------------------------------------- loops
+
+    // `for x in list`: the elements of the list as it was when the loop
+    // started. The loop holds a reference to the block, so a change to
+    // the list inside the loop copies it.
+    internal fun forEach(v: Int, list: Int, loopE: Int) {
+        if self.intSumLoop(v, list, loopE) or self.fillLoop(v, -1, -1, list, loopE) {
+            return
+        }
+        let lt = ty(list)
+        let elem = l.listElem(lt)
+        if elem == null {
+            unported("a `for` over what is not a list")
+            return
+        }
+        // A list parameter the function never reassigns needs no
+        // reference of the loop's own: the caller's keeps the block, and
+        // a change inside the loop copies it rather than changing it.
+        // Nor does an element of a list that stays as it is meanwhile.
+        var lentBy = fixedElement(list)
+        if lentBy < 0 {
+            lentBy = elementOfKept(list, loopE)
+        }
+        let stable = lentBy >= 0 or stableList(list) or self.staysDuring(list, loopE)
+        let restore = beginInPlace([loopE], [list])
+        openTemps()
+        let lv = if lentBy >= 0 then lendElement(lentBy, body.exprs[list].items[0], isProved(list)) else expr(list)
+        let snap = temp(MTy.Ptr)
+        if stable {
+            store(snap, lv)
+            closeTemps()
+        } else {
+            let taken = take(lv, lt)
+            store(snap, taken)
+            closeTemps()
+            own(at(snap), lt)
+        }
+        let n = listLen(Operand.Copy(snap))
+        let i = temp(MTy.I64)
+        assign(i, Rvalue.Use(intOp(0, MTy.I64)))
+        let cond = newBlock()
+        let bodyB = newBlock()
+        let latch = newBlock()
+        let exit = newBlock()
+        termTo(Terminator.Goto(cond), cond)
+        let s = l.noSite()
+        let num = Num.Int(64, false)
+        let go = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, num, Operand.Copy(i), n, s))
+        termTo(Terminator.Branch(go, bodyB, exit), bodyB)
+        let place = elemPlace(Operand.Copy(snap), Operand.Copy(i), elem)
+        if place != null and locals[v] >= 0 {
+            self.stateElemRange(list, place)
+            let local = locals[v]
+            store(localPlace(local, func.locals[local]), at(place))
+            lent.add(v)
+            self.startText(v)
+        }
+        loopBody(latch, exit, loopE)
+        termTo(Terminator.Goto(latch), latch)
+        assign(i, Rvalue.Bin(BinOp.Add, num, Operand.Copy(i), intOp(1, MTy.I64), s))
+        termTo(Terminator.Goto(cond), exit)
+        endInPlace(restore)
+    }
+
+    // The receiver of `list` when it is `rows[i]` with `rows` a list that
+    // stays as it is while `loopE` runs, and `i` only computing; -1
+    // otherwise. Its variable keeps the block of `rows` until the loop ends,
+    // and the block keeps the row: a change through another holder of either
+    // copies it.
+    fun elementOfKept(list: Int, loopE: Int): Int {
+        let r = listGet(list)
+        return if r >= 0 and quietIndex(body.exprs[list].items[0]) and self.staysDuring(r, loopE) then r else -1
+    }
+
+    // Whether `e` reads a list parameter (or a borrowed local) that the
+    // function never reassigns, or a field that is kept alive as long, so
+    // that its block outlives the function.
+    internal fun stableList(e: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind != E_LOCAL {
+            return x.kind == E_FIELD and self.lentPath(e)
+        }
+        let rd = body.locals[x.a]
+        let stable = not rd.mutable and not rd.boxed and not rd.isInout and not cells[x.a]
+        return stable and (isParam(x.a) or self.borrows(x.a))
+    }
+
+    // -------------------------------------------------------------- counts
+
+    // Read the count of each list parameter that is never reassigned.
+    internal fun countLists() {
+        for p in body.params {
+            let d = body.locals[p]
+            if d.mutable or d.boxed or d.isInout or d.isSelf or cells[p] {
+                continue
+            }
+            if not l.isList(localTys[p]) or locals[p] < 0 {
+                continue
+            }
+            let n = listLen(Operand.Copy(localPlace(locals[p], MTy.Ptr)))
+            listCounts[p] = n
+        }
+    }
+
+    // The parts of `e` when it is `r.name(...)`, a member of `List` the
+    // compiler writes itself, with `args` arguments: the receiver.
+    fun listCallOf(e: Int, name: String, args: Int): Int {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b < 0 or x.items.count != args {
+            return -1
+        }
+        let def = l.hir.funcs[x.a]
+        if not l.listMember(def, name) {
+            return -1
+        }
+        return x.b
+    }
+
+    // `xs.count` read at entry, for a list parameter `countLists` saw.
+    internal fun knownCount(e: Int): Operand? {
+        let r = listCallOf(e, "count", 0)
+        if r < 0 or body.exprs[r].kind != E_LOCAL {
+            return null
+        }
+        return listCounts[body.exprs[r].a]
+    }
+
+    // For `xs[i]`, `xs` a list parameter whose count was read at entry
+    // and whose elements hold no references: that count.
+    internal fun knownGet(e: Int): Operand? {
+        let r = listCallOf(e, "get", 1)
+        if r < 0 or not l.isIntrinsicFn(body.exprs[e].a) {
+            return null
+        }
+        // Elements that hold references go through the call, which hands
+        // over a counted value; numbers are plain copies.
+        let elem = l.listElem(ty(r)) ?? return null
+        if l.managed(elem) or body.exprs[r].kind != E_LOCAL {
+            return null
+        }
+        return listCounts[body.exprs[r].a]
+    }
+
+    // `xs[i]` on a list parameter whose count was read at entry: checked
+    // against that count, then read in place.
+    internal fun getKnown(e: Int, n: Operand): Val {
+        let x = body.exprs[e]
+        let r = x.b
+        let idx = x.items[0]
+        var list: Operand? = null
+        if body.exprs[r].kind == E_LOCAL {
+            list = inPlaceBlock(body.exprs[r].a)
+        }
+        if list == null {
+            let lv = expr(r)
+            list = op(lv, MTy.Ptr)
+        }
+        let iv = expr(idx)
+        let index = op(iv, MTy.I64)
+        if not isProved(e) {
+            checkIndexAgainst(n, index)
+        }
+        let elem = l.listElem(ty(r)) ?? return Val.None
+        let block = list ?? return Val.None
+        let place = elemPlace(block, index, elem) ?? return Val.None
+        return take(at(place), elem)
+    }
+
+    // ------------------------------------------------------------ elements
+
+    // The receiver of `e` when it is `xs[i]` with `xs` a list parameter
+    // that nothing reassigns (or a list borrowed from one), and elements
+    // that hold references; -1 otherwise. The caller keeps the block
+    // until the function returns, and a block with another holder is
+    // copied, not changed in place: the element stays as it is, and alive.
+    internal fun fixedElement(e: Int): Int {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b < 0 or x.more.count > 0 or x.items.count != 1 {
+            return -1
+        }
+        if not l.listMember(l.hir.funcs[x.a], "get") {
+            return -1
+        }
+        // Not a `let` of the function's own: its last use may move its
+        // block to another holder, which may then change it in place.
+        if not stableList(x.b) {
+            return -1
+        }
+        let elem = l.listElem(ty(x.b)) ?? return -1
+        return if l.managed(elem) then x.b else -1
+    }
+
+    // Element `idx` of the list `r`, checked and read where it is, with
+    // no reference of its own: for a reader that the list outlives.
+    internal fun lendElement(r: Int, idx: Int, proved: Bool): Val {
+        let elem = l.listElem(ty(r)) ?? return Val.None
+        let lv = expr(r)
+        let list = op(lv, MTy.Ptr)
+        let iv = expr(idx)
+        let index = op(iv, MTy.I64)
+        if not proved {
+            checkIndex(list, index)
+        }
+        let place = elemPlace(list, index, elem) ?? return Val.None
+        // Read once into a temporary: whoever keeps the value counts and
+        // stores that one reading.
+        let t = temp(place.ty)
+        store(t, at(place))
+        return at(t)
+    }
+
+    // Whether `e` only reads variables and computes: evaluating it runs
+    // no other code, so nothing a caller has read changes meanwhile.
+    internal fun quietIndex(e: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind == E_LIT or x.kind == E_LOCAL {
+            return true
+        }
+        if x.kind == E_UNARY or x.kind == E_CAST {
+            return quietIndex(x.a)
+        }
+        if x.kind == E_BINARY {
+            return quietIndex(x.a) and quietIndex(x.b)
+        }
+        // A number in a value or an object that is there already.
+        return x.kind == E_FIELD and ty(e).kind == TypeKind.Int and quietIndex(x.a)
+    }
+
+    // The receiver of `e` when it is `r.get(i)` on a list, by the member
+    // the compiler writes itself; -1 otherwise.
+    internal fun listGet(e: Int): Int {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b < 0 or x.more.count > 0 or x.items.count != 1 {
+            return -1
+        }
+        if not l.listMember(l.hir.funcs[x.a], "get") or not l.isIntrinsicFn(x.a) {
+            return -1
+        }
+        return x.b
+    }
+
+    // Whether `e` is a row of rows, `rows[i]` with `rows` a variable, a
+    // field of one or such a row itself, and an index that only
+    // computes: a list read only to read one of its own elements next.
+    fun row(e: Int): Bool = l.isList(ty(e)) and quietGet(e)
+
+    // Whether `e` is an element of a variable, of a field of one or of a
+    // row, with an index that only computes: finding it runs no code.
+    fun quietGet(e: Int): Bool {
+        let r = listGet(e)
+        return r >= 0 and quietIndex(body.exprs[e].items[0]) and (row(r) or rowHolder(r))
+    }
+
+    // Whether `e` is such an element, of a type that is counted, or a call
+    // of a function that lends one, which `glance` can lend.
+    internal fun glances(e: Int): Bool = (quietGet(e) and l.managed(ty(e))) or self.quietLent(e)
+
+    internal fun rowHolder(e: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            return true
+        }
+        return x.kind == E_FIELD and rowHolder(x.a)
+    }
+
+    // Whether `e` is `rows[i][j]`, an element of a row, with an index
+    // that only computes.
+    internal fun rowElement(e: Int): Bool {
+        let r = listGet(e)
+        return r >= 0 and row(r) and quietIndex(body.exprs[e].items[0])
+    }
+
+    // The row whose count `e` reads, when it is `rows[i].count`; -1
+    // otherwise.
+    internal fun rowCount(e: Int): Int {
+        let r = listCallOf(e, "count", 0)
+        if r < 0 or not l.isIntrinsicFn(body.exprs[e].a) or not row(r) {
+            return -1
+        }
+        return r
+    }
+
+    // The row `e`, checked and lent: nothing runs between this reading
+    // and the reading of its element, so the row needs no reference of
+    // its own (chapter 10.4).
+    fun lendRow(e: Int): Operand? {
+        let rowVal = glance(e)
+        return if isNone(rowVal) then null else op(rowVal, MTy.Ptr)
+    }
+
+    // Whether `a` and `b` are the sides of a comparison of texts such as
+    // `names[i] == name`, whose elements are read where they are: neither
+    // side runs code that could let go of one, nor does the comparison.
+    internal fun textsInPlace(a: Int, b: Int): Bool {
+        if ty(a).kind != TypeKind.Str {
+            return false
+        }
+        let first = glances(a)
+        let second = glances(b)
+        return (first or second) and (first or quietSide(a)) and (second or quietSide(b))
+    }
+
+    fun quietSide(e: Int): Bool = body.exprs[e].kind == E_LIT or body.exprs[e].kind == E_LOCAL
+
+    // `e`, read where it is when it is such an element.
+    internal fun lentSide(e: Int): Val = if glances(e) then glance(e) else expr(e)
+
+    // The element `e` that `glances`, checked and lent, for a use before any
+    // code runs that could let go of it.
+    internal fun glance(e: Int): Val {
+        let r = listGet(e)
+        if r < 0 {
+            return self.lentCall(e)
+        }
+        let elem = l.listElem(ty(r)) ?? return Val.None
+        var list: Operand? = null
+        if row(r) {
+            list = lendRow(r)
+        } else {
+            let lv = expr(r)
+            list = op(lv, MTy.Ptr)
+        }
+        let block = list ?? return Val.None
+        let iv = expr(body.exprs[e].items[0])
+        let index = op(iv, MTy.I64)
+        if not isProved(e) {
+            checkIndex(block, index)
+        }
+        let place = elemPlace(block, index, elem) ?? return Val.None
+        let t = temp(place.ty)
+        store(t, at(place))
+        return at(t)
+    }
+
+    // `rows[i].count`: the row is lent for the reading.
+    internal fun countInRow(r: Int): Val {
+        let rowOp = lendRow(r) ?? return Val.None
+        return Val.Op(listLen(rowOp))
+    }
+
+    // `rows[i][j]`: the row is lent, and the element is read as any
+    // element is.
+    internal fun getInRow(e: Int): Val {
+        let r = listGet(e)
+        let elem = l.listElem(ty(r)) ?? return Val.None
+        let rowOp = lendRow(r) ?? return Val.None
+        let iv = expr(body.exprs[e].items[0])
+        let index = op(iv, MTy.I64)
+        if not isProved(e) {
+            checkIndex(rowOp, index)
+        }
+        let place = elemPlace(rowOp, index, elem) ?? return Val.None
+        // Read once into a temporary, which owns what it counts.
+        let t = temp(place.ty)
+        store(t, at(place))
+        if l.managed(elem) {
+            retain(at(t), elem)
+        }
+        return own(at(t), elem)
+    }
+
+    // The path to `e` when it is a list that is an element of a list,
+    // `rows[i]` or deeper, from a variable or a field: the lists from
+    // the outermost in, each with its index. A `mut fun` called on it
+    // changes the element where it is (chapter 4.3).
+    internal fun elementPath(e: Int): List<Step> {
+        var path: List<Step> = []
+        var cur = e
+        while true {
+            let r = listGet(cur)
+            if r < 0 {
+                break
+            }
+            if not l.isList(ty(cur)) {
+                return []
+            }
+            path.add(Step(r, body.exprs[cur].items[0]))
+            cur = r
+        }
+        let k = body.exprs[cur].kind
+        if path.count == 0 or not (k == E_LOCAL or k == E_FIELD) {
+            return []
+        }
+        var out: List<Step> = []
+        var i = path.count - 1
+        while i >= 0 {
+            out.add(path[i])
+            i -= 1
+        }
+        return out
+    }
+
+    // The indices of `path`, evaluated in order, each kept in a
+    // temporary.
+    internal fun pathIndices(path: List<Step>): List<Operand> {
+        var out: List<Operand> = []
+        for s in path {
+            let v = expr(s.index)
+            let o = op(v, MTy.I64)
+            out.add(compute(MTy.I64, Rvalue.Use(o)))
+        }
+        return out
+    }
+
+    // The address of the element `path` leads to, for a callee that
+    // changes it: each list on the way is checked and made its block's
+    // only user, as a write to it does. Nothing else may run between
+    // this and the call.
+    internal fun pathSlot(path: List<Step>, indices: List<Operand>, how: Holding): Operand? {
+        // The list of the rows needs no test where its field alone has it.
+        let own = fieldAlone(path[0].list)
+        var p = heldPlace(path[0].list, how) ?? return null
+        var i = 0
+        while i < path.count {
+            let lt = ty(path[i].list)
+            let elem = l.listElem(lt) ?? return null
+            checkIndex(Operand.Copy(p), indices[i])
+            if i > 0 or not own {
+                reserve(Operand.Addr(p), lt, 0)
+            }
+            p = elemPlace(Operand.Copy(p), indices[i], elem) ?? return null
+            i += 1
+        }
+        return Operand.Addr(p)
+    }
+
+    // `xs.add(v)` on a list variable of this function whose elements
+    // hold references, written where it is called: a value just made
+    // moves into the list, where the call would count it once more for
+    // the list and then release the caller's own (chapter 27.4). False
+    // when the call is not one.
+    internal fun addInPlace(f: Int, receiver: Int, args: List<Int>, defaults: List<Int>): Bool {
+        if receiver < 0 or args.count != 1 or defaults.count > 0 {
+            return false
+        }
+        let def = l.hir.funcs[f]
+        if not l.listMember(def, "add") {
+            return false
+        }
+        let rx = body.exprs[receiver]
+        if rx.kind == E_LOCAL {
+            if body.locals[rx.a].boxed or cells[rx.a] {
+                return false
+            }
+        } else if rx.kind == E_FIELD and self.stays(rx.a) {
+            // A field of what nothing reassigns: the same storage once the
+            // value is made.
+            let adt = l.adtOf(ty(rx.a))
+            if adt < 0 or l.hir.adts[adt].shared or rx.b >= l.hir.adts[adt].fields.count or l.hir.adts[adt].fields[rx.b].isWeak {
+                return false
+            }
+        } else {
+            return false
+        }
+        let lt = ty(receiver)
+        let elem = l.listElem(lt) ?? return false
+        if not l.managed(elem) {
+            return false
+        }
+        // The value first, in a temporary that owns it: making room may
+        // move the list's block.
+        let v0 = expr(args[0])
+        let v = pin(v0, elem)
+        let slot = place(receiver) ?? fail("lowering: a list takes space")
+        reserve(Operand.Addr(slot), lt, 1)
+        let block = ptrLocal(Operand.Copy(slot))
+        let len = Place(true, block, LIST_LEN, MTy.I64)
+        let n = compute(MTy.I64, Rvalue.Use(Operand.Copy(len)))
+        let room = elemPlace(Operand.Copy(localPlace(block, MTy.Ptr)), n, elem)
+        if room != null {
+            let value = take(v, elem)
+            store(room, value)
+        }
+        bumpLen(len, n, 1)
+        return true
+    }
+
+    // Whether `r` is a variable of this function that no lambda captures
+    // and that none of `exprs` names.
+    internal fun isApart(r: Int, exprs: List<Int>): Bool {
+        if body.exprs[r].kind != E_LOCAL {
+            return false
+        }
+        let root = body.exprs[r].a
+        let rd = body.locals[root]
+        if rd.boxed or rd.isInout or rd.isSelf or cells[root] {
+            return false
+        }
+        let none = Flag(false)
+        return exprs.all { usesOnly(it, root, false, none) }
+    }
+
+    // The receiver of `e` when it is `xs[i]` with `xs` a variable of
+    // this function that no lambda captures, `i` only computing, and no
+    // other argument of the call naming `xs`; -1 otherwise. The callee is
+    // given values only, so nothing it runs reaches `xs`: the list keeps
+    // the element until the call returns, and lending it needs no
+    // reference of its own.
+    internal fun keptElement(e: Int, exprs: List<Int>): Int {
+        let r = listGet(e)
+        if r < 0 or body.exprs[r].kind != E_LOCAL {
+            return -1
+        }
+        let root = body.exprs[r].a
+        let rd = body.locals[root]
+        let elem = l.listElem(ty(r)) ?? return -1
+        if rd.boxed or rd.isInout or rd.isSelf or cells[root] or not quietIndex(body.exprs[e].items[0]) {
+            return -1
+        }
+        let none = Flag(false)
+        for x in exprs {
+            if x != e and not usesOnly(x, root, false, none) {
+                return -1
+            }
+        }
+        return if l.managed(elem) then r else -1
+    }
+
+    // Whether `let local = e` can borrow an element of a list instead of
+    // counting it: `e` is `xs[i]` (the list's own `get`), `xs` a list the
+    // function borrows and never reassigns, and `local` a `let`.
+    internal fun elementLent(local: Int, e: Int): Bool {
+        let def = body.locals[local]
+        if def.mutable or def.boxed or cells[local] or not l.managed(def.ty) {
+            return false
+        }
+        let r = listCallOf(e, "get", 1)
+        if r < 0 or not l.isIntrinsicFn(body.exprs[e].a) {
+            return false
+        }
+        return stableList(r)
+    }
+
+    // `let local = xs[i]` of `elementLent`.
+    internal fun borrowElement(local: Int, e: Int) {
+        let x = body.exprs[e]
+        let r = x.b
+        let lv = expr(r)
+        let list = op(lv, MTy.Ptr)
+        let iv = expr(x.items[0])
+        let index = op(iv, MTy.I64)
+        let known = if body.exprs[r].kind == E_LOCAL then listCounts[body.exprs[r].a] else null
+        if isProved(e) {
+            // Nothing to check.
+        } else if known != null {
+            checkIndexAgainst(known, index)
+        } else {
+            checkIndex(list, index)
+        }
+        let elem = l.listElem(ty(r)) ?? return
+        let place = elemPlace(list, index, elem)
+        if place != null and locals[local] >= 0 {
+            let id = locals[local]
+            store(localPlace(id, func.locals[id]), at(place))
+            self.startText(local)
+        }
+    }
+
+    // `xs[i]`, a value element of a list, as a place in the list's block,
+    // for a read of one of its fields: `pairs[at].0` reads the key alone.
+    // `found` says whether `e` is such an element.
+    internal fun elementPlace(e: Int, found: Flag): Place? {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b < 0 or x.items.count != 1 {
+            return null
+        }
+        let def = l.hir.funcs[x.a]
+        if not l.listMember(def, "get") or def.name != "List.get" {
+            return null
+        }
+        let elem = ty(e)
+        let eadt = l.adtOf(elem)
+        if eadt < 0 or l.hir.adts[eadt].kind != AdtKind.Value or l.mty(elem) == null {
+            return null
+        }
+        found.set = true
+        let index = x.items[0]
+        var list = expr(x.b)
+        // The index is computed before the list is read again: nothing in
+        // it may change the list, or the element is copied as before.
+        if mayWrite(index) {
+            list = pin(list, ty(x.b))
+        }
+        let iv = expr(index)
+        let p = op(list, MTy.Ptr)
+        let i = op(iv, MTy.I64)
+        if not isProved(e) {
+            checkIndex(p, i)
+        }
+        return elemPlace(p, i, elem)
+    }
+
+    // ---------------------------------------------------------- intrinsics
+
+    // The body of a `List` member declared `= intrinsic()`.
+    internal fun listIntrinsic(name0: String) {
+        var selfIndex = -1
+        var i = 0
+        while i < body.locals.count {
+            if body.locals[i].isSelf and selfIndex < 0 {
+                selfIndex = i
+            }
+            i += 1
+        }
+        if selfIndex < 0 {
+            unported("an intrinsic of `List` without `self`")
+            return
+        }
+        let lt = localTys[selfIndex]
+        let elem = l.listElem(lt)
+        if elem == null {
+            unported("an intrinsic of `List` on another type")
+            return
+        }
+        let me = locals[selfIndex]
+        var params: List<Place> = []
+        var hirParams: List<Int> = []
+        for p in body.params {
+            if not body.locals[p].isSelf {
+                hirParams.add(p)
+                if locals[p] >= 0 {
+                    params.add(localPlace(locals[p], func.locals[locals[p]]))
+                }
+            }
+        }
+        // A `mut fun` gets the address of the caller's list.
+        let slot = Operand.Copy(localPlace(me, MTy.Ptr))
+        let current = if selfByRef then Operand.Copy(Place(true, me, 0, MTy.Ptr)) else Operand.Copy(localPlace(me, MTy.Ptr))
+        let name = lastName(name0)
+        var result = Val.None
+        if name == "count" {
+            result = Val.Op(listLen(current))
+        } else if name == "__countAlone" {
+            result = Val.Op(self.blockLen(current))
+        } else if name == "get" or name == "getUnchecked" or name == "__getAlone" {
+            let index = Operand.Copy(params[0])
+            if name == "__getAlone" {
+                checkIndexAgainst(self.blockLen(current), index)
+            } else if name == "get" {
+                checkIndex(current, index)
+            }
+            let place = elemPlace(current, index, elem)
+            if place != null {
+                result = take(at(place), elem)
+            }
+        } else if name == "set" or name == "__setUnchecked" or name == "__setAlone" or name == "__setAloneUnchecked" {
+            let index = Operand.Copy(params[0])
+            if name == "__setAlone" {
+                checkIndexAgainst(self.blockLen(current), index)
+            } else if name == "set" {
+                checkIndex(current, index)
+            }
+            if not name.contains("Alone") {
+                reserve(slot, lt, 0)
+            }
+            let place = elemPlace(current, index, elem)
+            if place != null {
+                replace(place, at(params[1]), elem)
+            }
+        } else if name == "reserveExtra" {
+            reserveOp(slot, lt, Operand.Copy(params[0]))
+        } else if name == "add" or name == "__addAlone" {
+            if name == "__addAlone" and l.program.ptrBytes == 8 {
+                growAlone(slot, lt, current)
+            } else {
+                reserve(slot, lt, 1)
+            }
+            let block = ptrLocal(current)
+            isListBlock(block)
+            let len = Place(true, block, LIST_LEN, MTy.I64)
+            let n = compute(MTy.I64, Rvalue.Use(Operand.Copy(len)))
+            let place = elemPlace(Operand.Copy(localPlace(block, MTy.Ptr)), n, elem)
+            if place != null {
+                let value = take(at(params[0]), elem)
+                store(place, value)
+            }
+            bumpLen(len, n, 1)
+        } else if name == "removeLast" or name == "__removeLastAlone" {
+            let rm = func.ret
+            if rm == null {
+                unported("`removeLast` of elements that take no space")
+                return
+            }
+            let out = temp(rm)
+            let isOwn = name == "__removeLastAlone"
+            let n = if isOwn then blockLen(current) else listLen(current)
+            let s = l.noSite()
+            let num = Num.Int(64, false)
+            let empty = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, num, n, intOp(0, MTy.I64), s))
+            let none = newBlock()
+            let some = newBlock()
+            let join = newBlock()
+            termTo(Terminator.Branch(empty, none, some), none)
+            let null0 = nullOf(retTy)
+            store(out, null0)
+            termTo(Terminator.Goto(join), some)
+            if not isOwn {
+                reserve(slot, lt, 0)
+            }
+            let block = ptrLocal(current)
+            isListBlock(block)
+            let len = Place(true, block, LIST_LEN, MTy.I64)
+            let last = compute(MTy.I64, Rvalue.Bin(BinOp.Sub, num, n, intOp(1, MTy.I64), s))
+            // The element moves out of the list, with its reference.
+            var moved = Val.None
+            let place = elemPlace(Operand.Copy(localPlace(block, MTy.Ptr)), last, elem)
+            if place != null {
+                let t = temp(place.ty)
+                store(t, at(place))
+                // The slot gives its reference up: emptied, it says so in
+                // the MIR (the verifier checks moves).
+                if l.retainElemsFn(lt) != null {
+                    zero(place)
+                }
+                moved = own(at(t), elem)
+            }
+            let wrapped = wrapNullable(moved, retTy)
+            let taken = take(wrapped, retTy)
+            store(out, taken)
+            assign(len, Rvalue.Use(last))
+            termTo(Terminator.Goto(join), join)
+            result = at(out)
+        } else if name == "__clearAlone" and l.program.ptrBytes == 8 {
+            // The block of an empty list may be the constant one.
+            let n = blockLen(current)
+            let some = compute(MTy.I8, Rvalue.Bin(BinOp.Gt, Num.Int(64, true), n, intOp(0, MTy.I64), l.noSite()))
+            let go = newBlock()
+            let done = newBlock()
+            termTo(Terminator.Branch(some, go, done), go)
+            let block = ptrLocal(current)
+            isListBlock(block)
+            assign(Place(true, block, LIST_LEN, MTy.I64), Rvalue.Use(intOp(0, MTy.I64)))
+            termTo(Terminator.Goto(done), done)
+        } else if name == "clear" or name == "__clearAlone" {
+            // A list of plain values held by nothing else keeps its
+            // buffer: a queue emptied and filled again (a channel's) then
+            // allocates nothing.
+            if l.program.ptrBytes == 8 and l.retainElemsFn(lt) == null {
+                let s = l.noSite()
+                let u64n = Num.Int(64, false)
+                let lp = ptrLocal(current)
+                let keep = newBlock()
+                let drop = newBlock()
+                let join = newBlock()
+                let count = Operand.Copy(Place(true, lp, 0, MTy.I64))
+                let masked = compute(MTy.I64, Rvalue.Bin(BinOp.And, u64n, count, intOp(LIST_UNIQUE_MASK, MTy.I64), s))
+                let alone = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, u64n, masked, intOp(1, MTy.I64), s))
+                termTo(Terminator.Branch(alone, keep, drop), keep)
+                assign(Place(true, lp, LIST_LEN, MTy.I64), Rvalue.Use(intOp(0, MTy.I64)))
+                termTo(Terminator.Goto(join), drop)
+                release(Val.Op(Operand.Copy(localPlace(lp, MTy.Ptr))), lt)
+                assign(Place(true, me, 0, MTy.Ptr), Rvalue.Use(emptyList()))
+                termTo(Terminator.Goto(join), join)
+            } else {
+                // Emptied first: a `close()` that an element runs may give
+                // the variable another list.
+                let old = ptrLocal(current)
+                assign(Place(true, me, 0, MTy.Ptr), Rvalue.Use(emptyList()))
+                release(Val.Op(Operand.Copy(localPlace(old, MTy.Ptr))), lt)
+            }
+        } else if name == "appendCopies" {
+            // `n` copies of an element that holds no reference: one
+            // reservation, then plain stores.
+            let element = Operand.Copy(params[0])
+            let n = Operand.Copy(params[1])
+            let s = l.noSite()
+            let num = Num.Int(64, true)
+            let positive = compute(MTy.I8, Rvalue.Bin(BinOp.Gt, num, n, intOp(0, MTy.I64), s))
+            let go = newBlock()
+            let done = newBlock()
+            termTo(Terminator.Branch(positive, go, done), go)
+            reserveOp(slot, lt, n)
+            let block = ptrLocal(current)
+            let len = Place(true, block, LIST_LEN, MTy.I64)
+            let start = compute(MTy.I64, Rvalue.Use(Operand.Copy(len)))
+            let end = compute(MTy.I64, Rvalue.Bin(BinOp.Add, num, start, n, s))
+            let iv = temp(MTy.I64)
+            assign(iv, Rvalue.Use(start))
+            let head = newBlock()
+            let bodyB = newBlock()
+            termTo(Terminator.Goto(head), head)
+            let more = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, num, Operand.Copy(iv), end, s))
+            let exit = newBlock()
+            termTo(Terminator.Branch(more, bodyB, exit), bodyB)
+            let place = elemPlace(Operand.Copy(localPlace(block, MTy.Ptr)), Operand.Copy(iv), elem)
+            if place != null {
+                assign(place, Rvalue.Use(element))
+            }
+            assign(iv, Rvalue.Bin(BinOp.Add, num, Operand.Copy(iv), intOp(1, MTy.I64), s))
+            termTo(Terminator.Goto(head), exit)
+            assign(len, Rvalue.Use(end))
+            termTo(Terminator.Goto(done), done)
+        } else if name == "copyRunRaw" {
+            // `n` elements of a number type copied from another list over
+            // this one's from `at`, all in range (`__setRun`): the list
+            // made unique, then one copy of memory.
+            let at = Operand.Copy(params[0])
+            let from = Operand.Copy(params[1])
+            let start = Operand.Copy(params[2])
+            let n = Operand.Copy(params[3])
+            let s = l.noSite()
+            let num = Num.Int(64, true)
+            let positive = compute(MTy.I8, Rvalue.Bin(BinOp.Gt, num, n, intOp(0, MTy.I64), s))
+            let go = newBlock()
+            let done = newBlock()
+            termTo(Terminator.Branch(positive, go, done), go)
+            reserve(slot, lt, 0)
+            let dst = elemPlace(current, at, elem)
+            let src = elemPlace(from, start, elem)
+            if dst != null and src != null {
+                let size = intOp(l.program.sizeOf(dst.ty), MTy.I64)
+                let bytes = compute(MTy.I64, Rvalue.Bin(BinOp.Mul, num, n, size, s))
+                push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.CopyBytes)), [Operand.Addr(dst), Operand.Addr(src), bytes]))
+            }
+            termTo(Terminator.Goto(done), done)
+        } else if name == "turnRaw" {
+            // The elements from `from` turned round by one, as bytes: the
+            // list made unique, then one move of memory.
+            let from = Operand.Copy(params[0])
+            let up = Operand.Copy(params[1])
+            let s = l.noSite()
+            let num = Num.Int(64, true)
+            reserve(slot, lt, 0)
+            let n = listLen(current)
+            let at = elemPlace(current, from, elem)
+            if at != null {
+                let size = l.program.sizeOf(at.ty)
+                let bytes = intOp(size, MTy.I64)
+                let left = compute(MTy.I64, Rvalue.Bin(BinOp.Sub, num, n, from, s))
+                let total = compute(MTy.I64, Rvalue.Bin(BinOp.Mul, num, left, bytes, s))
+                let by = temp(MTy.I64)
+                assign(by, Rvalue.Use(intOp(-size, MTy.I64)))
+                let yes = newBlock()
+                let join = newBlock()
+                termTo(Terminator.Branch(up, yes, join), yes)
+                assign(by, Rvalue.Use(bytes))
+                termTo(Terminator.Goto(join), join)
+                push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.TurnBytes)), [Operand.Addr(at), total, Operand.Copy(by)]))
+            }
+        } else if name == "appendUnset" {
+            // `n` elements of a number type, not written: one
+            // reservation, then the length moves.
+            let n = Operand.Copy(params[0])
+            let s = l.noSite()
+            let num = Num.Int(64, true)
+            let positive = compute(MTy.I8, Rvalue.Bin(BinOp.Gt, num, n, intOp(0, MTy.I64), s))
+            let go = newBlock()
+            let done = newBlock()
+            termTo(Terminator.Branch(positive, go, done), go)
+            reserveOp(slot, lt, n)
+            let block = ptrLocal(current)
+            let len = Place(true, block, LIST_LEN, MTy.I64)
+            let start = compute(MTy.I64, Rvalue.Use(Operand.Copy(len)))
+            let end = compute(MTy.I64, Rvalue.Bin(BinOp.Add, num, start, n, s))
+            assign(len, Rvalue.Use(end))
+            termTo(Terminator.Goto(done), done)
+        } else if name == "__masked" or name == "__setMasked" {
+            // Element `i & (count - 1)`, which lies in the list whenever
+            // the list is not empty, so only emptiness is tested (`Map`).
+            let isSetter = name == "__setMasked"
+            let len = listLen(current)
+            let s = l.noSite()
+            let num = Num.Int(64, true)
+            let some = compute(MTy.I8, Rvalue.Bin(BinOp.Gt, num, len, intOp(0, MTy.I64), s))
+            let good = newBlock()
+            let bad = newBlock()
+            termTo(Terminator.Branch(some, good, bad), bad)
+            let here = siteHere()
+            termTo(Terminator.Trap(TrapKind.IndexOutOfRange, here), good)
+            let mask = compute(MTy.I64, Rvalue.Bin(BinOp.SubWrap, num, len, intOp(1, MTy.I64), s))
+            let index = compute(MTy.I64, Rvalue.Bin(BinOp.And, num, Operand.Copy(params[0]), mask, s))
+            if isSetter {
+                reserve(slot, lt, 0)
+            }
+            let place = elemPlace(current, index, elem)
+            if place != null {
+                if isSetter {
+                    replace(place, at(params[1]), elem)
+                } else {
+                    result = take(at(place), elem)
+                }
+            }
+        } else if name == "__leaveTo" {
+            // At the end of a loop's turn (`rooms.dovy`).
+            self.leaveRoom(Place(true, me, 0, MTy.Ptr), Place(true, params[0].local, 0, MTy.Ptr), lt)
+        } else if name == "__rehashFrom" {
+            reserve(slot, lt, 0)
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.Rehash)), [current, Operand.Copy(params[0])]))
+        } else if name == "__prefetch" {
+            // The address of element `i`, unchecked, since a prefetch
+            // reads nothing, handed to the hint.
+            let emty = l.mty(elem)
+            if emty != null {
+                let size = l.program.sizeOf(emty)
+                let at = compute(MTy.Ptr, Rvalue.Offset(current, Operand.Copy(params[0]), size))
+                let addr = compute(MTy.Ptr, Rvalue.Offset(at, intOp(LIST_ELEMS, MTy.Ptr), 1))
+                push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.Prefetch)), [addr]))
+            }
+        } else if name == "__crc32c" {
+            let out = temp(MTy.I64)
+            push(Stmt.Call(out, Callee.Runtime(runtimeSymbol(RuntimeFn.Crc32c)), [current, Operand.Copy(params[0])]))
+            result = Val.Op(Operand.Copy(out))
+        } else if name == "__readBytes" {
+            let out = temp(MTy.I64)
+            push(Stmt.Call(out, Callee.Runtime(runtimeSymbol(RuntimeFn.ReadBytes)), [current, Operand.Copy(params[0]), Operand.Copy(params[1])]))
+            result = Val.Op(Operand.Copy(out))
+        } else if name == "__appendBytes" {
+            reserve(slot, lt, 0)
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.AppendBytes)), [current, Operand.Copy(params[0]), Operand.Copy(params[1]), Operand.Copy(params[2])]))
+        } else if name == "__addBytes" {
+            reserve(slot, lt, 0)
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.AddBytes)), [current, Operand.Copy(params[0]), Operand.Copy(params[1])]))
+        } else if name == "__appendWords" {
+            reserve(slot, lt, 0)
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.AppendWords)), [current, Operand.Copy(params[0]), Operand.Copy(params[1]), Operand.Copy(params[2])]))
+        } else if name == "__compareBytes" {
+            let out = temp(MTy.I64)
+            push(Stmt.Call(out, Callee.Runtime(runtimeSymbol(RuntimeFn.CompareBytes)), [current, Operand.Copy(params[0])]))
+            result = Val.Op(Operand.Copy(out))
+        } else if name == "__joinStrings" {
+            // A new string of them all, with the separator in between.
+            let rm = func.ret
+            if rm != null {
+                let out = temp(rm)
+                push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.StrJoin)), [Operand.Addr(out), current, Operand.Addr(params[0])]))
+                result = at(out)
+            }
+        } else if name == "__sortStrings" {
+            reserve(slot, lt, 0)
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.SortStrs)), [current]))
+        } else if name == "__orderByStrings" {
+            reserve(slot, lt, 0)
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.OrderStrs)), [current, Operand.Copy(params[0])]))
+        } else if name == "__splitInto" {
+            reserve(slot, lt, 0)
+            let out = temp(MTy.I64)
+            push(Stmt.Call(out, Callee.Runtime(runtimeSymbol(RuntimeFn.SplitInto)), [current, Operand.Addr(params[0]), Operand.Addr(params[1])]))
+            result = Val.Op(Operand.Copy(out))
+        } else if name == "__appendString" or name == "__appendStringPart" {
+            let text = params[0]
+            let part = name == "__appendStringPart"
+            let from = if part then Operand.Copy(params[1]) else intOp(0, MTy.I64)
+            let until = Operand.Copy(if part then params[2] else text.field(l.program.ptrBytes, MTy.I64))
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.AppendText)), [slot, Operand.Addr(text), from, until]))
+        } else if name == "__takeText" {
+            let out = temp(MTy.Agg(STRING_LAYOUT))
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.TakeText)), [Operand.Addr(out), slot]))
+            // The runtime leaves null, which no read of a list expects.
+            assign(Place(true, me, 0, MTy.Ptr), Rvalue.Use(emptyList()))
+            result = at(out)
+        } else if name == "__appendDigits" {
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.AppendInt)), [slot, Operand.Copy(params[0])]))
+        } else if name == "__appendQuoted" or name == "__appendInt" {
+            // A `"`, the bytes of the string before the first one a JSON
+            // string escapes, and a `"` when there is none; or the digits
+            // of a number. Both give how many bytes they added.
+            let s = l.noSite()
+            let num = Num.Int(64, false)
+            let quoted = name == "__appendQuoted"
+            var args: List<Operand> = []
+            var room = intOp(20, MTy.I64)
+            if quoted {
+                let str = params[0]
+                let sptr = strData(str)
+                let slen = Operand.Copy(str.field(l.program.ptrBytes, MTy.I64))
+                room = compute(MTy.I64, Rvalue.Bin(BinOp.Add, num, slen, intOp(2, MTy.I64), s))
+                args = [sptr, slen]
+            } else {
+                args = [Operand.Copy(params[0])]
+            }
+            reserveOp(slot, lt, room)
+            let block = ptrLocal(current)
+            let len = Place(true, block, LIST_LEN, MTy.I64)
+            let old = compute(MTy.I64, Rvalue.Use(Operand.Copy(len)))
+            let added = temp(MTy.I64)
+            let dst = elemPlace(Operand.Copy(localPlace(block, MTy.Ptr)), old, elem)
+            if dst != null {
+                args.insert(0, Operand.Addr(dst))
+                push(Stmt.Call(added, Callee.Runtime(runtimeSymbol(if quoted { RuntimeFn.QuoteBytes } else { RuntimeFn.IntBytes })), args))
+            }
+            assign(len, Rvalue.Bin(BinOp.Add, num, old, Operand.Copy(added), s))
+            result = at(added)
+        } else if name == "__setSecond" {
+            // The second component of a pair replaced where it is; the
+            // first is neither read nor counted.
+            let index = Operand.Copy(params[0])
+            checkIndex(current, index)
+            reserve(slot, lt, 0)
+            let second = l.fieldTy(elem, 1)
+            let place = elemPlace(current, index, elem)
+            let f = l.field(elem, 1)
+            if place != null and f != null {
+                replace(Place(place.deref, place.local, place.offset + f.offset, f.ty), at(params[1]), second)
+            }
+        } else if name == "__exchange" {
+            // Two elements that exist exchanged, each with its references.
+            reserve(slot, lt, 0)
+            let a = elemPlace(current, Operand.Copy(params[0]), elem)
+            let b = elemPlace(current, Operand.Copy(params[1]), elem)
+            if a != null and b != null {
+                let t = temp(a.ty)
+                store(t, at(a))
+                store(a, at(b))
+                store(b, at(t))
+            }
+        } else if name == "__takeSecond" {
+            // The second component moved out, with its reference.
+            let index = Operand.Copy(params[0])
+            checkIndex(current, index)
+            reserve(slot, lt, 0)
+            let place = elemPlace(current, index, elem)
+            let f = l.field(elem, 1)
+            if place != null and f != null {
+                let second = Place(place.deref, place.local, place.offset + f.offset, f.ty)
+                let t = temp(f.ty)
+                store(t, at(second))
+                zero(second)
+                result = at(t)
+            }
+        } else if (name == "store" or name == "storePartial") and params.count >= 2 and hirParams.count >= 2 {
+            // As the members of `Simd`: a loop over vectors that calls it
+            // moves each through memory.
+            func.inline = Inline.Always
+            self.simdStore(name == "storePartial", slot, lt, params[1], localTys[hirParams[1]], current, Operand.Copy(params[0]))
+        } else {
+            unported("the intrinsic `$name0`")
+            return
+        }
+        let r = func.retLocal
+        let rt = func.ret
+        if r != null and rt != null {
+            store(localPlace(r, rt), result)
+        }
+        term(Terminator.Return)
+    }
+}

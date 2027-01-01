@@ -1,0 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The package `dovycache_jobs` is `dovycache_flow` now (products/cache/flow).
+
+pub import dovycache_flow.{CacheJobsError, backend}

@@ -4,7 +4,7 @@
 // Every layer of `ml` that has a form on a device (27.8), one by one: its
 // output, its input's gradient, two steps of gradient descent on its
 // parameters, its running statistics and its evaluation, against the same
-// layer on the CPU. crates/dovy_cli/tests/gpu.rs runs the same program on
+// layer on the CPU. src/compiler-rs/dovy_cli/tests/gpu.rs runs the same program on
 // Vulkan, and on CUDA and Metal or their stand-ins, named by
 // `DOVY_TEST_DEVICE`.
 

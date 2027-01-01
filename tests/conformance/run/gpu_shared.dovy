@@ -5,7 +5,7 @@
 // a block share `thread.shared<T>(n)` and meet at `thread.sync()`. On
 // the CPU a kernel that syncs runs each block's threads together as
 // fibers; on a GPU the array is the block's own memory and `sync` its
-// barrier (crates/dovy_cli/tests/gpu.rs runs the GPU form).
+// barrier (src/compiler-rs/dovy_cli/tests/gpu.rs runs the GPU form).
 
 import gpu.{Device, GpuSlice, Thread}
 

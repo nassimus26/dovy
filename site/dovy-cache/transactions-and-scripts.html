@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -128,7 +128,7 @@
 </ul>
 <p>In a cluster, every key of a transaction must hash to the same slot, as in Redis Cluster; hash tags (<code>{user42}:cart</code>, <code>{user42}:profile</code>) put related keys in one slot.</p>
 <h2 id="lua-scripts">Lua scripts</h2>
-<p>Dovy-Cache runs Redis's Lua scripts unchanged, on a Lua 5.1 interpreter written in Dovy (<code>cache/lua</code>, package <code>dovylua</code>), so a client's existing scripts, and libraries such as redis-py's <code>Lock</code>, work as they do on Redis:</p>
+<p>Dovy-Cache runs Redis's Lua scripts unchanged, on a Lua 5.1 interpreter written in Dovy (<code>products/cache/lua</code>, package <code>dovylua</code>), so a client's existing scripts, and libraries such as redis-py's <code>Lock</code>, work as they do on Redis:</p>
 <ul>
 <li><code>EVAL script numkeys key... arg...</code>, <code>EVALSHA sha1 ...</code> and their read-only forms <code>EVAL_RO</code> and <code>EVALSHA_RO</code>; <code>SCRIPT LOAD</code>, <code>EXISTS</code> and <code>FLUSH</code>.<details class="more"><summary>Read more</summary>
 <p>A script sees <code>KEYS</code> and <code>ARGV</code>, and the server through <code>redis.call</code> and <code>redis.pcall</code>, with Redis's conversions of replies both ways (<code>redis.setresp(3)</code> included), <code>redis.error_reply</code>, <code>redis.status_reply</code>, <code>redis.sha1hex</code> and <code>redis.log</code>.</p>

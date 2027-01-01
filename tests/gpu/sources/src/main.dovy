@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // `Device.built`: kernels in CUDA C++, HIP and Metal's language, listed under
-// `[gpu] sources` and compiled with the program. crates/dovy_cli/tests/gpu.rs
+// `[gpu] sources` and compiled with the program. src/compiler-rs/dovy_cli/tests/gpu.rs
 // runs it on the stand-ins, whose host form is that of the `@Kernel` below.
 
 import gpu.{Args, Backend, Device, GpuSlice, Thread}

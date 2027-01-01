@@ -1,0 +1,483 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What is taken out of a field takes the field's reference with it
+// (chapter 27.4; src/compiler-rs/dovy_mir/src/taken.rs).
+//
+//     let first = task.input     // counts what `task.input` holds
+//     task.input = first.link    // and lets go of what it held: the same thing
+//
+// Lowering counts the object once more for `first`, and the assignment
+// gives back the reference the field had. Where nothing between the two
+// can see the count or change the field, both go: the reference the field
+// had is `first`'s from the assignment on.
+//
+// Between the two there is no call, no release, nothing that can fail, and
+// no write to memory other than of the same object: so the field holds
+// the object, and keeps it alive, until it is written. A branch on the
+// way may leave to somewhere the field is not written: the count is taken
+// there instead, at the start of that way.
+
+lazy let TAKEN_COUNT: String = runtimeSymbol(RuntimeFn.Retain)
+lazy let TAKEN_COUNT_STR: String = runtimeSymbol(RuntimeFn.RetainStr)
+lazy let TAKEN_RELEASE: String = runtimeSymbol(RuntimeFn.Release)
+
+// How many blocks a value is followed through, from the count on.
+const TAKEN_FAR = 6
+
+// A field: the local its object was first in, and the offset.
+value TakenField(pub object: Int, pub offset: Int)
+
+// A way left on which the field is not written: the block left and the one
+// gone to.
+value TakenLeft(pub from: Int, pub to: Int)
+
+// What is known on the way from the count. `stable` holds the locals
+// written once, with a parameter that is never written.
+class TakenWay(stable: Map<Int, Int>) {
+    // The local each pointer local is a copy of.
+    pub var roots: Map<Int, Int> = [:]
+    // The locals that hold what the field holds.
+    pub var holders: List<Int> = []
+    pub var left: List<TakenLeft> = []
+    pub var blocks: List<Int> = []
+
+    pub fun root(l: Int): Int = roots[l] ?? stable[l] ?? l
+
+    // The local `l` is written.
+    pub fun forget(l: Int) {
+        var kept: Map<Int, Int> = [:]
+        for (k, v) in roots {
+            if k != l and v != l {
+                kept[k] = v
+            }
+        }
+        roots = kept
+        holders = holders.filter { it != l }
+    }
+
+    pub fun isField(p: Place, field: TakenField): Bool =
+        p.deref and root(p.local) == field.object and p.offset == field.offset and p.ty == MTy.Ptr
+
+    // The same, to go one way of a branch with.
+    pub fun again(): TakenWay {
+        let way = TakenWay(stable)
+        way.roots = roots
+        way.holders = holders
+        way.left = left
+        way.blocks = blocks
+        return way
+    }
+}
+
+// The release found, and the ways left before it.
+value TakenHit(pub block: Int, pub at: Int, pub left: List<TakenLeft>)
+
+// The pair found: the count, the release, the field, and where the count
+// goes instead.
+value TakenPair(pub countBlock: Int, pub countAt: Int, pub hit: TakenHit, pub field: TakenField)
+
+// A whole pointer local.
+fun takenWord(p: Place): Bool = not p.deref and p.offset == 0 and p.ty == MTy.Ptr
+
+// The place a computation copies, when it does nothing else.
+fun takenUsed(rv: Rvalue): Place? = match rv {
+    Rvalue.Use(o) -> match o {
+        Operand.Copy(p) -> p
+        else            -> null
+    }
+    else          -> null
+}
+
+// The place a call of the runtime's `symbol` is made on, when it has no
+// result and that place, copied, as its one argument.
+fun takenCallOn(s: Stmt, symbol: String): Place? {
+    match s {
+        Stmt.Call(dest, callee, args) -> {
+            if dest != null or args.count != 1 {
+                return null
+            }
+            match callee {
+                Callee.Runtime(name) -> {
+                    if name != symbol {
+                        return null
+                    }
+                }
+                else                 -> return null
+            }
+            match args[0] {
+                Operand.Copy(p) -> return p
+                else            -> return null
+            }
+        }
+        else                          -> return null
+    }
+}
+
+// The place a statement counts once more.
+fun takenCounts(s: Stmt): Place? {
+    let p = takenCallOn(s, TAKEN_COUNT) ?? return null
+    return if p.ty == MTy.Ptr then p else null
+}
+
+// Whether a call only counts: it stores nothing and frees nothing.
+fun takenOnlyCounts(s: Stmt): Bool = match s {
+    Stmt.Call(dest, callee, _) -> dest == null and match callee {
+        Callee.Runtime(name) -> name == TAKEN_COUNT or name == TAKEN_COUNT_STR
+        else                 -> false
+    }
+    else                       -> false
+}
+
+// Remove the count of what a field holds and the release of what the
+// field held, where the field is written before anything could tell.
+pub fun taken(f: Function) {
+    var any = false
+    for b in f.blocks {
+        for s in b.stmts {
+            if takenCounts(s.kind) != null {
+                any = true
+            }
+        }
+    }
+    if not any {
+        return
+    }
+    let addressed = addressedLocals(f)
+    var before = takenBefore(f)
+    var stable = takenStable(f, addressed)
+    var bi = 0
+    while bi < f.blocks.count {
+        var i = 0
+        while i < f.blocks[bi].stmts.count {
+            let found = takenFind(f, bi, i, addressed, before, stable)
+            if found != null {
+                takenApply(f, found, before)
+                before = takenBefore(f)
+                stable = takenStable(f, addressed)
+            } else {
+                i += 1
+            }
+        }
+        bi += 1
+    }
+}
+
+// The locals that are a parameter under another name: written once, with
+// a parameter that nothing writes.
+fun takenStable(f: Function, addressed: Set<Int>): Map<Int, Int> {
+    var writes = List.generate(f.locals.count) { _ -> 0 }
+    var copies: List<TakenLeft> = []
+    for b in f.blocks {
+        for s in b.stmts {
+            match s.kind {
+                Stmt.Assign(to, rv)   -> {
+                    if not to.deref {
+                        writes[to.local] += 1
+                        let from = takenUsed(rv)
+                        if from != null and takenWord(to) and takenWord(from) {
+                            copies.add(TakenLeft(from.local, to.local))
+                        }
+                    }
+                }
+                Stmt.Copy(to, _)      -> {
+                    if not to.deref {
+                        writes[to.local] += 1
+                    }
+                }
+                Stmt.Call(dest, _, _) -> {
+                    if dest != null and not dest.deref {
+                        writes[dest.local] += 1
+                    }
+                }
+            }
+        }
+    }
+    var out: Map<Int, Int> = [:]
+    for c in copies {
+        let fixed =
+            writes[c.from] == 0 and f.params.contains(c.from) and not addressed.contains(c.from)
+        if writes[c.to] == 1 and not addressed.contains(c.to) and fixed {
+            out[c.to] = c.from
+        }
+    }
+    return out
+}
+
+// How many blocks go on to each block, among those that are reached; two
+// for one a failure goes to.
+fun takenBefore(f: Function): List<Int> {
+    var n = List.generate(f.blocks.count) { _ -> 0 }
+    var reached = List.generate(f.blocks.count) { _ -> false }
+    var todo = [0]
+    n[0] += 1
+    while not todo.isEmpty {
+        let at = todo.removeLast() ?? break
+        if reached[at] {
+            continue
+        }
+        reached[at] = true
+        let b = f.blocks[at]
+        match b.term {
+            Terminator.Goto(to)           -> {
+                n[to] += 1
+                todo.add(to)
+            }
+            Terminator.Branch(_, yes, no) -> {
+                n[yes] += 1
+                n[no] += 1
+                todo.add(yes)
+                todo.add(no)
+            }
+            else                          -> {}
+        }
+        for s in b.stmts {
+            let h = s.unwind
+            if h != null {
+                n[h] += 2
+                todo.add(h)
+            }
+        }
+        let h = b.unwind
+        if h != null {
+            n[h] += 2
+            todo.add(h)
+        }
+    }
+    return n
+}
+
+fun takenFind(
+    f: Function,
+    bi: Int,
+    i: Int,
+    addressed: Set<Int>,
+    before: List<Int>,
+    stable: Map<Int, Int>,
+): TakenPair? {
+    let stmts = f.blocks[bi].stmts
+    let counted = takenCounts(stmts[i].kind) ?? return null
+    let way = TakenWay(stable)
+    way.blocks.add(bi)
+    // The copies of pointers made in the block so far.
+    let upto = if counted.deref then i else i - 1
+    if upto < 0 {
+        return null
+    }
+    var k = 0
+    while k < upto {
+        match stmts[k].kind {
+            Stmt.Assign(to, rv)   -> {
+                if not to.deref {
+                    way.forget(to.local)
+                    let from = takenUsed(rv)
+                    if from != null and takenWord(to) and takenWord(
+                        from,
+                    ) and from.local != to.local {
+                        way.roots[to.local] = way.root(from.local)
+                    }
+                }
+            }
+            Stmt.Copy(to, _)      -> {
+                if not to.deref {
+                    way.forget(to.local)
+                }
+            }
+            Stmt.Call(dest, _, _) -> {
+                if dest != null and not dest.deref {
+                    way.forget(dest.local)
+                }
+            }
+        }
+        k += 1
+    }
+    var object = 0
+    var offset = 0
+    if counted.deref {
+        object = way.root(counted.local)
+        offset = counted.offset
+    } else {
+        // `l = *p; retain(l)`.
+        let l = counted.local
+        if counted.offset != 0 or addressed.contains(l) {
+            return null
+        }
+        match stmts[upto].kind {
+            Stmt.Assign(to, rv) -> {
+                let from = takenUsed(rv) ?? return null
+                if not from.deref or not takenWord(to) or to.local != l or from.ty != MTy.Ptr or from.local == l {
+                    return null
+                }
+                way.holders.add(l)
+                object = way.root(from.local)
+                offset = from.offset
+            }
+            else                -> return null
+        }
+    }
+    if addressed.contains(object) {
+        return null
+    }
+    let field = TakenField(object, offset)
+    let hit = takenFollow(f, bi, i + 1, field, way, addressed, before) ?? return null
+    return TakenPair(bi, i, hit, field)
+}
+
+// Whether a computation is the object the field holds.
+fun takenSame(way: TakenWay, rv: Rvalue, field: TakenField): Bool {
+    let from = takenUsed(rv) ?? return false
+    return way.isField(from, field) or (takenWord(from) and way.holders.contains(from.local))
+}
+
+// Whether a statement writes the field, with something that is not read
+// through the local `x`, and cannot fail.
+fun takenWrites(way: TakenWay, s: Stmt, field: TakenField, x: Int): Bool {
+    match s {
+        Stmt.Assign(at, new) -> {
+            if not way.isField(at, field) or mayRaise(s) {
+                return false
+            }
+            for o in operandsOf(new) {
+                if operandLocal(o) == x {
+                    return false
+                }
+            }
+            return true
+        }
+        else                 -> return false
+    }
+}
+
+// Go on from the statement `start` of the block `b` to where the field is
+// written and what it held released: that release, and the way to it.
+fun takenFollow(
+    f: Function,
+    b: Int,
+    start: Int,
+    field: TakenField,
+    way: TakenWay,
+    addressed: Set<Int>,
+    before: List<Int>,
+): TakenHit? {
+    let block = f.blocks[b]
+    var k = start
+    while k < block.stmts.count {
+        let s = block.stmts[k].kind
+        match s {
+            Stmt.Copy(_, _)     -> return null
+            Stmt.Call(_, _, _)  -> {
+                if not takenOnlyCounts(s) {
+                    return null
+                }
+            }
+            Stmt.Assign(to, rv) -> {
+                if mayRaise(s) {
+                    return null
+                }
+                if to.deref {
+                    // Only the same object is written to memory: the field
+                    // holds it whatever that wrote to.
+                    if to.ty != MTy.Ptr or not takenSame(way, rv, field) {
+                        return null
+                    }
+                } else {
+                    let x = to.local
+                    if x == field.object or addressed.contains(x) {
+                        return null
+                    }
+                    let whole = takenWord(to)
+                    let holds = whole and takenSame(way, rv, field)
+                    let from = takenUsed(rv)
+                    // `x = *field; *field = ...; release(x)`.
+                    if whole and from != null and way.isField(from, field) and k + 2 < block.stmts.count {
+                        let released = takenCallOn(block.stmts[k + 2].kind, TAKEN_RELEASE)
+                        if takenWrites(way, block.stmts[k + 1].kind, field, x) and released != null and takenWord(released) and released.local == x {
+                            return TakenHit(b, k + 2, way.left)
+                        }
+                    }
+                    var copied = -1
+                    if whole and from != null and takenWord(from) and from.local != x {
+                        copied = way.root(from.local)
+                    }
+                    way.forget(x)
+                    if copied >= 0 {
+                        way.roots[x] = copied
+                    }
+                    if holds {
+                        way.holders.add(x)
+                    }
+                }
+            }
+        }
+        k += 1
+    }
+    if way.blocks.count >= TAKEN_FAR {
+        return null
+    }
+    match block.term {
+        Terminator.Goto(to)           -> {
+            if before[to] != 1 or way.blocks.contains(to) {
+                return null
+            }
+            way.blocks.add(to)
+            return takenFollow(f, to, 0, field, way, addressed, before)
+        }
+        Terminator.Branch(_, yes, no) -> {
+            if yes == no {
+                return null
+            }
+            // The other way has the count again.
+            for go in [TakenLeft(yes, no), TakenLeft(no, yes)] {
+                if before[go.from] == 1 and not way.blocks.contains(go.from) {
+                    let on = way.again()
+                    on.blocks.add(go.from)
+                    on.left.add(TakenLeft(b, go.to))
+                    let hit = takenFollow(f, go.from, 0, field, on, addressed, before)
+                    if hit != null {
+                        return hit
+                    }
+                }
+            }
+            return null
+        }
+        else                          -> return null
+    }
+}
+
+fun takenApply(f: Function, found: TakenPair, before: List<Int>) {
+    let loc = f.blocks[found.countBlock].stmts[found.countAt].loc
+    f.blocks[found.hit.block].stmts.removeAt(found.hit.at)
+    f.blocks[found.countBlock].stmts.removeAt(found.countAt)
+    for way in found.hit.left {
+        // The count of what the field holds, there as it was here. It is
+        // read through a local of its own: the locals that hold the object
+        // on the other way are not seen as lent it (letgo.dovy).
+        let object = f.locals.count
+        f.locals.add(MTy.Ptr)
+        let named = Statement(
+            Stmt.Assign(localPlace(object, MTy.Ptr), Rvalue.Use(Operand.Copy(localPlace(found.field.object, MTy.Ptr)))),
+            loc,
+            null,
+        )
+        let place = Place(true, object, found.field.offset, MTy.Ptr)
+        let count = Statement(Stmt.Call(null, Callee.Runtime(TAKEN_COUNT), [Operand.Copy(place)]), loc, null)
+        if before[way.to] == 1 {
+            f.blocks[way.to].stmts.insert(0, count)
+            f.blocks[way.to].stmts.insert(0, named)
+            continue
+        }
+        // A block of its own on the way there.
+        let from = f.blocks[way.from]
+        let between = Block(null, from.termLoc)
+        between.stmts = [named, count]
+        between.term = Terminator.Goto(way.to)
+        f.blocks.add(between)
+        let at = f.blocks.count - 1
+        match from.term {
+            Terminator.Branch(cond, yes, no) -> {
+                from.term = if yes == way.to then Terminator.Branch(cond, at, no) else Terminator.Branch(cond, yes, at)
+            }
+            else                             -> {}
+        }
+    }
+}

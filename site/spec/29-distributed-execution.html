@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -162,7 +162,7 @@
 <li><strong>Structured across machines.</strong> A remote task belongs to the scope that started it, exactly as a local one does. When the scope ends, or its node dies, the remote work is cancelled: a cluster never keeps orphaned work running (<a href="#294-remote-tasks">29.4</a>).</li>
 <li><strong>Nothing to install.</strong> The cluster runtime is part of the runtime library of <a href="23-targets-and-execution.html#231-execution-model-no-virtual-machine">23.1</a>. There is no broker, coordinator service or agent to run beside the program, and a program that never joins a cluster pays nothing for the feature.</li>
 </ul>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.cluster
 
 fun main() {
     use node = cluster.join()?                         // reads [cluster] from dovy.toml
@@ -202,7 +202,7 @@ identity = "certs/node.pem"                  # mutual TLS is required outside `d
 <p>Messages to one node share one connection, with separate streams so that a large transfer does not delay small messages.</p>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status (2026-12-10).</strong> The first part of the cluster runtime is in <code>std/cluster</code>.</p>
+<p><strong>Status (2026-12-10).</strong> The first part of the cluster runtime is in <code>src/std/cluster</code>.</p>
 <p>Done:</p>
 <ul>
 <li><code>cluster.join(ClusterConfig)</code> gives a <code>Cluster</code> handle. Closing it leaves the cluster.</li>
@@ -470,7 +470,7 @@ for order in incoming { orders.send(order) }</code></pre></div>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (2026-12-11).</strong></p>
-<p>In <code>std/cluster/channel.dovy</code>: <code>cluster.channel&lt;T&gt;(on, name, capacity)</code> makes a channel whose buffer is on <code>on</code>, and <code>cluster.openChannel&lt;T&gt;(on, name)</code> gives an end of it on any node; both are a <code>ClusterChannel&lt;T&gt;</code> with <code>send</code>, <code>sendResult</code>, <code>trySend</code>, <code>receive</code>, <code>receiveResult</code>, <code>for</code> loops, <code>close</code> and <code>closedBy</code> (<code>Open</code>, <code>Normal</code>, <code>NodeLost</code>).</p>
+<p>In <code>src/std/cluster/channel.dovy</code>: <code>cluster.channel&lt;T&gt;(on, name, capacity)</code> makes a channel whose buffer is on <code>on</code>, and <code>cluster.openChannel&lt;T&gt;(on, name)</code> gives an end of it on any node; both are a <code>ClusterChannel&lt;T&gt;</code> with <code>send</code>, <code>sendResult</code>, <code>trySend</code>, <code>receive</code>, <code>receiveResult</code>, <code>for</code> loops, <code>close</code> and <code>closedBy</code> (<code>Open</code>, <code>Normal</code>, <code>NodeLost</code>).</p>
 <p>A sending end asks the owner for credit, a batch of reserved slots, before it sends, and parks while none is free; a receiving end on another node polls the owner, which holds each poll briefly.</p>
 <p>A lost owner closes the channel for every end as <code>NodeLost</code>.</p>
 <p>Not yet: one <code>Channel&lt;T&gt;</code> type for local and remote ends, sending a channel inside a message, the <code>unchecked-remote-close</code> check, <code>closeWhen</code>, <code>ends</code>, credit given back when a sending node is lost, and <code>Acknowledged</code> delivery.</p>

@@ -1,0 +1,311 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A method called on what a `weak` field refers to, or on an entry of a
+// map, counts nothing when nothing it runs lets go of an object (spec
+// chapter 10.15; src/compiler-rs/dovy_mir/src/lent.rs).
+//
+// Lowering reads the object without a count, adds one, calls the method and
+// gives it back (`Function.peeked`). The one that held the object when it
+// was read holds it still at the end when nothing was released in between,
+// by the method or by anything it calls: then the count and its release go.
+// The cycle collector starts from a release too, so it cannot have run
+// either. No other fiber can reach the object, which lowering made sure of.
+
+// The functions of the runtime that release no object and run no code of
+// the program. The text of a string holds no reference.
+lazy let RELEASE_NONE: Set<String> = Set.of([
+    RuntimeFn.Print,
+    RuntimeFn.Concat,
+    RuntimeFn.ConcatGrow,
+    RuntimeFn.ConcatGrow4,
+    RuntimeFn.Concat3,
+    RuntimeFn.Concat4,
+    RuntimeFn.FmtI64,
+    RuntimeFn.FmtU64,
+    RuntimeFn.FmtI64In,
+    RuntimeFn.FmtU64In,
+    RuntimeFn.FmtHex,
+    RuntimeFn.FmtF64,
+    RuntimeFn.FmtF32,
+    RuntimeFn.FmtBool,
+    RuntimeFn.FmtChar,
+    RuntimeFn.StrEq,
+    RuntimeFn.StrCmp,
+    RuntimeFn.StrCount,
+    RuntimeFn.StrSlice,
+    RuntimeFn.StrFind,
+    RuntimeFn.RemF64,
+    RuntimeFn.RemF32,
+    RuntimeFn.Alloc,
+    RuntimeFn.Retain,
+    RuntimeFn.RetainStr,
+    RuntimeFn.RetainDyn,
+    RuntimeFn.ReleaseStr,
+    RuntimeFn.HashMix,
+    RuntimeFn.HashStr,
+    RuntimeFn.HashF64,
+    RuntimeFn.HashSeed,
+    RuntimeFn.HashFinish,
+    RuntimeFn.Prefetch,
+    RuntimeFn.WeakPeek,
+    RuntimeFn.Identity,
+    RuntimeFn.IsA,
+    RuntimeFn.Poll,
+    RuntimeFn.Rethrow,
+    RuntimeFn.Cover,
+].map { runtimeSymbol(it) })
+lazy let COUNT_ONE: String = runtimeSymbol(RuntimeFn.Retain)
+lazy let GIVE_BACK: String = runtimeSymbol(RuntimeFn.Release)
+
+// A statement: its function, its block and its place in it.
+value At(pub let func: Int, pub let block: Int, pub let at: Int)
+
+// The count of one object read, and what runs while it is held.
+class Pair {
+    // The statement that counts the object and those that give the count
+    // back.
+    pub var stmts: List<At> = []
+    pub var calls: List<Int> = []
+    // The calls of the runtime that may let go of an object.
+    pub var drops: List<At> = []
+}
+
+// What may let go of an object: the pairs, by number, then the functions
+// they reach, each with those that are so because of it.
+class Reached {
+    pub var users: List<List<Int>> = []
+    pub var drops: List<Bool> = []
+    // The number of each function reached, and those still to look into.
+    pub var funcs: Map<Int, Int> = [:]
+    pub var queue: List<Int> = []
+    // The pair whose release a statement is.
+    pub var paired: Map<At, Int> = [:]
+
+    // One more, which lets go of nothing so far: its number.
+    pub fun add(): Int {
+        users.add([])
+        drops.add(false)
+        return drops.count - 1
+    }
+
+    // `n` has the statement `at`, which lets go of an object unless it is of
+    // a pair that goes.
+    pub fun dropAt(n: Int, at: At) {
+        let k = paired[at]
+        if k != null {
+            users[k].add(n)
+        } else {
+            drops[n] = true
+        }
+    }
+
+    // `n` calls the function `g`.
+    pub fun call(n: Int, g: Int) {
+        var at = funcs[g] ?? -1
+        if at < 0 {
+            at = add()
+            funcs[g] = at
+            queue.add(g)
+        }
+        users[at].add(n)
+    }
+
+    // Those that reach one that lets go of an object do too.
+    pub fun spread() {
+        var next: List<Int> = []
+        for (n, d) in drops.indexed() {
+            if d {
+                next.add(n)
+            }
+        }
+        while true {
+            let n = next.removeLast() ?? break
+            for user in users[n] {
+                if not drops[user] {
+                    drops[user] = true
+                    next.add(user)
+                }
+            }
+        }
+    }
+}
+
+// Takes out every pair that nothing needs, once. A function lets go of
+// nothing when its only releases are those of pairs that go: so all are
+// taken to go, then those with something else in between stay, then those
+// that reach one that stays, and so on. The order of the functions decides
+// nothing, and a method may call itself.
+internal fun uncounted(program: Program) {
+    var all: List<Pair> = []
+    for (f, func) in program.functions.indexed() {
+        let peeked = func.peeked
+        if peeked.isEmpty {
+            continue
+        }
+        func.peeked = []
+        moveIn(program, func)
+        for x in peeked {
+            let p = pairOf(func, f, x)
+            if p != null {
+                all.add(p)
+            }
+        }
+    }
+    if all.isEmpty {
+        return
+    }
+    let r = Reached()
+    for (k, p) in all.indexed() {
+        _ = r.add()
+        for at in p.stmts {
+            r.paired[at] = k
+        }
+    }
+    for (k, p) in all.indexed() {
+        for at in p.drops {
+            r.dropAt(k, at)
+        }
+        for g in p.calls {
+            r.call(k, g)
+        }
+    }
+    while true {
+        let g = r.queue.removeLast() ?? break
+        lookInto(program, r, g)
+    }
+    r.spread()
+    var gone: List<At> = []
+    for (k, p) in all.indexed() {
+        if not r.drops[k] {
+            gone.addAll(p.stmts)
+        }
+    }
+    // The last of each block first.
+    let ordered = gone.sortedBy { -it.at }
+    for g in ordered {
+        program.functions[g.func].blocks[g.block].stmts.removeAt(g.at)
+    }
+}
+
+// What the function `g` runs that may let go of an object.
+fun lookInto(program: Program, r: Reached, g: Int) {
+    let n = r.funcs[g] ?? return
+    let func = program.functions[g]
+    moveIn(program, func)
+    let reached = reachedIn(func)
+    for (b, block) in func.blocks.indexed() {
+        if not reached.contains(b) {
+            continue
+        }
+        for (i, s) in block.stmts.indexed() {
+            match s.kind {
+                Stmt.Call(_, Callee.Runtime(symbol), _) -> {
+                    if not RELEASE_NONE.contains(symbol) {
+                        r.dropAt(n, At(g, b, i))
+                    }
+                }
+                Stmt.Call(_, Callee.Func(h), _)         -> r.call(n, h)
+                Stmt.Call(_, _, _)                      -> { r.drops[n] = true }
+                else                                    -> {}
+            }
+        }
+        if r.drops[n] {
+            return
+        }
+    }
+}
+
+// Whether `s` is the call of `symbol` on the reference in the local `x`.
+fun isOn(s: Stmt, symbol: String, x: Int): Bool = match s {
+    Stmt.Call(
+        _,
+        Callee.Runtime(name),
+        args
+    ) if name == symbol and args.count == 1 -> match args[0] {
+        Operand.Copy(p) -> not p.deref and p.local == x and p.offset == 0
+        else            -> false
+    }
+    else -> false
+}
+
+// The count of the object in the local `x` of the function `f`, with what
+// runs on every path from it to the statements that give it back; none
+// when a path leaves with the count, or when something that is not known
+// runs.
+fun pairOf(func: Function, f: Int, x: Int): Pair? {
+    let out = Pair()
+    for (b, block) in func.blocks.indexed() {
+        for (i, s) in block.stmts.indexed() {
+            if isOn(s.kind, COUNT_ONE, x) {
+                out.stmts.add(At(f, b, i))
+            }
+        }
+    }
+    if out.stmts.count != 1 {
+        return null
+    }
+    var entered: Set<Int> = Set()
+    var queue = [(out.stmts[0].block, out.stmts[0].at + 1)]
+    while true {
+        let (b, from) = queue.removeLast() ?? break
+        let block = func.blocks[b]
+        var next: List<Int> = []
+        var i = from
+        var ended = false
+        while i < block.stmts.count and not ended {
+            let s = block.stmts[i]
+            if isOn(s.kind, GIVE_BACK, x) {
+                out.stmts.add(At(f, b, i))
+                ended = true
+                continue
+            }
+            // Back where it was read.
+            if writtenLocal(s.kind) == x {
+                return null
+            }
+            match s.kind {
+                Stmt.Call(_, Callee.Runtime(symbol), _) -> {
+                    if not RELEASE_NONE.contains(symbol) {
+                        out.drops.add(At(f, b, i))
+                    }
+                }
+                Stmt.Call(_, Callee.Func(g), _)         -> out.calls.add(g)
+                Stmt.Call(_, _, _)                      -> return null
+                else                                    -> {}
+            }
+            let to = s.unwind
+            if to != null {
+                next.add(to)
+            }
+            i += 1
+        }
+        if not ended {
+            let handler = block.unwind
+            if handler != null {
+                next.add(handler)
+            }
+            match block.term {
+                Terminator.Goto(to)           -> next.add(to)
+                Terminator.Branch(_, yes, no) -> {
+                    next.add(yes)
+                    next.add(no)
+                }
+                Terminator.Unreachable        -> {}
+                Terminator.Return             -> return null
+                // Left with its count.
+                else                          -> {
+                    if handler == null {
+                        return null
+                    }
+                }
+            }
+        }
+        for to in next {
+            if entered.add(to) {
+                queue.add((to, 0))
+            }
+        }
+    }
+    return out
+}

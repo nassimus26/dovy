@@ -168,7 +168,7 @@ fun translate(src: String, name: String, load: (String) -> String?, stack: List<
                     put("}", tagLine)
                 }
                 "import" -> {
-                    if content != "import page" {
+                    if content != "import page" and content != "import dovy.page" {
                         if not imports.contains(content) {
                             imports.add(content)
                             importLines.add((name, tagLine))

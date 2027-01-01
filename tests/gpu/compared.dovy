@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Every variant a GPU can run compared with the portable kernel
-// (`Device.comparesVariants`). crates/dovy_cli/tests/gpu.rs runs it on the
+// (`Device.comparesVariants`). src/compiler-rs/dovy_cli/tests/gpu.rs runs it on the
 // stand-ins for Metal, CUDA and ROCm with `DOVY_COMPARE_VARIANTS`.
 
 import gpu.{Device, GpuSlice, Thread}

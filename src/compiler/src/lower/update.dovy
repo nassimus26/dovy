@@ -1,0 +1,336 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Adding to a collection that a map holds (chapter 27.4;
+// src/compiler-rs/dovy_mir/src/lower/update.rs).
+//
+// `groups.update(k) { var l = it ?? []; l.add(x); l }`, and the three
+// statements `var l = groups[k] ?? []`, `l.add(x)`, `groups[k] = l`, read
+// a value that the map holds, change it and put it back. The change would
+// copy the whole list, since the map holds it too. When nothing between
+// the reading and the store can fail or reach the map, the value is moved
+// out of its entry instead, and back into it.
+
+import check.{E_LIT, E_LOCAL, E_LAMBDA, E_CALL, E_LIFT, E_UNARY, E_BINARY, E_BLOCK, E_FIELD, E_NEW, E_ELVIS, E_LIST_LIT, E_INTERP}
+import check.{S_LET, S_EXPR, S_COMPOUND, L_INT, L_STR, B_ADD}
+import check.Stmt as HStmt
+import types.{Type, TypeKind}
+import mir.{BinOp, Callee, MTy, Num, Operand, Rvalue, Stmt, Terminator, localPlace}
+
+// A value taken from a map, changed and stored again.
+internal class Update(internal let map: Int, internal let key: Int) {
+    // The variable that has the value meanwhile, and what it starts as when
+    // the map has none.
+    internal var local: Int = -1
+    internal var default: Int = -1
+    internal var steps: List<HStmt> = []
+    // The lambda of an `update`, or -1.
+    internal var change: Int = -1
+}
+
+extend FnLower {
+    // The three statements above, or more of the second kind, from `at` on:
+    // `steps.count + 2` of them.
+    internal fun updateSteps(stmts: List<HStmt>, at: Int, count: Int): Update? {
+        let first = stmts[at]
+        if first.kind != S_LET or first.b < 0 or body.exprs[first.b].kind != E_ELVIS {
+            return null
+        }
+        let read = body.exprs[first.b].a
+        let map = mapCall(read, "Map.get")
+        if map < 0 or body.exprs[read].items.count != 1 {
+            return null
+        }
+        let update = Update(map, body.exprs[read].items[0])
+        update.local = first.a
+        update.default = body.exprs[first.b].b
+        var i = at + 1
+        while i < count {
+            let s = stmts[i]
+            if s.kind == S_EXPR {
+                let to = mapCall(s.a, "Map.set")
+                if to >= 0 and onePath(to, map) {
+                    break
+                }
+            }
+            update.steps.add(s)
+            i += 1
+        }
+        if i >= count {
+            return null
+        }
+        let store = stmts[i].a
+        let again = argOf(store, 0)
+        let stored = argOf(store, 1)
+        if again < 0 or stored < 0 or not onePath(update.key, again) {
+            return null
+        }
+        let l = update.local
+        if not names(stored, l) or body.locals[l].boxed or cells[l] or self.borrows(l) {
+            return null
+        }
+        return if canMove(update, -1) then update else null
+    }
+
+    // `map.update(key) { .. }` with such a lambda.
+    internal fun updateLambda(e: Int): Update? {
+        let map = mapCall(e, "Map.update")
+        if map < 0 {
+            return null
+        }
+        let key = argOf(e, 0)
+        let change = argOf(e, 1)
+        if key < 0 or change < 0 or body.exprs[change].kind != E_LAMBDA or body.exprs[change].items.count != 1 {
+            return null
+        }
+        let it = body.exprs[change].items[0]
+        let inner = body.exprs[body.exprs[change].a]
+        if inner.kind != E_BLOCK or inner.a < 0 or inner.stmts.count == 0 {
+            return null
+        }
+        let first = inner.stmts[0]
+        if first.kind != S_LET or first.b < 0 or body.exprs[first.b].kind != E_ELVIS {
+            return null
+        }
+        let update = Update(map, key)
+        update.change = change
+        update.local = first.a
+        update.default = body.exprs[first.b].b
+        if not names(body.exprs[first.b].a, it) or not names(inner.a, first.a) or body.locals[first.a].boxed or body.locals[it].boxed {
+            return null
+        }
+        for i in 1..<inner.stmts.count {
+            update.steps.add(inner.stmts[i])
+        }
+        return if canMove(update, it) then update else null
+    }
+
+    internal fun names(e: Int, x: Int): Bool = body.exprs[e].kind == E_LOCAL and body.exprs[e].a == x
+
+    // The receiver of `e` when it calls `name`, a member of the prelude;
+    // -1 otherwise.
+    internal fun mapCall(e: Int, name: String): Int {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b < 0 or x.more.count > 0 or l.hir.funcs[x.a].name != name or l.cx.source(x.a).file != l.preludeFile {
+            return -1
+        }
+        return x.b
+    }
+
+    // The argument of the call `e` for the parameter `p`, or -1.
+    internal fun argOf(e: Int, p: Int): Int {
+        let x = body.exprs[e]
+        for (i, at) in x.places.indexed() {
+            if at == p {
+                return x.items[i]
+            }
+        }
+        return -1
+    }
+
+    // Whether `a` and `b` are one variable, one path of fields from it, or
+    // one literal.
+    internal fun onePath(a: Int, b: Int): Bool {
+        let x = body.exprs[a]
+        let y = body.exprs[b]
+        if x.kind != y.kind {
+            return false
+        }
+        if x.kind == E_LIT {
+            return x.lit.kind == y.lit.kind and (x.lit.kind == L_INT or x.lit.kind == L_STR) and x.lit.int == y.lit.int and x.lit.text == y.lit.text
+        }
+        if x.kind == E_LOCAL {
+            return x.a == y.a
+        }
+        return x.kind == E_FIELD and x.b == y.b and onePath(x.a, y.a)
+    }
+
+    // The variable that the path `e` starts at, when every object on the
+    // way is of a class no other fiber can reach; -1 otherwise.
+    internal fun pathRoot(e: Int): Int {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            return if body.locals[x.a].boxed or cells[x.a] then -1 else x.a
+        }
+        if x.kind != E_FIELD {
+            return -1
+        }
+        let t = ty(x.a)
+        if (l.isClass(t) and l.shareable(t)) or l.isWeak(t, x.b) {
+            return -1
+        }
+        return pathRoot(x.a)
+    }
+
+    // A number, a truth value, a character or a text: comparing and reading
+    // one runs no code of the program.
+    fun plainType(t: Type): Bool {
+        let k = t.kind
+        return k == TypeKind.Int or k == TypeKind.Float or k == TypeKind.Bool or k == TypeKind.Char or k == TypeKind.Str
+    }
+
+    // Whether the value can leave its entry while the steps run: they add
+    // to it, with arguments that neither fail nor read the map. `it` is the
+    // lambda's parameter, or -1.
+    fun canMove(u: Update, it: Int): Bool {
+        let value = localTys[u.local]
+        let root = pathRoot(u.map)
+        if root < 0 or u.steps.count == 0 or not plainType(ty(u.key)) or not addedTo(value) or not fresh(u.default) {
+            return false
+        }
+        for s in u.steps {
+            if s.kind == S_EXPR {
+                let x = body.exprs[s.a]
+                if x.kind != E_CALL or x.b < 0 or not names(x.b, u.local) or not adds(s.a, value) {
+                    return false
+                }
+                for a in x.items {
+                    if not sure(a, root, u.local, it) {
+                        return false
+                    }
+                }
+            } else if s.kind == S_COMPOUND {
+                if s.c != B_ADD or value.kind != TypeKind.Str or not names(s.a, u.local) or not sure(s.b, root, u.local, it) {
+                    return false
+                }
+            } else {
+                return false
+            }
+        }
+        return true
+    }
+
+    // Whether `e` makes a value and reads nothing: a literal, `[]` or
+    // `[:]` for any collection of the prelude.
+    fun fresh(e: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind == E_LIT {
+            return true
+        }
+        if x.kind == E_BLOCK {
+            return x.stmts.count == 1 and x.stmts[0].kind == S_LET and x.stmts[0].b >= 0 and x.a >= 0 and names(x.a, x.stmts[0].a) and fresh(x.stmts[0].b)
+        }
+        let made = x.kind == E_LIST_LIT or x.kind == E_NEW or (x.kind == E_CALL and x.b < 0 and l.cx.source(x.a).file == l.preludeFile)
+        if not made {
+            return false
+        }
+        for f in x.items {
+            if not fresh(f) {
+                return false
+            }
+        }
+        return true
+    }
+
+    // Whether `t` is a text or a collection of the prelude.
+    fun addedTo(t: Type): Bool {
+        if t.kind == TypeKind.Str or l.isList(t) {
+            return true
+        }
+        let adt = l.adtOf(t)
+        return adt >= 0 and (adt == l.cx.preludeAdt("Map") or adt == l.cx.preludeAdt("Set"))
+    }
+
+    // Whether the call `e` on a value of type `t` adds to it and runs no
+    // code of the program, not even for a value that a map had before.
+    internal fun adds(e: Int, t: Type): Bool {
+        if mapCall(e, "List.add") >= 0 or mapCall(e, "List.addAll") >= 0 {
+            return true
+        }
+        let args = l.tys.argsOf(t)
+        if l.adtOf(t) < 0 or args.count == 0 or not plainType(args[0]) {
+            return false
+        }
+        return mapCall(e, "Set.add") >= 0 or (mapCall(e, "Map.set") >= 0 and l.endsQuietly(args[1], 0))
+    }
+
+    // Whether evaluating `e` runs no code of the program, reads neither the
+    // map, which starts at `root`, nor the variables `x` and `it`, and
+    // fails at most in arithmetic, which is done first.
+    fun sure(e: Int, root: Int, x: Int, it: Int): Bool {
+        let n = body.exprs[e]
+        let plain = plainType(ty(e))
+        if n.kind == E_LIT {
+            return true
+        }
+        if n.kind == E_LOCAL {
+            return (n.a != root or plain) and n.a != x and n.a != it
+        }
+        if n.kind == E_FIELD {
+            let from = pathRoot(e)
+            return from >= 0 and (from != root or plain) and from != x and from != it
+        }
+        if n.kind == E_LIFT {
+            return sure(n.a, root, x, it)
+        }
+        if n.kind == E_UNARY {
+            return plain and sure(n.a, root, x, it)
+        }
+        if n.kind == E_BINARY {
+            return plain and plainType(ty(n.a)) and sure(n.a, root, x, it) and sure(n.b, root, x, it)
+        }
+        if n.kind == E_INTERP {
+            for p in n.items {
+                if p < 0 {
+                    continue
+                }
+                let k = body.exprs[p].kind
+                if (k != E_LOCAL and k != E_FIELD) or not plainType(ty(p)) or not sure(p, root, x, it) {
+                    return false
+                }
+            }
+            return true
+        }
+        return false
+    }
+
+    // The update `u`, by moving the value out of its entry and back.
+    internal fun moveUpdate(u: Update) {
+        let kt = ty(u.key)
+        let t = localTys[u.local]
+        let targs = l.tys.argsOf(ty(u.map))
+        let read = expr(u.key)
+        let held = if l.managed(kt) then pin(read, kt) else snapshot(read)
+        let key = arg(held, l.mty(kt) ?? fail("lowering: a key has a value"))
+        // Arithmetic may fail: before the value leaves the map.
+        let early = stageExprs.count
+        for s in u.steps {
+            let args = if s.kind == S_EXPR then body.exprs[s.a].items else [s.b]
+            for a in args {
+                let k = body.exprs[a].kind
+                if k != E_UNARY and k != E_BINARY and k != E_LIFT {
+                    continue
+                }
+                let at0 = ty(a)
+                let v = expr(a)
+                stageVals.add(if l.managed(at0) then pin(v, at0) else snapshot(v))
+                stageExprs.add(a)
+            }
+        }
+        let map = place(u.map) ?? fail("lowering: a map takes space")
+        let i = temp(MTy.I64)
+        push(Stmt.Call(i, Callee.Func(l.funcId(l.mapFind, targs)), [Operand.Addr(map), key]))
+        let local = locals[u.local]
+        let own = localPlace(local, func.locals[local])
+        let s = l.noSite()
+        let found = compute(MTy.I8, Rvalue.Bin(BinOp.Ge, Num.Int(64, true), Operand.Copy(i), intOp(0, MTy.I64), s))
+        let yes = newBlock()
+        let no = newBlock()
+        let join = newBlock()
+        termTo(Terminator.Branch(found, yes, no), yes)
+        push(Stmt.Call(own, Callee.Func(l.funcId(l.mapLift, targs)), [Operand.Addr(map), Operand.Copy(i)]))
+        termTo(Terminator.Goto(join), no)
+        branchInto(own, t, u.default)
+        termTo(Terminator.Goto(join), join)
+        addVar(local, t)
+        for step in u.steps {
+            stmt(step)
+        }
+        while stageExprs.count > early {
+            _ = stageExprs.removeLast()
+            _ = stageVals.removeLast()
+        }
+        let value = arg(at(own), own.ty)
+        push(Stmt.Call(null, Callee.Func(l.funcId(l.mapLower, targs)), [Operand.Addr(map), Operand.Copy(i), key, value]))
+    }
+}

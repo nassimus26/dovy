@@ -1,0 +1,15 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Only the standard library and the packages Dovy publishes have a name
+// under the root `dovy` (17.2), and `dovy.cache` is Dovy-Cache, not the
+// caching library.
+
+import dovy.orders
+import dovy.cache
+import dovy.caching
+
+fun main() {
+    let seen = cache.Cache<String, Int>(size = 4)
+    print(seen.get("a") ?? 0)
+}

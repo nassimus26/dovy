@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -131,7 +131,7 @@
 <p>This page is about data on the disk. For who may connect, and what each user may read or change, see <a href="user-rights.html">Users and their rights</a>.</p>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<div class="note"><p>Status: all three levels work (2026-12-10), tested in <code>db/core/src/crypt_test.dovy</code>, <code>db/documents</code> and <code>db/sql</code>. Indexes on encrypted data are blind (below).</p>
+<div class="note"><p>Status: all three levels work (2026-12-10), tested in <code>products/db/core/src/crypt_test.dovy</code>, <code>products/db/documents</code> and <code>products/db/sql</code>. Indexes on encrypted data are blind (below).</p>
 <details class="more"><summary>Read more</summary>
 <p>An encrypted geo index (<code>createGeoIndex(encrypted = true, precision = 10)</code>) seals each place's point and payload, keeps its id in keys only as a token, and names in keys only a coarse cell of <code>precision</code> bits per axis (10 bits is about 20 km of latitude): that cell is what the index tells of where a place is, and queries read every place of the coarse cells they touch before keeping the exact matches.</p>
 </details>

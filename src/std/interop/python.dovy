@@ -1,0 +1,7 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `interop.python` (chapter 17.2): the package `python` under the name of its
+// group, `interop`. Both names give the same declarations.
+
+pub import python.*

@@ -51,7 +51,7 @@ def git(*args, cwd=None, check=True):
 
 def package_dir(name):
     ab = (name + "__")[:2]
-    return f"packages/{ab}/{name}"
+    return f"src/packages/{ab}/{name}"
 
 
 def version_key(v):

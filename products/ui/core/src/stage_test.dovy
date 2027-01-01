@@ -1,0 +1,234 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Motion carried on while the program is busy (stage.dovy).
+
+@View
+fun Posts(n: Int) {
+    Column(modifier = Modifier.fill()) {
+        Text("Feed", style = Type.Title)
+        LazyColumn((0..<n).toList(), key = { it }, modifier = Modifier.fill()) { i ->
+            Row(gap = 8.dp) {
+                Avatar("P $i")
+                Text("post $i")
+            }
+        }
+    }
+}
+
+const FRAME: Int = 16000000
+
+// Flings the feed of `w`: ten events, 16 ms and 20 dp each.
+fun fling(w: Window) {
+    for i in 1..10 {
+        w.glide(100, 200, 20, 1.0 + 0.016 * f64(i))
+    }
+}
+
+fun held(w: Window): HeldFrame = w.hold(w.displayList()) ?? fail("nothing is held")
+
+test "nothing is held of a window where nothing moves by itself" {
+    let screen = render { Posts(1000) }
+    assert(screen.window.hold(screen.window.displayList()) == null)
+    // A wheel turned by hand is not a fling.
+    screen.window.send(InputEvent.Wheel(100, 200, 40))
+    assert(screen.window.hold(screen.window.displayList()) == null)
+}
+
+test "a glide carried on shows what the window shows scrolled as far" {
+    let screen = render { Posts(1000) }
+    let w = screen.window
+    fling(w)
+    let f = held(w)
+    let g = f.glide ?? fail("no glide")
+    assert((g.speed - 1250).abs() < 10)
+    for frames in [1, 4, 12, 30] {
+        var pictures: Map<Int, Image> = [:]
+        let ops = f.after(frames * FRAME, 1, &pictures)
+        let there = Image(Int(w.width), Int(w.height))
+        there.draw(ops)
+        // The same window, scrolled as far by its own code.
+        let twin = render { Posts(1000) }
+        fling(twin.window)
+        let far = f.shift(frames * FRAME, 1)
+        assert(far > 0)
+        twin.window.send(InputEvent.Wheel(100, 200, far))
+        assert there.rgba() == twin.window.rasterize(1).rgba()
+    }
+}
+
+test "a glide slows down and stops, and never leaves the content" {
+    let screen = render { Posts(1000) }
+    fling(screen.window)
+    let f = held(screen.window)
+    let half = f.travel(500000000)
+    let one = f.travel(1000000000)
+    let ten = f.travel(10000000000)
+    assert(half > 0 and one > half and ten >= one)
+    assert(one - half < half / 2)
+    assert(ten - one < 25)
+    // Near the end of a short feed, it stops there.
+    let short = render { Posts(20) }
+    fling(short.window)
+    let s = held(short.window)
+    let g = s.glide ?? fail("no glide")
+    assert(s.travel(10000000000) <= g.after)
+}
+
+test "rows not built yet are shown as grey bars" {
+    let screen = render { Posts(100000) }
+    let w = screen.window
+    for i in 1..10 {
+        w.glide(100, 200, 200, 1.0 + 0.016 * f64(i))
+    }
+    let f = held(w)
+    let g = f.glide ?? fail("no glide")
+    var pictures: Map<Int, Image> = [:]
+    let bars = { ops: List<Op> -> ops.filter { op -> match op {
+        Round(r, _, c) -> c == g.blank and r.w == g.clip.w * 0.6 - min(g.row / 4, 12)
+        else           -> false
+    } }.count }
+    assert(bars(f.after(FRAME, 1, &pictures)) == 0)
+    assert(bars(f.after(2000000000, 1, &pictures)) > 3)
+}
+
+test "the window goes on from where the content was shown, and the events that waited do not move it twice" {
+    let screen = render { Posts(1000) }
+    let w = screen.window
+    fling(w)
+    let list = screen.find(byRole(Role.List)).first() ?? fail("no list")
+    let e = w.gliding?.element ?? fail("no glide")
+    let _ = held(w)
+    let before = w.scrollSpan(e).0
+    let fast = w.gliding?.speed ?? 0
+    w.rejoined(90)
+    assert(w.scrollSpan(e).0 == before + 90)
+    let slower = w.gliding?.speed ?? 0
+    assert(slower > 0 and slower < fast * 0.8)
+    // Five events were queued: 100 dp, 90 of them shown already.
+    for i in 11..15 {
+        w.glide(100, 200, 20, 1.0 + 0.016 * f64(i), ended = i == 15)
+    }
+    assert(w.scrollSpan(e).0 == before + 100)
+    assert(w.gliding == null)
+    assert(list.visible)
+}
+
+@View
+fun Waiting() {
+    Column {
+        Spinner()
+    }
+}
+
+test "a spinner turns as it does in its window" {
+    let screen = render { Waiting() }
+    let w = screen.window
+    let f = held(w)
+    assert(f.glide == null and f.spinners.count == 1)
+    var pictures: Map<Int, Image> = [:]
+    let there = Image(Int(w.width), Int(w.height))
+    there.draw(f.after(320000000, 1, &pictures))
+    let still = w.rasterize(1).rgba()
+    w.advance(320ms)
+    assert(there.rgba() == w.rasterize(1).rgba())
+    assert(there.rgba() != still)
+}
+
+test "the drawing fiber takes its turn only when the program is late, and gives it back" {
+    let screen = render { Posts(1000) }
+    fling(screen.window)
+    let f = held(screen.window)
+    let stage = Stage()
+    assert(stage.takeTurn(0, 10) == null)
+    stage.hold(f, 0, 100, 1)
+    assert(stage.takeTurn(105, 10) == null)
+    let turn = stage.takeTurn(50000000, 10) ?? fail("no turn")
+    assert(turn.elapsed == 50000000)
+    stage.drew(turn, true)
+    assert(stage.frames == 1)
+    let far = stage.rejoin()
+    assert(far == f.shift(50000000, 1) and far > 0)
+    // Given back: no more turns, and nothing moved since.
+    assert(stage.takeTurn(90000000, 10) == null)
+    assert(stage.rejoin() == 0)
+    stage.close()
+    assert(not stage.awaitMotion())
+}
+
+@View
+fun Panel(open: State<Bool>, late: State<Bool>) {
+    let width = animate(if open.value then f32(200) else f32(20), Motion.Tween(400ms, Easing.EaseInOut))
+    let high = animate(if late.value then f32(90) else f32(10), Motion.Spring(300ms))
+    Column(modifier = Modifier.fill()) {
+        Row {
+            Box(modifier = Modifier.width(Dp(width)) + Modifier.height(30.dp) + Modifier.background(Color(20, 90, 200, 255))) {}
+            Text("beside")
+        }
+        Box(modifier = Modifier.width(50.dp) + Modifier.height(Dp(high)) + Modifier.background(Color(200, 90, 20, 255))) {}
+        Text("under")
+    }
+}
+
+// A window of `Panel`, `late` begun 48 ms after `open`, `at` ms along; what
+// was held of its last frame.
+fun panelAt(at: Int): (Window, HeldFrame?) {
+    var cells: (State<Bool>, State<Bool>)? = null
+    let screen = render {
+        let open = state(false)
+        let late = state(false)
+        cells = (open, late)
+        Panel(open, late)
+    }
+    let (open, late) = cells ?? fail("no states")
+    let w = screen.window
+    open.value = true
+    screen.idle()
+    var kept = w.hold(w.displayList())
+    var t = 0
+    while t < at {
+        if t == 48 {
+            late.value = true
+            screen.idle()
+        }
+        screen.advance(16ms)
+        t += 16
+        kept = w.hold(w.displayList())
+    }
+    return (w, kept)
+}
+
+test "what animated values move goes on as the window would have it, to where it was going" {
+    let (_, kept) = panelAt(160)
+    let f = kept ?? fail("nothing is held")
+    assert(f.tweens.count == 2)
+    for frames in [1, 5, 12, 40] {
+        var pictures: Map<Int, Image> = [:]
+        let there = Image(Int(f.width), Int(f.height))
+        there.draw(f.after(frames * FRAME, 1, &pictures))
+        let (twin, _) = panelAt(160 + frames * 16)
+        let real = twin.rasterize(1)
+        let off = there.differences(real)
+        assert off < 120, "$off pixels differ after $frames frames"
+    }
+}
+
+test "nothing is held once the animations have ended, nor when only one frame was shown" {
+    let (_, one) = panelAt(0)
+    assert(one == null)
+    let (_, ended) = panelAt(1600)
+    assert(ended == null)
+}
+
+test "a frame that fails while the program is busy is tried again, three times at most" {
+    let tries = BusyTries()
+    tries.drew("no memory")
+    tries.drew("no memory")
+    assert(not tries.over)
+    tries.drew(null)
+    tries.drew("no memory")
+    tries.drew("no memory")
+    assert(not tries.over)
+    tries.drew("no memory")
+    assert(tries.over)
+}

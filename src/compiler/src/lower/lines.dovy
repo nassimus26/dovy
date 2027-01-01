@@ -1,0 +1,171 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Classes in a line (chapter 5.6): the method table of a class with a
+// superclass or subclasses, the calls that go through it, and the
+// function that runs for an instance of exactly one class (`finish` of
+// src/compiler-rs/dovy_hir/src/inherit.rs; `method_table`, `instance_for` of
+// src/compiler-rs/dovy_mir/src/lower.rs).
+
+import check.LineEntry
+import hir.FuncKind
+import mir.{TableEntry}
+import types.{Bind, Type, TraitRef}
+
+extend Lower {
+    // `ty` or the superclass of it that `owner` declares, with its type
+    // arguments.
+    internal fun ancestor(ty0: Type, owner: Int): Type? {
+        var ty = ty0
+        while true {
+            let a = adtOf(ty)
+            if a < 0 {
+                return null
+            }
+            if a == owner {
+                return ty
+            }
+            let p = hir.adts[a].parent ?? return null
+            ty = tys.subst(p, adtSubst(ty))
+        }
+        return null
+    }
+
+    // The table of the class: per entry, its own function or the
+    // superclass's.
+    internal fun lineTable(id: Int): List<LineEntry> = ck.lines.table(id)
+
+    // The tables of every class in a line, and which calls need them: a
+    // call needs the table only when a subclass replaces what it calls.
+    fun buildLines() {
+        if linesBuilt {
+            return
+        }
+        linesBuilt = true
+        var id = 0
+        while id < hir.adts.count {
+            if ck.lines.inLine(id) {
+                let mine = lineTable(id)
+                if hir.adts[id].open {
+                    var i = 0
+                    for e in mine {
+                        if e.isTrait {
+                            lineTraits["$id:${e.id}"] = i
+                        }
+                        i += 1
+                    }
+                }
+                var at = id
+                while true {
+                    let p = ck.lines.parentOf(at)
+                    if p < 0 {
+                        break
+                    }
+                    var i = 0
+                    for g in lineTable(p) {
+                        // The default of a trait that reflects on `Self` is
+                        // another function for each class (chapter 13.5).
+                        let differs = i >= mine.count or mine[i].isTrait or mine[i].id != g.id
+                        if not g.isTrait and (
+                            differs or (
+                                ck.late[g.id] != null and hir.funcs[g.id].kind == FuncKind.Member
+                            )
+                        ) {
+                            lineDispatch["$p:${g.id}"] = i
+                            lineDispatched[g.id] = true
+                        }
+                        i += 1
+                    }
+                    at = p
+                }
+            }
+            id += 1
+        }
+    }
+
+    // The entry of the table through which `f` is called on an instance
+    // of the class `adt`, or -1 when no subclass replaces it.
+    internal fun dispatchSlot(adt: Int, f: Int): Int {
+        buildLines()
+        return lineDispatch["$adt:$f"] ?? -1
+    }
+
+    // Whether some call of `f` goes through a table.
+    internal fun isDispatched(f: Int): Bool {
+        buildLines()
+        return lineDispatched.containsKey(f)
+    }
+
+    // The entry of the table of the open class `adt` that holds its table
+    // for the trait `tr`, or -1.
+    internal fun traitEntry(adt: Int, tr: Int): Int {
+        buildLines()
+        return lineTraits["$adt:$tr"] ?? -1
+    }
+
+    // The function and type arguments that run the member `g` of the
+    // class type `ty`: declared by `ty`'s class or an ancestor, or the
+    // default of a trait it implements.
+    internal fun instanceFor(g: Int, ty: Type): Target? {
+        let def = hir.funcs[g]
+        if def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod {
+            let up = ancestor(ty, def.owner) ?? ty
+            return Target(g, tys.argsOf(up))
+        }
+        if def.kind == FuncKind.Member {
+            let adt = adtOf(ty)
+            var targs: List<Type> = []
+            for imp in hir.adts[adt].impls {
+                if imp.traitRef.id == def.owner {
+                    for a in imp.traitRef.args {
+                        targs.add(tys.subst(a, adtSubst(ty)))
+                    }
+                    break
+                }
+            }
+            targs.add(ty)
+            return resolve(g, targs)
+        }
+        return Target(g, [])
+    }
+
+    // The method table of a class in a line: per entry, the function that
+    // runs for an instance of exactly `ty`. Null, with `gap` set, when an
+    // entry cannot be made yet.
+    internal fun methodTable(ty: Type): List<TableEntry>? {
+        let adt = adtOf(ty)
+        var out: List<TableEntry> = []
+        if adt < 0 {
+            return out
+        }
+        buildLines()
+        for e in lineTable(adt) {
+            if e.isTrait {
+                var targs: List<Type> = []
+                var found = false
+                for imp in hir.adts[adt].impls {
+                    if imp.traitRef.id == e.id and not found {
+                        found = true
+                        for a in imp.traitRef.args {
+                            targs.add(tys.subst(a, adtSubst(ty)))
+                        }
+                    }
+                }
+                if not found {
+                    gap = "a method table with a trait the class does not implement"
+                    return null
+                }
+                let v = vtable(ty, tys.dynamic(TraitRef(e.id, targs))) ?? return null
+                out.add(TableEntry.VTable(v))
+            } else {
+                let r = instanceFor(e.id, ty)
+                if r == null {
+                    gap = "a method table with a member not found"
+                    return null
+                }
+                out.add(TableEntry.Func(funcId(r.func, r.targs)))
+            }
+        }
+        return out
+    }
+}

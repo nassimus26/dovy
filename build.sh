@@ -29,7 +29,7 @@ for arg in "$@"; do
             exit 0
             ;;
         --list)
-            echo "core       crates/ std/ (built by Cargo)"
+            echo "core       src/compiler-rs/ src/std/ (built by Cargo)"
             sed -n '/^\[workspace.groups\]/,/^\[/p' dovy.toml | grep '=' | grep -v '^default' |
                 sed 's/ *= */ /; s/[]["",]//g' | awk '{ printf "%-10s", $1; for (i = 2; i <= NF; i++) printf " %s", $i; print "" }'
             exit 0

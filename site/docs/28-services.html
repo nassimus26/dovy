@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title> · Dovy documentation</title>
-<meta name="description" content="import config import config.{Sources} import sql import sql.{Crud, Database, Migration}">
+<meta name="description" content="import dovy.config import dovy.config.{Sources} import dovy.sql import dovy.sql.{Crud, Database, Migration}">
 <link rel="canonical" href="https://dovy.cc/docs/28-services.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/docs/28-services.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content=" · Dovy documentation">
-<meta property="og:description" content="import config import config.{Sources} import sql import sql.{Crud, Database, Migration}">
+<meta property="og:description" content="import dovy.config import dovy.config.{Sources} import dovy.sql import dovy.sql.{Crud, Database, Migration}">
 <meta property="og:url" content="https://dovy.cc/docs/28-services.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "",
-  "description": "import config import config.{Sources} import sql import sql.{Crud, Database, Migration}",
+  "description": "import dovy.config import dovy.config.{Sources} import dovy.sql import dovy.sql.{Crud, Database, Migration}",
   "url": "https://dovy.cc/docs/28-services.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -128,7 +128,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Documentation</a></p>
 <h1></h1>
-<p class="hero-lead">import config import config.{Sources} import sql import sql.{Crud, Database, Migration}</p>
+<p class="hero-lead">import dovy.config import dovy.config.{Sources} import dovy.sql import dovy.sql.{Crud, Database, Migration}</p>
 </header>
 <p>// Configuration: what Spring's @ConfigurationProperties does. @Prefix("SHOP") value ShopConfig(pub databaseUrl: String = "memory", @Range(1..100) pub pageSize: Int = 20)</p>
 <p>// An entity and its repository: what JPA, Hibernate and Spring Data do. @Table("customers") value Customer(@Id(generated = true) pub id: Int, pub name: String, pub email: String, pub vip: Bool = false)</p>
@@ -165,8 +165,8 @@
 | Spring MVC `@RestController`, `@GetMapping`, Feign clients | `@Controller`, `@Get`, `@Post`, `@Body`, `@Query`; `@HttpClient` traits | [Controllers](10-web-services.md#controllers) |
 | Resilience4j retry, circuit breaker, rate limiter | `@Retry`, `Breaker`, `RateLimiter`, `Bulkhead`, timeouts | [Resilience](11-application-services.md#resilience) |
 | `@Scheduled`, application events, `@Cacheable` | A `Scheduler` with cron expressions, `@On` events (after commit or before), `Cache`, `cache.memoize` and `@Cached` | [Scheduling](11-application-services.md#scheduling), [Events](11-application-services.md#events), [Caches](11-application-services.md#caches) |
-| Airflow | Dovy-Flow's flows: steps that wait for each other, retries, past dates, a history and web pages, in your own database | [Flows](../packages/flow/docs/flows.md) |
-| Quartz with a job store, JobRunr | Dovy-Flow (`dovyflow`) on Dovy-DB: `@Job`, added in the caller's transaction, with leases, retries and schedules | [Background jobs](../packages/flow/docs/jobs.md) |
+| Airflow | Dovy-Flow's flows: steps that wait for each other, retries, past dates, a history and web pages, in your own database | [Flows](../products/flow/flow/docs/flows.md) |
+| Quartz with a job store, JobRunr | Dovy-Flow (`dovyflow`) on Dovy-DB: `@Job`, added in the caller's transaction, with leases, retries and schedules | [Background jobs](../products/flow/flow/docs/jobs.md) |
 | Spring Batch's chunks, restart and skip | The `batch` package: `Job(...).chunks(...)`, a transaction per chunk, restart from the last one | [Batch jobs](11-application-services.md#batch-jobs) |
 | A transactional outbox, Debezium's outbox router | The `outbox` package: `outbox.add` in the transaction, a `Relay` that sends | [The outbox](11-application-services.md#the-outbox-messages-sent-with-a-change) |
 | Spring Data Redis for sessions and locks kept beside a database | The `kv` package: typed keys and values with expiry, in your SQL database | [Keys and values](11-application-services.md#keys-and-values-in-your-database) |
@@ -176,7 +176,7 @@
 | Spring HATEOAS | The `hypermedia` package | [Links in responses](10-web-services.md#links-in-responses) |
 | Spring AI's MCP server, `@McpTool` | The `mcp` package: `@Tool` on a method of a service | [Tools for AI agents](10-web-services.md#tools-for-ai-agents) |
 | Spring Modulith, ArchUnit | `[modules]` in `dovy.toml`, checked by the compiler, and events between modules | [Modules](03-building-by-module.md#modules-that-keep-their-distance) |
-| Spring Session, a cache table | Tables whose rows expire in Dovy-DB, or Dovy-Cache | [Rows that expire](../db/docs/queues-expiry-counters.md#rows-that-expire) |
+| Spring Session, a cache table | Tables whose rows expire in Dovy-DB, or Dovy-Cache | [Rows that expire](../products/db/docs/queues-expiry-counters.md#rows-that-expire) |
 | Micrometer, SLF4J, OpenTelemetry | Metrics in Prometheus' format, structured logs, traces | [Logs, metrics and traces](11-application-services.md#logs-metrics-and-traces) |
 | Spring Boot tests, Testcontainers, mocks | `test` blocks with an in-memory database, a virtual clock, fake HTTP and disks | [Testing](14-testing.md#services-databases-and-clusters) |
 

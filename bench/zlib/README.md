@@ -1,6 +1,6 @@
 # zlib in Dovy beside the others
 
-`std/compress` writes and reads DEFLATE, zlib and gzip in Dovy, with no `unsafe`. This folder times it beside the libraries in C and Rust. Results: [30 December 2026](../results/2026-12-30-zlib-linux-x64.md).
+`src/std/compress` writes and reads DEFLATE, zlib and gzip in Dovy, with no `unsafe`. This folder times it beside the libraries in C and Rust. Results: [30 December 2026](../results/2026-12-30-zlib-linux-x64.md).
 
 ## What is compared
 

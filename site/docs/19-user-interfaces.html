@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -153,11 +153,11 @@ version = "0.1.0"
 edition = "2027"
 
 [dependencies]
-ui = { path = "../dovy/ui/core" }</code></pre></div>
+ui = { path = "../dovy/products/ui/core" }</code></pre></div>
 <h2 id="components-and-state">Components and state</h2>
 <p>A component is a function marked <code>@View</code>. It describes what to show; Dovy-UI calls it again when the state it read changes.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>mail/src/main.dovy</em></div><pre><code class="dovy">import ui.*
-import fs
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>mail/src/main.dovy</em></div><pre><code class="dovy">import dovy.ui.*
+import dovy.fs
 
 @View
 fun Counter(start: Int = 0) {
@@ -184,7 +184,7 @@ fun main(): Result&lt;Unit&gt; {
     print("wrote phone.png, tablet.png, desktop.png and dark.png")
     return Ok(())
 }</code></pre></div>
-<p><code>main</code> draws the application at three widths and in the dark theme, into images, without a window: the same pixels on every system. In a window, <code>uishell.run("Mail", width = 1000, height = 420) { ... }</code> from the shell of the system (<code>ui/shell-linux</code> or <code>ui/shell-windows</code>) shows it instead.</p>
+<p><code>main</code> draws the application at three widths and in the dark theme, into images, without a window: the same pixels on every system. In a window, <code>uishell.run("Mail", width = 1000, height = 420) { ... }</code> from the shell of the system (<code>products/ui/shell-linux</code> or <code>products/ui/shell-windows</code>) shows it instead.</p>
 <div class="table"><table>
 <tr><th>Tool</th><th>Does</th></tr>
 <tr><td><code>state(v)</code></td><td>A value kept at this place in the tree across runs, read and written through <code>.value</code>; <code>.peek()</code> reads it without depending on it</td></tr>
@@ -198,8 +198,8 @@ fun main(): Result&lt;Unit&gt; {
 <tr><td><code>provide(value) { }</code>, <code>ambient&lt;T&gt;()</code></td><td>A value for everything inside, such as the theme, read where it is needed</td></tr>
 </table></div>
 <p>A form with validation, derived state and an error shown as an alert:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>mail/src/signup.dovy</em></div><pre><code class="dovy">import ui.*
-import validation
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>mail/src/signup.dovy</em></div><pre><code class="dovy">import dovy.ui.*
+import dovy.validation
 
 internal value Taken(email: String) : Error {
     get message = "$email already has an account"
@@ -240,7 +240,7 @@ internal fun SignUpForm(accounts: Accounts, onDone: () -&gt; Unit) {
 <h2 id="layout-on-every-device">Layout on every device</h2>
 <p><code>Row</code>, <code>Column</code>, <code>Stack</code>, <code>Grid</code> (named areas, fractions, <code>auto</code> tracks), <code>Flow</code> (wrapping), <code>Scroll</code> and <code>Split</code> lay components out, much as flexbox and CSS grid do. Lengths are in <code>dp</code>, independent of the screen's density.</p>
 <p><code>Adaptive</code> chooses a layout by the width class of the space a component is given: <code>Compact</code> (under 600 dp), <code>Medium</code> (600 to 840) or <code>Expanded</code> (840 and over). Because it reads its own space, not the screen, the same component works on a phone, in a side panel or in a split view:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>mail/src/mail.dovy</em></div><pre><code class="dovy">import ui.*
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>mail/src/mail.dovy</em></div><pre><code class="dovy">import dovy.ui.*
 
 internal value Message(id: Int, from: String, subject: String) {}
 
@@ -303,7 +303,7 @@ internal fun Mail(messages: State&lt;List&lt;Message&gt;&gt;) {
 </details>
 <h2 id="loading-data">Loading data</h2>
 <p>Components run on the window's fiber. Work that loads or saves data runs in a <code>task</code>, and writes state when it is done; until then the component shows that it is waiting:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>mail/src/loading.dovy</em></div><pre><code class="dovy">import ui.*
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>mail/src/loading.dovy</em></div><pre><code class="dovy">import dovy.ui.*
 
 @View
 internal fun LoadingMail(load: () -&gt; List&lt;Message&gt;) {
@@ -326,7 +326,7 @@ internal fun LoadingMail(load: () -&gt; List&lt;Message&gt;) {
 <p><code>animate(target, motion)</code> moves a value towards its target with a tween or a spring on the window's clock, and jumps to the end when the system asks for reduced motion.</p>
 </details>
 <h2 id="testing">Testing</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>mail/src/mail_test.dovy</em></div><pre><code class="dovy">import ui.*
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>mail/src/mail_test.dovy</em></div><pre><code class="dovy">import dovy.ui.*
 
 test "the counter cannot go below zero" {
     let screen = render { Counter(start = 1) }
@@ -387,14 +387,14 @@ wrote phone.png, tablet.png, desktop.png and dark.png</div></div>
 <p>Golden images (<code>toMatchGolden</code>) are compared per pixel, identically on every platform, and <code>dovy test --update-goldens</code> writes them.</p>
 </details></li>
 <li><strong>The accessibility audit</strong>, <code>expect(screen).toPassAudit()</code>, checks labels, target sizes, contrast and a Tab order that follows the reading order.</li>
-<li><strong>Shell tests</strong> run the same actions against a real window through the system's input (<code>ui/shell-linux</code>, <code>ui/shell-windows</code>).</li>
+<li><strong>Shell tests</strong> run the same actions against a real window through the system's input (<code>products/ui/shell-linux</code>, <code>products/ui/shell-windows</code>).</li>
 </ul>
 <h2 id="building-for-each-device">Building for each device</h2>
 <div class="table"><table>
 <tr><th>Device</th><th>Shell</th><th>Drawing</th><th>Accessibility</th><th>Status</th></tr>
-<tr><td>Linux</td><td><code>ui/shell-linux</code></td><td>Vulkan, or the processor, on X11 and Wayland</td><td>AT-SPI</td><td>Runs</td></tr>
-<tr><td>Windows</td><td><code>ui/shell-windows</code></td><td>Direct3D 12, or the processor</td><td>UI Automation</td><td>Tested under Wine</td></tr>
-<tr><td>macOS</td><td><code>ui/shell-macos</code></td><td>Metal, or the processor</td><td>NSAccessibility</td><td>Runs</td></tr>
+<tr><td>Linux</td><td><code>products/ui/shell-linux</code></td><td>Vulkan, or the processor, on X11 and Wayland</td><td>AT-SPI</td><td>Runs</td></tr>
+<tr><td>Windows</td><td><code>products/ui/shell-windows</code></td><td>Direct3D 12, or the processor</td><td>UI Automation</td><td>Tested under Wine</td></tr>
+<tr><td>macOS</td><td><code>products/ui/shell-macos</code></td><td>Metal, or the processor</td><td>NSAccessibility</td><td>Runs</td></tr>
 <tr><td>The web</td><td><code>--target wasm32-web</code>, with <code>--prerender</code> for a page that shows its first frame before the program loads</td><td>WebGPU, or WebGL 2, in a canvas</td><td>ARIA through a semantic DOM layer</td><td>Tested in Chrome and Firefox; tried in Safari on iOS (the Simulator, drawing on the processor)</td></tr>
 <tr><td>iOS, Android</td><td>Metal, Vulkan</td><td>the platform's</td><td>Run in the iOS Simulator and the Android emulator, not yet on a phone</td></tr>
 </table></div>

@@ -1,0 +1,142 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A value that holds lists, given as it is to a function that only reads
+// it, is lent: its lists are still its alone after the call, and changes
+// to them test nothing. Where a function keeps the value, or the call
+// changes it on the way, each holder still has its own lists.
+
+value Table(rows: List<Int> = [], names: List<List<Int>> = []) {
+    pub mut fun put(v: Int) {
+        rows.add(v)
+        if names.count < 3 {
+            names.add([v])
+        } else {
+            names[v % 3].add(v)
+        }
+    }
+
+    pub fun total(): Int {
+        var n = 0
+        for x in rows {
+            n += x
+        }
+        for row in names {
+            n += row.count
+        }
+        n
+    }
+}
+
+// Only reads: the table is lent.
+fun sum(t: Table, from: Int): Int {
+    if from >= t.rows.count {
+        return 0
+    }
+    return t.rows[from] + sum(t, from + 1)
+}
+
+fun longest(t: Table): Int {
+    var most = 0
+    for row in t.names {
+        if row.count > most {
+            most = row.count
+        }
+    }
+    most
+}
+
+// Keeps what it is given.
+class Keeper {
+    pub var kept: List<Kept> = []
+
+    pub fun keep(k: Kept) {
+        kept.add(k)
+    }
+}
+
+value Kept(items: List<Int> = []) {
+    pub mut fun put(v: Int) {
+        items.add(v)
+    }
+}
+
+fun first(k: Kept): Int = if k.items.isEmpty then -1 else k.items[0]
+
+// Copied whole.
+value Twin(items: List<Int> = []) {
+    pub mut fun put(v: Int) {
+        items.add(v)
+    }
+}
+
+fun count(t: Twin): Int = t.items.count
+
+// Gives back the list of what it is given.
+value Given(items: List<Int> = []) {
+    pub mut fun put(v: Int) {
+        items.add(v)
+    }
+}
+
+fun itemsOf(g: Given): List<Int> = g.items
+
+// Changed by another argument of the call that reads it.
+value Busy(items: List<Int> = []) {
+    pub mut fun put(v: Int): Int {
+        items.add(v)
+        return items.count
+    }
+}
+
+fun both(b: Busy, n: Int): Int = b.items.count * 100 + n
+
+fun main() {
+    var t = Table()
+    for i in 0..<10 {
+        t.put(i)
+        // Lent between two changes.
+        if sum(t, 0) != i * (i + 1) / 2 {
+            print("wrong sum at $i")
+        }
+    }
+    print("${sum(t, 0)} ${longest(t)} ${t.total()}")
+    t.put(100)
+    print("${t.total()} ${sum(t, 0)}")
+
+    // A copy keeps its lists, lent or not.
+    var twin = Twin()
+    twin.put(1)
+    let before = twin
+    twin.put(2)
+    print("${count(before)} ${count(twin)} ${before.items} ${twin.items}")
+
+    let keeper = Keeper()
+    var k = Kept()
+    k.put(1)
+    keeper.keep(k)
+    k.put(2)
+    keeper.keep(k)
+    k.put(3)
+    print("${first(k)} ${k.items} ${keeper.kept[0].items} ${keeper.kept[1].items}")
+
+    var g = Given()
+    g.put(5)
+    let held = itemsOf(g)
+    g.put(6)
+    print("$held ${g.items}")
+
+    var b = Busy()
+    print(both(b, b.put(7)))
+    print(both(b, b.put(8)))
+    print(b.items)
+
+    // Many rounds: nothing is lost and nothing leaks.
+    var big = Table()
+    var check = 0
+    for round in 0..<2000 {
+        big.put(round)
+        check = (check * 31 + sum(big, round) + longest(big)) % 1000003
+    }
+    print("$check ${big.total()}")
+}

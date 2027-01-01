@@ -62,7 +62,7 @@ The usual rules need no import. Those that depend on a country, such as `@Phone`
 Name the formats in `@Derive`, and the type can be written and read in each of them:
 
 ```kotlin dovy
-import json
+import dovy.format.json
 
 @Derive(Json)
 @Naming(Snake)

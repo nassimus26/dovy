@@ -1,0 +1,262 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import fs
+import os
+import syntax.{parse, Tree}
+
+// A small graph: `len:X` is the length of input X, `sum` adds `len:a`
+// and `len:b`, `parity` is whether `sum` is even.
+class Lengths {
+    let engine: Engine = Engine()
+
+    fun define() {
+        engine.define("len") { key -> "${engine.get(key.__slice(4, key.byteCount)).byteCount}" }
+        engine.define("sum") { key ->
+            let a = engine.get("len:a").toInt(10) ?? 0
+            let b = engine.get("len:b").toInt(10) ?? 0
+            "${a + b}"
+        }
+        engine.define("parity") { key -> if (
+            engine.get("sum").toInt(10) ?? 0
+        ) % 2 == 0 then "even" else "odd" }
+    }
+}
+
+test "a query is computed once, then reused until what it read changes" {
+    let l = Lengths()
+    l.define()
+    let e = l.engine
+    e.set("a", "xx")
+    e.set("b", "yyy")
+    assert e.get("parity") == "odd"
+    // Each is listed once it is computed, so what it reads comes first.
+    assert e.stats.recent == ["len:a", "len:b", "sum", "parity"]
+    e.stats.clear()
+    assert e.get("parity") == "odd"
+    assert e.stats.recent == []
+    // The same text again starts no revision.
+    assert not e.set("a", "xx")
+    assert e.get("parity") == "odd"
+    assert e.stats.recent == []
+    assert e.depsOf("sum") == ["len:a", "len:b"]
+}
+
+test "a result computed again to the same value stops there" {
+    let l = Lengths()
+    l.define()
+    let e = l.engine
+    e.set("a", "xx")
+    e.set("b", "yyy")
+    assert e.get("parity") == "odd"
+    e.stats.clear()
+    // Same length: `len:a` is computed again, and nothing after it.
+    assert e.set("a", "zz")
+    assert e.get("parity") == "odd"
+    assert e.stats.recent == ["len:a"]
+    assert e.stats.cutOff == 1
+    e.stats.clear()
+    // Another length with the same parity: `sum` changes, `parity` is
+    // computed again to the same value.
+    e.set("a", "zzzz")
+    assert e.get("parity") == "odd"
+    assert e.stats.recent == ["len:a", "sum", "parity"]
+    e.stats.clear()
+    e.set("b", "")
+    assert e.get("parity") == "even"
+    assert e.get("sum") == "4"
+}
+
+test "a removed input changes what read it" {
+    let l = Lengths()
+    l.define()
+    let e = l.engine
+    e.set("a", "xx")
+    e.set("b", "y")
+    assert e.get("sum") == "3"
+    e.remove("b")
+    assert not e.has("b")
+    e.stats.clear()
+    e.get("sum")
+    assert e.stats.recent.contains("sum")
+}
+
+const ON_WINDOWS: Bool = Target.os() == "windows"
+
+// The prelude every program sees, put together from its three files.
+fun prelude(): Tree {
+    var text = ""
+    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy", "doubles.dovy", "reflection.dovy"] {
+        let part = fs.readText("../compiler-rs/dovy_hir/src/$name").ok() ?? fail("no $name")
+        text = if text == "" then part else "$text\n$part"
+    }
+    return parse(text)
+}
+
+fun scratch(): String = scratchNamed("session")
+
+fun scratchNamed(name: String): String {
+    // macOS's `TMPDIR` ends with `/`: without it, the paths are the ones
+    // the project's walk gives.
+    let tmp = os.env("TMPDIR") ?? "/tmp"
+    let base = if tmp.endsWith("/") { tmp.dropLast(1) } else { tmp }
+    let dir = "$base/dovyc-$name-${os.env("USER") ?? "test"}"
+    _ = fs.createDir("$dir/src/shop", parents = true)
+    fs.writeText(
+        "$dir/dovy.toml",
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+    ).orFail("write")
+    fs.writeText(
+        "$dir/src/main.dovy",
+        "import shop.total\nfun main() {\n    print(total([1, 2]))\n}\n",
+    ).orFail("write")
+    fs.writeText(
+        "$dir/src/shop/cart.dovy",
+        "pub fun total(xs: List<Int>): Int {\n    return xs.count\n}\n",
+    ).orFail("write")
+    return dir
+}
+
+test "a session collects again only when items change" {
+    // The scratch project's paths are written the Unix way.
+    if ON_WINDOWS {
+        return Ok(Unit)
+    }
+    let dir = scratch()
+    let s = Session("../std", prelude())
+    s.load(dir).orFail("the project loads")
+    let first = s.signatures()
+    assert first.contains("total")
+    let cart = "$dir/src/shop/cart.dovy"
+    s.engine.stats.clear()
+    // A body edit: parsed again, items the same, nothing collected.
+    s.edit(
+        cart,
+        "pub fun total(xs: List<Int>): Int {\n    // counted\n    return xs.count + 0\n}\n",
+    ).orFail("edit")
+    assert s.signatures() == first
+    assert not s.engine.stats.recent.contains("signatures")
+    assert s.engine.stats.recent.contains("parse:$cart")
+    s.engine.stats.clear()
+    // A header edit: collected again, as a fresh session collects it.
+    let header = "pub fun total(xs: List<Int>, extra: Int = 0): Int {\n    return xs.count\n}\n"
+    s.edit(cart, header).orFail("edit")
+    let second = s.signatures()
+    assert s.engine.stats.recent.contains("signatures")
+    assert second != first
+    fs.writeText(cart, header).orFail("write")
+    let fresh = Session("../std", prelude())
+    fresh.load(dir).orFail("the project loads")
+    assert fresh.signatures() == second
+    s.engine.stats.clear()
+    assert s.tree(cart) != null
+    assert s.engine.stats.recent == []
+}
+
+test "a session checks again only the bodies an edit reached" {
+    if ON_WINDOWS {
+        return Ok(Unit)
+    }
+    let dir = scratchNamed("bodies")
+    let s = Session("../std", prelude())
+    s.load(dir).orFail("the project loads")
+    let first = s.bodies()
+    assert first.contains("total")
+    assert s.body("main").startsWith("fun main: Unit\n")
+    assert s.body("total").startsWith("fun total: Int\n")
+    assert s.body("nothing") == ""
+    let cart = "$dir/src/shop/cart.dovy"
+    let main = "$dir/src/main.dovy"
+    assert s.diagnostics(cart) == ""
+    // A body edit: only that body is checked again, `main`'s checked
+    // body is the same, and what reads it stops there.
+    s.engine.stats.clear()
+    s.edit(cart, "pub fun total(xs: List<Int>): Int {\n    return xs.count + 1\n}\n").orFail("edit")
+    let second = s.bodies()
+    assert second != first
+    assert s.checkStats().reused > 0
+    assert s.engine.stats.recent.contains("bodies")
+    let before = s.body("main")
+    s.engine.stats.clear()
+    assert s.body("main") == before
+    assert s.engine.stats.recent == []
+    // An error in the body: the file's diagnostics show it, the other
+    // file's do not.
+    let broken = "pub fun total(xs: List<Int>): Int {\n    return xs.count + \"one\"\n}\n"
+    s.edit(cart, broken).orFail("edit")
+    let errors = s.diagnostics(cart)
+    assert errors.startsWith("error 1 ")
+    assert s.diagnostics(main) == ""
+    // The same as a fresh session's check of the same text.
+    fs.writeText(cart, broken).orFail("write")
+    let fresh = Session("../std", prelude())
+    fresh.load(dir).orFail("the project loads")
+    assert fresh.bodies() == s.bodies()
+    assert fresh.warnings() == s.warnings()
+}
+
+test "a session writes code again only for the functions an edit changed" {
+    if ON_WINDOWS {
+        return Ok(Unit)
+    }
+    let dir = scratchNamed("code")
+    let s = Session("../std", prelude())
+    s.loadBuild(dir).orFail("the project loads")
+    assert s.problems() == 0
+    assert s.symbols() == ["_DV4demo4main", "_DV4demo4shop5total"]
+    let main = "_DV4demo4main"
+    let total = "_DV4demo4shop5total"
+    assert s.mir(total).contains("fn ")
+    let mainCode = s.code(main)
+    let totalCode = s.code(total)
+    assert mainCode.contains("define hidden ptr @\"$main\"(")
+    assert totalCode.contains("define hidden { ptr, i64 } @\"$total\"(")
+    // The code of one function declares the others and holds no other's body.
+    assert mainCode.contains("declare { ptr, i64 } @\"$total\"(")
+    assert not mainCode.contains(" @\"$total\"(ptr %p1) #0 !dbg")
+    assert not totalCode.contains("define hidden ptr @\"$main\"(")
+    assert s.code("_DV4demo7nothing") == ""
+    let cart = "$dir/src/shop/cart.dovy"
+    // A body edit: the unit is lowered again, the edited function's MIR
+    // changed and its code is written again; `main`'s MIR is the same,
+    // so its code is not.
+    s.engine.stats.clear()
+    let edited = "pub fun total(xs: List<Int>): Int {\n    return xs.count + 1\n}\n"
+    s.edit(cart, edited).orFail("edit")
+    assert s.code(main) == mainCode
+    let second = s.code(total)
+    assert second != totalCode
+    assert s.engine.stats.recent.contains("program")
+    assert s.engine.stats.recent.contains("mir:$main")
+    assert s.engine.stats.recent.contains("code:$total")
+    assert not s.engine.stats.recent.contains("code:$main")
+    assert not s.engine.stats.recent.contains("skeleton") or s.engine.stats.cutOff > 0
+    // Asked again, nothing is computed.
+    s.engine.stats.clear()
+    assert s.code(total) == second
+    assert s.engine.stats.recent == []
+    // The same code as a fresh session writes for the same text.
+    fs.writeText(cart, edited).orFail("write")
+    let fresh = Session("../std", prelude())
+    fresh.loadBuild(dir).orFail("the project loads")
+    assert fresh.code(total) == second
+    assert fresh.code(main) == mainCode
+    assert fresh.mir(main) == s.mir(main)
+    // Another target: every function's code is written again.
+    s.engine.stats.clear()
+    s.target(
+        if os.target().startsWith(
+            "aarch64",
+        ) then "x86_64-unknown-linux-gnu" else "aarch64-unknown-linux-gnu",
+    )
+    assert s.code(main) != ""
+    assert s.engine.stats.recent == ["code:$main"]
+    // An error: nothing is lowered, and no code is given.
+    s.edit(
+        cart,
+        "pub fun total(xs: List<Int>): Int {\n    return xs.count + \"one\"\n}\n",
+    ).orFail("edit")
+    assert s.program() == null
+    assert s.problems() == 1
+    assert s.code(main) == ""
+}

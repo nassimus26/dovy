@@ -4,7 +4,7 @@
 // Layers that keep what their backward pass reads in `bf16` (27.7, *Mixed
 // precision*): the numbers kept are the nearest of `bf16`, the gradients are
 // those of `f32` to `bf16`'s precision, a model trains the same, and it takes
-// less memory. On the CPU device here; crates/dovy_cli/tests/gpu.rs runs the
+// less memory. On the CPU device here; src/compiler-rs/dovy_cli/tests/gpu.rs runs the
 // same program on every other, named by `DOVY_TEST_DEVICE`.
 
 import gpu.{Backend, Device}

@@ -9,10 +9,10 @@ on:
   push:
     paths:
       - editors/**
-      - crates/dovy_cli/src/lsp/**
-      - crates/dovy_cli/src/main.rs
-      - crates/dovy_cli/src/dap.rs
-      - crates/dovy_cli/src/test.rs
+      - src/compiler-rs/dovy_cli/src/lsp/**
+      - src/compiler-rs/dovy_cli/src/main.rs
+      - src/compiler-rs/dovy_cli/src/dap.rs
+      - src/compiler-rs/dovy_cli/src/test.rs
       - spec/01-lexical.md
       - spec/22-grammar.md
       - .github/workflows/editors.yml

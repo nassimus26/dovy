@@ -1,0 +1,599 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Controller` classes (chapter 24.5): each method marked `@Get`,
+// `@Post`... gets a function that reads its parameters from a request and
+// writes its result as a response, and the class gets `router()` and its
+// OpenAPI document, `openApi()`. It follows `controllers` of
+// src/compiler-rs/dovy_hir/src/web.rs of the compiler written in Rust, and writes
+// the same text.
+
+import syntax.{Kind, Tree, parse}
+import types.{Type, UNIT}
+
+internal const ROUTE_VERBS: List<String> = ["Get", "Post", "Put", "Patch", "Delete"]
+const ROUTE_METHODS: List<String> = ["GET", "POST", "PUT", "PATCH", "DELETE"]
+
+// What starts the names of the fields holding a controller's checks.
+pub const CHECKS: String = "__checks_"
+
+// The types of the bodies a controller's routes have checked, or why it
+// cannot.
+value BodyChecks(of: List<Type>, error: String = "")
+
+// What a controller's generation gives: its text, or why it has none.
+// `reported`: the route has an error of its own, which is recorded.
+internal value Routed(text: String, error: String, reported: Bool = false)
+
+// The parameters of a route whose types have a condition: the item of the
+// type that holds them, whose constructor tests them.
+internal value Given(item: String, params: List<Int>) {
+    // Reads them from `args`, or answers what they break, with what the
+    // constraints of the signature say, `signed`.
+    internal fun line(web: String, args: List<String>, signed: String): String {
+        let read = params.map { i -> args[i] }.join(", ")
+        let all = if signed == "" then "" else "            all.addAll($signed)\n"
+        return "    let __given = match $item.checked($read) {\n        Ok(v) -> v\n        Err(e) -> {\n            var all = e.violations\n$all            return $web.invalid(all, request)\n        }\n    }"
+    }
+}
+
+fun stripQuotes(t: String): String {
+    var s = t
+    while s.startsWith("\"") {
+        s = s.drop(1)
+    }
+    while s.endsWith("\"") {
+        s = s.take(s.byteCount - 1)
+    }
+    return s
+}
+
+fun routeText(web: String, name: String, lines: List<String>): String =
+    "pub fun __route_$name(request: $web.Request): $web.Response {\n${lines.join("\n")}\n}\n"
+
+extend Collector {
+    // The string argument of the prelude's annotation `name` on a
+    // declaration, as written, without its quotes.
+    fun stringArg(on: Int, id: Int, index: Int, name: String): String? {
+        let u = builtinOn(on, id, index, name) ?? return null
+        if u.args.count == 0 {
+            return null
+        }
+        let at = argExprs[u.args[0]] ?? return null
+        return stripQuotes(at.tree.textOf(at.node).trim())
+    }
+
+    // The text of a parameter's default value, or null.
+    internal fun defaultWritten(f: Int): String? {
+        if f < 0 {
+            return null
+        }
+        let at = argExprs[f] ?? return null
+        return at.tree.textOf(at.node).trim()
+    }
+
+    internal fun shownType(ty: Type): String = program.types.show(ty, program.names())
+
+    // The verb of the route `f` is, by its place in `ROUTE_VERBS`, or -1.
+    internal fun routeVerb(f: Int): Int {
+        var v = 0
+        while v < ROUTE_VERBS.count {
+            if hasBuiltin(ON_FUNC, f, 0, ROUTE_VERBS[v]) {
+                return v
+            }
+            v += 1
+        }
+        return -1
+    }
+
+    // Whether the annotation `node` is one that makes a route.
+    internal fun isRouteVerb(tree: Tree, node: Int): Bool {
+        let path = tree.child(node, Kind.PATH)
+        return path >= 0 and ROUTE_VERBS.contains(tree.textOf(path))
+    }
+
+    internal fun controllers() {
+        self.misplacedAllow()
+        var a = 0
+        while a < program.adts.count {
+            let id = a
+            a += 1
+            if not hasBuiltin(ON_ADT, id, 0, "Controller") {
+                continue
+            }
+            let spot = adtSpot(id) ?? continue
+            let at = spot.tree.child(spot.node, Kind.NAME)
+            let error = controller(id, spot.file)
+            if error != "" {
+                problem(spot.file, spot.tree, if at >= 0 then at else spot.node, "the controller `${program.adts[id].name}`: $error")
+            }
+        }
+    }
+
+    // The members of one controller, or why it has none.
+    fun controller(id: Int, file: Int): String {
+        let web = packageBind(file, "web")
+        if web == "" {
+            return "import `web`, whose functions its generated code calls"
+        }
+        let def = program.adts[id]
+        if not def.shared {
+            return "a controller is a `shared class`, since every request's fiber uses it"
+        }
+        let prefix = stringArg(ON_ADT, id, 0, "Controller") ?? ""
+        var methods: List<Int> = []
+        var methodNames: List<String> = []
+        for name in members[id].keys {
+            let m = members[id][name] ?? continue
+            if m.kind == METHOD {
+                // In the order the functions were made.
+                var i = 0
+                while i < methods.count and methods[i] < m.id {
+                    i += 1
+                }
+                methods.insert(i, m.id)
+                methodNames.insert(i, name)
+            }
+        }
+        var routeMethods: List<String> = []
+        var routePatterns: List<String> = []
+        var routeNames: List<String> = []
+        var routeRules: List<String> = []
+        let checks = self.checksOfBodies(id, file, methods)
+        if checks.error != "" {
+            return checks.error
+        }
+        let secured = self.secured()
+        let ofClass = if secured then self.classGuard(id, file) else null
+        var operations = StringBuilder()
+        var k = 0
+        while k < methods.count {
+            let f = methods[k]
+            let name = methodNames[k]
+            k += 1
+            let v = routeVerb(f)
+            if v < 0 {
+                continue
+            }
+            let verb = ROUTE_VERBS[v]
+            let method = ROUTE_METHODS[v]
+            let path = stringArg(ON_FUNC, f, 0, verb) ?? ""
+            var base = prefix
+            while base.endsWith("/") {
+                base = base.take(base.byteCount - 1)
+            }
+            var pattern = "$base$path"
+            if pattern == "" {
+                pattern = "/"
+            }
+            var r = 0
+            while r < routeMethods.count {
+                if routeMethods[r] == method and routePatterns[r] == pattern {
+                    return "`$name` and `${routeNames[r]}` both answer `$method $pattern`"
+                }
+                r += 1
+            }
+            // A route without a rule is reported, and left out.
+            let guard = if secured then self.routeGuard(ofClass, file, name, f) else null
+            if secured and guard == null {
+                continue
+            }
+            let (asks, called) = self.routeAsks(id, file, name, f)
+            let routed = route(web, name, f, pattern, file, guard, checks.of, asks, called)
+            if routed.error != "" {
+                return routed.error
+            }
+            if routed.reported {
+                continue
+            }
+            self.addMember(id, file, "__route_$name", routed.text, false)
+            operations.append(operation(web, name, f, pattern, method, guard))
+            program.ruledRoutes.add(self.ruledRoute(id, f, file, method, pattern, program.funcs[f].name, secured))
+            routeMethods.add(method)
+            routePatterns.add(pattern)
+            routeNames.add(name)
+            routeRules.add(guard?.rule ?? "")
+        }
+        let ops = operations.build()
+        let doc = "/// The OpenAPI 3.1 document of this controller's routes (24.5).\npub fun openApi(): $web.OpenApi {\n    let doc = $web.OpenApi(\"${def.name}\")\n${ops}    return doc\n}\n"
+        self.addMember(id, file, "openApi", doc, false)
+        if def.generics.count == 0 {
+            self.addMember(id, file, "__openApi", "pub fun __openApi(doc: $web.OpenApi) {\n$ops}\n", true)
+        }
+        var body = StringBuilder()
+        body.append("pub fun router(): $web.Router {\n    return $web.Router()")
+        var served = false
+        var r = 0
+        while r < routeMethods.count {
+            if secured {
+                body.append("\n        .ruledRoute(\"${routeMethods[r]}\", \"${routePatterns[r]}\", ${routeRules[r]}.show()) { request -> __route_${routeNames[r]}(request) }")
+            } else {
+                body.append("\n        .route(\"${routeMethods[r]}\", \"${routePatterns[r]}\") { request -> __route_${routeNames[r]}(request) }")
+            }
+            served = served or (routeMethods[r] == "GET" and routePatterns[r] == "/openapi.json")
+            r += 1
+        }
+        if not served {
+            program.ruledRoutes.add(self.ruledRoute(id, -1, file, "GET", "/openapi.json", "${def.name}.openApi", secured))
+        }
+        if not served and secured {
+            let rule = self.documentGuard(ofClass, file).rule
+            let admit = self.securityCall(file, "__admit")
+            body.append("\n        .ruledRoute(\"GET\", \"/openapi.json\", $rule.show()) { request ->\n            match $admit(request, $rule) {\n                Ok(_) -> $web.openApiResponse(openApi())\n                Err(r) -> r\n            }\n        }")
+        } else if not served {
+            body.append("\n        .route(\"GET\", \"/openapi.json\") { request -> $web.openApiResponse(openApi()) }")
+        }
+        body.append("\n}\n")
+        self.addMember(id, file, "router", body.build(), false)
+        return ""
+    }
+
+    // The place in `Format` of what `@Produces` on the route `f` names, or -1.
+    fun produced(f: Int): Int {
+        let name = lastOfPath(stringArg(ON_FUNC, f, 0, "Produces") ?? return -1)
+        return program.adts[preludeAdt("Format")].variants.indexed().find { (_, v) -> v.name == name }?.0 ?? -1
+    }
+
+    // Reports `@Produces` on the route `f` naming a format that its result
+    // does not derive.
+    fun unproduced(f: Int): Bool {
+        let format = lastOfPath(stringArg(ON_FUNC, f, 0, "Produces") ?? return false)
+        let ret = program.funcs[f].ret
+        var ty = resultOk(ret) ?? ret
+        while true {
+            let inner = program.types.inner(ty)
+            let args = program.types.argsOf(ty)
+            if inner != null {
+                ty = inner
+            } else if program.types.adtOf(ty) >= 0 and args.count > 0 {
+                ty = args[args.count - 1]
+            } else {
+                break
+            }
+        }
+        let adt = program.types.adtOf(ty)
+        let shown = shownType(ty)
+        var message = ""
+        if shown == "Response" or ty == UNIT {
+            message = "`@Produces` is for a route whose result is written for it, not a `Response` or nothing"
+        } else if adt >= 0 and format != "Json" and not self.derivesNamed(adt, format) and not textForms.containsKey(adt) {
+            message = "the route answers in $format, which `$shown` does not name in its `@Derive`"
+        }
+        if message == "" {
+            return false
+        }
+        for i in 0..<program.annotations.count {
+            let u = program.annotations[i]
+            if u.on == ON_FUNC and u.id == f and program.annotationDefs[u.ann].builtin and program.annotationDefs[u.ann].name == "Produces" {
+                problem(useSpots[i].file, useSpots[i].tree, useSpots[i].node, message)
+            }
+        }
+        return true
+    }
+
+    // The statement adding route `name` to an OpenAPI document `doc`.
+    fun operation(web: String, name: String, f: Int, pattern: String, method: String, guard: Guard?): String {
+        let def = program.funcs[f]
+        var params: List<String> = []
+        var body = "null"
+        var i = 0
+        while i < def.params.count {
+            let p = def.params[i]
+            if guard != null and self.principalKind(p.ty) != 0 {
+                i += 1
+                continue
+            }
+            let ty = shownType(p.ty)
+            let nullable = program.types.inner(p.ty) != null
+            if hasBuiltin(ON_PARAM, f, i, "Body") {
+                body = "$web.openApiBody<$ty>(doc)"
+            } else if hasBuiltin(ON_PARAM, f, i, "Query") or hasBuiltin(ON_PARAM, f, i, "RequestHeader") {
+                let query = hasBuiltin(ON_PARAM, f, i, "Query")
+                let ann = if query then "Query" else "RequestHeader"
+                let place = if query then "query" else "header"
+                let given = stringArg(ON_PARAM, f, i, ann) ?? ""
+                let key = if given == "" then p.name else given
+                let required = p.fallback < 0 and not nullable
+                params.add("$web.openApiParameter<$ty>(doc, \"$key\", \"$place\", $required)")
+            } else {
+                params.add("$web.openApiParameter<$ty>(doc, \"${p.name}\", \"path\", true)")
+            }
+            i += 1
+        }
+        let okType = resultOk(def.ret)
+        let ok = okType ?? def.ret
+        let fallible = okType != null
+        let k = self.produced(f)
+        let answer = { ty: String, status: String -> if k >= 0 then "$web.openApiResponseAs<$ty, $k>(doc, $status)" else "$web.openApiResponseOf<$ty>(doc, $status)" }
+        var responses: List<String> = []
+        let adt = program.types.adtOf(ok)
+        let args = program.types.argsOf(ok)
+        let inner = program.types.inner(ok)
+        if adt >= 0 and program.adts[adt].name == "Created" and args.count == 1 {
+            responses.add(answer(shownType(args[0]), "\"201\", \"Created\""))
+        } else if ok == UNIT {
+            responses.add("$web.openApiEmpty(\"204\", \"No content\")")
+        } else if inner != null {
+            responses.add(answer(shownType(inner), "\"200\", \"OK\""))
+            responses.add("$web.openApiEmpty(\"404\", \"Not found\")")
+        } else if shownType(ok) == "Response" {
+            responses.add("$web.openApiEmpty(\"200\", \"A response the route writes itself\")")
+        } else {
+            responses.add(answer(shownType(ok), "\"200\", \"OK\""))
+        }
+        if def.params.count > 0 {
+            responses.add("$web.openApiEmpty(\"400\", \"A parameter or the body cannot be read, or breaks a constraint\")")
+        }
+        if guard != null and not guard.open {
+            responses.add("$web.openApiEmpty(\"401\", \"The caller has not signed in\")")
+            responses.add("$web.openApiEmpty(\"403\", \"The caller may not do this\")")
+        }
+        if fallible {
+            responses.add("$web.openApiEmpty(\"default\", \"An error, with its status and message\")")
+        }
+        return "    doc.operation(\"$method\", \"$pattern\", \"$name\", [${params.join(", ")}], $body, [${responses.join(", ")}])\n"
+    }
+
+    // The `Check` trait of the `validation` package, or -1.
+    fun checkTrait(): Int {
+        var i = 0
+        while i < pkgs.names.count {
+            if pkgs.names[i] == "std.validation" {
+                let item = pkgs.declared[i].items["Check"] ?? return -1
+                return if item.kind == TRAIT then item.id else -1
+            }
+            i += 1
+        }
+        return -1
+    }
+
+    // Whether the component `adt` is a `Check` of values of type `of`.
+    internal fun checksA(adt: Int, of: Type): Bool {
+        let check = self.checkTrait()
+        return check >= 0 and program.adts[adt].impls.any { i -> i.traitRef.id == check and i.traitRef.args.count == 1 and i.traitRef.args[0] == of }
+    }
+
+    // The types of the bodies of a controller's routes that a component of
+    // the program checks (24.1). Each gives the class a hidden field and a
+    // last parameter of its constructor, the checks to run: `wire` gives
+    // them (`inject.dovy`), and a controller made by hand has none.
+    fun checksOfBodies(id: Int, file: Int, methods: List<Int>): BodyChecks {
+        var out: List<Type> = []
+        if self.checkTrait() < 0 {
+            return BodyChecks(out)
+        }
+        for f in methods {
+            if routeVerb(f) < 0 {
+                continue
+            }
+            let params = program.funcs[f].params
+            for i in 0..<params.count {
+                let ty = params[i].ty
+                if not hasBuiltin(ON_PARAM, f, i, "Body") or out.contains(ty) {
+                    continue
+                }
+                for a in 0..<program.adts.count {
+                    if hasBuiltin(ON_ADT, a, 0, "Component") and self.checksA(a, ty) {
+                        out.add(ty)
+                        break
+                    }
+                }
+            }
+        }
+        if out.count == 0 {
+            return BodyChecks(out)
+        }
+        for d in program.adts {
+            let p = d.parent ?? continue
+            if program.types.adtOf(p) == id {
+                return BodyChecks([], "a class extends it, so it cannot run the `Check<${shownType(out[0])}>` components; put its routes in a class of their own")
+            }
+        }
+        let violation = self.validationCall(file, "Violation")
+        let spot = adtSpot(id) ?? return BodyChecks([])
+        let at = spot.tree.child(spot.node, Kind.NAME)
+        let node = if at >= 0 then at else spot.node
+        for k in 0..<out.count {
+            let name = "__dovy_noChecks${id}_$k"
+            let none = self.generatedFun(file, spot.tree, node, name, "pub fun $name(): List<shared (${shownType(out[k])}) -> List<$violation>> = []\n")
+            if none < 0 {
+                continue
+            }
+            namesOf(file).items[name] = Item(FUNC, none)
+            let field = "$CHECKS$k"
+            let ty = program.funcs[none].ret
+            var names = members[id]
+            names[field] = Member(FIELD, program.adts[id].fields.count)
+            members[id] = names
+            program.adts[id].fields.add(FieldDef(field, ty, false, false))
+            program.funcs[program.adts[id].ctor].params.add(Param(field, ty, none, false, false, false))
+        }
+        return BodyChecks(out)
+    }
+
+    // The type with a field for each parameter of the route `f` whose type
+    // has a condition.
+    fun givenOf(f: Int, file: Int): Given? {
+        let def = program.funcs[f]
+        var params: List<Int> = []
+        for i in 0..<def.params.count {
+            if not program.paramWhole(f, i).isNone {
+                params.add(i)
+            }
+        }
+        if params.isEmpty {
+            return null
+        }
+        let item = "__dovy_given$f"
+        let written = params.map { i -> "pub ${def.params[i].name}: ${shownType(def.params[i].ty)}" }.join(", ")
+        let tree = parse("value $item($written)\n")
+        var node = -1
+        for n in tree.nodes(0) {
+            if tree.kinds[n] == Kind.VALUE_DECL {
+                node = n
+            }
+        }
+        if node < 0 {
+            return null
+        }
+        program.generated.add(tree)
+        let made = AdtDef("${def.name}.given", AdtKind.Value, [], false)
+        var names: Map<String, Member> = [:]
+        for i in params {
+            let p = def.params[i]
+            let whole = program.paramWhole(f, i)
+            names[p.name] = Member(FIELD, made.fields.count)
+            made.fields.add(FieldDef(p.name, p.ty, true, false, whole.own, whole.parts))
+        }
+        let id = program.adts.count
+        program.adts.add(made)
+        members.add(names)
+        let asks = params.map { i -> Param(def.params[i].name, def.params[i].ty, -1, false, false, false) }
+        let ctor = FuncDef(made.name, FuncKind.Ctor, asks, selfOf(id), [])
+        ctor.owner = id
+        made.ctor = addFunc(ctor)
+        for k in 0..<params.count {
+            self.keepParam(made.ctor, k, program.paramWhole(f, params[k]))
+        }
+        program.fieldConds = true
+        syntax.add(AdtSyntax(id, file, tree, node))
+        namesOf(file).items[item] = Item(ADT, id)
+        return Given(item, params)
+    }
+
+    // The function that answers a request with the method `name`.
+    fun route(web: String, name: String, f: Int, pattern: String, file: Int, guard: Guard?, checks: List<Type>, asks: String, called: String): Routed {
+        if unproduced(f) {
+            return Routed("", "", true)
+        }
+        let def = program.funcs[f]
+        var lines: List<String> = []
+        // Who is calling comes before anything else of the request is read.
+        if guard != null {
+            let admit = self.securityCall(file, "__admit")
+            lines.add("    let __caller = match $admit(request, ${guard.rule}) {\n        Ok(c) -> c\n        Err(r) -> return r\n    }")
+        }
+        var args: List<String> = []
+        var i = 0
+        while i < def.params.count {
+            let p = def.params[i]
+            let ty = shownType(p.ty)
+            let local = "a_${p.name}"
+            let caller = if guard == null then 0 else self.principalKind(p.ty)
+            if caller != 0 {
+                if caller == 2 {
+                    lines.add("    let $local = __caller.principal")
+                } else if guard?.open ?? false {
+                    return Routed("", "`$name` is public, so `${p.name}` is null for a caller who has not signed in: make it a `Principal?`")
+                } else {
+                    lines.add("    let $local = ${self.securityCall(file, "__signedIn")}(__caller)")
+                }
+                args.add(local)
+                i += 1
+                continue
+            }
+            let readFrom = { source: String -> "    let $local: $ty = match $web.param<$ty>($source, \"${p.name}\", request) {\n        Ok(v) -> v\n        Err(r) -> return r\n    }" }
+            if hasBuiltin(ON_PARAM, f, i, "Body") {
+                let group = self.argsText(file, self.builtinOn(ON_PARAM, f, i, "Validated")?.args ?? [])
+                lines.add("    let $local: $ty = match $web.body<$ty>(request$group) {\n        Ok(v) -> v\n        Err(r) -> return r\n    }")
+            } else if hasBuiltin(ON_PARAM, f, i, "Query") or hasBuiltin(ON_PARAM, f, i, "RequestHeader") {
+                let query = hasBuiltin(ON_PARAM, f, i, "Query")
+                let ann = if query then "Query" else "RequestHeader"
+                let getter = if query then "queryParam" else "header"
+                let given = stringArg(ON_PARAM, f, i, ann) ?? ""
+                let key = if given == "" then p.name else given
+                let d = defaultWritten(p.fallback)
+                if d != null {
+                    lines.add("    let t_${p.name} = request.$getter(\"$key\")")
+                    lines.add("    let $local: $ty = if t_${p.name} == null { $d } else { match $web.param<$ty>(t_${p.name}, \"$key\", request) {\n        Ok(v) -> v\n        Err(r) -> return r\n    } }")
+                } else {
+                    lines.add(readFrom("request.$getter(\"$key\")"))
+                }
+            } else if pattern.contains("{${p.name}}") {
+                lines.add(readFrom("request.param(\"${p.name}\")"))
+            } else {
+                return Routed("", "the parameter `${p.name}` of `$name` is not in the path `$pattern`; mark it `@Query`, `@RequestHeader` or `@Body`")
+            }
+            args.add(local)
+            i += 1
+        }
+        let given = self.givenOf(f, file)
+        let read = args
+        if given != null {
+            for i in given.params {
+                args[i] = "__given.${def.params[i].name}"
+            }
+        }
+        let call = "$called(${args.join(", ")})"
+        let okType = resultOk(def.ret)
+        // The result `x`, in the format of `@Produces` or the one asked for.
+        let place = self.produced(f)
+        let whole = shownType(okType ?? def.ret)
+        let respond = { x: String, nullable: Bool ->
+            let ty = if nullable or not whole.endsWith("?") then whole else whole.__slice(0, whole.byteCount - 1)
+            if place >= 0 then "$web.respondAs<$ty, $place>($x, request)" else "$web.respond($x, request)"
+        }
+        // What the parameters break is the caller's error, told as that of a
+        // body.
+        let signed = signatures[f]
+        var checked: List<String> = []
+        let asked = if signed != null and signed.check >= 0 then "__dovy_checks$f(${signed.params.map { k -> read[k] }.join(", ")})" else ""
+        // What breaks the condition of its type is told first (32.2), and
+        // what meets it goes on as a field of that type.
+        if given != null {
+            checked.add(given.line(web, read, asked))
+        }
+        if asked != "" {
+            checked.add("    let __broken = $asked\n    if __broken.count > 0 {\n        return $web.invalid(__broken, request)\n    }")
+        }
+        // Then its `requires`, which count on both.
+        if asks != "" {
+            checked.add("    let __asked = $asks(${args.join(", ")})\n    if __asked.count > 0 {\n        return $web.invalid(__asked, request)\n    }")
+        }
+        // Then what the `Check` components say of the body.
+        for i in 0..<def.params.count {
+            let k = checks.indexOf(def.params[i].ty) ?? continue
+            if hasBuiltin(ON_PARAM, f, i, "Body") {
+                let run = self.validationCall(file, "__checkedBy")
+                checked.add("    let __refused$i = $run(${args[i]}, $CHECKS$k)\n    if __refused$i.count > 0 {\n        return $web.invalid(__refused$i, request)\n    }")
+            }
+        }
+        if guard == null {
+            lines.addAll(checked)
+        }
+        if guard != null {
+            let ok = okType ?? def.ret
+            let allowed = self.allowRead(file, guard, name, f, ok, hasBuiltin(ON_FUNC, f, 0, "Get"))
+            if allowed.error != "" {
+                self.allowProblem(guard, allowed.error)
+                return Routed("", "", true)
+            }
+            for l in allowed.before {
+                lines.add(l)
+            }
+            lines.addAll(checked)
+            if allowed.result != "" {
+                let owns = self.securityCall(file, "__owns")
+                let refuse = self.securityCall(file, "__refuse")
+                if okType != null {
+                    lines.add("    let __found = match $call {\n        Ok(v) -> v\n        Err(e) -> return $web.failure(e)\n    }")
+                } else {
+                    lines.add("    let __found = $call")
+                }
+                let given = if program.types.inner(ok) != null then "__found ?? return $web.Response.notFound()" else "__found"
+                lines.add("    let ${allowed.result} = $given")
+                lines.add("    if not $owns(__caller, ${allowed.owner}) {\n        return $refuse(__caller, \"owner ${allowed.owner}\")\n    }\n    return ${respond(allowed.result, false)}")
+                return Routed(routeText(web, name, lines), "")
+            }
+        }
+        if okType != null {
+            let okArm = if okType == UNIT then "Ok(_) -> $web.Response.empty()" else "Ok(v) -> ${respond("v", true)}"
+            lines.add("    return match $call {\n        $okArm\n        Err(e) -> $web.failure(e)\n    }")
+        } else if def.ret == UNIT {
+            lines.add("    $call\n    return $web.Response.empty()")
+        } else {
+            lines.add("    return ${respond(call, true)}")
+        }
+        return Routed(routeText(web, name, lines), "")
+    }
+}

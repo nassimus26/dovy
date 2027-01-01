@@ -2,7 +2,7 @@
 # Start dovy-broker for run.sh: `dovy.sh 1 [FLAGS]` one node on
 # 127.0.0.1:9101, `dovy.sh 3` three nodes on 9101-9103 (cluster ports
 # 7101-7103), data in /tmp/dbench. `dovy.sh stop` stops them. DOVY_BROKER
-# names the binary (`dovy build -o` in stream/server).
+# names the binary (`dovy build -o` in products/broker/server).
 set -e
 B=${DOVY_BROKER:-${DOVY_STREAM:-/tmp/dovy-broker}}
 if [ "$1" = stop ]; then

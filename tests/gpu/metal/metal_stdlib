@@ -1,6 +1,6 @@
 // A stand-in for Metal's standard library, enough to check the syntax and
 // the types of the Metal source `dovy` writes for `@Kernel` functions with
-// a C++ compiler (crates/dovy_cli/tests/gpu.rs). `device` and `constant`
+// a C++ compiler (src/compiler-rs/dovy_cli/tests/gpu.rs). `device` and `constant`
 // become address spaces of their own, so mixing them with `thread`
 // pointers is an error, as in Metal; attributes in [[...]] are ignored.
 #pragma once

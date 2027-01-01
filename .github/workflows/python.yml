@@ -10,11 +10,11 @@ name: Python
 on:
   push:
     paths:
-      - crates/dovy_cli/src/python.rs
-      - crates/dovy_cli/src/pystubs.rs
-      - crates/dovy_cli/src/clib.rs
-      - crates/dovy_cli/tests/python.rs
-      - std/python/**
+      - src/compiler-rs/dovy_cli/src/python.rs
+      - src/compiler-rs/dovy_cli/src/pystubs.rs
+      - src/compiler-rs/dovy_cli/src/clib.rs
+      - src/compiler-rs/dovy_cli/tests/python.rs
+      - src/std/python/**
       - .github/workflows/python.yml
   workflow_dispatch:
 

@@ -1,10 +1,10 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Runs the GPU form of the gpu package's own kernels (std/gpu/kernels.dovy)
+// Runs the GPU form of the gpu package's own kernels (src/std/gpu/kernels.dovy)
 // with each block's threads at once, and prints what
 // tests/conformance/run/gpu_own_kernels.dovy prints on the CPU fallback:
-// crates/dovy_cli/tests/gpu.rs compares the two.
+// src/compiler-rs/dovy_cli/tests/gpu.rs compares the two.
 #include <math.h>
 #include "block_threads.h"
 
