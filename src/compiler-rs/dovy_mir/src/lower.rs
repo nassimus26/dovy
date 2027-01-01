@@ -1676,17 +1676,13 @@ impl<'a> Lower<'a> {
     }
 
     /// What the prelude asks about a type, a constant of each instance:
-    /// whether letting go of a value of `ty` may run code of the program,
-    /// whether one holds counted references, and whether it takes more than
-    /// two words. `None` for the name of any other function.
+    /// whether letting go of a value of `ty` may run code of the program, and
+    /// whether one holds counted references. `None` for the name of any
+    /// other function.
     fn about_type(&mut self, name: &str, ty: Ty) -> Option<bool> {
         match name {
             "__mayClose" => Some(self.hir.may_close(&mut self.tys, ty)),
             "__counted" => Some(self.managed(ty)),
-            "__wide" => {
-                let size = self.mty(ty).map_or(0, |m| self.program.size_of(m));
-                Some(size > 2 * self.program.ptr_bytes)
-            }
             _ => None,
         }
     }
@@ -2243,7 +2239,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 FuncKind::Free if def.name == "__hex" => f.hex_intrinsic(),
                 FuncKind::Free if def.name == "__sameType" => f.same_type_intrinsic(),
                 FuncKind::Free if def.name == "__shareable" => f.shareable_intrinsic(),
-                FuncKind::Free if ["__mayClose", "__counted", "__wide"].contains(&def.name.as_str()) => {
+                FuncKind::Free if ["__mayClose", "__counted"].contains(&def.name.as_str()) => {
                     f.type_intrinsic(&def.name)
                 }
                 FuncKind::Free if def.name == "__as" => f.as_intrinsic(),
@@ -4997,8 +4993,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.term(Terminator::Return);
     }
 
-    /// What the prelude's `__mayClose<T>()`, `__counted<T>()` and
-    /// `__wide<T>()` answer for the type argument of this instance.
+    /// What the prelude's `__mayClose<T>()` and `__counted<T>()` answer for
+    /// the type argument of this instance.
     fn type_intrinsic(&mut self, name: &str) {
         let yes = self.l.about_type(name, self.targs[0]).unwrap_or(false);
         if let Some(ret) = self.func.ret_local {
