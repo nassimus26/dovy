@@ -17,7 +17,7 @@ import { DovyInspector } from "./inspector";
 import { InspectNode } from "./inspecttree";
 import { DovyPreviews, PreviewImage } from "./previews";
 import { DovyProfiling, ShownRecording } from "./profiling";
-import { KINDS, ProfileKind } from "./recording";
+import { KINDS, ProfileKind, projectOf, runDirectory, runTarget } from "./recording";
 import { DovyTests, TestSummary } from "./testing";
 import { DovyToolchains, ToolchainState } from "./toolchainui";
 
@@ -317,11 +317,18 @@ async function runFile(uri?: vscode.Uri): Promise<void> {
   }
   await vscode.workspace.save(file);
   const folder = vscode.workspace.getWorkspaceFolder(file);
+  const target = runTarget(file.fsPath, projectOf(file.fsPath));
   const task = makeTask(
-    { type: "dovy", command: "run", args: [file.fsPath], cwd: path.dirname(file.fsPath) },
+    { type: "dovy", command: "run", args: [target], cwd: runDirectory(target) },
     folder ?? vscode.TaskScope.Workspace,
   );
   await vscode.tasks.executeTask(task);
+}
+
+/** What `dovy dap` builds and launches to debug `file`, and where it runs. */
+function launched(file: string): { program: string; cwd: string } {
+  const program = runTarget(file, projectOf(file));
+  return { program, cwd: runDirectory(program) };
 }
 
 async function debugFile(uri?: vscode.Uri): Promise<void> {
@@ -334,8 +341,7 @@ async function debugFile(uri?: vscode.Uri): Promise<void> {
     type: "dovy",
     request: "launch",
     name: `Debug ${path.basename(file.fsPath)}`,
-    program: file.fsPath,
-    cwd: path.dirname(file.fsPath),
+    ...launched(file.fsPath),
   });
 }
 
@@ -414,11 +420,21 @@ class DovyDebugConfigurationProvider implements vscode.DebugConfigurationProvide
       config.type = "dovy";
       config.request = "launch";
       config.name = "Debug current Dovy file";
-      config.program = editor.document.uri.fsPath;
-      config.cwd = path.dirname(editor.document.uri.fsPath);
+      Object.assign(config, launched(editor.document.uri.fsPath));
     }
     if (config.cwd === undefined) {
       config.cwd = folder?.uri.fsPath;
+    }
+    return config;
+  }
+
+  /** `"program": "${file}"` in a launch.json names a file, whose project may have packages. */
+  resolveDebugConfigurationWithSubstitutedVariables(
+    _folder: vscode.WorkspaceFolder | undefined,
+    config: vscode.DebugConfiguration,
+  ): vscode.ProviderResult<vscode.DebugConfiguration> {
+    if (typeof config.program === "string" && path.isAbsolute(config.program) && config.program.endsWith(".dovy")) {
+      config.program = launched(config.program).program;
     }
     return config;
   }

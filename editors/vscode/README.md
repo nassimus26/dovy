@@ -5,6 +5,7 @@ Support for the [Dovy](https://github.com/nassimus26/dovy) programming language.
 - **Highlighting** of `.dovy` files, and of `dovy` code blocks in Markdown, from a TextMate grammar.
 - **The language server**, `dovy lsp`: errors and lints as you type with quick fixes, completion, hover, go to definition, references, rename, refactorings, formatting, inlay hints, semantic highlighting, call and type hierarchies.
 - **Remove Useless Tests**: takes the tests whose answer is already known out of the file. To do it at each save, set `"editor.codeActionsOnSave": { "source.fixAll.dovy": "explicit" }`.
+- **Run Current File** and **Debug** run the project of the file, which starts at `src/main.dovy`, so a file may use the project's packages. Another file with a `main` of its own, or one outside `src`, runs alone.
 - **Debugging** through `dovy dap`, which builds the program and drives LLVM's `lldb-dap`: breakpoints, stepping, variables. F5 on a `.dovy` file debugs it without a `launch.json`.
 - **Run with Profiling**: where a program spends its time and memory, as a call tree, a flame graph and tables that open the source.
 - **Tasks** to build, run, test and check each project with a `dovy.toml`, with errors linked to their lines.

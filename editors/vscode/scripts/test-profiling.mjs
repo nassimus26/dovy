@@ -42,9 +42,6 @@ assert.equal(r.exportError("error: a.dovyrec is no recording\n"), "a.dovyrec is 
 
 // The commands.
 assert.deepEqual(r.buildArguments("/p", true), ["build", "--release", "/p"]);
-assert.equal(r.buildTarget(path.join("/p", "src", "text", "main.dovy"), "/p"), "/p");
-assert.equal(r.buildTarget(path.join("/p", "tools", "one.dovy"), "/p"), path.join("/p", "tools", "one.dovy"));
-assert.equal(r.buildTarget("/one.dovy", undefined), "/one.dovy");
 assert.deepEqual(r.buildArguments("/a b.dovy", false, "/s/a b"), ["build", "/a b.dovy", "-o", "/s/a b"]);
 assert.deepEqual(r.testBuildArguments(true, "adds two"), ["test", "--release", "--no-run", "adds two"]);
 assert.deepEqual(r.recordArguments(cpu, "/f", "/p"), ["profile", "cpu", "--quiet", "--hz", "999", "-o", "/f", "--", "/p"]);

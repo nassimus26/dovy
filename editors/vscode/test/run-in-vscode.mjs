@@ -56,6 +56,10 @@ program(
   "fun hot(n: Int): Int {\n    var x = n\n    for i in 0..<200000000 {\n        x = (x * 1103515245 + 12345 + i) % 2147483647\n    }\n    return x\n}\n\nfun main() {\n    print(hot(hot(3)))\n}\n",
 );
 program("endless", "fun main() {\n    while true {\n        sleep(10ms)\n    }\n}\n");
+// A project with a package of its own, for Run Current File and Debug.
+program("packs", "import util\n\nfun main() {\n    print(util.two())\n}\n");
+mkdirSync(path.join(project, "packs", "src", "util"));
+writeFileSync(path.join(project, "packs", "src", "util", "two.dovy"), "pub fun two(): Int = 2\n");
 const monitor = process.env.DOVY_MONITOR ?? path.join(path.dirname(dovy), "dovy-monitor");
 const profiling = process.platform !== "win32" && existsSync(monitor);
 // Outside Windows the editor runs dovy through a script that keeps its

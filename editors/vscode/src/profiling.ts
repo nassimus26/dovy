@@ -16,7 +16,6 @@ import {
   NOT_ON_WINDOWS,
   ProfileKind,
   buildArguments,
-  buildTarget,
   built,
   exportArguments,
   exportError,
@@ -27,6 +26,8 @@ import {
   projectOf,
   recordArguments,
   recordingFile,
+  runDirectory,
+  runTarget,
 } from "./recording";
 
 /** A message for the user, and where its button leads. */
@@ -120,16 +121,17 @@ export class DovyProfiling implements vscode.Disposable, vscode.CustomReadonlyEd
     const source = uri.fsPath;
     return this.telling(async () => {
       const root = projectOf(source);
-      const target = buildTarget(source, root);
+      const target = runTarget(source, root);
+      const cwd = runDirectory(target);
       const name = path.basename(target, ".dovy");
       const file = this.fileFor(root, name, kind);
       const script = root === undefined ? path.join(path.dirname(file), name) : undefined;
-      const program = await this.build(name, path.dirname(source), (release) =>
+      const program = await this.build(name, cwd, (release) =>
         buildArguments(target, release, script),
       );
       if (program === undefined) return undefined;
       const scope = vscode.workspace.getWorkspaceFolder(uri) ?? vscode.TaskScope.Workspace;
-      await this.record(name, scope, path.dirname(source), recordArguments(kind, file, program));
+      await this.record(name, scope, cwd, recordArguments(kind, file, program));
       return this.show(name, file);
     });
   }

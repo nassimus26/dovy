@@ -62,11 +62,28 @@ export function problem(output: string, platform: string = process.platform): st
 }
 
 /**
- * What to build to run `file` of the project at `root`: the project for one
- * of its sources, which may use its packages, else the file alone.
+ * What to run, debug or profile for `file` of the project at `root`. One of
+ * the project's sources may use its packages, which only a build of the
+ * whole project knows: the project is run, which starts at
+ * `src/main.dovy`. Another file with a `main` of its own runs alone, as
+ * does a file outside `src`.
  */
-export function buildTarget(file: string, root: string | undefined): string {
-  return root !== undefined && file.startsWith(path.join(root, "src") + path.sep) ? root : file;
+export function runTarget(file: string, root: string | undefined): string {
+  if (root === undefined || !file.startsWith(path.join(root, "src") + path.sep)) return file;
+  return file !== path.join(root, "src", "main.dovy") && declaresMain(file) ? file : root;
+}
+
+function declaresMain(file: string): boolean {
+  try {
+    return /^\s*(?:pub\s+|internal\s+)?fun\s+main\s*\(/m.test(fs.readFileSync(file, "utf8"));
+  } catch {
+    return false;
+  }
+}
+
+/** The directory `target` runs in: the project's, or the file's. */
+export function runDirectory(target: string): string {
+  return target.endsWith(".dovy") ? path.dirname(target) : target;
 }
 
 /** `dovy build` of `target`, a file or a project; a file of no project is built to `script`. */
@@ -161,14 +178,25 @@ export function findPlace(place: string, bases: string[]): { file: string; line:
   return file === undefined ? undefined : { file, line };
 }
 
-/** The directory of the nearest `dovy.toml` above `file`. */
+/**
+ * The directory of the nearest `dovy.toml` above `file` that describes a
+ * package: that of a workspace alone, without `[package]`, is no project.
+ */
 export function projectOf(file: string | undefined): string | undefined {
   if (!file) return undefined;
   let dir = fs.statSync(file, { throwIfNoEntry: false })?.isDirectory() ? file : path.dirname(file);
   for (;;) {
-    if (fs.existsSync(path.join(dir, "dovy.toml"))) return dir;
+    if (describesPackage(path.join(dir, "dovy.toml"))) return dir;
     const up = path.dirname(dir);
     if (up === dir) return undefined;
     dir = up;
+  }
+}
+
+function describesPackage(manifest: string): boolean {
+  try {
+    return /^\s*\[\s*package\s*\]/m.test(fs.readFileSync(manifest, "utf8"));
+  } catch {
+    return false;
   }
 }

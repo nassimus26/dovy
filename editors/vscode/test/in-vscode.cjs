@@ -104,6 +104,34 @@ async function run() {
   assert.deepEqual(summary.passed, ["adds"], JSON.stringify(summary));
   assert.deepEqual(summary.failed, ["fails"], JSON.stringify(summary));
   step("test explorer");
+  // Run Current File and Debug take the whole project, whose package the file uses.
+  const packs = path.join(root, "packs");
+  const entry = vscode.Uri.file(path.join(packs, "src", "main.dovy"));
+  const ran = new Promise((resolve) => {
+    const ends = vscode.tasks.onDidEndTaskProcess((e) => {
+      if (e.execution.task.definition.command === "run") {
+        ends.dispose();
+        resolve(e.exitCode);
+      }
+    });
+  });
+  await vscode.commands.executeCommand("dovy.runFile", entry);
+  assert.equal(await ran, 0, "a file that uses its project's packages runs");
+  // What is asked of the debugger, whether or not lldb is installed here.
+  let asked;
+  const watch = vscode.debug.registerDebugAdapterTrackerFactory("dovy", {
+    createDebugAdapterTracker(session) {
+      asked = session.configuration;
+      return undefined;
+    },
+  });
+  void vscode.commands.executeCommand("dovy.debugFile", entry);
+  await until("the debugger to be asked", () => asked);
+  watch.dispose();
+  assert.equal(asked.program, packs);
+  assert.equal(asked.cwd, packs);
+  await vscode.debug.stopDebugging();
+  step("run and debug a project with packages");
   // Run with Profiling: a program recorded to its end, then one that is stopped.
   if (process.env.DOVY_TEST_PROFILING !== "1") {
     step("no dovy-monitor beside dovy: profiling is not tried; all passed");
