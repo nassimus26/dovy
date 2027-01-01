@@ -2247,7 +2247,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         None => files,
     };
     // Test doubles (chapter 19.7), in test builds alone.
-    let doubled = if layout.tests.is_some() { crate::doubles::with_doubles(files, layout.packages) } else { None };
+    let doubled = layout.tests.and_then(|t| crate::doubles::with_doubles(files, layout.packages, &t.test_files));
     let files: &[Parse] = match &doubled {
         Some((out, errors)) => {
             generated_errors.extend(errors.iter().cloned());
