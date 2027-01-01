@@ -651,14 +651,16 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
         // low bits of an address in it are the bytes left under it.
         // Windows lays its stacks out its own way and finds their overflow
         // itself, when the pages it guards are touched: a frame larger
-        // than those touches each 64 KB on its way down.
+        // than a page touches each page on its way down (a system may
+        // keep fewer guard pages under the page last touched than the
+        // runtime asks for: Wine keeps one).
         if out.win {
-            var touched = 65536
+            var touched = 4096
             while touched <= frame {
                 asm.movImm(RC, touched)
                 asm.sub(RA, XFP, RC)
                 asm.load(RC, RA, 0, 8)
-                touched += 65536
+                touched += 4096
             }
         } else if func.abi == Abi.Dovy {
             let ok = asm.newLabel()
