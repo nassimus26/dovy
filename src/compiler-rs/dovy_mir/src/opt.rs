@@ -509,24 +509,57 @@ pub fn lambda_inline(program: &mut crate::Program) {
     }
 }
 
-/// Leave out the polls at the entry of functions, for a microcontroller,
-/// where each is 14 bytes of a small flash. A fiber runs unbounded only
-/// round a loop, whose turns poll, or round a cycle of calls: a function
-/// that can be on one keeps its poll, and so does one that calls through a
-/// pointer, which every cycle that is not of direct calls goes through.
+/// The most statements that run from the entry of a function without a poll
+/// to its end, with those of what it calls and without the turns of loops,
+/// which poll. A counted loop may make [`POLL_CHUNK`] calls of such a
+/// function between two polls: a fraction of a time slice.
+pub const ENTRY_WORK: usize = 256;
+
+/// Leave out the polls at the entry of functions that bound nothing. A
+/// fiber runs unbounded only round a loop, whose turns poll, or round a
+/// cycle of calls: a function that can be on one keeps its poll. So does
+/// one that calls through a pointer or calls foreign code, which may run
+/// code it is given (a parallel loop does): every cycle that is not of
+/// direct calls goes through one of them. And so does one that code without a poll of its own calls: the glue that closes
+/// a dying object, which the runtime runs once an object of a chain.
+///
+/// What is left is a function that runs to its end in a bounded time. Where
+/// that is more than [`ENTRY_WORK`] statements it keeps its poll too. For a
+/// microcontroller each poll is 14 bytes of a small flash: there only the
+/// unbounded ones stay.
+///
+/// A small function that a loop calls is inlined there, and its poll was a
+/// load, a branch and, past the branch, a call the optimizer cannot see
+/// through: every turn read the fields of the objects it uses again. A
+/// parser had five for each byte.
 pub fn entry_polls(program: &mut crate::Program) {
-    if dovy_hir::facts::os() != "none" {
-        return;
-    }
+    let small = dovy_hir::facts::os() == "none";
+    let most = if small { usize::MAX } else { ENTRY_WORK };
     let count = program.functions.len();
     let mut calls: Vec<Vec<usize>> = vec![Vec::new(); count];
     let mut keep = vec![false; count];
+    let mut work = vec![0usize; count];
     for (i, f) in program.functions.iter().enumerate() {
-        for s in f.blocks.iter().flat_map(|b| &b.stmts) {
-            match &s.kind {
-                Stmt::Call { callee: Callee::Func(id), .. } => calls[i].push(id.0 as usize),
-                Stmt::Call { callee: Callee::Indirect(_), .. } => keep[i] = true,
-                _ => {}
+        let polls = entry_poll(f).is_some();
+        for b in &f.blocks {
+            work[i] += b.stmts.len() + 1;
+            for s in &b.stmts {
+                match &s.kind {
+                    Stmt::Call { callee: Callee::Func(id), .. } => {
+                        calls[i].push(id.0 as usize);
+                        keep[id.0 as usize] |= !polls;
+                    }
+                    Stmt::Call { callee: Callee::Indirect(_), .. } => keep[i] = true,
+                    Stmt::Call {
+                        callee:
+                            Callee::IndirectC(_)
+                            | Callee::Foreign(_)
+                            | Callee::ForeignPtr(..)
+                            | Callee::Runtime(RuntimeFn::RunForeign | RuntimeFn::FfiCall | RuntimeFn::FfiRecorded),
+                        ..
+                    } => keep[i] |= !small,
+                    _ => {}
+                }
             }
         }
     }
@@ -537,9 +570,21 @@ pub fn entry_polls(program: &mut crate::Program) {
     for (i, to) in calls.iter().enumerate() {
         to.iter().for_each(|&t| callers[t].push(i));
     }
+    // A function inlined at every call gives up its poll (`inlined_polls`):
+    // its callers keep theirs for it.
+    let inlined = |i: usize| program.functions[i].inline == crate::Inline::Always;
+    let mut given: Vec<usize> = (0..count).filter(|&i| keep[i] && inlined(i)).collect();
+    while let Some(i) = given.pop() {
+        for &c in &callers[i] {
+            if !std::mem::replace(&mut keep[c], true) && inlined(c) {
+                given.push(c);
+            }
+        }
+    }
     let mut done: Vec<usize> = (0..count).filter(|&i| left[i] == 0).collect();
     while let Some(i) = done.pop() {
         for &c in &callers[i] {
+            work[c] = work[c].saturating_add(work[i]);
             left[c] -= 1;
             if left[c] == 0 {
                 done.push(c);
@@ -547,7 +592,7 @@ pub fn entry_polls(program: &mut crate::Program) {
         }
     }
     for (i, f) in program.functions.iter_mut().enumerate() {
-        if left[i] == 0 && !keep[i] {
+        if left[i] == 0 && !keep[i] && work[i] <= most {
             without_entry_poll(f);
         }
     }
@@ -696,12 +741,15 @@ pub fn inlined_polls(func: &mut Function) {
     }
 }
 
-fn without_entry_poll(func: &mut Function) {
+/// The place of the poll in the first block of `func`.
+fn entry_poll(func: &Function) -> Option<usize> {
     let is_poll = |s: &Statement| matches!(&s.kind, Stmt::Call { callee: Callee::Runtime(RuntimeFn::Poll), .. });
-    if let Some(b) = func.blocks.first_mut()
-        && let Some(at) = b.stmts.iter().position(is_poll)
-    {
-        b.stmts.remove(at);
+    func.blocks.first()?.stmts.iter().position(is_poll)
+}
+
+fn without_entry_poll(func: &mut Function) {
+    if let Some(at) = entry_poll(func) {
+        func.blocks[0].stmts.remove(at);
     }
 }
 
@@ -747,8 +795,8 @@ pub fn chunks_polls() -> bool {
 /// ```
 ///
 /// A fiber still yields within a bounded number of turns, and the turns
-/// themselves are bounded: a call in them polls at its own entry and a
-/// loop in them polls for itself. It runs after [`components`], so a
+/// themselves are bounded: a call in them runs a bounded time or polls at
+/// its own entry ([`entry_polls`]) and a loop in them polls for itself. It runs after [`components`], so a
 /// program that never starts a fiber, whose polls are gone, keeps its
 /// loops as they were.
 pub fn chunk_polls(func: &mut Function) {
@@ -1042,8 +1090,9 @@ mod tests {
     }
 
     /// With a fiber in the program, a counted loop polls once a chunk: the
-    /// poll is outside the turns, at the function's entry and in the
-    /// chunk's head. `saxpy` indexes two lists, so its loop is there twice,
+    /// poll is outside the turns, in the chunk's head, and the functions,
+    /// which run a bounded time but for their loops, have none at their
+    /// entry. `saxpy` indexes two lists, so its loop is there twice,
     /// without the checks and with them, each with a chunk's head of its
     /// own. A `while` loop keeps its poll at every turn.
     #[test]
@@ -1052,11 +1101,38 @@ mod tests {
             "{SAXPY}fun main() {{\n    let t = async {{ one() }}\n    print(await t)\n    var ys = [1.0]\n    saxpy(2.0, [1.0], &ys)\n    print(total([1]) + spin(3))\n}}\n"
         );
         let program = program(&src);
-        assert_eq!(polls_and_chunks(&program, "saxpy"), (3, 2));
-        assert_eq!(polls_and_chunks(&program, "total"), (2, 1));
-        assert_eq!(polls_and_chunks(&program, "spin"), (2, 0));
+        assert_eq!(polls_and_chunks(&program, "saxpy"), (2, 2));
+        assert_eq!(polls_and_chunks(&program, "total"), (1, 1));
+        assert_eq!(polls_and_chunks(&program, "spin"), (1, 0));
         let report = crate::verify::verify(&program, "opt::chunk_polls");
         assert!(report.is_ok(), "{:?}", report.errors);
+    }
+
+    /// A function on a cycle of calls keeps the poll at its entry, whatever
+    /// the cycle goes through: itself, another function, a lambda given to
+    /// one that is inlined. One that calls none of those has no poll, unless
+    /// it runs more than [`super::ENTRY_WORK`] statements.
+    #[test]
+    fn what_may_run_on_polls_at_its_entry() {
+        let long = (0..300).fold(String::new(), |s, _| s + "    t = t ^ n\n    t = t * 3 % 1000\n");
+        let src = format!(
+            "fun small(n: Int): Int = n % 7\n\
+             fun calls(n: Int): Int = small(n) + small(n + 1)\n\
+             fun down(n: Int): Int = if n <= 0 {{ 1 }} else {{ (down(n - 1) + down(n - 2)) % 7 }}\n\
+             fun ping(n: Int): Int = if n <= 0 {{ 1 }} else {{ pong(n - 1) }}\n\
+             fun pong(n: Int): Int = ping(n - 1)\n\
+             fun with(n: Int, f: (Int) -> Int): Int = f(n)\n\
+             fun around(n: Int): Int = if n <= 0 {{ 1 }} else {{ with(n) {{ m -> around(m - 1) }} }}\n\
+             fun long(n: Int): Int {{\n    var t = 0\n{long}    return t\n}}\n\
+             fun main() {{\n    let t = async {{ calls(1) }}\n    print(await t)\n    \
+             print(calls(2) + down(3) + ping(4) + around(5) + long(6))\n}}\n"
+        );
+        let program = program(&src);
+        for (name, polls) in
+            [("small", 0), ("calls", 0), ("down", 1), ("ping", 1), ("pong", 1), ("around", 1), ("long", 1)]
+        {
+            assert_eq!(polls_and_chunks(&program, name), (polls, 0), "{name}");
+        }
     }
 
     /// Alone, a program has no polls, and its loops stay as lowered.
