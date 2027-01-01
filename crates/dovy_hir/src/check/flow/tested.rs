@@ -368,6 +368,8 @@ impl Flow<'_, '_> {
         match self.ck.kind(e) {
             ExprKind::Block { stmts, .. } => stmts.is_empty(),
             ExprKind::Call { func, .. } => stated::is_bound(self.ck, *func) || inferred::infers(self.ck.cx, *func),
+            // One that gives a whole number is a place of its own.
+            ExprKind::If { els: Some(_), .. } => matches!(self.ck.body.exprs[e.0 as usize].ty, Ty::Int(_)),
             ExprKind::Lit(_)
             | ExprKind::Unary(..)
             | ExprKind::Binary(..)

@@ -319,11 +319,19 @@ pub(super) fn settle(ck: &mut BodyCk) {
     // The groups also tell what a loop that is tried has to read. Every
     // value to hold to a condition says something of what it names, and
     // they say nothing of what is kept of a `Bool` or of null.
-    let grouped =
-        tests.near.is_none() && only_operations && !tests.parts && !keeps_flags(&ck.cx.hir) && (quiet || has_loop(ck));
+    // An `if` that gives a number is a place, which the groups do not see:
+    // without a loop to read, the body is followed as it is.
+    let looped = has_loop(ck);
+    let grouped = tests.near.is_none()
+        && only_operations
+        && !tests.parts
+        && !keeps_flags(&ck.cx.hir)
+        && (quiet || looped)
+        && (looped || !chooses_number(ck));
     let near = if grouped { near::Near::of(ck) } else { None };
     let plain = quiet && only_operations && !ck.has_clause(ck.func, false) && !ck.has_clause(ck.func, true);
-    let narrow = plain && near.is_some();
+    // A loop finds the bounds of its variables itself: all of it is read.
+    let narrow = plain && near.is_some() && !looped;
     let groups = near.map(|mut n| {
         if narrow {
             if !tests.wanted {
@@ -759,6 +767,12 @@ fn can_fail(ck: &BodyCk) -> bool {
 fn is_vector(ck: &BodyCk, func: FuncId) -> bool {
     let f = &ck.cx.hir.funcs[func.0 as usize];
     f.name == "List.store" || f.name == "Simd.load"
+}
+
+/// Whether the body has an `if` with both branches that gives a whole
+/// number.
+fn chooses_number(ck: &BodyCk) -> bool {
+    ck.body.exprs.iter().any(|e| matches!(e.kind, ExprKind::If { els: Some(_), .. }) && matches!(e.ty, Ty::Int(_)))
 }
 
 fn has_loop(ck: &BodyCk) -> bool {
