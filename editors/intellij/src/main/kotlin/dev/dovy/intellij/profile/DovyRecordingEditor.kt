@@ -5,6 +5,7 @@ package dev.dovy.intellij.profile
 
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.IdeActions
 import com.intellij.openapi.application.ApplicationManager
@@ -112,7 +113,7 @@ class DovyRecordingEditor(project: Project, private val file: VirtualFile) : Use
     override fun isValid(): Boolean = file.isValid
     override fun addPropertyChangeListener(listener: PropertyChangeListener) {}
     override fun removePropertyChangeListener(listener: PropertyChangeListener) {}
-    override fun dispose() = view.dispose()
+    override fun dispose() = Disposer.dispose(view)
 }
 
 /** Where the lines of a recording are on this machine. */

@@ -57,7 +57,9 @@
                   language="Dovy" extensions="dovy"/>
         <lang.parserDefinition language="Dovy" implementationClass="dev.dovy.intellij.DovyParserDefinition"/>
         <lang.syntaxHighlighterFactory language="Dovy"
-                implementationClass="org.jetbrains.plugins.textmate.language.syntax.highlighting.TextMateSyntaxHighlighterFactory"/>
+                implementationClass="dev.dovy.intellij.DovySyntaxHighlighterFactory"/>
+        <additionalTextAttributes scheme="Default" file="colorSchemes/DovyDefault.xml"/>
+        <additionalTextAttributes scheme="Darcula" file="colorSchemes/DovyDarcula.xml"/>
         <editorHighlighterProvider filetype="Dovy"
                 implementationClass="org.jetbrains.plugins.textmate.language.syntax.highlighting.TextMateEditorHighlighterProvider"/>
         <braceMatcher filetype="Dovy" implementationClass="org.jetbrains.plugins.textmate.editor.TextMateBraceMatcher"/>

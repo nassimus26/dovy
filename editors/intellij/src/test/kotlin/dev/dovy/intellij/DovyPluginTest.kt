@@ -8,14 +8,24 @@ import com.intellij.execution.configurations.ConfigurationTypeUtil
 import com.intellij.execution.executors.DefaultRunExecutor
 import com.intellij.execution.runners.ProgramRunner
 import com.intellij.openapi.actionSystem.IdeActions
+import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.runReadActionBlocking
+import com.intellij.openapi.editor.DefaultLanguageHighlighterColors
+import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.editor.ex.EditorEx
+import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.platform.lsp.api.customization.LspSemanticTokensSupport
+import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import dev.dovy.intellij.profile.DovyProfileExecutor
 import dev.dovy.intellij.profile.DovyProfileRunner
 import dev.dovy.intellij.profile.DovyRecordingEditorProvider
 import dev.dovy.intellij.profile.DovyRecordingFileType
+import dev.dovy.intellij.project.DovyDependencies
+import dev.dovy.intellij.project.DovyDependency
 import dev.dovy.intellij.run.DovyCommand
 import dev.dovy.intellij.run.DovyConfigurationType
 import dev.dovy.intellij.run.DovyFileLinkFilter
@@ -23,7 +33,9 @@ import dev.dovy.intellij.run.DovyRunConfiguration
 import dev.dovy.intellij.run.DovyRunLineMarkerContributor
 import dev.dovy.intellij.run.isMainName
 import dev.dovy.intellij.run.testName
+import java.awt.Color
 import java.io.File
+import java.nio.file.Files
 import java.nio.file.Path
 
 /** The plugin inside a headless IDE: file type, highlighting, commenting, gutter and links. */
@@ -53,6 +65,73 @@ class DovyPluginTest : BasePlatformTestCase() {
         val iterator = (myFixture.editor as EditorEx).highlighter.createIterator(source.indexOf("fun main"))
         val scope = iterator.tokenType.toString()
         assertTrue("`fun` is coloured by the Dovy grammar, got $scope", scope.contains("source.dovy") && scope.contains("keyword"))
+    }
+
+    /** The colours that are really drawn, in the light and the dark schemes. */
+    fun testEachKindOfWordHasItsColour() {
+        myFixture.configureByText("main.dovy", source)
+        val highlighter = (myFixture.editor as EditorEx).highlighter
+        for (name in listOf("Default", "Darcula")) {
+            val scheme = EditorColorsManager.getInstance().getScheme(name)!!
+            highlighter.setColorScheme(scheme)
+            fun colour(text: String): Color? =
+                highlighter.createIterator(source.indexOf(text)).textAttributes.foregroundColor
+            val seen = mapOf(
+                "keyword" to colour("fun main"),
+                "string" to colour("sum: "),
+                "comment" to colour("/// Adds"),
+                "number" to colour("3"),
+                "type" to colour("Int"),
+            )
+            assertEquals(scheme.getAttributes(DefaultLanguageHighlighterColors.KEYWORD).foregroundColor, seen["keyword"])
+            assertEquals(scheme.getAttributes(DefaultLanguageHighlighterColors.STRING).foregroundColor, seen["string"])
+            assertEquals(scheme.getAttributes(DovyColours.TYPE).foregroundColor, seen["type"])
+            for ((kind, colour) in seen) {
+                assertTrue("a $kind looks like plain text in $name: $seen", colour != null && colour != scheme.defaultForeground)
+            }
+            assertEquals("two kinds share a colour in $name: $seen", seen.size, seen.values.toSet().size)
+        }
+    }
+
+    fun testTheServerIsAskedForItsColours() {
+        val file = myFixture.configureByText("main.dovy", source)
+        val tokens = DovyLspServerDescriptor(project).lspCustomization.semanticTokensCustomizer as LspSemanticTokensSupport
+        assertTrue(tokens.shouldAskServerForSemanticTokens(file))
+        assertEquals(DovyColours.TYPE, tokens.getTextAttributesKey("struct", emptyList()))
+        assertEquals(DefaultLanguageHighlighterColors.KEYWORD, tokens.getTextAttributesKey("keyword", emptyList()))
+    }
+
+    /** The IDE asks for the libraries under a read action, where waiting for a program freezes it. */
+    fun testDependenciesAreReadInTheBackground() {
+        if (SystemInfo.isWindows) return
+        val dir = FileUtil.createTempDirectory("dovy", "libraries").toPath()
+        Files.writeString(dir.resolve("dovy.lock"), "")
+        val dovy = dir.resolve("dovy")
+        // It answers only once the first question has been answered without it.
+        Files.writeString(dovy, "#!/bin/sh\nwhile [ ! -f '$dir/asked' ]; do sleep 0.05; done\necho '[{\"name\": \"shapes\", \"version\": \"1.2.0\", \"root\": \"$dir\"}]'\n")
+        dovy.toFile().setExecutable(true)
+        val settings = DovyProjectSettings.getInstance(project)
+        val before = settings.dovyPath
+        settings.dovyPath = dovy.toString()
+        try {
+            val first = runReadActionBlocking { DovyDependencies.of(dir, project) }
+            assertEquals(emptyList<DovyDependency>(), first)
+            Files.writeString(dir.resolve("asked"), "")
+            PlatformTestUtil.waitWithEventsDispatching("the dependencies are not read", {
+                runReadActionBlocking { DovyDependencies.of(dir, project) }.map { it.name } == listOf("shapes")
+            }, 20)
+        } finally {
+            settings.dovyPath = before
+        }
+    }
+
+    fun testARecordingsViewIsReleasedWithItsEditor() {
+        val file = FileUtil.createTempFile("kept", ".dovyrec")
+        val editor = DovyRecordingEditorProvider().createEditor(project, LocalFileSystem.getInstance().refreshAndFindFileByIoFile(file)!!)
+        var released = false
+        Disposer.register(editor.component as Disposable) { released = true }
+        Disposer.dispose(editor)
+        assertTrue("what the view registered is still held", released)
     }
 
     fun testCommentLine() {
