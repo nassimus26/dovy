@@ -360,7 +360,10 @@ fun main() {
         // The copy of a loop for processors with AVX2 (27.4) may use it.
         let mut wide = false;
         let used = asm.lines().any(|l| {
-            if l.contains(".type") && l.ends_with("@function") {
+            // A function starts at its label, in the assembly of every
+            // system; a local label starts with a dot or, on a Mac, an L.
+            let name = l.trim_start_matches('"');
+            if l.contains(':') && name.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic() && c != 'L') {
                 wide = l.contains(".wide");
             }
             !wide && l.contains("vfmadd")
