@@ -1,11 +1,11 @@
 # `speed-joined` against Dovy 0.5.7 and C, Linux x86-64
 
-Measured on 2026-12-31 (UTC), 16:58 to 02:27 of the next day. The summary, with the programs still behind C, is in `SPEED-JOINED.md` at the root.
+Measured on 2026-12-31 (UTC), 16:58 to 04:26 of the next day. The summary, with the programs still behind C, is in `SPEED-JOINED.md` at the root.
 
-- **Now:** `speed-joined` at `09ede250f`. Its compiler, library and runtime are those of `9f8d6a0d9` (no file of them differs, and all 42 programs have the same machine code), which holds `release-0.5.7` as of 00:55 UTC on 2027-01-01. The table is the second measurement of that code, 01:56 to 02:27 UTC, all 42 programs, all three columns; the first one, an hour before, is quoted under "Slower than 0.5.7". Earlier runs were on `b2f15321f`, `d7e9031`, `d8b3844` and `80da1cc`.
+- **Now:** `speed-joined` at `72e9c071b`, which holds `release-0.5.7` at `077cd4ecb`. Against `9f8d6a0d9` only the runtime changed (a test clock), in every program. All 42 programs were measured on it, 03:56 to 04:26 UTC on 2027-01-01, all three columns. Earlier runs were on `b2f15321f`, `d7e9031`, `d8b3844`, `80da1cc`, `9f8d6a0d9` and `09ede250f`.
 - **Before:** 0.5.7 at `c1ca1edb8`.
 - **Joins on the first-parent line, in this order:** lane8-shared-tasks (`1e8e2c2`), lane9-ui-finish (`5a98684`), lane4-library (`0573f83`), lane3-list-values (`9247c38`), lane2-text (`566ec6d`), lane5-modern-db-cache (`f6f866e`), lane6-modern-stream-ui (`7604215`), lane1-numbers (`b2f1532`), lane7-ui (`6efcd98`, then `d7e9031`). Then the second round: lane2-text (`27a28e8`), lane3-list-values (`5dd6c70`), lane4-library (`869e2a2`), lane8-shared-tasks (`3271be1`), lane7-ui (`0821f71`), lane1-numbers (`62f2661`), lane9-ui-finish (`5c1d2a8`), lane10-objects (`fea12f8`), lane12-checks-maps (`c5e960d`), lane11-tasks-web (`2cab067`). Then lane11-tasks-web again (`56dc9f4`), lane10-objects again (`d70ea2d`), `main` at `590ac4243` (`fdd0b9e`) and the zlib work of `speed-next` (`9e47e2f`). They stand on `main` at `9c25cef`, which is 0.5.7 plus 13 later commits.
-- **Machine:** Linux x86-64, Intel Xeon Processor @ 2.10GHz, 4 cores, 15 GB, a shared cloud machine. It restarted at 21:55:36, 00:55:31 and 01:55:20 UTC. The table below was measured after the third restart, in one piece; the runs on the earlier tips were before it, each in one piece too. Since the restart the machine is quieter (see the spread table). Nothing else ran beside a timed run.
+- **Machine:** Linux x86-64, Intel Xeon Processor @ 2.10GHz, 4 cores, 15 GB, a shared cloud machine. It restarts after each idle hour (21:55, 00:55, 01:55, 02:55, 03:55 UTC). The table below was measured after the last of these, in one piece; the runs on the earlier tips were before it, each in one piece too. Since the restart the machine is quieter (see the spread table). Nothing else ran beside a timed run.
 - **Toolchains:** clang 23.1.7 through `bench-env.sh` (loaded before every Dovy build), rustc 1.101.0. Dovy: `dovy build --release --cpu x86-64-v3`. C: `clang -O3 -march=x86-64-v3`.
 - **Outputs:** all 42 programs print the same results with 0.5.7, with `speed-joined`, in the plain form and in C (`--quick`, then the warm-up run at full size).
 
@@ -18,65 +18,67 @@ Measured on 2026-12-31 (UTC), 16:58 to 02:27 of the next day. The summary, with 
 
 | Program | Rounds | Dovy 0.5.7, ms | Dovy now, ms | C, ms | now / 0.5.7 | now / C | Instructions 0.5.7, M | now, M | C, M | Instr. now / 0.5.7 | Functions changed |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| nbody | 41 | 151 | 169 | 160 | 1.115 | 1.053 | 655 | 640 | 535 | 0.977 | 2 of 2 |
-| spectral-norm | 41 | 225 | 225 | 225 | 1.000 | 0.999 | 1,715 | 1,714 | 1,173 | 1.000 | 2 of 3 |
-| binary-trees | 41 | 401 | 416 | 324 | 1.036 | 1.281 | 5,915 | 4,314 | 2,806 | 0.729 | 4 of 4 |
-| dot | 41 | 258 | 258 | 265 | 0.997 | 0.972 | 370 | 370 | 299 | 1.000 | 1 of 1 |
-| fft | 9 | 134 | 78.9 | 83.4 | 0.590 | 0.945 | 787 | 413 | 291 | 0.525 | 5 of 5 |
-| montecarlo | 41 | 119 | 120 | 118 | 1.005 | 1.010 | 404 | 404 | 414 | 1.000 | 1 of 1 |
-| simd-dot | 41 | 134 | 134 | 138 | 1.003 | 0.973 | 226 | 226 | 160 | 1.000 | 1 of 1 |
-| quantized-dot | 41 | 13.1 | 13.0 | 13.0 | 0.990 | 0.993 | 127 | 127 | 122 | 1.000 | 1 of 1 |
-| simd-clamp | 9 | 105 | 105 | 119 | 0.999 | 0.883 | 1,010 | 969 | 457 | 0.959 | 1 of 1 |
-| hashmap | 41 | 99.7 | 93.8 | 78.1 | 0.941 | 1.201 | 278 | 244 | 97 | 0.877 | 60 of 60 |
-| words | 41 | 27.9 | 26.4 | 26.4 | 0.944 | 0.998 | 258 | 247 | 146 | 0.958 | 85 of 117 |
-| regex | 41 | 72.6 | 72.3 | 251 | 0.996 | 0.288 | 780 | 722 | 3,813 | 0.926 | 215 of 255 |
-| fannkuch | 41 | 206 | 198 | 215 | 0.962 | 0.923 | 1,360 | 1,364 | 1,079 | 1.003 | 1 of 1 |
-| levenshtein | 9 | 187 | 146 | 156 | 0.782 | 0.935 | 1,700 | 1,187 | 1,043 | 0.698 | 7 of 7 |
-| matmul | 9 | 34.7 | 32.6 | 39.6 | 0.941 | 0.825 | 118 | 101 | 78 | 0.860 | 1 of 1 |
-| stencil | 9 | 45.9 | 44.6 | 51.4 | 0.973 | 0.869 | 178 | 117 | 134 | 0.657 | 7 of 7 |
-| format | 9 | 41.0 | 25.0 | 25.5 | 0.611 | 0.982 | 521 | 317 | 182 | 0.609 | 6 of 6 |
-| append | 9 | 56.4 | 28.3 | 27.8 | 0.502 | 1.020 | 561 | 241 | 204 | 0.430 | 6 of 6 |
-| sort | 41 | 45.8 | 49.3 | 44.7 | 1.079 | 1.104 | 288 | 281 | 140 | 0.976 | 31 of 41 |
-| dispatch | 41 | 75.1 | 77.7 | 74.5 | 1.036 | 1.043 | 148 | 148 | 132 | 1.000 | 1 of 1 |
-| pipeline | 41 | 37.4 | 37.6 | 31.0 | 1.005 | 1.211 | 129 | 145 | 76 | 1.126 | 1 of 1 |
-| channels | 9 | 50.4 | 43.1 | 231 | 0.855 | 0.186 | 322 | 406 | 79 | 1.260 | 21 of 31 |
-| knucleotide | 9 | 126 | 113 | 116 | 0.896 | 0.973 | 791 | 709 | 232 | 0.896 | 52 of 72 |
-| saxpy | 41 | 143 | 136 | 137 | 0.947 | 0.989 | 276 | 216 | 216 | 0.781 | 1 of 1 |
-| int-sum | 41 | 378 | 355 | 332 | 0.939 | 1.068 | 1,245 | 1,277 | 451 | 1.026 | 1 of 1 |
-| interpreter | 41 | 197 | 196 | 225 | 0.998 | 0.873 | 2,361 | 2,329 | 2,203 | 0.986 | 144 of 183 |
-| raytracer | 41 | 64.8 | 64.5 | 76.2 | 0.995 | 0.846 | 820 | 818 | 656 | 0.997 | 4 of 7 |
-| logs | 41 | 112 | 98.5 | 97.9 | 0.880 | 1.006 | 1,420 | 1,277 | 802 | 0.899 | 143 of 177 |
-| json | 41 | 170 | 148 | 130 | 0.874 | 1.137 | 1,970 | 1,729 | 981 | 0.878 | 47 of 58 |
-| graph | 41 | 482 | 436 | 416 | 0.905 | 1.047 | 1,453 | 1,097 | 888 | 0.755 | 5 of 8 |
-| tasks | 9 | 1,044 | 349 | 343 | 0.334 | 1.018 |  |  | 726 |  | 15 of 24 |
-| mapreduce | 31 | 242 | 229 | 229 | 0.946 | 1.000 | 10,313 | 10,310 | 7,034 | 1.000 | 57 of 90 |
-| inventory | 9 | 1,224 | 1,058 | 857 | 0.864 | 1.234 | 3,141 | 2,827 | 1,835 | 0.900 | 160 of 221 |
-| parcels | 41 | 990 | 679 | 396 | 0.685 | 1.716 |  |  | 3,202 |  | 991 of 1295 |
-| richards | 41 | 1,393 | 987 | 726 | 0.709 | 1.359 | 23,046 | 13,903 | 5,890 | 0.603 | 10 of 18 |
-| deltablue | 41 | 549 | 507 | 525 | 0.924 | 0.966 | 8,992 | 7,131 | 3,166 | 0.793 | 88 of 141 |
-| havlak | 9 | 493 | 441 | 370 | 0.895 | 1.193 | 7,111 | 5,814 | 3,751 | 0.818 | 42 of 72 |
-| cd | 9 | 668 | 578 | 586 | 0.864 | 0.985 | 9,818 | 7,877 | 4,887 | 0.802 | 75 of 125 |
+| nbody | 41 | 150 | 168 | 160 | 1.121 | 1.051 | 655 | 640 | 535 | 0.977 | 2 of 2 |
+| spectral-norm | 41 | 223 | 224 | 223 | 1.004 | 1.008 | 1,715 | 1,714 | 1,173 | 1.000 | 2 of 3 |
+| binary-trees | 41 | 396 | 413 | 323 | 1.043 | 1.277 | 5,915 | 4,314 | 2,806 | 0.729 | 4 of 4 |
+| dot | 41 | 254 | 263 | 265 | 1.035 | 0.991 | 370 | 370 | 299 | 1.000 | 1 of 1 |
+| fft | 9 | 90.9 | 80.3 | 75.6 | 0.883 | 1.062 | 787 | 413 | 291 | 0.525 | 5 of 5 |
+| montecarlo | 41 | 120 | 119 | 119 | 0.992 | 1.004 | 404 | 404 | 414 | 1.000 | 1 of 1 |
+| simd-dot | 41 | 133 | 133 | 133 | 1.004 | 1.000 | 226 | 226 | 160 | 1.000 | 1 of 1 |
+| quantized-dot | 41 | 12.8 | 12.9 | 12.7 | 1.007 | 1.016 | 127 | 127 | 122 | 1.000 | 1 of 1 |
+| simd-clamp | 9 | 97.1 | 93.2 | 118 | 0.959 | 0.791 | 1,010 | 969 | 457 | 0.959 | 1 of 1 |
+| hashmap | 41 | 98.5 | 89.5 | 76.9 | 0.909 | 1.164 | 278 | 244 | 97 | 0.877 | 60 of 60 |
+| words | 41 | 28.4 | 27.0 | 27.1 | 0.949 | 0.994 | 258 | 247 | 146 | 0.959 | 85 of 117 |
+| regex | 41 | 65.5 | 62.2 | 237 | 0.950 | 0.262 | 780 | 722 | 3,813 | 0.926 | 215 of 255 |
+| fannkuch | 41 | 194 | 195 | 211 | 1.006 | 0.924 | 1,360 | 1,364 | 1,079 | 1.003 | 1 of 1 |
+| levenshtein | 9 | 155 | 141 | 136 | 0.914 | 1.036 | 1,700 | 1,187 | 1,043 | 0.698 | 7 of 7 |
+| matmul | 9 | 28.7 | 25.9 | 30.9 | 0.903 | 0.841 | 118 | 101 | 78 | 0.860 | 1 of 1 |
+| stencil | 9 | 46.4 | 42.7 | 43.9 | 0.919 | 0.971 | 178 | 117 | 134 | 0.657 | 7 of 7 |
+| format | 9 | 34.9 | 23.5 | 25.3 | 0.674 | 0.928 | 521 | 317 | 182 | 0.609 | 6 of 6 |
+| append | 9 | 40.8 | 21.6 | 24.1 | 0.530 | 0.898 | 561 | 241 | 204 | 0.430 | 6 of 6 |
+| sort | 41 | 43.5 | 47.8 | 44.7 | 1.098 | 1.070 | 288 | 281 | 140 | 0.976 | 31 of 41 |
+| dispatch | 41 | 75.9 | 77.8 | 73.8 | 1.025 | 1.055 | 148 | 148 | 132 | 1.000 | 1 of 1 |
+| pipeline | 41 | 37.0 | 37.4 | 30.8 | 1.011 | 1.215 | 129 | 145 | 76 | 1.126 | 1 of 1 |
+| channels | 9 | 47.7 | 41.4 | 213 | 0.867 | 0.194 | 322 | 406 | 79 | 1.262 | 21 of 31 |
+| knucleotide | 9 | 103 | 101 | 86.3 | 0.982 | 1.170 | 791 | 705 | 232 | 0.890 | 52 of 72 |
+| saxpy | 41 | 138 | 133 | 137 | 0.960 | 0.970 | 276 | 216 | 216 | 0.781 | 1 of 1 |
+| int-sum | 41 | 376 | 355 | 340 | 0.945 | 1.045 | 1,245 | 1,277 | 451 | 1.026 | 1 of 1 |
+| interpreter | 41 | 195 | 195 | 222 | 1.004 | 0.878 | 2,361 | 2,329 | 2,203 | 0.986 | 144 of 183 |
+| raytracer | 41 | 66.1 | 66.4 | 78.7 | 1.004 | 0.844 | 820 | 818 | 656 | 0.997 | 4 of 7 |
+| logs | 41 | 118 | 103 | 100 | 0.874 | 1.028 | 1,420 | 1,273 | 802 | 0.896 | 143 of 177 |
+| json | 41 | 182 | 155 | 138 | 0.852 | 1.128 | 1,970 | 1,729 | 981 | 0.878 | 47 of 58 |
+| graph | 41 | 506 | 460 | 450 | 0.909 | 1.022 | 1,453 | 1,097 | 888 | 0.755 | 5 of 8 |
+| tasks | 9 | 1,043 | 366 | 307 | 0.351 | 1.191 |  |  | 726 |  | 15 of 24 |
+| mapreduce | 31 | 224 | 224 | 224 | 0.999 | 1.003 | 10,313 | 10,310 | 7,034 | 1.000 | 57 of 90 |
+| inventory | 9 | 1,161 | 1,016 | 820 | 0.875 | 1.238 | 3,141 | 2,820 | 1,835 | 0.898 | 160 of 221 |
+| parcels | 41 | 1,021 | 683 | 412 | 0.669 | 1.657 |  |  | 3,202 |  | 991 of 1295 |
+| richards | 41 | 1,394 | 998 | 745 | 0.716 | 1.340 | 23,046 | 13,903 | 5,890 | 0.603 | 10 of 18 |
+| deltablue | 41 | 561 | 511 | 525 | 0.911 | 0.973 | 8,992 | 7,131 | 3,166 | 0.793 | 88 of 141 |
+| havlak | 9 | 473 | 437 | 356 | 0.924 | 1.230 | 7,111 | 5,814 | 3,751 | 0.818 | 42 of 72 |
+| cd | 9 | 668 | 567 | 576 | 0.849 | 0.985 | 9,818 | 7,877 | 4,887 | 0.802 | 75 of 125 |
 
 Geometric means. First column below 1: faster than 0.5.7. Second column above 1: slower than C.
 
 | | now / 0.5.7 | now / C | 0.5.7 / C | Instructions, now / 0.5.7 |
 |---|---|---|---|---|
-| All 38 (38) | 0.875 | 0.956 | 1.092 | 0.862 |
-| 25 kernels (25) | 0.911 | 0.894 | 0.982 | 0.868 |
-| 13 whole programs (13) | 0.811 | 1.087 | 1.340 | 0.849 |
+| All 38 (38) | 0.894 | 0.963 | 1.077 | 0.862 |
+| 25 kernels (25) | 0.938 | 0.900 | 0.959 | 0.867 |
+| 13 whole programs (13) | 0.816 | 1.099 | 1.346 | 0.849 |
 
 The four forms of `matmul` exist in Dovy and C only. They are not in the means:
 
 | Program | Rounds | Dovy 0.5.7, ms | Dovy now, ms | C, ms | now / 0.5.7 | now / C | Instructions 0.5.7, M | now, M | C, M | Instr. now / 0.5.7 | Functions changed |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| matmul_while | 41 | 31.2 | 30.3 | 35.5 | 0.972 | 0.855 | 146 | 129 | 127 | 0.880 | 1 of 1 |
-| matmul_helper | 9 | 32.9 | 32.1 | 39.0 | 0.977 | 0.824 | 146 | 128 | 127 | 0.875 | 1 of 1 |
-| matmul_value | 41 | 31.3 | 30.4 | 35.5 | 0.974 | 0.859 | 142 | 131 | 127 | 0.923 | 1 of 1 |
-| matmul_fiber | 41 | 33.2 | 31.5 | 37.3 | 0.948 | 0.844 | 153 | 128 | 127 | 0.840 | 5 of 6 |
+| matmul_while | 41 | 33.4 | 31.8 | 37.4 | 0.953 | 0.851 | 146 | 129 | 127 | 0.880 | 1 of 1 |
+| matmul_helper | 9 | 36.5 | 31.7 | 37.8 | 0.869 | 0.838 | 146 | 128 | 127 | 0.875 | 1 of 1 |
+| matmul_value | 41 | 34.0 | 33.0 | 46.3 | 0.971 | 0.712 | 142 | 131 | 127 | 0.923 | 1 of 1 |
+| matmul_fiber | 41 | 35.2 | 34.8 | 37.3 | 0.989 | 0.933 | 153 | 128 | 127 | 0.840 | 5 of 6 |
 
 ## Slower than 0.5.7
 
 Found by instruction count, which does not move, then by time. Each cause was found by building the compiler at every join of the first-parent line, then at the commits inside the lane. The count after each join, for every program, is in [the results page](2026-12-31-speed-joined-linux-x64.md#instructions-after-each-join) and in `bench/results/2026-12-31-speed-joined-steps-linux-x64.json`.
+
+State on `72e9c071b`, 41 rounds: `nbody` 1.12 (in pairs 1.118); `sort` **1.10** (in pairs 1.134, best runs 1.077); `binary-trees` 1.04; `dot` 1.03 (in pairs 1.032, same instructions); `pipeline` and `dispatch` level. `sort` has now been measured four times on the release's code: 1.12 (`e43669aaa`), 1.00, 1.08 and 1.10. Three of four are 8 to 12% slower, with 2.4% fewer instructions than 0.5.7: take it as a loss of about 8%, whose cause is not in the count of instructions and was not found.
 
 The same code measured twice, an hour apart, with a restart of the machine between (41 rounds each, first then second): `nbody` 1.12 and 1.12; `binary-trees` 1.05 and 1.04; `pipeline` 1.09 and 1.01; `sort` 1.00 and 1.08; `dispatch` 1.03 and 1.04. So `nbody` and `binary-trees` hold, and `pipeline`, `sort` and `dispatch` move by up to 8% with nothing changed: a time ratio of these three under 1.10 is not a finding on this machine.
 
@@ -174,45 +176,45 @@ How far apart the middle half of the runs lie, in percent of the median.
 
 | Program | Dovy 0.5.7 | Dovy now | C |
 |---|---|---|---|
-| nbody | 7.3 | 6.3 | 3.1 |
-| spectral-norm | 16.3 | 3.9 | 3.7 |
-| binary-trees | 14.6 | 5.7 | 2.3 |
-| dot | 7.1 | 3.0 | 7.6 |
-| fft | 26.7 | 9.0 | 9.1 |
-| montecarlo | 10.7 | 21.3 | 5.7 |
-| simd-dot | 9.6 | 10.1 | 9.7 |
-| quantized-dot | 12.1 | 25.7 | 20.4 |
-| simd-clamp | 22.4 | 12.1 | 15.4 |
-| hashmap | 12.7 | 11.7 | 23.0 |
-| words | 3.7 | 4.5 | 3.4 |
-| regex | 36.4 | 33.4 | 28.4 |
-| fannkuch | 20.1 | 18.9 | 8.9 |
-| levenshtein | 18.6 | 10.7 | 28.4 |
-| matmul | 28.2 | 11.7 | 14.9 |
-| stencil | 10.5 | 12.5 | 9.7 |
-| format | 35.0 | 8.4 | 15.4 |
-| append | 26.3 | 21.3 | 4.8 |
-| sort | 6.5 | 10.7 | 4.4 |
-| dispatch | 4.0 | 2.5 | 3.8 |
-| pipeline | 3.1 | 2.9 | 3.9 |
-| channels | 8.1 | 3.9 | 5.2 |
-| knucleotide | 21.8 | 26.9 | 20.0 |
-| saxpy | 11.0 | 6.8 | 6.8 |
-| int-sum | 8.1 | 5.8 | 13.3 |
-| interpreter | 4.6 | 2.0 | 4.6 |
-| raytracer | 5.4 | 5.6 | 4.5 |
-| logs | 4.1 | 6.4 | 4.1 |
-| json | 6.9 | 2.6 | 7.1 |
-| graph | 5.0 | 4.3 | 5.7 |
-| tasks | 42.6 | 17.0 | 16.6 |
-| mapreduce | 47.4 | 20.7 | 7.4 |
-| inventory | 3.1 | 11.0 | 8.3 |
-| parcels | 11.7 | 13.1 | 3.7 |
-| richards | 5.5 | 12.6 | 5.6 |
-| deltablue | 14.5 | 2.9 | 3.4 |
-| havlak | 12.5 | 11.8 | 31.9 |
-| cd | 4.5 | 6.4 | 2.7 |
-| matmul_while | 5.8 | 9.9 | 5.8 |
-| matmul_helper | 9.7 | 4.8 | 21.9 |
-| matmul_value | 7.1 | 11.6 | 5.1 |
-| matmul_fiber | 9.0 | 8.9 | 11.1 |
+| nbody | 1.8 | 1.0 | 2.2 |
+| spectral-norm | 3.9 | 2.7 | 5.0 |
+| binary-trees | 3.1 | 4.7 | 6.8 |
+| dot | 5.6 | 6.9 | 5.7 |
+| fft | 4.4 | 3.8 | 0.7 |
+| montecarlo | 10.7 | 19.0 | 6.9 |
+| simd-dot | 6.7 | 4.1 | 6.0 |
+| quantized-dot | 3.1 | 4.7 | 3.4 |
+| simd-clamp | 7.1 | 26.8 | 3.4 |
+| hashmap | 11.3 | 7.2 | 21.9 |
+| words | 5.3 | 7.2 | 5.7 |
+| regex | 3.3 | 6.9 | 5.0 |
+| fannkuch | 4.2 | 4.0 | 3.1 |
+| levenshtein | 2.8 | 7.3 | 11.7 |
+| matmul | 25.2 | 11.0 | 12.1 |
+| stencil | 3.8 | 3.8 | 5.5 |
+| format | 19.4 | 16.0 | 7.6 |
+| append | 2.3 | 4.2 | 2.5 |
+| sort | 6.9 | 14.2 | 10.0 |
+| dispatch | 2.6 | 7.2 | 4.3 |
+| pipeline | 3.4 | 2.1 | 2.4 |
+| channels | 3.4 | 4.3 | 6.0 |
+| knucleotide | 2.6 | 5.7 | 18.9 |
+| saxpy | 5.4 | 3.5 | 4.4 |
+| int-sum | 12.8 | 5.3 | 5.0 |
+| interpreter | 9.0 | 5.4 | 5.3 |
+| raytracer | 5.3 | 2.5 | 5.0 |
+| logs | 4.8 | 2.0 | 10.5 |
+| json | 5.9 | 4.2 | 5.6 |
+| graph | 7.3 | 2.8 | 7.2 |
+| tasks | 41.1 | 11.4 | 11.1 |
+| mapreduce | 2.6 | 3.0 | 3.8 |
+| inventory | 11.3 | 9.6 | 5.1 |
+| parcels | 18.2 | 7.5 | 6.5 |
+| richards | 12.2 | 12.5 | 6.4 |
+| deltablue | 4.3 | 3.4 | 3.5 |
+| havlak | 2.5 | 2.6 | 5.4 |
+| cd | 1.3 | 2.6 | 4.8 |
+| matmul_while | 9.6 | 6.1 | 6.4 |
+| matmul_helper | 8.6 | 10.7 | 6.3 |
+| matmul_value | 14.6 | 12.4 | 7.4 |
+| matmul_fiber | 9.5 | 18.6 | 14.1 |
