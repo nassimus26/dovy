@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Texts of every length from 0 to 80 bytes, with zero bytes and letters of
 // several bytes, compared, joined and hashed: what the runtime does with a
 // text held in one word, and eight bytes at a time, says the same as a look

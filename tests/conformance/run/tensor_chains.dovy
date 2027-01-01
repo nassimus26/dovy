@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Chains of element-wise operations on tensors (27.6): each is computed in
 // one pass, on the CPU and on a device, and gives the numbers its
 // operations give one by one, bit for bit. Tensors that broadcast, and

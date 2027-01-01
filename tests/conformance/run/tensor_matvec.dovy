@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A matrix by one, two or three columns: the rows taken four at a time and
 // those left, the elements in vectors and those left, and columns longer
 // than one run of the kernel. The elements are small whole numbers, so
