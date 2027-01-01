@@ -1094,6 +1094,7 @@ pub fun optimize(program: Program) {
         inlinedPolls(f)
         chunkPolls(f)
     }
+    ownFrames(program)
 }
 
 // The most statements, terminators included, of a function that takes a
@@ -1149,4 +1150,206 @@ pub fun inlinedPolls(f: Function) {
         }
     }
     b.stmts = kept
+}
+
+// Keep a call the one call of a function with a loop, where the program
+// runs it once at most: from its start, or from another such function,
+// outside every loop. Inlined, the values of its loop share their
+// registers with all of the caller's, and no register for a float or a
+// vector keeps its value over a call: LLVM then leaves some in memory for
+// the whole loop because of calls before it. One call costs nothing beside
+// a loop.
+//
+// Only for a function that is given numbers alone: what the caller knows of
+// a list, such as how long it made it, is worth more than a register.
+pub fun ownFrames(program: Program) {
+    let entry = program.entry ?? return
+    // How often each function is named, as more than the callee of a call too.
+    var named = List.generate(program.functions.count) { _ -> 0 }
+    for e in program.exports {
+        named[e.func] += 1
+    }
+    for f in program.functions {
+        for b in f.blocks {
+            for s in b.stmts {
+                match s.kind {
+                    Stmt.Call(_, callee, args) -> {
+                        match callee {
+                            Callee.Func(id) -> {
+                                named[id] += 1
+                            }
+                            else            -> {}
+                        }
+                        for a in args {
+                            noteNamed(a, &named)
+                        }
+                    }
+                    Stmt.Assign(_, rv)         -> {
+                        match rv {
+                            Rvalue.Use(o)             -> noteNamed(o, &named)
+                            Rvalue.Splat(o)           -> noteNamed(o, &named)
+                            Rvalue.Un(_, _, o, _)     -> noteNamed(o, &named)
+                            Rvalue.Cast(_, _, o, _)   -> noteNamed(o, &named)
+                            Rvalue.Bin(_, _, x, y, _) -> {
+                                noteNamed(x, &named)
+                                noteNamed(y, &named)
+                            }
+                            Rvalue.Offset(x, y, _)    -> {
+                                noteNamed(x, &named)
+                                noteNamed(y, &named)
+                            }
+                            Rvalue.Fma(_, x, y, z)    -> {
+                                noteNamed(x, &named)
+                                noteNamed(y, &named)
+                                noteNamed(z, &named)
+                            }
+                            Rvalue.Select(_, x, y, z) -> {
+                                noteNamed(x, &named)
+                                noteNamed(y, &named)
+                                noteNamed(z, &named)
+                            }
+                        }
+                    }
+                    Stmt.Copy(_, _)            -> {}
+                }
+            }
+        }
+    }
+    for t in program.vtables {
+        for f in t.funcs {
+            named[f] += 1
+        }
+    }
+    var once = [entry]
+    while true {
+        let id = once.removeLast() ?? return
+        let f = program.functions[id]
+        let turns = inLoops(f)
+        for (i, b) in f.blocks.indexed() {
+            if turns[i] {
+                continue
+            }
+            for s in b.stmts {
+                match s.kind {
+                    Stmt.Call(_, callee, _) -> match callee {
+                        Callee.Func(to) -> {
+                            if to != entry and named[to] == 1 {
+                                let g = program.functions[to]
+                                if givenNumbers(program, g) and g.inline == Inline.Default and inLoops(g).contains(true) {
+                                    g.inline = Inline.Never
+                                }
+                                once.add(to)
+                            }
+                        }
+                        else            -> {}
+                    }
+                    else                    -> {}
+                }
+            }
+        }
+    }
+}
+
+// Whether no parameter of `f` is a reference or holds one.
+fun givenNumbers(program: Program, f: Function): Bool = f.params.all {
+    match f.locals[it] {
+        MTy.Ptr     -> false
+        MTy.Agg(id) -> program.layouts[id].refs.isEmpty
+        else        -> true
+    }
+}
+
+// Count the function an operand names.
+fun noteNamed(o: Operand, named: inout List<Int>) {
+    match o {
+        Operand.Const(c) -> match c {
+            Const.FuncAddr(id) -> {
+                named[id] += 1
+            }
+            else               -> {}
+        }
+        else             -> {}
+    }
+}
+
+// Where a block may go next, a failure's handlers included.
+fun goesTo(b: Block): List<Int> {
+    var to: List<Int> = []
+    match b.term {
+        Terminator.Goto(t)            -> to.add(t)
+        Terminator.Branch(_, yes, no) -> {
+            to.add(yes)
+            to.add(no)
+        }
+        else                          -> {}
+    }
+    for s in b.stmts {
+        let h = s.unwind
+        if h != null {
+            to.add(h)
+        }
+    }
+    let h = b.unwind
+    if h != null {
+        to.add(h)
+    }
+    return to
+}
+
+// A block being walked, and how many of those after it were looked at.
+value Walked(block: Int, seen: Int)
+
+// Whether each block of `f` can run again after itself: the blocks that
+// reach each other are found in one walk (Tarjan).
+fun inLoops(f: Function): List<Bool> {
+    let n = f.blocks.count
+    let next = f.blocks.map { goesTo(it) }
+    var turns = List.generate(n) { _ -> false }
+    // The order a block was met in, from 1, and the first it reaches.
+    var met = List.generate(n) { _ -> 0 }
+    var low = List.generate(n) { _ -> 0 }
+    var open = List.generate(n) { _ -> false }
+    var count = 0
+    var held: List<Int> = []
+    var walk: List<Walked> = []
+    for root in 0..<n {
+        if met[root] == 0 {
+            walk.add(Walked(root, 0))
+        }
+        while true {
+            let at = walk.removeLast() ?? break
+            let b = at.block
+            if at.seen == 0 {
+                count += 1
+                met[b] = count
+                low[b] = count
+                open[b] = true
+                held.add(b)
+            } else {
+                let last = next[b][at.seen - 1]
+                if open[last] and low[last] < low[b] {
+                    low[b] = low[last]
+                }
+            }
+            if at.seen < next[b].count {
+                let to = next[b][at.seen]
+                walk.add(Walked(b, at.seen + 1))
+                if met[to] == 0 {
+                    walk.add(Walked(to, 0))
+                }
+                continue
+            }
+            if low[b] == met[b] {
+                let alone = held[held.count - 1] == b and not next[b].contains(b)
+                var more = true
+                while more {
+                    let h = held.removeLast() ?? break
+                    open[h] = false
+                    turns[h] = not alone
+                    more = h != b
+                }
+            }
+        }
+    }
+    return turns
 }

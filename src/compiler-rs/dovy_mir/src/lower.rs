@@ -341,6 +341,7 @@ fn lower_with(
                 }
             }
         }
+        crate::opt::own_frames(&mut l.program);
     }
     if verify {
         // Each pass is checked on its own output: lowering, then the

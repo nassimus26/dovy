@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 
 use crate::lower::unwind::may_raise;
-use crate::{Base, BlockId, Callee, Function, LocalId, Operand, Place, RuntimeFn, Rvalue, Statement, Stmt};
+use crate::{Base, BlockId, Callee, Const, Function, LocalId, MTy, Operand, Place, RuntimeFn, Rvalue, Statement, Stmt};
 
 /// Remove each `retain(x)` followed in the same block by `release(x)` when,
 /// in between, `x`'s local is neither changed nor read except by at most
@@ -553,6 +553,137 @@ pub fn entry_polls(program: &mut crate::Program) {
     }
 }
 
+/// Keep a call the one call of a function with a loop, where the program
+/// runs it once at most: from its start, or from another such function,
+/// outside every loop. Inlined, the values of its loop share their
+/// registers with all of the caller's, and no register for a float or a
+/// vector keeps its value over a call: LLVM then leaves some in memory
+/// for the whole loop because of calls before it. One call costs nothing
+/// beside a loop.
+///
+/// Only for a function that is given numbers alone: what the caller knows
+/// of a list, such as how long it made it, is worth more than a register.
+pub fn own_frames(program: &mut crate::Program) {
+    let Some(entry) = program.entry else { return };
+    // How often each function is named, as more than the callee of a call too.
+    let mut named = vec![0u32; program.functions.len()];
+    let mut count = |id: crate::FuncId| named[id.0 as usize] += 1;
+    for e in &program.exports {
+        count(e.func);
+    }
+    for f in &program.functions {
+        for b in &f.blocks {
+            for s in &b.stmts {
+                match &s.kind {
+                    Stmt::Call { callee, args, .. } => {
+                        if let Callee::Func(id) = callee {
+                            count(*id);
+                        }
+                        args.iter().filter_map(function_of).for_each(&mut count);
+                    }
+                    Stmt::Assign(_, rv) => {
+                        crate::moved::operands(rv).filter_map(function_of).for_each(&mut count);
+                    }
+                    Stmt::Copy { .. } => {}
+                }
+            }
+        }
+    }
+    for t in &program.vtables {
+        t.funcs.iter().for_each(|f| count(*f));
+    }
+    let mut once = vec![entry];
+    while let Some(id) = once.pop() {
+        let f = &program.functions[id.0 as usize];
+        let turns = in_loops(f);
+        let mut found = Vec::new();
+        for (b, _) in f.blocks.iter().zip(&turns).filter(|(_, t)| !**t) {
+            for s in &b.stmts {
+                if let Stmt::Call { callee: Callee::Func(to), .. } = s.kind
+                    && to != entry
+                    && named[to.0 as usize] == 1
+                {
+                    found.push(to);
+                }
+            }
+        }
+        for to in found {
+            let f = &program.functions[to.0 as usize];
+            let numbers = f.params.iter().all(|p| match f.locals[p.0 as usize] {
+                MTy::Ptr => false,
+                MTy::Agg(id) => program.layout(id).refs.is_empty(),
+                _ => true,
+            });
+            let f = &mut program.functions[to.0 as usize];
+            if numbers && f.inline == crate::Inline::Default && in_loops(f).contains(&true) {
+                f.inline = crate::Inline::Never;
+            }
+            once.push(to);
+        }
+    }
+}
+
+/// The function an operand names.
+fn function_of(o: &Operand) -> Option<crate::FuncId> {
+    match o {
+        Operand::Const(Const::FuncAddr(id)) => Some(*id),
+        _ => None,
+    }
+}
+
+/// Where a block may go next, a failure's handlers included.
+fn goes_to(b: &crate::Block) -> Vec<usize> {
+    let mut to: Vec<usize> = Vec::new();
+    match &b.term {
+        crate::Terminator::Goto(t) => to.push(t.0 as usize),
+        crate::Terminator::Branch { then, els, .. } => to.extend([then.0 as usize, els.0 as usize]),
+        _ => {}
+    }
+    to.extend(b.stmts.iter().filter_map(|s| s.unwind).chain(b.unwind).map(|u| u.0 as usize));
+    to
+}
+
+/// Whether each block of `f` can run again after itself: the blocks that
+/// reach each other are found in one walk (Tarjan).
+fn in_loops(f: &Function) -> Vec<bool> {
+    let n = f.blocks.len();
+    let next: Vec<Vec<usize>> = f.blocks.iter().map(goes_to).collect();
+    let mut turns = vec![false; n];
+    // The order a block was met in, from 1, and the first it reaches.
+    let (mut met, mut low, mut open) = (vec![0; n], vec![0; n], vec![false; n]);
+    let (mut count, mut held, mut walk) = (0, Vec::new(), Vec::new());
+    for root in 0..n {
+        if met[root] == 0 {
+            walk.push((root, 0));
+        }
+        while let Some((b, k)) = walk.pop() {
+            if k == 0 {
+                count += 1;
+                (met[b], low[b], open[b]) = (count, count, true);
+                held.push(b);
+            } else if open[next[b][k - 1]] {
+                low[b] = low[b].min(low[next[b][k - 1]]);
+            }
+            let Some(&to) = next[b].get(k) else {
+                if low[b] == met[b] {
+                    let at = held.iter().rposition(|&h| h == b).expect("held until here");
+                    let alone = held.len() == at + 1 && !next[b].contains(&b);
+                    for h in held.drain(at..) {
+                        open[h] = false;
+                        turns[h] = !alone;
+                    }
+                }
+                continue;
+            };
+            walk.push((b, k + 1));
+            if met[to] == 0 {
+                walk.push((to, 0));
+            }
+        }
+    }
+    turns
+}
+
 /// Leave out the poll at the entry of a function that is inlined at
 /// every call (`@Inline`, the members of `Simd`): its statements run in
 /// its caller, which polls at its own entry and at every turn of its
@@ -621,7 +752,7 @@ pub fn chunks_polls() -> bool {
 /// program that never starts a fiber, whose polls are gone, keeps its
 /// loops as they were.
 pub fn chunk_polls(func: &mut Function) {
-    use crate::{BinOp, Block, Const, MTy, Num, Terminator};
+    use crate::{BinOp, Block, Num, Terminator};
     let is_poll = |s: &Statement| matches!(&s.kind, Stmt::Call { callee: Callee::Runtime(RuntimeFn::Poll), .. });
     if !func.blocks.iter().any(|b| b.stmts.iter().any(is_poll)) {
         return;
