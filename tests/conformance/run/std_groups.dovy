@@ -1,0 +1,33 @@
+// A package of the standard library under the name of its group (17.2):
+// `format.json` is `json`, `interop.go` is `golang`, and a program may use
+// either name, or both, for the same declarations.
+
+import format.json
+import format.csv
+import format.toml.{parse}
+import format.yaml as y
+import interop.go
+import interop.rust.{RustError}
+import observe.metrics
+import json.{JsonValue}
+
+@Derive(Json)
+value Point(x: Int, y: Int)
+
+fun main() {
+    // Qualified by the last part of the name, as with any package.
+    print(json.encode<Point>(Point(1, 2)))
+    print(json.decode<Point>("""{"x": 5, "y": 6}"""))
+    print(csv.write([["a", "b"]]).trim())
+    // A name imported from the group is the one the old name gives.
+    let tree: JsonValue = parse("port = 8080").ok() ?? JsonValue.Null
+    print(y.write(tree).trim())
+    print(y.encode<Point>(Point(3, 4)).trim())
+    let e = go.error("closed")
+    print(e.message)
+    let r = RustError<Int>("overflow", "Overflow", 7)
+    print("${r.text} ${r.error}")
+    let hits = metrics.counter("hits")
+    hits.add(2)
+    print(hits.value)
+}

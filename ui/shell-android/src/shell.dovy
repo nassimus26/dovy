@@ -17,8 +17,8 @@
 // deny-list or a GPU error later mean the CPU, with one note in the log:
 // the GPU never stops a window, as on Linux.
 
-import ui.{Window, ImageSide, InputEvent, AmbientRoot, Device, PointerKind, Image, Op, displayList}
-import uivulkan.{Gpu, Renderer, Target, Swapchain}
+import ui.{Window, ImageSide, InputEvent, AmbientRoot, Device, PointerKind, Image, Op, BusyFrames, displayList}
+import uivulkan.{Gpu, Renderer, Target, Swapchain, BusyScreen, drawWhileBusy, shows}
 import os
 import time.{Instant}
 
@@ -187,6 +187,10 @@ pub class AppWindow(internal var ui: Window) {
     internal var vulkan: Renderer? = null
     internal var target: Target? = null
     internal var chain: Swapchain? = null
+    // The frame on the screen, which another fiber carries on while the
+    // program is busy, and the swapchain it draws on.
+    internal let busy: BusyFrames = BusyFrames()
+    internal let screen: BusyScreen = BusyScreen()
     // The SurfaceView's ANativeWindow (its address), and its size in pixels.
     internal var surface: u64 = 0
     internal var pw: ImageSide = 0
@@ -254,6 +258,37 @@ pub class AppWindow(internal var ui: Window) {
     }
 
     internal fun handle(n: Note) {
+        self.lent { self.take(n) }
+        self.publish()
+    }
+
+    // Runs `body`, which may call the program: when it is long, another
+    // fiber keeps what moves by itself moving on the GPU, and the window
+    // goes on from there.
+    internal fun lent(body: () -> Unit) {
+        self.takeBack()
+        if vulkan != null and not paused and busy.keeps {
+            screen.shows(chain)
+            let on = screen
+            busy.lend(scale, Duration(16666667)) { tasks, stage -> tasks.spawn { drawWhileBusy(stage, on) } }
+        }
+        body()
+        self.takeBack()
+    }
+
+    // Ends what `lent` began: before anything here uses the GPU or the
+    // surface.
+    internal fun takeBack() {
+        if busy.takeBack(ui) {
+            vulkan?.frame?.invalidate()
+            drawnFrame = -1
+        }
+    }
+
+    /// Frames shown while the program's own code was busy.
+    pub get carriedFrames: Int = busy.frames
+
+    internal fun take(n: Note) {
         match n {
             Touch(action, id, fingers, time) -> {
                 // MotionEvents are in pixels, the window in dp.
@@ -274,6 +309,7 @@ pub class AppWindow(internal var ui: Window) {
                 }
             }
             Surface(window, w, h) -> {
+                self.takeBack()
                 trace("surface $w x $h")
                 if surface != 0 and surface != window {
                     self.loseSurface()
@@ -330,6 +366,7 @@ pub class AppWindow(internal var ui: Window) {
                 // TRIM_MEMORY_UI_HIDDEN (20) and above: the frame buffers
                 // go; they come back with the next frame.
                 if level >= 20 {
+                    self.takeBack()
                     target?.close()
                     target = null
                     drawnFrame = -1
@@ -347,7 +384,6 @@ pub class AppWindow(internal var ui: Window) {
                 a11yFrame = -1
             }
         }
-        self.publish()
     }
 
     internal fun send(e: InputEvent) {
@@ -409,6 +445,8 @@ pub class AppWindow(internal var ui: Window) {
             return
         }
         trace("surface lost")
+        self.takeBack()
+        busy.drop()
         chain?.close()
         chain = null
         releaseWindow(surface)
@@ -419,6 +457,8 @@ pub class AppWindow(internal var ui: Window) {
     }
 
     internal fun stopGpu() {
+        // Before the device it draws with goes.
+        busy.close()
         chain?.close()
         chain = null
         target?.close()
@@ -431,15 +471,12 @@ pub class AppWindow(internal var ui: Window) {
 
     // A beat: the clock moves, and the frame is drawn when it changed.
     internal fun frame() {
-        let now = Instant.now()
-        let step = now - lastTick
-        lastTick = now
-        ui.tick(if step > 100ms then 100ms else step)
-        ui.settle()
-        if Instant.now() - lastBlink >= 530ms {
-            lastBlink = Instant.now()
-            caretShown = not caretShown
-            ui.setCaret(caretShown)
+        self.lent { self.tick() }
+        // When building the frame took so long that what moves went on
+        // without it, the clock catches up before the frame is shown: else
+        // the motion would step back to where it was when the build began.
+        if busy.carriedOn {
+            self.lent { self.tick() }
         }
         self.syncText()
         if paused or not sized or surface == 0 or drawnFrame == ui.paintCount {
@@ -454,6 +491,19 @@ pub class AppWindow(internal var ui: Window) {
             self.stopGpu()
         }
         self.presentCpu()
+    }
+
+    internal fun tick() {
+        let now = Instant.now()
+        let step = now - lastTick
+        lastTick = now
+        busy.advance(ui, step)
+        ui.settle()
+        if Instant.now() - lastBlink >= 530ms {
+            lastBlink = Instant.now()
+            caretShown = not caretShown
+            ui.setCaret(caretShown)
+        }
     }
 
     // Draws the frame with Vulkan and presents it on the surface; false
@@ -495,6 +545,7 @@ pub class AppWindow(internal var ui: Window) {
         if not r.frame.kept {
             presented += 1
         }
+        busy.keep(ui, ops)
         return true
     }
 
@@ -561,6 +612,7 @@ pub class AppWindow(internal var ui: Window) {
     /// by the GPU when Vulkan draws the window, else by the reference
     /// rasterizer.
     pub fun screenshot(): Image {
+        self.takeBack()
         let g = gpu
         let r = vulkan
         if g != null and r != null and pw > 0 and ph > 0 {

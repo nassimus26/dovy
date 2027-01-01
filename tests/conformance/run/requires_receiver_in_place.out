@@ -1,0 +1,10 @@
+6
+15
+3
+66
+failed: `at` requires `0 <= place and place < items.count`: place is 6, items.count is 6
+7
+100
+7
+200
+failed: `at` requires `0 <= place and place < items.count`: place is 7, items.count is 7

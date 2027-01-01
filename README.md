@@ -199,6 +199,24 @@ The result is one executable that starts in milliseconds, or, with one line in `
 - **Memory model** ✅: values are copied (copy-on-write for collections), objects are reference counted, and the compiler removes most count updates through borrowing, moves and reuse. Cycles are collected per fiber with no global pause, and shared objects must be acyclic or use `weak`. Why this is memory safe without a borrow checker, case by case: [10.11](spec/10-memory.md#1011-why-safe-code-is-memory-safe-without-a-borrow-checker); compared with ownership and borrowing: [Memory without a garbage collector](docs/02-memory-model.md).
 - **Tests**: a [conformance suite](tests/conformance/) of programs with their exact expected output, and every example in the specification is parsed on every change.
 
+## Project structure
+
+Where to read, folder by folder:
+
+| Folder | What it holds |
+|---|---|
+| [`compiler/`](compiler/) | The compiler written in Dovy, by stage under `src/`: `syntax`, `hir`, `types`, `check`, `mir`, `lower`, `codegen`, `driver`. Start here to read how Dovy compiles |
+| [`crates/`](crates/) | The compiler written in Rust, stage by stage (`dovy_syntax`, `dovy_hir`, `dovy_mir`, `dovy_codegen_llvm`, ...), the runtime (`dovy_runtime`) and the `dovy` command (`dovy_cli`) |
+| [`std/`](std/) | The standard library, one folder per package: `http`, `json`, `sql`, `time`, ... The groups `format`, `interop`, `observe`, `ai` and `media` give a second name to the packages that belong together |
+| [`packages/`](packages/) | Packages published apart from the standard library, Dovy-Flow among them (`flow`, `flow-web`, `flow-studio`) |
+| [`db/`](db/), [`cache/`](cache/), [`stream/`](stream/), [`ui/`](ui/), [`3d/`](3d/) | The products: Dovy-DB, Dovy-Cache, Dovy-Broker (its folder keeps its first name), Dovy-UI and Dovy-3D |
+| [`db-drivers/`](db-drivers/) | Drivers for other databases |
+| [`spec/`](spec/), [`docs/`](docs/), [`tutorials/`](tutorials/) | The specification, the documentation and the tutorials, whose examples the tests run |
+| [`tests/`](tests/) | The conformance suite: programs with the output the specification requires |
+| [`bench/`](bench/) | The benchmarks and their method |
+| [`editors/`](editors/), [`tools/`](tools/), [`registry/`](registry/), [`hosting/`](hosting/) | Editor plugins, scripts for releases and the site, the template of a package index, and `dovy serve` for hosted pages |
+| [`site/`](site/) | The pages of dovy.cc |
+
 ## The ecosystem: six products written in Dovy
 
 Each product is a project of its own in this repository, built only when asked for, and each proves the language on the workload it is meant for.

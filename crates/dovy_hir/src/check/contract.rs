@@ -249,8 +249,8 @@ impl BodyCk<'_> {
         range: TextRange,
     ) -> Vec<Option<(LocalId, ExprId)>> {
         self.pledged.insert((func, range));
-        let on = receiver.and_then(|r| self.hold_receiver(func, r));
         let params = self.cx.hir.funcs[func.0 as usize].params.clone();
+        let on = receiver.and_then(|r| self.hold_receiver(func, r, &params, written));
         for (i, p) in params.iter().enumerate() {
             if let Some(d) = p.default
                 && !written.iter().any(|(w, _)| *w == i)
@@ -346,12 +346,30 @@ impl BodyCk<'_> {
     /// The receiver of the call is computed before the arguments, and so
     /// before the temporaries that hold them. Gives the variable that holds
     /// it and its value, unless the call changes it where it is.
-    fn hold_receiver(&mut self, func: FuncId, receiver: ExprId) -> Option<(LocalId, ExprId)> {
+    ///
+    /// A variable that may change is read where it is all the same when
+    /// nothing runs between it and the call: every argument is written, and
+    /// each is a constant or another variable.
+    fn hold_receiver(
+        &mut self,
+        func: FuncId,
+        receiver: ExprId,
+        params: &[crate::Param],
+        written: &[(usize, ExprId)],
+    ) -> Option<(LocalId, ExprId)> {
         let at = self.object_of(receiver);
-        if let ExprKind::Local(l) = *self.kind(at)
-            && !self.body.locals[l.0 as usize].mutable
-        {
-            return Some((l, at));
+        if let ExprKind::Local(l) = *self.kind(at) {
+            let stays = |e: ExprId| match *self.kind(e) {
+                ExprKind::Local(other) => other != l,
+                ExprKind::Lit(_) => true,
+                _ => false,
+            };
+            let all = params.iter().enumerate().all(|(i, p)| p.default.is_none() || written.iter().any(|w| w.0 == i));
+            if !self.body.locals[l.0 as usize].mutable
+                || !self.changes_receiver(func) && all && written.iter().all(|w| stays(w.1))
+            {
+                return Some((l, at));
+            }
         }
         let mut pre = Vec::new();
         let mut held = None;

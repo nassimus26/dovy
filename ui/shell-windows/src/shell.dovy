@@ -258,7 +258,7 @@ pub class AppWindow(internal var ui: Window) {
     // started: before the next message, since `DoDragDrop` reads them.
     internal fun takeMessages() {
         for m in inbox.take(self.id) {
-            self.handle(m)
+            self.lent { self.handle(m) }
         }
         if pendingDrag != null and open {
             self.runDrag()
@@ -270,17 +270,34 @@ pub class AppWindow(internal var ui: Window) {
         let now = Instant.now()
         if open and pacer.due(now) {
             pacer.ranAt(now)
-            let step = now - lastTick
-            lastTick = now
-            ui.tick(if step > 100ms then 100ms else step)
-            ui.settle()
-            if Instant.now() - lastBlink >= 530ms {
-                lastBlink = Instant.now()
-                ui.setCaret(not caretShown)
-                caretShown = not caretShown
+            self.lent { self.tick() }
+            // When building the frame took so long that what moves went on
+            // without it, the clock catches up before the frame is shown:
+            // else the motion would step back to where it was when the
+            // build began.
+            if gpu?.busy?.carriedOn == true {
+                self.lent { self.tick() }
             }
             self.present(false)
             self.placeNatives()
+        }
+    }
+
+    internal fun tick() {
+        let now = Instant.now()
+        let step = now - lastTick
+        lastTick = now
+        let busy = gpu?.busy
+        if busy != null {
+            busy.advance(ui, step)
+        } else {
+            ui.tick(if step > 100ms then 100ms else step)
+        }
+        ui.settle()
+        if Instant.now() - lastBlink >= 530ms {
+            lastBlink = Instant.now()
+            ui.setCaret(not caretShown)
+            caretShown = not caretShown
         }
     }
 
@@ -531,6 +548,7 @@ pub class AppWindow(internal var ui: Window) {
 
     // Puts the frame on the screen when it changed, or when `always`.
     internal fun present(always: Bool) {
+        self.takeBack()
         if not always and drawnFrame == ui.paintCount {
             return
         }
@@ -564,6 +582,7 @@ pub class AppWindow(internal var ui: Window) {
     /// The pixels of the window as Windows holds them, red, green, blue
     /// and alpha: what the person sees (30.12).
     pub fun screenshot(): List<u8> {
+        self.takeBack()
         // A frame the swapchain presented never was in the shell's
         // bitmap.
         let direct = gpu?.presentedPixels()

@@ -481,3 +481,43 @@ test "a tap reaches a button inside a focus group" {
     screen.tap(screen.find(byLabel("one")))
     assert(taps == 11)
 }
+
+@View
+fun Boxes(open: State<Bool>) {
+    Column {
+        if open.value {
+            for i in 0..<20 {
+                Box {
+                    Button("Open") {}
+                }
+                ErrorBoundary({ m -> Text(m) }) {
+                    Text("Row $i")
+                }
+            }
+        }
+    }
+}
+
+test "what a closed screen's elements kept is given back" {
+    var cell: State<Bool>? = null
+    let screen = render {
+        let shown = state(true)
+        cell = shown
+        Boxes(shown)
+    }
+    let open = cell ?? fail("no state")
+    let w = screen.window
+    let (lines, buttons, texts) = (w.lines.items.count, w.buttons.items.count, w.texts.items.count)
+    for _ in 0..<10 {
+        open.value = false
+        screen.idle()
+        assert w.lines.used == 1
+        assert w.buttons.used == 0
+        assert w.texts.used == 0
+        open.value = true
+        screen.idle()
+    }
+    assert w.lines.items.count == lines
+    assert w.buttons.items.count == buttons
+    assert w.texts.items.count == texts
+}

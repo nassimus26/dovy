@@ -172,6 +172,8 @@ pub shared class Font(pub name: String, data: Bytes) {
         ok = true
     }
 
+    /// The font's file, for `opentype.dovy`.
+    internal get bytes: Bytes = data
     /// Font units per em.
     pub get unitsPerEm: Int = upem
     /// Above the baseline, in font units.

@@ -249,7 +249,7 @@ pub shared class __RecordKey(algorithm: Aead, secret: Bytes, iv: Bytes) : Closea
     }
 
     pub fun close() {
-        _ = __fs(DROP_RECORD_KEY, handle, "")
+        _ = __fsNow(DROP_RECORD_KEY, handle, "")
     }
 }
 

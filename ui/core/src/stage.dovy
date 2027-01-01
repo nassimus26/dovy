@@ -6,7 +6,8 @@
 // list to a `Stage` (`Window.hold`), in a form that may cross fibers. When
 // the next frame is late, a drawing fiber with a renderer of its own draws
 // that list again with the motion carried on: content that glides after a
-// fling goes on gliding, and spinners turn. The window's own fiber takes
+// fling goes on gliding, spinners turn, and what an animated value moves
+// goes on to where it was going. The window's own fiber takes
 // the drawing back when it is free (`Stage.rejoin`, `Window.rejoined`), and
 // goes on from where the content was shown.
 //
@@ -72,6 +73,14 @@ pub value HeldGlide(
 /// `clock` of the window's clock.
 pub value HeldSpinner(pub first: Int, pub clock: Int)
 
+/// An animation under way, `at` nanoseconds after it began when the frame
+/// was shown.
+pub value HeldTween(pub motion: Motion, pub at: Int)
+
+/// Operation `index` of the frame moves with animation `tween`: it was
+/// `was` when that was `from` of the way, and what the frame has at `to`.
+pub value HeldMove(pub index: Int, pub tween: Int, pub was: HeldOp, pub from: f32, pub to: f32)
+
 /// A frame that can be carried on without the window that made it.
 pub value HeldFrame(
     pub ops: List<HeldOp>,
@@ -79,6 +88,8 @@ pub value HeldFrame(
     pub height: f32,
     pub glide: HeldGlide?,
     pub spinners: List<HeldSpinner>,
+    pub tweens: List<HeldTween> = [],
+    pub moves: List<HeldMove> = [],
 )
 
 // A glide slows down as the systems' own do: by e every 325 ms.
@@ -108,8 +119,20 @@ pub fun HeldFrame.after(elapsed: Int, scale: f32, pictures: inout Map<Int, Image
     out.reserve(ops.count + 16)
     let g = glide
     let far = self.shift(elapsed, scale)
+    // How far each animation is by now.
+    var along: List<f32> = []
+    for t in tweens {
+        along.add(progress(t.motion, t.at + max(elapsed, 0)).0)
+    }
+    var next = 0
     for (i, op) in ops.indexed() {
-        var drawn = heldAsOp(op, &pictures)
+        var now = op
+        if next < moves.count and moves[next].index == i {
+            let m = moves[next]
+            next += 1
+            now = between(m.was, op, (along[m.tween] - m.from) / (m.to - m.from), m.to - m.from >= 0.2)
+        }
+        var drawn = heldAsOp(now, &pictures)
         if g != null {
             let dx = if g.vertical then f32(0) else 0 - far
             let dy = if g.vertical then 0 - far else f32(0)
@@ -183,6 +206,127 @@ fun addBlanks(g: HeldGlide, far: f32, out: inout List<Op>) {
             at -= step
         }
     }
+}
+
+fun mixed(a: f32, b: f32, k: f32): f32 = a + (b - a) * k
+
+fun mixedRect(a: Rect, b: Rect, k: f32): Rect =
+    Rect(mixed(a.x, b.x, k), mixed(a.y, b.y, k), max(mixed(a.w, b.w, k), 0), max(mixed(a.h, b.h, k), 0))
+
+fun mixedColor(a: Color, b: Color, k: f32): Color {
+    let part = { x: u8, y: u8 -> u8(clamp(Int(mixed(f32(Int(x)), f32(Int(y)), k).round()), 0, 255)) }
+    return Color(part(a.r, b.r), part(a.g, b.g), part(a.b, b.b), part(a.a, b.a))
+}
+
+// The operation `k` of the way from `a` to `b`, past `b` when over 1; `b`
+// itself when they are not the same shape. `tints` is whether colours are
+// carried on too: a colour has 256 levels, too few to tell from a short way
+// where it goes.
+fun between(a: HeldOp, b: HeldOp, k: f32, tints: Bool): HeldOp {
+    let tint = { x: Color, y: Color -> if tints then mixedColor(x, y, k) else y }
+    return match (a, b) {
+        (Fill(r, c), Fill(s, d))                           -> HeldOp.Fill(mixedRect(r, s, k), tint(c, d))
+        (Stroke(r, c, w), Stroke(s, d, v))                 -> HeldOp.Stroke(mixedRect(r, s, k), tint(c, d), max(mixed(w, v, k), 0))
+        (Glyphs(x, y, _, z, c), Glyphs(p, q, t, e, d))     -> HeldOp.Glyphs(mixed(x, p, k), mixed(y, q, k), t, max(mixed(z, e, k), 1), tint(c, d))
+        (Text(x, y, _, z, _, c), Text(p, q, t, e, wt, d))  -> HeldOp.Text(mixed(x, p, k), mixed(y, q, k), t, max(mixed(z, e, k), 1), wt, tint(c, d))
+        (Round(r, i, c), Round(s, j, d))                   -> HeldOp.Round(mixedRect(r, s, k), max(mixed(i, j, k), 0), tint(c, d))
+        (RoundStroke(r, i, c, w), RoundStroke(s, j, d, v)) -> HeldOp.RoundStroke(mixedRect(r, s, k), max(mixed(i, j, k), 0), tint(c, d), max(mixed(w, v, k), 0))
+        (Shadow(r, i, u, c), Shadow(s, j, v, d))           -> HeldOp.Shadow(mixedRect(r, s, k), max(mixed(i, j, k), 0), max(mixed(u, v, k), 0), tint(c, d))
+        (Icon(r, _, c), Icon(s, i, d))                     -> HeldOp.Icon(mixedRect(r, s, k), i, tint(c, d))
+        (Picture(r, _), Picture(s, img))                   -> HeldOp.Picture(mixedRect(r, s, k), img)
+        (Clip(r), Clip(s))                                 -> HeldOp.Clip(mixedRect(r, s, k))
+        (Polygon(ps, c), Polygon(qs, d))                   -> {
+            var points: List<f32> = []
+            for (i, q) in qs.indexed() {
+                points.add(if i < ps.count then mixed(ps[i], q, k) else q)
+            }
+            HeldOp.Polygon(points, tint(c, d))
+        }
+        else                                               -> b
+    }
+}
+
+// The numbers of an operation, to compare two of them: places and sizes in
+// dp, then colours, a level as 1/20 dp.
+fun numbersOf(op: HeldOp): List<f32> {
+    let of = { r: Rect -> [r.x, r.y, r.w, r.h] }
+    var out: List<f32> = []
+    var c: Color? = null
+    match op {
+        Fill(r, d)              -> {
+            out = of(r)
+            c = d
+        }
+        Stroke(r, d, w)         -> {
+            out = of(r)
+            out.add(w)
+            c = d
+        }
+        Glyphs(x, y, _, z, d)   -> {
+            out = [x, y, z]
+            c = d
+        }
+        Text(x, y, _, z, _, d)  -> {
+            out = [x, y, z]
+            c = d
+        }
+        Round(r, i, d)          -> {
+            out = of(r)
+            out.add(i)
+            c = d
+        }
+        RoundStroke(r, i, d, w) -> {
+            out = of(r)
+            out.add(i)
+            out.add(w)
+            c = d
+        }
+        Shadow(r, i, b, d)      -> {
+            out = of(r)
+            out.add(i)
+            out.add(b)
+            c = d
+        }
+        Polygon(ps, d)          -> {
+            out = ps
+            c = d
+        }
+        Icon(r, _, d)           -> {
+            out = of(r)
+            c = d
+        }
+        Picture(r, _)           -> {
+            out = of(r)
+        }
+        Clip(r)                 -> {
+            out = of(r)
+        }
+        Unclip                  -> {}
+    }
+    let d = c
+    if d != null {
+        for v in [d.r, d.g, d.b, d.a] {
+            out.add(f32(Int(v)) / 20)
+        }
+    }
+    return out
+}
+
+// Whether two operations draw the same thing, but for where and how large
+// and in which colour.
+fun alike(a: HeldOp, b: HeldOp): Bool = match (a, b) {
+    (Fill(_, _), Fill(_, _))                             -> true
+    (Stroke(_, _, _), Stroke(_, _, _))                   -> true
+    (Glyphs(_, _, t, _, _), Glyphs(_, _, u, _, _))       -> t == u
+    (Text(_, _, t, _, v, _), Text(_, _, u, _, w, _))     -> t == u and v == w
+    (Round(_, _, _), Round(_, _, _))                     -> true
+    (RoundStroke(_, _, _, _), RoundStroke(_, _, _, _))   -> true
+    (Shadow(_, _, _, _), Shadow(_, _, _, _))             -> true
+    (Polygon(p, _), Polygon(q, _))                       -> p.count == q.count
+    (Icon(_, i, _), Icon(_, j, _))                       -> i == j
+    (Picture(_, i), Picture(_, j))                       -> i.print == j.print
+    (Clip(_), Clip(_))                                   -> true
+    else                                                 -> false
 }
 
 fun heldAsOp(op: HeldOp, pictures: inout Map<Int, Image>): Op = match op {
@@ -291,6 +435,15 @@ pub shared class Stage {
     pub get frames: Int = drawn
 }
 
+// A frame as it was at `clock`.
+internal value Shown(ops: List<HeldOp>, clock: Int)
+
+// The first frame since the animations that run began, and the one before
+// the last: what they move, and where to, is read from the three.
+internal class Course(internal let starts: List<Int>, internal let first: Shown) {
+    internal var before: Shown = first
+}
+
 // A fling under way (`Window.glide`).
 internal class Glide(internal var element: Element, internal var gen: u32) {
     // dp a second, and when the last event came, in seconds of its clock.
@@ -347,8 +500,11 @@ extend Window {
     /// when it holds a 3D scene, which only the window draws.
     pub fun hold(ops: List<Op>): HeldFrame? {
         let g = self.heldGlide(ops)
-        if g == null and spinRuns.isEmpty {
-            return null
+        if anims.isEmpty {
+            course = null
+            if g == null and spinRuns.isEmpty {
+                return null
+            }
         }
         var held: List<HeldOp> = []
         held.reserve(ops.count)
@@ -386,7 +542,72 @@ extend Window {
         if moving != null {
             moving.went = 0
         }
-        return HeldFrame(held, width, height, g, spinRuns.map { HeldSpinner(it, clock) })
+        let (tweens, moves) = self.heldMoves(Shown(held, clock))
+        if g == null and spinRuns.isEmpty and moves.isEmpty {
+            return null
+        }
+        return HeldFrame(held, width, height, g, spinRuns.map { HeldSpinner(it, clock) }, tweens, moves)
+    }
+
+    // What the running animations move in the frame `now`, and them. An
+    // operation goes with an animation when the three frames have it on one
+    // line with that animation's way; any other stays where it is until the
+    // window draws again.
+    internal fun heldMoves(now: Shown): (List<HeldTween>, List<HeldMove>) {
+        var tweens: List<HeldTween> = []
+        var starts: List<Int> = []
+        for a in anims {
+            if a.running and a.seen == clock {
+                let t = HeldTween(a.motion, clock - a.start)
+                if not tweens.contains(t) {
+                    tweens.add(t)
+                    starts.add(a.start)
+                }
+            }
+        }
+        if tweens.isEmpty {
+            course = null
+            return ([], [])
+        }
+        let c = course
+        // A new one begins, or the frame has other operations: from here.
+        if c == null or c.starts != starts or c.first.ops.count != now.ops.count {
+            course = Course(starts, now)
+            return (tweens, [])
+        }
+        var moves: List<HeldMove> = []
+        let mid = c.before
+        if mid.clock > c.first.clock and mid.clock < now.clock and gliding == null {
+            // How far each was in the three frames.
+            var ways: List<(f32, f32, f32)> = []
+            for t in tweens {
+                let at = { when: Int -> progress(t.motion, max(t.at - (now.clock - when), 0)).0 }
+                ways.add((at(c.first.clock), at(mid.clock), at(now.clock)))
+            }
+            for i in 0..<now.ops.count {
+                let a = c.first.ops[i]
+                let z = now.ops[i]
+                if not alike(a, z) or not alike(mid.ops[i], z) {
+                    continue
+                }
+                let one = numbersOf(a)
+                let two = numbersOf(mid.ops[i])
+                let three = numbersOf(z)
+                if one == three {
+                    continue
+                }
+                for (k, w) in ways.indexed() {
+                    let part = (w.1 - w.0) / (w.2 - w.0)
+                    let onLine = (0..<three.count).toList().all { (mixed(one[it], three[it], part) - two[it]).abs() < 0.1 }
+                    if w.2 - w.0 > 0.0005 and onLine {
+                        moves.add(HeldMove(i, k, a, w.0, w.2))
+                        break
+                    }
+                }
+            }
+        }
+        c.before = now
+        return (tweens, moves)
     }
 
     // Whether the container of `g` is still there.
@@ -440,6 +661,12 @@ extend Window {
 
     /// Whether a fling is under way.
     pub get glides: Bool = gliding != null
+
+    /// Moves the window's clock on by `d` at once: what a `Stage` drew went
+    /// on without it, and animations go on from there at the next `tick`.
+    pub fun catchUp(d: Duration) {
+        clock += max(d.nanos, 0)
+    }
 
     /// The window's fiber draws again after a `Stage` moved the gliding
     /// content to `far` dp from where the held frame had it: the content

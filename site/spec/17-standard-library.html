@@ -218,6 +218,23 @@
 <tr><td><code>ffi</code>, <code>python</code></td><td><code>Ptr</code>, C types; <code>python</code>, CPython embedded (15.3)</td></tr>
 <tr><td><code>compat.java</code>, <code>compat.py</code>, <code>compat.php</code></td><td>Types for migrated code</td></tr>
 </table></div>
+<p><strong>Groups.</strong> Packages that belong together also have a name under their group, so that a program can say where a package sits among the others.</p>
+<p>Both names give the same declarations, a program may use either or both, and the short names stay: nothing written for them changes.</p>
+<div class="table"><table>
+<tr><th>Group</th><th>Packages</th><th>Under the group</th></tr>
+<tr><td><code>format</code></td><td><code>json</code>, <code>yaml</code>, <code>toml</code>, <code>xml</code>, <code>csv</code>, <code>avro</code> (and <code>avro.registry</code>), <code>proto</code>, <code>parquet</code></td><td><code>format.json</code>, <code>format.yaml</code>, ...</td></tr>
+<tr><td><code>interop</code></td><td><code>golang</code>, <code>python</code> (and its packages, <code>python.numpy</code> to <code>python.opencv</code>), <code>rustbridge</code>, <code>cppbridge</code>, <code>javalib</code></td><td><code>interop.go</code>, <code>interop.python</code>, <code>interop.python.numpy</code>, <code>interop.rust</code>, <code>interop.cpp</code>, <code>interop.java</code></td></tr>
+<tr><td><code>observe</code></td><td><code>log</code>, <code>metrics</code> (and <code>metrics.push</code>), <code>trace</code>, <code>otel</code>, <code>perf</code></td><td><code>observe.log</code>, <code>observe.metrics</code>, ...</td></tr>
+<tr><td><code>ai</code></td><td><code>ml</code> (and <code>ml.cluster</code>, <code>ml.device</code>), <code>learn</code>, <code>tensor</code>, <code>gpu</code> (and <code>gpu.tensor</code>)</td><td><code>ai.ml</code>, <code>ai.learn</code>, <code>ai.tensor</code>, <code>ai.gpu</code>, ...</td></tr>
+<tr><td><code>media</code></td><td><code>image</code>, <code>audio</code>, <code>video</code></td><td><code>media.image</code>, <code>media.audio</code>, <code>media.video</code></td></tr>
+</table></div>
+<ul>
+<li><code>import format.json</code> then <code>json.encode&lt;T&gt;(x)</code>: as with any package, the last part of the name qualifies its members. <code>import format.json.{encode}</code> and <code>import format.yaml as y</code> work as they do for <code>json</code> and <code>yaml</code>.</li>
+<li>A group is not a package: <code>import format</code> is an error, and <code>import format.*</code> brings nothing in.</li>
+<li>A package under its group is the package itself under a second name, a file that holds <code>pub import json.*</code>: a type is the same type by both names, and only the packages a program imports are compiled.</li>
+<li>A project's own package or dependency named like a group comes first, as for every module of the standard library (12.2).</li>
+<li>The other packages are each a domain of their own and have one name: <code>collections</code>, <code>text</code>, <code>math</code>, <code>time</code>, <code>fs</code>, <code>os</code>, <code>net</code>, <code>http</code>, <code>sql</code>, <code>crypto</code>, <code>security</code>, <code>sync</code> and the rest of the table above.</li>
+</ul>
 <p><strong>Database drivers live outside the standard library.</strong> The standard library holds what every program may need and what Dovy defines itself; a driver for one vendor's database is neither, and it follows that vendor's releases rather than Dovy's.</p>
 <p>The drivers are packages of the repository's <code>db-drivers</code> group, each a dependency like any other (12.4), and each implementing the neutral API of the standard library, so a program written against <code>sql.Database</code> or <code>data.Crud</code> changes database by changing a dependency:</p>
 <div class="table"><table>

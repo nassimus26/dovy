@@ -400,7 +400,15 @@ impl Flow<'_, '_> {
     pub(super) fn may_be_number(&self, e: ExprId) -> bool {
         match self.ck.kind(e) {
             ExprKind::Block { stmts, .. } => stmts.is_empty(),
-            ExprKind::Call { func, .. } => stated::is_bound(self.ck, *func) || inferred::infers(self.ck.cx, *func),
+            // How many a list or a map holds is a number of its own,
+            // whatever it is the count of.
+            ExprKind::Call { func, receiver, args, .. } => {
+                stated::is_bound(self.ck, *func)
+                    || inferred::infers(self.ck.cx, *func)
+                    || (args.is_empty()
+                        && receiver.is_some_and(|r| self.is_counted(self.ck.ty(r)))
+                        && self.member(*func) == "count")
+            }
             ExprKind::Lit(_)
             | ExprKind::Unary(..)
             | ExprKind::Binary(..)

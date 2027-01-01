@@ -273,6 +273,17 @@ impl<'a> FnLower<'_, 'a> {
                 && self.l.ends_quietly(ty, 0))
     }
 
+    /// Whether `e` reads a field whose list nothing else refers to.
+    pub(super) fn field_alone(&mut self, e: ExprId) -> bool {
+        let hir = self.l.hir;
+        let ExprKind::Field { base, index } = self.body.expr(e).kind else { return false };
+        let Some((adt, _)) = hir.adt_of(self.body.expr(base).ty) else { return false };
+        if self.l.shared_lists || self.l.session.is_some() || crate::patched_build() {
+            return false;
+        }
+        self.l.alone.get_or_insert_with(|| super::alone::find(hir)).fields.contains(&(adt, index))
+    }
+
     /// The change `c`, made in the block of the list.
     pub(super) fn change_element(&mut self, c: &Change<'a>) {
         let outer = self.loc;
@@ -338,11 +349,15 @@ impl<'a> FnLower<'_, 'a> {
             let v = if self.l.managed(ty) { self.pin(v, ty) } else { self.snapshot(v) };
             self.stage_by_stage.push((a, v));
         }
+        // The list of the rows needs no test where its field alone has it.
+        let mut own = self.field_alone(whole);
         let mut slot = self.place(whole).expect("lists take space");
         for (&read, &index) in reads.iter().zip(&at) {
             let (list, _) = self.list_get(read).expect("a read of a list");
             let lt = self.ty(list);
-            self.reserve(Operand::Addr(slot), lt, 0);
+            if !std::mem::take(&mut own) {
+                self.reserve(Operand::Addr(slot), lt, 0);
+            }
             let elem = self.l.list_elem(lt).expect("a list");
             slot = self.elem_place(Operand::Copy(slot), index, elem).expect("elements take space");
         }

@@ -65,6 +65,22 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `ffi`, `python` | `Ptr`, C types; `python`, CPython embedded (15.3) |
 | `compat.java`, `compat.py`, `compat.php` | Types for migrated code |
 
+**Groups.** Packages that belong together also have a name under their group, so that a program can say where a package sits among the others. Both names give the same declarations, a program may use either or both, and the short names stay: nothing written for them changes.
+
+| Group | Packages | Under the group |
+|---|---|---|
+| `format` | `json`, `yaml`, `toml`, `xml`, `csv`, `avro` (and `avro.registry`), `proto`, `parquet` | `format.json`, `format.yaml`, ... |
+| `interop` | `golang`, `python` (and its packages, `python.numpy` to `python.opencv`), `rustbridge`, `cppbridge`, `javalib` | `interop.go`, `interop.python`, `interop.python.numpy`, `interop.rust`, `interop.cpp`, `interop.java` |
+| `observe` | `log`, `metrics` (and `metrics.push`), `trace`, `otel`, `perf` | `observe.log`, `observe.metrics`, ... |
+| `ai` | `ml` (and `ml.cluster`, `ml.device`), `learn`, `tensor`, `gpu` (and `gpu.tensor`) | `ai.ml`, `ai.learn`, `ai.tensor`, `ai.gpu`, ... |
+| `media` | `image`, `audio`, `video` | `media.image`, `media.audio`, `media.video` |
+
+- `import format.json` then `json.encode<T>(x)`: as with any package, the last part of the name qualifies its members. `import format.json.{encode}` and `import format.yaml as y` work as they do for `json` and `yaml`.
+- A group is not a package: `import format` is an error, and `import format.*` brings nothing in.
+- A package under its group is the package itself under a second name, a file that holds `pub import json.*`: a type is the same type by both names, and only the packages a program imports are compiled.
+- A project's own package or dependency named like a group comes first, as for every module of the standard library (12.2).
+- The other packages are each a domain of their own and have one name: `collections`, `text`, `math`, `time`, `fs`, `os`, `net`, `http`, `sql`, `crypto`, `security`, `sync` and the rest of the table above.
+
 **Database drivers live outside the standard library.** The standard library holds what every program may need and what Dovy defines itself; a driver for one vendor's database is neither, and it follows that vendor's releases rather than Dovy's. The drivers are packages of the repository's `db-drivers` group, each a dependency like any other (12.4), and each implementing the neutral API of the standard library, so a program written against `sql.Database` or `data.Crud` changes database by changing a dependency:
 
 | Package | Directory | Contents |

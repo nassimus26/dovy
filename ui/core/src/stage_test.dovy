@@ -155,3 +155,80 @@ test "the drawing fiber takes its turn only when the program is late, and gives 
     stage.close()
     assert(not stage.awaitMotion())
 }
+
+@View
+fun Panel(open: State<Bool>, late: State<Bool>) {
+    let width = animate(if open.value then f32(200) else f32(20), Motion.Tween(400ms, Easing.EaseInOut))
+    let high = animate(if late.value then f32(90) else f32(10), Motion.Spring(300ms))
+    Column(modifier = Modifier.fill()) {
+        Row {
+            Box(modifier = Modifier.width(Dp(width)) + Modifier.height(30.dp) + Modifier.background(Color(20, 90, 200, 255))) {}
+            Text("beside")
+        }
+        Box(modifier = Modifier.width(50.dp) + Modifier.height(Dp(high)) + Modifier.background(Color(200, 90, 20, 255))) {}
+        Text("under")
+    }
+}
+
+// A window of `Panel`, `late` begun 48 ms after `open`, `at` ms along; what
+// was held of its last frame.
+fun panelAt(at: Int): (Window, HeldFrame?) {
+    var cells: (State<Bool>, State<Bool>)? = null
+    let screen = render {
+        let open = state(false)
+        let late = state(false)
+        cells = (open, late)
+        Panel(open, late)
+    }
+    let (open, late) = cells ?? fail("no states")
+    let w = screen.window
+    open.value = true
+    screen.idle()
+    var kept = w.hold(w.displayList())
+    var t = 0
+    while t < at {
+        if t == 48 {
+            late.value = true
+            screen.idle()
+        }
+        screen.advance(16ms)
+        t += 16
+        kept = w.hold(w.displayList())
+    }
+    return (w, kept)
+}
+
+test "what animated values move goes on as the window would have it, to where it was going" {
+    let (_, kept) = panelAt(160)
+    let f = kept ?? fail("nothing is held")
+    assert(f.tweens.count == 2)
+    for frames in [1, 5, 12, 40] {
+        var pictures: Map<Int, Image> = [:]
+        let there = Image(Int(f.width), Int(f.height))
+        there.draw(f.after(frames * FRAME, 1, &pictures))
+        let (twin, _) = panelAt(160 + frames * 16)
+        let real = twin.rasterize(1)
+        let off = there.differences(real)
+        assert off < 120, "$off pixels differ after $frames frames"
+    }
+}
+
+test "nothing is held once the animations have ended, nor when only one frame was shown" {
+    let (_, one) = panelAt(0)
+    assert(one == null)
+    let (_, ended) = panelAt(1600)
+    assert(ended == null)
+}
+
+test "a frame that fails while the program is busy is tried again, three times at most" {
+    let tries = BusyTries()
+    tries.drew("no memory")
+    tries.drew("no memory")
+    assert(not tries.over)
+    tries.drew(null)
+    tries.drew("no memory")
+    tries.drew("no memory")
+    assert(not tries.over)
+    tries.drew("no memory")
+    assert(tries.over)
+}

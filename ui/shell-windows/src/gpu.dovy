@@ -11,11 +11,15 @@
 // the reference rasterizer's frames are. Without Direct3D 12, or when the
 // GPU fails later, the window says so once and is drawn by the reference
 // rasterizer: the GPU never stops a window.
+//
+// While the program's own code runs long, what moves by itself goes on
+// through the same swapchain (`uid3d12.drawWhileBusy`). Frames read back,
+// and the reference rasterizer's, stay as they are meanwhile.
 
 @When(os == "windows" and feature("uid3d12"))
-import uid3d12.{Gpu, Target, Renderer, Swapchain}
+import uid3d12.{Gpu, Target, Renderer, Swapchain, BusyScreen, drawWhileBusy, shows}
 @When(os == "windows")
-import ui.{Window, Image, pixelSide}
+import ui.{Window, Image, BusyFrames, pixelSide}
 @When(os == "windows" and feature("uid3d12"))
 import ui.{Op, displayList}
 @When(os == "windows")
@@ -41,6 +45,10 @@ internal class GpuFrames(internal gpu: Gpu, internal renderer: Renderer) {
     internal var presentedDirect: Int = 0
     // Whether the last frame shown went through the swapchain.
     internal var lastDirect: Bool = false
+    // The frame on the screen, which another fiber carries on while the
+    // program is busy, and the swapchain it draws on.
+    internal let busy: BusyFrames = BusyFrames()
+    internal let screen: BusyScreen = BusyScreen()
 
     // The pixels of the last frame presented through the swapchain, red,
     // green, blue and alpha; null when the last frame went another way.
@@ -84,6 +92,31 @@ internal class GpuFrames(internal gpu: Gpu, internal renderer: Renderer) {
         if not renderer.frame.kept {
             frames += 1
         }
+        if to != null {
+            busy.keep(window, ops)
+        } else {
+            busy.drop()
+        }
+        return true
+    }
+
+    // The program's code is about to run, and may be long.
+    internal fun lend(scale: f32, every: Duration) {
+        if not busy.keeps {
+            return
+        }
+        screen.shows(chain)
+        let on = screen
+        busy.lend(scale, every) { tasks, stage -> tasks.spawn { drawWhileBusy(stage, on) } }
+    }
+
+    // The window draws again; true when its last frame is not the one on
+    // the screen any more.
+    internal fun takeBack(window: Window): Bool {
+        if not busy.takeBack(window) {
+            return false
+        }
+        renderer.frame.invalidate()
         return true
     }
 
@@ -144,6 +177,8 @@ internal class GpuFrames(internal gpu: Gpu, internal renderer: Renderer) {
     }
 
     internal fun close() {
+        // Before the device it draws with goes.
+        busy.close()
         chain?.close()
         chain = null
         target?.close()
@@ -184,6 +219,9 @@ internal class GpuFrames {
     internal var direct: Bool = false
     internal var frames: Int = 0
     internal var presentedDirect: Int = 0
+    internal let busy: BusyFrames = BusyFrames()
+    internal fun lend(scale: f32, every: Duration) {}
+    internal fun takeBack(window: Window): Bool = false
     internal fun presentedPixels(): List<u8>? = null
     internal fun frame(window: Window, scale: f32): Image? = null
     internal fun presentHwnd(window: Window, scale: f32, hwnd: Ptr<Unit>?): Bool = false
@@ -200,6 +238,28 @@ internal fun openGpuFrames(asked: Bool = gpuAsked()): GpuFrames? {
 
 @When(os == "windows")
 extend AppWindow {
+    // Runs `body`, which may call the program: when it is long, another
+    // fiber keeps what moves by itself moving on the GPU, and the window
+    // goes on from there.
+    internal fun lent<T>(body: () -> T): T {
+        self.takeBack()
+        gpu?.lend(scale, pacer.interval)
+        let r = body()
+        self.takeBack()
+        return r
+    }
+
+    // Ends what `lent` began: before the window draws, reads its frame or
+    // takes another size.
+    internal fun takeBack() {
+        if gpu?.takeBack(ui) == true {
+            drawnFrame = -1
+        }
+    }
+
+    /// Frames shown while the program's own code was busy.
+    pub get carriedFrames: Int = gpu?.busy?.frames ?? 0
+
     /// Which renderer draws this window's frames: `d3d12` or `cpu`.
     pub get renderer: String = if gpu != null { "d3d12" } else { "cpu" }
 

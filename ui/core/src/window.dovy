@@ -208,6 +208,10 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     // Today, and the clock when it was read (datepicker.dovy).
     internal var todayCache: (Int, Date)? = null
     internal var animating: Set<u32> = []
+    // The animations that run, since the clock last moved, and the frames
+    // that tell where they take the shapes of a frame (stage.dovy).
+    internal var anims: List<Anim> = []
+    internal var course: Course? = null
     pub var reducedMotion: Bool = false
     /// The system clipboard (30.1): a shell gives the platform's own; tests
     /// and windows without a shell keep one in memory.
@@ -629,6 +633,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             K_COLUMN   -> lines.drop(p)
             K_FLOW     -> lines.drop(p)
             K_STACK    -> lines.drop(p)
+            K_BOX      -> lines.drop(p)
             K_GRID     -> grids.drop(p)
             K_SCROLL   -> scrolls.drop(p)
             K_SPLIT    -> splits.drop(p)

@@ -196,6 +196,7 @@ impl Lower<'_> {
     fn changes_but(&mut self, body: &hir::Body, subst: &[(hir::ParamId, Ty)], but: &[Last]) -> Changes {
         let mut out = Changes::default();
         let mut targets: Vec<ExprId> = Vec::new();
+        let numbers = self.given_numbers(body);
         for x in &body.exprs {
             match &x.kind {
                 ExprKind::Block { stmts, .. } => {
@@ -242,6 +243,8 @@ impl Lower<'_> {
                     let ty = self.tys.subst(x.ty, subst);
                     out.gone.end(&self.ends_of(ty));
                 }
+                // It only computes with numbers: nothing else runs.
+                ExprKind::CallValue { .. } if numbers => {}
                 // Another fiber may run meanwhile.
                 ExprKind::CallValue { .. } | ExprKind::CallC { .. } | ExprKind::Async(_) | ExprKind::Await(_) => {
                     out.unknown = true;
@@ -293,6 +296,16 @@ impl Lower<'_> {
                 _ => {}
             }
         }
+    }
+
+    /// Whether `body` is that of `Map.__updateAlone`: both compilers call it
+    /// only with a function that computes with numbers (`update_alone`),
+    /// so the function value it calls runs no other code.
+    fn given_numbers(&mut self, body: &hir::Body) -> bool {
+        let hir = self.hir;
+        let alone = |f: &hir::FuncDef| f.name == "Map.__updateAlone" && f.span.file == hir.prelude_file;
+        let found = *self.update_alone.get_or_insert_with(|| hir.funcs.iter().position(alone));
+        found.is_some_and(|f| hir.funcs[f].body.as_ref().is_some_and(|b| std::ptr::eq(b, body)))
     }
 
     /// What the instance of `f` with `targs` assigns and calls itself.

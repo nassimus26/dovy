@@ -1198,7 +1198,7 @@ internal class FactFlow(internal ck: BodyCk) {
     }
 
     // Whether the count of a value of this type is a place.
-    fun isCounted(t: Type): Bool = isCollection(ck.types.adtOf(t))
+    internal fun isCounted(t: Type): Bool = isCollection(ck.types.adtOf(t))
 
     fun isCollection(adt: Int): Bool =
         adt >= 0 and (
@@ -1353,7 +1353,42 @@ internal class FactFlow(internal ck: BodyCk) {
                 }
             }
         }
+        // A new value made of the old one, as `i = 2 * i + 1` and
+        // `i = (i - 1) / 2`: what was known of the old one and holds of the
+        // new one too is kept in the same way, in a loop or not.
+        if not v.places.any({ p -> self.isOfOld(p, place) }) {
+            return out
+        }
+        var left = MOST_CANDIDATES
+        for k in 0..<st.facts.facts.count {
+            if left == 0 {
+                break
+            }
+            let f = st.facts.facts[k]
+            let at = st.facts.lines[k]
+            if at == BY_TYPE or not namesPlace(f, place) {
+                continue
+            }
+            if isOne(f) and not self.isYesOrNo(f) and not out.any({ s -> sameForm(s.form, f) }) {
+                left -= 1
+                let g = afterStore(f, place, v)
+                if g != null and st.facts.prove(g).proved {
+                    out.add(Standing(f, at, true))
+                }
+            }
+        }
         return out
+    }
+
+    // Whether the place `p` is `place`, or a quotient or a remainder of a
+    // sum that names it.
+    fun isOfOld(p: Int, place: Int): Bool {
+        let key = places[p].key
+        if key.kind == K_QUOTIENT or key.kind == K_REMAINDER {
+            let sum = key.of ?? return false
+            return sum.places.contains(place)
+        }
+        return p == place
     }
 
     // The inequality `f` with `v` for `place`.
@@ -2705,7 +2740,7 @@ internal class FactFlow(internal ck: BodyCk) {
         }
         // A fact the loop does not touch is kept; an inequality it could
         // break is a candidate, struck unless every turn leaves it true.
-        var standing = standingAt(entry, moved, ofType)
+        var standing = standingAt(entry, moved, ofType, first)
         // For the tests alone, only the loop looked into looks for its own.
         if trying >= (if tests.alone then 1 else MOST_DEPTH) {
             standing = withoutCandidates(standing)
@@ -2795,7 +2830,7 @@ internal class FactFlow(internal ck: BodyCk) {
         return out
     }
 
-    fun standingAt(entry: Point, moved: List<Int>, ofType: List<Form>): List<Standing> {
+    fun standingAt(entry: Point, moved: List<Int>, ofType: List<Form>, first: Int): List<Standing> {
         var left = MOST_CANDIDATES
         var out: List<Standing> = []
         for k in 0..<entry.facts.facts.count {
@@ -2806,6 +2841,33 @@ internal class FactFlow(internal ck: BodyCk) {
             } else if left > 0 and isOne(f) and not self.isYesOrNo(f) and not ofType.any({ g -> sameForm(f, g) }) {
                 left -= 1
                 out.add(Standing(f, at, true))
+            }
+        }
+        // A bound of a number the loop changes that the entry proves
+        // without stating it: not negative, and an index of a list.
+        for p in moved {
+            if places[p].key.kind != K_LOCAL or not places[p].key.path.isEmpty {
+                continue
+            }
+            let i = placeSum(p)
+            var offers: List<Form?> = [constantSum(exact(0)).atMost(i, 0)]
+            for c in 0..<first {
+                if places[c].key.kind == K_COUNT {
+                    offers.add(i.atMost(placeSum(c), -1))
+                }
+            }
+            for offer in offers {
+                let f = offer ?? continue
+                if left == 0 {
+                    break
+                }
+                if out.any({ s -> sameForm(s.form, f) }) or ofType.any({ g -> sameForm(f, g) }) {
+                    continue
+                }
+                if entry.facts.prove(f).proved {
+                    left -= 1
+                    out.add(Standing(f, entry.facts.now, true))
+                }
             }
         }
         return out
