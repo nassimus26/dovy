@@ -275,7 +275,11 @@ test "a finger scrolls a list, through the touches Android reports" {
     }
     app.deliver(Note.Touch(ACTION_UP, 0, [Finger(0, 100, 200)], 500))
     w.settle()
-    assert app.a11yNodes()[0].label != "row 0"
+    // 400 dp less the first 40, which began the pan, at 2 pixels a dp. The
+    // list keeps a screen of rows above what is seen, so row 0 is there.
+    let row = app.a11yNodes()[0]
+    assert row.label == "row 0"
+    assert row.top == -720
 }
 
 test "TalkBack offers a long press only where one does something" {
