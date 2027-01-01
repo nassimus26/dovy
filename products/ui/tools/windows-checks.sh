@@ -11,7 +11,7 @@
 #
 # Names as arguments run only those: d3d12, shell, reload.
 set -u
-root=$(cd "$(dirname "$0")/../../../.." && pwd)
+root=$(cd "$(dirname "$0")/../../.." && pwd)
 cd "$root"
 want=${*:-d3d12 shell reload}
 powershell -NoProfile -Command '(Get-CimInstance Win32_OperatingSystem).Caption; (Get-CimInstance Win32_VideoController).Name' || true
