@@ -365,7 +365,7 @@ of the keys inside a map's, a list's or a variant's values.
   2026-12-16: about 62% (77.0 of 125.1 units; Phase 7 grew to 14.4 units with scripts in a running program, chapter 31). Phase 4 is done (100%); its quiet-machine gate run is in Phase 7's "Performance in depth" row.
   Since 2026-12-15, Phase 5 "Ecosystem" (named "Proofs of concept"
   until the rename that day) holds every product as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
-  5.4 Dovy-AI, 5.5 Dovy-UI); the language evolution is step 6, Version 0.6: ready to use
+  5.4 Dovy-AI, 5.5 Dovy-UI); the language evolution is step 6, Version 0.6
   Phase 7, version 0.7 Phase 8, and the migration demo has no number for the moment and is not shown
   on the site or in the README (Phase 6 until 27 December: older notes below use it).
 - `bench/results/HISTORY.md` and `bench/results/*.json|md` hold benchmark runs; see
