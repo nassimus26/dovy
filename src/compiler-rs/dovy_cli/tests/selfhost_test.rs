@@ -642,6 +642,17 @@ bench "a failing benchmark" {
     ),
 ];
 
+/// A project whose tests would fail if a schedule of `--race` saw what an
+/// earlier one sent or set.
+const FRESH: &[(&str, &str)] = &[
+    ("dovy.toml", "[package]\nname = \"fresh\"\nversion = \"0.1.0\"\n"),
+    ("src/main.dovy", "fun main() {}\n"),
+    (
+        "src/fakes_test.dovy",
+        "import http\nimport os\n\ntest \"one request is listed\" {\n    test.http.on(\"GET\", \"http://rates.test/latest\").returns(200, \"1.1\")\n    assert http.get(\"http://rates.test/latest\").ok() != null\n    assert test.http.requests.count == 1\n}\n\ntest \"a variable is not set yet\" {\n    assert os.env(\"FRESH_SEEN\") == null\n    test.env.set(\"FRESH_SEEN\", \"yes\")\n    assert os.env(\"FRESH_SEEN\") == \"yes\"\n}\n",
+    ),
+];
+
 #[test]
 fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
     let dir = tempfile::tempdir().unwrap();
@@ -734,6 +745,16 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
     for args in [&["--doc", "--release"][..], &["--coverage"], &["--doc", "--format", "teamcity", "--jobs", "1"]] {
         sides.same("docs", args);
     }
+    // Under `--race` each schedule is the test run anew, with its own fakes.
+    for side in [&sides.rust, &sides.dovy] {
+        for (name, text) in FRESH {
+            let at = side.join("fresh").join(name);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+    }
+    let fresh = sides.same("fresh", &["--race", "5"]);
+    assert!(fresh.contains("test result: ok. 2 passed, 0 failed;"), "{fresh}");
     // An example that does not compile is an error at its place.
     for side in [&sides.rust, &sides.dovy] {
         let at = side.join("docs/src/util/util.dovy");
