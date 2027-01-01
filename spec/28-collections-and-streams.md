@@ -107,7 +107,7 @@ Costs are worst case unless marked amortized (am.) or average (avg.). *n* is the
 - **From Java.** `ArrayList` is `List`; `LinkedHashMap` and `LinkedHashSet` are `Map` and `Set`; `HashMap` and `HashSet` are also `Map` and `Set`, whose order is a bonus; `LinkedHashMap(accessOrder = true)` is `RecencyMap`; `TreeMap` and `TreeSet` are `SortedMap` and `SortedSet`; `ArrayDeque` and `Stack` are `Deque`; `PriorityQueue` is `PriorityQueue`; `EnumMap`, `EnumSet`, `IdentityHashMap` and `WeakHashMap` are `EnumMap`, `EnumSet`, `IdentityMap` and `WeakMap`; `BitSet` is `BitSet`; `ConcurrentHashMap`, `ConcurrentSkipListMap`, `CopyOnWriteArrayList`, `ConcurrentLinkedQueue` and `ArrayBlockingQueue` are in 28.4; Guava's `Multimap`, `Multiset`, `BiMap`, `Table`, `RangeMap`, `RangeSet`, `BloomFilter` and `ImmutableList` are `MultiMap`, `MultiSet`, `BiMap`, `Table`, `RangeMap`, `RangeSet`, `BloomFilter` and a `let` list. `dovy migrate` maps each one ([16](16-migration.md)).
 - **Literals.** `[1, 2, 3]` and `["a": 1]` build the type the context asks for ([chapter 1](01-lexical.md#15-literals)), including `Deque`, `SortedSet`, `PersistentList` and the other `Buildable` types.
 
-**Status (collections).** `List`, `Map` and `Set` are in the prelude. The `collections` package is written in Dovy under `std/collections/`.
+**Status (collections).** `List`, `Map` and `Set` are in the prelude. The `collections` package is written in Dovy under `src/std/collections/`.
 
 - Queues: `Deque`, `PriorityQueue`, `LinkedList` (O(1) moves through a `Link`).
 - Keyed: `MultiMap`, `MultiSet`, `BiMap`, `Table`, `EnumMap`, `EnumSet`, `IdentityMap`, `IdentitySet`, `RangeSet`, `RangeMap`, `Trie`.
@@ -124,7 +124,7 @@ Costs are worst case unless marked amortized (am.) or average (avg.). *n* is the
 The standard library has two families of collections. The plain collections of 28.3 are values: one fiber changes a collection at a time, and other fibers receive snapshots. The thread-safe collections, in `sync`, are shared objects that any number of fibers and platform threads change at the same time with no lock around them. Both families implement the same traits ([28.2](#282-traits)), so code that only reads takes either. Code that changes its argument through a mutable trait takes it `inout`, so a thread-safe collection held in a `let` is given to it through a `var` naming the same object; such code makes each change as one operation, and a read followed by a write in it is not atomic on a thread-safe collection, which is what the compound operations below are for.
 
 ```kotlin dovy
-import sync.{ConcurrentMap, CopyOnWriteList}
+import dovy.sync.{ConcurrentMap, CopyOnWriteList}
 
 shared class Sessions {
     let byToken = ConcurrentMap<Token, Session>()
@@ -199,7 +199,7 @@ Rules that hold for the whole family:
 
 `update { old -> new }` retries its function until its compare-and-swap succeeds, so the function must have no effects other than its result. Every operation is sequentially consistent by default. `load(order = Acquire)`, `store(v, order = Release)`, `Relaxed` and `AcqRel` are available where profiling shows that the default costs too much; the compiler checks that the order is valid for the operation.
 
-**Status (`sync`).** The `sync` package is written in Dovy under `std/sync/`.
+**Status (`sync`).** The `sync` package is written in Dovy under `src/std/sync/`.
 
 - `ConcurrentMap` and `ConcurrentSet`: reads take no lock, and a write locks one of 16 bins.
 - `ConcurrentQueue` (Michael-Scott unbounded, Vyukov bounded) and `SpscQueue`: lock-free.

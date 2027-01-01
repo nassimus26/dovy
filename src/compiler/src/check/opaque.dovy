@@ -1,0 +1,734 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Opaque conditions (chapter 32.7): `requires isOrdered(xs)`. The compiler
+// carries what a predicate function said, and never reasons about it.
+//
+// Every value a variable holds here has a number, which `let ys = xs`
+// shares and any change of `xs` replaces. A predicate called on such values
+// is a place of its own, numbered from `CALLED`, that is 1 where the
+// predicate held: so `and`, `or` and `not` need nothing new, and since a
+// value never changes, neither does what is known of it. The facts that
+// name such a place are a list of their own, which no proof about numbers
+// reads. It follows src/compiler-rs/dovy_hir/src/check/opaque.rs of the compiler
+// written in Rust.
+
+import types.{Type, TypeKind, BOOL, NEVER, STR, UNIT}
+import hir.{Clause, ClauseArg, ClauseCall, ClauseSaid, Form, Ineq, Known, Linear, Exact, exact, small}
+import hir.{CALLED, PURE_HELP, article, contraryOf, lasts, placesIn, saidTrue}
+
+// The variable that stands for what an `if` or a `match` gives, where its
+// branches meet.
+const GIVEN = -2
+
+// The function that stands for `==`: its two arguments are the same text,
+// or the same variant of an enum.
+const SAME = -2
+
+// What a predicate is called with: a number, or a value by its own.
+internal value PredicateArg(internal isNumber: Bool, internal n: Exact)
+
+// How a value is named in the listing: by the variable `local`, or, where
+// it is -1, by the expression `at`, or by the text `written` of those
+// written in the source.
+value ValueName(local: Int, at: Int, written: Int = -1)
+
+// A text written in the source, or where `adt` is not -1 a variant without
+// fields: it differs from every other one.
+internal value WrittenValue(
+    internal text: String,
+    internal adt: Int = -1,
+    internal variant: Int = -1,
+)
+
+// What `==` says: what is known where it holds, and that the two are the
+// same, alone, when this is kept.
+internal value SameSays(internal whole: Form, internal alone: Form?)
+
+// The value that the variable `local`, or its field at `path`, holds.
+internal value HeldValue(
+    internal local: Int,
+    internal path: List<Int>,
+    internal arg: PredicateArg,
+)
+
+value PredicateCall(func: Int, args: List<PredicateArg>)
+
+// The values and the calls of a body. Nothing is kept while no function is
+// called by a clause, and no test could be settled by another `==`.
+internal class OpaqueCalls(internal isOn: Bool) {
+    internal var names: List<ValueName> = []
+    internal var calls: List<PredicateCall> = []
+    // The value each expression gave when it was last read.
+    internal var given: Map<Int, PredicateArg> = [:]
+    // The texts and the variants written in the source, and how each is
+    // written.
+    internal var written: Map<WrittenValue, PredicateArg> = [:]
+    internal var texts: List<String> = []
+
+    internal fun fresh(name: ValueName): PredicateArg {
+        names.add(name)
+        return PredicateArg(false, exact(names.count - 1))
+    }
+
+    // The place of a call.
+    internal fun called(func: Int, args: List<PredicateArg>): Int {
+        let call = PredicateCall(func, args)
+        for i in 0..<calls.count {
+            if calls[i] == call {
+                return CALLED + i
+            }
+        }
+        calls.add(call)
+        return CALLED + calls.count - 1
+    }
+}
+
+// Whether the path `a` begins with `b`.
+internal fun beginsWith(a: List<Int>, b: List<Int>): Bool = b.count <= a.count and a.take(b.count) == b
+
+// Whether the first of two parts of variables is in order before the other.
+fun isBefore(a: HeldValue, local: Int, path: List<Int>): Bool {
+    // What the branches give comes last.
+    if a.local != local {
+        return local < 0 or (a.local >= 0 and a.local < local)
+    }
+    for i in 0..<min(a.path.count, path.count) {
+        if a.path[i] != path[i] {
+            return a.path[i] < path[i]
+        }
+    }
+    return a.path.count < path.count
+}
+
+// The text `s` as a message writes it. A long one, or one with an escape,
+// is not shown.
+internal fun shownText(s: String): String {
+    var isLong = s.byteCount > 40
+    for c in s.chars() {
+        isLong = isLong or c < ' ' or (c >= '\u{7f}' and c <= '\u{9f}') or c == '"' or c == '\\' or c == '$'
+    }
+    return if isLong then "\u{1}" else "\"$s\""
+}
+
+extend FactFlow {
+    // `l`, or the field of it at `path`, was changed: it holds another
+    // value, and so do its parts and what it is a part of.
+    internal fun forgetSaid(l: Int, path: List<Int>) {
+        let held = st.held()
+        if not held.isEmpty {
+            st.says(
+                st.said(),
+                held.filter { h -> h.local != l or not (beginsWith(h.path, path) or beginsWith(path, h.path)) },
+            )
+        }
+    }
+
+    fun heldAt(l: Int, path: List<Int>): PredicateArg? {
+        for h in st.held() {
+            if h.local == l and h.path == path {
+                return h.arg
+            }
+        }
+        return null
+    }
+
+    fun hold(at: Point, one: HeldValue): Point {
+        var held: List<HeldValue> = []
+        var isIn = false
+        for h in at.held() {
+            if h.local == one.local and h.path == one.path {
+                continue
+            }
+            if not isIn and not isBefore(h, one.local, one.path) {
+                held.add(one)
+                isIn = true
+            }
+            held.add(h)
+        }
+        if not isIn {
+            held.add(one)
+        }
+        var out = at
+        out.says(at.said(), held)
+        return out
+    }
+
+    fun isNamed(l: Int): Bool = l >= 0 and body.locals[l].name != "<temp>"
+
+    // The variable `l`, or its field at `path`, holds what `e` gave.
+    internal fun holdsValue(l: Int, path: List<Int>, e: Int) {
+        let v = opaque.given[e] ?? return
+        // The listing names a value by the first variable that holds it.
+        if not v.isNumber and path.isEmpty and isNamed(l) {
+            let n = small(v.n) ?? 0
+            if not isNamed(opaque.names[n].local) and opaque.names[n].written < 0 {
+                opaque.names[n] = ValueName(l, -1)
+            }
+        }
+        st = hold(st, HeldValue(l, path, v))
+    }
+
+    // The value `l`, or its field at `path`, holds. A new one of a variable
+    // that can change meets the condition of its type, as each of its values
+    // does.
+    fun valueHeld(l: Int, path: List<Int>, name: ValueName): PredicateArg {
+        let had = heldAt(l, path)
+        if had != null {
+            return had
+        }
+        let v = opaque.fresh(name)
+        st = hold(st, HeldValue(l, path, v))
+        let c = if path.isEmpty then ck.keptCond(l) else -1
+        if c >= 0 and not ck.program.conds[c].opaque.isEmpty {
+            meetsOpaque(c, v, self.read(l, body.locals[l].ty))
+        }
+        return v
+    }
+
+    // Notes the value `e` was just computed to.
+    internal fun noteValue(e: Int) {
+        if not opaque.isOn or opaque.given.containsKey(e) {
+            return
+        }
+        let x = body.exprs[e]
+        var known: PredicateArg? = null
+        if x.kind == E_LIT and x.lit.kind == L_INT {
+            known = PredicateArg(true, literalOf(x.lit))
+        } else if x.kind == E_LOCAL and self.isPlace(x.a) {
+            known = valueHeld(x.a, [], ValueName(x.a, -1))
+        } else if x.kind == E_FIELD or x.kind == E_CALL {
+            let of = self.fieldPath(e)
+            if of != null {
+                known = valueHeld(of.local, of.path, ValueName(-1, e))
+            }
+        } else if x.kind == E_NON_NULL or x.kind == E_LIFT or (x.kind == E_BLOCK and x.a >= 0) {
+            known = opaque.given[x.a]
+        }
+        opaque.given[e] = known ?? opaque.fresh(ValueName(-1, e))
+    }
+
+    // The branch that ends here gives what `e` gave.
+    internal fun gives(e: Int) {
+        if st.live {
+            holdsValue(GIVEN, [], e)
+        }
+    }
+
+    // `e` gives what the branches that met here gave.
+    internal fun givenByBranches(e: Int) {
+        let v = heldAt(GIVEN, []) ?? return
+        opaque.given[e] = v
+        forgetValues(GIVEN, [])
+    }
+
+    // The call of a predicate `e`, just evaluated: what it says.
+    internal fun predicate(e: Int): Form? {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b >= 0 or not ck.program.predicates.contains(x.a) {
+            return null
+        }
+        let plain = ["List", "Map", "Set", "Array"].map { c -> ck.preludeAdt(c) }
+        var args: List<PredicateArg> = []
+        for p in 0..<ck.program.funcs[x.a].params.count {
+            for k in 0..<x.items.count {
+                if x.places[k] == p {
+                    if not lasts(ck.program, plain, body.exprs[x.items[k]].ty) {
+                        return null
+                    }
+                    args.add(opaque.given[x.items[k]] ?? return null)
+                }
+            }
+        }
+        return saidTrue(opaque.called(x.a, args))
+    }
+
+    // The value of `w`, written in the source.
+    internal fun writtenValue(w: WrittenValue): PredicateArg {
+        let had = opaque.written[w]
+        if had != null {
+            return had
+        }
+        let shown = if w.adt >= 0 then "${ck.program.adts[w.adt].name}.${ck.program.adts[w.adt].variants[w.variant].name}" else shownText(w.text)
+        opaque.texts.add(shown)
+        let v = opaque.fresh(ValueName(-1, -1, opaque.texts.count - 1))
+        opaque.written[w] = v
+        return v
+    }
+
+    // That `v` is `w`, a value written in the source: it is then none of
+    // the others, which is said of the one it is known to be.
+    internal fun isWrittenAs(v: PredicateArg, w: PredicateArg): Form {
+        let same = saidTrue(opaque.called(SAME, [v, w]))
+        for f in st.said().facts {
+            match f {
+                Form.One(i) -> {
+                    let call = opaque.calls[i.places[0] - CALLED]
+                    if call.func == SAME and i.coeffs[0] < 0 and call.args[0] == v and call.args[1] != w and isOfSource(call.args[1]) {
+                        return Form.All([same, contraryOf(f)])
+                    }
+                }
+                else        -> {}
+            }
+        }
+        return same
+    }
+
+    fun isOfSource(v: PredicateArg): Bool = not v.isNumber and opaque.names[small(v.n) ?? 0].written >= 0
+
+    // What `a == b` says when it compares two texts or two enums. `one` and
+    // `two` are the lengths of two texts.
+    internal fun same(a: Int, b: Int, one: Linear?, two: Linear?): SameSays? {
+        let lengths = if one == null or two == null then null else one.equals(two)
+        if isEmptyText(a) or isEmptyText(b) {
+            let f = lengths ?? return null
+            return SameSays(f, f)
+        }
+        if not opaque.isOn {
+            return SameSays(lengths ?? return null, null)
+        }
+        let first = ck.writtenAt(a)
+        let second = ck.writtenAt(b)
+        if first != null and second != null {
+            return null
+        }
+        var alone: Form? = null
+        if second != null {
+            let w = writtenValue(second)
+            alone = isWrittenAs(opaque.given[a] ?? return null, w)
+        } else if first != null {
+            let w = writtenValue(first)
+            alone = isWrittenAs(opaque.given[b] ?? return null, w)
+        } else {
+            let x = opaque.given[a] ?? return null
+            let y = opaque.given[b] ?? return null
+            let ty = body.exprs[a].ty
+            if x.isNumber or y.isNumber or x == y or (ty != STR and not isPlain(ck.enumOf(ty))) {
+                return null
+            }
+            let isInOrder = (small(x.n) ?? 0) < (small(y.n) ?? 0)
+            alone = saidTrue(opaque.called(SAME, if isInOrder then [x, y] else [y, x]))
+        }
+        let itIs = alone ?? return null
+        // Where they are the same, so are their lengths.
+        return SameSays(if lengths != null and not st.knows(itIs) then Form.All([itIs, lengths]) else itIs, itIs)
+    }
+
+    fun isEmptyText(e: Int): Bool {
+        let x = body.exprs[e]
+        return x.kind == E_LIT and x.lit.kind == L_STR and x.lit.text == ""
+    }
+
+    // Whether no variant of the enum `a` has a field.
+    fun isPlain(a: Int): Bool = a >= 0 and ck.program.adts[a].variants.all({ v -> v.fields.isEmpty })
+
+    // The places of the calls of `c`, where `value` gives what a parameter
+    // or the result, -1, holds.
+    internal fun callsOf(c: Clause, value: (Int) -> PredicateArg?): List<Int>? {
+        var out: List<Int> = []
+        for call in c.calls {
+            var args: List<PredicateArg> = []
+            for g in call.args {
+                if g.param == -2 {
+                    args.add(PredicateArg(true, exact(g.number)))
+                } else {
+                    args.add(value(g.param) ?? return null)
+                }
+            }
+            if call.func < 0 {
+                return null
+            }
+            out.add(opaque.called(call.func, args))
+        }
+        return out
+    }
+
+    // What the parameter `i` of the function holds in its body.
+    internal fun ownValue(i: Int): PredicateArg? {
+        if i < 0 {
+            return null
+        }
+        return localValue(ck.namedParams()[i])
+    }
+
+    fun localValue(l: Int): PredicateArg? = if self.isPlace(l) then valueHeld(l, [], ValueName(l, -1)) else null
+
+    // What the variable or the field `e` holds now.
+    internal fun valueAt(e: Int): PredicateArg? {
+        if body.exprs[e].kind == E_LOCAL {
+            return localValue(body.exprs[e].a)
+        }
+        let of = self.fieldPath(e) ?? return null
+        return valueHeld(of.local, of.path, ValueName(-1, e))
+    }
+
+    // What the call of `p` gives its parameter `i`: an `inout` one begins
+    // with what its place holds. Its result with a negative `i`.
+    internal fun pledgedValue(p: Pledge, i: Int): PredicateArg? {
+        if i < 0 {
+            return if p.gave < 0 then null else localValue(p.gave)
+        }
+        if p.locals[i] < 0 {
+            return if p.held[i] < 0 then null else valueAt(p.held[i])
+        }
+        return heldAt(p.locals[i], []) ?? localValue(p.locals[i])
+    }
+
+    // The clause `c` a call must meet, which has an opaque part: known
+    // here, or an error, since the compiler never runs a predicate the
+    // program did not write there.
+    internal fun pledgedOpaque(c: Clause, p: Pledge, each: List<Linear>?) {
+        let calls = callsOf(c, { i -> pledgedValue(p, i) })
+        let goal = if each == null or calls == null then null else self.saidOfAll(c, each, calls)
+        let known = not st.live or (goal != null and st.knows(goal))
+        if self.trying > 0 {
+            return
+        }
+        if ck.reports() {
+            let facts = if goal == null then [] else saidOfCalls(goal)
+            let _ = ck.listedAt("requires", p.start, p.end, "", c.text, known, facts, "", "")
+        }
+        // A predicate that was not found is reported where it is written.
+        if not known and c.calls.all({ d -> d.func >= 0 }) {
+            ck.notKnown(c, p)
+        }
+    }
+
+    // What the predicates of the condition `c` say of `v`, whose number or
+    // count is `what`: one for each of its clauses, where it can be said.
+    internal fun opaqueAsked(c: Int, v: PredicateArg?, what: Linear?): List<Form?> {
+        var out: List<Form?> = []
+        for one in ck.program.conds[c].opaque {
+            let calls = callsOf(one, { _ -> v })
+            var each: List<Linear> = []
+            if what != null {
+                each = one.named.map { _ -> what }
+            }
+            let all = self.parted(one, each)
+            out.add(if calls == null or all == null then null else self.saidOfAll(one, all, calls))
+        }
+        return out
+    }
+
+    // `v` meets the condition `c`: what its predicates say is a fact.
+    internal fun meetsOpaque(c: Int, v: PredicateArg?, what: Linear?) {
+        for f in opaqueAsked(c, v, what) {
+            self.learn(f)
+        }
+    }
+
+    // The variable `l` has begun, and holds its value: what the predicates
+    // of its type say of it.
+    internal fun begun(l: Int) {
+        for m in ck.met {
+            if m.local != l or ck.program.conds[m.cond].opaque.isEmpty or not self.isPlace(l) {
+                continue
+            }
+            let what = self.read(l, body.locals[l].ty)
+            let v = valueHeld(l, [], ValueName(l, -1))
+            meetsOpaque(m.cond, v, what)
+        }
+    }
+
+    // The facts that name a call `goal` names, with where each was learned.
+    internal fun saidOfCalls(goal: Form): List<(String, Int)> {
+        let named = placesIn(goal)
+        var out: List<(String, Int)> = []
+        for all in [st.said(), st.facts] {
+            for k in 0..<all.facts.count {
+                if all.lines[k] >= 0 and placesIn(all.facts[k]).any({ p -> named.contains(p) }) {
+                    out.add((self.shown(all.facts[k]), all.lines[k]))
+                }
+            }
+        }
+        return out
+    }
+
+    // `isOrdered(xs)`, or `not isOrdered(xs)`.
+    internal fun shownCall(i: Ineq): String {
+        let call = opaque.calls[i.places[0] - CALLED]
+        let args = call.args.map { a -> if a.isNumber then a.n.decimal() else shownValue(opaque.names[small(a.n) ?? 0]) }
+        let isNot = i.coeffs[0] > 0
+        if call.func == SAME {
+            return args.join(if isNot then " != " else " == ")
+        }
+        let negated = if isNot then "not " else ""
+        return "$negated${ck.shortName(call.func)}(${args.join(", ")})"
+    }
+
+    fun shownValue(n: ValueName): String {
+        if n.written >= 0 {
+            return opaque.texts[n.written]
+        }
+        if n.at >= 0 {
+            let e = body.exprs[n.at]
+            return textBetween(e.start, e.end)
+        }
+        return if isNamed(n.local) then body.locals[n.local].name else "..."
+    }
+
+    // The values and the opaque facts where `a` and `b` meet: a variable
+    // that holds two values holds a new one, of which is known what was
+    // known of both.
+    internal fun meetOpaque(a: Point, b: Point, out: inout Point) {
+        if not opaque.isOn {
+            return
+        }
+        var made: Map<(PredicateArg, PredicateArg), PredicateArg> = [:]
+        var held: List<HeldValue> = []
+        for h in a.held() {
+            var other: PredicateArg? = null
+            for o in b.held() {
+                if o.local == h.local and o.path == h.path {
+                    other = o.arg
+                }
+            }
+            let y = other ?? continue
+            let x = h.arg
+            var v = x
+            if x != y {
+                let both = not x.isNumber and not y.isNumber
+                let had = if both then made[(x, y)] else null
+                v = had ?? opaque.fresh(ValueName(h.local, -1))
+                if both {
+                    made[(x, y)] = v
+                }
+            }
+            held.add(HeldValue(h.local, h.path, v))
+        }
+        var said = Known(now = a.said().now)
+        for (mine, theirs) in [(a, b), (b, a)] {
+            let own = mine.said()
+            for k in 0..<own.facts.count {
+                if theirs.knows(own.facts[k]) {
+                    said.addOne(own.facts[k], own.lines[k])
+                }
+            }
+        }
+        // In the order of the values, as the other compiler takes them.
+        for ((x, y), v) in made.entries.sortedWith({ p, q -> pairOrder(p.0, q.0) }) {
+            let own = a.said()
+            for k in 0..<own.facts.count {
+                let moved = about(own.facts[k], x, v) ?? continue
+                let other = about(own.facts[k], x, y) ?? continue
+                if b.knows(other) {
+                    said.addOne(moved, own.lines[k])
+                }
+            }
+        }
+        out.says(said, held)
+    }
+
+    // `f`, one call that names the value `old`, said of `new` instead.
+    fun about(f: Form, old: PredicateArg, new: PredicateArg): Form? {
+        match f {
+            Form.One(i) -> {
+                if i.places.count != 1 or i.places[0] < CALLED {
+                    return null
+                }
+                let call = opaque.calls[i.places[0] - CALLED]
+                if not call.args.contains(old) {
+                    return null
+                }
+                let args = call.args.map { a -> if a == old then new else a }
+                return Form.One(Ineq([opaque.called(call.func, args)], i.coeffs, i.k))
+            }
+            else        -> { return null }
+        }
+    }
+}
+
+extend BodyCk {
+    // The text, or the variant without fields, that `e` writes.
+    internal fun writtenAt(e: Int): WrittenValue? {
+        let x = body.exprs[e]
+        if x.kind == E_LIT and x.lit.kind == L_STR {
+            return WrittenValue(x.lit.text)
+        }
+        return if x.kind == E_VARIANT and x.items.isEmpty then WrittenValue("", x.a, x.b) else null
+    }
+
+    // The call `call` of a clause, where `local` gives the variable that
+    // holds a parameter, or the result, -1.
+    internal fun clauseCall(call: ClauseCall, local: (Int) -> Int, start: Int, end: Int): Int? {
+        if call.func < 0 {
+            return errorExpr(start, end)
+        }
+        let def = program.funcs[call.func]
+        let inf = Infer(def.generics)
+        var items: List<Int> = []
+        var places: List<Int> = []
+        for (i, g) in call.args.indexed() {
+            if g.param == -2 {
+                items.add(self.clauseNumber(g.number, def.params[i].ty, start, end))
+            } else {
+                let l = local(g.param)
+                if l < 0 {
+                    return null
+                }
+                let read = alloc(E_LOCAL, body.locals[l].ty, start, end)
+                read.a = l
+                items.add(body.exprs.count - 1)
+            }
+            inf.unify(types, def.params[i].ty, ty(items[i]))
+            places.add(i)
+        }
+        let targs = inf.solution()
+        self.checkBounds(call.name, def.generics, targs, call.start, call.end)
+        let e = alloc(E_CALL, BOOL, start, end)
+        e.a = call.func
+        e.b = -1
+        e.items = items
+        e.places = places
+        e.tys = targs
+        return body.exprs.count - 1
+    }
+
+    fun ownName(e: Int): String? {
+        let x = body.exprs[e]
+        if x.kind != E_LOCAL or body.locals[x.a].name == "<temp>" {
+            return null
+        }
+        return body.locals[x.a].name
+    }
+
+    // Reports a value that is not known to meet the condition `c`, which
+    // only a test the program writes shows.
+    internal fun notMet(target: Int, c: Int) {
+        let cond = program.conds[c]
+        if self.repeatsDefault() {
+            return
+        }
+        if cond.opaque.any({ o -> o.calls.any { d -> d.func < 0 } }) {
+            return
+        }
+        let name = cond.name
+        let x = ownName(target)
+        let help = if x != null then "test it: `if $x is $name { ... }`, or `$name($x)`, which fails where it is not one" else "test it: `$name(...)` runs the test, and fails where it is not one"
+        let at = body.exprs[target]
+        error(at.start, "this is not known to be ${article(name)} `$name`, which meets `${cond.text}`", at.end, help)
+    }
+
+    // Reports a clause with an opaque part that is not a fact at a call.
+    internal fun notKnown(c: Clause, p: Pledge) {
+        // The test, with the caller's own names, where every argument has
+        // one.
+        var test: String? = null
+        match c.said {
+            ClauseSaid.Call(k) -> {
+                let args = c.calls[k].args.map { g -> argumentName(g, p) }
+                let of = c.calls[k].of
+                if of != "" {
+                    for (i, g) in c.calls[k].args.indexed() {
+                        let it = args[i]
+                        if g.param != -2 and it != null and test == null {
+                            test = "$it is $of"
+                        }
+                    }
+                } else if args.all({ a -> a != null }) {
+                    test = "${c.calls[k].name}(${args.map({ a -> a ?? "" }).join(", ")})"
+                }
+            }
+            else               -> {}
+        }
+        let help = if test != null then "test it before the call: `if $test { ... }`, or `require($test)`" else "keep each argument in a variable, and test `${c.text}` on them before the call"
+        error(p.start, "`${self.shortName(p.func)}` requires `${c.text}`, which is not known here", p.end, help)
+    }
+
+    fun argumentName(g: ClauseArg, p: Pledge): String? {
+        if g.param == -2 {
+            return "${g.number}"
+        }
+        if g.param < 0 {
+            return null
+        }
+        let e = if p.values[g.param] < 0 then p.held[g.param] else p.values[g.param]
+        return if e < 0 then null else ownName(e)
+    }
+}
+
+// A predicate depends on its arguments only: what it does besides, itself
+// or through a call, is an error at each clause that calls it.
+internal fun impurePredicates(ck: Checker): List<BodyError> {
+    let program = ck.cx.program
+    var out: List<BodyError> = []
+    // A clause is written once, and may be taken by other functions.
+    var seen: Set<(Int, Int)> = Set()
+    var all: List<Clause> = []
+    for f in program.contracts.keys.sorted() {
+        all.addAll(program.contracts[f] ?? [])
+    }
+    for c in program.conds {
+        all.addAll(c.opaque)
+    }
+    for c in all {
+        for call in c.calls {
+            if call.func < 0 or seen.contains((call.file, call.start)) {
+                continue
+            }
+            seen.add((call.file, call.start))
+            let ret = program.funcs[call.func].ret
+            if ret.kind == TypeKind.Error {
+                continue
+            }
+            if ret != BOOL {
+                out.add(BodyError(call.file, call.start, "`${call.name}` returns `${program.types.show(ret, program.names())}`, and a predicate returns a `Bool`", call.end, PURE_HELP))
+                continue
+            }
+            let what = impurity(ck, call.func)
+            if what != "" {
+                out.add(BodyError(call.file, call.start, "`${call.name}` is not a predicate: it $what", call.end, PURE_HELP))
+            }
+        }
+    }
+    return out
+}
+
+// What `func` does that a predicate may not, the nearest call first.
+fun impurity(ck: Checker, func: Int): String {
+    let program = ck.cx.program
+    let types = program.types
+    var seen = [func]
+    var known: Set<Int> = Set()
+    known.add(func)
+    var at = 0
+    while at < seen.count {
+        let f = seen[at]
+        at += 1
+        let body = ck.bodies[f] ?? continue
+        let isOwn = not ck.cx.isPrelude(ck.cx.source(f).file)
+        // A function it was given: the call that gave it was followed.
+        let isGiven = { e: Int -> body.exprs[e].kind == E_LOCAL and body.params.contains(body.exprs[e].a) }
+        let plainOf = { e: Int -> types.inner(body.exprs[e].ty) ?? body.exprs[e].ty }
+        for x in body.exprs {
+            let what = impureIn(ck, x)
+            if what != "" {
+                return what
+            }
+            if x.kind == E_CALL_VALUE and isOwn and not isGiven(x.a) {
+                return "calls a function value"
+            }
+            if x.kind != E_CALL {
+                continue
+            }
+            if isOwn and x.b >= 0 and types.dynOf(plainOf(x.b)) != null {
+                return "calls a method of an `any` value"
+            }
+            for a in x.items {
+                if isOwn and types.isFunction(plainOf(a)) and not isGiven(a) and body.exprs[a].kind != E_LAMBDA {
+                    return "passes on a function value"
+                }
+            }
+            if not known.contains(x.a) {
+                known.add(x.a)
+                seen.add(x.a)
+            }
+        }
+    }
+    return ""
+}
+
+fun pairOrder(a: (PredicateArg, PredicateArg), b: (PredicateArg, PredicateArg)): Int {
+    let first = small(a.0.n.plus(b.0.n.negated())) ?? 0
+    return if first != 0 then first else small(a.1.n.plus(b.1.n.negated())) ?? 0
+}

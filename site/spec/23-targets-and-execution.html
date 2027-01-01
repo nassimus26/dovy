@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -279,7 +279,7 @@ dovy build --release --target all            # every target listed in dovy.toml<
 <p>Programs of Dovy code for <code>windows-x64</code> link from Linux too, where <code>DOVY_SYSROOT_WINDOWS_X64</code> and <code>LIB</code> name the Windows SDK's and the C runtime's libraries.</p>
 </details></li>
 <li>Android (<code>android-arm64</code>, <code>android-x64</code>): linked by the NDK's clang against its sysroot at API level 26, with 16 KiB pages; the NDK is found through <code>DOVY_ANDROID_NDK</code>, <code>ANDROID_NDK_HOME</code>, <code>ANDROID_NDK_ROOT</code> or the SDK's <code>ndk</code> folder, and <code>os == "android"</code> selects code in <code>@When</code>.<details class="more"><summary>Read more</summary>
-<p>The Dovy-UI shell for Android (<code>ui/shell-android</code>) and the Gradle plugin of 18.5 build on them. Releases of <code>dovy</code> carry both Android runtimes, so only the NDK is needed.</p>
+<p>The Dovy-UI shell for Android (<code>products/ui/shell-android</code>) and the Gradle plugin of 18.5 build on them. Releases of <code>dovy</code> carry both Android runtimes, so only the NDK is needed.</p>
 <p>Tested in the cloud up to the NDK (the runtime builds for both, the shell runs in a JVM on the host); a link with a real NDK and a run on a device are not yet tested.</p>
 </details></li>
 </ul>
@@ -314,7 +314,7 @@ dovy build --release --target all            # every target listed in dovy.toml<
 </table></div>
 </details>
 <h3 id="in-the-browser">In the browser</h3>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import browser.{document, fetch}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.browser.{document, fetch}
 
 @Export
 fun showUser(id: Int) {
@@ -347,7 +347,7 @@ fun showUser(id: Int) {
 <p>A long computation gives way every 2 ms while something else waits, or every 16 ms where it holds a lock. Without it, see the table above; a Dovy-UI application whose handlers do not wait runs there too.</p>
 </details></li>
 <li><code>fs</code>, <code>os.env</code>, sockets, processes and <code>crypto</code> answer that they are not supported.</li>
-<li>It needs LLVM's <code>clang</code> and <code>wasm-ld</code>, found on <code>PATH</code>, in Homebrew's <code>lld</code>, or in a Rust toolchain; <code>DOVY_WASM_LD</code> names another. Releases of <code>dovy</code> after 0.5.0 carry the runtime (<code>crates/dovy_runtime_web</code>); one built from source does when <code>DOVY_RUNTIME_TARGETS</code> lists <code>wasm32-unknown-unknown</code>.</li>
+<li>It needs LLVM's <code>clang</code> and <code>wasm-ld</code>, found on <code>PATH</code>, in Homebrew's <code>lld</code>, or in a Rust toolchain; <code>DOVY_WASM_LD</code> names another. Releases of <code>dovy</code> after 0.5.0 carry the runtime (<code>src/compiler-rs/dovy_runtime_web</code>); one built from source does when <code>DOVY_RUNTIME_TARGETS</code> lists <code>wasm32-unknown-unknown</code>.</li>
 <li><code>--prerender[=WIDTHxHEIGHT]</code> puts the first frame of a Dovy-UI program in its page (30.7).</li>
 <li><code>size-budget</code> and <code>--size-report</code> count the module compressed with gzip, which is what a visitor downloads.</li>
 <li>Not yet: typed bindings to browser APIs, <code>import js</code>, stack traces (a failure gives the place it was raised), C function pointers in both directions, C libraries, workers.</li>

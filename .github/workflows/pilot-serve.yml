@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['hosting/serve/**', 'std/script/**', 'site/run-snippets-full.json', '.github/workflows/pilot-serve.yml']
+    paths: ['hosting/serve/**', 'src/std/script/**', 'site/run-snippets-full.json', '.github/workflows/pilot-serve.yml']
 permissions:
   contents: read
 concurrency:

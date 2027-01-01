@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Nassim MOUALEK
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Writes crates/dovy_hir/src/unicode.dovy: the Unicode tables the prelude's
+"""Writes src/compiler-rs/dovy_hir/src/unicode.dovy: the Unicode tables the prelude's
 string functions read (chapter 2.3), from the Unicode Character Database
 that Python's `unicodedata` carries.
 
@@ -276,7 +276,7 @@ def main():
     table("__ucdCompose", pairs, f"Primary composites: (first, second, composed), sorted, {len(pairs)} pairs.")
     table("__ucdPool", [(x,) for x in pool], f"Characters the mappings above point to, {len(pool)} of them.")
 
-    path = os.path.join(root, "crates/dovy_hir/src/unicode.dovy")
+    path = os.path.join(root, "src/compiler-rs/dovy_hir/src/unicode.dovy")
     with open(path, "w") as f:
         f.write("\n".join(out))
     print(f"wrote {path}: {os.path.getsize(path)} bytes", file=sys.stderr)

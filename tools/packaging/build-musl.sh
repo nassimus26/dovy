@@ -46,17 +46,18 @@ mkdir -p "$out"
 stage=$(mktemp -d)
 
 pack() { # NAME FILE...: a folder NAME with the files, as OUT/NAME.tar.gz
-  name=$1; shift
-  mkdir -p "$stage/$name"
-  cp "$@" LICENSE-MIT LICENSE-APACHE NOTICE "$stage/$name/"
-  tar -C "$stage" -czf "$out/$name.tar.gz" "$name"
+  # Not `name`, which the loop below goes on reading: sh has no locals.
+  packed=$1; shift
+  mkdir -p "$stage/$packed"
+  cp "$@" LICENSE-MIT LICENSE-APACHE NOTICE "$stage/$packed/"
+  tar -C "$stage" -czf "$out/$packed.tar.gz" "$packed"
 }
 
 # `dovy monitor` and `dovy profile`, beside `dovy`.
 "$dovy" build --release tools/monitor -o "$stage/dovy-monitor"
 strip "$stage/dovy-monitor"
 pack "dovy-linux-$arch-musl" "$dovy" "$stage/dovy-monitor" README.md
-for server in db/node:dovy-db cache/server:dovy-cache stream/server:dovy-broker hosting/serve:dovy-serve; do
+for server in products/db/node:dovy-db products/cache/server:dovy-cache products/broker/server:dovy-broker hosting/serve:dovy-serve; do
   dir=${server%%:*}
   name=${server#*:}
   "$dovy" build --release "$dir" -o "$stage/$name"

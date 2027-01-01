@@ -370,7 +370,7 @@ A queue without a bound converts a slow consumer into a memory leak. Dovy's chan
 A request handler that records an event should not park because the event writer is slow. The `sync` queues never park: a bounded `ConcurrentQueue` returns `false` when it is full, so the producer can drop the event and count it, and `pop` returns `null` at once when there is nothing to take, so a flusher can drain in batches.
 
 ```kotlin dovy
-import sync.{ConcurrentQueue, Counter}
+import dovy.sync.{ConcurrentQueue, Counter}
 
 // Producers that must never wait: request handlers record events in a
 // lock-free queue and go on. A bounded queue drops what does not fit and

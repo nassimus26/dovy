@@ -98,7 +98,7 @@ An index list in brackets is passed to `Index.get` as a tuple. Each element may 
 | `Random` | `math` | Seeded pseudo-random numbers, the same on every machine |
 | `Tensor<T>` | `tensor` | N-dimensional arrays; 14.7 |
 
-- `BigInt` and `Decimal` are written in Dovy in the `math` package (`std/math/`).
+- `BigInt` and `Decimal` are written in Dovy in the `math` package (`src/std/math/`).
   - `BigInt` has the arithmetic operators (with an `Int` on either side), ordering, `divRem` (rounding toward zero, as on `Int`), `pow`, `gcd`, `abs`, `toInt()` (null when it does not fit) and `BigInt.parse`.
   - `Decimal` is `coefficient × 10^-scale`, kept without trailing zeros so that `1.50 == 1.5`. Sums, differences and products are exact. `/` keeps 34 significant digits, rounded half to even. `Decimal.parse` reads exponents from -6144 to 6144. `divide(other, digits, rounding)`, `round(digits, rounding)` and `format(digits)` choose the precision.
   - Status: done in every build. The number theory of the next point is done too, with Karatsuba multiplication and Knuth division. Not yet: `String.toDecimal` (use `Decimal.parse`), Toom-3, the number-theoretic transform and Newton division.
@@ -169,9 +169,9 @@ Details of the bridge are in [chapter 15](15-interop.md).
 The host type `Tensor<T>` has value semantics, copy-on-write storage, strided views and broadcasting. Device operations use `gpu.tensor.DeviceTensor`, currently for `f32` elements. The type tells you when data crosses the device boundary. Even the CPU backend of a `Device` uses this separate type.
 
 ```kotlin dovy
-import tensor.{Tensor, randn}
-import gpu.{Device}
-import gpu.tensor.{to}
+import dovy.ai.tensor.{Tensor, randn}
+import dovy.ai.gpu.{Device}
+import dovy.ai.gpu.tensor.{to}
 
 fun main(): Result<Unit> {
     let dev = Device.best()?

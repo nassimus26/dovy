@@ -3,8 +3,8 @@
 // From the tutorial "User interfaces with Dovy-UI" (tutorials/14-user-interfaces.md), licensed like the documentation (LICENSE-DOCS).
 
 // file: hotel/src/booking.dovy
-import ui.*
-import time.{Date}
+import dovy.ui.*
+import dovy.time.{Date}
 
 internal value Booking(name: String, room: Int, arrival: Date?, breakfast: Bool) {}
 

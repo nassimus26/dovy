@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -241,7 +241,7 @@ Err(Short(sku=pen, missing=3))</div></div>
 <p>Fifteen minutes pass in microseconds, and every run does the same thing: <code>advance</code> returns once every task the clock woke waits again, however long its work takes.</p>
 <p>The second file of the package holds stock for a customer and lets the hold lapse; its first version also has a test with a wrong expectation:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/stock/holds.dovy</em></div><pre><code class="dovy">// A hold keeps stock aside for a customer, and lapses after 15 minutes.
-import time.{Instant}
+import dovy.time.{Instant}
 
 pub shared class Holds {
     var until: Map&lt;String, Instant&gt; = [:]
@@ -282,7 +282,7 @@ test result: FAILED. 5 passed, 1 failed; 0.01 s</code></pre></div>
 <details class="deep"><summary>Read more</summary>
 <p>The expectation was wrong (4 below a minimum of 5 needs 6 to reach twice the minimum), so the test goes, and the run is green:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/stock/holds.dovy</em></div><pre><code class="dovy">// A hold keeps stock aside for a customer, and lapses after 15 minutes.
-import time.{Instant}
+import dovy.time.{Instant}
 
 pub shared class Holds {
     var until: Map&lt;String, Instant&gt; = [:]
@@ -313,7 +313,7 @@ test result: ok. 5 passed, 0 failed</div></div>
 <p>Each test also has <code>test</code>, its own set of fakes.</p>
 <p><code>test.clock</code> is a <code>TestClock</code> already in place for the whole test, from the first time the test asks for it, so <code>let clock = test.clock</code> at the top does what <code>TestClock().run { }</code> does without the block; <code>test.realClock()</code> puts the real one back.</p>
 <p>A test that never asks keeps the real clock.</p>
-<p>With <code>import sql.{database, conflict}</code>, <code>test.database()</code> gives the test a database of its own, in memory, with the project's migrations applied, and <code>test.conflict(db)</code> makes the next write through it fail with a conflict, so the code that retries or reports it is tested:</p>
+<p>With <code>import dovy.sql.{database, conflict}</code>, <code>test.database()</code> gives the test a database of its own, in memory, with the project's migrations applied, and <code>test.conflict(db)</code> makes the next write through it fail with a conflict, so the code that retries or reports it is tested:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">test "a lapsed hold frees the stock" {
     let clock = test.clock
     let db = test.database()
@@ -329,7 +329,7 @@ test result: ok. 5 passed, 0 failed</div></div>
 }</code></pre></div>
 <p>A test never reaches another machine by accident: connections and name lookups for anything but the test's own machine are refused unless <code>test.network.allow("host:port")</code> lets them through, and <code>test.network.refuse(...)</code> takes down one more, to test what happens when a service is gone.</p>
 <p><code>test.http.on(method, url)</code> answers HTTP requests in place of the server, for <code>http.send</code>, <code>http.Client</code> and the typed clients of <code>@HttpClient</code>, and <code>test.http.requests</code> lists what the code sent.</p>
-<p>With <code>import fs.{disk, realDisk}</code>, <code>test.disk</code> gives the test an empty disk in memory, so files it writes are its own:</p>
+<p>With <code>import dovy.fs.{disk, realDisk}</code>, <code>test.disk</code> gives the test an empty disk in memory, so files it writes are its own:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">test "rates come from the provider" {
     test.http.on("GET", "https://rates.example.com/eur").returns(200, "{\"usd\": 1.1}")
     test.disk.write("conf/app.toml", "currency = \"EUR\"\n")
@@ -353,7 +353,7 @@ test result: ok. 5 passed, 0 failed</div></div>
 <details class="deep"><summary>Read more</summary>
 <p><code>mock</code>, <code>spy</code> and <code>stub</code> exist only in test code: a <code>test</code> block, or a function of a file whose name ends in <code>_test.dovy</code>. A normal build has none of them, and no code to support them.</p>
 <p>The program for this part charges a customer: it asks a tax service for the rate, writes the payment in a ledger and sends a receipt.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>billing/src/main.dovy</em></div><pre><code class="dovy">import http
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>billing/src/main.dovy</em></div><pre><code class="dovy">import dovy.http
 
 internal trait Mailer {
     fun send(to: String, text: String): Result&lt;Unit&gt;
@@ -476,7 +476,7 @@ test "a mock of a class answers what the test says" {
 <h3 id="stubs-and-a-stand-in-http-server">Stubs, and a stand-in HTTP server</h3>
 <p><code>stub(f) { ... }</code> replaces the body of a top-level function for the rest of the test, in the test and in every task it starts; <code>stub(name, value)</code> does the same for a <code>lazy let</code>. The next test sees the real ones again.</p>
 <p>When the code under test makes HTTP calls, <code>http.StubServer</code> is the service it calls: a real server on this machine, on a free port, so the request goes through the client, the network and the parsing the real one would. <code>on(method, path)</code> says which request gets which answer, and <code>requests</code> lists what arrived:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>billing/src/vat_test.dovy</em></div><pre><code class="dovy">import http.{StubServer}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>billing/src/vat_test.dovy</em></div><pre><code class="dovy">import dovy.http.{StubServer}
 
 test "the rate of the tax service is applied" {
     stub(vatPercent) { country -&gt; Ok(10) }
@@ -659,13 +659,15 @@ softly {
 <li>The checks offered depend on the value's type…<details class="more"><summary>Read more</summary>
 <p>…numbers (<code>isBetween</code>, <code>isPositive</code>, <code>isCloseTo(x, within = 0.01)</code>), strings (<code>startsWith</code>, <code>contains</code>, <code>isBlank</code>, <code>isEqualToIgnoringCase</code>), lists (<code>hasSize</code>, <code>contains</code>, <code>containsExactly</code>, <code>containsExactlyInAnyOrder</code>, <code>containsOnly</code>, <code>isSorted</code>, <code>hasNoDuplicates</code>, <code>allSatisfy</code>, <code>extracting</code>, <code>filteredOn</code>, <code>first</code>, <code>element(i)</code>), maps (<code>containsKey</code>, <code>containsEntry</code>, <code>extractingValue</code>), nullable values (<code>isNull</code>, <code>isNotNull</code> giving the value's subject), sets, times (<code>isBefore</code>, <code>isAfter</code>, <code>isCloseTo(t, within = 1s)</code>), <code>Result</code> (<code>isOk</code>, <code>isErr</code>) and blocks (<code>fails</code>, <code>failsAs&lt;NotFound&gt;()</code> giving the error's subject, <code>failsWith</code>, <code>succeeds</code>, <code>completesWithin(200ms)</code>).</p>
 </details></li>
-<li>Files, JSON and tensors have their checks in their packages, imported by name: <code>import fs.{exists, hasContent}</code>, <code>import json.{isEqualToJson}</code> (<code>assertThat(body).isEqualToJson(expected, ignoring = ["id", "lines[*].createdAt"], anyOrder = true)</code>) and <code>import tensor.{hasShape, isCloseTo}</code>.</li>
+<li>Files, JSON and tensors have their checks in their packages, imported by name…<details class="more"><summary>Read more</summary>
+<p>…<code>import dovy.fs.{exists, hasContent}</code>, <code>import dovy.format.json.{isEqualToJson}</code> (<code>assertThat(body).isEqualToJson(expected, ignoring = ["id", "lines[*].createdAt"], anyOrder = true)</code>) and <code>import dovy.ai.tensor.{hasShape, isCloseTo}</code>.</p>
+</details></li>
 <li><code>usingRecursiveComparison()</code> walks every nested object, value, list, set, map and nullable field and reports each differing field by its path (<code>customer.address.city</code>, <code>lines[0].price</code>).<details class="more"><summary>Read more</summary>
 <p>The two sides may be of different types, such as an entity and its DTO: fields are matched by name.</p>
 <p>Options: <code>ignoringFields</code>, <code>ignoringFieldsMatching(Regex(".*Cache"))</code>, <code>ignoringFieldsOfType&lt;Instant&gt;()</code>, <code>comparingOnlyFields</code>, <code>ignoringCollectionOrder()</code>, <code>strictTypeChecking()</code>, <code>withTolerance(x)</code> for floating-point numbers, <code>withTimeTolerance(1s)</code>, <code>withComparator({ a: Money, b: Money -&gt; a.cents == b.cents })</code> for every value of a type and <code>withComparatorForFields(same, "email")</code> for some fields.</p>
 <p>A <code>@Hidden</code> field is compared, never printed. <code>assertThat(saved).isEqualToIgnoring(expected, "id", "createdAt")</code> is the short form.</p>
 </details></li>
-<li>With <code>import perf.{allocatesNothing, allocatesAtMost}</code>, a block is checked for what it allocates: <code>assertThat { encode(order) }.allocatesNothing()</code>, or <code>.allocatesAtMost(ByteSize.kib(4))</code> with <code>import memory.ByteSize</code>.<details class="more"><summary>Read more</summary>
+<li>With <code>import dovy.observe.perf.{allocatesNothing, allocatesAtMost}</code>, a block is checked for what it allocates: <code>assertThat { encode(order) }.allocatesNothing()</code>, or <code>.allocatesAtMost(ByteSize.kib(4))</code> with <code>import dovy.memory.ByteSize</code>.<details class="more"><summary>Read more</summary>
 <p>The count is exact and the same in every build, and the check goes on with what the block gave.</p>
 </details></li>
 <li>A project gives every such comparison of its tests the same start in <code>dovy.toml</code>, under <code>[test.recursive-comparison]</code>: <code>ignore-fields</code>, <code>ignore-types</code>, <code>ignore-fields-matching</code>, <code>ignore-collection-order</code>, <code>strict-types</code>, <code>tolerance</code> and <code>time-tolerance = "1s"</code>. A check adds its own options to them.</li>
@@ -678,7 +680,7 @@ softly {
 </details>
 <h2 id="turning-an-annotation-off-in-a-test">Turning an annotation off in a test</h2>
 <p>A test sometimes needs the plain function under <code>@Cached</code>, <code>@Retry</code> or a wrapping annotation of yours. <code>disabling</code> runs a block without it, and <code>replacing</code> puts another annotation in its place (<a href="../spec/13-annotations-and-comptime.html#changing-what-an-annotation-does">spec 13.6</a>):</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import cache.{Cached}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import dovy.caching.{Cached}
 
 annotation Failing on Function {
     comptime fun apply(target: FunctionDecl) = target.wrap { call -&gt; fail("no connection") }
@@ -719,7 +721,7 @@ test "an entity gets its table name" {
 </ul>
 <h2 id="performance-tests-and-benchmarks">Performance tests and benchmarks</h2>
 <p>Benchmarks and performance checks are tests like the others, with no harness to set up (<a href="../spec/19-testing.html#1914-performance-and-profiling-tests">spec 19.14</a>). Their numbers come from the runtime's own counters, so allocation counts are exact and the same in every build. <code>measure</code>, <code>consume</code> and the assertions come from the <code>perf</code> package:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import perf.{measure, consume, assertNoAllocation, assertMaxAllocations, memoryDelta}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import dovy.observe.perf.{measure, consume, assertNoAllocation, assertMaxAllocations, memoryDelta}
 
 test "the hot path does not allocate" {
     let xs = squares(100)

@@ -1,0 +1,720 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The releases of a function that end nothing, because it holds another
+// reference to the same thing: two elements or two fields swapped by hand,
+// as src/compiler-rs/dovy_mir/src/held.rs finds them.
+//
+//     let t = xs[i]
+//     xs[i] = xs[j]    // `t` holds what this lets go of
+//     xs[j] = t        // and `xs[i]` this
+//
+// Each block is read from its start, and goes on from the one before it
+// when that is the only one that leads to it. Every value has a number, and
+// so has every address that is computed; `slots` says what is known to be
+// where, and `counts` how many references to a thing there are at least.
+// What a call may have changed is forgotten.
+//
+// The one that is left ends the thing instead, if it is let go of: those in
+// a local are `owners`, which letgo.dovy does not take to be lent by the
+// place that was written.
+
+// Where the elements of a list start in its block.
+const ELEMS_AT: Int = 32
+
+internal class Safe {
+    // The statements that let go of nothing for good, by `heldKey`: -1, or
+    // the one slot that is so.
+    internal var endsNothing: Map<Int, Int> = [:]
+    // The slots of locals that held what such a one let go of.
+    internal var owners: Set<Int> = Set()
+
+    internal fun has(b: Int, k: Int, p: Place): Bool {
+        let only = endsNothing[heldKey(b, k)] ?? return false
+        return only < 0 or only == slotAt(p)
+    }
+}
+
+fun heldKey(b: Int, k: Int): Int = b * 1048576 + k
+
+// What gives an equal number each time: a constant, an operation on two
+// numbers, and the address of an element, of a list, an index and a size.
+const SAME_INT: Int = 0
+const SAME_ELEMENT: Int = 1
+const SAME_ADD: Int = 2
+const SAME_ADD_WRAP: Int = 3
+const SAME_SUB: Int = 4
+const SAME_SUB_WRAP: Int = 5
+const SAME_MUL: Int = 6
+// The address of a function.
+const SAME_CODE: Int = 7
+
+class HeldState(let program: Program, let cached: List<(Int, Place)>, let shown: Set<Int>) {
+    internal var next = 0
+    // By slot: of a local, or of the number of an address in memory.
+    internal var slots: Map<Int, Int> = [:]
+    // Below 1 for what is not known to be held.
+    internal var counts: Map<Int, Int> = [:]
+    internal var same: Map<(Int, Int, Int, Int), Int> = [:]
+    // The numbers that are constants: two of them differ.
+    internal var ints: Set<Int> = Set()
+    internal var elements: Map<Int, (Int, Int, Int)> = [:]
+    // Those that lose a reference once what was replaced is let go of.
+    internal var late: List<Int> = []
+    internal var owners: Set<Int> = Set()
+    // The lists whose elements another list has too, and that list.
+    internal var within: Map<Int, Int> = [:]
+    // The numbers that are the address of a function.
+    internal var code: Map<Int, Int> = [:]
+
+    internal fun again(): HeldState {
+        let out = HeldState(program, cached, shown)
+        out.next = next
+        out.slots = slots
+        out.counts = counts
+        out.same = same
+        out.ints = ints
+        out.elements = elements
+        out.late = late
+        out.owners = owners
+        out.within = within
+        out.code = code
+        return out
+    }
+
+    fun fresh(): Int {
+        next += 1
+        counts[next] = 1
+        return next
+    }
+
+    fun more(n: Int, by: Int) {
+        counts[n] = (counts[n] ?? 0) + by
+    }
+
+    fun numbered(kind: Int, a: Int, b: Int, c: Int): Int {
+        let key = (kind, a, b, c)
+        let known = same[key]
+        if known != null {
+            return known
+        }
+        let n = fresh()
+        if kind == SAME_INT {
+            ints.add(n)
+        } else if kind == SAME_ELEMENT {
+            elements[n] = (a, b, c)
+        } else if kind == SAME_CODE {
+            code[n] = a
+        }
+        same[key] = n
+        return n
+    }
+
+    fun address(p: Place, offset: Int): Int =
+        if p.deref then slotOf(
+            true,
+            read(slotOf(false, p.local, 0)),
+            offset,
+        ) else slotOf(false, p.local, offset)
+
+    fun read(at: Int): Int {
+        if inMemory(at) or not shown.contains(slotBase(at)) {
+            let known = slots[at]
+            if known != null {
+                return known
+            }
+            let n = fresh()
+            slots[at] = n
+            return n
+        }
+        return fresh()
+    }
+
+    internal fun operand(o: Operand): Int = match o {
+        Operand.Copy(p)                  -> read(address(p, p.offset))
+        Operand.Const(Const.Int(n, _))   -> numbered(SAME_INT, n, 0, 0)
+        Operand.Const(Const.FuncAddr(g)) -> numbered(SAME_CODE, g, 0, 0)
+        else                             -> fresh()
+    }
+
+    // Whether two slots in memory may be the same one.
+    fun mayBe(a: Int, b: Int): Bool {
+        if not inMemory(a) or not inMemory(b) {
+            return false
+        }
+        if slotBase(a) == slotBase(b) {
+            return a == b
+        }
+        let one = elements[slotBase(a)] ?? return true
+        let other = elements[slotBase(b)] ?? return true
+        if one.2 != other.2 {
+            return true
+        }
+        let apart = one.0 == other.0 and ints.contains(one.1) and ints.contains(other.1)
+        return a % SLOT_BASE == b % SLOT_BASE and not apart
+    }
+
+    // Writes `n` to `at`, whose reference went with who read it. What may
+    // be at the same address has what it had, or `n`: one place fewer is
+    // known to hold that, once what was replaced is let go of.
+    fun write(at: Int, n: Int) {
+        slots.remove(at)
+        if inMemory(at) {
+            var others: List<Int> = []
+            for (other, m) in slots {
+                if m != n and mayBe(at, other) {
+                    others.add(other)
+                    late.add(m)
+                }
+            }
+            for other in others {
+                slots.remove(other)
+            }
+        }
+        slots[at] = n
+    }
+
+    fun settle() {
+        for n in late {
+            more(n, -1)
+        }
+        late = []
+    }
+
+    // Something else ran: only what the function holds itself is known.
+    fun ran() {
+        late = []
+        var gone: List<Int> = []
+        for (at, n) in slots {
+            if inMemory(at) {
+                gone.add(at)
+                more(n, -1)
+            }
+        }
+        for at in gone {
+            slots.remove(at)
+        }
+        nameLists()
+    }
+
+    // A list that a loop holds in a local is the one at its place, whatever
+    // runs in the loop.
+    internal fun nameLists() {
+        for (l, p) in cached {
+            slots[address(p, p.offset)] = read(slotOf(false, l, 0))
+        }
+    }
+
+    // The bytes of a local are written, so what was there is not known.
+    fun cover(to: Place, size: Int) {
+        if to.deref {
+            return
+        }
+        let first = slotAt(to)
+        forget(first, first + size)
+    }
+
+    fun forget(first: Int, end: Int) {
+        var gone: List<Int> = []
+        for at in slots.keys {
+            if at >= first and at < end {
+                gone.add(at)
+            }
+        }
+        for at in gone {
+            slots.remove(at)
+        }
+    }
+
+    // What `s` does; whether it lets go of something that is held still.
+    internal fun step(s: Stmt): Bool {
+        match s {
+            Stmt.Assign(to, rv)           -> {
+                settle()
+                let n = match rv {
+                    Rvalue.Use(o)              -> operand(o)
+                    Rvalue.Bin(op, _, a, b, _) -> {
+                        let x = operand(a)
+                        let y = operand(b)
+                        let kind = sameKind(op)
+                        if kind < 0 then fresh() else numbered(kind, x, y, 0)
+                    }
+                    Rvalue.Offset(a, b, size)  -> {
+                        let list = operand(a)
+                        let index = operand(b)
+                        numbered(SAME_ELEMENT, list, index, size)
+                    }
+                    else                       -> fresh()
+                }
+                let at = address(to, to.offset)
+                cover(to, program.sizeOf(to.ty))
+                // An element, or the number of them.
+                if inMemory(at) and not within.isEmpty {
+                    let a = slotBase(at)
+                    if oneReference(
+                        program,
+                        to.ty,
+                    ) >= 0 or elements[a] != null or within.values.contains(a) {
+                        within = [:]
+                    }
+                }
+                write(at, n)
+                return false
+            }
+            Stmt.Copy(dst, src)           -> {
+                settle()
+                let size = program.sizeOf(dst.ty)
+                if dst.deref {
+                    within = [:]
+                }
+                // What is in a larger value is not followed.
+                let words =
+                    if size > 64 then 0 else (size + program.ptrBytes - 1) / program.ptrBytes
+                var read_: List<Int> = []
+                for i in 0..<words {
+                    read_.add(read(address(src, src.offset + i * program.ptrBytes)))
+                }
+                var to: List<Int> = []
+                for i in 0..<words {
+                    to.add(address(dst, dst.offset + i * program.ptrBytes))
+                }
+                cover(dst, size)
+                if words == 0 and dst.deref {
+                    ran()
+                }
+                for i in 0..<words {
+                    write(to[i], read_[i])
+                }
+                return false
+            }
+            Stmt.Call(dest, callee, args) -> {
+                let release = match callee {
+                    Callee.Runtime(symbol) -> RELEASES.contains(symbol)
+                    else                   -> false
+                }
+                if release {
+                    let safe = letsGo(operand(args[0]))
+                    settle()
+                    return safe
+                }
+                settle()
+                let (safe, gives) = call(dest, callee, args)
+                if dest != null {
+                    let at = address(dest, dest.offset)
+                    cover(dest, program.sizeOf(dest.ty))
+                    if inMemory(at) {
+                        ran()
+                    }
+                    let inside = oneReference(program, dest.ty)
+                    if gives >= 0 and inside >= 0 {
+                        write(address(dest, dest.offset + inside), gives)
+                    }
+                }
+                return safe
+            }
+        }
+    }
+
+    // Whether this call lets go of something that is held still, and what
+    // it gives, or -1.
+    fun call(dest: Place?, callee: Callee, args: List<Operand>): (Bool, Int) {
+        var called: Function? = null
+        match callee {
+            Callee.Runtime(symbol) -> {
+                if RETAINS.contains(symbol) {
+                    more(operand(args[0]), 1)
+                    return (false, -1)
+                }
+                if QUIET.contains(symbol) {
+                    return (false, -1)
+                }
+            }
+            Callee.Func(g)         -> {
+                called = program.functions[g]
+            }
+            else                   -> {}
+        }
+        let target = called
+        let list = if target == null then ListOp.Other else target.list
+        if list == ListOp.Get and dest != null {
+            let inside = oneReference(program, dest.ty)
+            if inside < 0 {
+                return (false, -1)
+            }
+            let block = operand(args[0])
+            let index = operand(args[1])
+            let element = numbered(SAME_ELEMENT, block, index, program.sizeOf(dest.ty))
+            let n = read(slotOf(true, element, ELEMS_AT + inside))
+            more(n, 1)
+            return (false, n)
+        }
+        if list == ListOp.Set and target != null {
+            let xs = addressed(args[0])
+            let v = addressed(args[2]) ?? copiedPlace(args[2])
+            let inside = if v == null then -1 else oneReference(program, v.ty)
+            if xs != null and v != null and inside >= 0 {
+                let place = address(xs, xs.offset)
+                let block = read(place)
+                let index = operand(args[1])
+                let element = numbered(SAME_ELEMENT, block, index, program.sizeOf(v.ty))
+                let at = slotOf(true, element, ELEMS_AT + inside)
+                let was = read(at)
+                let n = read(address(v, v.offset + inside))
+                if not target.given.contains(target.params[2]) {
+                    more(n, 1)
+                }
+                let safe = letsGo(was)
+                write(at, n)
+                settle()
+                copied(place, block)
+                return (safe, -1)
+            }
+        }
+        // The list holds the element now.
+        if list == ListOp.Adds and target != null {
+            let xs = addressed(args[0])
+            let v = copiedPlace(args.last ?? args[0])
+            if xs != null and v != null and oneReference(program, v.ty) >= 0 {
+                let n = read(address(v, v.offset))
+                ran()
+                show(xs)
+                if not target.given.contains(target.params.last ?? -1) {
+                    more(n, 1)
+                }
+                slots[slotOf(true, fresh(), ELEMS_AT)] = n
+                return (true, -1)
+            }
+        }
+        if list == ListOp.AddsAll {
+            let xs = addressed(args[0])
+            let v = copiedPlace(args[1])
+            if xs != null and v != null {
+                let n = read(address(v, v.offset))
+                ran()
+                show(xs)
+                within[n] = read(address(xs, xs.offset))
+                return (true, -1)
+            }
+        }
+        // What the new list holds, the other one does.
+        if list == ListOp.Part and target != null and not args.isEmpty {
+            // A map has its entries first.
+            let from = copiedPlace(args[0]) ?? addressed(args[0])
+            if from != null {
+                let all = read(address(from, from.offset))
+                if target.given.contains(target.params[0]) {
+                    more(all, -1)
+                }
+                for a in args.drop(1) {
+                    let p = addressed(a) ?? continue
+                    // A function it is given may change anything.
+                    let g = code[read(address(p, p.offset))]
+                    if g == null or not isQuiet(program, program.functions[g], 3) {
+                        ran()
+                    }
+                }
+                let part = fresh()
+                within[part] = all
+                return (false, part)
+            }
+        }
+        if target != null and list != ListOp.Moves and list != ListOp.Sorts and list != ListOp.Adds and list != ListOp.AddsAll {
+            var i = 0
+            for a in args {
+                if copiedPlace(a) != null and i < target.params.count and target.given.contains(target.params[i]) {
+                    more(operand(a), -1)
+                }
+                i += 1
+            }
+            if within.isEmpty or not isQuiet(program, target, 3) {
+                ran()
+            }
+        } else {
+            ran()
+        }
+        for a in args {
+            let p = addressed(a) ?? continue
+            show(p)
+        }
+        // What the list held is in it still.
+        return (list == ListOp.Adds or list == ListOp.AddsAll or list == ListOp.Moves or list == ListOp.Sorts, -1)
+    }
+
+    // What was given the address of a local may have written to it.
+    fun show(p: Place) {
+        if p.deref {
+            return
+        }
+        let first = slotOf(false, p.local, 0)
+        let end = slotOf(true, p.local, 0)
+        for (at, n) in slots {
+            if at >= first and at < end {
+                more(n, -1)
+            }
+        }
+        forget(first, end)
+    }
+
+    // The list at `place` may have a block of its own now, no longer
+    // `block`: with the same elements, that it holds.
+    fun copied(place: Int, block: Int) {
+        let made = fresh()
+        for (at, n) in slots {
+            let (list, index, size) =
+                (if inMemory(at) then elements[slotBase(at)] else null) ?? continue
+            if list == block {
+                slots.remove(at)
+                slots[slotOf(true, numbered(SAME_ELEMENT, made, index, size), at % SLOT_BASE)] = n
+            }
+        }
+        slots[place] = made
+    }
+
+    // A reference to `n` is let go of: whether another one is left.
+    fun letsGo(n: Int): Bool {
+        // Null.
+        if same[(SAME_INT, 0, 0, 0)] == n {
+            return true
+        }
+        more(n, -1)
+        if (counts[n] ?? 0) < 1 {
+            // A list ends, and all it has is in one that is held.
+            var part = n
+            for _ in 0..<within.count {
+                let all = within[part] ?? break
+                if (counts[all] ?? 0) > 0 and slots.values.contains(all) {
+                    return true
+                }
+                part = all
+            }
+            ran()
+            return false
+        }
+        for (at, m) in slots {
+            if m == n and not inMemory(at) {
+                owners.add(at)
+            }
+        }
+        return true
+    }
+}
+
+// Whether `g` changes nothing that its caller can see, by what it does and
+// what it calls, `deep` calls down.
+fun isQuiet(program: Program, g: Function, deep: Int): Bool = g.blocks.all { block ->
+    block.stmts.all { s ->
+        match s.kind {
+            Stmt.Assign(to, _)         -> not to.deref
+            Stmt.Copy(dst, _)          -> not dst.deref
+            Stmt.Call(dest, callee, _) -> {
+                if dest != null and dest.deref {
+                    return false
+                }
+                match callee {
+                    Callee.Func(h)         -> deep > 0 and isQuiet(program, program.functions[h], deep - 1)
+                    Callee.Runtime(symbol) -> CHANGES_NOTHING.contains(symbol)
+                    else                   -> false
+                }
+            }
+        }
+    }
+}
+
+lazy let CHANGES_NOTHING: Set<String> = [runtimeSymbol(RuntimeFn.MonitorEnter), runtimeSymbol(RuntimeFn.MonitorExit), runtimeSymbol(RuntimeFn.ShortEnter), runtimeSymbol(RuntimeFn.ShortExit), runtimeSymbol(RuntimeFn.Poll), runtimeSymbol(RuntimeFn.Retain), runtimeSymbol(RuntimeFn.RetainDyn), runtimeSymbol(RuntimeFn.RetainStr), runtimeSymbol(RuntimeFn.StrCmp), runtimeSymbol(RuntimeFn.StrEq)]
+
+fun inMemory(slot: Int): Bool = slot / SLOT_BASE % 2 == 1
+
+fun slotBase(slot: Int): Int = slot / (2 * SLOT_BASE)
+
+fun sameKind(op: BinOp): Int = match op {
+    BinOp.Add     -> SAME_ADD
+    BinOp.AddWrap -> SAME_ADD_WRAP
+    BinOp.Sub     -> SAME_SUB
+    BinOp.SubWrap -> SAME_SUB_WRAP
+    BinOp.Mul     -> SAME_MUL
+    else          -> -1
+}
+
+internal fun addressed(o: Operand): Place? = match o {
+    Operand.Addr(p) -> p
+    else            -> null
+}
+
+// Where the one reference in a value of the type `ty` is, other than to a
+// string, or -1.
+internal fun oneReference(program: Program, ty: MTy): Int {
+    match ty {
+        MTy.Ptr    -> return 0
+        MTy.Agg(l) -> {
+            let refs = program.layouts[l].refs
+            let one = refs.first ?? return -1
+            return if refs.count == 1 and one.guards.isEmpty and one.kind != RcKind.Str then one.offset else -1
+        }
+        else       -> return -1
+    }
+}
+
+// Whether `s` writes all of `at`.
+internal fun replaces(s: Stmt, at: Place): Bool = match s {
+    Stmt.Assign(to, _) -> to == at
+    Stmt.Copy(dst, _)  -> dst == at
+    else               -> false
+}
+
+// Whether `f` may let go of something that it holds still: it replaces what
+// it has just read, or changes a list.
+fun mayHoldStill(program: Program, f: Function): Bool {
+    for block in f.blocks {
+        var read: Place? = null
+        for s in block.stmts {
+            let before = read
+            read = null
+            match s.kind {
+                Stmt.Assign(to, Rvalue.Use(Operand.Copy(from))) -> {
+                    if from.deref and not to.deref {
+                        read = from
+                    }
+                }
+                Stmt.Copy(dst, src)                             -> {
+                    if src.deref and not dst.deref {
+                        read = src
+                    }
+                }
+                Stmt.Call(_, Callee.Func(g), _)                 -> {
+                    let list = program.functions[g].list
+                    if list != ListOp.Other and list != ListOp.Get {
+                        return true
+                    }
+                }
+                else                                            -> {}
+            }
+            if before != null and replaces(s.kind, before) and oneReference(program, before.ty) >= 0 {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+// What `f` lets go of and holds another reference to.
+internal fun safeReleases(program: Program, f: Function, failing: List<Bool>): Safe {
+    let out = Safe()
+    if not mayHoldStill(program, f) {
+        return out
+    }
+    let (cached, shown) = wholeLists(f)
+    let from = cameFrom(f, failing)
+    // How the blocks end that another goes on from alone.
+    var ended: Map<Int, HeldState> = [:]
+    var todo: List<Int> = []
+    for i in 0..<f.blocks.count {
+        let b = f.blocks.count - 1 - i
+        if not failing[b] and from[b].count != 1 {
+            todo.add(b)
+        }
+    }
+    while true {
+        let b = todo.removeLast() ?? break
+        var state = HeldState(program, cached, shown)
+        let before = if from[b].count == 1 then ended[from[b][0]] else null
+        if before != null {
+            state = before.again()
+        } else if from[b].count != 1 {
+            state.nameLists()
+        }
+        var k = 0
+        for s in f.blocks[b].stmts {
+            if state.step(s.kind) {
+                out.endsNothing[heldKey(b, k)] = onlySlot(program, s.kind)
+            }
+            k += 1
+        }
+        for at in state.owners {
+            out.owners.add(at)
+        }
+        var next: List<Int> = []
+        match f.blocks[b].term {
+            Terminator.Goto(to)           -> {
+                next = [to]
+            }
+            Terminator.Branch(_, yes, no) -> {
+                next = [yes, no]
+            }
+            else                          -> {}
+        }
+        for n in next {
+            if from[n].count == 1 {
+                ended[b] = state
+                todo.add(n)
+            }
+        }
+    }
+    return out
+}
+
+// The one slot that a call which only orders a list ends nothing in, or -1.
+fun onlySlot(program: Program, s: Stmt): Int {
+    match s {
+        Stmt.Call(_, Callee.Func(g), args) -> {
+            if program.functions[g].list != ListOp.Sorts {
+                return -1
+            }
+            let p = addressed(args[0]) ?? copiedPlace(args[0]) ?? return -1
+            return slotAt(p)
+        }
+        else                               -> return -1
+    }
+}
+
+// The locals that hold the list at a place for a whole loop, which made it
+// its block's only user first; and those whose address is kept.
+fun wholeLists(f: Function): (List<(Int, Place)>, Set<Int>) {
+    var written: Map<Int, Int> = [:]
+    var shown: Set<Int> = Set()
+    var cached: List<(Int, Place)> = []
+    for block in f.blocks {
+        var unique: Place? = null
+        for s in block.stmts {
+            let list = unique
+            unique = null
+            match s.kind {
+                Stmt.Assign(to, rv)           -> {
+                    if not to.deref {
+                        written[to.local] = (written[to.local] ?? 0) + 1
+                        match rv {
+                            Rvalue.Use(Operand.Copy(p)) -> {
+                                if list != null and slotAt(p) == slotAt(list) {
+                                    cached.add((to.local, Place(p.deref, p.local, p.offset, MTy.Ptr)))
+                                }
+                            }
+                            else                        -> {}
+                        }
+                    }
+                    for o in operandsOf(rv) {
+                        let p = addressed(o) ?? continue
+                        if not p.deref {
+                            shown.add(p.local)
+                        }
+                    }
+                }
+                Stmt.Call(dest, callee, args) -> {
+                    if dest != null and not dest.deref {
+                        written[dest.local] = (written[dest.local] ?? 0) + 1
+                    }
+                    match callee {
+                        Callee.Runtime(symbol) -> {
+                            if symbol == LIST_RESERVE {
+                                unique = addressed(args[0])
+                            }
+                        }
+                        else                   -> {}
+                    }
+                }
+                Stmt.Copy(_, _)               -> {}
+            }
+        }
+    }
+    return (cached.filter { c -> written[c.0] == 1 and not shown.contains(c.0) }, shown)
+}
+
+lazy let LIST_RESERVE: String = runtimeSymbol(RuntimeFn.ListReserve)

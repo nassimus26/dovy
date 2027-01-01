@@ -1,0 +1,192 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Motion while the program is busy (30.3): a box that widens by an
+// animation goes on widening on the screen while the program's own code
+// runs for 250 ms, and never steps back once the window draws again. The
+// screen's own pixels are read, from inside the busy code.
+
+import ui.{View, Column, Box, Button, Text, State, state, animate, Motion, Easing, Modifier, Dp, Color, Screen, byText}
+import time.{Instant}
+
+// The program's long work: `ms` of it, once, looking at the screen as it
+// goes.
+class Work {
+    var ms: Int = 0
+    var look: () -> Int = { 0 }
+    var seen: List<Int> = []
+    var asked: State<Int>? = null
+    var far: State<Bool>? = null
+
+    fun ask() {
+        let a = asked ?? return
+        a.value = a.peek() + 1
+    }
+
+    fun run() {
+        if ms == 0 {
+            return
+        }
+        let end = Instant.now() + Duration(ms * 1000000)
+        ms = 0
+        while Instant.now() < end {
+            seen.add(look())
+            let next = Instant.now() + 15ms
+            while Instant.now() < next {}
+        }
+        // Once more at the end: a compositor on a busy machine may take most
+        // of the time to give a picture or two.
+        seen.add(look())
+    }
+}
+
+@View
+fun Slow(work: Work, asked: State<Int>) {
+    Text("asked ${asked.value}")
+    work.run()
+}
+
+@View
+fun Slide(work: Work) {
+    let asked = state(0)
+    let far = state(false)
+    work.asked = asked
+    work.far = far
+    let width = animate(if far.value then f32(280) else f32(20), Motion.Tween(900ms, Easing.EaseInOut))
+    Column {
+        Box(modifier = Modifier.width(Dp(width)) + Modifier.height(Dp(40)) + Modifier.background(Color(20, 90, 200, 255)) + Modifier.id("slide")) {}
+        Slow(work, asked)
+        Button("Work") { work.run() }
+    }
+}
+
+// How wide the blue box is in `pixels`, `w` a row.
+fun blue(pixels: List<u8>, w: Int): Int {
+    var n = 0
+    for x in 0..<w {
+        let at = (20 * w + x) * 4
+        if at + 2 < pixels.count and Int(pixels.get(at)) < 60 and Int(pixels.get(at + 2)) > 160 {
+            n += 1
+        }
+    }
+    return n
+}
+
+// Opens the window on `backend` with the GPU, or says why not.
+fun sliding(title: String, backend: Backend, work: Work): AppWindow? {
+    let app = openWindow(title, 300, 200, backend = backend) { Slide(work) }.ok()
+    if app == null {
+        print("no display: test skipped")
+        return null
+    }
+    onCpu(app)
+    let g = openGpuFrames(true)
+    if g == null {
+        print("no GPU renderer: test skipped")
+        app.close()
+        return null
+    }
+    app.gpu = g
+    app.present(true)
+    return app
+}
+
+// Starts the box's motion and shows at least `d` of it, and the three frames
+// of it from which another fiber can carry it on: on a busy machine, fewer
+// may fit in `d`.
+fun setOff(app: AppWindow, far: State<Bool>, d: Duration) {
+    let shown = app.presented
+    far.value = true
+    app.runFor(d)
+    while app.presented < shown + 3 {
+        app.runFor(5ms)
+    }
+}
+
+// The widths seen while the program was busy and after, in order.
+fun goesOn(app: AppWindow, work: Work, begin: () -> Unit) {
+    let far = work.far ?? fail("no state")
+    // The first late frame opens the second renderer, which a software
+    // device takes long to do.
+    setOff(app, far, 100ms)
+    work.ms = 250
+    begin()
+    app.runFor(1200ms)
+    work.seen = []
+    far.value = false
+    app.runFor(1200ms)
+    setOff(app, far, 150ms)
+    let before = app.carriedFrames
+    work.ms = 250
+    begin()
+    while work.ms > 0 {
+        app.pump()
+    }
+    let carried = app.carriedFrames - before
+    let during = work.seen
+    var after: List<Int> = []
+    for _ in 0..<6 {
+        after.add(work.look())
+        app.runFor(20ms)
+    }
+    print("$carried frames in 250 ms, widths $during then $after")
+    assert(carried >= 4)
+    assert((during.last ?? 0) > (during.first ?? 0) + 40)
+    var last = 0
+    for widths in [during, after] {
+        for w in widths {
+            assert(w >= last)
+            last = w
+        }
+    }
+    app.runFor(900ms)
+    assert(work.look() == 280)
+    // Nothing moves: nothing is carried on.
+    let still = app.carriedFrames
+    work.ms = 250
+    begin()
+    while work.ms > 0 {
+        app.pump()
+    }
+    assert(app.carriedFrames == still)
+}
+
+@Serial
+test "on X11, motion goes on while the program is busy building, and never steps back" {
+    let work = Work()
+    let app = sliding("busy build", Backend.X11, work) ?? return Ok(())
+    work.look = { blue(app.screenshot(), Int(app.window.width)) }
+    goesOn(app, work) { work.ask() }
+    app.close()
+}
+
+@Serial
+test "on X11, motion goes on while a click's handler is busy" {
+    let work = Work()
+    let app = sliding("busy click", Backend.X11, work) ?? return Ok(())
+    work.look = { blue(app.screenshot(), Int(app.window.width)) }
+    let d = driver() ?? fail("no driver")
+    goesOn(app, work) {
+        let b = Screen(app.window).find(byText("Work")).first()?.bounds ?? fail("no button")
+        d.pressAt(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+        // A few frames with the button pressed, as with a person's click.
+        app.runFor(80ms)
+        d.release()
+    }
+    d.close()
+    app.close()
+}
+
+@Serial
+test "on Wayland, motion goes on while the program is busy building, and never steps back" {
+    let work = Work()
+    let app = sliding("busy wayland", Backend.Wayland, work) ?? return Ok(())
+    if compositorShot("busy wayland") == null {
+        print("no sway screencopy here: test skipped")
+        app.close()
+        return Ok(())
+    }
+    work.look = { blue(compositorShot("busy wayland") ?? [], Int(app.window.width)) }
+    goesOn(app, work) { work.ask() }
+    app.close()
+}

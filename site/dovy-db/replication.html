@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -134,7 +134,7 @@
 <p>Everything else is a consequence of the numbers.</p>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<div class="note"><p><strong>Status (2026-12-10).</strong> The full-copy case runs: <code>db/replica</code> (<code>ReplicatedDatabase</code>) keeps the whole database on 3 or 5 nodes as one Raft group.</p>
+<div class="note"><p><strong>Status (2026-12-10).</strong> The full-copy case runs: <code>products/db/replica</code> (<code>ReplicatedDatabase</code>) keeps the whole database on 3 or 5 nodes as one Raft group.</p>
 <ul>
 <li>No acknowledged commit is lost when the leader's node goes. Followers refuse writes with 25006 and name the leader.</li>
 <li>Raft logs are kept on disk under <code>raft/</code>. A replica that restarts keeps its copy and catches up.</li>
@@ -198,7 +198,7 @@
 <li>Simulation tests (crashes, partitions, disk faults, clock drift, replayable from a seed) check these; a failover test kills leaders under load; a balancing test grows a cluster from 3 to 6 nodes and back under load and checks that no commit is lost and data stays even.</li>
 </ul>
 <h2 id="first-cluster-benchmarks">First cluster benchmarks</h2>
-<p><code>dovy run --release db/bench -- cluster 2</code> runs three nodes in one process over loopback, every range on all three, against one node of the same engine with the same durability (Linux x64 cloud container, 2026-12-11):</p>
+<p><code>dovy run --release products/db/bench -- cluster 2</code> runs three nodes in one process over loopback, every range on all three, against one node of the same engine with the same durability (Linux x64 cloud container, 2026-12-11):</p>
 <div class="table"><table>
 <tr><th>Workload</th><th>Size</th><th>Cluster of 3</th><th>One node</th><th>Ratio</th></tr>
 <tr><td>Commits in one range, from its leader (commits/s)</td><td>1000</td><td>631</td><td>5914</td><td>0.10x</td></tr>

@@ -8,18 +8,18 @@ cargo test --workspace          # unit tests, the spec-example corpus and end-to
 target/debug/dovy new hello && cd hello && ../target/debug/dovy run
 ```
 
-The repository is split into modules: `core` (the crates and `std/`) and the Dovy projects built on it (`db/`, `ui/`, `ai/`, `packages/`), each built only when named (`./build.sh db`, `./build.sh --list`). `core` never depends on another module, and a module depends only on `core` and the modules it declares; see [Building by module](docs/03-building-by-module.md). `DOVY_MODULES=core cargo test --workspace` skips the modules' tests.
+The repository is split into modules: `core` (the crates and `src/std/`) and the Dovy projects built on it (`products/db/`, `products/ui/`, `ai/`, `src/packages/`), each built only when named (`./build.sh db`, `./build.sh --list`). `core` never depends on another module, and a module depends only on `core` and the modules it declares; see [Building by module](docs/03-building-by-module.md). `DOVY_MODULES=core cargo test --workspace` skips the modules' tests.
 
 ## Layout
 
 | Crate | What it does |
 |---|---|
-| `crates/dovy_syntax` | Lexer (`logos` plus hand-written string interpolation), recursive-descent parser for the whole grammar of [chapter 22](spec/22-grammar.md), lossless `rowan` tree, typed AST views |
-| `crates/dovy_hir` | Name resolution and type checking: signatures first, then each body on its own ([chapter 21.3](spec/21-implementation.md)) |
-| `crates/dovy_mir` | MIR (typed locals, places, basic blocks, explicit checks), and the lowering from HIR |
-| `crates/dovy_codegen_cranelift` | The dev backend: MIR to a native object file |
-| `crates/dovy_runtime` | The runtime linked into every program. Freestanding (`no_std`, abort on panic), so it has its own Cargo workspace; `dovy_cli`'s build script builds it and embeds it in the tool |
-| `crates/dovy_cli` | The `dovy` command: `new`, `build`, `run`, `check`, `dap` |
+| `src/compiler-rs/dovy_syntax` | Lexer (`logos` plus hand-written string interpolation), recursive-descent parser for the whole grammar of [chapter 22](spec/22-grammar.md), lossless `rowan` tree, typed AST views |
+| `src/compiler-rs/dovy_hir` | Name resolution and type checking: signatures first, then each body on its own ([chapter 21.3](spec/21-implementation.md)) |
+| `src/compiler-rs/dovy_mir` | MIR (typed locals, places, basic blocks, explicit checks), and the lowering from HIR |
+| `src/compiler-rs/dovy_codegen_cranelift` | The dev backend: MIR to a native object file |
+| `src/compiler-rs/dovy_runtime` | The runtime linked into every program. Freestanding (`no_std`, abort on panic), so it has its own Cargo workspace; `dovy_cli`'s build script builds it and embeds it in the tool |
+| `src/compiler-rs/dovy_cli` | The `dovy` command: `new`, `build`, `run`, `check`, `dap` |
 
 ## Pipeline today
 

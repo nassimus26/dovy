@@ -1,6 +1,6 @@
 # API reference
 
-The packages of Dovy-AI that work today, with their main declarations. Their sources, with a comment on every public declaration, are [std/tensor](../../std/tensor), [std/ml](../../std/ml) and `std/math/diff.dovy`.
+The packages of Dovy-AI that work today, with their main declarations. Their sources, with a comment on every public declaration, are [src/std/tensor](../../src/std/tensor), [src/std/ml](../../src/std/ml) and `src/std/math/diff.dovy`.
 
 ## tensor
 

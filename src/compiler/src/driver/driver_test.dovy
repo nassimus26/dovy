@@ -1,0 +1,612 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import fs
+import hir.{settledText}
+import json.{JsonValue}
+import os
+
+test "paths are normalized, joined and split as Rust's Path does" {
+    if WINDOWS {
+        return Ok(Unit)
+    }
+    assert normalize("/a/./b/../c//d/") == "/a/c/d"
+    assert normalize("a/..") == "."
+    assert normalize("/..") == "/"
+    assert joinPath("/a", "b") == "/a/b"
+    assert joinPath("/a/", "b") == "/a/b"
+    assert joinPath("/a", "/b") == "/b"
+    assert joinPath("/root/db/bench", "../core") == "/root/db/bench/../core"
+    assert (parentOf("/a/b") ?? "?") == "/a"
+    assert (parentOf("/a") ?? "?") == "/"
+    assert parentOf("/") == null
+    assert (parentOf("a") ?? "?") == ""
+    assert fileName("/x/main.dovy") == "main.dovy"
+    assert fileStem("/x/main_test.dovy") == "main_test"
+    assert extensionOf("/x/.hidden") == ""
+    assert extensionOf("tool.dovy") == "dovy"
+    assert comparePaths("/a/b", "/a/b/c") < 0
+    // Part by part, not byte by byte, where `-` comes before `/`.
+    assert comparePaths("/a/b-c", "/a/b/c") > 0
+    // Path dependencies are locked relative to the project.
+    assert relativePath("/w/app", "/w/app/../lib") == "../lib"
+    assert relativePath("/w/app", "/w/app/vendor/x") == "vendor/x"
+    assert relativePath("/w/app", "/w/app") == "."
+    assert relativePath("/w/app/", "/other/x") == "../../other/x"
+}
+
+test "versions and requirements match as in dovy_pkg" {
+    let v = parseVersion("1.4.2") ?? fail("a version")
+    assert v.text() == "1.4.2"
+    assert parseVersion("1.4") == null
+    assert parseVersion("01.4.2") == null
+    let pre = parseVersion("2.0.0-rc.1") ?? fail("a pre-release")
+    assert pre.compare(parseVersion("2.0.0") ?? fail("")) < 0
+    assert pre.compare(parseVersion("2.0.0-rc.2") ?? fail("")) < 0
+    let caret = parseReq("1.4").orFail("a requirement")
+    assert caret.matches(v)
+    assert not caret.matches(parseVersion("2.0.0") ?? fail(""))
+    let zero = parseReq("0.3").orFail("")
+    assert zero.matches(parseVersion("0.3.9") ?? fail(""))
+    assert not zero.matches(parseVersion("0.4.0") ?? fail(""))
+    let range = parseReq(">=1.2, <1.6").orFail("")
+    assert range.isRange()
+    assert not range.matches(parseVersion("1.6.0") ?? fail(""))
+    assert not range.matches(pre)
+    assert parseReq("=1.4").ok() == null
+    assert parseReq("one").ok() == null
+}
+
+test "dependencies are read as manifest.rs reads them" {
+    let git = parseDep(
+        "http",
+        JsonValue.Str("github.com/Owner/Http.git@1.4"),
+        "/p",
+    ).orFail("a dependency")
+    match git.source {
+        Source.Git(url, id, dir, pick) -> {
+            assert url == "https://github.com/Owner/Http"
+            assert id == "github.com/owner/http"
+            assert dir == ""
+            assert selectText(pick) == "1.4"
+        }
+        else                           -> fail("a Git dependency")
+    }
+    let reg = parseDep("json5", JsonValue.Str("2.1"), "/p").orFail("a dependency")
+    match reg.source {
+        Source.Registry(package, _, _, req) -> {
+            assert package == "json5"
+            assert req.text == "2.1"
+        }
+        else                                -> fail("a registry dependency")
+    }
+    let bad = parseDep("Http", JsonValue.Str("1.0"), "/p")
+    assert bad.ok() == null
+    assert (normalizeUrl("http://example.com/x").ok()) == null
+    let ssh = normalizeUrl("git@gitlab.com:acme/internal.git").orFail("an SSH URL")
+    assert ssh.1 == "gitlab.com/acme/internal"
+}
+
+test "the lock file is written as lock.rs writes it" {
+    let a = Locked("http", "git+https://github.com/dovy-lang/http")
+    a.version = "1.4.3"
+    a.tag = "v1.4.3"
+    let b = Locked("core", "path+../core")
+    let text = writeLock([a, b], "")
+    assert text.startsWith(LOCK_HEADER)
+    assert text.__find("name     = \"core\"", 0) < text.__find("name     = \"http\"", 0)
+    assert text.contains("tag      = \"v1.4.3\"\n")
+    let back = parseLock(text).orFail("the lock file reads back")
+    assert back.count == 2
+    assert (back[1].version ?? "") == "1.4.3"
+    assert quoteToml("a\"b") == "'a\"b'"
+    assert quoteToml("tab\there") == "\"tab\\there\""
+}
+
+test "names and imports are read as project.rs and stdlib.rs read them" {
+    assert packageName("hello-world") == "hello_world"
+    assert packageName("9lives") == "_9lives"
+    assert isPackageName("order_items")
+    assert not isPackageName("Orders")
+    assert not isPackageName("__x")
+    let paths = importedPaths(
+        "import time.{Date}\npub import net.tls.{TlsConfig}\nimport py \"numpy\"\n  import json\n",
+    )
+    assert paths == ["time", "net.tls", "python", "json"]
+    assert (stdPackageOf("net.tls.TlsConfig") ?? "") == "net.tls"
+    assert stdPackageOf("orders") == null
+    assert (foreignImport("import c \"zlib.h\"") ?? "") == "c"
+    assert foreignImport("import collections") == null
+}
+
+test "OpenAPI documents in YAML and JSON read the same tree" {
+    let yaml =
+        "openapi: 3.1.0\ninfo:\n  title: Todos # a comment\n  description: |\n    Line one\n    Line two\npaths:\n  /todos:\n    get:\n      tags: [a, \"b c\"]\n      parameters:\n        - name: q\n          in: query\n          required: true\n        - {name: limit, in: query}\n"
+    let doc = "{\"openapi\": \"3.1.0\", \"info\": {\"title\": \"Todos\", \"description\": \"Line one\\nLine two\\n\"}, \"paths\": {\"/todos\": {\"get\": {\"tags\": [\"a\", \"b c\"], \"parameters\": [{\"name\": \"q\", \"in\": \"query\", \"required\": true}, {\"name\": \"limit\", \"in\": \"query\"}]}}}}"
+    let a = oaParseDocument(yaml).orFail("yaml")
+    let b = oaParseDocument(doc).orFail("json")
+    assert oaEqual(a, b)
+    assert rustFloat("1e5") and rustFloat(".5") and rustFloat("inf") and not rustFloat("1e") and not rustFloat("x")
+}
+
+test "OpenAPI names follow Dovy's style" {
+    assert oaFieldName("created_at") == "createdAt"
+    assert oaFieldName("X-Request-Id") == "xRequestId"
+    assert oaFieldName("match") == "match_"
+    assert oaFieldName("HTTPStatus") == "httpStatus"
+    assert oaTypeName("todo_item") == "TodoItem"
+    assert oaTypeName("NewTodo") == "NewTodo"
+}
+
+test "an OpenAPI document becomes types and traits" {
+    let doc = "{\"openapi\": \"3.1.0\", \"info\": {\"title\": \"T\", \"version\": \"1\"}, \"paths\": {\"/todos/{todo_id}\": {\"get\": {\"operationId\": \"findTodo\", \"parameters\": [{\"name\": \"todo_id\", \"in\": \"path\", \"required\": true, \"schema\": {\"type\": \"integer\"}}], \"responses\": {\"200\": {\"content\": {\"application/json\": {\"schema\": {\"\$ref\": \"#/components/schemas/Todo\"}}}}, \"404\": {\"description\": \"none\"}}}}}, \"components\": {\"schemas\": {\"Todo\": {\"type\": \"object\", \"required\": [\"id\"], \"properties\": {\"id\": {\"type\": \"integer\"}, \"due_at\": {\"type\": \"string\"}}}}}}"
+    let out = oaGenerate(doc, "t.json").orFail("generate")
+    assert out.contains("@Name(\"due_at\") pub dueAt: String? = null")
+    assert out.contains("@Get(\"/todos/{todoId}\")\n    fun findTodo(todoId: Int): Result<Todo?>")
+    assert out.contains("fun findTodo(todoId: Int): Todo? = service.findTodo(todoId)")
+    let swagger = match oaGenerate("swagger: \"2.0\"\n", "s.yaml") {
+        Ok(t)  -> t
+        Err(e) -> e
+    }
+    assert swagger == "Swagger 2.0 documents are not read; Dovy reads OpenAPI 3.0 and 3.1"
+}
+
+test "C types split into their base and pointers" {
+    let a = cSplit("const char *") ?? CSplit("?", false, [])
+    assert a.words == "char" and a.konst and a.ptrs == [false]
+    let b = cSplit("char *const _Nonnull") ?? CSplit("?", false, [])
+    assert b.words == "char" and not b.konst and b.ptrs == [true]
+    assert cSplit("void (*)(int)") == null
+}
+
+test "C function pointers become C function types" {
+    let g = CGen("__c_test")
+    g.typedefs["cmp_t"] = "int (*)(const void *, const void *)"
+    assert (g.dovy("cmp_t", CPos(P_PARAM, false)).ok() ?? "") == "(@Convention(C) (Ptr<Unit>?, Ptr<Unit>?) -> c.Int)?"
+    assert (g.dovy("void (* _Nonnull)(void)", CPos(P_PARAM, false)).ok() ?? "") == "@Convention(C) () -> Unit"
+    assert g.dovy("void (*)(int, ...)", CPos(P_PARAM, false)).ok() == null
+    assert g.dovy("void (*)(void (*)(int))", CPos(P_PARAM, false)).ok() == null
+}
+
+test "C literals become constants" {
+    let show = { v: String -> match cLiteral(v) {
+        null -> "none"
+        l    -> "${l.0} ${l.1}"
+    } }
+    assert show("42") == "c.Int 42"
+    assert show("(-1)") == "c.Int -1"
+    assert show("0xFFu") == "c.UInt 255"
+    assert show("0x7fffffffffffffffL") == "c.LongLong 9223372036854775807"
+    assert show("0xFFFFFFFFFFFFFFFFull") == "c.ULongLong 18446744073709551615"
+    assert show("010") == "c.Int 8"
+    assert show("3.5f") == "f64 3.5"
+    assert show("1e3") == "f64 1000.0"
+    assert show("1e-7") == "f64 1e-7"
+    assert show("\"a\\n\$b\"") == "String \"a\\n\\\$b\""
+    assert show("((void*)0)") == "none"
+    assert show("FOO") == "none"
+    assert rustDebugFloat(123456789012345680000.0) == "1.2345678901234568e20"
+}
+
+test "C's long has the width of the system the bindings are for" {
+    let big = cint(3000000000)
+    // 64 bits everywhere but on Windows, whatever system builds.
+    assert fits("c.Long", big, windows = false)
+    assert not fits("c.Long", big, windows = true)
+    assert fits("c.ULong", big, windows = true)
+    assert not fits("c.ULong", cint(5000000000), windows = true)
+    assert fits("c.LongLong", big, windows = true)
+}
+
+fun wsProject(root: String, path: String, name: String) {
+    let dir = joinPath(root, path)
+    fs.createDir(dir, parents = true).orFail("a directory")
+    fs.writeText(joinPath(dir, "dovy.toml"), "[package]\nname = \"$name\"\n").orFail("a manifest")
+}
+
+fun relTo(root: String, v: List<String>): List<String> = v.map { underRoot(it, root) }
+
+fun errorOf(r: Result<List<String>, String>): String = match r {
+    Ok(_)  -> ""
+    Err(e) -> e
+}
+
+test "groups select members as workspace.rs selects them" {
+    if WINDOWS {
+        return Ok(Unit)
+    }
+    // Under the project's target/, which the tests run in.
+    let root = absolute(joinPath(workingDir(), "target/test/workspace-${__monotonicNanos()}"))
+    wsProject(root, "packages/sql-postgres", "postgres")
+    wsProject(root, "packages/sql-sqlite", "sqlite")
+    wsProject(root, "src/packages/kafka", "kafka")
+    wsProject(root, "products/db/server", "server")
+    fs.createDir(joinPath(root, "products/db/docs"), parents = true).orFail("a directory")
+    let text = "[workspace]\nmembers = [\"packages/*\", \"db/*\"]\n\n[workspace.groups]\ndrivers = [\"packages/sql-*\"]\nkafka = [\"packages/kafka\"]\ndb = [\"db/*\"]\ndefault = [\"drivers\"]\n"
+    let ws = parseWorkspace(text, root).orFail("a workspace") ?? fail("a [workspace]")
+    assert workspaceMemberList(ws).orFail("members").count == 4
+    assert relTo(root, selectMembers(ws, null, null).orFail("")) == ["packages/sql-postgres", "packages/sql-sqlite"]
+    assert relTo(root, selectMembers(ws, "kafka,db", null).orFail("")) == ["src/packages/kafka", "products/db/server"]
+    assert selectMembers(ws, "all", null).orFail("").count == 4
+    assert relTo(root, selectMembers(ws, null, "sqlite").orFail("")) == ["packages/sql-sqlite"]
+    assert relTo(root, selectMembers(ws, null, "products/db/server").orFail("")) == ["products/db/server"]
+    assert errorOf(selectMembers(ws, "nope", null)).contains("no group `nope`")
+    assert errorOf(selectMembers(ws, "nope", null)).contains("its groups are db, default, drivers, kafka, all")
+    assert errorOf(selectMembers(ws, null, "nope")).contains("no member `nope`")
+    let looping = "[workspace]\nmembers = [\"db/*\"]\n\n[workspace.groups]\na = [\"b\"]\nb = [\"a\"]\n"
+    let lw = parseWorkspace(looping, root).orFail("") ?? fail("")
+    assert errorOf(selectMembers(lw, "a", null)).contains("itself")
+    let outside = "[workspace]\nmembers = [\"db/*\"]\n\n[workspace.groups]\nk = [\"packages/kafka\"]\n"
+    let ow = parseWorkspace(outside, root).orFail("") ?? fail("")
+    assert errorOf(selectMembers(ow, "k", null)).contains("not a member")
+    match parseWorkspace("[workspace]\nmembers = [\"../x\"]\n", root) {
+        Ok(_)  -> fail("`../x` is outside the workspace")
+        Err(e) -> {
+            assert e == "[workspace]: `../x` must be a path inside the workspace"
+        }
+    }
+    assert parseWorkspace("[package]\nname = \"a\"\n", root).orFail("a manifest") == null
+}
+
+test "foreign lock entries of C, Python and interpreters round trip" {
+    let text = "\n[[foreign]]\nkind     = \"c\"\nname     = \"zstd\"\nsource   = \"git+https://github.com/facebook/zstd\"\ntag      = \"v1.5.6\"\ncommit   = \"794ea1b0afca0f020f4e57b6732332231fb23c70\"\n\n[[foreign]]\nkind     = \"interpreter\"\nname     = \"cpython\"\nsource   = \"file:///x\"\nversion  = \"3.13.1\"\nartifacts = [\n    { target = \"linux-x64\", file = \"a.tar.gz\", sha256 = \"00\" },\n]\n\n[[foreign]]\nkind     = \"python\"\nname     = \"greet\"\nsource   = \"pypi\"\nversion  = \"1.0\"\nrequires = [\n    \"greet~=1.0\",\n]\nartifacts = [\n    { target = \"any\", file = \"greet-1.0-py3-none-any.whl\", sha256 = \"ab\" },\n    { target = \"macos-arm64\", file = \"g.whl\", sha256 = \"cd\" },\n]\n"
+    let entries = parseForeign(text).ok() ?? fail("the lock text does not parse")
+    assert entries.count == 3
+    assert writeForeign(entries.reversed()) == text
+    assert (entries[2].artifact("linux-x64")?.file ?? "") == "greet-1.0-py3-none-any.whl"
+    assert (entries[2].artifact("macos-arm64")?.file ?? "") == "g.whl"
+    assert otherForeign(text).startsWith("\n[[foreign]]\nkind     = \"interpreter\"")
+    assert pyNormalize("Foo__Bar.baz") == "foo-bar-baz"
+}
+
+test "MSVC's linker and libraries are found without a Visual Studio prompt" {
+    let root = fs.join(os.tempDir(), "dovyc-msvc-${__wallNanos()}")
+    let install = joinWin(root, "VS\\2022\\BuildTools")
+    let kits = joinWin(root, "Windows Kits\\10")
+    let files = [
+        joinWin(install, "VC\\Auxiliary\\Build\\Microsoft.VCToolsVersion.default.txt"),
+        joinWin(install, "VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64\\link.exe"),
+        joinWin(install, "VC\\Tools\\MSVC\\14.44.35207\\lib\\x64\\msvcrt.lib"),
+        joinWin(install, "VC\\Tools\\MSVC\\14.9.1\\lib\\x64\\msvcrt.lib"),
+        joinWin(kits, "Lib\\10.0.22621.0\\um\\x64\\kernel32.lib"),
+        joinWin(kits, "Lib\\10.0.26100.0\\um\\x64\\kernel32.lib"),
+        joinWin(kits, "Lib\\10.0.99999.0\\um\\arm64\\kernel32.lib"),
+    ]
+    for f in files {
+        let dir = parentOf(f) ?? fail("a folder")
+        fs.createDir(dir, parents = true)?
+        fs.writeText(f, "")?
+    }
+    // No default version named: the newest with the target's libraries.
+    let made = msvcIn(install, kits, "x64", "x64") ?? fail("found")
+    assert made.program == joinWin(install, "VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64\\link.exe")
+    assert made.libPaths == [
+        "/LIBPATH:${joinWin(install, "VC\\Tools\\MSVC\\14.44.35207\\lib\\x64")}",
+        "/LIBPATH:${joinWin(kits, "Lib\\10.0.26100.0\\ucrt\\x64")}",
+        "/LIBPATH:${joinWin(kits, "Lib\\10.0.26100.0\\um\\x64")}",
+    ]
+    // The default version, when named, wins; no Arm64 linker, none found.
+    fs.writeText(files[0], "14.9.1\n")?
+    assert msvcIn(install, kits, "x64", "x64") == null
+    assert msvcIn(install, kits, "x64", "arm64") == null
+    assert knownInstalls([joinWin(root, "nowhere")]).isEmpty
+    assert newestVersion(["10.0.9.0", "10.0.10.0", "latest"], { _ -> true }) == "10.0.10.0"
+}
+
+test "the lint of unproved conditions is read as manifest.rs reads it" {
+    let head = "[package]\nname = \"a\"\n"
+    assert parseManifest(head, "/p").orFail("a manifest").unproved == "allow"
+    for level in ["allow", "warn", "deny"] {
+        let given = parseManifest(head + "[lints]\nunproved-condition = \"$level\"\n", "/p").orFail("a manifest")
+        assert given.unproved == level
+    }
+    let refused = [
+        ("unproved-condition = true", "write \"allow\", \"warn\" or \"deny\""),
+        ("other = \"warn\"", "unknown lint `other`"),
+    ]
+    for (bad, says) in refused {
+        match parseManifest(head + "[lints]\n" + bad + "\n", "/p") {
+            Ok(_)  -> fail("`$bad` is read as a lint")
+            Err(e) -> {
+                assert e.contains(says)
+            }
+        }
+    }
+}
+
+test "the time limits of tests are read as manifest.rs reads them" {
+    let head = "[package]\nname = \"a\"\n"
+    let given = parseManifest(head + "[test]\ntimeout = \"2min\"\ngrace = \"500ms\"\n", "/p").orFail("a manifest")
+    assert given.testTimeout == 120_000_000_000
+    assert given.testGrace == 500_000_000
+    let none = parseManifest(head, "/p").orFail("a manifest")
+    assert none.testTimeout == TEST_TIMEOUT
+    assert none.testGrace == TEST_GRACE
+    for bad in ["5", "\"\"", "\"5\"", "\"0s\"", "\"-1s\"", "\"9999999999h\""] {
+        match parseManifest(head + "[test]\ntimeout = $bad\n", "/p") {
+            Ok(_)  -> fail("`$bad` is read as a duration")
+            Err(e) -> {
+                assert e.contains("[test] timeout is a duration, like \"30s\"")
+            }
+        }
+    }
+}
+
+test "the runners of targets are read as manifest.rs reads them" {
+    let head = "[package]\nname = \"a\"\n"
+    let m = parseManifest(
+        head + "[target.linux-arm64]\nrunner = \"qemu-aarch64  -L /usr/aarch64-linux-gnu\"\n[target.windows-x64]\nrunner = [\"wine64\"]\n",
+        "/p",
+    ).orFail("a manifest")
+    assert m.runners.count == 2
+    assert m.runners[0].0 == "linux-arm64"
+    assert m.runners[0].1 == ["qemu-aarch64", "-L", "/usr/aarch64-linux-gnu"]
+    assert m.runners[1].1 == ["wine64"]
+    assert parseManifest(head + "[target.linux-arm64]\n", "/p").orFail("a manifest").runners.isEmpty
+    for bad in ["runner = 5", "runner = \"\"", "runner = []", "runner = [\"qemu\", 1]"] {
+        match parseManifest(head + "[target.linux-arm64]\n" + bad + "\n", "/p") {
+            Ok(_)  -> fail("`$bad` is read as a runner")
+            Err(e) -> {
+                assert e.contains("[target.linux-arm64] runner is the program that runs")
+            }
+        }
+    }
+    match parseManifest(head + "[target.linux-arm64]\nlinker = \"ld\"\n", "/p") {
+        Ok(_)  -> fail("`linker` is read")
+        Err(e) -> {
+            assert e == "[target.linux-arm64]: unknown key `linker`; [target.linux-arm64] takes `runner`, and for a microcontroller `chip`, `stack`, `task-stack`, `heap` and `pools`"
+        }
+    }
+}
+
+test "an edit of dovy.toml keeps the lines around it" {
+    let text = "[package]\nname = \"app\"\n\n# needs\n[dependencies]\n# first\na = \"1\" # one\nb = { path = \"../b\", features = [\n  \"x\",\n] }\n\n[features]\nfast = []\n\n# end"
+    assert(manifestHas(text, "dependencies", "b") == Ok(true))
+    assert(manifestHas(text, "dev-dependencies", "b") == Ok(false))
+    let added = manifestWith(text, "dependencies", "c", tomlString("2")).ok() ?? ""
+    assert(added.contains("] }\nc = \"2\"\n\n[features]"))
+    let dev = manifestWith(text, "dev-dependencies", "c", "\"2\"").ok() ?? ""
+    assert(dev.endsWith("fast = []\n\n[dev-dependencies]\nc = \"2\"\n\n# end"))
+    let without = manifestWithout(text, ["dependencies", "dev-dependencies"], "b").ok() ?? ""
+    assert(without == "[package]\nname = \"app\"\n\n# needs\n[dependencies]\n# first\na = \"1\" # one\n\n[features]\nfast = []\n\n# end")
+    let first = manifestWithout(text, ["dependencies"], "a").ok() ?? ""
+    assert((first ?? "").contains("[dependencies]\nb = {"))
+    assert(manifestWithout(text, ["dependencies"], "z") == Ok(null))
+    assert(tomlString("a\\b") == "'a\\b'")
+    assert(tomlString("it's \"x\"") == "\"it's \\\"x\\\"\"")
+}
+
+test "the public surface holds signatures, and says what a version breaks" {
+    let v1 = "pub fun add(a: Int, b: Int): Int = a + b\nfun hidden(): Int = 1\npub value Point(x: Int, y: Int)\npub class Box {\n    pub var n: Int = 0\n    fun secret() {}\n    /// Gets it.\n    pub fun get(): Int { return n }\n}\npub enum Color { Red, Green }\npub trait Shape { fun area(): f64 }\npub let LIMIT: Int = 3\n"
+    let s = apiSurface([("json/lib.dovy", v1)])
+    assert(s.paths == ["json/Box", "json/Box.get", "json/Box.n", "json/Color", "json/Color.Green", "json/Color.Red", "json/LIMIT", "json/Point", "json/Shape", "json/Shape.area", "json/add"])
+    assert((s.of("json/add") ?? []).map { it.signature } == ["pub fun add ( a : Int , b : Int ) : Int"])
+    assert((s.of("json/LIMIT") ?? []).map { it.signature } == ["pub let LIMIT : Int"])
+    // Bodies, values and private code may change.
+    let same = v1.replace("a + b", "b + a").replace("{ return n }", "{\n        return n + 0\n    }").replace("= 3", "= 4").replace("fun hidden(): Int = 1", "fun hidden2(): Int = 2").replace("/// Gets it.", "// reads n") + "pub fun extra() {}\n"
+    assert(told(v1, same) == ["compatible json/extra: added"])
+    // Removed and changed declarations break.
+    let v2 = v1.replace("pub fun add(a: Int, b: Int)", "pub fun add(a: Int, b: Int, c: Int)").replace("Red, ", "")
+    let broken = told(v1, v2)
+    assert(broken.count == 2)
+    assert(broken[0] == "breaking json/Color.Red: removed")
+    assert(broken[1].startsWith("breaking json/add: `pub fun add"))
+    let v = { t: String -> parseVersion(t) ?? Version(0, 0, 0, []) }
+    assert(apiMayBreak(v("1.4.0"), v("2.0.0")) and not apiMayBreak(v("1.4.0"), v("1.5.0")))
+    assert(apiMayBreak(v("0.4.2"), v("0.5.0")) and not apiMayBreak(v("0.4.2"), v("0.4.3")))
+    assert(manifestVersioned("[package]\nname = \"a\"\nversion   = \"0.1.0\" # v\n", "0.2.0") == Ok("[package]\nname = \"a\"\nversion   = \"0.2.0\"\n"))
+    assert(manifestVersioned("[package]\nname = \"a\"\n\n[dependencies]\n", "1.0.0") == Ok("[package]\nname = \"a\"\nversion = \"1.0.0\"\n\n[dependencies]\n"))
+    assert(githubNewFile("https://github.com/dovy-lang/index", "packages/ht/http/1.0.0.toml", "a = \"b\"\n") == "https://github.com/dovy-lang/index/new/main/packages/ht/http?filename=1.0.0.toml&value=a%20%3D%20%22b%22%0A")
+    assert(githubNewFile("https://gitlab.com/a/b", "p/x.toml", "") == null)
+}
+
+test "a private type counts where a caller has it" {
+    let shape = { body: String, rest: String -> "open class Shape {\n$body}\n$rest\n" }
+    let sides = "    pub fun sides(): Int = 0\n    fun own() {}\n"
+    for with in [
+        "pub class Circle : Shape() {}",
+        "pub fun make(): List<Shape> = []",
+        "pub fun each(f: (Shape) -> Unit) {}",
+        "pub class Page(pub let first: Shape)",
+        "pub class Page {\n    pub var first: Shape? = null\n}",
+        "pub value Page(first: Shape)",
+        "class Near : Shape() {}\npub fun near(): Near = Near()",
+        "type Shapes = List<Shape>\npub fun all(): Shapes = []",
+    ] {
+        assert told(shape(sides, with), shape("", with)) == ["breaking json/Shape.sides: removed"]
+    }
+    for without in [
+        "pub fun draw(s: Shape) {}",
+        "pub class Page(let first: Shape)",
+        "pub class Page {\n    var first: Shape? = null\n}",
+        "fun make(): Shape = Shape()",
+    ] {
+        assert told(shape(sides, without), shape("", without)) == []
+    }
+    let row = { head: String -> "class Row($head)\npub fun row(): Row = made()\n" }
+    assert told(row("pub let n: Int"), row("pub let n: Int, let m: Int")) == []
+    assert told(row("pub let n: Int"), row("let n: Int")) == ["breaking json/Row.n: removed"]
+    let sized = { body: String, rest: String -> "trait Sized {\n    fun size(): Int$body\n}\n$rest\n" }
+    let parent = "pub trait Shape : Sized {}"
+    assert told(sized(" = 1", parent), sized("", parent)) == ["breaking json/Sized.size: no longer has a body"]
+    assert told(sized("", parent), sized(" = 1", parent)) == ["breaking json/Sized.size: now has a body"]
+    let given = "pub fun one(): any Sized = made()"
+    assert told(sized(" = 1", given), sized("", given)) == []
+}
+
+// The differences between two versions of one file, the worst first.
+fun told(old: String, new: String): List<String> {
+    let changes = signatureChanges(apiSurface([("json/lib.dovy", old)]), apiSurface([("json/lib.dovy", new)]))
+    return changes.sortedWith({ a, b -> a.compare(b) }).map { "${it.word()} ${it.name}: ${it.what}" }
+}
+
+// `tests/facts/contracts.txt`, which the compiler written in Rust reads too.
+test "a changed contract names the call that shows it" {
+    let text = fs.readText("../../tests/facts/contracts.txt").ok() ?? fail("no cases")
+    var count = 0
+    for case in text.trimEnd().split("\n\n") {
+        var old = ""
+        var new = ""
+        var want: List<String> = []
+        for line in case.split("\n") {
+            let rest = line.drop(2)
+            if line.startsWith("  ") or line.startsWith("- ") {
+                old += "$rest\n"
+            }
+            if line.startsWith("  ") or line.startsWith("+ ") {
+                new += "$rest\n"
+            }
+            if line.startsWith("= ") {
+                want.add(rest)
+            }
+        }
+        var got: List<String> = []
+        let changes = signatureChanges(apiSurface([("json/lib.dovy", old)]), apiSurface([("json/lib.dovy", new)]))
+        for c in changes.sortedWith({ a, b -> a.compare(b) }) {
+            got.add("${c.word()} ${c.name}: ${c.what}")
+            if c.effect != "" {
+                got.add("    ${c.effect}")
+            }
+        }
+        assert got == want
+        count += want.count
+    }
+    assert count > 40
+}
+
+test "a body gone from a trait's member breaks, and one it gains" {
+    let with = "pub trait T {\n    fun a(): Int = 4\n    fun b(): Int\n}\n"
+    let without = "pub trait T {\n    fun a(): Int\n    fun b(): Int = 4\n}\n"
+    assert(told(with, without) == ["breaking json/T.a: no longer has a body", "breaking json/T.b: now has a body"])
+    assert(told(without, with) == ["breaking json/T.a: now has a body", "breaking json/T.b: no longer has a body"])
+}
+
+test "an implementation that is gone breaks" {
+    let point = "pub class Point(pub let x: Int)\npub trait Show {\n    fun show(): String\n}\npub trait Area {}\n"
+    let ext: (String) -> String = { head -> "${point}extend$head {\n    fun show(): String = \"\"\n}\n" }
+    let lost = ["breaking json/Point: no longer implements `Show`"]
+    assert told(ext(" Point: Show"), point) == lost
+    assert told(ext(" Point: Area, Show"), ext(" Point: Area")) == lost
+    assert told(point, ext(" Point: Show")) == ["compatible json/Point: now implements `Show`"]
+    assert told(ext(" Point: Area, Show"), ext(" Point: Show, Area")).isEmpty
+    assert told(ext(" Point: Show by a"), ext(" Point: Show by b")).isEmpty
+    assert told(ext("<T> List<T>: Show"), ext("<T: Ord> List<T>: Show")) == ["breaking json/List<T>: Show: `extend < T > List < T > : Show` is now `extend < T : Ord > List < T > : Show`"]
+    // It goes with its type and its trait, and counts only for callers who
+    // can name both.
+    assert told(ext(" Point: Show"), point.replace("pub class Point(pub let x: Int)\n", "")) == ["breaking json/Point: removed"]
+    let private = point.replace("pub trait Area", "trait Area")
+    assert told("${private}extend Point: Area {}\n", private).isEmpty
+    assert told("${private}extend Point: geo.Area {}\n", private).count == 1
+}
+
+test "each annotation of the public surface has its verdict" {
+    let f = "pub fun f(n: Int): Int = n\n"
+    for mark in ["NoFail", "NoAlloc", "NoSuspend", "NoCopy"] {
+        assert told(f, "@$mark\n$f") == ["compatible json/f: is now `@$mark`"]
+        assert told("@$mark\n$f", f) == ["breaking json/f: is no longer `@$mark`"]
+        // What others implement or replace must now meet it.
+        assert told("pub trait T {\n    fun g(): Int\n}\n", "pub trait T {\n    @$mark fun g(): Int\n}\n") == ["breaking json/T.g: is now `@$mark`"]
+    }
+    let g = "pub fun g(xs: inout List<Int>) { xs.add(1) }\n"
+    assert told(g, "@NoCopy\n$g") == ["breaking json/g: is now `@NoCopy`"]
+    assert told(g, "@NoAlloc\n$g") == ["compatible json/g: is now `@NoAlloc`"]
+    assert told(f, "@Deprecated(\"use ) g\")\n$f") == ["compatible json/f: is now `@Deprecated(...)`"]
+    let tx = { on: String, end: String, live: String -> "${on}pub class Tx {\n    ${live}pub fun q() {}\n    ${end}pub fun end() {}\n}\n" }
+    let must = "@MustConsume\n"
+    let ends = "@Consumes "
+    let live = "@Live "
+    assert told(tx("", "", ""), tx(must, "", "")) == ["breaking json/Tx: is now `@MustConsume`"]
+    assert told(tx(must, ends, ""), tx(must, "", "")) == ["breaking json/Tx.end: is no longer `@Consumes`"]
+    assert told(tx(must, "", ""), tx(must, ends, "")) == ["compatible json/Tx.end: is now `@Consumes`"]
+    assert told(tx(must, "", live), tx(must, ends, live)) == ["breaking json/Tx.end: is now `@Consumes`"]
+    assert told(tx(must, ends, ""), tx(must, ends, live)) == ["breaking json/Tx.q: is now `@Live`"]
+}
+
+test "a changed condition of a type names the value that shows it" {
+    let effect = { from: String, to: String ->
+        let s = { t: String -> apiSurface([("net/lib.dovy", "$t\n")]) }
+        signatureChanges(s(from), s(to)).map { "${it.word()}: ${it.effect}" }
+    }
+    let port = { c: String -> "pub type Port = Int where $c" }
+    let same = "compatible: the two hold the same values"
+    assert effect(port("it in 1..65535"), port("it in 1024..65535")) == ["breaking: a caller that passes 1 compiled and is now refused"]
+    assert effect(port("it in 1..9"), port("it in 0..9")) == ["breaking: a caller can now be given 0, which the old condition refused"]
+    assert effect(port("it in 1..9"), port("1 <= it and it < 10")) == [same]
+    assert effect(port("it < 5"), port("it in 0..<5")) == ["breaking: a caller that passes -9223372036854775808 compiled and is now refused"]
+    assert effect("pub type D = u8 where it < 10", "pub type D = u8 where it in 0..9") == [same]
+    let some = "pub type Some<T> = List<T> where"
+    assert effect("$some it.count > 0", "$some it.count >= 3") == ["breaking: a caller that passes a list whose `count` is 1 compiled and is now refused"]
+    let low = "pub type Port = Int where it >= 0\npub type Low = Port where"
+    assert effect("$low it < 5", "$low it in 0..4") == [same]
+    assert effect("pub type Port = Int", port("it > 0")) == ["breaking: a caller may pass any value"]
+    assert effect(port("it > 0"), "pub type Port = Int") == ["breaking: a caller that relied on it is no longer promised it"]
+    assert effect("pub type P = Other where it > 0", "pub type P = Other where it > 1") == ["not decided: whether the two mean the same is not decided"]
+}
+
+test "the symbols of a program name the runtime's components" {
+    // This test's own program, in the format of the system it runs on.
+    let bytes = fs.readBytes(os.executablePath() ?? "").ok() ?? Bytes.empty()
+    assert isProgram(bytes)
+    let parts = runtimeComponents(bytes)
+    assert parts.contains("core")
+    let symbols = programSymbols(bytes)
+    // A program linked without a symbol table lists the core alone.
+    if not symbols.isEmpty {
+        assert parts.contains("scheduler")
+        assert parts == parts.sorted()
+    }
+    assert programSection(bytes, ["no such section"]) == null
+    // What is no program has no symbols and no sections.
+    let text = "not a program".bytes()
+    assert not isProgram(text)
+    assert programSymbols(text).isEmpty
+    assert programSection(text, [".text"]) == null
+    assert runtimeComponents(Bytes.empty()) == ["core"]
+}
+
+test "the bill of materials writes dates, package URLs and sorted members" {
+    assert rfc3339(0) == "1970-01-01T00:00:00Z"
+    assert rfc3339(1765324800) == "2025-12-10T00:00:00Z"
+    assert rfc3339(951782400 + 3661) == "2000-02-29T01:01:01Z"
+    assert rfc3339(-1) == "1969-12-31T23:59:59Z"
+    assert packageUrl("git+https://github.com/acme/orm", "0.9.1") == "pkg:github/acme/orm@0.9.1"
+    assert packageUrl("git+https://gitlab.com/acme/orm.git/", null) == "pkg:gitlab/acme/orm"
+    assert packageUrl("path+../x", null) == null
+    assert packageUrl("git+https://example.org/acme/orm", "1.0.0") == null
+    assert JsonFields().text("b", "1").put("a", JsonValue.Integer(2)).text("b", "3").build().show() == "{\"a\":2,\"b\":\"3\"}"
+}
+
+test "a feature enables what it lists, as features.rs has it" {
+    let table: List<(String, List<String>)> = [
+        ("default", ["json"]),
+        ("json", []),
+        ("search", ["json", "metrics/tracing", "db/pool"]),
+        ("fast", []),
+    ]
+    let set = featureClosure(table, ["search"], true, "").orFail("features")
+    assert set.own == ["json", "search"]
+    assert set.theirs == [("db", "pool"), ("metrics", "tracing")]
+    assert featureClosure(table, [], false, "").orFail("features").own.isEmpty
+    assert featureClosure(table, [], true, "").orFail("features").own == ["json"]
+    assert featureClosure(table, ["nope"], true, "the package `http`") == Err("the package `http` has no feature `nope`; its features are json, search, fast")
+    assert featureClosure([], ["nope"], true, "the package `http`") == Err("the package `http` has no feature `nope`: it declares none")
+    assert isFeatureName("pool-2") and not isFeatureName("2x") and not isFeatureName("") and not isFeatureName("a b")
+    let asks = parseManifest("[package]\nname = \"a\"\n[features]\nfast = [\"pg/tls\"]\n[dependencies]\npg = { path = \"../pg\", features = [\"pool\"], default-features = false }\n", "/p").orFail("features")
+    assert asks.dependencies[0].features == ["pool"] and not asks.dependencies[0].defaultFeatures
+    assert not asks.dependencies[0].optional
+    let optional = parseManifest("[package]\nname = \"a\"\n[features]\nsql = [\"pg\"]\n[dependencies]\npg = { path = \"../pg\", optional = true }\n", "/p").orFail("features")
+    assert optional.dependencies[0].optional
+    assert parseManifest("[package]\nname = \"a\"\n[dev-dependencies]\npg = { path = \"../pg\", optional = true }\n", "/p").ok() == null
+    assert parseManifest("[package]\nname = \"a\"\n[features]\nfast = [\"db/tls\"]\n", "/p").ok() == null
+}
+
+test "imports left out of every build are blanked, as when.rs has it" {
+    let text = "@When(os = \"windows\")\nimport c \"other.h\" as other\n\n@When(feature = \"tls\")\nimport net.tls\n\n@When(test)\nimport time\n\n@When(profile = \"release\")\nimport fs\n\nimport os\n"
+    let without = settledText(text, [], "linux", "x64")
+    assert without.byteCount == text.byteCount
+    assert not without.contains("other.h") and not without.contains("net.tls")
+    assert without.contains("import time") and without.contains("import fs") and without.contains("import os")
+    let with = settledText(text, ["tls"], "windows", "x64")
+    assert with.contains("import net.tls") and with.contains("other.h")
+    assert settledText("@When(os = \"linx\")\nimport os\n", [], "linux", "x64").contains("import os")
+}

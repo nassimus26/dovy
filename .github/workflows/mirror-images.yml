@@ -21,7 +21,7 @@ on:
 
 permissions:
   contents: read
-  packages: read
+  packages: write
 
 jobs:
   mirror:
@@ -79,6 +79,11 @@ jobs:
           # Named dovy-stream before 0.6, and since then under both names.
           if docker buildx imagetools inspect "ghcr.io/nassimus26/dovy-broker:$version" >/dev/null 2>&1; then
             copy dovy-broker "$version" latest
+            if ! docker buildx imagetools inspect "ghcr.io/nassimus26/dovy-stream:$version" >/dev/null 2>&1; then
+              tags=(--tag "ghcr.io/nassimus26/dovy-stream:$version")
+              [ "$LATEST" = true ] && tags+=(--tag ghcr.io/nassimus26/dovy-stream:latest)
+              docker buildx imagetools create "${tags[@]}" "ghcr.io/nassimus26/dovy-broker:$version" || failed=1
+            fi
           fi
           copy dovy-stream "$version" latest
           for r in "${registries[@]}"; do

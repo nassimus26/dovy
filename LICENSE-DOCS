@@ -3,8 +3,8 @@ Copyright (c) 2026 Nassim MOUALEK
 
 The Dovy specification and documentation (SPEC.md, everything under spec/,
 everything under docs/, the tutorials' text under tutorials/, the
-documentation of the Dovy products under ai/docs/, ui/docs/, db/docs/,
-cache/docs/, stream/docs/ and 3d/docs/, the pages of dovy.cc, llms.txt and
+documentation of the Dovy products under ai/docs/, products/ui/docs/, products/db/docs/,
+products/cache/docs/, products/broker/docs/ and products/3d/docs/, the pages of dovy.cc, llms.txt and
 llms-full.txt) are the creative work of the copyright holder. These terms
 apply to every version of these texts, earlier ones included: from
 22 December 2026 on, the copyright holder offers all of them, wherever

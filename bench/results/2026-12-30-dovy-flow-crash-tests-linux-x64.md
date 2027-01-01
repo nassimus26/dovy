@@ -68,7 +68,7 @@ The same tests with the seeds 4 and 5, after Dovy-DB's reads through an index be
 ## Run it
 
 ```bash
-cd db/flow-check && dovy build --release -o flow-check
+cd products/db/flow-check && dovy build --release -o flow-check
 (cd ../node && dovy build --release -o dovy-db)
 python3 flow_kill.py ./flow-check DATABASE 400 3 SEED       # dovydb: 200 runs
 sudo python3 flow_cut.py ./flow-check DATABASE 200 SEED 5

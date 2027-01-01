@@ -9,9 +9,9 @@ version = "0.1.0"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-dovydb = { path = "../../db/core" }
-dovydb_flow = { path = "../../db/flow" }
-dovycache = { path = "../../cache/core" }
-dovycache_flow = { path = "../../cache/flow" }
-dovyflow = { path = "../../packages/flow" }
-postgres = { path = "../../db-drivers/postgres" }
+dovydb = { path = "../../products/db/core" }
+dovydb_flow = { path = "../../products/db/flow" }
+dovycache = { path = "../../products/cache/core" }
+dovycache_flow = { path = "../../products/cache/flow" }
+dovyflow = { path = "../../products/flow/flow" }
+postgres = { path = "../../src/packages/drivers/postgres" }

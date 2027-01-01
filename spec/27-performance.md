@@ -130,7 +130,7 @@ Safety is not traded for speed. The compiler removes the cost instead, and repor
 `Simd<T, N>` is a stable part of the standard library from the first release that has an LLVM backend. It has no incubation or experimental stage. It is portable: the same code compiles to SSE, AVX2 and AVX-512 on x64, to NEON and SVE on arm64, and to `simd128` on WebAssembly.
 
 ```kotlin dovy
-import math.simd.{Simd, Mask}
+import dovy.math.simd.{Simd, Mask}
 
 fun dot(a: List<f32>, b: List<f32>): f32 {
     require(a.count == b.count)
@@ -181,7 +181,7 @@ fun clampAll(xs: inout List<f32>, lo: f32, hi: f32) {
 GPU support is first class. Kernels are written in Dovy, read like ordinary Dovy, and are compiled by the same compiler.
 
 ```kotlin dovy
-import gpu.{Device, GpuSlice, Thread}
+import dovy.ai.gpu.{Device, GpuSlice, Thread}
 
 @Kernel
 fun saxpy(thread: Thread, a: f32, x: GpuSlice<f32>, y: GpuSlice<f32>) {
@@ -222,9 +222,9 @@ Today the build compiles each kernel to PTX (for `sm_70` and later) through LLVM
 `gpu.tensor.DeviceTensor` is a tensor of `f32` in a device's memory, a type of its own next to `Tensor`:
 
 ```kotlin dovy
-import gpu.{Device}
-import gpu.tensor.{to}
-import tensor.{Tensor, randn}
+import dovy.ai.gpu.{Device}
+import dovy.ai.gpu.tensor.{to}
+import dovy.ai.tensor.{Tensor, randn}
 
 fun main(): Result<Unit> {
     let dev = Device.best()?
@@ -302,7 +302,7 @@ fun fusedRmsNorm(x: Tensor<bf16>, weight: Tensor<bf16>, eps: f32): Tensor<bf16>
 `@Differentiable` is part of 1.0. The compiler differentiates functions as a source transformation on its intermediate representation, before optimization, so the derivative is optimized together with the original code and runs as compiled code, with no tape interpreter.
 
 ```kotlin dovy
-import math.diff.{valueAndGrad}
+import dovy.math.diff.{valueAndGrad}
 
 @Differentiable
 fun loss(w: Tensor<f32>, b: Tensor<f32>, x: Tensor<f32>, y: Tensor<f32>): f32 {

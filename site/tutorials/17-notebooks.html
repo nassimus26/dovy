@@ -48,7 +48,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -154,7 +154,7 @@ score("quick")</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">5</code></pre></div>
 <h2 id="work-that-goes-on-between-cells">Work that goes on between cells</h2>
 <p>A task started in <code>TaskScope.root</code> belongs to the session, not to its cell. It keeps running while you write the next one:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sync.{Atomic}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.sync.{Atomic}
 
 let samples = Atomic(0)
 TaskScope.root.spawn {
@@ -170,7 +170,7 @@ samples.load() &gt; before</code></pre></div>
 <p>What such a task prints between cells appears under the last cell that ran.</p>
 <h2 id="show-more-than-text">Show more than text</h2>
 <p>Figures from <code>python.matplotlib</code> are drawn under the cell, and pandas and Polars frames are shown as tables. A type of your own is shown your way when it implements <code>jupyter.Rich</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import jupyter
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.jupyter
 
 class Bar(pub let share: f64) : jupyter.Rich {
     pub fun richDisplay() {

@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -213,7 +213,7 @@ refused: index out of range
 <tr><td>A task that outlives what it reads</td><td>A task cannot outlive the block that started it, and cannot be stored or returned</td><td>Compile time</td><td><a href="../spec/11-concurrency.html#113-structured-concurrency">11.3</a></td><td><code>errors/tasks</code>, <code>run/structured_concurrency</code></td></tr>
 <tr><td>Integer overflow</td><td><code>+</code>, <code>-</code>, <code>*</code> and conversions that do not fit their type are failures, in release builds too. <code>wrappingAdd</code>, <code>checkedAdd</code> and <code>saturatingAdd</code> say so when another behaviour is wanted</td><td>Run time</td><td><a href="../spec/02-types.html#22-primitive-types">2.2</a></td><td><code>run/memory_safety</code>, <code>run/overflow</code>, <code>run/narrow_overflow</code>, <code>run/explicit_overflow</code></td></tr>
 <tr><td>Wrong cast</td><td>A cast to a type the value does not have is a failure, never a reinterpretation of its bytes</td><td>Run time</td><td><a href="../spec/09-errors.html#96-bugs-fail-require-assert">9.6</a></td><td><code>run/cast_failure</code></td></tr>
-<tr><td>Stack overflow</td><td>Each function tests the room left on its stack. A recursion that does not end stops the program with <code>failure: stack overflow</code>; it never writes below the stack</td><td>Run time</td><td><a href="../spec/09-errors.html#96-bugs-fail-require-assert">9.6</a></td><td><code>crates/dovy_cli/tests/stack_overflow.rs</code></td></tr>
+<tr><td>Stack overflow</td><td>Each function tests the room left on its stack. A recursion that does not end stops the program with <code>failure: stack overflow</code>; it never writes below the stack</td><td>Run time</td><td><a href="../spec/09-errors.html#96-bugs-fail-require-assert">9.6</a></td><td><code>src/compiler-rs/dovy_cli/tests/stack_overflow.rs</code></td></tr>
 <tr><td>Format-string bugs</td><td>There is no format string read at run time: <code>"$name owes ${total}"</code> is compiled, and a format after <code>:</code> is checked against the type of its value</td><td>Compile time</td><td><a href="../spec/02-types.html#23-strings">2.3</a></td><td><code>errors/format_specs</code>, <code>run/format_specs</code></td></tr>
 <tr><td>A resource that is forgotten</td><td>A type marked <code>@MustConsume</code> (a transaction, a reply) must reach <code>commit</code>, <code>rollback</code> or another consuming method on every path. <code>use</code> closes a resource at the end of its block</td><td>Compile time</td><td><a href="../spec/10-memory.html#1014-types-that-must-be-consumed">10.14</a>, <a href="../spec/09-errors.html#97-deterministic-cleanup">9.7</a></td><td><code>errors/must_consume</code>, <code>errors/must_consume_use</code>, <code>errors/use</code></td></tr>
 </table></div>

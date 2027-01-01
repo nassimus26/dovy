@@ -3,8 +3,8 @@
 // From the tutorial "User interfaces with Dovy-UI" (tutorials/14-user-interfaces.md), licensed like the documentation (LICENSE-DOCS).
 
 // file: hotel/src/main.dovy
-import ui.*
-import fs
+import dovy.ui.*
+import dovy.fs
 
 @View
 fun Counter(start: Int = 0) {

@@ -1,0 +1,870 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovy tree`, `dovy why NAME` and `dovy targets` (chapters 12.4 and
+// 23.4), as src/compiler-rs/dovy_cli/src/deps.rs and toolchain.rs `report` write
+// them: the dependency graph of the project as a tree or as JSON, every
+// path from the project to one package, and what building for each
+// target needs.
+
+import fs
+import os
+import toml
+import hir.{Native, nativeModule, nativePackage, nativeKept, nativeOnly, nativeGaps, nativeUsed, pyModulesOf}
+
+// How the tree names package `i`: its key, what the lock file pins and
+// where it comes from.
+fun treeLabel(g: Graph, i: Int): String {
+    let p = g.packages[i]
+    let l = p.locked ?? return p.manifest.name
+    let version = l.version
+    let branch = l.branch
+    let commit = l.commit
+    let what =
+        if version != null then "v$version"
+    else if branch != null then "branch $branch"
+    else if commit != null then "commit ${if commit.byteCount > 12 then commit.__slice(0, 12) else commit}"
+    else ""
+    var source = l.source
+    if source.startsWith("git+") {
+        source = source.__slice(4, source.byteCount)
+    } else if source.startsWith("path+") {
+        source = source.__slice(5, source.byteCount)
+    }
+    return "${p.name} $what ($source)".replace("  ", " ")
+}
+
+// An optional dependency (12.7) says so, and whether the features asked
+// leave it out.
+class TreeWalk(g: Graph, built: BuiltFeatures) {
+    var seen: List<Int> = [0]
+    pub var out: String = ""
+
+    pub fun walk(i: Int, prefix: String) {
+        let package = g.packages[i]
+        let deps = package.deps
+        var n = 0
+        for dep in deps {
+            let d = dep.1
+            let last = n + 1 == deps.count
+            let again = seen.contains(d)
+            let optional = package.manifest.dependencies.any({ it.optional and it.key == dep.0 })
+            let marked =
+                if not optional then ""
+            else if built.used[i] and not built.off[i].contains(dep.0) then " (optional)"
+            else " (optional, left out)"
+            out += "$prefix${if last then "└── " else "├── "}${treeLabel(g, d)}$marked${if again then " (*)" else ""}\n"
+            if not again {
+                seen.add(d)
+                walk(d, prefix + (if last then "    " else "│   "))
+            }
+            n += 1
+        }
+    }
+}
+
+fun projectGraph(start: String, offline: Bool): Result<Graph, String> {
+    let root = findRoot(start)?
+    let how = Fetching()
+    how.offline = offline
+    return resolveGraph(root, false, how)
+}
+
+// The graph is shown whatever the features: one that cannot be enabled
+// is told, and every package then counts as used.
+fun shownFeatures(g: Graph, asked: FeaturesAsked): BuiltFeatures {
+    match featuresOfGraph(g, asked.names, asked.noDefault) {
+        Ok(built) -> return built
+        Err(e)    -> {
+            let _ = fs.stderr().writeLine("warning: $e")
+            return BuiltFeatures(g.packages.map({ [] }), g.packages.map({ true }), g.packages.map({ [] }))
+        }
+    }
+}
+
+// The dependencies of the project around `start`, as a tree, a package
+// met again marked `(*)`; or, with `json`, one object a package with its
+// name, version and directory.
+pub fun dependencyTree(start: String, json: Bool, offline: Bool): Result<String, String> {
+    let g = projectGraph(start, offline)?
+    let asked = askedFeatures()
+    let built = shownFeatures(g, asked)
+    if json {
+        var items: List<String> = []
+        var i = 1
+        for p in g.packages.drop(1) {
+            let version = p.locked?.version
+            items.add("{\"name\":${jsonQuoted(p.name)},\"root\":${jsonQuoted(p.root)},\"used\":${built.used[i]},\"version\":${if version != null then jsonQuoted(version) else "null"}}")
+            i += 1
+        }
+        return Ok("[${items.join(",")}]\n")
+    }
+    let w = TreeWalk(g, built)
+    w.out = "${treeLabel(g, 0)}\n"
+    w.walk(0, "")
+    return Ok(w.out)
+}
+
+class NativeRow(pub package: String, pub own: Native?, pub kept: Bool) {
+    pub var native: List<String> = []
+    pub var python: List<String> = []
+    pub var missing: List<String> = []
+}
+
+fun rowOf(rows: List<NativeRow>, package: String): NativeRow? {
+    for r in rows {
+        if r.package == package {
+            return r
+        }
+    }
+    return null
+}
+
+// `dovyc tree --native` (15.10): each Python package the project declares
+// or imports natively, the library of Dovy's own that replaces it, and
+// the names the sources take from each.
+pub fun nativeTree(start: String, std: String, offline: Bool): Result<String, String> {
+    let g = projectGraph(start, offline)?
+    let _ = pyReplaced(g)?
+    var rows: List<NativeRow> = []
+    for (i, p) in g.packages.indexed() {
+        let choices = nativeChoices(g, i)
+        var deps: List<(String, String)> = []
+        for d in p.deps {
+            deps.add((d.0, g.packages[d.1].name))
+        }
+        for d in p.manifest.pythonDependencies {
+            let name = pyNormalize(d.name)
+            if rowOf(rows, name) == null {
+                let own = nativePackage(name, choices)
+                rows.add(NativeRow(name, own, if own == null then false else nativeKept(choices, own)))
+            }
+        }
+        for f in sourcesIn(joinPath(p.root, "src"), p.name, i == 0)? {
+            for m in pyModulesOf(f.text) {
+                let n = nativeModule(m.0, choices) ?? continue
+                let kept = nativeKept(choices, n)
+                let known = rowOf(rows, n.package)
+                let row = known ?? NativeRow(n.package, n, kept)
+                if known == null {
+                    rows.add(row)
+                }
+                var theirs: List<SourceFile> = []
+                for d in p.deps {
+                    if n.provided and d.0 == n.library {
+                        theirs = sourcesIn(joinPath(g.packages[d.1].root, "src"), g.packages[d.1].name, false)?
+                    }
+                }
+                let gaps = nativeGaps(f.text, m.1, facadeNames(n, std, theirs, deps)?)
+                for name in nativeUsed(f.text, m.1) {
+                    let shown = if name == "" then m.0 else name
+                    let gap = gaps.contains(name)
+                    let list = if kept or (gap and not nativeOnly(choices, n)) then "python" else if gap then "missing" else "native"
+                    if list == "python" and not row.python.contains(shown) {
+                        row.python.add(shown)
+                    } else if list == "missing" and not row.missing.contains(shown) {
+                        row.missing.add(shown)
+                    } else if list == "native" and not row.native.contains(shown) {
+                        row.native.add(shown)
+                    }
+                }
+            }
+        }
+    }
+    if rows.count == 0 {
+        return Ok("no Python packages\n")
+    }
+    var out = ""
+    for r in rows {
+        let own = r.own
+        if own == null {
+            out += "${r.package}: no library of Dovy's own\n"
+        } else if r.kept {
+            out += "${r.package}: kept in Python; `${own.library}` would replace it\n"
+        } else {
+            out += "${r.package}: `${own.library}`, as ${own.facade}\n"
+        }
+        for (what, names) in [("native ", r.native), ("python ", r.python), ("missing", r.missing)] {
+            if names.count > 0 {
+                out += "    $what  ${names.sortedWith({ a, b -> compareBytes(a, b) }).join(", ")}\n"
+            }
+        }
+    }
+    return Ok(out)
+}
+
+class PathSearch(g: Graph, target: Int) {
+    var path: List<Int> = [0]
+    pub var out: String = ""
+
+    pub fun search(i: Int) {
+        if i == target {
+            var names: List<String> = []
+            for j in path {
+                names.add(if j == 0 then g.packages[0].manifest.name else g.packages[j].name)
+            }
+            out += names.join(" -> ") + "\n"
+            return
+        }
+        for dep in g.packages[i].deps {
+            if not path.contains(dep.1) {
+                path.add(dep.1)
+                search(dep.1)
+                let _ = path.removeLast()
+            }
+        }
+    }
+}
+
+// Every path from the project around `start` to the package `name`, a
+// line each.
+pub fun dependencyPaths(start: String, name: String, offline: Bool): Result<String, String> {
+    let g = projectGraph(start, offline)?
+    var target = -1
+    var i = 0
+    for p in g.packages {
+        if target < 0 and p.name == name {
+            target = i
+        }
+        i += 1
+    }
+    if target < 0 {
+        return Err("`$name` is not in the dependency graph")
+    }
+    let s = PathSearch(g, target)
+    s.search(0)
+    return Ok(s.out)
+}
+
+// What building for each target needs, a line each: this machine's is
+// ready, another's is when LLVM's tools and its sysroot are found, and
+// says what is missing when they are not. (`dovy targets` also says which
+// runtimes it carries; this compiler is given the runtime's directory.)
+pub fun targetsReport(): String {
+    var out = "target              status\n"
+    for t in TARGET_NAMES {
+        var status = ""
+        if t.1 == os.target() {
+            status = "ready (this machine)"
+        } else {
+            match toolchainFor(t.1) {
+                Ok(tc) -> {
+                    let s = tc.sysroot
+                    status = if s != null then "ready (sysroot $s)" else "ready (the system's cross packages)"
+                }
+                Err(e) -> {
+                    status = e
+                }
+            }
+        }
+        var name = t.0
+        while name.byteCount < 19 {
+            name += " "
+        }
+        out += "$name $status\n"
+    }
+    return out
+}
+
+// What `dovy add` is given.
+pub class AddRequest {
+    // A package of the registry, or a repository, with an optional
+    // requirement after `@`.
+    pub var repo: String? = null
+    // The name the code imports it by.
+    pub var name: String? = null
+    pub var branch: String? = null
+    pub var rev: String? = null
+    pub var tag: String? = null
+    // The package's directory in the repository.
+    pub var dir: String? = null
+    pub var registry: String? = null
+    // A local package instead of a repository.
+    pub var path: String? = null
+    // For tests only: `[dev-dependencies]`.
+    pub var dev: Bool = false
+    pub var features: List<String> = []
+    // Part of a build only when a feature enables it (12.7).
+    pub var optional: Bool = false
+    // A Go module of `[go-dependencies]` (15.11).
+    pub var go: Bool = false
+    // A Rust crate of `[rust-dependencies]` (15.4), maybe from Git, maybe
+    // without its default features.
+    pub var rust: Bool = false
+    pub var git: String? = null
+    pub var noDefaultFeatures: Bool = false
+    // A package of `[python-dependencies]` (15.3), with its optional parts
+    // and an index other than PyPI.
+    pub var python: Bool = false
+    pub var extras: List<String> = []
+    pub var index: String? = null
+    // With Dovy's typed binding of it.
+    pub var typed: Bool = false
+    // The Python package, even where a library of Dovy's own replaces it.
+    pub var noNative: Bool = false
+    // A library of `[c-dependencies]` (15.2), maybe a port of vcpkg, and
+    // the header to import when it is not named as the library.
+    pub var c: Bool = false
+    pub var vcpkg: Bool = false
+    pub var header: String? = null
+}
+
+// The default key of a repository: its last path segment, as an
+// identifier (`default_key`).
+fun defaultKey(repo: String): String {
+    var end = repo.byteCount
+    while end > 0 and repo.__byte(end - 1) == 47 {
+        end -= 1
+    }
+    var start = end
+    while start > 0 and repo.__byte(start - 1) != 47 and repo.__byte(start - 1) != 58 {
+        start -= 1
+    }
+    var last = repo.__slice(start, end)
+    if last.endsWith(".git") {
+        last = last.__slice(0, last.byteCount - 4)
+    }
+    var key = StringBuilder()
+    var i = 0
+    while i < last.byteCount {
+        var b = last.__byte(i)
+        if b >= 65 and b <= 90 {
+            b += 32
+        }
+        key.append(if (b >= 97 and b <= 122) or (b >= 48 and b <= 57) then "abcdefghijklmnopqrstuvwxyz0123456789".__slice(if b >= 97 then b - 97 else b - 22, if b >= 97 then b - 96 else b - 21) else "_")
+        i += 1
+    }
+    let out = key.build()
+    return if out.byteCount > 0 and out.__byte(0) >= 48 and out.__byte(0) <= 57 then "_$out" else out
+}
+
+internal fun inlineTable(members: List<(String, String)>): String {
+    var parts: List<String> = []
+    for m in members {
+        parts.add("${m.0} = ${m.1}")
+    }
+    return "{ ${parts.join(", ")} }"
+}
+
+internal fun stringArray(items: List<String>): String {
+    var parts: List<String> = []
+    for i in items {
+        parts.add(tomlString(i))
+    }
+    return "[${parts.join(", ")}]"
+}
+
+// The registries the project around `start` declares, if it is one.
+fun declaredRegistries(start: String): List<(String, String)> {
+    let root = findRoot(start).ok() ?? return []
+    let text = fs.readText(joinPath(root, "dovy.toml")).ok() ?? return []
+    let m = parseManifest(text, root).ok() ?? return []
+    return m.registries
+}
+
+internal fun asciiLower(s: String): String {
+    var out = StringBuilder()
+    var run = 0
+    var i = 0
+    while i < s.byteCount {
+        let b = s.__byte(i)
+        if b >= 65 and b <= 90 {
+            out.append(s.__slice(run, i))
+            out.append("abcdefghijklmnopqrstuvwxyz".__slice(b - 65, b - 64))
+            run = i + 1
+        }
+        i += 1
+    }
+    out.append(s.__slice(run, s.byteCount))
+    return out.build()
+}
+
+// `dovy search WORDS`: the packages of the registry that match every
+// word, by name, keyword or description, best first (an exact name, then
+// a name that contains a word, then the rest), a line each; then what to
+// say on standard error.
+pub fun searchRegistry(start: String, query: List<String>, registry: String?, offline: Bool): Result<(String, String), String> {
+    let url = indexUrl(registry, declaredRegistries(start), dovyHome())?
+    let index = openIndex(url, joinPath(dovyHome(), "cache"), offline, not offline)?
+    var words: List<String> = []
+    for part in query {
+        for w in blankSeparated(part) {
+            words.add(asciiLower(w))
+        }
+    }
+    var hits: List<(Int, Entry)> = []
+    for versions in index.packages()? {
+        var shown: Entry? = null
+        for e in versions {
+            if shown == null and not e.yanked and not e.version.isPre() {
+                shown = e
+            }
+        }
+        let e = shown ?? versions[0]
+        let text = asciiLower("${e.name} ${e.keywords.join(" ")} ${e.description}").replace("_", " ")
+        var all = true
+        var named = false
+        for w in words {
+            if not text.contains(w.replace("_", " ")) and not e.name.contains(w) {
+                all = false
+            }
+            if e.name.contains(w) {
+                named = true
+            }
+        }
+        if not all {
+            continue
+        }
+        hits.add((if words.count == 1 and e.name == words[0] then 0 else if named then 1 else 2, e))
+    }
+    if hits.count == 0 {
+        return Ok(("", "No package matches `${query.join(" ")}` in ${index.url}"))
+    }
+    let ordered = hits.sortedWith { a, b -> if a.0 != b.0 then a.0 - b.0 else compareBytes(a.1.name, b.1.name) }
+    var width = 4
+    for h in ordered {
+        if h.1.name.byteCount > width {
+            width = h.1.name.byteCount
+        }
+    }
+    var out = ""
+    for h in ordered {
+        let e = h.1
+        var line = "${padded(e.name, width)}  ${padded(e.version.text(), 10)}  ${e.description}"
+        if line.byteCount > 110 {
+            // The first 107 characters.
+            var cut = 0
+            var chars = 0
+            while cut < line.byteCount and chars < 107 {
+                cut += 1
+                while cut < line.byteCount and line.__byte(cut) >= 128 and line.__byte(cut) < 192 {
+                    cut += 1
+                }
+                chars += 1
+            }
+            line = line.__slice(0, cut) + "..."
+        }
+        out += "$line\n"
+    }
+    return Ok((out, "\nAdd one with `dovy add <name>`."))
+}
+
+// The manifest entry of `dovy add NAME[@REQUIREMENT]`, a package of the
+// registry: the newest published version's line when no requirement is
+// given (`registry_dep`).
+fun registryEntry(root: String, a: AddRequest, spec: String, offline: Bool): Result<(String, String), String> {
+    if a.branch != null or a.rev != null or a.tag != null or a.dir != null {
+        return Err("--branch, --rev, --tag and --dir select from a repository; name it, like `dovy add github.com/acme/orm --branch main`")
+    }
+    let cut = splitOnce(spec, "@")
+    let package = if cut != null then cut.0 else spec
+    let url = indexUrl(a.registry, declaredRegistries(root), dovyHome())?
+    let index = openIndex(url, joinPath(dovyHome(), "cache"), offline, not offline)?
+    let versions = index.versions(package)?
+    if versions.count == 0 {
+        return Err("`$package` is not in the registry ${index.url}; find packages with `dovy search`, or add a repository: `dovy add github.com/owner/$package`")
+    }
+    var req = ""
+    if cut != null {
+        req = cut.1
+        let parsed = parseReq(req)?
+        var some = false
+        for e in versions {
+            if not e.yanked and parsed.matches(e.version) {
+                some = true
+            }
+        }
+        if not some {
+            return Err("no published version of `$package` matches $req (the newest is ${versions[0].version.text()})")
+        }
+    } else {
+        var newest: Version? = null
+        for e in versions {
+            if newest == null and not e.yanked and not e.version.isPre() {
+                newest = e.version
+            }
+        }
+        let n = newest ?? return Err("`$package` has only yanked or pre-release versions; ask for one with `$package@<version>`")
+        req = "${n.major}.${n.minor}"
+    }
+    let key = a.name ?? package
+    let registry = a.registry
+    if registry == null and key == package and a.features.count == 0 and not a.optional {
+        return Ok((key, tomlString(req)))
+    }
+    var members = [("version", tomlString(req))]
+    if registry != null {
+        members.add(("registry", tomlString(registry)))
+    }
+    if key != package {
+        members.add(("package", tomlString(package)))
+    }
+    if a.features.count > 0 {
+        members.add(("features", stringArray(a.features)))
+    }
+    if a.optional {
+        members.add(("optional", "true"))
+    }
+    return Ok((key, inlineTable(members)))
+}
+
+// The manifest entry of a repository (`dovy add github.com/acme/orm@0.9`).
+fun repositoryEntry(a: AddRequest, repo: String, offline: Bool): Result<(String, String), String> {
+    var url = repo
+    var req: String? = null
+    let cut = rsplitOnce(repo, "@")
+    if cut != null and cut.0.contains("/") {
+        url = cut.0
+        req = cut.1
+    }
+    let key = a.name ?? defaultKey(url)
+    var pick: (String, String)? = null
+    let branch = a.branch
+    let rev = a.rev
+    let tag = a.tag
+    if branch != null {
+        pick = ("branch", branch)
+    } else if rev != null {
+        pick = ("rev", rev)
+    } else if tag != null {
+        pick = ("tag", tag)
+    }
+    if pick != null and req != null {
+        return Err("give a version requirement or --branch, --rev or --tag, not both")
+    }
+    if req == null and pick == null {
+        // None given: the newest version, written into the manifest.
+        if offline {
+            return Err("finding the newest version needs the network; give a requirement")
+        }
+        let fetched = normalizeUrl(url)?
+        let dir = a.dir ?? ""
+        var newest: Version? = null
+        for r in listRefs(fetched.0, joinPath(dovyHome(), "cache"))? {
+            if not r.name.startsWith("refs/tags/") {
+                continue
+            }
+            let v = versionFromTag(r.name.__slice(10, r.name.byteCount), dir) ?? continue
+            let best = newest
+            if not v.isPre() and (best == null or v.compare(best) > 0) {
+                newest = v
+            }
+        }
+        let n = newest ?? return Err("$url has no version tags; add it with --branch, --rev or --tag")
+        req = "${n.major}.${n.minor}"
+    }
+    let dir = a.dir
+    let wanted = req
+    if dir == null and pick == null and a.features.count == 0 and not a.optional {
+        return Ok((key, tomlString("$url@${wanted ?? ""}")))
+    }
+    var members = [("git", tomlString(url))]
+    if wanted != null {
+        members.add(("version", tomlString(wanted)))
+    }
+    let picked = pick
+    if picked != null {
+        members.add((picked.0, tomlString(picked.1)))
+    }
+    if dir != null {
+        members.add(("dir", tomlString(dir)))
+    }
+    if a.features.count > 0 {
+        members.add(("features", stringArray(a.features)))
+    }
+    if a.optional {
+        members.add(("optional", "true"))
+    }
+    return Ok((key, inlineTable(members)))
+}
+
+// `dovy add`: write the dependency into the manifest of the project
+// around `start`, resolve, and lock; what to say. The manifest is left
+// as it was when the graph cannot be resolved.
+pub fun addDependency(start: String, a: AddRequest, offline: Bool): Result<String, String> {
+    if a.c or (a.repo ?? "").startsWith("c:") {
+        return addCDependency(start, a, offline)
+    }
+    if a.vcpkg or a.header != null {
+        return Err("--vcpkg and --header describe a C library; add it with --c")
+    }
+    if a.go {
+        return addGoDependency(start, a, offline)
+    }
+    if a.rust or (a.repo ?? "").startsWith("rust:") {
+        return addRustDependency(start, a, offline)
+    }
+    if a.python or (a.repo ?? "").startsWith("py:") {
+        return addPythonDependency(start, a, offline)
+    }
+    if not a.extras.isEmpty or a.index != null or a.typed or a.noNative {
+        return Err("--extras, --index, --typed and --no-native describe a Python package; add it with --python")
+    }
+    let root = findRoot(start)?
+    let tomlPath = joinPath(root, "dovy.toml")
+    let text = match fs.readText(tomlPath) {
+        Ok(t)  -> t
+        Err(e) -> return Err("cannot read dovy.toml: ${e.message}")
+    }
+    match toml.parse(text) {
+        Err(e) -> return Err("dovy.toml is not valid TOML: ${e.message}")
+        else   -> {}
+    }
+    let section = if a.dev then "dev-dependencies" else "dependencies"
+    let path = a.path
+    let repo = a.repo
+    var entry = ("", "")
+    if path != null {
+        var members = [("path", tomlString(path))]
+        if a.features.count > 0 {
+            members.add(("features", stringArray(a.features)))
+        }
+        if a.optional {
+            members.add(("optional", "true"))
+        }
+        entry = (a.name ?? defaultKey(path), inlineTable(members))
+    } else if repo != null and not repo.contains("/") and not repo.contains(":") {
+        entry = registryEntry(root, a, repo, offline)?
+    } else {
+        let named = repo ?? return Err("name a package or a repository, such as `dovy add json` or `dovy add github.com/acme/orm@0.9`, or give --path")
+        entry = repositoryEntry(a, named, offline)?
+    }
+    let key = entry.0
+    // The key is checked as the manifest parser checks it.
+    if not isImportName(key) {
+        return Err("dependency `$key`: the key is the name the code imports, so it is a lowercase identifier (`http`, `my_utils`)")
+    }
+    let parsed = match toml.parse("$key = ${entry.1}") {
+        Ok(t)  -> t
+        Err(e) -> return Err(e.message)
+    }
+    let table = tableOf(parsed) ?? return Err(UNREADABLE)
+    let value = memberOf(table, key) ?? return Err(UNREADABLE)
+    let _ = parseDep(key, value, root)?
+    if manifestHas(text, section, key)? {
+        return Err("`$key` is already a dependency; remove it first, or pick another name with --name")
+    }
+    let edited = manifestWith(text, section, key, entry.1)?
+    match fs.writeText(tomlPath, edited) {
+        Err(e) -> return Err("cannot write dovy.toml: ${e.message}")
+        else   -> {}
+    }
+    let how = Fetching()
+    how.offline = offline
+    match resolveGraph(root, a.dev, how) {
+        Ok(g)  -> {
+            var shown = ""
+            var found = false
+            for p in g.packages {
+                if not found and p.name == key {
+                    found = true
+                    let l = p.locked
+                    if l != null {
+                        shown = l.version ?? l.commit ?? ""
+                    }
+                }
+            }
+            return Ok("Added $key $shown")
+        }
+        Err(e) -> {
+            let _ = fs.writeText(tomlPath, text)
+            return Err(e)
+        }
+    }
+}
+
+// `dovy remove NAME`: what to say.
+pub fun removeDependency(start: String, name: String, offline: Bool): Result<String, String> {
+    let root = findRoot(start)?
+    let tomlPath = joinPath(root, "dovy.toml")
+    let text = match fs.readText(tomlPath) {
+        Ok(t)  -> t
+        Err(e) -> return Err("cannot read dovy.toml: ${e.message}")
+    }
+    match toml.parse(text) {
+        Err(e) -> return Err("dovy.toml is not valid TOML: ${e.message}")
+        else   -> {}
+    }
+    let edited = manifestWithout(text, ["dependencies", "dev-dependencies"], name)? ?? return Err("`$name` is not a dependency")
+    match fs.writeText(tomlPath, edited) {
+        Err(e) -> return Err("cannot write dovy.toml: ${e.message}")
+        else   -> {}
+    }
+    let how = Fetching()
+    how.offline = offline
+    let _ = resolveGraph(root, false, how)?
+    return Ok("Removed $name")
+}
+
+fun padded(s: String, width: Int): String {
+    var out = s
+    var n = s.charCount()
+    while n < width {
+        out += " "
+        n += 1
+    }
+    return out
+}
+
+// `dovy outdated`: for each versioned dependency, the locked version,
+// the newest its requirements allow, and the newest of all.
+pub fun outdatedReport(start: String): Result<String, String> {
+    let root = findRoot(start)?
+    let g = resolveGraph(root, false, Fetching())?
+    let cache = joinPath(dovyHome(), "cache")
+    var out = "${padded("name", 16)} ${padded("locked", 10)} ${padded("allowed", 10)} ${padded("newest", 10)}\n"
+    for p in g.packages.drop(1) {
+        let l = p.locked ?? continue
+        if not l.source.startsWith("git+") {
+            continue
+        }
+        let url = l.source.__slice(4, l.source.byteCount)
+        let current = l.version ?? continue
+        // The requirement of the package that required it first.
+        var req: Req? = null
+        var known = false
+        for q in g.packages {
+            for d in q.manifest.dependencies {
+                if known {
+                    continue
+                }
+                match d.source {
+                    Source.Git(u, _, _, pick)   -> {
+                        if u == url {
+                            match pick {
+                                Select.Version(r) -> {
+                                    req = r
+                                    known = true
+                                }
+                                else              -> {}
+                            }
+                        }
+                    }
+                    Source.Registry(_, _, _, r) -> {
+                        if d.key == p.name {
+                            req = r
+                            known = true
+                        }
+                    }
+                    else                        -> {}
+                }
+            }
+        }
+        var allowed: Version? = null
+        var newest: Version? = null
+        let wanted = req
+        for r in listRefs(url, cache)? {
+            if not r.name.startsWith("refs/tags/") {
+                continue
+            }
+            let v = versionFromTag(r.name.__slice(10, r.name.byteCount), l.dir) ?? continue
+            if v.isPre() {
+                continue
+            }
+            let top = newest
+            if top == null or v.compare(top) > 0 {
+                newest = v
+            }
+            let best = allowed
+            if (wanted == null or wanted.matches(v)) and (best == null or v.compare(best) > 0) {
+                allowed = v
+            }
+        }
+        out += "${padded(p.name, 16)} ${padded(current, 10)} ${padded(allowed?.text() ?? "-", 10)} ${padded(newest?.text() ?? "-", 10)}\n"
+    }
+    return Ok(out)
+}
+
+// Copy the files under `from/rel` to `to/rel`, Git's and a build's own
+// left out.
+fun vendorFiles(from: String, rel: String, to: String): Result<Unit, String> {
+    let at = if rel == "" then from else joinPath(from, rel)
+    let names = match fs.list(at) {
+        Ok(n)  -> n
+        Err(e) -> return Err("cannot read $at: ${e.message}")
+    }
+    for name in names {
+        if name == ".git" or name == "target" or name == ".dovy-checksum" {
+            continue
+        }
+        let r = if rel == "" then name else "$rel/$name"
+        let p = joinPath(from, r)
+        if fs.isDirectory(p) {
+            vendorFiles(from, r, to)?
+        } else {
+            let bytes = match fs.readBytes(p) {
+                Ok(b)  -> b
+                Err(e) -> return Err("cannot read $p: ${e.message}")
+            }
+            let target = joinPath(to, r)
+            let _ = fs.createDir(parentOf(target) ?? ".", parents = true)
+            match fs.writeBytes(target, bytes) {
+                Err(e) -> return Err("cannot write $target: ${e.message}")
+                else   -> {}
+            }
+        }
+    }
+    return Ok(Unit)
+}
+
+// `dovy vendor`: every dependency's source into `vendor/NAME-VERSION`
+// of the project around `start`, with its checksum beside it; what to
+// say.
+pub fun vendorProject(start: String, offline: Bool): Result<String, String> {
+    let root = findRoot(start)?
+    let how = Fetching()
+    how.offline = offline
+    let g = resolveGraph(root, true, how)?
+    var count = 0
+    for p in g.packages.drop(1) {
+        let l = p.locked ?? continue
+        let sum = l.checksum ?? continue
+        let commit = l.commit
+        let label = l.version ?? (if commit != null then (if commit.byteCount > 12 then commit.__slice(0, 12) else commit) else "")
+        let dir = joinPath(joinPath(root, "vendor"), "${p.name.replace("~", "-")}-$label")
+        // Read before the old copy goes: the graph may be using it.
+        let held = joinPath(joinPath(root, "vendor"), ".dovy-vendoring")
+        removeTree(held)
+        vendorFiles(p.root, "", held)?
+        removeTree(dir)
+        let _ = fs.createDir(held, parents = true)
+        match fs.rename(held, dir) {
+            Err(e) -> return Err("cannot write $dir: ${e.message}")
+            else   -> {}
+        }
+        match fs.writeText(joinPath(dir, ".dovy-checksum"), "$sum\n") {
+            Err(e) -> return Err("cannot write $dir: ${e.message}")
+            else   -> {}
+        }
+        count += 1
+    }
+    return Ok("Vendored $count package${if count == 1 then "" else "s"} into vendor/")
+}
+
+// The files of the cache are read-only; on Windows they are removed
+// only once writable.
+fun emptied(path: String) {
+    if fs.isDirectory(path) and not fs.isLink(path) {
+        for name in fs.list(path).ok() ?? [] {
+            emptied(joinPath(path, name))
+        }
+        let _ = fs.removeDir(path)
+    } else {
+        if WINDOWS {
+            let _ = fs.setMode(path, 420)
+        }
+        let _ = fs.remove(path)
+    }
+}
+
+// `dovy cache clean`: what to say.
+pub fun cacheClean(): Result<String, String> {
+    let cache = joinPath(dovyHome(), "cache")
+    if fs.exists(cache) {
+        emptied(cache)
+        if fs.exists(cache) {
+            return Err("cannot empty $cache")
+        }
+    }
+    return Ok("Emptied $cache")
+}

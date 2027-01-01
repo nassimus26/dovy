@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -134,7 +134,7 @@
 <li><strong>Reads and new commits go on while a sync runs.</strong></li>
 </ol>
 <h2 id="three-clocks">Three clocks</h2>
-<p>The engine (<code>Db</code>, <code>db/core/src/db.dovy</code>) numbers commits in the order of the log and keeps three of those numbers:</p>
+<p>The engine (<code>Db</code>, <code>products/db/core/src/db.dovy</code>) numbers commits in the order of the log and keeps three of those numbers:</p>
 <div class="table"><table>
 <tr><th>Clock</th><th>The newest commit that</th></tr>
 <tr><td><code>clock</code></td><td>is applied: its record is in the log or on its way there, and its keys are in the memtable</td></tr>
@@ -213,7 +213,7 @@
 <p>When the disk works again, the commits in doubt become visible with that flush, and work goes on without a restart.</p>
 </details>
 <h2 id="tested">Tested</h2>
-<p><code>db/core/src/logsync_test.dovy</code>:</p>
+<p><code>products/db/core/src/logsync_test.dovy</code>:</p>
 <ul>
 <li>the clocks step by step, with syncs driven by hand: at each isolation level, for change feeds and for tokens;</li>
 <li>a flush, a rotation and a backup while a sync runs;</li>

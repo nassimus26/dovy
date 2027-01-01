@@ -3,10 +3,10 @@
 // From the tutorial "Background jobs" (tutorials/18-background-jobs.md), licensed like the documentation (LICENSE-DOCS).
 
 // file: shop/src/handlers.dovy
-import dovydb.{DbError, DbErrorKind}
-import dovydb_flow
-import dovyflow
-import dovyflow.{Job}
+import dovy.db.{DbError, DbErrorKind}
+import dovy.db.flow
+import dovy.flow
+import dovy.flow.{Job}
 
 @Derive(Json)
 internal value Mail(to: String, subject: String)

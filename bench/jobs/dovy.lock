@@ -2,32 +2,32 @@
 
 [[package]]
 name     = "dovycache"
-source   = "path+../../cache/core"
+source   = "path+../../products/cache/core"
 
 [[package]]
 name     = "dovycache_flow"
-source   = "path+../../cache/flow"
+source   = "path+../../products/cache/flow"
 
 [[package]]
 name     = "dovydb"
-source   = "path+../../db/core"
+source   = "path+../../products/db/core"
 
 [[package]]
 name     = "dovydb_flow"
-source   = "path+../../db/flow"
+source   = "path+../../products/db/flow"
 
 [[package]]
 name     = "dovyflow"
-source   = "path+../../packages/flow"
+source   = "path+../../products/flow/flow"
 
 [[package]]
 name     = "dovylua"
-source   = "path+../../cache/lua"
+source   = "path+../../products/cache/lua"
 
 [[package]]
 name     = "migrate"
-source   = "path+../../db-drivers/migrate"
+source   = "path+../../src/packages/drivers/migrate"
 
 [[package]]
 name     = "postgres"
-source   = "path+../../db-drivers/postgres"
+source   = "path+../../src/packages/drivers/postgres"

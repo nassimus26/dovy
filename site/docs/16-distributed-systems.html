@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -175,8 +175,8 @@
 <p><code>e.isTransient</code> tells whether the same call may succeed if tried again, and <code>retry</code> from the <code>resilience</code> package does that with back-off.</p>
 <h2 id="joining-a-cluster">Joining a cluster</h2>
 <p><code>cluster.join(ClusterConfig(...))</code> starts a node and joins the others through seed addresses. Membership is kept by gossip: each node probes a few others every <code>probeInterval</code>, a node that does not answer is suspected, then declared lost after <code>suspectTimeout</code> on every side, and a node that comes back is a new node. Labels let a node say what it is for (<code>"worker"</code>, <code>"gpu"</code>), and <code>nodes(label = ...)</code> finds them.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
-import cluster.{Cluster, ClusterConfig, Endpoint, RemoteErrorKind, MemberState, Node}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.cluster
+import dovy.cluster.{Cluster, ClusterConfig, Endpoint, RemoteErrorKind, MemberState, Node}
 
 // Waits up to ten seconds for `ready`, polling.
 fun waitFor(ready: () -&gt; Bool): Bool {
@@ -273,9 +273,9 @@ true true</div></div>
 </details>
 <h2 id="remote-tasks">Remote tasks</h2>
 <p><code>on.run(node) { }</code> runs a block on another node and gives its value back as a <code>Result</code>. What the block captures is copied there, and the block reads that node's own state, such as its disk. A failure in the block comes back as <code>Failed</code>; a lost node as <code>NodeLost</code>. The task stops when its caller stops waiting, and once the node that started it is lost.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
-import cluster.{MemberState, RemoteErrorKind, Simulation}
-import fs
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.cluster
+import dovy.cluster.{MemberState, RemoteErrorKind, Simulation}
+import dovy.fs
 
 value Shard(pub name: String, pub values: List&lt;Int&gt;)
 
@@ -381,8 +381,8 @@ true true
 true
 true</div></div>
 <p><code>on.spawn(node) { }</code> starts long-lived remote work owned by the current <code>TaskScope</code>: closing the scope cancels it where it runs. <code>on.parMap(items, placement) { }</code> runs a block per item on the nodes a placement picks and gives the values in order, and <code>on.race(nodes) { }</code> runs the block on every node and keeps the first answer, cancelling the others:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
-import cluster.{Cluster, Node, RemoteErrorKind, Simulation}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.cluster
+import dovy.cluster.{Cluster, Node, RemoteErrorKind, Simulation}
 
 fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
 
@@ -471,8 +471,8 @@ true all down</div></div>
 <p>A <code>ContextKey</code> made with <code>cluster.travelling</code>, or any key whose type is transferable, goes with a remote task to its node, so a request id set at the edge of the system is visible in every remote task the request starts. The deadline of the innermost <code>timeout</code> around a call travels too, and stops the remote task when it passes: a timeout on the caller really stops the work, everywhere.</p>
 <h2 id="remote-objects">Remote objects</h2>
 <p>A <code>shared class</code> in a file that imports <code>cluster</code> can be published on one node and found from the others by name. Its methods are called through a <code>Remote&lt;T&gt;</code> as if it were local, each call returning a <code>Result</code> of what the method returns. The object stays where it was published, and its lock works as on one machine: every node sees the same orders.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
-import cluster.{Remote, RemoteErrorKind}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.cluster
+import dovy.cluster.{Remote, RemoteErrorKind}
 
 value Order(pub item: String, pub quantity: Int)
 
@@ -569,8 +569,8 @@ true</div></div>
 <p>Remote calls follow the same lock rules as local ones: a <code>shared class</code> method holding its lock may not make a remote call (it may park), so no remote round trip ever happens under an object lock unless the method is marked <code>@ParksLocked</code>.</p>
 <h2 id="sharded-objects">Sharded objects</h2>
 <p>When there are many objects, one per account, per user or per order book, put each on the node that owns its key. <code>cluster.sharded&lt;K, T&gt;(on, name) { key -&gt; make }</code> gives a <code>Sharded&lt;K, T&gt;</code> whose <code>at(key)</code> returns the <code>Remote&lt;T&gt;</code> for that key, creating the object on its owner node on first use. Every node agrees on the owner, and many fibers asking at once still make one object.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
-import cluster.{Cluster, Sharded, Simulation}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.cluster
+import dovy.cluster.{Cluster, Sharded, Simulation}
 
 shared class Account(pub id: String) {
     var balance = 0
@@ -629,8 +629,8 @@ true
 <p>When membership changes, <code>consensus.sharded</code> moves objects whose owner changed: the old owner takes a <code>snapshot()</code>, the new one <code>restore</code>s it, and an owner table with epochs makes sure no two nodes serve the same key at once.</p>
 <h2 id="channels-across-machines">Channels across machines</h2>
 <p><code>cluster.channel&lt;T&gt;(owner, name, capacity)</code> makes a channel owned by one node; <code>cluster.openChannel&lt;T&gt;(other, name)</code> opens an end on another. Sending works like a local channel with credit-based backpressure: a producer on another node waits while the owner's buffer is full, items from one producer arrive in order, closing works the same, and <code>select</code> mixes remote ends and local channels.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
-import cluster.{ChannelClose, RemoteErrorKind, Simulation}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.cluster
+import dovy.cluster.{ChannelClose, RemoteErrorKind, Simulation}
 
 value Order(pub id: Int, pub item: String)
 
@@ -763,10 +763,10 @@ true</div></div>
 <p><code>consensus.replicated&lt;S, C&gt;(on, name, initial, replicas = 3) { state, command -&gt; newState }</code> keeps a value of type <code>S</code> on several nodes and changes it only through commands of type <code>C</code>, which Raft puts in the same order on every replica.</p>
 <p><code>apply(command)</code> returns once a majority has it; <code>read { }</code> sees every command applied before it, from any node. Logs are compacted every <code>compactEvery</code> commands. When the leader's node leaves, the others elect a new leader and go on with the same state.</p>
 </details>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
-import cluster.{ClusterConfig, Cluster}
-import cluster.consensus
-import cluster.consensus.{Replicated}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.cluster
+import dovy.cluster.{ClusterConfig, Cluster}
+import dovy.cluster.consensus
+import dovy.cluster.consensus.{Replicated}
 
 enum Command { Credit(account: String, amount: Int), Close(account: String) }
 
@@ -882,7 +882,7 @@ let total = d.map { it.amount }.reduce { x, y -&gt; x + y }                     
 <p>A stage function that may park must be <code>@Idempotent</code>, since a partition whose node is lost runs again elsewhere.</p>
 <h2 id="tensors-across-machines">Tensors across machines</h2>
 <p>A <code>Mesh</code> is a set of devices on several nodes. A tensor is split over it along an axis with <code>t.shard(mesh, axis)</code>, or copied to every device with <code>mesh.replicate(t)</code>; operations then run where the shards are, and <code>gather()</code> brings the whole tensor back. <code>f32</code> and <code>f64</code> tensors both work.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster.{shard}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.cluster.{shard}
 
 let mesh = a.mesh(nodes, perNode = 2)                 // two devices on each node
 let x = mesh.replicate(input)?                        // the same input on every device
@@ -914,10 +914,10 @@ pipe.train(x, target, micro = 4, optimizer = Optimizer.adam())</code></pre></div
 </details>
 <h2 id="testing-a-cluster">Testing a cluster</h2>
 <p><code>cluster.simulate(nodes = 5, faults = Faults(...))</code> runs a whole cluster inside one process over a simulated network. It loses (<code>drop</code>), delays (<code>delay</code>, <code>jitter</code>) and reorders messages, cuts the network (<code>isolate(i)</code>, <code>heal()</code>), crashes and restarts nodes (each with a disk of its own that keeps only what was synced), and skews their clocks (<code>drift</code>). <code>sim.run(i) { }</code> runs a block on node <code>i</code>, with its disk.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
-import cluster.{Cluster, ClusterConfig, Faults, MemberState, Node, RemoteErrorKind, Simulation}
-import fs
-import fs.{File}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.cluster
+import dovy.cluster.{Cluster, ClusterConfig, Faults, MemberState, Node, RemoteErrorKind, Simulation}
+import dovy.fs
+import dovy.fs.{File}
 
 // Waits up to twenty seconds for `ready`, polling.
 fun waitFor(ready: () -&gt; Bool): Bool {
@@ -1026,8 +1026,8 @@ true
 true</div></div>
 <p>Inside <code>deterministic(seed) { }</code>, the whole simulated cluster runs on one carrier with a virtual clock: seconds of cluster time pass in milliseconds, and the same seed replays the same run to the nanosecond. A failure found once with a seed can be replayed and debugged; <code>dovy test --race</code> runs each test under many seeds.</p>
 <details class="deep"><summary>Read more</summary>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
-import cluster.{Cluster, ClusterConfig, Faults, MemberState, Node}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.cluster
+import dovy.cluster.{Cluster, ClusterConfig, Faults, MemberState, Node}
 
 fun waitFor(ready: () -&gt; Bool): Bool {
     var tries = 0

@@ -49,7 +49,7 @@ B
 - Floats have the usual functions as methods, with no import: `x.sqrt()`, `x.exp()`, `x.log()`, `x.sin()`, `y.atan2(x)`, `x.floor()`, `x.round()`, `x.gamma()`, `x.erf()`, `x ** y` and the others of the C math library; `math` gives `PI`, `TAU`, `E` and the aliases `π` and `τ`.
 
 ```kotlin dovy
-import math.{PI}
+import dovy.math.{PI}
 
 fun main() {
     let r = 2.0
@@ -466,7 +466,7 @@ Ada
 A decoder checks the conditions of the fields, and reports every one that is broken. A `Server` with port 0 is never built:
 
 ```kotlin dovy
-import json
+import dovy.format.json
 
 type Port = Int where it in 1..65535
 type Name = String where it.byteCount in 1..20

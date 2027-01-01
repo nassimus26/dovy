@@ -20,9 +20,9 @@ tasks.withType<JavaCompile>().configureEach {
     options.release.set(17)
 }
 
-// The shell's Java classes and JNI glue (ui/shell-android) go into the
+// The shell's Java classes and JNI glue (products/ui/shell-android) go into the
 // plugin's jar, which writes them into each app's build.
-val shell = layout.projectDirectory.dir("../../ui/shell-android")
+val shell = layout.projectDirectory.dir("../../products/ui/shell-android")
 tasks.processResources {
     from(shell.dir("java")) { into("dev/dovy/gradle/shell/java") }
     from(shell.file("jni/dovyjni.c")) { into("dev/dovy/gradle/shell/jni") }

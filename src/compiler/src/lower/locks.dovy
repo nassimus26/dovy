@@ -1,0 +1,305 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The lock of a `shared class` with `var` fields (chapter 11.6;
+// `hold_lock` of src/compiler-rs/dovy_mir/src/lower/task.rs).
+
+import check.{Body, E_LAMBDA, E_RETURN, E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, S_EXPR, BI_WAIT_UNTIL}
+import hir.{FuncKind, Program}
+import types.TypeKind
+import check.children
+import mir.{Block, Callee, MTy, Operand, Place, Rvalue, RuntimeFn, Statement, Stmt, Terminator}
+import mir.{localPlace, runtimeSymbol, mayRaise}
+
+fun returns(t: Terminator): Bool = match t {
+    Terminator.Return -> true
+    else -> false
+}
+
+fun raises(t: Terminator): Bool = match t {
+    Terminator.Fail(_, _) -> true
+    Terminator.Trap(_, _) -> true
+    else -> false
+}
+
+// Whether a block ends by raising again the failure it handled.
+fun rethrows(b: Block): Bool {
+    if b.stmts.isEmpty {
+        return false
+    }
+    return match b.stmts[b.stmts.count - 1].kind {
+        Stmt.Call(_, callee, _) -> match callee {
+            Callee.Runtime(symbol) -> symbol == runtimeSymbol(RuntimeFn.Rethrow)
+            else -> false
+        }
+        else -> false
+    }
+}
+
+extend FnLower {
+    // A method of a `shared class` with `var` fields holds the instance's
+    // lock from its start to every return.
+    internal fun holdLock(adt: Int) {
+        var at = -1
+        var i = 0
+        while i < body.locals.count and at < 0 {
+            if body.locals[i].isSelf {
+                at = i
+            }
+            i += 1
+        }
+        if at < 0 {
+            return
+        }
+        let selfTy = localTys[at]
+        if not l.locked(selfTy) or l.adtOf(selfTy) != adt or locals[at] < 0 {
+            return
+        }
+        let me = Operand.Copy(localPlace(locals[at], MTy.Ptr))
+        // The class whose methods are short by design (see the prelude).
+        let short = adt == l.cx.preludeAdt("ChannelItems")
+        let enter = Callee.Runtime(runtimeSymbol(if short then RuntimeFn.ShortEnter else RuntimeFn.MonitorEnter))
+        let exit = Callee.Runtime(runtimeSymbol(if short then RuntimeFn.ShortExit else RuntimeFn.MonitorExit))
+        func.blocks[0].stmts.insert(0, Statement(Stmt.Call(null, enter, [me]), func.loc, null))
+        // A failure gives the lock back too: handlers do before raising
+        // again, and code with no handler gets one that only does that.
+        var plain = -1
+        let count = func.blocks.count
+        i = 0
+        while i < count {
+            let b = func.blocks[i]
+            if returns(b.term) {
+                b.stmts.add(Statement(Stmt.Call(null, exit, [me]), b.termLoc, null))
+            } else if rethrows(b) {
+                let last = b.stmts.count - 1
+                b.stmts.insert(last, Statement(Stmt.Call(null, exit, [me]), b.stmts[last].loc, null))
+                i += 1
+                continue
+            }
+            let termRaises = raises(b.term) and b.unwind == null
+            var needs = termRaises
+            for s in b.stmts {
+                if s.unwind == null and mayRaise(s.kind) {
+                    needs = true
+                }
+            }
+            if not needs {
+                i += 1
+                continue
+            }
+            if plain < 0 {
+                let exn = exnLocal()
+                let handler = Block(null, func.loc)
+                handler.stmts.add(Statement(Stmt.Call(null, exit, [me]), func.loc, null))
+                handler.stmts.add(Statement(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.Rethrow)), [Operand.Copy(localPlace(exn, MTy.Ptr))]), func.loc, null))
+                func.blocks.add(handler)
+                plain = func.blocks.count - 1
+            }
+            for s in b.stmts {
+                if s.unwind == null and mayRaise(s.kind) {
+                    s.unwind = plain
+                }
+            }
+            if termRaises {
+                b.unwind = plain
+            }
+            i += 1
+        }
+    }
+}
+
+// Whether `e` holds a `return`, which in a lambda's body leaves the
+// lambda and so cannot be written into the enclosing function as it is.
+// In the key of a `waitUntil` (see `RuntimeFn.MonitorWait`): the wait is
+// the first thing its method does.
+const WAIT_FIRST: Int = 1 << 62
+
+// The getters a condition may call and still be the same for every fiber
+// (see `sameForAll`): they read their receiver and nothing else.
+fun plainGetter(name: String): Bool = name == "List.count" or name == "List.isEmpty" or name == "Map.count" or name == "Map.isEmpty" or name == "Set.count" or name == "Set.isEmpty" or name == "String.isEmpty"
+
+fun isSelf(body: Body, e: Int): Bool {
+    let x = body.exprs[e]
+    return x.kind == E_LOCAL and body.locals[x.a].isSelf
+}
+
+fun plainType(body: Body, e: Int): Bool {
+    let k = body.exprs[e].ty.kind
+    return k == TypeKind.Bool or k == TypeKind.Int or k == TypeKind.Float or k == TypeKind.Char or k == TypeKind.Str
+}
+
+// Whether the condition `e` of a `waitUntil` has the same value whichever
+// fiber checks it: it reads only fields of `self`, with literals,
+// operators on numbers, booleans, characters and strings, `if`, and
+// whether a collection is empty or how much it holds. A local, or a call of anything else (which may
+// read what belongs to the fiber, such as a context value), makes it a
+// condition of its own.
+fun sameForAll(hir: Program, body: Body, e: Int): Bool {
+    let x = body.exprs[e]
+    let k = x.kind
+    var ok = false
+    if k == E_LIT or k == E_FIELD or k == E_LOGIC {
+        ok = true
+    } else if k == E_IF {
+        ok = x.c >= 0
+    } else if k == E_LOCAL {
+        ok = body.locals[x.a].isSelf
+    } else if k == E_BLOCK {
+        ok = x.stmts.isEmpty and x.a >= 0
+    } else if k == E_UNARY {
+        ok = plainType(body, x.a)
+    } else if k == E_BINARY {
+        ok = plainType(body, x.a) and plainType(body, x.b)
+    } else if k == E_CALL {
+        ok = x.b >= 0 and x.items.isEmpty and x.more.isEmpty and plainGetter(hir.funcs[x.a].name)
+    }
+    if not ok {
+        return false
+    }
+    for c in children(body, e) {
+        if not sameForAll(hir, body, c) {
+            return false
+        }
+    }
+    return true
+}
+
+fun holdsReturn(body: Body, e: Int): Bool {
+    if body.exprs[e].kind == E_RETURN {
+        return true
+    }
+    for c in children(body, e) {
+        if holdsReturn(body, c) {
+            return true
+        }
+    }
+    return false
+}
+
+extend FnLower {
+    // Locals for the lambda's own variables, which its body, written
+    // into this function, uses.
+    internal fun giveLambdaLocals(f: Int) {
+        let x = body.exprs[f]
+        if x.kind != E_LAMBDA {
+            return
+        }
+        for i in x.b..<x.c {
+            self.giveLocal(i)
+        }
+        // Those of its lambdas too, which are written here with it.
+        for i in body.lateLocals.keys {
+            self.giveLocal(i)
+        }
+    }
+
+    fun giveLocal(i: Int) {
+        let m = if locals[i] < 0 then l.mty(localTys[i]) else null
+        if m != null {
+            locals[i] = newLocal(m)
+        }
+    }
+
+    // `waitUntil { condition }`: while the condition is false, give back
+    // the lock and park until another method of the object returns or
+    // waits. The first wait wakes the fibers already waiting, since the
+    // method may have changed the object; a wait after the condition was
+    // only checked again does not, so two waiters do not wake each other
+    // forever.
+    //
+    // A condition that reads nothing but the object is the same for every
+    // fiber waiting at it, so the wait carries a key naming the place
+    // (see `sameForAll`): of the fibers waiting with one key, the runtime
+    // wakes one at a time. A channel with a hundred thousand receivers
+    // waiting wakes one of them for an item, not all.
+    internal fun waitUntil(meExpr: Int, cond: Int): Val {
+        let key = self.waitKey(meExpr, cond)
+        let mv = expr(meExpr)
+        let me = op(mv, MTy.Ptr)
+        let c = body.exprs[cond]
+        // A condition written in place, the usual case, is checked in
+        // place: no closure is made, so a `waitUntil` whose condition
+        // already holds (a send to a channel with room) allocates nothing.
+        if c.kind == E_LAMBDA and c.items.isEmpty and not holdsReturn(body, c.a) {
+            giveLambdaLocals(cond)
+            let again = temp(MTy.I8)
+            assign(again, Rvalue.Use(intOp(0, MTy.I8)))
+            let head = newBlock()
+            let wait = newBlock()
+            let done = newBlock()
+            termTo(Terminator.Goto(head), head)
+            // What a check makes is let go of before the wait: the next
+            // check makes its own.
+            let ok = condition(c.a)
+            termTo(Terminator.Branch(ok, done, wait), wait)
+            parkInWait(me, key, again, head, done)
+            return Val.None
+        }
+        let fv = expr(cond)
+        let f = mem(fv, MTy.Agg(l.fnLayout()))
+        let again = temp(MTy.I8)
+        assign(again, Rvalue.Use(intOp(0, MTy.I8)))
+        let head = newBlock()
+        let wait = newBlock()
+        let done = newBlock()
+        termTo(Terminator.Goto(head), head)
+        let ok = temp(MTy.I8)
+        push(Stmt.Call(ok, Callee.Indirect(f.field(0, MTy.Ptr)), [Operand.Copy(f.field(l.program.ptrBytes, MTy.Ptr))]))
+        termTo(Terminator.Branch(Operand.Copy(ok), done, wait), wait)
+        parkInWait(me, key, again, head, done)
+        return Val.None
+    }
+
+    // The parking of a `waitUntil`, in the current block: `MonitorWait`
+    // the first time, `MonitorRewait` after, then back to `head`; ends
+    // in `done`.
+    fun parkInWait(me: Operand, key: Int, again: Place, head: Int, done: Int) {
+        let first = newBlock()
+        let later = newBlock()
+        termTo(Terminator.Branch(Operand.Copy(again), later, first), first)
+        assign(again, Rvalue.Use(intOp(1, MTy.I8)))
+        push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.MonitorWait)), [me, intOp(key, MTy.I64)]))
+        termTo(Terminator.Goto(head), later)
+        push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.MonitorRewait)), [me, intOp(key, MTy.I64)]))
+        termTo(Terminator.Goto(head), done)
+    }
+
+    // The key of a `waitUntil` whose condition is the same for every
+    // fiber waiting at it, made of where it is written; 0 for any other.
+    fun waitKey(me: Int, cond: Int): Int {
+        let c = body.exprs[cond]
+        if not isSelf(body, me) or c.kind != E_LAMBDA or not c.items.isEmpty or not sameForAll(l.hir, body, c.a) {
+            return 0
+        }
+        let at = locOf(cond)
+        let key = ((at.file + 1) << 40) | ((at.line & 0xFFFFFF) << 16) | (at.col & 0xFFFF)
+        return if waitsFirst(cond) then key | WAIT_FIRST else key
+    }
+
+    // Whether the `waitUntil` of the condition `cond` is the first thing
+    // a method does: the method has not changed the object when it
+    // waits, so the fibers already waiting need not check again.
+    fun waitsFirst(cond: Int): Bool {
+        let kind = l.hir.funcs[owner].kind
+        if (kind != FuncKind.Method and kind != FuncKind.MutMethod) or body.root < 0 {
+            return false
+        }
+        let root = body.exprs[body.root]
+        if root.kind != E_BLOCK {
+            return false
+        }
+        var first = root.a
+        if not root.stmts.isEmpty {
+            let s = root.stmts[0]
+            if s.kind != S_EXPR {
+                return false
+            }
+            first = s.a
+        }
+        if first < 0 {
+            return false
+        }
+        let x = body.exprs[first]
+        return x.kind == E_BUILTIN and x.a == BI_WAIT_UNTIL and x.items[1] == cond
+    }
+}

@@ -23,7 +23,7 @@ version = "0.1.0"
 edition = "2027"
 
 [dependencies]
-ui = { path = "../dovy/ui/core" }
+ui = { path = "../dovy/products/ui/core" }
 ```
 
 ## A component
@@ -32,8 +32,8 @@ A component is a function marked `@View`. It describes what to show, and Dovy-UI
 
 ```kotlin dovy
 // file: hotel/src/main.dovy
-import ui.*
-import fs
+import dovy.ui.*
+import dovy.fs
 
 @View
 fun Counter(start: Int = 0) {
@@ -86,8 +86,8 @@ The standard components cover what applications need: text fields, selects, date
 
 ```kotlin dovy
 // file: hotel/src/booking.dovy
-import ui.*
-import time.{Date}
+import dovy.ui.*
+import dovy.time.{Date}
 
 internal value Booking(name: String, room: Int, arrival: Date?, breakfast: Bool) {}
 
@@ -120,8 +120,8 @@ The test drives the form with the pointer and the keys. Its clock and time zone 
 
 ```kotlin dovy
 // file: hotel/src/booking_test.dovy
-import ui.*
-import time.{Date}
+import dovy.ui.*
+import dovy.time.{Date}
 
 test "a booking needs a name and a day" {
     // Today is 1 January 2026 at noon, in UTC.
@@ -155,12 +155,12 @@ In the calendar the arrows move by a day and a week, Page Up and Page Down by a 
 
 ## In a window
 
-A shell opens the interface in a window of the system and gives it the pointer, the keys, the input method, the clipboard and the screen's scale. Add the shell of your system to `dovy.toml`, `uishell = { path = "../dovy/ui/shell-linux" }` on Linux or `uishell = { path = "../dovy/ui/shell-windows" }` on Windows; both are the package `uishell`, with the same API. Then `main` opens the form:
+A shell opens the interface in a window of the system and gives it the pointer, the keys, the input method, the clipboard and the screen's scale. Add the shell of your system to `dovy.toml`, `uishell = { path = "../dovy/products/ui/shell-linux" }` on Linux or `uishell = { path = "../dovy/products/ui/shell-windows" }` on Windows; both are the package `uishell`, with the same API. Then `main` opens the form:
 
 ```kotlin
 // hotel/src/main.dovy
-import ui.*
-import uishell
+import dovy.ui.*
+import dovy.ui.shell
 
 fun main(): Result<Unit> {
     uishell.run("Hotel", width = 440, height = 330) {
@@ -170,13 +170,13 @@ fun main(): Result<Unit> {
 }
 ```
 
-`dovy run` opens the window. The same tests run against it through a driver that sends real input events to the window, as the shell's own tests do (`ui/shell-linux/src/shell_test.dovy`).
+`dovy run` opens the window. The same tests run against it through a driver that sends real input events to the window, as the shell's own tests do (`products/ui/shell-linux/src/shell_test.dovy`).
 
 ## Where next
 
-- The Dovy-UI guides, from components and state to focus, layout, styling and testing: [ui/docs](../ui/docs/README.md).
-- A complete application, a task board with a menu, a table, avatars and tooltips: [ui/examples/tasks](../ui/examples/tasks/README.md).
-- What is done and what is next: [ui/docs/status.md](../ui/docs/status.md).
+- The Dovy-UI guides, from components and state to focus, layout, styling and testing: [products/ui/docs](../products/ui/docs/README.md).
+- A complete application, a task board with a menu, a table, avatars and tooltips: [products/ui/examples/tasks](../products/ui/examples/tasks/README.md).
+- What is done and what is next: [products/ui/docs/status.md](../products/ui/docs/status.md).
 
 Previous: [Artificial intelligence](13-artificial-intelligence.md).
 

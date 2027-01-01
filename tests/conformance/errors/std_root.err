@@ -1,0 +1,15 @@
+error: `dovy.orders` is not a package that Dovy publishes
+ --> std_root.dovy:8:8
+  |
+8 | import dovy.orders
+  |        ^^^^^^^^^^^
+  |
+help: only the standard library and Dovy's own packages are under `dovy` (chapter 17.2); import another package by its name: `import orders`
+error: `dovy.cache` is Dovy-Cache, which this project does not depend on
+ --> std_root.dovy:9:8
+  |
+9 | import dovy.cache
+  |        ^^^^^^^^^^
+  |
+help: the caching library, `cache`, is `import dovy.caching`; Dovy-Cache is added with `dovy add dovycache`
+error: could not compile `std_root`: 2 errors

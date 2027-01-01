@@ -37,7 +37,7 @@ import org.gradle.process.ExecOperations;
  * building again, so the task always runs it.
  */
 public abstract class DovyBuildTask extends DefaultTask {
-    /** The Android API level of the libraries, the same as dovy's (crates/dovy_cli/src/targets.rs). */
+    /** The Android API level of the libraries, the same as dovy's (src/compiler-rs/dovy_cli/src/targets.rs). */
     static final int API = 26;
 
     @Input
@@ -192,7 +192,7 @@ public abstract class DovyBuildTask extends DefaultTask {
         throw new GradleException("dovy: the NDK at " + root + " has no clang under toolchains/llvm/prebuilt");
     }
 
-    /** The NDK the same way dovy looks for one (crates/dovy_cli/src/toolchain.rs). */
+    /** The NDK the same way dovy looks for one (src/compiler-rs/dovy_cli/src/toolchain.rs). */
     static File findNdk() {
         for (String var : List.of("DOVY_ANDROID_NDK", "ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "ANDROID_NDK")) {
             String v = System.getenv(var);

@@ -3,7 +3,7 @@
 
 // `Device.load`: kernels a vendor's own tools compiled, launched by name on
 // the buffers and in the order of the device's other launches.
-// crates/dovy_cli/tests/gpu.rs runs it with the files `DOVY_TEST_MODULES` names: on
+// src/compiler-rs/dovy_cli/tests/gpu.rs runs it with the files `DOVY_TEST_MODULES` names: on
 // Metal ones of `axpy.metal`, elsewhere those the compiler made of `axpy` here.
 
 import gpu.{Args, Backend, Device, GpuSlice, Thread}

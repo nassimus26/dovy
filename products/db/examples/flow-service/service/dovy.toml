@@ -1,0 +1,15 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-Flow as a service of its own, on as many machines as you want
+# (products/flow/flow/docs/service.md).
+[package]
+name = "flow_service"
+version = "1.0.0"
+edition = "2027"
+
+[dependencies]
+dovyflow = { path = "../../../../flow/flow" }
+dovyflow_studio = { path = "../../../../flow/flow-studio" }
+dovyflow_web = { path = "../../../../flow/flow-web" }
+shop_flows = { path = "../shop-flows" }

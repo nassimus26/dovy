@@ -3,10 +3,10 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 """Publish Dovy-UI and its desktop windows as packages of the registry.
 
-In this repository the packages of `ui/` depend on each other by `path`,
+In this repository the packages of `products/ui/` depend on each other by `path`,
 which a published package cannot do. This script makes one release commit,
 beside `main` and never merged, in which those dependencies are versions,
-tags every package on it (`ui/shell-macos/v0.2.0`), and writes the entries
+tags every package on it (`products/ui/shell-macos/v0.2.0`), and writes the entries
 into a clone of the index.
 
     python3 tools/release/ui_packages.py --clone DIR --index DIR --version 0.2.0 [--from v0.5.2] [--push]
@@ -21,8 +21,8 @@ import subprocess
 from pathlib import Path
 
 # In the order they are published: a package after those it depends on.
-PACKAGES = [("ui/core", "ui"), ("ui/metal", "uimetal"), ("ui/d3d12", "uid3d12"), ("ui/vulkan", "uivulkan"),
-            ("ui/shell-macos", "uishellmac"), ("ui/shell-windows", "uishellwindows"), ("ui/shell-linux", "uishelllinux")]
+PACKAGES = [("products/ui/core", "ui"), ("products/ui/metal", "uimetal"), ("products/ui/d3d12", "uid3d12"), ("products/ui/vulkan", "uivulkan"),
+            ("products/ui/shell-macos", "uishellmac"), ("products/ui/shell-windows", "uishellwindows"), ("products/ui/shell-linux", "uishelllinux")]
 ABOUT = {
     "uimetal": "Dovy-UI's Metal renderer, for macOS",
     "uid3d12": "Dovy-UI's Direct3D 12 renderer, for Windows",
