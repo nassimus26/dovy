@@ -385,3 +385,50 @@ test "a screen reader walks the window through UI Automation and presses the but
     assert(until(app) { shown.n == 1 })
     app.close()
 }
+
+// Posts to `app`'s window the messages Windows sends it for a press and a
+// release at `x`, `y` (in dp): the window's own handling of them,
+// where the desktop takes no input from `SendInput`.
+@When(os = "windows")
+fun postClick(app: AppWindow, x: f32, y: f32) {
+    let at = i64(Int(y * app.scale)) << 16 | i64(Int(x * app.scale))
+    unsafe {
+        PostMessageW(app.hwnd, WM_MOUSEMOVE, null, at)
+        PostMessageW(app.hwnd, WM_LBUTTONDOWN, handleOf(1), at)
+        PostMessageW(app.hwnd, WM_LBUTTONUP, null, at)
+    }
+}
+
+@Serial
+@When(os = "windows")
+test "mouse and key messages posted to the window click, focus, type and open the context menu, at 100% and 200%" {
+    for scale in [f32(1), f32(2)] {
+        let shown = Clicks()
+        let app = openWindow("posted", 400, 300, scale = scale) { Counter(shown) }?
+        until(app) { app.presented > 0 }
+        let screen = Screen(app.window)
+        let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
+        postClick(app, b.x + b.w / 2, b.y + b.h / 2)
+        assert(until(app) { shown.n == 1 })
+        let f = screen.find(byLabel("Name")).first()?.bounds ?? fail("no field")
+        postClick(app, f.x + 10, f.y + 10)
+        assert(until(app) { screen.find(byLabel("Name")).first()?.focused == true })
+        for u in utf16("Ada é") {
+            unsafe { PostMessageW(app.hwnd, WM_CHAR, handleOf(Int(u)), 1) }
+        }
+        assert(until(app) { screen.find(byLabel("Name")).first()?.text == "Ada é" })
+        app.close()
+    }
+    let log = Clicks()
+    let desk = openWindow("posted desk", 400, 300, scale = 1) { Desk(log, Got()) }?
+    until(desk) { desk.presented > 0 }
+    let screen = Screen(desk.window)
+    let r = screen.find(byText("report.txt")).first()?.bounds ?? fail("no button")
+    let at = i64(Int(r.y + r.h / 2)) << 16 | i64(Int(r.x + r.w / 2))
+    unsafe { PostMessageW(desk.hwnd, WM_RBUTTONUP, null, at) }
+    assert(until(desk) { screen.find(byRole(Role.MenuItem)).all().count == 2 })
+    let item = screen.find(byLabel("Delete")).first()?.bounds ?? fail("no item")
+    postClick(desk, item.x + item.w / 2, item.y + item.h / 2)
+    assert(until(desk) { log.n == 10 })
+    desk.close()
+}
