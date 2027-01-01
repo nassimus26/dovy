@@ -364,7 +364,7 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
         }
         let st = stage ?? self.startStandIn()
         let drawnBefore = st.frames
-        st.hold(f, heldAt, __monotonicNanos(), scale, pacer.interval.nanos)
+        st.hold(f, heldAt, __monotonicNanos(), scale, pacer.interval.nanos, takenThread())
         let r = body()
         let far = st.rejoin()
         if st.frames > drawnBefore {
@@ -395,7 +395,7 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
             // events are read finds none (`windowOf`), and changes nothing of
             // a window whose program is in the middle of something.
             clearingContext {
-                scope.spawn { readWhileBusy(st, thread, seen) }
+                scope.spawn { readOn(st, thread, seen) }
             }
             st.awaitReader()
         }

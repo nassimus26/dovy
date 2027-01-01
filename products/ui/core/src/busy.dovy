@@ -16,13 +16,18 @@ pub class BusyFrames {
     // Lent at this moment, and the frames drawn when it was.
     var out: Bool = false
     var before: Int = 0
+    // Whether the fiber that reads scrolls was started, and one is expected.
+    var reading: Bool = false
+    var scrolled: Bool = false
     /// Whether the last call lent for drew frames: the window's clock has
     /// that time to make up (`advance`).
     pub var carriedOn: Bool = false
 
-    /// The frame of `ops` is on the screen: kept when something in it moves.
-    pub fun keep(ui: Window, ops: List<Op>) {
-        held = ui.hold(ops)
+    /// The frame of `ops` is on the screen: kept when something in it moves,
+    /// or with `scrolls`, for a shell that reads them meanwhile, when
+    /// something in it can be scrolled.
+    pub fun keep(ui: Window, ops: List<Op>, scrolls: Bool = false) {
+        held = ui.hold(ops, scrolls)
         heldAt = __monotonicNanos()
     }
 
@@ -35,8 +40,10 @@ pub class BusyFrames {
     pub get keeps: Bool = held != null
 
     /// The program's code is about to run. `start` runs the platform's
-    /// drawing fiber for the stage, in the scope, the first time.
-    pub fun lend(scale: f32, every: Duration, start: (TaskScope, Stage) -> Unit) {
+    /// drawing fiber for the stage, in the scope, the first time; `read`,
+    /// the one that reads the window's scrolls on the thread it is given
+    /// (`readWhileBusy`), the first time the window has one to itself.
+    pub fun lend(scale: f32, every: Duration, start: (TaskScope, Stage) -> Unit, read: ((TaskScope, Stage, Int) -> Unit)? = null) {
         let f = held ?? return
         if out {
             return
@@ -53,7 +60,17 @@ pub class BusyFrames {
         let now = st ?? return
         before = now.frames
         out = true
-        now.hold(f, heldAt, __monotonicNanos(), scale, every.nanos)
+        let thread = if read == null then 0 else takenThread()
+        let tasks = scope
+        if read != null and thread != 0 and not reading and tasks != null {
+            reading = true
+            clearingContext { read(tasks, now, thread) }
+            now.awaitReader()
+        }
+        if scrolled {
+            now.expect()
+        }
+        now.hold(f, heldAt, __monotonicNanos(), scale, every.nanos, thread)
     }
 
     /// The window draws again: waits for the frame being drawn, if one is.
@@ -68,6 +85,10 @@ pub class BusyFrames {
         let far = st.rejoin()
         if far != 0 {
             ui.rejoined(far)
+        }
+        // The scrolls that came meanwhile, each as if it came now.
+        for s in st.events() {
+            ui.send(InputEvent.Wheel(s.x, s.y, s.dy))
         }
         if st.frames == before {
             return false
@@ -88,6 +109,16 @@ pub class BusyFrames {
         carriedOn = false
     }
 
+    /// The person scrolls the window: what draws while the program is busy
+    /// gets ready.
+    pub fun expect() {
+        scrolled = true
+    }
+
+    /// How far the last frame that moved content while the program was busy
+    /// had moved it, in dp, when the window drew again.
+    pub get far: f32 = stage?.lastFar ?? 0
+
     /// Frames shown while the program's own code was busy.
     pub get frames: Int = stage?.frames ?? 0
 
@@ -99,6 +130,7 @@ pub class BusyFrames {
         scope?.close()
         stage = null
         scope = null
+        reading = false
     }
 }
 

@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Scrolls read on X11 while the program is busy (30.3), on the window's own
+// thread, since Xlib's connection is one thread's at a time: a second fiber
+// there takes the wheel's events out of its queue when a handler yields
+// after its time slice.
+
+import ui.{Stage, readWhileBusy}
+
+// Keys and buttons pressed and released.
+const PRESSES: Int = 0b1111
+
+internal fun readOn(st: Stage, thread: Int, display: Int, xid: u64) {
+    // The connection, from its address.
+    let d = unsafe {
+        let slot = calloc(1, 8) ?? fail("out of memory")
+        slot.cast<Int>().write(display)
+        let p = slot.cast<Ptr<Unit>?>().read()
+        free(slot)
+        p
+    }
+    let ev = unsafe { calloc(1, 192) } ?? fail("out of memory")
+    readWhileBusy(st, thread) {
+        for _ in 0..<256 {
+            if Int(unsafe { XCheckWindowEvent(d, xid, PRESSES, ev) }) == 0 {
+                break
+            }
+            let kind = intAt(ev, 0)
+            let button = if kind == BUTTON_PRESS or kind == BUTTON_RELEASE then u32At(ev, 84) else 0
+            if button != 4 and button != 5 {
+                // Someone else's: it is handled first, and what follows.
+                unsafe { XPutBackEvent(d, ev) }
+                break
+            }
+            if kind == BUTTON_PRESS {
+                let scale = st.density
+                st.push(f32(intAt(ev, 64)) / scale, f32(intAt(ev, 68)) / scale, if button == 4 then -48 else 48)
+            }
+        }
+    }
+    unsafe { free(ev) }
+}

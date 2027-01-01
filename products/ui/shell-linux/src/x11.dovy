@@ -227,6 +227,12 @@ internal unsafe fun XConvertSelection(
 ): c.Int
 
 @Foreign
+internal unsafe fun XCheckWindowEvent(d: Ptr<Unit>?, w: u64, mask: c.Long, event: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun XPutBackEvent(d: Ptr<Unit>?, event: Ptr<u8>?): c.Int
+
+@Foreign
 internal unsafe fun XCheckTypedWindowEvent(d: Ptr<Unit>?, w: u64, kind: c.Int, event: Ptr<u8>?): c.Int
 
 @Foreign

@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Scrolls read while the program is busy (30.3). Windows gives a window's
+// messages only to the thread that made it, where the program's handlers
+// run: a second fiber on that thread takes the wheel's out of the queue
+// when a handler yields after its time slice.
+
+@When(os = "windows")
+import ui.{Stage, readWhileBusy}
+
+// Where a wheel's message is, in the window's dp, and how far it moves the
+// content down.
+@When(os = "windows")
+internal fun wheelOf(hwnd: Ptr<Unit>?, wp: u64, lp: i64, scale: f32): (f32, f32, f32) {
+    // Screen coordinates, in the window's from here; 120 a notch.
+    let pt = unsafe { calloc(1, 8) } ?? fail("out of memory")
+    putI32(pt, 0, i32(lowWord(lp)))
+    putI32(pt, 4, i32(highWord(lp)))
+    unsafe { ScreenToClient(hwnd, pt) }
+    let x = f32(i32At(pt, 0)) / scale
+    let y = f32(i32At(pt, 4)) / scale
+    unsafe { free(pt) }
+    let delta = signed16(Int((wp >> 16) & 0xFFFF))
+    return (x, y, f32(-delta) * 48 / 120)
+}
+
+// The first message of kinds `first` to `last` waiting for the window, its
+// time; null when there is none. It stays in the queue unless `take`.
+@When(os = "windows")
+fun nextOf(m: Ptr<u8>, hwnd: Ptr<Unit>?, first: u32, last: u32, take: Bool): Int? {
+    if Int(unsafe { PeekMessageW(m, hwnd, first, last, if take then PM_REMOVE else 0) }) == 0 {
+        return null
+    }
+    return i32At(m, 32)
+}
+
+@When(os = "windows")
+internal fun readOn(st: Stage, thread: Int, window: Int) {
+    let hwnd = handleOf(window)
+    let m = unsafe { calloc(1, 48) } ?? fail("out of memory")
+    readWhileBusy(st, thread) {
+        for _ in 0..<256 {
+            let at = nextOf(m, hwnd, WM_MOUSEWHEEL, WM_MOUSEWHEEL, false)
+            if at == null {
+                break
+            }
+            // A click or a key that came first is handled first. Times are
+            // milliseconds that wrap.
+            let before = { first: u32, last: u32 ->
+                let other = nextOf(m, hwnd, first, last, false)
+                other != null and other - at < 0
+            }
+            if before(WM_LBUTTONDOWN, WM_MOUSEWHEEL - 1) or before(WM_KEYDOWN, WM_KEYDOWN + 8) {
+                break
+            }
+            if nextOf(m, hwnd, WM_MOUSEWHEEL, WM_MOUSEWHEEL, true) == null {
+                break
+            }
+            let wp = unsafe { m.offset(16).cast<u64>().read() }
+            let lp = unsafe { m.offset(24).cast<i64>().read() }
+            let (x, y, dy) = wheelOf(hwnd, wp, lp, st.density)
+            st.push(x, y, dy)
+        }
+    }
+    unsafe { free(m) }
+}

@@ -396,6 +396,8 @@ pub shared class Stage {
     // and the events it took, which the window gets when it is free.
     var reads: Bool = false
     var said: Bool = false
+    var on: Int = 0
+    var wanted: Bool = false
     var asked: Bool = false
     var askedAt: Int = 0
     var taken: List<HeldScroll> = []
@@ -403,8 +405,10 @@ pub shared class Stage {
     /// The program's code is about to run, at `now` (nanoseconds of a clock
     /// that only goes forward), and may be long; `f` was shown at `shown`,
     /// at `at` pixels per dp, on a screen with a frame every `every`
-    /// nanoseconds.
-    pub fun hold(f: HeldFrame, shown: Int, now: Int, at: f32, every: Int = 16666667) {
+    /// nanoseconds. `thread` is the one its fiber took (`takenThread`).
+    pub fun hold(f: HeldFrame, shown: Int, now: Int, at: f32, every: Int = 16666667, thread: Int = 0) {
+        on = thread
+        wanted = wanted or f.goesOn
         step = every
         frame = f
         shownAt = shown
@@ -488,6 +492,19 @@ pub shared class Stage {
     /// Whether that fiber is to read and has not yet.
     pub get asks: Bool = asked
 
+    /// Whether the window's fiber is on `thread` now, where its events may
+    /// be read.
+    pub fun isOn(thread: Int): Bool = on == thread
+
+    /// Whether the drawing fiber has had, or will soon have, something to
+    /// draw: a renderer that takes long to open waits for that.
+    pub get draws: Bool = wanted
+
+    /// The person scrolls: there may be something to draw soon.
+    pub fun expect() {
+        wanted = true
+    }
+
     /// What came is read.
     pub fun answered() {
         asked = false
@@ -509,6 +526,7 @@ pub shared class Stage {
                 return
             }
             roll = at
+            wanted = true
             base = if f.glide?.first == f.rolls[at].first then moved else 0
         }
         let r = f.rolls[roll]

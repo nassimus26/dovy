@@ -46,3 +46,26 @@ pub fun joinThread(thread: Int): Bool {
     }
     return true
 }
+
+/// For a shell: the fiber that reads the scrolls of a window while the
+/// program is busy, beside the window's own on `thread`. `read` gives
+/// `stage` what has come (`Stage.push`), and changes nothing of the window,
+/// whose program is in the middle of something. Runs in a task of its own
+/// until the window closes.
+pub fun readWhileBusy(stage: Stage, thread: Int, read: () -> Unit) {
+    if not joinThread(thread) {
+        stage.reader(false)
+        return
+    }
+    stage.reader(true)
+    while stage.awaitAsk() {
+        if stage.isOn(thread) {
+            let done = catchFailure { read() }
+            if done is Err {
+                stage.reader(false)
+                return
+            }
+        }
+        stage.answered()
+    }
+}

@@ -6,7 +6,7 @@
 // runs for 250 ms, and never steps back once the window draws again. The
 // screen's own pixels are read, from inside the busy code.
 
-import ui.{View, Column, Box, Button, Text, State, state, animate, Motion, Easing, Modifier, Dp, Color, Screen, byText}
+import ui.{View, Column, Box, Button, Text, State, state, animate, Motion, Easing, Modifier, Dp, Color, Screen, byText, byRole, Role, LazyColumn}
 import time.{Instant}
 
 // The program's long work: `ms` of it, once, looking at the screen as it
@@ -188,5 +188,112 @@ test "on Wayland, motion goes on while the program is busy building, and never s
     }
     work.look = { blue(compositorShot("busy wayland") ?? [], Int(app.window.width)) }
     goesOn(app, work) { work.ask() }
+    app.close()
+}
+
+// The program's long work in a handler, while the person turns the wheel:
+// one step every 50 ms.
+class Scrolled {
+    var turn: () -> Unit = {}
+    var ms: Int = 0
+    var turns: Int = 0
+
+    fun run() {
+        let began = Instant.now()
+        var n = 0
+        while Instant.now() - began < Duration(ms * 1000000) {
+            if (Instant.now() - began).nanos / 50000000 > n {
+                n += 1
+                turn()
+                turns += 1
+            }
+        }
+    }
+}
+
+@View
+fun Posts(work: Scrolled) {
+    Column(modifier = Modifier.fill()) {
+        Button("Work") { work.run() }
+        LazyColumn((0..<5000).toList(), key = { it }, modifier = Modifier.fill()) { i -> Text("post $i") }
+    }
+}
+
+// How far the list of `app` is scrolled, in dp.
+fun farOf(app: AppWindow): f32 {
+    let s = Screen(app.window)
+    let list = s.find(byRole(Role.List)).first()?.bounds ?? fail("no list")
+    var rows: List<(Int, f32)> = []
+    for n in 0..<5000 {
+        let row = s.find(byText("post $n")).first()
+        if row != null {
+            rows.add((n, row.bounds.y))
+            if rows.count == 2 {
+                break
+            }
+        }
+    }
+    let (n, y) = rows[0]
+    let (m, z) = rows[1]
+    return list.y + f32(n) * (z - y) / f32(m - n) - y
+}
+
+// Turns the wheel while a handler runs for `ms`: the list goes on with it,
+// and the window finds it where it was shown.
+fun scrollsOn(app: AppWindow, work: Scrolled, press: () -> Unit) {
+    // The wheel turned once opens the second renderer, which takes a
+    // software device long.
+    work.turn()
+    app.runFor(1500ms)
+    for ms in [1500, 1000] {
+        let start = farOf(app)
+        let before = app.carriedFrames
+        work.ms = ms
+        work.turns = 0
+        press()
+        app.runFor(Duration(ms * 1000000) + 500ms)
+        let far = farOf(app) - start
+        let carried = app.carriedFrames - before
+        print("held $ms ms: ${work.turns} turns of the wheel, $carried frames meanwhile, the list moved by ${app.carriedFar} dp in them and by $far in all")
+        assert(work.turns > 4 and (far - f32(work.turns) * 48).abs() < 1)
+        // The first time the renderer may still be opening.
+        if ms == 1000 {
+            assert(carried >= 3)
+            // A turn or two may come after the last of them.
+            assert(far - app.carriedFar >= -1 and far - app.carriedFar <= 48 * 4)
+        }
+    }
+}
+
+@Serial
+test "on X11, a list follows the wheel while a handler is busy" {
+    let work = Scrolled()
+    let app = openWindow("busy wheel", 300, 300, backend = Backend.X11) { Posts(work) }.ok()
+    if app == null {
+        print("no display: test skipped")
+        return Ok(())
+    }
+    onCpu(app)
+    let g = openGpuFrames(true)
+    if g == null {
+        print("no GPU renderer: test skipped")
+        app.close()
+        return Ok(())
+    }
+    app.gpu = g
+    app.present(true)
+    let d = driver() ?? fail("no driver")
+    work.turn = { d.wheelDown() }
+    d.moveTo(150, 200)
+    app.runFor(100ms)
+    scrollsOn(app, work) {
+        // By the keyboard, the pointer stays over the list.
+        d.key(0xff09)
+        app.runFor(50ms)
+        if Screen(app.window).find(byText("Work")).first()?.focused == true {
+            d.key(0x20)
+        }
+    }
+    d.close()
     app.close()
 }

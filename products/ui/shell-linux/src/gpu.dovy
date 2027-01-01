@@ -121,7 +121,7 @@ internal class GpuFrames(internal gpu: Gpu, internal renderer: Renderer) {
             frames += 1
         }
         if to != null {
-            busy.keep(window, ops)
+            busy.keep(window, ops, scrolls = true)
         } else {
             busy.drop()
         }
@@ -129,13 +129,20 @@ internal class GpuFrames(internal gpu: Gpu, internal renderer: Renderer) {
     }
 
     // The program's code is about to run, and may be long.
-    internal fun lend(scale: f32, every: Duration) {
+    internal fun lend(scale: f32, every: Duration, display: Int, xid: u64) {
         if not busy.keeps {
             return
         }
         screen.shows(chain)
         let on = screen
-        busy.lend(scale, every) { tasks, stage -> tasks.spawn { drawWhileBusy(stage, on) } }
+        // Wayland's input is handled inside a call of its library, which
+        // nothing interrupts.
+        busy.lend(
+            scale,
+            every,
+            { tasks, stage -> tasks.spawn { drawWhileBusy(stage, on) } },
+            if display == 0 then null else { tasks, stage, thread -> tasks.spawn { readOn(stage, thread, display, xid) } },
+        )
     }
 
     // The window draws again; true when its last frame is not the one on
@@ -269,7 +276,7 @@ internal class GpuFrames {
     internal var frames: Int = 0
     internal var presentedDirect: Int = 0
     internal let busy: BusyFrames = BusyFrames()
-    internal fun lend(scale: f32, every: Duration) {}
+    internal fun lend(scale: f32, every: Duration, display: Int, xid: u64) {}
     internal fun takeBack(window: Window): Bool = false
     internal get submissions: Int = 0
     internal get waits: Int = 0
@@ -294,7 +301,7 @@ extend AppWindow {
     // goes on from there.
     internal fun lent<T>(body: () -> T): T {
         self.takeBack()
-        gpu?.lend(scale, pacer.interval)
+        gpu?.lend(scale, pacer.interval, if wl == null then display?.address ?? 0 else 0, xid)
         let r = body()
         self.takeBack()
         return r
@@ -310,6 +317,10 @@ extend AppWindow {
 
     /// Frames shown while the program's own code was busy.
     pub get carriedFrames: Int = gpu?.busy?.frames ?? 0
+
+    /// How far the last of them that moved content had moved it, in dp,
+    /// when the window drew again.
+    pub get carriedFar: f32 = gpu?.busy?.far ?? 0
 
     /// Which renderer draws this window's frames: `vulkan` or `cpu`.
     /// (`vulkan` from the start when it opens after the first frame.)

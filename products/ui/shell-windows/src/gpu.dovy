@@ -93,7 +93,7 @@ internal class GpuFrames(internal gpu: Gpu, internal renderer: Renderer) {
             frames += 1
         }
         if to != null {
-            busy.keep(window, ops)
+            busy.keep(window, ops, scrolls = true)
         } else {
             busy.drop()
         }
@@ -101,13 +101,18 @@ internal class GpuFrames(internal gpu: Gpu, internal renderer: Renderer) {
     }
 
     // The program's code is about to run, and may be long.
-    internal fun lend(scale: f32, every: Duration) {
+    internal fun lend(scale: f32, every: Duration, window: Int) {
         if not busy.keeps {
             return
         }
         screen.shows(chain)
         let on = screen
-        busy.lend(scale, every) { tasks, stage -> tasks.spawn { drawWhileBusy(stage, on) } }
+        busy.lend(
+            scale,
+            every,
+            { tasks, stage -> tasks.spawn { drawWhileBusy(stage, on) } },
+            { tasks, stage, thread -> tasks.spawn { readOn(stage, thread, window) } },
+        )
     }
 
     // The window draws again; true when its last frame is not the one on
@@ -243,7 +248,7 @@ extend AppWindow {
     // goes on from there.
     internal fun lent<T>(body: () -> T): T {
         self.takeBack()
-        gpu?.lend(scale, pacer.interval)
+        gpu?.lend(scale, pacer.interval, hwnd?.address ?? 0)
         let r = body()
         self.takeBack()
         return r
@@ -259,6 +264,10 @@ extend AppWindow {
 
     /// Frames shown while the program's own code was busy.
     pub get carriedFrames: Int = gpu?.busy?.frames ?? 0
+
+    /// How far the last of them that moved content had moved it, in dp,
+    /// when the window drew again.
+    pub get carriedFar: f32 = gpu?.busy?.far ?? 0
 
     /// Which renderer draws this window's frames: `d3d12` or `cpu`.
     pub get renderer: String = if gpu != null { "d3d12" } else { "cpu" }

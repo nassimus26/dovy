@@ -10,33 +10,25 @@
 // stops at a click or a key: what comes after one waits with it. A handler
 // inside a long call of C's does not yield; its scrolls wait for its end.
 
-import ui.{Stage, joinThread}
+import ui.{Stage, readWhileBusy}
 import uimetal.{Id, Objc, loadObjc, addressOf}
 
 const SCROLLS: Int = 1 << 22
 // Mouse buttons pressed and released, and keys.
 const OTHERS: Int = 0b110000000000000110000011110
 
-// Reads for the window whose view is at address `seen`, on its `thread`,
-// until the window closes.
-internal fun readWhileBusy(st: Stage, thread: Int, seen: Int) {
+// The fiber that reads for the window whose view is at address `seen`, on its
+// `thread`.
+internal fun readOn(st: Stage, thread: Int, seen: Int) {
     let rt = loadObjc().ok()
-    if rt == null or not joinThread(thread) {
+    if rt == null {
         st.reader(false)
         return
     }
     let k = Native(rt, unsafe { dlopen("/usr/lib/libobjc.A.dylib".toC(), 1) })
     let view = idFrom(seen)
-    st.reader(true)
-    while st.awaitAsk() {
-        let done = catchFailure {
-            rt.pool { readScrolls(rt, k, view, st) }
-        }
-        if done is Err {
-            st.reader(false)
-            return
-        }
-        st.answered()
+    readWhileBusy(st, thread) {
+        rt.pool { readScrolls(rt, k, view, st) }
     }
 }
 

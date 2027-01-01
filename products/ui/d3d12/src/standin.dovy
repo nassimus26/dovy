@@ -102,10 +102,11 @@ pub fun drawWhileBusy(stage: Stage, screen: BusyScreen) {
     let own = takeThread()
     var hand: StandIn? = null
     let tries = BusyTries()
-    while true {
+    while stage.awaitMotion() {
         // Opened without a turn, since it touches no swapchain: the shaders
-        // take a while to compile, and the window would wait for them.
-        if hand == null and not tries.over {
+        // take a while to compile, and the window would wait for them. A
+        // window where nothing moved and nobody scrolled needs none.
+        if hand == null and not tries.over and stage.draws {
             let _ = catchFailure {
                 let h = screen.now()
                 if h != null {
@@ -115,9 +116,6 @@ pub fun drawWhileBusy(stage: Stage, screen: BusyScreen) {
             if hand == null and screen.now() != null {
                 tries.drew("no second renderer")
             }
-        }
-        if not stage.awaitMotion() {
-            break
         }
         let step = clamp(stage.interval, 1, 1000000000)
         if tries.over {

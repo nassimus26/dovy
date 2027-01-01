@@ -366,6 +366,7 @@ pub class AppWindow(internal var ui: Window) {
                     // A secondary click asks for the context menu there (30.9).
                     ui.send(InputEvent.ContextMenu(x, y))
                 } else if button == 4 or button == 5 {
+                    gpu?.busy?.expect()
                     ui.send(InputEvent.Wheel(x, y, if button == 4 then -48 else 48))
                 }
             }
