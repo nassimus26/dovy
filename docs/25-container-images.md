@@ -8,8 +8,8 @@ The images are OCI images: Docker, Podman, containerd, Kubernetes and every othe
 
 | Image | What it is | Ports | Tags |
 |---|---|---|---|
-| `dovy` | The `dovy` command on Debian, with the C toolchain it links with and clang for release builds; `dovy` is the entry point and `/work` the working directory | | `latest`, each version (`0.5.6`) |
-| `dovy:alpine` | The same on Alpine, with a static `dovy` built on musl; the programs it builds are static | | `alpine`, `0.5.6-alpine` |
+| `dovy` | The `dovy` command on Debian, with the C toolchain it links with and clang for release builds; `dovy` is the entry point and `/work` the working directory | | `latest`, each version (`0.5.7`) |
+| `dovy:alpine` | The same on Alpine, with a static `dovy` built on musl; the programs it builds are static | | `alpine`, `0.5.7-alpine` |
 | `dovy-db` | [Dovy-DB](../products/db/docs/README.md), for PostgreSQL clients, alone or as a cluster | 5432, cluster 7700 | `latest`, each version |
 | `dovy-cache` | [Dovy-Cache](../products/cache/docs/README.md), for Redis clients | 6379, metrics 9121 | `latest`, each version |
 | `dovy-broker` | [Dovy-Broker](../products/broker/docs/README.md), for Kafka clients | 9092, metrics 9308 | `latest`, each version |
@@ -22,11 +22,11 @@ Each image has the same name on every registry, and the registries hold the same
 
 | Registry | Name | Example |
 |---|---|---|
-| GitHub Container Registry | `ghcr.io/nassimus26/<image>` | `ghcr.io/nassimus26/dovy-db:0.5.6` |
-| Quay.io | `quay.io/dovynassim/<image>` | `quay.io/dovynassim/dovy-db:0.5.6` |
-| Docker Hub | `docker.io/nassimus2600/<image>` | `docker.io/nassimus2600/dovy-db:0.5.6` |
+| GitHub Container Registry | `ghcr.io/nassimus26/<image>` | `ghcr.io/nassimus26/dovy-db:0.5.7` |
+| Quay.io | `quay.io/dovynassim/<image>` | `quay.io/dovynassim/dovy-db:0.5.7` |
+| Docker Hub | `docker.io/nassimus2600/<image>` | `docker.io/nassimus2600/dovy-db:0.5.7` |
 
-Pin a version (`:0.5.6`) in production; `latest` follows each release.
+Pin a version (`:0.5.7`) in production; `latest` follows each release.
 
 ## The toolchain
 
@@ -37,7 +37,7 @@ docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy new hello
 cd hello && docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run
 ```
 
-Use it in CI, or as the base of your own build image (`FROM ghcr.io/nassimus26/dovy:0.5.6`).
+Use it in CI, or as the base of your own build image (`FROM ghcr.io/nassimus26/dovy:0.5.7`).
 
 ## Your program on an empty image
 
