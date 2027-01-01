@@ -1,0 +1,73 @@
+// Texts of every length from 0 to 80 bytes, with zero bytes and letters of
+// several bytes, compared, joined and hashed: what the runtime does with a
+// text held in one word, and eight bytes at a time, says the same as a look
+// at each byte (chapter 2.3).
+
+fun byBytes(a: String, b: String): Int {
+    for i in 0..<min(a.byteCount, b.byteCount) {
+        if a.byteAt(i) != b.byteAt(i) {
+            return if a.byteAt(i) < b.byteAt(i) then -1 else 1
+        }
+    }
+    return a.byteCount.compare(b.byteCount)
+}
+
+class Named(pub let name: String, pub let at: Int)
+
+fun main() {
+    let pieces = ["a", "b", "\u{0}", "é", "z"]
+    var texts: List<String> = [""]
+    var dice = 7
+    for length in 1..40 {
+        for _ in 0..<4 {
+            // Mostly the same start, so that some differ only late.
+            var text = "".padEnd(if length > 6 { length - 3 } else { 0 }, 'k')
+            while text.byteCount < length {
+                dice = dice * 48271 % 2147483647
+                text += pieces[dice % 5]
+            }
+            texts.add(text)
+        }
+    }
+    texts.add("k".repeat(64))
+    texts.add("k".repeat(64) + "a")
+    texts.add("k".repeat(71))
+    texts.add("k".repeat(71) + "b")
+    texts.add("k".repeat(80))
+
+    var wrong = 0
+    for a in texts {
+        for b in texts {
+            let order = byBytes(a, b)
+            if a.compare(b) != order or (a < b) != (order < 0) or (a == b) != (order == 0) {
+                wrong += 1
+            }
+            // The same text made another way is equal and has one hash.
+            let joined = a + b
+            let parted = "$a|$b".replace("|", "")
+            if joined != parted or joined.hash() != parted.hash() {
+                wrong += 1
+            }
+        }
+    }
+    print("$wrong of ${texts.count * texts.count} pairs wrong")
+
+    // Sorted with references held: in order, equal ones in theirs, and each
+    // element there once.
+    var named: List<Named> = []
+    for t in texts {
+        named.add(Named(t, named.count))
+        named.add(Named(t, named.count))
+    }
+    let sorted = named.sortedWith { a, b -> a.name.compare(b.name) }
+    var sum = 0
+    for i in 0..<sorted.count {
+        sum += sorted[i].at
+        if i > 0 {
+            let order = byBytes(sorted[i - 1].name, sorted[i].name)
+            assert order < 0 or (order == 0 and sorted[i - 1].at < sorted[i].at)
+        }
+    }
+    print("${sorted.count} sorted, ${sum == named.count * (named.count - 1) / 2}")
+    print(["b", "", "abcdefgh", "abcdefg", "abcdefghi", "a"].sortedWith({ a, b -> a.compare(b) }))
+}
