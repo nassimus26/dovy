@@ -94,7 +94,7 @@ struct Resolver<'a> {
     root_dir: PathBuf,
     root: Manifest,
     lock: Vec<Locked>,
-    /// Version tags by URL: version, tag name, commit.
+    /// Version tags by package: version, tag name, commit.
     tags: HashMap<String, Vec<(Version, String, String)>>,
     /// Every ref by URL.
     refs: HashMap<String, Vec<git::RemoteRef>>,
@@ -215,13 +215,21 @@ impl Resolver<'_> {
         Ok(())
     }
 
-    /// The version tags of a repository, newest first.
+    /// The version tags of a package, newest first. A repository can hold
+    /// several packages, each with versions of its own.
     fn tags_of(&mut self, g: &Git) -> Result<Vec<(Version, String, String)>, String> {
-        if let Some(t) = self.tags.get(&g.url) {
+        if let Some(t) = self.tags.get(&g.id) {
             return Ok(t.clone());
         }
-        self.network(&format!("listing the versions of {}", g.url))?;
-        let refs = git::list_refs(&g.url, &self.opts.cache)?;
+        let refs = match self.refs.get(&g.url) {
+            Some(r) => r.clone(),
+            None => {
+                self.network(&format!("listing the versions of {}", g.url))?;
+                let r = git::list_refs(&g.url, &self.opts.cache)?;
+                self.refs.insert(g.url.clone(), r.clone());
+                r
+            }
+        };
         let mut tags: Vec<(Version, String, String)> = refs
             .iter()
             .filter_map(|r| {
@@ -249,8 +257,7 @@ impl Resolver<'_> {
             tags = kept;
             self.published.insert(g.id.clone(), (index, name, entries));
         }
-        self.tags.insert(g.url.clone(), tags.clone());
-        self.refs.insert(g.url.clone(), refs);
+        self.tags.insert(g.id.clone(), tags.clone());
         Ok(tags)
     }
 
