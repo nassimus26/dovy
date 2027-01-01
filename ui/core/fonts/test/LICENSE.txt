@@ -1,11 +1,14 @@
 NotoSansKannada-words.ttf, NotoSansMalayalam-words.ttf,
-NotoSansOriya-words.ttf, NotoSansMyanmar-words.ttf and NotoSansKhmer-words.ttf
-are subsets of Noto Sans Kannada and Noto Sans Malayalam (Copyright 2018
-Google Inc.), Noto Sans Oriya and Noto Sans Myanmar (Copyright 2015 Google
-Inc.), Noto Sans Khmer (Copyright 2016 Google Inc.), and MuktaMahee-words.ttf
-of Mukta Mahee (Copyright (c) 2017, Ek Type), with the letters of a few words
-each, cut with hb-subset for the same tests. They are under the SIL Open Font
-License 1.1, whose text is in ../OFL.txt.
+NotoSansOriya-words.ttf, NotoSansMyanmar-words.ttf,
+NotoSansKhmer-words.ttf, NotoSansSinhala-words.ttf and
+NotoSerifTibetan-words.ttf are subsets of Noto Sans Kannada and Noto Sans
+Malayalam (Copyright 2018 Google Inc.), Noto Sans Oriya and Noto Sans
+Myanmar (Copyright 2015 Google Inc.), Noto Sans Khmer and Noto Sans Sinhala
+(Copyright 2016 Google Inc.), Noto Serif Tibetan (Copyright 2018 Google
+LLC), and MuktaMahee-words.ttf of Mukta Mahee (Copyright (c) 2017, Ek
+Type), with the letters of a few words each, cut with hb-subset for the
+same tests. They are under the SIL Open Font License 1.1, whose text is in
+../OFL.txt.
 
 SplitLetter-words.ttf is one letter and one mark of Padauk 5.001 (Copyright
 (c) 2002-2022 SIL International, with Reserved Font Names "Padauk", "Namkio"

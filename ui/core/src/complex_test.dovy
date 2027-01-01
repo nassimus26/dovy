@@ -72,7 +72,9 @@ test "words of four scripts have HarfBuzz's glyphs, places and widths" {
 
 // The same in fonts of their own. In the last Khmer word the third letter
 // below is a ra, which goes first; in the Myanmar one the font splits the
-// letter, and has the mark's place on its second part.
+// letter, and has the mark's place on its second part. In Tibetan a letter below
+// is placed past a ZWNJ and not past a ZWJ, and a mark is as high as the one it
+// is on was when it was placed (HarfBuzz 15; 8.3 raises it further).
 lazy let MORE_WORDS: List<(String, String, String)> = [
     ("NotoSansMalayalam", "മലയാളം", "8+723|12+859|9+1035|17+504|13+724|2+453"),
     ("NotoSansMalayalam", "സ്വാതന്ത്ര്യം", "16+1223|43+228|17+504|4+1014|44+244|58+1335|42+243|2+453"),
@@ -86,6 +88,18 @@ lazy let MORE_WORDS: List<(String, String, String)> = [
     ("NotoSansKhmer", "ស្ត្រី", "28+287|10+928|24@14,-26+0|13@-32,-29+0"),
     ("NotoSansKhmer", "កោ", "33+924"),
     ("NotoSansKhmer", "អ្ឈ្ញ្រី", "29+287|11+635|20+234|22@-19,-278+0|13@8,30+0"),
+    ("NotoSansSinhala", "සිංහල", "52+824|2+470|11+954|8+852"),
+    ("NotoSansSinhala", "ශ්\u{200d}රී", "62+917|30+0"),
+    ("NotoSansSinhala", "ධර්\u{200d}මය", "4+852|68+850|6+812"),
+    ("NotoSansSinhala", "කෝ", "23+343|3+1007"),
+    ("NotoSansSinhala", "කෞ", "19+528|3+1007"),
+    ("NotoSerifTibetan", "བོད་སྐད་", "6+641|142@-681,0+0|3+579|133+210|100+675|3+579|133+210"),
+    ("NotoSerifTibetan", "བསྒྲུབས་", "6+641|108+675|6+641|9+675|133+210"),
+    ("NotoSerifTibetan", "ཧཱུྃ", "123+562|144@-511,0+0"),
+    ("NotoSerifTibetan", "པདྨེ", "5+641|45+579|141@-581,0+0"),
+    ("NotoSerifTibetan", "ཟ\u{200d}ྜྷ", "24+599|188+0|196@30,-348+0"),
+    ("NotoSerifTibetan", "ཟ\u{200c}ྜྷ", "24+599|188@-577,-110+0|196@-547,-458+0"),
+    ("NotoSerifTibetan", "ཅཹ༘", "11+636|207@-678,-257+0|159@-493,-737+0|143@-597,0+0|137@-62,-323+0"),
     ("SplitLetter", "ဩ့", "6+172|1+990|4@-214,0+0"),
 ]
 
@@ -93,6 +107,8 @@ test "words in fonts of their own have HarfBuzz's glyphs, places and widths" {
     let fonts = [
         "NotoSansMalayalam": embedBytes("../fonts/test/NotoSansMalayalam-words.ttf"),
         "NotoSansKhmer": embedBytes("../fonts/test/NotoSansKhmer-words.ttf"),
+        "NotoSansSinhala": embedBytes("../fonts/test/NotoSansSinhala-words.ttf"),
+        "NotoSerifTibetan": embedBytes("../fonts/test/NotoSerifTibetan-words.ttf"),
         "SplitLetter": embedBytes("../fonts/test/SplitLetter-words.ttf"),
     ]
     for (name, word, glyphs) in MORE_WORDS {
@@ -149,6 +165,7 @@ fun syllablesOf(text: String): String {
             Shaper.Indic   -> r.indic()
             Shaper.Khmer   -> r.khmer()
             Shaper.Myanmar -> r.myanmar()
+            Shaper.Universal -> r.universal()
         }
         out.add((if reading == Reading.Broken and n > 0 then "?" else "") + "${max(n, 1)}")
         i += max(n, 1)
@@ -164,6 +181,11 @@ test "words are cut into syllables" {
     assert(syllablesOf("ស្ត្រី") == "6")
     assert(syllablesOf("മലയാളം") == "1 1 2 2")
     assert(syllablesOf("မင်္ဂလာ") == "1 4 2")
+    assert(syllablesOf("සිංහල") == "3 1 1")
+    assert(syllablesOf("බව්‍ය") == "1 2 1 1")
+    assert(syllablesOf("ෝ") == "?1")
+    assert(syllablesOf("བསྒྲུབས་") == "1 4 1 1 1")
+    assert(syllablesOf("ྒ") == "?1")
 }
 
 // Words of the file `SHAPING_WORDS` in the font `SHAPING_FONT`, written to

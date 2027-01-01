@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Nassim MOUALEK
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Writes ../src/scripts.dovy: what each character of the Indic scripts, Khmer
-and Myanmar is to the shaper (complex.dovy), from Unicode's Indic_Syllabic_
-Category and Indic_Positional_Category, which macOS's Perl knows, with the
-exceptions OpenType's script specifications ask for."""
+"""Writes ../src/scripts.dovy: what each character of the Indic scripts, Khmer,
+Myanmar, Sinhala and Tibetan is to the shaper (complex.dovy), from Unicode's
+Indic_Syllabic_Category and Indic_Positional_Category (script_data.pl writes
+them), with the exceptions OpenType's script specifications ask for."""
 import os, sys, textwrap
 CATS = dict(X=0,C=1,V=2,N=3,H=4,ZWNJ=5,ZWJ=6,M=7,SM=8,A=9,PLACEHOLDER=10,DOTTEDCIRCLE=11,RS=12,MPst=13,Repha=14,Ra=15,CM=16,Symbol=17,CS=18,
   VAbv=20,VBlw=21,VPre=22,VPst=23,Robatic=25,Xgroup=26,Ygroup=27,As=32,MH=35,MR=36,MW=37,MY=38,PT=39,VS=40,ML=41,SMPst=57)
@@ -33,6 +33,19 @@ BLOCKS = ['Devanagari','Bengali','Gurmukhi','Gujarati','Oriya','Tamil','Telugu',
 RIGHT = dict(Devanagari='AFTER_SUB')
 TOP = dict(Gurmukhi='AFTER_POST',Oriya='AFTER_MAIN',Telugu='BEFORE_SUB',Kannada='BEFORE_SUB')
 BOTTOM = dict(Gurmukhi='AFTER_POST',Gujarati='AFTER_POST',Tamil='AFTER_POST',Telugu='BEFORE_SUB',Kannada='BEFORE_SUB',Malayalam='AFTER_POST')
+# Sinhala and Tibetan, which the Universal Shaping Engine's rules are for: its
+# classes, under the numbers of those above that are nearest to them. HVM is H,
+# VMAbv SM, VMPst SMPst, FMBlw A, CMAbv RS, CMBlw N, SUB CM; the characters
+# that only signs may follow have none.
+UNIVERSAL = {0xF00:'C',0xF01:'C',0xF74:'VAbv',0xF86:'SM',0xF87:'SM',0xF04:'C',0xF05:'C',0xF06:'C',0xF18:'VBlw',0xF19:'VBlw',0xF39:'RS',0xF3E:'VPst',0xF3F:'VPre',0xF71:'N',0xF7F:'X',0xF85:'X'}
+for c in (0xF72,0xF7A,0xF7B,0xF7C,0xF7D,0xF80): UNIVERSAL[c]='VBlw'
+def universal(c, syl, place):
+    if c in UNIVERSAL: return UNIVERSAL[c]
+    if syl in ('Vowel_Dependent','Pure_Killer'):
+        if place.startswith('Left') or 'And_Left' in place: return 'VPre'
+        return 'VAbv' if place.startswith('Top') else 'VBlw' if place.startswith('Bottom') else 'VPst'
+    return {'Consonant':'C','Consonant_Head_Letter':'C','Vowel_Independent':'C','Number':'C','Virama':'H','Consonant_Subjoined':'CM',
+      'Bindu':'SMPst' if place == 'Right' else 'SM','Visarga':'SMPst','Syllable_Modifier':'A'}.get(syl,'X')
 def matra(c, place):
     b = BLOCKS[(c-0x900)//128] if 0x900 <= c < 0xD80 else ''
     if place == 'PRE_C': return 'PRE_M'
@@ -48,7 +61,9 @@ for line in sorted(open(sys.argv[1]), key=lambda l: int(l.split()[0], 16)):
     h, syl, place = line.split(); c = int(h, 16)
     cat = OVER.get(c, SYL[syl]); pos = PLACE[place]
     khmer = 0x1780 <= c < 0x1800; myanmar = 0x1000 <= c < 0x10A0 or c >= 0xA9E0 and c < 0xAA80
-    if (khmer or myanmar) and cat == 'M':
+    if 0x0D80 <= c < 0x0E00 or 0x0F00 <= c < 0x1000:
+        cat, pos = universal(c, syl, place), 'END'
+    elif (khmer or myanmar) and cat == 'M':
         cat = {'PRE_C':'VPre','ABOVE_C':'VAbv','BELOW_C':'VBlw','POST_C':'VPst'}.get(pos,'X')
     elif cat in ('C','CS','Ra','CM','V','PLACEHOLDER','DOTTEDCIRCLE'): pos = 'BASE_C'
     elif cat in ('M','MPst'): pos = matra(c, pos)
@@ -66,8 +81,8 @@ for a, b, v in rows:
 HEAD = '''// Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// What each character of the Indic scripts, Khmer and Myanmar is to the
-// shaper (complex.dovy). Written by `tools/script_table.py`; do not edit.
+// What each character of the Indic scripts, Khmer, Myanmar, Sinhala and
+// Tibetan is to the shaper (complex.dovy). Written by `tools/script_table.py`; do not edit.
 
 // Ranges of characters, three hexadecimal numbers each: how far the first is
 // from the last of the range before, how many more there are, and their

@@ -43,8 +43,6 @@ internal class Item(internal var glyph: Int, internal var code: Int, internal va
     internal var dx: Int = 0
     internal var dy: Int = 0
     internal var onto: Int = -1
-    // How far it was raised by itself: a mark on it is not raised with it.
-    internal var raised: Int = 0
     // The glyph whose height it follows, in a script joined at a slant.
     internal var follows: Int = -1
 
@@ -755,7 +753,6 @@ internal class Layout(data: Bytes) {
                     it.dx += v
                 } else if bit == 1 {
                     it.dy += v
-                    it.raised += v
                 } else if bit == 2 {
                     it.advance += v
                 }
@@ -844,7 +841,7 @@ internal class Layout(data: Bytes) {
         }
         var j = i - 1
         if kind == 6 {
-            while j >= 0 and not self.sees(run[j]) {
+            while j >= 0 and (self.passes(run[j]) or run[j].kind == MARK_GLYPH and not self.sees(run[j])) {
                 j -= 1
             }
             if j < 0 or run[j].kind != MARK_GLYPH {
@@ -858,7 +855,7 @@ internal class Layout(data: Bytes) {
             }
         } else {
             let letters = sub + self.u16(sub + 4)
-            while j >= 0 and (run[j].kind == MARK_GLYPH or run[j].joiner or kind == 4 and not self.firstOfSplit(j) and self.coverage(letters, run[j].glyph) < 0) {
+            while j >= 0 and (run[j].kind == MARK_GLYPH or self.passes(run[j]) or kind == 4 and not self.firstOfSplit(j) and self.coverage(letters, run[j].glyph) < 0) {
                 j -= 1
             }
             if j < 0 {
@@ -889,10 +886,19 @@ internal class Layout(data: Bytes) {
             return -1
         }
         mark.dx = self.i16(rows + anchor + 2) - self.i16(own + 2)
-        mark.dy = self.i16(rows + anchor + 4) - self.i16(own + 4)
+        // As high as what it sits on is now: raised later, that leaves it.
+        mark.dy = self.i16(rows + anchor + 4) - self.i16(own + 4) + on.dy
+        var by = on.follows
+        while by >= 0 {
+            mark.dy += run[by].dy
+            by = run[by].follows
+        }
         mark.onto = j
         return i + 1
     }
+
+    // A joiner a mark is placed past: `mark` and `mkmk` stop at a ZWJ.
+    fun passes(it: Item): Bool = it.joiner and not (step.seesZwj and it.code == 0x200d)
 
     // Of the glyphs one was split into, a mark goes on the first, unless the
     // font has a place for it on a later one.
@@ -916,7 +922,6 @@ internal class Layout(data: Bytes) {
                 continue
             }
             it.dx += run[it.onto].dx
-            it.dy += run[it.onto].dy - run[it.onto].raised
             for k in it.onto..<i {
                 it.dx -= run[k].advance
             }
