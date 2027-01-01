@@ -404,9 +404,11 @@ const FILES: &[(&str, &str, &str)] = &[
     ("media.video", "media/video.dovy", include_str!("../../../std/media/video.dovy")),
 ];
 
-/// The text of `src/std/PATH`.
+/// The text of `src/std/PATH`. The worker, which builds this file with each
+/// text packed, has no use for it.
+#[allow(dead_code)]
 pub(crate) fn source(path: &str) -> Option<&'static str> {
-    FILES.iter().find(|(_, p, _)| *p == path).map(|(_, _, text)| *text)
+    FILES.iter().find(|(_, p, _)| *p == path).map(|(_, _, text)| &**text)
 }
 
 /// The top-level modules of the standard library.
