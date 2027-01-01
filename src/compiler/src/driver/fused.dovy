@@ -18,6 +18,7 @@ import syntax.{parse, parseSnippet, Tree}
 // kernels call the C library's math functions, as the prelude does.
 const FUSED_PASSES: List<String> = [
     "--convert-linalg-to-loops",
+    "--expand-strided-metadata",
     "--lower-affine",
     "--convert-scf-to-cf",
     "--arith-expand",
@@ -87,8 +88,8 @@ fun fusedWrite(path: String, text: String): Result<Unit, String> = match fs.writ
 }
 
 // Compiles the kernels of the unit's `@Fused` functions: the objects to
-// link.
-pub fun fusedObjects(unit: BuildUnit): Result<List<String>, String> {
+// link. `wide` answers whether the program is for a processor with AVX-512.
+pub fun fusedObjects(unit: BuildUnit, wide: () -> Bool): Result<List<String>, String> {
     var trees: List<Tree> = []
     for i in 0..<unit.files.count {
         let f = unit.files[i]
@@ -98,11 +99,11 @@ pub fun fusedObjects(unit: BuildUnit): Result<List<String>, String> {
         let text = scanText(unit, i)
         trees.add(if f.script then parseSnippet(text) else parse(text))
     }
-    let kernels = fusedKernels(trees)
     var objects: List<String> = []
-    if kernels.isEmpty {
+    if trees.isEmpty {
         return Ok(objects)
     }
+    let kernels = fusedKernels(trees, wide())
     let dir = joinPath(unit.outDir, "mlir")
     match fs.createDir(dir, parents = true) {
         Err(e) -> return Err("cannot create $dir: ${e.message}")

@@ -86,7 +86,7 @@ fun main() {
 [1.5, 2, -0.5]
 ```
 
-**Fused element-wise functions.** Mark a function `@Fused` and its whole body, its `let`s included, runs as one loop over the elements, for `f64` tensors too. Its parameters are tensors of one shape and scalars of their element type (`f32` or `f64`), and its body is `let`s and one result made of `+`, `-`, `*`, `/`, number literals and the methods `exp`, `log`, `log1p`, `tanh`, `sqrt`, `sin`, `cos`, `abs`, `relu` and `neg`. A build that finds MLIR's tools (`mlir-opt` and `mlir-translate`, in `DOVY_MLIR`, on `PATH` or beside clang) compiles the loop through MLIR into a kernel linked with the program. Other builds and the interpreter run the same operations as a loop written in Dovy. Both call the C library's functions on each element, so the results are the same bytes. Chains of arithmetic run about four times faster this way. `tanh` and `exp` are slower than the tensor methods for now, which compute them on vector polynomials.
+**Fused functions.** Mark a function `@Fused` and its whole body, its `let`s included, runs as one loop over the elements, for `f64` tensors too. Its parameters are tensors of one shape and scalars of their element type (`f32` or `f64`), and its body is `let`s and one result made of `+`, `-`, `*`, `/`, number literals and the methods `exp`, `log`, `log1p`, `tanh`, `sqrt`, `sin`, `cos`, `abs`, `relu` and `neg`. A build that finds MLIR's tools (`mlir-opt` and `mlir-translate`, in `DOVY_MLIR`, on `PATH` or beside clang) compiles the loop through MLIR into a kernel linked with the program. Other builds and the interpreter run the same operations as a loop written in Dovy. Both give the same bytes. Compiled, a chain of arithmetic runs about four times faster than the tensor operations one by one; as a loop in Dovy it can be slower than they are.
 
 ```kotlin dovy
 import dovy.ai.tensor.{Tensor, vector}
@@ -128,6 +128,26 @@ fun main() {
 
 ```text
 [1, 0] [0, 2]
+```
+
+A result may end in `sum()` or `mean()`, added up in the same loop. A loss is then one pass that makes no tensor but its result, a tensor of no dimension with the bits `tensor`'s own `sum()` gives:
+
+```kotlin dovy
+import dovy.ai.tensor.{Tensor, vector}
+
+@Fused
+fun squaredError(x: Tensor<f64>, y: Tensor<f64>): Tensor<f64> {
+    let d = x - y
+    return (d * d).mean()
+}
+
+fun main() {
+    print(squaredError(vector([1.0, 2.0]), vector([0.0, 4.0])).item())
+}
+```
+
+```text
+2.5
 ```
 
 ## Neural networks: the ml package

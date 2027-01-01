@@ -1,0 +1,79 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Fused` functions that end in `sum()` or `mean()` (chapter 27.6): the
+// loop adds as it goes, in the lanes `tensor` adds in, so the kernel and
+// the loop written in Dovy give the bits of `tensor`'s own sum.
+
+import tensor.{Tensor, randn, vector}
+
+@Fused
+fun squaredError(x: Tensor<f32>, y: Tensor<f32>): Tensor<f32> {
+    let d = x - y
+    return (d * d).mean()
+}
+
+fun squaredErrorSteps(x: Tensor<f32>, y: Tensor<f32>): Tensor<f32> {
+    let d = x - y
+    let squares = d * d
+    return squares.mean()
+}
+
+// A tensor, a sum with a name and a mean, from one loop.
+@Fused
+fun mixed(x: Tensor<f64>, k: f64): (Tensor<f64>, Tensor<f64>, Tensor<f64>) {
+    let h = (x * k).tanh()
+    let s = h.sum()
+    return (h, s, x.abs().mean())
+}
+
+@Fused
+fun sine(x: Tensor<f32>): Tensor<f32> = x.sin()
+
+@Fused
+fun waves(x: Tensor<f32>): (Tensor<f32>, Tensor<f32>) = (x.sin().sum(), x.cos())
+
+@Fused
+fun total(x: Tensor<f64>): Tensor<f64> = x.sum()
+
+fun bits(x: Tensor<f32>): Int = __f32Bits(x.item())
+
+fun main() {
+    // Groups of 8 or 16 lanes, and every number of elements left.
+    var differ = 0
+    for n in [1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 1000, 4099] {
+        let a = randn<f32>([n], seed = 1)
+        let b = randn<f32>([n], seed = 2)
+        if bits(squaredError(a, b)) != bits(squaredErrorSteps(a, b)) {
+            differ += 1
+        }
+        let x = randn<f64>([n], seed = 3)
+        let (h, s, m) = mixed(x, 0.3)
+        let want = (x * 0.3).tanh()
+        if h.toList() != want.toList() or s.item() != want.sum().item() or m.item() != x.abs().mean().item() {
+            differ += 1
+        }
+        let (sum, c) = waves(a)
+        if bits(sum) != bits(sine(a).sum()) or c.count != n {
+            differ += 1
+        }
+    }
+    print("$differ differ")
+
+    let e = squaredError(vector([f32(1), f32(2)]), vector([f32(0), f32(4)]))
+    print("${e.item()} ${e.shape}")
+    // A view, of two dimensions.
+    let m = randn<f32>([40, 50], seed = 4)
+    let n = randn<f32>([50, 40], seed = 5)
+    print(bits(squaredError(m, n.t)) == bits(squaredErrorSteps(m, n.t.contiguous())))
+
+    // Beyond the reach of the kernel's sine, its sum is the loop's.
+    let (far, near) = waves(vector([f32(1), f32(1e10)]))
+    print("${far.item() == f32(1).sin() + f32(1e10).sin()} ${near.toList()[1] == f32(1e10).cos()}")
+
+    // Zeros below nought, as `tensor` adds them, and no element at all.
+    let nought = List.generate(9) { _ -> -0.0 }
+    print("${1.0 / total(vector(nought)).item()} ${1.0 / total(vector([-0.0])).item()}")
+    print("${1.0 / vector(nought).sum().item()} ${1.0 / vector([-0.0]).sum().item()}")
+    print(total(vector([1.0]).slice(0, 0, 0)).item())
+}

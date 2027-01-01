@@ -207,10 +207,10 @@ fun main() {
     print(update(x, w, 0.5).toList())
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 [1.5, 2, -0.5]</div></div>
-<p><strong>Fused element-wise functions.</strong> Mark a function <code>@Fused</code> and its whole body, its <code>let</code>s included, runs as one loop over the elements, for <code>f64</code> tensors too.</p>
+<p><strong>Fused functions.</strong> Mark a function <code>@Fused</code> and its whole body, its <code>let</code>s included, runs as one loop over the elements, for <code>f64</code> tensors too.</p>
 <p>Its parameters are tensors of one shape and scalars of their element type (<code>f32</code> or <code>f64</code>), and its body is <code>let</code>s and one result made of <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code>, number literals and the methods <code>exp</code>, <code>log</code>, <code>log1p</code>, <code>tanh</code>, <code>sqrt</code>, <code>sin</code>, <code>cos</code>, <code>abs</code>, <code>relu</code> and <code>neg</code>.</p>
 <p>A build that finds MLIR's tools (<code>mlir-opt</code> and <code>mlir-translate</code>, in <code>DOVY_MLIR</code>, on <code>PATH</code> or beside clang) compiles the loop through MLIR into a kernel linked with the program. Other builds and the interpreter run the same operations as a loop written in Dovy.</p>
-<p>Both call the C library's functions on each element, so the results are the same bytes. Chains of arithmetic run about four times faster this way. <code>tanh</code> and <code>exp</code> are slower than the tensor methods for now, which compute them on vector polynomials.</p>
+<p>Both give the same bytes. Compiled, a chain of arithmetic runs about four times faster than the tensor operations one by one; as a loop in Dovy it can be slower than they are.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.tensor.{Tensor, vector}
 
 @Fused
@@ -240,6 +240,19 @@ fun main() {
     print("${x.toList()} ${y.toList()}")
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 [1, 0] [0, 2]</div></div>
+<p>A result may end in <code>sum()</code> or <code>mean()</code>, added up in the same loop. A loss is then one pass that makes no tensor but its result, a tensor of no dimension with the bits <code>tensor</code>'s own <code>sum()</code> gives:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.tensor.{Tensor, vector}
+
+@Fused
+fun squaredError(x: Tensor&lt;f64&gt;, y: Tensor&lt;f64&gt;): Tensor&lt;f64&gt; {
+    let d = x - y
+    return (d * d).mean()
+}
+
+fun main() {
+    print(squaredError(vector([1.0, 2.0]), vector([0.0, 4.0])).item())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+2.5</div></div>
 </details>
 <h2 id="neural-networks-the-ml-package">Neural networks: the ml package</h2>
 <p><code>ml</code> has layers (<code>Linear</code>, <code>Conv1d</code>, <code>Conv2d</code>, <code>Conv3d</code> and the transposed convolutions, with dilation, groups, <code>padding = SAME</code> and the padding modes, <code>Unfold</code>, <code>Fold</code>, <code>PixelShuffle</code>, <code>PixelUnshuffle</code>, max, average, adaptive and power-average pooling in one to three dimensions, <code>MaxUnpool</code>, <code>Upsample</code> and <code>interpolate</code>, the padding layers, <code>BatchNorm1d/2d/3d</code>, <code>InstanceNorm1d/2d/3d</code>, <code>LayerNorm</code>, <code>GroupNorm</code>, <code>RMSNorm</code>, <code>LocalResponseNorm</code>, <code>Embedding</code> with <code>maxNorm</code> and sparse gradients for <code>SparseAdam</code>, <code>EmbeddingBag</code>, <code>MultiHeadAttention</code> with masks and cross-attention, <code>scaledDotProductAttention</code> with grouped-query heads, <code>GroupedQueryAttention</code> with rotary positions, sliding windows and a <code>KVCache</code> for generation, <code>TransformerEncoderLayer</code> and <code>TransformerDecoderLayer</code>, <code>RNN</code>, <code>GRU</code> and <code>LSTM</code> with their cells, bidirectional and over packed sequences of different lengths, positional embeddings, <code>Residual</code>, <code>Dropout</code>, the model tools <code>ModuleList</code>, <code>ModuleDict</code>, <code>Bilinear</code>, freezing, hooks, weight averaging and pruning, int8, int4 and FP8 quantization, the functions <code>normalize</code>, <code>cosineSimilarity</code>, <code>gridSample</code> and their kin, and the activations of <code>torch.nn</code> under their PyTorch names and arguments: <code>LeakyReLU(negativeSlope)</code>, <code>PReLU</code>, <code>ELU</code>, <code>SELU</code>, <code>Mish</code>, <code>Softplus</code>, <code>Hardswish</code>, <code>Softmax(dim)</code>, <code>LogSoftmax(dim)</code>, <code>GLU(dim)</code>, <code>SwiGLU</code>, <code>GeGLU</code> and the rest, each also a function, <code>leakyRelu(x)</code>, <code>logSoftmax(x, dim)</code>), initializers (<code>xavierUniform</code>, <code>kaimingNormal</code>, <code>orthogonal</code> and others), losses (<code>mse</code>, <code>crossEntropy</code> with class weights and label smoothing, <code>l1</code>, <code>smoothL1</code>, <code>nll</code>, <code>kl</code>, <code>binaryCrossEntropyWithLogits</code>, <code>ctc</code>, the margin losses, <code>focal</code>, <code>dice</code> and the rest of <code>torch.nn</code>'s, each giving the gradients of its inputs), optimizers (<code>SGD</code> with momentum, <code>Adam</code>, <code>AdamW</code>, <code>RMSprop</code>, <code>NAdam</code>, <code>RAdam</code>, <code>Lion</code>, <code>LAMB</code>, <code>LBFGS</code> and the rest of <code>torch.optim</code>, with its rate schedules: <code>StepLR</code>, <code>CosineAnnealingLR</code>, <code>OneCycleLR</code>, <code>ReduceLROnPlateau</code> and others), mixed precision with a loss scaler, and data loaders over files.</p>

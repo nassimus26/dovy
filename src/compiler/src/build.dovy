@@ -620,7 +620,8 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     // The libraries of `[c-dependencies]` and the shims of `import c`.
     var libs: List<String> = []
     // The kernels of `@Fused` functions (27.6).
-    for o in fusedObjects(unit)? {
+    let wide = { -> request.release and cpuFeatures(if request.cpu == "" then null else request.cpu, unit.target).contains("avx512f") }
+    for o in fusedObjects(unit, wide)? {
         libs.add(o)
     }
     for l in unit.cLibs.link {

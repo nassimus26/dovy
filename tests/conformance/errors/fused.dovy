@@ -3,7 +3,8 @@
 
 // What a `@Fused` function refuses (chapter 27.6): a result that is not a
 // float tensor, other parameter types, operations that are not element by
-// element, and statements other than `let`s.
+// element, a `sum` or a `mean` that is not a result, and statements other
+// than `let`s.
 import tensor.{Tensor}
 
 @Fused
@@ -14,6 +15,18 @@ fun indexed(x: Tensor<f32>, n: Int): Tensor<f32> = x
 
 @Fused
 fun summed(x: Tensor<f32>): Tensor<f32> = x - x.sum()
+
+@Fused
+fun named(x: Tensor<f32>): Tensor<f32> {
+    let m = x.mean()
+    return m * 2.0
+}
+
+@Fused
+fun rows(x: Tensor<f32>): Tensor<f32> = x.sum(0)
+
+@Fused
+fun scalar(x: Tensor<f64>, k: f64): (Tensor<f64>, Tensor<f64>) = (x, k.sum())
 
 @Fused
 fun looped(x: Tensor<f64>): Tensor<f64> {

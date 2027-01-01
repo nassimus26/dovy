@@ -1262,6 +1262,10 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // Zeros of the same shape and element type.
     pub fun zerosLike(): Tensor<T> = Tensor(repeated(kind.zero, count), dims, rowMajor(dims), 0, kind)
 
+    // A zero of the same element type, of no dimension: where a compiled
+    // kernel writes a sum (27.6).
+    pub fun zeroAlone(): Tensor<T> = Tensor(repeated(kind.zero, 1), [], [], 0, kind)
+
     // Zeros of the same shape as a view of one element, so nothing is
     // stored: what the adjoint of each tensor of a list starts from
     // (27.8).

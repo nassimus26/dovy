@@ -17,8 +17,9 @@ use std::process::Command;
 
 /// MLIR's lowering, from `linalg` on buffers to the LLVM dialect. The
 /// kernels call the C library's math functions, as the prelude does.
-const PASSES: [&str; 9] = [
+const PASSES: [&str; 10] = [
     "--convert-linalg-to-loops",
+    "--expand-strided-metadata",
     "--lower-affine",
     "--convert-scf-to-cf",
     "--arith-expand",

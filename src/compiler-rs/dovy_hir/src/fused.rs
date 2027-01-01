@@ -26,7 +26,10 @@ const UNARY: [&str; 10] = ["exp", "log", "log1p", "tanh", "sqrt", "sin", "cos", 
 
 const ELEMENTWISE: &str = "a @Fused function computes element by element: `let`s and one result, made of \
      parameters, number literals, `+`, `-`, `*`, `/`, a leading `-`, and the methods exp, log, log1p, tanh, sqrt, sin, \
-     cos, abs, relu and neg";
+     cos, abs, relu and neg; a result may end in `sum()` or `mean()`";
+
+/// What ends a result: one number of all its elements.
+const REDUCTIONS: [&str; 2] = ["sum", "mean"];
 
 #[derive(Clone, Copy)]
 enum Op {
@@ -38,6 +41,9 @@ enum Op {
     Constant(usize),
     Binary(&'static str, usize, usize),
     Unary(&'static str, usize),
+    /// `sum` or `mean` of a node's elements: always a result, or a name of
+    /// one.
+    Reduce(&'static str, usize),
 }
 
 /// A `@Fused` function read as a graph.
@@ -109,6 +115,18 @@ impl Reader {
         self.push(Op::Constant(k), false)
     }
 
+    /// A node something is computed from: any but a `sum` or a `mean`.
+    fn operand(&mut self, e: &SyntaxNode) -> Result<usize, Fail> {
+        let a = self.expr(e)?;
+        match self.nodes[a].0 {
+            Op::Reduce(f, _) => Err((
+                e.text_range(),
+                format!("`.{f}()` is a result of a @Fused function: the loop computes nothing from it"),
+            )),
+            _ => Ok(a),
+        }
+    }
+
     /// The nodes of what the function returns: `count` tensors, in a tuple
     /// when there are several.
     fn results(&mut self, e: &SyntaxNode, count: usize) -> Result<Vec<usize>, Fail> {
@@ -152,7 +170,7 @@ impl Reader {
                 if first_token(e) != Some(MINUS) {
                     return Err((at, ELEMENTWISE.into()));
                 }
-                let a = self.expr(&inner)?;
+                let a = self.operand(&inner)?;
                 let tensor = self.nodes[a].1;
                 Ok(self.push(Op::Unary("neg", a), tensor))
             }
@@ -168,8 +186,8 @@ impl Reader {
                 if kids.len() != 2 {
                     return Err((at, ELEMENTWISE.into()));
                 }
-                let a = self.expr(&kids[0])?;
-                let b = self.expr(&kids[1])?;
+                let a = self.operand(&kids[0])?;
+                let b = self.operand(&kids[1])?;
                 let tensor = self.nodes[a].1 || self.nodes[b].1;
                 Ok(self.push(Op::Binary(op, a, b), tensor))
             }
@@ -198,6 +216,21 @@ impl Reader {
                         let name = callee.children().find(|c| c.kind() == NAME_REF).map(|n| n.text().to_string());
                         let name = name.unwrap_or_default().trim().to_string();
                         let Some(recv) = callee.children().next() else { return Err((at, ELEMENTWISE.into())) };
+                        if let Some(&f) = REDUCTIONS.iter().find(|u| **u == name) {
+                            if !args.is_empty() {
+                                return Err((
+                                    at,
+                                    format!(
+                                        "`.{f}()` of a @Fused function is of all the elements: it takes no argument"
+                                    ),
+                                ));
+                            }
+                            let a = self.operand(&recv)?;
+                            if !self.nodes[a].1 {
+                                return Err((at, format!("`.{f}()` in a @Fused function is of a tensor")));
+                            }
+                            return Ok(self.push(Op::Reduce(f, a), true));
+                        }
                         let Some(&known) = UNARY.iter().find(|u| **u == name) else {
                             return Err((
                                 at,
@@ -210,7 +243,7 @@ impl Reader {
                         if !args.is_empty() {
                             return Err((at, format!("`.{name}()` takes no argument in a @Fused function")));
                         }
-                        let a = self.expr(&recv)?;
+                        let a = self.operand(&recv)?;
                         let tensor = self.nodes[a].1;
                         Ok(self.push(Op::Unary(known, a), tensor))
                     }
@@ -381,6 +414,11 @@ fn polynomial(f: &str, x: &str, p: &str, mlir: bool) -> String {
     }
 }
 
+/// One name as it is, several as a tuple.
+fn tupled(names: &[String]) -> String {
+    if names.len() == 1 { names.concat() } else { format!("({})", names.join(", ")) }
+}
+
 impl Graph {
     /// What tells the results of a function of several apart in names.
     fn suffixes(&self) -> Vec<String> {
@@ -388,10 +426,24 @@ impl Graph {
         (0..n).map(|i| if n == 1 { String::new() } else { i.to_string() }).collect()
     }
 
-    /// `name` for each result: itself, or a tuple of them.
-    fn tuple(&self, name: impl Fn(&str) -> String) -> String {
-        let all: Vec<String> = self.suffixes().iter().map(|s| name(s)).collect();
-        if all.len() == 1 { all.concat() } else { format!("({})", all.join(", ")) }
+    /// For each result, what tells it apart in names and the reduction it
+    /// ends in.
+    fn outs(&self) -> Vec<(String, Option<&'static str>)> {
+        let ends = |r: &usize| match self.nodes[*r].0 {
+            Op::Reduce(f, _) => Some(f),
+            _ => None,
+        };
+        self.suffixes().into_iter().zip(self.results.iter().map(ends)).collect()
+    }
+
+    /// The node whose value each result takes at an element: of a `sum`,
+    /// what it adds.
+    fn elements(&self) -> Vec<usize> {
+        let of = |r: &usize| match self.nodes[*r].0 {
+            Op::Reduce(_, a) => a,
+            _ => *r,
+        };
+        self.results.iter().map(of).collect()
     }
 
     /// The nodes whose kernel form says when an argument is beyond its reach.
@@ -428,8 +480,9 @@ impl Graph {
             let _ = writeln!(o, "    let __k{k}: {elem} = {c}");
         }
         let _ = writeln!(o, "    if __n > 0 and unsafe {{ {name}__fusedReady() }} == 1 {{");
-        for s in self.suffixes() {
-            let _ = writeln!(o, "        let __out{s} = __t0.zerosLike()");
+        for (s, end) in self.outs() {
+            let zeros = if end.is_some() { "zeroAlone" } else { "zerosLike" };
+            let _ = writeln!(o, "        let __out{s} = __t0.{zeros}()");
         }
         if !self.reaching().is_empty() {
             let _ = writeln!(o, "        var __far = 0");
@@ -442,9 +495,10 @@ impl Graph {
         }
         args.extend(self.scalars.iter().cloned());
         args.extend((0..self.constants.len()).map(|k| format!("__k{k}")));
-        for s in self.suffixes() {
+        for (s, end) in self.outs() {
             let _ = writeln!(o, "            let __po{s} = __bufferHold(__out{s}.storage)");
-            args.push(format!("__po{s}, __po{s}, __out{s}.storageStart, __n, 1"));
+            let n = if end.is_some() { "1" } else { "__n" };
+            args.push(format!("__po{s}, __po{s}, __out{s}.storageStart, {n}, 1"));
         }
         let far = !self.reaching().is_empty();
         let kept = if far { "__far = " } else { "" };
@@ -456,7 +510,12 @@ impl Graph {
             let _ = writeln!(o, "            __bufferRelease(__po{s})");
         }
         let _ = writeln!(o, "        }}");
-        let outs = self.tuple(|s| format!("__out{s}"));
+        // The mean divides as `tensor`'s does.
+        let given = |(s, end): &(String, Option<&str>)| match end {
+            Some("mean") => format!("__out{s} / {elem}(f64(__n))"),
+            _ => format!("__out{s}"),
+        };
+        let outs = tupled(&self.outs().iter().map(given).collect::<Vec<_>>());
         if far {
             let _ = writeln!(o, "        if __far == 0 {{\n            return {outs}\n        }}");
         } else {
@@ -494,11 +553,15 @@ impl Graph {
             };
             let _ = writeln!(o, "        let __v{i}: {elem} = {text}");
         }
-        for (s, r) in self.suffixes().iter().zip(&self.results) {
-            let _ = writeln!(o, "        __values{s}.add({})", self.value(*r));
+        for (s, r) in self.suffixes().iter().zip(self.elements()) {
+            let _ = writeln!(o, "        __values{s}.add({})", self.value(r));
         }
         let _ = writeln!(o, "    }}");
-        let _ = writeln!(o, "    return {}", self.tuple(|s| format!("__t0.withValues(__values{s})")));
+        let given = |(s, end): &(String, Option<&str>)| match end {
+            Some(f) => format!("__t0.withValues(__values{s}).{f}()"),
+            None => format!("__t0.withValues(__values{s})"),
+        };
+        let _ = writeln!(o, "    return {}", tupled(&self.outs().iter().map(given).collect::<Vec<_>>()));
         o.push('}');
         o
     }
@@ -531,14 +594,18 @@ impl Graph {
             Op::Constant(k) => format!("%k{k}"),
             _ => format!("%v{i}"),
         };
-        let ty_of = |i: usize| if self.nodes[i].1 { ty.clone() } else { elem.clone() };
+        let ty_of = |i: usize| match self.nodes[i] {
+            (Op::Reduce(..), _) => format!("tensor<{elem}>"),
+            (_, true) => ty.clone(),
+            _ => elem.clone(),
+        };
         let mut params: Vec<String> = (0..self.tensors.len()).map(|t| format!("%t{t}: {ty}")).collect();
         params.extend((0..self.scalars.len()).map(|s| format!("%x{s}: {elem}")));
         params.extend((0..self.constants.len()).map(|k| format!("%k{k}: {elem}")));
         let mut o = format!("// `{}` read as a graph of whole-tensor operations.\n", self.name);
-        let gives = self.tuple(|_| ty.clone());
-        let _ = writeln!(o, "func.func @{}({}) -> {gives} {{", self.symbol, params.join(", "));
-        for (i, (op, tensor)) in self.nodes.iter().enumerate() {
+        let types: Vec<String> = self.results.iter().map(|r| ty_of(*r)).collect();
+        let _ = writeln!(o, "func.func @{}({}) -> {} {{", self.symbol, params.join(", "), tupled(&types));
+        for (i, (op, _)) in self.nodes.iter().enumerate() {
             let (opname, args) = match *op {
                 Op::Binary(sym, a, b) => {
                     let n = match sym {
@@ -549,44 +616,41 @@ impl Graph {
                     };
                     (n, vec![a, b])
                 }
-                Op::Unary(f, a) => (f, vec![a]),
+                Op::Unary(f, a) | Op::Reduce(f, a) => (f, vec![a]),
                 _ => continue,
             };
-            let rty = if *tensor { ty.clone() } else { elem.clone() };
             let _ = writeln!(
                 o,
-                "  %v{i} = \"dovy.tensor.{opname}\"({}) : ({}) -> {rty}",
+                "  %v{i} = \"dovy.tensor.{opname}\"({}) : ({}) -> {}",
                 args.iter().map(|a| name(*a)).collect::<Vec<_>>().join(", "),
-                args.iter().map(|a| ty_of(*a)).collect::<Vec<_>>().join(", ")
+                args.iter().map(|a| ty_of(*a)).collect::<Vec<_>>().join(", "),
+                ty_of(i)
             );
         }
         let results: Vec<String> = self.results.iter().map(|r| name(*r)).collect();
-        let _ = writeln!(o, "  return {} : {}\n}}", results.join(", "), vec![ty.as_str(); results.len()].join(", "));
+        let _ = writeln!(o, "  return {} : {}\n}}", results.join(", "), types.join(", "));
         o
     }
 
-    /// The graph lowered to one `linalg.generic` over the elements.
+    /// The graph lowered to one `linalg.generic` over the elements; when a
+    /// result is a `sum` or a `mean`, to one over groups of `lanes()`
+    /// elements and one over those left.
     fn linalg(&self) -> String {
         let elem = &self.elem;
         let mem = format!("memref<?x{elem}, strided<[1], offset: ?>>");
-        let n = self.tensors.len();
-        let name = |i: usize| match self.nodes[i].0 {
-            Op::Input(t) => format!("%e{t}"),
-            Op::Scalar(s) => format!("%x{s}"),
-            Op::Constant(k) => format!("%k{k}"),
-            _ => format!("%v{i}"),
-        };
-        let mut params: Vec<String> = (0..n).map(|t| format!("%t{t}: {mem}")).collect();
+        let mut params: Vec<String> = (0..self.tensors.len()).map(|t| format!("%t{t}: {mem}")).collect();
         params.extend((0..self.scalars.len()).map(|s| format!("%x{s}: {elem}")));
         params.extend((0..self.constants.len()).map(|k| format!("%k{k}: {elem}")));
-        let mut outs: Vec<String> = self.suffixes().iter().map(|s| format!("%r{s}")).collect();
-        let mut out_types = vec![mem.as_str(); outs.len()];
-        params.extend(outs.iter().map(|r| format!("{r}: {mem}")));
+        params.extend(self.suffixes().iter().map(|s| format!("%r{s}: {mem}")));
+        let far = !self.reaching().is_empty();
+        let sums = self.outs().iter().any(|(_, end)| end.is_some());
         let mut o = String::from("#map = affine_map<(d0) -> (d0)>\n");
-        let reaching = self.reaching();
-        let far = !reaching.is_empty();
-        if far {
+        if far || sums {
             o.push_str("#one = affine_map<(d0) -> ()>\n");
+        }
+        if sums {
+            o.push_str("#group = affine_map<(d0, d1) -> (d0, d1)>\n#lane = affine_map<(d0, d1) -> (d1)>\n");
+            o.push_str("#all = affine_map<(d0, d1) -> ()>\n");
         }
         let gives = if far { " -> i64" } else { "" };
         let _ = writeln!(o, "func.func @{}_kernel({}){gives} {{", self.symbol, params.join(", "));
@@ -594,32 +658,146 @@ impl Graph {
             // Whether an argument was beyond the reach of `sin` and `cos`.
             o.push_str("  %none = arith.constant 0 : i32\n  %far = memref.alloca() : memref<i32>\n");
             o.push_str("  memref.store %none, %far[] : memref<i32>\n");
-            outs.push("%far".into());
-            out_types.push("memref<i32>");
+        }
+        let mut called: Vec<String> = Vec::new();
+        if sums {
+            self.sums(&mut o, &mem, &mut called);
+        } else {
+            self.pass(&mut o, Pass { tag: "", mem: &mem, sum: "", group: false }, &mut called);
+        }
+        if far {
+            o.push_str("  %told = memref.load %far[] : memref<i32>\n  %said = arith.extui %told : i32 to i64\n");
+            o.push_str("  return %said : i64\n}\n");
+        } else {
+            o.push_str("  return\n}\n");
+        }
+        for c in &called {
+            let _ = writeln!(o, "func.func private @{c}({elem}) -> {elem}");
         }
         let _ = writeln!(
             o,
-            "  linalg.generic {{indexing_maps = [{}{}], iterator_types = [\"{}\"]}}",
-            vec!["#map"; n + self.results.len()].join(", "),
-            if far { ", #one" } else { "" },
-            if far { "reduction" } else { "parallel" }
+            "func.func @{}_ready() -> i64 {{\n  %one = arith.constant 1 : i64\n  return %one : i64\n}}",
+            self.symbol
         );
+        o
+    }
+
+    /// The lanes `tensor` adds in, which a sum in a kernel follows so that
+    /// it rounds the same.
+    fn lanes(&self) -> usize {
+        if self.elem == "f32" && crate::facts::cpu_has("avx512f") { 16 } else { 8 }
+    }
+
+    /// The two loops of a function with a `sum` or a `mean`, as `tensor`
+    /// adds: each lane of a group to its own sum, those one after the
+    /// other, then the elements left.
+    fn sums(&self, o: &mut String, mem: &str, called: &mut Vec<String>) {
+        let (elem, lanes) = (&self.elem, self.lanes());
+        let grouped = format!("memref<?x{lanes}x{elem}, strided<[{lanes}, 1], offset: ?>>");
+        let in_lanes = format!("memref<{lanes}x{elem}>");
+        for i in 0..lanes {
+            let _ = writeln!(o, "  %c{i} = arith.constant {i} : index");
+        }
+        let _ = writeln!(o, "  %lanes = arith.constant {lanes} : index");
+        let _ = writeln!(o, "  %count = memref.dim %t0, %c0 : {mem}");
+        o.push_str("  %groups = arith.divui %count, %lanes : index\n  %whole = arith.muli %groups, %lanes : index\n");
+        o.push_str("  %left = arith.subi %count, %whole : index\n");
+        // `-0.0` plus a value is that value.
+        let _ = writeln!(o, "  %start = arith.constant -0.0 : {elem}\n  %zero = arith.constant 0.0 : {elem}");
+        let mut views: Vec<String> = (0..self.tensors.len()).map(|t| format!("t{t}")).collect();
+        views.extend(self.outs().into_iter().filter(|(_, end)| end.is_none()).map(|(s, _)| format!("r{s}")));
+        for v in &views {
+            let _ = writeln!(
+                o,
+                "  %{v}_b, %{v}_o, %{v}_n, %{v}_s = memref.extract_strided_metadata %{v} : {mem} -> memref<{elem}>, index, index, index"
+            );
+            let _ = writeln!(
+                o,
+                "  %{v}_g = memref.reinterpret_cast %{v}_b to offset: [%{v}_o], sizes: [%groups, {lanes}], strides: [{lanes}, 1] : memref<{elem}> to {grouped}"
+            );
+            let _ = writeln!(o, "  %{v}_at = arith.addi %{v}_o, %whole : index");
+            let _ = writeln!(
+                o,
+                "  %{v}_l = memref.reinterpret_cast %{v}_b to offset: [%{v}_at], sizes: [%left], strides: [1] : memref<{elem}> to {mem}"
+            );
+        }
+        let sums: Vec<String> =
+            self.outs().into_iter().filter(|(_, end)| end.is_some()).map(|(s, _)| format!("r{s}")).collect();
+        for r in &sums {
+            let _ = writeln!(o, "  %{r}_g = memref.alloca() : {in_lanes}");
+            for i in 0..lanes {
+                let _ = writeln!(o, "  memref.store %start, %{r}_g[%c{i}] : {in_lanes}");
+            }
+        }
+        self.pass(o, Pass { tag: "_g", mem: &grouped, sum: &in_lanes, group: true }, called);
+        o.push_str("  %some = arith.cmpi ne, %groups, %c0 : index\n");
+        for r in &sums {
+            for i in 0..lanes {
+                let _ = writeln!(o, "  %{r}_v{i} = memref.load %{r}_g[%c{i}] : {in_lanes}");
+            }
+            for i in 1..lanes {
+                let before = if i == 1 { format!("%{r}_v0") } else { format!("%{r}_a{}", i - 1) };
+                let _ = writeln!(o, "  %{r}_a{i} = arith.addf {before}, %{r}_v{i} : {elem}");
+            }
+            let _ = writeln!(o, "  %{r}_a = arith.select %some, %{r}_a{}, %zero : {elem}", lanes - 1);
+            let _ = writeln!(o, "  %{r}_l = memref.alloca() : memref<{elem}>");
+            let _ = writeln!(o, "  memref.store %{r}_a, %{r}_l[] : memref<{elem}>");
+        }
+        self.pass(o, Pass { tag: "_l", mem, sum: &format!("memref<{elem}>"), group: false }, called);
+        for r in &sums {
+            let _ = writeln!(o, "  %{r}_t = memref.load %{r}_l[] : memref<{elem}>");
+            let _ = writeln!(o, "  memref.store %{r}_t, %{r}[%c0] : {mem}");
+        }
+    }
+
+    /// One `linalg.generic` over the elements of `pass`.
+    fn pass(&self, o: &mut String, pass: Pass, called: &mut Vec<String>) {
+        let elem = &self.elem;
+        let n = self.tensors.len();
+        let name = |i: usize| match self.nodes[i].0 {
+            Op::Input(t) => format!("%e{t}"),
+            Op::Scalar(s) => format!("%x{s}"),
+            Op::Constant(k) => format!("%k{k}"),
+            _ => format!("%v{i}"),
+        };
+        let tag = pass.tag;
+        let outs_of = self.outs();
+        let reaching = self.reaching();
+        let far = !reaching.is_empty();
+        let (same, summed, one) = if pass.group { ("#group", "#lane", "#all") } else { ("#map", "#one", "#one") };
+        let mut maps = vec![same; n];
+        let mut outs: Vec<String> = Vec::new();
+        let mut out_types: Vec<&str> = Vec::new();
+        let mut block: Vec<String> = (0..n).map(|t| format!("%e{t}: {elem}")).collect();
+        for (s, end) in &outs_of {
+            maps.push(if end.is_some() { summed } else { same });
+            outs.push(format!("%r{s}{tag}"));
+            out_types.push(if end.is_some() { pass.sum } else { pass.mem });
+            block.push(format!("%out{s}: {elem}"));
+        }
+        if far {
+            maps.push(one);
+            outs.push("%far".into());
+            out_types.push("memref<i32>");
+            block.push("%f0: i32".into());
+        }
+        let adds = outs_of.iter().any(|(_, end)| end.is_some());
+        let iterators = match (pass.group, far || adds) {
+            (true, _) => format!("\"reduction\", \"{}\"", if far { "reduction" } else { "parallel" }),
+            (_, true) => "\"reduction\"".into(),
+            _ => "\"parallel\"".to_string(),
+        };
+        let _ =
+            writeln!(o, "  linalg.generic {{indexing_maps = [{}], iterator_types = [{iterators}]}}", maps.join(", "));
         let _ = writeln!(
             o,
             "      ins({} : {}) outs({} : {}) {{",
-            (0..n).map(|t| format!("%t{t}")).collect::<Vec<_>>().join(", "),
-            vec![mem.as_str(); n].join(", "),
+            (0..n).map(|t| format!("%t{t}{tag}")).collect::<Vec<_>>().join(", "),
+            vec![pass.mem; n].join(", "),
             outs.join(", "),
             out_types.join(", ")
         );
-        let block: Vec<String> = (0..n).map(|t| format!("%e{t}: {elem}")).collect();
-        let mut block = block;
-        block.extend(self.suffixes().iter().map(|s| format!("%out{s}: {elem}")));
-        if far {
-            block.push("%f0: i32".into());
-        }
         let _ = writeln!(o, "  ^bb0({}):", block.join(", "));
-        let mut called: Vec<String> = Vec::new();
         for (i, (op, _)) in self.nodes.iter().enumerate() {
             match *op {
                 Op::Binary(sym, a, b) => {
@@ -663,29 +841,32 @@ impl Graph {
             let _ = writeln!(o, "    %v{i}_far32 = arith.extui %v{i}_far : i1 to i32");
             let _ = writeln!(o, "    %f{} = arith.ori %f{at}, %v{i}_far32 : i32", at + 1);
         }
-        let mut yielded: Vec<String> = self.results.iter().map(|r| name(*r)).collect();
+        let mut yielded = Vec::new();
+        for ((s, end), r) in outs_of.iter().zip(self.elements()) {
+            if end.is_some() {
+                let _ = writeln!(o, "    %sum{s} = arith.addf %out{s}, {} : {elem}", name(r));
+                yielded.push(format!("%sum{s}"));
+            } else {
+                yielded.push(name(r));
+            }
+        }
         let mut types = vec![elem.as_str(); yielded.len()];
         if far {
             yielded.push(format!("%f{}", reaching.len()));
             types.push("i32");
         }
         let _ = writeln!(o, "    linalg.yield {} : {}\n  }}", yielded.join(", "), types.join(", "));
-        if far {
-            o.push_str("  %told = memref.load %far[] : memref<i32>\n  %said = arith.extui %told : i32 to i64\n");
-            o.push_str("  return %said : i64\n}\n");
-        } else {
-            o.push_str("  return\n}\n");
-        }
-        for c in &called {
-            let _ = writeln!(o, "func.func private @{c}({elem}) -> {elem}");
-        }
-        let _ = writeln!(
-            o,
-            "func.func @{}_ready() -> i64 {{\n  %one = arith.constant 1 : i64\n  return %one : i64\n}}",
-            self.symbol
-        );
-        o
     }
+}
+
+/// What a `linalg.generic` of a kernel goes over: the views named with
+/// `tag`, of type `mem`, those its sums are in, of type `sum`, and whether
+/// by groups of lanes.
+struct Pass<'a> {
+    tag: &'a str,
+    mem: &'a str,
+    sum: &'a str,
+    group: bool,
 }
 
 /// A kernel for the driver: its symbol (the C functions are

@@ -91,7 +91,7 @@ Tensors are values that cross fibers like any other: a product can run on anothe
 
 ## Planned
 
-> **Planned.** Element-wise chains fused into their producers and into reductions, and fused ragged tensors. Shapes checked in types are a research item of the specification.
+> **Planned.** Element-wise chains fused into their producers, reductions along an axis in a fused loop, and fused ragged tensors. Shapes checked in types are a research item of the specification.
 
 Every complete program on this page is also in the [AI and numerical computing guide](../../docs/13-ai-and-numbers.md), where the compiler's test suite runs it and checks its output.
 
