@@ -1090,6 +1090,7 @@ pub fun optimize(program: Program) {
     moveReferences(program)
     components(program)
     lambdaInline(program)
+    entryPolls(program)
     for f in program.functions {
         inlinedPolls(f)
         chunkPolls(f)
@@ -1130,23 +1131,130 @@ pub fun lambdaInline(program: Program) {
     }
 }
 
+// The most statements that run from the entry of a function without a poll
+// to its end, with those of what it calls and without the turns of loops,
+// which poll. A counted loop may make `POLL_CHUNK` calls of such a function
+// between two polls: a fraction of a time slice.
+const ENTRY_WORK = 256
+
+// Leave out the polls at the entry of functions that bound nothing, as
+// `opt::entry_polls` does. A fiber runs unbounded only round a loop, whose
+// turns poll, or round a cycle of calls: a function that can be on one
+// keeps its poll. So does one that calls through a pointer or calls foreign
+// code, which may run code it is given (a parallel loop does): every cycle
+// that is not of direct calls goes through one of them. And so does one
+// that code without a poll of its own calls: the glue that closes a dying
+// object, which the runtime runs once an object of a chain.
+//
+// What is left is a function that runs to its end in a bounded time. Where
+// that is more than `ENTRY_WORK` statements it keeps its poll too.
+pub fun entryPolls(program: Program) {
+    let count = program.functions.count
+    var calls: List<List<Int>> = List.generate(count) { _ -> [] }
+    var keep = List.generate(count) { _ -> false }
+    var work = List.generate(count) { _ -> 0 }
+    for (i, f) in program.functions.indexed() {
+        let polls = entryPoll(f) >= 0
+        for b in f.blocks {
+            work[i] += b.stmts.count + 1
+            for s in b.stmts {
+                match s.kind {
+                    Call(_, callee, _) -> match callee {
+                        Func(id)        -> {
+                            calls[i].add(id)
+                            if not polls {
+                                keep[id] = true
+                            }
+                        }
+                        Runtime(symbol) -> {
+                            if symbol == "dovy_rt_run_foreign" or symbol == "dovy_rt_ffi_call" or symbol == "dovy_rt_ffi_recorded" {
+                                keep[i] = true
+                            }
+                        }
+                        else            -> {
+                            keep[i] = true
+                        }
+                    }
+                    else               -> {}
+                }
+            }
+        }
+    }
+    // Take away, again and again, the functions that call none of those
+    // left: what stays calls a cycle or is on one.
+    var left = List.generate(count) { _ -> 0 }
+    var callers: List<List<Int>> = List.generate(count) { _ -> [] }
+    for i in 0..<count {
+        left[i] = calls[i].count
+        for t in calls[i] {
+            callers[t].add(i)
+        }
+    }
+    // A function inlined at every call gives up its poll (`inlinedPolls`):
+    // its callers keep theirs for it.
+    var given: List<Int> = []
+    var done: List<Int> = []
+    for i in 0..<count {
+        if keep[i] and program.functions[i].inline == Inline.Always {
+            given.add(i)
+        }
+        if left[i] == 0 {
+            done.add(i)
+        }
+    }
+    while true {
+        let i = given.removeLast() ?? break
+        for c in callers[i] {
+            if not keep[c] {
+                keep[c] = true
+                if program.functions[c].inline == Inline.Always {
+                    given.add(c)
+                }
+            }
+        }
+    }
+    while true {
+        let i = done.removeLast() ?? break
+        for c in callers[i] {
+            work[c] = min(work[c] + work[i], ENTRY_WORK + 1)
+            left[c] -= 1
+            if left[c] == 0 {
+                done.add(c)
+            }
+        }
+    }
+    for (i, f) in program.functions.indexed() {
+        if left[i] == 0 and not keep[i] and work[i] <= ENTRY_WORK {
+            withoutEntryPoll(f)
+        }
+    }
+}
+
+// The place of the poll in the first block of `f`, -1 for none.
+fun entryPoll(f: Function): Int {
+    if f.blocks.count > 0 {
+        for (k, s) in f.blocks[0].stmts.indexed() {
+            if isPoll(s.kind) {
+                return k
+            }
+        }
+    }
+    return -1
+}
+
+fun withoutEntryPoll(f: Function) {
+    let at = entryPoll(f)
+    if at >= 0 {
+        f.blocks[0].stmts.removeAt(at)
+    }
+}
+
 // Leave out the poll at the entry of a function that is inlined at
 // every call (`@Inline`, the members of `Simd`): its statements run in
 // its caller, which polls at its own entry and at every turn of its
 // loops, and the function's own loops keep theirs.
 pub fun inlinedPolls(f: Function) {
-    if f.inline != Inline.Always or f.blocks.count == 0 {
-        return
+    if f.inline == Inline.Always {
+        withoutEntryPoll(f)
     }
-    let b = f.blocks[0]
-    var kept: List<Statement> = []
-    var found = false
-    for s in b.stmts {
-        if not found and isPoll(s.kind) {
-            found = true
-        } else {
-            kept.add(s)
-        }
-    }
-    b.stmts = kept
 }

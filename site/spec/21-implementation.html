@@ -326,7 +326,9 @@
 <li><strong>I/O.</strong> <code>io_uring</code> on Linux, for sockets and files (with registered buffers, and direct I/O when a file is opened with it), with <code>epoll</code> and the I/O thread pool as the fallback for older kernels, <code>kqueue</code> on macOS, IOCP on Windows.<details class="more"><summary>Read more</summary>
 <p>Buffers are reference-counted <code>Bytes</code> slices, so data is not copied between the kernel, the parser and the handler (<a href="27-performance.html#2710-web-and-io">27.10</a>).</p>
 </details></li>
-<li><strong>Preemption.</strong> A program that starts fibers polls at function entry and loop back-edges. Counted loops may poll once per 1,024 iterations. Programs that start no fibers omit these polls (<a href="27-performance.html#274-checks-that-cost-nothing-in-hot-loops">27.4</a>). Yielding does not deliver cancellation (<a href="11-concurrency.html#114-cancellation-and-timeouts">11.4</a>).</li>
+<li><strong>Preemption.</strong> A program that starts fibers polls at function entry and loop back-edges, and not at the entry of a short function that is on no cycle of calls.<details class="more"><summary>Read more</summary>
+<p>Counted loops may poll once per 1,024 iterations. Programs that start no fibers omit these polls (<a href="27-performance.html#274-checks-that-cost-nothing-in-hot-loops">27.4</a>). Yielding does not deliver cancellation (<a href="11-concurrency.html#114-cancellation-and-timeouts">11.4</a>).</p>
+</details></li>
 <li><strong>Timers.</strong> A hierarchical timer wheel per thread.</li>
 <li><strong>Foreign calls.</strong> On the carrier thread's own stack, with a replacement carrier started when a call runs long.</li>
 <li><strong>Allocator.</strong> Per-thread free lists with size classes; large objects from the OS, page-aligned, on huge pages when asked for (<a href="17-standard-library.html#1710-files-bytes-and-memory-for-systems-software">17.10</a>). Allocations charged to a <code>memory.Budget</code> are counted against it.</li>

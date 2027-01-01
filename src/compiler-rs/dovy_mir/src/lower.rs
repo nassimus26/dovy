@@ -331,7 +331,10 @@ fn lower_with(
     if !raw {
         crate::opt::components(&mut l.program);
         crate::opt::lambda_inline(&mut l.program);
-        crate::opt::entry_polls(&mut l.program);
+        // The reference interpreter keeps every poll a processor would.
+        if crate::opt::chunks_polls() || dovy_hir::facts::os() == "none" {
+            crate::opt::entry_polls(&mut l.program);
+        }
         if crate::opt::chunks_polls() {
             for f in &mut l.program.functions {
                 crate::opt::inlined_polls(f);
@@ -2799,7 +2802,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 // So is the variable of a loop over a list, kept alive by
                 // the block the loop holds.
                 let held = self.lent_path(e) || self.held_field(e, exprs);
-                let kept_field = !held && call == Some(false) && in_heap && callee.is_some_and(|c| self.field_kept(e, c));
+                let kept_field =
+                    !held && call == Some(false) && in_heap && callee.is_some_and(|c| self.field_kept(e, c));
                 let lent = held
                     || kept_field
                     || (self.unchanging_local(e)
