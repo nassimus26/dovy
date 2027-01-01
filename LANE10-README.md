@@ -155,7 +155,20 @@ Millions of instructions (callgrind), sizes of `lane10/sizes.txt`. "Start" is `b
 
 **No program is slower.** All 45 programs of `lane10/sizes.txt` were counted at the start and now: 25 are more than 1% faster, none is more than 1% slower. `parcels` is left out of the tables: the same binary gives 1,098 to 1,237 million from one run to the next (it hashes addresses), and once 1,529 while the machine was full.
 
-**Times.** At the start, median of 7 runs, Dovy / C in ms: binary-trees 321 / 274, graph 466 / 410, parcels 722 / 376, richards 1,189 / 636, deltablue 513 / 469, havlak 412 / 303, cd 489 / 399. **Not measured again:** the machine ran test suites until the end of the session, and times taken beside them say nothing. The after-figures are instructions only.
+**Times**, measured at the end on a quiet machine (4 cores, load about 1): `bench/compare.py --runs 7`, median of 7 runs in ms, with the spread of the runs. "Start" is the compiler of `b2f15321f`, "now" the one of `f2f6e229`, both on the same programs in the same run, taking turns.
+
+| Program | Start | Now | C | Now / start | Now / C |
+|---|---|---|---|---|---|
+| richards | 1,168 (4%) | 857 (9%) | 617 (23%) | 0.73 | 1.39 |
+| parcels | 708 (10%) | 531 (5%) | 372 (13%) | 0.75 | 1.43 |
+| havlak | 390 (5%) | 313 (5%) | 296 (6%) | 0.80 | 1.06 |
+| graph | 400 (10%) | 339 (18%) | 322 (17%) | 0.85 | 1.05 |
+| deltablue | 474 (3%) | 419 (13%) | 442 (3%) | 0.88 | 0.95 |
+| binary-trees | 320 (5%) | 302 (5%) | 271 (5%) | 0.94 | 1.11 |
+| json | 133 (4%) | 127 (5%) | 117 (2%) | 0.95 | 1.09 |
+| cd | 481 (4%) | 461 (5%) | 391 (3%) | 0.96 | 1.18 |
+
+The plain programs, now only (the start compiler was not timed on them): richards 1,117, binary-trees 568, json 151. Where the spread is as large as the difference (graph and deltablue against C, binary-trees, json and cd against the start) the time says nothing, and the instruction counts above are the measure. In time Dovy is nearer to C than in instructions: C's instructions here are more costly each (richards: 2.31 times the instructions, 1.39 times the time).
 
 ## 4. What was tested, and what was not
 
@@ -171,9 +184,8 @@ On the branch at `0c2cdb9f` (step 7 added):
 - The MIR of both compilers compared on `values_lent`, `rows_alone`, `lists_lent`, `lists_alone`, `fields_alone`, cd and havlak: the same.
 - Step 6: the 84 conformance programs with lists of lists; step 7: the 275 with values that hold lists. Each in development and release builds with `DOVY_CHECK_LEAKS=1`: same output as expected and no leak (three `script_*` programs need `dovy` on the path and differ the same way with the compiler before the change).
 - Full runs at `031a498a` (step 7 and its inventory line): development conformance 24 of 24 shards, the memory proof passes, release conformance 24 of 24 shards.
-- **Running when this was written, result not known:** `mixed_builds_run_as_specified`, 24 shards, at the same commit.
-- The join of `speed-joined` at `61e3eac7` (`f2f6e229`) came after those runs. It changes nothing in the lowering; with it only the build and this lane's own nine test programs were run (same output, no leak). **No full run on the joined head.**
-- **Not run:** the times.
+- `mixed_builds_run_as_specified` at the same commit: 24 of 24 shards.
+- The join of `speed-joined` at `61e3eac7` (`f2f6e229`) came after those runs. It changes nothing in the lowering; with it only the build and this lane's own nine test programs were run (same output, no leak). `selfhost_lower` passes on it, 4 of 4. **No full conformance run on the joined head.**
 
 A fault found and fixed on the way: with step 2 the compiler in Dovy refused `openapi_import` and `raft_large_entries` ("holds the lock ... may park"), because the in-place release named the drop function of a value that a `with` holds, which the marks leave out on purpose. Step 2 takes the in-place way only where a mark exists.
 
