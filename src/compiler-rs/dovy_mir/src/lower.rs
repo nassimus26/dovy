@@ -49,6 +49,7 @@ mod typetest;
 pub(crate) mod unwind;
 mod update;
 mod walked;
+mod within;
 
 use rc::at;
 
@@ -1899,6 +1900,9 @@ struct FnLower<'l, 'a> {
     /// failed: no chain is fused, and these expressions, computed before
     /// the loop, are not computed again (see `fuse`).
     stage_by_stage: Vec<(ExprId, Val)>,
+    /// What those stage-by-stage forms give: they fail as the loop did, so
+    /// no value comes from there that the loop does not compute (`within`).
+    computed_again: Vec<LocalId>,
     /// The variable that stands for an element of a list, changed where it
     /// is: its local has the element's address ([`element`]).
     viewed: Option<hir::LocalId>,
@@ -2133,6 +2137,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             rooms: HashMap::new(),
             forced_unwind: None,
             stage_by_stage: Vec::new(),
+            computed_again: Vec::new(),
             viewed: None,
             reached: HashMap::new(),
             elem_ranges: None,
@@ -2312,6 +2317,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 f.hold_lock(adt);
             }
         }
+        f.settle_sums();
         f.func
     }
 

@@ -343,6 +343,9 @@ impl FnLower<'_, '_> {
                 }
                 None => {
                     let v = self.op(v, acc_m);
+                    if let Operand::Copy(Place { base: crate::Base::Local(l), .. }) = v {
+                        self.computed_again.push(l);
+                    }
                     self.assign(acc, Rvalue::Use(v));
                 }
             }

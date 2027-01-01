@@ -30,8 +30,8 @@ import hir.{FuncKind}
 import mir.{LocalRange, MTy, Place}
 import types.{INT}
 
-const TOP: Int = 9223372036854775807
-const BOTTOM: Int = -9223372036854775807 - 1
+internal const TOP: Int = 9223372036854775807
+internal const BOTTOM: Int = -9223372036854775807 - 1
 
 // An interval of `Int`, both ends included.
 internal value Rg(pub lo: Int, pub hi: Int)
@@ -84,7 +84,7 @@ internal fun mulCut(a: Int, b: Int): Int {
 internal fun least(a: Int, b: Int): Int = if a < b then a else b
 internal fun most(a: Int, b: Int): Int = if a > b then a else b
 
-fun joinRg(a: Rg?, b: Rg?): Rg? {
+internal fun joinRg(a: Rg?, b: Rg?): Rg? {
     if a != null and b != null {
         return Rg(least(a.lo, b.lo), most(a.hi, b.hi))
     }
@@ -211,6 +211,27 @@ internal class Analysis(pub hir: Hir, pub list: Int, pub body: Body, pub bodyOf:
     internal fun int(x: Int): Rg? = if ints[x] then intRange[x] else null
 
     fun isInt(e: Int): Bool = body.exprs[e].ty == INT
+
+    // The intervals of the variables with one, for what holds them while
+    // the function runs: the variable of a `for` ends at the end of its
+    // range, and starts at its start when it has no turn. One that goes by
+    // steps may go past both, and is left out.
+    internal fun held(): List<Rg?> {
+        var out: List<Rg?> = []
+        var i = 0
+        while i < intRange.count {
+            out.add(if ints[i] and not walked[i] then intRange[i] else null)
+            i += 1
+        }
+        for x in body.exprs {
+            if x.kind == E_FOR_RANGE and ints[x.c] and not walked[x.c] {
+                let s = eval(x.a)
+                let end = eval(x.b)
+                out[x.c] = if s != null and end != null then Rg(least(s.lo, end.lo), most(s.hi, end.hi)) else null
+            }
+        }
+        return out
+    }
 
     internal fun eval(e: Int): Rg? {
         let x = body.exprs[e]
