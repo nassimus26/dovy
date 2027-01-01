@@ -269,6 +269,8 @@ Linux x86-64, 4 cores, clang 18, rustc 1.101. Each row names the commit it ran o
 | `explain` | `72e9c071b` | right |
 | `build`, `facts`, `gpu`, `ui_previews`, `--bin dovy` of `dovy_cli`; `dovy_hir` incremental, all 24 | `72e9c071b` | right, and `interp` (8250 s) and `selfhost` (7437 s) too |
 | `files_lines_read`, `fs_modified`, `ml_activations`, `ml_torch_names`, development and release builds | `13952fc69` (holds `ad41b49a1`) | right. `build` and `selfhost` are running on it |
+| Final candidate: `project-rs` of book 2 chapter 17 (prints `5`, `Ok(42)`, `error: invalid digit found in string`); `monitor` (3), `walk` (3), `explain` (10) of `dovy_cli`, Linux x64 | `5c8a24494` itself | right |
+| `build` of `dovy_cli`; `selfhost` is running | `13952fc69` (holds `ad41b49a1`) | right |
 | Mixed builds with the memory proof (`DOVY_VERIFY_MIR=1`), all 24 shards | `d981d364d` | right, every shard |
 
 Findings that are not repaired here:
