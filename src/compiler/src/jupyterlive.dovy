@@ -245,8 +245,9 @@ fun cellSource(cells: List<CellParts>, session: NotebookSession, number: Int, le
     }
     var seen: List<String> = []
     for i in imports {
-        if not seen.contains(i) {
-            seen.add(i)
+        let same = sameImport(i)
+        if not seen.contains(same) {
+            seen.add(same)
             out.add("$i\n")
         }
     }

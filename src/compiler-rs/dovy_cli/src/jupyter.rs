@@ -223,6 +223,15 @@ pub(crate) fn split(cell: &str, number: usize) -> Result<Parts, String> {
     Ok(parts)
 }
 
+/// An `import` line as two cells' are compared: a package of Dovy's is the
+/// same with and without its root, `import dovy.fs` and `import fs`.
+pub(crate) fn same_import(line: &str) -> String {
+    match line.strip_prefix("import dovy.") {
+        Some(rest) => format!("import {rest}"),
+        None => line.to_string(),
+    }
+}
+
 /// The declared name of a declaration node; a `lazy let`'s is in its
 /// pattern.
 fn name_of(node: &SyntaxNode) -> Option<String> {
@@ -240,7 +249,7 @@ fn compose(cells: &[String], new: &str) -> Result<String, String> {
     for (i, text) in cells.iter().map(String::as_str).chain(std::iter::once(new)).enumerate() {
         let parts = split(text, i + 1)?;
         for import in parts.imports {
-            if !imports.contains(&import) {
+            if !imports.iter().any(|i| same_import(i) == same_import(&import)) {
                 imports.push(import);
             }
         }
@@ -390,6 +399,10 @@ mod tests {
         assert!(s.contains("jupyter.show(\nx + f()\n)"));
         assert_eq!(s.matches("if true {").count(), 2);
         assert!(split("let = \n", 1).is_err());
+        // A package imported with its root in one cell and without in another.
+        let s = compose(&["import dovy.fs\n".to_string()], "import fs\nimport dovy.jupyter\nimport dovy.math as m\n")
+            .unwrap();
+        assert!(s.starts_with("import jupyter\nimport dovy.fs\nimport dovy.math as m\n\n"), "{s}");
     }
 
     #[test]
