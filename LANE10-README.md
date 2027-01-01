@@ -155,7 +155,20 @@ Millions of instructions (callgrind), sizes of `lane10/sizes.txt`. "Start" is `b
 
 **No program is slower.** All 45 programs of `lane10/sizes.txt` were counted at the start and now: 25 are more than 1% faster, none is more than 1% slower. `parcels` is left out of the tables: the same binary gives 1,098 to 1,237 million from one run to the next (it hashes addresses), and once 1,529 while the machine was full.
 
-**Times.** At the start, median of 7 runs, Dovy / C in ms: binary-trees 321 / 274, graph 466 / 410, parcels 722 / 376, richards 1,189 / 636, deltablue 513 / 469, havlak 412 / 303, cd 489 / 399. **Not measured again:** the machine ran test suites until the end of the session, and times taken beside them say nothing. The after-figures are instructions only.
+**Times**, measured at the end on a quiet machine (4 cores, load about 1): `bench/compare.py --runs 7`, median of 7 runs in ms, with the spread of the runs. "Start" is the compiler of `b2f15321f`, "now" the one of `f2f6e229`, both on the same programs in the same run, taking turns.
+
+| Program | Start | Now | C | Now / start | Now / C |
+|---|---|---|---|---|---|
+| richards | 1,168 (4%) | 857 (9%) | 617 (23%) | 0.73 | 1.39 |
+| parcels | 708 (10%) | 531 (5%) | 372 (13%) | 0.75 | 1.43 |
+| havlak | 390 (5%) | 313 (5%) | 296 (6%) | 0.80 | 1.06 |
+| graph | 400 (10%) | 339 (18%) | 322 (17%) | 0.85 | 1.05 |
+| deltablue | 474 (3%) | 419 (13%) | 442 (3%) | 0.88 | 0.95 |
+| binary-trees | 320 (5%) | 302 (5%) | 271 (5%) | 0.94 | 1.11 |
+| json | 133 (4%) | 127 (5%) | 117 (2%) | 0.95 | 1.09 |
+| cd | 481 (4%) | 461 (5%) | 391 (3%) | 0.96 | 1.18 |
+
+The plain programs, now only (the start compiler was not timed on them): richards 1,117, binary-trees 568, json 151. Where the spread is as large as the difference (graph and deltablue against C, binary-trees, json and cd against the start) the time says nothing, and the instruction counts above are the measure. In time Dovy is nearer to C than in instructions: C's instructions here are more costly each (richards: 2.31 times the instructions, 1.39 times the time).
 
 ## 4. What was tested, and what was not
 
@@ -171,9 +184,8 @@ On the branch at `0c2cdb9f` (step 7 added):
 - The MIR of both compilers compared on `values_lent`, `rows_alone`, `lists_lent`, `lists_alone`, `fields_alone`, cd and havlak: the same.
 - Step 6: the 84 conformance programs with lists of lists; step 7: the 275 with values that hold lists. Each in development and release builds with `DOVY_CHECK_LEAKS=1`: same output as expected and no leak (three `script_*` programs need `dovy` on the path and differ the same way with the compiler before the change).
 - Full runs at `031a498a` (step 7 and its inventory line): development conformance 24 of 24 shards, the memory proof passes, release conformance 24 of 24 shards.
-- **Running when this was written, result not known:** `mixed_builds_run_as_specified`, 24 shards, at the same commit.
-- The join of `speed-joined` at `61e3eac7` (`f2f6e229`) came after those runs. It changes nothing in the lowering; with it only the build and this lane's own nine test programs were run (same output, no leak). **No full run on the joined head.**
-- **Not run:** the times.
+- `mixed_builds_run_as_specified` at the same commit: 24 of 24 shards.
+- On the joined head (`f2f6e229`, `speed-joined` at `61e3eac7`; the run was at `863a3fd9`): development conformance 24 of 24 shards, the memory proof passes, `selfhost_lower` 4 of 4, and this lane's nine test programs give the same output with no leak. **Release conformance and the mixed builds were running on it when this was written; their last full pass is the one above, before the join.** The join changes nothing in the lowering.
 
 A fault found and fixed on the way: with step 2 the compiler in Dovy refused `openapi_import` and `raft_large_entries` ("holds the lock ... may park"), because the in-place release named the drop function of a value that a `with` holds, which the marks leave out on purpose. Step 2 takes the in-place way only where a mark exists.
 
@@ -196,11 +208,12 @@ Measured on `0c2cdb9f` by building with no counting and no freeing (an upper bou
 | richards, plain | 11% | 1.0% |
 | json | 9% | 3.1% |
 | deltablue | 7% | 0.7% |
-| cd | 2.6% | under 5.3% (before step 7) |
+| cd | 2.6% | 0.4% (5.3% before step 7) |
 
 - **Plain richards, 3.06 times C.** The walk `last = last.link` in `append` no longer counts (the other account's work). What is left in `append` is 160 of its 245 million instructions, a fixed cost each call: the old link of the packet let go, the packet counted for the link that takes it, and the result counted for the caller, which puts it into the field the argument came from. Removing it needs "the result is one of the parameters" to reach the caller. Not started: it is next to the other account's work on lent results, and should be agreed with it first.
 - **havlak, 1.33 times C. Here Dovy does more than C.** The MIR of `findLoops` has one counted row left: `for other in others[pool[at]]` holds its row while it runs, because the loop changes `others[w]`, which the compiler cannot show to be another row (the program knows it is; C just reads on). `for v in back[w]` is already lent, with no counting. The rest of the 16% is freeing, which C does too: `pool::dealloc` and `dovy_rt_free_dead` are 5% of the program.
-- **Rows themselves** (`rows[w].add(v)`): the row is still tested for a second holder, rightly, because a row can be read out. Leaving it out needs "no row of this field is ever held elsewhere".
+- **Shared-list tests are at their end.** After step 7 all that are left cost 3% in havlak and json, and under 1% elsewhere. In havlak they are the rows themselves (`rows[w].add(v)`): the row is tested for a second holder, rightly, because a row can be read out. Leaving that out needs "no row of this field is ever held elsewhere", a rule as delicate as step 6 for 3% at most. **Not built.**
+- **parcels, 1.43 times C in time, is not an object program.** 31% of its instructions are in `plan`, arithmetic over a list of values with index and overflow tests; most of the rest reads and writes text. Lane 12.
 - **Plain binary-trees, 2.38 times C:** making a node is 12 instructions from the pool plus 5 to fill it, taking it apart 39 (`drop$$Node`), against about 40 for C's `malloc` and `free` together. The rest is in `check` and `make` (stack test, overflow tests, the test of a failed call): lane 12.
 - **A list freed** costs 63 instructions (`dovy_rt_free_dead` 14, `pool::dealloc` 49, which looks the size class up by address). Giving the size from the compiler would save the look-up, about 15 of the 63: under 1% of havlak, the program that frees most lists. **Not built: does not pay.**
 
