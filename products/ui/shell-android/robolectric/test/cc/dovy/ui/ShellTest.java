@@ -217,6 +217,25 @@ public class ShellTest {
     }
 
     @Test
+    public void aSuggestionTakesThePlaceOfTheWordTyped() {
+        DovyActivity a = Robolectric.buildActivity(DovyActivity.class).setup().get();
+        InputConnection ic = connect(a, new EditorInfo());
+        // What Android 15's keyboard sends for a word of its strip.
+        ic.setComposingText("teh", 1);
+        assertTrue(ic.replaceText(0, 3, "the ", 1, null));
+        assertEquals("the ", DovyNative.text);
+        assertEquals(4, DovyNative.selStart);
+        assertEquals(-1, DovyNative.compStart);
+        // A word further back, the range past the end kept inside the text.
+        ic.commitText("cat", 1);
+        assertTrue(ic.replaceText(0, 3, "a", 1, null));
+        assertEquals("a cat", DovyNative.text);
+        assertEquals(1, DovyNative.selStart);
+        assertTrue(ic.replaceText(2, 99, "dog", 1, null));
+        assertEquals("a dog", DovyNative.text);
+    }
+
+    @Test
     public void textAroundTheCaretAndCapitalsComeFromTheField() {
         DovyActivity a = Robolectric.buildActivity(DovyActivity.class).setup().get();
         DovyNative.text = "Done. next";
