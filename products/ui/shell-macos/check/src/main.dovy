@@ -15,7 +15,7 @@ import uimetal.{Id}
 import uishellmac
 import uishellmac.{AppWindow, AlertStyle}
 
-class Model(
+internal class Model(
     pub name: State<String>,
     pub clicks: State<Int>,
     pub log: State<String>,
@@ -61,7 +61,7 @@ fun Form(m: Model) {
 value CheckError(pub message: String) : Error {}
 
 // The outcome of the checks.
-class Report(pub var failed: Int = 0, pub var passed: Int = 0, internal var bad: List<String> = []) {
+internal class Report(pub var failed: Int = 0, pub var passed: Int = 0, internal var bad: List<String> = []) {
     pub fun that(ok: Bool, what: String) {
         if not ok {
             bad.add(what)
@@ -88,7 +88,7 @@ class Report(pub var failed: Int = 0, pub var passed: Int = 0, internal var bad:
     }
 }
 
-class Bench(pub app: AppWindow, pub m: Mac, pub model: Model, pub r: Report) {
+internal class Bench(pub app: AppWindow, pub m: Mac, pub model: Model, pub r: Report) {
     pub get view: Id = idFrom(app.nativeView)
     pub get win: Id = idFrom(app.nativeWindow)
 
@@ -944,7 +944,7 @@ fun Slow(busy: State<Int>) {
 }
 
 @View
-fun Feed(busy: State<Int>) {
+internal fun Feed(busy: State<Int>) {
     Column(modifier = Modifier.fill()) {
         Slow(busy)
         LazyColumn((0..<1000).toList(), key = { it }, modifier = Modifier.fill()) { i -> Text("post $i") }
@@ -1110,12 +1110,13 @@ fun main(): Result<Unit> {
         ("screens", checkScreens),
         ("window", checkWindow),
         ("gliding", checkGliding),
+        ("scrolling", checkScrolling),
         ("fullscreen", checkFullScreen),
     ]
     for (name, run) in parts {
         if only == "" and name != "fullscreen" or only.split(",").contains(name) {
             run(b)
-            if name != "window" and name != "gliding" and name != "fullscreen" {
+            if name != "window" and name != "gliding" and name != "scrolling" and name != "fullscreen" {
                 checkQuiet(b)
             }
         }
