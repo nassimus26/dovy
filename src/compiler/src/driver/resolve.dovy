@@ -209,6 +209,18 @@ class Resolver(
         return s
     }
 
+    // Every ref of a repository, listed once.
+    fun refsOf(url: String): Result<List<RemoteRef>, String> {
+        let known = refs[url]
+        if known != null {
+            return Ok(known)
+        }
+        network("listing the versions of $url")?
+        let listed = listRefs(url, opts.cache)?
+        refs[url] = listed
+        return Ok(listed)
+    }
+
     // The version tags of a package, newest first (`tags_of`). A repository
     // can hold several packages, each with versions of its own.
     pub fun tagsOf(url: String, id: String, dir: String): Result<List<Tagged>, String> {
@@ -216,12 +228,7 @@ class Resolver(
         if known != null {
             return Ok(known)
         }
-        var listed = refs[url]
-        if listed == null {
-            network("listing the versions of $url")?
-            listed = listRefs(url, opts.cache)?
-            refs[url] = listed
-        }
+        let listed = refsOf(url)?
         var found: List<Tagged> = []
         for r in listed {
             if not r.name.startsWith("refs/tags/") {
