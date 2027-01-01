@@ -436,6 +436,20 @@ impl Lower<'_> {
         Some(Rc::new(fields))
     }
 
+    /// The `var` fields that a call of `f` with `targs` may assign, with all
+    /// it runs and every `close()` of what that lets go of; `None` when it
+    /// may be any.
+    pub(super) fn written_in_call(&mut self, f: hir::FuncId, targs: &[Ty]) -> Written {
+        let key = (f, targs.to_vec());
+        if let Some(known) = self.written_calls.get(&key) {
+            return known.clone();
+        }
+        let first = Changes { calls: vec![key.clone()], ..Changes::default() };
+        let written = self.written_by(first, true);
+        self.written_calls.insert(key, written.clone());
+        written
+    }
+
     /// The `var` fields that `body` and all it calls may assign, also by a
     /// `close()` of what it lets go of.
     pub(super) fn written_here(&mut self, body: &hir::Body, subst: &[(hir::ParamId, Ty)]) -> Written {

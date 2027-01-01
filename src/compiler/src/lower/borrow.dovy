@@ -455,6 +455,21 @@ extend Lower {
         return Written(false, fields)
     }
 
+    // The `var` fields that a call of `f` with `targs` may assign, with all
+    // it runs and every `close()` of what that lets go of.
+    internal fun writtenInCall(f: Int, targs: List<Type>): Written {
+        let key = fkey(f, targs)
+        let known = writtenCalls[key]
+        if known != null {
+            return known
+        }
+        let first = Changes()
+        first.calls.add(CalledFn(f, targs))
+        let written = writtenBy(first, true)
+        writtenCalls[key] = written
+        return written
+    }
+
     // Whether `field`, written `class.index`, may hold a value with parts,
     // whose own methods change it where it is.
     internal fun holdsValue(field: String): Bool {
@@ -903,6 +918,36 @@ extend FnLower {
         let def = l.hir.adts[adt]
         let keeps = def.kind == AdtKind.Value or (def.kind == AdtKind.Class and x.b < def.fields.count and not def.fields[x.b].mutable and not def.fields[x.b].isWeak)
         return keeps and stays(x.a)
+    }
+
+    // Whether `e`, an argument of a call of `f` with `targs`, reads a `var`
+    // field of an object that lives until this function returns, and
+    // nothing the call runs assigns that field: the field keeps what the
+    // argument points to until the call returns, so lending it needs no
+    // reference of its own. No other fiber assigns it either: the class is
+    // not a `shared` one.
+    internal fun fieldKept(e0: Int, f: Int, targs: List<Type>): Bool {
+        let x0 = body.exprs[e0]
+        let e = if x0.kind == E_LIFT and l.niche(ty(e0)) then x0.a else e0
+        let x = body.exprs[e]
+        if x.kind != E_FIELD {
+            return false
+        }
+        let adt = l.adtOf(ty(x.a))
+        if adt < 0 {
+            return false
+        }
+        let def = l.hir.adts[adt]
+        if def.kind != AdtKind.Class or def.shared or x.b >= def.fields.count or def.fields[x.b].isWeak {
+            return false
+        }
+        let base = body.exprs[x.a]
+        let lives = (unchangingLocal(x.a) and (isParam(base.a) or lent.contains(base.a))) or self.lentPath(x.a)
+        if not lives {
+            return false
+        }
+        let w = l.writtenInCall(f, targs)
+        return not w.all and not w.fields.contains("${l.topOf(adt)}.${x.b}")
     }
 
     // Whether `e` reads a `let` field, on a path of such fields from a
