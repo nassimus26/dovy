@@ -62,13 +62,15 @@ mkdirSync(path.join(project, "packs", "src", "util"));
 writeFileSync(path.join(project, "packs", "src", "util", "two.dovy"), "pub fun two(): Int = 2\n");
 const monitor = process.env.DOVY_MONITOR ?? path.join(path.dirname(dovy), "dovy-monitor");
 const profiling = process.platform !== "win32" && existsSync(monitor);
-// Outside Windows the editor runs dovy through a script that keeps its
-// standard error, shown when the tests fail.
+// Outside Windows the editor runs dovy through a script that also keeps its
+// standard error, shown when the tests fail. The extension reads it too: what
+// `dovy profile` can do, and why a build failed. `exec` keeps the process the
+// extension stops, and a Ctrl-C leaves the copying to end by itself.
 const log = path.join(project, "dovy-stderr.log");
 let binary = dovy;
 if (process.platform !== "win32") {
   binary = path.join(project, "dovy-logged");
-  writeFileSync(binary, `#!/bin/sh\nexec '${dovy}' "$@" 2>>'${log}'\n`);
+  writeFileSync(binary, `#!/bin/bash\nexec '${dovy}' "$@" 2> >(trap '' INT; exec tee -a '${log}' >&2)\n`);
   chmodSync(binary, 0o755);
 }
 writeFileSync(path.join(project, ".vscode", "settings.json"), JSON.stringify({ "dovy.path": binary }, null, 2));
