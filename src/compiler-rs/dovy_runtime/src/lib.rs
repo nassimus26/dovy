@@ -1786,19 +1786,28 @@ pub extern "C" fn dovy_rt_hash_finish(h: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_hash_str(s: *const Str) -> u64 {
     // SAFETY: guaranteed by the caller.
-    let bytes = unsafe { (*s).bytes() };
-    hash_bytes(bytes, [hash_key(3), hash_key(0), hash_key(1), hash_key(2)])
+    let s = unsafe { &*s };
+    let (seed, first) = (hash_key(3), hash_key(0));
+    // A text of a few bytes, as a map's keys often are, is one number.
+    #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+    if s.len.wrapping_sub(1) < INLINE {
+        // SAFETY: guaranteed by the caller.
+        return fold_mul(HASHED ^ s.len as u64, fold_mul(unsafe { s.few() } ^ first, seed));
+    }
+    // SAFETY: guaranteed by the caller.
+    hash_bytes(unsafe { s.bytes() }, [seed, first, hash_key(1), hash_key(2)])
 }
+
+const HASHED: u64 = 0x1d8e_4e27_c47d_124f;
 
 /// The keyed hash of `p`; `k[0]` is the seed and the others are secrets.
 fn hash_bytes(p: &[u8], k: [u64; 4]) -> u64 {
-    const M5: u64 = 0x1d8e_4e27_c47d_124f;
     let r8 = |i: usize| u64::from_le_bytes(p[i..i + 8].try_into().unwrap());
     let r4 = |i: usize| u64::from(u32::from_le_bytes(p[i..i + 4].try_into().unwrap()));
     let n = p.len();
     let mut seed = k[0];
     let (a, b) = match n {
-        0 => return fold_mul(seed ^ k[1], M5),
+        0 => return fold_mul(seed ^ k[1], HASHED),
         1..=3 => (u64::from(p[0]) | u64::from(p[n >> 1]) << 8 | u64::from(p[n - 1]) << 16, 0),
         4..=8 => {
             let (lo, hi) = if n == 8 { (r8(0), r8(0)) } else { (r4(0), r4(n - 4)) };
@@ -1827,7 +1836,7 @@ fn hash_bytes(p: &[u8], k: [u64; 4]) -> u64 {
             (r8(i + left - 16), r8(i + left - 8))
         }
     };
-    fold_mul(M5 ^ n as u64, fold_mul(a ^ k[1], b ^ seed))
+    fold_mul(HASHED ^ n as u64, fold_mul(a ^ k[1], b ^ seed))
 }
 
 /// The hash of a float; `0.0` and `-0.0`, which are equal, hash the same.
@@ -1913,6 +1922,17 @@ impl Str {
             }
             new_str(len, |buf| copy_short(buf.as_mut_ptr(), at, len))
         }
+    }
+
+    /// The bytes of a string of one to seven, as the lowest of a word.
+    ///
+    /// # Safety
+    /// The string must be valid and hold one to seven bytes.
+    #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+    #[inline(always)]
+    unsafe fn few(&self) -> u64 {
+        // SAFETY: guaranteed by the caller.
+        if self.inline() { self.word() >> 8 } else { unsafe { few_bytes(self.ptr, self.len) } }
     }
 
     /// The word of an inline string: its bytes, those not used zero, and
@@ -2725,6 +2745,10 @@ pub unsafe extern "C" fn dovy_rt_str_eq(a: *const Str, b: *const Str) -> u8 {
         if n == 0 || a.ptr == b.ptr {
             return 1;
         }
+        // Two texts held in their words are equal when the words are.
+        if a.inline() && b.inline() {
+            return 0;
+        }
         let (p, q) = (a.data(), b.data());
         // Short texts, a map's keys mostly, by their two ends, which
         // overlap: no call.
@@ -2753,7 +2777,28 @@ pub unsafe extern "C" fn dovy_rt_str_eq(a: *const Str, b: *const Str) -> u8 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_str_cmp(a: *const Str, b: *const Str) -> i32 {
     // SAFETY: guaranteed by the caller.
-    match unsafe { (*a).bytes().cmp((*b).bytes()) } {
+    let (a, b) = unsafe { (&*a, &*b) };
+    // Most texts differ in their first bytes: no call for those.
+    #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+    {
+        let start = |s: &Str| {
+            if s.inline() {
+                Some((s.word() >> 8).swap_bytes())
+            } else if s.len >= 8 {
+                // SAFETY: a text of eight bytes at least, in its block.
+                Some(unsafe { s.ptr.cast::<u64>().read_unaligned() }.swap_bytes())
+            } else {
+                None
+            }
+        };
+        if let (Some(x), Some(y)) = (start(a), start(b))
+            && x != y
+        {
+            return if x < y { -1 } else { 1 };
+        }
+    }
+    // SAFETY: guaranteed by the caller.
+    match unsafe { a.bytes().cmp(b.bytes()) } {
         core::cmp::Ordering::Less => -1,
         core::cmp::Ordering::Equal => 0,
         core::cmp::Ordering::Greater => 1,
