@@ -43,9 +43,9 @@ const GUIDES = [
         ['Benchmark inputs',REPO.'bench/manifest.toml','Which input size best represents your workload?'],
         ['Benchmark history',REPO.'bench/results/HISTORY.md','Can you reproduce a reported result on your hardware?']],
     'db'=>[
-        ['Live queries',REPO.'db/docs/reactive.md','Which changes should a live query deliver in your application?'],
-        ['Transactions',REPO.'db/docs/transactions.md','How do you test rollback and savepoints?'],
-        ['Backup and restore',REPO.'db/docs/backup-and-restore.md','How do you verify a restored Dovy DB database?']]
+        ['Live queries',REPO.'products/db/docs/reactive.md','Which changes should a live query deliver in your application?'],
+        ['Transactions',REPO.'products/db/docs/transactions.md','How do you test rollback and savepoints?'],
+        ['Backup and restore',REPO.'products/db/docs/backup-and-restore.md','How do you verify a restored Dovy DB database?']]
 ];
 
 function esc(string $s): string { return htmlspecialchars($s, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); }

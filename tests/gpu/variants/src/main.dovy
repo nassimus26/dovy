@@ -3,7 +3,7 @@
 
 // Kernel variants (27.7) on a device that runs them: each gives a result
 // of its own, so what is printed says whose code ran.
-// crates/dovy_cli/tests/gpu.rs and selfhost_gpu.rs build it with each
+// src/compiler-rs/dovy_cli/tests/gpu.rs and selfhost_gpu.rs build it with each
 // compiler and compare what it prints with cpu.out, with metal.out on a
 // Mac's GPU or on the stand-in of tests/gpu/metal, and with vulkan.out,
 // where Vulkan has no variant and the portable kernels run.

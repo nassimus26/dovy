@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -130,39 +130,39 @@
 <h2 id="the-packages">The packages</h2>
 <div class="table"><table>
 <tr><th>Package</th><th>Directory</th><th>What it is</th><th>Depends on</th></tr>
-<tr><td><code>dovydb</code></td><td><code>db/core</code></td><td>The engine: write-ahead log, LSM tables, MVCC, isolation levels, locks, catalog, backups, encryption, change feed; key-value use</td><td>nothing else</td></tr>
-<tr><td><code>dovydb_documents</code></td><td><code>db/documents</code></td><td>The document model: collections, Mongo-style filters and updates, path indexes</td><td><code>dovydb</code></td></tr>
-<tr><td><code>dovydb_sql</code></td><td><code>db/sql</code></td><td>The relational model: a SQL subset with joins, secondary indexes, documents through SQL, and table functions for the other models</td><td><code>dovydb</code>, <code>dovydb_documents</code></td></tr>
-<tr><td><code>dovydb_vectors</code>, <code>dovydb_geo</code>, <code>dovydb_graph</code>, <code>dovydb_timeseries</code></td><td><code>db/vectors</code>, <code>db/geo</code>, <code>db/graph</code>, <code>db/timeseries</code></td><td>Vector search, geospatial search, graphs and time series</td><td><code>dovydb</code></td></tr>
-<tr><td><code>dovydb_keyspaces</code></td><td><code>db/keyspaces</code></td><td>Key spaces of JSON values, with a time to live and secondary indexes</td><td><code>dovydb</code>, <code>dovydb_documents</code></td></tr>
-<tr><td><code>dovydb_search</code></td><td><code>db/search</code></td><td>Full-text search, in Dovy and in SQL</td><td><code>dovydb</code></td></tr>
+<tr><td><code>dovydb</code></td><td><code>products/db/core</code></td><td>The engine: write-ahead log, LSM tables, MVCC, isolation levels, locks, catalog, backups, encryption, change feed; key-value use</td><td>nothing else</td></tr>
+<tr><td><code>dovydb_documents</code></td><td><code>products/db/documents</code></td><td>The document model: collections, Mongo-style filters and updates, path indexes</td><td><code>dovydb</code></td></tr>
+<tr><td><code>dovydb_sql</code></td><td><code>products/db/sql</code></td><td>The relational model: a SQL subset with joins, secondary indexes, documents through SQL, and table functions for the other models</td><td><code>dovydb</code>, <code>dovydb_documents</code></td></tr>
+<tr><td><code>dovydb_vectors</code>, <code>dovydb_geo</code>, <code>dovydb_graph</code>, <code>dovydb_timeseries</code></td><td><code>products/db/vectors</code>, <code>products/db/geo</code>, <code>products/db/graph</code>, <code>products/db/timeseries</code></td><td>Vector search, geospatial search, graphs and time series</td><td><code>dovydb</code></td></tr>
+<tr><td><code>dovydb_keyspaces</code></td><td><code>products/db/keyspaces</code></td><td>Key spaces of JSON values, with a time to live and secondary indexes</td><td><code>dovydb</code>, <code>dovydb_documents</code></td></tr>
+<tr><td><code>dovydb_search</code></td><td><code>products/db/search</code></td><td>Full-text search, in Dovy and in SQL</td><td><code>dovydb</code></td></tr>
 </table></div>
 <details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Package</th><th>Directory</th><th>What it is</th><th>Depends on</th></tr>
-<tr><td><code>dovydb_hybrid</code></td><td><code>db/hybrid</code></td><td>One ranking from text and vectors</td><td><code>dovydb</code>, <code>dovydb_search</code>, <code>dovydb_vectors</code></td></tr>
-<tr><td><code>dovydb_migrate</code></td><td><code>db/migrate</code></td><td>Schema versioning of the tables and of every model</td><td><code>dovydb_sql</code>, the model packages, <code>migrate</code> (<code>db-drivers</code>)</td></tr>
-<tr><td><code>dovydb_server</code></td><td><code>db/server</code></td><td>The PostgreSQL wire protocol, with TLS and SCRAM-SHA-256 passwords</td><td><code>dovydb</code>, <code>dovydb_sql</code>, <code>dovydb_documents</code></td></tr>
-<tr><td><code>dovydb_replica</code></td><td><code>db/replica</code></td><td>The whole database replicated on 3 or 5 nodes by Raft, with read replicas</td><td><code>dovydb</code></td></tr>
-<tr><td><code>dovydb_cluster</code></td><td><code>db/cluster</code></td><td>Ranges replicated by Raft across a cluster, transactions across ranges, SQL on the cluster</td><td><code>dovydb</code></td></tr>
-<tr><td><code>dovydb_s3</code></td><td><code>db/s3</code></td><td>Backups to S3 and compatible object stores</td><td><code>dovydb</code></td></tr>
+<tr><td><code>dovydb_hybrid</code></td><td><code>products/db/hybrid</code></td><td>One ranking from text and vectors</td><td><code>dovydb</code>, <code>dovydb_search</code>, <code>dovydb_vectors</code></td></tr>
+<tr><td><code>dovydb_migrate</code></td><td><code>products/db/migrate</code></td><td>Schema versioning of the tables and of every model</td><td><code>dovydb_sql</code>, the model packages, <code>migrate</code> (<code>db-drivers</code>)</td></tr>
+<tr><td><code>dovydb_server</code></td><td><code>products/db/server</code></td><td>The PostgreSQL wire protocol, with TLS and SCRAM-SHA-256 passwords</td><td><code>dovydb</code>, <code>dovydb_sql</code>, <code>dovydb_documents</code></td></tr>
+<tr><td><code>dovydb_replica</code></td><td><code>products/db/replica</code></td><td>The whole database replicated on 3 or 5 nodes by Raft, with read replicas</td><td><code>dovydb</code></td></tr>
+<tr><td><code>dovydb_cluster</code></td><td><code>products/db/cluster</code></td><td>Ranges replicated by Raft across a cluster, transactions across ranges, SQL on the cluster</td><td><code>dovydb</code></td></tr>
+<tr><td><code>dovydb_s3</code></td><td><code>products/db/s3</code></td><td>Backups to S3 and compatible object stores</td><td><code>dovydb</code></td></tr>
 </table></div>
 <p>The cluster runtime and Raft come from the standard library (<code>cluster</code>, <code>cluster.consensus</code>), so the replicated and clustered packages add no third-party code.</p>
 </details>
 <h2 id="depending-on-it">Depending on it</h2>
 <p>From another project, name the packages by the repository and their directory:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[dependencies]
-dovydb     = { git = "github.com/nassimus26/dovy", dir = "db/core", version = "0.1" }
-dovydb_sql = { git = "github.com/nassimus26/dovy", dir = "db/sql", version = "0.1" }</code></pre></div>
-<p>Until the first versions are tagged (<code>db/core/v0.1.0</code> and so on), depend on a commit, or on a local checkout with <code>{ path = "../dovy/db/core" }</code>.</p>
+dovydb     = { git = "github.com/nassimus26/dovy", dir = "products/db/core", version = "0.1" }
+dovydb_sql = { git = "github.com/nassimus26/dovy", dir = "products/db/sql", version = "0.1" }</code></pre></div>
+<p>Until the first versions are tagged (<code>products/db/core/v0.1.0</code> and so on), depend on a commit, or on a local checkout with <code>{ path = "../dovy/products/db/core" }</code>.</p>
 <h2 id="in-this-repository">In this repository</h2>
 <p>The packages are the <code>db</code> group of the workspace:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy build --group db          # every Dovy-DB package
 dovy test --group db           # their tests
 dovy test -p dovydb_cluster    # one package
-dovy run --release db/bench    # the one-node benchmarks; `-- cluster` for the cluster ones
+dovy run --release products/db/bench    # the one-node benchmarks; `-- cluster` for the cluster ones
 ./build.sh db                  # the language core and the db module, as CI does</code></pre></div>
-<p>The tests of <code>db/core</code> cover isolation (with a history checker), locks and deadlocks, crashes at any byte of the log, damaged files, backups and encryption. Those of <code>db/replica</code> and <code>db/cluster</code> run several nodes in one process over loopback or over the simulated network and disks.</p>
+<p>The tests of <code>products/db/core</code> cover isolation (with a history checker), locks and deadlocks, crashes at any byte of the log, damaged files, backups and encryption. Those of <code>products/db/replica</code> and <code>products/db/cluster</code> run several nodes in one process over loopback or over the simulated network and disks.</p>
 <h2 id="a-server-binary">A server binary</h2>
 <p>A program that serves the database is a few lines over <code>dovydb_server</code> (see <a href="getting-started.html">Getting started</a>). A prebuilt <code>dovydb</code> server with the models chosen by <code>--features</code>, and a <code>full</code> build of it, come with the command-line tool listed in <a href="operations.html#not-built-yet">Operations</a>.</p>
 <aside class="licence" aria-label="Licence">

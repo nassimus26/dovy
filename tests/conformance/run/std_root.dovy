@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Every package Dovy publishes has a name under the root `dovy` (12.2):
+// `dovy.format.json` is `format.json`, `dovy.fs` is `fs`, and the caching
+// library, `cache`, is `dovy.caching`, since `dovy.cache` is Dovy-Cache.
+
+import dovy.caching
+import dovy.collections.Deque
+import dovy.format.json
+import dovy.format.json.JsonValue
+import dovy.format.toml.{parse}
+import dovy.format.yaml as y
+import dovy.fs
+import dovy.math.{Random}
+import dovy.net.tls.{TlsConfig}
+import dovy.observe.metrics
+import json.JsonValue as Tree
+
+@Derive(Json)
+value Point(x: Int, y: Int)
+
+fun main() {
+    // Qualified by the package's own name: `json`, and `cache` for
+    // `dovy.caching`.
+    print(json.encode<Point>(Point(1, 2)))
+    print(fs.exists("/no/such/file"))
+    // A name imported under the root is the one the short name gives.
+    let tree: JsonValue = parse("port = 8080").ok() ?? JsonValue.Null
+    print(y.write(tree).trim())
+    let same: Tree = tree
+    print(same == tree)
+    print(Random(seed = 7).below(1))
+    let hits = metrics.counter("hits")
+    hits.add(2)
+    print(hits.value)
+    let seen = cache.Cache<String, Int>(size = 4)
+    seen.put("a", 1)
+    print(seen.get("a") ?? 0)
+    var q = Deque<Int>()
+    q.addLast(3)
+    print(q.count)
+    let config: TlsConfig? = null
+    print(config == null)
+}

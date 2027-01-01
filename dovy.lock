@@ -2,148 +2,148 @@
 
 [[package]]
 name     = "dovy3d"
-source   = "path+3d"
+source   = "path+products/3d"
 
 [[package]]
 name     = "dovy3dui"
-source   = "path+3d/ui"
+source   = "path+products/3d/ui"
 
 [[package]]
 name     = "dovycache"
-source   = "path+cache/core"
+source   = "path+products/cache/core"
 
 [[package]]
 name     = "dovycache_flow"
-source   = "path+cache/flow"
+source   = "path+products/cache/flow"
 
 [[package]]
 name     = "dovydb"
-source   = "path+db/core"
+source   = "path+products/db/core"
 
 [[package]]
 name     = "dovydb_cluster"
-source   = "path+db/cluster"
+source   = "path+products/db/cluster"
 
 [[package]]
 name     = "dovydb_documents"
-source   = "path+db/documents"
+source   = "path+products/db/documents"
 
 [[package]]
 name     = "dovydb_flow"
-source   = "path+db/flow"
+source   = "path+products/db/flow"
 
 [[package]]
 name     = "dovydb_geo"
-source   = "path+db/geo"
+source   = "path+products/db/geo"
 
 [[package]]
 name     = "dovydb_graph"
-source   = "path+db/graph"
+source   = "path+products/db/graph"
 
 [[package]]
 name     = "dovydb_hybrid"
-source   = "path+db/hybrid"
+source   = "path+products/db/hybrid"
 
 [[package]]
 name     = "dovydb_jobs"
-source   = "path+db/jobs"
+source   = "path+products/db/jobs"
 
 [[package]]
 name     = "dovydb_keyspaces"
-source   = "path+db/keyspaces"
+source   = "path+products/db/keyspaces"
 
 [[package]]
 name     = "dovydb_replicate"
-source   = "path+db/replicate"
+source   = "path+products/db/replicate"
 
 [[package]]
 name     = "dovydb_search"
-source   = "path+db/search"
+source   = "path+products/db/search"
 
 [[package]]
 name     = "dovydb_server"
-source   = "path+db/server"
+source   = "path+products/db/server"
 
 [[package]]
 name     = "dovydb_sql"
-source   = "path+db/sql"
+source   = "path+products/db/sql"
 
 [[package]]
 name     = "dovydb_timeseries"
-source   = "path+db/timeseries"
+source   = "path+products/db/timeseries"
 
 [[package]]
 name     = "dovydb_vectors"
-source   = "path+db/vectors"
+source   = "path+products/db/vectors"
 
 [[package]]
 name     = "dovyflow"
-source   = "path+packages/flow"
+source   = "path+products/flow/flow"
 
 [[package]]
 name     = "dovyflow_web"
-source   = "path+packages/flow-web"
+source   = "path+products/flow/flow-web"
 
 [[package]]
 name     = "dovylua"
-source   = "path+cache/lua"
+source   = "path+products/cache/lua"
 
 [[package]]
 name     = "dovystream"
-source   = "path+stream/broker"
+source   = "path+products/broker/broker"
 
 [[package]]
 name     = "jobs"
-source   = "path+packages/jobs"
+source   = "path+src/packages/jobs"
 
 [[package]]
 name     = "kafka"
-source   = "path+packages/kafka"
+source   = "path+src/packages/kafka"
 
 [[package]]
 name     = "migrate"
-source   = "path+db-drivers/migrate"
+source   = "path+src/packages/drivers/migrate"
 
 [[package]]
 name     = "mysql"
-source   = "path+db-drivers/mysql"
+source   = "path+src/packages/drivers/mysql"
 
 [[package]]
 name     = "postgres"
-source   = "path+db-drivers/postgres"
+source   = "path+src/packages/drivers/postgres"
 
 [[package]]
 name     = "sqlite"
-source   = "path+db-drivers/sqlite"
+source   = "path+src/packages/drivers/sqlite"
 
 [[package]]
 name     = "ui"
-source   = "path+ui/core"
+source   = "path+products/ui/core"
 
 [[package]]
 name     = "uid3d12"
-source   = "path+ui/d3d12"
+source   = "path+products/ui/d3d12"
 
 [[package]]
 name     = "uimetal"
-source   = "path+ui/metal"
+source   = "path+products/ui/metal"
 
 [[package]]
 name     = "uishell"
-source   = "path+ui/shell-linux"
+source   = "path+products/ui/shell-linux"
 
 [[package]]
 name     = "uishellandroid"
-source   = "path+ui/shell-android"
+source   = "path+products/ui/shell-android"
 
 [[package]]
 name     = "uishellios"
-source   = "path+ui/shell-ios"
+source   = "path+products/ui/shell-ios"
 
 [[package]]
 name     = "uishellmac"
-source   = "path+ui/shell-macos"
+source   = "path+products/ui/shell-macos"
 
 [[package]]
 name     = "uivulkan"
-source   = "path+ui/vulkan"
+source   = "path+products/ui/vulkan"

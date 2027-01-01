@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -162,7 +162,7 @@
 </details>
 <h2 id="302-components-and-state">30.2 Components and state</h2>
 <p>A component is a function marked <code>@View</code>. When its state changes, what it shows changes too:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ui.*
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ui.*
 
 @View
 fun Counter(start: Int = 0) {
@@ -346,7 +346,7 @@ fun Mail(model: Inbox) = Adaptive { size -&gt;
 <p>The layer must not bring back the cost that rules out DOM rendering: each scroll container is one DOM element moved by a single transform per frame, semantic nodes are created and updated in one batched call per frame off the scroll path, and both budgets are gated: one call into JavaScript per frame while scrolling, and no more DOM nodes than the semantic nodes on screen plus a margin.</p>
 <p>For pages that must be indexed by search engines or shown before the WebAssembly loads, <code>dovy build --target wasm32-web --prerender</code> runs the components at build time (or on the server, from the same code) and emits static HTML of the first frame, which the application takes over when it starts.</p>
 <p>The frame is drawn in a window of 1280 by 800, or of the size given (<code>--prerender=390x844</code>); the program is built for the building machine too, and run once for it.</p>
-<p>The page side is the package <code>uiweb</code> (<code>ui/shell-web</code>): its script draws the frames into the canvas, one changed box at a time, keeps the semantic DOM layer from the changes the program sends (elements put and removed, tree order, focus, title), and sends pointer, wheel, keys, text, composition, the page's size, density and pointer kind back as the toolkit's events.</p>
+<p>The page side is the package <code>uiweb</code> (<code>products/ui/shell-web</code>): its script draws the frames into the canvas, one changed box at a time, keeps the semantic DOM layer from the changes the program sends (elements put and removed, tree order, focus, title), and sends pointer, wheel, keys, text, composition, the page's size, density and pointer kind back as the toolkit's events.</p>
 <p><code>uiweb.run(title) { … }</code> shows the program: built for <code>wasm32-web</code>, in the page itself, the program calling the script and the script the program; built natively, on a server (<code>uiweb.serve</code>), one window per tab, over a WebSocket, with the same messages.</p>
 <p><code>uiweb.prerender</code> writes the static page of the first frame, its image and its DOM layer.</p>
 <p><strong>Why WebAssembly with Dovy's own renderer, and not JavaScript and the DOM.</strong> Three ways were weighed:</p>
@@ -371,6 +371,7 @@ fun Mail(model: Inbox) = Adaptive { size -&gt;
 <p>A function is matched across builds by its name, generated functions without the numbers that tell them apart, and its body by what it does, so a change elsewhere in its file does not patch it.</p>
 <p>Any other change restarts the program with its state saved and taken back by identity (30.2).</p>
 <p>Patches are loaded on Linux, on macOS and on Windows, where the program exports its symbols and each patch, a DLL, imports them from it by the name the program runs under: its code reaches the program's data by MinGW's relocations (<code>windows-*-gnu</code>), or through the import pointers MSVC's linker makes (<code>windows-x64</code>, <code>windows-arm64</code>).</p>
+<p>A program that Microsoft's own linker links, on Windows, is started again after each change instead: that linker does not yet read all the names a patch needs.</p>
 <p><code>dovy run --watch --target T</code> runs a program of another system under the program that runs its tests there (19.12), Wine for Windows.</p>
 </details></li>
 <li><strong>Previews.</strong> A function marked <code>@Preview</code> renders in the IDE plugins (18.5) at chosen size classes, themes, text sizes and locales, side by side.</li>
@@ -608,7 +609,7 @@ test "login tab order" {
 </details>
 <h3 id="component-tests">Component tests</h3>
 <p>The component runs without a window, in a few milliseconds:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ui.test.*
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ui.test.*
 
 test "the counter cannot go below zero" {
     let screen = render { Counter(start = 1) }
@@ -626,7 +627,7 @@ test "the counter cannot go below zero" {
 </details>
 <h3 id="application-tests">Application tests</h3>
 <p><code>launch()</code> starts the real application, and the test uses it as a person would:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ui.test.*
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ui.test.*
 
 test "a new user signs up and sees the welcome screen" {
     test.http.on(Post, "https://api.example.com/users").returns(201, json)   // before the application can call

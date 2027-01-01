@@ -3,8 +3,8 @@
 // From the tutorial "User interfaces with Dovy-UI" (tutorials/14-user-interfaces.md), licensed like the documentation (LICENSE-DOCS).
 
 // file: hotel/src/booking_test.dovy
-import ui.*
-import time.{Date}
+import dovy.ui.*
+import dovy.time.{Date}
 
 test "a booking needs a name and a day" {
     // Today is 1 January 2026 at noon, in UTC.

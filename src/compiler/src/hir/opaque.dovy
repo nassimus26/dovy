@@ -1,0 +1,236 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The predicates that clauses and conditions of types call (chapter 32.7):
+// `requires isOrdered(xs)`. Once every declaration is known, each call is
+// given the function it names, and one that could never be a fact is
+// refused. It follows `resolve` of src/compiler-rs/dovy_hir/src/check/opaque.rs of
+// the compiler written in Rust.
+
+import types.{Type, TypeKind, TypeTable, Bind, BOOL, UNIT}
+
+pub const PURE_HELP: String =
+    "a predicate is a function that returns a `Bool`, and depends on its arguments only (32.7)"
+
+const LASTS_HELP: String =
+    "a predicate is called on numbers, strings, enums, plain collections, value types and classes with only `let` fields, and not on a type parameter (32.5)"
+
+const ASKS_HELP: String =
+    "write a predicate that takes any value, and gives `false` where it does not hold"
+
+// What the arguments of a call in a clause name: the parameters, and the
+// result, of the function `func`, or -1 for the condition of a type.
+value Naming(func: Int, params: List<Param>, ret: Type)
+
+// Learns what the type parameters `of` are where `actual` is given for
+// `pattern`.
+fun learnParams(types: TypeTable, of: List<Int>, pattern: Type, actual: Type, out: inout List<Bind>) {
+    if pattern.kind == TypeKind.Param {
+        if of.contains(pattern.id) and not out.any({ b -> b.param == pattern.id }) {
+            out.add(Bind(pattern.id, actual))
+        }
+    } else if pattern.kind == TypeKind.Nullable {
+        let inner = types.inner(pattern) ?? return
+        learnParams(types, of, inner, types.inner(actual) ?? actual, &out)
+    } else if pattern.kind == TypeKind.App and types.adtOf(pattern) == types.adtOf(actual) {
+        let given = types.argsOf(actual)
+        for (i, p) in types.argsOf(pattern).indexed() {
+            if i < given.count {
+                learnParams(types, of, p, given[i], &out)
+            }
+        }
+    }
+}
+
+fun anOr(name: String): String =
+    if ["A", "E", "I", "O", "a", "e", "i", "o"].any({ c -> name.startsWith(c) }) then "an" else "a"
+
+fun shownIn(program: Program, t: Type): String = program.types.show(t, program.names())
+
+fun isSettled(kind: TypeKind): Bool =
+    [
+        TypeKind.Int,
+        TypeKind.Float,
+        TypeKind.Bool,
+        TypeKind.Char,
+        TypeKind.Str,
+        TypeKind.Unit,
+        TypeKind.Never,
+        TypeKind.Null,
+        TypeKind.Error,
+    ].contains(kind)
+
+// Whether what a predicate said of a value of the type `ty` stays true: it
+// is made, at every depth, of numbers, strings, enums, plain collections,
+// value types and classes that are not `open` and have only `let` fields
+// (32.5). `plain` are the prelude's collections.
+pub fun lasts(program: Program, plain: List<Int>, ty: Type): Bool {
+    let types = program.types
+    var seen: List<Type> = []
+    var todo = [ty]
+    while not todo.isEmpty {
+        let t = todo.removeLast() ?? break
+        if seen.contains(t) {
+            continue
+        }
+        seen.add(t)
+        let inner = types.inner(t)
+        if inner != null {
+            todo.add(inner)
+            continue
+        }
+        let adt = types.adtOf(t)
+        if adt < 0 {
+            if isSettled(t.kind) {
+                continue
+            }
+            return false
+        }
+        let args = types.argsOf(t)
+        // The storage of a plain collection is its own.
+        if plain.contains(adt) {
+            todo.addAll(args)
+            continue
+        }
+        let def = program.adts[adt]
+        if def.shared or def.open or def.parent != null {
+            return false
+        }
+        var known: List<Bind> = []
+        for (i, g) in def.generics.indexed() {
+            if i < args.count {
+                known.add(Bind(g, args[i]))
+            }
+        }
+        var fields = def.fields
+        for v in def.variants {
+            fields.addAll(v.fields)
+        }
+        for f in fields {
+            if f.isWeak or (def.kind == AdtKind.Class and f.mutable) {
+                return false
+            }
+            todo.add(types.subst(f.ty, known))
+        }
+    }
+    return true
+}
+
+extend Collector {
+    // Finds the functions the clauses call.
+    internal fun resolvePredicates() {
+        // Those of the condition of a type, by where they are written: a
+        // clause that asks for the type calls the same.
+        var ofTypes: Map<(Int, Int), Int> = [:]
+        for cond in program.conds {
+            for c in cond.opaque {
+                resolveCalls(c, Naming(-1, [Param("it", cond.ty, -1, false, false, false)], UNIT))
+                for call in c.calls {
+                    ofTypes[(call.file, call.start)] = call.func
+                }
+            }
+        }
+        for f in program.contracts.keys.sorted() {
+            let def = program.funcs[f]
+            var params = def.params
+            let me = receiverOf(def)
+            if me != null {
+                params.add(me)
+            }
+            for c in program.contracts[f] ?? [] {
+                for call in c.calls {
+                    let found = ofTypes[(call.file, call.start)]
+                    if call.of != "" and found != null {
+                        call.func = found
+                        call.isRead = true
+                    }
+                }
+                resolveCalls(c, Naming(f, params, def.ret))
+            }
+        }
+    }
+
+    fun resolveCalls(c: Clause, whole: Naming) {
+        for call in c.calls {
+            // The calls of the alias this one names were found with it.
+            if call.isRead {
+                continue
+            }
+            call.isRead = true
+            call.func = predicateOf(whole, call)
+            if call.func >= 0 {
+                program.predicates.add(call.func)
+            }
+        }
+    }
+
+    fun refused(call: ClauseCall, what: String, help: String): Int {
+        program.problems.add(Problem(call.file, call.start, call.end, what, help))
+        return -1
+    }
+
+    fun predicateOf(whole: Naming, call: ClauseCall): Int {
+        let name = call.name
+        let words = name.split(".")
+        var found: Item? = null
+        if words.count == 1 {
+            found = lookup(call.file, name)
+        } else {
+            let pkg = pkgs.alias(call.file, words[0])
+            if pkg >= 0 {
+                found = self.qualifiedItem(call.file, files[call.file], call.node, pkg, words[1]) ?? return -1
+            }
+        }
+        let item = found ?? return refused(call, "cannot find the function `$name`", PURE_HELP)
+        if item.kind != FUNC {
+            return refused(call, "`$name` is not a function", PURE_HELP)
+        }
+        let func = item.id
+        let def = program.funcs[func]
+        if def.params.any({ p -> p.isInout or p.isLazy or p.variadic }) {
+            return refused(call, "`$name` has an `inout`, `lazy` or variadic parameter, so a clause cannot call it", PURE_HELP)
+        }
+        var asks = func == whole.func or program.contracts[func] != null or program.paramConds[func * 4096 + RECEIVER_AT] != null
+        for i in 0..<def.params.count {
+            asks = asks or program.paramConds[func * 4096 + i] != null
+        }
+        if asks {
+            return refused(call, "`$name` asks something of its arguments, so a clause cannot call it yet", ASKS_HELP)
+        }
+        let n = def.params.count
+        if n != call.args.count {
+            return refused(call, "`$name` takes $n argument${if n == 1 then "" else "s"}, and this gives ${call.args.count}", "a clause gives every argument")
+        }
+        if def.known and def.ret != BOOL and def.ret.kind != TypeKind.Error {
+            return refused(call, "`$name` returns `${shownIn(program, def.ret)}`, and a predicate returns a `Bool`", PURE_HELP)
+        }
+        let types = program.types
+        let plain = ["List", "Map", "Set", "Array"].map { c -> preludeAdt(c) }
+        var known: List<Bind> = []
+        for (i, given) in call.args.indexed() {
+            let pattern = def.params[i].ty
+            if given.param == -2 {
+                let want = types.subst(pattern, known)
+                if want.kind != TypeKind.Int or given.number < leastOf(want) or given.number > mostOf(want) {
+                    let shown = shownIn(program, want)
+                    return refused(call, "`$name` takes ${anOr(shown)} `$shown` here, and this is ${given.number}", PURE_HELP)
+                }
+                continue
+            }
+            let ty = if given.param < 0 then whole.ret else whole.params[given.param].ty
+            let word = if given.param < 0 then "`result`" else "`${whole.params[given.param].name}`"
+            learnParams(types, def.generics, pattern, ty, &known)
+            let want = types.subst(pattern, known)
+            if want != ty and ty.kind != TypeKind.Error and want.kind != TypeKind.Error {
+                let wants = shownIn(program, want)
+                let shown = shownIn(program, ty)
+                return refused(call, "`$name` takes ${anOr(wants)} `$wants`, and $word is ${anOr(shown)} `$shown`", PURE_HELP)
+            }
+            if not lasts(program, plain, ty) {
+                let shown = shownIn(program, ty)
+                return refused(call, "$word is ${anOr(shown)} `$shown`, whose content can change, so what `$name` says of it is not kept", LASTS_HELP)
+            }
+        }
+        return func
+    }
+}

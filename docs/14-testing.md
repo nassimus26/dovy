@@ -120,7 +120,7 @@ Code that reads the clock or sleeps is hard to test against a real clock: the te
 ```kotlin dovy
 // file: shop/src/stock/holds.dovy
 // A hold keeps stock aside for a customer, and lapses after 15 minutes.
-import time.{Instant}
+import dovy.time.{Instant}
 
 pub shared class Holds {
     var until: Map<String, Instant> = [:]
@@ -169,7 +169,7 @@ The expectation was wrong (4 below a minimum of 5 needs 6 to reach twice the min
 ```kotlin dovy
 // file: shop/src/stock/holds.dovy
 // A hold keeps stock aside for a customer, and lapses after 15 minutes.
-import time.{Instant}
+import dovy.time.{Instant}
 
 pub shared class Holds {
     var until: Map<String, Instant> = [:]
@@ -202,7 +202,7 @@ shop$ dovy test
 test result: ok. 5 passed, 0 failed
 ```
 
-Each test also has `test`, its own set of fakes. `test.clock` is a `TestClock` already in place for the whole test, from the first time the test asks for it, so `let clock = test.clock` at the top does what `TestClock().run { }` does without the block; `test.realClock()` puts the real one back. A test that never asks keeps the real clock. With `import sql.{database, conflict}`, `test.database()` gives the test a database of its own, in memory, with the project's migrations applied, and `test.conflict(db)` makes the next write through it fail with a conflict, so the code that retries or reports it is tested:
+Each test also has `test`, its own set of fakes. `test.clock` is a `TestClock` already in place for the whole test, from the first time the test asks for it, so `let clock = test.clock` at the top does what `TestClock().run { }` does without the block; `test.realClock()` puts the real one back. A test that never asks keeps the real clock. With `import dovy.sql.{database, conflict}`, `test.database()` gives the test a database of its own, in memory, with the project's migrations applied, and `test.conflict(db)` makes the next write through it fail with a conflict, so the code that retries or reports it is tested:
 
 ```kotlin dovy no-run
 test "a lapsed hold frees the stock" {
@@ -223,7 +223,7 @@ test "the port comes from the environment" {
 }
 ```
 
-A test never reaches another machine by accident: connections and name lookups for anything but the test's own machine are refused unless `test.network.allow("host:port")` lets them through, and `test.network.refuse(...)` takes down one more, to test what happens when a service is gone. `test.http.on(method, url)` answers HTTP requests in place of the server, for `http.send`, `http.Client` and the typed clients of `@HttpClient`, and `test.http.requests` lists what the code sent. With `import fs.{disk, realDisk}`, `test.disk` gives the test an empty disk in memory, so files it writes are its own:
+A test never reaches another machine by accident: connections and name lookups for anything but the test's own machine are refused unless `test.network.allow("host:port")` lets them through, and `test.network.refuse(...)` takes down one more, to test what happens when a service is gone. `test.http.on(method, url)` answers HTTP requests in place of the server, for `http.send`, `http.Client` and the typed clients of `@HttpClient`, and `test.http.requests` lists what the code sent. With `import dovy.fs.{disk, realDisk}`, `test.disk` gives the test an empty disk in memory, so files it writes are its own:
 
 ```kotlin dovy no-run
 test "rates come from the provider" {
@@ -252,7 +252,7 @@ The program for this part charges a customer: it asks a tax service for the rate
 
 ```kotlin dovy
 // file: billing/src/main.dovy
-import http
+import dovy.http
 
 internal trait Mailer {
     fun send(to: String, text: String): Result<Unit>
@@ -390,7 +390,7 @@ When the code under test makes HTTP calls, `http.StubServer` is the service it c
 
 ```kotlin dovy
 // file: billing/src/vat_test.dovy
-import http.{StubServer}
+import dovy.http.{StubServer}
 
 test "the rate of the tax service is applied" {
     stub(vatPercent) { country -> Ok(10) }
@@ -625,9 +625,9 @@ softly {
 ```
 
 - The checks offered depend on the value's type: numbers (`isBetween`, `isPositive`, `isCloseTo(x, within = 0.01)`), strings (`startsWith`, `contains`, `isBlank`, `isEqualToIgnoringCase`), lists (`hasSize`, `contains`, `containsExactly`, `containsExactlyInAnyOrder`, `containsOnly`, `isSorted`, `hasNoDuplicates`, `allSatisfy`, `extracting`, `filteredOn`, `first`, `element(i)`), maps (`containsKey`, `containsEntry`, `extractingValue`), nullable values (`isNull`, `isNotNull` giving the value's subject), sets, times (`isBefore`, `isAfter`, `isCloseTo(t, within = 1s)`), `Result` (`isOk`, `isErr`) and blocks (`fails`, `failsAs<NotFound>()` giving the error's subject, `failsWith`, `succeeds`, `completesWithin(200ms)`).
-- Files, JSON and tensors have their checks in their packages, imported by name: `import fs.{exists, hasContent}`, `import json.{isEqualToJson}` (`assertThat(body).isEqualToJson(expected, ignoring = ["id", "lines[*].createdAt"], anyOrder = true)`) and `import tensor.{hasShape, isCloseTo}`.
+- Files, JSON and tensors have their checks in their packages, imported by name: `import dovy.fs.{exists, hasContent}`, `import dovy.format.json.{isEqualToJson}` (`assertThat(body).isEqualToJson(expected, ignoring = ["id", "lines[*].createdAt"], anyOrder = true)`) and `import dovy.ai.tensor.{hasShape, isCloseTo}`.
 - `usingRecursiveComparison()` walks every nested object, value, list, set, map and nullable field and reports each differing field by its path (`customer.address.city`, `lines[0].price`). The two sides may be of different types, such as an entity and its DTO: fields are matched by name. Options: `ignoringFields`, `ignoringFieldsMatching(Regex(".*Cache"))`, `ignoringFieldsOfType<Instant>()`, `comparingOnlyFields`, `ignoringCollectionOrder()`, `strictTypeChecking()`, `withTolerance(x)` for floating-point numbers, `withTimeTolerance(1s)`, `withComparator({ a: Money, b: Money -> a.cents == b.cents })` for every value of a type and `withComparatorForFields(same, "email")` for some fields. A `@Hidden` field is compared, never printed. `assertThat(saved).isEqualToIgnoring(expected, "id", "createdAt")` is the short form.
-- With `import perf.{allocatesNothing, allocatesAtMost}`, a block is checked for what it allocates: `assertThat { encode(order) }.allocatesNothing()`, or `.allocatesAtMost(ByteSize.kib(4))` with `import memory.ByteSize`. The count is exact and the same in every build, and the check goes on with what the block gave.
+- With `import dovy.observe.perf.{allocatesNothing, allocatesAtMost}`, a block is checked for what it allocates: `assertThat { encode(order) }.allocatesNothing()`, or `.allocatesAtMost(ByteSize.kib(4))` with `import dovy.memory.ByteSize`. The count is exact and the same in every build, and the check goes on with what the block gave.
 - A project gives every such comparison of its tests the same start in `dovy.toml`, under `[test.recursive-comparison]`: `ignore-fields`, `ignore-types`, `ignore-fields-matching`, `ignore-collection-order`, `strict-types`, `tolerance` and `time-tolerance = "1s"`. A check adds its own options to them.
 - `softly { }` reports every failed check of its block at once, and `@Softly` on a test does so for the whole test; a message starts with the expression you check, `[order.total] expected ...`, and `.describedAs("the invoice of $id")` puts a name of yours there. Your own checks can do the same with a parameter `@ArgumentText expression: String = ""`.
 - A project adds its own checks as extensions: `extend Subject<Invoice> { pub fun isPaid(): Subject<Invoice> { if not actual.paid { failWith("expected $actual to be paid") }; return self } }`.
@@ -637,7 +637,7 @@ softly {
 A test sometimes needs the plain function under `@Cached`, `@Retry` or a wrapping annotation of yours. `disabling` runs a block without it, and `replacing` puts another annotation in its place ([spec 13.6](../spec/13-annotations-and-comptime.md#changing-what-an-annotation-does)):
 
 ```kotlin
-import cache.{Cached}
+import dovy.caching.{Cached}
 
 annotation Failing on Function {
     comptime fun apply(target: FunctionDecl) = target.wrap { call -> fail("no connection") }
@@ -688,7 +688,7 @@ test "an entity gets its table name" {
 Benchmarks and performance checks are tests like the others, with no harness to set up ([spec 19.14](../spec/19-testing.md#1914-performance-and-profiling-tests)). Their numbers come from the runtime's own counters, so allocation counts are exact and the same in every build. `measure`, `consume` and the assertions come from the `perf` package:
 
 ```kotlin
-import perf.{measure, consume, assertNoAllocation, assertMaxAllocations, memoryDelta}
+import dovy.observe.perf.{measure, consume, assertNoAllocation, assertMaxAllocations, memoryDelta}
 
 test "the hot path does not allocate" {
     let xs = squares(100)

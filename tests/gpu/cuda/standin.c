@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // A stand-in for the CUDA driver (`libcuda.so.1`) that plays one GPU on the
-// CPU, for crates/dovy_cli/tests/gpu.rs: `gpu.Device.openCuda()` finds it
+// CPU, for src/compiler-rs/dovy_cli/tests/gpu.rs: `gpu.Device.openCuda()` finds it
 // through LD_LIBRARY_PATH. A module must be PTX with the kernel's entry; a
 // launch runs the kernel's host form (its LLVM IR built for the CPU,
 // `name.host.ll`, linked into this library), which `dispatch.h`, written by

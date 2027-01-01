@@ -1,6 +1,6 @@
 # Dovy-DB's log synced beside the engine: before and after, 2026-12-24
 
-Until that day the fiber that runs Dovy-DB's engine also waited for each sync of its log, and every read waited with it. Now a second fiber writes and syncs the log ([the design](../../db/docs/log-sync.md)). What a commit and a reader may count on is the same: a commit is answered once it is on disk, and nothing that was read can be lost in a crash.
+Until that day the fiber that runs Dovy-DB's engine also waited for each sync of its log, and every read waited with it. Now a second fiber writes and syncs the log ([the design](../../products/db/docs/log-sync.md)). What a commit and a reader may count on is the same: a commit is answered once it is on disk, and nothing that was read can be lost in a crash.
 
 Machine: Apple M5 Pro, Linux arm64 containers in one Docker virtual machine, 4 CPUs for the server and 4 others for the client. Both builds in release mode with the same compiler (0.5.0), run in turn with `bench/jobs/run.sh`: 5 rounds of 5 s for each suite, and 2 runs of the million jobs. Other work ran on the Mac all along (load 7 to 10), and both builds were slower than in [the runs against PostgreSQL and Redis](2026-12-24-jobs-vs-postgres-redis-linux-arm64.md) that morning. So compare the two columns here with each other, not with that page.
 

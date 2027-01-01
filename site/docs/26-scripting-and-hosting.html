@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -132,7 +132,7 @@
 </header>
 <h2 id="scripts-in-your-program">Scripts in your program</h2>
 <p>The <code>script</code> package of the standard library holds the engine: parser, checker, interpreter and sandbox, written in Dovy. A program that does not import it links none of it. It has two interpreters: the compact one, in your program, runs the part of the language rules and formulas need, and the full one runs the whole language with the compiler's own front end (<a href="#the-whole-language-enginefull">below</a>).</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import script.{ScriptHost, ScriptValue, Allow, Limits}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.script.{ScriptHost, ScriptValue, Allow, Limits}
 
 fun main() {
     let host = ScriptHost(allow = Allow(packages = ["math", "text"]), limits = Limits(time = 50ms, depth = 100))
@@ -143,7 +143,7 @@ fun main() {
 
     // A script with functions, called by name.
     let s = host.compile("greet.dovy", """
-        import text
+        import dovy.text
 
         fun greet(name: String, times: Int = 1): String {
             var parts: List&lt;String&gt; = []
@@ -156,7 +156,7 @@ fun main() {
     print(s.call("greet", [ScriptValue.text("&lt;Ada&gt;"), ScriptValue.int(2)]))
 
     // What the sandbox refuses, before anything runs.
-    for src in ["import os\nprint(os.env(\"HOME\"))", "fun total(): Int = 1\nprint(totl())"] {
+    for src in ["import dovy.os\nprint(os.env(\"HOME\"))", "fun total(): Int = 1\nprint(totl())"] {
         match host.compile("bad.dovy", src) {
             Ok(_) -&gt; print("loaded")
             Err(e) -&gt; print(e.message)
@@ -260,8 +260,8 @@ let answer: Result&lt;Bool, ScriptFailure&gt; = big.call1(deal)</code></pre></di
 <p>A script reaches the network only through the host.</p>
 <p><code>Allow(connect)</code> names the hosts (<code>"api.example.com"</code> for ports 80 and 443, <code>"data.example.com:8443"</code> for another), and the host hands <code>ScriptHost</code> a <code>Fetcher</code>, the function that makes each request with whatever client it likes: its HTTP client, a proxy, a cache, recorded answers in a test.</p>
 <p>A script then calls <code>http.get(url)</code>, <code>http.post(url, body, contentType)</code> or <code>http.send(method, url, headers, body)</code> and gets <code>Result&lt;Response, String&gt;</code>; a host no grant names stops the script:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import script.{ScriptHost, Allow, Fetcher, FetchRequest, FetchResponse}
-import http as web
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.script.{ScriptHost, Allow, Fetcher, FetchRequest, FetchResponse}
+import dovy.http as web
 
 fun fetch(r: FetchRequest): Result&lt;FetchResponse, String&gt; {
     let answer = web.get(r.url).ok() ?? return Err("cannot reach ${r.url}")
@@ -286,7 +286,7 @@ let host = ScriptHost(allow = Allow(connect = ["api.example.com"]), fetcher = Fe
 </details>
 <p><code>Engine.Auto</code>, the default, keeps the compact interpreter for every script it accepts and gives the full one the scripts that use more, when every field and parameter of the host's API has a type (<code>"amount: Int"</code>, not <code>"amount"</code>), since the compiler checks the script against them. <code>Engine.Full</code> sends every script there; <code>Engine.Compact</code> none.</p>
 <details class="deep"><summary>Read more</summary>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import script.{ScriptHost, ScriptApi, ScriptValue, Engine}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.script.{ScriptHost, ScriptApi, ScriptValue, Engine}
 
 fun main() {
     let api = ScriptApi("shop", version = 1)
@@ -322,7 +322,7 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 Full: Ok(15)
 typo.dovy:1: error: expected `Int`, found `String`</div></div>
-<p>The full interpreter's sandbox refuses <code>import os</code>, <code>fs</code>, <code>net</code>, <code>http</code> and other packages that reach the machine, code of other languages and <code>unsafe</code>, whatever <code>Allow</code> lists; the other packages of the standard library are refused unless <code>Allow(packages = [...])</code> names them.</p>
+<p>The full interpreter's sandbox refuses <code>import dovy.os</code>, <code>fs</code>, <code>net</code>, <code>http</code> and other packages that reach the machine, code of other languages and <code>unsafe</code>, whatever <code>Allow</code> lists; the other packages of the standard library are refused unless <code>Allow(packages = [...])</code> names them.</p>
 <p>It has every limit of the compact interpreter: <code>time</code>, <code>memory</code>, <code>tasks</code>, <code>depth</code> and <code>output</code>. Values cross as JSON: numbers, strings, <code>Bool</code>, lists, maps with <code>String</code> keys, <code>T?</code>, records, enum cases with or without fields, tuples and <code>Result</code> (a script's <code>Err</code> as its text).</p>
 <p>A function whose parameters or result cannot cross is not callable by the host (<code>script.has(name)</code> is false).</p>
 <p>The worker also confines itself through the operating system once it starts: on Linux a seccomp filter and a Landlock ruleset stop it starting programs, opening sockets and writing outside its own folder, and on macOS a sandbox profile does the same.</p>
@@ -360,7 +360,7 @@ print("&lt;h1&gt;Hello, ${page.escape(name)}!&lt;/h1&gt;")</code></pre></div>
 </details>
 <h3 id="template-pages-dhtml">Template pages: <code>.dhtml</code></h3>
 <p>A page that is mostly HTML can be written as HTML, with marks where Dovy fills in values: <code>guestbook.dhtml</code> answers <code>/guestbook</code> (and <code>/guestbook.php</code>) as <code>guestbook.dovy</code> would.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>html</em></div><pre><code class="markup">{% import fs %}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>html</em></div><pre><code class="markup">{% import dovy.fs %}
 {%
 let title = "Guestbook"
 let book = (fs.readText("data/book.txt").ok() ?? "").lines()

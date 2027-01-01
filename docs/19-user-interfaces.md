@@ -1,8 +1,8 @@
 # User interfaces: Dovy-UI
 
-> **Status.** Dovy-UI runs today on Linux (X11) and Windows, drawn by its own rasterizer with its own fonts, and every example on this page is built and tested by the documentation's tests. GPU rendering, Wayland, macOS, the web, iOS and Android are next; [what is done and what is next](../ui/docs/status.md) is kept current.
+> **Status.** Dovy-UI runs today on Linux (X11) and Windows, drawn by its own rasterizer with its own fonts, and every example on this page is built and tested by the documentation's tests. GPU rendering, Wayland, macOS, the web, iOS and Android are next; [what is done and what is next](../products/ui/docs/status.md) is kept current.
 
-Dovy-UI is the `ui` package: one toolkit for the desktop, the web and phones. It lays out and draws the interface itself, so an application looks and behaves the same everywhere, while what users expect from their system stays native: text input and input methods, the clipboard, the keyboard, the screen's scale, accessibility and dark mode. The [Dovy-UI tutorial](../tutorials/14-user-interfaces.md) walks through a first application; the [Dovy-UI guides](../ui/docs/README.md) go into each part.
+Dovy-UI is the `ui` package: one toolkit for the desktop, the web and phones. It lays out and draws the interface itself, so an application looks and behaves the same everywhere, while what users expect from their system stays native: text input and input methods, the clipboard, the keyboard, the screen's scale, accessibility and dark mode. The [Dovy-UI tutorial](../tutorials/14-user-interfaces.md) walks through a first application; the [Dovy-UI guides](../products/ui/docs/README.md) go into each part.
 
 This guide covers the model (components, state, effects), work that loads data, layout on every device, themes, testing, and the design choices behind them.
 
@@ -29,7 +29,7 @@ version = "0.1.0"
 edition = "2027"
 
 [dependencies]
-ui = { path = "../dovy/ui/core" }
+ui = { path = "../dovy/products/ui/core" }
 ```
 
 ## Components and state
@@ -38,8 +38,8 @@ A component is a function marked `@View`. It describes what to show; Dovy-UI cal
 
 ```kotlin dovy
 // file: mail/src/main.dovy
-import ui.*
-import fs
+import dovy.ui.*
+import dovy.fs
 
 @View
 fun Counter(start: Int = 0) {
@@ -68,7 +68,7 @@ fun main(): Result<Unit> {
 }
 ```
 
-`main` draws the application at three widths and in the dark theme, into images, without a window: the same pixels on every system. In a window, `uishell.run("Mail", width = 1000, height = 420) { ... }` from the shell of the system (`ui/shell-linux` or `ui/shell-windows`) shows it instead.
+`main` draws the application at three widths and in the dark theme, into images, without a window: the same pixels on every system. In a window, `uishell.run("Mail", width = 1000, height = 420) { ... }` from the shell of the system (`products/ui/shell-linux` or `products/ui/shell-windows`) shows it instead.
 
 | Tool | Does |
 |---|---|
@@ -82,8 +82,8 @@ A form with validation, derived state and an error shown as an alert:
 
 ```kotlin dovy
 // file: mail/src/signup.dovy
-import ui.*
-import validation
+import dovy.ui.*
+import dovy.validation
 
 internal value Taken(email: String) : Error {
     get message = "$email already has an account"
@@ -130,7 +130,7 @@ internal fun SignUpForm(accounts: Accounts, onDone: () -> Unit) {
 
 ```kotlin dovy
 // file: mail/src/mail.dovy
-import ui.*
+import dovy.ui.*
 
 internal value Message(id: Int, from: String, subject: String) {}
 
@@ -197,7 +197,7 @@ Components run on the window's fiber. Work that loads or saves data runs in a `t
 
 ```kotlin dovy
 // file: mail/src/loading.dovy
-import ui.*
+import dovy.ui.*
 
 @View
 internal fun LoadingMail(load: () -> List<Message>) {
@@ -225,7 +225,7 @@ A `Theme` holds the palette, the type scale, the spacing unit and the corner rad
 
 ```kotlin dovy
 // file: mail/src/mail_test.dovy
-import ui.*
+import dovy.ui.*
 
 test "the counter cannot go below zero" {
     let screen = render { Counter(start = 1) }
@@ -291,15 +291,15 @@ wrote phone.png, tablet.png, desktop.png and dark.png
 
 - **`render { }`** builds components headlessly, runs them to idle before every action and expectation, and drives them as a user would: find by role, label, text or type, click, type, press keys. Golden images (`toMatchGolden`) are compared per pixel, identically on every platform, and `dovy test --update-goldens` writes them.
 - **The accessibility audit**, `expect(screen).toPassAudit()`, checks labels, target sizes, contrast and a Tab order that follows the reading order.
-- **Shell tests** run the same actions against a real window through the system's input (`ui/shell-linux`, `ui/shell-windows`).
+- **Shell tests** run the same actions against a real window through the system's input (`products/ui/shell-linux`, `products/ui/shell-windows`).
 
 ## Building for each device
 
 | Device | Shell | Drawing | Accessibility | Status |
 |---|---|---|---|---|
-| Linux | `ui/shell-linux` | Vulkan, or the processor, on X11 and Wayland | AT-SPI | Runs |
-| Windows | `ui/shell-windows` | Direct3D 12, or the processor | UI Automation | Tested under Wine |
-| macOS | `ui/shell-macos` | Metal, or the processor | NSAccessibility | Runs |
+| Linux | `products/ui/shell-linux` | Vulkan, or the processor, on X11 and Wayland | AT-SPI | Runs |
+| Windows | `products/ui/shell-windows` | Direct3D 12, or the processor | UI Automation | Tested under Wine |
+| macOS | `products/ui/shell-macos` | Metal, or the processor | NSAccessibility | Runs |
 | The web | `--target wasm32-web`, with `--prerender` for a page that shows its first frame before the program loads | WebGPU, or WebGL 2, in a canvas | ARIA through a semantic DOM layer | Tested in Chrome and Firefox; tried in Safari on iOS (the Simulator, drawing on the processor) |
 | iOS, Android | | Metal, Vulkan | the platform's | Run in the iOS Simulator and the Android emulator, not yet on a phone |
 

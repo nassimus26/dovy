@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // A stand-in for the Objective-C runtime and Metal, for machines without
-// them (crates/dovy_cli/tests/gpu.rs): `gpu.Device.openMetal()` loads it
-// through `DOVY_METAL_LIBRARY`. It answers the messages std/gpu/metal.dovy
+// them (src/compiler-rs/dovy_cli/tests/gpu.rs): `gpu.Device.openMetal()` loads it
+// through `DOVY_METAL_LIBRARY`. It answers the messages src/std/gpu/metal.dovy
 // sends, and refuses any other. A kernel's Metal source is compiled as C++
 // against tests/gpu/metal/metal_stdlib and run on the CPU: each block's
 // threads as contexts that hand over at a barrier, with the block's

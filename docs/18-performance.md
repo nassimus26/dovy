@@ -287,7 +287,7 @@ Freed blocks of 1 MiB or more are kept for the next request of their size, so a 
 `DOVY_CHECK_LEAKS=1` makes a program report anything still allocated at exit (`DOVY_CHECK_LEAKS=list` also lists each block left, with its drop function, which `atos` or `addr2line` names, and what it holds). With it, memory that was given back is also kept aside for a while, so a program that still used it, through C code for example, ends with a message instead of reading another object. The cycle collector frees cycles of class instances that are no longer reachable. A memory **budget** caps what a part of a program may hold (a cache, a query, the uploads in progress) and refuses to grow past it, so a burst of large requests is refused instead of exhausting the machine. Budgets nest: a child refuses when either it or its parent would exceed its limit.
 
 ```kotlin dovy
-import memory.{Budget}
+import dovy.memory.{Budget}
 
 // Each upload may hold at most 1 MB while it is processed, and all of them
 // together at most 2 MB: a burst of large uploads is refused, not run out of memory.

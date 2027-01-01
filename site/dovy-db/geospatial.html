@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Geospatial data · Dovy-DB documentation</title>
-<meta name="description" content="dovydb_geo (db/geo) keeps places and geometries, in Dovy and in SQL. In SQL it has PostGIS's types, functions and spatial index, for the part of PostGIS most applications use; what is left out is listed below.">
+<meta name="description" content="dovydb_geo (products/db/geo) keeps places and geometries, in Dovy and in SQL. In SQL it has PostGIS's types, functions and spatial index, for the part of PostGIS most applications use; what is left out is listed below.">
 <link rel="canonical" href="https://dovy.cc/dovy-db/geospatial.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/geospatial.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Geospatial data · Dovy-DB documentation">
-<meta property="og:description" content="dovydb_geo (db/geo) keeps places and geometries, in Dovy and in SQL. In SQL it has PostGIS's types, functions and spatial index, for the part of PostGIS most applications use; what is left out is listed below.">
+<meta property="og:description" content="dovydb_geo (products/db/geo) keeps places and geometries, in Dovy and in SQL. In SQL it has PostGIS's types, functions and spatial index, for the part of PostGIS most applications use; what is left out is listed below.">
 <meta property="og:url" content="https://dovy.cc/dovy-db/geospatial.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Geospatial data",
-  "description": "dovydb_geo (db/geo) keeps places and geometries, in Dovy and in SQL. In SQL it has PostGIS's types, functions and spatial index, for the part of PostGIS most applications use; what is left out is listed below.",
+  "description": "dovydb_geo (products/db/geo) keeps places and geometries, in Dovy and in SQL. In SQL it has PostGIS's types, functions and spatial index, for the part of PostGIS most applications use; what is left out is listed below.",
   "url": "https://dovy.cc/dovy-db/geospatial.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -125,7 +125,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
 <h1>Geospatial data</h1>
-<p class="hero-lead"><code>dovydb_geo</code> (<code>db/geo</code>) keeps places and geometries, in Dovy and in SQL. In SQL it has PostGIS's types, functions and spatial index, for the part of PostGIS most applications use; <a href="#what-is-not-there">what is left out</a> is listed below.</p>
+<p class="hero-lead"><code>dovydb_geo</code> (<code>products/db/geo</code>) keeps places and geometries, in Dovy and in SQL. In SQL it has PostGIS's types, functions and spatial index, for the part of PostGIS most applications use; <a href="#what-is-not-there">what is left out</a> is listed below.</p>
 </header>
 <h2 id="in-sql">In SQL</h2>
 <p>A session or server given the extension <code>Gis()</code> has the types <code>geometry</code> and <code>geography</code>; the <code>dovy-db</code> server has it already, and answers <code>create extension if not exists postgis</code>.</p>
@@ -200,7 +200,7 @@ let text = toGeoJson(zone.shape)</code></pre></div>
 <p>PostGIS 3.4.3 was asked the same 5,910 questions: DE-9IM matrices, ten relations and distances of 900 random pairs, formats, measures, centroids, hulls, simplification, transforms to and from Web Mercator, UTM and Lambert-93, and measures on the sphere.</p>
 <details class="more"><summary>Read more</summary>
 <p>Every answer is the same, numbers to within 1 in 10 million, except the area of 60 <code>geography</code> triangles on the sphere: there PostGIS is up to 0.7% away from the area the triangle's angles give (Girard's theorem), and Dovy-DB within 5 in a billion.</p>
-<p>The questions and how to ask them again are in <a href="https://github.com/nassimus26/dovy/blob/main/db/compare/README.md">db/compare</a>.</p>
+<p>The questions and how to ask them again are in <a href="https://github.com/nassimus26/dovy/blob/main/products/db/compare/README.md">products/db/compare</a>.</p>
 </details>
 <h2 id="what-is-not-there">What is not there</h2>
 <ul>

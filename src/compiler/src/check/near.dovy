@@ -1,0 +1,820 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Which locals of a body have a test that could be settled, found in one
+// pass over it. The answer of a test is known when something else says
+// something of what it names: another test, a value given to it, a type.
+// Locals said something of together are of one group; a group with a test
+// and nothing more has none to settle. Following the facts of a body costs
+// far more than this look, and most bodies have no such group. The Rust
+// compiler does the same (src/compiler-rs/dovy_hir/src/check/flow/near.rs).
+
+import hir.{AdtKind, FuncKind}
+import types.{Type, TypeKind, BOOL, STR, intBits, intSigned}
+
+// The members of a list that give a list with as many elements.
+const KEEP_COUNT =
+    ["map", "indexed", "reversed", "sorted", "sortedDescending", "sortedWith", "sortedBy"]
+
+// Those that give a list of some of its elements.
+const KEEP_SOME = ["filter", "filterNot", "take", "drop", "takeWhile", "dropWhile"]
+
+internal class Near(count: Int) {
+    // The groups: a local leads to another one of its group, or is itself.
+    var leads = List<Int>()
+    var said = List<Int>()
+    var asked = List<Bool>()
+    // A test names no local, and what a function says of its result could
+    // settle it.
+    internal var whole = false
+    // A local of each test of what a text or an enum is.
+    var same = List<Int>()
+
+    init {
+        for l in 0..<count {
+            leads.add(l)
+            said.add(0)
+            asked.add(false)
+        }
+    }
+
+    fun head(l: Int): Int {
+        var at = l
+        while leads[at] != at {
+            leads[at] = leads[leads[at]]
+            at = leads[at]
+        }
+        return at
+    }
+
+    // Something is said of `locals` together, by a test or not.
+    internal fun say(locals: List<Int>, isTest: Bool, times: Int = 1) {
+        if locals.isEmpty {
+            return
+        }
+        let first = head(locals[0])
+        for l in locals {
+            let other = head(l)
+            if other != first {
+                leads[other] = first
+                said[first] += said[other]
+                asked[first] = asked[first] or asked[other]
+            }
+        }
+        said[first] += times
+        asked[first] = asked[first] or isTest
+    }
+
+    // The group of `l`, by a number.
+    internal fun group(l: Int): Int = head(l)
+
+    internal fun has(l: Int): Bool {
+        let at = head(l)
+        return asked[at] and said[at] > 1
+    }
+
+    // A test of `locals`. What a function `told` of its result, or `enough`
+    // that a type says, can settle it alone.
+    internal fun test(locals: List<Int>, told: Bool, enough: Bool) {
+        if told and locals.isEmpty {
+            whole = true
+        }
+        say(locals, true, if told or enough then 2 else 1)
+    }
+
+    // Something is asked of what the values of `locals` are.
+    internal fun asksWhat(locals: List<Int>) {
+        if not locals.isEmpty {
+            same.add(locals[0])
+        }
+        test(locals, false, false)
+    }
+
+    // Whether a test of what a text or an enum is could be settled.
+    internal fun hasSame(): Bool = same.any({ l -> has(l) })
+
+    internal fun hasAny(): Bool {
+        for l in 0..<leads.count {
+            if leads[l] == l and asked[l] and said[l] > 1 {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+// A test whose answer stays the same while the local `of`, read at
+// `receiver`, does. `arg`: the argument, a value written there or a local
+// nothing changes; null for a function, which can answer otherwise each
+// time. `least`: the count that a yes says `of` has at least.
+internal value HeldTest(
+    internal of: Int,
+    internal receiver: Int,
+    internal func: Int,
+    internal arg: String?,
+    internal least: Int,
+)
+
+extend BodyCk {
+    // Whether a variable is moved by what branches give, `i += if c then 2
+    // else 1`. What a loop keeps of it can hang on all that the body says: a
+    // reading of its group alone could prove less, or more.
+    internal fun stepsByBranches(): Bool {
+        for x in body.exprs {
+            if x.kind != E_BLOCK {
+                continue
+            }
+            for s in x.stmts {
+                if s.kind == S_COMPOUND and s.b >= 0 {
+                    let v = body.exprs[s.b]
+                    if v.ty.kind == TypeKind.Int and (v.kind == E_IF or v.kind == E_MATCH) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    // The groups of the body, or null where a call says something of its
+    // result, which is then followed whole.
+    internal fun nearTests(forWord: Bool = false): Near? {
+        let near = Near(body.locals.count)
+        // What a type says of sums is followed wherever it goes.
+        if program.conds.any({ c -> not c.sums.isEmpty }) {
+            return null
+        }
+        for m in met {
+            near.say([m.local], false)
+        }
+        for (at, x) in body.exprs.indexed() {
+            let k = x.kind
+            if k == E_BLOCK {
+                for s in x.stmts {
+                    if s.kind == S_LET {
+                        if s.b >= 0 {
+                            self.givenNear(s.a, s.b, near)
+                        }
+                    } else if s.kind == S_ASSIGN {
+                        if body.exprs[s.a].kind == E_LOCAL {
+                            self.givenNear(body.exprs[s.a].a, s.b, near)
+                        } else if self.rootOfField(s.a) >= 0 {
+                            self.sayOf(s.b, [self.rootOfField(s.a)], near)
+                        }
+                    } else if s.kind == S_COMPOUND {
+                        let of = body.exprs[s.a]
+                        let l = if of.kind == E_LOCAL then of.a else self.rootOfField(s.a)
+                        if l >= 0 {
+                            self.sayOf(s.b, [l], near)
+                        }
+                    }
+                }
+            } else if k == E_CALL {
+                // What a predicate says is of whole values, followed wherever
+                // they go (32.7).
+                if hasClause(x.a, true) or program.predicates.contains(x.a) {
+                    return null
+                }
+                self.calledNear(x, near)
+            } else if k == E_BINARY and isComparison(x.c) {
+                self.comparedNear(x, near)
+            } else if k == E_FOR_EACH {
+                // Its body runs for an element that the list has.
+                self.sayOf(x.a, [], near)
+            } else if k == E_IS_NULL {
+                if body.exprs[x.a].kind == E_LOCAL {
+                    near.say([body.exprs[x.a].a], true)
+                }
+            } else if k == E_ELVIS {
+                if body.exprs[x.a].kind == E_LOCAL {
+                    near.say([body.exprs[x.a].a], false)
+                }
+            } else if k == E_LOGIC {
+                self.flagNear(x.a, near)
+                self.flagNear(x.b, near)
+            } else if k == E_IF or k == E_WHILE or (k == E_UNARY and x.b == U_NOT) {
+                self.flagNear(x.a, near)
+            } else if k == E_BUILTIN {
+                if (x.a == BI_REQUIRE or x.a == BI_ASSERT) and not x.items.isEmpty {
+                    self.flagNear(x.items[0], near)
+                } else if x.a == BI_CONVERT and x.items.count == 1 {
+                    self.sayOf(x.items[0], [], near)
+                }
+            } else if k == E_FOR_RANGE {
+                near.say([x.c], false)
+                self.sayOf(x.a, [x.c], near)
+                self.sayOf(x.b, [x.c], near)
+            } else if k == E_FIELD and program.fieldConds {
+                // The type of a field can have a condition.
+                if self.assignedCond(at) >= 0 and self.rootOfField(at) >= 0 {
+                    near.say([self.rootOfField(at)], false)
+                }
+            } else if k == E_MATCH {
+                self.matchedNear(x, near)
+            } else if k == E_MATCHES and self.isSameAsked(x.a) {
+                var of: List<Int> = []
+                if self.holdsLocals(x.a, &of) {
+                    near.asksWhat(of)
+                }
+            }
+        }
+        // A function is followed for what it says of its result too, which
+        // the parts of a value can carry: `Point(n, 0).x`.
+        if forWord {
+            for e in gives {
+                var of: List<Int> = []
+                if self.readsLocals(e, &of) {
+                    near.test(of, false, true)
+                }
+            }
+            for x in body.exprs {
+                for s in x.stmts {
+                    if s.kind == S_LET and s.b >= 0 {
+                        self.madeOf(s.b, s.a, near)
+                    } else if s.kind == S_ASSIGN {
+                        self.madeOf(s.b, self.rootOfField(s.a), near)
+                    }
+                }
+            }
+        }
+        return if near.whole then null else near
+    }
+
+    // Whether facts are kept of floats: without a condition on one, what is
+    // known of floats serves nothing else.
+    internal fun keepsFloats(): Bool = followsFloats(program)
+
+    // `l`, or a field of it, takes the value of `e`: what is known of the
+    // parts of a value made there, or of one copied, is known of it.
+    fun madeOf(e: Int, l: Int, near: Near) {
+        var from = e
+        while body.exprs[from].kind == E_BLOCK and body.exprs[from].a >= 0 {
+            from = body.exprs[from].a
+        }
+        let x = body.exprs[from]
+        let isMade = x.kind == E_CALL and program.funcs[x.a].kind == FuncKind.Ctor
+        let isCopied = (
+            x.kind == E_LOCAL or x.kind == E_FIELD
+        ) and types.adtOf(x.ty) >= 0 and not self.isCountedType(x.ty)
+        if l >= 0 and (isMade or isCopied) {
+            var of = [l]
+            self.localsIn(from, &of)
+            near.say(of, false)
+        }
+    }
+
+    fun localsIn(e: Int, out: inout List<Int>) {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            out.add(x.a)
+        }
+        for c in children(body, e) {
+            self.localsIn(c, &out)
+        }
+    }
+
+    // Says something, which is no test, of `with` and the locals of `e`.
+    fun sayOf(e: Int, with: List<Int>, near: Near) {
+        var of = with
+        if self.readsLocals(e, &of) {
+            near.say(of, false)
+        }
+    }
+
+    // `l` holds the value of `e`.
+    fun givenNear(l: Int, e: Int, near: Near) {
+        let ty = body.locals[l].ty
+        let x = body.exprs[e]
+        if ty == BOOL or ty.kind == TypeKind.Nullable {
+            if x.kind == E_LIFT or x.kind == E_LIT {
+                near.say([l], false)
+            } else if x.kind == E_LOCAL {
+                // Nothing new: they hold the same.
+                near.say([l, x.a], false, 0)
+            }
+        } else {
+            self.sayOf(e, [l], near)
+        }
+    }
+
+    // A condition that is a `Bool` local.
+    fun flagNear(e: Int, near: Near) {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            near.say([x.a], true)
+        } else if x.kind == E_BLOCK and x.a >= 0 {
+            self.flagNear(x.a, near)
+        }
+    }
+
+    fun isCall(e: Int): Bool {
+        let x = body.exprs[e]
+        return x.kind == E_CALL or (x.kind == E_BUILTIN and x.a == BI_BYTE_COUNT)
+    }
+
+    fun comparedNear(x: Expr, near: Near) {
+        let t = body.exprs[x.a].ty
+        if self.isSameAsked(x.a) {
+            if x.c == B_EQ or x.c == B_NE {
+                self.sameNear(x.a, x.b, near)
+            }
+            return
+        }
+        if t.kind != TypeKind.Int and (t.kind != TypeKind.Float or not self.keepsFloats()) {
+            return
+        }
+        var of: List<Int> = []
+        if not self.readsLocals(x.a, &of) or not self.readsLocals(x.b, &of) {
+            return
+        }
+        // What the type says can be enough: `u >= 0`, `xs.count < 0`.
+        let narrow = t.kind == TypeKind.Int and (intBits(t.id) != 64 or not intSigned(t.id))
+        let low = (x.c == B_LT or x.c == B_GE) and self.isCall(x.a)
+        let high = (x.c == B_GT or x.c == B_LE) and self.isCall(x.b)
+        let told = self.tells(x.a) or self.tells(x.b)
+        near.test(of, told, narrow or low or high)
+    }
+
+    // `a == b`, of texts or of enums. Whether a text is `""` is asked of
+    // its length.
+    fun sameNear(a: Int, b: Int, near: Near) {
+        var of: List<Int> = []
+        let isEmpty =
+            { e: Int -> body.exprs[e].kind == E_LIT and body.exprs[e].lit.kind == L_STR and body.exprs[e].lit.text == "" }
+        if isEmpty(a) or isEmpty(b) {
+            if self.readsLocals(a, &of) and self.readsLocals(b, &of) {
+                near.test(of, false, false)
+            }
+        } else if self.holdsLocals(a, &of) and self.holdsLocals(b, &of) {
+            near.asksWhat(of)
+        }
+    }
+
+    // Whether `==` of `e` and another value is one the facts keep: of two
+    // texts, or of two enums without an `==` of their own.
+    internal fun isSameAsked(e: Int): Bool {
+        let t = body.exprs[e].ty
+        if t == STR {
+            return true
+        }
+        let adt = self.enumOf(t)
+        let eq = preludeTrait("Eq")
+        return adt >= 0 and not program.adts[adt].impls.any({ i -> i.traitRef.id == eq })
+    }
+
+    // Whether a test of the body may be settled by what is known of a field
+    // that can be null, of a comparison that a `Bool` keeps, or of the
+    // variant of an enum with fields, which the groups say nothing of: two
+    // things are asked or said of the same.
+    internal fun repeatsTests(): Bool {
+        var nulls: List<PlacePath> = []
+        var given: List<PlacePath> = []
+        var kinds: List<PlacePath> = []
+        // How many tests ask something of each local.
+        var asked: List<Int> = []
+        for _ in body.locals {
+            asked.add(0)
+        }
+        var equal: List<Int> = []
+        var flags: List<Int> = []
+        var stored: List<(Int, Int)> = []
+        for (at, x) in body.exprs.indexed() {
+            var conds: List<Int> = []
+            var of: List<Int> = []
+            if x.kind == E_BLOCK {
+                for s in x.stmts {
+                    if (s.kind != S_LET and s.kind != S_ASSIGN) or s.b < 0 {
+                        continue
+                    }
+                    if s.kind == S_ASSIGN and body.exprs[s.a].kind != E_LOCAL {
+                        let f = self.fieldPlace(s.a)
+                        if f != null and types.inner(body.exprs[s.a].ty) != null {
+                            given.add(f)
+                        }
+                        continue
+                    }
+                    let v = body.exprs[s.b]
+                    if v.kind == E_LOGIC or (v.kind == E_UNARY and v.b == U_NOT) or (v.kind == E_BINARY and isComparison(v.c)) {
+                        stored.add((if s.kind == S_LET then s.a else body.exprs[s.a].a, s.b))
+                    }
+                }
+            } else if x.kind == E_IS_NULL {
+                if body.exprs[x.a].kind == E_LOCAL {
+                    of.add(body.exprs[x.a].a)
+                } else {
+                    let f = self.fieldPlace(x.a) ?? continue
+                    if nulls.contains(f) {
+                        return true
+                    }
+                    nulls.add(f)
+                }
+            } else if x.kind == E_BINARY and (x.c == B_EQ or x.c == B_NE) and body.exprs[x.a].ty == BOOL {
+                for e in [x.a, x.b] {
+                    if body.exprs[e].kind == E_LOCAL {
+                        equal.add(body.exprs[e].a)
+                    }
+                }
+            } else if (x.kind == E_BINARY and isComparison(x.c)) or (x.kind == E_CALL and x.b >= 0 and x.ty == BOOL) {
+                self.askedLocals(at, &of)
+            } else if (x.kind == E_MATCH or x.kind == E_MATCHES) and x.a >= 0 {
+                let adt = self.enumOf(body.exprs[x.a].ty)
+                if adt >= 0 and program.adts[adt].variants.any({ v -> not v.fields.isEmpty }) {
+                    let f = self.fieldPlace(x.a) ?? continue
+                    if kinds.contains(f) {
+                        return true
+                    }
+                    kinds.add(f)
+                }
+            } else if x.kind == E_LOGIC {
+                conds = [x.a, x.b]
+            } else if x.kind == E_IF or x.kind == E_WHILE or (x.kind == E_UNARY and x.b == U_NOT) {
+                conds = [x.a]
+            }
+            for c in conds {
+                if body.exprs[c].kind == E_LOCAL {
+                    of.add(body.exprs[c].a)
+                    flags.add(body.exprs[c].a)
+                }
+            }
+            for l in of {
+                asked[l] += 1
+            }
+        }
+        for l in equal {
+            asked[l] += 1
+        }
+        if given.any({ f -> nulls.contains(f) }) or equal.any({ l -> asked[l] > 1 }) {
+            return true
+        }
+        for (l, value) in stored {
+            var found: List<Int> = []
+            self.askedLocals(value, &found)
+            let own = found
+            if flags.contains(l) and own.any({ m -> asked[m] > own.filter({ o -> o == m }).count }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // The place of `e`, a variable of the program or a field of one.
+    fun fieldPlace(e: Int): PlacePath? = if self.rootOfField(e) < 0 then null else placePath(e)
+
+    // Adds the locals that the condition `e` asks something of.
+    fun askedLocals(e: Int, out: inout List<Int>) {
+        let x = body.exprs[e]
+        let had = out.count
+        if x.kind == E_LOCAL {
+            out.add(x.a)
+        } else if (x.kind == E_UNARY and x.b == U_NOT) or (x.kind == E_BLOCK and x.a >= 0) or x.kind == E_IS_NULL {
+            self.askedLocals(x.a, &out)
+        } else if x.kind == E_LOGIC {
+            self.askedLocals(x.a, &out)
+            self.askedLocals(x.b, &out)
+        } else if x.kind == E_BINARY and isComparison(x.c) {
+            if not self.readsLocals(x.a, &out) or not self.readsLocals(x.b, &out) {
+                out = out.take(had)
+            }
+        } else if x.kind == E_CALL and x.b >= 0 and self.hasCountType(body.exprs[x.b].ty) {
+            _ = self.readsLocals(x.b, &out)
+        }
+    }
+
+    // Whether two tests of the body or more ask what a text or an enum is,
+    // so that one may settle another.
+    internal fun asksTwoSame(): Bool {
+        var found = 0
+        for x in body.exprs {
+            let isTest = (x.kind == E_BINARY and (x.c == B_EQ or x.c == B_NE)) or ((x.kind == E_MATCH or x.kind == E_MATCHES) and x.a >= 0)
+            if isTest and self.isSameAsked(x.a) {
+                found += 1
+                if found == 2 {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    // Whether `e` is a variable, or a field of one, which is added, or a
+    // value written in the source.
+    fun holdsLocals(e: Int, out: inout List<Int>): Bool {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            out.add(x.a)
+            return true
+        }
+        if x.kind == E_FIELD {
+            let l = self.rootOfField(e)
+            if l >= 0 {
+                out.add(l)
+            }
+            return l >= 0
+        }
+        return self.writtenAt(e) != null
+    }
+
+    // Whether the member `f` of a list gives a list with as many elements.
+    internal fun keepsCount(f: Int): Bool {
+        let parts = program.funcs[f].name.split(".")
+        return KEEP_COUNT.contains(parts[parts.count - 1]) and ck.cx.isPrelude(ck.cx.source(f).file)
+    }
+
+    // Whether the member `f` of a list gives a list of some of its elements.
+    internal fun keepsSome(f: Int): Bool {
+        let parts = program.funcs[f].name.split(".")
+        return KEEP_SOME.contains(parts[parts.count - 1]) and ck.cx.isPrelude(ck.cx.source(f).file)
+    }
+
+    fun calledNear(x: Expr, near: Near) {
+        var of: List<Int> = []
+        if self.isBound(x.a) {
+            self.readsCall(x, &of)
+            near.say(of, false)
+            return
+        }
+        if x.b < 0 or not self.hasCountType(body.exprs[x.b].ty) {
+            return
+        }
+        if not self.readsLocals(x.b, &of) {
+            return
+        }
+        let def = program.funcs[x.a]
+        let parts = def.name.split(".")
+        let member = parts[parts.count - 1]
+        if member == "isEmpty" {
+            near.test(of, self.tells(x.b), false)
+        } else if self.heldCall(x) != null {
+            near.test(of, false, false)
+        } else if (
+            member == "get" or member == "set"
+        ) and not x.items.isEmpty and self.isListOf(body.exprs[x.b].ty) {
+            self.sayOf(x.items[0], of, near)
+        } else if (
+            def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod
+        ) and self.isCollectionOf(def.owner) {
+            let how = countedAfter(member, def.owner == preludeAdt("List")) ?? return
+            match how {
+                By(n) -> {
+                    if n != 0 {
+                        near.say(of, false)
+                    }
+                }
+                Plus  -> {
+                    var both = of
+                    if not x.items.isEmpty and self.readsLocals(x.items[0], &both) {
+                        near.say(both, false)
+                    } else {
+                        near.say(of, false)
+                    }
+                }
+                else  -> near.say(of, false)
+            }
+        }
+    }
+
+    // Whether something of the body is learned for its tests alone.
+    internal fun asksMore(): Bool {
+        for x in body.exprs {
+            let k = x.kind
+            let some =
+                k == E_FOR_EACH or k == E_INTERP or (k == E_ELVIS and body.exprs[x.a].kind == E_LOCAL) or (k == E_BINARY and (x.c == B_EQ or x.c == B_NE) and body.exprs[x.a].ty == BOOL) or (k == E_CALL and (self.keepsSome(x.a) or self.heldCall(x) != null))
+            if some {
+                return true
+            }
+        }
+        return self.repeatsTests()
+    }
+
+    // `e` as a test whose answer stays the same while the local it asks
+    // does: `m.containsKey(k)`, `s.startsWith("ab")`.
+    internal fun heldTest(e: Int): HeldTest? = self.heldCall(body.exprs[e])
+
+    fun heldCall(x: Expr): HeldTest? {
+        if x.kind != E_CALL or x.b < 0 or x.items.count != 1 or body.exprs[x.b].kind != E_LOCAL {
+            return null
+        }
+        let arg = body.exprs[x.items[0]]
+        let of = body.exprs[x.b].a
+        let member = self.lastName(x.a)
+        // Its function can change a variable.
+        if member == "any" and self.isListOf(body.exprs[x.b].ty) and ck.cx.isPrelude(ck.cx.source(x.a).file) {
+            return if body.locals[of].mutable then null else HeldTest(of, x.b, x.a, null, 1)
+        }
+        // Of these types two equal values are the same.
+        let plain = arg.ty.kind == TypeKind.Int or arg.ty == STR or arg.ty.kind == TypeKind.Char or arg.ty == BOOL
+        if not plain or not ck.cx.isPrelude(ck.cx.source(x.a).file) {
+            return null
+        }
+        let isText = body.exprs[x.b].ty == STR
+        let asks = match {
+            isText -> arg.ty == STR and (member == "contains" or member == "startsWith" or member == "endsWith")
+            else   -> self.hasCountType(body.exprs[x.b].ty) and (member == "contains" or member == "containsKey")
+        }
+        if not asks {
+            return null
+        }
+        if arg.kind == E_LOCAL {
+            return if body.locals[arg.a].mutable then null else HeldTest(of, x.b, x.a, "local ${arg.a}", if isText then 0 else 1)
+        }
+        if arg.kind != E_LIT {
+            return null
+        }
+        return HeldTest(of, x.b, x.a, "${arg.lit}", if isText then arg.lit.text.byteCount else 1)
+    }
+
+    fun lastName(f: Int): String {
+        let parts = program.funcs[f].name.split(".")
+        return parts[parts.count - 1]
+    }
+
+    // Whether `f` is `min`, `max` or `clamp` of the prelude.
+    internal fun isBound(f: Int): Bool {
+        let name = program.funcs[f].name
+        return (name == "min" or name == "max" or name == "clamp") and f == preludeFunc(name)
+    }
+
+    // Whether `f` may say something of its result: `min`, `max` and
+    // `clamp`, and the private functions.
+    internal fun isTelling(f: Int): Bool = self.isBound(f) or ck.infersWord(f)
+
+    // Whether a function called in the sum `e` is one.
+    internal fun tells(e: Int): Bool {
+        let x = body.exprs[e]
+        let k = x.kind
+        if k == E_CALL {
+            return self.isTelling(x.a) or (x.b >= 0 and self.tells(x.b))
+        }
+        if k == E_BUILTIN and x.a == BI_CONVERT {
+            return x.items.any { a -> self.tells(a) }
+        }
+        if k == E_UNARY or (k == E_BLOCK and x.a >= 0) {
+            return self.tells(x.a)
+        }
+        return k == E_BINARY and (self.tells(x.a) or self.tells(x.b))
+    }
+
+    // Adds the locals of the arguments of a call that are sums: what is
+    // said of its result is said by those that are.
+    fun readsCall(x: Expr, out: inout List<Int>) {
+        for a in x.items {
+            var more = out
+            if self.readsLocals(a, &more) {
+                out = more
+            }
+        }
+    }
+
+    // Whether what is known of a value of this type is its count.
+    fun hasCountType(t: Type): Bool = t == STR or self.isCountedType(t)
+
+    fun isMeasuredType(t: Type): Bool =
+        t.kind == TypeKind.Int or t.kind == TypeKind.Float or self.hasCountType(t)
+
+    internal fun isCountedType(t: Type): Bool = self.isCollectionOf(types.adtOf(t))
+
+    // What the call of `f` does to the count of the collection it changes: a
+    // member of the type itself, and no extension of the same name.
+    internal fun countedCall(f: Int): Counted? {
+        let def = program.funcs[f]
+        let isMember = def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod
+        if not isMember or not isCollectionOf(def.owner) {
+            return null
+        }
+        let parts = def.name.split(".")
+        return countedAfter(parts[parts.count - 1], def.owner == preludeAdt("List"))
+    }
+
+    fun isCollectionOf(adt: Int): Bool =
+        adt >= 0 and (
+            adt == preludeAdt("List") or adt == preludeAdt("Map") or adt == preludeAdt("Set")
+        )
+
+    fun matchedNear(x: Expr, near: Near) {
+        for arm in x.arms {
+            if arm.guard >= 0 {
+                self.flagNear(arm.guard, near)
+            }
+        }
+        var of: List<Int> = []
+        if x.a >= 0 and self.isSameAsked(x.a) {
+            if self.holdsLocals(x.a, &of) {
+                near.asksWhat(of)
+            }
+            return
+        }
+        if x.a < 0 or body.exprs[x.a].ty == STR or not self.readsLocals(x.a, &of) {
+            return
+        }
+        for arm in x.arms {
+            if arm.pat >= 0 and body.pats[arm.pat].kind == P_BIND {
+                of.add(body.pats[arm.pat].a)
+            }
+        }
+        near.test(of, self.tells(x.a), true)
+    }
+
+    fun isListOf(t: Type): Bool {
+        let adt = types.adtOf(t)
+        return adt >= 0 and adt == preludeAdt("List")
+    }
+
+    // The variable that the field `e` is a part of, when it can be a place:
+    // a field of a value, a `let` field of a class. Else -1.
+    internal fun rootOfField(e: Int): Int {
+        var at = e
+        while true {
+            let of = self.fieldRead(at) ?? break
+            at = of.base
+        }
+        let l = body.exprs[at].a
+        return if body.exprs[at].kind != E_LOCAL or (
+            not body.locals[l].mutable and body.locals[l].name == "<temp>"
+        ) then -1 else l
+    }
+
+    // Whether `e` is a sum the facts can name; its locals are added.
+    fun readsLocals(e: Int, out: inout List<Int>): Bool {
+        let x = body.exprs[e]
+        let k = x.kind
+        if k == E_LOCAL {
+            if not self.isMeasuredType(x.ty) {
+                return false
+            }
+            out.add(x.a)
+            return true
+        }
+        if (k == E_FIELD or k == E_CALL) and self.isMeasuredType(x.ty) and self.fieldRead(e) != null {
+            let l = self.rootOfField(e)
+            if l >= 0 {
+                out.add(l)
+            }
+            return l >= 0
+        }
+        if k == E_LIT {
+            let isNumber = x.lit.kind == L_INT or x.lit.kind == L_FLOAT
+            return (isNumber or x.lit.kind == L_STR) and self.isMeasuredType(x.ty)
+        }
+        if k == E_NON_NULL {
+            if body.exprs[x.a].kind == E_LOCAL {
+                out.add(body.exprs[x.a].a)
+                return true
+            }
+            return false
+        }
+        if k == E_UNARY {
+            return x.b == U_NEG and self.readsLocals(x.a, &out)
+        }
+        if k == E_BINARY {
+            let isRead = x.ty.kind == TypeKind.Int or x.ty == STR
+            return isRead and self.readsLocals(x.a, &out) and self.readsLocals(x.b, &out)
+        }
+        if k == E_INTERP {
+            for i in x.items {
+                if i >= 0 and body.exprs[i].ty == STR {
+                    self.readsLocals(i, &out)
+                }
+            }
+            return true
+        }
+        if k == E_CALL and self.isBound(x.a) {
+            self.readsCall(x, &out)
+            return x.ty.kind == TypeKind.Int
+        }
+        if k == E_CALL and (
+            x.ty.kind == TypeKind.Int or self.isCountedType(x.ty)
+        ) and ck.infersWord(x.a) {
+            self.readsCall(x, &out)
+            return true
+        }
+        if k == E_CALL and x.b >= 0 and self.isListOf(body.exprs[x.b].ty) and self.keepsCount(x.a) {
+            return self.readsLocals(x.b, &out)
+        }
+        if k == E_CALL and x.b >= 0 and self.isListOf(body.exprs[x.b].ty) and self.keepsSome(x.a) {
+            // Of `xs.take(n)` the number says something too.
+            for a in x.items {
+                if body.exprs[a].ty.kind == TypeKind.Int {
+                    self.readsLocals(a, &out)
+                }
+            }
+            self.readsLocals(x.b, &out)
+            return true
+        }
+        if k == E_CALL {
+            return x.b >= 0 and x.items.isEmpty and self.isCountedType(body.exprs[x.b].ty) and program.funcs[x.a].name.endsWith(".count") and self.readsLocals(
+                x.b,
+                &out,
+            )
+        }
+        if k == E_LIST_LIT {
+            return self.isListOf(x.ty)
+        }
+        if k == E_BUILTIN and x.a == BI_BYTE_COUNT {
+            return not x.items.isEmpty and body.exprs[x.items[0]].ty == STR and self.readsLocals(x.items[0], &out)
+        }
+        if k == E_BUILTIN {
+            return x.a == BI_CONVERT and x.items.count == 1 and self.readsLocals(x.items[0], &out)
+        }
+        return k == E_BLOCK and x.a >= 0 and self.readsLocals(x.a, &out)
+    }
+}

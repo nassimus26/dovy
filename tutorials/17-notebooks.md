@@ -120,7 +120,7 @@ readings.count
 A task started in `TaskScope.root` belongs to the session, not to its cell. It keeps running while you write the next one:
 
 ```kotlin dovy
-import sync.{Atomic}
+import dovy.sync.{Atomic}
 
 let samples = Atomic(0)
 TaskScope.root.spawn {
@@ -148,7 +148,7 @@ What such a task prints between cells appears under the last cell that ran.
 Figures from `python.matplotlib` are drawn under the cell, and pandas and Polars frames are shown as tables. A type of your own is shown your way when it implements `jupyter.Rich`:
 
 ```kotlin dovy
-import jupyter
+import dovy.jupyter
 
 class Bar(pub let share: f64) : jupyter.Rich {
     pub fun richDisplay() {

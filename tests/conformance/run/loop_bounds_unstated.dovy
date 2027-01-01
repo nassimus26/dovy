@@ -1,0 +1,182 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A loop keeps the bounds of an index that hold where it begins, though no
+// test states them there, when every turn leaves them true (chapter 32.4):
+// the write after `while i > 0 { ... i = (i - 1) / 2 }` checks no index.
+// So does a number that an `if` gives from two numbers, and one made of
+// its own old value, as `i = 2 * i + 1`. Where a turn can break a bound,
+// the check stays and the program fails at the same place as before.
+
+import collections.PriorityQueue
+
+// A heap with the least number first: an element climbs from the end.
+fun raise(heap: inout List<Int>, element: Int) {
+    heap.add(element)
+    var i = heap.count - 1
+    while i > 0 {
+        let parent = (i - 1) / 2
+        if heap[parent] <= element {
+            break
+        }
+        heap[i] = heap[parent]
+        i = parent
+    }
+    heap[i] = element
+}
+
+// The smaller child steps up to a leaf, and `item` climbs back from there.
+fun sink(heap: inout List<Int>, start: Int, n: Int, item: Int)
+    requires 0 <= start and start < n and n <= heap.count
+{
+    var i = start
+    var l = 2 * i + 1
+    while l < n {
+        if l + 1 < n and heap[l + 1] < heap[l] {
+            l += 1
+        }
+        heap[i] = heap[l]
+        i = l
+        l = 2 * i + 1
+    }
+    while i > start {
+        let parent = (i - 1) / 2
+        if item >= heap[parent] {
+            break
+        }
+        heap[i] = heap[parent]
+        i = parent
+    }
+    heap[i] = item
+}
+
+// The same descent with the child chosen by an `if` that gives a number.
+fun leafOf(heap: List<Int>, start: Int, n: Int): Int
+    requires 0 <= start and start < n and n <= heap.count
+{
+    var i = start
+    while 2 * i + 2 < n {
+        let r = 2 * i + 2
+        i = if heap[r] < heap[r - 1] { r } else { r - 1 }
+    }
+    if 2 * i + 1 < n {
+        i = 2 * i + 1
+    }
+    return heap[i]
+}
+
+fun heapSorted(xs: List<Int>): List<Int> {
+    var heap: List<Int> = []
+    for x in xs {
+        raise(&heap, x)
+    }
+    var out: List<Int> = []
+    while heap.count > 0 {
+        out.add(heap[0])
+        let last = heap[heap.count - 1]
+        heap.removeLast()
+        let n = heap.count
+        if n > 0 {
+            sink(&heap, 0, n, last)
+        }
+    }
+    return out
+}
+
+// Steps of two can pass zero: the bound falls and the read is checked.
+fun stepsBelow(xs: List<Int>, start: Int): Int
+    requires 0 <= start and start < xs.count
+{
+    var i = start
+    while i > 0 {
+        i -= 2
+    }
+    return xs[i]
+}
+
+// One arm of the `if` is the count itself.
+fun pastTheEnd(xs: List<Int>, late: Bool): Int
+    requires xs.count > 0
+{
+    let n = xs.count - 1
+    let j = if late { n + 1 } else { n }
+    return xs[j]
+}
+
+// Doubling leaves the list where nothing tests it.
+fun doubled(xs: List<Int>, start: Int, turns: Int): Int
+    requires 0 <= start and start < xs.count
+{
+    var i = start
+    for _ in 0..<turns {
+        i = 2 * i + 1
+    }
+    return xs[i]
+}
+
+// A bound of the count that the loop itself changes.
+fun drained(xs: List<Int>): Int {
+    var rest = xs
+    var i = rest.count - 1
+    var sum = 0
+    while i > 0 {
+        sum += rest[i]
+        rest.removeLast()
+        rest.removeLast()
+        i = (i - 1) / 2
+    }
+    return sum + rest[i]
+}
+
+fun numbers(count: Int, seed: Int): List<Int> {
+    var out: List<Int> = []
+    var x = seed
+    for _ in 0..<count {
+        x = x * 48271 % 2147483647
+        out.add(x % 1000)
+    }
+    return out
+}
+
+fun shown(r: Result<Int, Failure>): String = match r {
+    Ok(v)  -> "ok $v"
+    Err(f) -> "failed: ${f.message}"
+}
+
+fun main() {
+    for count in [0, 1, 2, 3, 7, 8, 100, 257] {
+        let xs = numbers(count, count + 11)
+        print(heapSorted(xs) == xs.sorted())
+    }
+    var heap = [1, 4, 2, 9, 5, 3, 8]
+    print(leafOf(heap, 0, heap.count))
+    print(leafOf(heap, 1, heap.count))
+    print(leafOf(heap, 2, 6))
+    sink(&heap, 0, 7, 10)
+    print(heap)
+
+    var queue = PriorityQueue<Int>()
+    var far = PriorityQueue<Int>(order = { a, b -> b - a })
+    for x in numbers(40, 5) {
+        queue.push(x)
+        far.push(x)
+    }
+    var low: List<Int> = []
+    var high: List<Int> = []
+    for _ in 0..<40 {
+        low.add(queue.pop() ?? -1)
+        high.add(far.pop() ?? -1)
+    }
+    print(low == numbers(40, 5).sorted())
+    print(high.reversed() == low)
+
+    let xs = [10, 20, 30, 40, 50]
+    print(shown(catchFailure { stepsBelow(xs, 4) }))
+    print(shown(catchFailure { stepsBelow(xs, 3) }))
+    print(shown(catchFailure { pastTheEnd(xs, false) }))
+    print(shown(catchFailure { pastTheEnd(xs, true) }))
+    print(shown(catchFailure { doubled(xs, 1, 1) }))
+    print(shown(catchFailure { doubled(xs, 1, 2) }))
+    print(shown(catchFailure { drained([1, 2, 3, 4, 5, 6, 7]) }))
+    print(shown(catchFailure { drained([1, 2, 3, 4]) }))
+}

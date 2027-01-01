@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: CC-BY-NC-ND-4.0
 // From the tutorial "Multithreading" (tutorials/12-multithreading.md), licensed like the documentation (LICENSE-DOCS).
 
-import sync.{ConcurrentMap, Counter}
+import dovy.sync.{ConcurrentMap, Counter}
 
 fun main() {
     let pages = [

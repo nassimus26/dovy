@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -470,7 +470,7 @@ false
 </ul>
 <h2 id="producers-that-never-wait-lock-free-queues">Producers that never wait: lock-free queues</h2>
 <p>A request handler that records an event should not park because the event writer is slow. The <code>sync</code> queues never park: a bounded <code>ConcurrentQueue</code> returns <code>false</code> when it is full, so the producer can drop the event and count it, and <code>pop</code> returns <code>null</code> at once when there is nothing to take, so a flusher can drain in batches.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sync.{ConcurrentQueue, Counter}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.sync.{ConcurrentQueue, Counter}
 
 // Producers that must never wait: request handlers record events in a
 // lock-free queue and go on. A bounded queue drops what does not fit and

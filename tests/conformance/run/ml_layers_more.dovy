@@ -4,7 +4,7 @@
 import ml.{GRU, LSTM, GRUCell, LSTMCell, Layer, Parameter, Sequential, Conv2d, SiLU, GroupNorm, PixelShuffle, Conv1d, ConvTranspose2d, Embedding, orthogonal, xavierUniform, Linear, MultiHeadAttention, TransformerEncoderLayer, TransformerDecoderLayer, causalMask, paddingMask}
 import tensor.{Tensor, tensor, randn}
 
-// The layers std/ml adds for recurrent, convolutional and transformer
+// The layers src/std/ml adds for recurrent, convolutional and transformer
 // models, each checked against central differences: GRU and LSTM (one and
 // two layers), their cells, SiLU, GroupNorm, PixelShuffle, Conv1d,
 // ConvTranspose2d, attention over separate keys and values with masks,

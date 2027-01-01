@@ -13,4 +13,4 @@ version = "0.1.0"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-mysql = { path = "../../db-drivers/mysql" }
+mysql = { path = "../../src/packages/drivers/mysql" }

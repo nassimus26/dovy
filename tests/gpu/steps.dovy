@@ -3,7 +3,7 @@
 
 // What a training step asks of a device, once the first ones are done: only
 // kernels. No memory from the driver and no wait, and no more kernels than
-// written here. crates/dovy_cli/tests/gpu.rs runs it on the stand-ins for
+// written here. src/compiler-rs/dovy_cli/tests/gpu.rs runs it on the stand-ins for
 // CUDA and Metal, named by `DOVY_TEST_DEVICE`.
 
 import gpu.{Device}

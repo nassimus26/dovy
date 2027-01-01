@@ -3,10 +3,10 @@
 
 name: DB seed sweeps
 
-# Dovy-DB's long seed sweeps (db/docs/testing.md): the hardest cluster
+# Dovy-DB's long seed sweeps (products/db/docs/testing.md): the hardest cluster
 # chaos run (crashes in the middle of splits and moves, a power cut of every
 # node, isolation-checked appenders, ORM clients, clocks 4 s apart) over a
-# new set of seeds each week, and the seeded simulations of db/cluster and
+# new set of seeds each week, and the seeded simulations of products/db/cluster and
 # db/replica. Once a week, not on pushes: the repository is on a free plan
 # and every push already runs CI. A failing seed is printed with the command
 # that replays it, and its output is kept as an artifact.
@@ -41,16 +41,16 @@ jobs:
       - name: Build dovy
         run: cargo build --release -p dovy_cli
       - name: Build the stress tool
-        working-directory: db/stress
+        working-directory: products/db/stress
         run: ../../target/release/dovy build --release -o "$RUNNER_TEMP/dovydb_stress"
       - name: Seeded simulations
         run: |
           set -e
           export PATH="$PWD/target/release:$PATH"
-          (cd db/replica && dovy test)
+          (cd products/db/replica && dovy test)
           # Ten new seeds of the long simulated chaos each week.
           export DOVYDB_SIM_SEEDS="$((10 + 10 * 10#$(date -u +%V))):10"
-          (cd db/cluster && dovy test "simulat")
+          (cd products/db/cluster && dovy test "simulat")
       - name: Chaos over a sweep of seeds
         env:
           SEEDS: ${{ inputs.seeds || '8' }}

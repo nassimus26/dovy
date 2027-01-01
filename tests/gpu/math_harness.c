@@ -4,7 +4,7 @@
 // Runs the GPU form of the kernels of tests/conformance/run/gpu_math.dovy
 // on the CPU, as harness.c does for gpu_kernels.dovy: linked with their
 // LLVM IR (`X.host.ll`), which carries the compiler's GPU math library in
-// place of the C library. crates/dovy_cli/tests/gpu.rs compares what it
+// place of the C library. src/compiler-rs/dovy_cli/tests/gpu.rs compares what it
 // prints with the CPU fallback, within the tolerances of chapter 27.
 #include <stdio.h>
 

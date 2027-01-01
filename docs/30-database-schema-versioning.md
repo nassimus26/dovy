@@ -8,8 +8,8 @@ A migration is one change to the schema. Describe a table as a type in `src/main
 
 ```kotlin dovy
 // file: shop/src/main.dovy
-import sql
-import sql.{Crud}
+import dovy.sql
+import dovy.sql.{Crud}
 
 @Table("todos")
 value Todo(@Id(generated = true) pub id: Int, pub title: String, pub done: Bool = false)
@@ -54,8 +54,8 @@ Never edit a migration that has been applied: add a new one. Add a field to the 
 
 ```kotlin dovy
 // file: shop/src/main.dovy
-import sql
-import sql.{Crud}
+import dovy.sql
+import dovy.sql.{Crud}
 
 @Table("todos")
 value Todo(@Id(generated = true) pub id: Int, pub title: String, pub done: Bool = false, pub due: String? = null)
@@ -112,8 +112,8 @@ The address starts with `postgresql://`, `mysql://`, `sqlite:` or `dovydb://`. Y
 Your program can apply the migrations itself. If several copies start together, one applies them and the others wait:
 
 ```kotlin dovy no-run
-import sqlite
-import migrate.{Mode, schema}
+import dovy.sqlite
+import dovy.migrate.{Mode, schema}
 
 fun main(): Result<Unit> {
     let db = sqlite.open("shop.db")?

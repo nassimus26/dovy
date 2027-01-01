@@ -3,7 +3,7 @@
 
 // The kernels of tests/conformance/run/gpu_kernels.dovy launched on the
 // first Vulkan device (lavapipe where there is no GPU), through the SPIR-V
-// the build embeds: crates/dovy_cli/tests/gpu.rs compares what it prints,
+// the build embeds: src/compiler-rs/dovy_cli/tests/gpu.rs compares what it prints,
 // past the device's name, with vulkan.out. What Vulkan cannot run says
 // why: `f64`, and an `Int` past 32 bits, which fails the thread.
 

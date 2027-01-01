@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -143,7 +143,7 @@
                  └─────────────────────────────────▶│ shipping: @Table("recipients")   │
                                                     └──────────────────────────────────┘</code></pre></div>
 <details class="deep status"><summary>Implementation status</summary>
-<div class="note"><p>Status: runs (2026-12-17), in both compilers. <code>@Published(to = [...])</code>, <code>[subscribers.&lt;name&gt;]</code> in the owner's configuration, grants per version enforced on an authenticated connection, revocation that cuts a live copy off, <code>dovy doc --data</code>, and the runnable example in <a href="https://github.com/nassimus26/dovy/tree/main/db/examples/microservices">db/examples/microservices</a>. The machinery underneath is <a href="cross-database-replication.html">Replicating between databases</a>.</p>
+<div class="note"><p>Status: runs (2026-12-17), in both compilers. <code>@Published(to = [...])</code>, <code>[subscribers.&lt;name&gt;]</code> in the owner's configuration, grants per version enforced on an authenticated connection, revocation that cuts a live copy off, <code>dovy doc --data</code>, and the runnable example in <a href="https://github.com/nassimus26/dovy/tree/main/products/db/examples/microservices">products/db/examples/microservices</a>. The machinery underneath is <a href="cross-database-replication.html">Replicating between databases</a>.</p>
 </div>
 <p>The rule is simple: <strong>the owner decides who may copy, each consumer decides where its copy goes.</strong></p>
 </details>
@@ -259,7 +259,7 @@ fun follow(db: Database, cfg: BillingConfig): Result&lt;Replications&gt; {
 <p>A <code>@Published</code> type without <code>to</code> changes no grant, so the two can live side by side while a team moves.</p>
 </details>
 <h2 id="run-it">Run it</h2>
-<p><a href="https://github.com/nassimus26/dovy/tree/main/db/examples/microservices">db/examples/microservices</a> is the system above: <code>accounts</code>, <code>billing</code> and <code>shipping</code>, three programs with three databases, and <code>accounts_contracts</code>, the package of the owner's publication types that all three compile against. <code>./run.sh</code> builds and starts them, prints each copy as it changes, then writes the data map:</p>
+<p><a href="https://github.com/nassimus26/dovy/tree/main/products/db/examples/microservices">products/db/examples/microservices</a> is the system above: <code>accounts</code>, <code>billing</code> and <code>shipping</code>, three programs with three databases, and <code>accounts_contracts</code>, the package of the owner's publication types that all three compile against. <code>./run.sh</code> builds and starts them, prints each copy as it changes, then writes the data map:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">accounts: publishes customers v1 to billing, shipping
 accounts: serving on port 5541
 shipping: recipients = [1 Ada Paris, 3 Cy Lyon]

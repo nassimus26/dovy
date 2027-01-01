@@ -3,9 +3,9 @@
 Dovy ships with a large standard library, so a service, a command-line tool or a model needs few dependencies. Everything below compiles today and comes with the `dovy` command: an import is all it takes. The prelude (`List`, `Map`, `Set`, `String`, `Result`, `Duration`, `Task`, `Channel`, `print`...) needs no import at all.
 
 ```kotlin dovy preview
-import json
-import http.{Request, Response}
-import collections.{Deque, SortedMap}
+import dovy.format.json
+import dovy.http.{Request, Response}
+import dovy.collections.{Deque, SortedMap}
 ```
 
 ## Data and text

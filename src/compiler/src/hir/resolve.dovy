@@ -1,0 +1,1239 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Written types resolved to types of the table: `List<Int>`, `T?`,
+// `any Show`, `(Int, String)`, `(Int) -> Bool`. It follows `resolve_type`
+// of the compiler written in Rust (src/compiler-rs/dovy_hir/src/collect.rs). What
+// cannot be resolved is the error type, on which nothing more is said.
+
+import syntax.{Tree, Kind}
+import types.{Type, TraitRef, Bind, TypeKind, primitive, paramType, sizeType, adtType, intBits, marksText, SHARED, NO_SUSPEND, NO_ALLOC, NO_FAIL}
+import types.{ERROR, UNIT, BOOL, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64}
+
+// A tuple has at most this many elements.
+internal const MAX_TUPLE: Int = 8
+
+// The type written after `:` among the children of `node`, or -1; none
+// once `=` is met.
+internal fun writtenType(tree: Tree, node: Int): Int {
+    var afterColon = false
+    var at = tree.first(node)
+    while at >= 0 {
+        if tree.isToken(at) {
+            if tree.kinds[at] == Kind.COLON {
+                afterColon = true
+            } else if tree.kinds[at] == Kind.EQ {
+                return -1
+            }
+        } else if afterColon and isTypeNode(tree.kinds[at]) {
+            return at
+        }
+        at = tree.next(at)
+    }
+    return -1
+}
+
+// A constraint on a type argument where nothing checks it.
+const STRAY: String =
+    "a constraint on a type argument is written in the type of a field, a parameter or a result, whose value it checks"
+
+// The type arguments written on a path type, `<A, B>`; `written` tells
+// whether there are any brackets.
+value TypeArgs(written: Bool, nodes: List<Int>)
+
+internal fun typeArgs(tree: Tree, node: Int): TypeArgs {
+    let list = tree.child(node, Kind.TYPE_ARGS)
+    if list < 0 {
+        return TypeArgs(false, [])
+    }
+    var out: List<Int> = []
+    for t in tree.nodes(list) {
+        if isTypeNode(tree.kinds[t]) or tree.kinds[t] == Kind.CONST_ARG {
+            out.add(t)
+        } else {
+            for c in tree.nodes(t) {
+                if isTypeNode(tree.kinds[c]) {
+                    out.add(c)
+                }
+            }
+        }
+    }
+    return TypeArgs(true, out)
+}
+
+// The Dovy type of the C type `c.name`.
+fun cType(c: Collector, name: String): Type {
+    // C's `long` has 32 bits on Windows.
+    let narrow = c.layout.targetOs == "windows"
+    let long = if narrow then I32 else I64
+    let ulong = if narrow then U32 else U64
+    return match name {
+        "Char"      -> Type(TypeKind.Int, I8)
+        "SChar"     -> Type(TypeKind.Int, I8)
+        "UChar"     -> Type(TypeKind.Int, U8)
+        "Short"     -> Type(TypeKind.Int, I16)
+        "UShort"    -> Type(TypeKind.Int, U16)
+        "Int"       -> Type(TypeKind.Int, I32)
+        "UInt"      -> Type(TypeKind.Int, U32)
+        "Long"      -> Type(TypeKind.Int, long)
+        "ULong"     -> Type(TypeKind.Int, ulong)
+        "LongLong"  -> Type(TypeKind.Int, I64)
+        "ULongLong" -> Type(TypeKind.Int, U64)
+        "Size"      -> Type(TypeKind.Int, U64)
+        "UIntPtr"   -> Type(TypeKind.Int, U64)
+        "SSize"     -> Type(TypeKind.Int, I64)
+        "IntPtr"    -> Type(TypeKind.Int, I64)
+        "PtrDiff"   -> Type(TypeKind.Int, I64)
+        "Float"     -> Type(TypeKind.Float, F32)
+        "Double"    -> Type(TypeKind.Float, F64)
+        "Bool"      -> BOOL
+        "Str"       -> {
+            let str = c.preludeAdt("CStr")
+            if str >= 0 then adtType(str) else ERROR
+        }
+        _           -> ERROR
+    }
+}
+
+// `text` with each run of white space made one space, and none at its
+// ends.
+internal fun spaced(text: String): String {
+    var out = StringBuilder()
+    var from = -1
+    var i = 0
+    let n = text.byteCount
+    var any = false
+    while i <= n {
+        let space = i == n or text.__byte(i) == 32 or (text.__byte(i) >= 9 and text.__byte(i) <= 13)
+        if space and from >= 0 {
+            if any {
+                out.append(" ")
+            }
+            out.append(text.__slice(from, i))
+            any = true
+            from = -1
+        } else if not space and from < 0 {
+            from = i
+        }
+        i += 1
+    }
+    return out.build()
+}
+
+extend Collector {
+    // The type parameter in scope named `name`, the innermost, or -1.
+    internal fun scoped(name: String): Int {
+        var i = scope.count - 1
+        while i >= 0 {
+            if program.params[scope[i]].name == name {
+                return scope[i]
+            }
+            i -= 1
+        }
+        return -1
+    }
+
+    // The type written at `node`, which may be an alias with a condition
+    // (32.2): `condFound` is that condition afterwards, or -1.
+    internal fun resolveWithCond(file: Int, tree: Tree, node: Int, selfAdt: Int): Type {
+        let outerFile = condFile
+        let outerNode = condNode
+        condFile = file
+        condNode = node
+        condFound = -1
+        let outerNoted = notedAliases
+        notedAliases = null
+        let t = resolveType(file, tree, node, selfAdt)
+        notedAliases = outerNoted
+        condFile = outerFile
+        condNode = outerNode
+        return t
+    }
+
+    // The condition of the alias `id` of the type `t`: what it writes
+    // after `where`, with the condition of the alias it names.
+    fun aliasCond(id: Int, t: Type, inherited: Int): Int {
+        let a = aliases[id]
+        let clause = a.tree.child(a.node, Kind.WHERE_CLAUSE)
+        if clause < 0 {
+            return inherited
+        }
+        let expr = a.tree.firstNode(clause)
+        if expr < 0 {
+            return inherited
+        }
+        for n in expr..<a.tree.afters[expr] {
+            if a.tree.kinds[n] == Kind.CALL_EXPR {
+                return opaqueCond(a, expr, t, inherited)
+            }
+        }
+        if t.kind == TypeKind.Error {
+            return inherited
+        }
+        let adt = program.types.adtOf(t)
+        let isCounted = adt >= 0 and countedTypes().contains(adt)
+        if adt >= 0 and not isCounted and program.adts[adt].kind == AdtKind.Class {
+            problem(a.file, a.tree, expr, "a class takes no condition, and `${a.name}` gives one to a class", ON_CLASS)
+            return inherited
+        }
+        if adt >= 0 and not isCounted and program.adts[adt].kind == AdtKind.Value {
+            return fieldsCond(a, expr, t, inherited)
+        }
+        let base = match {
+            t.kind == TypeKind.Str   -> CondBase(BASE_STRING)
+            t.kind == TypeKind.Float -> CondBase(BASE_FLOAT, t.id)
+            isCounted                -> CondBase(BASE_LIST)
+            else                     -> CondBase(BASE_OTHER)
+        }
+        let reader = CondReader(a.tree, base)
+        var read = reader.read(expr)
+        var subject = reader.subject
+        var sums: List<Clause> = []
+        if reader.failed >= 0 {
+            if base.kind == BASE_FLOAT {
+                problem(a.file, a.tree, reader.failed, "this part of the condition of `${a.name}` is not a bound on a float", NOT_BOUNDS)
+                return inherited
+            }
+            (read, sums) = summedCond(a, expr, t, base) ?? return inherited
+            subject = subjectOf(t)
+        }
+        var set = read.set
+        var form = read.form
+        var bounds = read.bounds
+        let fits = match subject {
+            OF_COUNT -> isCounted
+            OF_BYTES -> t.kind == TypeKind.Str
+            else     -> t.kind == TypeKind.Int or t.kind == TypeKind.Float
+        }
+        if not fits {
+            let what = match subject {
+                OF_COUNT -> "`it.count`"
+                OF_BYTES -> "`it.byteCount`"
+                else     -> "`it`"
+            }
+            let needs = match subject {
+                OF_COUNT -> "a `List`, a `Map` or a `Set`"
+                OF_BYTES -> "a `String`"
+                else     -> "a number"
+            }
+            let shown = program.types.show(t, program.names())
+            problem(a.file, a.tree, expr, "the condition of `${a.name}` compares $what with numbers, and `$shown` is not $needs", UNREAD)
+            return inherited
+        }
+        var text = oneLine(a.tree.textOf(expr))
+        var opaque: List<Clause> = []
+        if inherited >= 0 {
+            let first = program.conds[inherited]
+            opaque = first.opaque
+            let own = sums
+            sums = first.sums
+            sums.addAll(own)
+            if first.subject == subject {
+                set = set.intersect(first.set)
+                form = Form.All([first.form, form])
+                let own = bounds
+                let outer = first.bounds
+                bounds = if own != null and outer != null then Bounds.All([outer, own]) else own ?? outer
+                text = "${first.text} and $text"
+            }
+        }
+        // What the base type can hold: `i8 where it > 200` has no value either.
+        let reach = match subject {
+            OF_IT    -> between(leastOf(t), mostOf(t))
+            OF_FLOAT -> allRanks()
+            else     -> between(0, MOST)
+        }
+        if set.intersect(reach).isEmpty() {
+            problem(a.file, a.tree, expr, "no value meets the condition of `${a.name}`", "a type nothing can have is not useful; check the bounds")
+        }
+        return addCond(TypeCond(a.name, text, subject, set, form, t, bounds, opaque, sums), a, expr, inherited)
+    }
+
+    // Adds `cond`, which `expr` writes over the condition `inherited`.
+    fun addCond(cond: TypeCond, a: AliasDecl, expr: Int, inherited: Int): Int {
+        let id = program.conds.count
+        program.conds.add(cond)
+        var parts = condParts[inherited] ?? []
+        parts.add(CondPart(a.file, a.tree, expr))
+        condParts[id] = parts
+        return id
+    }
+
+    // The condition `expr` of the alias `a` on a value, read once its type
+    // has its fields.
+    fun fieldsCond(a: AliasDecl, expr: Int, t: Type, first: Int): Int {
+        var text = oneLine(a.tree.textOf(expr))
+        var opaque: List<Clause> = []
+        if first >= 0 {
+            text = "${program.conds[first].text} and $text"
+            opaque = program.conds[first].opaque
+        }
+        let id = addCond(TypeCond(a.name, text, OF_FIELDS, allNumbers(), Form.All([]), t, null, opaque), a, expr, first)
+        unreadConds.add(UnreadCond(id, first, a.file, a.tree, expr))
+        return id
+    }
+
+    // What a condition on a `t` speaks of.
+    fun subjectOf(t: Type): Int = match t.kind {
+        TypeKind.Int   -> OF_IT
+        TypeKind.Float -> OF_FLOAT
+        TypeKind.Str   -> OF_BYTES
+        else           -> OF_COUNT
+    }
+
+    // The condition `expr` of the alias `a`, on a `t`, with a part that no
+    // set of intervals says: the set of the other parts, and those as
+    // clauses.
+    fun summedCond(a: AliasDecl, expr: Int, t: Type, base: CondBase): (CondRead, List<Clause>)? {
+        let types = program.types
+        let it = Param("it", t, -1, false, false, false)
+        var set = allNumbers()
+        var forms: List<Form> = []
+        var sums: List<Clause> = []
+        for part in CondReader(a.tree, base).eachPart(expr) {
+            let reader = CondReader(a.tree, base)
+            let read = reader.read(part)
+            if reader.failed < 0 and reader.subject == subjectOf(t) {
+                set = set.intersect(read.set)
+                forms.add(read.form)
+                continue
+            }
+            let clauses = ClauseReader(a.tree, [it], countedTypes(), { u: Type -> types.adtOf(u) })
+            let clause = clauses.readCondition(part)
+            // `1 <= 2` says nothing of the value.
+            if clause == null or clause.named.isEmpty {
+                let at = if clause == null then clauses.at else part
+                problem(a.file, a.tree, at, "this part of the condition of `${a.name}` is not read yet", UNREAD)
+                return null
+            }
+            sums.add(clause)
+        }
+        return (CondRead(set, Form.All(forms)), sums)
+    }
+
+    // The condition `expr` of the alias `a` of the type `t`, which calls a
+    // predicate (32.7).
+    fun opaqueCond(a: AliasDecl, expr: Int, t: Type, inherited: Int): Int {
+        if t.kind == TypeKind.Error {
+            return inherited
+        }
+        let types = program.types
+        let it = Param("it", t, -1, false, false, false)
+        let reader = ClauseReader(a.tree, [it], countedTypes(), { u: Type -> types.adtOf(u) })
+        let clause = reader.readCondition(expr) ?? {
+            let float = reader.help == CLAUSE_BOUNDS
+            let what = if float then "is not a bound on a float" else "is not read yet"
+            problem(a.file, a.tree, reader.at, "this part of the condition of `${a.name}` $what", if float then NOT_BOUNDS else UNREAD)
+            return inherited
+        }
+        for c in clause.calls {
+            c.file = a.file
+        }
+        var text = clause.text
+        var set = allNumbers()
+        var form = Form.All([])
+        var bounds: Bounds? = null
+        var opaque: List<Clause> = []
+        var sums: List<Clause> = []
+        if inherited >= 0 {
+            let first = program.conds[inherited]
+            sums = first.sums
+            text = "${first.text} and $text"
+            set = first.set
+            form = first.form
+            bounds = first.bounds
+            opaque = first.opaque
+        }
+        opaque.add(clause)
+        return addCond(TypeCond(a.name, text, subjectOf(t), set, form, t, bounds, opaque, sums), a, expr, inherited)
+    }
+
+    // The type written at `node`. `selfAdt` is what `Self` means, or -1.
+    internal fun resolveType(file: Int, tree: Tree, node: Int, selfAdt: Int): Type {
+        let kind = tree.kinds[node]
+        if kind == Kind.PATH_TYPE {
+            self.strayFacts(file, tree, node)
+            return pathType(file, tree, node, selfAdt)
+        }
+        if kind == Kind.SELF_TYPE {
+            if selfAdt < 0 and scoped("Self") < 0 {
+                problem(file, tree, node, "`Self` means the enclosing type, and there is none here")
+            }
+            return selfType(selfAdt)
+        }
+        if kind == Kind.DYN_TYPE {
+            let dynamic = preludeAdt("Dynamic")
+            return if dynamic >= 0 then adtType(dynamic) else ERROR
+        }
+        if kind == Kind.ANY_TYPE {
+            let inner = tree.child(node, Kind.PATH_TYPE)
+            if inner < 0 {
+                return ERROR
+            }
+            afterAny = true
+            let t = resolveType(file, tree, inner, selfAdt)
+            afterAny = false
+            if t.kind != TypeKind.Error and program.types.dynOf(t) == null {
+                problem(
+                    file,
+                    tree,
+                    node,
+                    "`any` is written before a trait, and `${program.types.show(t, program.names())}` is not one",
+                )
+                return ERROR
+            }
+            return t
+        }
+        if kind == Kind.SOME_TYPE {
+            // `s: some Shape` is `<T: Shape>` and `s: T`, the parameter
+            // unnamed.
+            if not someOpen {
+                let named = tree.child(node, Kind.PATH_TYPE)
+                let traitName = if named >= 0 then tree.textOf(named) else "Trait"
+                problem(file, tree, node, "`some` is written in the type of a function's parameter", "name a type parameter, `<T: $traitName>`, or hold any implementation: `any $traitName`")
+                return ERROR
+            }
+            let id = program.params.count
+            program.params.add(GenericParam(spaced(tree.textOf(node))))
+            someParams.add(id)
+            var inside = scope
+            inside.add(id)
+            pendingBounds.add(PendingBound(id, file, tree, node, inside))
+            return paramType(id)
+        }
+        if kind == Kind.NULLABLE_TYPE {
+            let inner = typeNode(tree, node)
+            if inner < 0 {
+                return ERROR
+            }
+            return program.types.nullable(resolveType(file, tree, inner, selfAdt))
+        }
+        if kind == Kind.TUPLE_TYPE {
+            let inside = tree.nodes(node)
+            if inside.count == 0 {
+                return UNIT
+            }
+            // `((Int) -> Int)?`: parentheses around one type group it.
+            if inside.count == 1 and tree.token(node, Kind.COMMA) < 0 {
+                return resolveType(file, tree, inside[0], selfAdt)
+            }
+            var types: List<Type> = []
+            var failed = false
+            for t in inside {
+                if isTypeNode(tree.kinds[t]) {
+                    let ty = resolveType(file, tree, t, selfAdt)
+                    failed = failed or ty.kind == TypeKind.Error
+                    types.add(ty)
+                }
+            }
+            if types.count > MAX_TUPLE {
+                problem(file, tree, node, "a tuple has at most $MAX_TUPLE elements, and this one has ${types.count}", "declare a `value` with named fields")
+                return ERROR
+            }
+            lintTuple(file, tree.starts[node], tree.ends[node], types.count)
+            let tuple = preludeAdt("Tuple${types.count}")
+            return if tuple >= 0 and not failed then program.types.app(tuple, types) else ERROR
+        }
+        if kind == Kind.FUN_TYPE {
+            var written: List<Int> = []
+            for t in tree.nodes(node) {
+                if isTypeNode(tree.kinds[t]) {
+                    written.add(t)
+                }
+            }
+            if written.count == 0 {
+                return ERROR
+            }
+            var params: List<Type> = []
+            var failed = false
+            var i = 0
+            while i + 1 < written.count {
+                let ty = resolveType(file, tree, written[i], selfAdt)
+                failed = failed or ty.kind == TypeKind.Error
+                params.add(ty)
+                i += 1
+            }
+            let result = resolveType(file, tree, written[written.count - 1], selfAdt)
+            if failed or result.kind == TypeKind.Error {
+                return ERROR
+            }
+            let shared = tree.token(node, Kind.SHARED_KW) >= 0
+            var annotations: List<Int> = []
+            for n in tree.nodes(node) {
+                if tree.kinds[n] == Kind.ANNOTATION {
+                    annotations.add(n)
+                }
+            }
+            if annotations.count == 1 and functionMark(tree, annotations[0]) == 0 {
+                return convention(file, tree, annotations[0], program.types.function(params, result, shared))
+            }
+            let marks = self.functionMarks(file, tree, annotations) ?? return ERROR
+            return program.types.marked(params, result, marks | (if shared then SHARED else 0))
+        }
+        problem(file, tree, node, "this kind of type is not compiled yet")
+        return ERROR
+    }
+
+    // `A.B.C` naming a type or trait declared inside a type or trait, or
+    // null.
+    fun nestedTypePath(file: Int, tree: Tree, names: List<Int>, selfAdt: Int): Item? {
+        var at = self.lookupScoped(file, tree.textOf(names[0]), selfAdt) ?? return null
+        if (at.kind != ADT and at.kind != TRAIT) or self.nestedOfItem(at, tree.textOf(names[1])) == null {
+            return null
+        }
+        var i = 1
+        while i < names.count {
+            at = self.nestedPathAtItem(file, tree, at, names[i], selfAdt) ?? return null
+            i += 1
+        }
+        return at
+    }
+
+    // `Outer.name` at `node`, with `outer` a type or a trait: the type or
+    // trait declared there, or null, reporting one private to `outer`
+    // named outside it.
+    internal fun nestedPathAtItem(file: Int, tree: Tree, outer: Item, node: Int, selfAdt: Int): Item? {
+        let name = tree.textOf(node)
+        let inner = self.nestedOfItem(outer, name) ?? return null
+        if not self.nestedItemVisible(inner, selfAdt, self.testFile(file)) {
+            let o = self.outerName(outer)
+            problem(file, tree, node, "`$o.$name` is private to `$o`", "mark it `pub` to use it outside `$o`")
+        }
+        return inner
+    }
+
+    // `A.B` names no type: `A` is a type declaring no `B`, or unknown.
+    fun noNestedType(file: Int, tree: Tree, names: List<Int>, selfAdt: Int) {
+        let first = tree.textOf(names[0])
+        let found = self.lookupScoped(file, first, selfAdt)
+        if found == null or (found.kind != ADT and found.kind != TRAIT) {
+            problem(file, tree, names[0], "unknown type `$first`")
+            return
+        }
+        var at = found
+        var i = 1
+        while i < names.count {
+            let name = tree.textOf(names[i])
+            let inner = self.nestedOfItem(at, name)
+            if inner == null {
+                problem(file, tree, names[i], "`${self.outerName(at)}` declares no type `$name`")
+                return
+            }
+            at = inner
+            i += 1
+        }
+    }
+
+    // `Name`, `Name<A, B>`, `c.Int`.
+    fun pathType(file: Int, tree: Tree, node: Int, selfAdt: Int): Type {
+        var names: List<Int> = []
+        let path = tree.child(node, Kind.PATH)
+        if path >= 0 {
+            for n in tree.nodes(path) {
+                if tree.kinds[n] == Kind.NAME_REF {
+                    names.add(n)
+                }
+            }
+        }
+        let given = typeArgs(tree, node)
+        let stray = strayConstraint(tree, node)
+        if stray >= 0 {
+            // Said once, however often the type is read.
+            let at = tree.starts[stray]
+            if not program.problems.any({ p -> p.file == file and p.start == at and p.message == STRAY }) {
+                problem(file, tree, stray, STRAY)
+            }
+        }
+        let hook = metaHook
+        if hook != null and tree.child(node, Kind.TYPE_ARGS) < 0 {
+            let h: (Tree, Int) -> Type? = hook
+            let m = h(tree, node)
+            if m != null {
+                return m
+            }
+        }
+        // `Outer.Inner` (4.6).
+        if names.count >= 2 and pkgs.alias(file, tree.textOf(names[0])) < 0 {
+            let inner = self.nestedTypePath(file, tree, names, selfAdt)
+            if inner != null {
+                return typeOfItem(file, tree, node, tree.textOf(names[names.count - 1]), inner, given, selfAdt)
+            }
+        }
+        var qualifier = -1
+        if names.count == 2 {
+            qualifier = pkgs.alias(file, tree.textOf(names[0]))
+        }
+        if names.count == 2 and qualifier < 0 {
+            // `module.Class`, a class of a stubbed Python module (15.3).
+            let py = pkgs.pythonClass(file, tree.textOf(names[0]), tree.textOf(names[1]))
+            if py != null and py.kind == ADT {
+                if tree.child(node, Kind.TYPE_ARGS) >= 0 {
+                    problem(file, tree, node, "a Python class takes no type arguments")
+                }
+                return typeOfItem(file, tree, node, tree.textOf(names[1]), py, TypeArgs(false, []), selfAdt)
+            }
+            // `c.Int` and the other C types.
+            if tree.textOf(names[0]) == "c" {
+                let found = cType(self, tree.textOf(names[1]))
+                if found.kind == TypeKind.Error {
+                    problem(file, tree, names[1], "there is no C type `c.${tree.textOf(names[1])}`", "the C types are `c.Char`, `c.Short`, `c.Int`, `c.Long`, `c.LongLong`, their unsigned forms such as `c.UInt`, `c.Size`, `c.SSize`, `c.Float`, `c.Double`, `c.Bool` and `c.Str`")
+                }
+                return found
+            }
+            self.noNestedType(file, tree, names, selfAdt)
+            return ERROR
+        }
+        if names.count != 1 and qualifier < 0 {
+            self.noNestedType(file, tree, names, selfAdt)
+            return ERROR
+        }
+        let name = tree.textOf(names[names.count - 1])
+        if qualifier >= 0 {
+            let item = qualifiedItem(file, tree, names[1], qualifier, name) ?? return ERROR
+            return typeOfItem(file, tree, node, name, item, given, selfAdt)
+        }
+        let p = scoped(name)
+        if p >= 0 {
+            if program.params[p].size {
+                problem(file, tree, node, "`$name` is a compile-time integer, not a type", "it is given where a size is expected, as in `Array<T, $name>`")
+                return ERROR
+            }
+            return plain(file, tree, node, given, paramType(p))
+        }
+        if name == "Self" {
+            if selfAdt < 0 {
+                problem(file, tree, node, "`Self` means the enclosing type, and there is none here")
+            }
+            return plain(file, tree, node, given, selfType(selfAdt))
+        }
+        let simple = primitive(name)
+        if simple != null {
+            return plain(file, tree, node, given, simple)
+        }
+        let inner = self.nestedItemHere(selfAdt, name)
+        if inner != null {
+            return typeOfItem(file, tree, node, name, inner, given, selfAdt)
+        }
+        let found = item(file, tree, node, name)
+        if found == null {
+            problem(file, tree, node, "unknown type `$name`", didYouMean(name, typeNames(file)))
+            return ERROR
+        }
+        return typeOfItem(file, tree, node, name, found, given, selfAdt)
+    }
+
+    // The type a declaration named in a written type stands for.
+    fun typeOfItem(file: Int, tree: Tree, node: Int, name: String, found: Item, given: TypeArgs, selfAdt: Int): Type {
+        if found.kind == TRAIT {
+            if not afterAny {
+                problem(file, tree, node, "`$name` is a trait; a value of any type implementing it is `any $name`", "write `any ${tree.textOf(node)}`, or use `$name` as a bound: `<T: $name>`")
+            }
+            afterAny = false
+            let tr = traitRef(file, tree, node, selfAdt) ?? return ERROR
+            pendingDyn.add(PendingDyn(tr.id, file, tree, node))
+            // In a body, where the members of every trait are known.
+            if dynChecked {
+                self.checkDyn()
+            }
+            return program.types.dynamic(tr)
+        }
+        if found.kind == ALIAS {
+            return aliasOf(file, tree, node, name, found.id, given, selfAdt)
+        }
+        // The handle type of a `@View` function (30.2).
+        let view = if found.kind == FUNC then funcViews[found.id] else null
+        if view != null {
+            return program.types.app(view, [])
+        }
+        if found.kind != ADT {
+            problem(file, tree, node, "`$name` is not a type")
+            return ERROR
+        }
+        let id = found.id
+        let generics = program.adts[id].generics
+        let want = generics.count
+        let required = requiredCount(generics)
+        if given.nodes.count < required or given.nodes.count > want {
+            let s = if want == 1 then "" else "s"
+            let verb = if given.nodes.count == 1 then "is" else "are"
+            let wanted = if required < want then "$required or $want" else "$want"
+            var help = ""
+            if required > 0 and given.nodes.count == 0 {
+                var ps: List<String> = []
+                for g in generics {
+                    ps.add(program.params[g].name)
+                }
+                help = "write them: `$name<${ps.join(", ")}>`"
+            }
+            problem(file, tree, node, "`$name` takes $wanted type argument$s, and ${given.nodes.count} $verb given", help)
+            return ERROR
+        }
+        var args = autoLanes(file, tree, id, given.nodes, selfAdt)
+        if args.count == 0 {
+            for t in given.nodes {
+                args.add(resolveTarg(file, tree, t, selfAdt))
+            }
+        }
+        for a in args {
+            if a.kind == TypeKind.Error {
+                return ERROR
+            }
+        }
+        if not kindsMatch(file, tree, name, generics, given.nodes, args) or not lanesFit(file, tree, id, given.nodes, args) {
+            return ERROR
+        }
+        // The defaults of the parameters left out, with the arguments
+        // before them put in.
+        var i = args.count
+        while i < want {
+            let d = paramDefault(generics[i]) ?? ERROR
+            var binds: List<Bind> = []
+            var k = 0
+            while k < args.count {
+                binds.add(Bind(generics[k], args[k]))
+                k += 1
+            }
+            args.add(program.types.subst(d, binds))
+            i += 1
+        }
+        return program.types.app(id, args)
+    }
+
+    // The type the alias `id` names, in terms of its own parameters.
+    internal fun aliasType(id: Int): Type {
+        let a = aliases[id]
+        let known = a.ty
+        if known != null {
+            return known
+        }
+        if a.busy {
+            let at = a.tree.child(a.node, Kind.NAME)
+            problem(a.file, a.tree, if at >= 0 then at else a.node, "the type alias `${a.name}` names itself", "an alias is another name for a type; for a recursive type, declare an `enum` or a `class`")
+            return ERROR
+        }
+        a.busy = true
+        // The aliased type sees the alias's own type parameters only.
+        let outer = scope
+        scope = a.generics
+        let target = typeNode(a.tree, a.node)
+        var t = ERROR
+        if target >= 0 {
+            t = self.resolveWhole(a.file, a.tree, target, -1)
+        }
+        // Not the condition of the type that named this alias.
+        let inherited = if target >= 0 then wholeFound else Within()
+        wholeFound = Within()
+        a.cond = aliasCond(id, t, inherited.own)
+        a.parts = inherited.parts
+        scope = outer
+        a.busy = false
+        let done = a.ty ?? t
+        a.ty = done
+        return done
+    }
+
+    // A written use of the alias `id`, with its type arguments.
+    fun aliasOf(file: Int, tree: Tree, node: Int, name: String, id: Int, given: TypeArgs, selfAdt: Int): Type {
+        let t = aliasType(id)
+        let notes = notedAliases
+        if notes != null {
+            var more = notes
+            more.add(NotedAlias(node, id))
+            notedAliases = more
+        } else if aliases[id].asks() {
+            if condFile == file and condNode == node and aliases[id].parts.count == 0 {
+                condFound = aliases[id].cond
+            } else if not repeatsTypes {
+                problem(file, tree, node, "`$name` has a condition, which is not checked here yet", UNCHECKED)
+            }
+        }
+        let generics = aliases[id].generics
+        if given.nodes.count != generics.count {
+            let want = generics.count
+            let s = if want == 1 then "" else "s"
+            let verb = if given.nodes.count == 1 then "is" else "are"
+            problem(file, tree, node, "`$name` takes $want type argument$s, and ${given.nodes.count} $verb given")
+            return ERROR
+        }
+        var binds: List<Bind> = []
+        var failed = t.kind == TypeKind.Error
+        var i = 0
+        for g in given.nodes {
+            let a = resolveTarg(file, tree, g, selfAdt)
+            failed = failed or a.kind == TypeKind.Error
+            binds.add(Bind(generics[i], a))
+            i += 1
+        }
+        if failed {
+            return ERROR
+        }
+        if binds.count == 0 {
+            return t
+        }
+        return program.types.subst(t, binds)
+    }
+
+    // A type that takes no type arguments.
+    fun plain(file: Int, tree: Tree, node: Int, given: TypeArgs, ty: Type): Type {
+        if given.written {
+            problem(file, tree, node, "`${program.types.show(ty, program.names())}` takes no type arguments")
+        }
+        return ty
+    }
+
+    internal fun selfType(selfAdt: Int): Type {
+        // Inside a trait, `Self` is a type parameter of that name.
+        let p = scoped("Self")
+        if p >= 0 {
+            return paramType(p)
+        }
+        if selfAdt < 0 {
+            return ERROR
+        }
+        var args: List<Type> = []
+        for g in program.adts[selfAdt].generics {
+            args.add(paramType(g))
+        }
+        return program.types.app(selfAdt, args)
+    }
+
+    fun hasDefault(p: Int): Bool = program.params[p].fallback != null or pendingDefaults.containsKey(p)
+
+    // How many of the type parameters `generics` must be given: up to
+    // the last one without a default.
+    fun requiredCount(generics: List<Int>): Int {
+        var i = generics.count - 1
+        while i >= 0 {
+            if not hasDefault(generics[i]) {
+                return i + 1
+            }
+            i -= 1
+        }
+        return 0
+    }
+
+    // The default of the type parameter `p`, resolved the first time.
+    internal fun paramDefault(p: Int): Type? {
+        if resolving.contains(p) {
+            program.params[p].fallback = ERROR
+        }
+        let pending = pendingDefaults.remove(p)
+        if pending != null {
+            resolving.add(p)
+            let saved = scope
+            scope = pending.scope
+            let bound = boundSelf
+            boundSelf = null
+            let ty = resolveType(pending.file, pending.tree, pending.node, -1)
+            boundSelf = bound
+            scope = saved
+            resolving.removeWhere { q -> q == p }
+            program.params[p].fallback = ty
+        }
+        return program.params[p].fallback
+    }
+
+    // A trait named with its type arguments: `Shape`, `Into<String>`.
+    internal fun traitRef(file: Int, tree: Tree, node: Int, selfAdt: Int): TraitRef? {
+        self.strayFacts(file, tree, node)
+        var names: List<Int> = []
+        if tree.kinds[node] == Kind.PATH_TYPE {
+            let path = tree.child(node, Kind.PATH)
+            if path >= 0 {
+                for n in tree.nodes(path) {
+                    if tree.kinds[n] == Kind.NAME_REF {
+                        names.add(n)
+                    }
+                }
+            }
+        }
+        // `Outer.Trait` (4.6).
+        let nested = if names.count >= 2 and pkgs.alias(file, tree.textOf(names[0])) < 0 then self.nestedTypePath(file, tree, names, selfAdt) else null
+        let qualifier = if nested == null and names.count == 2 then pkgs.alias(file, tree.textOf(names[0])) else -1
+        if names.count != 1 and qualifier < 0 and nested == null {
+            problem(file, tree, node, "expected the name of a trait")
+            return null
+        }
+        let name = tree.textOf(names[names.count - 1])
+        let found = if nested != null then nested else if qualifier >= 0 then qualifiedItem(file, tree, names[1], qualifier, name) else self.nestedItemHere(selfAdt, name) ?? item(file, tree, node, name)
+        if qualifier >= 0 and found == null {
+            return null
+        }
+        if found == null {
+            if scoped(name) >= 0 or primitive(name) != null {
+                problem(file, tree, node, "`$name` is not a trait")
+            } else {
+                problem(file, tree, node, "unknown trait `$name`", didYouMean(name, namesOfKind(file, TRAIT)))
+            }
+            return null
+        }
+        if found.kind == ADT {
+            if program.adts[found.id].kind == AdtKind.Class {
+                problem(file, tree, node, "`$name` is a class, not a trait", "write `$name` itself as the type: its subclasses convert to it; only a class extends a class")
+            } else {
+                problem(file, tree, node, "`$name` is a type, not a trait", "only a trait can be implemented; reuse a type's code by holding one")
+            }
+            return null
+        }
+        if found.kind != TRAIT {
+            problem(file, tree, node, "`$name` is not a trait")
+            return null
+        }
+        let id = found.id
+        let generics = program.traits[id].generics
+        let want = generics.count
+        let required = requiredCount(generics)
+        let given = typeArgs(tree, node).nodes
+        if given.count < required or given.count > want {
+            let s = if want == 1 then "" else "s"
+            let verb = if given.count == 1 then "is" else "are"
+            let wanted = if required < want then "$required to $want" else "$want"
+            problem(file, tree, node, "`$name` takes $wanted type argument$s, and ${given.count} $verb given")
+            return null
+        }
+        var args: List<Type> = []
+        for t in given {
+            let ty = resolveTarg(file, tree, t, selfAdt)
+            if ty.kind == TypeKind.Error {
+                return null
+            }
+            args.add(ty)
+        }
+        if not kindsMatch(file, tree, name, generics, given, args) {
+            return null
+        }
+        if args.count < want {
+            // The defaults, with the arguments before them and `Self`
+            // put in: the implementing type.
+            let selfParam = program.traits[id].selfParam
+            // `Self` put in: the implementing type, or the parameter a bound
+            // is on.
+            var me = ERROR
+            var known = selfAdt >= 0
+            if known {
+                me = selfType(selfAdt)
+            }
+            let bound = boundSelf
+            if bound != null {
+                me = bound
+                known = true
+            }
+            var i = args.count
+            while i < want {
+                let d = paramDefault(generics[i]) ?? ERROR
+                if mentions(d, selfParam) and not known {
+                    var ps: List<String> = []
+                    for g in generics {
+                        ps.add(program.params[g].name)
+                    }
+                    problem(file, tree, node, "`$name`'s defaults mention `Self`, which means nothing here", "write every type argument: `$name<${ps.join(", ")}>`")
+                    return null
+                }
+                var binds: List<Bind> = []
+                var k = 0
+                while k < args.count {
+                    binds.add(Bind(generics[k], args[k]))
+                    k += 1
+                }
+                if known {
+                    binds.add(Bind(selfParam, me))
+                }
+                args.add(program.types.subst(d, binds))
+                i += 1
+            }
+        }
+        return TraitRef(id, args)
+    }
+
+    // Whether the type parameter `p` is named in `ty`.
+    fun mentions(ty: Type, p: Int): Bool {
+        if ty.kind == TypeKind.Param {
+            return ty.id == p
+        }
+        if ty.kind == TypeKind.Nullable {
+            return mentions(program.types.inner(ty) ?? ERROR, p)
+        }
+        if ty.kind == TypeKind.App {
+            for a in program.types.argsOf(ty) {
+                if mentions(a, p) {
+                    return true
+                }
+            }
+        }
+        if ty.kind == TypeKind.Dyn {
+            let tr = program.types.dynOf(ty) ?? return false
+            for a in tr.args {
+                if mentions(a, p) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    // A type argument: a type, a compile-time integer such as the `4` of
+    // `Array<Int, 4>`, or a size parameter in scope.
+    fun resolveTarg(file: Int, tree: Tree, node: Int, selfAdt: Int): Type {
+        if tree.kinds[node] == Kind.CONST_ARG {
+            return constSize(file, tree, node)
+        }
+        if tree.kinds[node] == Kind.PATH_TYPE and tree.child(node, Kind.TYPE_ARGS) < 0 {
+            let p = scoped(tree.textOf(node).trim())
+            if p >= 0 and program.params[p].size {
+                return paramType(p)
+            }
+        }
+        return resolveType(file, tree, node, selfAdt)
+    }
+
+    // The compile-time integer written as a type argument.
+    fun constSize(file: Int, tree: Tree, node: Int): Type {
+        let inside = tree.nodes(node)
+        var number = -1
+        if inside.count == 1 and tree.kinds[inside[0]] == Kind.LITERAL {
+            number = tree.token(inside[0], Kind.INT_NUMBER)
+        } else if inside.count == 1 and tree.kinds[inside[0]] == Kind.PREFIX_EXPR and tree.token(inside[0], Kind.MINUS) >= 0 {
+            problem(file, tree, node, "a size is never negative")
+            return ERROR
+        }
+        if number < 0 {
+            let first = if inside.count > 0 then tree.kinds[inside[0]] else Kind.ERROR
+            let what = if first == Kind.LIST_EXPR then "a shape as a type argument" else if first == Kind.STRING_LIT then "a string as a type argument" else "a computed size as a type argument"
+            problem(file, tree, node, "$what is not compiled yet")
+            return ERROR
+        }
+        let text = tree.textOf(number)
+        var base = 10
+        var i = 0
+        if text.startsWith("0x") {
+            base = 16
+            i = 2
+        } else if text.startsWith("0b") {
+            base = 2
+            i = 2
+        }
+        var value = 0
+        var digits = 0
+        let n = text.byteCount
+        while i < n {
+            let b = text.__byte(i)
+            i += 1
+            if b == 95 {
+                continue
+            }
+            var digit = -1
+            if b >= 48 and b <= 57 {
+                digit = Int(b) - 48
+            } else if b >= 97 and b <= 102 {
+                digit = Int(b) - 87
+            } else if b >= 65 and b <= 70 {
+                digit = Int(b) - 55
+            }
+            if digit < 0 or digit >= base {
+                digits = 0
+                break
+            }
+            value = value * base + digit
+            digits += 1
+            if value > 0xFFFF_FFFF {
+                digits = 0
+                break
+            }
+        }
+        if digits == 0 {
+            problem(file, tree, node, "`$text` is too large for a size")
+            return ERROR
+        }
+        return sizeType(value)
+    }
+
+    // A compile-time integer, or a size parameter standing for one.
+    fun isSize(t: Type): Bool =
+        t.kind == TypeKind.Size or (t.kind == TypeKind.Param and program.params[t.id].size)
+
+    // Whether each argument is of the kind its parameter takes: a type,
+    // or a compile-time integer for a size parameter (`N: Int`).
+    fun kindsMatch(file: Int, tree: Tree, owner: String, generics: List<Int>, nodes: List<Int>, args: List<Type>): Bool {
+        var ok = true
+        var i = 0
+        while i < generics.count and i < nodes.count and i < args.count {
+            let param = program.params[generics[i]]
+            if param.size != isSize(args[i]) {
+                let what = if param.size then "a compile-time integer" else "a type"
+                let other = if param.size then "a type" else "a compile-time integer"
+                let shown = program.types.show(args[i], program.names())
+                problem(file, tree, nodes[i], "`${param.name}` of `$owner` is $what, and `$shown` is $other", if param.size then "write a number, as in `$owner<…, 4>`" else "")
+                ok = false
+            }
+            i += 1
+        }
+        return ok
+    }
+
+    // `Simd<T, auto>`: as many lanes of `T` as the target's widest
+    // efficient vector holds. Empty when the type is not written so.
+    internal fun autoLanes(file: Int, tree: Tree, id: Int, given: List<Int>, selfAdt: Int): List<Type> {
+        if given.count != 2 or preludeAdt("Simd") != id {
+            return []
+        }
+        let n = given[1]
+        if tree.kinds[n] != Kind.PATH_TYPE or tree.textOf(n).trim() != "auto" or scoped("auto") >= 0 {
+            return []
+        }
+        let t = resolveTarg(file, tree, given[0], selfAdt)
+        var bytes = 0
+        if t.kind == TypeKind.Int {
+            bytes = intBits(t.id) / 8
+        } else if t.kind == TypeKind.Float {
+            bytes = if t.id == F64 then 8 else if t.id == F32 then 4 else 2
+        } else if t.kind == TypeKind.Error {
+            return [ERROR, ERROR]
+        } else if t.kind == TypeKind.Param {
+            problem(file, tree, n, "`auto` needs the lane type, and it is a type parameter here", "give the width: `Simd<T, N>` with `N: Int`")
+            return [t, ERROR]
+        } else {
+            return [t, sizeType(1)]
+        }
+        let lanes = self.layout.vectorBytes / bytes
+        return [t, sizeType(if lanes < 1 then 1 else lanes)]
+    }
+
+    // The lanes of a `Simd<T, N>` or `Mask<N>`: `T` a number and `N` a
+    // power of two up to 64.
+    fun lanesFit(file: Int, tree: Tree, id: Int, nodes: List<Int>, args: List<Type>): Bool {
+        let simd = preludeAdt("Simd") == id
+        let mask = preludeAdt("Mask") == id
+        if not simd and not mask {
+            return true
+        }
+        var ok = true
+        if simd and args.count > 0 and nodes.count > 0 {
+            let t = args[0]
+            if t.kind != TypeKind.Int and t.kind != TypeKind.Float and t.kind != TypeKind.Param {
+                problem(file, tree, nodes[0], "the lanes of a `Simd` are numbers, and `${program.types.show(t, program.names())}` is not one", "use an integer or floating-point type, such as `f32` or `i32`")
+                ok = false
+            }
+        }
+        let at = if simd then 1 else 0
+        if at < args.count and at < nodes.count and args[at].kind == TypeKind.Size {
+            let n = args[at].id
+            let power = n > 0 and (n & (n - 1)) == 0
+            if not (power and n <= 64) {
+                problem(file, tree, nodes[at], "a `${if simd then "Simd" else "Mask"}` has a power of two lanes, up to 64, and $n is not one")
+                ok = false
+            }
+        }
+        return ok
+    }
+
+    // The marks written before a function type, or null after an error.
+    fun functionMarks(file: Int, tree: Tree, annotations: List<Int>): Int? {
+        var out = 0
+        for a in annotations {
+            let mark = functionMark(tree, a)
+            if mark == 0 {
+                problem(file, tree, a, "only `@NoSuspend`, `@NoAlloc` and `@NoFail` go together before a function type", "they say what its functions never do (chapter 34)")
+                return null
+            }
+            let text = marksText(mark).trim()
+            if (out & mark) != 0 {
+                problem(file, tree, a, "`$text` is written twice")
+                return null
+            }
+            out = out | mark
+        }
+        return out
+    }
+
+    // `@Convention(C) (A) -> R`: a C function pointer.
+    fun convention(file: Int, tree: Tree, annotation: Int, f: Type): Type {
+        if squeezed(tree.textOf(annotation)) != "@Convention(C)" {
+            problem(file, tree, annotation, "the annotations of a function type are `@NoSuspend`, `@NoAlloc`, `@NoFail` and `@Convention(C)`", "the first three say what its functions never do (chapter 34); the last makes it a C function pointer (chapter 15.2)")
+            return ERROR
+        }
+        let cfn = preludeAdt("CFunction")
+        if cfn < 0 {
+            return ERROR
+        }
+        for t in program.types.paramsOf(f) {
+            if not crosses(t) {
+                problem(file, tree, annotation, "a C function cannot take or give ${withArticle(program.types.show(t, program.names()))}", CROSSING_HELP)
+                return ERROR
+            }
+        }
+        let result = program.types.resultOf(f) ?? UNIT
+        if result.kind != TypeKind.Unit and not crosses(result) {
+            problem(file, tree, annotation, "a C function cannot take or give ${withArticle(program.types.show(result, program.names()))}", CROSSING_HELP)
+            return ERROR
+        }
+        return program.types.app(cfn, [f])
+    }
+
+    internal fun isPointer(t: Type): Bool {
+        let adt = program.types.adtOf(t)
+        return adt >= 0 and (adt == preludeAdt("Ptr") or adt == preludeAdt("CStr") or adt == preludeAdt("CFunction"))
+    }
+
+    // Whether a value of the type crosses to C as it is.
+    fun crosses(t: Type): Bool {
+        if t.kind == TypeKind.Bool or t.kind == TypeKind.Char or t.kind == TypeKind.Int or t.kind == TypeKind.Float or t.kind == TypeKind.Error {
+            return true
+        }
+        if t.kind == TypeKind.Nullable {
+            return isPointer(program.types.inner(t) ?? ERROR)
+        }
+        if isPointer(t) {
+            return true
+        }
+        let adt = program.types.adtOf(t)
+        if adt < 0 or not layoutC.containsKey(adt) {
+            return false
+        }
+        return program.adts[adt].kind != AdtKind.Class
+    }
+}
+
+// A trait whose members all work through a method table can be used as a
+// type: none takes or gives `Self` other than as the receiver, and none
+// has type parameters of its own.
+internal fun Collector.checkDyn() {
+    let all = pendingDyn
+    pendingDyn = []
+    for p in all {
+        let def = program.traits[p.traitId]
+        let outer = def.generics.count + 1
+        var why = ""
+        for m in def.members {
+            if m.isStatic {
+                why = "its member `${m.name}` is a static ${if m.getter then "property, read" else "function, called"} on a type"
+                break
+            }
+            let f = program.funcs[m.func]
+            if f.generics.count > outer {
+                why = "its member `${m.name}` has type parameters of its own"
+                break
+            }
+            var says = self.mentions(f.ret, def.selfParam)
+            for q in f.params {
+                if self.mentions(q.ty, def.selfParam) {
+                    says = true
+                }
+            }
+            if says {
+                why = "its member `${m.name}` takes or gives `Self`"
+                break
+            }
+        }
+        if why != "" {
+            problem(p.file, p.tree, p.node, "`${def.name}` cannot be used as a type: $why", "an `any ${def.name}` value does not know its type; use a type parameter: `<T: ${def.name}>`")
+        }
+    }
+}
+
+// The mark an annotation of a function type names (chapter 34), or 0.
+fun functionMark(tree: Tree, annotation: Int): Int = match squeezed(tree.textOf(annotation)) {
+    "@NoSuspend" -> NO_SUSPEND
+    "@NoAlloc" -> NO_ALLOC
+    "@NoFail" -> NO_FAIL
+    else -> 0
+}

@@ -1,0 +1,143 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Roles over the wire (products/db/docs/user-rights.md): who may connect, and what a
+// role that may only read is refused on every kind of message.
+
+import dovydb.*
+import dovydb_sql.*
+import fs
+import postgres
+import sql
+
+fun login(server: PgServer, user: String, password: String): Result<sql.Database, sql.DbError> =
+    postgres.connect(postgres.Config(host = "127.0.0.1", port = server.port, user = user, password = password, tls = postgres.TlsMode.Disable))
+
+fun loginError(server: PgServer, user: String, password: String): String = match login(server, user, password) {
+    Ok(_) -> "connected"
+    Err(e) -> e.message
+}
+
+fun signedIn(server: PgServer, user: String, password: String): sql.Database = match login(server, user, password) {
+    Ok(c) -> c
+    Err(e) -> fail(e.message)
+}
+
+fun opened(name: String): Database {
+    let dir = ".dovy-build/rights-wire-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return match Database.open(dir) {
+        Ok(d) -> d
+        Err(e) -> fail(e.message)
+    }
+}
+
+fun started(db: Database, users: List<PgUser> = []): PgServer = match PgServer.start(db, users = users) {
+    Ok(s) -> s
+    Err(e) -> fail(e.detail)
+}
+
+fun refusal(c: sql.Database, text: String): String = match c.query(text, []) {
+    Ok(_) -> "ok"
+    Err(e) -> e.message
+}
+
+test "a read-only user of a server" {
+    let db = opened("reader")
+    // A database made before the server knew roles.
+    _ = Session(db).execute("create table old (id int primary key, a text)")
+    _ = Session(db).execute("insert into old values (1, 'x')")
+    let server = started(db, [PgUser("app", "s3cret!")])
+    let app = signedIn(server, "app", "s3cret!")
+    assert rowsOf(app, "select a from old") == ["sx"]
+    _ = run(app, "create role viewer login password 'look'")
+    _ = run(app, "create role staff")
+    _ = run(app, "grant select on old to viewer")
+    assert rowsOf(app, "select current_user") == ["sapp"]
+    let v = signedIn(server, "viewer", "look")
+    assert rowsOf(v, "select current_user") == ["sviewer"]
+    for _ in 0..<3 {
+        assert rowsOf(v, "select a from old where id = ?", [sql.SqlValue.Integer(1)]) == ["sx"]
+    }
+    for text in ["insert into old values (2, 'y')", "update old set a = 'y'", "delete from old", "drop table old", "create table t (id int)", "create role r", "copy old from stdin"] {
+        assert refusal(v, text).contains("42501") or text.startsWith("copy"), "$text: ${refusal(v, text)}"
+    }
+    // Statements the client prepared before the right went.
+    _ = run(app, "revoke select on old from viewer")
+    assert refusal(v, "select a from old where id = 1").contains("42501")
+    match v.query("select a from old where id = ?", [sql.SqlValue.Integer(1)]) {
+        Ok(_) -> fail("still read")
+        Err(e) -> {
+            assert e.message.contains("42501")
+        }
+    }
+    // Who may connect.
+    assert loginError(server, "viewer", "wrong").contains("28P01")
+    assert loginError(server, "nobody", "look").contains("28P01")
+    assert loginError(server, "staff", "").contains("28P01")
+    _ = run(v, "alter role viewer password 'mine'")
+    assert loginError(server, "viewer", "look").contains("28P01")
+    assert loginError(server, "viewer", "mine") == "connected"
+    _ = run(app, "alter role viewer nologin")
+    assert loginError(server, "viewer", "mine").contains("28000")
+    // One that is dropped while it is connected can do nothing more.
+    _ = run(app, "drop role viewer")
+    assert refusal(v, "select 1").contains("28000")
+    server.close()
+    db.close()
+}
+
+test "a server without users asks for passwords once there is a superuser with one" {
+    let db = opened("open")
+    let server = started(db)
+    let c = signedIn(server, "me", "")
+    _ = run(c, "create table t (id int)")
+    _ = run(c, "create role viewer login password 'look'")
+    // A role is held to its rights, and proves its password.
+    assert loginError(server, "viewer", "").contains("28P01")
+    assert refusal(signedIn(server, "viewer", "look"), "select * from t").contains("42501")
+    assert loginError(server, "anyone", "") == "connected"
+    _ = run(c, "create role admin superuser login password 'top'")
+    assert loginError(server, "anyone", "").contains("28P01")
+    assert refusal(signedIn(server, "admin", "top"), "select * from t") == "ok"
+    server.close()
+    db.close()
+}
+
+test "COPY, SUBSCRIBE and the replication commands" {
+    let db = opened("streams")
+    let server = started(db)
+    let root = rawClient(server)
+    assert simpleQuery(root, "create table jobs (id int, state text); insert into jobs values (1, 'ready'); create role viewer login; grant select on jobs to viewer") == "CCCCZ"
+    let other = rawClient(server, "viewer")
+    // COPY IN: the server takes the data, then refuses it.
+    sendQuery(other, "copy jobs from stdin")
+    sendMessage(other, 100, "2\tx\n".bytes())
+    sendMessage(other, 99, Bytes.empty())
+    assert readKinds(other, 90) == "GEZ"
+    // A right taken away ends a stream before its next row.
+    let tcp = rawClient(server, "viewer")
+    let reader = Messages(tcp)
+    sendQuery(tcp, "SUBSCRIBE (select id, state from jobs)")
+    let (kind, _) = reader.next()
+    assert kind == "H"
+    assert reader.line() == "1\t1\tready"
+    assert simpleQuery(root, "revoke select on jobs from viewer") == "CZ"
+    assert simpleQuery(root, "insert into jobs values (3, 'secret')") == "CZ"
+    assert reader.kinds() == "EZ"
+    assert simpleQuery(other, "subscribe jobs") == "EZ"
+    assert simpleQuery(other, "select * from jobs") == "EZ"
+    let slots = rawClient(server, "viewer", replicating = true)
+    for text in ["IDENTIFY_SYSTEM", "CREATE_REPLICATION_SLOT s LOGICAL pgoutput", "DROP_REPLICATION_SLOT s", "START_REPLICATION SLOT s LOGICAL 0/0 (proto_version '1', publication_names 'p')"] {
+        sendQuery(slots, text)
+        let answer = Messages(slots)
+        let (k, body) = answer.next()
+        assert k == "E" and body.contains("42501"), text
+        _ = answer.kinds()
+    }
+    for t in [root, other, tcp, slots] {
+        t.close()
+    }
+    server.close()
+    db.close()
+}

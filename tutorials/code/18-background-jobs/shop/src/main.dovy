@@ -3,9 +3,9 @@
 // From the tutorial "Background jobs" (tutorials/18-background-jobs.md), licensed like the documentation (LICENSE-DOCS).
 
 // file: shop/src/main.dovy
-import dovydb.{Database}
-import dovydb_flow
-import dovyflow
+import dovy.db.{Database}
+import dovy.db.flow
+import dovy.flow
 
 internal lazy let db: Database = match Database.open(".data") {
     Ok(opened) -> opened

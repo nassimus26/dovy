@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `requires` of a controller's route (chapters 24.5 and 32.6). Its call
+// is made for a request, so what breaks a clause is told in a 400, as what
+// breaks a constraint is, and the route is not called. It follows
+// src/compiler-rs/dovy_hir/src/web_clauses.rs of the compiler written in Rust.
+
+import syntax.{Kind}
+
+extend Collector {
+    // Gives the controller `id` a method that says which `requires` of the
+    // route `f`, its method `name`, the values read from a request break:
+    // the first, since one may rest on those before it. The method's name,
+    // or "", and that of the method which calls the route.
+    internal fun routeAsks(id: Int, file: Int, name: String, f: Int): (String, String) {
+        let spot = funcSpots[f] ?? return ("", name)
+        // Those of a trait's member name its parameters: a call checks them.
+        let tree = spot.tree
+        if not tree.nodes(spot.node).any(
+            { n -> tree.kinds[n] == Kind.CONTRACT and tree.token(n, Kind.REQUIRES_KW) >= 0 },
+        ) {
+            return ("", name)
+        }
+        let clauses = (program.contracts[f] ?? return ("", name)).filter { c -> not c.ensures }
+        let params = program.funcs[f].params
+        let violation = self.validationCall(file, "Violation")
+        if violation == "" {
+            return ("", name)
+        }
+        var tests = ""
+        var met = ""
+        for c in clauses {
+            // A call counts on a predicate that was tested just before it.
+            if not c.calls.isEmpty {
+                met += "    require(${c.text})\n"
+            }
+            // A clause on one parameter is told of it.
+            var of: Set<Int> = Set()
+            for n in c.named {
+                of.add(n.param)
+            }
+            for call in c.calls {
+                for a in call.args {
+                    of.add(a.param)
+                }
+            }
+            let given = of.toList().filter { i -> i >= 0 }
+            let one = if given.count == 1 then given[0] else -1
+            let path = if one >= 0 and one < params.count then params[one].name else ""
+            let said = c.text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\$", "\\\$")
+            tests += "    if not (${c.text}) {\n        return [$violation(\"$path\", \"must meet `$said`\", \"requires\")]\n    }\n"
+        }
+        let asks = params.map({ p -> "${p.name}: ${self.shownType(p.ty)}" }).join(", ")
+        let method = "__asks_$name"
+        self.addMember(id, file, method, "pub fun $method($asks): List<$violation> {\n$tests    return []\n}\n", false)
+        if met == "" {
+            return (method, name)
+        }
+        let through = "__met_$name"
+        let ret = self.shownType(program.funcs[f].ret)
+        let given = params.map({ p -> p.name }).join(", ")
+        self.addMember(id, file, through, "fun $through($asks): $ret {\n$met    return $name($given)\n}\n", false)
+        return (method, through)
+    }
+}

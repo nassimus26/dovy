@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Kernels launched through Metal: crates/dovy_cli/tests/gpu.rs runs it
+// Kernels launched through Metal: src/compiler-rs/dovy_cli/tests/gpu.rs runs it
 // with the stand-in of standin.cpp, which runs the kernels' Metal source
 // on the CPU, and compares what it prints with metal.out. On a Mac with
 // Apple silicon it runs on the GPU and prints the same past the first

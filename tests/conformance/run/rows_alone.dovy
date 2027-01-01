@@ -1,0 +1,135 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A list of lists that one field alone has: a row is changed where it is
+// without a test whether something shares the list of the rows. Where the
+// rows are shared, each holder still sees its own.
+
+class Graph {
+    pub var rows: List<List<Int>> = []
+
+    pub fun grow(n: Int) {
+        for _ in 0..<n {
+            rows.add([])
+        }
+    }
+
+    pub fun put(w: Int, v: Int) {
+        rows[w].add(v)
+    }
+
+    pub fun set(w: Int, at: Int, v: Int) {
+        rows[w][at] = v
+    }
+
+    pub fun total(): Int {
+        var n = 0
+        for row in rows {
+            for x in row {
+                n += x
+            }
+        }
+        n
+    }
+}
+
+value Table(rows: List<List<Int>> = []) {
+    pub mut fun put(w: Int, v: Int) {
+        while rows.count <= w {
+            rows.add([])
+        }
+        rows[w].add(v)
+    }
+
+    pub fun count(w: Int): Int = rows[w].count
+}
+
+// Its rows are given away.
+class Shared {
+    pub var rows: List<List<Int>> = [[1], [2]]
+
+    pub fun put(w: Int, v: Int) {
+        rows[w].add(v)
+    }
+
+    pub fun all(): List<List<Int>> = rows
+}
+
+// Its rows start as written lists, which may be constants of the program.
+class Fixed {
+    var rows: List<List<Int>> = [[1, 2], [3]]
+
+    pub fun change() {
+        rows[0].add(9)
+        rows[1][0] = 5
+        rows[0][0] += 10
+    }
+
+    pub fun sum(): Int {
+        var n = 0
+        for row in rows {
+            for x in row {
+                n += x
+            }
+        }
+        n
+    }
+}
+
+fun main() {
+    let g = Graph()
+    g.grow(3)
+    for i in 0..<30 {
+        g.put(i % 3, i)
+    }
+    g.set(1, 0, 100)
+    print(g.total())
+    print(g.rows[1])
+    // A row read out is the reader's own.
+    let row = g.rows[2]
+    g.put(2, 7)
+    print(row.count)
+    print(g.rows[2].count)
+
+    var t = Table()
+    t.put(2, 5)
+    t.put(0, 6)
+    t.put(2, 7)
+    print("${t.count(0)} ${t.count(1)} ${t.count(2)}")
+    // A copy of the value keeps its rows.
+    let before = t
+    t.put(2, 8)
+    print("${before.count(2)} ${t.count(2)}")
+
+    let s = Shared()
+    let held = s.all()
+    s.put(0, 9)
+    s.put(1, 9)
+    print(held)
+    print(s.all())
+
+    // Rows that fill and empty many times.
+    let big = Graph()
+    big.grow(50)
+    var sum = 0
+    for round in 0..<200 {
+        for w in 0..<50 {
+            big.put(w, round + w)
+        }
+        if round % 50 == 49 {
+            sum += big.total()
+            for w in 0..<50 {
+                big.rows[w].clear()
+            }
+        }
+    }
+    print(sum)
+
+    // Each one made starts from the lists as written.
+    let a = Fixed()
+    a.change()
+    a.change()
+    let b = Fixed()
+    b.change()
+    print("${a.sum()} ${b.sum()} ${Fixed().sum()}")
+}

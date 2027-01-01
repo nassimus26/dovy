@@ -59,8 +59,8 @@ A failure is not a crash of the whole server: a request handler that fails answe
 Never store a password, and never store a plain hash of one: a fast hash is brute-forced in hours. Store a slow, salted derivation, and compare in constant time.
 
 ```kotlin dovy
-import crypto
-import crypto.{CryptoError}
+import dovy.crypto
+import dovy.crypto.{CryptoError}
 
 // What is stored for a user: never the password itself.
 value Credential(pub user: String, @Hidden pub salt: Bytes, @Hidden pub hash: Bytes)
@@ -109,9 +109,9 @@ same password, same hash: false
 The `security` package says who is calling, and the rules written on your routes say what they may do. `Security([...]).protect(api)` puts it in front of the routes; each `Authenticator` reads the caller from a request.
 
 ```kotlin dovy
-import http.{Request, Headers}
-import web
-import security.{Security, Principal, Authenticator, Authentication, Auth, Public, Allow}
+import dovy.http.{Request, Headers}
+import dovy.web
+import dovy.security.{Security, Principal, Authenticator, Authentication, Auth, Public, Allow}
 
 value Order(pub id: Int, pub customerId: String, pub total: Int)
 
@@ -182,10 +182,10 @@ POST /orders/7/refund by sam: 200
 `@Owned` on a table's type makes its repository work on the rows of the caller only. Other people's rows are not found, not counted, not changed and not deleted, whichever method you call.
 
 ```kotlin dovy
-import security
-import security.{Owned, Principal, actingAs, asSystem}
-import sql
-import sql.{Migration}
+import dovy.security
+import dovy.security.{Owned, Principal, actingAs, asSystem}
+import dovy.sql
+import dovy.sql.{Migration}
 
 @Table("orders")
 @Owned(by = "customer")
@@ -233,11 +233,11 @@ The field is a `String` or an `Int` that holds the caller's `id`. The rule cover
 An API whose callers sign in elsewhere takes their JSON Web Tokens. A `JwtVerifier` says whose tokens it accepts, for which API and signed how; `bearer` makes it a way in.
 
 ```kotlin dovy
-import crypto
-import http.{Request, Response, Headers}
-import json.{JsonValue, JsonMember}
-import security.{Security, Principal, Routes, Rule, JwtVerifier, JwtAlgorithm, JwtSigner, JwtRefused, KeySource, bearer}
-import time.{Instant}
+import dovy.crypto
+import dovy.http.{Request, Response, Headers}
+import dovy.format.json.{JsonValue, JsonMember}
+import dovy.security.{Security, Principal, Routes, Rule, JwtVerifier, JwtAlgorithm, JwtSigner, JwtRefused, KeySource, bearer}
+import dovy.time.{Instant}
 
 fun main(): Result<Unit, JwtRefused> {
     // In production: `KeySource.discover("https://login.example.com")` and
@@ -293,8 +293,8 @@ fun main(): Result<Unit, JwtRefused> {
 A site whose visitors use a browser signs them in once and remembers them with a cookie. `signIn` begins a session when you have checked who it is, and `signOut` ends it.
 
 ```kotlin dovy
-import http.{Request, Response, Headers}
-import security.{Security, Principal, Routes, Rule, Sessions, memorySessions}
+import dovy.http.{Request, Response, Headers}
+import dovy.security.{Security, Principal, Routes, Rule, Sessions, memorySessions}
 
 fun main() {
     let sessions = Sessions(memorySessions(), idle = 20min, absolute = 8h)
@@ -360,9 +360,9 @@ Behind a proxy, have it pass on the `Host` that the browser sent, or name your a
 A program that calls yours has an API key, and a person can confirm a password with the code of an authenticator app.
 
 ```kotlin dovy
-import http.{Request, Response, Headers}
-import security.{Security, Principal, Routes, Rule, ApiKeys}
-import security.{Totp, SecondFactor, RecoveryCodes, memorySessions}
+import dovy.http.{Request, Response, Headers}
+import dovy.security.{Security, Principal, Routes, Rule, ApiKeys}
+import dovy.security.{Totp, SecondFactor, RecoveryCodes, memorySessions}
 
 fun main() {
     // A key for another program. Store `made.record`; `made.key` is shown once.
@@ -413,7 +413,7 @@ Wrong
 `Passwords` hashes a password for your table of accounts. `PasswordSignIn` checks one: it takes as long for an account that does not exist, and stops looking after ten wrong passwords for a name.
 
 ```kotlin dovy
-import security.{Principal, Account, Passwords, PasswordSignIn, SignIn, memorySessions}
+import dovy.security.{Principal, Account, Passwords, PasswordSignIn, SignIn, memorySessions}
 
 fun main() {
     let passwords = Passwords()
@@ -470,11 +470,11 @@ Routes()
 
 ### Signing in with an LDAP directory or Active Directory
 
-The `security_ldap` package (`packages/security-ldap`) checks a name and a password against the company's directory:
+The `security_ldap` package (`src/packages/security-ldap`) checks a name and a password against the company's directory:
 
 ```kotlin dovy preview
-import security.{memorySessions}
-import security_ldap.{LdapAnswer, LdapGroups, LdapReader, LdapServer, LdapSignIn}
+import dovy.security.{memorySessions}
+import dovy.security.ldap.{LdapAnswer, LdapGroups, LdapReader, LdapServer, LdapSignIn}
 
 let directory = LdapSignIn(
     LdapServer("ldap.example.org"),
@@ -502,11 +502,11 @@ match directory.check(form.login, form.password) {
 
 ### Signing in with SAML
 
-The `security_saml` package (`packages/security-saml`) signs people in at a SAML 2.0 identity provider. Give the provider the text of `company.metadata()`, and the program the provider's:
+The `security_saml` package (`src/packages/security-saml`) signs people in at a SAML 2.0 identity provider. Give the provider the text of `company.metadata()`, and the program the provider's:
 
 ```kotlin dovy preview
-import security.{CrossSite, Defences, Principal, Routes, Rule, Security, memorySessions}
-import security_saml.{SamlLogin, SamlProvider}
+import dovy.security.{CrossSite, Defences, Principal, Routes, Rule, Security, memorySessions}
+import dovy.security.saml.{SamlLogin, SamlProvider}
 
 let company = SamlLogin(
     SamlProvider.fromMetadata(fs.readText("config/idp.xml")?)?,
@@ -533,11 +533,11 @@ Security([sessions.authenticator()], defences = Defences(CrossSite(trusted = [co
 
 ### Signing in with Kerberos
 
-The `security_kerberos` package (`packages/security-kerberos`) lets in the people whose computer already holds a ticket of the company's realm or Active Directory domain, with no page to fill in:
+The `security_kerberos` package (`src/packages/security-kerberos`) lets in the people whose computer already holds a ticket of the company's realm or Active Directory domain, with no page to fill in:
 
 ```kotlin dovy preview
-import security.{Security, memorySessions}
-import security_kerberos.{KerberosSignIn}
+import dovy.security.{Security, memorySessions}
+import dovy.security.kerberos.{KerberosSignIn}
 
 let company = KerberosSignIn(
     "HTTP/intranet.example.org@EXAMPLE.ORG",
@@ -635,7 +635,7 @@ redirect = "https://shop.example.com/callback"
 ```
 
 ```kotlin
-import security.settings
+import dovy.security.settings
 
 let secured = settings.load()?
 Server(port = 8080).serve(secured.security.protect(OrderApi()))
@@ -667,8 +667,8 @@ In a cluster, a remote task runs as the caller who sent it once every node has t
 `asUser` runs code as someone, without signing in. `everyRoute` asks for every route as nobody, and as someone with no role, and fails when one lets them in. With `open`, it also fails when a route became public that you did not list.
 
 ```kotlin dovy
-import http.{Response}
-import security.{Security, Routes, Rule, Auth, asUser, everyRoute, memorySessions, Sessions}
+import dovy.http.{Response}
+import dovy.security.{Security, Routes, Rule, Auth, asUser, everyRoute, memorySessions, Sessions}
 
 @Auth(role = "support")
 fun refund(order: Int): Result<String, any Error> = Ok("refunded $order")
@@ -699,7 +699,7 @@ POST /refunds: signed in, role support
 `AeadKey` is authenticated encryption: `seal` encrypts and adds a tag, `openSealed` checks the tag before giving anything back, so a changed ciphertext fails instead of decrypting to garbage. Each `seal` picks a fresh random nonce, which is stored with the ciphertext. **Associated data** is authenticated but not encrypted: bind each ciphertext to where it belongs (a row id, a user id), so it cannot be copied elsewhere.
 
 ```kotlin dovy
-import crypto.{Aead, AeadKey, CryptoError}
+import dovy.crypto.{Aead, AeadKey, CryptoError}
 
 value Patient(id: Int, name: String, diagnosis: String)
 
@@ -742,8 +742,8 @@ Keys come from `AeadKey.generate`, from a key-management service, or from `hkdfE
 An HMAC proves a message came from someone who holds the key: it is how a server signs session tokens and cookies that only it reads. A signature proves it to anyone with the public key, without letting them sign: it is for tokens read by other services, releases and documents.
 
 ```kotlin dovy
-import crypto
-import crypto.{CryptoError, SigningKey}
+import dovy.crypto
+import dovy.crypto.{CryptoError, SigningKey}
 
 // A session token: the payload, then an HMAC of it. Only the server knows
 // the key, so a client cannot forge or change a token.
@@ -813,8 +813,8 @@ Put an expiry inside what is signed, check the MAC before using anything in the 
 Two parties that share no secret agree on one with a key exchange. `X25519Key` and `P256Key` do it with elliptic curves; `MlKemKey` (ML-KEM-768 and ML-KEM-1024, FIPS 203) resists quantum computers. Combining both, as TLS now does, is safe as long as either holds:
 
 ```kotlin dovy
-import crypto
-import crypto.{Aead, AeadKey, CryptoError, MlKem, MlKemKey, X25519Key}
+import dovy.crypto
+import dovy.crypto.{Aead, AeadKey, CryptoError, MlKem, MlKemKey, X25519Key}
 
 // Hybrid key agreement, as TLS does it today: a classical X25519 secret and
 // a post-quantum ML-KEM secret, mixed with HKDF into one AEAD key. An
@@ -878,10 +878,10 @@ Errors are values: a malformed key, a ciphertext that does not authenticate or a
 Every value that comes from outside (a request body, a CSV upload, a configuration file) is checked against annotations on its type when it is decoded, so a handler never sees an invalid value. A constructor and an assignment check them too and fail like `require`; `SignUp.checked(...)` gives a `Result` instead. Violations name the field, nested fields and list elements included.
 
 ```kotlin dovy
-import csv
-import json
-import validation
-import xml
+import dovy.format.csv
+import dovy.format.json
+import dovy.validation
+import dovy.format.xml
 
 value Address(@NotBlank pub city: String, @Pattern("[0-9]{5}") pub zip: String)
 
@@ -963,9 +963,9 @@ For a field that must stay valid, do not make it `pub var`. Declare it with `let
 Secrets come from the environment, a `.env` file or a secret store, never from the source. `config.load<T>` reads a typed configuration from files, profiles, environment variables and command-line arguments, validates it, and `config.explain` says where each setting came from, with `@Hidden` values shown as `****`:
 
 ```kotlin dovy
-import config
-import config.{Sources}
-import fs
+import dovy.config
+import dovy.config.{Sources}
+import dovy.fs
 
 value PoolConfig(@Range(1..500) pub maxSize: Int = 20, pub idle: String = "5min")
 
@@ -1026,7 +1026,7 @@ Rules worth keeping:
 `net.tls` gives TLS 1.3 and 1.2 for clients and servers, used by HTTPS, HTTP/2, QUIC, HTTP/3, WebSockets and the database drivers. A client checks the server's certificate chain against the system's roots or a `TrustStore` you give, and its host name; with OCSP stapling and certificate transparency. The key exchange prefers the post-quantum hybrid. DNS can be resolved over DNSSEC or encrypted transports.
 
 ```kotlin dovy preview
-import net.tls.{TlsStream, TlsConfig, TlsServerConfig, TrustStore}
+import dovy.net.tls.{TlsStream, TlsConfig, TlsServerConfig, TrustStore}
 
 // A client: verification is on by default.
 let conn = TlsStream.over(tcp, "api.example.com", TlsConfig(alpn = ["h2", "http/1.1"]))?
@@ -1064,7 +1064,7 @@ The bill also lists the cryptographic algorithms and protocols the program reach
 7. Signed release builds with their bill of materials; the lock file committed.
 8. A server listens on `127.0.0.1` unless it is meant to be reached from other machines: `Server` with no `host` listens on every interface ([web services](10-web-services.md)).
 9. No `pub var` on a field that a check in `init` protects.
-10. `import security` and a `Security([...]).protect(...)` in front of every controller, so that a route with no rule does not compile.
+10. `import dovy.security` and a `Security([...]).protect(...)` in front of every controller, so that a route with no rule does not compile.
 
 ---
 

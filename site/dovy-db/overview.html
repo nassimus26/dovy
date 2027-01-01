@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Overview · Dovy-DB documentation</title>
-<meta name="description" content="Dovy-DB is a transactional, multi-model database written in Dovy. It is one storage engine and one transaction manager, db/core, with each data model built on top as a package of its own. A program links only the models it uses.">
+<meta name="description" content="Dovy-DB is a transactional, multi-model database written in Dovy. It is one storage engine and one transaction manager, products/db/core, with each data model built on top as a package of its own. A program links only the models it uses.">
 <link rel="canonical" href="https://dovy.cc/dovy-db/overview.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/overview.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Overview · Dovy-DB documentation">
-<meta property="og:description" content="Dovy-DB is a transactional, multi-model database written in Dovy. It is one storage engine and one transaction manager, db/core, with each data model built on top as a package of its own. A program links only the models it uses.">
+<meta property="og:description" content="Dovy-DB is a transactional, multi-model database written in Dovy. It is one storage engine and one transaction manager, products/db/core, with each data model built on top as a package of its own. A program links only the models it uses.">
 <meta property="og:url" content="https://dovy.cc/dovy-db/overview.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Overview",
-  "description": "Dovy-DB is a transactional, multi-model database written in Dovy. It is one storage engine and one transaction manager, db/core, with each data model built on top as a package of its own. A program links only the models it uses.",
+  "description": "Dovy-DB is a transactional, multi-model database written in Dovy. It is one storage engine and one transaction manager, products/db/core, with each data model built on top as a package of its own. A program links only the models it uses.",
   "url": "https://dovy.cc/dovy-db/overview.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -125,27 +125,27 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
 <h1>Overview</h1>
-<p class="hero-lead">Dovy-DB is a transactional, multi-model database written in Dovy. It is one storage engine and one transaction manager, <code>db/core</code>, with each data model built on top as a package of its own. A program links only the models it uses.</p>
+<p class="hero-lead">Dovy-DB is a transactional, multi-model database written in Dovy. It is one storage engine and one transaction manager, <code>products/db/core</code>, with each data model built on top as a package of its own. A program links only the models it uses.</p>
 </header>
 <div class="table"><table>
 <tr><th>Package</th><th>What it adds</th></tr>
-<tr><td><code>db/core</code></td><td>The storage engine: a write-ahead log with group commit, MVCC over an LSM tree, compaction, serializable snapshot isolation, PostgreSQL's row, table and advisory locks with deadlock detection, the catalog, row and column tables, key-value buckets, hot backups and point-in-time recovery</td></tr>
-<tr><td><code>db/sql</code></td><td>A SQL subset over tables, with secondary indexes, joins, aggregates, transaction blocks and savepoints, PostgreSQL's locking clauses and error codes; collections of documents and the other models' table functions in the same statements</td></tr>
-<tr><td><code>db/server</code></td><td>The PostgreSQL wire protocol (simple and extended queries, text and binary formats, pipelines), TLS and SCRAM-SHA-256 passwords</td></tr>
-<tr><td><code>db/documents</code></td><td>JSON documents in collections, with MongoDB-style filters and updates and indexes on paths</td></tr>
-<tr><td><code>db/keyspaces</code></td><td>JSON values under keys, with a time to live and secondary indexes</td></tr>
-<tr><td><code>db/vectors</code></td><td>Vector indexes: exact search and HNSW, with filters</td></tr>
+<tr><td><code>products/db/core</code></td><td>The storage engine: a write-ahead log with group commit, MVCC over an LSM tree, compaction, serializable snapshot isolation, PostgreSQL's row, table and advisory locks with deadlock detection, the catalog, row and column tables, key-value buckets, hot backups and point-in-time recovery</td></tr>
+<tr><td><code>products/db/sql</code></td><td>A SQL subset over tables, with secondary indexes, joins, aggregates, transaction blocks and savepoints, PostgreSQL's locking clauses and error codes; collections of documents and the other models' table functions in the same statements</td></tr>
+<tr><td><code>products/db/server</code></td><td>The PostgreSQL wire protocol (simple and extended queries, text and binary formats, pipelines), TLS and SCRAM-SHA-256 passwords</td></tr>
+<tr><td><code>products/db/documents</code></td><td>JSON documents in collections, with MongoDB-style filters and updates and indexes on paths</td></tr>
+<tr><td><code>products/db/keyspaces</code></td><td>JSON values under keys, with a time to live and secondary indexes</td></tr>
+<tr><td><code>products/db/vectors</code></td><td>Vector indexes: exact search and HNSW, with filters</td></tr>
 </table></div>
 <details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Package</th><th>What it adds</th></tr>
-<tr><td><code>db/search</code></td><td>Full-text search: analyzers for English, French and parts of words, phrases, prefixes and misspelt words, BM25, highlights and facets, with PostgreSQL's text-search types and functions in SQL</td></tr>
-<tr><td><code>db/hybrid</code></td><td>One ranking from a text search and a vector search</td></tr>
-<tr><td><code>db/geo</code></td><td>Points on the Earth (distances, boxes, polygons, nearest), and geometries of every kind with PostGIS's column types and functions, reference systems and a spatial index in SQL</td></tr>
-<tr><td><code>db/graph</code></td><td>Nodes and directed, typed edges, declared node and edge types, traversals, shortest paths and patterns</td></tr>
-<tr><td><code>db/timeseries</code></td><td>Compressed time series with aggregation, downsampling and retention</td></tr>
-<tr><td><code>db/migrate</code></td><td>Versioned migrations of the tables and of every model, in one history, written from your types and checked at startup</td></tr>
-<tr><td><code>db/s3</code></td><td>Backups kept in S3 and the object stores that speak its protocol</td></tr>
+<tr><td><code>products/db/search</code></td><td>Full-text search: analyzers for English, French and parts of words, phrases, prefixes and misspelt words, BM25, highlights and facets, with PostgreSQL's text-search types and functions in SQL</td></tr>
+<tr><td><code>products/db/hybrid</code></td><td>One ranking from a text search and a vector search</td></tr>
+<tr><td><code>products/db/geo</code></td><td>Points on the Earth (distances, boxes, polygons, nearest), and geometries of every kind with PostGIS's column types and functions, reference systems and a spatial index in SQL</td></tr>
+<tr><td><code>products/db/graph</code></td><td>Nodes and directed, typed edges, declared node and edge types, traversals, shortest paths and patterns</td></tr>
+<tr><td><code>products/db/timeseries</code></td><td>Compressed time series with aggregation, downsampling and retention</td></tr>
+<tr><td><code>products/db/migrate</code></td><td>Versioned migrations of the tables and of every model, in one history, written from your types and checked at startup</td></tr>
+<tr><td><code>products/db/s3</code></td><td>Backups kept in S3 and the object stores that speak its protocol</td></tr>
 </table></div>
 <p>Every model keeps its data as keys of the same ordered key space.</p>
 <p>That is why one transaction can write rows, documents, vectors and edges together and commit them atomically, why a backup holds all of them, and why the isolation levels of <a href="transactions.html">Transactions</a> apply to all of them the same way.</p>

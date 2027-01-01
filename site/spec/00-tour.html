@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -345,7 +345,7 @@ fun main() {
 9
 pear</div></div>
 <h2 id="annotations-and-compile-time-code-chapter-1313-annotations-and-comptimemd">Annotations and compile-time code (<a href="13-annotations-and-comptime.html">chapter 13</a>)</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.format.json
 
 @Derive(Json)
 value Todo(id: Int, title: String, done: Bool = false)
@@ -371,7 +371,7 @@ let firstColumn = b[.., 0]</code></pre></div>
     assert Square(3).area() == 9
 }</code></pre></div>
 <h2 id="a-web-service-chapter-1717-standard-librarymd">A web service (<a href="17-standard-library.html">chapter 17</a>)</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server, Router, Response}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.http.{Server, Router, Response}
 
 fun main(): Result&lt;Unit&gt; {
     let db = Pool.connect(os.env("DATABASE_URL") ?? "postgres://localhost/app")?
