@@ -235,6 +235,8 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var closedFns: Map<String, Bool> = [:]
     // Per function instance: what its own body assigns and calls.
     internal var changes: Map<String, Changes> = [:]
+    // The `var` fields a call of each function may assign (`writtenInCall`).
+    internal var writtenCalls: Map<String, Written> = [:]
     // What letting go of a value of each type may run (`endsOf`).
     internal var ends: Map<String, Ends> = [:]
     // A function is `@NoCount`, or `--counts` is asked for: what is counted is named (`Function.kept`).

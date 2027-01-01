@@ -156,6 +156,7 @@ fn lower_with(
         managed_tys: HashMap::new(),
         closed_fns: HashMap::new(),
         changes: HashMap::new(),
+        written_calls: HashMap::new(),
         ends: HashMap::new(),
         names_kept: dovy_hir::costs_report::counts_asked()
             || hir.annotations.iter().any(|u| hir.builtin_name_of(u.ann) == Some("NoCount")),
@@ -518,6 +519,8 @@ struct Lower<'a> {
     closed_fns: HashMap<(hir::FuncId, Vec<Ty>), bool>,
     /// Per function instance: what its own body assigns and calls.
     changes: HashMap<(hir::FuncId, Vec<Ty>), std::rc::Rc<borrow::Changes>>,
+    /// The `var` fields a call of each function may assign ([`Lower::written_in_call`]).
+    written_calls: HashMap<(hir::FuncId, Vec<Ty>), borrow::Written>,
     /// What letting go of a value of each type may run ([`Lower::ends_of`]).
     ends: HashMap<Ty, std::rc::Rc<borrow::Ends>>,
     /// A function is `@NoCount`: what is counted is named (`Function::kept`).
@@ -2720,7 +2723,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
     /// what is in the heap; `Some(true)` pins every reference, for a call
     /// that can change the caller's variable through `self`.
     fn eval_args(&mut self, exprs: &[ExprId], call: Option<bool>) -> Vec<Val> {
-        self.eval_args_to(exprs, call, false)
+        self.eval_args_to(exprs, call, false, None)
     }
 
     /// The argument `e` of a call that changes its receiver or an `inout`
@@ -2760,7 +2763,15 @@ impl<'l, 'a> FnLower<'l, 'a> {
 
     /// [`Self::eval_args`] for a call of a `closed` callee, which cannot
     /// replace what an argument borrowed from the heap points to.
-    fn eval_args_to(&mut self, exprs: &[ExprId], call: Option<bool>, closed: bool) -> Vec<Val> {
+    /// With `callee`, the function called: a field it cannot assign keeps
+    /// what an argument read from it ([`Self::field_kept`]).
+    fn eval_args_to(
+        &mut self,
+        exprs: &[ExprId],
+        call: Option<bool>,
+        closed: bool,
+        callee: Option<(hir::FuncId, &[Ty])>,
+    ) -> Vec<Val> {
         let mut out = Vec::with_capacity(exprs.len());
         for (i, &e) in exprs.iter().enumerate() {
             let kept = if call == Some(false) { self.kept_element(e, exprs) } else { None };
@@ -2785,7 +2796,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 // So is the variable of a loop over a list, kept alive by
                 // the block the loop holds.
                 let held = self.lent_path(e) || self.held_field(e, exprs);
+                let kept_field = !held && call == Some(false) && in_heap && callee.is_some_and(|c| self.field_kept(e, c));
                 let lent = held
+                    || kept_field
                     || (self.unchanging_local(e)
                         && matches!(self.body.expr(e).kind, ExprKind::Local(root)
                         if self.params.contains(&root) || self.lent.contains(&root)))
@@ -2812,6 +2825,34 @@ impl<'l, 'a> FnLower<'l, 'a> {
             out.push(v);
         }
         out
+    }
+
+    /// Whether `e`, an argument of a call of `callee`, reads a `var` field
+    /// of an object that lives until this function returns, and nothing
+    /// the call runs assigns that field: the field keeps what the argument
+    /// points to until the call returns, so lending it needs no reference
+    /// of its own. No other fiber assigns it either: the class is not a
+    /// `shared` one.
+    fn field_kept(&mut self, e: ExprId, (f, targs): (hir::FuncId, &[Ty])) -> bool {
+        let e = match self.body.expr(e).kind {
+            ExprKind::Lift(x) if self.l.niche(self.ty(e)) => x,
+            _ => e,
+        };
+        let ExprKind::Field { base, index } = self.body.expr(e).kind else { return false };
+        let of = self.ty(base);
+        let Some((adt, _)) = self.l.tys.adt_of(of) else { return false };
+        let def = self.l.hir.adt(adt);
+        if def.kind != hir::AdtKind::Class || def.shared || def.fields.get(index).is_none_or(|f| f.weak) {
+            return false;
+        }
+        let lives = (self.unchanging_local(base)
+            && matches!(self.body.expr(base).kind, ExprKind::Local(l) if self.params.contains(&l) || self.lent.contains(&l)))
+            || self.lent_path(base);
+        if !lives {
+            return false;
+        }
+        let top = self.l.top_of(adt);
+        self.l.written_in_call(f, targs).is_some_and(|w| !w.contains(&(top, index)))
     }
 
     /// Whether `e` reads a `let` field, on a path of such fields from a
@@ -3778,7 +3819,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
         // Such a callee changes nothing but the receiver: when that is a
         // variable of this function alone, what the arguments read stays.
         let apart = closed && !has_inout && by_ref && receiver.is_some_and(|r| self.apart(r, &exprs));
-        let vals = self.eval_args_to(&exprs, Some((by_ref || has_inout) && !apart), closed);
+        let callee = (!matches!(def.kind, FuncKind::Ctor { .. })).then_some((func, &targs[..]));
+        let vals = self.eval_args_to(&exprs, Some((by_ref || has_inout) && !apart), closed, callee);
         // The callee may change the storage it is given: every other
         // argument is its own copy, unless nothing can change it.
         let vals: Vec<Val> = if has_inout || element.is_some() {
