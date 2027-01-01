@@ -17,8 +17,9 @@ use std::process::Command;
 
 /// MLIR's lowering, from `linalg` on buffers to the LLVM dialect. The
 /// kernels call the C library's math functions, as the prelude does.
-const PASSES: [&str; 9] = [
+const PASSES: [&str; 10] = [
     "--convert-linalg-to-loops",
+    "--expand-strided-metadata",
     "--lower-affine",
     "--convert-scf-to-cf",
     "--arith-expand",
@@ -30,14 +31,18 @@ const PASSES: [&str; 9] = [
 ];
 
 /// `mlir-opt` and `mlir-translate`: from `DOVY_MLIR` (their directory),
-/// the toolchain component or `PATH`, or beside clang.
-fn tools() -> Option<(PathBuf, PathBuf)> {
+/// the toolchain component of this version (`dovy toolchain mlir`), LLVM's
+/// tools or `PATH`, or beside clang.
+pub(crate) fn tools() -> Option<(PathBuf, PathBuf)> {
     let pair = |dir: &Path| {
         let (o, t) = (dir.join("mlir-opt"), dir.join("mlir-translate"));
         (o.is_file() && t.is_file()).then_some((o, t))
     };
     if let Some(dir) = std::env::var_os("DOVY_MLIR") {
         return pair(Path::new(&dir));
+    }
+    if let Some(component) = pair(&crate::toolchains::mlir_dir().join("bin")) {
+        return Some(component);
     }
     if let (Some(o), Some(t)) = (crate::toolchain::tool("mlir-opt"), crate::toolchain::tool("mlir-translate")) {
         return Some((o, t));
@@ -61,8 +66,9 @@ fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
 }
 
 /// Compiles the kernels of the unit's `@Fused` functions: the objects to
-/// link.
-pub fn objects(unit: &Unit) -> Result<Vec<String>, String> {
+/// link. `cpu` is the processor of a release build's `--cpu`, which they
+/// are compiled for like the rest of the program.
+pub fn objects(unit: &Unit, cpu: Option<&str>) -> Result<Vec<String>, String> {
     let parses: Vec<dovy_syntax::Parse> = (0..unit.files.len())
         .filter(|&i| !unit.files[i].generated && unit.files[i].text.contains("@Fused"))
         .map(|i| unit.scan_parse(i))
@@ -80,6 +86,7 @@ pub fn objects(unit: &Unit) -> Result<Vec<String>, String> {
     // it for MSVC targets.
     let pic: &[&str] = if crate::targets::current().contains("windows") { &[] } else { &["-fPIC"] };
     let tools = if native && std::env::var_os("DOVY_NO_MLIR").is_none() { tools() } else { None };
+    let cpu = dovy_codegen_llvm::cpu_flag(cpu, &crate::targets::current_parsed());
     for k in kernels {
         let base = dir.join(&k.symbol);
         let write = |ext: &str, text: &str| {
@@ -100,6 +107,7 @@ pub fn objects(unit: &Unit) -> Result<Vec<String>, String> {
                 run(
                     Command::new(&clang)
                         .args(["-O3", "-ffp-contract=off", "-Wno-override-module", "-c"])
+                        .args(&cpu)
                         .args(pic)
                         .arg(&ir)
                         .arg("-o")

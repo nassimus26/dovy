@@ -95,7 +95,7 @@ fn ask_clang_version(clang: PathBuf) -> Result<(PathBuf, Option<u32>), Error> {
 
 /// The clang flag for `--cpu`: `-march` names x86 processors and levels
 /// and Arm architecture versions, `-mcpu` names Arm processors.
-fn cpu_flag(cpu: Option<&str>, triple: &Triple) -> Vec<String> {
+pub fn cpu_flag(cpu: Option<&str>, triple: &Triple) -> Vec<String> {
     let Some(cpu) = cpu else { return Vec::new() };
     let arm = matches!(triple.architecture, target_lexicon::Architecture::Aarch64(_));
     if !arm {

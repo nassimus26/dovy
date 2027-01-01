@@ -22,6 +22,7 @@
 //! `~/.dovy/cache/kernels` by the hash of the kernel's IR and of the tools,
 //! for thirty days after its last use. `DOVY_CACHE=0` turns that off.
 
+use dovy_codegen_gpu::mlir::Form;
 use dovy_mir::{Const, FuncId, Loc, MTy, Operand, Program, Rvalue, Stmt};
 
 /// A kernel that cannot run on a GPU: why, and where.
@@ -36,7 +37,7 @@ fn short(name: &str) -> &str {
 
 /// Replace the text the stub function `stub` gives with `text`; whether it
 /// gave a placeholder of `what`.
-fn patch(program: &mut Program, stub: FuncId, what: &str, name: &str, text: &str) -> bool {
+pub(crate) fn patch(program: &mut Program, stub: FuncId, what: &str, name: &str, text: &str) -> bool {
     let header = 16usize;
     let placeholder = dovy_hir::kernel::placeholder(what, name);
     // The text's address stays inside the constant, not one past its
@@ -174,14 +175,80 @@ mod kept {
     }
 }
 
+/// Whether kernels go through MLIR (`DOVY_KERNELS=mlir`) instead of
+/// straight to LLVM IR.
+fn through_mlir() -> bool {
+    std::env::var_os("DOVY_KERNELS").is_some_and(|v| v == "mlir")
+}
+
+/// The kernel's LLVM IR through MLIR (21.8): written in the `dovy.kernel`
+/// dialect, which `mlir-opt` checks, and lowered from it.
+fn mlir(
+    k: &dovy_codegen_gpu::Kernel,
+    form: Form,
+    name: &str,
+    emit: Option<&std::path::Path>,
+) -> Result<String, String> {
+    let Some((opt, translate)) = crate::fused::tools() else {
+        return Err("`DOVY_KERNELS=mlir` needs `mlir-opt` and `mlir-translate`: name their directory in `DOVY_MLIR`, or put them on `PATH`".into());
+    };
+    let dir = dovy_codegen_gpu::ptx::fresh_dir("mlir", name)?;
+    let made = (|| {
+        let write = |file: &str, text: &str| {
+            let p = dir.join(file);
+            std::fs::write(&p, text).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+            if let Some(emit) = emit {
+                let _ = std::fs::create_dir_all(emit);
+                let _ = std::fs::write(emit.join(format!("{name}.{file}")), text);
+            }
+            Ok::<_, String>(p)
+        };
+        let run = |cmd: &mut std::process::Command, what: &str| {
+            let out = cmd.output().map_err(|e| format!("cannot run {what}: {e}"))?;
+            if out.status.success() {
+                return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+            }
+            Err(format!("{what} refused kernel `{name}`:\n{}", String::from_utf8_lossy(&out.stderr).trim_end()))
+        };
+        if form == Form::Cuda {
+            let dialect = dir.join("dialect.mlir");
+            std::fs::write(&dialect, dovy_codegen_gpu::mlir::DIALECT)
+                .map_err(|e| format!("cannot write {}: {e}", dialect.display()))?;
+            let kernel = write("kernel.mlir", &dovy_codegen_gpu::mlir::write(k, Form::Dialect))?;
+            run(
+                std::process::Command::new(&opt).arg(format!("--irdl-file={}", dialect.display())).arg(&kernel),
+                "mlir-opt",
+            )?;
+        }
+        let what = if form == Form::Rocm { "rocm.mlir" } else { "cuda.mlir" };
+        let lowered = write(what, &dovy_codegen_gpu::mlir::write(k, form))?;
+        let llvm = run(std::process::Command::new(&opt).arg(&lowered).arg(form.passes()), "mlir-opt")?;
+        let llvm = dovy_codegen_gpu::mlir::inner(&llvm, form)
+            .ok_or_else(|| format!("mlir-opt gave no module for kernel `{name}`"))?;
+        let input = dir.join("llvm.mlir");
+        std::fs::write(&input, llvm).map_err(|e| format!("cannot write {}: {e}", input.display()))?;
+        let ir = run(std::process::Command::new(&translate).arg("--mlir-to-llvmir").arg(&input), "mlir-translate")?;
+        Ok(dovy_codegen_gpu::mlir::finish(k, form, &ir))
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    made
+}
+
 /// Compile kernel `id` of `program`, named `name`, for every backend; with
 /// `emit`, also write each form there.
 fn compile(program: &Program, id: FuncId, name: &str, emit: Option<&std::path::Path>) -> Result<Code, Refused> {
     let k = dovy_codegen_gpu::kernel(program, id, name).map_err(|r| Refused { message: r.message, loc: r.loc })?;
-    let ir = dovy_codegen_gpu::ptx::llvm_ir(&k);
-    let amd_ir = dovy_codegen_gpu::amdgpu::llvm_ir(&ir);
-    let msl = dovy_codegen_gpu::msl::write(&k);
     let refused = |message: String| Refused { message, loc: program.functions[id.0 as usize].loc };
+    let (ir, amd_ir) = if through_mlir() {
+        let made = [Form::Cuda, Form::Rocm].map(|form| mlir(&k, form, name, emit).map_err(refused));
+        let [cuda, rocm] = made;
+        (cuda?, rocm?)
+    } else {
+        let ir = dovy_codegen_gpu::ptx::llvm_ir(&k);
+        let amd_ir = dovy_codegen_gpu::amdgpu::llvm_ir(&ir);
+        (ir, amd_ir)
+    };
+    let msl = dovy_codegen_gpu::msl::write(&k);
     let kept = if emit.is_none() { kept::Entry::of(&ir, &amd_ir) } else { None };
     let mut hsaco = Vec::new();
     let (ptx, amd) = match kept.as_ref().and_then(kept::Entry::read) {

@@ -377,11 +377,17 @@
 <li>Sharded tensors (29.10) are lowered with MLIR's sharding and mesh dialects, which insert the collectives.</li>
 <li><strong>Status.</strong> The first part of this path works for <code>@Fused</code> functions (27.6), in both compilers (<code>src/compiler-rs/dovy_hir/src/fused.rs</code>, <code>src/compiler/src/hir/fused.dovy</code>).<details class="more"><summary>Read more</summary>
 <p>Each function is read as a graph of <code>dovy.tensor</code> operations and written out in MLIR's generic form (<code>target/&lt;profile&gt;/mlir/&lt;symbol&gt;.tensor.mlir</code>).</p>
-<p>It is lowered to a <code>linalg.generic</code> over 1-D strided buffers, then compiled by <code>mlir-opt</code> (linalg to loops, then to the LLVM dialect), <code>mlir-translate</code> and <code>clang -O3 -ffp-contract=off</code> into an object the linker adds.</p>
+<p>It is lowered to a <code>linalg.generic</code> over 1-D strided buffers (when a result ends in <code>sum()</code> or <code>mean()</code>, to one over groups of 8 elements, or of 16 <code>f32</code>s for a processor with AVX-512, which adds each lane to its own sum, and one over the elements left; for sums along an axis or by the rows of ragged tensors, to these loops for each row, or to one that adds each item of several elements to its row's sums), then compiled by <code>mlir-opt</code> (linalg to loops, then to the LLVM dialect), <code>mlir-translate</code> and <code>clang -O3 -ffp-contract=off</code>, for the processor of <code>--cpu</code> in a release build, into an object the linker adds.</p>
 <p>The kernel computes <code>exp</code> and <code>tanh</code> of <code>f32</code> by the polynomials the <code>tensor</code> package uses on vector lanes (Cephes' single-precision forms, within 2 ulp), and <code>log</code> (Cephes' <code>logf</code>, within 1 ulp, subnormals included) and <code>log1p</code> (within 3 ulp) by polynomials of its own, written as <code>arith</code> operations with the constants by their bits, so the loop vectorizes.</p>
 <p><code>sin</code> and <code>cos</code> of <code>f32</code> are computed in <code>f64</code> (the argument less the nearest multiple of pi/2, then fdlibm's polynomials, within 1 ulp) below 2^28; the kernel returns whether an argument was beyond, and the function then runs its loop, where the C library computes those elements.</p>
-<p>The functions of <code>f64</code> call the C library, as the prelude does. The tools are found in <code>DOVY_MLIR</code>, then as LLVM tools (the toolchain component or <code>PATH</code>), then beside clang; <code>DOVY_NO_MLIR</code> turns them off. Without them a stub object reports the kernel missing.</p>
-<p>The <code>dovy.kernel</code> dialect, <code>vector</code> lowering, GPU targets and the toolchain component's MLIR are not built yet.</p>
+<p>The functions of <code>f64</code> call the C library, as the prelude does. The tools are found in <code>DOVY_MLIR</code>, then in the toolchain component of the compiler's version, then as LLVM tools (<code>~/.dovy/toolchains/llvm</code> or <code>PATH</code>), then beside clang; <code>DOVY_NO_MLIR</code> turns them off.</p>
+<p>Without them a stub object reports the kernel missing. Kernels take this path when a build runs with <code>DOVY_KERNELS=mlir</code>, in both compilers (<code>dovy_codegen_gpu/src/mlir.rs</code>, <code>gpucode/mlir.dovy</code>).</p>
+<p>A kernel is written in the <code>dovy.kernel</code> dialect, which <code>dovy_codegen_gpu/dialect/dovy_kernel.mlir</code> declares to MLIR, so <code>mlir-opt</code> refuses a kernel whose operations do not fit together.</p>
+<p>It is then lowered to the <code>gpu</code>, <code>arith</code> and <code>llvm</code> dialects, <code>mlir-opt</code> takes those to <code>nvvm</code> or <code>rocdl</code>, and <code>mlir-translate</code> gives the LLVM IR that becomes PTX and AMD code objects.</p>
+<p>Kernels keep the same checks and give the same results by either path, and the PTX has about as many instructions. Without <code>DOVY_KERNELS</code>, kernels go straight to LLVM IR, which needs no MLIR tools and builds faster.</p>
+<p>Matrix products on the CPU stay with the <code>tensor</code> package's own kernels: on one core with AVX-512, MLIR's <code>linalg.matmul</code> of two 512 by 512 <code>f32</code> matrices, tiled for the caches and vectorized with fused multiply-adds, does 28 billion multiply-adds a second against their 75.</p>
+<p>The other products stay there for the same reason, measured the same way: a batch of 64 products of 64 by 64 matrices does 41 through MLIR against 57, and a 1024 by 1024 matrix by a vector, and a vector by it, do about 8 either way, held by memory.</p>
+<p>Kernels through <code>spirv</code> are not built: Vulkan's are written by Dovy's own backend.</p>
 </details></li>
 <li>Export: a tensor function can be written out as StableHLO with <code>dovy build --emit stablehlo</code>, for accelerators whose toolchains take it (TPUs and other NPUs). Such targets are tier 3 until a vendor backend is maintained.</li>
 </ul>
@@ -455,7 +461,11 @@
 <p>MLIR is large, so it is downloaded only by projects that use tensors or a GPU.</p>
 <details class="deep"><summary>Read more</summary>
 <ul>
-<li>The <code>dovy</code> tool stays one static binary with Cranelift and LLVM. MLIR is large and only tensor and GPU code needs it, so it ships as a toolchain component fetched the first time a project imports <code>tensor</code> or <code>gpu</code>, pinned to the compiler's version (<a href="18-tooling.html">18</a>).</li>
+<li>The <code>dovy</code> tool stays one static binary with Cranelift and LLVM.<details class="more"><summary>Read more</summary>
+<p>MLIR is large and only tensor and GPU code needs it, so it ships as a toolchain component that <code>dovy toolchain mlir</code> fetches, pinned to the compiler's version (<a href="18-tooling.html">18</a>).</p>
+<p>A build never downloads it by itself: without it the same program runs with the same results, its <code>@Fused</code> functions as loops.</p>
+<p>The component has <code>mlir-opt</code>, <code>mlir-translate</code> and the libraries they load (<code>tools/packaging/build-mlir.sh</code>, 77 MB for Linux on x86-64), in <code>~/.dovy/toolchains/mlir-&lt;version&gt;</code>; releases have it for Linux on x86-64 and arm64.</p>
+</details></li>
 <li>MLIR and LLVM are C++ projects that change their interfaces often. Dovy pins one version of each per compiler release, uses MLIR through its stable C API, and upgrades them together on the release cadence of <a href="26-evolution.html">26</a>, with the benchmark gates of 27 deciding whether an upgrade ships.</li>
 </ul>
 </details>

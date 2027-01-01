@@ -681,6 +681,8 @@ extend Collector {
         var sig: List<String> = []
         var pass: List<String> = []
         var pack = StringBuilder()
+        // How each slice is compared when a launch compares variants.
+        var watch = StringBuilder()
         var k = 1
         while k < def.params.count and k < nodes.count {
             let p = def.params[k]
@@ -700,7 +702,16 @@ extend Collector {
             }
             sig.add("${p.name}: ${tree.textOf(ty)}")
             pass.add(p.name)
-            let how = if isGpuType(file, p.ty, "GpuSlice") then "slice" else "value"
+            let isSlice = isGpuType(file, p.ty, "GpuSlice")
+            if isSlice {
+                let elements = program.types.argsOf(p.ty)
+                if elements.count > 0 and elements[0].kind == TypeKind.Float {
+                    watch.append("        __check.floats(\"${p.name}\", ${p.name}) { __v -> f64(__v) }\n")
+                } else {
+                    watch.append("        __check.exact(\"${p.name}\", ${p.name})\n")
+                }
+            }
+            let how = if isSlice then "slice" else "value"
             pack.append("    __args.$how(${p.name})\n")
         }
         let g = gpuPrefixOf(file)
@@ -716,7 +727,10 @@ extend Collector {
                 break
             }
         }
+        let codeOf = { k: String -> "${g}KernelCode(\"$k\", __kernelPtx_$k(), __kernelMsl_$k(), __kernelHsaco_$k(), __kernelSpirv_$k(), \"$pkg.$k\")" }
         var choose = StringBuilder()
+        // The variants this device can run, the most specific last.
+        var compare: List<String> = []
         var anyChoice = false
         for v in found {
             if v.on == "Cpu" {
@@ -724,7 +738,8 @@ extend Collector {
             }
             let test = if v.cap > 0 then "on.backend == ${g}Backend.${v.on} and on.reaches(${v.cap / 10}, ${v.cap % 10})" else "on.backend == ${g}Backend.${v.on}"
             choose.append(if anyChoice then " else if" else "    if")
-            choose.append(" $test {\n        __code = ${g}KernelCode(\"${v.name}\", __kernelPtx_${v.name}(), __kernelMsl_${v.name}(), __kernelHsaco_${v.name}(), __kernelSpirv_${v.name}(), \"$pkg.${v.name}\")\n    }")
+            choose.append(" $test {\n        __code = ${codeOf(v.name)}\n    }")
+            compare.insert(0, "        if $test {\n            __check.variant(\"${v.name}\") { -> on.run(${codeOf(v.name)}, threads, block, __args) }\n        }\n")
             anyChoice = true
         }
         var launcher = StringBuilder()
@@ -733,6 +748,12 @@ extend Collector {
         // A kernel that calls `sync` or `shared` in its body runs on the
         // CPU block by block, its threads together when it syncs.
         let (syncs, shares) = blockCallsOf(tree.textOf(decl), def.params[0].name)
+        if onCpu != name {
+            let blocks = { k: String -> "on.runBlocks(\"$k\", threads, block, $syncs) { __t -> $k(__t$args) }" }
+            launcher.append("        if on.comparesVariants {\n        let __check = on.variantCheck(\"$name\")\n")
+            launcher.append(watch.build())
+            launcher.append("        __check.variant(\"$onCpu\") { -> ${blocks(onCpu)} }\n        return __check.run { -> ${blocks(name)} }\n        }\n")
+        }
         if syncs or shares {
             launcher.append("        return on.runBlocks(\"$name\", threads, block, $syncs) { __t -> $onCpu(__t$args) }\n")
         } else {
@@ -752,11 +773,15 @@ extend Collector {
         launcher.append("    let __args = ${g}Args()\n")
         launcher.append(pack.build())
         if anyChoice {
-            launcher.append("    var __code = ${g}KernelCode(\"$name\", __kernelPtx_$name(), __kernelMsl_$name(), __kernelHsaco_$name(), __kernelSpirv_$name(), \"$pkg.$name\")\n")
+            launcher.append("    if on.comparesVariants {\n        let __check = on.variantCheck(\"$name\")\n")
+            launcher.append(watch.build())
+            launcher.append(compare.join(""))
+            launcher.append("        return __check.run { -> on.run(${codeOf(name)}, threads, block, __args) }\n    }\n")
+            launcher.append("    var __code = ${codeOf(name)}\n")
             launcher.append(choose.build())
             launcher.append("\n    return on.run(__code, threads, block, __args)\n")
         } else {
-            launcher.append("    return on.run(${g}KernelCode(\"$name\", __kernelPtx_$name(), __kernelMsl_$name(), __kernelHsaco_$name(), __kernelSpirv_$name(), \"$pkg.$name\"), threads, block, __args)\n")
+            launcher.append("    return on.run(${codeOf(name)}, threads, block, __args)\n")
         }
         launcher.append("}\n")
         let ptx = "fun __kernelPtx_$name(): String = \"${kernelPlaceholder("ptx", name)}\"\n"

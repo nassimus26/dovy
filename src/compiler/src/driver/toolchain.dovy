@@ -337,7 +337,7 @@ fun quotedList(items: List<String>): String {
 fun archOf(triple: String): String = triple.split("-")[0]
 
 // Where toolchain components are kept (`home`).
-fun toolchainHome(): String = joinPath(dovyHome(), "toolchains")
+internal fun toolchainHome(): String = joinPath(dovyHome(), "toolchains")
 
 // An LLVM tool: from the toolchain component, else on `PATH` (`tool`).
 internal fun llvmTool(name: String): String? {

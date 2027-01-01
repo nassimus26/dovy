@@ -587,6 +587,10 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
             }
             if let Some(device) = device {
                 command.env("DOVY_DEVICE", device);
+                // Each kernel variant is compared with the portable kernel.
+                if std::env::var_os("DOVY_COMPARE_VARIANTS").is_none() {
+                    command.env("DOVY_COMPARE_VARIANTS", "0.001");
+                }
             }
             if through.is_empty() {
                 command.env(testrun::QUIT_ENDS, "1");

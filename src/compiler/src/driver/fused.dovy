@@ -18,6 +18,7 @@ import syntax.{parse, parseSnippet, Tree}
 // kernels call the C library's math functions, as the prelude does.
 const FUSED_PASSES: List<String> = [
     "--convert-linalg-to-loops",
+    "--expand-strided-metadata",
     "--lower-affine",
     "--convert-scf-to-cf",
     "--arith-expand",
@@ -55,11 +56,16 @@ fun fusedParent(path: String): String {
 }
 
 // `mlir-opt` and `mlir-translate`: from `DOVY_MLIR` (their directory),
-// the toolchain component or `PATH`, or beside clang.
-fun fusedTools(): (String, String)? {
+// the toolchain component of this version (`dovy toolchain mlir`), LLVM's
+// tools or `PATH`, or beside clang.
+pub fun fusedTools(): (String, String)? {
     let named = os.env("DOVY_MLIR")
     if named != null {
         return fusedPair(named)
+    }
+    let component = fusedPair(joinPath(joinPath(toolchainHome(), "mlir-$TOOLCHAIN_VERSION"), "bin"))
+    if component != null {
+        return component
     }
     let o = llvmTool("mlir-opt")
     let t = llvmTool("mlir-translate")
@@ -87,8 +93,10 @@ fun fusedWrite(path: String, text: String): Result<Unit, String> = match fs.writ
 }
 
 // Compiles the kernels of the unit's `@Fused` functions: the objects to
-// link.
-pub fun fusedObjects(unit: BuildUnit): Result<List<String>, String> {
+// link. `wide` answers whether the program is for a processor with AVX-512,
+// and `cpu` has clang's flag for a release build's `--cpu`, which they are
+// compiled for like the rest of the program.
+pub fun fusedObjects(unit: BuildUnit, wide: () -> Bool, cpu: List<String>): Result<List<String>, String> {
     var trees: List<Tree> = []
     for i in 0..<unit.files.count {
         let f = unit.files[i]
@@ -98,11 +106,11 @@ pub fun fusedObjects(unit: BuildUnit): Result<List<String>, String> {
         let text = scanText(unit, i)
         trees.add(if f.script then parseSnippet(text) else parse(text))
     }
-    let kernels = fusedKernels(trees)
     var objects: List<String> = []
-    if kernels.isEmpty {
+    if trees.isEmpty {
         return Ok(objects)
     }
+    let kernels = fusedKernels(trees, wide())
     let dir = joinPath(unit.outDir, "mlir")
     match fs.createDir(dir, parents = true) {
         Err(e) -> return Err("cannot create $dir: ${e.message}")
@@ -129,6 +137,7 @@ pub fun fusedObjects(unit: BuildUnit): Result<List<String>, String> {
             // Contraction to fused multiply-adds is off, as in Dovy's own
             // code (25), so the kernel rounds as the loop does.
             var ccArgs = ["-O3", "-ffp-contract=off", "-Wno-override-module", "-c", "$base.ll", "-o", object]
+            ccArgs.addAll(cpu)
             ccArgs.addAll(pic)
             fusedRun(cc, ccArgs, "clang")?
         } else {

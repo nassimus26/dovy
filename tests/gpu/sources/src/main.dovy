@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Device.built`: kernels in CUDA C++, HIP and Metal's language, listed under
+// `[gpu] sources` and compiled with the program. src/compiler-rs/dovy_cli/tests/gpu.rs
+// runs it on the stand-ins, whose host form is that of the `@Kernel` below.
+
+import gpu.{Args, Backend, Device, GpuSlice, Thread}
+import os
+
+@Kernel
+fun axpy(thread: Thread, a: f32, x: GpuSlice<f32>, y: GpuSlice<f32>) {
+    let i = thread.global.x
+    y[i] = a * x[i] + y[i]
+}
+
+fun refusal(on: Device, name: String): String = match on.built(name) {
+    Ok(_)  -> "$name is here"
+    Err(e) -> e.message
+}
+
+fun main() {
+    let on = Device.named(os.env("DOVY_TEST_DEVICE") ?? "cpu").orFail("a device")
+    print(refusal(on, "sources.axpi"))
+    if on.backend == Backend.Cpu {
+        // No vendor's file is for the CPU: the portable kernel is.
+        print(refusal(on, "sources.axpy"))
+        print(refusal(on, "sources.only_metal"))
+        return
+    }
+    let file = match on.built("sources.axpy") {
+        Ok(f)  -> f
+        Err(e) -> {
+            print(e.message)
+            return
+        }
+    }
+    let x = on.upload<f32>([1.0, 2.0, 3.0, 4.0]).orFail("x")
+    let y = on.upload<f32>([10.0, 20.0, 30.0, 40.0]).orFail("y")
+    for a in [f32(2.0), f32(0.5)] {
+        use args = Args()
+        args.value(a)
+        if on.backend == Backend.Metal {
+            args.buffer(x.slice)
+            args.buffer(y.slice)
+        } else {
+            args.slice(x.slice)
+            args.slice(y.slice)
+        }
+        file.launch("axpy", args, blocks = 2, block = 2).orFail("launch")
+    }
+    print("${y.download().orFail("y")}")
+}

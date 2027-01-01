@@ -20,7 +20,7 @@ use std::process::Command;
 /// whose code object loads on it.
 pub const ARCHS: [&str; 6] = ["gfx906", "gfx908", "gfx90a", "gfx942", "gfx1030", "gfx1100"];
 
-const DATALAYOUT: &str = "e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-p7:160:256:256:32-p8:128:128-p9:192:256:256:32-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-v2048:2048-n32:64-S32-A5-G1-ni:7:8:9";
+pub(crate) const DATALAYOUT: &str = "e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-p7:160:256:256:32-p8:128:128-p9:192:256:256:32-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-v2048:2048-n32:64-S32-A5-G1-ni:7:8:9";
 
 /// The NVPTX IR of a kernel (`ptx::llvm_ir`) as IR for `amdgcn-amd-amdhsa`.
 pub fn llvm_ir(ptx_ir: &str) -> String {
@@ -94,6 +94,25 @@ pub fn llvm_ir(ptx_ir: &str) -> String {
     }
     out.push_str(HELPERS);
     out
+}
+
+/// The functions MLIR's `rocdl` dialect asks a block's and a grid's size
+/// of, AMD's device library's, from [`HELPERS`].
+pub(crate) fn sizes() -> String {
+    let at = |f: &str, axes: [&str; 3]| {
+        let calls: String = (0..3)
+            .map(|i| format!("  %v{i} = call i32 @dovy_amd_{f}_{}()\n  %w{i} = zext i32 %v{i} to i64\n", axes[i]))
+            .collect();
+        format!(
+            "{calls}  %y = icmp eq i32 %axis, 1\n  %z = icmp eq i32 %axis, 2\n  %a = select i1 %y, i64 %w1, i64 %w0\n  %b = select i1 %z, i64 %w2, i64 %a\n  ret i64 %b\n}}\n"
+        )
+    };
+    let axes = ["x", "y", "z"];
+    format!(
+        "{HELPERS}\ndefine internal i64 @__ockl_get_local_size(i32 %axis) alwaysinline {{\n{}\ndefine internal i64 @__ockl_get_num_groups(i32 %axis) alwaysinline {{\n{}",
+        at("ntid", axes),
+        at("nctaid", axes)
+    )
 }
 
 /// What the NVPTX registers become. The dispatch packet (`hsa_kernel_

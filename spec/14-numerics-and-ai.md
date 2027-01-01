@@ -200,7 +200,7 @@ Details are in [27.6](27-performance.md#276-tensors).
 - `RaggedTensor<T>` for rows of different lengths.
 - Tensors can be shared between fibers.
 
-Not yet: GPUs, fusion, indexing with `[]`, element-wise comparisons and masks, BLAS for large products, and sharing memory with NumPy and PyTorch.
+Not yet: indexing with `[]`, element-wise comparisons and masks, BLAS for large products, and sharing memory with NumPy and PyTorch.
 
 ## 14.8 Shapes in types *(research)*
 

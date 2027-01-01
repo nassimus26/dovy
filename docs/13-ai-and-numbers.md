@@ -68,7 +68,25 @@ Tensor[2, 3]([[3, 9, 1], [7, 2, 8]])
 Tensor[2, 2, 2]([[[0, 1], [2, 3]], [[4, 5], [6, 7]]])
 ```
 
-**Fused element-wise functions.** `x * w + bias` on tensors makes a new tensor for each operation. Mark a function `@Fused` and its body runs as one loop over the elements, with no tensor in between. Its parameters are tensors of one shape and scalars of their element type (`f32` or `f64`), and its body is `let`s and one result made of `+`, `-`, `*`, `/`, number literals and the methods `exp`, `log`, `log1p`, `tanh`, `sqrt`, `sin`, `cos`, `abs`, `relu` and `neg`. A build that finds MLIR's tools (`mlir-opt` and `mlir-translate`, in `DOVY_MLIR`, on `PATH` or beside clang) compiles the loop through MLIR into a kernel linked with the program. Other builds and the interpreter run the same operations as a loop written in Dovy. Both call the C library's functions on each element, so the results are the same bytes. Chains of arithmetic run about four times faster this way. `tanh` and `exp` are slower than the tensor methods for now, which compute them on vector polynomials.
+**Chains of operations.** An expression of several element-wise operations on `f32` tensors, such as `(x * w + bias).tanh() - x`, is computed in one pass: the compiler writes one function for it, and no tensor is made in between. On a device's tensors (`gpu.tensor`), the whole expression is one kernel, launched once. There is nothing to mark, and the results are those of the operations one by one. Write the chain as one expression: an intermediate result with a name of its own is a tensor of its own.
+
+```kotlin dovy
+import dovy.ai.tensor.{Tensor, vector}
+
+fun update(x: Tensor<f32>, w: Tensor<f32>, bias: f32): Tensor<f32> = (x * w + bias).relu() - x
+
+fun main() {
+    let x = vector([f32(1), f32(-2), f32(0.5)])
+    let w = vector([f32(2), f32(0.25), f32(-1)])
+    print(update(x, w, 0.5).toList())
+}
+```
+
+```text
+[1.5, 2, -0.5]
+```
+
+**Fused functions.** Mark a function `@Fused` and its whole body, its `let`s included, runs as one loop over the elements, for `f64` tensors too. Its parameters are tensors of one shape and scalars of their element type (`f32` or `f64`), and its body is `let`s and one result made of `+`, `-`, `*`, `/`, number literals and the methods `exp`, `log`, `log1p`, `tanh`, `sqrt`, `sin`, `cos`, `abs`, `relu` and `neg`. A build that finds MLIR's tools (`mlir-opt` and `mlir-translate`) compiles the loop through MLIR into a kernel linked with the program. On Linux, `dovy toolchain mlir` downloads them for your version of `dovy`; elsewhere, install LLVM with MLIR. They are looked for in `DOVY_MLIR`, in that download, on `PATH` and beside clang. Other builds and the interpreter run the same operations as a loop written in Dovy. Both give the same bytes. Compiled, a chain of arithmetic runs about four times faster than the tensor operations one by one; as a loop in Dovy it can be slower than they are.
 
 ```kotlin dovy
 import dovy.ai.tensor.{Tensor, vector}
@@ -110,6 +128,71 @@ fun main() {
 
 ```text
 [1, 0] [0, 2]
+```
+
+A result may end in `sum()` or `mean()`, added up in the same loop. A loss is then one pass that makes no tensor but its result, a tensor of no dimension with the bits `tensor`'s own `sum()` gives:
+
+```kotlin dovy
+import dovy.ai.tensor.{Tensor, vector}
+
+@Fused
+fun squaredError(x: Tensor<f64>, y: Tensor<f64>): Tensor<f64> {
+    let d = x - y
+    return (d * d).mean()
+}
+
+fun main() {
+    print(squaredError(vector([1.0, 2.0]), vector([0.0, 4.0])).item())
+}
+```
+
+```text
+2.5
+```
+
+`sum` and `mean` also take an axis, written as a number, and `keep`: each row, or each column, is added up in the loop that computes its elements. All the sums of one function are along the same axis:
+
+```kotlin dovy
+import dovy.ai.tensor.{Tensor, matrix}
+
+@Fused
+fun distances(x: Tensor<f64>, y: Tensor<f64>): Tensor<f64> {
+    let d = x - y
+    return (d * d).sum(-1)
+}
+
+fun main() {
+    let a = matrix([[1.0, 2.0], [3.0, 4.0]])
+    let b = matrix([[0.0, 0.0], [3.0, 1.0]])
+    print(distances(a, b).toList())
+}
+```
+
+```text
+[5, 9]
+```
+
+The tensors may be ragged, all with the same rows. What is computed for each element is a ragged tensor, and `rowSums()` and `rowMeans()` give one value (or one item) for each row:
+
+```kotlin dovy
+import dovy.ai.tensor.{RaggedTensor, Tensor, ragged, vector}
+
+@Fused
+fun weighted(x: RaggedTensor<f64>, w: RaggedTensor<f64>): (RaggedTensor<f64>, Tensor<f64>) {
+    let p = x * w
+    return (p, p.rowSums())
+}
+
+fun main() {
+    let x = ragged([vector([1.0, 2.0, 3.0]), vector([4.0])])
+    let w = ragged([vector([0.5, 0.25, 0.0]), vector([2.0])])
+    let (products, sums) = weighted(x, w)
+    print("${products.lengths} ${products.values.toList()} ${sums.toList()}")
+}
+```
+
+```text
+[3, 1] [0.5, 0.5, 0, 8] [1, 8]
 ```
 
 ## Neural networks: the ml package
@@ -769,6 +852,30 @@ true
 ```
 
 Every layer of the chapter has a form there, recurrent ones, normalizations and convolutions of any kind included, but for quantization-aware training: `onDevice` gives an `Err` for a model that holds one. For a model whose parts you call yourself, put them in a `ModuleDict` and ask for each: `(net.part("decoder") as? DeviceDecoder)` has `decode(target, memory)`, and a `DeviceRecurrent` has `run(x, lengths = [7, 4])` for sequences of several lengths. `net.save("model.safetensors")` and `net.load(...)` write and read the same file as `ml.save` and `ml.load`, so a model trained on a GPU loads on the CPU and back.
+
+When a batch does not fit, `dev.useMixedPrecision(kept = true)` before training keeps what the backward pass reads in `bf16`, half the size. Parameters, gradients and the optimizer stay `f32`, the gradients change by less than 1%, and a step takes a little longer for the copies:
+
+```kotlin dovy
+import dovy.ai.gpu.{Device}
+import dovy.ai.ml.{Linear, ReLU, Sequential}
+import dovy.ai.ml.device.{onDevice}
+import dovy.ai.tensor.{Tensor, randn}
+
+fun main(): Result<Unit> {
+    let dev = Device.best()?
+    dev.useMixedPrecision(kept = true)
+    let net = onDevice(Sequential([Linear(8, 32, seed = 1), ReLU(), Linear(32, 3, seed = 2)]), dev)?
+    let x: Tensor<f32> = randn([16, 8], seed = 3)
+    let y = net.forwardFrom(x)               // the layers keep their inputs in bf16
+    net.backwardParameters(y)
+    print(dev.keepsBf16)
+    Ok(Unit)
+}
+```
+
+```text
+true
+```
 
 `x.to(dev)` (from `gpu.tensor`) copies a tensor of your own to the device, the operations of `Tensor` work on the copy, and `toCpu()` brings a result back. Without a GPU `Device.best()` is the CPU, where the kernels give the same results far slower than `Tensor` does: train with the model itself there. The kernels run on Vulkan and through a stand-in for Metal in the tests; they have not been measured on a real GPU yet. `sh bench/ai/gpu/run.sh` times them on yours, beside PyTorch.
 

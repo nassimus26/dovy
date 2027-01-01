@@ -19,6 +19,7 @@ mod bodies;
 mod check;
 pub use check::secret::hidden_options;
 pub use check::{PythonUsed, request_python_used, take_python_used};
+mod chains;
 mod codecs;
 mod collect;
 pub mod comptime;
@@ -3076,6 +3077,11 @@ pub(crate) fn check_parses(
         tested::check(&mut cx.hir, all, layout.file_scope);
         let found = facts_report::unproved(&cx, all, layout.file_scope);
         if cx.unproved_lint == Some(true) { diags = found } else { cx.hir.warnings.extend(found) }
+    }
+    // Chains of operations on tensors, in a build (chapter 27.6).
+    if diags.is_empty() && !cx.incr.enabled {
+        chains::fuse(&mut cx);
+        diags.append(&mut cx.diags);
     }
     let incr = std::mem::take(&mut cx.incr);
     (cx.hir, diags, incr)

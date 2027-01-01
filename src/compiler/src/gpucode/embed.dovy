@@ -15,7 +15,7 @@ import os
 // A kernel's code, as the stubs of its program give it.
 value Code(ptx: String, msl: String, hsaco: String, spirv: String)
 
-fun shortName(name: String): String {
+internal fun shortName(name: String): String {
     let parts = name.split(".")
     return parts[parts.count - 1]
 }
@@ -49,7 +49,7 @@ pub fun offsetAt(text: String, line: Int, col: Int): Int {
 
 // Replace the text the stub function `stub` gives with `text`; whether it
 // gave the placeholder `ph`.
-fun patch(program: Program, stub: Int, ph: String, text: String): Bool {
+internal fun patch(program: Program, stub: Int, ph: String, text: String): Bool {
     // The block header (16 bytes, 32 digits after the `x`), then the text;
     // a byte for an empty one, whose address stays inside the constant, not
     // one past its end, which a linker may take for the start of its
@@ -216,13 +216,13 @@ fun withoutSharedStrides(spirv: List<u8>): List<u8> {
     return out
 }
 
-fun emitText(dir: String, file: String, text: String) {
+internal fun emitText(dir: String, file: String, text: String) {
     let _ = fs.writeText(fs.join(dir, file), text)
 }
 
 // Compile kernel `id` of `program`, named `name`, for every backend; with
 // `emit`, also write each form there.
-fun compileKernel(program: Program, id: Int, name: String, emit: String, mathPath: String): Result<Code, Refusal> {
+fun compileKernel(program: Program, id: Int, name: String, emit: String, mathPath: String, mlirTools: (String, String)?): Result<Code, Refusal> {
     let k = readKernel(program, id, name)?
     let loc = program.functions[id].loc
     var mathLl = ""
@@ -238,8 +238,22 @@ fun compileKernel(program: Program, id: Int, name: String, emit: String, mathPat
             }
         }
     }
-    let ir = ptxIr(k, mathLl)
-    let amd = amdIr(ir)
+    var ir = ""
+    var amd = ""
+    if throughMlir() {
+        let dialect = mathPath.replace("math/math.ll", "dialect/dovy_kernel.mlir")
+        ir = match mlirIr(k, MlirForm.Cuda, mlirTools, dialect, mathLl, emit) {
+            Ok(text) -> text
+            Err(e) -> return Err(Refusal(e, loc))
+        }
+        amd = match mlirIr(k, MlirForm.Rocm, mlirTools, dialect, mathLl, emit) {
+            Ok(text) -> text
+            Err(e) -> return Err(Refusal(e, loc))
+        }
+    } else {
+        ir = ptxIr(k, mathLl)
+        amd = amdIr(ir)
+    }
     let ptx = match ptxCompile(ir, name) {
         Ok(p) -> p
         Err(e) -> return Err(Refusal(e, loc))
@@ -306,8 +320,10 @@ fun compileKernel(program: Program, id: Int, name: String, emit: String, mathPat
 
 // Compile every kernel of `program` and put its code in the program; the
 // kernels a GPU cannot run, with why and where. `prelude` is the directory
-// of the prelude, beside which the mathematical library's IR is.
-pub fun embedKernels(program: Program, prelude: String): List<Refusal> {
+// of the prelude, beside which the mathematical library's IR is;
+// `mlirTools`, `mlir-opt` and `mlir-translate` when kernels go through
+// them.
+pub fun embedKernels(program: Program, prelude: String, mlirTools: (String, String)?): List<Refusal> {
     let emit = os.env("DOVY_EMIT_KERNELS") ?? ""
     let mathPath = fs.join(prelude, "../../dovy_codegen_gpu/math/math.ll")
     // Each stub, by its file and name.
@@ -330,7 +346,7 @@ pub fun embedKernels(program: Program, prelude: String): List<Refusal> {
             refused.add(unmade(program, i, name))
             continue
         }
-        let code = match compileKernel(program, id, name, emit, mathPath) {
+        let code = match compileKernel(program, id, name, emit, mathPath, mlirTools) {
             Ok(c) -> c
             Err(r) -> {
                 refused.add(r)

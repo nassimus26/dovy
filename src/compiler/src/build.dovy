@@ -33,8 +33,8 @@
 // Windows, MSVC's linker is found without a Visual Studio prompt
 // (driver/msvc.dovy).
 
-import codegen.{isWasm, buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
-import driver.{linkWasm, objectsLocked, prerenderPage, fusedObjects, pythonTypes, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, projectOf, allSwitches, shownOf, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, rsBridgeAgain, settleWorkspace, BuildUnit, Fetching}
+import codegen.{isWasm, buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, cpuFlag, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
+import driver.{linkWasm, objectsLocked, prerenderPage, fusedObjects, fusedTools, pythonTypes, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, projectOf, allSwitches, shownOf, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, rsBridgeAgain, settleWorkspace, BuildUnit, Fetching}
 import fs
 import check.{clusterManifest, CostPart, costLine, costsText, factsText, Session}
 import lower.{checkUnitProgram, Checked, LiveCell}
@@ -45,7 +45,7 @@ import driver.{addProbes, compatibilityReport, summariesWithPaths, render, rende
 import hir.Problem
 import syntax.{Kind, Tree}
 import mir.{countsReport, cover, hexOf, optimize, readMir, writeMir, Program, SourceFile, textOf}
-import gpucode.{embedKernels, offsetAt}
+import gpucode.{embedKernels, embedSources, offsetAt, sourcesRead, throughMlir, GpuSources}
 import os
 
 // The system this compiler runs on, which it builds for.
@@ -620,7 +620,9 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     // The libraries of `[c-dependencies]` and the shims of `import c`.
     var libs: List<String> = []
     // The kernels of `@Fused` functions (27.6).
-    for o in fusedObjects(unit)? {
+    let wide = { -> request.release and cpuFeatures(if request.cpu == "" then null else request.cpu, unit.target).contains("avx512f") }
+    let processor = if request.release and request.cpu != "" then request.cpu else null
+    for o in fusedObjects(unit, wide, cpuFlag(processor, targetTriple(unit.target)?))? {
         libs.add(o)
     }
     for l in unit.cLibs.link {
@@ -841,7 +843,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     // `@Kernel` functions (chapter 27.7), compiled for GPUs and put in the
     // program, as the compiler written in Rust does: after the passes
     // over the MIR, which it runs as it lowers.
-    let refused = embedKernels(program, request.prelude)
+    let refused = embedKernels(program, request.prelude, if throughMlir() then fusedTools() else null)
     if not refused.isEmpty {
         let color = colored()
         for r in refused {
@@ -854,6 +856,8 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         printError("error: could not compile `${unit.name}`: ${refused.count} error${if refused.count == 1 then "" else "s"}")
         return Err("")
     }
+    // The kernels of `[gpu] sources`, by the vendor's compilers.
+    embedSources(program, gpuSourcesOf(unit), request.prelude)?
     times.mark("kernels")
     if tests != null and tests.cover.count > 0 {
         // The files of the program are the unit's, in order.
@@ -1346,8 +1350,12 @@ fun unitFingerprint(cache: ObjectCache, request: BuildRequest, unit: BuildUnit, 
         parts.add(f.path)
         parts.add(f.text)
     }
+    parts.addAll(sourcesRead(gpuSourcesOf(unit)))
     return cacheKey(parts)
 }
+
+fun gpuSourcesOf(unit: BuildUnit): List<GpuSources> =
+    unit.gpu.map { (package, root, g) -> GpuSources(package, root, g.sources, g.include, g.cuda, g.rocm) }
 
 // What names the build of `unit` in a recording (chapter 33.4): what it is
 // made from, without where its files go, which `dovyc run` of a single file

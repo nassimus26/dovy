@@ -1,0 +1,10 @@
+as they are: true
+keeps bf16: true, a queued view true
+true [1, 1, 1.015625, 1.0078125, -1, -1.015625, 0, -0, inf, 0.000000000000000000000000000000000000000091835, -3.140625, inf, 0.100097656]
+a NaN stays one: true
+perceptron: within a hundredth true, rounded true
+convolutions: within a hundredth true, rounded true
+transformer: within a hundredth true, rounded true
+shared keys: within a hundredth true, rounded true
+trains the same: true
+less memory: true

@@ -104,14 +104,55 @@ pub value RaggedTensor<T: Add + Sub + Mul + Div + Ord>(
     // Each row's items summed: `[count, ...]`. An empty row sums to zero.
     pub fun rowSums(): Tensor<T> = perRow({ r -> r.sum(0) })
 
-    // Each row's mean item. An empty row fails.
+    // Each row's mean item. An empty row's is zero.
     pub fun rowMeans(): Tensor<T> = perRow({ r -> r.mean(0) })
 
-    // Each row's largest item, element by element. An empty row fails.
+    // Each row's largest item, element by element. An empty row's is zero.
     pub fun rowMax(): Tensor<T> = perRow({ r -> r.max(0) })
 
     // Each row's last item (the state a recurrent model ends with).
     pub fun lastItems(): Tensor<T> = perRow({ r -> r.slice(0, r.shape[0] - 1, r.shape[0]).reshaped(itemShape) })
+
+    // --- What a compiled kernel of a `@Fused` function uses (27.6) ---
+
+    // The same rows with their items replaced by those of `t`.
+    pub fun withItems(t: Tensor<T>): RaggedTensor<T> = RaggedTensor(t, offsets)
+
+    // Whether there are rows and each is inside `values`.
+    pub fun rowsInside(): Bool {
+        if count < 1 or offsets[0] < 0 or offsets[count] > values.shape[0] {
+            return false
+        }
+        for i in 0..<count {
+            if offsets[i + 1] < offsets[i] {
+                return false
+            }
+        }
+        return true
+    }
+
+    // Zeros of the shape of `rowSums()`: where a kernel writes the sums.
+    pub fun zeroRows(): Tensor<T> {
+        var shape = [count]
+        shape.addAll(itemShape)
+        return Tensor(repeated(values.kind.zero, product(shape)), shape, rowMajor(shape), 0, values.kind)
+    }
+
+    // `sums`, those of each row, divided by the row's number of items: an
+    // empty row's stay zero, as `rowMeans` gives them.
+    pub fun perItem(sums: Tensor<T>): Tensor<T> {
+        let x = sums.storage
+        let inner = product(itemShape)
+        var out: List<T> = []
+        out.reserve(x.count)
+        for i in 0..<count {
+            let n = values.kind.fromFloat(f64(offsets[i + 1] - offsets[i]))
+            for j in i * inner..<(i + 1) * inner {
+                out.add(if offsets[i + 1] > offsets[i] { x[j] / n } else { x[j] })
+            }
+        }
+        return sums.withValues(out)
+    }
 
     fun perRow(f: (Tensor<T>) -> Tensor<T>): Tensor<T> {
         var out: List<T> = []

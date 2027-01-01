@@ -1,41 +1,108 @@
-error: a @Fused function returns a `Tensor<f32>` or a `Tensor<f64>`, or a tuple of them
-  --> fused.dovy:10:5
+error: a @Fused function returns a `Tensor<f32>` or a `Tensor<f64>`, ragged or not, or a tuple of them
+  --> fused.dovy:12:5
    |
-10 | fun counts(x: Tensor<f32>): Int = x.count
+12 | fun counts(x: Tensor<f32>): Int = x.count
    |     ^^^^^^
-error: a parameter of a @Fused function is a `Tensor<f32>` or an `f32`
-  --> fused.dovy:13:29
+error: a parameter of a @Fused function is a `Tensor<f32>`, ragged or not, or an `f32`
+  --> fused.dovy:15:29
    |
-13 | fun indexed(x: Tensor<f32>, n: Int): Tensor<f32> = x
+15 | fun indexed(x: Tensor<f32>, n: Int): Tensor<f32> = x
    |                             ^^^^^^
-error: `.sum()` is not computed element by element in a @Fused function (exp, log, log1p, tanh, sqrt, sin, cos, abs, relu, neg are)
-  --> fused.dovy:16:47
+error: `.sum()` is a result of a @Fused function: the loop computes nothing from it
+  --> fused.dovy:18:47
    |
-16 | fun summed(x: Tensor<f32>): Tensor<f32> = x - x.sum()
+18 | fun summed(x: Tensor<f32>): Tensor<f32> = x - x.sum()
    |                                               ^^^^^^^
-error: a @Fused function computes element by element: `let`s and one result, made of parameters, number literals, `+`, `-`, `*`, `/`, a leading `-`, and the methods exp, log, log1p, tanh, sqrt, sin, cos, abs, relu and neg
-  --> fused.dovy:20:5
+error: `.mean()` is a result of a @Fused function: the loop computes nothing from it
+  --> fused.dovy:23:12
    |
-20 |     var y = x
+23 |     return m * 2.0
+   |            ^
+error: `.sum()` of a @Fused function takes an axis written as a number, and `keep`
+  --> fused.dovy:27:49
+   |
+27 | fun rows(x: Tensor<f32>, n: f32): Tensor<f32> = x.sum(n)
+   |                                                 ^^^^^^^^
+error: expected `Int?`, found `f32`
+  --> fused.dovy:27:55
+   |
+27 | fun rows(x: Tensor<f32>, n: f32): Tensor<f32> = x.sum(n)
+   |                                                       ^
+error: the sums of a @Fused function are all of every element, or all along one axis
+  --> fused.dovy:30:67
+   |
+30 | fun axes(x: Tensor<f32>): (Tensor<f32>, Tensor<f32>) = (x.sum(0), x.mean(1))
+   |                                                                   ^^^^^^^^^
+error: `.rowSums()` in a @Fused function is of ragged tensors
+  --> fused.dovy:33:42
+   |
+33 | fun dense(x: Tensor<f32>): Tensor<f32> = x.rowSums()
+   |                                          ^^^^^^^^^^^
+error: `Tensor` has no member `rowSums`
+  --> fused.dovy:33:44
+   |
+33 | fun dense(x: Tensor<f32>): Tensor<f32> = x.rowSums()
+   |                                            ^^^^^^^
+error: `.mean()` in a @Fused function is of dense tensors: `rowSums` and `rowMeans` add up the rows of ragged ones
+  --> fused.dovy:36:49
+   |
+36 | fun uneven(x: RaggedTensor<f32>): Tensor<f32> = x.mean()
+   |                                                 ^^^^^^^^
+error: `RaggedTensor` has no member `mean`
+  --> fused.dovy:36:51
+   |
+36 | fun uneven(x: RaggedTensor<f32>): Tensor<f32> = x.mean()
+   |                                                   ^^^^
+error: the tensors of a @Fused function are all `Tensor`s, or all `RaggedTensor`s
+  --> fused.dovy:39:34
+   |
+39 | fun unlike(x: RaggedTensor<f32>, y: Tensor<f32>): RaggedTensor<f32> = x
+   |                                  ^^^^^^^^^^^^^^
+error: this @Fused function computes a `RaggedTensor<f32>` where its type says otherwise
+  --> fused.dovy:42:5
+   |
+42 | fun flat(x: RaggedTensor<f32>): Tensor<f32> = x * 2.0
+   |     ^^^^
+error: expected `Tensor<f32>`, found `RaggedTensor<f32>`
+  --> fused.dovy:42:47
+   |
+42 | fun flat(x: RaggedTensor<f32>): Tensor<f32> = x * 2.0
+   |                                               ^^^^^^^
+error: `.sum()` in a @Fused function is of a tensor
+  --> fused.dovy:45:70
+   |
+45 | fun scalar(x: Tensor<f64>, k: f64): (Tensor<f64>, Tensor<f64>) = (x, k.sum())
+   |                                                                      ^^^^^^^
+error: no extension `sum` applies to an `f64`
+  --> fused.dovy:45:72
+   |
+45 | fun scalar(x: Tensor<f64>, k: f64): (Tensor<f64>, Tensor<f64>) = (x, k.sum())
+   |                                                                        ^^^
+   |
+help: the extensions of that name: `List<Int>.sum`, `List<f64>.sum`
+error: a @Fused function computes element by element: `let`s and one result, made of parameters, number literals, `+`, `-`, `*`, `/`, a leading `-`, and the methods exp, log, log1p, tanh, sqrt, sin, cos, abs, relu and neg; a result may end in `sum()` or `mean()`, of all the elements or along an axis, and of a ragged tensor in `rowSums()` or `rowMeans()`
+  --> fused.dovy:49:5
+   |
+49 |     var y = x
    |     ^^^^^^^^^
 error: this @Fused function returns a tuple of 2 tensors, written `(a, b)`
-  --> fused.dovy:25:56
+  --> fused.dovy:54:56
    |
-25 | fun pair(x: Tensor<f64>): (Tensor<f64>, Tensor<f64>) = x * 2.0
+54 | fun pair(x: Tensor<f64>): (Tensor<f64>, Tensor<f64>) = x * 2.0
    |                                                        ^^^^^^^
 error: expected `(Tensor<f64>, Tensor<f64>)`, found `Tensor<f64>`
-  --> fused.dovy:25:56
+  --> fused.dovy:54:56
    |
-25 | fun pair(x: Tensor<f64>): (Tensor<f64>, Tensor<f64>) = x * 2.0
+54 | fun pair(x: Tensor<f64>): (Tensor<f64>, Tensor<f64>) = x * 2.0
    |                                                        ^^^^^^^
 error: a @Fused function returns a tensor computed from its tensors
-  --> fused.dovy:28:5
+  --> fused.dovy:57:5
    |
-28 | fun mixed(x: Tensor<f64>, k: f64): (Tensor<f64>, Tensor<f64>) = (x, k * 2.0)
+57 | fun mixed(x: Tensor<f64>, k: f64): (Tensor<f64>, Tensor<f64>) = (x, k * 2.0)
    |     ^^^^^
 error: expected `Tensor<f64>`, found `f64`
-  --> fused.dovy:28:69
+  --> fused.dovy:57:69
    |
-28 | fun mixed(x: Tensor<f64>, k: f64): (Tensor<f64>, Tensor<f64>) = (x, k * 2.0)
+57 | fun mixed(x: Tensor<f64>, k: f64): (Tensor<f64>, Tensor<f64>) = (x, k * 2.0)
    |                                                                     ^^^^^^^
-error: could not compile `fused`: 8 errors
+error: could not compile `fused`: 21 errors

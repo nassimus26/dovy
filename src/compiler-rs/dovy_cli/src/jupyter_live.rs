@@ -472,7 +472,7 @@ pub fn build(state: &Path) -> Result<ExitCode, Failure> {
         // The library's own functions, never the host's of the same name.
         cmd.args(["-Wl,-Bsymbolic", "-lm"]);
     }
-    link(cmd.args(crate::link_libs(&unit)?))?;
+    link(cmd.args(crate::link_libs(&unit, None)?))?;
 
     for b in &bound {
         session.values.retain(|v| v.name != b.name);

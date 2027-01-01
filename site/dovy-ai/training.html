@@ -248,6 +248,10 @@ true
 <p>Today that is the convolutions on the matrix hardware of an Apple M5's cores, forward and backward, about twice as fast there, within 1% of <code>f32</code>, and the large matrix products on that hardware, which read <code>bf16</code> copies of their inputs and take 0.35 to 0.5 of the time; small ones stay in <code>f32</code>, where the copies would cost more than they save.</p>
 <p><code>bf16</code> has the range of <code>f32</code>, so no <code>LossScaler</code> is needed. <code>gpu.tensor.mixedRefusal(dev)</code> says why it does not run where it does not.</p>
 </details>
+<p><code>dev.useMixedPrecision(kept = true)</code> saves memory too, on every backend: the layers of a model made by <code>onDevice</code> keep what their backward pass reads in <code>bf16</code>, two numbers to a word, and turn it back to <code>f32</code> when they read it.</p>
+<details class="deep"><summary>Read more</summary>
+<p>Parameters, gradients and the optimizer's state stay in <code>f32</code>, and the gradients change by less than 1%. A transformer of six blocks of width 64 takes 27% less memory for a step, all counted; the larger the batch, the closer the part kept comes to half.</p>
+<p>Each tensor kept costs a copy on the way forward and one on the way back. A layer of your own does the same through the <code>keeper</code> of its <code>DeviceBuilder</code>: <code>keeper.keep(x)</code> in <code>forward</code>, <code>.get()</code> in <code>backward</code>.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device}
 import gpu.tensor.{mixedRefusal}
 
@@ -258,6 +262,7 @@ fun main(): Result&lt;Unit&gt; {
     print(mixedRefusal(dev))                     // why not, "" where it runs
     Ok(Unit)
 }</code></pre></div>
+</details>
 <h2 id="on-several-gpus">On several GPUs</h2>
 <p><code>Device.all()</code> lists the machine's GPUs, and <code>replicasOn</code> puts a replica of the model on each device it is given, with an optimizer of its own. A step gives each replica its rows of the batch, averages the gradients across the devices and moves them all alike, so they hold the same parameters bit for bit and the training is the one a single device makes on the whole batch.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device}

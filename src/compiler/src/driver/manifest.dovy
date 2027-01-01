@@ -119,6 +119,8 @@ internal class Manifest(pub name: String) {
     // `dovy`.
     pub var tasks: List<(String, List<String>)> = []
     pub var embedSbom: Bool = false
+    // `[gpu]` (chapter 27.7): kernels in a vendor's own language.
+    pub var gpu: GpuConfig = GpuConfig([], [], "", [])
     pub var hasCDependencies: Bool = false
     pub var cDependencies: List<CDep> = []
     // `[python-dependencies]`, and `[python]`: the pinned interpreter's
@@ -134,6 +136,12 @@ internal class Manifest(pub name: String) {
     // `installer = "pip"`: the interpreter's own pip instead of uv.
     pub var pyPip: Bool = false
 }
+
+// `[gpu]` (chapter 27.7): the files of CUDA C++ (`.cu`), HIP (`.hip`) and
+// Metal's language (`.metal`) built with the package, the folders their
+// `#include`s are looked for in, and what they are compiled for: the oldest
+// CUDA architecture, and each of AMD's.
+pub value GpuConfig(pub sources: List<String>, pub include: List<String>, pub cuda: String, pub rocm: List<String>)
 
 // 60 seconds, and 10 to stop in.
 pub const TEST_TIMEOUT: Int = 60_000_000_000
@@ -690,6 +698,80 @@ fun checkPools(name: String, t: List<JsonMember>): Result<Unit, String> {
 }
 
 // Only `keys` may be in table `t`, which is named `name` in messages.
+// The architectures of `[gpu]` when it names none, those of `@Kernel`.
+const GPU_CUDA: String = "sm_70"
+const GPU_ROCM: List<String> = ["gfx906", "gfx908", "gfx90a", "gfx942", "gfx1030", "gfx1100"]
+
+fun gpuOf(table: List<JsonMember>): Result<GpuConfig, String> {
+    let v = memberOf(table, "gpu") ?? return Ok(GpuConfig([], [], "", []))
+    let t = tableOf(v) ?? return Err("[gpu] must be a table")
+    onlyKeys(t, ["sources", "include", "cuda", "rocm"], "[gpu]", "`sources`, `include`, `cuda` and `rocm`")?
+    let sources = gpuList(t, "sources", "the files of the kernels, like [\"kernels/attention.cu\"]")?
+    var seen: List<String> = []
+    for s in sources {
+        gpuInside("sources", s)?
+        let parts = s.split("/")
+        let file = parts[parts.count - 1]
+        let words = file.split(".")
+        if words.count < 2 or file.startsWith(".") or not ["cu", "hip", "metal"].contains(words[words.count - 1]) {
+            return Err("[gpu] sources: `$s` is not a .cu, .hip or .metal file")
+        }
+        if seen.contains(file) {
+            return Err("[gpu] sources has two files `$file`, and a program asks for one by its name")
+        }
+        seen.add(file)
+    }
+    let include = gpuList(t, "include", "the folders `#include` looks in, like [\"kernels/include\"]")?
+    for i in include {
+        gpuInside("include", i)?
+    }
+    let given = memberOf(t, "cuda")
+    let cuda = if given == null then GPU_CUDA else stringOf(given) ?? return Err("[gpu] cuda is the oldest architecture to run on, like \"sm_90a\"")
+    gpuArch("cuda", cuda, "sm_")?
+    var rocm = gpuList(t, "rocm", "the architectures to build for, like [\"gfx90a\"]")?
+    if rocm.isEmpty {
+        rocm = GPU_ROCM
+    }
+    for a in rocm {
+        gpuArch("rocm", a, "gfx")?
+    }
+    return Ok(GpuConfig(sources, include, cuda, rocm))
+}
+
+fun gpuList(t: List<JsonMember>, key: String, what: String): Result<List<String>, String> {
+    let v = memberOf(t, key) ?? return Ok([])
+    let wrong = "[gpu] $key lists $what"
+    let items = match v {
+        JsonValue.Array(items) -> items
+        else                   -> return Err(wrong)
+    }
+    var out: List<String> = []
+    for i in items {
+        out.add(stringOf(i) ?? return Err(wrong))
+    }
+    return Ok(out)
+}
+
+fun gpuInside(key: String, path: String): Result<Unit, String> {
+    let parts = path.replace("\\", "/").split("/")
+    if path == "" or parts[0] == "" or path.contains(":") or parts.contains("..") {
+        return Err("[gpu] $key: `$path` is not a path inside the package")
+    }
+    return Ok(Unit)
+}
+
+fun gpuArch(key: String, arch: String, head: String): Result<Unit, String> {
+    var good = arch.startsWith(head) and arch.byteCount > head.byteCount
+    for i in 0..<arch.byteCount {
+        let b = Int(arch.__byte(i))
+        let plain = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+        if i >= head.byteCount and not plain {
+            good = false
+        }
+    }
+    return if good then Ok(Unit) else Err("[gpu] $key: `$arch` is not an architecture, like \"${head}90a\"")
+}
+
 fun onlyKeys(t: List<JsonMember>, keys: List<String>, name: String, takes: String): Result<Unit, String> {
     for m in sortedMembers(t) {
         if not keys.contains(m.key) {
@@ -1213,6 +1295,7 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
             m.embedSbom = boolOf(e) ?? return Err("[build] embed-sbom = ${shown(e)}: write true or false")
         }
     }
+    m.gpu = gpuOf(table)?
     let runsOn = memberOf(package, "runtime")
     if runsOn != null {
         let wrong = "[package] runtime lists what the package can run on, like [\"embedded\", \"hosted\"]"

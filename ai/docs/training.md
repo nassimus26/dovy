@@ -153,6 +153,8 @@ true
 
 On a GPU the switch is the device's: `dev.useMixedPrecision()` makes what supports it read its inputs as `bf16` and sum in `f32`, with tensors, weights, gradients and the optimizer's state left in `f32`. Today that is the convolutions on the matrix hardware of an Apple M5's cores, forward and backward, about twice as fast there, within 1% of `f32`, and the large matrix products on that hardware, which read `bf16` copies of their inputs and take 0.35 to 0.5 of the time; small ones stay in `f32`, where the copies would cost more than they save. `bf16` has the range of `f32`, so no `LossScaler` is needed. `gpu.tensor.mixedRefusal(dev)` says why it does not run where it does not.
 
+`dev.useMixedPrecision(kept = true)` saves memory too, on every backend: the layers of a model made by `onDevice` keep what their backward pass reads in `bf16`, two numbers to a word, and turn it back to `f32` when they read it. Parameters, gradients and the optimizer's state stay in `f32`, and the gradients change by less than 1%. A transformer of six blocks of width 64 takes 27% less memory for a step, all counted; the larger the batch, the closer the part kept comes to half. Each tensor kept costs a copy on the way forward and one on the way back. A layer of your own does the same through the `keeper` of its `DeviceBuilder`: `keeper.keep(x)` in `forward`, `.get()` in `backward`.
+
 ```kotlin dovy
 import gpu.{Device}
 import gpu.tensor.{mixedRefusal}

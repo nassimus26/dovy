@@ -242,6 +242,9 @@ tracing = ["metrics/tracing"]
 lto = true
 debug = false
 
+[gpu]                                                          # kernels written for one vendor; 27.7
+sources = ["kernels/axpy.cu", "kernels/axpy.metal"]
+
 [lints]
 unproved-condition = "warn"                                    # or "allow", "deny"; 32.8
 

@@ -20,6 +20,7 @@ One command does everything: it builds, runs, tests, formats and documents progr
 | `dovy toolchain list` | Lists the releases of Dovy (GitHub and the dovy.cc mirror) and the downloaded ones, and which fit `[package] dovy`; `--all` adds pre-releases and nightly builds |
 | `dovy toolchain install [VERSION]` | Downloads a release into `~/.dovy/toolchains/VERSION`, checked against its SHA-256: a version, `latest` or a requirement such as `0.3`; none means the newest that fits `dovy.toml` |
 | `dovy toolchain use [VERSION]` | Makes a version the `dovy` in `~/.dovy/bin`, downloading it if needed; `remove` and `which` delete one or print its path ([Toolchains](24-tools-and-plugins.md#toolchains-download-a-version-of-dovy)) |
+| `dovy toolchain mlir` | Downloads MLIR's tools for this version of `dovy`, on Linux, with which builds compile `@Fused` functions ([Fused functions](13-ai-and-numbers.md)) |
 
 Useful build options:
 
@@ -278,6 +279,7 @@ dev = "run --watch"
 | `[dependencies]` | Dovy packages: short form `repo@version`, or a table with `git` and one of `version`, `tag`, `branch`, `rev`; or `path` |
 | `[dev-dependencies]` | Packages that only tests use |
 | `[features]` | Optional parts of the package and what each enables |
+| `[gpu]` | Kernels in CUDA C++, HIP or Metal's language built with the program: `sources`, and `include`, `cuda` and `rocm` for what to compile them for; `dev.built("package.file")` loads them |
 | `[patch]` | Replaces a package everywhere in the graph, for example with a local checkout |
 | `[profile.release]` | Release build settings |
 | `[profile] flight-recorder` | `false` turns the flight recorder off in this program; `{ rate = 50, size = "8 MB" }` sets how many times a second it looks at the stacks (1 to 100, usually 20) and how much it keeps (1 MB to 64 MB, usually 2 MB). A program that never waits and starts no task has no recorder |

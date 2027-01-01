@@ -6,7 +6,7 @@
 // (whether a callee is closed, which function a trait member is for a
 // type).
 
-import check.{Checker, Body, Expr, afterBodies, expandLate, remoteDispatch, finishWarnings, lintOpen, unprovedConditions}
+import check.{Checker, Body, Expr, afterBodies, expandLate, fuseChains, remoteDispatch, finishWarnings, lintOpen, unprovedConditions}
 import check.{E_LOCAL, E_CALL, E_CALL_VALUE, E_CCALLBACK, E_BLOCK, E_RETURN, E_LAMBDA, E_WHILE, E_FOR_EACH, E_FOR_RANGE, E_LIT, E_NEW, E_CALL_C, E_INTERP, E_BUILTIN, BI_PRINT}
 import check.{S_LET, S_USE, S_ASSIGN, S_COMPOUND, L_INT, L_STR, B_ADD, hiddenOptions}
 import check.children
@@ -1310,6 +1310,11 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         }
     } else if cx.program.problems.count == 0 and ck.errors.count == 0 {
         computed = afterBodies(ck, 0, false).count == 0
+    }
+    // Chains of operations on tensors (chapter 27.6), but in the cells of
+    // a notebook, whose functions later cells find by their numbers.
+    if computed and session == null {
+        fuseChains(ck)
     }
     lap("comptime", t)
     t = __monotonicNanos()

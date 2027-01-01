@@ -16,11 +16,17 @@ import syntax.{Tree, Kind, parse, parseSnippet}
 
 const FUSED_UNARY: List<String> = ["exp", "log", "log1p", "tanh", "sqrt", "sin", "cos", "abs", "relu", "neg"]
 
-const ELEMENTWISE: String = "a @Fused function computes element by element: `let`s and one result, made of parameters, number literals, `+`, `-`, `*`, `/`, a leading `-`, and the methods exp, log, log1p, tanh, sqrt, sin, cos, abs, relu and neg"
+const ELEMENTWISE: String = "a @Fused function computes element by element: `let`s and one result, made of parameters, number literals, `+`, `-`, `*`, `/`, a leading `-`, and the methods exp, log, log1p, tanh, sqrt, sin, cos, abs, relu and neg; a result may end in `sum()` or `mean()`, of all the elements or along an axis, and of a ragged tensor in `rowSums()` or `rowMeans()`"
+
+// What ends a result: the elements added up, all of them or along an
+// axis, or those of each row of a ragged tensor.
+const FUSED_REDUCTIONS: List<String> = ["sum", "mean", "rowSums", "rowMeans"]
 
 // A node of the graph: `kind` is "input" (the element of tensor `a`),
 // "scalar" (scalar parameter `a`), "constant" (constant `a`), "binary"
-// (`op` of nodes `a` and `b`) or "unary" (`op` of node `a`).
+// (`op` of nodes `a` and `b`), "unary" (`op` of node `a`) or "reduce"
+// (a reduction of node `a`'s elements, which keeps its axis when `b` is
+// 1: always a result, or a name of one).
 internal value FNode(kind: String, op: String, a: Int, b: Int, tensor: Bool)
 
 internal class FGraph {
@@ -35,6 +41,12 @@ internal class FGraph {
     internal var nodes: List<FNode> = []
     // One node for each tensor the function returns.
     internal var results: List<Int> = []
+    // Whether its tensors are ragged.
+    internal var ragged: Bool = false
+    // What its sums are of: "all" the elements, an "axis" of dense
+    // tensors, each of the "rows" of ragged ones; "" before any.
+    internal var along: String = ""
+    internal var axis: Int = 0
     internal var names: Map<String, Int> = [:]
     // The first problem, with where it is.
     internal var error: String = ""
@@ -81,6 +93,15 @@ internal class FGraph {
         return true
     }
 
+    // A node something is computed from: any but a `sum` or a `mean`.
+    internal fun operand(tree: Tree, e: Int): Int {
+        let a = expr(tree, e)
+        if a >= 0 and nodes[a].kind == "reduce" {
+            return fail(tree, e, "`.${nodes[a].op}()` is a result of a @Fused function: the loop computes nothing from it")
+        }
+        return a
+    }
+
     internal fun expr(tree: Tree, e: Int): Int {
         let k = tree.kinds[e]
         if k == Kind.LITERAL {
@@ -103,7 +124,7 @@ internal class FGraph {
             if inner < 0 or fusedFirstToken(tree, e) != Kind.MINUS {
                 return fail(tree, e, ELEMENTWISE)
             }
-            let a = expr(tree, inner)
+            let a = operand(tree, inner)
             if a < 0 {
                 return -1
             }
@@ -116,11 +137,11 @@ internal class FGraph {
             if op == "" or kids.count != 2 {
                 return fail(tree, e, ELEMENTWISE)
             }
-            let a = expr(tree, kids[0])
+            let a = operand(tree, kids[0])
             if a < 0 {
                 return -1
             }
-            let b = expr(tree, kids[1])
+            let b = operand(tree, kids[1])
             if b < 0 {
                 return -1
             }
@@ -168,13 +189,42 @@ internal class FGraph {
                 if recv < 0 {
                     return fail(tree, e, ELEMENTWISE)
                 }
+                if FUSED_REDUCTIONS.contains(name) {
+                    let rows = name.startsWith("row")
+                    if rows != ragged {
+                        let of = if rows then "ragged tensors" else "dense tensors: `rowSums` and `rowMeans` add up the rows of ragged ones"
+                        return fail(tree, e, "`.$name()` in a @Fused function is of $of")
+                    }
+                    var (what, along, keep) = ("rows", 0, false)
+                    if not rows {
+                        (what, along, keep) = fusedAxis(args.map { a -> fusedSqueezed(tree.textOf(a)) })
+                    } else if not args.isEmpty {
+                        what = ""
+                    }
+                    if what == "" {
+                        return fail(tree, e, "`.$name()` of a @Fused function ${if rows then "takes no argument" else "takes an axis written as a number, and `keep`"}")
+                    }
+                    if self.along != "" and (self.along != what or axis != along) {
+                        return fail(tree, e, "the sums of a @Fused function are all of every element, or all along one axis")
+                    }
+                    self.along = what
+                    axis = along
+                    let of = operand(tree, recv)
+                    if of < 0 {
+                        return -1
+                    }
+                    if not nodes[of].tensor {
+                        return fail(tree, e, "`.$name()` in a @Fused function is of a tensor")
+                    }
+                    return push(FNode("reduce", name, of, if keep then 1 else 0, true))
+                }
                 if not FUSED_UNARY.contains(name) {
                     return fail(tree, e, "`.$name()` is not computed element by element in a @Fused function (${FUSED_UNARY.join(", ")} are)")
                 }
                 if args.count > 0 {
                     return fail(tree, e, "`.$name()` takes no argument in a @Fused function")
                 }
-                let a = expr(tree, recv)
+                let a = operand(tree, recv)
                 if a < 0 {
                     return -1
                 }
@@ -201,6 +251,22 @@ internal class FGraph {
     fun each(name: String): List<String> =
         List.generate(results.count) { i -> if results.count == 1 then name else "$name$i" }
 
+    // The reduction each result ends in, `""` for none.
+    fun ends(): List<String> = results.map { r -> if nodes[r].kind == "reduce" then nodes[r].op else "" }
+
+    // The node whose value each result takes at an element: of a `sum`,
+    // what it adds.
+    fun elements(): List<Int> = results.map { r -> if nodes[r].kind == "reduce" then nodes[r].a else r }
+
+    // What the function calls on `tensor` for result `i`, a reduction.
+    fun reduction(i: Int): String {
+        let n = nodes[results[i]]
+        return if along == "axis" then "${n.op}($axis${if n.b == 1 then ", true" else ""})" else "${n.op}()"
+    }
+
+    // Whether its sums are of rows: along an axis, or of ragged tensors.
+    fun byRows(): Bool = along == "axis" or along == "rows"
+
     // The nodes whose kernel form says when an argument is beyond its reach.
     fun reaching(): List<Int> =
         List.generate(nodes.count) { i -> i }.filter { i -> elem == "f32" and nodes[i].kind == "unary" and (nodes[i].op == "sin" or nodes[i].op == "cos") }
@@ -211,20 +277,41 @@ internal class FGraph {
         var o = StringBuilder()
         o.append("{\n")
         for i in 0..<tensors.count {
-            o.append("    let __t$i = ${tensors[i]}.contiguous()\n")
+            o.append("    let __t$i = ${tensors[i]}${if ragged then ".values" else ""}.contiguous()\n")
         }
         for i in 1..<tensors.count {
-            o.append("    if __t$i.shape != __t0.shape {\n")
-            o.append("        fail(\"`$name` is @Fused: its tensors have one shape\")\n")
+            let rows = if ragged then "${tensors[i]}.offsets != ${tensors[0]}.offsets or " else ""
+            o.append("    if ${rows}__t$i.shape != __t0.shape {\n")
+            o.append("        fail(\"`$name` is @Fused: its tensors have ${if ragged then "the same rows" else "one shape"}\")\n")
             o.append("    }\n")
         }
         o.append("    let __n = __t0.count\n")
         for k in 0..<constants.count {
             o.append("    let __k$k: $elem = ${constants[k]}\n")
         }
-        o.append("    if __n > 0 and unsafe { ${name}__fusedReady() } == 1 {\n")
-        for out in each("__out") {
-            o.append("        let $out = __t0.zerosLike()\n")
+        let first = tensors[0]
+        let inside = if along == "rows" then "$first.rowsInside() and " else ""
+        o.append("    if __n > 0 and ${inside}unsafe { ${name}__fusedReady() } == 1 {\n")
+        for (i, out) in each("__out").indexed() {
+            let zeros = match {
+                ends()[i] == "" -> "__t0.zerosLike()"
+                along == "axis" -> "__t0.zerosAlong($axis, ${nodes[results[i]].b == 1})"
+                along == "rows" -> "$first.zeroRows()"
+                else -> "__t0.zeroAlone()"
+            }
+            o.append("        let $out = $zeros\n")
+        }
+        if along == "axis" {
+            o.append("        let (__rows, __len, __inner) = __t0.axisRuns($axis)\n")
+        } else if along == "rows" {
+            var sum = ""
+            for (out, end) in each("__out").zip(ends()) {
+                if sum == "" and end != "" {
+                    sum = out
+                }
+            }
+            o.append("        let __offsets = $first.offsets\n")
+            o.append("        let (__rows, __inner) = ($first.count, $sum.count / $first.count)\n")
         }
         let far = not reaching().isEmpty
         if far {
@@ -240,9 +327,17 @@ internal class FGraph {
         for k in 0..<constants.count {
             args.add("__k$k")
         }
-        for (p, out) in each("__po").zip(each("__out")) {
+        for i in 0..<results.count {
+            let (p, out) = (each("__po")[i], each("__out")[i])
             o.append("            let $p = __bufferHold($out.storage)\n")
-            args.add("$p, $p, $out.storageStart, __n, 1")
+            let n = if ends()[i] == "" then "__n" else if byRows() then "$out.count" else "1"
+            args.add("$p, $p, $out.storageStart, $n, 1")
+        }
+        if along == "axis" {
+            args.add("__rows, __len, __inner")
+        } else if along == "rows" {
+            o.append("            let __pr = __bufferHold(__offsets)\n")
+            args.add("__rows, __inner, __pr, __pr, 0, __rows + 1, 1")
         }
         let kept = if far then "__far = " else ""
         o.append("            $kept${name}__fusedKernel(${args.join(", ")})\n")
@@ -252,8 +347,19 @@ internal class FGraph {
         for p in each("__po") {
             o.append("            __bufferRelease($p)\n")
         }
+        if along == "rows" {
+            o.append("            __bufferRelease(__pr)\n")
+        }
         o.append("        }\n")
-        let outs = fusedTuple(each("__out"))
+        // The mean divides as `tensor`'s does.
+        let outs = fusedTuple(each("__out").zip(ends()).map { p ->
+            match {
+                p.1 == "mean" -> "${p.0} / $elem(f64(${if byRows() then "__len" else "__n"}))"
+                p.1 == "rowMeans" -> "$first.perItem(${p.0})"
+                p.1 == "" and ragged -> "$first.withItems(${p.0})"
+                else -> p.0
+            }
+        })
         o.append(if far then "        if __far == 0 {\n            return $outs\n        }\n" else "        return $outs\n")
         o.append("    }\n")
         for i in 0..<tensors.count {
@@ -290,11 +396,16 @@ internal class FGraph {
             }
             o.append("        let __v$i: $elem = $text\n")
         }
-        for (v, r) in each("__values").zip(results) {
+        for (v, r) in each("__values").zip(elements()) {
             o.append("        $v.add(${value(r)})\n")
         }
         o.append("    }\n")
-        o.append("    return ${fusedTuple(each("__values").map { v -> "__t0.withValues($v)" })}\n")
+        var given: List<String> = []
+        for (i, v) in each("__values").indexed() {
+            let t = if ragged then "$first.withItems(__t0.withValues($v))" else "__t0.withValues($v)"
+            given.add(if ends()[i] != "" then "$t.${reduction(i)}" else t)
+        }
+        o.append("    return ${fusedTuple(given)}\n")
         o.append("}")
         return o.build()
     }
@@ -312,6 +423,11 @@ internal class FGraph {
             params.add("k$i: $elem")
         }
         params.addAll(each("r").map { r -> fusedBuffer(r) })
+        if along == "axis" {
+            params.add("rows: Int, len: Int, inner: Int")
+        } else if along == "rows" {
+            params.add("rows: Int, inner: Int, ${fusedBuffer("f")}")
+        }
         return "\n@Foreign(\"${symbol}_ready\")\nunsafe fun ${name}__fusedReady(): Int\n\n@Foreign(\"${symbol}_kernel\")\nunsafe fun ${name}__fusedKernel(${params.join(", ")}): ${if reaching().isEmpty then "Unit" else "Int"}\n"
     }
 
@@ -328,6 +444,8 @@ internal class FGraph {
     // The `dovy.tensor` graph, in MLIR's generic form.
     internal fun tensorDialect(): String {
         let ty = "tensor<?x$elem>"
+        let typeOf = { i: Int -> if nodes[i].kind == "reduce" and not byRows() then "tensor<$elem>" else if nodes[i].tensor then ty else elem }
+        let types = results.map { r -> typeOf(r) }
         var params: List<String> = []
         for t in 0..<tensors.count {
             params.add("%t$t: $ty")
@@ -340,7 +458,7 @@ internal class FGraph {
         }
         var o = StringBuilder()
         o.append("// `$name` read as a graph of whole-tensor operations.\n")
-        o.append("func.func @$symbol(${params.join(", ")}) -> ${fusedTuple(results.map { _ -> ty })} {\n")
+        o.append("func.func @$symbol(${params.join(", ")}) -> ${fusedTuple(types)} {\n")
         for i in 0..<nodes.count {
             let n = nodes[i]
             var opname = ""
@@ -348,31 +466,33 @@ internal class FGraph {
             if n.kind == "binary" {
                 opname = if n.op == "+" then "add" else if n.op == "-" then "sub" else if n.op == "*" then "mul" else "div"
                 args = [n.a, n.b]
-            } else if n.kind == "unary" {
+            } else if n.kind == "unary" or n.kind == "reduce" {
                 opname = n.op
                 args = [n.a]
             } else {
                 continue
             }
-            let rty = if n.tensor then ty else elem
             var names: List<String> = []
             var tys: List<String> = []
             for a in args {
                 names.add(mlirName(a, "t"))
-                tys.add(if nodes[a].tensor then ty else elem)
+                tys.add(typeOf(a))
             }
-            o.append("  %v$i = \"dovy.tensor.$opname\"(${names.join(", ")}) : (${tys.join(", ")}) -> $rty\n")
+            let attrs = if n.kind == "reduce" and along == "axis" then " {axis = $axis : i64, keep = ${n.b == 1}}" else ""
+            o.append("  %v$i = \"dovy.tensor.$opname\"(${names.join(", ")})$attrs : (${tys.join(", ")}) -> ${typeOf(i)}\n")
         }
-        o.append("  return ${results.map { r -> mlirName(r, "t") }.join(", ")} : ${results.map { _ -> ty }.join(", ")}\n}\n")
+        o.append("  return ${results.map { r -> mlirName(r, "t") }.join(", ")} : ${types.join(", ")}\n}\n")
         return o.build()
     }
 
-    // The graph lowered to one `linalg.generic` over the elements.
-    internal fun linalg(): String {
+    // The graph lowered to one `linalg.generic` over the elements; when a
+    // result is a `sum` or a `mean`, to one over groups of `lanes`
+    // elements and one over those left. `wide` says the program is for a
+    // processor with AVX-512.
+    internal fun linalg(wide: Bool): String {
         let mem = "memref<?x$elem, strided<[1], offset: ?>>"
-        let n = tensors.count
         var params: List<String> = []
-        for t in 0..<n {
+        for t in 0..<tensors.count {
             params.add("%t$t: $mem")
         }
         for s in 0..<scalars.count {
@@ -381,30 +501,22 @@ internal class FGraph {
         for k in 0..<constants.count {
             params.add("%k$k: $elem")
         }
-        var outs = each("%r")
-        var outTypes = results.map { _ -> mem }
-        params.addAll(outs.map { r -> "$r: $mem" })
-        var maps: List<String> = []
-        var ins: List<String> = []
-        var mems: List<String> = []
-        var block: List<String> = []
-        for t in 0..<n {
-            maps.add("#map")
-            ins.add("%t$t")
-            mems.add(mem)
-            block.add("%e$t: $elem")
+        params.addAll(each("%r").map { r -> "$r: $mem" })
+        if along == "axis" {
+            params.add("%rows: index, %len: index, %inner: index")
+        } else if along == "rows" {
+            params.add("%rows: index, %inner: index, %f: memref<?xindex, strided<[1], offset: ?>>")
         }
-        for out in each("%out") {
-            maps.add("#map")
-            block.add("$out: $elem")
-        }
+        let far = not reaching().isEmpty
+        let sums = ends().any({ end -> end != "" })
         var o = StringBuilder()
         o.append("#map = affine_map<(d0) -> (d0)>\n")
-        let reached = reaching()
-        let far = not reached.isEmpty
-        if far {
+        if far or sums {
             o.append("#one = affine_map<(d0) -> ()>\n")
-            maps.add("#one")
+        }
+        if sums {
+            o.append("#group = affine_map<(d0, d1) -> (d0, d1)>\n#lane = affine_map<(d0, d1) -> (d1)>\n")
+            o.append("#all = affine_map<(d0, d1) -> ()>\n")
         }
         let gives = if far then " -> i64" else ""
         o.append("func.func @${symbol}_kernel(${params.join(", ")})$gives {\n")
@@ -412,15 +524,191 @@ internal class FGraph {
             // Whether an argument was beyond the reach of `sin` and `cos`.
             o.append("  %none = arith.constant 0 : i32\n  %far = memref.alloca() : memref<i32>\n")
             o.append("  memref.store %none, %far[] : memref<i32>\n")
+        }
+        var called: List<String> = []
+        let lanes = if elem == "f32" and wide then 16 else 8
+        if sums and byRows() {
+            o.append(rowLoops(mem, lanes, &called))
+        } else if sums {
+            o.append(sumLoops(mem, lanes, &called))
+        } else {
+            o.append(pass("", mem, "", false, &called))
+        }
+        if far {
+            o.append("  %told = memref.load %far[] : memref<i32>\n  %said = arith.extui %told : i32 to i64\n")
+            o.append("  return %said : i64\n}\n")
+        } else {
+            o.append("  return\n}\n")
+        }
+        for c in called {
+            o.append("func.func private @$c($elem) -> $elem\n")
+        }
+        o.append("func.func @${symbol}_ready() -> i64 {\n  %one = arith.constant 1 : i64\n  return %one : i64\n}\n")
+        return o.build()
+    }
+
+    // The views a pass reads and writes element by element, and the
+    // results it adds up, by name.
+    fun views(): (List<String>, List<String>) {
+        var views = List.generate(tensors.count) { t -> "t$t" }
+        var sums: List<String> = []
+        for (r, end) in each("r").zip(ends()) {
+            if end == "" {
+                views.add(r)
+            } else {
+                sums.add(r)
+            }
+        }
+        return (views, sums)
+    }
+
+    // What every loop with sums starts with: the numbers it uses, the
+    // buffers of its views, and a place for `group` sums of each result.
+    fun sumsStart(mem: String, group: Int): String {
+        var o = StringBuilder()
+        for i in 0..<group {
+            o.append("  %c$i = arith.constant $i : index\n")
+        }
+        o.append("  %group = arith.constant $group : index\n")
+        // `-0.0` plus a value is that value.
+        o.append("  %start = arith.constant -0.0 : $elem\n  %zero = arith.constant 0.0 : $elem\n")
+        let (views, sums) = views()
+        for v in [views, sums].flatMap({ l -> l }) {
+            o.append("  %${v}_b, %${v}_o, %${v}_n, %${v}_s = memref.extract_strided_metadata %$v : $mem -> memref<$elem>, index, index, index\n")
+        }
+        for r in sums {
+            o.append("  %${r}_g = memref.alloca() : memref<${group}x$elem>\n")
+            o.append("  %${r}_l = memref.alloca() : memref<$elem>\n")
+        }
+        return o.build()
+    }
+
+    // The two loops of a function with a `sum()` or a `mean()`.
+    fun sumLoops(mem: String, lanes: Int, called: inout List<String>): String =
+        sumsStart(mem, lanes) + "  %count = memref.dim %t0, %c0 : $mem\n" + sumRun(mem, lanes, "%c0", "%count", "%c0", false, &called)
+
+    // The loops of a function whose sums are of rows, as `tensor` adds
+    // along an axis. Rows of single elements are each a run; of items of
+    // several elements, each item is added to the row's own sums.
+    fun rowLoops(mem: String, lanes: Int, called: inout List<String>): String {
+        var o = StringBuilder()
+        o.append(sumsStart(mem, 2 * lanes))
+        let (views, sums) = views()
+        // Where row `%o` starts, in items, and its items.
+        let list = "memref<?xindex, strided<[1], offset: ?>>"
+        let bounds = if along == "rows" then "  %first = memref.load %f[%o] : $list\n  %next = arith.addi %o, %c1 : index\n  %end = memref.load %f[%next] : $list\n  %items = arith.subi %end, %first : index\n" else "  %first = arith.muli %o, %len : index\n  %items = arith.addi %len, %c0 : index\n"
+        o.append("  %single = arith.cmpi eq, %inner, %c1 : index\n  scf.if %single {\n")
+        o.append("  scf.for %o = %c0 to %rows step %c1 {\n")
+        o.append(bounds)
+        o.append(sumRun(mem, lanes, "%first", "%items", "%o", true, &called))
+        o.append("  }\n  } else {\n  scf.for %o = %c0 to %rows step %c1 {\n")
+        o.append(bounds)
+        o.append("  %from = arith.muli %first, %inner : index\n  %row = arith.muli %o, %inner : index\n")
+        let items = "memref<?x?x$elem, strided<[?, 1], offset: ?>>"
+        for v in views {
+            o.append("  %${v}_at = arith.addi %${v}_o, %from : index\n")
+            o.append("  %${v}_i = memref.reinterpret_cast %${v}_b to offset: [%${v}_at], sizes: [%items, %inner], strides: [%inner, 1] : memref<$elem> to $items\n")
+        }
+        o.append("  %some = arith.cmpi ne, %items, %c0 : index\n")
+        o.append("  %from0 = arith.select %some, %start, %zero : $elem\n")
+        for r in sums {
+            o.append("  %${r}_at = arith.addi %${r}_o, %row : index\n")
+            o.append("  %${r}_i = memref.reinterpret_cast %${r}_b to offset: [%${r}_at], sizes: [%inner], strides: [1] : memref<$elem> to $mem\n")
+            o.append("  linalg.fill ins(%from0 : $elem) outs(%${r}_i : $mem)\n")
+        }
+        o.append(pass("_i", items, mem, true, &called))
+        o.append("  }\n  }\n")
+        return o.build()
+    }
+
+    // The sums of a run of `count` elements from `from`, each put at `to`,
+    // as `tensor` adds: each lane of a group to its own sum (with `pairs`,
+    // those of two vectors then added together), the lanes one after the
+    // other, then the elements left.
+    fun sumRun(mem: String, lanes: Int, from: String, count: String, to: String, pairs: Bool, called: inout List<String>): String {
+        let group = if pairs then 2 * lanes else lanes
+        let grouped = "memref<?x${group}x$elem, strided<[$group, 1], offset: ?>>"
+        let inLanes = "memref<${group}x$elem>"
+        var o = StringBuilder()
+        o.append("  %groups = arith.divui $count, %group : index\n")
+        o.append("  %whole = arith.muli %groups, %group : index\n")
+        o.append("  %left = arith.subi $count, %whole : index\n")
+        let (views, sums) = views()
+        for v in views {
+            o.append("  %${v}_from = arith.addi %${v}_o, $from : index\n")
+            o.append("  %${v}_g = memref.reinterpret_cast %${v}_b to offset: [%${v}_from], sizes: [%groups, $group], strides: [$group, 1] : memref<$elem> to $grouped\n")
+            o.append("  %${v}_at = arith.addi %${v}_from, %whole : index\n")
+            o.append("  %${v}_l = memref.reinterpret_cast %${v}_b to offset: [%${v}_at], sizes: [%left], strides: [1] : memref<$elem> to $mem\n")
+        }
+        for r in sums {
+            for i in 0..<group {
+                o.append("  memref.store %start, %${r}_g[%c$i] : $inLanes\n")
+            }
+        }
+        o.append(pass("_g", grouped, inLanes, true, &called))
+        o.append("  %some = arith.cmpi ne, %groups, %c0 : index\n")
+        for r in sums {
+            for i in 0..<group {
+                o.append("  %${r}_v$i = memref.load %${r}_g[%c$i] : $inLanes\n")
+            }
+            if pairs {
+                for i in 0..<lanes {
+                    o.append("  %${r}_p$i = arith.addf %${r}_v$i, %${r}_v${i + lanes} : $elem\n")
+                }
+            }
+            let lane = if pairs then "p" else "v"
+            for i in 1..<lanes {
+                let before = if i == 1 then "%${r}_${lane}0" else "%${r}_a${i - 1}"
+                o.append("  %${r}_a$i = arith.addf $before, %${r}_$lane$i : $elem\n")
+            }
+            o.append("  %${r}_a = arith.select %some, %${r}_a${lanes - 1}, %zero : $elem\n")
+            o.append("  memref.store %${r}_a, %${r}_l[] : memref<$elem>\n")
+        }
+        o.append(pass("_l", mem, "memref<$elem>", false, &called))
+        for r in sums {
+            o.append("  %${r}_t = memref.load %${r}_l[] : memref<$elem>\n")
+            o.append("  memref.store %${r}_t, %$r[$to] : $mem\n")
+        }
+        return o.build()
+    }
+
+    // One `linalg.generic` over the views named with `tag`, of type `mem`,
+    // its sums in those of type `sum`; by groups of lanes when `group`.
+    fun pass(tag: String, mem: String, sum: String, group: Bool, called: inout List<String>): String {
+        let reached = reaching()
+        let far = not reached.isEmpty
+        let same = if group then "#group" else "#map"
+        var maps: List<String> = []
+        var ins: List<String> = []
+        var mems: List<String> = []
+        var block: List<String> = []
+        for t in 0..<tensors.count {
+            maps.add(same)
+            ins.add("%t$t$tag")
+            mems.add(mem)
+            block.add("%e$t: $elem")
+        }
+        var outs = each("%r").map { r -> "$r$tag" }
+        var outTypes: List<String> = []
+        for (out, end) in each("%out").zip(ends()) {
+            maps.add(if end == "" then same else if group then "#lane" else "#one")
+            outTypes.add(if end == "" then mem else sum)
+            block.add("$out: $elem")
+        }
+        if far {
+            maps.add(if group then "#all" else "#one")
             outs.add("%far")
             outTypes.add("memref<i32>")
             block.add("%f0: i32")
         }
-        let iterator = if far then "reduction" else "parallel"
-        o.append("  linalg.generic {indexing_maps = [${maps.join(", ")}], iterator_types = [\"$iterator\"]}\n")
+        var iterators = if far or sum != "" then "\"reduction\"" else "\"parallel\""
+        if group {
+            iterators = if far then "\"reduction\", \"reduction\"" else "\"reduction\", \"parallel\""
+        }
+        var o = StringBuilder()
+        o.append("  linalg.generic {indexing_maps = [${maps.join(", ")}], iterator_types = [$iterators]}\n")
         o.append("      ins(${ins.join(", ")} : ${mems.join(", ")}) outs(${outs.join(", ")} : ${outTypes.join(", ")}) {\n")
         o.append("  ^bb0(${block.join(", ")}):\n")
-        var called: List<String> = []
         for i in 0..<nodes.count {
             let x = nodes[i]
             if x.kind == "binary" {
@@ -454,23 +742,22 @@ internal class FGraph {
             o.append("    %v${i}_far32 = arith.extui %v${i}_far : i1 to i32\n")
             o.append("    %f${at + 1} = arith.ori %f$at, %v${i}_far32 : i32\n")
         }
-        var yielded = results.map { r -> mlirName(r, "e") }
+        var yielded: List<String> = []
+        for (i, r) in elements().indexed() {
+            let v = mlirName(r, "e")
+            if ends()[i] == "" {
+                yielded.add(v)
+            } else {
+                o.append("    ${each("%sum")[i]} = arith.addf ${each("%out")[i]}, $v : $elem\n")
+                yielded.add(each("%sum")[i])
+            }
+        }
         var types = results.map { _ -> elem }
         if far {
             yielded.add("%f${reached.count}")
             types.add("i32")
         }
         o.append("    linalg.yield ${yielded.join(", ")} : ${types.join(", ")}\n  }\n")
-        if far {
-            o.append("  %told = memref.load %far[] : memref<i32>\n  %said = arith.extui %told : i32 to i64\n")
-            o.append("  return %said : i64\n}\n")
-        } else {
-            o.append("  return\n}\n")
-        }
-        for c in called {
-            o.append("func.func private @$c($elem) -> $elem\n")
-        }
-        o.append("func.func @${symbol}_ready() -> i64 {\n  %one = arith.constant 1 : i64\n  return %one : i64\n}\n")
         return o.build()
     }
 }
@@ -596,18 +883,50 @@ fun fusedSymbol(tree: Tree, f: Int, name: String): String {
     return "dovy_fused_${name}_$h"
 }
 
-// How many tensors of `elem` the type `ret` holds: itself, or a tuple of
-// two or more; 0 for any other type.
-fun fusedReturned(ret: String, elem: String): Int {
-    let one = "Tensor<$elem>"
-    if ret == one {
-        return 1
+// The tensors of `elem` the type `ret` holds, each with whether it is
+// ragged: itself, or a tuple of two or more; none for any other type.
+fun fusedReturned(ret: String, elem: String): List<Bool> {
+    var parts = [ret]
+    if ret.startsWith("(") and ret.endsWith(")") {
+        parts = ret.__slice(1, ret.byteCount - 1).split(",")
+        if parts.count < 2 {
+            return []
+        }
     }
-    if not ret.startsWith("(") or not ret.endsWith(")") {
-        return 0
+    var out: List<Bool> = []
+    for p in parts {
+        if p != "Tensor<$elem>" and p != "RaggedTensor<$elem>" {
+            return []
+        }
+        out.add(p.startsWith("Ragged"))
     }
-    let parts = ret.replace("(", "").replace(")", "").split(",")
-    return if parts.count > 1 and parts.all({ p -> p == one }) then parts.count else 0
+    return out
+}
+
+// What a `sum` or a `mean` with the arguments `args` is of ("all" the
+// elements or an "axis"), the axis, and `keep`, as written: `(-1)`,
+// `(axis = 0, keep = true)`; "" for anything but literals.
+fun fusedAxis(args: List<String>): (String, Int, Bool) {
+    let wrong = ("", 0, false)
+    var axis: Int? = null
+    var keep: Bool? = null
+    for (i, text) in args.indexed() {
+        let parts = text.split("=")
+        if parts.count > 2 or parts.count == 1 and i > 1 {
+            return wrong
+        }
+        let name = if parts.count == 2 then parts[0] else if i == 0 then "axis" else "keep"
+        let value = parts[parts.count - 1]
+        if name == "axis" and axis == null and not value.startsWith("+") {
+            axis = value.toInt() ?? return wrong
+        } else if name == "keep" and keep == null and (value == "true" or value == "false") {
+            keep = value == "true"
+        } else {
+            return wrong
+        }
+    }
+    let a = axis ?? return if keep == null then ("all", 0, false) else wrong
+    return ("axis", a, keep ?? false)
 }
 
 internal fun fusedGraph(tree: Tree, f: Int): FGraph {
@@ -617,16 +936,17 @@ internal fun fusedGraph(tree: Tree, f: Int): FGraph {
     g.name = if nameAt >= 0 then tree.textOf(nameAt).trim() else ""
     let r = tree.child(f, Kind.RET_TYPE)
     let ret = if r >= 0 then fusedSqueezed(tree.textOf(r)) else ""
-    var count = 0
+    var given: List<Bool> = []
     for elem in ["f32", "f64"] {
         let held = fusedReturned(ret, elem)
-        if held > 0 {
+        if not held.isEmpty {
             g.elem = elem
-            count = held
+            given = held
         }
     }
+    let count = given.count
     if count == 0 {
-        g.fail(tree, at, "a @Fused function returns a `Tensor<f32>` or a `Tensor<f64>`, or a tuple of them")
+        g.fail(tree, at, "a @Fused function returns a `Tensor<f32>` or a `Tensor<f64>`, ragged or not, or a tuple of them")
         return g
     }
     let elem = g.elem
@@ -639,20 +959,26 @@ internal fun fusedGraph(tree: Tree, f: Int): FGraph {
             let pn = tree.child(p, Kind.NAME)
             let pt = tree.child(p, Kind.PATH_TYPE)
             if pn < 0 or pt < 0 {
-                g.fail(tree, p, "a parameter of a @Fused function is a `Tensor<$elem>` or an `$elem`")
+                g.fail(tree, p, "a parameter of a @Fused function is a `Tensor<$elem>`, ragged or not, or an `$elem`")
                 return g
             }
             let pname = tree.textOf(pn).trim()
             let ty = fusedSqueezed(tree.textOf(pt))
             var id = -1
-            if ty == "Tensor<$elem>" {
+            let ragged = ty == "RaggedTensor<$elem>"
+            if ragged or ty == "Tensor<$elem>" {
+                if not g.tensors.isEmpty and ragged != g.ragged {
+                    g.fail(tree, p, "the tensors of a @Fused function are all `Tensor`s, or all `RaggedTensor`s")
+                    return g
+                }
+                g.ragged = ragged
                 g.tensors.add(pname)
                 id = g.push(FNode("input", "", g.tensors.count - 1, -1, true))
             } else if ty == elem {
                 g.scalars.add(pname)
                 id = g.push(FNode("scalar", "", g.scalars.count - 1, -1, false))
             } else {
-                g.fail(tree, p, "a parameter of a @Fused function is a `Tensor<$elem>` or an `$elem`")
+                g.fail(tree, p, "a parameter of a @Fused function is a `Tensor<$elem>`, ragged or not, or an `$elem`")
                 return g
             }
             g.params.add(pname)
@@ -730,6 +1056,12 @@ internal fun fusedGraph(tree: Tree, f: Int): FGraph {
         g.fail(tree, at, "a @Fused function returns a tensor computed from its tensors")
         return g
     }
+    for (r, ragged) in g.results.zip(given) {
+        if ragged != (g.ragged and g.nodes[r].kind != "reduce") {
+            g.fail(tree, at, "this @Fused function computes a `${if ragged then "Tensor" else "RaggedTensor"}<$elem>` where its type says otherwise")
+            return g
+        }
+    }
     g.symbol = fusedSymbol(tree, f, g.name)
     return g
 }
@@ -740,7 +1072,8 @@ internal fun fusedGraph(tree: Tree, f: Int): FGraph {
 pub value FusedKernel(pub symbol: String, pub tensor: String, pub linalg: String)
 
 // The kernels of the `@Fused` functions of `files` that are well formed.
-pub fun fusedKernels(files: List<Tree>): List<FusedKernel> {
+// `wide` says the program is for a processor with AVX-512.
+pub fun fusedKernels(files: List<Tree>, wide: Bool): List<FusedKernel> {
     var out: List<FusedKernel> = []
     for tree in files {
         if not tree.text.contains("@Fused") {
@@ -752,7 +1085,7 @@ pub fun fusedKernels(files: List<Tree>): List<FusedKernel> {
             }
             let g = fusedGraph(tree, f)
             if g.error == "" {
-                out.add(FusedKernel(g.symbol, g.tensorDialect(), g.linalg()))
+                out.add(FusedKernel(g.symbol, g.tensorDialect(), g.linalg(wide)))
             }
         }
     }

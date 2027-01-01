@@ -1,0 +1,160 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Kernel variants compared with the portable kernel (chapter 27.7): on a
+// device that `comparesVariants`, as every one is under `dovy test --device`,
+// the launcher of a kernel with variants runs the portable kernel, then each
+// variant the device can run, all from what the slices held before, and gives
+// an `Err` that names the first element where a variant differs. What the most
+// specific variant wrote is what stays, as without the comparison.
+
+/// One slice of a launch: what it held before, and what the portable kernel
+/// wrote.
+trait Watched {
+    fun hold(): Result<Unit, GpuError>
+    fun restore(): Result<Unit, GpuError>
+    fun expect(): Result<Unit, GpuError>
+    // Where what it holds now differs, `""` when it does not.
+    fun differs(within: f64): Result<String, GpuError>
+}
+
+class WatchedSlice<T: CLayout>(name: String, buffer: GpuBuffer<T>, number: ((T) -> f64)?) : Watched {
+    var before: List<T> = []
+    var wanted: List<T> = []
+
+    pub fun hold(): Result<Unit, GpuError> {
+        before = buffer.download()?
+        return Ok(Unit)
+    }
+
+    pub fun restore(): Result<Unit, GpuError> = buffer.write(before)
+
+    pub fun expect(): Result<Unit, GpuError> {
+        wanted = buffer.download()?
+        return Ok(Unit)
+    }
+
+    pub fun differs(within: f64): Result<String, GpuError> {
+        let got = buffer.download()?
+        var wrong = 0
+        var first = ""
+        let of = number
+        if of == null {
+            for i in 0..<got.count {
+                if not sameBytes(got[i], wanted[i]) {
+                    if wrong == 0 {
+                        first = "$name[$i] is not what the portable kernel gives"
+                    }
+                    wrong += 1
+                }
+            }
+        } else {
+            // A sum close to zero is off by its terms, not by itself: an element
+            // may differ by as much of the slice's mean size as of its own.
+            var squares = 0.0
+            var finite = 0
+            for w in wanted {
+                let v = of(w)
+                if v.isFinite {
+                    squares += v * v
+                    finite += 1
+                }
+            }
+            let size = if finite == 0 then 0.0 else (squares / f64(finite)).sqrt()
+            for i in 0..<got.count {
+                let (g, w) = (of(got[i]), of(wanted[i]))
+                let same = g == w or (g != g and w != w) or (g - w).abs() <= within * max(max(g.abs(), w.abs()), size)
+                // The distance to an infinity is one, and so is its part of it.
+                if not same or (g != w and (g.isInfinite or w.isInfinite)) {
+                    if wrong == 0 {
+                        first = "$name[$i] is $g, and the portable kernel gives $w"
+                    }
+                    wrong += 1
+                }
+            }
+        }
+        return Ok(if wrong > 1 then "$first ($wrong of ${got.count} elements differ)" else first)
+    }
+}
+
+fun sameBytes<T: CLayout>(a: T, b: T): Bool {
+    let size = sizeOf<T>()
+    unsafe {
+        let p = malloc(u64(2 * size + 1)) ?? fail("out of memory")
+        for i in 0..<(2 * size) {
+            p.offset(i).write(u8(0))
+        }
+        p.cast<T>().write(a)
+        p.offset(size).cast<T>().write(b)
+        var same = true
+        for i in 0..<size {
+            if p.offset(i).read() != p.offset(size + i).read() {
+                same = false
+            }
+        }
+        free(p)
+        return same
+    }
+}
+
+/// A launch of kernel `kernel` with its variants compared: what the compiler
+/// writes in the kernel's launcher, by `Device.variantCheck`.
+pub class VariantCheck(device: Device, kernel: String, within: f64) {
+    var slices: List<any Watched> = []
+    var variants: List<(String, () -> Result<Unit, GpuError>)> = []
+
+    /// A slice of floating-point numbers, compared to rounding.
+    pub fun floats<T: CLayout>(name: String, s: GpuSlice<T>, number: (T) -> f64) {
+        slices.add(WatchedSlice<T>(name, GpuBuffer<T>(device, s.ptr.address, s.count).lent(), number))
+    }
+
+    /// A slice of anything else, compared bit for bit.
+    pub fun exact<T: CLayout>(name: String, s: GpuSlice<T>) {
+        slices.add(WatchedSlice<T>(name, GpuBuffer<T>(device, s.ptr.address, s.count).lent(), null))
+    }
+
+    /// A variant this device can run, the most specific last.
+    pub fun variant(name: String, launch: () -> Result<Unit, GpuError>) {
+        variants.add((name, launch))
+    }
+
+    /// Runs the portable kernel by `portable`, then each variant.
+    pub fun run(portable: () -> Result<Unit, GpuError>): Result<Unit, GpuError> {
+        if variants.isEmpty {
+            return portable()
+        }
+        for s in slices {
+            s.hold()?
+        }
+        // Queued, a launch tells its failure to whoever waits for it.
+        let ran = match portable() {
+            Ok(_)  -> device.synchronize()
+            Err(e) -> Err(e)
+        }
+        if ran is Err {
+            // Nothing to compare with: the launch is the one it would be.
+            for s in slices {
+                s.restore()?
+            }
+            let (_, launch) = variants[variants.count - 1]
+            return launch()
+        }
+        for s in slices {
+            s.expect()?
+        }
+        for (name, launch) in variants {
+            for s in slices {
+                s.restore()?
+            }
+            launch()?
+            device.synchronize()?
+            for s in slices {
+                let wrong = s.differs(within)?
+                if wrong != "" {
+                    return Err(GpuError("variant `$name` of kernel `$kernel` on ${device.backend.show()}: $wrong"))
+                }
+            }
+        }
+        return Ok(Unit)
+    }
+}

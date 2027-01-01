@@ -76,6 +76,16 @@ pub(crate) fn check_bodies(cx: &mut Cx) {
     cx.check_dyn();
 }
 
+/// The bodies of the functions from `first` on, written once the others
+/// were checked.
+pub(crate) fn check_from(cx: &mut Cx, first: usize) {
+    let mut i = first;
+    while i < cx.hir.funcs.len() {
+        ensure_body(cx, FuncId(i as u32));
+        i += 1;
+    }
+}
+
 /// Each function implementing a trait member has the member's signature,
 /// with the trait's type arguments and `Self` put in (chapter 5.4).
 /// The names in scope, block by block. Each name also keeps the stack of

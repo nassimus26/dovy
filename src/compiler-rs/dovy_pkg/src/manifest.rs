@@ -75,6 +75,8 @@ pub struct Manifest {
     /// `[build] embed-sbom = true` (chapter 18.12): the bill of materials
     /// is stored inside the executable as well.
     pub embed_sbom: bool,
+    /// `[gpu]` (chapter 27.7): kernels in a vendor's own language.
+    pub gpu: GpuConfig,
     /// `[package] description`, `repository` and `keywords`: what `dovy
     /// publish` writes into the registry index.
     pub description: Option<String>,
@@ -267,6 +269,81 @@ fn runtime_named(ctx: &str, v: &toml::Value) -> Result<String, String> {
 /// the program is built without what answers `dovy monitor` and `dovy
 /// profile`, and without the flight recorder.
 pub const MONITOR_OFF: u32 = 1 << 11;
+
+/// `[gpu]` (chapter 27.7): the files of CUDA C++ (`.cu`), HIP (`.hip`) and
+/// Metal's language (`.metal`) built with the package, the folders their
+/// `#include`s are looked for in, and what they are compiled for: the oldest
+/// CUDA architecture, and each of AMD's.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GpuConfig {
+    pub sources: Vec<String>,
+    pub include: Vec<String>,
+    pub cuda: String,
+    pub rocm: Vec<String>,
+}
+
+/// The architectures of `[gpu]` when it names none, those of `@Kernel`.
+const GPU_CUDA: &str = "sm_70";
+const GPU_ROCM: [&str; 6] = ["gfx906", "gfx908", "gfx90a", "gfx942", "gfx1030", "gfx1100"];
+
+fn gpu_of(table: &toml::Table) -> Result<GpuConfig, String> {
+    let Some(t) = table.get("gpu") else { return Ok(GpuConfig::default()) };
+    let t = t.as_table().ok_or("[gpu] must be a table")?;
+    if let Some(k) = t.keys().find(|k| !["sources", "include", "cuda", "rocm"].contains(&k.as_str())) {
+        return Err(format!("[gpu]: unknown key `{k}`; [gpu] takes `sources`, `include`, `cuda` and `rocm`"));
+    }
+    let list = |key: &str, what: &str| -> Result<Vec<String>, String> {
+        let Some(v) = t.get(key) else { return Ok(Vec::new()) };
+        let words = v.as_array().and_then(|a| a.iter().map(|w| w.as_str().map(str::to_string)).collect());
+        words.ok_or_else(|| format!("[gpu] {key} lists {what}"))
+    };
+    let inside = |key: &str, path: &str| {
+        if path.is_empty()
+            || path.starts_with(['/', '\\'])
+            || path.contains(':')
+            || path.split(['/', '\\']).any(|p| p == "..")
+        {
+            return Err(format!("[gpu] {key}: `{path}` is not a path inside the package"));
+        }
+        Ok(())
+    };
+    let sources = list("sources", "the files of the kernels, like [\"kernels/attention.cu\"]")?;
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for s in &sources {
+        inside("sources", s)?;
+        let file = s.rsplit('/').next().unwrap_or(s);
+        let (stem, kind) = file.rsplit_once('.').unwrap_or((file, ""));
+        if stem.is_empty() || !["cu", "hip", "metal"].contains(&kind) {
+            return Err(format!("[gpu] sources: `{s}` is not a .cu, .hip or .metal file"));
+        }
+        let name = (stem.to_string(), kind.to_string());
+        if seen.contains(&name) {
+            return Err(format!("[gpu] sources has two files `{file}`, and a program asks for one by its name"));
+        }
+        seen.push(name);
+    }
+    let include = list("include", "the folders `#include` looks in, like [\"kernels/include\"]")?;
+    for i in &include {
+        inside("include", i)?;
+    }
+    let arch = |key: &str, a: &str, head: &str| {
+        let good = a.strip_prefix(head).is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_alphanumeric()));
+        if good { Ok(()) } else { Err(format!("[gpu] {key}: `{a}` is not an architecture, like \"{head}90a\"")) }
+    };
+    let cuda = match t.get("cuda") {
+        None => GPU_CUDA.to_string(),
+        Some(v) => v.as_str().ok_or("[gpu] cuda is the oldest architecture to run on, like \"sm_90a\"")?.to_string(),
+    };
+    arch("cuda", &cuda, "sm_")?;
+    let mut rocm = list("rocm", "the architectures to build for, like [\"gfx90a\"]")?;
+    if rocm.is_empty() {
+        rocm = GPU_ROCM.map(String::from).to_vec();
+    }
+    for a in &rocm {
+        arch("rocm", a, "gfx")?;
+    }
+    Ok(GpuConfig { sources, include, cuda, rocm })
+}
 
 /// `[profile] flight-recorder`: `false`, or a table with `rate` and `size`;
 /// packed as [`Manifest::recorder`] says.
@@ -1370,6 +1447,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         test_timeout: test_time(&table, "timeout", TEST_TIMEOUT)?,
         test_grace: test_time(&table, "grace", TEST_GRACE)?,
         embed_sbom,
+        gpu: gpu_of(&table)?,
         description,
         repository,
         keywords,
@@ -1890,6 +1968,26 @@ mod tests {
         }
         assert!(m("[target.linux-arm64]\nlinker = \"ld\"").unwrap_err().contains("unknown key `linker`"));
         assert!(m("[target]\nlinux-arm64 = 1").unwrap_err().contains("[target] linux-arm64 must be a table"));
+    }
+
+    #[test]
+    fn kernels_of_a_vendor_are_listed() {
+        let m = |text: &str| parse(&format!("[package]\nname = \"a\"\n{text}"), Path::new("/p")).map(|m| m.gpu);
+        assert_eq!(m("").unwrap(), GpuConfig::default());
+        let g = m("[gpu]\nsources = [\"k/a.cu\", \"k/a.metal\"]\ninclude = [\"k/inc\"]\ncuda = \"sm_90a\"").unwrap();
+        assert_eq!((g.sources.len(), g.include.len(), g.cuda.as_str(), g.rocm.len()), (2, 1, "sm_90a", 6));
+        for (text, said) in [
+            ("sources = \"a.cu\"", "lists the files of the kernels"),
+            ("sources = [\"a.cpp\"]", "`a.cpp` is not a .cu, .hip or .metal file"),
+            ("sources = [\"../a.cu\"]", "is not a path inside the package"),
+            ("sources = [\"a/k.cu\", \"b/k.cu\"]", "has two files `k.cu`"),
+            ("cuda = \"90\"", "cuda: `90` is not an architecture"),
+            ("rocm = [\"gfx9-x\"]", "rocm: `gfx9-x` is not an architecture"),
+            ("source = []", "unknown key `source`"),
+        ] {
+            let e = m(&format!("[gpu]\n{text}")).unwrap_err();
+            assert!(e.contains(said), "{text}: {e}");
+        }
     }
 
     #[test]

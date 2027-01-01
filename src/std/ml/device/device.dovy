@@ -22,7 +22,7 @@
 // next ones, so no kernel is spent on zeroing it.
 
 import gpu.{Backend, Device, GpuError}
-import gpu.tensor.{Activation, AdamStep, DeviceAttention, DeviceConv, DeviceIds, DeviceNorm, DevicePool, DeviceTensor}
+import gpu.tensor.{Activation, AdamStep, DeviceIds, DeviceNorm, DevicePool, DeviceTensor, KeptAttention, KeptConv, KeptNorm, KeptTensor, TensorKeeper}
 import gpu.tensor.{activationBackward, adamStep, attention, attentionBackward, attentionOver, attentionOverBackward, conv2d, conv2dBackward, dropout, embeddedGradient}
 import gpu.tensor.{fillWith, filled, idsOf, layerNorm, layerNormBackward, layerNormGradients, linear, linearBackward, linearGelu, linearGradients}
 import gpu.tensor.{maxPool2d, maxPool2dBackward, rowSumsTo, sgdStep, to, writeTo}
@@ -90,6 +90,10 @@ pub class DeviceBuilder(internal store: ParameterStore, pub device: Device, cust
     /// or the only one: a layer that draws numbers adds it to its seed, so
     /// that no two draw the same.
     pub var replica: Int = 0
+    /// Keeps what a layer's backward pass reads, in `bf16` on a device that
+    /// `keepsBf16`: one for all the layers of the model, for those of your
+    /// own too.
+    pub let keeper: TensorKeeper = TensorKeeper(device)
     internal var made: List<DeviceParameter> = []
     internal var values: List<f32> = []
 
@@ -188,7 +192,7 @@ internal fun formOn(
         _ = builder.parameter(p)
     }
     writeTo(store.values, builder.values)
-    return Ok(DeviceModel(root, builder.made, builder.buffers, store, model, device))
+    return Ok(DeviceModel(root, builder.made, builder.buffers, store, model, device, builder.keeper))
 }
 
 /// A model on a device.
@@ -201,10 +205,17 @@ pub class DeviceModel(
     /// The model `onDevice` was given, which `pull` writes and `push` reads.
     pub source: any Layer,
     pub device: Device,
+    internal keeper: TensorKeeper,
 ) : DeviceLayer {
-    pub fun forward(x: DeviceTensor): DeviceTensor = root.forward(x)
+    pub fun forward(x: DeviceTensor): DeviceTensor {
+        keeper.begin()
+        let y = root.forward(x)
+        keeper.end()
+        return y
+    }
+
     /// The output for a batch on the CPU, copied to the device.
-    pub fun forwardFrom(x: Tensor<f32>): DeviceTensor = root.forward(x.to(device))
+    pub fun forwardFrom(x: Tensor<f32>): DeviceTensor = forward(x.to(device))
     pub fun backward(grad: DeviceTensor): DeviceTensor = root.backward(grad)
     pub override fun backwardParameters(grad: DeviceTensor) {
         root.backwardParameters(grad)
@@ -281,23 +292,23 @@ fun layerOf(layer: any Layer, b: DeviceBuilder): (any DeviceLayer)? {
     }
     let dense = layer as? ml.Linear
     if dense != null {
-        return DeviceLinear(b.parameter(dense.weight), b.parameter(dense.bias), Activation.None)
+        return DeviceLinear(b.parameter(dense.weight), b.parameter(dense.bias), Activation.None, b.keeper)
     }
     if layer is ReLU {
-        return DeviceActivation(Activation.Relu)
+        return DeviceActivation(Activation.Relu, b.keeper)
     }
     if layer is Tanh {
-        return DeviceActivation(Activation.Tanh)
+        return DeviceActivation(Activation.Tanh, b.keeper)
     }
     if layer is Sigmoid {
-        return DeviceActivation(Activation.Sigmoid)
+        return DeviceActivation(Activation.Sigmoid, b.keeper)
     }
     let gelu = layer as? ml.GELU
     if gelu != null {
-        return DeviceGelu(gelu.exact)
+        return DeviceGelu(gelu.exact, b.keeper)
     }
     if layer is SiLU {
-        return DeviceSilu()
+        return DeviceSilu(b.keeper)
     }
     let drop = layer as? ml.Dropout
     if drop != null {
@@ -305,7 +316,7 @@ fun layerOf(layer: any Layer, b: DeviceBuilder): (any DeviceLayer)? {
     }
     let norm = layer as? ml.LayerNorm
     if norm != null {
-        return DeviceLayerNorm(b.parameter(norm.weight), b.parameter(norm.bias), norm.epsilon)
+        return DeviceLayerNorm(b.parameter(norm.weight), b.parameter(norm.bias), norm.epsilon, b.keeper)
     }
     let table = layer as? ml.Embedding
     if table != null {
@@ -323,7 +334,7 @@ fun layerOf(layer: any Layer, b: DeviceBuilder): (any DeviceLayer)? {
     }
     let conv = layer as? ml.Conv2d
     if conv != null {
-        return if conv.plain { DeviceConv2d(b.parameter(conv.weight), b.parameter(conv.bias), conv.stride, conv.padding, Activation.None) } else { otherLayerOf(layer, b) }
+        return if conv.plain { DeviceConv2d(b.parameter(conv.weight), b.parameter(conv.bias), conv.stride, conv.padding, Activation.None, b.keeper) } else { otherLayerOf(layer, b) }
     }
     let pool = layer as? ml.MaxPool2d
     if pool != null {
@@ -425,23 +436,24 @@ class DeviceResidual(inner: any DeviceLayer) : DeviceLayer {
     }
 }
 
-class DeviceLinear(weight: DeviceParameter, bias: DeviceParameter, internal var act: Activation) : DeviceLayer {
-    var input: DeviceTensor? = null
-    // The result, or what the GELU after it was given.
-    var output: DeviceTensor? = null
+class DeviceLinear(weight: DeviceParameter, bias: DeviceParameter, internal var act: Activation, keeper: TensorKeeper) : DeviceLayer {
+    var input: KeptTensor? = null
+    // The result when its activation reads it on the way back, or what the
+    // GELU after it was given.
+    var output: KeptTensor? = null
     // The GELU after it: exact or not, `null` for none.
     internal var gelu: Bool? = null
 
     pub fun forward(x: DeviceTensor): DeviceTensor {
-        input = x
+        input = keeper.keep(x)
         let exact = gelu
         if exact != null {
             let (before, after) = linearGelu(x, weight.value, bias.value, exact)
-            output = before
+            output = keeper.keep(before)
             return after
         }
         let y = linear(x, weight.value, bias.value, act)
-        output = y
+        output = if act == Activation.None then null else keeper.keep(y)
         return y
     }
 
@@ -449,7 +461,7 @@ class DeviceLinear(weight: DeviceParameter, bias: DeviceParameter, internal var 
         if act != Activation.None or gelu != null or plus.count != x.count / x.shape[x.rank - 1] * weight.value.shape[0] {
             return forward(x) + plus
         }
-        input = x
+        input = keeper.keep(x)
         output = null
         return linear(x, weight.value, bias.value, plus = plus)
     }
@@ -459,8 +471,8 @@ class DeviceLinear(weight: DeviceParameter, bias: DeviceParameter, internal var 
 
     // The gradient of the product and the bias's sum.
     fun gradients(grad: DeviceTensor): DeviceTensor {
-        let x = input ?? fail("a layer's backward before its forward")
-        let seen = output ?? grad
+        let x = (input ?? fail("a layer's backward before its forward")).get()
+        let seen = output?.get() ?? grad
         let g = match gelu {
             null -> activationBackward(grad, seen, act)
             true -> grad.geluExactBackward(seen)
@@ -479,8 +491,8 @@ class DeviceLinear(weight: DeviceParameter, bias: DeviceParameter, internal var 
     }
 }
 
-class DeviceActivation(internal act: Activation) : DeviceLayer {
-    var output: DeviceTensor? = null
+class DeviceActivation(internal act: Activation, keeper: TensorKeeper) : DeviceLayer {
+    var output: KeptTensor? = null
 
     pub fun forward(x: DeviceTensor): DeviceTensor {
         let y = match act {
@@ -489,36 +501,36 @@ class DeviceActivation(internal act: Activation) : DeviceLayer {
             Tanh -> x.tanh()
             Sigmoid -> x.sigmoid()
         }
-        output = y
+        output = if act == Activation.None then null else keeper.keep(y)
         return y
     }
 
-    pub fun backward(grad: DeviceTensor): DeviceTensor = activationBackward(grad, output ?? grad, act)
+    pub fun backward(grad: DeviceTensor): DeviceTensor = activationBackward(grad, output?.get() ?? grad, act)
 }
 
-class DeviceGelu(internal exact: Bool) : DeviceLayer {
-    var input: DeviceTensor? = null
+class DeviceGelu(internal exact: Bool, keeper: TensorKeeper) : DeviceLayer {
+    var input: KeptTensor? = null
 
     pub fun forward(x: DeviceTensor): DeviceTensor {
-        input = x
+        input = keeper.keep(x)
         return if exact { x.geluExact() } else { x.gelu() }
     }
 
     pub fun backward(grad: DeviceTensor): DeviceTensor {
-        let x = input ?? fail("a layer's backward before its forward")
+        let x = (input ?? fail("a layer's backward before its forward")).get()
         return if exact { grad.geluExactBackward(x) } else { grad.geluBackward(x) }
     }
 }
 
-class DeviceSilu() : DeviceLayer {
-    var input: DeviceTensor? = null
+class DeviceSilu(keeper: TensorKeeper) : DeviceLayer {
+    var input: KeptTensor? = null
 
     pub fun forward(x: DeviceTensor): DeviceTensor {
-        input = x
+        input = keeper.keep(x)
         return x.silu()
     }
 
-    pub fun backward(grad: DeviceTensor): DeviceTensor = grad.siluBackward(input ?? fail("a layer's backward before its forward"))
+    pub fun backward(grad: DeviceTensor): DeviceTensor = grad.siluBackward((input ?? fail("a layer's backward before its forward")).get())
 }
 
 // The mask is drawn again for the backward pass, from the same seed, so
@@ -543,30 +555,34 @@ class DeviceDropout(rate: f32, seed: Int, var training: Bool) : DeviceLayer {
     }
 }
 
-class DeviceLayerNorm(weight: DeviceParameter, bias: DeviceParameter, epsilon: f32) : DeviceLayer {
-    var norm: DeviceNorm? = null
+class DeviceLayerNorm(weight: DeviceParameter, bias: DeviceParameter, epsilon: f32, keeper: TensorKeeper) : DeviceLayer {
+    var norm: KeptNorm? = null
 
     pub fun forward(x: DeviceTensor): DeviceTensor {
         let made = layerNorm(x, weight.value, bias.value, epsilon)
-        norm = made
+        norm = keeper.keepNorm(made)
         return made.output
     }
 
     pub fun backward(grad: DeviceTensor): DeviceTensor {
-        backwardParameters(grad)
-        return layerNormBackward(grad, norm ?? fail("a layer's backward before its forward"), weight.value)
+        return layerNormBackward(grad, gradients(grad), weight.value)
     }
 
     pub override fun backwardPlus(grad: DeviceTensor, plus: DeviceTensor): DeviceTensor {
-        backwardParameters(grad)
-        return layerNormBackward(grad, norm ?? fail("a layer's backward before its forward"), weight.value, plus)
+        return layerNormBackward(grad, gradients(grad), weight.value, plus)
     }
 
     pub override fun backwardParameters(grad: DeviceTensor) {
-        let made = norm ?? fail("a layer's backward before its forward")
+        _ = gradients(grad)
+    }
+
+    // The parameters' gradients, and what the input's needs.
+    fun gradients(grad: DeviceTensor): DeviceNorm {
+        let made = (norm ?? fail("a layer's backward before its forward")).get()
         let add = weight.gather()
         _ = bias.gather()
         layerNormGradients(grad, made, weight.grad, bias.grad, add)
+        return made
     }
 }
 
@@ -630,7 +646,7 @@ internal fun attentionOf(layer: ml.MultiHeadAttention, b: DeviceBuilder): Device
             return null
         }
     }
-    return DeviceSelfAttention(weights, biases, DeviceLinear(b.parameter(layer.output.weight), b.parameter(layer.output.bias), Activation.None), layer.heads, layer.causal)
+    return DeviceSelfAttention(weights, biases, DeviceLinear(b.parameter(layer.output.weight), b.parameter(layer.output.bias), Activation.None, b.keeper), layer.heads, layer.causal, b.keeper)
 }
 
 // The parameters of `ps`, one after the other, as one tensor of `shape`.
@@ -645,21 +661,21 @@ fun together(ps: List<DeviceParameter>, shape: List<Int>, grads: Bool): DeviceTe
 }
 
 /// `ml.MultiHeadAttention` on a device.
-pub class DeviceSelfAttention(weights: List<DeviceParameter>, biases: List<DeviceParameter>, output: DeviceLinear, heads: Int, causal: Bool) : DeviceLayer {
+pub class DeviceSelfAttention(weights: List<DeviceParameter>, biases: List<DeviceParameter>, output: DeviceLinear, heads: Int, causal: Bool, keeper: TensorKeeper) : DeviceLayer {
     let size: Int = biases[0].value.count
     let weight: DeviceTensor = together(weights, [3 * size, size], false)
     let bias: DeviceTensor = together(biases, [3 * size], false)
     let weightGrad: DeviceTensor = together(weights, [3 * size, size], true)
     let biasGrad: DeviceTensor = together(biases, [3 * size], true)
-    var input: DeviceTensor? = null
-    var qkv: DeviceTensor? = null
-    var made: DeviceAttention? = null
+    var input: KeptTensor? = null
+    var qkv: KeptTensor? = null
+    var made: KeptAttention? = null
     // What `forward` adds to the scores.
     internal var mask: DeviceTensor? = null
     // For attention over other positions: what the keys and values are of,
     // and both, side by side.
-    var memory: DeviceTensor? = null
-    var kv: DeviceTensor? = null
+    var memory: KeptTensor? = null
+    var kv: KeptTensor? = null
 
     /// Attention of `queries`, `[batch, tq, size]`, over `memory`, `[batch,
     /// tk, size]`, whose keys and values both are of it, as
@@ -668,20 +684,21 @@ pub class DeviceSelfAttention(weights: List<DeviceParameter>, biases: List<Devic
         let q = linear(queries, weight.rows(0, size), bias.rows(0, size))
         let two = linear(memory, weight.rows(size, 3 * size), bias.rows(size, 3 * size))
         let seen = attentionOver(q, two, heads, causal, mask)
-        input = queries
-        self.memory = memory
-        qkv = q
-        kv = two
-        made = seen
+        input = keeper.keep(queries)
+        self.memory = keeper.keep(memory)
+        qkv = keeper.keep(q)
+        kv = keeper.keep(two)
+        made = keeper.keepAttention(seen)
         return output.forward(seen.output)
     }
 
     /// The gradients of `attend`'s queries and of its memory, from its
     /// output's.
     pub fun attendBackward(grad: DeviceTensor): (DeviceTensor, DeviceTensor) {
-        let queries = input ?? fail("a layer's backward before its forward")
-        let over = memory ?? fail("attendBackward before attend")
-        let (dq, dkv) = attentionOverBackward(output.backward(grad), qkv ?? queries, kv ?? over, made ?? fail("attendBackward before attend"))
+        let queries = (input ?? fail("a layer's backward before its forward")).get()
+        let over = (memory ?? fail("attendBackward before attend")).get()
+        let (dq, dkv) = attentionOverBackward(
+            output.backward(grad), qkv?.get() ?? queries, kv?.get() ?? over, (made ?? fail("attendBackward before attend")).get())
         let add = gather()
         linearGradients(dq, queries, weightGrad.rows(0, size), biasGrad.rows(0, size), add)
         linearGradients(dkv, over, weightGrad.rows(size, 3 * size), biasGrad.rows(size, 3 * size), add)
@@ -709,27 +726,27 @@ pub class DeviceSelfAttention(weights: List<DeviceParameter>, biases: List<Devic
         }
         let projected = linear(x, weight, bias)
         let seen = attention(projected, heads, causal, mask = mask)
-        input = x
-        qkv = projected
-        made = seen
+        input = keeper.keep(x)
+        qkv = keeper.keep(projected)
+        made = keeper.keepAttention(seen)
         return seen.output
     }
 
     pub fun backward(grad: DeviceTensor): DeviceTensor {
-        let x = input ?? fail("a layer's backward before its forward")
         let seen = made ?? fail("a layer's backward before its forward")
-        let d = attentionBackward(output.backward(grad), qkv ?? x, seen)
+        let d = attentionBackward(output.backward(grad), (qkv ?? fail("a layer's backward before its forward")).get(), seen.get())
+        let x = (input ?? fail("a layer's backward before its forward")).get()
         linearGradients(d, x, weightGrad, biasGrad, gather())
         return d @ weight
     }
 }
 
-class DeviceConv2d(weight: DeviceParameter, bias: DeviceParameter, stride: Int, padding: Int, internal var act: Activation) : DeviceLayer {
-    var made: DeviceConv? = null
+class DeviceConv2d(weight: DeviceParameter, bias: DeviceParameter, stride: Int, padding: Int, internal var act: Activation, keeper: TensorKeeper) : DeviceLayer {
+    var made: KeptConv? = null
 
     pub fun forward(x: DeviceTensor): DeviceTensor {
         let y = conv2d(x, weight.value, bias.value, stride, padding, act)
-        made = y
+        made = keeper.keepConv(y)
         return y.output
     }
 
@@ -737,7 +754,7 @@ class DeviceConv2d(weight: DeviceParameter, bias: DeviceParameter, stride: Int, 
         let add = weight.gather()
         _ = bias.gather()
         return conv2dBackward(
-            grad, made ?? fail("a layer's backward before its forward"), weight.value, weight.grad, bias.grad, add = add, input = input)
+            grad, (made ?? fail("a layer's backward before its forward")).get(), weight.value, weight.grad, bias.grad, add = add, input = input)
     }
 
     pub fun backward(grad: DeviceTensor): DeviceTensor = back(grad, true) ?? grad

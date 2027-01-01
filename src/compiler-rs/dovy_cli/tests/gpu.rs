@@ -889,6 +889,40 @@ fn every_kernel_variant_is_compiled_into_the_program() {
     }
 }
 
+/// With `DOVY_COMPARE_VARIANTS` a launch compares each variant the device can run with the portable
+/// kernel, and says where one differs; a device that has none for it runs the portable kernel.
+#[test]
+fn kernel_variants_are_compared_with_the_portable_kernel() {
+    let dir = tempfile::tempdir().unwrap();
+    let emit = dir.path().join("kernels");
+    let exe = built(dir.path(), "tests/gpu/compared.dovy", Some(&emit));
+    let compare = [("DOVY_COMPARE_VARIANTS", "0.001")];
+    let agreed = "agreed\nagreed\n[20, 30, 40]\n";
+    if let Some((got, _)) = on_metal_with(dir.path(), &exe, false, &compare) {
+        let said = "variant `scaleMetal` of kernel `scale` on Metal: xs[2] is 0, and the portable kernel gives 9\n";
+        assert_eq!(got, format!("{said}{agreed}"));
+    }
+    let kernels = ["scale", "scaleCuda", "scaleVolta", "shift", "shiftCuda"].map(String::from);
+    for (device, made, said) in [
+        (
+            "cuda",
+            "scale.ptx",
+            "variant `scaleCuda` of kernel `scale` on Cuda: xs[0] is 4, and the portable kernel gives 3 (4 of 4 elements differ)\n",
+        ),
+        ("rocm", "scale.gfx90a.hsaco", "agreed\n"),
+    ] {
+        if !std::fs::metadata(emit.join(made)).is_ok_and(|m| m.len() > 0) {
+            skip(if device == "cuda" { "ptx" } else { "amdgpu" }, "no LLVM target for the stand-in");
+            continue;
+        }
+        let Some((got, _)) = on_cuda_with(dir.path(), &exe, &emit, &kernels, device, false, &compare) else { return };
+        assert_eq!(got, format!("{said}{agreed}"), "on {device}");
+        // Without it the launch takes the most specific variant alone.
+        let Some((got, _)) = on_cuda_with(dir.path(), &exe, &emit, &kernels, device, false, &[]) else { return };
+        assert_eq!(got, format!("agreed\n{agreed}"), "on {device}");
+    }
+}
+
 /// What tests/gpu/variants prints on `device`.
 fn variants_on(device: &str) -> String {
     std::fs::read_to_string(root().join(format!("tests/gpu/variants/{device}.out"))).unwrap()
@@ -1100,7 +1134,9 @@ fn runs_on_every_device(name: &str) {
             assert!(o.status.success(), "the Metal source of `{k}` does not compile:\n{}", text(&o.stderr));
         }
     }
-    assert!(kernels.len() > 10, "{kernels:?}");
+    // Every tensor program has many kernels; one of chains has theirs.
+    let chains = kernels.iter().filter(|k| k.starts_with("chain_")).count();
+    assert!(if name == "tensor_chains" { chains > 0 } else { kernels.len() > 10 }, "{kernels:?}");
     let amd = nvptx && emit.join(format!("{}.gfx90a.hsaco", kernels[0])).is_file();
     for (device, blas, product) in [
         ("cuda", false, "dtProductTiles over"),
@@ -1113,6 +1149,7 @@ fn runs_on_every_device(name: &str) {
         }
         if let Some((got, log)) = on_cuda(dir.path(), &exe, &emit, &kernels, device, blas) {
             assert_eq!(got, want, "on {device}, with its library of products {blas}");
+            let product = if name == "tensor_chains" { "chain_x0_x1_mul" } else { product };
             assert!(log.contains(product), "{device}: no `{product}`:\n{log}");
         }
     }
@@ -1131,6 +1168,20 @@ fn runs_on_every_device(name: &str) {
 #[test]
 fn device_tensors_compute_the_same_on_every_device() {
     runs_on_every_device("gpu_tensor");
+}
+
+/// A chain of operations a program writes is one kernel (27.6).
+#[test]
+fn chains_of_operations_are_one_kernel_on_every_device() {
+    runs_on_every_device("tensor_chains");
+    let dir = tempfile::tempdir().unwrap();
+    let exe = built(dir.path(), "tests/conformance/run/tensor_chains.dovy", None);
+    let want = std::fs::read_to_string(root().join("tests/conformance/run/tensor_chains.out")).unwrap();
+    if let Some((got, log)) = on_metal(dir.path(), &exe, false) {
+        assert_eq!(got, want, "on Metal");
+        // Only the stand-in names the launches.
+        assert!(cfg!(target_os = "macos") || log.contains("chain_x0_x1_mul"), "{log}");
+    }
 }
 
 #[test]
@@ -1189,6 +1240,21 @@ fn tests_run_once_on_each_device_named() {
     }
     let (ok, said) = run("gpu");
     assert!(!ok && said.contains("`--device` takes"), "{said}");
+    // A variant that gives something else than the portable kernel fails its test there.
+    write(
+        "src/main.dovy",
+        "import gpu.{Device, GpuSlice, Thread}\n\n\
+         @Kernel\nfun twice(thread: Thread, xs: GpuSlice<Int>) {\n    xs[thread.global.x] *= 2\n}\n\n\
+         @Kernel(variantOf = \"twice\", on = \"Cpu\")\nfun twiceCpu(thread: Thread, xs: GpuSlice<Int>) {\n    \
+         xs[thread.global.x] = 7\n}\n\nfun main() {}\n\n\
+         test \"a launch\" {\n    let on = Device.best().orFail(\"a device\")\n    \
+         let xs = on.upload<Int>([1, 2]).orFail(\"xs\")\n    \
+         launchTwice(xs.slice, on = on, threads = 2).orFail(\"launch\")\n}\n",
+    );
+    let (ok, said) = run("cpu");
+    assert!(!ok && said.contains("variant `twiceCpu` of kernel `twice` on Cpu: xs[0] is not what"), "{said}");
+    let plain = Command::new(env!("CARGO_BIN_EXE_dovy")).arg("test").current_dir(dir.path()).output().unwrap();
+    assert!(plain.status.success(), "{}", text(&plain.stderr));
 }
 
 /// `Device.load` takes the files a vendor's tools make and launches their kernels by name.
@@ -1232,6 +1298,115 @@ fn kernels_of_a_vendor_file_are_launched_by_name() {
     }
 }
 
+/// `[gpu] sources`: CUDA C++, HIP and Metal's language are compiled with the program, which finds
+/// each by its name on the device it is for.
+#[test]
+fn a_vendors_sources_are_built_with_the_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let emit = dir.path().join("kernels");
+    let exe = built(dir.path(), "tests/gpu/sources", Some(&emit));
+    let none = "no source sources.axpi under [gpu] sources in dovy.toml: there are sources.axpy, sources.only_metal\n";
+    let cpu = text(&Command::new(&exe).output().unwrap().stdout);
+    let for_gpus = "sources.axpy is built for Cuda, Rocm, Metal, not for Cpu\nsources.only_metal is built for Metal, not for Cpu\n";
+    assert_eq!(cpu, format!("{none}{for_gpus}"));
+    let want = format!("{none}[12.5, 25, 37.5, 50]\n");
+    if let Some((got, _)) = on_metal(dir.path(), &exe, false) {
+        assert_eq!(got, want, "on Metal");
+    }
+    let targets = Command::new("clang").arg("-print-targets").output().map(|o| text(&o.stdout)).unwrap_or_default();
+    for (device, target, made, holds) in [
+        ("cuda", "nvptx64", "sources.axpy.cu.ptx", ".param .align 8 .b8 axpy_param_1[16]"),
+        ("rocm", "amdgcn", "sources.axpy.hip.hsaco.txt", ";gfx1100:"),
+    ] {
+        if !targets.contains(target) || !std::fs::metadata(emit.join("axpy.ptx")).is_ok_and(|m| m.len() > 0) {
+            skip(if device == "cuda" { "ptx" } else { "amdgpu" }, "no LLVM target for the vendor's source");
+            continue;
+        }
+        let code = std::fs::read_to_string(emit.join(made)).unwrap();
+        assert!(code.contains(holds), "{made}:\n{code}");
+        let exe_bytes = std::fs::read(&exe).unwrap();
+        assert!(exe_bytes.windows(code.len()).any(|w| w == code.as_bytes()), "{made} is not in the program");
+        let Some((got, _)) = on_cuda_with(dir.path(), &exe, &emit, &["axpy".to_string()], device, false, &[]) else {
+            return;
+        };
+        assert_eq!(got, want, "on {device}");
+    }
+}
+
+/// A vendor's source is compiled again when it, or a file beside it or in an include folder, changes;
+/// one that is wrong fails the build, and one this machine has no compiler for does not.
+#[test]
+fn a_vendors_source_that_changes_or_is_wrong_is_seen() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    std::fs::create_dir_all(at("src")).unwrap();
+    std::fs::create_dir_all(at("k/inc")).unwrap();
+    let manifest = |sources: &str| {
+        let toml = format!(
+            "[package]\nname = \"vendor\"\nversion = \"0.1.0\"\n\n[gpu]\nsources = [{sources}]\ninclude = [\"k/inc\"]\n"
+        );
+        std::fs::write(at("dovy.toml"), toml).unwrap();
+    };
+    std::fs::write(
+        at("src/main.dovy"),
+        "import gpu.{Backend, Device}\n\nfun main() {\n    let on = Device.planned(Backend.Cuda)\n    \
+         match on.built(\"vendor.scale\") {\n        Ok(_)  -> print(\"built\")\n        \
+         Err(e) -> print(e.message)\n    }\n}\n",
+    )
+    .unwrap();
+    let build = |set: &[(&str, &str)]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_dovy"));
+        c.args(["build", "-o", "program"]).current_dir(dir.path()).env("NO_COLOR", "1").envs(set.iter().copied());
+        let o = c.output().unwrap();
+        let said = text(&o.stdout) + &text(&o.stderr);
+        let run = Command::new(at("program")).output().map(|o| text(&o.stdout)).unwrap_or_default();
+        (o.status.success(), said, run)
+    };
+    let factor = |f: &str| std::fs::write(at("k/inc/factor.h"), format!("#define FACTOR {f}\n")).unwrap();
+    factor("2.0f");
+    let kernel = "#include \"factor.h\"\nextern \"C\" __global__ void scale(float *x) { x[threadIdx.x] *= FACTOR; }\n";
+    std::fs::write(at("k/scale.cu"), kernel).unwrap();
+    manifest("\"k/scale.cu\"");
+    // No compiler for it: the program says so when it asks.
+    let nothing = [("DOVY_NVCC", "no-nvcc"), ("DOVY_CLANG", "no-clang")];
+    let has_nvcc = have("nvcc", "--version");
+    if !has_nvcc {
+        let (ok, said, run) = build(&nothing);
+        assert!(ok, "{said}");
+        assert_eq!(run, "k/scale.cu was not compiled: the build found no `nvcc`, and there is no `no-clang`\n");
+    }
+    let targets = Command::new("clang").arg("-print-targets").output().map(|o| text(&o.stdout)).unwrap_or_default();
+    if !has_nvcc && !targets.contains("nvptx64") {
+        return skip("ptx", "no compiler of CUDA C++");
+    }
+    let (ok, said, run) = build(&[]);
+    assert!(ok && run == "built\n", "{said}{run}");
+    let first = std::fs::read(at("program")).unwrap();
+    factor("3.0f");
+    assert!(build(&[]).0);
+    assert_ne!(std::fs::read(at("program")).unwrap(), first, "the header that changed was not seen");
+    factor("nothing_of_the_kind");
+    let (ok, said, _) = build(&[]);
+    assert!(!ok && said.contains("`k/scale.cu` of [gpu] sources does not compile"), "{said}");
+    assert!(said.contains("nothing_of_the_kind"), "{said}");
+    if !has_nvcc {
+        // The toolkit's own headers are not here: not a mistake of the program's.
+        std::fs::write(at("k/scale.cu"), format!("#include <cuda_runtime.h>\n{kernel}")).unwrap();
+        let (ok, said, run) = build(&[]);
+        assert!(
+            ok && run.contains("it needs the CUDA toolkit's `nvcc`: 'cuda_runtime.h' file not found"),
+            "{said}{run}"
+        );
+    }
+    manifest("\"k/missing.cu\"");
+    let (ok, said, _) = build(&[]);
+    assert!(!ok && said.contains("[gpu] sources names `k/missing.cu`, which is not in"), "{said}");
+    std::fs::write(at("k/own.metal"), "#include <metal_stdlib>\n#include \"factor.h\"\n").unwrap();
+    manifest("\"k/own.metal\"");
+    let (ok, said, _) = build(&[]);
+    assert!(!ok && said.contains("own.metal:2: a .metal file is compiled on the device"), "{said}");
+}
+
 /// Replicas of one model on several devices hold the same parameters and take one device's steps; on
 /// a machine with two GPUs and with three, whose memories are apart, their gradients go from one to
 /// the other, or through the program where the driver cannot.
@@ -1268,6 +1443,19 @@ fn replicas_on_several_devices_train_as_one() {
 #[test]
 fn models_train_the_same_on_every_device() {
     runs_on_every_device("ml_device");
+}
+
+/// What a backward pass reads kept in `bf16`: the same numbers, and less
+/// memory, wherever the program runs.
+#[test]
+fn layers_keep_tensors_in_bf16_on_every_device() {
+    runs_on_every_device("ml_device_kept");
+    let dir = tempfile::tempdir().unwrap();
+    let exe = built(dir.path(), "tests/conformance/run/ml_device_kept.dovy", None);
+    let want = std::fs::read_to_string(root().join("tests/conformance/run/ml_device_kept.out")).unwrap();
+    if let Some((got, _)) = on_metal(dir.path(), &exe, false) {
+        assert_eq!(got, want, "on Metal");
+    }
 }
 
 #[test]
@@ -1335,5 +1523,101 @@ fn a_kernel_metal_refuses_gives_way_to_the_portable_one() {
             format!("a slower kernel takes over: kernel `{k}` did not compile on Metal (Metal stand-in): refused");
         assert_eq!(log.matches(&said).count(), 1, "{k}:\n{log}");
         assert!(dir.path().join(format!("dovy-{k}.metal")).is_file(), "no source of {k}");
+    }
+}
+
+/// `mlir-opt`, when MLIR's tools and LLVM's with the NVPTX target are here.
+fn mlir_opt() -> Option<PathBuf> {
+    let named = std::env::var_os("DOVY_MLIR").map(|d| PathBuf::from(d).join("mlir-opt"));
+    let clang = Command::new("clang").arg("-print-prog-name=mlir-opt").output().ok();
+    let beside = clang.map(|o| PathBuf::from(text(&o.stdout).trim()));
+    let opt = [named, Some("mlir-opt".into()), beside]
+        .into_iter()
+        .flatten()
+        .find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()));
+    if opt.is_none() || !have("clang", "--version") {
+        skip("mlir", "mlir-opt or clang is missing");
+        return None;
+    }
+    opt
+}
+
+/// With `DOVY_KERNELS=mlir` a kernel is written in the `dovy.kernel`
+/// dialect and lowered by MLIR (21.8), and computes what it does by the
+/// direct path: its shared memory, its barriers, its failures, values by
+/// their bytes, mathematics, tensors.
+#[test]
+fn kernels_through_mlir_compute_the_same() {
+    if mlir_opt().is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let emit = dir.path().join("kernels");
+    let exe = dir.path().join("program");
+    let program = root().join("tests/conformance/run/gpu_tape.dovy");
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["build", program.to_str().unwrap(), "-o", exe.to_str().unwrap()])
+        .current_dir(dir.path())
+        .env("NO_COLOR", "1")
+        .env("DOVY_KERNELS", "mlir")
+        .env("DOVY_EMIT_KERNELS", &emit)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}{}", text(&out.stdout), text(&out.stderr));
+    let mut kernels = Vec::new();
+    for file in std::fs::read_dir(&emit).unwrap() {
+        let name = file.unwrap().file_name().into_string().unwrap();
+        if let Some(k) = name.strip_suffix(".host.ll") {
+            assert!(emit.join(format!("{k}.kernel.mlir")).is_file(), "`{k}` was not written in the dialect");
+            kernels.push(k.to_string());
+        }
+    }
+    let want = std::fs::read_to_string(root().join("tests/conformance/run/gpu_tape.out")).unwrap();
+    let nvptx = Command::new("llc").arg("--version").output().is_ok_and(|o| text(&o.stdout).contains("nvptx64"));
+    for device in ["cuda", "rocm"] {
+        if !nvptx || device == "rocm" && !emit.join(format!("{}.gfx90a.hsaco", kernels[0])).is_file() {
+            continue;
+        }
+        if let Some((got, _)) = on_cuda(dir.path(), &exe, &emit, &kernels, device, false) {
+            assert_eq!(got, want, "on {device}");
+        }
+    }
+}
+
+/// The dialect is declared to MLIR: a kernel whose operations do not fit
+/// together is refused by `mlir-opt`.
+#[test]
+fn the_kernel_dialect_refuses_what_does_not_fit() {
+    let Some(opt) = mlir_opt() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let dialect = root().join("src/compiler-rs/dovy_codegen_gpu/dialect/dovy_kernel.mlir");
+    let check = |op: &str| {
+        let file = dir.path().join("kernel.mlir");
+        let module = format!(
+            "func.func @k(%p: !dovy.ref, %i: i64, %f: f32) attributes {{dovy.kernel}} {{\n  {op}\n  func.return\n}}\n"
+        );
+        std::fs::write(&file, module).unwrap();
+        let o = Command::new(&opt).arg(format!("--irdl-file={}", dialect.display())).arg(&file).output().unwrap();
+        (o.status.success(), text(&o.stderr))
+    };
+    for good in [
+        r#"%0 = "dovy.kernel.arith"(%i, %i) {op = "add", type = "i64"} : (i64, i64) -> i64"#,
+        r#"%0 = "dovy.kernel.load"(%p) : (!dovy.ref) -> f32"#,
+        r#""dovy.kernel.sync"() : () -> ()"#,
+    ] {
+        let (ok, said) = check(good);
+        assert!(ok, "{good}\n{said}");
+    }
+    for (bad, why) in [
+        (
+            r#"%0 = "dovy.kernel.arith"(%i, %f) {op = "add", type = "i64"} : (i64, f32) -> i64"#,
+            "expected 'i64' but got 'f32'",
+        ),
+        (r#"%0 = "dovy.kernel.load"(%i) : (i64) -> f32"#, "expected base type 'dovy.ref'"),
+        (r#"%0 = "dovy.kernel.arith"(%i, %i) {type = "i64"} : (i64, i64) -> i64"#, "op"),
+        (r#""dovy.kernel.launch"() : () -> ()"#, "unregistered operation"),
+    ] {
+        let (ok, said) = check(bad);
+        assert!(!ok && said.contains(why), "{bad}\n{said}");
     }
 }
