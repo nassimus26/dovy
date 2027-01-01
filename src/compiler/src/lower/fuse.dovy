@@ -363,7 +363,16 @@ extend FnLower {
                 release(Val.Op(Operand.Copy(out)), t)
                 store(out, taken)
             } else {
-                assign(acc, Rvalue.Use(op(v, accM)))
+                let given = op(v, accM)
+                match given {
+                    Operand.Copy(p) -> {
+                        if not p.deref {
+                            computedAgain.add(p.local)
+                        }
+                    }
+                    else            -> {}
+                }
+                assign(acc, Rvalue.Use(given))
             }
             closeTemps()
             termTo(Terminator.Goto(after), after)

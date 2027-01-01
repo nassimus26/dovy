@@ -614,6 +614,23 @@ impl FnLower<'_, '_> {
         self.compute(MTy::I8, Rvalue::Bin(BinOp::And, byte, ok, ok2, site))
     }
 
+    /// The same for a list whose count was read before the loop (14.5), in
+    /// two comparisons: a count is never negative, so `len - n` cannot
+    /// overflow, and where the list has fewer than `n` elements it is
+    /// below every `start` that passed the first. The count does not
+    /// change in the loop, so nothing about it is asked again each turn.
+    fn lanes_within(&mut self, len: Operand, start: Operand, n: u32) -> Operand {
+        let site = self.l.program.add_data(Vec::new());
+        let signed = Num::Int { bits: 64, signed: true };
+        let byte = Num::Int { bits: 8, signed: false };
+        let zero = self.int(0, MTy::I64);
+        let n = self.int(i64::from(n), MTy::I64);
+        let ok0 = self.compute(MTy::I8, Rvalue::Bin(BinOp::Ge, signed, start, zero, site));
+        let room = self.compute(MTy::I64, Rvalue::Bin(BinOp::SubWrap, signed, len, n, site));
+        let ok1 = self.compute(MTy::I8, Rvalue::Bin(BinOp::Le, signed, start, room, site));
+        self.compute(MTy::I8, Rvalue::Bin(BinOp::And, byte, ok0, ok1, site))
+    }
+
     /// `list.store(start, v)` and `list.storePartial(start, v)`, as
     /// [`Self::load`]: one check of the whole range, the list made unique
     /// once, and one vector store when every lane is inside; lane by lane,
@@ -739,13 +756,99 @@ impl FnLower<'_, '_> {
         let v = self.expr(value);
         let lanes = self.lanes_of(ty);
         if !self.proved(e) {
-            let ok = self.lanes_inside(count, start, lanes.n);
+            let ok = self.lanes_within(count, start, lanes.n);
             self.trap_unless(ok);
         }
         match self.elem_place(block, start, lanes.elem) {
             Some(first) => self.whole_vector(first, ty, Some(v)),
             None => Val::None,
         }
+    }
+
+    /// `y.storePartial(start, v)` for such a list: one vector store when
+    /// every lane is inside, lane by lane otherwise.
+    pub(super) fn store_part_in_place(
+        &mut self,
+        block: Operand,
+        count: Operand,
+        start: hir::ExprId,
+        value: hir::ExprId,
+    ) -> Val {
+        let start = self.expr(start);
+        let start = self.op(start, MTy::I64);
+        let start = self.compute(MTy::I64, Rvalue::Use(start));
+        let ty = self.ty(value);
+        let v = self.expr(value);
+        let lanes = self.lanes_of(ty);
+        let mty = self.l.mty(ty).expect("a vector takes space");
+        let v = self.mem(v, mty);
+        let ok = self.lanes_within(count, start, lanes.n);
+        let (whole, part, done) = (self.new_block(), self.new_block(), self.new_block());
+        self.term_to(Terminator::Branch { cond: ok, then: whole, els: part }, whole);
+        self.store_whole(block, start, v, lanes);
+        self.term_to(Terminator::Goto(done), part);
+        let site = self.l.program.add_data(Vec::new());
+        let signed = Num::Int { bits: 64, signed: true };
+        let byte = Num::Int { bits: 8, signed: false };
+        for i in 0..lanes.n {
+            let k = self.int(-i64::from(i), MTy::I64);
+            let lo = self.compute(MTy::I8, Rvalue::Bin(BinOp::Ge, signed, start, k, site));
+            let ki = self.int(i64::from(i), MTy::I64);
+            let hi_bound = self.compute(MTy::I64, Rvalue::Bin(BinOp::Sub, signed, count, ki, site));
+            let hi = self.compute(MTy::I8, Rvalue::Bin(BinOp::Lt, signed, start, hi_bound, site));
+            let inside = self.compute(MTy::I8, Rvalue::Bin(BinOp::And, byte, lo, hi, site));
+            let (yes, next) = (self.new_block(), self.new_block());
+            self.term_to(Terminator::Branch { cond: inside, then: yes, els: next }, yes);
+            let index = self.compute(MTy::I64, Rvalue::Bin(BinOp::Add, signed, start, ki, site));
+            if let Some(p) = self.elem_place(block, index, lanes.elem) {
+                self.store(p, at(lanes.at(v, i)));
+            }
+            self.term_to(Terminator::Goto(next), next);
+        }
+        self.term_to(Terminator::Goto(done), done);
+        Val::None
+    }
+
+    /// The call `e`, `Simd.loadPartial(list, start)`, for such a list: one
+    /// vector read when every lane is inside, lane by lane otherwise,
+    /// zeros past the end.
+    pub(super) fn load_part_in_place(
+        &mut self,
+        e: hir::ExprId,
+        block: Operand,
+        count: Operand,
+        start: Operand,
+    ) -> Option<Val> {
+        let ty = self.ty(e);
+        let lanes = self.lanes_of(ty);
+        let mty = self.l.mty(ty)?;
+        let ok = self.lanes_within(count, start, lanes.n);
+        let out = self.temp(mty);
+        let (whole, part, done) = (self.new_block(), self.new_block(), self.new_block());
+        self.term_to(Terminator::Branch { cond: ok, then: whole, els: part }, whole);
+        self.load_whole(out, lanes, block, start);
+        self.term_to(Terminator::Goto(done), part);
+        self.zero(out);
+        let site = self.l.program.add_data(Vec::new());
+        let signed = Num::Int { bits: 64, signed: true };
+        let byte = Num::Int { bits: 8, signed: false };
+        for i in 0..lanes.n {
+            let k = self.int(-i64::from(i), MTy::I64);
+            let lo = self.compute(MTy::I8, Rvalue::Bin(BinOp::Ge, signed, start, k, site));
+            let ki = self.int(i64::from(i), MTy::I64);
+            let hi_bound = self.compute(MTy::I64, Rvalue::Bin(BinOp::Sub, signed, count, ki, site));
+            let hi = self.compute(MTy::I8, Rvalue::Bin(BinOp::Lt, signed, start, hi_bound, site));
+            let inside = self.compute(MTy::I8, Rvalue::Bin(BinOp::And, byte, lo, hi, site));
+            let (yes, next) = (self.new_block(), self.new_block());
+            self.term_to(Terminator::Branch { cond: inside, then: yes, els: next }, yes);
+            let index = self.compute(MTy::I64, Rvalue::Bin(BinOp::Add, signed, start, ki, site));
+            if let Some(p) = self.elem_place(block, index, lanes.elem) {
+                self.store(lanes.at(out, i), at(p));
+            }
+            self.term_to(Terminator::Goto(next), next);
+        }
+        self.term_to(Terminator::Goto(done), done);
+        Some(Val::Mem(out))
     }
 
     /// The call `e`, `Simd.load(list, start)`, for such a list.
@@ -759,7 +862,7 @@ impl FnLower<'_, '_> {
         let ty = self.ty(e);
         let lanes = self.lanes_of(ty);
         if !self.proved(e) {
-            let ok = self.lanes_inside(count, start, lanes.n);
+            let ok = self.lanes_within(count, start, lanes.n);
             self.trap_unless(ok);
         }
         let first = self.elem_place(block, start, lanes.elem)?;

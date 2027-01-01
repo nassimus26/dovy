@@ -27,9 +27,9 @@ use dovy_hir as hir;
 use dovy_hir::{BinOp, ExprId, ExprKind, FuncKind, Hir, LocalId, Stmt, Ty, UnOp};
 
 /// An interval of `Int`, both ends included.
-type Range = (i64, i64);
+pub(super) type Range = (i64, i64);
 
-const ALL: Range = (i64::MIN, i64::MAX);
+pub(super) const ALL: Range = (i64::MIN, i64::MAX);
 
 /// No list has more elements: what the release backend says of a count too.
 const MOST_ELEMENTS: i64 = (1 << 56) - 1;
@@ -39,7 +39,7 @@ fn cut(lo: i128, hi: i128) -> Range {
     (c(lo), c(hi))
 }
 
-fn join(a: Option<Range>, b: Option<Range>) -> Option<Range> {
+pub(super) fn join(a: Option<Range>, b: Option<Range>) -> Option<Range> {
     match (a, b) {
         (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
         (a, None) => a,
@@ -48,7 +48,7 @@ fn join(a: Option<Range>, b: Option<Range>) -> Option<Range> {
 }
 
 /// The interval of `a op b` when it does not fail.
-fn binary(op: BinOp, a: Range, b: Range) -> Range {
+pub(super) fn binary(op: BinOp, a: Range, b: Range) -> Range {
     let w = |r: Range| (i128::from(r.0), i128::from(r.1));
     let ((al, ah), (bl, bh)) = (w(a), w(b));
     match op {
@@ -111,6 +111,32 @@ impl Analysis<'_> {
     /// The interval of the local `l`, when it has one.
     pub(super) fn int(&self, l: LocalId) -> Option<Range> {
         self.ints.contains(&l).then(|| self.int_range.get(&l).copied()).flatten()
+    }
+
+    /// The intervals of the variables with one, for what holds them while
+    /// the function runs: the variable of a `for` ends at the end of its
+    /// range, and starts at its start when it has no turn. One that goes by
+    /// steps may go past both, and is left out.
+    pub(super) fn held(&self) -> Vec<(LocalId, Range)> {
+        let mut out: HashMap<LocalId, Range> =
+            self.ints.iter().filter_map(|l| Some((*l, *self.int_range.get(l)?))).collect();
+        for expr in &self.body.exprs {
+            match &expr.kind {
+                ExprKind::ForRange { var, start, end, .. } if self.ints.contains(var) => {
+                    match (self.eval(*start), self.eval(*end)) {
+                        (Some(a), Some(b)) => out.insert(*var, (a.0.min(b.0), a.1.max(b.1))),
+                        _ => out.remove(var),
+                    };
+                }
+                ExprKind::Block { stmts, tail } => {
+                    if let Some(s) = super::stepped::parts(self.hir, self.body, stmts, *tail) {
+                        out.remove(&s.var);
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.into_iter().collect()
     }
 
     /// The interval of the `Int` expression `e`.
@@ -182,6 +208,20 @@ impl Analysis<'_> {
             }
             _ => false,
         }
+    }
+
+    /// Whether `l op= e` can neither leave `Int` nor divide by zero.
+    pub(super) fn stays_with(&self, l: LocalId, op: BinOp, e: ExprId) -> bool {
+        let (Some(a), Some(b)) = (self.int(l), self.eval(e)) else { return false };
+        self.stays(e)
+            && match op {
+                BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                    let (lo, hi) = binary(op, a, b);
+                    lo > i64::MIN && hi < i64::MAX
+                }
+                BinOp::Div | BinOp::Rem => b.0 > 0,
+                _ => false,
+            }
     }
 
     /// One round: every local's and list's interval from the values the

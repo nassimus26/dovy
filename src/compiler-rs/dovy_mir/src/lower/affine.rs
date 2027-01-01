@@ -65,7 +65,7 @@ impl Steady {
 
 /// How an index follows the loop's variable `j`.
 #[derive(Clone, PartialEq)]
-enum Shift {
+pub(super) enum Shift {
     /// `j`.
     None,
     /// `j` plus a value: `e + j`, `j - e`, `at(i, j)` with
@@ -130,9 +130,9 @@ pub(super) struct Access {
     /// The list's variable, and where the body names it.
     pub(super) list: hir::LocalId,
     receiver: ExprId,
-    shift: Shift,
+    pub(super) shift: Shift,
     /// Whether it writes the element.
-    write: bool,
+    pub(super) write: bool,
     /// Of `Simd.load` and `store`: how many elements from the index on.
     pub(super) lanes: Option<u32>,
     /// For a list only read that is not the variable itself, `m.cells`
@@ -145,7 +145,7 @@ pub(super) struct Access {
     /// The element is carried from turn to turn in the local of this
     /// number: the loop's one write of the list, or a read of what the
     /// write stored in the turn before.
-    carry: Option<usize>,
+    pub(super) carry: Option<usize>,
     /// The `let`s of the body its index is made with: with the index in
     /// range, computing them cannot overflow.
     lets: Vec<hir::LocalId>,
@@ -192,12 +192,12 @@ pub(super) struct Counted {
 pub(super) struct Proven {
     call: ExprId,
     /// The list's block and its element type.
-    block: Operand,
+    pub(super) block: Operand,
     elem: Ty,
     /// What to multiply the loop's variable by and what to add to it, if
     /// anything.
     times: Option<Operand>,
-    base: Option<Operand>,
+    pub(super) base: Option<Operand>,
     /// The index is `base` alone.
     fixed: bool,
     /// It writes, a vector when `lanes`.
@@ -207,7 +207,7 @@ pub(super) struct Proven {
     lets: Vec<hir::LocalId>,
     /// The local that carries the element from turn to turn, and whether
     /// this is the write that stores it.
-    carry: Option<(Place, bool)>,
+    pub(super) carry: Option<(Place, bool)>,
 }
 
 /// The list an access reads or writes.
@@ -1748,7 +1748,7 @@ impl FnLower<'_, '_> {
 
     /// The function and the two arguments of a call of the prelude's `min`
     /// or `max` of two values.
-    fn least_of(&self, e: ExprId) -> Option<(hir::FuncId, [ExprId; 2])> {
+    pub(super) fn least_of(&self, e: ExprId) -> Option<(hir::FuncId, [ExprId; 2])> {
         let ExprKind::Call { func, receiver: None, ref args, .. } = self.body.expr(e).kind else { return None };
         let f = self.l.hir.func(func);
         if !matches!(f.name.as_str(), "min" | "max") || f.span.file != self.l.hir.prelude_file {
@@ -1805,7 +1805,7 @@ impl FnLower<'_, '_> {
 }
 
 /// The literal value of a shift, when it is made of literals only.
-fn offset(shift: &Shift) -> Option<i64> {
+pub(super) fn offset(shift: &Shift) -> Option<i64> {
     fn value(s: &Steady) -> Option<i64> {
         match s {
             Steady::Lit(x) => Some(*x),

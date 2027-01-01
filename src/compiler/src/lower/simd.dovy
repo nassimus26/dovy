@@ -595,6 +595,21 @@ extend FnLower {
         return compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok, ok2, s))
     }
 
+    // The same for a list whose count was read before the loop (14.5), in
+    // two comparisons: a count is never negative, so `len - n` cannot
+    // overflow, and where the list has fewer than `n` elements it is below
+    // every `start` that passed the first. The count does not change in
+    // the loop, so nothing about it is asked again each turn.
+    fun lanesWithin(len: Operand, start: Operand, n: Int): Operand {
+        let s = l.noSite()
+        let signed = Num.Int(64, true)
+        let byte = Num.Int(8, false)
+        let ok0 = compute(MTy.I8, Rvalue.Bin(BinOp.Ge, signed, start, intOp(0, MTy.I64), s))
+        let room = compute(MTy.I64, Rvalue.Bin(BinOp.SubWrap, signed, len, intOp(n, MTy.I64), s))
+        let ok1 = compute(MTy.I8, Rvalue.Bin(BinOp.Le, signed, start, room, s))
+        return compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok0, ok1, s))
+    }
+
     // `list.store(start, v)` and `list.storePartial(start, v)`, as
     // `load`: one check of the whole range, the list made unique once,
     // and one vector store when every lane is inside; lane by lane,
@@ -718,10 +733,97 @@ extend FnLower {
             return
         }
         if not isProved(e) {
-            trapUnless(lanesInside(count, start, lanes.n))
+            trapUnless(lanesWithin(count, start, lanes.n))
         }
         let first = self.elemPlace(block, start, lanes.elem) ?? return
         wholeVector(first, t, v)
+    }
+
+    // `y.storePartial(start, v)` for such a list: one vector store when
+    // every lane is inside, lane by lane otherwise.
+    internal fun storePartInPlace(block: Operand, count: Operand, startE: Int, valueE: Int) {
+        let sv = self.expr(startE)
+        let so = self.op(sv, MTy.I64)
+        let start = compute(MTy.I64, Rvalue.Use(so))
+        let t = self.ty(valueE)
+        let value = self.expr(valueE)
+        let lanes = lanesOf(t)
+        let m = l.mty(t)
+        if lanes == null or m == null {
+            unported("a store of what is not a vector")
+            return
+        }
+        let v = mem(value, m)
+        let ok = lanesWithin(count, start, lanes.n)
+        let whole = newBlock()
+        let part = newBlock()
+        let done = newBlock()
+        termTo(Terminator.Branch(ok, whole, part), whole)
+        storeWhole(block, start, v, lanes)
+        termTo(Terminator.Goto(done), part)
+        let s = l.noSite()
+        let signed = Num.Int(64, true)
+        let byte = Num.Int(8, false)
+        var i = 0
+        while i < lanes.n {
+            let lo = compute(MTy.I8, Rvalue.Bin(BinOp.Ge, signed, start, intOp(0 - i, MTy.I64), s))
+            let ki = intOp(i, MTy.I64)
+            let hiBound = compute(MTy.I64, Rvalue.Bin(BinOp.Sub, signed, count, ki, s))
+            let hi = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, signed, start, hiBound, s))
+            let inside = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, lo, hi, s))
+            let yes = newBlock()
+            let next = newBlock()
+            termTo(Terminator.Branch(inside, yes, next), yes)
+            let index = compute(MTy.I64, Rvalue.Bin(BinOp.Add, signed, start, ki, s))
+            let p = self.elemPlace(block, index, lanes.elem)
+            if p != null {
+                store(p, at(laneAt(lanes, v, i)))
+            }
+            termTo(Terminator.Goto(next), next)
+            i += 1
+        }
+        termTo(Terminator.Goto(done), done)
+    }
+
+    // The call `e`, `Simd.loadPartial(list, start)`, for such a list: one
+    // vector read when every lane is inside, lane by lane otherwise, zeros
+    // past the end.
+    internal fun loadPartInPlace(e: Int, block: Operand, count: Operand, start: Operand): Val? {
+        let t = self.ty(e)
+        let lanes = lanesOf(t) ?? return null
+        let m = l.mty(t) ?? return null
+        let ok = lanesWithin(count, start, lanes.n)
+        let out = temp(m)
+        let whole = newBlock()
+        let part = newBlock()
+        let done = newBlock()
+        termTo(Terminator.Branch(ok, whole, part), whole)
+        loadWhole(out, lanes, block, start)
+        termTo(Terminator.Goto(done), part)
+        zero(out)
+        let s = l.noSite()
+        let signed = Num.Int(64, true)
+        let byte = Num.Int(8, false)
+        var i = 0
+        while i < lanes.n {
+            let lo = compute(MTy.I8, Rvalue.Bin(BinOp.Ge, signed, start, intOp(0 - i, MTy.I64), s))
+            let ki = intOp(i, MTy.I64)
+            let hiBound = compute(MTy.I64, Rvalue.Bin(BinOp.Sub, signed, count, ki, s))
+            let hi = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, signed, start, hiBound, s))
+            let inside = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, lo, hi, s))
+            let yes = newBlock()
+            let next = newBlock()
+            termTo(Terminator.Branch(inside, yes, next), yes)
+            let index = compute(MTy.I64, Rvalue.Bin(BinOp.Add, signed, start, ki, s))
+            let p = self.elemPlace(block, index, lanes.elem)
+            if p != null {
+                store(laneAt(lanes, out, i), at(p))
+            }
+            termTo(Terminator.Goto(next), next)
+            i += 1
+        }
+        termTo(Terminator.Goto(done), done)
+        return Val.Mem(out)
     }
 
     // The call `e`, `Simd.load(list, start)`, for such a list.
@@ -729,7 +831,7 @@ extend FnLower {
         let t = self.ty(e)
         let lanes = lanesOf(t) ?? return null
         if not isProved(e) {
-            trapUnless(lanesInside(count, start, lanes.n))
+            trapUnless(lanesWithin(count, start, lanes.n))
         }
         let first = self.elemPlace(block, start, lanes.elem) ?? return null
         return wholeVector(first, t, null)

@@ -18,6 +18,7 @@ mod alone;
 mod array;
 mod borrow;
 mod called;
+mod carried;
 mod close;
 mod closure;
 mod counter;
@@ -49,6 +50,7 @@ mod typetest;
 pub(crate) mod unwind;
 mod update;
 mod walked;
+mod within;
 
 use rc::at;
 
@@ -340,6 +342,7 @@ fn lower_with(
                 }
             }
         }
+        crate::opt::own_frames(&mut l.program);
     }
     if verify {
         // Each pass is checked on its own output: lowering, then the
@@ -1676,17 +1679,13 @@ impl<'a> Lower<'a> {
     }
 
     /// What the prelude asks about a type, a constant of each instance:
-    /// whether letting go of a value of `ty` may run code of the program,
-    /// whether one holds counted references, and whether it takes more than
-    /// two words. `None` for the name of any other function.
+    /// whether letting go of a value of `ty` may run code of the program, and
+    /// whether one holds counted references. `None` for the name of any
+    /// other function.
     fn about_type(&mut self, name: &str, ty: Ty) -> Option<bool> {
         match name {
             "__mayClose" => Some(self.hir.may_close(&mut self.tys, ty)),
             "__counted" => Some(self.managed(ty)),
-            "__wide" => {
-                let size = self.mty(ty).map_or(0, |m| self.program.size_of(m));
-                Some(size > 2 * self.program.ptr_bytes)
-            }
             _ => None,
         }
     }
@@ -1903,6 +1902,9 @@ struct FnLower<'l, 'a> {
     /// failed: no chain is fused, and these expressions, computed before
     /// the loop, are not computed again (see `fuse`).
     stage_by_stage: Vec<(ExprId, Val)>,
+    /// What those stage-by-stage forms give: they fail as the loop did, so
+    /// no value comes from there that the loop does not compute (`within`).
+    computed_again: Vec<LocalId>,
     /// The variable that stands for an element of a list, changed where it
     /// is: its local has the element's address ([`element`]).
     viewed: Option<hir::LocalId>,
@@ -1949,6 +1951,9 @@ struct FnLower<'l, 'a> {
     /// Set while the copy of a loop whose integers were shown to stay
     /// small is written: its `Int` operations are not checked.
     wrap: bool,
+    /// Set while a loop that only fills lists is written: its `Int`
+    /// operations were shown to stay in range ([`filled`]).
+    in_range: bool,
     /// Locals whose `+= 1` cannot overflow ([`counter`]).
     counters: HashSet<hir::LocalId>,
     /// This function is the version of a method returning `self` that
@@ -2137,6 +2142,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             rooms: HashMap::new(),
             forced_unwind: None,
             stage_by_stage: Vec::new(),
+            computed_again: Vec::new(),
             viewed: None,
             reached: HashMap::new(),
             elem_ranges: None,
@@ -2154,6 +2160,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             through: Vec::new(),
             skip_last: None,
             wrap: false,
+            in_range: false,
             counters: HashSet::new(),
             quiet: false,
             lent_result: false,
@@ -2243,7 +2250,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 FuncKind::Free if def.name == "__hex" => f.hex_intrinsic(),
                 FuncKind::Free if def.name == "__sameType" => f.same_type_intrinsic(),
                 FuncKind::Free if def.name == "__shareable" => f.shareable_intrinsic(),
-                FuncKind::Free if ["__mayClose", "__counted", "__wide"].contains(&def.name.as_str()) => {
+                FuncKind::Free if ["__mayClose", "__counted"].contains(&def.name.as_str()) => {
                     f.type_intrinsic(&def.name)
                 }
                 FuncKind::Free if def.name == "__as" => f.as_intrinsic(),
@@ -2316,6 +2323,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 f.hold_lock(adt);
             }
         }
+        f.settle_sums();
         f.func
     }
 
@@ -4997,8 +5005,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.term(Terminator::Return);
     }
 
-    /// What the prelude's `__mayClose<T>()`, `__counted<T>()` and
-    /// `__wide<T>()` answer for the type argument of this instance.
+    /// What the prelude's `__mayClose<T>()` and `__counted<T>()` answer for
+    /// the type argument of this instance.
     fn type_intrinsic(&mut self, name: &str) {
         let yes = self.l.about_type(name, self.targs[0]).unwrap_or(false);
         if let Some(ret) = self.func.ret_local {
@@ -5254,6 +5262,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             cmp => cmp_op(cmp),
         };
         let result = if mop.is_comparison() { MTy::I8 } else { num.mty() };
+        let computes = matches!(mop, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem);
+        let whole = num == Num::Int { bits: 64, signed: true };
+        let site = if self.in_range && computes && whole { crate::PROVED } else { site };
         Val::Op(self.compute(result, Rvalue::Bin(mop, num, oa, ob, site)))
     }
 
@@ -5446,7 +5457,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         if !inclusive && self.int_sum_range(var, start, end, body) {
             return;
         }
-        if !inclusive && self.fill_loop(var, filled::Turns::Range(start, end), body) {
+        if self.fill_loop(var, filled::Turns::Range(start, end, inclusive), body) {
             return;
         }
         let ty = self.ty(start);
@@ -5490,17 +5501,22 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 last,
                 &mut |f| f.range_loop(i, last, num, site, inclusive, 1, body),
                 inclusive,
+                Some((body, false)),
             );
         } else {
             // The loop twice: without the index checks a test before it
             // proves, and as written for when the test does not hold.
             let end_in = self.expr_span(end);
             let (ok, proven) = self.affine_begin(&plan, (var, i), (last, end_in), inclusive);
+            let sums = self.row_sums((&plan, &proven), body, (var, i, last), (inclusive, false), ok);
             let (fast, slow, done) = (self.new_block(), self.new_block(), self.new_block());
-            self.term_to(Terminator::Branch { cond: ok, then: fast, els: slow }, fast);
+            self.term_to(Terminator::Branch { cond: sums.unwrap_or(ok), then: fast, els: slow }, fast);
             let outer = std::mem::replace(&mut self.proven, proven);
+            let sure = self.in_range;
+            self.in_range |= sums.is_some();
             self.carry_start();
             self.range_loop(i, last, num, site, inclusive, 1, body);
+            self.in_range = sure;
             self.proven = outer;
             self.term_to(Terminator::Goto(done), slow);
             self.range_loop(i, last, num, site, inclusive, 1, body);
@@ -5536,7 +5552,16 @@ impl<'l, 'a> FnLower<'l, 'a> {
         if self.trusts(plan) {
             let outer_skip = self.skip_last.replace(body);
             let by = wide.map_or(1, |w| w.1);
-            self.trusted_loop(plan, var, i, last, &mut |f| f.range_loop(i, last, num, site, false, by, body), false);
+            let row = wide.is_none().then_some((body, true));
+            self.trusted_loop(
+                plan,
+                var,
+                i,
+                last,
+                &mut |f| f.range_loop(i, last, num, site, false, by, body),
+                false,
+                row,
+            );
             self.skip_last = outer_skip;
             self.end_in_place(restore);
             return;
@@ -5547,13 +5572,20 @@ impl<'l, 'a> FnLower<'l, 'a> {
         // is then far from the end of `Int` too.
         let none = self.if_a_turn(i, last);
         let (ok, proven) = self.affine_begin(plan, (var, i), (last, last_in), false);
+        let sums = match wide {
+            Some(_) => None,
+            None => self.row_sums((plan, &proven), body, (var, i, last), (false, true), ok),
+        };
         let (fast, other) = (self.new_block(), self.new_block());
         let (slow, done) = if wide.is_some() { (none, other) } else { (other, none) };
-        self.term_to(Terminator::Branch { cond: ok, then: fast, els: slow }, fast);
+        self.term_to(Terminator::Branch { cond: sums.unwrap_or(ok), then: fast, els: slow }, fast);
         let outer_skip = self.skip_last.replace(body);
         let outer = std::mem::replace(&mut self.proven, proven);
+        let sure = self.in_range;
+        self.in_range |= sums.is_some();
         self.carry_start();
         self.range_loop(i, last, num, site, false, wide.map_or(1, |w| w.1), body);
+        self.in_range = sure;
         self.proven = outer;
         self.term_to(Terminator::Goto(done), slow);
         if wide.is_some() {
@@ -5568,7 +5600,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     /// The loop that `write` makes, its accesses proven in range before a
-    /// loop around it (`nest`).
+    /// loop around it (`nest`). `row`: its body, when it goes on by one, and
+    /// whether that ends with the step, for what its sums are (`carried`).
     fn trusted_loop(
         &mut self,
         plan: &[affine::Access],
@@ -5577,6 +5610,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         last: Place,
         write: &mut dyn FnMut(&mut Self),
         inclusive: bool,
+        row: Option<(ExprId, bool)>,
     ) {
         let nowhere = (i128::from(i64::MIN), i128::from(i64::MAX));
         let (_, proven) = self.affine_begin(plan, (var, i), (last, nowhere), inclusive);
@@ -5592,9 +5626,25 @@ impl<'l, 'a> FnLower<'l, 'a> {
             self.term_to(Terminator::Branch { cond: runs, then: start, els: done }, start);
             done
         });
+        let yes = self.int(1, MTy::I8);
+        let sums =
+            row.and_then(|(body, step)| self.row_sums((plan, &proven), body, (var, i, last), (inclusive, step), yes));
         let outer = std::mem::replace(&mut self.proven, proven);
-        self.carry_start();
-        write(self);
+        if let Some(ok) = sums {
+            let (fast, slow, end) = (self.new_block(), self.new_block(), self.new_block());
+            self.term_to(Terminator::Branch { cond: ok, then: fast, els: slow }, fast);
+            let sure = std::mem::replace(&mut self.in_range, true);
+            self.carry_start();
+            write(self);
+            self.in_range = sure;
+            self.term_to(Terminator::Goto(end), slow);
+            self.carry_start();
+            write(self);
+            self.term_to(Terminator::Goto(end), end);
+        } else {
+            self.carry_start();
+            write(self);
+        }
         self.proven = outer;
         if let Some(done) = done {
             self.term_to(Terminator::Goto(done), done);

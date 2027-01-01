@@ -368,6 +368,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     pub var handlers: Map<String, Int> = [:]
     pub var inHandler: Bool = false
     pub var forcedUnwind: Int = -1
+    // What the stage-by-stage forms of joined chains give: they fail as the
+    // loop did, so no value comes from there that the loop does not
+    // compute (`within`).
+    pub var computedAgain: List<Int> = []
     // The `use` bindings: per local, the expression that closes it.
     pub var uses: Map<Int, Int> = [:]
     // The variables of loops whose lists take the blocks that the turn
@@ -379,6 +383,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     pub var texts: Set<Int> = Set<Int>()
     pub var textData: Map<Int, Int> = [:]
     pub var wrap: Bool = false
+    // Set while a loop that only fills lists is written: its `Int`
+    // operations were shown to stay in range (filled.dovy).
+    pub var inRange: Bool = false
     // Set when a loop could not be told from one written another way:
     // a function it calls has a body this compiler could not check.
     pub var loopUnsure: Bool = false
@@ -457,6 +464,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     pub var cellLocals: Map<Int, Bool> = [:]
     // The lists the loops around write in place.
     pub var inPlace: List<InPlace> = []
+    // While `beginInPlace` looks at a loop: a partial vector read or
+    // store of the list counts as in place too.
+    pub var partLanes: Bool = false
     // For generated code: where what asked for it is written, or -1.
     pub var fixedAt: Int = -1
     pub var fixedEnd: Int = -1
@@ -2695,7 +2705,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         } else {
             return unported("operator $o")
         }
-        return Val.Op(compute(if isComparison(mop) then MTy.I8 else nt, Rvalue.Bin(mop, num, oa, ob, s)))
+        let proved = inRange and o <= B_REM and num == Num.Int(64, true)
+        return Val.Op(compute(if isComparison(mop) then MTy.I8 else nt, Rvalue.Bin(mop, num, oa, ob, if proved then PROVED else s)))
     }
 
     // `base ** exp` by repeated squaring, with every product checked.
