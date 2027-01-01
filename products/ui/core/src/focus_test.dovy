@@ -267,3 +267,45 @@ test "Tab scrolls to the field it reaches, and back (30.9)" {
         assert(wholeIn(screen.find(byLabel("Field ${19 - n}")), 0, 300))
     }
 }
+
+test "typing in a field scrolled out of sight brings it back" {
+    let screen = render(width = 400, height = 800) { LongForm() }
+    let f = screen.find(byLabel("Field 9"))
+    f.focus()
+    screen.setDevice(Device(width = 400, height = 800, keyboard = 500))
+    for how in 0..<3 {
+        screen.find(byId("form")).first()?.scrollBy(400)
+        screen.idle()
+        assert(not wholeIn(f, 0, 300))
+        screen.dispatch(
+            if how == 0 then InputEvent.TextInput("a") else if how == 1 then InputEvent.Compose("b") else InputEvent.TextInput("b"),
+        )
+        screen.idle()
+        assert(wholeIn(f, 0, 300))
+    }
+}
+
+@View
+fun LongNote(text: State<String>) {
+    Scroll(modifier = Modifier.id("form")) {
+        Column {
+            TextArea(text, label = "Note", modifier = Modifier.height(900.dp))
+            Text("after", modifier = Modifier.height(900.dp))
+        }
+    }
+}
+
+test "a field longer than the window stays where it is while it is typed in" {
+    let text = kept("")
+    let screen = render(width = 400, height = 400) { LongNote(text) }
+    let f = screen.find(byLabel("Note"))
+    f.focus()
+    screen.idle()
+    screen.find(byId("form")).first()?.scrollBy(300)
+    screen.idle()
+    let before = boxOf(f).y
+    assert(before < 0)
+    screen.dispatch(InputEvent.TextInput("a"))
+    screen.idle()
+    assert(text.peek() == "a" and boxOf(f).y == before)
+}

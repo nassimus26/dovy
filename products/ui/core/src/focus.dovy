@@ -319,8 +319,8 @@ extend Window {
         focusElement(stops[max(0, i)], keyboardModality)
     }
 
-    // Scrolls to the focused component when a key moved the focus to it, or
-    // when the on-screen keyboard came up over it (30.9): each container
+    // Scrolls to the focused component when a key moved the focus to it, when
+    // it was typed in, or when the on-screen keyboard came up over it (30.9): each container
     // around it by the least that shows it. What the person scrolled away
     // from stays where they put it until then.
     internal fun keepFocusInView() {
@@ -351,6 +351,28 @@ extend Window {
             }
             c = arena.parent(c)
         }
+    }
+
+    // The focused field was typed in: one scrolled out of sight comes back.
+    // A field longer than what is seen stays where it is while any of it
+    // shows, or each key would bring back its first line.
+    internal fun showEdited() {
+        let d = deviceState.peek()
+        var c: Element = if focusedEl == 0 then 0 else arena.parent(focusedEl)
+        while c != 0 and arena.kind(c) != K_SCROLL and arena.kind(c) != K_LAZY {
+            c = arena.parent(c)
+        }
+        if c == 0 {
+            return
+        }
+        let (at, box) = (boundsOf(focusedEl), boundsOf(c))
+        let bottom = min(box.y + box.h, height - d.takenBelow)
+        let seen = min(at.y + at.h, bottom) - max(at.y, box.y)
+        if at.h > bottom - box.y and seen > 0 {
+            return
+        }
+        focusToShow = true
+        needsLayout = true
     }
 
     // How far the container `c` scrolls to show `at` with `margin` around
