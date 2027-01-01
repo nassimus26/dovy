@@ -26,7 +26,11 @@ object DovyColours {
         TextAttributesKey.createTextAttributesKey("DOVY_TYPE", DefaultLanguageHighlighterColors.CLASS_NAME)
 }
 
-/** TextMate's highlighter with the Dovy grammar, and the types in their own colour. */
+/**
+ * TextMate's highlighter with the Dovy grammar, the types in their own
+ * colour, and `true`, `false`, `null`, `self`, `Self` and `super` in a
+ * keyword's, which TextMate gives to constants and variables.
+ */
 class DovySyntaxHighlighterFactory : SyntaxHighlighterFactory() {
     private val textMate = TextMateSyntaxHighlighterFactory()
 
@@ -39,15 +43,17 @@ private class DovySyntaxHighlighter(private val textMate: SyntaxHighlighter) : S
 
     override fun getTokenHighlights(tokenType: IElementType): Array<TextAttributesKey> {
         val scope = (tokenType as? TextMateElementType)?.scope?.scopeName
-        return if (scope != null && TYPES.any { scope.startsWith(it) }) {
-            arrayOf(DovyColours.TYPE)
-        } else {
-            textMate.getTokenHighlights(tokenType)
+        return when {
+            scope == null -> textMate.getTokenHighlights(tokenType)
+            TYPES.any { scope.startsWith(it) } -> arrayOf(DovyColours.TYPE)
+            WORDS.any { scope.startsWith(it) } -> arrayOf(DefaultLanguageHighlighterColors.KEYWORD)
+            else -> textMate.getTokenHighlights(tokenType)
         }
     }
 
     private companion object {
         val TYPES = listOf("entity.name.type.", "support.type.")
+        val WORDS = listOf("constant.language.", "variable.language.self.")
     }
 }
 

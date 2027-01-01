@@ -93,6 +93,22 @@ class DovyPluginTest : BasePlatformTestCase() {
         }
     }
 
+    fun testEveryReservedWordHasAKeywordsColour() {
+        val plain = mutableListOf<String>()
+        for (word in DovyGrammar.KEYWORDS) {
+            for (line in listOf("x $word y", "x $word (y)", "x $word(y)", "x $word: y", "x $word")) {
+                myFixture.configureByText("main.dovy", line)
+                val highlighter = (myFixture.editor as EditorEx).highlighter
+                // The key, not the colour: some schemes draw operators like keywords, others like plain text.
+                val it = highlighter.createIterator(2)
+                if (it.textAttributesKeys.lastOrNull() != DefaultLanguageHighlighterColors.KEYWORD) {
+                    plain += "`$line`: ${it.tokenType} ${it.textAttributesKeys.map { key -> key.externalName }}"
+                }
+            }
+        }
+        assertTrue("${plain.size} without a keyword's colour:\n" + plain.joinToString("\n"), plain.isEmpty())
+    }
+
     fun testTheServerIsAskedForItsColours() {
         val file = myFixture.configureByText("main.dovy", source)
         val tokens = DovyLspServerDescriptor(project).lspCustomization.semanticTokensCustomizer as LspSemanticTokensSupport
