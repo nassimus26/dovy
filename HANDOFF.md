@@ -5657,24 +5657,14 @@ Not blocked and not done: MLIR's `dovy.kernel` dialect, fusion without
 operations on a device; the per-backend packages, `[gpu] sources`, mixed
 precision for what the backward pass keeps, each variant compared with the
 portable result under `--device`; the benchmark's accuracy and largest batch on
-Metal; genta's text tasks; in Dovy-UI, a scroll begun while
-the program is busy, and motion that goes on meanwhile on the other systems
-than the Mac.
+Metal; genta's text tasks; in Dovy-UI, motion that
+goes on while the program is busy on the other systems than the Mac and iOS.
 
-A scroll begun while the program is busy needs the program's handlers off the
-main thread: AppKit gives an application's events to that thread alone, and
-what reads them elsewhere (an event tap) needs a permission. It is a change of
-the whole macOS shell, whose text input and accessibility answer AppKit at
-once from the window's tree.
-
-A way to do it, not started (1 January): the program's handler runs on a
-second fiber while the main one waits for it, and meanwhile takes only the
-scroll events (`nextEventMatchingMask:` with the scroll wheel's mask) and
-gives them to the `Stage`; the window's tree is never used by both at once.
-The shell's own calls that need AppKit (alerts, dialogs, a new window) are
-sent back to the waiting main fiber. Its cost: handlers then run off the main
-thread, so a program whose handlers call AppKit itself, or that embeds native
-views, would break. The owner decides whether that is wanted.
+A scroll begun on a Mac while the program is busy waits until it is free: a
+limit the owner decided to keep (1 January; 30.3). AppKit gives events to the
+main thread alone, so lifting it means running handlers on another fiber while
+the main one takes the scroll events, and then a program whose handlers call
+AppKit, or that embeds native views, would break.
 
 The checks that need a Mac run on one of GitHub's, free for a public
 repository, with no workflow to add (at most 5 Macs at once, releases first):
