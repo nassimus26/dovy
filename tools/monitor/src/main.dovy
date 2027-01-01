@@ -35,7 +35,8 @@ usage:
   dovy profile show FILE [--top N]  the functions and lines of a recording
   dovy profile diff BEFORE AFTER    what changed between two of one kind
   dovy profile export FILE --format html|folded|pprof|json [-o FILE]
-                                    `-o -` prints it
+                                    `-o -` prints it; `--against OTHER` adds
+                                    to html and json the change since another
   --quiet with any recording        write the .dovyrec file alone, no tables
 """
 
@@ -156,7 +157,7 @@ fun timeOf(text: String): Result<Duration, any Error> {
     return Err(ToolError("--for takes a time such as 500ms, 30s or 5min, not `$text`"))
 }
 
-fun brief(nanos: Int): String {
+internal fun brief(nanos: Int): String {
     if nanos < 1000 {
         return "$nanos ns"
     }
@@ -242,7 +243,7 @@ fun planOf(kind: String, a: Args): Result<Plan, any Error> {
 }
 
 const FLAGS: List<String> = ["--all", "--quiet"]
-const VALUED: List<String> = ["--for", "--hz", "-o", "--top", "--format"]
+const VALUED: List<String> = ["--for", "--hz", "-o", "--top", "--format", "--against"]
 
 fun isKind(what: String): Bool = ["cpu", "wall", "locks", "memory"].contains(what)
 
@@ -281,7 +282,7 @@ fun headed(p: Plan, text: String, build: String): String {
 }
 
 // Writes the recording and, unless it is to be quiet, its tables and page.
-fun keep(p: Plan, text: String, name: String, span: Int): Result<Unit, any Error> {
+fun keep(p: Plan, text: String, name: String): Result<Unit, any Error> {
     let path = recordingOf(p.out ?? "${if p.kind == "cpu" { "profile" } else { p.kind }}-$name.dovyrec")
     fs.writeText(path, text)?
     if p.quiet {
@@ -290,14 +291,7 @@ fun keep(p: Plan, text: String, name: String, span: Int): Result<Unit, any Error
     }
     let all = graphsOf(text, path)?
     let page = pageOf(path)
-    let time = brief(span)
-    let title = match p.kind {
-        "cpu"   -> "Process $name, ${all.samples} samples in $time"
-        "wall"  -> "Every fiber of process $name, $time"
-        "locks" -> "Waits of process $name in $time, in nanoseconds"
-        else    -> "Bytes allocated by process $name in $time"
-    }
-    fs.writeText(page, flameGraph(all.graphs[0].recording, title))?
+    fs.writeText(page, webPage(viewOf(all, null, ""), "Process $name"))?
     tables(text, path, p.top)?
     print("\nrecording: $path\nflame graph: $page")
     return Ok(Unit)
@@ -414,7 +408,7 @@ fun launch(args: List<String>): Result<Int, any Error> {
     program.close()
     let status = ended(child)?
     match text {
-        Ok(t)  -> keep(p, t, "${child.id}", span)?
+        Ok(t)  -> keep(p, t, "${child.id}")?
         Err(e) -> return Err(
             ToolError(
                 "${if status < 0 { "signal ${-status} ended the program" } else { "the program ended with status $status" }} before its recording was read (${e.message})",
@@ -491,7 +485,7 @@ fun profile(args: List<String>): Result<Unit, any Error> {
         }
         let text = collect(p, program, build, looks, (Instant.now() - start).nanos)?
         program.close()
-        return keep(p, text, "$pid", time.nanos)
+        return keep(p, text, "$pid")
     }
     if what == "dump" and a.words.count == 2 {
         let pid = pidOf(a.words[1])?
@@ -540,10 +534,20 @@ fun profile(args: List<String>): Result<Unit, any Error> {
         let all = graphsOf(fs.readText(a.words[1])?, a.words[1])?
         let r = all.graphs[0].recording
         let format = a.options.get("--format") ?? "html"
+        let other = a.options.get("--against")
+        let before = if other == null { null } else { graphsOf(fs.readText(other)?, other)? }
+        if before != null and before.kind != all.kind {
+            return Err(ToolError("${other ?? ""} is a recording of the kind `${before.kind}`, and ${a.words[1]} of `${all.kind}`"))
+        }
+        if before != null and format != "html" and format != "json" {
+            return Err(ToolError("--against goes with the formats html and json"))
+        }
+        // Only the page and the JSON are worth the call tree.
+        let view = if format == "html" or format == "json" { viewOf(all, before, other ?? "") } else { "" }
         let bytes = match format {
-            "html"   -> flameGraph(r, a.words[1]).bytes()
+            "html"   -> webPage(view, a.words[1]).bytes()
             "folded" -> folded(r).bytes()
-            "json"   -> json(all).bytes()
+            "json"   -> view.bytes()
             "pprof"  -> if all.graphs[0].unit == "samples" { pprof(r) } else {
                 return Err(ToolError("pprof takes a recording of the processor or of wall-clock time: html, folded and json take them all"))
             }

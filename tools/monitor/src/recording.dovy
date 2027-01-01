@@ -275,39 +275,6 @@ pub fun graphsOf(text: String, path: String): Result<Graphs, any Error> {
     )
 }
 
-// A recording for other programs, such as the editors: `frames` holds each
-// function and place once, and a stack is its amount, then the numbers of
-// its frames, innermost first.
-pub fun json(all: Graphs): String {
-    let frames = Table()
-    let graphs = StringBuilder()
-    for g in all.graphs {
-        if graphs.byteCount > 0 {
-            graphs.append(",")
-        }
-        graphs.append("\n{\"name\":${quoted(g.name)},\"unit\":${quoted(g.unit)},\"total\":${g.recording.kept},\"stacks\":[")
-        var first = true
-        for s in g.recording.stacks {
-            graphs.append("${if first { "" } else { "," }}\n[${s.count}")
-            first = false
-            for f in s.frames {
-                graphs.append(",${frames.id("${f.name}\t${f.place}")}")
-            }
-            graphs.append("]")
-        }
-        graphs.append("]}")
-    }
-    let out = StringBuilder()
-    out.append("{\"version\":1,\"kind\":${quoted(all.kind)},\"build\":${quoted(all.build)},\"nanos\":${all.nanos},")
-    out.append("\"samples\":${all.samples},\"lost\":${all.lost},\"hz\":${all.hz},\"frames\":[")
-    for i in 0..<frames.count {
-        let parts = frames.names[i].split("\t")
-        out.append("${if i == 0 { "" } else { "," }}\n[${quoted(parts[0])},${quoted(parts[1])}]")
-    }
-    out.append("],\"graphs\":[${graphs.build()}]}\n")
-    return out.build()
-}
-
 // Of a function or a line: the samples it was running in, and those it
 // was anywhere on the stack of.
 pub value Share(pub name: String, pub own: Int, pub total: Int)
@@ -493,36 +460,7 @@ fun message(out: ByteBuffer, field: Int, body: (ByteBuffer) -> Unit) {
     out.addBytes(bytes)
 }
 
-// The tree of a flame graph: a function called from its parent's.
-class Node(name: String) {
-    pub var count = 0
-    var children: Map<String, Node> = Map()
-
-    pub fun child(name: String): Node {
-        let known = children.get(name)
-        if known != null {
-            return known
-        }
-        let made = Node(name)
-        children[name] = made
-        return made
-    }
-
-    pub fun json(out: StringBuilder) {
-        out.append("{\"n\":${quoted(name)},\"v\":$count,\"c\":[")
-        var first = true
-        for key in children.keys.sorted() {
-            if not first {
-                out.append(",")
-            }
-            first = false
-            children.get(key)?.json(out)
-        }
-        out.append("]}")
-    }
-}
-
-fun quoted(text: String): String {
+internal fun quoted(text: String): String {
     let out = StringBuilder()
     out.append("\"")
     for c in text.chars() {
@@ -537,63 +475,6 @@ fun quoted(text: String): String {
     out.append("\"")
     return out.build()
 }
-
-// A page of its own with the flame graph: a click opens a frame, the
-// field finds functions.
-pub fun flameGraph(r: Recording, title: String): String {
-    let root = Node("all")
-    for s in r.stacks {
-        root.count += s.count
-        var at = root
-        for f in s.frames.reversed() {
-            at = at.child(f.name)
-            at.count += s.count
-        }
-    }
-    let tree = StringBuilder()
-    root.json(tree)
-    let safe = title.replace("&", "&amp;").replace("<", "&lt;")
-    return PAGE.replace("@TITLE@", safe).replace("@TREE@", tree.build())
-}
-
-const PAGE: String = r"""
-<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>@TITLE@</title>
-<style>
-:root{color-scheme:light dark;--bg:#fcfcfb;--ink:#1c1c1a;--dim:#6b6a65}
-@media(prefers-color-scheme:dark){:root{--bg:#1a1a19;--ink:#f1f0ec;--dim:#a3a29b}}
-body{margin:16px;background:var(--bg);color:var(--ink);font:13px system-ui,sans-serif}
-h1{font-size:16px;margin:0 0 8px}#info{color:var(--dim);height:1.5em;margin:6px 0;overflow:hidden}
-#g{position:relative;overflow:hidden}
-#g div{position:absolute;height:18px;box-sizing:border-box;border:1px solid var(--bg);border-radius:3px;padding:0 4px;font:11px/16px ui-monospace,monospace;color:#1c1c1a;white-space:nowrap;overflow:hidden;cursor:pointer}
-#g div:hover{outline:2px solid var(--ink);z-index:1}#g div.off{opacity:.3}
-</style></head><body>
-<h1>@TITLE@</h1>
-<label>Find <input id="q" type="search"></label> <button id="r">Whole graph</button>
-<div id="info"></div><div id="g"></div>
-<script>
-const tree=@TREE@,g=document.getElementById('g'),info=document.getElementById('info'),q=document.getElementById('q');
-let top_=tree;
-const parents=new Map();(function link(n){for(const c of n.c){parents.set(c,n);link(c)}})(tree);
-function shade(s){let h=0;for(const c of s)h=(h*31+c.charCodeAt(0))>>>0;return `hsl(${20+h%30} 85% ${66+h%12}%)`}
-function say(n){info.textContent=`${n.n}: ${n.v} samples, ${(100*n.v/Math.max(tree.v,1)).toFixed(1)}%`}
-function draw(){
- g.textContent='';const w=g.clientWidth,find=q.value.toLowerCase();let deep=0;
- function box(n,x,width,y){
-  if(width<1)return;deep=Math.max(deep,y);
-  const d=document.createElement('div');d.textContent=width>30?n.n:'';d.title=`${n.n} (${n.v})`;
-  d.style.cssText=`left:${x}px;width:${width}px;top:${y*18}px;background:${shade(n.n)}`;
-  if(find&&!n.n.toLowerCase().includes(find))d.className='off';
-  d.onmouseenter=()=>say(n);d.onclick=()=>{top_=n;draw()};g.append(d);
- }
- const up=[];for(let p=parents.get(top_);p;p=parents.get(p))up.unshift(p);
- up.forEach((n,i)=>box(n,0,w,i));
- (function lay(n,x,width,y){box(n,x,width,y);if(width<1)return;let at=x;for(const c of n.c){const cw=width*c.v/Math.max(n.v,1);lay(c,at,cw,y+1);at+=cw}})(top_,0,w,up.length);
- g.style.height=(deep+1)*18+'px';
-}
-q.oninput=draw;onresize=draw;document.getElementById('r').onclick=()=>{top_=tree;draw()};say(tree);draw();
-</script></body></html>
-"""
 
 // What the flight recorder kept (`dovy profile dump`, or the file a program
 // that failed left): the last looks at the stacks, the waits of a

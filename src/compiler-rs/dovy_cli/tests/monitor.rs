@@ -234,13 +234,22 @@ fn a_program_is_recorded_from_its_start_to_its_end() {
     assert!(text.contains("allocated at") && text.contains("main ("), "{text}");
     let (_, text) = run(&["wall", "--hz", "50", "-o", "wall.dovyrec", "--", program, "100", "x"]);
     assert!(text.contains("hot"), "{text}");
-    for (file, kind, unit) in [("all", "cpu", "samples"), ("memory", "memory", "bytes"), ("wall", "wall", "samples")] {
+    for (file, kind, unit) in [("all", "cpu", "nanoseconds"), ("memory", "memory", "bytes"), ("wall", "wall", "nanoseconds")] {
         let (status, text) = run(&["export", &format!("{file}.dovyrec"), "--format", "json", "-o", "-"]);
         assert_eq!(status, Some(0), "{text}");
         for w in [format!("\"kind\":\"{kind}\""), format!("\"unit\":\"{unit}\""), "counted.dovy:".to_string()] {
             assert!(text.contains(&w), "no `{w}`: {text}");
         }
     }
+    // The same with the change since another, which must be of the same kind;
+    // and the page that the editors show.
+    let (status, text) = run(&["export", "all.dovyrec", "--against", "all.dovyrec", "--format", "json", "-o", "-"]);
+    assert!(status == Some(0) && text.contains("\"compared\":true") && text.contains("\"before\":"), "{text}");
+    let (status, text) = run(&["export", "all.dovyrec", "--against", "wall.dovyrec", "--format", "json", "-o", "-"]);
+    assert!(status == Some(1) && text.contains("of the kind `wall`"), "{text}");
+    let (status, text) = run(&["export", "all.dovyrec", "--format", "html", "-o", "-"]);
+    assert!(status == Some(0) && text.contains("<!DOCTYPE html>") && text.contains("acquireVsCodeApi"), "{text}");
+    assert!(text.contains("\"summary\":\"Processor time") && !text.contains("@VIEW@"), "{text}");
     // After `--for` the program goes on without the tool.
     let (status, text) = run(&["cpu", "--for", "100ms", "--quiet", "-o", "part.dovyrec", "--", program, "150", "x"]);
     assert!(status == Some(3) && text.contains("x free 150"), "{text}");

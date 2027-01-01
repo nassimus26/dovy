@@ -131,8 +131,6 @@ class RecordingView(private val project: Project, private val file: Path) : JPan
     private val lines = table()
     private val body = JPanel(BorderLayout())
     private var recording: Recording? = null
-    private var before: Recording? = null
-    private var beforeName = ""
     private var disposed = false
 
     val preferredFocus: JComponent get() = flame
@@ -163,7 +161,7 @@ class RecordingView(private val project: Project, private val file: Path) : JPan
         detail.foreground = UIUtil.getContextHelpForeground()
         flame.onOpen = { n ->
             graph()?.let { g ->
-                detail.text = if (n.parent == null) "Click a frame to open it, double-click for its source." else
+                detail.text = if (n.parent == null) "Click a frame to enlarge it, double-click it for its source." else
                     "${n.name}: ${g.show(n.total)}, ${FlameGraph.percent(g.share(n.total))}. Esc or the top frame shows the whole graph."
             }
         }
@@ -191,15 +189,15 @@ class RecordingView(private val project: Project, private val file: Path) : JPan
             }
         })
 
-        load(file) { r ->
+        load(null) { r ->
             recording = r
             if (r.isEmpty) {
-                summary.text = "${r.summary()}: nothing was recorded"
+                summary.text = "${r.summary}: nothing was recorded"
                 return@load
             }
             which.isEnabled = false
             r.graphs.forEach { which.addItem(it.name) }
-            which.selectedIndex = r.graphs.indexOfFirst { it.stacks.isNotEmpty() }
+            which.selectedIndex = r.graphs.indexOfFirst { it.total > 0 }.coerceAtLeast(0)
             which.isEnabled = true
             which.isVisible = r.graphs.size > 1
             controls.isVisible = true
@@ -209,11 +207,11 @@ class RecordingView(private val project: Project, private val file: Path) : JPan
         }
     }
 
-    /** Reads a recording away from the interface's thread; [use] gets it there. */
-    private fun load(file: Path, use: (Recording) -> Unit) {
+    /** Reads [file] away from the interface's thread, with the change since [against]; [use] gets it there. */
+    private fun load(against: Path?, use: (Recording) -> Unit) {
         ApplicationManager.getApplication().executeOnPooledThread {
             val (read, error) = try {
-                Profiling.load(project, file) to null
+                Profiling.load(project, file, against) to null
             } catch (e: IllegalArgumentException) {
                 null to e.message
             }
@@ -229,16 +227,15 @@ class RecordingView(private val project: Project, private val file: Path) : JPan
         }
     }
 
-    private fun graph(of: Recording? = recording): Graph? {
-        val g = of?.graphs?.getOrNull(which.selectedIndex) ?: return null
-        return if (ownCode.isSelected) g.projectOnly() else g
-    }
+    private fun graph(): Graph? = recording?.graphs?.getOrNull(which.selectedIndex)
+
+    private fun side(g: Graph): Side = if (ownCode.isSelected) g.own else g.all
 
     private fun fill() {
         val r = recording ?: return
         val g = graph() ?: return
-        summary.text = r.summary() + (before?.let { " · compared with $beforeName" } ?: "")
-        val root = g.tree()
+        summary.text = r.summary
+        val root = side(g).root
         flame.show(g, root)
         treePane.setViewportView(callTree(g, root))
         fillTables()
@@ -246,14 +243,13 @@ class RecordingView(private val project: Project, private val file: Path) : JPan
 
     private fun fillTables() {
         val g = graph() ?: return
-        val old = before?.let { graph(it) }
+        val compared = recording?.compared == true
         val find = search.text.trim()
-        for ((table, title, key) in listOf(
-            Triple(functions, "Function", { f: Frame -> f.name }),
-            Triple(lines, "Line", { f: Frame -> f.place }),
+        for ((table, title, all) in listOf(
+            Triple(functions, "Function", side(g).functions),
+            Triple(lines, "Line", side(g).lines),
         )) {
-            val rows = (if (old == null) g.shares(key) else Recording.compare(g, old, key))
-                .filter { find.isEmpty() || it.name.contains(find, ignoreCase = true) || it.place.contains(find, ignoreCase = true) }
+            val rows = all.filter { find.isEmpty() || it.name.contains(find, ignoreCase = true) || it.place.contains(find, ignoreCase = true) }
             val columns = mutableListOf<ColumnInfo<Share, *>>(
                 text(title, 360) { it.name },
                 number("Own", { it.own.toDouble() }) { g.show(it.own) },
@@ -261,7 +257,7 @@ class RecordingView(private val project: Project, private val file: Path) : JPan
                 number("Total", { it.total.toDouble() }) { g.show(it.total) },
                 number("Total %", { g.share(it.total) }) { FlameGraph.percent(g.share(it.total)) },
             )
-            if (old != null) {
+            if (compared) {
                 val change = { s: Share -> g.share(s.own) - (s.before ?: 0.0) }
                 columns.add(1, number("Change", { kotlin.math.abs(change(it)) }) { (if (change(it) >= 0) "+" else "−") + FlameGraph.percent(kotlin.math.abs(change(it))) })
                 columns.add(2, number("Before", { it.before ?: 0.0 }) { FlameGraph.percent(it.before ?: 0.0) })
@@ -363,17 +359,11 @@ class RecordingView(private val project: Project, private val file: Path) : JPan
     }
 
     private fun chooseOther() {
-        val r = recording ?: return
         val descriptor = FileChooserDescriptorFactory.createSingleFileDescriptor("dovyrec").withTitle("The Recording to Compare With")
         val near = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(file.parent)
         val chosen = FileChooser.chooseFile(descriptor, project, near) ?: return
-        load(chosen.toNioPath()) { other ->
-            if (other.kind != r.kind) {
-                Messages.showErrorDialog(this, "${chosen.name} holds ${other.title.lowercase()}, this one ${r.title.lowercase()}.", "Compare Recordings")
-                return@load
-            }
-            before = other
-            beforeName = chosen.name
+        load(chosen.toNioPath()) { r ->
+            recording = r
             fill()
         }
     }

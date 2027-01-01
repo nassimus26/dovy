@@ -6,7 +6,6 @@ package dev.dovy.intellij.profile
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import java.util.Locale
-import kotlin.math.abs
 
 /** Whose code a frame is: the project's or a package's, the library's, or not Dovy's. */
 enum class Origin(val title: String) {
@@ -15,75 +14,40 @@ enum class Origin(val title: String) {
     NATIVE("Runtime, C and the system"),
 }
 
-/** One function on a stack, and the line it was at: `src/main.dovy:12`, or empty. */
-data class Frame(val name: String, val place: String) {
-    val origin: Origin
-        get() = when {
-            place.isEmpty() -> Origin.NATIVE
-            place.startsWith("<") -> Origin.LIBRARY
-            else -> Origin.PROJECT
-        }
+/** A function or a line, where it is (`src/main.dovy:12`, or empty), and what it took itself and with what it called. */
+open class Placed(val name: String, val place: String, val origin: Origin, val own: Long, val total: Long)
+
+/** A row of the functions or of the lines. */
+class Share(
+    name: String, place: String, origin: Origin, own: Long, total: Long,
+    /** The share in the recording compared with, in percent of its total; null when there is none. */
+    val before: Double?,
+) : Placed(name, place, origin, own, total)
+
+/** A function called from its parent's, with all the calls made there together, the longest first. */
+class CallNode(name: String, place: String, origin: Origin, own: Long, total: Long, val parent: CallNode?) :
+    Placed(name, place, origin, own, total) {
+    val children: List<CallNode> get() = calls
+    private val calls = mutableListOf<CallNode>()
+
+    init {
+        parent?.calls?.add(this)
+    }
 }
 
-/** A stack, innermost frame first, and what it weighs in its graph's unit. */
-class Stack(val amount: Long, val frames: List<Frame>)
+/** What is shown of a graph: with all its frames, or with the project's alone. */
+class Side(val root: CallNode, val functions: List<Share>, val lines: List<Share>)
 
 /** One measure of a recording: processor time, bytes allocated, bytes still live… */
-class Graph(val name: String, val unit: String, val total: Long, val stacks: List<Stack>, private val hz: Int) {
-    /** [amount] as a person reads it: a time or a size. Samples become the time they stand for. */
+class Graph(val name: String, private val unit: String, val total: Long, val all: Side, val own: Side) {
+    /** [amount] as a person reads it: a time or a size. */
     fun show(amount: Long): String = when (unit) {
         "bytes" -> size(amount)
         "nanoseconds" -> duration(amount)
-        else -> if (hz > 0) duration(amount * 1_000_000_000L / hz) else "$amount"
+        else -> "$amount"
     }
 
     fun share(amount: Long): Double = if (total > 0) 100.0 * amount / total else 0.0
-
-    /** The same stacks with the project's frames alone: a caller takes over what the library did for it. */
-    fun projectOnly(): Graph = Graph(
-        name, unit, total,
-        stacks.map { s ->
-            val own = s.frames.filter { it.origin == Origin.PROJECT }
-            Stack(s.amount, own.ifEmpty { listOf(Frame("(outside your code)", "")) })
-        },
-        hz,
-    )
-
-    /** The call tree, from the outermost function in. */
-    fun tree(): CallNode {
-        val root = CallNode("all", null)
-        for (s in stacks) {
-            root.total += s.amount
-            var at = root
-            for (f in s.frames.asReversed()) {
-                at = at.child(f.name)
-                at.visit(f.place, s.amount)
-            }
-            at.own += s.amount
-        }
-        root.sort()
-        return root
-    }
-
-    /** What each [key] of a frame took itself and with what it called; an empty key counts for nothing. */
-    fun shares(key: (Frame) -> String): List<Share> {
-        val rows = LinkedHashMap<String, Share>()
-        for (s in stacks) {
-            val seen = HashSet<String>()
-            s.frames.forEachIndexed { i, f ->
-                val k = key(f)
-                if (k.isEmpty()) return@forEachIndexed
-                val row = rows.getOrPut(k) { Share(k) }
-                if (i == 0) row.own += s.amount
-                // A recursive function counts once in a stack.
-                if (seen.add(k)) {
-                    row.total += s.amount
-                    row.add(f.place, s.amount)
-                }
-            }
-        }
-        return rows.values.sortedWith(compareByDescending<Share> { it.own }.thenByDescending { it.total }.thenBy { it.name })
-    }
 
     companion object {
         fun duration(nanos: Long): String = when {
@@ -107,98 +71,32 @@ class Graph(val name: String, val unit: String, val total: Long, val stacks: Lis
     }
 }
 
-/** Something seen at several lines: the one that weighs most stands for it. */
-abstract class Placed(val name: String) {
-    private val places = HashMap<String, Long>()
-    var total: Long = 0
-    var own: Long = 0
-
-    val place: String get() = places.entries.maxWithOrNull(compareBy({ it.value }, { it.key }))?.key ?: ""
-    val origin: Origin get() = Frame(name, place).origin
-
-    fun add(place: String, amount: Long) {
-        if (place.isNotEmpty()) places.merge(place, amount, Long::plus)
-    }
-}
-
-/** A row of the functions or of the lines. */
-class Share(name: String) : Placed(name) {
-    /** The share in the recording compared with, in percent of its total; null when there is none. */
-    var before: Double? = null
-}
-
-/** A function called from its parent's, with all the calls made there together. */
-class CallNode(name: String, val parent: CallNode?) : Placed(name) {
-    private val byName = LinkedHashMap<String, CallNode>()
-    var children: List<CallNode> = emptyList()
-        private set
-
-    fun child(name: String): CallNode = byName.getOrPut(name) { CallNode(name, this) }
-
-    fun visit(place: String, amount: Long) {
-        total += amount
-        add(place, amount)
-    }
-
-    fun sort() {
-        children = byName.values.sortedWith(compareByDescending<CallNode> { it.total }.thenBy { it.name })
-        children.forEach { it.sort() }
-    }
-}
-
-/** What a `.dovyrec` file holds, as `dovy profile export --format json` gives it. */
+/** What a `.dovyrec` file holds, worked out by `dovy profile export --format json`: this only reads it. */
 class Recording(
     val kind: String,
-    /** `release/llvm/0.6.0`, empty in a file that does not say. */
-    val build: String,
+    /** The line above the graph: what was measured, for how long, and of which build. */
+    val summary: String,
     val nanos: Long,
-    val samples: Long,
-    val lost: Long,
-    val hz: Int,
+    /** Whether the rows have their share in another recording. */
+    val compared: Boolean,
+    /** Nothing was seen: the program ended before the first sample, or never waited or allocated. */
+    val isEmpty: Boolean,
     val graphs: List<Graph>,
 ) {
-    val title: String get() = ProfileKind.of(kind)?.title ?: if (kind == "flight") "Flight recorder" else kind
-
-    /** The line above the graph: what was measured, for how long, and of which build. */
-    fun summary(): String {
-        val parts = mutableListOf(title)
-        parts += when (kind) {
-            "memory" -> "$samples allocations recorded in ${Graph.duration(nanos)}"
-            "locks" -> "$samples waits in ${Graph.duration(nanos)}"
-            else -> "$samples samples in ${Graph.duration(nanos)}" + if (hz > 0) ", $hz a second" else ""
-        }
-        if (lost > 0) parts += "$lost of them without room for their stacks"
-        buildTitle()?.let { parts += it }
-        return parts.joinToString(" · ")
-    }
-
-    /** Which build was measured. */
-    fun buildTitle(): String? {
-        val words = build.split("/")
-        if (words.size != 3) return null
-        val what = if (words[0] == "release") "release build" else "dev build, not optimized"
-        return "$what (${words[1]}, Dovy ${words[2]})"
-    }
-
-    /** Nothing was seen: the program ended before the first sample, or never waited or allocated. */
-    val isEmpty: Boolean get() = graphs.all { it.stacks.isEmpty() }
-
     companion object {
         /** Reads [json]; an [IllegalArgumentException] when it is not a recording. */
         fun parse(json: String): Recording {
             try {
                 val o = JsonParser.parseString(json).asJsonObject
-                require(o.int("version") == 1) { "a newer Dovy wrote it: update the plugin" }
-                val frames = o.getAsJsonArray("frames").map { Frame(it.asJsonArray[0].asString, it.asJsonArray[1].asString) }
-                val hz = o.int("hz")
-                val graphs = o.getAsJsonArray("graphs").map { it.asJsonObject }.map { g ->
-                    val stacks = g.getAsJsonArray("stacks").map { it.asJsonArray }.map { s ->
-                        Stack(s[0].asLong, (1 until s.size()).map { i -> frames[s[i].asInt] })
-                    }
-                    Graph(g["name"].asString, g["unit"].asString, g["total"].asLong, stacks, hz)
+                require(o["version"].asInt == 1) { "a newer Dovy wrote it: update the plugin" }
+                val graphs = o.objects("graphs").map { g ->
+                    Graph(
+                        g["name"].asString, g["unit"].asString, g["total"].asLong,
+                        side(g.getAsJsonObject("all")), side(g.getAsJsonObject("own")),
+                    )
                 }
                 return Recording(
-                    o["kind"].asString, o["build"].asString, o["nanos"].asLong, o["samples"].asLong, o["lost"].asLong, hz, graphs,
+                    o["kind"].asString, o["summary"].asString, o["nanos"].asLong, o["compared"].asBoolean, o["empty"].asBoolean, graphs,
                 )
             } catch (e: IllegalArgumentException) {
                 throw e
@@ -207,24 +105,22 @@ class Recording(
             }
         }
 
-        private fun JsonObject.int(name: String): Int = get(name)?.asInt ?: 0
+        private fun JsonObject.objects(name: String): List<JsonObject> = getAsJsonArray(name).map { it.asJsonObject }
 
-        /**
-         * The rows of [now] with each one's share in [before], those that are gone included, the
-         * largest change first. Shares, not times: the two programs may have run for different times.
-         */
-        fun compare(now: Graph, before: Graph, key: (Frame) -> String): List<Share> {
-            val old = before.shares(key).associateBy { it.name }
-            val rows = now.shares(key)
-            rows.forEach { it.before = before.share(old[it.name]?.own ?: 0) }
-            val names = rows.mapTo(HashSet()) { it.name }
-            val gone = old.values.filter { it.name !in names }.map { o ->
-                Share(o.name).apply {
-                    add(o.place, 1)
-                    this.before = before.share(o.own)
-                }
+        private fun JsonObject.origin(): Origin = Origin.valueOf(this["origin"].asString.uppercase(Locale.ROOT))
+
+        /** The calls come each after the one that made it, whose number is its `parent`. */
+        private fun side(o: JsonObject): Side {
+            val calls = mutableListOf<CallNode>()
+            for (c in o.objects("calls")) {
+                calls += CallNode(
+                    c["name"].asString, c["place"].asString, c.origin(), c["own"].asLong, c["total"].asLong, calls.getOrNull(c["parent"].asInt),
+                )
             }
-            return (rows + gone).sortedByDescending { abs(now.share(it.own) - (it.before ?: 0.0)) }
+            fun rows(name: String) = o.objects(name).map { r ->
+                Share(r["name"].asString, r["place"].asString, r.origin(), r["own"].asLong, r["total"].asLong, r["before"]?.asDouble)
+            }
+            return Side(calls.first(), rows("functions"), rows("lines"))
         }
     }
 }

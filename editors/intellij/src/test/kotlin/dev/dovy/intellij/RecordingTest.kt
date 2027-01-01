@@ -4,7 +4,6 @@
 package dev.dovy.intellij
 
 import dev.dovy.intellij.profile.FlameGraph
-import dev.dovy.intellij.profile.Frame
 import dev.dovy.intellij.profile.Origin
 import dev.dovy.intellij.profile.Places
 import dev.dovy.intellij.profile.ProfileKind
@@ -22,82 +21,43 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.time.LocalDateTime
 
-/** What a recording says: the call tree, the tables and the comparison, and the commands that make one. */
+/** What is read of `dovy profile export --format json`, and the commands that make a recording. */
 class RecordingTest {
-    /** `main` calls `work` at two lines; `work` recurses once and calls the library. */
-    private fun recording(hot: Int = 60) = Recording.parse(
-        """{"version":1,"kind":"cpu","build":"release/llvm/0.6.0","nanos":1000000000,"samples":100,"lost":0,"hz":100,
-        "frames":[["work","src/main.dovy:3"],["main","src/main.dovy:9"],["main","src/main.dovy:10"],["List.sort<Int>","<prelude>:40"],["memcpy",""]],
-        "graphs":[{"name":"Processor time","unit":"samples","total":100,"stacks":[[$hot,0,1],[10,0,0,2],[${80 - hot},3,0,1],[0,4,3,0,1],[10,4]]}]}""",
+    /** `main` calls `work`, which calls the library. */
+    private val side = """{"calls":[{"parent":-1,"name":"all","place":"","origin":"native","own":0,"total":1000000000},
+            {"parent":0,"name":"main","place":"src/main.dovy:9","origin":"project","own":0,"total":900000000},
+            {"parent":1,"name":"work","place":"src/main.dovy:3","origin":"project","own":600000000,"total":900000000},
+            {"parent":2,"name":"List.sort<Int>","place":"<prelude>:40","origin":"library","own":300000000,"total":300000000},
+            {"parent":0,"name":"memcpy","place":"","origin":"native","own":100000000,"total":100000000}],
+        "functions":[{"name":"work","place":"src/main.dovy:3","origin":"project","own":600000000,"total":900000000,"before":30.5}],
+        "lines":[{"name":"src/main.dovy:3","place":"src/main.dovy:3","origin":"project","own":600000000,"total":900000000}]}"""
+
+    private fun recording() = Recording.parse(
+        """{"version":1,"kind":"cpu","build":"release/llvm/0.6.0","summary":"Processor time","compared":true,"empty":false,
+        "nanos":1000000000,"samples":100,"lost":0,"hz":100,
+        "graphs":[{"name":"Processor time","unit":"nanoseconds","total":1000000000,"all":$side,"own":$side}]}""",
     )
 
     @Test
     fun theCallTreeHoldsTheWholeExecutionWithItsTimes() {
-        val g = recording().graphs[0]
-        val root = g.tree()
-        assertEquals(100L, root.total)
+        val r = recording()
+        val g = r.graphs[0]
+        val root = g.all.root
         assertEquals(listOf("main", "memcpy"), root.children.map { it.name })
-        val main = root.children[0]
-        assertEquals(90L, main.total)
-        assertEquals(0L, main.own)
-        assertEquals("the line that weighs most", "src/main.dovy:9", main.place)
-        val work = main.children.single()
-        assertEquals(90L, work.total)
-        assertEquals(60L, work.own)
-        assertEquals(listOf("List.sort<Int>", "work"), work.children.map { it.name })
-        // 100 samples a second: each stands for 10 ms.
-        assertEquals("900.0 ms", g.show(main.total))
-        assertEquals("90.0%", FlameGraph.percent(g.share(main.total)))
-    }
-
-    @Test
-    fun aRecursiveFunctionCountsOnceInAStack() {
-        val rows = recording().graphs[0].shares { it.name }
-        val work = rows.first()
-        assertEquals("work", work.name)
-        assertEquals(70L, work.own)
-        assertEquals(90L, work.total)
-        val lines = recording().graphs[0].shares { it.place }
-        assertEquals(setOf("src/main.dovy:3", "src/main.dovy:9", "src/main.dovy:10", "<prelude>:40"), lines.map { it.name }.toSet())
-    }
-
-    @Test
-    fun yourCodeOnlyGivesTheLibrarysTimeToItsCaller() {
-        val g = recording().graphs[0].projectOnly()
-        assertEquals(100L, g.tree().total)
-        val work = g.shares { it.name }.first { it.name == "work" }
-        assertEquals(90L, work.own)
-        assertTrue(g.shares { it.name }.none { it.name == "List.sort<Int>" || it.name == "memcpy" })
-    }
-
-    @Test
-    fun theOriginOfAFrame() {
-        assertEquals(Origin.PROJECT, Frame("a", "src/a.dovy:1").origin)
-        assertEquals(Origin.LIBRARY, Frame("a", "<prelude>:1").origin)
-        assertEquals(Origin.NATIVE, Frame("poll", "").origin)
-    }
-
-    @Test
-    fun twoRecordingsCompareByShare() {
-        val rows = Recording.compare(recording(60).graphs[0], recording(20).graphs[0]) { it.name }
-        val work = rows.first { it.name == "work" }
-        assertEquals(30.0, work.before!!, 1e-9)
-        assertEquals("the largest change first", setOf("work", "List.sort<Int>"), rows.take(2).map { it.name }.toSet())
-    }
-
-    @Test
-    fun theSummarySaysWhatWasMeasured() {
-        assertEquals(
-            "Processor time · 100 samples in 1.00 s, 100 a second · release build (llvm, Dovy 0.6.0)", recording().summary(),
-        )
-        val old = Recording.parse("""{"version":1,"kind":"cpu","build":"","nanos":5,"samples":0,"lost":0,"hz":99,"frames":[],"graphs":[]}""")
-        assertNull(old.buildTitle())
-        assertTrue(old.isEmpty)
+        val work = root.children[0].children.single()
+        assertEquals("main", work.parent!!.name)
+        assertEquals("src/main.dovy:3", work.place)
+        assertEquals(listOf(Origin.LIBRARY), work.children.map { it.origin })
+        assertEquals("900.0 ms", g.show(work.total))
+        assertEquals("60.0%", FlameGraph.percent(g.share(work.own)))
+        assertTrue(r.compared && !r.isEmpty)
+        assertEquals(30.5, g.all.functions.single().before!!, 1e-9)
+        assertNull(g.own.lines.single().before)
     }
 
     @Test
     fun whatIsNoRecordingIsRefusedInWords() {
-        for (text in listOf("", "[]", "{}", """{"version":2}""", """{"version":1,"frames":[["a"]]}""")) {
+        for (text in listOf("", "[]", "{}", """{"version":2}""", """{"version":1,"graphs":[{}]}""")) {
             try {
                 Recording.parse(text)
                 fail("`$text` was read")
@@ -192,11 +152,11 @@ class RecordingTest {
             run(*Profiling.recordArguments(ProfileKind.CPU, file, program, emptyList()).toTypedArray())
             val recording = Recording.parse(run("profile", "export", file.toString(), "--format", "json", "-o", "-"))
             assertEquals("cpu", recording.kind)
-            assertTrue(recording.summary(), recording.buildTitle()!!.startsWith("dev build"))
-            val hot = recording.graphs[0].shares { it.name }.first()
+            assertTrue(recording.summary, "dev build" in recording.summary)
+            val hot = recording.graphs[0].own.functions.first()
             assertEquals("hot", hot.name)
             assertEquals(source.toRealPath(), Places(listOf(dir)).find(hot.place)!!.first.toRealPath())
-            assertNotNull(recording.graphs[0].tree().children.firstOrNull { it.total > 0 })
+            assertNotNull(recording.graphs[0].all.root.children.firstOrNull { it.total > 0 })
         } finally {
             dir.toFile().deleteRecursively()
         }

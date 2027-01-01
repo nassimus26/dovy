@@ -114,10 +114,11 @@ object Profiling {
         }
     }
 
-    /** The recording in [file], read by `dovy`, which alone knows the format. */
-    fun load(project: Project?, file: Path): Recording {
+    /** The recording in [file], read by `dovy`, which alone knows the format, with the change since [against]. */
+    fun load(project: Project?, file: Path, against: Path? = null): Recording {
         val line = GeneralCommandLine(DovySettings.dovyExecutable(project), "profile", "export", file.toString(), "--format", "json", "-o", "-")
             .withCharset(Charsets.UTF_8)
+        if (against != null) line.addParameters("--against", against.toString())
         val out = try {
             CapturingProcessHandler(line).runProcess(60_000)
         } catch (e: ExecutionException) {
