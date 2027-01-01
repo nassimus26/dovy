@@ -614,6 +614,23 @@ impl FnLower<'_, '_> {
         self.compute(MTy::I8, Rvalue::Bin(BinOp::And, byte, ok, ok2, site))
     }
 
+    /// The same for a list whose count was read before the loop (14.5), in
+    /// two comparisons: a count is never negative, so `len - n` cannot
+    /// overflow, and where the list has fewer than `n` elements it is
+    /// below every `start` that passed the first. The count does not
+    /// change in the loop, so nothing about it is asked again each turn.
+    fn lanes_within(&mut self, len: Operand, start: Operand, n: u32) -> Operand {
+        let site = self.l.program.add_data(Vec::new());
+        let signed = Num::Int { bits: 64, signed: true };
+        let byte = Num::Int { bits: 8, signed: false };
+        let zero = self.int(0, MTy::I64);
+        let n = self.int(i64::from(n), MTy::I64);
+        let ok0 = self.compute(MTy::I8, Rvalue::Bin(BinOp::Ge, signed, start, zero, site));
+        let room = self.compute(MTy::I64, Rvalue::Bin(BinOp::SubWrap, signed, len, n, site));
+        let ok1 = self.compute(MTy::I8, Rvalue::Bin(BinOp::Le, signed, start, room, site));
+        self.compute(MTy::I8, Rvalue::Bin(BinOp::And, byte, ok0, ok1, site))
+    }
+
     /// `list.store(start, v)` and `list.storePartial(start, v)`, as
     /// [`Self::load`]: one check of the whole range, the list made unique
     /// once, and one vector store when every lane is inside; lane by lane,
@@ -739,29 +756,13 @@ impl FnLower<'_, '_> {
         let v = self.expr(value);
         let lanes = self.lanes_of(ty);
         if !self.proved(e) {
-            let ok = self.lanes_inside(count, start, lanes.n);
+            let ok = self.lanes_within(count, start, lanes.n);
             self.trap_unless(ok);
         }
         match self.elem_place(block, start, lanes.elem) {
             Some(first) => self.whole_vector(first, ty, Some(v)),
             None => Val::None,
         }
-    }
-
-    /// Whether elements `start..start + n` are all inside a list of `len`
-    /// elements, as [`Self::lanes_inside`], in two comparisons: a count is
-    /// never negative, so `len - n` cannot overflow, and below zero it is
-    /// below every `start` that passed the first.
-    fn lanes_within(&mut self, len: Operand, start: Operand, n: u32) -> Operand {
-        let site = self.l.program.add_data(Vec::new());
-        let signed = Num::Int { bits: 64, signed: true };
-        let byte = Num::Int { bits: 8, signed: false };
-        let zero = self.int(0, MTy::I64);
-        let n = self.int(i64::from(n), MTy::I64);
-        let ok0 = self.compute(MTy::I8, Rvalue::Bin(BinOp::Ge, signed, start, zero, site));
-        let room = self.compute(MTy::I64, Rvalue::Bin(BinOp::SubWrap, signed, len, n, site));
-        let ok1 = self.compute(MTy::I8, Rvalue::Bin(BinOp::Le, signed, start, room, site));
-        self.compute(MTy::I8, Rvalue::Bin(BinOp::And, byte, ok0, ok1, site))
     }
 
     /// `y.storePartial(start, v)` for such a list: one vector store when
@@ -861,7 +862,7 @@ impl FnLower<'_, '_> {
         let ty = self.ty(e);
         let lanes = self.lanes_of(ty);
         if !self.proved(e) {
-            let ok = self.lanes_inside(count, start, lanes.n);
+            let ok = self.lanes_within(count, start, lanes.n);
             self.trap_unless(ok);
         }
         let first = self.elem_place(block, start, lanes.elem)?;
