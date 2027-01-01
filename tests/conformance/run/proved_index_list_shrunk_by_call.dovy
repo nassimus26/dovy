@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A loop's index is checked again once a call has shortened the list it was proved against.
+fun cut(xs: inout List<Int>) {
+    xs.removeLast()
+    xs.removeLast()
+    xs.removeLast()
+}
+fun main() {
+    var xs = [1, 2, 3, 4, 5, 6]
+    var i = 0
+    var s = 0
+    while i < xs.count {
+        if i == 3 {
+            cut(&xs)
+        }
+        s += xs[i]
+        i += 1
+    }
+    print(s)
+}
