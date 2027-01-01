@@ -255,8 +255,12 @@ pub fn combine(objects: &[&Path], output: &Path) -> Result<(), String> {
         c.arg("-nostdlib");
         c
     } else if crate::targets::cross() {
-        // `lld` itself: it reads objects of every architecture.
-        let lld = crate::toolchain::tool("ld.lld").ok_or("combining the objects of a mixed build needs `ld.lld`")?;
+        // `lld` itself: it reads objects of every architecture. Android's
+        // NDK brings its own, beside its clang, and it is on no `PATH`.
+        let lld = match crate::toolchain::tool("ld.lld") {
+            Some(l) => l,
+            None => crate::toolchain::current()?.llvm("ld.lld")?,
+        };
         Command::new(lld)
     } else {
         let mut c = Command::new(std::env::var("DOVY_LINKER").unwrap_or_else(|_| "cc".to_string()));
