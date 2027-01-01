@@ -1601,10 +1601,12 @@ pub(crate) fn own_frames_at(out: &mut [usize; crate::diag::DEPTH], from: usize, 
     }
     // SAFETY: this thread's worker; `bounds` gives words of a stack.
     unsafe {
-        let own = &raw const here as usize;
+        // The record of this function may lie below its variables (on Arm).
+        let (own, record) = (&raw const here as usize, frame_pointer());
+        let own = if own.wrapping_sub(record) < 4096 { record } else { own };
         let (sp, mut fp, high, _) = bounds(w, own, fp);
         if fp == 0 && sp == own {
-            fp = crate::walk::record(crate::trace::code(), sp, frame_pointer(), high);
+            fp = crate::walk::record(crate::trace::code(), sp, record, high);
         }
         crate::diag::walk(sp, fp, high, out, from)
     }
