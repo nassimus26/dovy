@@ -99,7 +99,7 @@ fun InnerAndOuter() {
     }
 }
 
-test "an inner list at its end hands the finger over to the one around it (30.6)" {
+test "an inner list at its end hands the finger over to the one around it" {
     let s = phone { InnerAndOuter() }
     let (inner, outer) = (s.find(byId("inner")), s.find(byId("outer")))
     swipe(s, 10, 150, 0, -100, rest = 200ms)

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Scrolling with a finger (30.6), on the phones' shells: the content
+// Scrolling with a finger (30.6) on the phones' shells: the content
 // follows the finger, glides on when it is lifted in motion and slows down
 // as the systems' own lists do, and stops under the next touch, which then
 // clicks nothing. The container is the nearest one that scrolls the way the
