@@ -45,7 +45,7 @@ import driver.{addProbes, compatibilityReport, summariesWithPaths, render, rende
 import hir.Problem
 import syntax.{Kind, Tree}
 import mir.{countsReport, cover, hexOf, optimize, readMir, writeMir, Program, SourceFile, textOf}
-import gpucode.{embedKernels, offsetAt}
+import gpucode.{embedKernels, embedSources, offsetAt, sourcesRead, GpuSources}
 import os
 
 // The system this compiler runs on, which it builds for.
@@ -854,6 +854,8 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         printError("error: could not compile `${unit.name}`: ${refused.count} error${if refused.count == 1 then "" else "s"}")
         return Err("")
     }
+    // The kernels of `[gpu] sources`, by the vendor's compilers.
+    embedSources(program, gpuSourcesOf(unit), request.prelude)?
     times.mark("kernels")
     if tests != null and tests.cover.count > 0 {
         // The files of the program are the unit's, in order.
@@ -1346,8 +1348,12 @@ fun unitFingerprint(cache: ObjectCache, request: BuildRequest, unit: BuildUnit, 
         parts.add(f.path)
         parts.add(f.text)
     }
+    parts.addAll(sourcesRead(gpuSourcesOf(unit)))
     return cacheKey(parts)
 }
+
+fun gpuSourcesOf(unit: BuildUnit): List<GpuSources> =
+    unit.gpu.map { (package, root, g) -> GpuSources(package, root, g.sources, g.include, g.cuda, g.rocm) }
 
 // What names the build of `unit` in a recording (chapter 33.4): what it is
 // made from, without where its files go, which `dovyc run` of a single file

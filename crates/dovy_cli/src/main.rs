@@ -34,6 +34,7 @@ mod fix;
 mod fmt;
 mod fused;
 mod gobridge;
+mod gpusources;
 mod hot;
 mod java;
 mod jupyter;
@@ -1762,6 +1763,8 @@ fn check_and_lower(
             eprintln!("error: could not compile `{}`: {errors} error{}", unit.name, if errors == 1 { "" } else { "s" });
             return Err(Failure::Reported);
         }
+        // The kernels of `[gpu] sources`, by the vendor's compilers.
+        gpusources::embed(&mut program, &unit.gpu)?;
         // `@NoAlloc` and `@NoFail` (chapter 11.6), proved on the lowered
         // program.
         dovy_hir::effects::complete_report(|asked, paths| dovy_mir::effects::says(&program, asked, paths));

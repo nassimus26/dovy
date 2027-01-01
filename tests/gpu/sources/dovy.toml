@@ -1,0 +1,9 @@
+[package]
+name = "sources"
+version = "0.1.0"
+
+[gpu]
+sources = ["kernels/axpy.cu", "kernels/axpy.hip", "kernels/axpy.metal", "kernels/only_metal.metal"]
+include = ["kernels/include"]
+cuda = "sm_70"
+rocm = ["gfx90a", "gfx1100"]

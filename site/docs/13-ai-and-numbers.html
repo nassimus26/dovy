@@ -820,6 +820,24 @@ true
 <details class="deep"><summary>Read more</summary>
 <p>For a model whose parts you call yourself, put them in a <code>ModuleDict</code> and ask for each: <code>(net.part("decoder") as? DeviceDecoder)</code> has <code>decode(target, memory)</code>, and a <code>DeviceRecurrent</code> has <code>run(x, lengths = [7, 4])</code> for sequences of several lengths.</p>
 <p><code>net.save("model.safetensors")</code> and <code>net.load(...)</code> write and read the same file as <code>ml.save</code> and <code>ml.load</code>, so a model trained on a GPU loads on the CPU and back.</p>
+<p>When a batch does not fit, <code>dev.useMixedPrecision(kept = true)</code> before training keeps what the backward pass reads in <code>bf16</code>, half the size.</p>
+<p>Parameters, gradients and the optimizer stay <code>f32</code>, the gradients change by less than 1%, and a step takes a little longer for the copies:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device}
+import ml.{Linear, ReLU, Sequential}
+import ml.device.{onDevice}
+import tensor.{Tensor, randn}
+
+fun main(): Result&lt;Unit&gt; {
+    let dev = Device.best()?
+    dev.useMixedPrecision(kept = true)
+    let net = onDevice(Sequential([Linear(8, 32, seed = 1), ReLU(), Linear(32, 3, seed = 2)]), dev)?
+    let x: Tensor&lt;f32&gt; = randn([16, 8], seed = 3)
+    let y = net.forwardFrom(x)               // the layers keep their inputs in bf16
+    net.backwardParameters(y)
+    print(dev.keepsBf16)
+    Ok(Unit)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+true</div></div>
 <p><code>x.to(dev)</code> (from <code>gpu.tensor</code>) copies a tensor of your own to the device, the operations of <code>Tensor</code> work on the copy, and <code>toCpu()</code> brings a result back.</p>
 <p>Without a GPU <code>Device.best()</code> is the CPU, where the kernels give the same results far slower than <code>Tensor</code> does: train with the model itself there.</p>
 <p>The kernels run on Vulkan and through a stand-in for Metal in the tests; they have not been measured on a real GPU yet. <code>sh bench/ai/gpu/run.sh</code> times them on yours, beside PyTorch.</p>

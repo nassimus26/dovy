@@ -240,6 +240,8 @@ pub(crate) fn expand(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) {
     let mut sig = Vec::new();
     let mut pass = Vec::new();
     let mut pack = Vec::new();
+    // How each slice is compared when a launch compares variants.
+    let mut watch = String::new();
     for (p, node) in def.params.iter().zip(&params).skip(1) {
         let range = node.text_range();
         if p.inout || p.lazy || p.variadic || p.default.is_some() {
@@ -261,7 +263,15 @@ pub(crate) fn expand(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) {
         let Some(ty) = crate::collect::written_type(node) else { return };
         sig.push(format!("{}: {}", p.name, ty.text()));
         pass.push(p.name.clone());
-        let how = if is_gpu_type(cx, file, p.ty, "GpuSlice") { "slice" } else { "value" };
+        let is_slice = is_gpu_type(cx, file, p.ty, "GpuSlice");
+        if is_slice {
+            let element = cx.hir.adt_of(p.ty).and_then(|(_, args)| args.first().copied());
+            watch += &match element {
+                Some(Ty::Float(_)) => format!("        __check.floats(\"{0}\", {0}) {{ __v -> f64(__v) }}\n", p.name),
+                _ => format!("        __check.exact(\"{0}\", {0})\n", p.name),
+            };
+        }
+        let how = if is_slice { "slice" } else { "value" };
         pack.push(format!("    __args.{how}({})\n", p.name));
     }
     let g = gpu_prefix(cx, file);
@@ -269,7 +279,14 @@ pub(crate) fn expand(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) {
     let pkg = cx.pkgs.names[cx.pkgs.pkg_of(file)].clone();
     let found = if base.is_empty() { variants(&root, &name) } else { Vec::new() };
     let on_cpu = found.iter().find(|v| v.1 == "Cpu").map(|v| v.0.clone()).unwrap_or_else(|| name.clone());
+    let code = |k: &str| {
+        format!(
+            "{g}KernelCode(\"{k}\", __kernelPtx_{k}(), __kernelMsl_{k}(), __kernelHsaco_{k}(), __kernelSpirv_{k}(), \"{pkg}.{k}\")"
+        )
+    };
     let mut choose = String::new();
+    // The variants this device can run, the most specific last.
+    let mut compare: Vec<String> = Vec::new();
     for (vname, on, cap) in found.iter().filter(|v| v.1 != "Cpu") {
         let test = if *cap > 0 {
             format!("on.backend == {g}Backend.{on} and on.reaches({}, {})", cap / 10, cap % 10)
@@ -277,17 +294,21 @@ pub(crate) fn expand(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) {
             format!("on.backend == {g}Backend.{on}")
         };
         let head = if choose.is_empty() { "    if" } else { " else if" };
-        choose += &format!(
-            "{head} {test} {{\n        __code = {g}KernelCode(\"{vname}\", __kernelPtx_{vname}(), __kernelMsl_{vname}(), __kernelHsaco_{vname}(), __kernelSpirv_{vname}(), \"{pkg}.{vname}\")\n    }}"
-        );
+        choose += &format!("{head} {test} {{\n        __code = {}\n    }}", code(vname));
+        compare.push(format!(
+            "        if {test} {{\n            __check.variant(\"{vname}\") {{ -> on.run({}, threads, block, __args) }}\n        }}\n",
+            code(vname)
+        ));
     }
     let run = if choose.is_empty() {
-        format!(
-            "    return on.run({g}KernelCode(\"{name}\", __kernelPtx_{name}(), __kernelMsl_{name}(), __kernelHsaco_{name}(), __kernelSpirv_{name}(), \"{pkg}.{name}\"), threads, block, __args)\n"
-        )
+        format!("    return on.run({}, threads, block, __args)\n", code(&name))
     } else {
+        compare.reverse();
         format!(
-            "    var __code = {g}KernelCode(\"{name}\", __kernelPtx_{name}(), __kernelMsl_{name}(), __kernelHsaco_{name}(), __kernelSpirv_{name}(), \"{pkg}.{name}\")\n{choose}\n    return on.run(__code, threads, block, __args)\n"
+            "    if on.comparesVariants {{\n        let __check = on.variantCheck(\"{name}\")\n{watch}{}        return __check.run {{ -> on.run({1}, threads, block, __args) }}\n    }}\n\
+             \x20   var __code = {1}\n{choose}\n    return on.run(__code, threads, block, __args)\n",
+            compare.concat(),
+            code(&name)
         )
     };
     let vis = match vis_of(decl) {
@@ -300,6 +321,16 @@ pub(crate) fn expand(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) {
     // A kernel that calls `sync` or `shared` in its body runs on the CPU
     // block by block, its threads together when it syncs.
     let (syncs, shares) = block_calls(decl, &def.params[0].name);
+    let blocks = |k: &str| format!("on.runBlocks(\"{k}\", threads, block, {syncs}) {{ __t -> {k}(__t{args}) }}");
+    let compared = if on_cpu == name {
+        String::new()
+    } else {
+        format!(
+            "        if on.comparesVariants {{\n        let __check = on.variantCheck(\"{name}\")\n{watch}        __check.variant(\"{on_cpu}\") {{ -> {} }}\n        return __check.run {{ -> {} }}\n        }}\n",
+            blocks(&on_cpu),
+            blocks(&name)
+        )
+    };
     let cpu = if syncs || shares {
         format!("        return on.runBlocks(\"{name}\", threads, block, {syncs}) {{ __t -> {on_cpu}(__t{args}) }}\n")
     } else {
@@ -320,7 +351,7 @@ pub(crate) fn expand(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) {
     let launcher = format!(
         "{vis}fun {launch}({sig}{sep}on: {g}Device, threads: Int, block: Int = 0): Result<Unit, {g}GpuError> {{\n\
          \x20   if on.backend == {g}Backend.Cpu {{\n\
-         {cpu}\
+         {compared}{cpu}\
          \x20   }}\n\
          \x20   let __args = {g}Args()\n\
          {pack}\

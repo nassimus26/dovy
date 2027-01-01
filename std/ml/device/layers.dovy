@@ -9,8 +9,8 @@
 // a plan (`Layer.asPlan`) have one form here, which a layer of your own
 // that gives a plan has too.
 
-import gpu.tensor.{BagKind, CellKind, CellWeights, ConvOptions, Curve, DeviceAttention, DeviceBags, DeviceChannelNorm, DeviceFound}
-import gpu.tensor.{DeviceIds, DeviceNearNorm, DeviceNorm, DevicePlanes, DeviceScan, DeviceTensor, DeviceVolume, GateKind}
+import gpu.tensor.{BagKind, CellKind, CellWeights, ConvOptions, Curve, DeviceBags, DeviceChannelNorm, DeviceFound}
+import gpu.tensor.{DeviceIds, DeviceNearNorm, DevicePlanes, DeviceScan, DeviceTensor, DeviceVolume, GateKind, KeptAttention, KeptNorm, KeptTensor, TensorKeeper}
 import gpu.tensor.{attention, attentionBackward, bags, bagsBackward, channelNorm, channelNormBackward, convNd, convNdBackward}
 import gpu.tensor.{curved, curvedBackward, embeddedGradient, fillWith, filled, gated, gatedBackward, idsOf, joinHeads, joinHeadsBackward}
 import gpu.tensor.{copyTo, limitRows, linear, linearBackward, linearGradients, localResponseNorm, localResponseNormBackward, rmsNorm, rmsNormBackward}
@@ -473,23 +473,23 @@ class DeviceConvNd(weight: DeviceParameter, bias: DeviceParameter?, options: Con
 fun activationOf(layer: any ml.Layer, b: DeviceBuilder): (any DeviceLayer)? {
     let leaky = layer as? ml.LeakyReLU
     if leaky != null {
-        return DeviceCurve(Curve.LeakyRelu, leaky.negativeSlope)
+        return DeviceCurve(Curve.LeakyRelu, leaky.negativeSlope, keeper = b.keeper)
     }
     let elu = layer as? ml.ELU
     if elu != null {
-        return DeviceCurve(Curve.Elu, elu.alpha)
+        return DeviceCurve(Curve.Elu, elu.alpha, keeper = b.keeper)
     }
     let celu = layer as? ml.CELU
     if celu != null {
-        return DeviceCurve(Curve.Celu, celu.alpha)
+        return DeviceCurve(Curve.Celu, celu.alpha, keeper = b.keeper)
     }
     let tanh = layer as? ml.Hardtanh
     if tanh != null {
-        return DeviceCurve(Curve.Hardtanh, tanh.minVal, tanh.maxVal)
+        return DeviceCurve(Curve.Hardtanh, tanh.minVal, tanh.maxVal, b.keeper)
     }
     let plus = layer as? ml.Softplus
     if plus != null {
-        return DeviceCurve(Curve.Softplus, plus.beta, plus.threshold)
+        return DeviceCurve(Curve.Softplus, plus.beta, plus.threshold, b.keeper)
     }
     let slopes = layer as? ml.PReLU
     if slopes != null {
@@ -509,46 +509,46 @@ fun activationOf(layer: any ml.Layer, b: DeviceBuilder): (any DeviceLayer)? {
     }
     let glu = layer as? ml.GLU
     if glu != null {
-        return DeviceGated(GateKind.Sigmoid, glu.dim)
+        return DeviceGated(GateKind.Sigmoid, glu.dim, b.keeper)
     }
     let swiglu = layer as? ml.SwiGLU
     if swiglu != null {
-        return DeviceGated(GateKind.Silu, swiglu.dim)
+        return DeviceGated(GateKind.Silu, swiglu.dim, b.keeper)
     }
     let geglu = layer as? ml.GeGLU
     if geglu != null {
-        return DeviceGated(GateKind.Gelu, geglu.dim)
+        return DeviceGated(GateKind.Gelu, geglu.dim, b.keeper)
     }
     return if layer is SELU {
-        DeviceCurve(Curve.Selu)
+        DeviceCurve(Curve.Selu, keeper = b.keeper)
     } else if layer is ReLU6 {
-        DeviceCurve(Curve.Hardtanh, 0.0, 6.0)
+        DeviceCurve(Curve.Hardtanh, 0.0, 6.0, b.keeper)
     } else if layer is Hardsigmoid {
-        DeviceCurve(Curve.Hardsigmoid)
+        DeviceCurve(Curve.Hardsigmoid, keeper = b.keeper)
     } else if layer is Hardswish {
-        DeviceCurve(Curve.Hardswish)
+        DeviceCurve(Curve.Hardswish, keeper = b.keeper)
     } else if layer is Mish {
-        DeviceCurve(Curve.Mish)
+        DeviceCurve(Curve.Mish, keeper = b.keeper)
     } else if layer is Softsign {
-        DeviceCurve(Curve.Softsign)
+        DeviceCurve(Curve.Softsign, keeper = b.keeper)
     } else if layer is Tanhshrink {
-        DeviceCurve(Curve.Tanhshrink)
+        DeviceCurve(Curve.Tanhshrink, keeper = b.keeper)
     } else if layer is LogSigmoid {
-        DeviceCurve(Curve.LogSigmoid)
+        DeviceCurve(Curve.LogSigmoid, keeper = b.keeper)
     } else {
         null
     }
 }
 
-class DeviceCurve(curve: Curve, a: f32 = 1.0, b: f32 = 1.0) : DeviceLayer {
-    var input: DeviceTensor? = null
+class DeviceCurve(curve: Curve, a: f32 = 1.0, b: f32 = 1.0, keeper: TensorKeeper) : DeviceLayer {
+    var input: KeptTensor? = null
 
     pub fun forward(x: DeviceTensor): DeviceTensor {
-        input = x
+        input = keeper.keep(x)
         return curved(x, curve, a, b)
     }
 
-    pub fun backward(grad: DeviceTensor): DeviceTensor = curvedBackward(grad, kept(input), curve, a, b)
+    pub fun backward(grad: DeviceTensor): DeviceTensor = curvedBackward(grad, kept(input).get(), curve, a, b)
 }
 
 class DeviceSlopes(weight: DeviceParameter) : DeviceLayer {
@@ -574,15 +574,15 @@ class DeviceSoftmax(dim: Int, logs: Bool, scale: f32) : DeviceLayer {
     pub fun backward(grad: DeviceTensor): DeviceTensor = softmaxAlongBackward(grad, kept(output), dim, logs, scale)
 }
 
-class DeviceGated(kind: GateKind, dim: Int) : DeviceLayer {
-    var input: DeviceTensor? = null
+class DeviceGated(kind: GateKind, dim: Int, keeper: TensorKeeper) : DeviceLayer {
+    var input: KeptTensor? = null
 
     pub fun forward(x: DeviceTensor): DeviceTensor {
-        input = x
+        input = keeper.keep(x)
         return gated(x, kind, dim)
     }
 
-    pub fun backward(grad: DeviceTensor): DeviceTensor = gatedBackward(grad, kept(input), kind, dim)
+    pub fun backward(grad: DeviceTensor): DeviceTensor = gatedBackward(grad, kept(input).get(), kind, dim)
 }
 
 // --- The others ---
@@ -621,7 +621,7 @@ fun remainingOf(layer: any ml.Layer, b: DeviceBuilder): (any DeviceLayer)? {
     if heads != null {
         return DeviceGroupedAttention(
             [heads.query, heads.key, heads.value, heads.output].map { Projection(b.parameter(it.weight), if heads.useBias { b.parameter(it.bias) } else { null }) },
-            heads.heads, heads.kvHeads, heads.causal, heads.window, if heads.rotary { heads.ropeBase } else { 0.0 })
+            heads.heads, heads.kvHeads, heads.causal, heads.window, if heads.rotary { heads.ropeBase } else { 0.0 }, b.keeper)
     }
     let rms = layer as? ml.RMSNorm
     if rms != null {
@@ -629,7 +629,7 @@ fun remainingOf(layer: any ml.Layer, b: DeviceBuilder): (any DeviceLayer)? {
         for d in rms.normalizedShape {
             cols *= d
         }
-        return DeviceRmsNorm(if rms.elementwiseAffine { b.parameter(rms.weight) } else { null }, cols, rms.eps ?? f32(1.1920928955078125e-07))
+        return DeviceRmsNorm(if rms.elementwiseAffine { b.parameter(rms.weight) } else { null }, cols, rms.eps ?? f32(1.1920928955078125e-07), b.keeper)
     }
     let near = layer as? ml.LocalResponseNorm
     if near != null {
@@ -665,10 +665,12 @@ class Projection(internal weight: DeviceParameter, internal bias: DeviceParamete
 }
 
 // `base` is 0 without rotary positions.
-class DeviceGroupedAttention(of: List<Projection>, heads: Int, shared: Int, causal: Bool, window: Int, base: f64) : DeviceLayer {
-    var input: DeviceTensor? = null
-    var qkv: DeviceTensor? = null
-    var made: DeviceAttention? = null
+class DeviceGroupedAttention(of: List<Projection>, heads: Int, shared: Int, causal: Bool, window: Int, base: f64, keeper: TensorKeeper) : DeviceLayer {
+    var input: KeptTensor? = null
+    var qkv: KeptTensor? = null
+    var made: KeptAttention? = null
+    // What the last projection was given.
+    var output: KeptTensor? = null
     // The angles of the positions, and how many.
     var angles: DeviceTensor? = null
     var turned: Int = 0
@@ -685,17 +687,17 @@ class DeviceGroupedAttention(of: List<Projection>, heads: Int, shared: Int, caus
         }
         let joined = joinHeads(of[0].of(x), of[1].of(x), of[2].of(x), heads, shared, angles)
         let seen = attention(joined, heads, causal, window)
-        input = x
-        qkv = joined
-        made = seen
+        input = keeper.keep(x)
+        qkv = keeper.keep(joined)
+        made = keeper.keepAttention(seen)
+        output = keeper.keep(seen.output)
         return of[3].of(seen.output)
     }
 
     pub fun backward(grad: DeviceTensor): DeviceTensor {
-        let x = kept(input)
-        let seen = kept(made)
-        of[3].gradients(grad, seen.output)
-        let d = attentionBackward(linearBackward(grad, of[3].weight.value), kept(qkv), seen)
+        of[3].gradients(grad, kept(output).get())
+        let d = attentionBackward(linearBackward(grad, of[3].weight.value), kept(qkv).get(), kept(made).get())
+        let x = kept(input).get()
         let (dq, dk, dv) = joinHeadsBackward(d, heads, shared, angles)
         of[0].gradients(dq, x)
         of[1].gradients(dk, x)
@@ -705,17 +707,17 @@ class DeviceGroupedAttention(of: List<Projection>, heads: Int, shared: Int, caus
     }
 }
 
-class DeviceRmsNorm(weight: DeviceParameter?, cols: Int, epsilon: f32) : DeviceLayer {
-    var made: DeviceNorm? = null
+class DeviceRmsNorm(weight: DeviceParameter?, cols: Int, epsilon: f32, keeper: TensorKeeper) : DeviceLayer {
+    var made: KeptNorm? = null
 
     pub fun forward(x: DeviceTensor): DeviceTensor {
         let y = rmsNorm(x, weight?.value, cols, epsilon)
-        made = y
+        made = keeper.keepNorm(y)
         return y.output
     }
 
     pub fun backward(grad: DeviceTensor): DeviceTensor =
-        rmsNormBackward(grad, kept(made), weight?.value, weight?.grad, weight?.gather() ?? false)
+        rmsNormBackward(grad, kept(made).get(), weight?.value, weight?.grad, weight?.gather() ?? false)
 }
 
 class DeviceNear(size: Int, alpha: f32, beta: f32, k: f32) : DeviceLayer {

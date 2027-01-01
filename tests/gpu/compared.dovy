@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Every variant a GPU can run compared with the portable kernel
+// (`Device.comparesVariants`). crates/dovy_cli/tests/gpu.rs runs it on the
+// stand-ins for Metal, CUDA and ROCm with `DOVY_COMPARE_VARIANTS`.
+
+import gpu.{Device, GpuSlice, Thread}
+import os
+
+@Kernel
+fun scale(thread: Thread, k: f32, xs: GpuSlice<f32>) {
+    let i = thread.global.x
+    xs[i] = k * xs[i]
+}
+
+@Kernel(variantOf = "scale", on = "Metal")
+fun scaleMetal(thread: Thread, k: f32, xs: GpuSlice<f32>) {
+    let i = thread.global.x
+    xs[i] = if i == 2 then 0.0 else xs[i] * k
+}
+
+// The less specific of two is compared too: the launch would not take it.
+@Kernel(variantOf = "scale", on = "Cuda")
+fun scaleCuda(thread: Thread, k: f32, xs: GpuSlice<f32>) {
+    let i = thread.global.x
+    xs[i] = k * xs[i] + 1.0
+}
+
+@Kernel(variantOf = "scale", on = "Cuda", minCapability = "sm_70")
+fun scaleVolta(thread: Thread, k: f32, xs: GpuSlice<f32>) {
+    scale(thread, k, xs)
+}
+
+@Kernel
+fun shift(thread: Thread, by: Int, xs: GpuSlice<Int>) {
+    xs[thread.global.x] += by
+}
+
+@Kernel(variantOf = "shift", on = "Metal")
+fun shiftMetal(thread: Thread, by: Int, xs: GpuSlice<Int>) {
+    shift(thread, by, xs)
+}
+
+@Kernel(variantOf = "shift", on = "Cuda")
+fun shiftCuda(thread: Thread, by: Int, xs: GpuSlice<Int>) {
+    shift(thread, by, xs)
+}
+
+fun main(): Result<Unit> {
+    let on = Device.named(os.env("DOVY_TEST_DEVICE") ?? "cpu")?
+    let xs = on.upload<f32>([1.0, 2.0, 3.0, 4.0])?
+    print(launchScale(3.0, xs.slice, on = on, threads = 4).err()?.message ?? "agreed")
+    // Queued launches are compared one by one as well.
+    let q = on.queued()
+    let n = on.upload<Int>([10, 20, 30])?
+    for _ in 0..<2 {
+        print(launchShift(5, n.slice, on = q, threads = 3).err()?.message ?? "agreed")
+    }
+    print(n.download()?)
+    return Ok(Unit)
+}

@@ -770,6 +770,30 @@ true
 
 Every layer of the chapter has a form there, recurrent ones, normalizations and convolutions of any kind included, but for quantization-aware training: `onDevice` gives an `Err` for a model that holds one. For a model whose parts you call yourself, put them in a `ModuleDict` and ask for each: `(net.part("decoder") as? DeviceDecoder)` has `decode(target, memory)`, and a `DeviceRecurrent` has `run(x, lengths = [7, 4])` for sequences of several lengths. `net.save("model.safetensors")` and `net.load(...)` write and read the same file as `ml.save` and `ml.load`, so a model trained on a GPU loads on the CPU and back.
 
+When a batch does not fit, `dev.useMixedPrecision(kept = true)` before training keeps what the backward pass reads in `bf16`, half the size. Parameters, gradients and the optimizer stay `f32`, the gradients change by less than 1%, and a step takes a little longer for the copies:
+
+```kotlin dovy
+import gpu.{Device}
+import ml.{Linear, ReLU, Sequential}
+import ml.device.{onDevice}
+import tensor.{Tensor, randn}
+
+fun main(): Result<Unit> {
+    let dev = Device.best()?
+    dev.useMixedPrecision(kept = true)
+    let net = onDevice(Sequential([Linear(8, 32, seed = 1), ReLU(), Linear(32, 3, seed = 2)]), dev)?
+    let x: Tensor<f32> = randn([16, 8], seed = 3)
+    let y = net.forwardFrom(x)               // the layers keep their inputs in bf16
+    net.backwardParameters(y)
+    print(dev.keepsBf16)
+    Ok(Unit)
+}
+```
+
+```text
+true
+```
+
 `x.to(dev)` (from `gpu.tensor`) copies a tensor of your own to the device, the operations of `Tensor` work on the copy, and `toCpu()` brings a result back. Without a GPU `Device.best()` is the CPU, where the kernels give the same results far slower than `Tensor` does: train with the model itself there. The kernels run on Vulkan and through a stand-in for Metal in the tests; they have not been measured on a real GPU yet. `sh bench/ai/gpu/run.sh` times them on yours, beside PyTorch.
 
 ## Parallel and distributed training

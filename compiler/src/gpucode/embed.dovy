@@ -15,7 +15,7 @@ import os
 // A kernel's code, as the stubs of its program give it.
 value Code(ptx: String, msl: String, hsaco: String, spirv: String)
 
-fun shortName(name: String): String {
+internal fun shortName(name: String): String {
     let parts = name.split(".")
     return parts[parts.count - 1]
 }
@@ -49,7 +49,7 @@ pub fun offsetAt(text: String, line: Int, col: Int): Int {
 
 // Replace the text the stub function `stub` gives with `text`; whether it
 // gave the placeholder `ph`.
-fun patch(program: Program, stub: Int, ph: String, text: String): Bool {
+internal fun patch(program: Program, stub: Int, ph: String, text: String): Bool {
     // The block header (16 bytes, 32 digits after the `x`), then the text;
     // a byte for an empty one, whose address stays inside the constant, not
     // one past its end, which a linker may take for the start of its
@@ -216,7 +216,7 @@ fun withoutSharedStrides(spirv: List<u8>): List<u8> {
     return out
 }
 
-fun emitText(dir: String, file: String, text: String) {
+internal fun emitText(dir: String, file: String, text: String) {
     let _ = fs.writeText(fs.join(dir, file), text)
 }
 

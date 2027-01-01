@@ -536,7 +536,7 @@ test "inserting a user" {
 <tr><td><code>dovy test --tag slow</code>, <code>--skip-tag slow</code></td><td>Select by <code>@Tag</code></td></tr>
 <tr><td><code>dovy test --format teamcity</code></td><td>Results as TeamCity service messages on standard output, as each test ends, for IDE test trees</td></tr>
 <tr><td><code>dovy test --target linux-arm64</code></td><td>The tests built for another target and run through its runner program, such as qemu</td></tr>
-<tr><td><code>dovy test --device cuda,metal,cpu</code></td><td>The tests once on each device named, the one <code>gpu.Device.best()</code> then opens; a device the machine lacks is told as skipped, never as passed, and a run on none fails (<a href="27-performance.html">27.7</a>)</td></tr>
+<tr><td><code>dovy test --device cuda,metal,cpu</code></td><td>The tests once on each device named, the one <code>gpu.Device.best()</code> then opens; a kernel's variants are compared there with the portable kernel; a device the machine lacks is told as skipped, never as passed, and a run on none fails (<a href="27-performance.html">27.7</a>)</td></tr>
 <tr><td><code>dovy test --no-run</code></td><td>Build the test runner and print its path, without running it</td></tr>
 <tr><td><code>dovy test --update-snapshots</code></td><td>Write the files that <code>assertSnapshot</code> and <code>assertExpands</code> compare with, instead of comparing (19.10)</td></tr>
 <tr><td><code>dovy test --update-goldens</code></td><td>Write the golden images that <code>toMatchGolden</code> compares with, instead of comparing (<a href="30-user-interfaces.html#3012-testing-component-tests-and-application-tests">30.12</a>)</td></tr>

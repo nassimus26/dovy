@@ -70,6 +70,8 @@ pub struct Unit {
     pub size_budget: Option<u64>,
     /// `[build] embed-sbom`: the bill of materials inside the executable.
     pub embed_sbom: bool,
+    /// `[gpu]` of each package of the build that has one (27.7).
+    pub gpu: Vec<crate::gpusources::Sources>,
     /// The files of `migrations/`, in the order they apply: the schema
     /// repositories are checked against (chapter 24.6).
     pub migrations: Vec<(String, String)>,
@@ -579,6 +581,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             board: Default::default(),
             size_budget: None,
             embed_sbom: false,
+            gpu: Vec::new(),
             migrations: Vec::new(),
             python_env: None,
             python_module: None,
@@ -716,6 +719,16 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         board,
         size_budget: graph.packages[0].manifest.size_budget,
         embed_sbom: graph.packages[0].manifest.embed_sbom,
+        gpu: graph
+            .packages
+            .iter()
+            .filter(|p| !p.manifest.gpu.sources.is_empty())
+            .map(|p| crate::gpusources::Sources {
+                package: package_name(&p.manifest.name),
+                root: p.root.clone(),
+                config: p.manifest.gpu.clone(),
+            })
+            .collect(),
         migrations,
         python_env: None,
         python_module: None,

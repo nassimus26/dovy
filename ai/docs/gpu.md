@@ -88,6 +88,17 @@ fun main(): Result<Unit, GpuError> {
 
 The arguments are bound in the order the kernel declares them. Nothing checks them against the kernel, and nothing keeps it within its buffers: a `@Kernel` does both.
 
+### Built with the program
+
+Sources in a vendor's language can also be compiled with the program. List them in `dovy.toml`:
+
+```toml
+[gpu]
+sources = ["kernels/axpy.cu", "kernels/axpy.hip", "kernels/axpy.metal"]
+```
+
+and load the one for the device by the package's name and the file's: `dev.built("shop.axpy")?.launch("axpy", args, blocks = 16, block = 256)?`. `.cu` files go through `nvcc`, or `clang` where it is not installed; `.hip` files through `clang`; a `.metal` file is compiled on the Mac that runs it. An error in a source stops the build. Without a compiler for a file the program still builds, and `built` gives an `Err` that says what was missing. The [specification](../../spec/27-performance.md) lists the other keys.
+
 ## Mathematical functions in kernels
 
 A kernel calls the mathematical functions of `f32` and `f64` as any code does: `exp`, `log`, `tanh`, `pow`, `erf`, `atan2`, `floor` and the others the C library has, but `gamma` and `lnGamma`. On CUDA they are the compiler's own, written in plain arithmetic (a GPU has no C library), within 4 ulp of the C library for `f64` (16 for `pow`) and 2 ulp for `f32`; only those a kernel calls go into its code. On Metal they are its `precise` functions. The CPU fallback calls the C library, so it gives the same numbers as the same code run as a loop.
@@ -234,6 +245,8 @@ fun main() {
 reference twiceHopper
 42
 ```
+
+Under `dovy test --device cuda,metal,cpu` each launch of a kernel with variants runs the portable kernel and then every variant the device can run, on the same contents, and gives an `Err` when one differs, naming the element. Floating-point numbers may be off by a thousandth; `dev.compareVariants(within = 1e-5)` in a program asks for the same with another tolerance.
 
 ## Order of work
 

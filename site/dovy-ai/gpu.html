@@ -192,6 +192,15 @@ fun main(): Result&lt;Unit, GpuError&gt; {
     Ok(Unit)
 }</code></pre></div>
 <p>The arguments are bound in the order the kernel declares them. Nothing checks them against the kernel, and nothing keeps it within its buffers: a <code>@Kernel</code> does both.</p>
+<h3 id="built-with-the-program">Built with the program</h3>
+<p>Sources in a vendor's language can also be compiled with the program. List them in <code>dovy.toml</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[gpu]
+sources = ["kernels/axpy.cu", "kernels/axpy.hip", "kernels/axpy.metal"]</code></pre></div>
+<p>and load the one for the device by the package's name and the file's: <code>dev.built("shop.axpy")?.launch("axpy", args, blocks = 16, block = 256)?</code>.</p>
+<details class="more"><summary>Read more</summary>
+<p><code>.cu</code> files go through <code>nvcc</code>, or <code>clang</code> where it is not installed; <code>.hip</code> files through <code>clang</code>; a <code>.metal</code> file is compiled on the Mac that runs it. An error in a source stops the build.</p>
+<p>Without a compiler for a file the program still builds, and <code>built</code> gives an <code>Err</code> that says what was missing. The <a href="../spec/27-performance.html">specification</a> lists the other keys.</p>
+</details>
 <h2 id="mathematical-functions-in-kernels">Mathematical functions in kernels</h2>
 <p>A kernel calls the mathematical functions of <code>f32</code> and <code>f64</code> as any code does: <code>exp</code>, <code>log</code>, <code>tanh</code>, <code>pow</code>, <code>erf</code>, <code>atan2</code>, <code>floor</code> and the others the C library has, but <code>gamma</code> and <code>lnGamma</code>.</p>
 <details class="more"><summary>Read more</summary>
@@ -315,6 +324,7 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 reference twiceHopper
 42</div></div>
+<p>Under <code>dovy test --device cuda,metal,cpu</code> each launch of a kernel with variants runs the portable kernel and then every variant the device can run, on the same contents, and gives an <code>Err</code> when one differs, naming the element. Floating-point numbers may be off by a thousandth; <code>dev.compareVariants(within = 1e-5)</code> in a program asks for the same with another tolerance.</p>
 <h2 id="order-of-work">Order of work</h2>
 <ol>
 <li>The MLIR backend for tensors, with fusion and CPU kernels: in progress.</li>

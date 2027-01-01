@@ -36,7 +36,7 @@ fn short(name: &str) -> &str {
 
 /// Replace the text the stub function `stub` gives with `text`; whether it
 /// gave a placeholder of `what`.
-fn patch(program: &mut Program, stub: FuncId, what: &str, name: &str, text: &str) -> bool {
+pub(crate) fn patch(program: &mut Program, stub: FuncId, what: &str, name: &str, text: &str) -> bool {
     let header = 16usize;
     let placeholder = dovy_hir::kernel::placeholder(what, name);
     // The text's address stays inside the constant, not one past its

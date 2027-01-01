@@ -16,8 +16,8 @@
 //! `embed` and `embedBytes`, the files of the C side (the headers each
 //! `import c` binding was made from, as their stamps list them, the
 //! objects of inline C shims, and every library, archive and include
-//! directory the compiler and the linker are given), and the manifest and
-//! lock file. `DOVY_FINGERPRINT=0` turns it off.
+//! directory the compiler and the linker are given), the files of `[gpu]
+//! sources` with those beside them, and the manifest and lock file. `DOVY_FINGERPRINT=0` turns it off.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -203,6 +203,7 @@ fn content(args: &BuildArgs, unit: &Unit, out: &str) -> Option<Vec<u8>> {
     for path in c_paths {
         c_side(&path, &mut bytes);
     }
+    crate::gpusources::fingerprint(&unit.gpu, &mut bytes);
     if let Some(root) = &unit.root {
         bytes.extend_from_slice(b"\ndovy.toml\n");
         bytes.extend_from_slice(&std::fs::read(root.join("dovy.toml")).unwrap_or_default());

@@ -40,19 +40,23 @@ fn has_naga() -> bool {
 }
 
 /// The programs compared.
-const PROGRAMS: [&str; 6] = [
+const PROGRAMS: [&str; 9] = [
     "tests/conformance/run/gpu_kernels.dovy",
     "tests/conformance/run/gpu_shared.dovy",
     "tests/conformance/run/gpu_math.dovy",
     "tests/conformance/run/gpu_kernel_variants.dovy",
     "tests/conformance/run/gpu_own_kernels.dovy",
     "tests/gpu/vulkan/vulkan.dovy",
+    "tests/gpu/sources",
+    "tests/gpu/compared.dovy",
+    "tests/conformance/run/gpu_variants_compared.dovy",
 ];
 
 /// The others, with `DOVY_SELFHOST_ALL=1`: many kernels each.
-const MORE_PROGRAMS: [&str; 5] = [
+const MORE_PROGRAMS: [&str; 6] = [
     "tests/conformance/run/gpu_attention.dovy",
     "tests/conformance/run/gpu_tensor.dovy",
+    "tests/conformance/run/ml_device_kept.dovy",
     "tests/gpu/steps.dovy",
     "tests/gpu/hip/rocm.dovy",
     "tests/gpu/metal/metal.dovy",
@@ -257,6 +261,54 @@ fn the_dovy_compiler_compiles_every_kernel_variant() {
             }
             let want = std::fs::read_to_string(root().join("tests/gpu/variants/metal.out")).unwrap();
             assert_eq!(text(&run.stdout), want, "{}", text(&run.stderr));
+        }
+    }
+}
+
+/// What is wrong with a vendor's source, or why this machine makes nothing of it, is told alike.
+#[test]
+fn the_dovy_compiler_says_what_this_one_says_of_a_vendors_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    std::fs::create_dir_all(at("src")).unwrap();
+    std::fs::create_dir_all(at("k")).unwrap();
+    std::fs::write(
+        at("src/main.dovy"),
+        "import gpu.{Backend, Device}\n\nfun main() {\n    for b in [Backend.Cuda, Backend.Rocm] {\n        \
+         match Device.planned(b).built(\"vendor.k\") {\n            Ok(_)  -> print(\"built\")\n            \
+         Err(e) -> print(e.message)\n        }\n    }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(at("k/k.cu"), "#include <cuda_runtime.h>\n").unwrap();
+    std::fs::write(at("k/k.hip"), "#include <hip/hip_runtime.h>\n").unwrap();
+    std::fs::write(at("k/wrong.cu"), "extern \"C\" __global__ void k() { nothing(); }\n").unwrap();
+    std::fs::write(at("k/own.metal"), "\n  # include \"k.h\"\n").unwrap();
+    for (sources, built) in [
+        ("\"k/k.cu\", \"k/k.hip\"", true),
+        ("\"k/wrong.cu\"", false),
+        ("\"k/own.metal\"", false),
+        ("\"k/none.cu\"", false),
+        ("\"k/k.cpp\"", false),
+        ("\"../k.cu\"", false),
+        ("\"k/k.cu\", \"src/k.cu\"", false),
+        ("3", false),
+    ] {
+        let toml = format!("[package]\nname = \"vendor\"\nversion = \"0.1.0\"\n\n[gpu]\nsources = [{sources}]\n");
+        std::fs::write(at("dovy.toml"), toml).unwrap();
+        let want = dovy_build(dir.path(), Path::new("."), &at("r"), None);
+        let got = dovyc_build(dir.path(), Path::new("."), &at("d"), None);
+        if sources.contains("wrong") && want.status.success() {
+            // No compiler of CUDA C++ here.
+            continue;
+        }
+        assert_eq!(want.status.success(), built, "{sources}:\n{}", text(&want.stderr));
+        assert_eq!(got.status.success(), built, "{sources}:\n{}", text(&got.stderr));
+        if built {
+            let ran = |exe: &str| text(&Command::new(at(exe)).output().unwrap().stdout);
+            assert_eq!(ran("d"), ran("r"), "{sources}");
+        } else {
+            // The words each compiler gives clang are in a folder of its own.
+            assert_eq!(text(&got.stderr), text(&want.stderr), "{sources}");
         }
     }
 }

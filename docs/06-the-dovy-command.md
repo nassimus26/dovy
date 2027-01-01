@@ -278,6 +278,7 @@ dev = "run --watch"
 | `[dependencies]` | Dovy packages: short form `repo@version`, or a table with `git` and one of `version`, `tag`, `branch`, `rev`; or `path` |
 | `[dev-dependencies]` | Packages that only tests use |
 | `[features]` | Optional parts of the package and what each enables |
+| `[gpu]` | Kernels in CUDA C++, HIP or Metal's language built with the program: `sources`, and `include`, `cuda` and `rocm` for what to compile them for; `dev.built("package.file")` loads them |
 | `[patch]` | Replaces a package everywhere in the graph, for example with a local checkout |
 | `[profile.release]` | Release build settings |
 | `[profile] flight-recorder` | `false` turns the flight recorder off in this program; `{ rate = 50, size = "8 MB" }` sets how many times a second it looks at the stacks (1 to 100, usually 20) and how much it keeps (1 MB to 64 MB, usually 2 MB). A program that never waits and starts no task has no recorder |

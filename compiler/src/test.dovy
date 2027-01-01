@@ -668,6 +668,10 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
         }
         if device != null {
             env["DOVY_DEVICE"] = device
+            // Each kernel variant is compared with the portable kernel.
+            if os.env("DOVY_COMPARE_VARIANTS") == null {
+                env["DOVY_COMPARE_VARIANTS"] = "0.001"
+            }
         }
         // The runner's results come through a pipe, read as the tests end so
         // a test tree fills in live; what the tests write to standard error

@@ -453,7 +453,7 @@ test result: ok. 1 passed, 0 failed, 4 filtered out
 | `dovy test --changed` | Only the tests affected by uncommitted changes |
 | `dovy test --doc` | Only the examples in documentation comments |
 | `dovy test --release` | Runs the tests against the optimized build |
-| `dovy test --device cuda,metal,cpu` | Runs the tests once on each device, the one `Device.best()` opens; a device that is not there is reported as skipped |
+| `dovy test --device cuda,metal,cpu` | Runs the tests once on each device, the one `Device.best()` opens; a device that is not there is reported as skipped. A kernel's variants for a device are compared there with the portable kernel, and one that gives something else fails its launch |
 | `dovy test --coverage` | Measures line coverage and writes `target/test/lcov.info` |
 | `dovy test --coverage-min 80` | Fails when coverage is below 80% |
 | `dovy test --race` | Runs each test as a deterministic simulation under 20 schedules (or `--race 100`) |

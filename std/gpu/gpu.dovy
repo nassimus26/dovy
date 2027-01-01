@@ -311,7 +311,7 @@ pub value Capability(major: Int, minor: Int) {
 pub value CudaInfo(computeCapability: Capability)
 
 /// The size of one `T` in bytes.
-fun sizeOf<T: CLayout>(): Int {
+internal fun sizeOf<T: CLayout>(): Int {
     unsafe {
         let p = (malloc(u64(16)) ?? fail("out of memory")).cast<T>()
         let n = p.offset(1).address - p.address
@@ -421,10 +421,39 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
     /// view shares it.
     pub get mixedPrecision: Bool = work.mixed
 
-    /// Turns mixed precision (`mixedPrecision`) on or off.
-    pub fun useMixedPrecision(on: Bool = true) {
+    /// Whether the layers of a model on this device (`ml.device`) keep what
+    /// their backward pass reads in `bf16`, in half the memory: a layer's
+    /// input, the normalized rows, the weights of an attention. A copy is
+    /// made on the way forward and read back on the way back, by kernels
+    /// every backend runs; the gradients lose what `bf16` rounds off, less
+    /// than half a percent of each number kept. A queued view shares it.
+    pub get keepsBf16: Bool = work.keepsBf16
+
+    /// Turns mixed precision (`mixedPrecision`) on or off, and with `kept`
+    /// tensors kept in `bf16` (`keepsBf16`).
+    pub fun useMixedPrecision(on: Bool = true, kept: Bool = false) {
         work.mixed = on
+        work.keepsBf16 = on and kept
     }
+
+    /// Whether a launch of a kernel with variants (`@Kernel(variantOf = ...)`)
+    /// compares them here: the portable kernel runs first, then each variant
+    /// this device can run, from the same contents, and one that gives
+    /// something else makes the launch an `Err` that says where. Under `dovy
+    /// test --device` every device does, and where `DOVY_COMPARE_VARIANTS`
+    /// gives how far off a number may be. Each launch then waits for the
+    /// device and copies its slices: for tests, not for speed.
+    pub get comparesVariants: Bool = work.within > 0.0 and (backend == Backend.Cpu or driver != null or metal != null or vulkan != null)
+
+    /// Compares variants from now on (`comparesVariants`): floating-point
+    /// numbers to within `within` of their size, or of the mean size in their
+    /// slice, and anything else bit for bit. 0 turns it off.
+    pub fun compareVariants(within: f64 = 1e-3) {
+        work.within = within
+    }
+
+    /// The comparison of one launch of `kernel`: what its launcher uses.
+    pub fun variantCheck(kernel: String): VariantCheck = VariantCheck(self, kernel, work.within)
 
     /// Whether this is a Metal device whose cores have matrix hardware for
     /// Metal's tensor operations (an M5's, or a later one's).
@@ -695,6 +724,16 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
             Ok(source) -> if source == "" { Err(GpuError("$path is empty")) } else { Ok(KernelModule(self, path, source)) }
             Err(e)     -> Err(GpuError("$path: ${e.message}"))
         }
+    }
+
+    /// The kernels of a source the build compiled for this device: `name` is the
+    /// package and the file without its extension, `"vision.attention"` for
+    /// `kernels/attention.cu` under `[gpu] sources` in the dovy.toml of `vision`.
+    /// `Err` when no such file is for this device's backend, the CPU's and
+    /// Vulkan's among them, or when the build had no compiler for it.
+    pub fun built(name: String): Result<KernelModule, GpuError> {
+        let code = builtSource(name, backend)?
+        return Ok(if backend == Backend.Rocm then KernelModule(self, name, "", code) else KernelModule(self, name, code))
     }
 
     /// This device with launches that do not wait: a launch on it returns
@@ -1238,6 +1277,11 @@ internal class DeviceWork(onCpu: Bool) : Closeable {
     internal var budget: Int = 0
     // Whether work that allows it runs in mixed precision.
     internal var mixed: Bool = false
+    // Whether layers keep tensors for the way back in `bf16`.
+    internal var keepsBf16: Bool = false
+    // How far off a variant's numbers may be from the portable kernel's, 0
+    // where they are not compared.
+    internal var within: f64 = (os.env("DOVY_COMPARE_VARIANTS") ?? "").toFloat() ?? 0.0
 
     internal get inUse: Int = memory - idleBytes
 
@@ -1344,6 +1388,12 @@ fun scratchSize(bytes: Int): Int {
 /// (`kept` is the size of a `scratch` buffer's block, 0 for another.)
 pub class GpuBuffer<T: CLayout>(pub device: Device, address: Int, pub count: Int, kept: Int = 0) : Closeable {
     var freed: Bool = false
+
+    // This buffer over memory of another's, which it does not free.
+    internal fun lent(): GpuBuffer<T> {
+        freed = true
+        return self
+    }
 
     /// What a kernel takes.
     pub get slice: GpuSlice<T> = GpuSlice<T>(pointerAt<T>(address), count)

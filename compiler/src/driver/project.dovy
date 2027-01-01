@@ -124,6 +124,9 @@ pub class BuildUnit(pub name: String) {
     // `[build] embed-sbom`: the bill of materials goes inside the program
     // (chapter 18.12).
     pub var embedSbom: Bool = false
+    // `[gpu]` of each package of the build that has one (27.7), by the
+    // package's name and its directory.
+    pub var gpu: List<(String, String, GpuConfig)> = []
     // `[profile.release] size-budget`, in bytes (chapter 23.7).
     pub var sizeBudget: Int? = null
     // `[lints] unproved-condition` of the project (32.8).
@@ -457,6 +460,9 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     }
     var i = 0
     for p in taken.graph.packages {
+        if not p.manifest.gpu.sources.isEmpty {
+            unit.gpu.add((packageName(p.manifest.name), p.root, p.manifest.gpu))
+        }
         var found = sourcesIn(joinPath(p.root, "src"), p.name, i == 0 and dev)?
         // Integration tests and benchmarks: every file under `tests/`
         // and `benches/`, in the root package (chapter 19.1).
