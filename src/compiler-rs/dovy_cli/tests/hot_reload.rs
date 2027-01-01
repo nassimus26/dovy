@@ -4,10 +4,10 @@
 //! Live reload of changed functions (chapter 30.8): under `dovy run
 //! --watch`, a change to the body of a function of a Dovy-UI program is
 //! loaded into the running program, which runs its components again,
-//! instead of restarting it; a change no patch can carry restarts it.
+//! instead of restarting it; a change no patch can carry restarts it. On
+//! Windows every change restarts it.
 
-// Where a program can reload its functions in place.
-#![cfg(any(target_os = "linux", target_os = "macos"))]
+#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
@@ -73,6 +73,7 @@ fn until(rx: &mpsc::Receiver<String>, what: &str, seen: &mut Vec<String>, from: 
 }
 
 #[test]
+#[cfg(not(windows))]
 fn a_changed_function_is_loaded_into_the_running_program() {
     scenario(PROGRAM, None, &[]);
 }
@@ -100,6 +101,34 @@ fn a_changed_function_is_loaded_into_a_program_linked_as_msvc_does_under_wine() 
     under_wine("windows-x64", "windows-msvc");
 }
 
+/// Linked by Microsoft's linker, on Windows, the program starts, and
+/// starts again after a change.
+#[test]
+#[cfg(windows)]
+fn a_changed_program_is_started_again_on_windows() {
+    let program = for_windows();
+    let Watched { dir, main, mut child, rx } = watch(&program, None, &[]);
+    let mut seen = Vec::new();
+    let first = until(&rx, "shown first", &mut seen, 0);
+    let from = seen.len();
+    std::fs::write(&main, program.replace("\"first\"", "\"second\"")).unwrap();
+    let second = until(&rx, "shown second", &mut seen, from);
+    assert_ne!(second.rsplit(' ').next(), first.rsplit(' ').next(), "another process: {}", seen.join("\n"));
+    // The watch and the program it runs.
+    let _ = Command::new("taskkill").args(["/T", "/F", "/PID"]).arg(child.id().to_string()).output();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The program, which asks Windows for its process's number.
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+fn for_windows() -> String {
+    PROGRAM.replace(
+        "@Foreign(\"getpid\")\nunsafe fun getpid(): c.Int",
+        "@Foreign(\"GetCurrentProcessId\")\nunsafe fun getpid(): u32",
+    )
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn under_wine(target: &str, runtime: &str) {
     let wine = "/usr/lib/wine/wine64";
@@ -107,10 +136,7 @@ fn under_wine(target: &str, runtime: &str) {
         eprintln!("skipped: needs the runtime of {target} in this dovy and {wine}");
         return;
     }
-    let program = PROGRAM.replace(
-        "@Foreign(\"getpid\")\nunsafe fun getpid(): c.Int",
-        "@Foreign(\"GetCurrentProcessId\")\nunsafe fun getpid(): u32",
-    );
+    let program = for_windows();
     let prefix = std::env::temp_dir().join(format!("dovy-hot-wine-{target}-{}", std::process::id()));
     // Wine 9 aborts at start when TMPDIR is set.
     let runner = format!("env -u TMPDIR WINEDEBUG=-all WINEPREFIX={} {wine}", prefix.display());
@@ -118,7 +144,16 @@ fn under_wine(target: &str, runtime: &str) {
     let _ = std::fs::remove_dir_all(&prefix);
 }
 
-fn scenario(program: &str, target: Option<&str>, env: &[(&str, &str)]) {
+/// A watch of a project that runs the program.
+struct Watched {
+    dir: PathBuf,
+    /// The program's source, for the changes.
+    main: PathBuf,
+    child: std::process::Child,
+    rx: mpsc::Receiver<String>,
+}
+
+fn watch(program: &str, target: Option<&str>, env: &[(&str, &str)]) -> Watched {
     let dir = std::env::temp_dir().join(format!("dovy-hot-{}-{}", std::process::id(), target.unwrap_or("host")));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
@@ -146,6 +181,12 @@ fn scenario(program: &str, target: Option<&str>, env: &[(&str, &str)]) {
         .spawn()
         .unwrap();
     let rx = lines(&mut child);
+    Watched { dir, main, child, rx }
+}
+
+#[cfg(not(windows))]
+fn scenario(program: &str, target: Option<&str>, env: &[(&str, &str)]) {
+    let Watched { dir, main, mut child, rx } = watch(program, target, env);
     let mut seen = Vec::new();
     let first = until(&rx, "shown first", &mut seen, 0);
     let pid = first.rsplit(' ').next().unwrap().to_string();

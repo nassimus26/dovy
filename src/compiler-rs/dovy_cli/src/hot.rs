@@ -113,12 +113,14 @@ pub(crate) fn applies(unit: &crate::project::Unit) -> bool {
 
 /// Linux and macOS, on any processor: a patch writes the slots the
 /// functions are called through, never code (`products/ui/core/src/hotpatch.dovy`).
-/// And Windows programs linked by MinGW's conventions (`windows-*-gnu`,
-/// And Windows, from any system, run under Wine elsewhere: the program
-/// exports its symbols and the patch, a DLL, imports them from it by name.
+/// And Windows programs, run under Wine elsewhere: the program exports its
+/// symbols and the patch, a DLL, imports them from it by name. Not those
+/// Microsoft's own linker links, on Windows: it does not read every name
+/// of a program from a definition file (LNK1118), so the program is
+/// started again after a change.
 fn supported() -> bool {
     if windows() {
-        return true;
+        return crate::targets::cross() || !crate::targets::msvc(crate::targets::current());
     }
     cfg!(any(target_os = "linux", target_os = "macos")) && !crate::targets::cross()
 }
