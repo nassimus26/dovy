@@ -1,0 +1,224 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `var` field's object given to a call: the field keeps it while the call
+// runs when nothing the call runs assigns that field, and then the argument
+// needs no reference of its own. Each call below that does assign the field,
+// itself, through another function, through a table or through a `close()`,
+// still sees the object it was given until it returns.
+
+class Item(pub let name: String, pub var next: Item?) {
+    pub var seen: Int = 0
+
+    pub fun cutHere(): String = snip(self, next)
+}
+
+fun length(first: Item?): Int {
+    var n = 0
+    var at = first
+    while true {
+        let item = at ?? break
+        n += 1
+        at = item.next
+    }
+    return n
+}
+
+// Changes the items, not the field that holds the first.
+fun mark(first: Item?, by: Int): Int {
+    var at = first
+    var total = 0
+    while true {
+        let item = at ?? break
+        item.seen += by
+        total += item.seen
+        at = item.next
+    }
+    return total
+}
+
+// Hangs `item` after the last of `queue`: it assigns the `next` of items,
+// never the field of a shelf that holds the first.
+fun append(item: Item, queue: Item?): Item {
+    item.next = null
+    let head = queue ?? return item
+    var last = head
+    while true {
+        last = last.next ?? break
+    }
+    last.next = item
+    return head
+}
+
+// Cuts `owner` off from what follows it: the very field `rest` was read
+// from when it is called as `snip(item, item.next)`.
+fun snip(owner: Item, rest: Item?): String {
+    owner.next = null
+    let kept = rest ?? return "nothing after ${owner.name}"
+    return "cut ${owner.name} from ${kept.name}, ${length(kept)} long"
+}
+
+trait Step {
+    fun step(shelf: Shelf, item: Item): String
+}
+
+class Shelf {
+    pub var first: Item? = null
+    pub var spare: Item? = null
+
+    pub fun put(name: String) {
+        first = Item(name, first)
+    }
+
+    // Lent: `append` assigns fields of items only.
+    pub fun add(name: String) {
+        first = append(Item(name, null), first)
+    }
+
+    // The field that holds the second item is the one `snip` assigns.
+    pub fun cut(): String {
+        let item = first ?? return "none"
+        return item.cutHere()
+    }
+
+    // Lent: `length` and `mark` assign no field of a shelf.
+    pub fun count(): Int = length(first) + length(spare)
+
+    pub fun touch(): Int = mark(first, 1)
+
+    // The callee empties the very field its argument was read from.
+    pub fun emptied(): String {
+        let item = first ?? return "none"
+        return self.drop(item)
+    }
+
+    fun drop(item: Item): String {
+        first = null
+        return "dropped ${item.name} after ${length(item)}"
+    }
+
+    pub fun direct(): String = self.clear(first)
+
+    fun clear(item: Item?): String {
+        first = null
+        let kept = item ?? return "nothing"
+        return "cleared with ${kept.name}, ${length(kept)} long"
+    }
+
+    // The field is assigned two calls down.
+    pub fun deep(): String = self.outer(first)
+
+    fun outer(item: Item?): String = self.inner(item)
+
+    fun inner(item: Item?): String {
+        first = spare
+        let kept = item ?? return "nothing"
+        return "moved on from ${kept.name}, ${length(kept)} long"
+    }
+
+    // Through a table: one of the types assigns the field.
+    pub fun by(step: any Step): String {
+        let item = first ?? return "none"
+        return step.step(self, item)
+    }
+
+    pub fun through(step: any Step): String = step.step(self, first ?? Item("?", null))
+}
+
+class Reads : Step {
+    fun step(shelf: Shelf, item: Item): String = "read ${item.name}"
+}
+
+class Empties : Step {
+    fun step(shelf: Shelf, item: Item): String {
+        shelf.first = null
+        return "emptied at ${item.name}, ${length(item)} long"
+    }
+}
+
+// Letting go of a guard empties the shelf it watches.
+class Guard(let shelf: Shelf) : Closeable {
+    pub fun close() {
+        shelf.first = null
+    }
+}
+
+class Desk(let shelf: Shelf) {
+    var guard: Guard? = Guard(shelf)
+    var held: Item? = null
+
+    pub fun take() {
+        held = shelf.first
+    }
+
+    // Letting go of the guard runs its `close()`, which assigns the field
+    // of the shelf; `held` is another field, of this desk.
+    pub fun release(): String = self.unguard(held)
+
+    fun unguard(item: Item?): String {
+        guard = null
+        let kept = item ?? return "nothing"
+        return "guard gone, ${kept.name} is ${length(kept)} long"
+    }
+
+    pub fun leave(): String = self.forget(shelf.first)
+
+    fun forget(item: Item?): String {
+        guard = null
+        let kept = item ?? return "nothing"
+        return "shelf emptied by the guard, ${kept.name} is ${length(kept)} long"
+    }
+}
+
+fun filled(): Shelf {
+    let shelf = Shelf()
+    for name in ["a", "b", "c"] {
+        shelf.put(name)
+    }
+    return shelf
+}
+
+fun main() {
+    let shelf = filled()
+    print(shelf.count())
+    print(shelf.touch())
+    print(shelf.touch())
+    print(shelf.emptied())
+    print(shelf.count())
+
+    let second = filled()
+    print(second.direct())
+    print(second.count())
+
+    let third = filled()
+    third.spare = Item("spare", null)
+    print(third.deep())
+    print(third.count())
+
+    let fourth = filled()
+    print(fourth.by(Reads()))
+    print(fourth.through(Reads()))
+    print(fourth.through(Empties()))
+    print(fourth.count())
+    print(fourth.by(Empties()))
+
+    let fifth = filled()
+    let desk = Desk(fifth)
+    desk.take()
+    print(desk.release())
+    print(fifth.count())
+
+    let sixth = filled()
+    let other = Desk(sixth)
+    print(other.leave())
+    print(sixth.count())
+
+    let seventh = Shelf()
+    for name in ["x", "y", "z"] {
+        seventh.add(name)
+    }
+    print(seventh.count())
+    print(seventh.touch())
+    print(seventh.cut())
+    print(seventh.count())
+}

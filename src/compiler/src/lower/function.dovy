@@ -360,6 +360,11 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // The expression each place was the value of, with `namesKept`.
     internal var origins: List<(Place, Int)> = []
     pub var lent: List<Int> = []
+    // The function whose arguments the next `evalArgs` evaluates, or -1,
+    // with its type arguments: a field it cannot assign keeps what an
+    // argument read from it (`fieldKept`).
+    pub var argsOf: Int = -1
+    pub var argsOfTargs: List<Type> = []
     pub var reading: Bool = false
     // Whether the place being found is used after more code has run, or by
     // code that may let go of the object it is in: that object is held
@@ -1518,6 +1523,11 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // for a call, 2 for a call that can change the caller's variable
     // through `self`, which pins every reference.
     internal fun evalArgs(exprs: List<Int>, call: Int, closed: Bool): List<Val> {
+        // The function called, when the caller named it (`argsOf`): the
+        // arguments' own calls are not its.
+        let callee = argsOf
+        let calleeTargs = argsOfTargs
+        argsOf = -1
         var out: List<Val> = []
         var i = 0
         while i < exprs.count {
@@ -1543,7 +1553,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 // needs no reference of its own.
                 let x = body.exprs[e]
                 let held = self.lentPath(e) or self.heldField(e, exprs)
-                let isLent = held or (unchangingLocal(e) and (isParam(x.a) or lent.contains(x.a))) or self.fixedElement(e) >= 0 or called.contains(e) or kept >= 0 or peeked
+                let keptField = not held and call == 1 and callee >= 0 and inHeap(v) and self.fieldKept(e, callee, calleeTargs)
+                let isLent = held or keptField or (unchangingLocal(e) and (isParam(x.a) or lent.contains(x.a))) or self.fixedElement(e) >= 0 or called.contains(e) or kept >= 0 or peeked
                 let pinned = call > 0 and not isLent and (call == 2 or (inHeap(v) and not closed))
                 if laterWrites and held {
                     v = snapshot(v)
@@ -2360,6 +2371,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         // Such a callee changes nothing but the receiver: when that is a
         // variable of this function alone, what the arguments read stays.
         let apart = closed and not hasInout and recvByRef and receiver >= 0 and self.isApart(receiver, exprs)
+        if def.kind != FuncKind.Ctor {
+            argsOf = f
+            argsOfTargs = targs
+        }
         var vals = evalArgs(exprs, if (recvByRef or hasInout) and not apart then 2 else 1, closed)
         if hasInout or path.count > 0 {
             // The callee may change the storage it is given: every other
